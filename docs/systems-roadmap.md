@@ -21,8 +21,9 @@ CSharpX will not introduce foreign keywords, explicit lifetime sigils such as `'
 | Extensible metaprogramming | `<SourceGenerator>` C# & WASI generators, `[JsonSerializable]` `JsonSerializerContext`, pure `const` helpers | Deterministic `.csxx` and `wasm32-wasip1` generators emitting SHA-256-cached `.g.csxx` sources |
 
 The mechanisms in this table are design targets. The [0.38 work queue](roadmap.md#038-work-queue)
-records where the 0.37 beta still needs changes or evidence, including interface
-conversion, result layout, async behavior, immutable storage and library loading.
+records the original 0.37 issues. The [0.42 and RC.4 results](quality-results.md#what-changed)
+describe the fixes and remaining limits on interface conversion, result
+layout and binary libraries.
 See [C# source compatibility](compatibility.md) and [memory profiles](memory.md)
 for the current API inventory.
 

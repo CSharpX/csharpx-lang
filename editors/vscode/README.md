@@ -4,6 +4,12 @@ The VS Code extension and the standalone [Language Server Protocol](https://micr
 
 ## Install the VS Code extension
 
+For the public 0.37.0-beta.1 SDK, download the
+[0.37.0 VSIX](https://github.com/CSharpX/csharpx-lang/releases/download/v0.37.0-beta.1/csharpx-0.37.0.vsix)
+and run `code --install-extension csharpx-0.37.0.vsix` in the download
+directory. Check `csxx --version` in your terminal. The instructions below
+target the 0.42 development checkout.
+
 From the repository root, package the extension using Python 3 and install the local VSIX. On Windows, use `python` if your interpreter has that name.
 
 ```sh

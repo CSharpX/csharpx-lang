@@ -1,9 +1,11 @@
 # Compatibility contract and beta migration
 
-The 0.40 beta defines the candidate 1.x contract. It is a testable target
-for the remaining betas. A stable release still depends on the
-[release gates](roadmap.md#release-decision). Keep the previous SDK and
-deployment until rollback has been tested with your data.
+The 0.40 milestone introduced this proposed 1.x contract. The [0.42 and
+RC.4 results](quality-results.md) cover upgrades from the public 0.37
+SDK and a direct 0.42 to RC.4 upgrade and rollback on four hosts.
+A stable release still depends on the [release gates](roadmap.md#release-decision).
+Keep the previous SDK and deployment until rollback has been tested with
+your data.
 
 ## Compatibility boundary
 

@@ -5,6 +5,12 @@ They install a prebuilt
 compiler, examples and documentation for your user account. You can build
 and run projects without Rust, Cargo or .NET.
 
+Check `csxx --version` after installation. The matching [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.37.0-beta.1/csharpx-0.37.0.vsix)
+is 0.37.0. The [0.42 development build and RC.4 rehearsal](quality-results.md)
+are separate from these downloads. To test the changes locally, [build
+from source](../README.md#build-from-source) in a separate directory and
+read the [migration guide](stability.md#upgrading-from-037).
+
 ## macOS and Linux
 
 On Apple Silicon or Intel macOS, install Xcode Command Line Tools if needed

@@ -60,6 +60,49 @@ def check_bundle(folder):
     assert {f.name for f in reports.iterdir()} == {"source.json", *names}
 
 
+def check_public_docs(folder, data):
+    # This is the Pages push workflow. Only the binaries and measurements
+    # come from the public release. Guides, CLI and fixtures come from main.
+    version = build.packages.public_version()
+    tag = f"v{version}"
+    extension = version.split("-")[0]
+    names = [f"csharpx-{extension}.vsix", f"csharpx-measurements-{version}.zip", "csharpx.rb", "SHA256SUMS"]
+    names += [f"csharpx-sdk-{version}-{host}.zip" for host in build.HOSTS.values()]
+    assets = [dict(name=name, size=5, sha256=sha256(b"asset").hexdigest()) for name in names]
+    for name in build.packages.INSTALLERS:
+        content = (build.ROOT / name).read_bytes()
+        assets.append(dict(name=name, size=len(content), sha256=sha256(content).hexdigest()))
+    manifest = folder / "public.json"
+    manifest.write_text(json.dumps(dict(data, version=version, assets=assets, compatibility=True)))
+    files = build.build(public_manifest=manifest)
+    home, downloads = files["index.html"], files["download/index.html"]
+    notes, docs = files["releases/index.html"], files["docs/index.html"]
+    comparison = files["compatibility/index.html"]
+    public = f"{build.REPO}/releases/download/{tag}"
+    assert f'href="{build.REPO}/releases/tag/{tag}">Public SDK {tag}</a>' in home
+    assert f'href="releases/#development">Development {build.TAG}</a>' in home
+    assert f"VS Code extension {extension}</a>" in notes
+    assert 'href="../download/#vscode"' in notes and 'id="vscode"' in downloads
+    assert f"curl -fsSLO {public}/install.sh" in home and f"{public}/install.ps1" in home
+    assert {url for url in build.Links(downloads).links if "/releases/download/" in url} == {
+        f'{public}/{asset["name"]}' for asset in assets}
+    assert f'/blob/main/docs/install.md">Install {tag}</a>' in docs
+    assert f"/blob/{tag}/docs/language.md" in docs and "/blob/main/docs/stability.md" in docs
+    assert f"/blob/{tag}/docs/install.md" not in docs
+    assert f"/blob/{tag}/docs/compatibility.md" in comparison
+    assert "expectations on <code>main</code>" in comparison and ">Verified<" not in comparison
+    assert 'value="releases"' in docs and 'data-kind="releases"' in docs
+    assert "/blob/main/docs/quality-results.md" in docs
+    if build.VERSION == "0.42.0-beta.1":
+        assert 'href="releases/#rc-4">1.0.0-rc.4 rehearsal</a>' in home
+    report = build.read(build.ROOT / "docs/quality-results.md")
+    for result in ("1.0.0-rc.4", "2,834", "345", "21 of 25"):
+        assert result in notes and result in report
+    for run in (52213945357, 52205258719, 52320718785):
+        url = f"{build.REPO}/actions/runs/{run}"
+        assert url in notes and url in report
+
+
 def fixtures(folder):
     data = dict(version=build.VERSION, commit="a" * 40, run_id=1, published_at="2026-01-01T00:00:00Z")
     installers = build.packages.candidate_installers()
@@ -103,6 +146,10 @@ def fixtures(folder):
     assert "brew install" not in first["download/index.html"]
     assert "SHA256SUMS.sig" not in first["download/index.html"]
     assert "Unverified" in first["compatibility/index.html"]
+    assert f'data-docs="{build.REPO}/blob/{data["commit"]}/"' in first["docs/index.html"]
+    assert "/blob/main/docs/install.md" in first["docs/index.html"]
+    assert "/blob/main/docs/quality-results.md" not in first["docs/index.html"]
+    assert "releases/#development" not in first["index.html"]
     assert f"curl -fsSLO {build.DOWNLOAD}/install.sh" in first["index.html"]
     assert f"Invoke-WebRequest -UseBasicParsing {build.DOWNLOAD}/install.ps1" in first["index.html"]
     assert f'/blob/{data["commit"]}/install.' not in first["index.html"]
@@ -116,6 +163,8 @@ def fixtures(folder):
     assert f"<strong>{build.TAG}</strong><span>Development</span>" in fallback_files["releases/index.html"]
     assert f"SDK v{published}" in fallback_files["index.html"]
     assert 'href="https://github.com/CSharpX/csharpx-lang/releases/download/' not in fallback_files["index.html"]
+    assert "VS Code extension " not in fallback_files["releases/index.html"]
+    check_public_docs(folder, data)
 
     signature = dict(name="SHA256SUMS.sig", size=256, sha256="f" * 64)
     manifest.write_text(json.dumps(dict(data, assets=[*data["assets"], signature])))
@@ -188,6 +237,7 @@ def fixtures(folder):
     result["medians"].update(eager=values, copy=values)
     report.write_text(json.dumps(result))
     measured = build.build(manifest, folder)
+    assert f"CSharpX {build.VERSION}</p>" in measured["index.html"]
     assert "eager split" in measured["index.html"] and "copy each key" in measured["benchmarks/index.html"]
     assert f"--output {report.name}" in measured["benchmarks/index.html"]
     assert "log-ab-0.19-final.json" not in measured["benchmarks/index.html"]

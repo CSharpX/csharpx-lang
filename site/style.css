@@ -199,6 +199,7 @@ nav {
 nav a {
     color: var(--ink-secondary);
     font-weight: 400;
+    white-space: nowrap;
     transition: color 0.16s ease;
 }
 nav a:hover {
@@ -238,12 +239,15 @@ nav a[aria-current="page"] {
 
 /* Version Caption */
 .version {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
     font-size: 0.82rem;
     font-weight: 500;
-    color: var(--ink-tertiary);
     letter-spacing: -0.005em;
 }
-a.version { color: var(--blue); }
+.version a { white-space: nowrap; }
+.version a + a { color: var(--ink-secondary); }
 
 /* Apple Centered Hero + Swift.org Code Stage */
 .hero-section {
@@ -254,8 +258,9 @@ a.version { color: var(--blue); }
     text-align: center;
     max-width: 780px;
 }
-.hero-version { margin-bottom: 12px; }
+.hero-center .version { justify-content: center; margin-bottom: 16px; }
 .hero-center h1 {
+    text-wrap: balance;
     font-size: clamp(2.7rem, 5.6vw, 4.15rem);
     font-weight: 700;
     letter-spacing: -0.036em;
@@ -616,10 +621,10 @@ pre i { font-style: normal; color: #ffd479; }
 .page :target { scroll-margin-top: 74px; }
 .page :target h2, .page :target h3 { color: var(--blue); }
 
-.provenance {
-    font-size: 0.85rem !important;
-    color: var(--ink-tertiary);
-    margin-bottom: 18px !important;
+.page .provenance {
+    max-width: none;
+    font-size: 0.85rem;
+    margin-bottom: 18px;
 }
 
 /* Subpage Cards (Docs & Downloads) */
@@ -710,12 +715,28 @@ pre i { font-style: normal; color: #ffd479; }
 .changelog .ver-col span {
     display: block;
     font-size: 0.82rem;
-    color: var(--ink-tertiary);
+    color: var(--ink-secondary);
     margin-top: 3px;
 }
 .changelog h2 { margin: 0 0 12px; font-size: 1.28rem; }
 .changelog p { margin: 0 0 12px; }
 .changelog p:last-child { margin-bottom: 0; }
+.qualification {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin: 20px 0;
+    max-width: 70ch;
+}
+.qualification div {
+    display: flex;
+    flex-direction: column-reverse;
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: var(--tile-on-white);
+}
+.qualification dt { font-size: 0.85rem; color: var(--ink-secondary); }
+.qualification dd { margin: 0; font-size: 1.55rem; font-weight: 600; letter-spacing: -0.025em; }
 
 /* Apple Search & Filter Bar */
 .filters {
@@ -858,25 +879,36 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
 
 /* Responsive */
 @media (max-width: 900px) {
+    .nav-inner { height: auto; flex-wrap: wrap; padding-block: 10px; gap: 8px 14px; }
+    nav { order: 3; width: 100%; justify-content: space-between; gap: 6px; padding-bottom: 2px; }
+    :root { scroll-padding-top: 94px; }
     .tile-wide { grid-template-columns: minmax(0, 1fr); }
     .bento-apple, .steps, .example-grid, .docs { grid-template-columns: minmax(0, 1fr); }
     .changelog article { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
 
 @media (max-width: 720px) {
-    .nav-inner { height: auto; flex-wrap: wrap; padding-block: 10px; gap: 8px 14px; }
-    nav { order: 3; width: 100%; overflow-x: auto; gap: 18px; padding-bottom: 2px; }
-    nav a { white-space: nowrap; }
+    nav { display: grid; grid-template-columns: repeat(4, auto); }
+    :root { scroll-padding-top: 118px; }
     .flow-steps { grid-template-columns: minmax(0, 1fr); }
     .footer-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .copy-area pre { padding-top: 42px; padding-right: 16px; }
 }
 
 @media (max-width: 560px) {
+    .code-stage .switch button { padding-inline: 7px; }
+    .qualification { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .qualification div { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 14px; }
+    .qualification dd { font-size: 1.1rem; }
     .boundaries table, .boundaries tbody, .boundaries tr, .boundaries td, .boundaries th { display: block; }
     .boundaries thead { display: none; }
     .boundaries th:first-child { width: auto; padding-bottom: 2px; }
     .boundaries td { border: 0; padding: 4px 14px; }
     .boundaries tr { padding-block: 8px; border-bottom: 1px solid var(--line); }
     .boundaries td:last-child::before { content: "Limits: "; font-weight: 600; color: var(--ink); }
+}
+
+@media (max-width: 355px) {
+    nav { font-size: 0.74rem; gap: 6px 4px; }
+    .code-stage .switch button { font-size: 0.72rem; padding-inline: 4px; }
 }

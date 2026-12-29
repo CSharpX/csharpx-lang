@@ -1,8 +1,12 @@
 # Memory management in CSharpX
 
-All CSharpX 0.37 public beta applications compile ahead of time through LLVM without a CLR across four selectable memory and runtime profiles (`Managed`, `Hybrid`, `Freestanding --no-gc`, and `Kernel --bare-metal`):
+CSharpX applications compile ahead of time through LLVM without a CLR.
+The [proposed 1.x contract](stability.md#compatibility-boundary) covers
+Managed and the documented Hybrid APIs. Freestanding and Kernel remain
+previews. Check [migration from 0.37](stability.md#upgrading-from-037)
+before using 0.42 ownership and worker transfer rules.
 
-| Profile | Audience | 0.37 beta status |
+| Profile | Audience | Behavior and options |
 | --- | --- | --- |
 | `Managed` | C# application & web developers | Default profile (`<MemoryProfile>Managed</MemoryProfile>`). Per-task non-moving tracing collector owns strings, arrays, objects, and async continuations with zero cross-thread stop-the-world pauses. |
 | `Hybrid` | High-throughput services combining managed code with deterministic off-GC buffers & arenas | Supported (`<MemoryProfile>Hybrid</MemoryProfile>` or `--memory-profile hybrid`). Provides `NativeMemory`, 64-byte-aligned `NativeBuffer<T>`, bump-allocated `NativeArena`, compile-time `[MustDispose]` linear RAII (`CSXX2034`/`CSXX2035`), and `O(1)` zero-copy cross-task `Move()`. |

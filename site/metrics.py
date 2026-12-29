@@ -168,7 +168,7 @@ def benchmarks(directory, files, commit, version):
         command += f" --output {name}"
         description = f'<p>{h(str(platform or "Platform not recorded"))} · {h(note)}</p>'
         if not articles and current:
-            summary = f"<h3>{h(title)}</h3>{description}{comparison}"
+            summary = f"<h3>{h(title)}</h3><p>CSharpX {h(version)}</p>{description}{comparison}"
         anchors.append(f'<a href="#{slug}">{h(title)}</a>')
         articles.append(f"""<article id="{slug}"><h2>{h(title)}</h2>{description}{comparison}
             <p><a href="{name}">Raw JSON</a> · <a href="{REPO}/tree/{sha}/benchmarks">Benchmark source</a></p>

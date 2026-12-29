@@ -1,8 +1,9 @@
         <section class="hero-section" aria-labelledby="title">
             <div class="wrap hero-center">
-                <p class="hero-version">$version</p>
+                $version
                 <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
-                <p class="hero-lead">CSharpX compiles an expanded C# 14/15 subset straight through LLVM IR to standalone native executables, WebAssembly, and zero-<code>libc</code> bare-metal images — with Managed, Hybrid, Freestanding (<code>--no-gc</code>), and Kernel (<code>--bare-metal</code>) profiles, constrained generic calls on <code>struct : IInterface</code> &amp; <code>Option</code>/<code>Result</code>, generalized <code>Span&lt;T&gt;</code>/<code>ref struct</code> &amp; hardware SIMD, &gt;8 MiB chunked HTTP streaming, ThinLTO &amp; <code>csxx fuzz</code>, and Z3 &amp; Lean 4 proofs.</p>
+                <p class="hero-lead">Build native command-line tools and services with a subset of C#.
+                    CSharpX compiles through LLVM to standalone executables that run without the .NET runtime.</p>
                 <div class="actions">
                     <a href="download/" class="cta">Download SDK</a>
                     <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
@@ -134,8 +135,10 @@ Console.WriteLine(total);</code></pre>
             <div class="bento-apple">
                 <article class="tile-wide">
                     <div class="wide-copy">
-                        <h3>Direct LLVM, <code>.csxxlib</code> ThinLTO &amp; 14-target AOT</h3>
-                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches order-independent AST and HIR bodies by SHA-256, links precompiled <code>.csxxlib</code> bitcode with <code>--lto=thin|full</code> and PGO into 50–150 KiB binaries, cross-compiles across x64, ARM64, iOS, Android, <code>wasm32</code>/WASI, bare-metal, and UEFI, and ships DWARF/PDB symbols plus coverage-guided <code>csxx fuzz</code>.</p>
+                        <h3>LLVM, source packages and native builds</h3>
+                        <p>Inspect LLVM IR, reuse cached objects and tune builds with ThinLTO or profile-guided optimization.
+                            Distribute libraries as <a href="$source/docs/packages.md">source packages</a>.
+                            Preview <code>.csxxlib</code> bundles include bitcode, but consumers still compile the embedded sources.</p>
                         <a class="chevron-link" href="$source/docs/design.md">Compiler architecture <span aria-hidden="true">›</span></a>
                     </div>
                     <ol class="flow-steps" aria-label="Compilation stages">
@@ -196,7 +199,8 @@ Console.WriteLine(total);</code></pre>
             <div>
                 <h2 id="learn">Documentation.</h2>
                 <p class="section-sub">CSharpX is a public beta native toolchain. Projects compile from source and cannot load CLR assemblies or NuGet binaries.</p>
-                <p>Review the <a href="compatibility/">$cases-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
+                <p>Explore the <a href="compatibility/">$cases-case Roslyn comparison suite</a>
+                    and review the <a href="$source/docs/stability.md">compatibility contract and migration guide</a>.</p>
             </div>
             <div class="guides">
                 <a href="docs/"><span>Browse all $guide_count guides and CLI commands</span><span aria-hidden="true">›</span></a>

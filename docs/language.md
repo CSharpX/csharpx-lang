@@ -1,10 +1,13 @@
 # CSharpX language guide
 
-CSharpX uses an expanded subset of C# 14/15 syntax. This document describes behavior implemented and tested in the `0.37` public beta. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host or any of 14 cross-compilation targets.
+CSharpX uses an expanded subset of C# 14/15 syntax. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host or any of 14 cross-compilation targets.
 
-See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
+This guide tracks the development compiler. See the [0.37 public guide](https://github.com/CSharpX/csharpx-lang/blob/v0.37.0-beta.1/docs/language.md)
+for the downloadable SDK, the [migration notes](stability.md#upgrading-from-037)
+for changes through 0.42 and the [compatibility matrix](compatibility.md)
+for supported semantics, library differences and Roslyn checks.
 
-For the 0.37 public beta compiler, see [method contracts](proofs.md)
+See [method contracts](proofs.md)
 for `Requires`, `Ensures`, `Invariant` and `Decreases` across scalars, value `struct`s, `Span<T>`, and `--bare-metal`. Verification is
 opt-in. These attributes do not add checks to a running program.
 

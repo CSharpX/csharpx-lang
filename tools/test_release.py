@@ -126,6 +126,10 @@ class Distribution(unittest.TestCase):
                      b".github/workflows/rc-rehearsal.yml"):
             self.assertIn(b"](https://github.com/CSharpX/csharpx-lang/blob/main/" + name + b")", guide)
         self.assertIn(b"](stability.md)", guide)
+        self.assertIn(b"](quality-results.md)", guide)
+        results = sdk_document("docs/quality-results.md")
+        self.assertIn(b"](release-rehearsal.md#review-the-rc4-runs)", results)
+        self.assertIn(b"](https://github.com/CSharpX/csharpx-lang/blob/main/tools/check_release.py)", results)
 
     def test_wheel_compression_and_changed_payload(self):
         with TemporaryDirectory() as folder:

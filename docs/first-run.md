@@ -61,11 +61,13 @@ field reflects the project's `AssemblyName` or the single source file
 name. Pass the value directly to your process launcher as a path. Avoid
 evaluating it as shell code.
 
-To copy the program to a folder under the current directory, run
-`csxx publish HelloWorld --output "release files" --json`. The `output` field
-gives the absolute directory and `executable` gives the absolute file path.
-Both `build` and `publish` report absolute paths with `--print-path` and
-`--json`, even when `--output` is relative.
+For the public 0.37 SDK, give `--output` an absolute directory if the
+launcher may change folders. For example, in a POSIX shell use
+`csxx publish HelloWorld --output "$PWD/release files" --json`.
+The `output` field gives the directory and `executable` gives the file path.
+With [0.42 and RC.4](stability.md#upgrading-from-037), both `build` and
+`publish` report absolute paths with `--print-path` and `--json` even when
+`--output` is relative.
 
 Both reporting options perform a build and support the [incremental
 cache](incremental-builds.md). Choose one option. Both require a path

@@ -1,13 +1,17 @@
 # CSharpX Documentation
 
-This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.37.0-beta.1` public beta SDK and `main` branch).
+These guides track `main`. [Search the documentation](https://csharpx.org/docs/)
+or choose the version you are using.
 
-Browse interactively with live search and category filtering on the [CSharpX Documentation site](https://csharpx.org/docs/).
+| Version | Where to start |
+| --- | --- |
+| 0.37.0-beta.1 · public SDK | [Install](install.md) · [First run](first-run.md) · [0.37 language reference](https://github.com/CSharpX/csharpx-lang/blob/v0.37.0-beta.1/docs/language.md) |
+| 0.42.0-beta.1 · development | [Build from source](https://github.com/CSharpX/csharpx-lang/blob/main/README.md#build-from-source) · [Migrate from 0.37](stability.md#upgrading-from-037) |
+| 1.0.0-rc.4 · internal rehearsal | [Four-host results](quality-results.md) · [Review the CI runs](release-rehearsal.md#review-the-rc4-runs) · [Requirements for 1.0](roadmap.md#release-decision) |
 
 ## 1. Getting started, CLI & packages
 
 - [Compatibility contract and beta migration](stability.md) — Supported project and tool inputs, observable behavior, preview boundaries, upgrade checks and data rollback.
-
 - [Install the CSharpX preview](install.md) — Automated installers, offline ZIP extraction, `PATH` configuration, host toolchain prerequisites, and clean removal.
 - [Find and run a native program](first-run.md) — Creating a project, checking types without Clang, `--print-path`, `--json` build output, and running standalone binaries outside the project folder.
 - [Source packages](packages.md) — Packaging libraries with `csxx pack`, preview `.csxxlib` source and bitcode bundles (`<CsxxLibReference>`), SemVer dependency resolution, deterministic `csxx.lock` lockfiles, SHA-256 pins in `.csxxproj`, local caches, HTTPS registries, and `csxx restore --locked`.
@@ -82,8 +86,9 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 - [StoreApi on a Windows 11 persistent volume](windows-store-0291.md) — Physical NVMe durability and tail-latency measurements in `0.29.1`.
 - [Windows StoreApi measurements in 0.30 development](windows-store-030.md) — Mixed read/write arrivals and WAL sync diagnostics on Windows.
 - [Native task soak test](soak.md) — Long-running multi-worker stress verification under normal and forced (`CSXX_GC_STRESS=1`) collections.
+- [0.42 and RC.4 qualification results](quality-results.md) — Exact revisions, CI results, unsigned manifest digests and the [four remaining checks](quality-results.md#remaining-release-checks).
 - [Release rehearsal](release-rehearsal.md) — Validate the tested SDKs, editor, upgrade, rollback, removal, signed downloads and independent trials.
-- [Independent first-use trials](first-use-trials.md) — Protocol for evaluating fresh developer onboarding and diagnostic clarity prior to beta.
-- [CSharpX release roadmap](roadmap.md) — Proposed 1.x compatibility contract, [0.38 baseline](roadmap.md#038-work-queue), qualification criteria, effort estimates and public beta history.
+- [Independent first-use trials](first-use-trials.md) — Evaluate first-time installation and diagnostic clarity across three OS families.
+- [CSharpX release roadmap](roadmap.md) — Proposed 1.x contract, [0.38 baseline](roadmap.md#038-work-queue), current status, release criteria and public beta history.
 - [Systems architecture plan (0.37–1.0)](systems-roadmap.md) — Original engineering targets for value types, ownership, bare metal, async, code generation, proofs and distribution.
 - [Contributing to CSharpX](CONTRIBUTING.md) — Building, linting, running Rust and Python verification suites, LLDB/GDB debugging, and packaging SDK archives.

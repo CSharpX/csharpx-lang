@@ -9,6 +9,10 @@
 
 CSharpX is a native systems programming language with C# 14 syntax (currently in public beta). Its Rust compiler, `csxx`, parses and type-checks `.csxx` source files, lowers them to a typed HIR, and emits textual LLVM IR directly. Clang compiles and links standalone native executables with a compact embedded C runtime — with **no .NET SDK, CLR, CIL, or JIT**.
 
+**Public SDK** [0.37.0-beta.1](https://csharpx.org/download/) ·
+**Development** [0.42.0-beta.1](#development-build-through-042) ·
+**Internal rehearsal** [1.0.0-rc.4](https://csharpx.org/releases/#rc-4)
+
 ## Capabilities at a glance
 
 | Pillar | What CSharpX provides | Guides |
@@ -101,13 +105,17 @@ Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and lin
 
 ## Development build through 0.42
 
-The checkout targets `0.42.0-beta.1`. Download links and default installers
-still select the published 0.37 SDK. [Build from source](#build-from-source)
-to try the fixes for library configuration, immutable arrays, async faults
-and native ownership. Review the [migration notes](docs/stability.md) and
-[release rehearsal](docs/release-rehearsal.md) before changing deployments.
-The [0.42 qualification report](docs/quality-results.md) lists the builds
-tested locally and the evidence still required for a public release.
+[Build from source](#build-from-source) to try 0.42. Libraries keep their
+build settings, immutable arrays snapshot their inputs, async faults
+surface at `await` and native task results have a single owner. See the
+[migration guide](docs/stability.md#upgrading-from-037) for changes since 0.37.
+
+The [0.42 and RC.4 qualification report](docs/quality-results.md) covers
+Linux x64, Windows x64 and both Mac architectures. The [four-host upgrade
+and rollback](https://github.com/CSharpX/csharpx-lang/actions/runs/52320718785)
+passed. Each build met **21 of 25** release checks. Both remain unsigned.
+See the [open checks](docs/quality-results.md#remaining-release-checks) and
+[1.0 criteria](docs/roadmap.md#release-decision) before planning a rollout.
 
 ## What's new in 0.30–0.37
 

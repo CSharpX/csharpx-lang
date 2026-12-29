@@ -51,6 +51,7 @@ DOC_LABELS = {
     "verification": "Formal verification",
     "compiler-gc": "Compiler & GC internals",
     "benchmarks-ops": "Benchmarks & operations",
+    "releases": "Releases & migration",
 }
 
 DOC_KINDS = {
@@ -58,7 +59,6 @@ DOC_KINDS = {
     "docs/first-run.md": "getting-started",
     "docs/packages.md": "getting-started",
     "docs/incremental-builds.md": "getting-started",
-    "docs/first-use-trials.md": "getting-started",
     "docs/CONTRIBUTING.md": "getting-started",
     "editors/vscode/README.md": "getting-started",
     "docs/language.md": "language",
@@ -99,7 +99,11 @@ DOC_KINDS = {
     "docs/codegen33.md": "compiler-gc",
     "docs/gc-profile.md": "compiler-gc",
     "docs/gc-pause.md": "compiler-gc",
-    "docs/roadmap.md": "compiler-gc",
+    "docs/first-use-trials.md": "releases",
+    "docs/quality-results.md": "releases",
+    "docs/release-rehearsal.md": "releases",
+    "docs/roadmap.md": "releases",
+    "docs/stability.md": "releases",
     "docs/systems-roadmap.md": "compiler-gc",
     "docs/backend-stability.md": "benchmarks-ops",
     "docs/latency.md": "benchmarks-ops",
@@ -201,6 +205,22 @@ class Preview:
     def source(self):
         return f"{REPO}/blob/{self.commit}"
 
+    @property
+    def extension(self):
+        if self.public_fallback:
+            return self.sdk_version.split("-")[0]
+        return json.loads(read(ROOT / "editors/vscode/package.json"))["version"]
+
+    def versions(self, base):
+        links = []
+        if self.published:
+            links.append(link(self.release_url, f"Public SDK {self.release_tag}"))
+        if not self.published or self.public_fallback:
+            links.append(link(base + "releases/#development", f"Development {TAG}"))
+            if VERSION == "0.42.0-beta.1":
+                links.append(link(base + "releases/#rc-4", "1.0.0-rc.4 rehearsal"))
+        return '<div class="version">' + "".join(links) + '</div>'
+
     def has(self, os):
         return any(f"csharpx-sdk-{self.sdk_version}-{host}.zip" in self.assets
                    for label, host in HOSTS.items() if label.startswith(os))
@@ -209,8 +229,8 @@ class Preview:
         if not self.published:
             return "Development snapshot · No verified release manifest supplied."
         if self.public_fallback:
-            return (f'Docs track <code>main</code> ({TAG}) · Latest binary SDK: '
-                    f'{link(self.release_url, self.release_tag)} ({self.date})')
+            return (f'Downloads and benchmarks use {link(self.release_url, self.release_tag)} '
+                    f'({self.date}). Docs track <code>main</code>.')
         return (f'{link(self.release_url, self.release_tag)} · Published {self.date} · '
                 f'{link(REPO + "/commit/" + self.commit, self.commit[:10])} · '
                 f'{link(self.run, "Build and CI")}')
@@ -257,14 +277,8 @@ def installation(preview):
 
 def home(preview, summary):
     platforms, install = installation(preview)
-    if preview.published and not preview.public_fallback:
-        version = f'<a class="version external" href="{preview.release_url}">CSharpX {TAG}</a>'
-    elif preview.public_fallback:
-        version = f'<a class="version external" href="{preview.release_url}">CSharpX {TAG} · SDK {preview.release_tag}</a>'
-    else:
-        version = f'<span class="version">CSharpX {TAG} · Development</span>'
     cases = json.loads(read(ROOT / "tests/compatibility/cases.json"))
-    return template("index.html", version=version, source=preview.source, platforms=platforms,
+    return template("index.html", version=preview.versions(""), source=preview.source, platforms=platforms,
                     guide_count=len(guide_paths()), cases=sum(map(len, cases.values())),
                     install=install, quickstart=code(HELLO), greeting=h(OUTPUT), performance=summary)
 
@@ -274,11 +288,12 @@ def downloads(preview):
     cards = []
     sdk_ver = preview.sdk_version
     names = {label: f"csharpx-sdk-{sdk_ver}-{host}.zip" for label, host in HOSTS.items()}
-    extension = sdk_ver.split("-")[0] if preview.public_fallback else json.loads(read(ROOT / "editors/vscode/package.json"))["version"]
     py_ver = packages.pep440_version(sdk_ver)
-    names.update({"VS Code extension": f"csharpx-{extension}.vsix",
+    names.update({"VS Code extension": f"csharpx-{preview.extension}.vsix",
                   "Routing library": f"CSharpX.Routing.{sdk_ver}.csxxpkg",
                   "WinGet manifests": f"csharpx-winget-{sdk_ver}.zip",
+                  "Homebrew formula": "csharpx.rb",
+                  "Benchmark reports": f"csharpx-measurements-{sdk_ver}.zip",
                   "Python wheel · macOS ARM64": packages.wheel_name("mac_arm", sdk_ver),
                   "Python wheel · macOS Intel": packages.wheel_name("mac_intel", sdk_ver),
                   "Python wheel · Linux x64": packages.wheel_name("linux", sdk_ver),
@@ -312,7 +327,8 @@ def downloads(preview):
             details = "<p>No verified archive in this snapshot.</p>"
         else:
             continue
-        cards.append(f'<article><h3>{h(label)}</h3>{details}</article>')
+        anchor = ' id="vscode"' if label == "VS Code extension" else ""
+        cards.append(f'<article{anchor}><h3>{h(label)}</h3>{details}</article>')
     return f"""<p class="provenance">{preview.provenance()}</p>
         <p>For automated setup, use the <a href="../#install">platform selector</a>.
         Manual ZIP archives require Clang 15+, system headers, and a host linker. Extract the archive,
@@ -353,8 +369,9 @@ def start(preview):
             <span class="example-meta">03</span>
             <h2>Compile native or cross-target binaries</h2>
             {code('csxx check HelloWorld' + chr(10) + 'csxx build HelloWorld --release --print-path')}
-            <p>Run <code>./HelloWorld/bin/Release/HelloWorld</code> on Unix or
-            <code>.\\HelloWorld\\bin\\Release\\HelloWorld.exe</code> on Windows from any folder.
+            <p>From the parent directory, run <code>./HelloWorld/bin/Release/HelloWorld</code> on Unix or
+            <code>.\\HelloWorld\\bin\\Release\\HelloWorld.exe</code> on Windows.
+            To run it elsewhere, use the {link(preview.source + "/docs/first-run.md#launch-outside-the-project", "path printed by the compiler")}.
             The executable links system libraries directly and runs without the SDK or Clang installed.
             Pass <code>--target &lt;triple&gt;</code> (such as <code>wasm32-unknown-unknown</code> or <code>aarch64-unknown-linux-gnu</code>) to cross-compile.</p>
         </article>
@@ -395,7 +412,7 @@ def guides(preview):
         terms = sorted(set(re.findall(r"CSXX\d{4}", doc)))
         summary = " · ".join(topics[:4] + terms).replace("`", "")
         rel = path.relative_to(ROOT).as_posix()
-        kind = DOC_KINDS.get(rel, "benchmarks-ops")
+        kind = DOC_KINDS[rel]
         # Public installer pins move on main after a release is verified.
         source = REPO + "/blob/main" if rel == "docs/install.md" else preview.source
         cards.append(
@@ -403,13 +420,18 @@ def guides(preview):
             f'<span class="doc-path">{h(rel)}</span>'
             f'<h3>{link(source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>'
         )
-    branch = f'<p class="provenance">{preview.provenance()} · {link(REPO + "/tree/main/docs", "docs/ on main")}</p>'
+    branch = f'<p class="provenance">{preview.provenance()}</p>'
+    if preview.public_fallback:
+        branch += (f'<p class="downloads">{link(preview.source + "/docs/install.md", "Install " + preview.release_tag)}'
+                   f'{link(REPO + "/blob/" + preview.release_tag + "/docs/language.md", "Public language guide")}'
+                   f'{link(preview.source + "/docs/stability.md#upgrading-from-037", "Migrate from 0.37")}'
+                   f'{link(preview.source + "/docs/quality-results.md", "Qualification results")}</p>')
     if preview.published and not preview.public_fallback:
         branch += (f'<div class="switch" role="group" aria-label="Documentation links" hidden '
                    f'data-docs="{preview.source}/"><button type="button" aria-pressed="true">{TAG}</button>'
                    f'<button type="button" aria-pressed="false" data-main="{REPO}/blob/main/">View on main</button></div>'
                    '<p>Titles and search index come from the release tag. Switch to main to open '
-                   'the corresponding files on the development branch.</p>')
+                   'the corresponding files on the development branch. The installation guide always follows the public installer pins.</p>')
     commands = re.findall(r"^\| `(csxx [^`]+)` \| (.*) \|$", README, re.M)
     rows = "".join(f'<tr><td><code>{h(k)}</code></td><td>{h(v)}</td></tr>' for k, v in commands)
     return (branch + controls("Filter by title, section, or diagnostic code", DOC_LABELS)
@@ -438,6 +460,16 @@ def language_rows():
 def compatibility(preview):
     labels = {"match": "Same output", "reject": "Both reject", "unsupported": "Known difference"}
     cases = json.loads(read(ROOT / "tests/compatibility/cases.json"))
+    # A public SDK manifest cannot attest to the newer fixtures on main.
+    scope = ""
+    status = "<th>Status</th>"
+    evidence = "Verified" if preview.compatibility else "Unverified"
+    cell = f'<td class="muted-cell">{evidence}</td>'
+    if preview.public_fallback:
+        status = cell = ""
+        scope = (f'<p>The table lists expectations on <code>main</code>. See the '
+                 f'{link(preview.source + "/docs/quality-results.md#four-host-results", "tested revisions and results")} '
+                 f'or the {link(REPO + "/blob/" + preview.release_tag + "/docs/compatibility.md", preview.release_tag + " compatibility guide")}.</p>')
     rows = []
     for kind, title in labels.items():
         for name, expectation in sorted(cases[kind].items()):
@@ -446,40 +478,28 @@ def compatibility(preview):
                 raise ValueError(f"Missing fixture {test}")
             codes = " · ".join(expectation[k] for k in ("roslyn", "csxx") if k in expectation)
             source = link(f"{preview.source}/{test}", name.replace("_", " "))
-            evidence = "Verified" if preview.compatibility else "Unverified"
             rows.append(
                 f'<tr data-row data-kind="{kind}"><td>{source}</td>'
                 f'<td><span class="dot dot-{kind}"></span>{title}</td>'
                 f'<td class="muted-cell">{h(codes) or "—"}</td>'
-                f'<td class="muted-cell">{evidence}</td></tr>'
+                f'{cell}</tr>'
             )
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p class="provenance">{preview.provenance()}</p>
-        <p>CSharpX implements an expanded subset of C# 14/15 source syntax across four selectable memory and runtime profiles
-        (<code>Managed</code>, <code>Hybrid</code> with <code>NativeBuffer&lt;T&gt;</code>, <code>NativeArena</code> &amp; <code>[MustDispose]</code> linear RAII,
-        <code>Freestanding --no-gc</code>, and zero-<code>libc</code> <code>Kernel --bare-metal</code>).
-        Applications compile directly to native machine code, freestanding WebAssembly, or bare-metal/UEFI images across 14 targets
-        and cannot load CLR assemblies or NuGet packages. Positional record classes and structs support fields, delegating constructors,
-        <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Value types support zero-boxing
-        <code>struct : IInterface</code> and <code>static abstract</code> monomorphization, class interface dispatch, stack sum types
-        <code>Option&lt;T&gt;</code> and <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code> (<code>CSXX2036</code>), generalized
-        <code>Span&lt;T&gt;</code> and user <code>ref struct</code> views with two-level <code>scoped</code> escape checks, <code>[InlineArray(N)]</code>,
-        explicit <code>StructLayout</code>, <code>Volatile</code>, and hardware <code>Vector128&lt;T&gt;</code>/<code>Vector256&lt;T&gt;</code> SIMD.
-        Inline <code>ValueTask&lt;T&gt;</code> completion, <code>yield return</code> iterators, <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>),
-        <code>ImmutableArray&lt;T&gt;</code>, <code>Task.RunScoped</code>, <code>&lt;SourceGenerator&gt;</code>, <code>[JsonSerializable]</code> <code>JsonSerializerContext</code>,
-        C FFI 2.0, Native AOT Windows COM Interop, raw OS sockets/pipes/processes/mmap/Registry, and <code>kqueue</code>/<code>epoll</code> HTTP/HTTPS/SSE/WebSockets
-        with up to 2 GiB (<code>int.MaxValue</code>) bodies, incoming chunked uploads, and zero-buffering <code>HttpResponseStream</code> / <code>SendFileAsync</code>
-        are available. Record inheritance and culture selection remain unsupported.
-        See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
+        <p>CSharpX accepts a subset of C# 14/15 source syntax. It cannot load CLR assemblies or NuGet packages.
+        Positional record classes and structs support <code>with</code> copies and nested patterns.
+        Structs can satisfy generic interface constraints. Assigning a struct directly to an interface
+        variable reports <code>CSXX2003</code>. See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn differential suite</h2>
         <p>{len(rows)} cases · {counts}</p>
-        <p>Each test program runs against both <code>csxx</code> and Roslyn. Shared rejections record the diagnostic codes from both compilers.</p>
+        <p>The suite compares program output in Debug and Release and records both diagnostic codes for shared rejections.</p>
+        {scope}
         {controls("Search fixtures, features, or diagnostic codes", {**labels, "boundary": "Language and library limits"})}
         <details class="boundaries"><summary>Language and library boundaries</summary>
         <table><thead><tr><th>Area</th><th>Supported</th><th>Boundaries and differences</th></tr></thead>
         <tbody>{language_rows()}</tbody></table></details>
         <div class="scroll" tabindex="0" role="region" aria-label="Comparison cases">
-        <table><thead><tr><th>Fixture</th><th>Expected</th><th>Diagnostics</th><th>Status</th></tr></thead>
+        <table><thead><tr><th>Fixture</th><th>Expected</th><th>Diagnostics</th>{status}</tr></thead>
         <tbody>{"".join(rows)}</tbody></table></div>"""
 
 
@@ -562,7 +582,10 @@ def examples(preview):
 
 
 def releases(preview):
-    vsix_version = h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])
+    editor = ""
+    if f"csharpx-{preview.extension}.vsix" in preview.assets:
+        editor = (f'<p>Pair SDK {h(preview.sdk_version)} with '
+                  f'{link("../download/#vscode", "VS Code extension " + preview.extension)}.</p>')
     if not preview.published or preview.public_fallback:
         stage = "Development"
     elif "-beta." in preview.sdk_version:
@@ -574,22 +597,47 @@ def releases(preview):
     else:
         stage = "Release"
     return f"""<p class="provenance">{preview.provenance()}</p>
+        {editor}
         <div class="changelog">
-        <article>
+        <article id="rc-4">
+            <div class="ver-col"><strong>1.0.0-rc.4</strong><span>Internal rehearsal</span>
+                <span><time datetime="2026-12-28">28 December 2026</time></span></div>
+            <div>
+                <h2>Upgrade and rollback passed on four hosts</h2>
+                <p>The {link(REPO + "/actions/runs/52320718785", "upgrade from 0.42 to RC.4")} and rollback
+                preserved SQLite and PostgreSQL data on Linux x64, Windows x64, Intel Mac and Apple Silicon.
+                Both test builds were unsigned.</p>
+                <dl class="qualification" aria-label="Results per build">
+                    <div><dt>Native tests</dt><dd>2,834</dd></div>
+                    <div><dt>Roslyn cases</dt><dd>345</dd></div>
+                    <div><dt>Release checks</dt><dd>21 of 25</dd></div>
+                </dl>
+                <p>Each build passed 20 release checks in CI and one in a separate VS Code desktop trial.
+                The Linux order service ran for one hour of the required 24. Publisher signing, public
+                download verification and five independent first-use trials also remain open.</p>
+                <p>{link(REPO + "/actions/runs/52213945357", "0.42 CI")} · {link(REPO + "/actions/runs/52205258719", "RC.4 CI")} ·
+                {link(preview.source + "/docs/quality-results.md", "Tested revisions and results")} ·
+                {link(preview.source + "/docs/roadmap.md#release-decision", "Requirements for 1.0")}</p>
+            </div>
+        </article>
+        <article id="development">
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
                 <h2>0.38–0.42 compatibility and release checks</h2>
                 <p>Source bundles retain their build settings. Immutable arrays snapshot external inputs.
-                Synchronous async faults surface at await, and direct native task results have a single owner.</p>
-                <p>{link(preview.source + "/docs/stability.md", "Review migration steps")} before switching compilers.
-                The {link(preview.source + "/docs/release-rehearsal.md", "release rehearsal")} covers native runs,
-                installation, data recovery, publisher verification and independent first use.</p>
+                An <code>async ValueTask</code> failure before suspension surfaces at <code>await</code>.
+                A native task result can be taken once.</p>
+                <p>With 0.42, <code>build</code> and <code>publish</code> report absolute paths even for a relative
+                output directory. With 0.37, pass an absolute directory to <code>--output</code>.</p>
+                <p>{link(preview.source + "/docs/stability.md#upgrading-from-037", "Migrate from 0.37")} ·
+                {link(preview.source + "/docs/release-rehearsal.md#review-the-rc4-runs", "Review the release rehearsal")} ·
+                {link("../contribute/", "Build from source")}</p>
             </div>
         </article>
         <article>
             <div class="ver-col"><strong>0.37.0-beta.1</strong><span>Public beta</span></div>
             <div>
-                <h2>Public beta 0.37: Rust-grade systems capabilities, &gt;8 MiB chunked HTTP streaming, bare-metal Kernel &amp; SIMD, inline async results, and ThinLTO / fuzzing</h2>
+                <h2>HTTP streaming, bare-metal builds, SIMD and async results</h2>
                 <p><strong>Production &gt;8 MiB HTTP payloads &amp; zero-buffering chunked streaming:</strong> Removed the fixed 8 MiB HTTP body limit across
                 {link(preview.source + "/docs/http-server.md", "HttpListener")} and {link(preview.source + "/docs/http-async.md", "HttpClient")}.
                 <code>MaxRequestBodyBytes</code>, <code>MaxResponseBodyBytes</code>, and <code>HttpClient.MaxResponseContentBufferSize</code> now scale up to
@@ -772,13 +820,13 @@ def releases(preview):
                 Slice arrays or bounded <code>stackalloc</code> buffers with {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}
                 and <code>Span&lt;byte&gt;</code> (<a href="../examples/#PacketEditor">PacketEditor</a>), and check C11 prototypes and struct layouts
                 with <code>csxx emit-header</code> and <code>csxx abi</code> ({link(preview.source + "/docs/native-abi.md", "native ABI guide")}).</p>
-                <p>Review <a href="../compatibility/">known differences</a> before upgrading and pair builds with VS Code extension {vsix_version}.</p>
             </div>
         </article>
         </div>
 
         <h2>Upgrade and rollback</h2>
-        <p>Extract each new SDK version into its own folder and test it by full path before changing <code>PATH</code>.
+        <p>Review <a href="../compatibility/">known differences</a> and back up project files and service data.
+        Extract each new SDK version into its own folder and test it by full path before changing <code>PATH</code>.
         To roll back, restore the previous <code>PATH</code> entry and project backup, run <code>csxx doctor</code>, and rebuild with <code>--no-cache</code>.</p>
         <p class="downloads">{link(REPO + "/releases", "GitHub releases")}
         {link("../download/", "Current SDK archives")}</p>"""
@@ -864,7 +912,7 @@ def build(manifest=None, reports=None, public_manifest=None):
         nav += f'<a class="external" href="{REPO}">GitHub</a>'
         if slug:
             body = (f'<div class="wrap page"><div class="page-header">'
-                    f'<a href="../releases/" class="version">CSharpX {TAG}</a>'
+                    f'{preview.versions(base)}'
                     f'<h1>{title}</h1></div>{body}</div>')
         files[slug + "/index.html" if slug else "index.html"] = template(
             "layout.html", base=base, nav=nav, body=body, title=f"CSharpX — {title}",

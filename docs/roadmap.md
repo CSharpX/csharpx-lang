@@ -2,16 +2,30 @@
 
 ## Proposed path to 1.0
 
-**Development target 0.42.0-beta.1, 2026-12-27.** The published SDK is still
-[0.37.0-beta.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.37.0-beta.1).
-The [release rehearsal](release-rehearsal.md) lists the evidence needed
-to promote a build. This proposal separates the first stable release from the longer
-[systems architecture plan](systems-roadmap.md). The version windows below are estimates.
-Adopting this sequence would keep the current parser, exception checks and
-GC root tracking for 1.0. Their replacements and the central package registry
-would follow in later releases. At 30 focused hours
-per week, allow **16–28 weeks** for this path or **48–84 weeks** with the
-[original systems milestones](#effort-and-alternatives).
+**28 December 2026.** The [public SDK](install.md) is 0.37.0-beta.1.
+The 0.42.0-beta.1 development build and the internal 1.0.0-rc.4 rehearsal
+each passed [21 of 25 release checks](quality-results.md). The four
+native hosts passed the direct upgrade and rollback. Both builds are
+unsigned and remain on hold.
+
+### Next steps after RC.4
+
+1. Complete a continuous [24-hour Linux OrdersApi trial](backend-stability.md#ordersapi-endurance)
+   on the selected build. The longest hosted run covered one hour.
+2. [Authenticate the manifest](release-rehearsal.md#staging-and-authentication).
+   Check the approved downloads, installers and editor in their public channels.
+3. Record [five first-use trials](first-use-trials.md) on the matching public
+   build across macOS, Linux and Windows. No participants have been recorded.
+4. Confirm upgrade and rollback on two independent projects and document
+   the [28-day observation period and final checks](#release-decision).
+   A change to compiler or runtime behavior restarts the observation period.
+
+The [original estimates](#effort-and-alternatives) cover the full plan
+from 0.37. The remaining calendar time depends on the endurance host,
+publisher, independent participants and blocker history. Keep the current
+parser, exception checks and GC root tracking for 1.0. Their replacements
+and the central package registry belong to the longer
+[systems architecture plan](systems-roadmap.md).
 
 The proposed 1.0 promise is that a developer can build a native CLI or service,
 upgrade the SDK, rebuild the same sources and recover the previous deployment
@@ -37,13 +51,14 @@ removing it in a later major version.
 
 ### Development status through 0.42
 
-| Window | Implemented in the checkout | Remaining release evidence |
+| Window | Implemented in the checkout | Qualification status |
 | --- | --- | --- |
 | 0.38 | Project settings in source bundles, immutable snapshots, faulted async values, constrained interface and Result tests. | The [compatibility guide](compatibility.md) records the boxing limit. Source-free linking and overlapping storage remain outside the contract. |
-| 0.39 | Checked borrows and cleanup, native transfers, worker and GC tests, a [transfer model](../formal/NativeTransfer.lean) and allocation measurements. | Repeat native and sanitizer checks on the candidate. |
-| 0.40 | [Contract and migration](stability.md), locked graphs, previous-source replays, C calls, CLI and editor checks. | Confirm all host pairings against the pinned public SDK. |
-| 0.41 | Four native CI jobs and [packaged endurance checks](soak.md) with SQL, restart, resource and HTTP validation. | Require both long GC modes per host and the separate Linux 24-hour run. |
-| 0.42 | Single-owner worker results, [installation and rollback](release-rehearsal.md), signature and public download checks, private trial scoring and a combined report. | Require the authenticated public release and [five independent trials](first-use-trials.md). |
+| 0.39 | Checked borrows and cleanup, native transfers, worker and GC tests, a [transfer model](../formal/NativeTransfer.lean) and allocation measurements. | Both long runs passed native checks, Linux ASan and UBSan, and macOS TSan. |
+| 0.40 | [Contract and migration](stability.md), locked graphs, previous-source replays, C calls, CLI and editor checks. | Both builds passed comparisons with the pinned 0.37 SDK on four hosts. |
+| 0.41 | Four native CI jobs and [packaged endurance checks](soak.md) with SQL, restart, resource and HTTP validation. | Both GC modes passed for at least 1,800 seconds each per host. The Linux 24-hour run remains open. |
+| 0.42 | Single-owner worker results, [installation and rollback](release-rehearsal.md), absolute CLI output paths, signature and public download checks, private trial scoring and a combined report. | Install, upgrade, rollback, removal and a desktop VSIX cycle passed. Publisher, live downloads and independent trials remain open. |
+| RC.4 | [Version-only rehearsal](release-rehearsal.md#review-the-rc4-runs) based on the tested 0.42 commit. | The direct four-host upgrade and rollback passed. The [same four checks](quality-results.md#remaining-release-checks) remain open. |
 
 These are engineering milestones. A version in the checkout does not
 establish that a public release or its qualification has completed.
@@ -82,9 +97,9 @@ Reserve the rest of 0.38 for fixes, regression coverage and documentation.
 
 ### Milestones and acceptance criteria
 
-Each row depends on the prior row. Start arranging Apple Silicon execution,
-publisher signing and independent participants during 0.38. Keep unrelated
-language and runtime extensions off the release path.
+These are the original estimates and acceptance criteria for the full
+sequence. The [qualification report](quality-results.md) tracks completed
+work. Keep unrelated language and runtime extensions off the release path.
 
 | Window | Engineering hours | Evidence required to advance |
 | --- | ---: | --- |
@@ -111,12 +126,13 @@ required evidence blocks promotion. Preserve a failed attempt alongside its reru
 
 - [ ] No known wrong-code, data-loss, memory-safety or ownership defect in the stable subset. No unresolved compiler crash, deadlock, broken upgrade or installation failure on a supported path.
 - [ ] CI, native qualification, signing, rollback and independent use all pass. Test the actual SDKs. An empty group of prepared hosts leaves the time target unmeasured. Report unsupported targets and preview risks in the release notes.
+- [ ] Two independent projects upgrade and roll back successfully with their own dependencies, application data and deployment procedures. Record the exact builds and results separately from the repository examples.
 - [ ] Observe 28 consecutive days on a candidate without a blocking defect. A compiler, runtime or behavior change starts a new candidate and resets this period. Repeat affected trials after installer or onboarding changes.
 - [ ] Review the final diff against the candidate. Allow only version and release metadata changes. Rebuild and recheck the final artifacts, including native runs, signatures and rollback. Bind the tag, CI evidence, download manifest and checksums to the final revision. Keep the previous SDK available and ship corrections as new versions.
 
 ### Effort and alternatives
 
-With one maintainer contributing 30 focused hours per week, the five beta
+The original plan assumed one maintainer contributing 30 focused hours per week. The five beta
 windows total **360–660 hours** or **12–22 weeks**. Candidate work fits
 inside another **4–6 weeks**, giving **16–28 weeks** for the proposed scope.
 At 15 hours per week that becomes **28–50 weeks**. Scale engineering work by
@@ -125,9 +141,8 @@ of the engineering time and the calendar window at each end of the range.
 The low end assumes localized fixes and one qualification pass. The high end
 allows for changes across compiler passes, runtime fixes and host-specific
 retesting. Both assume access to hosts, signers and participants, and exclude
-an RC restart. After 0.38 and again at the compatibility freeze, replace the
-estimates for comparable work with observed hours, recording external waits
-separately. A major redesign needs a new estimate.
+an RC restart. Track observed engineering hours separately from external
+waits. A major redesign needs a new estimate.
 
 Keeping the original [systems milestones](systems-roadmap.md#milestone-matrix-and-acceptance-gates)
 before 1.0 would add an estimated **32–56 engineering weeks** at the same pace,
@@ -177,7 +192,8 @@ This is a dependency plan. Versions describe evaluation windows. Passing the acc
 
 The [systems architecture plan](systems-roadmap.md) retains the original four
 phases and their target versions. The [0.38 work queue](#038-work-queue)
-identifies guarantees that still need qualification after the 0.37 beta.
+documents the 0.37 starting point. See [what changed](quality-results.md#what-changed)
+for the subsequent fixes and current limits.
 
 ## Evidence required for beta
 

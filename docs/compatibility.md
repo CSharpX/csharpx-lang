@@ -1,10 +1,16 @@
 # C# source compatibility
 
-CSharpX (`0.37` public beta) follows an expanded **subset of C# 14/15 source syntax**. It has its own type
+CSharpX follows an expanded **subset of C# 14/15 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
-specializes generic code, emits LLVM IR and links a native executable (or `.csxxlib` bitcode bundle). A
+specializes generic code, emits LLVM IR and links a native executable.
+Preview [`.csxxlib` bundles](packages.md) require their embedded sources. A
 `.csxxproj` describes source inputs. It cannot import .NET assemblies,
 execute MSBuild targets or resolve NuGet packages.
+
+This matrix tracks the development compiler. For the public SDK, use the
+[0.37 matrix](https://github.com/CSharpX/csharpx-lang/blob/v0.37.0-beta.1/docs/compatibility.md).
+Review the [0.42 migration guide](stability.md#upgrading-from-037) for changes
+to immutable arrays, async exceptions and native ownership.
 
 `Encoding.UTF8.GetString(byte[])` and `GetString(byte[], int, int)` decode a copied
 byte range and reject invalid buffer arguments. In this release malformed UTF-8
@@ -89,6 +95,11 @@ to interpret failures.
 | Calling `libc`/OS or heap APIs under `<RuntimeProfile>Kernel</RuntimeProfile>` (`--bare-metal`) | `CSXX2038` for forbidden kernel operation | Use zero-`libc` freestanding types, `Span<T>`, `Option`/`Result`, `Volatile`, and custom `[PanicHandler]` / `NativeMemory.SetAllocator`. |
 
 ## Differential checks
+
+The [0.42 and RC.4 runs](quality-results.md#four-host-results) checked
+345 cases per build. 193 programs matched, 151 had shared rejections and
+one documented difference covered struct-to-interface assignment.
+Use a constrained generic call to avoid that conversion (`CSXX2003`).
 
 `python3 tools/verify_compat.py` uses a separate .NET 10 SDK as an oracle.
 Build the local compiler first with `cargo build --locked`. The

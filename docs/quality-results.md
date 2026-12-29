@@ -1,12 +1,86 @@
-# 0.42 development build qualification
+# 0.42 and 1.0.0-rc.4 qualification results
 
-**Local build of `0.42.0-beta.1`, 27 December 2026. Public release pending.**
-The original local run used changes on top of `0f0f020`, subsequently
-committed as [254469b](https://github.com/CSharpX/csharpx-lang/commit/254469bc18c7e96b4722fb0e1a1c2a518b59b16d).
-Keep its measurements separate from the [native CI run](https://github.com/CSharpX/csharpx-lang/actions/runs/52081812192)
-and from any subsequent rebuilds. The public comparison build is the
-[pinned 0.37 beta](../tests/sdk/baseline.json). Its downloads and checksums
-are separate from this development build.
+**28 December 2026 · Public release on hold.** Both builds passed native
+CI on four hosts. Each met **21 of 25** release checks after a separate
+VS Code installation trial. Neither build has a publisher signature.
+For installation, use the [public 0.37.0-beta.1 SDK](install.md).
+
+## Tested revisions
+
+| Build | Revision | GitHub Actions |
+| --- | --- | --- |
+| 0.42.0-beta.1 on `main` | [`45d1456f6`](https://github.com/CSharpX/csharpx-lang/commit/45d1456f642725d121cfaa7dc3960bbea1575f0f) | [Push](https://github.com/CSharpX/csharpx-lang/actions/runs/52205120934) · [Long run](https://github.com/CSharpX/csharpx-lang/actions/runs/52213945357) |
+| 1.0.0-rc.4 rehearsal | [`e95007260`](https://github.com/CSharpX/csharpx-lang/commit/e9500726064d1f3e85f0f5e86b7f7b6d9411592d) | [Long run](https://github.com/CSharpX/csharpx-lang/actions/runs/52205258719) · [Upgrade from 0.42 and rollback](https://github.com/CSharpX/csharpx-lang/actions/runs/52320718785) |
+
+The [diff](https://github.com/CSharpX/csharpx-lang/compare/45d1456f642725d121cfaa7dc3960bbea1575f0f...e9500726064d1f3e85f0f5e86b7f7b6d9411592d)
+changes six version fields in five files. The results belong to those exact
+revisions. The RC long run completed on attempt 2 and the upgrade on
+attempt 4. GitHub had no Apple Silicon runner for the earlier attempts.
+Only the unassigned jobs and their dependent checks were rerun.
+
+Three builds of the beta, including a [preflight](https://github.com/CSharpX/csharpx-lang/actions/runs/52197743770),
+produced identical sets of 15 staged files and the same checksum list.
+Windows also reproduced the compiler, ZIP and wheel in a second checkout
+for each version. Compare the SHA-256 of the staged `SHA256SUMS` file
+when [reviewing these runs](release-rehearsal.md#review-the-rc4-runs).
+
+| Build | SHA-256 of the unsigned manifest |
+| --- | --- |
+| 0.42.0-beta.1 | `b978e5dd282b6b8cddc259ceb5af5dfd3dfbc159cf1e3472802a292c14ac7b27` |
+| 1.0.0-rc.4 | `8f844aeb4a30dc2576253ee57069f1aca674cb8a290a3bce0a265301afc88f3e` |
+
+## Four-host results
+
+Counts below are **per build**. Each host ran [Tasks](soak.md) and
+[StoreApi](backend-stability.md) for at least 1,800 seconds each in
+both normal and forced GC modes. Each checked 16 interrupted HTTP
+transfers and recovery from overload.
+
+| Native host | Cargo tests | Verified StoreApi replies | Verified OrdersApi replies |
+| --- | ---: | ---: | ---: |
+| Ubuntu 24.04 x64 | 710 | 2,376,000 | 61,200 |
+| Windows x64 | 700 | 2,376,000 | 136 |
+| macOS arm64 | 712 | 2,376,000 | 136 |
+| macOS x64 | 712 | 2,376,000 | 136 |
+| Total across hosts | 2,834 | 9,504,000 | 61,608 |
+
+- The [Roslyn suite](../tests/compatibility/README.md) covered 345 cases.
+  193 programs matched in Debug and Release, 151 failed in both compilers
+  as expected and one documented difference remained. Assigning a struct
+  to an interface variable reports `CSXX2003`. Constrained calls work.
+- The [proof audit](../formal/README.md) checked 270 theorems and 100,624
+  native observations. Linux passed AddressSanitizer and UndefinedBehaviorSanitizer.
+  Both Macs passed ThreadSanitizer.
+- Each host passed 114 editor and 46 release tool tests. Both builds
+  exercised upgrades from the [pinned public beta](../tests/sdk/baseline.json).
+  The direct 0.42 to RC.4 comparison covered 32 inputs, four compiler and
+  language server pairings, 24 source bundle executions and SQLite and
+  PostgreSQL rollback with clean, warm and disabled caches.
+- A [package portability check](https://github.com/CSharpX/csharpx-lang/actions/runs/52323973316)
+  on three hosted runners and a local Apple Silicon Mac tested LF and CRLF
+  inputs across 0.37, 0.42 and RC.4. All 72 valid restores passed and all
+  360 altered inputs were rejected. Line endings affect archive digests.
+  Keep the exact [package and lock](packages.md) together.
+
+## Remaining release checks
+
+The [release checker](../tools/check_release.py) recorded **20 of 25** in
+each long CI run. An isolated desktop install, upgrade, downgrade and
+removal of the VS Code extensions on macOS added the editor check.
+Both decisions still report `qualified: false`.
+
+| Check | Evidence still needed |
+| --- | --- |
+| [Linux OrdersApi](backend-stability.md#ordersapi-endurance) | One uninterrupted 24-hour run on Ubuntu 24.04 x64, including restart and SQL audit. The longest qualifying-host run covered one hour. Separate runs and the [short preflight](https://github.com/CSharpX/csharpx-lang/actions/runs/52322425483) cannot be added together. |
+| [Publisher authentication](release-rehearsal.md#staging-and-authentication) | Verify the signature over the exact manifest using an independently trusted publisher key. |
+| Public downloads | Check the published files and installation channels against the approved build. The public 0.37 downloads cover only the baseline. |
+| [First use](first-use-trials.md) | 0 of 5 participants recorded. Cover all three OS families, require at least four unaided successes and a median of at most five minutes for successful prepared hosts. |
+
+The [1.0 decision](roadmap.md#release-decision) also requires upgrades and
+rollbacks on two independent projects, 28 consecutive days without a
+blocking defect, a final diff review and fresh checks on the release build.
+Keep [Windows storage measurements](latency.md) separate until repeated
+on the specified physical volume.
 
 ## What changed
 
@@ -25,7 +99,14 @@ direct assignment to an interface variable reports `CSXX2003`. A
 `.csxxlib` still uses the embedded sources. Use source packages for the
 proposed stable distribution path.
 
-## Identifying the tested build
+## Local baseline from 27 December 2026
+
+The following measurements describe the original local 0.42 build.
+It used changes on top of `0f0f020`, subsequently committed as
+[254469b](https://github.com/CSharpX/csharpx-lang/commit/254469bc18c7e96b4722fb0e1a1c2a518b59b16d).
+Its file digests and local release decision apply only to that build.
+
+### Identifying the tested build
 
 Host macOS 26.6.2 arm64, Rust 1.97.1, Apple Clang 21.0.0, Python 3.14.6,
 Node 24.23.0, .NET SDK 10.0.405, Lean 4.24.0 and PostgreSQL 17.12.
@@ -202,8 +283,7 @@ and eight OrdersApi waves. It failed before the upgrade test. The ZIP
 fixture used a backslash, which Python normalized on Windows when writing
 the archive. The [correction](https://github.com/CSharpX/csharpx-lang/commit/fec233c35b2099e8e0491174c03dbaea253c3624)
 preserves the exact test bytes and checks the stored names before any
-extraction. This failed attempt cannot qualify a release. Recheck all
-platforms on the same corrected revision.
+extraction. The [later four-host runs](#tested-revisions) include this fix.
 
 The separate [hosted Windows comparison](https://github.com/CSharpX/csharpx-lang/actions/runs/52082324270)
 completed all six captures and four WAL traces at the original revision.
@@ -216,12 +296,11 @@ latency benefit. Retain the default writer and repeat the
 
 ## Original local release decision
 
-The [release checker](../tools/check_release.py) returned **6 passed,
-19 missing, 0 invalid reports**. The local SDK passed tasks, HTTP, StoreApi,
+The local [release checker](../tools/check_release.py) returned **6 passed,
+19 missing, 0 invalid reports**. That build passed tasks, HTTP, StoreApi,
 upgrade and installation on Apple Silicon, plus editor installation.
-The other three native hosts each need those five SDK checks. The remaining
-four requirements are the Linux OrdersApi run, publisher authentication,
-public downloads and first-use trials.
+It lacked the other three native hosts and the four checks listed
+[above](#remaining-release-checks).
 
 The final decision also checks source provenance separately from the 25
 workload and distribution requirements. Every native report must identify
@@ -229,17 +308,3 @@ the same clean Git revision as the checkout running the checker. This
 development tree had local changes at measurement time, so the report
 records `source.verified: false`. A source archive without Git metadata can
 rehearse the tests but cannot establish the release revision.
-
-Follow the [release rehearsal](release-rehearsal.md) using the same source
-revision and host archives. Run the other three native jobs and the
-[24-hour Linux OrdersApi trial](backend-stability.md#ordersapi-endurance).
-Stage the tested SDKs, wheels, VSIX and routing package. Authenticate
-the publisher's manifest with a separately trusted key and verify the
-published files. The 0.37 downloads and Homebrew test cover the baseline
-only. No new release was signed or published.
-
-The [first-use worksheet](first-use-trials.md) has **0 of 5 participants**.
-The prepared-host median is unmeasured. Automated installation checks
-cannot fill in those observations. The [1.0 decision](roadmap.md#release-decision)
-also requires independent projects, review of blocking defects and 28
-consecutive days of observation on a stable candidate.

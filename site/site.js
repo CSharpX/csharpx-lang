@@ -50,7 +50,8 @@ for (const group of document.querySelectorAll(".switch:not([data-docs])")) {
 
 const docs = document.querySelector("[data-docs]");
 if (docs) {
-    const links = [...document.querySelectorAll("[data-row] h3 a")];
+    // The installation guide always points at the current public installer pins.
+    const links = [...document.querySelectorAll("[data-row] h3 a")].filter(a => a.href.startsWith(docs.dataset.docs));
     const paths = links.map(a => a.href.slice(docs.dataset.docs.length));
     const buttons = docs.querySelectorAll("button");
     buttons.forEach(button => button.addEventListener("click", () => {

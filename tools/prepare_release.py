@@ -41,7 +41,8 @@ def verify_sdk(path, host):
                      "examples/RewardPoints/Program.csxx", "stdlib/Linq.csxx",
                      "docs/functions.md", "docs/generic-inference.md", "docs/incremental-builds.md",
                      "docs/listener-capacity.md", "docs/listener-profile.md",
-                     "docs/memory.md", "docs/stability.md", "docs/release-rehearsal.md", "Cargo.lock"):
+                     "docs/memory.md", "docs/stability.md", "docs/quality-results.md",
+                     "docs/release-rehearsal.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
             # SDK guides point to source-only trees in the checked-out repository.
             if not data or data != sdk_document(file):

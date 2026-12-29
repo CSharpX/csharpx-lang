@@ -6,6 +6,9 @@ CI job and a public release have different evidence. These tools do not
 publish anything. Leave the public download links and installer pins on
 the last published release until the new downloads have been verified.
 
+For the December rehearsals, start with the [0.42 and RC.4 results](quality-results.md)
+or [review the recorded runs](#review-the-rc4-runs). Both builds are on hold.
+
 ## Host checks
 
 Run from a matching checkout, using Python 3.9 or newer, Rust, Clang, Node.js,
@@ -136,15 +139,47 @@ workloads](../site/README.md#performance-inputs) on Apple Silicon.
 The measurements ZIP accompanies the release separately. Keep its
 digest with the CI review and examine the reports before publication.
 
+## Review the RC.4 runs
+
+Use a full clone with `origin` pointing to the project and an authenticated
+GitHub CLI with read access to Actions artifacts. From the repository root,
+use fresh sibling directories for both tested revisions. These commands
+leave the current checkout in place. The artifacts must still be retained
+by GitHub.
+
+```sh
+git fetch origin ci/rehearse-1.0.0-rc.4
+git worktree add --detach ../csxx-beta-review 45d1456f642725d121cfaa7dc3960bbea1575f0f
+git worktree add --detach ../csxx-rc4-review e9500726064d1f3e85f0f5e86b7f7b6d9411592d
+(
+  set -e
+  cd ../csxx-beta-review
+  python3 -B tools/verify_ci.py --run 52213945357 --seconds 1800 --linux-orders 3600 \
+    --out target/beta-review
+  cd ../csxx-rc4-review
+  python3 -B tools/verify_ci.py --rehearsal --run 52205258719 --seconds 1800 --linux-orders 3600 \
+    --out target/rc-review
+  python3 -B tools/replay_rc.py ../csxx-beta-review/target/beta-review target/rc-review \
+    --out target/host-reviews --review-run 52320718785
+)
+```
+
+Compare `manifest_sha256` in each CI `review.json` with the
+[recorded digests](quality-results.md#tested-revisions). The third review
+checks the four direct upgrade reports against those builds. The two CI
+reviews each cover 20 of 25 release checks. The [additional desktop check](quality-results.md#remaining-release-checks)
+requires a separate VS Code installation. Retain the reviews before removing
+the worktrees.
+
 ## Rehearse the RC
 
 Start a separate branch at the exact beta commit tested on `main`. Use
-`ci/rehearse-1.0.0-rc.N` with the intended candidate number. The following
-example prepares the first rehearsal. Leave the public version pins alone.
+`ci/rehearse-1.0.0-rc.N` with an unused candidate number. Set `RC_VERSION`
+to that version, for example `1.0.0-rc.5`. Leave the public version pins alone.
 
 ```sh
-git switch -c ci/rehearse-1.0.0-rc.1
-python3 -B tools/rc_metadata.py --prepare 1.0.0-rc.1
+git switch -c "ci/rehearse-${RC_VERSION:?Set RC_VERSION first}"
+python3 -B tools/rc_metadata.py --prepare "$RC_VERSION"
 git diff --check
 git diff
 ```

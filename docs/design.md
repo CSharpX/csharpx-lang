@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.37 public beta build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md) and the [documentation index](README.md).
+This document describes the compiler architecture and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md) and the [documentation index](README.md). See [changes since 0.37](stability.md#upgrading-from-037) for the latest library, async and ownership rules.
 
 ## Goals and scope
 
@@ -209,13 +209,16 @@ When `--lean` is supplied, `csxx` emits standalone Lean 4.24.0 proof scripts and
 
 ## Roadmap
 
-The 0.37 public beta build delivers the Phase 1–4 systems evolution capabilities on top of the 0.19–0.36 milestones ([beta evaluation criteria](roadmap.md), [systems architecture plan](systems-roadmap.md)). The last column records remaining `1.0` exit items.
+This inventory compares the 0.37 public beta with the original
+[systems architecture plan](systems-roadmap.md). The [release roadmap](roadmap.md)
+defines the narrower 1.0 scope. See [0.42 and RC.4 results](quality-results.md)
+for the work completed since this baseline.
 
-| Area | Available in 0.37 beta | Next steps toward 1.0 |
+| Area | Available in 0.37 beta | Longer-term work |
 | --- | --- | --- |
 | Core language | Top-level statements and functions, `#if` conditional compilation & `<DefineConstants>`, `ImplicitUsings`, `global using`, pure `const` functions, `static T()`, `: this(...)`, `in`/`params`/optional parameters, raw strings, downcasts & `as`, checked arithmetic, narrow/unsigned integers, 128-bit `decimal`, `T?`, **`Option<T>` & `Result<T, TError>` with exhaustive `switch` (`CSXX2036`)**, generalized `Span<T>`/`ref struct`/`scoped`, `[InlineArray(N)]`, `[StructLayout(LayoutKind.Explicit)]`, `Vector128<T>`/`Vector256<T>` SIMD, `yield return` iterators, `<SourceGenerator>`, vectors, rectangular arrays, `struct` methods, and enums | Hand-written fault-tolerant recursive-descent parser |
 | Formal verification | Z3 contracts (`csxx prove`, `--prove`) over scalars, **value `struct`s, struct `[Invariant]`, Ackermannized `Span<T>`/`ReadOnlySpan<T>` bounds & slices, and `--bare-metal`**, plus Lean 4.24.0 certificate replay, LLVM IR call checks, closed Linux x86-64 ELF proofs, and 260+ Lean runtime models | Mechanized linear ownership & HIR-to-IR lowering proofs |
-| Objects & traits | **Zero-boxing `struct : IInterface`, C# 11 `static abstract`/`static virtual`, `O(1)` fat-pointer vtables**, generic positional `record` classes and `record struct`s, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties, and generic interfaces | Interface inheritance, restricted-access `init` and record inheritance |
+| Objects & traits | **Constrained struct calls without boxing, C# 11 `static abstract`/`static virtual`**, generic positional `record` classes and `record struct`s, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties, and generic interfaces | Interface inheritance, restricted-access `init` and record inheritance |
 | Control flow | Nested property & positional patterns, exhaustive sum-type `switch` (`CSXX2036`), explicit exceptions, `!prof` cold fault branch weights, `Exception.StackTrace` across `async`/`await`, `using` (including `struct : IDisposable`), **`[MustDispose]` linear RAII (`CSXX2034`/`CSXX2035`)**, `await using`, `ref`, `in`, and `out` | DWARF/SEH zero-cost unwinding tables and exception filters |
 | I/O, OS & Web | Seekable & non-seekable streams, raw TCP/UDP/`AF_UNIX` `Sockets`, `NamedPipe*Stream`, streaming `Process.Start`, zero-copy `MemoryMappedFile`, `FileInfo`/symlinks/`UnixFileMode`/`FileStream.Lock`, Win32 `Registry`, **HTTP/HTTPS payloads up to `int.MaxValue` (~2 GiB), incoming chunked uploads, zero-buffering `HttpResponseStream` / `SendFileAsync`, and `ByteArrayContent`**, Multipart, SSE, RFC 6455 WebSockets, and routing | HTTP/2 and kernel completion APIs (`io_uring` / IOCP) |
 | Databases | SQLite WAL, pooled PostgreSQL, async `libpq` PostgreSQL commands and pool waits, transactions and positional parameters | Schema migrations and streaming row cursors |
@@ -224,4 +227,4 @@ The 0.37 public beta build delivers the Phase 1–4 systems evolution capabiliti
 | Platforms | Native builds, `OperatingSystem` & `RuntimeInformation`, and **14-target `--target` cross-compilation** across Linux/macOS/Windows (`x86_64`/`aarch64`), `wasm32`, `wasm32-wasip1`, iOS, Android, **bare-metal (`aarch64`/`x86_64`/`riscv64`) and UEFI (`x86_64-unknown-uefi`)** | Board-support startup examples |
 | Memory, FFI & COM | **[Four profiles](memory.md) (`Managed`, `Hybrid` `NativeBuffer<T>`/`NativeArena`, `Freestanding --no-gc`, and zero-`libc` `Kernel --bare-metal`)**, `[LinkerSection]`, `[PanicHandler]`, `NativeMemory.SetAllocator`, `Volatile`, C FFI 2.0, Native AOT Windows COM Interop (`[ComImport]` & `new IComInterface()`), and `csxx abi` | LLVM stack maps for `Managed` mode |
 | Editor | VS Code extension & standalone LSP with debounced live diagnostics, **Semantic Tokens, Inlay Hints, Quick-Fix Code Actions (`CSXX2034`, `CSXX2036`, missing `using`)**, completion, Go to Definition, Find References, Rename, and Signature Help | Call hierarchy and workspace symbol search |
-| Toolchain, LTO & fuzzing | Order-independent HIR body cache, **precompiled `.csxxlib` bitcode bundles (`<CsxxLibReference>`), `--lto=thin\|full`, `--pgo-generate`/`--pgo-use`, `--sanitize=address\|thread\|undefined`, and built-in coverage-guided `csxx fuzz` (`[FuzzTarget]`)** | Signed central `.csxxpkg` registry, publisher code signing, and [first-use trials](first-use-trials.md) |
+| Toolchain, LTO & fuzzing | Order-independent HIR body cache, [preview `.csxxlib` source and bitcode bundles](packages.md#preview-library-bundles-csxxlib), `--lto=thin\|full`, `--pgo-generate`/`--pgo-use`, `--sanitize=address\|thread\|undefined`, and built-in coverage-guided `csxx fuzz` (`[FuzzTarget]`) | Signed central `.csxxpkg` registry and source-free linking |

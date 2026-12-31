@@ -2140,6 +2140,16 @@ invalid:
     return NULL;
 }
 
+// Every finite nonzero Half/BFloat16, including its subnormals, is
+// normal in binary64. Avoid frexp/ldexp/log10 (unavailable in freestanding
+// Wasm) and work directly with the exponent of the exact widening.
+static int reduced_exponent(double value, int *power) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    *power = (bits << 12) == 0;
+    return (int)((bits >> 52) & 2047u) - 1023;
+}
+
 // The reduced value was already widened exactly by the caller. A decimal
 // rounds back into its interval between the two neighboring midpoints.
 // Powers of two have half the spacing on the low side, except at emin.
@@ -2148,13 +2158,15 @@ static int roundtrips_reduced(double value, double candidate, int kind) {
     if (value == 0.0) return 0;
     const int fraction = kind == 2 ? 10 : 7;
     const int emin = kind == 2 ? -14 : -126;
-    int exponent;
+    int power;
     const double magnitude = fabs(value);
-    const double mantissa = frexp(magnitude, &exponent);
-    --exponent;
-    const double ulp = ldexp(1.0, (exponent < emin ? emin : exponent) - fraction);
+    const int exponent = reduced_exponent(value, &power);
+    const int spacing = (exponent < emin ? emin : exponent) - fraction;
+    const uint64_t bits = (uint64_t)(spacing + 1023) << 52;
+    double ulp;
+    memcpy(&ulp, &bits, sizeof ulp);
     const double delta = fabs(candidate) - magnitude;
-    const double limit = mantissa == 0.5 && exponent > emin && delta < 0 ? ulp*0.25 : ulp*0.5;
+    const double limit = power && exponent > emin && delta < 0 ? ulp*0.25 : ulp*0.5;
     return fabs(delta) < limit || (fabs(delta) == limit && !((uint32_t)(magnitude/ulp) & 1u));
 }
 
@@ -2177,11 +2189,13 @@ void *csxx_from_double(double value, int32_t kind) {
             // At an exact power of two the lower interval can be too
             // small for the nearest decimal, but the next higher decimal
             // still fits the upper interval (e.g. 0.015625 -> 0.01563).
-            int exponent;
-            if (fabs(parsed) >= fabs(value) || frexp(value, &exponent) != copysign(0.5, value))
-                continue;
+            int power;
+            int exponent = reduced_exponent(value, &power);
+            if (fabs(parsed) >= fabs(value) || !power) continue;
             char step[32];
-            snprintf(step, sizeof step, "1e%d", (int)floor(log10(fabs(value))) - digits + 1);
+            // For an exact binary power, log10(|value|) = exponent * log10(2).
+            int decimal = (int)floor(exponent * 0.3010299956639812);
+            snprintf(step, sizeof step, "1e%d", decimal - digits + 1);
             double higher = parsed + copysign(strtod(step, NULL), value);
             length = snprintf(number, sizeof number, "%.*G", digits, higher);
             if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");

@@ -21,6 +21,38 @@ const void *csxx_ffi_current(void) {
     return csxx_ffi_active_frame;
 }
 
+// Fixed AOT thunks have separate claim bytes per Invoke signature. No JIT,
+// executable allocation or native reference into a moving root frame.
+const void *csxx_ffi_bind_delegate(Object *target, const void *const *table,
+                                   unsigned char *claims, int32_t count) {
+    for (DelegateSlot *s = delegate_slots; s; s = s->next)
+        if (s->target == target && s->table == table) return s->entry;
+    for (int32_t i = 0; i < count; ++i) {
+        if (__atomic_test_and_set(claims + i, __ATOMIC_ACQUIRE)) continue;
+        DelegateSlot *s = malloc(sizeof *s);
+        if (!s) FAIL("out of memory binding native delegate");
+        *s = (DelegateSlot){delegate_slots, target, table[i], table, claims + i};
+        delegate_slots = s;
+        return s->entry;
+    }
+    return NULL;
+}
+
+void *csxx_ffi_delegate_target(const void *entry) {
+    if (csxx_pending) return NULL;
+    for (DelegateSlot *s = delegate_slots; s; s = s->next)
+        if (s->entry == entry) return s->target;
+    return NULL;
+}
+
+// GPU host functions may run on a runtime-owned thread or survive the
+// caller in a graph. Reject a locally bound weak thunk at submission.
+int32_t csxx_ffi_local_delegate(const void *address) {
+    for (DelegateSlot *s = delegate_slots; s; s = s->next)
+        if (s->entry == address) return 1;
+    return 0;
+}
+
 typedef struct FfiLibEntry {
     struct FfiLibEntry *next;
     char *name;

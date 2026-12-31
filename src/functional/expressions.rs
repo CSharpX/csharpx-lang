@@ -1237,6 +1237,18 @@ impl Context<'_> {
                 e.kind = E::Call(format!("{}.{method}", stdlib::MARSHAL), args);
                 return Ok(Some(Type::Struct(stdlib::INT_PTR.into())));
             }
+            if method == "GetFunctionPointerForDelegate" {
+                for arg in &mut args {
+                    self.expr(arg, explicit.first())?;
+                }
+                let full = format!("{}.{method}", stdlib::MARSHAL);
+                e.kind = if explicit.is_empty() {
+                    E::Call(full, args)
+                } else {
+                    E::GenericCall(full, explicit, args)
+                };
+                return Ok(Some(Type::Struct(stdlib::INT_PTR.into())));
+            }
             if matches!(
                 method.as_str(),
                 "ReleaseComObject"

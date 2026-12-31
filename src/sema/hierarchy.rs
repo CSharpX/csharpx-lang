@@ -113,6 +113,9 @@ impl Contracts {
                 }
             }
             if c.interface {
+                if c.delegate {
+                    contracts.delegates.insert(c.name.clone());
+                }
                 contracts.implementors.insert(c.name.clone(), vec![]);
                 contracts.struct_implementors.insert(c.name.clone(), vec![]);
             } else if c.abstract_class {

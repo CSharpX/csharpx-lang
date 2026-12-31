@@ -70,6 +70,10 @@ declare i32 @csxx_process_run(ptr, ptr, ptr, ptr, ptr)
 declare ptr @csxx_ffi_enter(ptr) nounwind
 declare void @csxx_ffi_leave(ptr) nounwind
 declare ptr @csxx_ffi_current() nounwind
+declare ptr @csxx_ffi_bind_delegate(ptr, ptr, ptr, i32) nounwind
+declare ptr @csxx_ffi_delegate_target(ptr) nounwind
+declare i32 @csxx_ffi_local_delegate(ptr) nounwind
+declare void @csxx_keep_alive(ptr) nounwind
 declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
 declare void @csxx_capture_last_error() nounwind
 declare i32 @csxx_get_last_error() nounwind
@@ -1713,6 +1717,16 @@ impl Emitter {
                 );
                 self.value(format_args!("load {t}, ptr {src}, align 1"))
             }
+            IsLocalDelegatePointer => {
+                let ptr = self.ptr_cast(&args[0].ty,&Type::Pointer(Box::new(Type::Void)),values[0].clone());
+                let raw = self.value(format_args!("call i32 @csxx_ffi_local_delegate(ptr {ptr})"));
+                self.value(format_args!("icmp ne i32 {raw}, 0"))
+            }
+            KeepAlive => {
+                self.line(format_args!("call void @csxx_keep_alive(ptr {})",values[0]));
+                String::new()
+            }
+            DelegatePtr(invoke) => self.delegate_ptr(invoke,&values[0],&t),
             CallbackPtr(cb_id) => {
                 let sym = &self.ffi_exports[&cb_id].wrapper_symbol.clone();
                 if matches!(result, Type::Pointer(_)) {

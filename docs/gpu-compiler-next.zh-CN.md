@@ -535,7 +535,17 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
 
 `[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 已有静态 ABI。特别注意 .NET 10 允许编译 `Marshal.GetFunctionPointerForDelegate(action)`，但当具体委托类型是 `Action<nint>` 时在运行期抛出 `ArgumentException`。请用具体的 `delegate void HostFn(nint data)` 单独验收成功路径。参见 [Microsoft 文档](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.marshal.getfunctionpointerfordelegate?view=net-10.0)。
 
-在 `src/llvm/ffi.rs` 与运行时建立任务 ID 和存活表。外部线程只投递完成状态，闭包在所属托管线程取回。保证成功、提交失败、取消、关闭和回调异常每条路径只释放一次。需要强同步语义时必须验证回调完成前后继工作不会启动。
+**同步反向互操作已实现。** 原有 `delegate_callback` 探针保留泛型例子，另加 `native_delegate`。39 项探针在 NVIDIA 上均可编译，Ascend 950 上仅 `gpu_double` 按目标能力拒绝。探针只编译。`cargo test --test ffi2` 会构建 [C 调用方](../tests/ffi/delegate.c) 并真实执行捕获、实例方法、显式类型参数和混合宽度的传参与返回。
+
+1. [functional/expressions.rs](../src/functional/expressions.rs) 用显式的 TDelegate 作为方法组及 lambda 的目标类型。`Contracts::collect` 保留 `class.delegate` 标记。不能通过是否存在名叫 Invoke 的方法推断类型。语义绑定入口在 [sema/callbacks.rs](../src/sema/callbacks.rs)，复用接口派发函数 ID。空引用优先抛出 `ArgumentNullException`。目前只支持原生宽度整数、整数、枚举、浮点和指针，按值传参，允许 void 返回。bool、char、含引用或需特殊 ABI 的类型暂报 CSXX2011。
+2. [llvm/ffi/delegates.rs](../src/llvm/ffi/delegates.rs) 为每个 Invoke 生成 64 个静态入口，各自把自己的地址和原始参数交给一个 ABI 适配器。`f.locals[0]` 为托管接收者，不计入 C 参数。其余参数和返回值复用 `classify_type`、`lift_c_value`、`lower_arg_to_c`。`nint` 在托管侧是单字段结构，在 C 侧降为目标宽度的整数。`sema/incremental.rs` 必须重映射派发 ID。
+3. [llvm/gc.rs](../src/llvm/gc.rs) 在第一轮收集所有回调派发 ID，下一轮把分配、轮询、故障和异常信息传入 FFI 调用点。`csxx_ffi_enter` 保存调用方根帧，适配器取 `csxx_ffi_current`。未捕获异常经 `csxx_pending` 带回外层，原生侧先收到零值。不要把回调异常直接跨 C 栈展开。
+4. [runtime/ffi.c](../runtime/ffi.c) 以对象身份和表地址判重，每个槽位用独立原子标志。`runtime/csxx.c::prune_delegates` 在标记完成后、清除标记位和复用内存之前清理弱引用。`Job` 挂起时把弱表随堆保存，恢复时同时恢复。相同签名同时存活的不同委托超过 64 个会抛出 `InvalidOperationException`。在最后一次原生调用后写 `GC.KeepAlive(fn)`。调用方不得保留并使用已失效的地址。
+5. [Weak.csxx](../tests/ffi/Weak.csxx) 让原生线程尝试调用另一个堆的入口，验证不会访问对象，再做槽位耗尽、回收、二次填满、异常、任务挂起和恢复。当前只保证持有该堆的同步调用。外部线程无法取得目标时返回零值。
+
+**异步流回调用独立的静态 ABI。** [GpuHost](../examples/GpuHost/Program.csxx) 使用 `[UnmanagedCallersOnly] static void Finish(nint state)`，用 `Marshal.GetFunctionPointer` 获取地址。`cudaLaunchHostFunc` 分别直连 CUDA 和 `aclrtLaunchHostFunc`。载荷保持非托管，最后一次回放完成后再释放。提交前遇到当前堆的弱委托入口会返回 801，避免在驱动线程静默丢失调用。旧 `cudaStreamAddCallback` 还要求驱动执行状态，昇腾无等价签名时也返回 801。
+
+如果继续做异步捕获闭包，需先实现跨线程投递与完成确认。注册表用 `(heap_id,slot,generation)`，在提交前强引用回调和载荷。设备线程只投递令牌，所有者线程执行回调并写入成功或异常，再解除流阻塞。同步等待要能同时服务投递队列，否则会形成所有者等流、流等所有者的死锁。提交失败、取消、图销毁、正常返回和异常均需要原子终态转换，最后一个在途执行完成时只释放一次。
 
 ### 最低验收集
 

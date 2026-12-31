@@ -82,6 +82,12 @@ if (cudaDeviceSynchronize() != 900 || cudaStreamEndCapture(t, out graph) != 901)
     throw new Exception("Device sync");
 nint finish = Marshal.GetFunctionPointer(Other.Finish);
 nint legacy = Marshal.GetFunctionPointer(Other.Legacy);
+ManagedCallback local = item => { Marshal.WriteInt32(item,0,99); };
+nint localEntry = Marshal.GetFunctionPointerForDelegate(local);
+if (cudaLaunchHostFunc(t,localEntry,host) != cudaErrorNotSupported ||
+    cudaStreamAddCallback(t,localEntry,host,0U) != cudaErrorNotSupported)
+    throw new Exception("Heap-local delegates cannot be queued on driver threads");
+GC.KeepAlive(local);
 if (cudaLaunchHostFunc(s,finish,host) != cudaErrorInvalidResourceHandle ||
     cudaStreamAddCallback(t,legacy,host,1U) != cudaErrorInvalidValue ||
     cudaStreamAddCallback(t,IntPtr.Zero,host,0U) != cudaErrorInvalidValue)
@@ -109,6 +115,8 @@ Check(cudaFree(data));
 Check(cudaFreeHost(host));
 Check(cudaStreamDestroy(t));
 Console.WriteLine("Graph state passed");
+
+delegate void ManagedCallback(nint data);
 
 static class Other
 {

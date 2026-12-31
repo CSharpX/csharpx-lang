@@ -2,6 +2,7 @@
 use super::{Emitter, Expr, Function, Label, Program, Type, escape, ty};
 use crate::ast::{FfiAttr, Struct};
 use std::{collections::HashMap, fmt::Write};
+mod delegates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetArch {
@@ -1012,7 +1013,9 @@ impl Emitter {
                 fn_ptr
             }
         };
-        let saved_frame = if self.gc.is_active() && !self.ffi_exports.is_empty() {
+        let saved_frame = if self.gc.is_active()
+            && (!self.ffi_exports.is_empty() || !self.gc.delegates.is_empty())
+        {
             let frame = self.frame();
             Some(self.value(format_args!("call ptr @csxx_ffi_enter(ptr {frame})")))
         } else {
@@ -1047,13 +1050,15 @@ impl Emitter {
 
     pub(super) fn emit_ffi_exports(&mut self, program: &Program) {
         self.location = None;
-        let exports: Vec<(usize, FfiExport)> = self
+        let mut exports: Vec<(usize, FfiExport)> = self
             .ffi_exports
             .iter()
             .map(|(&id, e)| (id, e.clone()))
             .collect();
+        self.delegate_exports(program, &mut exports);
         for (id, export) in exports {
             let f = &program.functions[id];
+            let delegated = self.gc.delegates.contains(&id);
             let (ret_decl, param_decls) = export.sig.llvm_parts();
             let has_sret = matches!(export.sig.ret, AbiLowering::IndirectStruct { .. });
             let mut named_params = Vec::new();
@@ -1070,6 +1075,9 @@ impl Emitter {
             } else {
                 "internal "
             };
+            if delegated {
+                named_params.insert(0, "ptr %entry_fn".into());
+            }
             let wasm_export = if export.public_linkage && self.target_arch == TargetArch::Wasm32 {
                 format!(
                     " \"wasm-export-name\"=\"{}\"",
@@ -1097,8 +1105,26 @@ impl Emitter {
             self.start(Label("entry", 0));
             let entry_pos = self.code.len();
             let mut csxx_args = Vec::new();
+            if delegated {
+                let receiver = self.value("call ptr @csxx_ffi_delegate_target(ptr %entry_fn)");
+                let missing = self.value(format_args!("icmp eq ptr {receiver}, null"));
+                let unavailable = self.label("delegate.unavailable");
+                let ready = self.label("delegate.ready");
+                self.branch(&missing, unavailable, ready);
+                self.start(unavailable);
+                if f.ret == Type::Void {
+                    self.end("ret void");
+                } else {
+                    self.end(format_args!(
+                        "ret {} zeroinitializer",
+                        export.sig.call_ret_ty()
+                    ));
+                }
+                self.start(ready);
+                csxx_args.push(format!("ptr {receiver}"));
+            }
             for (i, param_abi) in export.sig.params.iter().enumerate() {
-                let param_ty = &f.locals[i];
+                let param_ty = &f.locals[i + usize::from(delegated)];
                 let lifted = self.lift_c_value(param_abi, format!("%c{i}"));
                 csxx_args.push(format!("{} {lifted}", ty(param_ty)));
             }

@@ -446,7 +446,9 @@ fn remap_expr_fns(expr: &mut Expr, map: &HashMap<usize, usize>) {
         }
         E::Builtin(b, args) => {
             match b {
-                crate::hir::Builtin::Spawn { id, .. } | crate::hir::Builtin::CallbackPtr(id) => {
+                crate::hir::Builtin::Spawn { id, .. }
+                | crate::hir::Builtin::CallbackPtr(id)
+                | crate::hir::Builtin::DelegatePtr(Some(id)) => {
                     if let Some(&new_id) = map.get(id) {
                         *id = new_id;
                     }

@@ -150,6 +150,7 @@ public static partial class Cuda
     public static int cudaLaunchHostFunc(nint stream, nint fn, nint userData)
     {
         if (fn == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (Marshal.IsLocalDelegatePointer(fn)) return cudaErrorNotSupported;
 #if CSXX_CPU
         int rc = cudaStreamGetFlags(stream, out uint flags);
         if (rc != cudaSuccess) return rc;
@@ -169,6 +170,7 @@ public static partial class Cuda
     public static int cudaStreamAddCallback(nint stream, nint callback, nint userData, uint flags)
     {
         if (callback == IntPtr.Zero || flags != 0U) return cudaErrorInvalidValue;
+        if (Marshal.IsLocalDelegatePointer(callback)) return cudaErrorNotSupported;
 #if CSXX_NVIDIA
         return AddCallback(stream, callback, userData, flags);
 #elif CSXX_CPU && CSXX_GPU_HOST

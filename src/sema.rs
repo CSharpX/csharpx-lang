@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 mod aggregates;
 mod discovery;
 pub(crate) use discovery::Discovery;
+mod callbacks;
 mod choices;
 mod collections;
 mod com;
@@ -2707,6 +2708,39 @@ impl<'a> Checker<'a> {
             && let Some(res) = self.marshal_com_helper(loc, marshal_method, type_args, args)?
         {
             return Ok(res);
+        }
+        if name == "System.GC.KeepAlive" {
+            ensure!(
+                args.len() == 1 && type_args.is_none(),
+                "{loc}: error CSXX2008: GC.KeepAlive expects one reference"
+            );
+            let value = self.expr(&args[0])?;
+            ensure!(
+                value.ty.reference() || value.ty == Null,
+                "{loc}: error CSXX2003: GC.KeepAlive requires a reference"
+            );
+            return Ok(Expr {
+                ty: Void,
+                kind: E::Builtin(crate::hir::Builtin::KeepAlive, vec![value]),
+            });
+        }
+        if name == "System.Runtime.InteropServices.Marshal.IsLocalDelegatePointer" {
+            ensure!(
+                args.len() == 1 && type_args.is_none(),
+                "{loc}: error CSXX2011: expected one native entry point"
+            );
+            let value = self.expr(&args[0])?;
+            ensure!(
+                matches!(&value.ty,Type::Struct(t) if t == crate::stdlib::INT_PTR),
+                "{loc}: error CSXX2011: expected an IntPtr"
+            );
+            return Ok(Expr {
+                ty: Bool,
+                kind: E::Builtin(crate::hir::Builtin::IsLocalDelegatePointer, vec![value]),
+            });
+        }
+        if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate" {
+            return self.delegate_pointer(loc, args, type_args);
         }
         if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointer" {
             ensure!(

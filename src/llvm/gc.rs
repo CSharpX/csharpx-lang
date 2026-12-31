@@ -3,7 +3,10 @@
 //! in an explicit frame to any method that can reach a poll. LLVM moves live
 //! frames into the coroutine allocation when a caller can suspend.
 use super::{Emitter, Expr, ExprKind, Function, Program, Stmt, Type, ty};
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Effects {
@@ -35,6 +38,7 @@ impl Effects {
 // Collect the direct call graph on the first effects pass. Async arguments
 // run in the caller, but a spawned body begins a new native stack.
 struct Calls<'a> {
+    delegates: Option<&'a mut BTreeSet<usize>>,
     effects: &'a [Effects],
     static_cctors: &'a [Option<usize>],
     com_calls: &'a [crate::hir::ComCallSpec],
@@ -180,6 +184,11 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             workers.push(*id);
         }
     }
+    if let Builtin(Op::DelegatePtr(Some(id)), _) = &e.kind
+        && let Some(set) = &mut calls.delegates
+    {
+        set.insert(*id);
+    }
     effects.transfers_bytes |= matches!(&e.kind, Builtin(Op::StreamTransfer, _));
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait | Op::ThrowValue, _));
@@ -231,6 +240,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 || matches!(op.as_str(), "/" | "%")
                 || (target.ty == Type::Decimal && matches!(op.as_str(), "+" | "-" | "*"))
         }
+        Builtin(Op::DelegatePtr(_), _) => true,
         Builtin(Op::ScalarText, args) => {
             args.len() == 2
                 || args
@@ -642,6 +652,7 @@ fn statement(s: &Stmt, calls: &mut Calls<'_>) -> Effects {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    pub(super) delegates: BTreeSet<usize>,
     pub(super) recover: bool,
     export_effects: Effects,
     effects: Vec<Effects>,
@@ -680,11 +691,14 @@ impl Collector {
         };
         let mut edges = vec![Vec::new(); count];
         let mut record = program.tasks;
+        let mut discover_callbacks = true;
         loop {
             let mut changed = false;
             let mut export_effects = Effects::default();
             for (i, function) in program.functions.iter().enumerate() {
-                if matches!(function.ffi, Some(crate::ast::FfiAttr::Export { .. })) {
+                if matches!(function.ffi, Some(crate::ast::FfiAttr::Export { .. }))
+                    || self.delegates.contains(&i)
+                {
                     export_effects = export_effects.combine(self.effects[i]);
                 }
             }
@@ -693,6 +707,7 @@ impl Collector {
                 let mut effects = statement(
                     &function.body,
                     &mut Calls {
+                        delegates: discover_callbacks.then_some(&mut self.delegates),
                         effects: &self.effects,
                         static_cctors: &self.static_cctors,
                         com_calls: &program.com_calls,
@@ -707,6 +722,7 @@ impl Collector {
                         effects.allocates = true;
                     }
                     effects.allocates |= export_effects.allocates;
+                    effects.polls |= export_effects.polls;
                     effects.throws |= export_effects.throws;
                     effects.faults |= export_effects.faults;
                 }
@@ -714,6 +730,8 @@ impl Collector {
                 self.effects[i] = effects;
             }
             record = false;
+            changed |= discover_callbacks && !self.delegates.is_empty();
+            discover_callbacks = false;
             if !changed {
                 break;
             }
@@ -964,6 +982,7 @@ impl Emitter {
 
     pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
         let mut calls = Calls {
+            delegates: None,
             effects: &self.gc.effects,
             static_cctors: &self.gc.static_cctors,
             com_calls: &self.com_calls,

@@ -406,3 +406,69 @@ class Program
         );
     }
 }
+
+fn callback_program(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = build_shared_c_library(dir.path(), "callbacks", include_str!("ffi/delegate.c"));
+    let code = source.replace(
+        "CALLBACK_LIBRARY",
+        &lib.to_str().unwrap().replace('\\', "\\\\"),
+    );
+    fs::write(dir.path().join("Program.csxx"), code).unwrap();
+    for profile in [None, Some("--release")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Program.csxx"])
+            .args(profile)
+            .env("CSXX_GC_STRESS", "1")
+            .env("CSXX_WORKERS", "2")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{profile:?} {result:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn delegate_pointers_use_native_scalar_abi_and_reentrant_gc_frames() {
+    callback_program(
+        include_str!("ffi/Delegate.csxx"),
+        "54\n48\n51\n403\nTrue\n51\n123\n2\n21\n20\n",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delegate_handles_expire_before_gc_reuse_and_follow_suspended_tasks() {
+    callback_program(include_str!("ffi/Weak.csxx"), "Delegate lifetime passed\n");
+}
+
+#[test]
+fn reject_nonblittable_delegates_and_ordinary_interfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    for input in [
+        "D d = x=>x; var p=Marshal.GetFunctionPointerForDelegate(d); delegate string D(string x);",
+        "D d = null; var p=Marshal.GetFunctionPointerForDelegate(d); interface D { void Invoke(int i); }",
+        "D d = null; var p=Marshal.GetFunctionPointerForDelegate(d); delegate bool D(bool b);",
+        "D d = x=>x; var p=Marshal.GetFunctionPointerForDelegate<F>(d); delegate int D(int i); delegate int F(int i);",
+    ] {
+        fs::write(
+            dir.path().join("Bad.csxx"),
+            format!("using System; using System.Runtime.InteropServices; {input}"),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{input}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("CSXX2011"),
+            "{input}: {result:?}"
+        );
+    }
+}

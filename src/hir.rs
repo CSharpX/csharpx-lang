@@ -511,6 +511,11 @@ pub enum Builtin {
     InlineArraySpan { count: u32 },
     InlineArrayIndex { count: u32 },
     Simd(SimdIntrinsic),
+    // The closed delegate's Invoke dispatcher. Generic delegate types reach
+    // the same call site, but .NET rejects them at run time.
+    DelegatePtr(Option<usize>),
+    KeepAlive,
+    IsLocalDelegatePointer,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

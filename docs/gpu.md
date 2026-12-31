@@ -821,6 +821,11 @@ alive until the final stream use, including all replays of captured work.
   A runtime worker may execute the function. Use only unmanaged data,
   avoid allocations and exceptions, and keep the callback independent
   of device APIs. An explicit stream wait is the host completion boundary.
+- The separate `Marshal.GetFunctionPointerForDelegate` path supports
+  synchronous reverse interop on the current managed heap. Queuing one of
+  these weak pointers as a host function is unsupported. The binding checks
+  `Marshal.IsLocalDelegatePointer` at submission. See
+  [delegate lifetime and tests](gpu-compiler-next.zh-CN.md#p17-流回调与委托).
 - CPU finishes the function inline or records the function address and
   the payload address as a graph node. Capturing never invokes the function.
   The ordering test checks that 4 becomes `(4+7)*3+7`. The replay test

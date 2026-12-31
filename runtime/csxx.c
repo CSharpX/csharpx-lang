@@ -188,6 +188,39 @@ typedef struct ThreadSlot {
 } ThreadSlot;
 static _Thread_local ThreadSlot *thread_slots;
 
+// A native pointer is not a GC root. The delegate may only be dereferenced
+// while its owning logical heap is active. A callback on a foreign thread
+// must never resolve to a different live object using the same slot.
+#ifdef CSXX_FFI
+typedef struct DelegateSlot {
+    struct DelegateSlot *next;
+    Object *target;
+    const void *entry;
+    const void *table;
+    unsigned char *claim;
+} DelegateSlot;
+static _Thread_local DelegateSlot *delegate_slots;
+
+static void prune_delegates(int all) {
+    DelegateSlot **link = &delegate_slots;
+    while (*link) {
+        DelegateSlot *slot = *link;
+        if (all || !slot->target->marked) {
+            *link = slot->next;
+            __atomic_clear(slot->claim, __ATOMIC_RELEASE);
+            free(slot);
+        } else {
+            link = &slot->next;
+        }
+    }
+}
+#endif
+
+void csxx_keep_alive(const void *reference) {
+    const void *volatile live = reference;
+    (void)live;
+}
+
 // This is an address computation in the IR. It must not run a GC safepoint.
 void *csxx_gc_thread_slot(const void *key, int64_t size, const int64_t *layout) {
     for (ThreadSlot *slot = thread_slots; slot; slot = slot->next) {
@@ -204,6 +237,9 @@ void *csxx_gc_thread_slot(const void *key, int64_t size, const int64_t *layout) 
 }
 
 static void clear_thread_slots(void) {
+#ifdef CSXX_FFI
+    prune_delegates(1);
+#endif
     while (thread_slots) {
         ThreadSlot *slot = thread_slots;
         thread_slots = slot->next;
@@ -1081,6 +1117,10 @@ static Object *collect_heap(const Frame *frame) {
             mark_fields(row, array->layout);
         }
     }
+#ifdef CSXX_FFI
+    // Clear weak native entry points before any object is freed or recycled.
+    if (delegate_slots) prune_delegates(0);
+#endif
     Object **link = &heap;
     while (*link) {
         Object *object = *link;

@@ -5,6 +5,7 @@ use crate::stdlib;
 
 #[derive(Default)]
 pub(super) struct Contracts {
+    pub(super) delegates: HashSet<String>,
     pub(super) records: HashSet<String>,
     // A variant interface reuses the source implementation for the same
     // declaration slot. Do not add these edges to the nominal inference graph.

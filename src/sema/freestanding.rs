@@ -268,6 +268,9 @@ fn is_allowed_freestanding_builtin(
         | MarshalUtf8ToStr
         | MarshalUtf16ToStr { .. }
         | ParseSlice => Some("runtime heap string allocation or formatting"),
+        DelegatePtr(_) | KeepAlive | IsLocalDelegatePointer => {
+            Some("managed delegate callbacks or object lifetime")
+        }
         Spawn { .. }
         | Await
         | Wait

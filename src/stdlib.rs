@@ -385,6 +385,7 @@ pub fn types() -> HashSet<String> {
         PROCESS,
         PROCESS_START_INFO,
         PROCESS_RESULT,
+        "System.GC",
         INT_PTR,
         UINT_PTR,
         MARSHAL,

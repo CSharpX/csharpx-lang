@@ -318,6 +318,9 @@ struct Job {
     // result graph after the worker's final collection.
     Object *objects, *tail;
     ThreadSlot *thread_slots;
+#ifdef CSXX_FFI
+    DelegateSlot *delegate_slots;
+#endif
     size_t bytes;
     uint64_t result;
     void *error;
@@ -544,6 +547,10 @@ static void restore_heap(Job *job) {
     heap = job->objects;
     thread_slots = job->thread_slots;
     job->thread_slots = NULL;
+#ifdef CSXX_FFI
+    delegate_slots = job->delegate_slots;
+    job->delegate_slots = NULL;
+#endif
     bytes = job->bytes;
     peak = job->peak;
     collections = job->collections;
@@ -567,6 +574,10 @@ static void detach_heap(Job *job) {
     job->objects = heap;
     job->thread_slots = thread_slots;
     thread_slots = NULL;
+#ifdef CSXX_FFI
+    job->delegate_slots = delegate_slots;
+    delegate_slots = NULL;
+#endif
     job->bytes = bytes;
     job->peak = peak;
     job->collections = collections;

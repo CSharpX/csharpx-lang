@@ -29,6 +29,11 @@ CASES = {
     "using_alias": (
         "using T = torch.Tensor; T x = new T(); static class torch { public class Tensor {} }"
     ),
+    "native_delegate": (
+        "using System; using System.Runtime.InteropServices; "
+        "HostFn done = Done; nint ptr = Marshal.GetFunctionPointerForDelegate(done); GC.KeepAlive(done); "
+        "static void Done(nint p) {} delegate void HostFn(nint p);"
+    ),
     "delegate_callback": (
         "using System; using System.Runtime.InteropServices; "
         "Action<nint> done = Done; nint ptr = Marshal.GetFunctionPointerForDelegate(done); "

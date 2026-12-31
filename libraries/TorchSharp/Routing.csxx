@@ -1,0 +1,109 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static (Tensor weights, Tensor indices) topk_softmax(Tensor logits, int k)
+                => Tensor.SelectExperts(logits, null, k);
+
+            // Gate layout follows the tile-rs example, [hidden, experts].
+            // Use layer.weight.t() when the gate is a torch.nn.Linear.
+            public static (Tensor weights, Tensor indices) moe_routing(Tensor input, Tensor gate, int k)
+            {
+                if (gate is null || gate.dim() != 2 || input.dim() < 1 || input.size(-1) != gate.size(0) ||
+                    input.dtype != gate.dtype)
+                    throw new ArgumentException("Expected [..., hidden] and [hidden, experts] with the same dtype.");
+                return Tensor.SelectExperts(input, gate, k);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal static (Tensor weights, Tensor indices) SelectExperts(Tensor input, Tensor gate, int k)
+        {
+            if (input.dim() < 1 || !input.is_floating_point())
+                throw new ArgumentException("Expected floating point activations with at least one axis.");
+            int placement = ResolvePlacement(input, gate);
+            int experts = gate is null ? (int)input.size(-1) : (int)gate.size(1);
+            if (k < 1 || k > experts) throw new ArgumentOutOfRangeException("k");
+            if (input.dtype != float32 && input.dtype != float64)
+            {
+                input = input.to_type(float32);
+                if (gate is not null) gate = gate.to_type(float32);
+            }
+
+            if (gate is not null)
+            {
+#if CSXX_GPU_HOST
+                // Project directly into the selection window only for small
+                // inference gates. Training keeps the differentiable matmul.
+                if (k <= 8 && placement >= 0 && input.dtype == float32 && input.count != 0 &&
+                    gate.size(0) <= 256 && experts <= 256 &&
+                    (!GradMode.Enabled || (!input.tracking && !gate.tracking)))
+                    return input.Route(gate, experts, k, placement);
+#endif
+                return SelectExperts(input.matmul(gate), null, k);
+            }
+#if CSXX_GPU_HOST
+            if (k <= 8 && placement >= 0 && input.dtype == float32 && input.count != 0)
+                return input.Route(null, experts, k, placement);
+#endif
+            var selected = input.topk(k);
+            return (selected.values.softmax(-1), selected.indexes);
+        }
+
+#if CSXX_GPU_HOST
+        private (Tensor weights, Tensor indices) Route(Tensor gate, int experts, int k, int placement)
+        {
+            int inner = (int)size(-1);
+            int rows = count / inner;
+            Tensor matrix = reshape(rows, inner);
+            long[] dims = shape;
+            dims[dims.Length - 1] = k;
+            long[] flat = new long[] { rows, k };
+            Tensor y = new Tensor(flat, float32);
+            Tensor indices = new Tensor(flat, int64);
+            y.version.Placement = placement;
+            indices.version.Placement = placement;
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x = DisposeScope.Input(matrix, 0);
+                nint w = gate is null ? IntPtr.Zero : DisposeScope.Input(gate, 1);
+                nint weights = DisposeScope.Output((ulong)y.nbytes, out long ownerY);
+                nint ids = DisposeScope.Output((ulong)indices.nbytes, out long ownerI);
+                int offset = 0;
+                while (offset < rows)
+                {
+                    int blocks = Math.Min(65535, rows - offset);
+                    Cuda.Check(Kernels.Route(blocks, 32, x, w, weights, ids, gate is null ? 0 : inner,
+                                             experts, k, offset, DisposeScope.BeginDispatch()));
+                    offset += blocks;
+                }
+                y.AttachDevice(weights, ownerY);
+                indices.AttachDevice(ids, ownerI);
+                indices.version.IndexLimit = experts;
+                if (own)
+                {
+                    y.DetachFromDisposeScope();
+                    indices.DetachFromDisposeScope();
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+            if (gate is null)
+            {
+                y = Track(y, Op.Route, matrix);
+                y.SaveAuxiliary(indices);
+            }
+            return (y.reshape(dims), indices.reshape(dims));
+        }
+#endif
+    }
+}

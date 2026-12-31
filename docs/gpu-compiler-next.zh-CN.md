@@ -240,6 +240,26 @@ Match {
    NaN、无穷、零符号、尾块和散射梯度。`verify_torchsharp.py --group ranking`
    对照 PyTorch，另测 32/33 的切换、转置、Int64 大整数和空张量。
 
+### MoE 门控的融合条件
+
+[tile-rs 公开指南](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 里
+`topk_tile` 用 32×256 的分数取前 8 项，`moe_routing_tile` 先把 32×64 投影到 32 个专家。
+[TorchRouting](../examples/TorchRouting/Program.csxx) 按两组尺寸各提交一次，断言取回结果前
+没有 D2H。这里沿用 TorchSharp 的 Int64 索引，不能把设备端的 int32 列号直接当作长整数数组。
+
+- `Routing.csxx::SelectExperts` 先确定精度和放置。`Kernels.Route` 将每个 token 交给一个
+  warp。相邻 lane 按连续地址读取同一隐藏通道的不同专家权重。共用 `Earlier/InsertTop`，
+  所有候选分数减去首位最大值后再取指数。32 个 lane 均执行 shuffle，无效 lane 对分母贡献零。
+  A2/A3 单 lane 复用 8 对局部值和索引，同一行不需要跨核等待。
+- 如果要做自动融合，在张量图上识别 `matmul(x,w) → topk(dim=-1,largest=true) → softmax(dim=-1)`。
+  需要证明 logits 和未归一化的 top-k 值没有其他用户，索引仍是一个独立输出。
+  检查两次读取之间没有写入相同 storage 的视图。跟踪求导时保留 matmul，
+  记录归一化后的 p 与索引版本，按 `p*(g-sum(g*p))` 散射。
+- 目前使用显式函数以保留这些条件。可对比 `examples/TorchRouting` 的两次提交与
+  常规 eager 的五次提交。前者在第一组省下 32×8 个 FP32 中间值，第二组还省下 32×32
+  个 logits 和 32×8 个候选。实际 HBM 流量需用硬件分析器验证。
+  试验门控形状时既要检查索引，也要检查权重。接近相等的分数可能因 FP32 累加次序换位。
+
 ## P0.5 捕获推理工作负载时要区分三种生命周期
 
 [GpuGraph](../examples/GpuGraph/Program.csxx) 已验证跨流重放的 CSharpX 调用方式。

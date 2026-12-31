@@ -281,6 +281,27 @@ static unsafe class Kernels
         return i < j;
     }
 
+    private static int InsertTop(float* values, int* ids, int used, int capacity,
+                                 float v, int index, bool descending)
+    {
+        int pos = used;
+        if (used == capacity)
+        {
+            pos--;
+            if (!Earlier(v, index, values[pos], ids[pos], descending)) return used;
+        }
+        else used++;
+        while (pos > 0 && Earlier(v, index, values[pos - 1], ids[pos - 1], descending))
+        {
+            values[pos] = values[pos - 1];
+            ids[pos] = ids[pos - 1];
+            pos--;
+        }
+        values[pos] = v;
+        ids[pos] = index;
+        return used;
+    }
+
     // A warp retains eight candidates per lane. Emit up to eight winners
     // before scanning the row again, excluding the previous prefix by its
     // last (value, column) pair. AIV runs the same selection on one lane.
@@ -310,21 +331,7 @@ static unsafe class Kernels
                 int index = (int)j;
                 float v = x[start + index];
                 if (last >= 0 && !Earlier(threshold, last, v, index, descending)) continue;
-                int pos = used;
-                if (used == capacity)
-                {
-                    pos--;
-                    if (!Earlier(v, index, localValues[pos], localIds[pos], descending)) continue;
-                }
-                else used++;
-                while (pos > 0 && Earlier(v, index, localValues[pos - 1], localIds[pos - 1], descending))
-                {
-                    localValues[pos] = localValues[pos - 1];
-                    localIds[pos] = localIds[pos - 1];
-                    pos--;
-                }
-                localValues[pos] = v;
-                localIds[pos] = index;
+                used = InsertTop(localValues, localIds, used, capacity, v, index, descending);
             }
             int cursor = 0;
             for (int j = 0; j < capacity; j++)
@@ -354,6 +361,78 @@ static unsafe class Kernels
                 }
             }
         }
+    }
+
+    // With depth zero the input is already [rows,experts]. Otherwise score
+    // each expert directly from [rows,depth] x [depth,experts] and keep
+    // logits private. Only the normalized k weights and column IDs reach GM.
+    public static void Route(float* input, float* gate, float* weights, long* indices,
+                             int depth, int experts, int k, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        float* kept = stackalloc float[8];
+        int* ids = stackalloc int[8];
+        int used = 0;
+        for (long j = lane; j < experts; j += step)
+        {
+            int expert = (int)j;
+            float v = 0.0f;
+            if (depth == 0) v = input[row * experts + expert];
+            else
+                for (int d = 0; d < depth; d++)
+                    v += input[row * depth + d] * gate[d * experts + expert];
+            used = InsertTop(kept, ids, used, k, v, expert, true);
+        }
+        int start = row * k;
+        float sum = 0.0f;
+#if CSXX_SIMT
+        float picked = 0.0f;
+        float peak = 0.0f;
+        int cursor = 0;
+        for (int j = 0; j < k; j++)
+        {
+            int best = cursor < used ? ids[cursor] : -1;
+            float v = cursor < used ? kept[cursor] : 0.0f;
+            for (int delta = 16; delta > 0; delta /= 2)
+            {
+                int other = __shfl_xor_sync(0xffffffffu, best, delta);
+                float value = __shfl_xor_sync(0xffffffffu, v, delta);
+                if (Earlier(value, other, v, best, true))
+                {
+                    v = value;
+                    best = other;
+                }
+            }
+            if (cursor < used && ids[cursor] == best) cursor++;
+            if (j == 0) peak = v;
+            if (lane == j)
+            {
+                picked = v;
+                indices[start + j] = best;
+            }
+        }
+        float numerator = lane < k ? expf(picked - peak) : 0.0f;
+        sum = numerator;
+        for (int delta = 16; delta > 0; delta /= 2)
+            sum += __shfl_xor_sync(0xffffffffu, sum, delta);
+        if (lane < k) weights[start + lane] = numerator / sum;
+#else
+        float peak = kept[0];
+        for (int j = 0; j < k; j++)
+        {
+            kept[j] = expf(kept[j] - peak);
+            sum += kept[j];
+            indices[start + j] = ids[j];
+        }
+        for (int j = 0; j < k; j++) weights[start + j] = kept[j] / sum;
+#endif
     }
 
     // Merge adjacent sorted runs of column IDs. Each thread binary searches

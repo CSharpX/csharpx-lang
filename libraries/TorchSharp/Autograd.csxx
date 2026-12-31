@@ -223,6 +223,11 @@ public static partial class torch
             if (op == Op.Take || op == Op.Embedding)
                 return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
             if (op == Op.Quantile) return QuantileGradient(g, x, y, node.Axis == 1, right);
+            if (op == Op.Route)
+            {
+                Tensor logits = z.mul(g.sub(g.mul(z).sum(1, true)));
+                return RankGradient(logits, x, node.Auxiliary);
+            }
             if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
             if (op == Op.Scatter) return ScatterGradient(node, g, x);
             if (op == Op.Ignored) return torch.zeros_like(x);

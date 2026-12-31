@@ -1085,6 +1085,40 @@ def order_statistics(s):
     s.check("median-empty", "zeros(0).median()", torch.empty(0).median())
 
 
+def expert_routing(s):
+    x = s.tensor("rtX", torch.linspace(-1.0, 1.5, 24).reshape(2, 3, 4))
+    w = s.tensor("rtW", torch.sin(torch.arange(4 * 35).reshape(4, 35) * .03125))
+    pair = torch.topk(x @ w, 5)
+    y = pair.values.softmax(-1)
+    s.line("var rtTrain = nn.functional.moe_routing(rtX, rtW, 5);")
+    s.check("route-train", "rtTrain.weights", y)
+    s.check("route-train-index", "rtTrain.indices", pair.indices)
+    y.square().sum().backward()
+    s.line("rtTrain.weights.square().sum().backward();")
+    s.check("route-grad-x", "rtX.grad", x.grad)
+    s.check("route-grad-gate", "rtW.grad", w.grad)
+    s.line("var rtEval = nn.functional.moe_routing(rtX.detach(), rtW.detach(), 5);")
+    s.check("route-eval", "rtEval.weights", y)
+    s.check("route-eval-index", "rtEval.indices", pair.indices)
+    z = s.tensor("rtScores", (((torch.arange(257) * 101) % 257) / 64.0 + 1400).reshape(1, 257))
+    for k in (1, 2, 7, 8, 9):
+        values, indices = z.topk(k)
+        weights = values.softmax(-1)
+        s.line(f"var rt{k} = nn.functional.topk_softmax(rtScores, {k});")
+        s.check(f"route-softmax{k}", f"rt{k}.weights", weights)
+        s.check(f"route-softmax-index{k}", f"rt{k}.indices", indices)
+    z.topk(7).values.softmax(-1).square().sum().backward()
+    s.line("rt7.weights.square().sum().backward();")
+    s.check("route-logit-grad", "rtScores.grad", z.grad)
+    low = s.tensor("rtReduced", [[2.1, -1.0, 3.75, 4., 8.]], True, torch.bfloat16)
+    low_weights = low.float().topk(3).values.softmax(-1)
+    s.line("var rtLow = nn.functional.topk_softmax(rtReduced, 3);")
+    s.check("route-low-weights", "rtLow.weights", low_weights)
+    low_weights.square().sum().backward()
+    s.line("rtLow.weights.square().sum().backward();")
+    s.check("route-low-grad", "rtReduced.grad", low.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1116,6 +1150,7 @@ GROUPS = (
     silu_projections,
     ranking,
     order_statistics,
+    expert_routing,
 )
 
 

@@ -12,8 +12,12 @@
 enum class mem_dsb_t { DSB_DDR };
 namespace AscendC {
 enum class TPosition { VECCALC };
-template<TPosition> struct TBuf;
+template<TPosition> struct TBuf {};
+struct TPipe {
+    template<class T> void InitBuffer(T&, int bytes) { assert(bytes == 64); }
+};
 }
+#define csxx_aiv_expf(x, lane) std::exp(x)
 void asc_init() {}
 void asc_dcci_entire_out() {}
 void asc_sync_data_barrier(mem_dsb_t) {}
@@ -39,7 +43,33 @@ static void check(const std::vector<int>& reference, int width, int n) {
     assert(delta[width] == -2);
 }
 
+static void routing(int depth, int experts) {
+    constexpr int rows = 32;
+    for (int i = 0; i < rows * depth; ++i) input[i] = 0;
+    for (int i = 0; i < rows; ++i) {
+        if (depth) input[i * depth + i] = 1;
+        for (int j = 0; j < experts; ++j) {
+            float v = 1000.f + ((j + i * 3) % experts) * 0.125f;
+            if (depth) grad[i * experts + j] = v;
+            else input[i * experts + j] = v;
+        }
+    }
+    for (int k : {1, 3, 8}) {
+        serial_Route(input, grad, output, ids, depth, experts, k, 0, rows,1,1,32,1,1);
+        double denom = 0;
+        for (int j = 0; j < k; ++j) denom += std::exp(-j * 0.125);
+        for (int i = 0; i < rows; ++i)
+            for (int j = 0; j < k; ++j) {
+                int column = (experts * 5 - 1 - j - i * 3) % experts;
+                assert(ids[i*k+j] == column);
+                assert(std::abs(output[i*k+j] - std::exp(-j * 0.125)/denom) < 1e-6);
+            }
+    }
+}
+
 int main() {
+    routing(0, 256);
+    routing(64, 32);
     for (int width : {1, 3, 8, 9, 31, 32, 33, 63, 257, 1537, Capacity}) {
         for (int i = 0; i < width; ++i) {
             float x = float((i * 23) % 47 - 23);

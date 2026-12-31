@@ -35,6 +35,14 @@ fn run(program: &str, release: bool) -> String {
 }
 
 #[test]
+fn torchsharp_fused_expert_routing() {
+    assert_eq!(
+        run(include_str!("../examples/TorchRouting/Program.csxx"), true),
+        "MoE routing passed, 32 rows, 32 and 256 experts, top 8\n"
+    );
+}
+
+#[test]
 fn four_step_transformer_with_rotary_gqa_and_gated_mlp() {
     assert_eq!(
         run(

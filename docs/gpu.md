@@ -131,6 +131,16 @@ detaching it first.
   selected values and Int64 indices. Only the selected positions receive
   the gradient. Int64 and Float64 comparisons preserve precision on the host.
   See [ranking and backward tests](../tests/gpu/TorchRanking.csxx).
+- [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
+  dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  `nn.functional.topk_softmax(logits, k)` and
+  `nn.functional.moe_routing(input, gate, k)` are CSharpX additions.
+  The gate is `[hidden, experts]`. Both functions return `(weights, indices)`.
+  Half and BFloat16 inputs use Float32 routing. For `1 <= k <= 8`,
+  the device path normalizes the selected scores without writing a
+  separate top-k values tensor. Small inference gates with both dimensions
+  at most 256 fuse projection into the same kernel. Training keeps the
+  matmul in the graph and scatters the softmax derivative to selected logits.
 - [Median and mode](../libraries/TorchSharp/OrderStatistics.csxx) use the
   stable rank order. A global median splits its derivative across ties.
   `median(dim)`, `nanmedian(dim)` and `mode(dim)` return values and indices.

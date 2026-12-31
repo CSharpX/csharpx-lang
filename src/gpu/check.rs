@@ -8,6 +8,7 @@ use std::{collections::HashSet, fmt::Write, path::Path};
 
 pub(super) struct Module {
     pub program: hir::Program,
+    pub records: super::records::Records,
     // Indexed by bound function ID, so C++ never has to resolve overloads.
     pub symbols: Vec<String>,
     pub generic: super::specialize::Entries,
@@ -236,9 +237,10 @@ fn parameter(ty: &Type) -> bool {
     }
 }
 
-fn signature(m: &Method) -> Result<()> {
+fn signature(m: &Method, records: &HashSet<String>) -> Result<()> {
     let supported = |ty: &Type| {
         parameter(ty)
+            || matches!(ty, Type::Struct(p) if records.contains(p) || records.contains(&format!("Kernels.{p}")))
             || matches!(
                 if let Type::Pointer(inner) = ty { &**inner } else { ty },
                 Type::Struct(p) if m.type_params.contains(p)
@@ -281,7 +283,7 @@ fn signature(m: &Method) -> Result<()> {
     Ok(())
 }
 
-fn declarations(class: &Class) -> Result<HashSet<String>> {
+fn declarations(class: &Class, records: &HashSet<String>) -> Result<HashSet<String>> {
     ensure!(
         class.name == "Kernels"
             && class.static_class
@@ -294,7 +296,7 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
     );
     let mut entries = HashSet::new();
     for m in &class.methods {
-        signature(m)?;
+        signature(m, records)?;
         if m.access == Access::Public {
             entries.insert(m.name.clone());
         }
@@ -401,10 +403,9 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         files.len() == 1
             && files[0].namespace.is_empty()
             && files[0].top_level.is_empty()
-            && files[0].structs.is_empty()
             && files[0].enums.is_empty()
             && files[0].classes.len() == 1,
-        "{}: expected a single static class Kernels in the global namespace",
+        "{}: expected a single static class Kernels in the global namespace and optional plain GPU value structs",
         path.display()
     );
     let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
@@ -412,7 +413,8 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     let builtins = classes.remove(0);
     let intrinsics = builtins.methods;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
-    let entries = declarations(&files[0].classes[0])?;
+    let record_names = super::records::names(&files[0].structs)?;
+    let entries = declarations(&files[0].classes[0], &record_names)?;
     if simt {
         files[0].classes[0].fields.extend(builtins.fields);
     }
@@ -427,6 +429,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     );
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
+    let records = super::records::Records::bind(&mut program, &record_names)?;
     let summary = check_calls(&mut program, &entries)?;
     let tiles = super::tile::collect(&mut program, &entries)?;
     let mut used = HashSet::new();
@@ -452,6 +455,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     }
     Ok(Module {
         program,
+        records,
         symbols,
         generic,
         entries,

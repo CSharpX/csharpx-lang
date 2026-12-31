@@ -98,16 +98,39 @@ public static void Read(float* data, View2D view, float* dst) {
 }
 ```
 
-1. `src/parser/declarations.rs::type_decl_ex` 与 `src/gpu/check.rs::check` 接受独立声明，
-   保留主机和设备的同一来源。优先支持顺序布局、非空、无引用、无递归的纯数值字段。
-   `src/native_abi.rs::is_unmanaged_value` 是起点，另检布局、大小、对齐、位宽和嵌套。
-2. 在启动器按字段展开或显式复制到对齐的局部结构，生成 `sizeof`、`alignof` 和
-   `offsetof` 断言。主机 `nint` 不携带 GM、UB、shared、private 的地址空间。
-   第一阶段拒绝含指针的结构。下一步在 HIR 为每个指针值附加空间，跨分支合并时拒绝不相容的空间，
-   通过设备 helper 调用传播。当前 AIV 包装器的 C++ 模板推导仅保护部分调用。
-3. 预期 `View2D` 大小 16、对齐 8、偏移 0/8/12。使用 `long offset = 0x100000001L`
-   在桩函数核验参数，另以合法小偏移在设备读写。负例覆盖隐式填充、引用字段、空结构、
-   特殊 Pack、跨空间指针、越界和错位。设备端不能对超大偏移做真实越界读。
+**按值路径已实现。** `src/parser/aggregates.rs::struct_decl` 在解析构造函数后添加外层类名，
+`src/namespaces.rs::resolve_file` 给字段查找设置 enclosing，支持兄弟结构相互引用。
+`src/gpu/records.rs` 处理 `Kernels.csxx` 里的独立声明和 `Kernels` 的公开嵌套声明。
+
+1. `names` 仅接受公开可写字段、无 Pack/显式偏移、非空、非泛型的顺序布局。
+   `Records::bind` 在语义绑定后检查所有叶子，先完成子类型再调用
+   `llvm/ffi.rs::compute_struct_layout`。当前只允许数值标量、bool 和已验证的嵌套值。
+   生成 `sizeof`、`alignof`、`offsetof` 静态断言。每个结构及使用结构的入口展开后上限 256 项。
+2. `Records::entry` 产出同一组 `Parameter{ty,name,value}` 供外部 ABI、主机绑定、
+   SIMT 入口和 AIV 串行循环复用。`region.view.offset` 展开为 `long v1_0_0`。
+   值在每个逻辑线程私有地重建。`uniform.rs` 将线程相关的嵌套写入回溯到根局部，
+   保守视为整个结构随 lane 变化。`emit/body.rs` 初始化时严格按源码顺序求值。
+3. `gpu plan examples/GpuDescriptors --backend ascend-a2` 输出 `value_layouts`。
+   `View2D` 大小 16、对齐 8、偏移 0/8/12，`Kernels.Region` 大小 40、9 个叶子，
+   `Half scale` 位于 24，`long tag` 位于 32。`tag=4294967297L` 只做比较，
+   实际 offset 取 2。`tests/gpu/descriptor_model.cpp` 运行生成的两种昇腾函数体，
+   验证截断、禁用、非单位步长和两侧保护值。AIV 的 GM 指针使用 Clang address_space(1)。
+
+**下一步开发指针空间。** 先在 `src/gpu/check.rs` 增加只在设备阶段使用的旁表，
+以 `(FunctionId,LocalSlot)` 记录 `Unknown / Global / Shared / Private / Conflict`，
+避免改动主机 `Type::Pointer` 的序列化格式。入口指针为 Global，`StackBytes` 为
+Private，`SharedFloat` 等为 Shared。指针加减继承左值空间，`Choice` 相同空间合并，
+Unknown 与已知取已知，两个已知但不同的空间为 Conflict。
+
+1. 由 `check_calls` 提供无递归调用图，传递实际的指针空间元组给 helper，按
+   `(callee, spaces[])` 记忆返回值空间。同一 helper 从 GM 和私有栈分别调用应分别特化，
+   避免把两个独立调用误判为同一变量冲突。循环依赖用单调工作队列迭代到不动点。
+2. 在发射前拒绝私有地址返回到外层栈、跨空间条件表达式、UB/shared 地址逃逸到 GM、
+   指针变整数再恢复导致来源未知。边界诊断带冲突两端的声明位置。跨辅助函数返回调用方
+   传入的 Private 指针可以保留调用方的生命周期，不能返回被调方自己的 stackalloc。
+3. 在上述证明稳定前仍禁止传含指针结构。下一阶段可把 GM 指针字段拆成独立 nint，
+   仅在入口处恢复全局地址。新增正反例参照 `tests/gpu/aiv_scratch.cpp`。
+   主机给出的 offset、stride 和真实分配容量仍需调用方检查。
 
 ## P0.4 重点参考 tile-rs 的解码过程
 

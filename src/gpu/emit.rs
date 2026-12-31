@@ -2,7 +2,7 @@
 //! suffix are compiler-owned, including the names of locals and parameters.
 mod body;
 
-use super::{Backend, check::Module};
+use super::{Backend, check::Module, records::Entry};
 use crate::hir::{Function, Type};
 use anyhow::{Context, Result, bail};
 use std::fmt::Write;
@@ -14,7 +14,7 @@ pub(super) fn name(f: &Function) -> Result<&str> {
         .context("unexpected synthetic method in GPU module")
 }
 
-fn ty(t: &Type, backend: Backend) -> Result<String> {
+pub(super) fn ty(t: &Type, backend: Backend) -> Result<String> {
     Ok(match t {
         Type::Void => "void",
         Type::Bool => "bool",
@@ -27,6 +27,7 @@ fn ty(t: &Type, backend: Backend) -> Result<String> {
         Type::Long => "int64_t",
         Type::ULong => "uint64_t",
         Type::Float => "float",
+        Type::Struct(name) => return Ok(super::records::symbol(name)),
         Type::Double if matches!(backend, Backend::Cpu | Backend::Nvidia) => "double",
         Type::Double => {
             bail!("FP64 is unavailable on this Ascend target, use float or select an FP64 backend")
@@ -61,11 +62,12 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
 fn signature(
     f: &Function,
     symbol: &str,
-    entry: bool,
+    interface: Option<&Entry>,
     backend: Backend,
     vote: bool,
     infer_pointers: bool,
 ) -> Result<String> {
+    let entry = interface.is_some();
     let qualifier = match (backend, entry) {
         (Backend::Cpu, _) => "static",
         (Backend::AscendA2, _) => "__aicore__ inline",
@@ -73,7 +75,11 @@ fn signature(
         (Backend::Ascend, _) => "__aicore__ inline",
         (Backend::Nvidia, _) => "__device__ inline",
     };
-    let mut parameters = params(f, backend)?;
+    let mut parameters = if let Some(abi) = interface.filter(|abi| !abi.init.is_empty()) {
+        abi.declarations(backend)?
+    } else {
+        params(f, backend)?
+    };
     let mut prefix = String::new();
     let mut result = ty(&f.ret, backend)?;
     if infer_pointers && !entry {
@@ -136,8 +142,8 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
     )
 }
 
-fn serial_grid(out: &mut String, f: &Function, math: bool) -> Result<()> {
-    let mut args = params(f, Backend::AscendA2)?;
+fn serial_grid(out: &mut String, f: &Function, abi: &Entry, math: bool) -> Result<()> {
+    let mut args = abi.declarations(Backend::AscendA2)?;
     args.push(DIMS.into());
     writeln!(
         out,
@@ -155,7 +161,7 @@ fn serial_grid(out: &mut String, f: &Function, math: bool) -> Result<()> {
             writeln!(out, "    for ({i} = 0; {i} < {prefix}{axis}; ++{i})")?;
         }
     }
-    let mut args = arguments(f);
+    let mut args: Vec<_> = abi.params.iter().map(|p| p.name.clone()).collect();
     args.push("lane".into());
     writeln!(out, "        gpu_{}({});", name(f)?, args.join(", "))?;
     out.push_str("    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n}\n");
@@ -172,18 +178,25 @@ fn widen_integer(t: &Type) -> bool {
     matches!(t, Type::Byte | Type::SByte | Type::Short | Type::UShort)
 }
 
-fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) -> Result<()> {
+fn launcher(
+    out: &mut String,
+    f: &Function,
+    abi: &Entry,
+    backend: Backend,
+    barriers: bool,
+) -> Result<()> {
     let name = name(f)?;
     let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
     // Use i32 for a boolean at the C ABI boundary. C++, LLVM i1 and C#
     // interop do not share a portable standalone bool representation.
-    for (i, t) in f.locals[..f.param_count].iter().enumerate() {
+    for p in &abi.params {
+        let t = &p.ty;
         let host = if *t == Type::Bool || widen_integer(t) {
             Type::Int
         } else {
             t.clone()
         };
-        inputs.push(format!("{} v{i}", ty(&host, Backend::Cpu)?));
+        inputs.push(format!("{} {}", ty(&host, Backend::Cpu)?, p.name));
     }
     writeln!(
         out,
@@ -192,13 +205,15 @@ fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) ->
     )?;
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
-    let mut args = arguments(f);
-    for (i, arg) in args.iter_mut().enumerate() {
-        if f.locals[i] == Type::Bool {
-            *arg = format!("(v{i} != 0)");
-        } else if widen_integer(&f.locals[i]) {
-            *arg = format!("static_cast<{}>(v{i})", ty(&f.locals[i], backend)?);
-        }
+    let mut args = Vec::new();
+    for p in &abi.params {
+        args.push(if p.ty == Type::Bool {
+            format!("({} != 0)", p.name)
+        } else if widen_integer(&p.ty) {
+            format!("static_cast<{}>({})", ty(&p.ty, backend)?, p.name)
+        } else {
+            p.name.clone()
+        });
     }
     match backend {
         Backend::Cpu => {
@@ -268,6 +283,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             }
         }
     }
+    module.records.device(&mut out, backend)?;
     let funcs = module
         .program
         .functions
@@ -291,7 +307,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                 signature(
                     f,
                     &module.symbols[id],
-                    false,
+                    None,
                     backend,
                     module.sync[id].vote,
                     false
@@ -313,25 +329,29 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             continue;
         }
         let entry = module.entries.contains(name(f)?);
+        let abi = entry.then(|| module.records.entry(f)).transpose()?;
         writeln!(
             out,
             "\n{} {{",
             signature(
                 f,
                 &module.symbols[id],
-                entry,
+                abi.as_ref(),
                 backend,
                 module.sync[id].vote,
                 infer_pointers
             )?
         )?;
+        if let Some(abi) = &abi {
+            out.push_str(&abi.init);
+        }
         uses_reduced |= body::emit(&mut out, module, id, backend, entry)?;
         out.push_str("}\n");
-        if entry {
+        if let Some(abi) = abi {
             if backend == Backend::AscendA2 {
-                serial_grid(&mut out, f, module.sync[id].aiv_math)?;
+                serial_grid(&mut out, f, &abi, module.sync[id].aiv_math)?;
             }
-            launcher(&mut out, f, backend, module.barriers.contains(&id))?;
+            launcher(&mut out, f, &abi, backend, module.barriers.contains(&id))?;
         }
     }
     if uses_reduced {
@@ -349,10 +369,24 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
 }
 
 // Marshal dimensions as scalars. Never depend on a vendor dim3 struct ABI.
+pub(super) fn host_type(t: &Type) -> String {
+    match t {
+        Type::Pointer(_) => "nint".into(),
+        Type::Struct(name) => match name.strip_prefix("Kernels.") {
+            Some(nested) => format!("Kernels.@{nested}"),
+            None => format!("@{name}"),
+        },
+        _ => t.to_string(),
+    }
+}
+
 pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Result<String> {
     let mut out = String::from(
-        "using System;\nusing System.Runtime.InteropServices;\npublic readonly record struct Dim3(int x, int y, int z);\npublic static class Kernels\n{\n",
+        "using System;\nusing System.Runtime.InteropServices;\npublic readonly record struct Dim3(int x, int y, int z);\n",
     );
+    module.records.bindings(&mut out, false)?;
+    out.push_str("public static class Kernels\n{\n");
+    module.records.bindings(&mut out, true)?;
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
             continue;
@@ -367,21 +401,23 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         let mut abi = String::new();
         let mut args = String::new();
         for (i, t) in f.locals[..f.param_count].iter().enumerate() {
-            let host = if matches!(t, Type::Pointer(_)) {
-                "nint".into()
-            } else {
-                t.to_string()
-            };
+            let host = host_type(t);
             write!(decl, ", {host} v{i}")?;
+        }
+        for p in module.records.entry(f)?.params {
+            let t = &p.ty;
+            let arg = &p.value;
+            let field = &p.name;
             if *t == Type::Bool {
-                write!(abi, ", int v{i}")?;
-                write!(args, ", v{i} ? 1 : 0")?;
+                write!(abi, ", int {field}")?;
+                write!(args, ", {arg} ? 1 : 0")?;
             } else if widen_integer(t) {
-                write!(abi, ", int v{i}")?;
-                write!(args, ", (int)v{i}")?;
+                write!(abi, ", int {field}")?;
+                write!(args, ", (int){arg}")?;
             } else {
-                write!(abi, ", {host} v{i}")?;
-                write!(args, ", v{i}")?;
+                let host = host_type(t);
+                write!(abi, ", {host} {field}")?;
+                write!(args, ", {arg}")?;
             }
         }
         if let Some(plan) = module.tiles.get(&id) {

@@ -825,12 +825,26 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
 ### Device subset
 
 - Public static void methods are entries. Private static methods are device
-  helpers. Use distinct method names. Recursion and device-side launches
+  helpers and can be overloaded. Entry names must be unique. Recursion and device-side launches
   are rejected. Parameters support `int`, `uint`, `long`, `ulong`, `float`,
   `byte`, `sbyte`, `short`, `ushort`, pointers to those types and scalar
   `bool`, plus the two 16-bit floating formats above. Narrow integer and
   bool scalars cross the host launch ABI as 32-bit integers.
   CPU and NVIDIA also accept `double` and `double*`.
+- [GpuDescriptors](../examples/GpuDescriptors/Kernels.csxx) declares
+  `View2D` beside `Kernels` and `Region` inside it. The generated host
+  bindings expose `View2D` and `Kernels.Region`. Pass these by value.
+  The compiler flattens the fields to scalar launch arguments and rebuilds
+  a private copy in each lane. Nested field access, mutation of a local
+  copy, struct initializers, `default` and `sizeof` are supported. Run
+  `csxx gpu plan examples/GpuDescriptors --backend ascend-a2` and check
+  `value_layouts` for sizes, alignment and offsets. [The compiler](../src/gpu/records.rs)
+  checks the layout in C++ using `static_assert`. Use nonempty sequential
+  structs with public mutable scalar or embedded value fields. Pointer
+  fields, references, methods, auto-properties, explicit offsets, custom
+  packing, generic structs and pointers to these structs are unsupported.
+  Each descriptor and each expanded entry taking descriptors is limited
+  to 256 scalar parameters. Pass device pointers as separate arguments.
 - `threadIdx`, `blockIdx`, `blockDim` and `gridDim` have read-only `int` axes
   `x/y/z`. Use scalar arithmetic, casts, conditionals, loops and typed pointer
   indexing. Pointers are unsafe. Callers own size, aliasing, valid shifts,

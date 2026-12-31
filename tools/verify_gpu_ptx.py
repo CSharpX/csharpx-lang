@@ -7,7 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
-            "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged", "GpuScratch", "TorchMatmul")
+            "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
+            "GpuScratch", "GpuDescriptors", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -61,6 +62,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
         "GpuPrecision": [r"cvt\.rn\.f16\.f32", r"cvt\.f32\.f16"],
         "GpuMixed": [r"cvt\.f32\.f16", r"cvt\.rzi\.s32\.f32"],
+        "GpuDescriptors": [r"cvt\.f32\.f16", r"\.param\s+\.u64"],
         "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],

@@ -2381,3 +2381,169 @@ Console.WriteLine("Projection guards");
         "Projection guards\n"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gpu_value_descriptors_use_a_flat_abi_and_checked_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuDescriptors").join(file),
+            root.join(file),
+        )
+        .unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let region = &plan["value_layouts"]["Kernels.Region"];
+        assert_eq!(region["size"], 40);
+        assert_eq!(region["align"], 8);
+        assert_eq!(region["leaves"], 9);
+        assert_eq!(region["fields"][5]["offset"], 24);
+        assert_eq!(region["fields"][6]["offset"], 32);
+        assert_eq!(plan["value_layouts"]["View2D"]["size"], 16);
+        let bindings = success(&mut gpu("bindings", root, backend));
+        assert!(bindings.contains("Kernels.@Region v1"));
+        assert!(bindings.contains("long v1_0_0, int v1_0_1, int v1_0_2"));
+        assert!(bindings.contains("v1.@active ? 1 : 0"));
+        let cpp = success(&mut gpu("emit", root, backend));
+        assert_eq!(cpp.matches("static_assert(offsetof(").count(), 10);
+        assert!(cpp.contains("int64_t v1_0_0, int32_t v1_0_1"));
+        if !matches!(backend, "ascend" | "ascend-a2") {
+            continue;
+        }
+        let aiv = backend == "ascend-a2";
+        let start = cpp
+            .find(if aiv {
+                "struct GpuDim"
+            } else {
+                "#include <stddef.h>"
+            })
+            .unwrap();
+        let end = cpp.find("extern \"C\" int gpu_launch_").unwrap();
+        fs::write(root.join("descriptor.hpp"), &cpp[start..end]).unwrap();
+        let model = root.join("model");
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+        success(
+            Command::new(clang)
+                .args(["-std=c++17", "-O2", "-Werror", "-I"])
+                .arg(root)
+                .args(aiv.then_some("-DMODEL_AIV"))
+                .arg("tests/gpu/descriptor_model.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(model));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "GPU descriptors and padded rows passed\n"
+    );
+}
+
+#[test]
+fn gpu_structs_diagnose_unsupported_fields_and_track_field_divergence() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    for fields in [
+        "",
+        "public int* p;",
+        "public int[] xs;",
+        "public string text;",
+        "private int x;",
+        "public int x {get;set;}",
+        "public decimal price;",
+        "public D self;",
+    ] {
+        let src = format!(
+            "static unsafe class Kernels {{ public unsafe struct D {{ {fields} }} public static void Visit(int* x, D d) {{ x[0] = 1; }} }}"
+        );
+        fs::write(&file, src).unwrap();
+        let bad = gpu("check", &file, "nvidia").output().unwrap();
+        assert_eq!(bad.status.code(), Some(1), "{fields}: {bad:?}");
+    }
+    let src = "static unsafe class Kernels {
+        public struct Inner { public int width; }
+        public struct Tile { public Inner shape; }
+        public static void Visit(Tile t) {
+            if (t.shape.width > 0) __syncthreads();
+        }
+    }";
+    for backend in ["nvidia", "ascend"] {
+        fs::write(&file, src).unwrap();
+        success(&mut gpu("check", &file, backend));
+        fs::write(
+            &file,
+            src.replace("if (t.", "t.shape.width = threadIdx.x; if (t."),
+        )
+        .unwrap();
+        let failed = gpu("check", &file, backend).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        let message = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            message.contains("uniform") || message.contains("divergent"),
+            "{message}"
+        );
+    }
+    fs::write(
+        &file,
+        src.replace("public int width", "public double width"),
+    )
+    .unwrap();
+    for action in ["check", "plan", "emit"] {
+        let bad = gpu(action, &file, "ascend").output().unwrap();
+        assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("FP64"));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gpu_generic_structs_escape_names_and_initialize_in_source_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+public struct @enum { public int @class; }
+static unsafe class Kernels {
+    public struct Info { public @enum @event; public int row; }
+    public static void Store<T>(T* data, Info a) where T : unmanaged
+    {
+        var d = new Info { row = a.@event.@class++, @event = a.@event };
+        var r = default(Info);
+        r.row = d.row;
+        data[threadIdx.x] = (T)(10*d.@event.@class + r.row);
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+var a = new Kernels.Info { @event = new @enum { @class = 4 } };
+Check(cudaMallocHost(out nint ptr,16UL));
+try
+{
+    Check(Kernels.Store<int>(1,4,ptr,a));
+    int[] result = new int[4];
+    System.Runtime.InteropServices.Marshal.Copy(ptr,result,0,4);
+    foreach(int i in result) if(i != 54) throw new Exception("Field evaluation");
+    Console.WriteLine(a.@event.@class);
+}
+finally { cudaFreeHost(ptr); }
+"#,
+    )
+    .unwrap();
+    for backend in ["nvidia", "ascend", "ascend-a2"] {
+        success(&mut gpu("check", root, backend));
+    }
+    assert_eq!(success(gpu("run", root, "cpu").arg("--release")), "4\n");
+}

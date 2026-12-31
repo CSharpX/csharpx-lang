@@ -86,7 +86,17 @@ impl Analysis<'_> {
                 self.expr(p, guarded)?;
                 true
             }
-            E::Widen(x) | E::Unary(_, x) => self.expr(x, guarded)?,
+            E::Widen(x) | E::Unary(_, x) | E::Field(x, _) => self.expr(x, guarded)?,
+            E::Struct(seed, fields) => {
+                let mut varying = false;
+                if let Some(s) = seed {
+                    varying |= self.expr(s, guarded)?;
+                }
+                for (_, value) in fields {
+                    varying |= self.expr(value, guarded)?;
+                }
+                varying
+            }
             E::Binary(op, a, b) => {
                 let left = self.expr(a, guarded)?;
                 let short = left && matches!(op.as_str(), "&&" | "||");
@@ -109,8 +119,14 @@ impl Analysis<'_> {
             } => {
                 let lhs = self.expr(target, guarded)?;
                 let varying = self.expr(value, guarded)? || (op.is_some() && lhs);
+                // Conservatively taint the entire value after a lane-varying
+                // write, including writes through a chain of nested fields.
+                let mut owner = &**target;
+                while let E::Field(parent, _) = &owner.kind {
+                    owner = parent;
+                }
                 if (guarded || varying)
-                    && let E::Load(i) = target.kind
+                    && let E::Load(i) = owner.kind
                 {
                     self.varying(self.function, i);
                 }

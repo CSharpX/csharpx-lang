@@ -225,6 +225,40 @@ impl Body<'_> {
                 format!("{:?}f", *x as f32)
             }
             E::Load(i) => format!("v{i}"),
+            E::Builtin(B::DefaultValue, args) if args.is_empty() => {
+                if matches!(e.ty, Type::Pointer(_)) {
+                    format!("static_cast<{t}>(nullptr)")
+                } else {
+                    format!("{t}{{}}")
+                }
+            }
+            E::Builtin(B::SizeOf, args) if args.len() == 1 => {
+                format!(
+                    "static_cast<int32_t>(sizeof({}))",
+                    ty(&args[0].ty, self.backend)?
+                )
+            }
+            E::Builtin(B::PointerSize, _) => "static_cast<int32_t>(sizeof(void*))".into(),
+            E::Field(base, field) => format!("({}).f{field}", self.expr(base)?),
+            E::Struct(receiver, fields) => {
+                // Keep initializer evaluation in source order, regardless of
+                // field order, and snapshot the receiver before any writes.
+                let seed = if let Some(value) = receiver {
+                    self.expr(value)?
+                } else {
+                    format!("{t}{{}}")
+                };
+                if fields.is_empty() {
+                    return Ok(seed);
+                }
+                let tmp = self.temp(e)?;
+                let mut writes = vec![format!("{tmp} = {seed}")];
+                for (i, value) in fields {
+                    writes.push(format!("{tmp}.f{i} = {}", self.expr(value)?));
+                }
+                writes.push(tmp);
+                format!("({})", writes.join(", "))
+            }
             E::Builtin(B::StackBytes(count), args) if args.is_empty() => {
                 let Type::Pointer(inner) = &e.ty else {
                     bail!("device stackalloc requires an explicit unmanaged pointer");

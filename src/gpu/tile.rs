@@ -436,6 +436,24 @@ pub(super) fn describe(
         Backend::AscendA2 => "ascend-vector",
     };
     let mut dispatch = BTreeMap::new();
+    if !module.records.layouts.is_empty() {
+        let scalar = if backend == Backend::AscendA2 {
+            "ascend-serial"
+        } else {
+            lowering
+        };
+        for f in module
+            .program
+            .functions
+            .iter()
+            .filter(|f| f.external.is_none())
+        {
+            let entry = name(f)?;
+            if module.entries.contains(entry) {
+                dispatch.insert(entry, scalar);
+            }
+        }
+    }
     for (&id, plan) in &module.tiles {
         let engine = match plan {
             Plan::Attention(_) => attention::lowering(backend),
@@ -463,6 +481,7 @@ pub(super) fn describe(
     Ok(serde_json::to_string_pretty(&serde_json::json!({
         "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
         "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()),
+        "value_layouts": &module.records.layouts,
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
     }))?)
 }

@@ -261,10 +261,8 @@ pub(super) fn bindings(out: &mut String, module: &Module) -> Result<()> {
                 for (i, ty) in f.locals[..f.param_count].iter().enumerate() {
                     let host = if let Some(index) = entry.scalars[i] {
                         type_names[index].clone()
-                    } else if matches!(ty, Type::Pointer(_)) {
-                        "nint".into()
                     } else {
-                        ty.to_string()
+                        emit::host_type(ty)
                     };
                     decl.push(format!("{host} v{i}"));
                 }

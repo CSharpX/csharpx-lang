@@ -1,0 +1,269 @@
+using System;
+using CSharpX;
+using System.Runtime.InteropServices;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Keep the libtorch numeric identifiers, even for formats with no storage
+    // implementation yet. A factory must reject unsupported types explicitly.
+    public enum ScalarType : sbyte
+    {
+        Byte = 0, Int8 = 1, Int16 = 2, Int32 = 3, Int64 = 4,
+        Float16 = 5, Float32 = 6, Float64 = 7,
+        ComplexFloat32 = 9, ComplexFloat64 = 10, Bool = 11,
+        QInt8 = 12, QUInt8 = 13, QInt32 = 14, BFloat16 = 15
+    }
+
+    public const ScalarType float16 = ScalarType.Float16;
+    public const ScalarType float32 = ScalarType.Float32;
+    public const ScalarType bfloat16 = ScalarType.BFloat16;
+    public const ScalarType float64 = ScalarType.Float64;
+    public const ScalarType half = ScalarType.Float16;
+    public const ScalarType @float = ScalarType.Float32;
+    public const ScalarType @double = ScalarType.Float64;
+    public const ScalarType int8 = ScalarType.Int8;
+    public const ScalarType uint8 = ScalarType.Byte;
+    public const ScalarType int16 = ScalarType.Int16;
+    public const ScalarType int32 = ScalarType.Int32;
+    public const ScalarType int64 = ScalarType.Int64;
+    public const ScalarType @short = ScalarType.Int16;
+    public const ScalarType @int = ScalarType.Int32;
+    public const ScalarType @long = ScalarType.Int64;
+    public const ScalarType @bool = ScalarType.Bool;
+    public const ScalarType complex64 = ScalarType.ComplexFloat32;
+    public const ScalarType complex128 = ScalarType.ComplexFloat64;
+    public const ScalarType cfloat = ScalarType.ComplexFloat32;
+    public const ScalarType cdouble = ScalarType.ComplexFloat64;
+    public const ScalarType qint8 = ScalarType.QInt8;
+    public const ScalarType quint8 = ScalarType.QUInt8;
+    public const ScalarType qint32 = ScalarType.QInt32;
+
+    public static bool is_floating_point(ScalarType type)
+        => type == float16 || type == bfloat16 || type == float32 || type == float64;
+    public static bool is_floating_point(Tensor input) => is_floating_point(input.dtype);
+    public static bool is_integral(ScalarType type) => (type >= ScalarType.Byte && type <= int64) || type == ScalarType.Bool;
+    public static bool is_integral(Tensor t) => is_integral(t.dtype);
+    public static long max_int_value(ScalarType type)
+    {
+        if (type == uint8) return byte.MaxValue;
+        if (type == int8) return sbyte.MaxValue;
+        if (type == int16) return short.MaxValue;
+        if (type == int32) return int.MaxValue;
+        if (type == int64) return long.MaxValue;
+        throw new ArgumentException("Expected an integral scalar type.");
+    }
+    public static bool is_complex(ScalarType type) => type == complex64 || type == complex128;
+    public static bool is_complex(Tensor input) => is_complex(input.dtype);
+    public static bool is_quantized(ScalarType type) => type == qint8 || type == quint8 || type == qint32;
+
+    internal static ScalarType Supported(ScalarType type)
+    {
+        if (type != float32 && type != float16 && type != bfloat16)
+            throw new ArgumentException($"Unsupported tensor dtype {type}.");
+        return type;
+    }
+
+    public static ScalarType promote_types(ScalarType type1, ScalarType type2)
+    {
+        Supported(type1);
+        Supported(type2);
+        return type1 == type2 ? type1 : float32;
+    }
+
+    public static ScalarType result_type(Tensor tensor1, Tensor tensor2)
+    {
+        // A dimensioned floating operand takes precedence over a 0-D peer.
+        if (tensor1.dim() == 0 && tensor2.dim() != 0) return tensor2.dtype;
+        if (tensor2.dim() == 0 && tensor1.dim() != 0) return tensor1.dtype;
+        return promote_types(tensor1.dtype, tensor2.dtype);
+    }
+
+    public static bool can_cast(ScalarType from, ScalarType to)
+    {
+        Supported(from);
+        Supported(to);
+        return true;
+    }
+
+    public static Tensor tensor(Half scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(new Half[] { scalar }, null, new long[0], false), dtype, device, requires_grad);
+
+    public static Tensor tensor(BFloat16 scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(null, new BFloat16[] { scalar }, new long[0], false), dtype, device, requires_grad);
+
+    public static Tensor tensor(Half[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(rawArray, null, null, true), dtype, device, requires_grad);
+
+    public static Tensor tensor(BFloat16[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(null, rawArray, null, true), dtype, device, requires_grad);
+
+    public static Tensor tensor(Half[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(rawArray, null, dimensions, true), dtype, device, requires_grad);
+
+    public static Tensor tensor(BFloat16[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+        => Finish(Tensor.ReducedArray(null, rawArray, dimensions, true), dtype, device, requires_grad);
+
+    public static Tensor from_array(Half[] data) => Tensor.ReducedArray(data, null, null, false);
+    public static Tensor from_array(BFloat16[] data) => Tensor.ReducedArray(null, data, null, false);
+
+    public sealed partial class Tensor
+    {
+        internal static Tensor ReducedArray(Half[] fp16, BFloat16[] bf16, long[] shape, bool copy)
+        {
+            if (fp16 == null && bf16 == null) throw new ArgumentNullException("data");
+            int n = fp16 == null ? bf16.Length : fp16.Length;
+            if (shape == null) shape = new long[] { n };
+            if (Count(shape) != n) throw new ArgumentException("Tensor shape does not match the number of elements.");
+            var tensor = new Tensor(shape, fp16 != null ? ScalarType.Float16 : ScalarType.BFloat16);
+            if (!copy)
+            {
+                tensor.version.Halves = fp16;
+                tensor.version.BFloatValues = bf16;
+            }
+            else if (fp16 != null)
+            {
+                for (int i = 0; i < n; i++) tensor.version.Halves[i] = fp16[i];
+            }
+            else
+            {
+                for (int i = 0; i < n; i++) tensor.version.BFloatValues[i] = bf16[i];
+            }
+            return tensor;
+        }
+
+        public ScalarType dtype => version.Kind;
+        public long ElementSize => dtype == ScalarType.Float32 ? 4L : 2L;
+        public long nbytes => ElementSize * count;
+        public bool is_floating_point() => torch.is_floating_point(dtype);
+        public bool is_integral() => torch.is_integral(dtype);
+        public bool is_complex() => torch.is_complex(dtype);
+        public bool is_quantized() => torch.is_quantized(dtype);
+
+        private int StorageLength => version.Length;
+
+        // Every alias shares one typed array, one version and one mirror.
+        // Only explicitly requested packed values expand lower-precision data.
+        internal Tensor(long[] shape, ScalarType kind)
+        {
+            count = Count(shape);
+            dimensions = CopyShape(shape);
+            steps = DenseStrides(dimensions);
+            dense = true;
+            origin = 0;
+            version.Kind = torch.Supported(kind);
+            version.Length = count;
+            if (kind == ScalarType.Float32) version.Full = new float[count];
+            else if (kind == ScalarType.Float16) version.Halves = new Half[count];
+            else version.BFloatValues = new BFloat16[count];
+        }
+
+        private float Read(int i)
+        {
+            if (version.Full != null) return version.Full[i];
+            if (version.Halves != null) return (float)version.Halves[i];
+            return (float)version.BFloatValues[i];
+        }
+
+        private void Write(int i, float value)
+        {
+            if (version.Full != null) version.Full[i] = value;
+            else if (version.Halves != null) version.Halves[i] = (Half)value;
+            else version.BFloatValues[i] = (BFloat16)value;
+        }
+
+        private void CopyElement(Tensor source, int src, int dst)
+        {
+            if (dtype != source.dtype) Write(dst, source.Read(src));
+            else if (version.Full != null) version.Full[dst] = source.version.Full[src];
+            else if (version.Halves != null) version.Halves[dst] = source.version.Halves[src];
+            else version.BFloatValues[dst] = source.version.BFloatValues[src];
+        }
+
+        public T ReadCpuValue<T>(long i) where T : unmanaged
+        {
+            if (i < 0 || i >= count) throw new ArgumentOutOfRangeException("i");
+            EnsureHost(false);
+            int pos = Address((int)i);
+            if (version.Full != null && version.Full[pos] is T fullValue) return fullValue;
+            if (version.Halves != null && version.Halves[pos] is T halfValue) return halfValue;
+            if (version.BFloatValues != null && version.BFloatValues[pos] is T bfValue) return bfValue;
+            throw new ArgumentException($"Element type does not match tensor dtype {dtype}.");
+        }
+
+        public float ReadCpuSingle(long i) => this.ReadCpuValue<float>(i);
+        public float ReadCpuFloat16(long i) => (float)(this.ReadCpuValue<Half>(i));
+        public float ReadCpuBFloat16(long i) => (float)(this.ReadCpuValue<BFloat16>(i));
+
+        public T item<T>() where T : unmanaged
+        {
+            if (count != 1) throw new ArgumentException("item() requires a single element.");
+            return this.ReadCpuValue<T>(0L);
+        }
+
+        // Only use this helper on a not-yet-tracked result or a detached input.
+        internal Tensor CastData(ScalarType type)
+        {
+            if (type == dtype) return this;
+            Tensor result = new Tensor(dimensions, type);
+            result.version.Placement = version.Placement;
+#if CSXX_GPU_HOST
+            if (count > 0 && dense && is_device_resident)
+                return TorchDevice.Cast(this, result);
+#endif
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) result.Write(i, Read(Address(i)));
+            return result;
+        }
+
+        public Tensor to_type(ScalarType type, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+        {
+            if (disposeAfter) throw new InvalidOperationException("Use a disposal scope for native storage.");
+            if (type == dtype) return copy ? clone() : this;
+            return Track(CastData(type), Op.Transfer, this);
+        }
+
+        public Tensor to(ScalarType type, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+            => to_type(type, copy, disposeAfter, non_blocking);
+
+        public Tensor to(ScalarType type, torch.Device device, bool copy = false,
+                         bool disposeAfter = false, bool non_blocking = false)
+        {
+            if (type == dtype) return to(device, copy, disposeAfter, non_blocking);
+            return to_type(type, false, disposeAfter, non_blocking).to(device, false, false, non_blocking);
+        }
+
+        public Tensor type(ScalarType dtype) => to_type(dtype);
+        public Tensor type_as(Tensor tensor) => to_type(tensor.dtype);
+        public Tensor half() => to_type(ScalarType.Float16);
+        public Tensor bfloat16() => to_type(ScalarType.BFloat16);
+        public Tensor @float() => to_type(ScalarType.Float32);
+
+#if CSXX_GPU_HOST
+        // Marshal.Copy counts elements. Device pointers and extent checks use bytes.
+        internal ulong StorageBytes => (ulong)StorageLength * (ulong)ElementSize;
+
+        internal void PackHost(nint host)
+        {
+            EnsureHost(false);
+            if (!dense)
+            {
+                var packed = new Tensor(dimensions, dtype);
+                for (int i = 0; i < count; i++) packed.CopyElement(this, Address(i), i);
+                packed.PackHost(host);
+            }
+            else if (version.Full != null) Marshal.Copy(version.Full, origin, host, count);
+            else if (version.Halves != null) Marshal.Copy(version.Halves, origin, host, count);
+            else Marshal.Copy(version.BFloatValues, origin, host, count);
+        }
+
+        internal void UnpackStorage(nint host)
+        {
+            if (version.Full != null) Marshal.Copy(host, version.Full, 0, StorageLength);
+            else if (version.Halves != null) Marshal.Copy(host, version.Halves, 0, StorageLength);
+            else Marshal.Copy(host, version.BFloatValues, 0, StorageLength);
+        }
+#endif
+    }
+}

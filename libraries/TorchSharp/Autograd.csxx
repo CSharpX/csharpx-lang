@@ -1,4 +1,5 @@
 using System;
+using CSharpX;
 using static TorchSharp.torch;
 using System.Collections.Generic;
 using System.Threading;
@@ -9,6 +10,11 @@ namespace TorchSharp;
 internal sealed class StorageVersion
 {
     internal long Value;
+    internal ScalarType Kind;
+    internal int Length;
+    internal float[] Full;
+    internal Half[] Halves;
+    internal BFloat16[] BFloatValues;
     // 0 follows the compiled program, -1 forces the host and a positive
     // value denotes an explicit accelerator ordinal plus one.
     internal int Placement;
@@ -70,6 +76,8 @@ public static partial class torch
         {
             if (gradient != null && (!SameShape(dimensions, gradient.shape) || gradient == this))
                 throw new ArgumentException("Gradient must have the same shape and be distinct from the tensor.");
+            if (gradient != null && gradient.dtype != dtype)
+                throw new ArgumentException("Gradient dtype must match the tensor.");
             gradientValue = gradient;
         }
 
@@ -125,7 +133,11 @@ public static partial class torch
                                      float scale = 1.0f, int axis = -1, int second = -1)
         {
             if (operation != Op.Transfer && output.version != left.version)
+            {
+                ScalarType target = right == null ? left.dtype : torch.result_type(left, right);
+                output = output.CastData(target);
                 output.version.Placement = ResolvePlacement(left, right);
+            }
             bool a = left.tracking;
             bool b = right != null && right.tracking;
             if (!a && !b) return output;
@@ -170,6 +182,7 @@ public static partial class torch
         {
             if (!SameShape(delta.dimensions, parent.dimensions))
                 throw new InvalidOperationException("Internal gradient shape mismatch.");
+            delta = delta.CastData(parent.dtype);
             if (gradients.TryGetValue(parent.id, out Tensor old)) gradients[parent.id] = old.add(delta);
             else gradients.Add(parent.id, delta);
             int remaining = pending[parent.id] - 1;
@@ -215,7 +228,7 @@ public static partial class torch
             }
 
             var gradients = new Dictionary<long, Tensor>();
-            gradients.Add(id, gradient == null ? torch.ones(dimensions).Place(PreferredDevice) : gradient.detach());
+            gradients.Add(id, gradient == null ? torch.ones_like(this) : gradient.detach().CastData(dtype));
             stack.Push(this);
             while (stack.Count != 0)
             {
@@ -279,6 +292,15 @@ public static partial class torch
             shape[batch] = a.size(-2);
             shape[batch + 1] = b.size(-1);
             Tensor matrix = g.reshape(shape);
+            // A single shared weight gets one contraction over all batch rows.
+            // Rounding each partial product to BF16 before summing changes dW.
+            if (right && a.dim() > 2 && b.dim() == 2 && a.size(-1) != 0)
+            {
+                long rows = a.numel() / a.size(-1);
+                var flat = a.reshape(rows, a.size(-1));
+                var incoming = matrix.reshape(rows, b.size(-1));
+                return flat.t().matmul(incoming).reshape(y.shape);
+            }
             if (right) return SumTo(a.transpose(-1, -2).matmul(matrix), b).reshape(y.shape);
             return SumTo(matrix.matmul(b.transpose(-1, -2)), a).reshape(x.shape);
         }
@@ -289,7 +311,11 @@ public static partial class torch
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
             if (op == Op.View) return g.reshape(x.shape);
-            if (op == Op.Transfer) return g.to(x.device);
+            if (op == Op.Transfer)
+            {
+                Tensor converted = g.CastData(x.dtype);
+                return x.version.Placement == 0 ? converted : converted.to(x.device);
+            }
             if (op == Op.Permute) return g.permute(node.Permutation);
             if (op == Op.Slice) return SliceGradient(node, g, x);
             if (op == Op.Expand) return SumTo(g, x);
@@ -327,7 +353,7 @@ public static partial class torch
             if (op == Op.LogSoftmax) return g.sub(z.exp().mul(g.sum(node.Axis, true)));
             if (op == Op.Relu || op == Op.Abs)
             {
-                var result = torch.zeros_like(x);
+                var result = torch.zeros(x.shape);
                 float[] data = x.values;
                 float[] incoming = g.values;
                 for (int i = 0; i < data.Length; i++)

@@ -13,7 +13,6 @@ public static partial class torch
             count = Count(size);
             if (layout.Length != size.Length || start < 0)
                 throw new ArgumentException("Invalid tensor layout.");
-            storage = source.storage;
             dimensions = CopyShape(size);
             steps = CopyShape(layout);
             origin = start;
@@ -27,11 +26,11 @@ public static partial class torch
                 if (count == 0 || size[i] <= 1) continue;
                 if (layout[i] != expected) contiguous = false;
                 expected *= size[i];
-                if (layout[i] > (storage.Length - 1L - span) / (size[i] - 1))
+                if (layout[i] > (StorageLength - 1L - span) / (size[i] - 1))
                     throw new ArgumentException("View exceeds storage.");
                 span += layout[i] * (size[i] - 1);
             }
-            if (count > 0 && span >= storage.Length) throw new ArgumentException("View exceeds storage.");
+            if (count > 0 && span >= StorageLength) throw new ArgumentException("View exceeds storage.");
             dense = contiguous;
         }
 
@@ -52,6 +51,25 @@ public static partial class torch
                 if (i > 0 && size[i] > 1) step = ProductStride(step, size[i]);
             }
             return layout;
+        }
+
+        public Tensor T
+        {
+            get
+            {
+                long[] axes = new long[dimensions.Length];
+                for (int i = 0; i < axes.Length; i++) axes[i] = axes.Length - 1 - i;
+                return permute(axes);
+            }
+        }
+        public Tensor H => dimensions.Length == 2 ? transpose(0, 1) : MatrixOnly();
+        public Tensor mT => dimensions.Length >= 2 ? transpose(-2, -1) : MatrixOnly();
+        public Tensor mH => mT;
+        public Tensor adjoint() => mH;
+        public Tensor conj() => this;
+        private static Tensor MatrixOnly()
+        {
+            throw new ArgumentException("Expected matrix dimensions.");
         }
 
         public long[] stride() => CopyShape(steps);
@@ -102,11 +120,11 @@ public static partial class torch
 
         private float[] Packed()
         {
-            bool expose = dense && origin == 0 && count == storage.Length;
+            bool expose = version.Full != null && dense && origin == 0 && count == StorageLength;
             EnsureHost(expose);
-            if (expose) return storage;
+            if (expose) return version.Full;
             float[] data = new float[count];
-            for (int i = 0; i < count; i++) data[i] = storage[Address(i)];
+            for (int i = 0; i < count; i++) data[i] = Read(Address(i));
             return data;
         }
 
@@ -123,8 +141,8 @@ public static partial class torch
             ValidateWrite();
             if (count != data.Length) throw new ArgumentException("Incompatible copy size.");
             EnsureHost(false);
-            if (data != storage)
-                for (int i = 0; i < count; i++) storage[Address(i)] = data[i];
+            if (data != version.Full)
+                for (int i = 0; i < count; i++) Write(Address(i), data[i]);
             Changed();
         }
 
@@ -134,7 +152,7 @@ public static partial class torch
                 throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
             Tensor expanded = source.broadcast_to(dimensions);
             float[] data = expanded.values;
-            if (data == storage && (!dense || origin != 0)) data = expanded.clone().values;
+            if (data == version.Full && (!dense || origin != 0)) data = expanded.clone().values;
             Commit(data);
             return this;
         }
@@ -143,7 +161,7 @@ public static partial class torch
         {
             if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
             EnsureHost(false);
-            for (int i = 0; i < count; i++) storage[Address(i)] = value;
+            for (int i = 0; i < count; i++) Write(Address(i), value);
             Changed();
             return this;
         }

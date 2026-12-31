@@ -1173,3 +1173,16 @@ try {
         "Checked\n"
     );
 }
+
+#[test]
+fn reduced_storage_and_device_conversions_keep_the_same_source() {
+    let project = Path::new("examples/TorchPrecision");
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", project, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", project, &backend).arg("--release")),
+        "Float16 forward and backward passed\nBFloat16 forward and backward passed\n"
+    );
+}

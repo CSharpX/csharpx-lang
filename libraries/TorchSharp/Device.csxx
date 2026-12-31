@@ -9,6 +9,25 @@ namespace TorchSharp;
 // the result. Scoped kernels retain results and borrow dense device inputs.
 internal static class TorchDevice
 {
+    internal static Tensor Cast(Tensor input, Tensor result)
+    {
+        if (input.dtype != ScalarType.Float32 && result.dtype != ScalarType.Float32)
+            input = input.CastData(ScalarType.Float32);
+        int count = (int)result.numel();
+        int blocks = 1 + (count - 1) / 256;
+        nint x = DisposeScope.Input(input, true);
+        nint y = DisposeScope.Output((ulong)result.nbytes, out long owner);
+        nint stream = DisposeScope.BeginDispatch();
+        int rc;
+        if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(blocks, 256, x, y, count, stream);
+        else if (input.dtype == ScalarType.BFloat16) rc = Kernels.UnpackBFloat(blocks, 256, x, y, count, stream);
+        else if (result.dtype == ScalarType.Float16) rc = Kernels.PackHalf(blocks, 256, x, y, count, stream);
+        else rc = Kernels.PackBFloat(blocks, 256, x, y, count, stream);
+        Cuda.Check(rc);
+        result.AttachDevice(y, owner);
+        return result;
+    }
+
     private static void Upload(float[] data, nint host, nint device)
     {
         Marshal.Copy(data, 0, host, data.Length);
@@ -91,6 +110,9 @@ internal static class TorchDevice
                                int cols = 0, int[] offsets = null)
     {
         if (result.numel() == 0) return result;
+        bool alias = input == other;
+        input = input.CastData(ScalarType.Float32);
+        if (other != null) other = alias ? input : other.CastData(ScalarType.Float32);
         ulong leftBytes = (ulong)input.numel() * 4UL;
         ulong rightBytes = other == null ? 0UL : (ulong)other.numel() * 4UL;
         ulong resultBytes = (ulong)result.numel() * 4UL;

@@ -530,3 +530,53 @@ Console.WriteLine(errors);
 "#;
     assert_eq!(run(source, true), "5\n");
 }
+
+#[test]
+fn dtype_promotion_sharing_strided_writes_and_gradients() {
+    let source = r#"using System;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+var source = new Half[] { (Half)1.0f, (Half)2.0f, (Half)3.0f, (Half)4.0f };
+var x = from_array(source).view(2, 2);
+var copy = tensor(source, new long[] { 2, 2 });
+x.T[1,0] = tensor(7.0f);
+if ((float)source[1] != 7 || copy.GetValue(0,1) != 2 || x.dtype != float16 || x.nbytes != 8)
+    throw new Exception("Typed storage alias.");
+x.mT.narrow(0, 0, 1).fill_(1.00146484375f);
+if (x.ReadCpuFloat16(2) != 1.001953125f || x.ReadCpuFloat16(1) != 7.0f)
+    throw new Exception("Strided write with ties to even.");
+var bf = x.bfloat16();
+var chain = bf.t().contiguous().half().@float();
+if (bf.dtype != bfloat16 || chain.dtype != float32 || chain[1,0].item<float>() != 7)
+    throw new Exception("Casts and views.");
+var words = new BFloat16[] { BitConverter.UInt16BitsToBFloat16(0x7f81), (BFloat16)(-0.0f) };
+var raw = tensor(words).clone();
+if (BitConverter.BFloat16ToUInt16Bits(raw[0].item<BFloat16>()) != 0x7f81 ||
+    BitConverter.BFloat16ToUInt16Bits(raw[1].item<BFloat16>()) != 0x8000)
+    throw new Exception("Copy changed raw bits.");
+var mixed = x + bf;
+if (mixed.dtype != float32 || (2.0f * bf).dtype != bfloat16 ||
+    ones_like(x).dtype != float16 || zeros_like(bf, dtype: float32).dtype != float32 ||
+    x.to(bf).dtype != bfloat16 || x.type_as(bf).dtype != bfloat16)
+    throw new Exception("Promotion.");
+var z = ones(2, 3, 4, dtype: half, device: CPU, requires_grad: true);
+z.mT.select(1,1).@float().square().sum().backward();
+if (!z.is_leaf || z.grad.dtype != float16 || z.grad.sum().item() != 12 || z.grad[1,1,1].item() != 2)
+    throw new Exception("Cast gradient.");
+if (zeros(2,0).dim() != 2 || ones(2,1,0).dim() != 3 || randn(2,1,1,0).dim() != 4 ||
+    full(new long[] { 2, 2 }, 3.0f, dtype: float16).sum().item() != 12 ||
+    randn(new long[] { 0 }, dtype: bfloat16).nbytes != 0)
+    throw new Exception("Factory overloads.");
+int errors = 0;
+try { x[0,0].item<float>(); } catch (ArgumentException) { errors++; }
+try { x.matmul(bf); } catch (ArgumentException) { errors++; }
+try { zeros(2, dtype: int32); } catch (ArgumentException) { errors++; }
+try { bf.ReadCpuBFloat16(-1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { z.grad = zeros(z.shape); } catch (ArgumentException) { errors++; }
+Console.WriteLine(errors);
+"#;
+    for release in [false, true] {
+        assert_eq!(run(source, release), "5\n");
+    }
+}

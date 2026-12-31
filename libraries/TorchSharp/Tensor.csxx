@@ -10,7 +10,6 @@ public static partial class torch
     {
         private readonly long[] dimensions;
         private readonly long[] steps;
-        private readonly float[] storage;
         private readonly int origin;
         private readonly int count;
         private readonly bool dense;
@@ -19,7 +18,6 @@ public static partial class torch
         public long Dimensions => dimensions.Length;
         public long ndim => Dimensions;
         public long NumberOfElements => count;
-        public long ElementSize => 4;
 
         public Tensor(float[] data, long[] shape)
         {
@@ -27,7 +25,9 @@ public static partial class torch
             if (Count(shape) != data.Length)
                 throw new ArgumentException("Tensor shape does not match the number of elements.");
             dimensions = CopyShape(shape);
-            storage = data;
+            version.Full = data;
+            version.Length = data.Length;
+            version.Kind = ScalarType.Float32;
             count = data.Length;
             steps = DenseStrides(dimensions);
             origin = 0;
@@ -78,7 +78,6 @@ public static partial class torch
         public long numel() => NumberOfElements;
         public long element_size() => ElementSize;
         public bool is_contiguous() => dense;
-        public bool is_floating_point() => true;
         public bool is_cpu() => !is_cuda;
 
         private int Offset(long[] indices)
@@ -103,13 +102,13 @@ public static partial class torch
         {
             int index = Offset(indices);
             EnsureHost(false);
-            return storage[index];
+            return Read(index);
         }
         public void SetValue(float value, params long[] indices)
         {
             int index = Offset(indices);
             EnsureHost(false);
-            storage[index] = value;
+            Write(index, value);
             Changed();
         }
 
@@ -117,13 +116,7 @@ public static partial class torch
         {
             if (count != 1) throw new ArgumentException("item() requires a single element.");
             EnsureHost(false);
-            return storage[origin];
-        }
-
-        public T item<T>() where T : struct
-        {
-            if (item() is T value) return value;
-            throw new ArgumentException("item<T>() requires the exact tensor element type (float).");
+            return Read(origin);
         }
 
         private Tensor Reshape(long[] shape, bool viewOnly)
@@ -175,10 +168,10 @@ public static partial class torch
 #if CSXX_GPU_HOST
             if (is_device_resident && dense) return to(device, copy: true);
 #endif
-            float[] data = values;
-            float[] copy = new float[data.Length];
-            for (int i = 0; i < data.Length; i++) copy[i] = data[i];
-            return Track(new Tensor(copy, dimensions), Op.View, this);
+            EnsureHost(false);
+            Tensor copy = new Tensor(dimensions, dtype);
+            for (int i = 0; i < count; i++) copy.CopyElement(this, Address(i), i);
+            return Track(copy, Op.View, this);
         }
 
         public Tensor sum() => torch.sum(this);

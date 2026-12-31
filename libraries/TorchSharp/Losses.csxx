@@ -81,7 +81,7 @@ namespace TorchSharp
                                 throw new ArgumentException("Target dimensions do not match logits.");
                             if (d > axis) stride *= (int)input.size(d);
                         }
-                        labels = torch.zeros_like(input);
+                        labels = torch.zeros(input.shape);
                         float[] indices = target.values;
                         float[] weights = weight == null ? null : weight.values;
                         for (int i = 0; i < target.numel(); i++)

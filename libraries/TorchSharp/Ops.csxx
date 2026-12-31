@@ -12,6 +12,8 @@ public static partial class torch
 
     private static Tensor Product(Tensor input, Tensor other)
     {
+        if (input.dtype != other.dtype)
+            throw new ArgumentException("matmul requires matching dtypes.");
         long leftRank = input.dim();
         long rightRank = other.dim();
         if (leftRank == 0 || rightRank == 0)
@@ -62,6 +64,19 @@ public static partial class torch
         if (other.dim() != 1) shape[shape.Length - 1] = cols;
         Tensor result = zeros(shape);
         if (result.numel() == 0 || depth == 0) return result;
+
+        // A shared RHS is a single taller GEMM. This removes a dispatch per
+        // batch and keeps the same order of accumulation for each result.
+        if (right.Length == 0)
+        {
+            int merged = (int)(input.numel() / depth);
+#if CSXX_GPU_HOST
+            if (Tensor.Accelerate(input, other))
+                return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, merged, depth, cols);
+#endif
+            Multiply(input.values, other.values, result.values, merged, depth, cols);
+            return result;
+        }
 
         // Strides count whole matrices. Repeated batches alias their source
         // span, so no expanded operand or per-batch tensor allocation is needed.

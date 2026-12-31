@@ -1,6 +1,33 @@
 #if CSXX_GPU
+using System;
+using CSharpX;
+
 static unsafe class Kernels
 {
+    public static void PackHalf(float* input, Half* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = (Half)input[i];
+    }
+
+    public static void PackBFloat(float* input, BFloat16* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = (BFloat16)input[i];
+    }
+
+    public static void UnpackHalf(Half* input, float* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = (float)input[i];
+    }
+
+    public static void UnpackBFloat(BFloat16* input, float* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = (float)input[i];
+    }
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

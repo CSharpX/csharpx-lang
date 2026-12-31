@@ -74,7 +74,7 @@ public static partial class torch
         // Scatter by logical coordinates, independent of the input's physical layout.
         private static Tensor SliceGradient(GradNode node, Tensor g, Tensor x)
         {
-            Tensor result = torch.zeros_like(x);
+            Tensor result = torch.zeros(x.shape);
             if (g.numel() == 0) return result;
             int axis = node.Axis;
             int width = (int)x.size(axis);

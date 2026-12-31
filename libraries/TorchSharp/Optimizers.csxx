@@ -113,6 +113,7 @@ namespace TorchSharp.Modules
         {
             bool first = buffers[index] == null;
             if (momentum != 0.0 && first) buffers[index] = torch.zeros_like(parameter);
+            float[] buffer = momentum == 0.0 ? null : buffers[index].values;
             float[] p = parameter.values;
             float[] g = gradient.values;
             for (int i = 0; i < p.Length; i++)
@@ -120,12 +121,12 @@ namespace TorchSharp.Modules
                 double d = (maximize ? -g[i] : g[i]) + decay * p[i];
                 if (momentum != 0.0)
                 {
-                    float[] buffer = buffers[index].values;
                     buffer[i] = first ? (float)d : (float)(momentum * buffer[i] + (1.0 - dampening) * d);
                     d = nesterov ? d + momentum * buffer[i] : buffer[i];
                 }
                 p[i] = (float)(p[i] - lr * d);
             }
+            if (buffer != null) buffers[index].Commit(buffer);
             parameter.Commit(p);
         }
     }
@@ -177,6 +178,7 @@ namespace TorchSharp.Modules
             float[] g = gradient.values;
             float[] m = first[index].values;
             float[] v = second[index].values;
+            float[] peak = maximum == null ? null : maximum[index].values;
             for (int i = 0; i < p.Length; i++)
             {
                 double d = maximize ? -g[i] : g[i];
@@ -187,12 +189,14 @@ namespace TorchSharp.Modules
                 float variance = v[i];
                 if (maximum != null)
                 {
-                    float[] peak = maximum[index].values;
                     peak[i] = MathF.Max(peak[i], variance);
                     variance = peak[i];
                 }
                 p[i] = (float)(p[i] - scale * m[i] / (Math.Sqrt(variance / correction) + epsilon));
             }
+            first[index].Commit(m);
+            second[index].Commit(v);
+            if (peak != null) maximum[index].Commit(peak);
             parameter.Commit(p);
         }
     }

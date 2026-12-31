@@ -170,24 +170,23 @@ public sealed unsafe class DisposeScope : IDisposable
             frame->ReusedInputs++;
             return device;
         }
-        float[] values = tensor.values;
-        ulong bytes = (ulong)values.Length * 4UL;
+        ulong bytes = (ulong)tensor.nbytes;
         nint host = Host(frame, bytes);
         device = Scratch(frame, left, bytes);
-        Marshal.Copy(values, 0, host, values.Length);
+        tensor.PackHost(host);
         Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
         frame->Uploads++;
         frame->UploadBytes += (long)bytes;
         return device;
     }
 
-    internal static nint Persist(float[] values, out long owner)
+    internal static nint Persist(Tensor tensor, out long owner)
     {
         ScopeFrame* frame = (ScopeFrame*)top;
-        ulong bytes = (ulong)values.Length * 4UL;
+        ulong bytes = (ulong)tensor.nbytes;
         nint host = Host(frame, bytes);
         nint device = Output(bytes, out owner);
-        Marshal.Copy(values, 0, host, values.Length);
+        tensor.PackHost(host);
         Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
         frame->Uploads++;
         frame->UploadBytes += (long)bytes;
@@ -214,15 +213,15 @@ public sealed unsafe class DisposeScope : IDisposable
 
     internal static void CheckOwner(long owner) { Find(owner); }
 
-    internal static void Download(long owner, nint device, float[] data)
+    internal static void Download(long owner, nint device, Tensor tensor)
     {
         Find(owner);
         Synchronize();
         ScopeFrame* frame = (ScopeFrame*)top;
-        ulong bytes = (ulong)data.Length * 4UL;
+        ulong bytes = tensor.StorageBytes;
         nint host = Host(frame, bytes);
         Cuda.Check(Cuda.cudaMemcpy(host, device, bytes, Cuda.cudaMemcpyDeviceToHost));
-        Marshal.Copy(host, data, 0, data.Length);
+        tensor.UnpackStorage(host);
         frame->Downloads++;
         frame->DownloadBytes += (long)bytes;
     }

@@ -43,7 +43,6 @@ public static partial class torch
     }
 
     public static Tensor empty(params long[] size) => zeros(size);
-    public static Tensor empty_like(Tensor input) => zeros_like(input);
     public static Tensor as_tensor(float[] data) => from_array(data);
     public static Tensor as_tensor(Tensor data) => data;
 }

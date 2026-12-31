@@ -56,10 +56,10 @@ the installed software and chip. These are experimental targets.
 Use `using static TorchSharp.torch;` for the short name `Tensor` in new code.
 Earlier experimental consumers using `TorchSharp.Tensor` should change that
 spelling to `TorchSharp.torch.Tensor`. Each tensor stores shape, element strides,
-storage offset and a shared version counter over host `float[]` storage.
+storage offset and a shared version counter over one typed host array.
 `shape` and `stride()` return copies. Dimensions and element count are
-bounded by `int.MaxValue`. `values` returns the backing array only when the
-tensor covers the whole storage in contiguous order. Otherwise it returns a
+bounded by `int.MaxValue`. `values` returns the backing array only when a
+float32 tensor covers the whole storage in contiguous order. Otherwise it returns a
 packed snapshot. Use indexing, `SetValue`, `copy_`, `fill_` or `zero_` to write
 through views. In-place copy on a tracked tensor requires `no_grad()` or
 detaching it first.
@@ -67,11 +67,11 @@ detaching it first.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
   variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,
-  `linspace` and `logspace`. Results are float32, including integer sequences.
+  `linspace` and `logspace`. Ranges currently return float32, including integer sequences.
   `empty` returns zero-initialized storage. `tensor` copies input arrays.
   `from_array` and `as_tensor(float[])` share storage.
 - [Views](../libraries/TorchSharp/Layout.csxx) include `view`, `transpose`, `t`,
-  `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
+  `T`, `mT`, `H`, `mH`, `adjoint`, `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
   `broadcast_to`. `view` rejects incompatible strides. `reshape` and `flatten`
   copy only when needed. `clone` always copies. `contiguous()` packs a strided view.
 - [Integer indexing](../libraries/TorchSharp/Indexing.csxx) returns a shared
@@ -108,9 +108,39 @@ detaching it first.
   By default each call uploads distinct inputs once and downloads the output.
   Ascend initialization and shutdown on the selected device span a call or the outermost
   [device scope](#device-lifetime).
-- The library omits higher-order derivatives, generic dtype selection,
-  advanced tensor indexing and model serialization. `item()` and `item<float>()`
-  return a scalar. Other `item<T>()` element types fail the exact type check.
+- The library omits higher-order derivatives, advanced tensor indexing
+  and model serialization.
+
+## Precision and type conversions
+
+[Run the precision example](../examples/TorchPrecision/Program.csxx) with
+`csxx run examples/TorchPrecision --release` or
+`csxx gpu run examples/TorchPrecision --backend cpu --release`.
+Use the same project on the NVIDIA and Ascend backends.
+
+```csharp
+using var scope = NewDisposeScope();
+var x = randn(32, 64, dtype: float16, device: CUDA, requires_grad: true);
+var w = ones(64, 16, dtype: float16, device: CUDA);
+var loss = matmul(x, w).relu().@float().mean();
+loss.backward();
+```
+
+- [ScalarType](../libraries/TorchSharp/DType.csxx) uses the TorchSharp numeric
+  identifiers. Tensor storage supports `Float32`, `Float16` and `BFloat16`.
+  Unsupported formats throw at creation or conversion. The default is float32.
+  `tensor` copies low-precision arrays, `from_array` shares them. FP16/BF16
+  transfers and offsets count two bytes per element. Scoped dense conversions
+  use device kernels. The host `values` projection of a reduced type is a copy.
+- `to_type`, `type_as`, `to`, `half`, `bfloat16` and `@float` propagate
+  gradients back in the input type. `item<T>()` requires the exact storage type
+  (`float`, `System.Half` or `CSharpX.BFloat16`). `item()` returns an expanded
+  float. Matrix operands must have matching dtypes. Pointwise arithmetic uses
+  FP32 working values and rounds results to the promoted type. Optimizer updates
+  and some composite operators perform additional intermediate rounding.
+- The example checks two 6-element uploads (24 bytes total) and a single
+  4-byte loss download before backward. The Python oracle checks shape, type
+  and every scalar, including broadcasted shared-weight gradients.
 
 ## Device selection
 

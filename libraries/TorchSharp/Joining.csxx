@@ -111,12 +111,18 @@ public static partial class torch
                     for (int start = 0; start < src.Length; start += width)
                     {
                         int dest = start / width * stride + offset * inner;
-                        for (int j = 0; j < width; j++) result.storage[dest + j] = src[start + j];
+                        for (int j = 0; j < width; j++) result.version.Full[dest + j] = src[start + j];
                     }
                 }
                 offset += (int)x.size(axis);
             }
-            return result;
+            var kind = inputs[0].dtype;
+            for (int i = 1; i < inputs.Length; i++) kind = torch.promote_types(kind, inputs[i].dtype);
+            if (kind == result.dtype) return result;
+            var typed = result.CastData(kind);
+            typed.history = result.history;
+            typed.tracking = result.tracking;
+            return typed;
         }
 
         public Tensor[] split(long size, long dim = 0)

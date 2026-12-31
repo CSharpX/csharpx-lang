@@ -26,16 +26,19 @@ class Suite:
     def line(self, source):
         self.statements.append(source)
 
-    def tensor(self, name, data, grad=True):
+    def tensor(self, name, data, grad=True, dtype=torch.float32):
         t = torch.as_tensor(data, dtype=torch.float32).detach().clone().requires_grad_(grad)
+        options = self.device
+        if dtype != torch.float32:
+            options += f"dtype: {str(dtype).split('.')[-1]}, "
         shape = ", ".join(str(n) for n in t.shape)
         values = ", ".join(f"{v:.9e}f" for v in t.detach().flatten().tolist())
         if t.ndim == 0:
-            self.line(f"var {name} = tensor({values}, {self.device}requires_grad: {str(grad).lower()});")
-            return t
+            self.line(f"var {name} = tensor({values}, {options}requires_grad: {str(grad).lower()});")
+            return t.detach().to(dtype).requires_grad_(grad)
         self.line(f"var {name} = tensor(new float[] {{ {values} }}, new long[] {{ {shape} }}, "
-                  f"{self.device}requires_grad: {str(grad).lower()});")
-        return t
+                  f"{options}requires_grad: {str(grad).lower()});")
+        return t.detach().to(dtype).requires_grad_(grad)
 
     def check(self, name, expression, expected):
         assert name not in self.names
@@ -43,6 +46,8 @@ class Suite:
         var = "actual" + str(len(self.names))
         self.line(f"var {var} = {expression};")
         tests = [f"{var}.dim() != {expected.ndim}"]
+        if expected.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            tests.append(f"{var}.dtype != {str(expected.dtype).split('.')[-1]}")
         tests.extend(f"{var}.size({d}) != {n}" for d, n in enumerate(expected.shape))
         self.line(f"if ({' || '.join(tests)}) throw new Exception(\"{name} shape\");")
         self.line(f"var {var}Values = {var}.values;")
@@ -330,6 +335,33 @@ def attention(s):
     s.check("attn-empty", "nn.functional.scaled_dot_product_attention(ones(3,4),zeros(0,4),zeros(0,5))", torch.zeros(3,5))
 
 
+def precision(s):
+    # Dyadic inputs make all intermediate products exactly representable in
+    # FP32. A low-precision running accumulator still loses information.
+    for index, kind in enumerate((torch.float16, torch.bfloat16)):
+        tag = f"low{index}"
+        x = s.tensor(tag + "X", torch.randint(-68, 68, (2, 17, 35)) / 64, dtype=kind)
+        w = s.tensor(tag + "W", torch.randint(-68, 68, (35, 9)) / 64, dtype=kind)
+        y = x @ w
+        loss = y.relu().float().sum()
+        loss.backward()
+        s.line(f"var {tag}Y = matmul({tag}X, {tag}W);")
+        s.line(f"var {tag}Loss = {tag}Y.relu().@float().sum();")
+        s.line(f"{tag}Loss.backward();")
+        s.check(tag + " product", tag + "Y", y)
+        s.check(tag + " loss", tag + "Loss", loss)
+        s.check(tag + " gradient x", tag + "X.grad", x.grad)
+        s.check(tag + " gradient w", tag + "W.grad", w.grad)
+        s.check(tag + " strided", tag + "X.mT.narrow(-1, 1, 8).contiguous()", x.mT.narrow(-1, 1, 8))
+        s.check(tag + " promoted scalar", tag + "W * 0.75f", w * 0.75)
+        s.check(tag + " sum", tag + "X.sum(-1)", x.sum(-1))
+        s.check(tag + " cast", tag + "X.@float()", x.float())
+        s.check(tag + " back to back", tag + "X.half().bfloat16()", x.half().bfloat16())
+        s.check(tag + " rounded", tag + "Y + " + tag + "Y", y + y)
+        s.check(tag + " type promotion", tag + "Y.half() + " + tag + "Y.bfloat16()", y.half() + y.bfloat16())
+        s.check(tag + " join", f"cat(new Tensor[] {{ {tag}Y, {tag}Y }}, -1)", torch.cat((y, y), -1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -351,6 +383,7 @@ def main():
     joins(suite)
     products(suite)
     attention(suite)
+    precision(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

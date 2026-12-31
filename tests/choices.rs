@@ -590,3 +590,11 @@ record Point(int X);"#,
         "True\nFalse\nTrue\nFalse\nTrue\n3\n2\n1\n",
     );
 }
+
+#[test]
+fn class_and_interface_patterns_narrow_the_same_object_in_guards_and_captures() {
+    profiles(
+        include_str!("compatibility/match/reference_patterns.csxx"),
+        "True\n8\n8\nTrue\n8\n8\nFalse\n0\nTrue\n2\nFalse\n9\n3\nFalse\n0\n-1\n4\n8\n0\n42\n-1\n-1\n9\n",
+    );
+}

@@ -424,7 +424,7 @@ impl Checker<'_> {
             );
         }
 
-        let (Type::Class(src), Type::Class(dst)) = (&value.ty, target_ty) else {
+        let (Type::Class(_), Type::Class(_)) = (&value.ty, target_ty) else {
             if is_as {
                 bail!(
                     "{loc}: error CSXX2003: cannot convert '{}' to '{target_ty}' via 'as'",
@@ -441,58 +441,11 @@ impl Checker<'_> {
             }));
         }
 
-        let src_iface = self.contracts.is_interface(src);
-        let dst_iface = self.contracts.is_interface(dst);
-        if !src_iface && !dst_iface {
-            ensure!(
-                self.contracts.derives(dst, src),
-                "{loc}: error CSXX2003: cannot convert '{src}' to '{dst}'"
-            );
-        } else if !src_iface && dst_iface && self.contracts.sealed_classes.contains(src) {
-            bail!("{loc}: error CSXX2003: sealed type '{src}' does not implement '{dst}'");
-        } else if src_iface
-            && !dst_iface
-            && self.contracts.sealed_classes.contains(dst)
-            && !self.contracts.accepts(&value.ty, target_ty)
-        {
-            bail!("{loc}: error CSXX2003: sealed type '{dst}' does not implement '{src}'");
-        }
-
         let slot = self.locals.len();
         let src_ty = value.ty.clone();
         self.locals.push(src_ty.clone());
 
-        let mut matching = Vec::new();
-        for (_, concrete) in &self.contracts.concrete {
-            let concrete_ty = Type::Class(concrete.clone());
-            let fits_src = concrete == src || self.contracts.accepts(&src_ty, &concrete_ty);
-            let fits_dst = concrete == dst || self.contracts.accepts(target_ty, &concrete_ty);
-            if fits_src && fits_dst {
-                matching.push(concrete.clone());
-            }
-        }
-
-        let matches_target = if matching.is_empty() {
-            constant(Bool, 0)
-        } else {
-            let mut iter = matching.into_iter();
-            let first = iter.next().unwrap();
-            let mut acc = Expr {
-                ty: Bool,
-                kind: E::IsInstance(Box::new(local(slot, src_ty.clone())), first),
-            };
-            for next in iter {
-                let rhs = Expr {
-                    ty: Bool,
-                    kind: E::IsInstance(Box::new(local(slot, src_ty.clone())), next),
-                };
-                acc = Expr {
-                    ty: Bool,
-                    kind: E::Binary("||".into(), Box::new(acc), Box::new(rhs)),
-                };
-            }
-            acc
-        };
+        let matches_target = self.instance_matches(loc, &src_ty, target_ty, slot)?;
 
         let casted = Expr {
             ty: target_ty.clone(),
@@ -527,5 +480,67 @@ impl Checker<'_> {
             }
         };
         Ok(Some(choices::sequence(slot, value, result)))
+    }
+
+    // Both casts and type patterns use the same closed-world set of tags.
+    // The slot has already evaluated the subject once.
+    pub(super) fn instance_matches(
+        &self,
+        loc: &Loc,
+        src_ty: &Type,
+        target_ty: &Type,
+        slot: usize,
+    ) -> Result<Expr> {
+        let (Type::Class(src), Type::Class(dst)) = (src_ty, target_ty) else {
+            unreachable!()
+        };
+        let src_iface = self.contracts.is_interface(src);
+        let dst_iface = self.contracts.is_interface(dst);
+        if !src_iface && !dst_iface {
+            ensure!(
+                self.contracts.derives(dst, src),
+                "{loc}: error CSXX2003: cannot convert '{src}' to '{dst}'"
+            );
+        } else if !src_iface && dst_iface && self.contracts.sealed_classes.contains(src) {
+            bail!("{loc}: error CSXX2003: sealed type '{src}' does not implement '{dst}'");
+        } else if src_iface
+            && !dst_iface
+            && self.contracts.sealed_classes.contains(dst)
+            && !self.contracts.accepts(src_ty, target_ty)
+        {
+            bail!("{loc}: error CSXX2003: sealed type '{dst}' does not implement '{src}'");
+        }
+
+        let mut matching = Vec::new();
+        for (_, concrete) in &self.contracts.concrete {
+            let concrete_ty = Type::Class(concrete.clone());
+            let fits_src = concrete == src || self.contracts.accepts(src_ty, &concrete_ty);
+            let fits_dst = concrete == dst || self.contracts.accepts(target_ty, &concrete_ty);
+            if fits_src && fits_dst {
+                matching.push(concrete.clone());
+            }
+        }
+
+        Ok(if matching.is_empty() {
+            constant(Bool, 0)
+        } else {
+            let mut iter = matching.into_iter();
+            let first = iter.next().unwrap();
+            let mut acc = Expr {
+                ty: Bool,
+                kind: E::IsInstance(Box::new(local(slot, src_ty.clone())), first),
+            };
+            for next in iter {
+                let rhs = Expr {
+                    ty: Bool,
+                    kind: E::IsInstance(Box::new(local(slot, src_ty.clone())), next),
+                };
+                acc = Expr {
+                    ty: Bool,
+                    kind: E::Binary("||".into(), Box::new(acc), Box::new(rhs)),
+                };
+            }
+            acc
+        })
     }
 }

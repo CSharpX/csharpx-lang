@@ -442,7 +442,15 @@ impl Checker<'_> {
                 "{loc}: error CSXX2036: non-exhaustive switch expression (add a discard arm '_ => ...')"
             );
         };
-        let is_subj = |e: &ast::Expr| matches!(&e.kind, A::Name(n) if n == subject_name);
+        fn subject_ref(e: &ast::Expr, name: &str) -> bool {
+            let receiver = match &e.kind {
+                // The accompanying Present is checked separately.
+                A::Cast(_, original) => original.as_ref(),
+                _ => e,
+            };
+            matches!(&receiver.kind, A::Name(n) if n == name)
+        }
+        let is_subj = |e: &ast::Expr| subject_ref(e, subject_name);
         let is_non_null_val =
             |t: &Type| !t.reference() && self.nullable_inner(t).is_none() && *t != Null;
 
@@ -478,9 +486,7 @@ impl Checker<'_> {
                     A::Property(path, inner, _) if non_null_val && path.len() == 1 => {
                         let (_, access) = &path[0];
                         let direct = match &access.kind {
-                            A::Member(b, _) | A::Position(b, ..) => {
-                                matches!(&b.kind, A::Name(n) if n == subject_name)
-                            }
+                            A::Member(b, _) | A::Position(b, ..) => subject_ref(b, subject_name),
                             _ => false,
                         };
                         direct && is_total_subpattern(inner)

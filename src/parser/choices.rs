@@ -239,7 +239,8 @@ impl Reader<'_> {
                     .child_by_field_name("type")
                     .map(|v| self.pattern_type(v))
                     .transpose()?;
-                let mut tests = vec![self.at(node, E::Present(ty, Box::new(subject.clone())))];
+                let mut tests =
+                    vec![self.at(node, E::Present(ty.clone(), Box::new(subject.clone())))];
                 for clause in named(node) {
                     if Some(clause) == node.child_by_field_name("type") {
                         continue;
@@ -247,11 +248,7 @@ impl Reader<'_> {
                     if Some(clause) == node.child_by_field_name("name")
                         || clause.kind() == "discard"
                     {
-                        let rec_ty = node
-                            .child_by_field_name("type")
-                            .map(|t| self.pattern_type(t))
-                            .transpose()?;
-                        self.capture(rec_ty, clause, subject, properties)?;
+                        self.capture(ty.clone(), clause, subject, properties)?;
                     } else if clause.kind() == "positional_pattern_clause" {
                         self.positions(clause, subject, properties, &mut tests)?;
                     } else if clause.kind() == "property_pattern_clause" {
@@ -270,7 +267,13 @@ impl Reader<'_> {
                             ensure!(colon.kind() == ":", "{}", self.unsupported(part));
                             let mut path = vec![];
                             self.property_path(key, &mut path)?;
-                            tests.push(self.pattern_property(&path, child, subject, properties)?);
+                            tests.push(self.pattern_property(
+                                &path,
+                                child,
+                                subject,
+                                ty.as_ref(),
+                                properties,
+                            )?);
                         }
                     } else {
                         return Err(self.unsupported(clause));
@@ -395,9 +398,10 @@ impl Reader<'_> {
         properties: &mut Properties,
         tests: &mut Vec<Expr>,
     ) -> Result<()> {
-        let E::Name(parent) = &subject.kind else {
+        let E::Present(expected, _) = &tests[0].kind else {
             unreachable!()
         };
+        let (parent, receiver) = self.pattern_receiver(subject, expected.as_ref());
         let items: Vec<_> = named(clause).collect();
         let count = items.len();
         ensure!(
@@ -423,7 +427,7 @@ impl Reader<'_> {
             let value = self.at(item, E::Name(name.clone()));
             let access = self.at(
                 item,
-                E::Position(Box::new(subject.clone()), index, count, label),
+                E::Position(Box::new(receiver.clone()), index, count, label),
             );
             let before = properties.captures.len();
             let test = if item.kind() == "subpattern" || child.kind() == "declaration_expression" {
@@ -487,25 +491,39 @@ impl Reader<'_> {
         Ok(())
     }
 
+    // Accesses on a typed pattern are guarded by Present. Resolve the
+    // members on the narrowed type, and never share cached getters of the
+    // same name between two sibling types in a switch.
+    fn pattern_receiver(&self, subject: &Expr, expected: Option<&Type>) -> (String, Expr) {
+        let E::Name(name) = &subject.kind else {
+            unreachable!()
+        };
+        let Some(ty) = expected else {
+            return (name.clone(), subject.clone());
+        };
+        let mut receiver = subject.clone();
+        receiver.kind = E::Cast(ty.clone(), Box::new(subject.clone()));
+        (format!("{name}.#as<{ty}>"), receiver)
+    }
+
     fn pattern_property(
         &self,
         path: &[Node],
         child: Node,
         subject: &Expr,
+        expected: Option<&Type>,
         properties: &mut Properties,
     ) -> Result<Expr> {
         // Keep a dotted path flat. A single clause can contain dozens of
         // intermediate receivers that each need a null guard.
-        let mut value = subject.clone();
+        let (mut parent, mut value) = self.pattern_receiver(subject, expected);
         let mut bindings = Vec::with_capacity(path.len());
         for &id in path {
-            let E::Name(parent) = &value.kind else {
-                unreachable!()
-            };
             let field = self.ident(id)?;
             let name = format!("{parent}.{field}");
             self.path_name(id, &name, properties)?;
             let member = self.at(id, E::Member(Box::new(value), field));
+            parent.clone_from(&name);
             value = self.at(id, E::Name(name.clone()));
             bindings.push((name, member));
         }
@@ -914,6 +932,9 @@ const ALL: u8 = NULL | VALUE;
 fn coverage(expr: &Expr) -> (u8, u8) {
     match &expr.kind {
         E::Bool(true) | E::Capture(..) => (ALL, ALL),
+        // The parser cannot assume a named subtype covers all non-null
+        // values of an interface. The binder knows the actual subject type.
+        E::Present(Some(Type::Struct(_) | Type::Class(_) | Type::Generic(..)), _) => (0, VALUE),
         E::Present(..) => (VALUE, VALUE),
         E::Pattern(_, _, literal) if matches!(literal.kind, E::Null) => (NULL, NULL),
         E::Pattern(..) => (0, VALUE),

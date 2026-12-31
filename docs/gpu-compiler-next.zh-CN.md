@@ -344,7 +344,25 @@ Match {
    若大量 managed TLS 字段进入热循环，下一步按模块分组打包，生成相对偏移，
    以 `(heap, module TLS key)` 查一次并在无挂起区间复用基址。不能跨 await 提升。
 
-### P1.3 待补的三项
+### P1.3 从 IDisposable 识别张量
+
+`if (item is Tensor t)` 在实验分支复用 `as` 与显式转换的匹配逻辑。切勿直接把接口
+值解引用为 Tensor。Scope 中可能同时放入用户自己的 IDisposable 和 Parameter 子类。
+
+1. `src/sema/com.rs::instance_matches` 枚举既满足静态来源又满足目标类型的具体类。
+   来源是 sealed 时先排除不可能的接口转换。保留 COM 的 QueryInterface 路径。
+2. `src/sema.rs` 在 `Present` 先把表达式存入临时局部，再逐个比较匹配集合内的类型标签。
+   `src/llvm/objects.rs::is_instance` 先判空才读实例头。`Capture` 仅在匹配成功后
+   通过 `AsInterface` 重标同一对象地址。无需分配包装器或复制设备句柄。
+3. `src/parser/choices.rs::pattern_receiver` 把类型放进属性缓存键，避免兄弟类的
+   `Id` 一个是 int、另一个是 string 时复用同一槽。语法阶段还不能把具名类型
+   看成覆盖全部非空输入。`src/functional/expressions.rs` 使用目标类型推断闭包字段，
+   可写捕获在成功边创建 cell 后清除外层捕获类型，防止把 cell 误认成张量。
+4. 跑 `cargo test --test choices class_and_interface_patterns`。后续如果具体类型集合
+   很大，可把 `IsInstance` 的多次短路比较合并为一次标签读取和小型位表。位表按
+   最终模块中的类型标签编号生成，不能把某次增量编译的整数编号存进跨模块缓存。
+
+### P1.4 待补的三项
 
 | 项 | 第一处改动 | 下一步与回归 |
 |---|---|---|

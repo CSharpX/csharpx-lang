@@ -407,13 +407,26 @@ impl Context<'_> {
                     ty = Some(expected_ty.clone());
                     *target_ty = None;
                 }
+                // Lambda inference needs the declared pattern type, even when
+                // its subject has an interface or base class as static type.
+                let narrowing = target_ty.as_ref().is_some_and(|target| {
+                    ty.as_ref() != Some(target) && self.catalog.reference(target)
+                });
+                if narrowing {
+                    ty.clone_from(target_ty);
+                }
                 let mut binding = Binding::plain(&at, id, ty);
                 // Allocate the usual shared or local cell on the successful
                 // edge only. Each iteration then owns its own capture.
                 if self.should_box(&at, id, &mut binding)? {
                     let inner=binding.ty.clone().ok_or_else(||anyhow!("{at}: error CSXX2025: cannot infer the type of captured pattern variable '{id}'"))?;
-                    let init = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    let mut init = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    if narrowing {
+                        init = expr(&at, E::Cast(inner.clone(), Box::new(init)));
+                    }
                     **value = self.cell(&at, inner, init, binding.shared).1;
+                    // The capture now binds the cell. Present already tests T.
+                    *target_ty = None;
                     binding.cell = true;
                 }
                 self.vars.insert(id.clone(), binding);

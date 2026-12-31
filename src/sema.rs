@@ -1617,9 +1617,25 @@ impl<'a> Checker<'a> {
                         // Value identity is known here, including a mismatch.
                         return Ok(constant(Bool, i64::from(*ty == value.ty)));
                     }
+                    if let (Type::Class(src), Type::Class(dst)) = (&value.ty, ty)
+                        && src != dst
+                        && !self.contracts.is_com_type(src)
+                        && !self.contracts.is_com_type(dst)
+                    {
+                        if self.contracts.accepts(ty, &value.ty) {
+                            return Ok(null_test(value, false));
+                        }
+                        let slot = self.locals.len();
+                        let matches = self.instance_matches(loc, &value.ty, ty, slot)
+                            .map_err(|_| anyhow!(
+                                "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}' or a possible runtime subtype", value.ty
+                            ))?;
+                        self.locals.push(value.ty.clone());
+                        return Ok(choices::sequence(slot, value, matches));
+                    }
                     ensure!(
                         *ty == value.ty,
-                        "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'. Runtime type narrowing is unsupported",
+                        "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'",
                         value.ty
                     );
                 }
@@ -1636,7 +1652,16 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
-                    if let Some(ok) = array_pattern(node, &value.ty, expected) {
+                    if let (Type::Class(_), Type::Class(_)) = (&value.ty, expected)
+                        && value.ty != *expected
+                    {
+                        // finish_pattern publishes bindings only on the successful
+                        // edge of Present. Class and interface values share a pointer.
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::AsInterface(Box::new(value)),
+                        };
+                    } else if let Some(ok) = array_pattern(node, &value.ty, expected) {
                         value.ty = expected.clone();
                         if !ok {
                             value.kind = E::Null;

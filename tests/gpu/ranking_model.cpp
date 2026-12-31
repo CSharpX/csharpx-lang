@@ -124,9 +124,6 @@ static void updates() {
     assert(output[0]==5 && output[3]==10 && output[4]==12 && output[5]==14);
     serial_BlockGradient(grad,runs,divisors,output,2,6,true, 1,1,1,32,1,1);
     assert(output[0]==0 && output[3]==0 && output[4]==3 && output[5]==4);
-    static __gm__ uint32_t values[]={5,6,7,8,9,10}, source[]={1,2,3,4,5,0x7fc01123u}, copied[6];
-    serial_Write32(values,source,runs,copied,2,6, 1,1,1,32,1,1);
-    assert(copied[0]==5 && copied[3]==4 && copied[4]==5 && copied[5]==0x7fc01123u);
 }
 
 static __gm__ float draws[3], probabilities[3];

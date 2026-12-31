@@ -103,23 +103,22 @@ internal static partial class TorchDevice
         DisposeScope scope = own ? torch.NewDisposeScope() : null;
         try
         {
-            int n = (int)input.numel();
-            int grid = 1 + (n-1) / 256;
+            int count = (int)input.numel() / cols;
             nint x = DisposeScope.Input(input,0);
             nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
             nint stream = DisposeScope.BeginDispatch();
             int status;
             if (input.ElementSize == 1)
-                status = Kernels.Triangle8(grid,256,x,y,rows,cols,edge,upper,(byte)0,n,stream);
+                status = Kernels.Triangle8(x,y,count,cols,rows,edge,upper ? 1 : 0,0u,stream);
             else if (input.ElementSize == 2)
             {
                 ushort fill = (ushort)(negativeInfinity ? (input.dtype == torch.float16 ? 64512 : 65408) : 0);
-                status = Kernels.Triangle16(grid,256,x,y,rows,cols,edge,upper,fill,n,stream);
+                status = Kernels.Triangle16(x,y,count,cols,rows,edge,upper ? 1 : 0,fill,stream);
             }
             else if (input.ElementSize == 4)
-                status = Kernels.Triangle32(grid,256,x,y,rows,cols,edge,upper,negativeInfinity ? 0xff800000u : 0u,n,stream);
+                status = Kernels.Triangle32(x,y,count,cols,rows,edge,upper ? 1 : 0,negativeInfinity ? 0xff800000u : 0u,stream);
             else
-                status = Kernels.Triangle64(grid,256,x,y,rows,cols,edge,upper,negativeInfinity ? 0xfff0000000000000UL : 0UL,n,stream);
+                status = Kernels.Triangle64(x,y,count,cols,rows,edge,upper ? 1 : 0,negativeInfinity ? 0xfff0000000000000UL : 0UL,stream);
             Cuda.Check(status);
             result.AttachDevice(y,owner);
             if (own) result.DetachFromDisposeScope();

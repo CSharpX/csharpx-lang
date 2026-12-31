@@ -120,35 +120,17 @@ static unsafe class Kernels
         }
     }
 
-    private static bool InTriangle(int i, int rows, int cols, int edge, bool upper)
-    {
-        int distance = i % cols - (i / cols) % rows;
-        return upper ? distance >= edge : distance <= edge;
-    }
+    public static void Triangle8(byte* x, byte* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
 
-    public static void Triangle8(byte* input, byte* output, int rows, int cols, int edge, bool upper, byte fill, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
-    }
+    public static void Triangle16(ushort* x, ushort* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
 
-    public static void Triangle16(ushort* input, ushort* output, int rows, int cols, int edge, bool upper, ushort fill, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
-    }
+    public static void Triangle32(uint* x, uint* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
 
-    public static void Triangle32(uint* input, uint* output, int rows, int cols, int edge, bool upper, uint fill, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
-    }
-
-    public static void Triangle64(ulong* input, ulong* output, int rows, int cols, int edge, bool upper, ulong fill, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
-    }
+    public static void Triangle64(ulong* x, ulong* dst, int rows, int width, int height, int edge, int upper, ulong fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
 
     // d0 is the innermost dimension. The remaining quotient addresses
     // the outer dimension. View validation proves every partial sum fits.
@@ -292,52 +274,20 @@ static unsafe class Kernels
         if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
     }
 
+    // The host keeps the final source offset for each row, or -1 to retain x.
+    public static void Write8(byte* x, byte* src, int* map, byte* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write16(ushort* x, ushort* src, int* map, ushort* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write32(uint* x, uint* src, int* map, uint* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write64(ulong* x, ulong* src, int* map, ulong* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
     // runs[0..rows] points to stable lists of source element offsets.
-    // One lane owns each output, even for heavily repeated destinations.
-    public static void Write8(byte* x, byte* src, int* runs, byte* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int row = i / width;
-            int end = runs[row + 1];
-            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
-        }
-    }
-
-    public static void Write16(ushort* x, ushort* src, int* runs, ushort* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int row = i / width;
-            int end = runs[row + 1];
-            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
-        }
-    }
-
-    public static void Write32(uint* x, uint* src, int* runs, uint* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int row = i / width;
-            int end = runs[row + 1];
-            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
-        }
-    }
-
-    public static void Write64(ulong* x, ulong* src, int* runs, ulong* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int row = i / width;
-            int end = runs[row + 1];
-            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
-        }
-    }
-
     public static void AddBlocks(float* x, float* src, int* runs, float* dst, int width, int n, float scale)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -402,82 +352,27 @@ static unsafe class Kernels
         }
     }
 
-    public static void Index8(byte* source, int* starts, byte* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int block = i / width;
-            dst[i] = source[starts[block] + (i - block * width)];
-        }
-    }
+    public static void Index8(byte* src, int* map, byte* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index16(ushort* src, int* map, ushort* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index32(uint* src, int* map, uint* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index64(ulong* src, int* map, ulong* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
 
     // Copy the original storage bits. Only proven-bounded Int64 indices reach this path.
-    public static void Token16(ushort* table, long* ids, ushort* dst, int rows, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int token = i / width;
-            long row = ids[token];
-            if (row >= 0 && row < rows)
-                dst[i] = table[(int)row * width + (i - token * width)];
-        }
-    }
+    public static void Token16(ushort* src, long* map, ushort* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
 
-    public static void Token32(uint* table, long* ids, uint* dst, int rows, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int token = i / width;
-            long row = ids[token];
-            if (row >= 0 && row < rows)
-                dst[i] = table[(int)row * width + (i - token * width)];
-        }
-    }
+    public static void Token32(uint* src, long* map, uint* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
 
-    public static void Token64(ulong* table, long* ids, ulong* dst, int rows, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int token = i / width;
-            long row = ids[token];
-            if (row >= 0 && row < rows)
-                dst[i] = table[(int)row * width + (i - token * width)];
-        }
-    }
-
-    public static void Index16(ushort* source, int* starts, ushort* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int block = i / width;
-            dst[i] = source[starts[block] + (i - block * width)];
-        }
-    }
-
-    public static void Index32(uint* source, int* starts, uint* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int block = i / width;
-            dst[i] = source[starts[block] + (i - block * width)];
-        }
-    }
-
-    public static void Index64(ulong* source, int* starts, ulong* dst, int width, int n)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < n)
-        {
-            int block = i / width;
-            dst[i] = source[starts[block] + (i - block * width)];
-        }
-    }
+    public static void Token64(ulong* src, long* map, ulong* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
 
     public static void PackHalf(float* input, Half* output, int count)
     {

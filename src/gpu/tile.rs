@@ -6,6 +6,7 @@ mod codegen;
 mod distance;
 mod matrix;
 mod mlir;
+mod movement;
 mod norm;
 mod projection;
 mod quantized;
@@ -73,6 +74,7 @@ struct Node {
 pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
+    Movement(movement::MovementPlan),
     Distance(distance::DistancePlan),
     Quantized(quantized::QuantizedPlan),
     Matrix(matrix::MatrixPlan),
@@ -105,6 +107,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
     match plan {
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
+        Plan::Movement(plan) => plan.emit(out, backend),
         Plan::Distance(plan) => plan.emit(out, backend),
         Plan::Quantized(plan) => plan.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
@@ -205,6 +208,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid attention tile"))?
             {
                 tiles.insert(id, Plan::Attention(plan));
+                continue;
+            }
+            if let Some(plan) = movement::MovementPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid data movement tile"))?
+            {
+                tiles.insert(id, Plan::Movement(plan));
                 continue;
             }
             if let Some(plan) = quantized::QuantizedPlan::recognize(f, &program.functions)

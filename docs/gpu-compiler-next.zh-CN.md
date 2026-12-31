@@ -1075,3 +1075,42 @@ unsafe {
   再执行 `tools/verify_gpu_rows.py <csxx> --loss-only` 和
   `tools/verify_torchsharp.py <csxx> --backend cpu --device CUDA --scoped --group classification`。
   保留 1、7、32、63、129、256、257、1024、1025、2051、32000 列覆盖尾块和不同线程数。
+
+## P0.18 让行索引和掩码成为可调度的搬运操作
+
+第 11、12、17 项的第一版 A2/A3 需要串行模拟整张线程网格。现在用
+[MovementPlan](../src/gpu/tile/movement.rs) 表达，绑定声明在
+[check::PRELUDE](../src/gpu/check.rs)，调用见 [Kernels](../libraries/TorchSharp/Kernels.csxx)。
+每个入口的形参顺序固定，`T` 表示 8、16、32、64 位无符号存储。`w` 是每行的元素个数。
+`available` 是可读元素个数，和字节数、行数都不同。
+
+| 入口签名简写 | 映射 | 边界 |
+|---|---|---|
+| `TileGatherRows(T* src, int* map, T* dst, available, rows, w)` | `src[map[r]+j]` | 先验证 `0 <= map[r] <= available-w` |
+| `TileGatherTokens(T* src, long* map, T* dst, available, rows, w)` | `src[map[r]*w+j]` | 保持 i64 比较到 `map[r] < available/w` 成立且非负后才收窄，支持 16/32/64 位 |
+| `TileReplaceRows(T* x, T* src, int* map, T* dst, available, rows, w)` | `map[r] == -1` 时保留 `x[r*w+j]`，有效时读 `src[map[r]+j]` | [LastWrites](../libraries/TorchSharp/Scatter.csxx) 按原顺序更新映射。重复覆盖取最后一个，累加仍走稳定分组 |
+| `TileTriangle(T* x, T* dst, rows, w, height, edge, upper, fill)` | `r % height` 为矩阵内行号。`upper` 取 0 或 1，分别保留左段和右段 | 用 i64 求 `cut=clamp(r%height+edge+(1-upper),0,w)`，两段 DMA 各取实际长度 |
+
+1. `single_call` 取得封闭的内建函数符号后，验证每个实参均为对应位置的 `Load`。形参的交换、
+   表达式实参或额外写入都必须阻止本次降级。`effects::intrinsic` 为每个输入标读，唯一目标标写。
+2. 主机包装器检查 `rows >= 0`、`w > 0`、`rows <= INT_MAX / w`，拒绝目标与任何输入的部分重叠、
+   地址回绕及不对齐。空批次允许空指针。原始指针的实际分配长度仍由调用方保证。
+   普通 TorchSharp 下标在提交前检查，设备端快路径需要 `IndexLimit` 证明。底层手写 tile
+   如遇非法 map，读取返回全零，替换保留原行。这个防越界规则不能代替上层错误处理。
+3. AIV 用 `floor(rows*core/cores)` 切连续行，每块读取不超过 256 个索引，
+   每次搬运不超过 4096 字节，`DataCopyPad` 的长度是逻辑字节数。不要将末段向上写满 32 字节。
+   空白、有效数据、索引使用不相交的 UB 区域。最大占用 10240 字节。对照
+   [DataCopyPad](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0265.html)
+   和 [Duplicate](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0088.html)。
+   `Duplicate` 只用支持的位宽。8 位复制字节到 32 位模式，64 位两半不同时单独预填本地块。
+4. `tools/verify_gpu_rows.py <csxx> --movement-only` 提取生成体及宿主检查，每个后端模型 367 次调用。
+   `tools/verify_gpu_mlir.py` 用独立 LLVM 路径执行 343 次。检查符号零、NaN 载荷、
+   负下标、巨大的 i64、空源、极端对角线、跨 256 个索引及 UB 边界的尾块。
+   实机还需覆盖相邻行共享一条 32 字节边界的写入并检查保护字节。
+5. 已合并连续 map 项。仅当 `p[i+1]==p[i]+w`（Token 入口的步长是 1）、两项都合法、
+   源相同、目标连续、长度不超过当前 UB 块才延长传输。`-1` 的保留段只能和保留段合并。
+   以模型的两个 AIV 核、1024 个单元素下标为例，连续映射应为 12 次 DMA（4 次 map、
+   4 次读、4 次写），倒序应为 2052 次。这个数字受核数及切分策略影响，不是硬件延迟。
+6. 后续要让 `gpu plan` 暴露 `rowsPerCore` 和 `mapBatch` 的决策依据。实机分别统计 1、2、
+   8、16、32 核的搬运量和耗时。对 `w=1` 且连续的输入，增大核心数会缩短每段 DMA，
+   需要和启动开销一起计入代价模型。对 `w=4096` 以上且只有一行时，可以将列块分给多个核心。

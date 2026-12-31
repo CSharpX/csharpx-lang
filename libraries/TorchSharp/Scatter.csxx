@@ -126,6 +126,14 @@ public static partial class torch
             return copy_(scatter(dim, index, value));
         }
 
+        private static int[] LastWrites(int[] starts, int width, int elements)
+        {
+            var offsets = new int[elements / width];
+            for (int row = 0; row < offsets.Length; row++) offsets[row] = -1;
+            for (int i = 0; i < starts.Length; i++) offsets[starts[i] / width] = i * width;
+            return offsets;
+        }
+
         // Stable counting sort. Reuse the prefix entries as reverse cursors
         // so the device gets a single allocation, including all empty rows.
         private static int[] GroupWrites(int[] starts, int width, int elements)
@@ -167,7 +175,8 @@ public static partial class torch
 #if CSXX_GPU_HOST
             if (starts.Length == 0 && count > 0 && is_device_resident) CopyDeviceInto(result);
             else if (placement >= 0 && starts.Length != 0 && (!add || HasFloatTile(dtype)))
-                TorchDevice.WriteBlocks(this, source, result, GroupWrites(starts, width, count), width, add, scale);
+                TorchDevice.WriteBlocks(this, source, result,
+                    add ? GroupWrites(starts, width, count) : LastWrites(starts, width, count), width, add, scale);
             else
 #endif
             {

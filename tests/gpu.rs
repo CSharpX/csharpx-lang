@@ -525,6 +525,10 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             ("Gelu", vec![0], vec![1]),
             ("RowMaxWithIndex", vec![0], vec![1, 4]),
             ("RowCrossEntropy", vec![0, 4], vec![1]),
+            ("Index8", vec![0, 1], vec![2]),
+            ("Token16", vec![0, 1], vec![2]),
+            ("Write32", vec![0, 1, 2], vec![3]),
+            ("Triangle64", vec![0], vec![1]),
             ("RowLogSumExp", vec![0], vec![1]),
             ("AddRmsNorm", vec![0, 1, 2], vec![3, 4]),
             ("QuantizeWeights", vec![0], vec![1, 2]),
@@ -542,6 +546,17 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
                 serde_json::json!(writes),
                 "{name}"
             );
+        }
+        for (name, bits, bytes) in [
+            ("Index8", 8, 9216),
+            ("Token16", 16, 10240),
+            ("Write32", 32, 5120),
+            ("Triangle64", 64, 8192),
+        ] {
+            let movement = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(movement["storage_bits"], bits);
+            assert_eq!(movement["elements_per_tile"], 32768 / bits);
+            assert_eq!(movement["scratch_bytes"], bytes);
         }
         let gelu = tiles.iter().find(|t| t["name"] == "Gelu").unwrap();
         assert_eq!(gelu["elements_per_tile"], 512);
@@ -645,10 +660,18 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             assert!(code.contains("AscendC::GlobalTensor<int64_t> output;"));
             assert!(code.contains("sum += result.GetValue(0)"));
             assert!(!code.contains("serial_RowSoftmax"));
+            assert!(!code.contains("serial_Triangle32") && !code.contains("serial_Token16"));
+            assert!(code.contains("offsets.GetValue(r)") && code.contains("positions[first]"));
         }
     }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Bad(uint* x, int* m, uint* y, int n, int r, int w) { TileGatherRows(x, m, y, n, w, r); } }").unwrap();
+    let result = gpu("emit", &input, "ascend-a3").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("invalid data movement tile")
+    );
     fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* c, float* s, float* y, int r, int n, int d, int w, int mode, float eps) { TileMlaPrepare(x, c, s, y, r, n, w, d, mode, eps); } }").unwrap();
     let result = gpu("emit", &input, "ascend-a2").output().unwrap();
     assert!(
@@ -3550,7 +3573,6 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         "ExpertGateUp",
         "ExpertDownMix",
         "ExpertMix",
-        "Write32",
         "AddBlocks",
         "BlockGradient",
     ] {

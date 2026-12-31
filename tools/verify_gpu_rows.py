@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla, verify_log_reductions
+from verify_gpu_mlir import verify_movement, verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla, verify_log_reductions
 
 SIMT = """
 #include <cassert>
@@ -39,6 +39,7 @@ using CheckedRow = CheckedInput<float>;
 #define asc_shfl(value, src, width) __shfl_sync(0xffffffffu, (value), (src), (width))
 """
 VECTOR = '#include "tests/gpu/ascend_vector.hpp"\n'
+VECTOR += 'extern "C" uint64_t dma_calls() { return AscendC::dma_calls; }\n'
 
 
 def emulate_mma(body, name):
@@ -331,12 +332,41 @@ extern "C" void MlaPrepare(float* x, float* cs, float* sn, float* y, int rows,
     return body + "\n" + wrapper.replace("MlaPrepare", name)
 
 
+def flat_model(text, vector, name):
+    """Preserve the generated ABI guards and replace just the vendor launch."""
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    launch = text.index(f'extern "C" int gpu_launch_{name}(', start)
+    code = text[start:launch]
+    wrapper = text[launch:text.index("\n}\n", launch)+3]
+    match = re.search(r"    gpu_\w+<<<.*>>>\((.*)\);", wrapper)
+    args = match.group(1)
+    wrapper = wrapper[:match.start()].replace("gpu_launch_"+name, name).replace(", void* stream)", ")")
+    if vector:
+        wrapper += f"""
+    AscendC::dma_calls = 0;
+    AscendC::blocks = 2;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_{name}({args});
+    return 0;
+}}"""
+    else:
+        wrapper += f"""
+    return gpu_launch(dim3(1), dim3(32), false, [=] {{ gpu_{name}({args}); }});
+}}"""
+    return code + wrapper
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, projection_model(text, vector)]
+    for bits in (8,16,32,64):
+        for op in ("Triangle", "Index", "Write", "Token"):
+            if op != "Token" or bits != 8:
+                parts.append(flat_model(text, vector, f"{op}{bits}"))
     for suffix in ("", "Interleaved"):
         parts.append(rotary_model(text, vector, "Rotary"+suffix))
         parts.append(mla_model(text, vector, "MlaPrepare"+suffix))
@@ -441,6 +471,7 @@ def main():
     parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
+    parser.add_argument("--movement-only", action="store_true")
     parser.add_argument("--loss-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
@@ -448,6 +479,9 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.movement_only:
+                verify_movement(library, mlir=False)
+                continue
             if args.loss_only:
                 verify_log_reductions(library, mlir=False)
                 continue
@@ -474,6 +508,7 @@ def main():
                 continue
             verify_activations(library, mlir=False)
             verify_quantized(library, mlir=False)
+            verify_movement(library, mlir=False)
             verify_distance(library, mlir=False)
             verify_projection(library, mlir=False)
             verify_log_reductions(library, mlir=False)

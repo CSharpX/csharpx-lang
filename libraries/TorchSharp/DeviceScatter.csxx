@@ -43,10 +43,10 @@ internal static partial class TorchDevice
             if (add && input.dtype == float16) rc = Kernels.AddBlocksHalf(blocks, 256, x, src, map, dst, width, n, stream);
             else if (add && input.dtype == bfloat16) rc = Kernels.AddBlocksBFloat(blocks, 256, x, src, map, dst, width, n, stream);
             else if (add) rc = Kernels.AddBlocks(blocks, 256, x, src, map, dst, width, n, scale, stream);
-            else if (input.ElementSize == 1) rc = Kernels.Write8(blocks, 256, x, src, map, dst, width, n, stream);
-            else if (input.ElementSize == 2) rc = Kernels.Write16(blocks, 256, x, src, map, dst, width, n, stream);
-            else if (input.ElementSize == 4) rc = Kernels.Write32(blocks, 256, x, src, map, dst, width, n, stream);
-            else if (input.ElementSize == 8) rc = Kernels.Write64(blocks, 256, x, src, map, dst, width, n, stream);
+            else if (input.ElementSize == 1) rc = Kernels.Write8(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 2) rc = Kernels.Write16(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 4) rc = Kernels.Write32(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 8) rc = Kernels.Write64(x, src, map, dst, (int)source.numel(), n / width, width, stream);
             else throw new ArgumentException("Unsupported scatter storage width.");
             Cuda.Check(rc);
             result.AttachDevice(dst, owner);

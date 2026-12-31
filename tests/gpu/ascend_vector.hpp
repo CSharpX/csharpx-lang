@@ -17,6 +17,7 @@ namespace AscendC {
 enum class TPosition { VECCALC };
 inline thread_local int block, blocks;
 inline thread_local uint64_t read_bytes;
+inline thread_local uint64_t dma_calls;
 inline int GetBlockIdx() { return block; }
 inline int GetBlockNum() { return blocks; }
 template<int pipe> void PipeBarrier() { static_assert(pipe == PIPE_ALL); }
@@ -35,19 +36,9 @@ template<class T> struct View {
 template<class T> using GlobalTensor = View<T>;
 template<TPosition> struct TBuf {
     std::vector<float> values;
-    int64_t indices[4] = {};
     template<class T> View<T> Get() {
-        if constexpr (std::is_same_v<T, int64_t>) {
-            assert(values.size() == 8);
-            return {indices, 4};
-        } else if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> ||
-                             std::is_same_v<T, half> || std::is_same_v<T, uint32_t> ||
-                             std::is_same_v<T, int32_t>) {
-            return {reinterpret_cast<T*>(values.data()), int(values.size()*4/sizeof(T))};
-        } else {
-            static_assert(std::is_same_v<T, float>);
-            return {values.data(), int(values.size())};
-        }
+        assert(values.size()*4 % sizeof(T) == 0);
+        return {reinterpret_cast<T*>(values.data()), int(values.size()*4/sizeof(T))};
     }
 };
 struct TPipe {
@@ -74,38 +65,20 @@ template<class D, class S> void Cast(View<D> dst, View<S> src, RoundMode mode, i
     assert(mode == RoundMode::CAST_NONE);
     for (int j = 0; j < n; ++j) dst.SetValue(j, D(src.GetValue(j)));
 }
-inline void DataCopyPad(View<int32_t> dst, View<int32_t> src, DataCopyExtParams p, DataCopyPadExtParams<int32_t> pad) {
-    assert(!pad.pad && p.count == 1 && p.bytes == 4 && !p.src && !p.dst && !p.reserved);
-    read_bytes += 4;
-    dst.SetValue(0, src.GetValue(0));
+template<class T> void DataCopyPad(View<T> dst, View<T> src, DataCopyExtParams p) {
+    ++dma_calls;
+    assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes % sizeof(T) == 0);
+    assert(p.bytes && p.bytes / sizeof(T) <= unsigned(dst.count) && p.bytes / sizeof(T) <= unsigned(src.count));
+    std::memcpy(dst.ptr, src.ptr, p.bytes);
 }
-inline void DataCopyPad(View<int8_t> dst, View<int8_t> src, DataCopyExtParams p) {
-    assert(p.count == 1 && !p.src && !p.dst && !p.reserved);
-    assert(p.bytes && p.bytes <= unsigned(dst.count) && p.bytes <= unsigned(src.count));
-    std::memcpy(dst.ptr,src.ptr,p.bytes);
-}
-inline void DataCopyPad(View<int8_t> dst, View<int8_t> src, DataCopyExtParams p, DataCopyPadExtParams<int8_t> pad) {
+template<class T> void DataCopyPad(View<T> dst, View<T> src, DataCopyExtParams p, DataCopyPadExtParams<T> pad) {
     assert(!pad.pad);
     read_bytes += p.bytes;
-    DataCopyPad(dst,src,p);
+    DataCopyPad(dst, src, p);
 }
 
 inline void Sub(View<float> dst, View<float> a, View<float> b, int count) {
     for (int j = 0; j < count; ++j) dst.SetValue(j, a.GetValue(j) - b.GetValue(j));
-}
-inline void DataCopyPad(View<int64_t> dst, View<int64_t> src, DataCopyExtParams p) {
-    assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes == 8);
-    dst.SetValue(0, src.GetValue(0));
-}
-inline void DataCopyPad(View<float> dst, View<float> src, DataCopyExtParams p) {
-    assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes % 4 == 0);
-    assert(p.bytes > 0 && p.bytes / 4 <= unsigned(dst.count) && p.bytes / 4 <= unsigned(src.count));
-    std::memcpy(dst.ptr, src.ptr, p.bytes);
-}
-inline void DataCopyPad(View<float> dst, View<float> src, DataCopyExtParams p, DataCopyPadExtParams<float> pad) {
-    assert(!pad.pad);
-    read_bytes += p.bytes;
-    DataCopyPad(dst, src, p);
 }
 template<class T> void ReduceMax(View<T> dst, View<T> src, View<T> scratch, int n, bool index) {
     assert(!index && n > 0 && scratch.count >= n);

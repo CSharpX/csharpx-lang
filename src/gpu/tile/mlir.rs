@@ -15,12 +15,20 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
             .map(|(i, ty)| {
                 let ty = match ty {
                     Type::Float => "f32",
-                    Type::Int => "i32",
+                    Type::Int | Type::UInt => "i32",
+                    Type::ULong => "i64",
                     Type::Pointer(inner) if **inner == Type::Half => "memref<?xf16>",
                     Type::Pointer(inner) if **inner == Type::BFloat16 => "memref<?xbf16>",
-                    Type::Pointer(inner) if **inner == Type::Long => "memref<?xi64>",
-                    Type::Pointer(inner) if **inner == Type::Int => "memref<?xi32>",
-                    Type::Pointer(inner) if **inner == Type::SByte => "memref<?xi8>",
+                    Type::Pointer(inner) if matches!(**inner, Type::Long | Type::ULong) => {
+                        "memref<?xi64>"
+                    }
+                    Type::Pointer(inner) if matches!(**inner, Type::Int | Type::UInt) => {
+                        "memref<?xi32>"
+                    }
+                    Type::Pointer(inner) if **inner == Type::UShort => "memref<?xi16>",
+                    Type::Pointer(inner) if matches!(**inner, Type::SByte | Type::Byte) => {
+                        "memref<?xi8>"
+                    }
                     Type::Pointer(_) => "memref<?xf32>",
                     _ => unreachable!("checked tile argument"),
                 };
@@ -36,6 +44,7 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
         match plan {
             Plan::Map(map) => body(&mut out, map)?,
             Plan::Rows(row) => row.mlir(&mut out),
+            Plan::Movement(plan) => plan.mlir(&mut out)?,
             Plan::Distance(plan) => plan.mlir(&mut out)?,
             Plan::Quantized(plan) => plan.mlir(&mut out)?,
             Plan::Norm(norm) => norm.mlir(&mut out)?,

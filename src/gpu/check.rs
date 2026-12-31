@@ -36,6 +36,36 @@ static unsafe class Kernels {
     static extern void TileStore(float* target, float value, int count);
     [DllImport("__Internal", EntryPoint = "gpu_tile_relu")]
     static extern float TileRelu(float value);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_8")]
+    static extern void TileTriangle(byte* x, byte* dst, int rows, int width, int height, int edge, int upper, uint fill);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_16")]
+    static extern void TileTriangle(ushort* x, ushort* dst, int rows, int width, int height, int edge, int upper, uint fill);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_32")]
+    static extern void TileTriangle(uint* x, uint* dst, int rows, int width, int height, int edge, int upper, uint fill);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_64")]
+    static extern void TileTriangle(ulong* x, ulong* dst, int rows, int width, int height, int edge, int upper, ulong fill);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_rows_8")]
+    static extern void TileGatherRows(byte* src, int* map, byte* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_rows_16")]
+    static extern void TileGatherRows(ushort* src, int* map, ushort* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_rows_32")]
+    static extern void TileGatherRows(uint* src, int* map, uint* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_rows_64")]
+    static extern void TileGatherRows(ulong* src, int* map, ulong* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_tokens_16")]
+    static extern void TileGatherTokens(ushort* src, long* map, ushort* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_tokens_32")]
+    static extern void TileGatherTokens(uint* src, long* map, uint* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_gather_tokens_64")]
+    static extern void TileGatherTokens(ulong* src, long* map, ulong* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_replace_rows_8")]
+    static extern void TileReplaceRows(byte* x, byte* src, int* map, byte* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_replace_rows_16")]
+    static extern void TileReplaceRows(ushort* x, ushort* src, int* map, ushort* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_replace_rows_32")]
+    static extern void TileReplaceRows(uint* x, uint* src, int* map, uint* dst, int available, int rows, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_replace_rows_64")]
+    static extern void TileReplaceRows(ulong* x, ulong* src, int* map, ulong* dst, int available, int rows, int width);
     [DllImport("__Internal", EntryPoint = "gpu_tile_quantize_weights")]
     static extern void TileQuantizeWeights(float* input, sbyte* codes, float* scales, int rows, int depth);
     [DllImport("__Internal", EntryPoint = "gpu_tile_dequant_linear")]

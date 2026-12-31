@@ -148,6 +148,104 @@ def verify_quantized(library, mlir=True):
     print(f"INT8 row scales, codes and fused projection passed {len(cases)} shapes.")
 
 
+def verify_movement(library, mlir=True):
+    i32, i64 = ctypes.c_int32, ctypes.c_int64
+    checks = 0
+    for bits in (8, 16, 32, 64):
+        word = getattr(ctypes, f"c_uint{bits}")
+        mask = (1 << bits) - 1
+        fill_type = ctypes.c_uint64 if bits == 64 else ctypes.c_uint32
+
+        def call(name, operands, params, status=0):
+            nonlocal checks
+            fn = getattr(library, f"{name}{bits}")
+            pointers = [ctypes.POINTER(a._type_) for a in operands]
+            if mlir:
+                types = [v for p in pointers for v in (p, p, i64, i64, i64)]
+                args = [v for a in operands for v in (a, a, 0, len(a)-1, 1)]
+            else:
+                types, args = pointers, operands
+            fn.argtypes = types + [i32]*(len(params)-1) + [fill_type if name == "Triangle" else i32]
+            fn.restype = None if mlir else i32
+            result = fn(*args, *params)
+            assert mlir or result == status, (name, bits, params, result)
+            checks += 1
+
+        def storage(values, dtype=word):
+            values = list(values)
+            return (dtype*(len(values)+1))(*values, 71)
+
+        def payload(n, salt):
+            # Signed zero, NaNs with payloads, subnormals and arbitrary integer bits.
+            raw = [0x8000000080008000, 0x7ff0ffff7fc01123, 0x000000007f801234, 0, mask]
+            return storage((raw[i] if i < len(raw) else salt + i*0x517cc1b727220a95) & mask for i in range(n))
+
+        for rows, width in ((0,7), (9,1), (521,3), (3,32768//bits+5), (7,33)):
+            n = rows*width
+            src = payload(5*width, 1831)
+            base = payload(n, 2599)
+            result = storage([29]*n)
+            for name in ("Index", "Write", "Token"):
+                if name == "Token" and bits == 8:
+                    continue
+                token = name == "Token"
+                keys = ([3, 0, 4, 4, -1, 5, 1 << 33, -(1 << 63), (1 << 63)-1] if token else
+                        [width, 4*width, 0, 4*width, -1, 4*width+1, 1, -(1 << 31), (1 << 31)-1])
+                table = storage((keys[i%len(keys)] for i in range(rows)), i64 if token else i32)
+                operands = ([base] if name == "Write" else []) + [src, table, result]
+                for available in (5*width, 0):
+                    before = [bytes(v) for v in operands[:-1]]
+                    expected = []
+                    for r in range(rows):
+                        p = table[r] * (width if token else 1)
+                        if 0 <= p <= available-width:
+                            expected.extend(src[p:p+width])
+                        elif name == "Write":
+                            expected.extend(base[r*width:(r+1)*width])
+                        else:
+                            expected.extend([0]*width)
+                    result[:n] = [v ^ 1 for v in expected]
+                    call(name, operands, [available, rows, width])
+                    assert list(result) == expected + [71], (name, bits, rows, width, available)
+                    assert before == [bytes(v) for v in operands[:-1]]
+            height = 3 if rows % 3 == 0 else rows
+            for upper in (0, 1):
+                for edge in (-(1 << 31), -1, 0, 2, (1 << 31)-1):
+                    fill = 0xfff00000ff8000f1 if edge else 0
+                    expected = []
+                    for j in range(n):
+                        d = j%width - j//width%height
+                        keep = d >= edge if upper else d <= edge
+                        expected.append(base[j] if keep else fill & mask)
+                    result[:n] = [v ^ 1 for v in expected]
+                    call("Triangle", [base, result], [rows,width,height,edge,upper,fill])
+                    assert list(result) == expected + [71], ("Triangle", bits, rows, width, edge, upper)
+        rows = 1024
+        src = payload(rows, 77)
+        result = storage([0]*rows)
+        for name in ("Index", "Write", "Token"):
+            if name == "Token" and bits == 8:
+                continue
+            for order, calls in ((range(rows), 12), (reversed(range(rows)), 2052), ([-1]*rows, 12 if name == "Write" else 8)):
+                table = storage(order, i64 if name == "Token" else i32)
+                operands = ([src] if name == "Write" else []) + [src, table, result]
+                call(name, operands, [rows, rows, 1])
+                expected = [src[p] if p >= 0 else src[r] if name == "Write" else 0 for r, p in enumerate(table[:-1])]
+                assert list(result) == expected + [71], (bits, name, calls)
+                if not mlir and hasattr(library, "dma_calls"):
+                    assert library.dma_calls() == calls, (bits, name, library.dma_calls(), calls)
+        if not mlir:
+            # Use the emitted host checks, replacing only the launch expression.
+            table = storage([0], i32)
+            call("Index", [src, table, src], [1,1,1], 1)
+            call("Write", [base, src, table, base], [1,1,1], 1)
+            call("Index", [src, table, result], [1,2147483647,2], 1)
+            call("Triangle", [base,result], [1,1,0,0,0,0], 1)
+            call("Triangle", [base,result], [3,1,2,0,0,0], 1)
+            call("Triangle", [base,result], [1,1,1,0,2,0], 1)
+    print(f"Row movement passed {checks} calls at 8/16/32/64 bits, bit-exact", flush=True)
+
+
 def verify_distance(library, mlir=True):
     f32, i64 = ctypes.c_float, ctypes.c_int64
     fp = ctypes.POINTER(f32)
@@ -781,6 +879,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_quantized(library)
+        verify_movement(library)
         verify_distance(library)
         verify_activations(library)
         verify_projection(library)

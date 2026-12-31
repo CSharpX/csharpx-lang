@@ -23,18 +23,17 @@ public static partial class torch
                 throw new ArgumentException("Token gather shape mismatch.");
             Tensor result = new Tensor(shape, dtype);
             result.version.Placement = placement;
-            int blocks = 1 + (result.count - 1) / 256;
             nint table = DisposeScope.Input(this, 0);
             nint tokens = DisposeScope.Input(ids, 1);
             nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
             nint stream = DisposeScope.BeginDispatch();
             int status;
             if (ElementSize == 2)
-                status = Kernels.Token16(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+                status = Kernels.Token16(table, tokens, dst, count, ids.count, width, stream);
             else if (ElementSize == 4)
-                status = Kernels.Token32(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+                status = Kernels.Token32(table, tokens, dst, count, ids.count, width, stream);
             else
-                status = Kernels.Token64(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+                status = Kernels.Token64(table, tokens, dst, count, ids.count, width, stream);
             Cuda.Check(status);
             result.AttachDevice(dst, owner);
             return result;
@@ -52,17 +51,16 @@ internal static partial class TorchDevice
         DisposeScope scope = own ? torch.NewDisposeScope() : null;
         try
         {
-            int n = (int)result.numel();
-            int blocks = 1 + (n - 1) / 256;
+            int available = (int)input.numel();
             nint x = DisposeScope.Input(input, 0);
             nint map = DisposeScope.Input(torch.from_array(starts), 1);
             nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
             nint stream = DisposeScope.BeginDispatch();
             int rc;
-            if (input.ElementSize == 1) rc = Kernels.Index8(blocks, 256, x, map, dst, width, n, stream);
-            else if (input.ElementSize == 2) rc = Kernels.Index16(blocks, 256, x, map, dst, width, n, stream);
-            else if (input.ElementSize == 4) rc = Kernels.Index32(blocks, 256, x, map, dst, width, n, stream);
-            else if (input.ElementSize == 8) rc = Kernels.Index64(blocks, 256, x, map, dst, width, n, stream);
+            if (input.ElementSize == 1) rc = Kernels.Index8(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 2) rc = Kernels.Index16(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 4) rc = Kernels.Index32(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 8) rc = Kernels.Index64(x, map, dst, available, starts.Length, width, stream);
             else throw new ArgumentException("Unsupported index storage width.");
             Cuda.Check(rc);
             result.AttachDevice(dst, owner);

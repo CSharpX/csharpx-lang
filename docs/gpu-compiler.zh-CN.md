@@ -1306,3 +1306,42 @@ TorchSharp.Modules.Linear same = model.to(CUDA, float16, non_blocking: true).cpu
 例如 `Parameter * double` 可用时，`Parameter * 3` 不能因基类有 `Tensor * int` 而选择基类。
 派生类仅声明了其他不匹配的运算符时应继续向上。测试 `inherited_operators` 覆盖一元、二元、
 不同派生深度和左右求值次数。这个改动对任何继承用户运算符的类型都适用。
+
+## P0 避免每次发现一个泛型特化就重查全部 TorchSharp
+
+在 `2a34ac4` 的 `examples/TorchTransformer` 上，`csxx check` 为闭合方法和未使用模板的约束验证
+共进入 16 轮语义检查。`Required` 会中断当前函数体，触发下一轮。旧路径在每轮中逐个重新绑定
+已经成功的函数，连没有缓存项的冷构建也对每个函数体做克隆、位置归一化和序列化。
+
+实验分支的实测如下。基线编译器来自 `df89c5f`，候选包含本节的特化调度和按需指纹。
+两者均使用 `cargo build --release --locked`，检查同一份源文件。表内是 Apple Silicon 本机进程墙钟
+中位数，单位毫秒。普通检查交错执行 5 次，GPU 检查交错执行 3 次。GPU 目标只生成和校验设备源码。
+
+| 命令 | 冷检查前后 | 只改一行后前后 | 编辑后复用函数体 |
+|---|---:|---:|---:|
+| `check` | 950 → 444 | 829 → 334 | 2257 / 2258 |
+| `gpu check --backend nvidia` | 1203 → 560 | 1057 → 448 | 2870 / 2871 |
+| `gpu check --backend ascend-a2` | 1241 → 576 | 1112 → 440 | 2913 / 2914 |
+
+```sh
+python3 tools/benchmark_gpu_frontend.py target/release/csxx --baseline /path/to/previous/csxx --repeat 5
+python3 tools/benchmark_gpu_frontend.py target/release/csxx --backend ascend-a2 --json
+CSXX_BUILD_TRACE=1 target/release/csxx check examples/TorchTransformer
+cargo test --test frontend_cache -- specialization_probes
+```
+
+具体改动如下。
+
+1. 在 `src/generics/infer.rs::Expansion::bind` 的循环外创建 `sema::Discovery`，只在本次
+   类型实例化过程中复用它。模板见证类型的验证会获得独立的状态。记录首轮成功绑定的签名提示。
+2. 在 `src/sema.rs::check_round` 完成本轮布局、继承、约束和分派表后，`src/sema/discovery.rs`
+   优先重查被 `Required` 中断的函数和新生成的实例。收集到了请求就直接重启。试探中的普通错误
+   交给完整检查按原始源码顺序报告。没有新请求时执行完整绑定并生成 HIR。跨轮不复用旧的函数号、
+   虚表号、局部槽或 HIR。调度提示哈希碰撞最多延迟发现，不能让无效代码通过。
+3. `src/sema/incremental.rs::Bodies` 在 `prepare` 中已经计算方法键。`lookup` 使用原顺序的键，
+   缓存中存在条目才计算函数体指纹。`save` 在完整轮次补齐未计算的指纹，用 `SavedEntry<&Function>`
+   直接序列化。读取使用 `SavedEntry<Function>`，两者的磁盘布局一致。未完成轮次不会写入半成品。
+4. 跟踪事件 `specialization` 的 `checked` 是本轮试探的函数体数，`total` 是可检查数量，
+   `requests` 是特化请求数。上述普通检查的 14 次试探合计检查了 221 个函数体，推迟了
+   31,646 次重复绑定。该统计不包含完整轮次。验收时同时比较冷、热、仅编辑函数体、
+   变更签名、禁用缓存和未使用模板约束错误，尤其检查缓存与 `--no-cache` 输出的 LLVM IR 完全相同。

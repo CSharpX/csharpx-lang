@@ -438,3 +438,55 @@ fn stale_compiler_abi_orphans_and_excess_cache_bytes_are_evicted_automatically()
         "expected cache size <= 2048 bytes after eviction, got {total_bytes}"
     );
 }
+
+#[test]
+fn specialization_probes_defer_stable_bodies_until_the_complete_pass() {
+    let temp = project();
+    let root = temp.path();
+    let lib = root.join("Lib.csxx");
+    let src = r#"class Lib {
+    public static int Get() => Project(Identity(8)) + Identity(3L).Small() + Stable();
+    public static T Identity<T>(T x) => x;
+    public static T Project<T>(T x) => Second(x);
+    public static T Second<T>(T x) => Identity(x);
+    public static int Stable() => 9;
+    public static int Other() => 42;
+}
+static class Numbers {
+    public static int Small(this long n) => (int)n;
+}"#;
+    fs::write(&lib, src).unwrap();
+    let first = success(&mut csxx(root, &["emit-ir"]));
+    let probe = event(&first, "specialization", "probe");
+    assert!(probe["checked"].as_u64().unwrap() < probe["total"].as_u64().unwrap());
+    assert!(probe["requests"].as_u64().unwrap() > 0);
+    let unchanged = success(&mut csxx(root, &["emit-ir", "--no-cache"]));
+    assert_eq!(first.stdout, unchanged.stdout);
+    assert_eq!(success(&mut csxx(root, &["run"])).stdout, b"20\n");
+
+    fs::write(&lib, src.replace("=> 9;", "=> 7;")).unwrap();
+    let changed = success(&mut csxx(root, &["emit-ir"]));
+    event(&changed, "bodies", "partial");
+    assert_eq!(
+        changed.stdout,
+        success(&mut csxx(root, &["emit-ir", "--no-cache"])).stdout
+    );
+    assert_eq!(success(&mut csxx(root, &["run"])).stdout, b"18\n");
+
+    // An ordinary error after a blocked declaration must be reported
+    // once the missing specializations have been emitted.
+    fs::write(&lib, src.replace("=> 9;", "=> MissingName;")).unwrap();
+    let mut before = None;
+    for flags in [&["check"][..], &["check", "--no-cache"]] {
+        let output = csxx(root, flags)
+            .env_remove("CSXX_BUILD_TRACE")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("MissingName"));
+        if let Some(earlier) = before {
+            assert_eq!(output.stderr, earlier);
+        }
+        before = Some(output.stderr);
+    }
+}

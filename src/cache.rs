@@ -299,6 +299,18 @@ pub fn trace(stage: &str, status: &str, start: Instant) {
     }
 }
 
+pub fn trace_discovery(checked: usize, total: usize, requests: usize, start: Instant) {
+    if tracing() {
+        eprintln!(
+            "csxx-trace {}",
+            serde_json::json!({
+                "stage":"specialization", "status":"probe", "checked":checked,
+                "total":total, "requests":requests, "us":start.elapsed().as_micros()
+            })
+        );
+    }
+}
+
 pub fn trace_bodies(reused: usize, total: usize, start: Instant) {
     if tracing() {
         let status = if reused == 0 {

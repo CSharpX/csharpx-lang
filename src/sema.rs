@@ -13,6 +13,8 @@ use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
 mod aggregates;
+mod discovery;
+pub(crate) use discovery::Discovery;
 mod choices;
 mod collections;
 mod com;
@@ -164,10 +166,26 @@ pub fn check(
 }
 
 pub fn check_with_profile(
+    files: Vec<ast::File>,
+    mode: Mode,
+    expansion: &crate::generics::Expansion,
+    memory_profile: ast::MemoryProfile,
+) -> Result<Program> {
+    check_round(
+        files,
+        mode,
+        expansion,
+        memory_profile,
+        &mut Discovery::default(),
+    )
+}
+
+pub(crate) fn check_round(
     mut files: Vec<ast::File>,
     mode: Mode,
     expansion: &crate::generics::Expansion,
     memory_profile: ast::MemoryProfile,
+    progress: &mut Discovery,
 ) -> Result<Program> {
     let mut bodies = incremental::Bodies::open(&mut files, mode, expansion, memory_profile);
     let mut definitions = Vec::new();
@@ -465,9 +483,6 @@ pub fn check_with_profile(
         &const_table,
         &const_entries,
     )?;
-    if let Some(b) = bodies.as_mut() {
-        b.prepare(&definitions, &contracts.virtuals);
-    }
     let const_values = consts::validate_and_evaluate_all(
         &const_entries,
         &const_table,
@@ -540,17 +555,8 @@ pub fn check_with_profile(
     for def in &definitions {
         tasks::validate_method(&task_env, &def.method, &def.class)?;
     }
-    // A failed call blocks its enclosing body, but other methods can request
-    // their own specializations in this round. Discard incomplete rounds.
-    // A later round will have a different ordered symbol table.
-    let mut functions = Vec::with_capacity(definitions.len());
-    let mut pending = crate::generics::Required::default();
-    for def in &definitions {
-        if let Some(function) = bodies.as_mut().and_then(|b| b.lookup(def)) {
-            functions.push(function);
-            continue;
-        }
-        match Checker::check_function(
+    let bind = |def| {
+        Checker::check_function(
             def,
             &definitions,
             &symbols,
@@ -563,21 +569,16 @@ pub fn check_with_profile(
             &const_values,
             &contracts,
             expansion,
-        ) {
-            Ok(f) => functions.push(f),
-            Err(error) => match error.downcast::<crate::generics::Required>() {
-                Ok(needed) => pending.0.extend(needed.0),
-                Err(error) if pending.0.is_empty() => return Err(error),
-                Err(_) => break, // Preserve diagnostic order on the next round.
-            },
-        }
+        )
+    };
+    progress.probe(&definitions, &bind)?;
+    if let Some(b) = bodies.as_mut() {
+        b.prepare(&definitions, &contracts.virtuals);
     }
-    if !pending.0.is_empty() {
-        return Err(pending.into());
-    }
+    let mut functions = progress.complete(&definitions, bodies.as_mut(), bind)?;
     hierarchy::check_delegations(&definitions, &functions)?;
     if let Some(bodies) = bodies {
-        bodies.save(&functions);
+        bodies.save(&definitions, &functions);
     }
     functions.extend(wrappers);
     if layouts

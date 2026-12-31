@@ -962,6 +962,11 @@ driver, flags, dependency manifest and library digest. Missing dependency
 support disables reuse. Use `--no-cache` after changing untracked toolchain
 inputs or include search order. Measure in an isolated directory with
 `python3 tools/benchmark_gpu_build.py target/debug/csxx --backend cpu`.
+Measure the host compiler separately with
+`python3 tools/benchmark_gpu_frontend.py target/release/csxx --backend nvidia`.
+This command compares cold, unchanged and edited copies of TorchTransformer.
+Add `--baseline /path/to/other/csxx --json` to compare compiler builds with
+alternating order and independent caches. No device driver is required.
 
 ## API inventory
 

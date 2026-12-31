@@ -131,9 +131,10 @@ impl Expansion {
         // A round always adds at least one concrete method. request() bounds
         // both specialization count and nested type growth. The normal checker
         // sees the resulting layouts, interfaces, overloads and dispatchers.
+        let mut progress = sema::Discovery::default();
         loop {
             match crate::cache::measured("check", || {
-                sema::check_with_profile(files.to_vec(), mode, self, memory_profile)
+                sema::check_round(files.to_vec(), mode, self, memory_profile, &mut progress)
             }) {
                 Ok(program) => return Ok(program),
                 Err(error) => {

@@ -591,6 +591,40 @@ impl Contracts {
 }
 
 impl Checker<'_> {
+    // Accessor lookup starts at the static receiver type. A selected
+    // override shares its caller-facing slot with the first declaration.
+    // Only a syntactic base.P may bypass the virtual wrapper.
+    pub(super) fn accessor_dispatch(
+        &self,
+        loc: &Loc,
+        id: usize,
+        method: &Method,
+        is_base: bool,
+    ) -> Result<usize> {
+        if is_base {
+            ensure!(
+                method.dispatch != Dispatch::Abstract,
+                "{loc}: error CSXX2020: cannot access an abstract base property"
+            );
+            return Ok(id);
+        }
+        if method.dispatch == Dispatch::Normal {
+            return Ok(id);
+        }
+        let owner = &self.definitions[id].class;
+        let slot = self.contracts.chain(owner).find_map(|class| {
+            self.symbols
+                .get(&(class, method.name.as_str()))?
+                .iter()
+                .find_map(|(i, m)| {
+                    same_params(method, m)
+                        .then(|| self.contracts.virtuals.get(i).copied())
+                        .flatten()
+                })
+        });
+        Ok(slot.unwrap_or(id))
+    }
+
     pub(super) fn base(&self, loc: &Loc) -> Result<Expr> {
         let parent = self
             .contracts

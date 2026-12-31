@@ -1,5 +1,6 @@
 {
   "match": {
+    "virtual_accessors": { "stdout": "5\n50\n50\n50\n53\n50\n8\n8\n90\n90\n1831\n36638\n8\n1212\n170\n170\n8\n12\n13\n4\n" },
     "params_omitted": { "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n" },
     "field_address": { "unsafe": true, "stdout": "0\n12\n16\n2\n33\n54\n65\n76\n33\n" },
     "nested_arity": { "stdout": "inc\n5\n16\nModule\nModule\n13\n14\ntext\n1\n1\nId\n21\n4\n" },

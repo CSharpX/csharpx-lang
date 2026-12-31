@@ -1201,3 +1201,24 @@ CUDA 12.6 的 64 位测试覆盖 7 个结构、124 个字段和 165 个常量。
    不能依据反方向已启用来消除源方向的权限查询。未来缓存权限时要把上下文版本号
    放入 key，处理 disable、reset、外部 FFI 和多线程失效。任一设备的流完成之前
    不允许内存规划器回收源或目的分配。
+
+## P0 属性虚调用和赋值表达式
+
+为使 `System.IO.BinaryReader.BaseStream` 和模型自定义属性按声明类型工作，
+实验分支在 `src/parser/declarations.rs::computed_property` 为每个访问器保留
+`Dispatch`。目前支持具名类属性的显式 getter、setter、abstract 声明与
+sealed override。普通自动属性仍走原先的字段布局。索引器独立绑定。
+
+- `src/sema/hierarchy.rs::accessor_dispatch` 从当前静态类型找到的访问器回溯声明。
+  `Middle x = new Leaf(); x.Amount` 不能直接调用 Middle 的 override。
+  根据同一签名查到祖先的虚调用槽，再由实际类型分派。只有语法上的 `base.Amount`
+  直接调用父类实现。接口转换、向上转型的 this 和 base 不可仅依据 HIR 中的
+  `AsInterface` 区分，解析后把 `A::Base` 的标志一路带到访问器选择。
+- `src/sema.rs::try_property_setter` 在赋值右值之前保存接收对象。普通赋值只需
+  执行 setter。`src/sema/indexers.rs::store_accessor` 统一处理复合赋值、前后缀
+  自增减和引用类型的 `??=`。接收对象、下标、旧值、右值均只求值一次，后缀返回
+  旧值。结构体通过已保存的左值地址写回。虚调用包装函数的编号有可能超过源码
+  声明表长度，检查索引器时必须用 `definitions.get(id)`。
+- 回归对照 `tests/compatibility/match/virtual_accessors.csxx` 中的三层继承、
+  静态属性、结构体、受保护 setter 和调用顺序。`tests/objects.rs` 还验证
+  抽象基类访问、缺少实现、重写返回类型不一致和封闭重写。

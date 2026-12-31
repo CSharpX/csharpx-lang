@@ -75,6 +75,11 @@ impl Reader<'_> {
         mut decl: &'s [Node<'t>],
     ) -> Result<(Modifiers, &'s [Node<'t>])> {
         let kind = node.kind();
+        let class_property = kind == "property_declaration"
+            && node
+                .parent()
+                .and_then(|n| n.parent())
+                .is_some_and(|n| n.kind() == "class_declaration");
         let mut access = None;
         let mut flags = Modifiers::default();
         while let [modifier, rest @ ..] = decl
@@ -145,15 +150,18 @@ impl Reader<'_> {
                     flags.abstract_class = true
                 }
                 "sealed"
-                    if matches!(
-                        kind,
-                        "class_declaration" | "method_declaration" | "record_declaration"
-                    ) && !flags.sealed =>
+                    if (class_property
+                        || matches!(
+                            kind,
+                            "class_declaration" | "method_declaration" | "record_declaration"
+                        ))
+                        && !flags.sealed =>
                 {
                     flags.sealed = true
                 }
                 "virtual" | "abstract" | "override"
-                    if kind == "method_declaration" && flags.dispatch == Dispatch::Normal =>
+                    if (kind == "method_declaration" || class_property)
+                        && flags.dispatch == Dispatch::Normal =>
                 {
                     flags.dispatch = match word {
                         "virtual" => Dispatch::Virtual,
@@ -248,7 +256,7 @@ impl Reader<'_> {
                 self.loc(node)
             );
         }
-        if kind == "method_declaration" && flags.sealed {
+        if (kind == "method_declaration" || class_property) && flags.sealed {
             ensure!(
                 flags.dispatch == Dispatch::Override,
                 "{}: error CSXX1003: a sealed method requires override",
@@ -1001,7 +1009,10 @@ impl Reader<'_> {
                     self.computed_property(member, &mut methods, true)?
                 }
                 "property_declaration" => {
-                    if self.is_computed_property(member) {
+                    if self.is_computed_property(member)
+                        || named(member)
+                            .any(|m| m.kind() == "modifier" && self.text(m) == "abstract")
+                    {
                         self.computed_property(member, &mut methods, true)?;
                     } else {
                         fields.push(self.property(
@@ -1282,6 +1293,10 @@ impl Reader<'_> {
             self.loc(*id)
         );
         let prop_loc = self.loc(*id);
+        ensure!(
+            flags.dispatch != Dispatch::Abstract || !self.is_computed_property(node),
+            "{prop_loc}: error CSXX1003: an abstract property cannot have an accessor body"
+        );
         let first = methods.len();
         let (prop_name, body, index) = if node.kind() == "indexer_declaration" {
             let [list, rest @ ..] = body else {
@@ -1326,7 +1341,7 @@ impl Reader<'_> {
                     ffi: None,
                     is_async: false,
                     access: flags.access,
-                    dispatch: Dispatch::Normal,
+                    dispatch: flags.dispatch,
                     base_args: None,
                     this_init: false,
                     type_params: vec![],
@@ -1360,10 +1375,23 @@ impl Reader<'_> {
                     let [kw, acc_body @ ..] = rest else {
                         return Err(self.unsupported(accessor));
                     };
+                    ensure!(
+                        flags.dispatch == Dispatch::Normal || acc_access != Access::Private,
+                        "{prop_loc}: error CSXX1003: private accessors on virtual properties are not supported"
+                    );
                     match kw.kind() {
                         "get" if !saw_get => {
                             saw_get = true;
                             let stmt = match acc_body {
+                                [semi]
+                                    if semi.kind() == ";"
+                                        && flags.dispatch == Dispatch::Abstract =>
+                                {
+                                    Stmt {
+                                        loc: self.loc(*semi),
+                                        kind: StmtKind::Empty,
+                                    }
+                                }
                                 [block] if block.kind() == "block" => self.stmt(*block)?,
                                 [arrow, semi]
                                     if arrow.kind() == "arrow_expression_clause"
@@ -1395,7 +1423,7 @@ impl Reader<'_> {
                                 ffi: None,
                                 is_async: false,
                                 access: acc_access,
-                                dispatch: Dispatch::Normal,
+                                dispatch: flags.dispatch,
                                 base_args: None,
                                 this_init: false,
                                 type_params: vec![],
@@ -1412,6 +1440,15 @@ impl Reader<'_> {
                         "set" if allow_setter && !saw_set => {
                             saw_set = true;
                             let stmt = match acc_body {
+                                [semi]
+                                    if semi.kind() == ";"
+                                        && flags.dispatch == Dispatch::Abstract =>
+                                {
+                                    Stmt {
+                                        loc: self.loc(*semi),
+                                        kind: StmtKind::Empty,
+                                    }
+                                }
                                 [block] if block.kind() == "block" => self.stmt(*block)?,
                                 [arrow, semi]
                                     if arrow.kind() == "arrow_expression_clause"
@@ -1443,7 +1480,7 @@ impl Reader<'_> {
                                 ffi: None,
                                 is_async: false,
                                 access: acc_access,
-                                dispatch: Dispatch::Normal,
+                                dispatch: flags.dispatch,
                                 base_args: None,
                                 this_init: false,
                                 type_params: vec![],
@@ -1946,6 +1983,11 @@ impl Reader<'_> {
     ) -> Result<ClassField> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
+        ensure!(
+            flags.dispatch == Dispatch::Normal,
+            "{}: error CSXX1003: virtual auto-properties require explicit accessor bodies",
+            self.loc(node)
+        );
         let (ty, id, accessors, init_value) = match decl {
             [ty, id, accessors] => (*ty, *id, *accessors, None),
             [ty, id, accessors, eq, value, semi] if eq.kind() == "=" && semi.kind() == ";" => {

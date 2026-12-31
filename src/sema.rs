@@ -1882,7 +1882,7 @@ impl<'a> Checker<'a> {
                     bail!("{loc}: error CSXX2003: '{ty}' has no static field or property '{name}'");
                 }
                 let receiver = self.expr(base)?;
-                self.member(loc, receiver, name)
+                self.member_access(loc, receiver, name, matches!(base.kind, A::Base))
             }
             A::NewMatrix(item, rows, cols, values) => {
                 let ty = Type::Matrix(Box::new(item.clone()));
@@ -2377,9 +2377,7 @@ impl<'a> Checker<'a> {
                     !iteration,
                     "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
                 );
-                if op == "="
-                    && let Some(expr) = self.try_property_setter(loc, target, rhs)?
-                {
+                if let Some(expr) = self.try_property_setter(loc, target, op, Some(rhs), false)? {
                     return Ok(expr);
                 }
                 let target = self.assignment_target(target, true)?;
@@ -2483,6 +2481,15 @@ impl<'a> Checker<'a> {
                 }
             }
             A::Increment(target, inc, prefix) => {
+                if let Some(expr) = self.try_property_setter(
+                    loc,
+                    target,
+                    if *inc { "+" } else { "-" },
+                    None,
+                    !*prefix,
+                )? {
+                    return Ok(expr);
+                }
                 let target = self.assignment_target(target, true)?;
                 ensure!(
                     target.ty.numeric()
@@ -3506,8 +3513,11 @@ impl Checker<'_> {
         &mut self,
         loc: &Loc,
         target: &ast::Expr,
-        rhs: &ast::Expr,
+        op: &str,
+        rhs: Option<&ast::Expr>,
+        postfix: bool,
     ) -> Result<Option<Expr>> {
+        let is_base = matches!(&target.kind, A::Member(base, _) if matches!(base.kind, A::Base));
         let wrap_setter_value = |this: &mut Self,
                                  setter_owner: &str,
                                  setter_name: &str,
@@ -3524,28 +3534,57 @@ impl Checker<'_> {
                 return Ok(None);
             };
             ensure!(
-                this.accessible(m.access, decl_owner, setter_owner, false),
+                this.accessible(m.access, decl_owner, setter_owner, is_base),
                 "{loc}: error CSXX2017: setter on '{setter_owner}' is inaccessible"
             );
+            let id = this.accessor_dispatch(loc, id, m, is_base)?;
             let param_ty = m.params[0].1.clone();
-            let val = this.value_as(rhs, param_ty.clone())?;
-            let slot = this.locals.len();
-            this.locals.push(param_ty.clone());
+            if op != "=" {
+                let prop = m.computed_setter().expect("property setter");
+                let read = match recv {
+                    Some(r) => this.member_access(loc, r, prop, is_base)?,
+                    None => this.method_call(
+                        loc,
+                        (setter_owner, &ast::getter_name(prop)),
+                        Receiver::Static,
+                        &[],
+                        None,
+                    )?,
+                };
+                ensure!(
+                    read.ty == param_ty
+                        && (rhs.is_some()
+                            || read.ty.numeric()
+                            || read.ty.reduced_float()
+                            || read.ty == Char
+                            || matches!(read.ty, Type::Enum(_))),
+                    "{loc}: error CSXX2007: invalid property update"
+                );
+                return this
+                    .store_accessor(loc, read, id, op, rhs, postfix)
+                    .map(Some);
+            }
+            // The receiver is evaluated before the RHS, even when the RHS
+            // is itself an assignment that changes the receiver variable.
+            let mut steps = Vec::new();
+            let recv = recv.map(|r| {
+                if matches!(r.ty, Type::Struct(_)) {
+                    this.hoist_lvalue(loc, r, &mut steps)
+                } else {
+                    this.hoist_value(loc, r, &mut steps)
+                }
+            });
+            let val = this.value_as(rhs.unwrap(), param_ty)?;
+            let saved = this.hoist_value(loc, val, &mut steps);
             let call = match recv {
-                Some(r) => this.instance_call(r, id, m, vec![local(slot, param_ty.clone())]),
+                Some(r) => this.instance_call(r, id, m, vec![saved.clone()]),
                 None => Expr {
                     ty: Void,
-                    kind: E::Call(id, vec![local(slot, param_ty.clone())]),
+                    kind: E::Call(id, vec![saved.clone()]),
                 },
             };
-            Ok(Some(choices::sequence(
-                slot,
-                val,
-                Expr {
-                    ty: param_ty.clone(),
-                    kind: E::Sequence(Box::new(call), Box::new(local(slot, param_ty))),
-                },
-            )))
+            steps.push(call);
+            Ok(Some(Self::with_prefix(Self::chain_steps(steps), saved)))
         };
         match &target.kind {
             A::Member(base, name) => {

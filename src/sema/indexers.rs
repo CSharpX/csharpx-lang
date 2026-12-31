@@ -10,7 +10,7 @@ impl Checker<'_> {
 
     pub(super) fn is_index_read(&self, expr: &Expr) -> bool {
         matches!(expr.kind, E::InstanceCall(id, _, _)
-            if self.definitions[id].method.name == ast::INDEX_GET)
+            if self.definitions.get(id).is_some_and(|d| d.method.name == ast::INDEX_GET))
     }
 
     pub(super) fn store_index(
@@ -21,10 +21,10 @@ impl Checker<'_> {
         rhs: Option<&ast::Expr>,
         postfix: bool,
     ) -> Result<Expr> {
-        let E::InstanceCall(get, object, indices) = target.kind else {
+        let E::InstanceCall(get, object, indices) = &target.kind else {
             unreachable!("checked indexer getter")
         };
-        let decl = &self.definitions[get];
+        let decl = &self.definitions[*get];
         let owner = decl.class.as_str();
         let Type::Class(through) = &object.ty else {
             unreachable!("user indexers are class members")
@@ -38,7 +38,7 @@ impl Checker<'_> {
                 group.iter().find(|(_, m)| {
                     m.params.len() == indices.len() + 1
                         && m.params.last().is_some_and(|p| p.1 == target.ty)
-                        && m.params.iter().zip(&indices).all(|(p, i)| p.1 == i.ty)
+                        && m.params.iter().zip(indices).all(|(p, i)| p.1 == i.ty)
                 })
             })
         else {
@@ -48,8 +48,35 @@ impl Checker<'_> {
             self.accessible(method.access, owner, through, false),
             "{loc}: error CSXX2017: indexer setter on '{owner}' is inaccessible"
         );
+        self.store_accessor(loc, target, set, op, rhs, postfix)
+    }
+
+    // Computed properties and user indexers share the read/modify/write
+    // sequence. Save the receiver before any getter, index or RHS can change
+    // it. Value-type receivers pass a rooted address as the first argument.
+    pub(super) fn store_accessor(
+        &mut self,
+        loc: &Loc,
+        target: Expr,
+        set: usize,
+        op: &str,
+        rhs: Option<&ast::Expr>,
+        postfix: bool,
+    ) -> Result<Expr> {
         let mut steps = Vec::new();
-        let object = self.hoist_value(loc, *object, &mut steps);
+        let (get, object, indices) = match target.kind {
+            E::InstanceCall(get, object, indices) => (
+                get,
+                Some(self.hoist_value(loc, *object, &mut steps)),
+                indices,
+            ),
+            E::Call(get, args) => (get, None, args),
+            _ => bail!("{loc}: error CSXX2017: property requires a writable receiver"),
+        };
+        let call = |id, args| match &object {
+            Some(receiver) => E::InstanceCall(id, Box::new(receiver.clone()), args),
+            None => E::Call(id, args),
+        };
         let mut keys: Vec<_> = indices
             .into_iter()
             .map(|v| self.hoist_value(loc, v, &mut steps))
@@ -62,7 +89,7 @@ impl Checker<'_> {
         } else {
             let read = Expr {
                 ty: target.ty.clone(),
-                kind: E::InstanceCall(get, Box::new(object.clone()), keys.clone()),
+                kind: call(get, keys.clone()),
             };
             let old = self.hoist_value(loc, read, &mut steps);
             if op == "??=" {
@@ -93,7 +120,7 @@ impl Checker<'_> {
         keys.push(new.clone());
         store_steps.push(Expr {
             ty: Void,
-            kind: E::InstanceCall(set, Box::new(object), keys),
+            kind: call(set, keys),
         });
         let mut result = Self::with_prefix(Self::chain_steps(store_steps), previous.unwrap_or(new));
         if let Some(old) = lazy {

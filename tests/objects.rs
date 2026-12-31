@@ -771,3 +771,49 @@ static class Utility { public static int Get() => 22; }"#,
         "CSXX2008",
     )]);
 }
+
+#[test]
+fn virtual_getters_and_setters_respect_base_and_evaluation_order() {
+    run_both(
+        include_str!("compatibility/match/virtual_accessors.csxx"),
+        "5\n50\n50\n50\n53\n50\n8\n8\n90\n90\n1831\n36638\n8\n1212\n170\n170\n8\n12\n13\n4\n",
+    );
+}
+
+#[test]
+fn property_dispatch_respects_access_and_override_contracts() {
+    reject(&[
+        ("class A { public static virtual int X => 1; }", "CSXX1003"),
+        ("sealed class A { public virtual int X => 1; }", "CSXX2020"),
+        ("struct A { public virtual int X => 1; }", "CSXX1003"),
+        ("class A { public override int X => 3; }", "CSXX2020"),
+        (
+            "abstract class A { public abstract int X { get => 1; } }",
+            "CSXX1003",
+        ),
+        (
+            "abstract class A { public abstract int X { get; } } class B : A {}",
+            "CSXX2020",
+        ),
+        (
+            "abstract class A { public abstract int X { get; } } class B : A { public override int X => base.X; }",
+            "CSXX2020",
+        ),
+        (
+            "class A { public virtual int X => 1; } class B : A { public sealed override int X => 2; } class C : B { public override int X => 3; }",
+            "CSXX2020",
+        ),
+        (
+            "class A { public virtual int X => 1; } class B : A { public override long X => 2L; }",
+            "CSXX2020",
+        ),
+        (
+            "var a = new A(); a.X++; class A { public virtual int X { get => 1; protected set {} } }",
+            "CSXX2017",
+        ),
+        (
+            "var a = new A(); a.X++; class A { public virtual int X => 1; }",
+            "CSXX2010",
+        ),
+    ]);
+}

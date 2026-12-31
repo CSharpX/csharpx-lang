@@ -364,6 +364,16 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&mut self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        self.member_access(loc, base, name, false)
+    }
+
+    pub(super) fn member_access(
+        &mut self,
+        loc: &Loc,
+        base: Expr,
+        name: &str,
+        is_base: bool,
+    ) -> Result<Expr> {
         if let Some(simd_prop) = self.simd_instance_property(loc, base.clone(), name)? {
             return Ok(simd_prop);
         }
@@ -454,11 +464,6 @@ impl Checker<'_> {
             {
                 return self.invoke(loc, base, "Current", &[], false, None);
             }
-            let is_base = matches!(
-                &base.kind,
-                E::AsInterface(inner)
-                    if matches!(inner.kind, E::Load(0)) && self.definition.method.instance
-            );
             let found = self
                 .contracts
                 .chain(&prop_owner)
@@ -483,6 +488,7 @@ impl Checker<'_> {
                     "{loc}: error CSXX2017: '{}.{name}' is private",
                     base.ty
                 );
+                let index = self.accessor_dispatch(loc, index, getter, is_base)?;
                 return Ok(self.instance_call(base, index, getter, vec![]));
             }
         }
@@ -505,7 +511,7 @@ impl Checker<'_> {
                     "{loc}: error CSXX2017: static member '{class}.{name}' cannot be accessed with an instance reference; qualify it with a type name"
                 );
             }
-            let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
+            let (index, field) = self.object_field(loc, class, name, is_base)?;
             return Ok(Expr {
                 ty: field.ty.clone(),
                 kind: E::ObjectField(Box::new(base), index),

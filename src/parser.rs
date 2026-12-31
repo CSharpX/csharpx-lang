@@ -1214,9 +1214,9 @@ impl<'a> Reader<'a> {
 
     // The grammar allows bare base expressions. C# only permits base here
     // as the immediate receiver of a member access or invocation.
-    // The C# grammar in tree-sitter can group &p.x[i].y as ((&p).x[i]).y.
-    // Move the prefix across each projection. An explicit (&p) is a Group,
-    // so its parentheses stop this rewrite at the intended boundary.
+    // Tree-sitter can group *(T*)argv[i] as (*(T*)argv)[i]. Primary
+    // expressions bind before the unary operators and casts. A Group
+    // keeps an explicitly parenthesized receiver such as (*p)[i] intact.
     fn projection(
         &self,
         node: Node,
@@ -1227,13 +1227,25 @@ impl<'a> Reader<'a> {
             Expr {
                 kind: ExprKind::Unary(op, target),
                 ..
-            } if op == "&" => ExprKind::Unary(
+            } if op == "&" || op == "*" => ExprKind::Unary(
                 op,
                 Box::new(Expr {
                     loc: self.loc(node),
                     label: None,
                     qualifier: None,
-                    kind: project(target),
+                    kind: self.projection(node, *target, project),
+                }),
+            ),
+            Expr {
+                kind: ExprKind::Cast(ty, target),
+                ..
+            } => ExprKind::Cast(
+                ty,
+                Box::new(Expr {
+                    loc: self.loc(node),
+                    label: None,
+                    qualifier: None,
+                    kind: self.projection(node, *target, project),
                 }),
             ),
             other => project(Box::new(other)),
@@ -1298,17 +1310,47 @@ impl<'a> Reader<'a> {
         Ok((self.ident(id)?, types))
     }
 
-    fn call_member(&self, receiver: Box<Expr>, id: Node, args: Vec<Expr>) -> Result<ExprKind> {
+    fn call_member(&self, receiver: Expr, id: Node, args: Vec<Expr>) -> Result<ExprKind> {
         if id.kind() == "generic_name" {
             let (name, types) = self.generic_name(id)?;
-            Ok(ExprKind::GenericInvoke(receiver, name, types, args))
+            Ok(self.projection(id, receiver, |target| {
+                ExprKind::GenericInvoke(target, name, types, args)
+            }))
         } else {
-            Ok(ExprKind::Invoke(receiver, self.ident(id)?, args))
+            let name = self.ident(id)?;
+            Ok(self.projection(id, receiver, |target| ExprKind::Invoke(target, name, args)))
         }
     }
 
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
+        self.invocation_target(node, function)
+    }
+
+    fn invocation_target(&self, node: Node, function: Node) -> Result<ExprKind> {
+        // Handle *GetPointer() and *(int*)Native.Get() before processing
+        // the argument list. Bind the call once, inside the prefixes.
+        let invoked = |inner| -> Result<Box<Expr>> {
+            Ok(Box::new(Expr {
+                loc: self.loc(inner),
+                label: None,
+                qualifier: None,
+                kind: self.invocation_target(node, inner)?,
+            }))
+        };
+        if function.kind() == "prefix_unary_expression"
+            && let [op, value] = parts(function)[..]
+            && matches!(op.kind(), "*" | "&")
+        {
+            self.require_unsafe(function)?;
+            return Ok(ExprKind::Unary(op.kind().into(), invoked(value)?));
+        }
+        if function.kind() == "cast_expression" {
+            return Ok(ExprKind::Cast(
+                self.ty_or_ptr(self.field(function, "type")?, false)?,
+                invoked(self.field(function, "value")?)?,
+            ));
+        }
         let arguments = self.field(node, "arguments")?;
         if let Some((_, ty)) = self.call_types.get(&function.end_byte()) {
             let args = self.arguments(arguments)?;
@@ -1367,7 +1409,7 @@ impl<'a> Reader<'a> {
                     return Ok(ExprKind::Call("#referenceEquals".into(), args));
                 }
                 if !Self::dotted_receiver(*base) || self.constructed_receiver(*base)? {
-                    return self.call_member(self.receiver(*base)?, *id, args);
+                    return self.call_member(*self.receiver(*base)?, *id, args);
                 }
                 if id.kind() != "generic_name" {
                     return Ok(ExprKind::Call(self.callee(function)?, args));

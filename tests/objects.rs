@@ -1357,3 +1357,11 @@ fn jagged_arrays_preserve_aliases_lengths_and_null_rows() {
         "length\n3\nTrue\n8\n12\nTrue\nTrue\n7\n7\n19\n3\n4\ndog\ncat\nnull\nbounds\n0\n45\n1\n2\n3\n3\n5\n8\n10\n31\n32\n",
     );
 }
+
+#[test]
+fn pointer_dereference_applies_to_complete_postfix_operands() {
+    run_both(
+        include_str!("compatibility/match/pointer_projection.csxx"),
+        "17\n51\n215\nTrue\n23\n56\n23\n24\nonce\n56\n56\n56\n56\n56\n56\nTrue\n8\n",
+    );
+}

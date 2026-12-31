@@ -47,7 +47,7 @@ impl Reader<'_> {
             "member_binding_expression" => {
                 let id = self.field(binding, "name")?;
                 match args {
-                    Some(args) => self.call_member(obj, id, args)?,
+                    Some(args) => self.call_member(*obj, id, args)?,
                     None => E::Member(obj, self.ident(id)?),
                 }
             }

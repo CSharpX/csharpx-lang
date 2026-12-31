@@ -192,18 +192,16 @@ impl Reader<'_> {
             let args = named(subscript)
                 .map(|arg| self.expr(self.only_child(arg)?))
                 .collect::<Result<_>>()?;
-            return Ok(ExprKind::Invoke(
-                Box::new(self.expr(base)?),
-                crate::ast::INDEX_GET.into(),
-                args,
-            ));
+            return Ok(self.projection(node, self.expr(base)?, |owner| {
+                ExprKind::Invoke(owner, crate::ast::INDEX_GET.into(), args)
+            }));
         }
         if let [_, row, _, col, _] = children.as_slice() {
-            return Ok(ExprKind::Cell(
-                Box::new(self.expr(base)?),
-                Box::new(self.expr(self.only_child(*row)?)?),
-                Box::new(self.expr(self.only_child(*col)?)?),
-            ));
+            let row = Box::new(self.expr(self.only_child(*row)?)?);
+            let col = Box::new(self.expr(self.only_child(*col)?)?);
+            return Ok(self.projection(node, self.expr(base)?, |owner| {
+                ExprKind::Cell(owner, row, col)
+            }));
         }
         let [_, arg, _] = children.as_slice() else {
             bail!(

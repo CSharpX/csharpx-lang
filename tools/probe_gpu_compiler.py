@@ -139,6 +139,10 @@ CASES = {
     ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
+    "pointer_projection": (
+        "unsafe { int n=23; nint* slots=stackalloc nint[1]; slots[0]=(nint)(&n); "
+        "*(int*)slots[0]+=5; System.Console.WriteLine(n); }"
+    ),
     "jagged_shapes": (
         "long[][] dims = new long[2][]; dims[0] = [3,1]; dims[1] = [1,4]; "
         "System.Console.WriteLine(Axes(dims)); System.Console.WriteLine(Axes([[3,1],[1,4]])); "

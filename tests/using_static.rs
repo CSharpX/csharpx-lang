@@ -186,11 +186,24 @@ namespace TorchSharp {
     let out = command().arg("run").arg(&src).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"2\n3\n4\n5\n6\n7\n");
+    // Public nested types capture their outer generic arguments, including
+    // a nested static class with a separate type parameter of its own.
+    fs::write(
+        &src,
+        r#"System.Console.WriteLine(new A<int>.B().Echo(17));
+System.Console.WriteLine(C<string>.D<int>.Right("tag", 42));
+class A<T> { public class B { public T Echo(T value) => value; } }
+class C<T> { public static class D<U> { public static U Right(T left, U right) => right; } }"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(&src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"17\n42\n");
     for invalid in [
         "class A { static class B {} }",
         "class A { private class B {} }",
-        "class A<T> { public class B {} }",
-        "class A<T> { public static class B<U> {} }",
+        "class A<T> { private class B {} }",
+        "class A<T> { private static class B<U> {} }",
         "class A { public static class A {} }",
         "class A { public static int B() => 1; public static class B {} }",
     ] {

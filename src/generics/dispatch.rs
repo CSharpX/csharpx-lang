@@ -24,6 +24,7 @@ impl Expansion {
             }
             Type::Annotated(t) => self.shape(t),
             Type::Array(t) => Type::Array(Box::new(self.shape(t))),
+            Type::Pointer(t) => Type::Pointer(Box::new(self.shape(t))),
             Type::Matrix(t) => Type::Matrix(Box::new(self.shape(t))),
             Type::ByRef(t, b) => Type::ByRef(Box::new(self.shape(t)), *b),
             Type::Task(t) => Type::Task(Box::new(self.shape(t))),

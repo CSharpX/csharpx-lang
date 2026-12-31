@@ -2710,7 +2710,6 @@ impl<'a> Checker<'a> {
         }
         self.validate_type(loc, ty)?;
         let unmanaged = matches!(ty, Type::Pointer(_))
-            || ty.validation_witness()
             || crate::native_abi::is_unmanaged_value(ty, self.layouts, &mut HashSet::new());
         ensure!(
             unmanaged,

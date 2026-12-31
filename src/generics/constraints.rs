@@ -15,6 +15,9 @@ pub(super) struct Facts {
     // Keep explicit class/struct bounds separate from the representation
     // used to expose a validation parameter's interface members.
     pub reference: Option<bool>,
+    // Only instance fields matter. Classes, ref-like declarations and
+    // unconstrained witnesses deliberately have no structural evidence.
+    storage: Option<Vec<(String, Type)>>,
 }
 
 impl Template {
@@ -99,6 +102,12 @@ impl Expansion {
                     constructor: !s.is_ref,
                     variance: vec![],
                     reference: Some(false),
+                    storage: (!s.is_ref).then(|| {
+                        s.fields
+                            .iter()
+                            .map(|(_, ty, field)| (field.clone(), ty.clone()))
+                            .collect()
+                    }),
                 },
             );
         }
@@ -113,6 +122,7 @@ impl Expansion {
                     constructor: c.constructible(&required),
                     variance: c.declared_variance(),
                     reference: Some(true),
+                    storage: None,
                 },
             );
         }
@@ -230,6 +240,58 @@ impl Expansion {
         })
     }
 
+    // Pass evidence per type argument instead of recursively expanding generic
+    // syntax trees. A bad argument matters only when an instance field uses it.
+    // Bound the traversal even for cyclic declarations rejected later by layout.
+    fn managed_path(
+        &self,
+        ty: &Type,
+        bindings: &HashMap<String, Option<String>>,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Option<String> {
+        if *remaining == 0 || depth > 64 {
+            return Some(" (recursive or excessive layout)".into());
+        }
+        *remaining -= 1;
+        if crate::native_abi::unmanaged_scalar(ty)
+            || ty.is_native_int()
+            || matches!(ty, Type::Decimal | Type::Pointer(_))
+        {
+            return None;
+        }
+        let Some((name, args)) = parts(ty) else {
+            return Some(format!(" ({ty})"));
+        };
+        if args.is_empty()
+            && let Some(reason) = bindings.get(name)
+        {
+            return reason.clone();
+        }
+        let Some(facts) = self.facts.get(name) else {
+            return Some(format!(" (unknown layout '{ty}')"));
+        };
+        let Some(fields) = &facts.storage else {
+            return Some(format!(" ({ty})"));
+        };
+        if facts.params.len() != args.len() || name == crate::stdlib::NULLABLE {
+            return Some(format!(" ({ty})"));
+        }
+        let mut nested = HashMap::new();
+        for (param, arg) in facts.params.iter().zip(args) {
+            nested.insert(
+                param.clone(),
+                self.managed_path(arg, bindings, depth + 1, remaining),
+            );
+        }
+        for (field, ty) in fields {
+            if let Some(path) = self.managed_path(ty, &nested, depth + 1, remaining) {
+                return Some(format!(".{field}{path}"));
+            }
+        }
+        None
+    }
+
     pub(crate) fn violation(&self, id: usize, types: &[Type]) -> Option<String> {
         let t = &self.templates[id];
         if t.rules().is_empty() {
@@ -263,6 +325,17 @@ impl Expansion {
             };
             if r.reference == Some(true) && !actual.reference() {
                 return fail("class");
+            }
+            if r.unmanaged {
+                if let Some(path) = self.managed_path(shape, &HashMap::new(), 0, &mut 4096) {
+                    return Some(format!(
+                        "type argument '{actual}' does not satisfy '{} : unmanaged' at {actual}{path}",
+                        r.name
+                    ));
+                }
+                if !value {
+                    return fail("unmanaged");
+                }
             }
             if r.reference == Some(false) && !value {
                 return fail("struct");
@@ -345,6 +418,7 @@ impl Expansion {
                 Facts {
                     constructor: rule.is_some_and(|r| r.constructor),
                     reference: rule.and_then(|r| r.reference),
+                    storage: rule.is_some_and(|r| r.unmanaged).then(Vec::new),
                     bases,
                     ..Facts::default()
                 },
@@ -403,6 +477,7 @@ impl Expansion {
                 files[file].structs.push(Struct {
                     loc: loc.clone(),
                     name: name.clone(),
+                    unmanaged_witness: rule.is_some_and(|r| r.unmanaged),
                     readonly: false,
                     interfaces,
                     record: None,

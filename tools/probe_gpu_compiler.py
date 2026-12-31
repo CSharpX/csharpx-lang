@@ -19,7 +19,10 @@ CASES = {
         "static class X { public static T Read<T>(float x) where T : struct { "
         'if (x is T value) return value; throw new System.Exception("wrong type"); } }'
     ),
-    "unmanaged": "static class X { public static T Id<T>(T x) where T : unmanaged => x; }",
+    "unmanaged": (
+        "unsafe { int n = 5; System.Console.WriteLine(X.Read<int>(&n)); } "
+        "static unsafe class X { public static T Read<T>(T* p) where T : unmanaged => p[0]; }"
+    ),
     "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),

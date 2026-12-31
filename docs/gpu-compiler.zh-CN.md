@@ -21,7 +21,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | --- | --- | --- | --- |
 | P0 | `value_pattern`，CSXX2007 | `Tensor.item<float>()` | 实验分支已补标量到 `T : struct` 的精确匹配 |
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
-| P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
+| P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束检查和布局判定，设备入口需单独特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
@@ -50,17 +50,20 @@ static unsafe class CopyOps {
 }
 ```
 
-1. `src/ast.rs` 的 `ParameterRule` 加 `unmanaged: bool`，序列化加默认值。
-   在 `src/parser/declarations.rs` 处理 `type_parameter_constraint` 的分支识别
-   `unmanaged`。它蕴含值类型和可默认构造。拒绝与 `class`、`struct`、显式 `new()`
-   重复声明。单独的 `struct` 不足以允许 `T*`，因为结构体可能包含托管引用。
-2. 在 `src/generics/constraints.rs` 的 `check_rules`、`violation`、`witnesses`
-   各处理一层。开放泛型中记录该约束为可传递的证据。`Outer<U>` 转调 `Read<U>` 时，
-   只接受有证据的 `U`。闭合后按实例字段递归验证具体布局，不遍历静态字段。
-   类型尚未完成布局时延迟检查到实例生成后，不能对未知布局默认放行。
-3. 共享 `src/native_abi.rs::is_unmanaged_value` 的布局遍历并区分语言可取地址、
-   FFI 可传值和设备可传值三种判定。检查 `ref struct`、含引用的字段、递归布局、
-   空布局、目标指针宽度和对齐。诊断应带上字段路径，例如 `Batch.header.name`。
+1. 实验分支已在 `src/ast.rs::ParameterRule` 增加 `unmanaged`。解析时同时设置
+   `reference = Some(false)`，因此沿用 struct 的默认构造和可空值规则。拒绝与
+   `class`、`struct`、显式 `new()` 组合。单独的 `struct` 不足以允许 `T*`。
+2. `src/generics/constraints.rs::index_bounds` 记录每种非 ref 结构体的实例字段。
+   `violation` 调用 `managed_path`，按字段构造错误路径，如 `Packet.Header.Name (string)`。
+   遍历上限为 64 层、4096 次访问，控制递归或指数放大。泛型结构体逐实参传递判断结果，
+   仅在实例字段使用该参数时拒绝。例如没有使用 T 存储数据的 Phantom<string> 可以通过。
+   `witnesses` 对声明了 unmanaged 的占位结构体设置 `unmanaged_witness`，普通 struct 无此标记。
+3. `src/native_abi.rs::unmanaged_scalar` 复用标量白名单。ABI 另有布局限制，
+   包括空布局、decimal 和 ref-like 类型，语言约束成功不能用来跳过 FFI 或设备参数验证。
+   `src/generics/infer.rs::collect` 从形参 `T*` 和实参 `float*` 不变推断 T，
+   不接受指针本身充当泛型实参。`tests/unmanaged.rs` 覆盖指针、转调、嵌套和否定用例。
+   建议下一步把布局访问预算和重复字段类型的结果缓存按闭合类型共享，并为超预算错误
+   区分递归、深度超限和字段数超限。
 4. `src/gpu/check.rs` 的 `signature` 当前拒绝泛型。先支持显式特化清单，例如
    `Copy<float>` 和 `Copy<int>`。按完整签名和目标生成独立符号。未实例化的入口报错。
    `src/gpu/emit.rs::bindings` 只接收已闭合签名。避免从 `nint` 的运行时值推断元素类型。

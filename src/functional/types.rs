@@ -84,6 +84,7 @@ pub(crate) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Struct(n) if map.contains_key(n) => map[n].clone(),
         Type::Generic(n, args) => named(n, args.iter().map(|t| substitute(t, map)).collect()),
         Type::Array(item) => Type::Array(Box::new(substitute(item, map))),
+        Type::Pointer(item) => Type::Pointer(Box::new(substitute(item, map))),
         Type::Matrix(item) => Type::Matrix(Box::new(substitute(item, map))),
         Type::Task(item) => Type::Task(Box::new(substitute(item, map))),
         Type::Annotated(item) => Type::Annotated(Box::new(substitute(item, map))),

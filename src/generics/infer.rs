@@ -319,6 +319,12 @@ struct Inference<'a> {
 
 impl Inference<'_> {
     fn collect(&mut self, formal: &Type, actual: &Type, direction: Variance) {
+        // Infer the pointed-to type invariantly. A raw pointer is never
+        // itself the generic argument, including for an unconstrained T.
+        if let (Type::Pointer(a), Type::Pointer(b)) = (formal, actual) {
+            self.collect(a, b, Invariant);
+            return;
+        }
         if matches!(actual, Type::Null | Type::Void | Type::Pointer(_)) {
             return;
         }
@@ -411,6 +417,7 @@ pub(crate) fn more_specific<'a>(
             (other, Type::Annotated(inner)) => compare(other, inner, left, right, seen),
             (Type::Array(a), Type::Array(b))
             | (Type::Matrix(a), Type::Matrix(b))
+            | (Type::Pointer(a), Type::Pointer(b))
             | (Type::ByRef(a, _), Type::ByRef(b, _))
             | (Type::Task(a), Type::Task(b)) => compare(a, b, left, right, seen),
             (Type::Generic(_, a), Type::Generic(_, b)) => {
@@ -448,6 +455,7 @@ pub(super) fn signature(
                 .map_or_else(|| ty.clone(), |i| Type::Struct(format!("#param{i}"))),
             Type::Annotated(ty) => canonical(ty, params),
             Type::ByRef(t, _) => Type::ByRef(nested(t), false),
+            Type::Pointer(t) => Type::Pointer(nested(t)),
             Type::Array(t) => Type::Array(nested(t)),
             Type::Matrix(t) => Type::Matrix(nested(t)),
             Type::Task(t) => Type::Task(nested(t)),

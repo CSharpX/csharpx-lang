@@ -150,6 +150,8 @@ pub struct ParameterRule {
     pub name: String,
     pub variance: Variance,
     pub reference: Option<bool>,
+    #[serde(default)]
+    pub unmanaged: bool,
     pub constructor: bool,
     pub bounds: Vec<Type>,
 }
@@ -197,6 +199,9 @@ pub struct Struct {
     pub type_params: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,
+    // Only compiler-created validation types can carry this evidence.
+    #[serde(default)]
+    pub unmanaged_witness: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

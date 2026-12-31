@@ -324,12 +324,13 @@ impl Reader<'_> {
                     "{loc}: error CSXX2014: new() must be the last constraint"
                 );
                 match v.kind() {
-                    "class" | "struct" => {
+                    "class" | "struct" | "unmanaged" => {
                         ensure!(
                             i == 0,
-                            "{loc}: error CSXX2014: class or struct must be the first constraint"
+                            "{loc}: error CSXX2014: class or struct must be the first constraint and cannot be combined with unmanaged"
                         );
                         rule.reference = Some(v.kind() == "class");
+                        rule.unmanaged = v.kind() == "unmanaged";
                     }
                     "constructor_constraint" => {
                         ensure!(

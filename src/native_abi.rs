@@ -45,25 +45,32 @@ fn scalar(ty: &Type) -> Option<&'static str> {
     })
 }
 
+pub(crate) fn unmanaged_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
+            | Type::Int
+            | Type::UInt
+            | Type::Long
+            | Type::ULong
+            | Type::Float
+            | Type::Double
+            | Type::Enum(_)
+    )
+}
+
 pub(crate) fn is_unmanaged_value(
     ty: &Type,
     layouts: &HashMap<&str, &Struct>,
     visited: &mut HashSet<String>,
 ) -> bool {
     match ty {
-        Type::Bool
-        | Type::Char
-        | Type::SByte
-        | Type::Byte
-        | Type::Short
-        | Type::UShort
-        | Type::Int
-        | Type::UInt
-        | Type::Long
-        | Type::ULong
-        | Type::Float
-        | Type::Double
-        | Type::Enum(_) => true,
+        _ if unmanaged_scalar(ty) => true,
         Type::Pointer(inner) => {
             **inner == Type::Void || is_unmanaged_value(inner, layouts, visited)
         }
@@ -77,6 +84,9 @@ pub(crate) fn is_unmanaged_value(
             let Some(s) = layouts.get(name.as_str()) else {
                 return false;
             };
+            if ty.validation_witness() {
+                return s.unmanaged_witness;
+            }
             if s.is_ref || (s.fields.is_empty() && s.layout.and_then(|l| l.size).unwrap_or(0) == 0)
             {
                 return false;

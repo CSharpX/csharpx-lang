@@ -508,6 +508,7 @@ impl Reader<'_> {
             field_offsets,
             inline_array: header.inline_array,
             fixed_buffer: None,
+            unmanaged_witness: false,
             contracts: header.contracts,
             record: None,
             stored_fields,

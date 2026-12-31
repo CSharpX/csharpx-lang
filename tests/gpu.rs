@@ -1560,6 +1560,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchScans.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Cumulative scans and truth reductions passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();

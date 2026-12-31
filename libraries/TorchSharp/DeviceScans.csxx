@@ -1,0 +1,87 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal static partial class TorchDevice
+{
+    internal static Tensor Truth(Tensor mask, Tensor result, int rows, int width, int mode)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(mask, 0);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint counts = mode == 0 ? dst : IntPtr.Zero;
+            nint flags = mode == 0 ? IntPtr.Zero : dst;
+            int offset = 0;
+            while (offset < rows)
+            {
+                int blocks = Math.Min(65535, rows - offset);
+                Cuda.Check(Kernels.RowTruth(blocks, 32, x, counts, flags, width, mode, offset,
+                                            DisposeScope.BeginDispatch()));
+                offset += blocks;
+            }
+            result.AttachDevice(dst, owner);
+            return own ? result.DetachFromDisposeScope() : result;
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static void Scan(Tensor source, Tensor result, int rows, int width, Op op)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int mode = op == Op.CumSum ? 0 : op == Op.CumProd ? 1 : op == Op.ReverseSum ? 2 : 3;
+            nint x = DisposeScope.Input(source, 0);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            int offset = 0;
+            while (offset < rows)
+            {
+                int blocks = Math.Min(65535, rows - offset);
+                Cuda.Check(Kernels.RowScan(blocks, 32, x, dst, width, mode, offset,
+                                           DisposeScope.BeginDispatch()));
+                offset += blocks;
+            }
+            result.AttachDevice(dst, owner);
+            if (own) result.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static Tensor ScanGradient(Op op, Tensor g, Tensor x, Tensor z,
+                                        Tensor output, int rows, int width)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint input = DisposeScope.Input(x, 0);
+            nint grad = DisposeScope.Input(g, 1);
+            nint values = op == Op.LogCumSumExp ? DisposeScope.Input(z, 2) : IntPtr.Zero;
+            nint dst = DisposeScope.Output((ulong)output.nbytes, out long owner);
+            int offset = 0;
+            while (offset < rows)
+            {
+                int take = Math.Min(65535 * 128, rows - offset);
+                int blocks = (take + 127) / 128;
+                nint stream = DisposeScope.BeginDispatch();
+                if (op == Op.LogCumSumExp)
+                    Cuda.Check(Kernels.RowLogBackward(blocks, 128, input, grad, values, dst,
+                                                      rows, width, offset, stream));
+                else
+                    Cuda.Check(Kernels.RowProductBackward(blocks, 128, input, grad, dst,
+                                                          rows, width, op == Op.CumProd, offset, stream));
+                offset += take;
+            }
+            output.AttachDevice(dst, owner);
+            return own ? output.DetachFromDisposeScope() : output;
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

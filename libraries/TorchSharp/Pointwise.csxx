@@ -7,7 +7,8 @@ internal enum Op
     View, Transfer, Permute, Slice, Matmul, Sum, Mean, ArgMax, ArgMin, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take, Embedding,
-    Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod
+    Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
+    CumProd, CumSum, ReverseSum, LogCumSumExp
 }
 
 public static partial class torch

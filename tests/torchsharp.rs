@@ -710,3 +710,11 @@ fn extrema_pair_gradients() {
         "Extrema, indices and tie gradients passed\n"
     );
 }
+
+#[test]
+fn cumulative_scans_and_truth() {
+    assert_eq!(
+        run(include_str!("gpu/TorchScans.csxx"), true),
+        "Cumulative scans and truth reductions passed\n"
+    );
+}

@@ -121,6 +121,15 @@ detaching it first.
   Global and multi-axis value reductions share the gradient across ties.
   `aminmax` runs two value reductions. An `out` argument must already have
   the exact shape and dtype. Integral and Float64 extrema use host storage.
+- [Scans and logical reductions](../libraries/TorchSharp/Scans.csxx) include
+  `prod`, `cumsum`, `cumprod`, `logcumsumexp`, `any`, `all` and `count_nonzero`.
+  A single warp scans a row in chunks of 32 and carries the final lane to the
+  next chunk. The A2/A3 implementation scans a row serially on each AIV core.
+  Floating scans use FP32 device arithmetic for Float16, BFloat16 and Float32.
+  Integer scans and Float64 run on the host. Products use an exclusive prefix
+  and a backward recurrence for gradients, including inputs with multiple zeros.
+  An explicit `create_graph:true` builds a differentiable graph per column.
+  See [the tests](../tests/gpu/TorchScans.csxx) for zero and empty inputs.
 - [Integer indexing](../libraries/TorchSharp/Indexing.csxx) returns a shared
   view, including rank-zero tensors for `x[i,j].item<float>()`. Negative
   indices, prefix selection, broadcast assignment, `select`, `narrow` and

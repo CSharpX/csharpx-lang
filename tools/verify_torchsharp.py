@@ -918,6 +918,54 @@ def extreme_values(s):
         s.check(f"min-typed-{i}", v+".amin(1)", source.amin(1))
 
 
+def cumulative_scans(s):
+    x = s.tensor("scX", [[2, 0, 3, -1], [0, -1, 0, 0.5], [1, 1.5, -2, 0.25]])
+    s.check("prod-axis0", "scX.prod(0)", x.prod(0))
+    s.check("prod-all", "prod(scX)", x.prod())
+    s.check("prod-preserve", "prod(scX, -1, true)", x.prod(-1, True))
+    s.check("scan-sum0", "cumsum(scX, 0)", x.cumsum(0))
+    s.check("scan-product", "cumprod(scX, -1)", x.cumprod(-1))
+    s.check("scan-cast", "scX.half().cumprod(0, type: float32)", x.half().cumprod(0, dtype=torch.float32))
+    s.check("scan-log", "logcumsumexp(scX.t(), 0)", x.t().logcumsumexp(0))
+    s.check("scan-double", "scX.cumsum(1, float64)", x.cumsum(1, dtype=torch.float64))
+    s.check("scan-all", "all(scX, -1, true)", x.all(-1, True))
+    s.check("scan-any", "scX.any(0)", x.any(0))
+    s.check("scan-count", "count_nonzero(scX, new long[] { 0, 1 })", torch.count_nonzero(x, (0, 1)))
+    s.check("scan-mask", "scX.ge(0L).count_nonzero(new long[] { -1 })", torch.count_nonzero(x.ge(0), -1))
+    loss = (x.prod(1).sum() + x.cumprod(-1).square().sum() + x.cumsum(0).square().sum()
+            + x.logcumsumexp(1).square().sum())
+    loss.backward()
+    s.line("(scX.prod(1).sum() + scX.cumprod(-1).square().sum() + scX.cumsum(0).square().sum()"
+           " + scX.logcumsumexp(1).square().sum()).backward();")
+    s.check("scan-grad", "scX.grad", x.grad)
+    w = s.tensor("scW", [[1.5, 0.25, -2.0], [0.5, -0.25, 1.25]])
+    loss = w.prod(1).sum() + w.cumprod(1).sum() + w.logcumsumexp(1).sum()
+    d = torch.autograd.grad(loss, [w], create_graph=True)[0]
+    h = torch.autograd.grad(d.square().sum(), [w])[0]
+    s.line("var scF = scW.prod(1).sum() + scW.cumprod(1).sum() + scW.logcumsumexp(1).sum();")
+    s.line("var scD = autograd.grad(new Tensor[] {scF}, new Tensor[] {scW}, "
+           "retain_graph:true, create_graph:true)[0];")
+    s.check("scan-d", "scD", d)
+    s.check("scan-h", "autograd.grad(new Tensor[] {scD.square().sum()}, new Tensor[] {scW})[0]", h)
+    v = s.tensor("scV", (torch.arange(134).view(2, 67) % 3 - 1) / 32 + 1, False)
+    s.check("scan-multiple-warps", "scV.cumprod(1)", v.cumprod(1))
+    s.check("scan-log-large", "(scV * 1024).logcumsumexp(1)", (v * 1024).logcumsumexp(1))
+    s.check("scan-truth-long", "scV.all(1)", v.all(1))
+    s.check("scan-sum-long", "scV.bfloat16().cumsum(1)", v.bfloat16().cumsum(1))
+    a = s.tensor("scInts", [[2**55+3, -4, 2], [0, -2, 9]], False, torch.int64)
+    s.check("scan-int", "scInts.cumsum(1)", a.cumsum(1))
+    s.check("scan-prod-int", "scInts.cumprod(1)", a.cumprod(1))
+    s.check("prod-int", "scInts.prod(-1)", a.prod(-1))
+    b = s.tensor("scBytes", [[1, 0, 1], [2, 7, 255]], False, torch.uint8)
+    s.check("scan-byte", "scBytes.all(1)", b.all(1))
+    s.check("scan-any-byte", "any(scBytes)", b.any())
+    s.check("scan-uint8", "scBytes.cumsum(1, ScalarType.Byte)", b.cumsum(1, dtype=torch.uint8))
+    s.check("scan-empty", "zeros(3,0).cumprod(1)", torch.zeros(3, 0).cumprod(1))
+    s.check("prod-empty", "zeros(3,0).prod(1)", torch.zeros(3, 0).prod(1))
+    s.check("all-empty", "zeros(3,0).all(1)", torch.zeros(3, 0).all(1))
+    s.check("any-empty", "zeros(3,0).any(0)", torch.zeros(3, 0).any(0))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -945,6 +993,7 @@ GROUPS = (
     reverse_derivatives,
     dimension_reductions,
     extreme_values,
+    cumulative_scans,
 )
 
 

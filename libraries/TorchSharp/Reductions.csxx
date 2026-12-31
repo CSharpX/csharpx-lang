@@ -65,6 +65,19 @@ internal sealed class ReductionPlan
 
     internal torch.Tensor Matrix(torch.Tensor input)
         => (reorder ? input.permute(Order) : input).reshape(Rows, Width);
+
+    internal torch.Tensor Restore(torch.Tensor output, long[] shape)
+    {
+        if (!reorder) return output.reshape(shape);
+        long[] sizes = new long[shape.Length];
+        long[] inverse = new long[shape.Length];
+        for (int i = 0; i < shape.Length; i++)
+        {
+            sizes[i] = shape[(int)Order[i]];
+            inverse[(int)Order[i]] = i;
+        }
+        return output.reshape(sizes).permute(inverse).contiguous();
+    }
 }
 
 public static partial class torch

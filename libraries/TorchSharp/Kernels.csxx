@@ -264,6 +264,112 @@ static unsafe class Kernels
     public static void RowProd(float* x, float* y, int rows, int columns)
         => TileRowProd(x, y, rows, columns);
 
+    // RowTruth and RowScan launch one warp per row. The AIV fallback
+    // uses the same host signature and a single lane per row.
+    public static void RowTruth(byte* x, long* counts, byte* flags, int width, int mode, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+        int total = 0;
+#if CSXX_SIMT
+        for (long i = lane; i < width; i += 32)
+            if (x[row * width + i] != 0) total++;
+        for (int step = 16; step > 0; step /= 2)
+            total += __shfl_xor_sync(0xffffffffu, total, step);
+#else
+        if (lane != 0) return;
+        for (int i = 0; i < width; i++)
+            if (x[row * width + i] != 0) total++;
+#endif
+        if (lane == 0)
+        {
+            if (mode == 0) counts[row] = total;
+            else flags[row] = (byte)((mode == 1 ? total == width : total != 0) ? 1 : 0);
+        }
+    }
+
+    private static float CombineScan(float a, float b, int mode)
+    {
+        if (mode == 1) return a * b;
+        if (mode != 3) return a + b;
+        if (a == b) return a + 0.6931471805599453f;
+        return (a > b ? a : b) + log1pf(expf(-fabsf(a - b)));
+    }
+
+    public static void RowScan(float* x, float* y, int width, int mode, int offset)
+    {
+        int start = (blockIdx.x + offset) * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        float carry = 0.0f;
+        for (long first = 0; first < width; first += 32)
+        {
+            long j = first + lane;
+            long at = start + (mode == 2 ? width - 1 - j : j);
+            float v = j < width ? x[at] : 0.0f;
+            for (int step = 1; step < 32; step *= 2)
+            {
+                float prev = __shfl_up_sync(0xffffffffu, v, step);
+                if (lane >= step) v = CombineScan(prev, v, mode);
+            }
+            if (first > 0) v = CombineScan(carry, v, mode);
+            if (j < width) y[at] = v;
+            carry = __shfl_sync(0xffffffffu, v, 31);
+        }
+#else
+        if (lane != 0) return;
+        float v = 0.0f;
+        for (int j = 0; j < width; j++)
+        {
+            int at = start + (mode == 2 ? width - 1 - j : j);
+            v = j == 0 ? x[at] : CombineScan(v, x[at], mode);
+            y[at] = v;
+        }
+#endif
+    }
+
+    // Prefix-exclusive products and a reverse recurrence avoid division.
+    // They cover any number of zeros, including a zero at the first column.
+    public static void RowProductBackward(float* x, float* grad, float* output, int rows, int width, bool scan, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        float prefix = 1.0f;
+        for (int j = 0; j < width; j++)
+        {
+            output[start + j] = prefix;
+            prefix *= x[start + j];
+        }
+        float suffix = scan ? 0.0f : grad[row];
+        for (int j = width - 1; j >= 0; j--)
+        {
+            if (scan) suffix += grad[start + j];
+            output[start + j] *= suffix;
+            suffix *= x[start + j];
+        }
+    }
+
+    public static void RowLogBackward(float* x, float* grad, float* values, float* output, int rows, int width, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int start = (local + offset) * width;
+        float carry = 0.0f;
+        for (int j = width - 1; j >= 0; j--)
+        {
+            int i = start + j;
+            float incoming = grad[i] + carry;
+            output[i] = incoming * expf(x[i] - values[i]);
+            if (j > 0)
+            {
+                float previous = values[i - 1];
+                carry = previous == values[i] ? incoming : incoming * expf(previous - values[i]);
+            }
+        }
+    }
+
     public static void RowMax(float* x, float* y, int rows, int columns)
         => TileRowMax(x, y, rows, columns);
 

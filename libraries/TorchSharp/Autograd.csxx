@@ -284,6 +284,15 @@ public static partial class torch
                 return x.version.Placement == 0 ? converted : converted.to(x.device);
             }
             if (op == Op.Permute) return g.permute(node.Permutation);
+            if (op == Op.Diagonal)
+                return g.ScatterToZeros(x.shape,node.Step,node.Axis,node.Second);
+            if (op == Op.DiagonalEmbed) return g.diagonal(node.Step,node.Axis,node.Second);
+            if (op == Op.DiagonalScatter)
+            {
+                if (right) return g.diagonal(node.Step,node.Axis,node.Second);
+                return g.InsertDiagonal(torch.zeros(y.shape,g.dtype,g.PreferredDevice),node.Step,node.Axis,node.Second);
+            }
+            if (op == Op.Triangle) return g.Triangle(node.Axis,node.Second != 0,false);
             if (op == Op.Slice) return SliceGradient(node, g, x);
             if (op == Op.SliceScatter)
             {

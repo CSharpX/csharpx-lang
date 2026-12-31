@@ -918,3 +918,11 @@ fn dropout_channel_masks_and_modes() {
         "Dropout modes and replay passed\n"
     );
 }
+
+#[test]
+fn triangular_mask_and_diagonal_views() {
+    assert_eq!(
+        run(include_str!("gpu/TorchTriangle.csxx"), true),
+        "Triangular masks, diagonal views and gradients passed\n"
+    );
+}

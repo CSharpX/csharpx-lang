@@ -412,6 +412,21 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
 
 ### Splitting and joining views
 
+`diagonal` appends a shared, strided axis. `torch.linalg.diagonal`
+defaults to the final two dimensions. `diag` copies the diagonal of a
+matrix and embeds a vector in a fresh matrix. `diagflat`, `diag_embed`,
+`trace` and `diagonal_scatter` support backward through the selected
+entries. The `diagonal_ops` oracle checks arbitrary axes, offsets, empty
+and transposed layouts. Quantized input is unsupported.
+
+`tril`, `triu` and `nn.functional.causal_mask(scores, offset)` process the
+last two axes of each batch. The causal form keeps columns up through
+`row + offset` and fills the rest with negative infinity. Device kernels
+preserve unmasked bits, including 64-bit integer payloads, without
+building a full Boolean mask. `tril_indices` and `triu_indices` count
+the selected coordinates before allocating the row-major int32 or int64
+result on the host and can upload it to a requested device.
+
 [AxisJoining](../libraries/TorchSharp/AxisJoining.csxx) provides `hstack`,
 `vstack`, `dstack`, `column_stack`, `row_stack`, `block_diag`, `atleast_1d`,
 `atleast_2d` and `atleast_3d`. The three `atleast_*` functions on `torch`

@@ -120,6 +120,36 @@ static unsafe class Kernels
         }
     }
 
+    private static bool InTriangle(int i, int rows, int cols, int edge, bool upper)
+    {
+        int distance = i % cols - (i / cols) % rows;
+        return upper ? distance >= edge : distance <= edge;
+    }
+
+    public static void Triangle8(byte* input, byte* output, int rows, int cols, int edge, bool upper, byte fill, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
+    }
+
+    public static void Triangle16(ushort* input, ushort* output, int rows, int cols, int edge, bool upper, ushort fill, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
+    }
+
+    public static void Triangle32(uint* input, uint* output, int rows, int cols, int edge, bool upper, uint fill, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
+    }
+
+    public static void Triangle64(ulong* input, ulong* output, int rows, int cols, int edge, bool upper, ulong fill, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) output[i] = InTriangle(i,rows,cols,edge,upper) ? input[i] : fill;
+    }
+
     // d0 is the innermost dimension. The remaining quotient addresses
     // the outer dimension. View validation proves every partial sum fits.
     private static int Project(int i, int start, int d0, int d1, int d2, int s0, int s1, int s2, int s3)

@@ -1,0 +1,49 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = ones(3,5,device:target);
+var d = x.t().diagonal(-1);
+if (d.numel() != 3 || d.stride(0) != 6 || d.storage_offset() != 1)
+    throw new Exception("Diagonal layout");
+var seed = tensor(new float[] {11,12,13},device:target);
+d.copy_(seed);
+var mask = nn.functional.causal_mask(x,1);
+var lower = x.tril();
+var upper = x.triu(1);
+#if CSXX_GPU_HOST
+if (scope.Downloads != 0 || scope.StreamSynchronizations != 0 || !mask.is_device_resident ||
+    !d.is_device_resident) throw new Exception("Expected resident mask and view updates");
+#endif
+if (x.values[1] != 11 || x.values[7] != 12 || x.values[13] != 13 ||
+    !float.IsNegativeInfinity(mask.values[2]) || mask.values[1] != 11 ||
+    !lower.add(upper).allclose(x)) throw new Exception("Mask or aliasing");
+var copy = x.diag(1);
+copy.zero_();
+if (d.values[1] != 12) throw new Exception("diag must copy");
+x.t().tril_(0);
+if (x.values[5] != 0 || x.values[1] != 11) throw new Exception("In-place transpose");
+if (x.diagonal(long.MinValue).numel() != 0 || x.diagonal(long.MaxValue).numel() != 0 ||
+    x.triu(long.MaxValue).sum().values[0] != 0 || !x.tril(long.MaxValue).allclose(x))
+    throw new Exception("Extreme offsets");
+var tail = tril_indices(int.MaxValue,1,-2147483646L);
+if (tail.size(1) != 1 || tail.ReadCpuInt64(0) != 2147483646L || tail.ReadCpuInt64(1) != 0)
+    throw new Exception("Narrow triangle");
+int rejected = 0;
+try { triu_indices(100000,100000); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { x.diag_embed(long.MinValue); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { x.diagonal(0,-1,1); } catch (ArgumentException) { rejected++; }
+try { x.diagonal_scatter(ones(2)); } catch (ArgumentException) { rejected++; }
+try { nn.functional.causal_mask(ones(2,2,dtype:int64)); } catch (ArgumentException) { rejected++; }
+if (rejected != 5) throw new Exception("Expected invalid shapes or dtype");
+var a = ones(3,5,device:target,requires_grad:true);
+var b = ones(3,device:target,requires_grad:true);
+a.diagonal_scatter(b,1).square().sum().backward();
+if (!b.grad.allclose(b.mul(2)) || a.grad.diagonal(1).sum().values[0] != 0 ||
+    a.grad.sum().values[0] != 24) throw new Exception("Scatter gradients");
+Console.WriteLine("Triangular masks, diagonal views and gradients passed");

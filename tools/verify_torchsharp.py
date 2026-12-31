@@ -2083,6 +2083,58 @@ def dropout_masks(s):
     s.check("dmaskState","dropGenerator.get_state()",g.get_state())
 
 
+def diagonal_ops(s):
+    for i,(shape,offset,a,b) in enumerate((
+        ((4,6),-1,0,1), ((2,3,5),2,1,-1), ((2,4,3,5),-2,3,1),
+        ((3,5,4),0,2,0), ((3,5),5,0,1), ((0,3,4),0,1,2),
+    )):
+        z = f"diag{i}"
+        x = s.tensor(z+"X",torch.arange(math.prod(shape),dtype=torch.float32).reshape(shape)*0.125)
+        d = x.diagonal(offset,a,b)
+        v = s.tensor(z+"V",torch.arange(d.numel()).reshape(d.shape)*-0.5)
+        args = f"{offset},{a},{b}"
+        s.line(f"var {z}D = {z}X.diagonal({args}); var {z}E = {z}V.diag_embed({args}); "
+               f"var {z}Y = diagonal_scatter({z}X,{z}V,{args});")
+        e = torch.diag_embed(v,offset,a,b)
+        y = torch.diagonal_scatter(x,v,offset,a,b)
+        s.check(z+"D",z+"D",d)
+        s.check(z+"E",z+"E",e)
+        s.check(z+"Y",z+"Y",y)
+        s.check(z+"B",f"linalg.diagonal({z}X)",torch.linalg.diagonal(x))
+        (y.square().sum() + d.sum() + e.sum()).backward()
+        s.line(f"{z}Y.square().sum().add({z}D.sum()).add({z}E.sum()).backward();")
+        s.check(z+"DX",z+"X.grad",x.grad)
+        s.check(z+"DV",z+"V.grad",v.grad)
+    for i,dt in enumerate((torch.bool,torch.int8,torch.int16,torch.int32,torch.int64,
+                           torch.float64,torch.float16,torch.bfloat16,torch.float32)):
+        z = f"tri{i}"
+        data = torch.arange(-30,30).reshape(2,5,6)
+        if dt == torch.int64:
+            data += 2**55
+        x = s.tensor(z+"X",data,dt.is_floating_point,dt)
+        a,b = x.mT.triu(-2), x.mT.tril(1)
+        s.line(f"var {z}A = {z}X.mT.triu(-2); var {z}B = tril({z}X.mT,1);")
+        s.check(z+"A",z+"A",a)
+        s.check(z+"B",z+"B",b)
+        if x.is_floating_point():
+            scores = x.masked_fill(torch.ones(5,6,dtype=torch.bool).triu(2),float('-inf'))
+            s.line(f"var {z}C = nn.functional.causal_mask({z}X,1);")
+            s.check(z+"C",z+"C",scores)
+            (a.sum()+b.sum()+scores.sum()).backward()
+            s.line(f"{z}A.sum().add({z}B.sum()).add({z}C.sum()).backward();")
+            s.check(z+"DX",z+"X.grad",x.grad)
+    for i,(m,n,d) in enumerate(((3,7,2),(5,4,-2),(4,3,0),(5,3,10),(3,6,-10),(0,7,0),(7,0,0))):
+        for op in ("tril_indices","triu_indices"):
+            dt = torch.int32 if i%2 else torch.int64
+            s.check(f"{op}{i}",f"{op}({m},{n},{d},{s.device}dtype:{dtype_name(dt)})",
+                    getattr(torch,op)(m,n,d,dtype=dt))
+    z = s.tensor("traceInput",torch.linspace(-1,1,24).reshape(4,6),False)
+    s.check("trace","trace(traceInput)",z.trace())
+    s.check("diagflat","diagflat(traceInput.t(),-2)",torch.diagflat(z.t(),-2))
+    s.check("diag","traceInput.diag(-1)",z.diag(-1))
+    s.check("diag1","diag(traceInput.flatten(),1)",z.flatten().diag(1))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2137,6 +2189,7 @@ GROUPS = (
     random_distributions,
     initializers,
     dropout_masks,
+    diagonal_ops,
 )
 
 

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using static Cuda;
 
 Check(cudaDeviceGetStreamPriorityRange(out int low, out int high));
@@ -14,4 +15,28 @@ Check(cudaEventRecordWithFlags(e, s, cudaEventRecordExternal));
 Check(cudaHostAlloc(out nint host, 4294967297UL, cudaHostAllocPortable | cudaHostAllocWriteCombined));
 Check(cudaMallocAsync(out nint data, 8589934593UL, s));
 if (host != data || cudaFreeAsync(data, s) != 997) throw new Exception("Allocator ABI");
+nint state = Marshal.AllocHGlobal(8);
+try
+{
+    nint fn = Marshal.GetFunctionPointer(Host.Finish);
+    nint callback = Marshal.GetFunctionPointer(Host.Legacy);
+    Check(cudaLaunchHostFunc(s,fn,state));
+    Check(cudaStreamAddCallback(s,callback,state,0U));
+    if (Marshal.ReadInt32(state,0) != 91 || Marshal.ReadInt32(state,4) != 719 ||
+        cudaLaunchHostFunc(s,fn,IntPtr.Zero) != 717 ||
+        cudaStreamAddCallback(s,callback,state,1U) != cudaErrorInvalidValue)
+        throw new Exception("Stream callback ABI");
+}
+finally { Marshal.FreeHGlobal(state); }
 Console.WriteLine("CUDA stream ABI passed");
+
+static class Host
+{
+    [UnmanagedCallersOnly]
+    public static void Finish(nint data) { Marshal.WriteInt32(data,0,91); }
+    [UnmanagedCallersOnly]
+    public static void Legacy(nint stream, int status, nint data)
+    {
+        Marshal.WriteInt32(data,4,stream.ToInt64() == 4294967299L ? status : -1);
+    }
+}

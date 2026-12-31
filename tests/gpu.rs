@@ -2846,6 +2846,20 @@ fn graph_cuda_abi_preserves_capture_version_flags_and_dependencies() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn stream_host_functions_order_copies_and_replay_native_arguments() {
+    let example = Path::new("examples/GpuHost");
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", example, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", example, &backend).arg("--release")),
+        "Host function ordering passed\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -20,6 +20,7 @@ internal static unsafe partial class GpuGraphs
 {
     private const int Copy = -1;
     private const int Fill = -2;
+    private const int HostFunction = -3;
     private static int active;
     [ThreadStatic] private static int interaction;
     [ThreadStatic] private static long identity;
@@ -249,6 +250,14 @@ internal static unsafe partial class GpuGraphs
         return Append(stream, cmd);
     }
 
+    internal static int Host(nint stream, nint fn, nint userData)
+    {
+        GpuGraphCommand* cmd = Allocate(HostFunction, 0);
+        cmd->Destination = fn;
+        cmd->Source = userData;
+        return Append(stream, cmd);
+    }
+
     private static int Execute(GpuGraphStorage* body, nint stream)
     {
         nint cursor = body->First;
@@ -261,6 +270,8 @@ internal static unsafe partial class GpuGraphs
             else if (cmd->Tag == Fill)
                 rc = Cuda.cudaMemset(cmd->Destination, cmd->Value, cmd->Bytes);
 #if CSXX_GPU_HOST
+            else if (cmd->Tag == HostFunction)
+                rc = Kernels.__csxxInvokeHost(cmd->Destination, cmd->Source);
             else rc = Kernels.__csxxReplay(cmd->Tag, Payload(cmd), cmd->Bytes, stream);
 #else
             else rc = Cuda.cudaErrorNotSupported;

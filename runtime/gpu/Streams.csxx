@@ -145,7 +145,46 @@ public static partial class Cuda
     public static int cudaEventRecordWithFlags(nint evt, nint stream)
         => cudaEventRecordWithFlags(evt, stream, cudaEventRecordDefault);
 
+    // Pass a native void (*)(void*) and unmanaged state that remains valid
+    // through completion, including each replay of a captured graph.
+    public static int cudaLaunchHostFunc(nint stream, nint fn, nint userData)
+    {
+        if (fn == IntPtr.Zero) return cudaErrorInvalidValue;
+#if CSXX_CPU
+        int rc = cudaStreamGetFlags(stream, out uint flags);
+        if (rc != cudaSuccess) return rc;
+        if (GpuGraphs.Capturing(stream)) return GpuGraphs.Host(stream, fn, userData);
+#if CSXX_GPU_HOST
+        return Kernels.__csxxInvokeHost(fn, userData);
+#else
+        return cudaErrorNotSupported;
+#endif
+#else
+        return LaunchHost(stream, fn, userData);
+#endif
+    }
+
+    // The legacy callback also receives a stream and a completion status.
+    // aclrtLaunchHostFunc has no status parameter and cannot report failures.
+    public static int cudaStreamAddCallback(nint stream, nint callback, nint userData, uint flags)
+    {
+        if (callback == IntPtr.Zero || flags != 0U) return cudaErrorInvalidValue;
 #if CSXX_NVIDIA
+        return AddCallback(stream, callback, userData, flags);
+#elif CSXX_CPU && CSXX_GPU_HOST
+        int rc = ValidateStream(stream);
+        if (rc != cudaSuccess) return rc;
+        return Kernels.__csxxInvokeCallback(stream, callback, userData);
+#else
+        return cudaErrorNotSupported;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaLaunchHostFunc")]
+    private static extern int LaunchHost(nint stream, nint fn, nint userData);
+    [DllImport("cudart", EntryPoint = "cudaStreamAddCallback")]
+    private static extern int AddCallback(nint stream, nint callback, nint userData, uint flags);
     [DllImport("cudart")]
     public static extern int cudaDeviceGetStreamPriorityRange(out int leastPriority, out int greatestPriority);
     [DllImport("cudart")]
@@ -285,6 +324,9 @@ public static partial class Cuda
         return status == 0 ? cudaFree(ptr) : status;
     }
 #elif CSXX_ASCEND
+    [DllImport("ascendcl", EntryPoint = "aclrtLaunchHostFunc")]
+    private static extern int LaunchHost(nint stream, nint fn, nint args);
+
     private const uint ACL_EVENT_SYNC = 1U;
     private const uint ACL_EVENT_TIME_LINE = 8U;
 

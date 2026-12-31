@@ -369,6 +369,12 @@ int aclrtFree(void *ptr) {
     workspace = NULL;
     return 0;
 }
+int aclrtLaunchHostFunc(void *s, void (*fn)(void *), void *args) {
+    assert(s == &stream && active && fn);
+    if (!args) return 783;
+    fn(args);
+    return 0;
+}
 int aclrtSynchronizeStream(void *s) {
     assert(s == &stream && active);
     if (fail_wait) {

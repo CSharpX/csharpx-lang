@@ -80,6 +80,31 @@ Check(cudaGraphDestroy(Other.graph));
 Check(cudaStreamBeginCapture(t, 0));
 if (cudaDeviceSynchronize() != 900 || cudaStreamEndCapture(t, out graph) != 901)
     throw new Exception("Device sync");
+nint finish = Marshal.GetFunctionPointer(Other.Finish);
+nint legacy = Marshal.GetFunctionPointer(Other.Legacy);
+if (cudaLaunchHostFunc(s,finish,host) != cudaErrorInvalidResourceHandle ||
+    cudaStreamAddCallback(t,legacy,host,1U) != cudaErrorInvalidValue ||
+    cudaStreamAddCallback(t,IntPtr.Zero,host,0U) != cudaErrorInvalidValue)
+    throw new Exception("Stream callback validation");
+Check(cudaStreamBeginCapture(t,0));
+if (cudaStreamAddCallback(t,legacy,host,0U) != cudaErrorStreamCaptureUnsupported ||
+    cudaLaunchHostFunc(t,finish,host) != cudaErrorStreamCaptureInvalidated ||
+    cudaStreamEndCapture(t,out graph) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Legacy callback in capture");
+Marshal.WriteInt32(host,0,0);
+Check(cudaStreamBeginCapture(t,0));
+Check(cudaLaunchHostFunc(t,finish,host));
+Check(cudaLaunchHostFunc(t,finish,host));
+Check(cudaStreamEndCapture(t,out graph));
+Check(cudaGraphInstantiate(out exec,graph));
+Check(cudaGraphDestroy(graph));
+bool seen = false;
+try { Check(cudaGraphLaunch(exec,t)); }
+catch (InvalidOperationException) { seen = true; }
+if (!seen || Marshal.ReadInt32(host,0) != 1) throw new Exception("Callback did not abort CPU replay");
+Check(cudaGraphLaunch(exec,t));
+if (Marshal.ReadInt32(host,0) != 3) throw new Exception("Failed replay left graph busy");
+Check(cudaGraphExecDestroy(exec));
 Check(cudaFree(data));
 Check(cudaFreeHost(host));
 Check(cudaStreamDestroy(t));
@@ -87,6 +112,15 @@ Console.WriteLine("Graph state passed");
 
 static class Other
 {
+    [UnmanagedCallersOnly]
+    public static void Legacy(nint stream, int status, nint data) { throw new Exception("Never run"); }
+    [UnmanagedCallersOnly]
+    public static void Finish(nint data)
+    {
+        int n = Marshal.ReadInt32(data,0) + 1;
+        Marshal.WriteInt32(data,0,n);
+        if (n == 1) throw new InvalidOperationException("CPU callback");
+    }
     public static nint stream;
     public static nint graph;
     public static int End()

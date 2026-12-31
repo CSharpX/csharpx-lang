@@ -7,11 +7,24 @@
 #else
 typedef int cudaError_t;
 typedef void *cudaStream_t, *cudaEvent_t;
+typedef void (*cudaHostFn_t)(void *);
+typedef void (*cudaStreamCallback_t)(cudaStream_t, cudaError_t, void *);
 #endif
 
 #define STREAM ((cudaStream_t)(uintptr_t)0x100000003ull)
 #define EVENT ((cudaEvent_t)(uintptr_t)0x100000004ull)
 #define BUFFER ((void *)(uintptr_t)0x100000005ull)
+cudaError_t cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn_t fn, void *data) {
+    assert(stream == STREAM && fn);
+    if (!data) return 717;
+    fn(data);
+    return 0;
+}
+cudaError_t cudaStreamAddCallback(cudaStream_t stream, cudaStreamCallback_t fn, void *data, unsigned flags) {
+    assert(stream == STREAM && fn && flags == 0 && data);
+    fn(stream, (cudaError_t)719, data);
+    return 0;
+}
 cudaError_t cudaDeviceGetStreamPriorityRange(int *low, int *high) {
     *low = 0;
     *high = -7;

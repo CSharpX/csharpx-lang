@@ -1,0 +1,7 @@
+static unsafe class Kernels
+{
+    public static void Increment(int* p)
+    {
+        if (threadIdx.x == 0 && blockIdx.x == 0) p[0] += 7;
+    }
+}

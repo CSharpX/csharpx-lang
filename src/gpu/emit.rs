@@ -387,6 +387,15 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
     );
     module.records.bindings(&mut out, false)?;
     out.push_str("public static class Kernels\n{\n");
+    if backend == Backend::Cpu {
+        writeln!(
+            out,
+            r#"    [DllImport("{library}", EntryPoint = "gpu_invoke_host")]
+    internal static extern int __csxxInvokeHost(nint fn, nint data);
+    [DllImport("{library}", EntryPoint = "gpu_invoke_callback")]
+    internal static extern int __csxxInvokeCallback(nint stream, nint fn, nint data);"#
+        )?;
+    }
     module.records.bindings(&mut out, true)?;
     let mut replay = capture::Replay::default();
     for (id, f) in module.program.functions.iter().enumerate() {

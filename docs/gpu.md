@@ -807,6 +807,30 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
 * Outside capture, CPU calls finish synchronously and use monotonic host
   timestamps. CPU and Ascend reject IPC events and external capture flags.
 
+### Host functions
+
+[GpuHost](../examples/GpuHost/Program.csxx) places one host function between
+two copy/kernel sequences. Declare a static `[UnmanagedCallersOnly]` method
+with signature `void Finish(nint data)`. Obtain its native entry point with
+`Marshal.GetFunctionPointer(Callbacks.Finish)` and pass the address and
+unmanaged payload to `cudaLaunchHostFunc(stream,fn,data)`. Keep the payload
+alive until the final stream use, including all replays of captured work.
+
+- NVIDIA calls [cudaLaunchHostFunc](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-runtime-api/group__CUDART__EXECUTION.html).
+  Ascend calls [aclrtLaunchHostFunc](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_1959.html).
+  A runtime worker may execute the function. Use only unmanaged data,
+  avoid allocations and exceptions, and keep the callback independent
+  of device APIs. An explicit stream wait is the host completion boundary.
+- CPU finishes the function inline or records the function address and
+  the payload address as a graph node. Capturing never invokes the function.
+  The ordering test checks that 4 becomes `(4+7)*3+7`. The replay test
+  applies the captured operation twice to the same address.
+- The deprecated `cudaStreamAddCallback(stream,callback,data,0U)` uses
+  `void Notify(nint stream,int status,nint data)`. NVIDIA supplies the
+  completion status. CPU supplies success after synchronous work and
+  invalidates stream capture on this call. Ascend returns
+  `cudaErrorNotSupported` because its host function receives no status.
+
 ### Stream-ordered memory pools
 
 [GpuPools](../examples/GpuPools/Program.csxx) selects a new pool, uses both

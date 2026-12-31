@@ -260,6 +260,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
         run("gpu", "check", "examples/GpuPools", "--backend", backend)
+        run("gpu", "check", "examples/GpuHost", "--backend", backend)
         run("gpu", "check", "examples/GpuGraph", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
         run("gpu", "check", "examples/GpuScratch", "--backend", backend)
@@ -289,6 +290,8 @@ def verify(root):
         expected="3D offsets, slice strides and row guards passed\n")
     run("gpu", "run", "examples/GpuDevices", "--backend", "cpu", "--release",
         expected="Device properties and 259 results passed\n")
+    run("gpu", "run", "examples/GpuHost", "--backend", "cpu", "--release",
+        expected="Host function ordering passed\n")
     run("gpu", "run", "examples/GpuPools", "--backend", "cpu", "--release",
         expected="Memory pool passed, 2 passes of 1025 values\n")
     run("gpu", "run", "examples/GpuMatmul", "--backend", "cpu", "--release",

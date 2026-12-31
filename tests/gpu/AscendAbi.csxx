@@ -148,6 +148,17 @@ Cuda.Check(Cuda.cudaMemGetInfo(out ulong available, out ulong total));
 if (available != 8589934594UL || total != 34359738368UL) throw new Exception("Size truncation");
 
 Cuda.Check(Cuda.cudaStreamCreateWithPriority(out nint ordered, Cuda.cudaStreamNonBlocking, 100));
+nint completion = Marshal.GetFunctionPointer(StreamHost.Finish);
+nint payload = Marshal.AllocHGlobal(4);
+try
+{
+    Cuda.Check(Cuda.cudaLaunchHostFunc(ordered,completion,payload));
+    if (Marshal.ReadInt32(payload,0) != 1234 ||
+        Cuda.cudaLaunchHostFunc(ordered,completion,IntPtr.Zero) != 783 ||
+        Cuda.cudaStreamAddCallback(ordered,completion,payload,0U) != Cuda.cudaErrorNotSupported)
+        throw new Exception("Ascend host function ABI");
+}
+finally { Marshal.FreeHGlobal(payload); }
 Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out uint streamFlags));
 Cuda.Check(Cuda.cudaStreamGetPriority(ordered, out int priority));
 Cuda.Check(Cuda.cudaStreamGetId(ordered, out ulong streamId));
@@ -269,4 +280,10 @@ finally
     Marshal.FreeHGlobal(output);
     Cuda.Check(Cuda.cudaShutdown(1));
     Cuda.Check(Cuda.cudaShutdown(1));
+}
+
+static class StreamHost
+{
+    [UnmanagedCallersOnly]
+    public static void Finish(nint data) { Marshal.WriteInt32(data,0,1234); }
 }

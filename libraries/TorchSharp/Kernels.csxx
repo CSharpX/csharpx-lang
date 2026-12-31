@@ -547,7 +547,7 @@ static unsafe class Kernels
 
     // Stable expert-major ordering. Every assignment slot belongs to
     // exactly one expert, so no global write races or atomics are needed.
-    public static void ExpertBins(long* ids, long* restore, long* offsets, int experts, int assignments)
+    public static void ExpertBins(long* ids, long* restore, long* layout, int experts, int assignments, bool sortedSlots)
     {
         int expert = blockIdx.x * blockDim.x + threadIdx.x;
         if (expert < experts)
@@ -555,13 +555,17 @@ static unsafe class Kernels
             int start = 0;
             for (int i = 0; i < assignments; i++)
                 if (ids[i] < (long)expert) start++;
-            offsets[expert] = (long)start;
-            if (expert == 0) offsets[experts] = (long)assignments;
+            if (!sortedSlots)
+            {
+                layout[expert] = (long)start;
+                if (expert == 0) layout[experts] = (long)assignments;
+            }
             for (int i = 0; i < assignments; i++)
             {
                 if (ids[i] == (long)expert)
                 {
                     restore[i] = (long)start;
+                    if (sortedSlots) layout[start] = (long)i;
                     start++;
                 }
             }
@@ -596,37 +600,25 @@ static unsafe class Kernels
         }
     }
 
-    // Upper-bound search handles multiple empty experts at any boundary.
-    private static int ExpertAt(long* offsets, int experts, int row)
-    {
-        int lo = 0;
-        int hi = experts;
-        while (hi - lo > 1)
-        {
-            int mid = lo + (hi - lo) / 2;
-            if (offsets[mid] <= (long)row) lo = mid;
-            else hi = mid;
-        }
-        return lo;
-    }
-
-    // Gate and up use [experts, hidden, intermediate] layout. Neighbouring
-    // columns walk adjacent weights and reuse the same packed activation.
-    public static void ExpertGateUp(float* packed, long* offsets, float* gate, float* up, float* dst,
-                                    int experts, int hidden, int intermediate, int n)
+    // Each sorted position identifies an original assignment. Fuse the
+    // token gather into both projections without storing packed activations.
+    public static void ExpertGateUp(float* tokens, long* ids, long* order, float* gate, float* up, float* dst,
+                                    int k, int hidden, int intermediate, int n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i < n)
         {
             int row = i / intermediate;
             int channel = i - row * intermediate;
-            int expert = ExpertAt(offsets, experts, row);
+            int route = (int)order[row];
+            int expert = (int)ids[route];
+            int token = route / k;
             int start = expert * hidden;
             float g = 0.0f;
             float u = 0.0f;
             for (int j = 0; j < hidden; j++)
             {
-                float x = packed[row * hidden + j];
+                float x = tokens[token * hidden + j];
                 int w = (start + j) * intermediate + channel;
                 g += x * gate[w];
                 u += x * up[w];

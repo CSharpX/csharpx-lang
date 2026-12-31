@@ -280,6 +280,27 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
    以 double 直接按 token 计算参考值。`tools/verify_torchsharp.py --group mixture_of_experts`
    用 PyTorch 先算所有专家再选取，对照输入、路由权重、门、上投影和下投影的梯度。
 
+#### 已验证的第二次优化
+
+在 `6006113` 基础上，把可观察的 `moe_token_permute` 和内部专家流水分开。
+前者仍返回数据和边界。后者将 `ExpertBins(sortedSlots:true)` 的第二个结果改成
+`order[restore[s]]=s`，取消 `ExpertPack`。`ExpertGateUp` 用 `s=order[r]`、
+`t=s/K`、`e=ids[s]` 直接选输入行和权重。`ExpertDownMix` 继续消费逆映射。
+包括门控的提交数从 5 降为 4。对于 32×8×64 的 FP32 激活再少一次 65,536 字节的写入。
+
+实现自动优化建议按以下条件匹配。
+
+- 仅当分桶结果没有外部使用者、索引范围经过验证、位置表是完整双射，才能删除物化。
+  证明 `for all s: order[restore[s]] == s`，允许 ids 有重复，禁止在两次使用间改写 ids。
+  遇到别名写入、跨流、图捕获边界、用户回调或开启梯度记录时中止匹配。
+- `DeviceExperts.csxx` 用 `table=align_up(8*N*K,512)`，相对偏移为 0、table、2*table，
+  分别保存 restore、order、active，最后一个占 `4*N*K*F` 字节。所有乘法先检查 Int32
+  元素上限，再用 64 位计算字节数，不能把字节数缩窄为 int。示例共 135,168 字节。
+- `DisposeScope.csxx` 将暂存槽移到原生帧尾部，输入槽 0..3，工作区槽 4，只能在同流
+  排序后复用。扩容或 CPU 覆写前必须等待之前的使用者。`DeviceScratchBytes` 是各槽当前
+  容量，`PeakDeviceBytes` 记录该帧的结果和暂存容量之和的峰值，不含主机内存、子帧和
+  库内部工作区。示例连续调用两次，第二次只允许分配一份输出，两个结果都必须正确。
+
 ## P0.5 捕获推理工作负载时要区分三种生命周期
 
 [GpuGraph](../examples/GpuGraph/Program.csxx) 已验证跨流重放的 CSharpX 调用方式。

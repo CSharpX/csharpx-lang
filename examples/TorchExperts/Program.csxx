@@ -41,15 +41,23 @@ long uploaded = scope.UploadBytes;
 var routes = moe_routing(x,w,k);
 var output = moe_experts(x,routes.weights,routes.indices,g,u,p);
 #if CSXX_GPU_HOST
-if (scope.Dispatches != 5 || !output.is_device_resident)
-    throw new Exception("Expected a resident gate, two packing kernels and two expert projections");
+if (scope.Dispatches != 4 || !output.is_device_resident || scope.DeviceScratchBytes != 135168 ||
+    scope.PeakDeviceBytes != scope.LiveDeviceBytes + scope.DeviceScratchBytes)
+    throw new Exception("Expected routing, binning and two projections sharing one workspace");
+long before = scope.DeviceAllocations;
+var second = moe_experts(x,routes.weights,routes.indices,g,u,p);
+if (scope.DeviceAllocations != before + 1 || scope.DeviceScratchBytes != 135168)
+    throw new Exception("Expected only a new result allocation on the second call");
 #endif
 var (packed, restore, offsets) = moe_token_permute(x,routes.indices,e);
 var roundtrip = moe_token_unpermute(packed,restore,routes.weights);
 #if CSXX_GPU_HOST
 if (scope.UploadBytes != uploaded || scope.Downloads != 0 || scope.StreamSynchronizations != 0 ||
-    scope.Dispatches != 8 || !roundtrip.is_device_resident || !offsets.is_device_resident)
+    scope.Dispatches != 10 || !roundtrip.is_device_resident || !offsets.is_device_resident)
     throw new Exception("Unexpected transfer in expert computation");
+#endif
+#if CSXX_GPU_HOST
+if (!second.allclose(output)) throw new Exception("Workspace reuse changed a previous result");
 #endif
 double denominator = 0.0;
 for (int j = 0; j < k; j++) denominator += Math.Exp(-j * 0.125);

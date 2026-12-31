@@ -2745,14 +2745,12 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     let begin = code.find("__aicore__ inline bool gpu_Earlier(").unwrap();
     let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[begin..end]);
-    for name in ["InsertTop", "ExpertAt"] {
-        let insert = code
-            .find(&format!("__aicore__ inline int32_t gpu_{name}("))
-            .unwrap();
-        let template = code[..insert].rfind("template<").unwrap();
-        let end = insert + code[insert..].find("\n}\n").unwrap() + 3;
-        header.push_str(&code[template..end]);
-    }
+    let insert = code
+        .find("__aicore__ inline int32_t gpu_InsertTop(")
+        .unwrap();
+    let template = code[..insert].rfind("template<").unwrap();
+    let end = insert + code[insert..].find("\n}\n").unwrap() + 3;
+    header.push_str(&code[template..end]);
     for name in [
         "RowTop",
         "RankMerge",

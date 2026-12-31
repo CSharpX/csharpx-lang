@@ -149,8 +149,13 @@ detaching it first.
   weights)` reduces back to `[N,H]`. Call `moe_expert_ffn` for one
   expert or `moe_experts(x, weights, ids, gate, up, down)` for all selected
   experts with gate/up `[E,D,F]` and down `[E,F,H]`. The device inference
-  path handles FP32, Int64 IDs and at most 256 experts. It fuses the down
-  projection and weighted sum. Training uses differentiable gathers,
+  path handles FP32, Int64 IDs and at most 256 experts. It feeds the
+  ordered route IDs straight into the gate/up projections and fuses down
+  projection with the weighted sum. The example checks four launches
+  including routing, a 135,168-byte reusable workspace and no extra
+  transfers after inputs are resident. `scope.DeviceScratchBytes` sums
+  scratch capacity. `scope.PeakDeviceBytes` includes live tensor blocks
+  and scratch in this frame only. Training uses differentiable gathers,
   matrix multiplications and concatenation. Arbitrary IDs are checked on
   the host. Unmodified device routing results carry a checked upper bound.
 - [Median and mode](../libraries/TorchSharp/OrderStatistics.csxx) use the

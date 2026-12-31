@@ -69,7 +69,7 @@ static void routing(int depth, int experts) {
 
 static void experts() {
     constexpr int n=11, d=7, f=13, h=5, k=3, e=37, m=n*k;
-    static __gm__ int64_t restore[m+1], offsets[e+2];
+    static __gm__ int64_t restore[m+1], offsets[e+2], order[m+1];
     static __gm__ float packed[m*d+1], gate[e*d*f], up[e*d*f], down[e*f*h], hidden[m*f+1], mix[n*d+1];
     for (int i=0;i<n*d;i++) input[i]=float((i*3)%11-5)*.125f;
     for (int i=0;i<m;i++) {
@@ -83,9 +83,13 @@ static void experts() {
     for (int i=0;i<e*f*h;i++) down[i]=float((i*11)%23-11)*.0625f;
     restore[m]=offsets[e+1]=-3;
     packed[m*d]=hidden[m*f]=output[n*h]=mix[n*d]=-77;
-    serial_ExpertBins(ids,restore,offsets,e,m, 2,1,1,32,1,1);
+    serial_ExpertBins(ids,restore,offsets,e,m,false, 2,1,1,32,1,1);
+    order[m]=-17;
+    serial_ExpertBins(ids,restore,order,e,m,true, 2,1,1,32,1,1);
+    assert(order[m]==-17);
+    for (int i=0;i<m;i++) assert(order[restore[i]]==i);
     serial_ExpertPack(input,restore,packed,k,d,m*d, 1,1,1,256,1,1);
-    serial_ExpertGateUp(packed,offsets,gate,up,hidden,e,d,f,m*f, 2,1,1,256,1,1);
+    serial_ExpertGateUp(input,ids,order,gate,up,hidden,k,d,f,m*f, 2,1,1,256,1,1);
     serial_ExpertDownMix(hidden,ids,restore,grad,down,output,k,f,h,n*h, 1,1,1,256,1,1);
     serial_ExpertMix(packed,restore,grad,mix,k,d,n*d, 1,1,1,256,1,1);
     assert(restore[m]==-3 && offsets[e+1]==-3 && offsets[e]==m && packed[m*d]==-77);

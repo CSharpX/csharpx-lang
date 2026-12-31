@@ -1,0 +1,53 @@
+namespace System;
+
+public static class Buffer
+{
+    public static int ByteLength<T>(T[] array) => Intrinsic.ByteLength(array);
+
+    public static byte GetByte<T>(T[] array, int index)
+    {
+        if (index < 0 || index >= ByteLength(array)) throw new ArgumentOutOfRangeException("index");
+        byte[] item = new byte[1];
+        Intrinsic.BlockCopy(array, (long)index, item, 0L, 1);
+        return item[0];
+    }
+
+    public static void SetByte<T>(T[] array, int index, byte value)
+    {
+        if (index < 0 || index >= ByteLength(array)) throw new ArgumentOutOfRangeException("index");
+        Intrinsic.BlockCopy(new byte[] { value }, 0L, array, (long)index, 1);
+    }
+
+    public static int ByteLength<T>(T[,] array) => Intrinsic.ByteLength(array);
+
+    public static byte GetByte<T>(T[,] array, int index)
+    {
+        if (index < 0 || index >= ByteLength(array)) throw new ArgumentOutOfRangeException("index");
+        byte[] item = new byte[1];
+        Intrinsic.BlockCopy(array, (long)index, item, 0L, 1);
+        return item[0];
+    }
+
+    public static void SetByte<T>(T[,] array, int index, byte value)
+    {
+        if (index < 0 || index >= ByteLength(array)) throw new ArgumentOutOfRangeException("index");
+        Intrinsic.BlockCopy(new byte[] { value }, 0L, array, (long)index, 1);
+    }
+
+    public static void BlockCopy<T, U>(T[] src, int srcOffset, U[] dst, int dstOffset, int count)
+        => Intrinsic.BlockCopy(src, (long)srcOffset, dst, (long)dstOffset, count);
+
+    public static void BlockCopy<T, U>(T[] src, int srcOffset, U[,] dst, int dstOffset, int count)
+        => Intrinsic.BlockCopy(src, (long)srcOffset, dst, (long)dstOffset, count);
+
+    public static void BlockCopy<T, U>(T[,] src, int srcOffset, U[] dst, int dstOffset, int count)
+        => Intrinsic.BlockCopy(src, (long)srcOffset, dst, (long)dstOffset, count);
+
+    public static void BlockCopy<T, U>(T[,] src, int srcOffset, U[,] dst, int dstOffset, int count)
+        => Intrinsic.BlockCopy(src, (long)srcOffset, dst, (long)dstOffset, count);
+
+    // CSharpX extension for chunked I/O into tensors larger than 2 GiB.
+    // Also accepts Half and BFloat16 storage without converting their values.
+    public static void BlockCopy64<T, U>(T[] src, long srcOffset, U[] dst, long dstOffset, int count)
+        => Intrinsic.BlockCopy64(src, srcOffset, dst, dstOffset, count);
+}

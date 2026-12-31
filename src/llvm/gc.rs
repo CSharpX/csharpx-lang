@@ -299,6 +299,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::StreamSync
                 | Op::StreamClose
                 | Op::CopyBytes
+                | Op::BufferByteLength
+                | Op::BufferBlockCopy
                 | Op::ReadFile
                 | Op::WriteFile { .. }
                 | Op::Trim

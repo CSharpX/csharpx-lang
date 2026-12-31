@@ -72,6 +72,7 @@ pub const RANDOM: &str = "System.Random";
 pub const BIT_OPERATIONS: &str = "System.Numerics.BitOperations";
 pub const CONVERT: &str = "System.Convert";
 pub const ARRAY_CLASS: &str = "System.Array";
+pub const BUFFER: &str = "System.Buffer";
 pub const GENERIC_QUEUE: &str = "System.Collections.Generic.Queue";
 pub const STACK: &str = "System.Collections.Generic.Stack";
 pub const PRIORITY_QUEUE: &str = "System.Collections.Generic.PriorityQueue";
@@ -407,6 +408,7 @@ pub fn types() -> HashSet<String> {
         BIT_OPERATIONS,
         CONVERT,
         ARRAY_CLASS,
+        BUFFER,
         GENERIC_QUEUE,
         STACK,
         PRIORITY_QUEUE,
@@ -1047,6 +1049,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/ArrayOps.csxx"),
         ),
         (
+            BUFFER,
+            "stdlib/Buffer.csxx",
+            include_str!("../stdlib/Buffer.csxx"),
+        ),
+        (
             GENERIC_QUEUE,
             "stdlib/Queue.csxx",
             include_str!("../stdlib/Queue.csxx"),
@@ -1255,6 +1262,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || name == PATH && fs_ext
             || fs_ext && matches!(name, RANDOM | LIST | ARRAY_CLASS | EXCEPTION)
             || required.contains(ARRAY_CLASS) && matches!(name, LIST | EXCEPTION)
+            || required.contains(BUFFER) && name == EXCEPTION
             || required.contains(PRIORITY_QUEUE) && name == EXCEPTION
             || name == READONLY_SPAN && views
             || name == MEMORY && memory

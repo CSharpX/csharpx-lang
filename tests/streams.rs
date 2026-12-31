@@ -333,3 +333,46 @@ class Fragments : Stream
         "67305985\n✓\n3\ndisposed\nTrue\n1.25\n✓\nFalse\n",
     );
 }
+
+#[test]
+fn buffer_offsets_are_bytes_and_overlaps_use_memmove() {
+    run(
+        include_str!("compatibility/match/buffer_blit.csxx"),
+        "True\nTrue\n2\n255\n444433221100776655FFFFFF\n44332211008B6655FFFFFFFF\n13124\n-29952\n-1\n44332211008B6655FFFF13FF\n12\n14\n10\n16\n3500C07F0000008000005040\nnull\nrange\nnegative\nlength\ntoo long\nHalf\ndecimal\nmanaged\nstruct\n3500C07F0000008000005040\n",
+    );
+}
+
+#[test]
+fn wide_byte_offsets_preserve_reduced_bits_and_check_both_pool_owners() {
+    run(
+        r#"
+using System;
+using System.Buffers;
+using CSharpX;
+
+byte[] payload = { 0,128,1,124,85,255,1,0 };
+var halves = new Half[4];
+var bf = new BFloat16[4];
+Buffer.BlockCopy64(payload, 0L, halves, 0L, 8);
+Buffer.BlockCopy64(halves, 0L, bf, 0L, 8);
+byte[] result = new byte[8];
+Buffer.BlockCopy64(bf, 0L, result, 0L, 8);
+Console.WriteLine(Convert.ToHexString(result));
+try { Buffer.BlockCopy64(payload, long.MaxValue, halves, 0L, 1); }
+catch (ArgumentException error) { Console.WriteLine("source"); }
+try { Buffer.BlockCopy64(halves, 0L, result, 4294967297L, 1); }
+catch (ArgumentException error) { Console.WriteLine("destination"); }
+try { Buffer.BlockCopy64(halves, 0L, result, -1L, 0); }
+catch (ArgumentOutOfRangeException error) { Console.WriteLine("negative"); }
+var pool = ArrayPool<byte>.Shared;
+var lease = pool.Rent(8);
+pool.Return(lease);
+try { Buffer.BlockCopy64(lease, 0L, result, 0L, 1); }
+catch (ObjectDisposedException error) { Console.WriteLine("read"); }
+try { Buffer.BlockCopy64(result, 0L, lease, 0L, 1); }
+catch (ObjectDisposedException error) { Console.WriteLine("write"); }
+Console.WriteLine(Convert.ToHexString(result));
+"#,
+        "0080017C55FF0100\nsource\ndestination\nnegative\nread\nwrite\n0080017C55FF0100\n",
+    );
+}

@@ -282,7 +282,7 @@ fn is_allowed_freestanding_builtin(
         | Cancel
         | Cancelled => Some("async/Task concurrency"),
         PoolShared | PoolRent | PoolReturn | PoolCheck | ViewArray | ArrayOffset | Dimension
-        | Rank | MarshalCopyToPtr | MarshalCopyFromPtr => {
+        | Rank | MarshalCopyToPtr | MarshalCopyFromPtr | BufferByteLength | BufferBlockCopy => {
             Some("managed array or ArrayPool/MemoryPool")
         }
         ThrowValue | ExceptionStackTrace | ExceptionToString => {

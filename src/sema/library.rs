@@ -2,6 +2,36 @@
 use super::*;
 use crate::hir::Builtin as B;
 
+// Only scalar array storage may be exposed as raw bytes. In particular,
+// neither an unmanaged constraint nor a zero-sized GC map makes a struct
+// a primitive. Resolve the element type after generic specialization.
+fn buffer_array(ty: &Type, reduced: bool) -> bool {
+    let (Type::Array(element) | Type::Matrix(element)) = ty else {
+        return false;
+    };
+    match element.as_ref() {
+        Bool
+        | Char
+        | SByte
+        | Byte
+        | Short
+        | UShort
+        | Int
+        | UInt
+        | Long
+        | ULong
+        | Float
+        | Double
+        | Type::Enum(_) => true,
+        Type::Struct(name) => matches!(
+            name.as_str(),
+            crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR
+        ),
+        Type::Half | Type::BFloat16 => reduced,
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn new_string(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
         overloads::validate_named_call_site(args)?;
@@ -756,6 +786,31 @@ impl Checker<'_> {
             .as_deref()
             .unwrap_or(self.definition.class.as_str());
         let native = match (def_class, name) {
+            (crate::stdlib::BUFFER, "Intrinsic.ByteLength") => {
+                let array = self.expr(&args[0])?;
+                let supported = buffer_array(&array.ty, false);
+                return Ok(Some(Expr {
+                    ty: Int,
+                    kind: E::Builtin(
+                        B::BufferByteLength,
+                        vec![array, constant(Int, supported.into())],
+                    ),
+                }));
+            }
+            (crate::stdlib::BUFFER, "Intrinsic.BlockCopy" | "Intrinsic.BlockCopy64") => {
+                let mut values = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                let reduced = name == "Intrinsic.BlockCopy64";
+                let supported =
+                    buffer_array(&values[0].ty, reduced) && buffer_array(&values[2].ty, reduced);
+                values.push(constant(Int, supported.into()));
+                return Ok(Some(Expr {
+                    ty: Void,
+                    kind: E::Builtin(B::BufferBlockCopy, values),
+                }));
+            }
             (crate::stdlib::BYTE_ARRAY_POOL, "Intrinsic.PoolRent") => {
                 Some((B::PoolRent, bytes(), vec![Int]))
             }

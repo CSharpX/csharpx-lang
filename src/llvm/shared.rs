@@ -84,6 +84,12 @@ impl Emitter {
     pub(super) fn load_at(&mut self, e: &Expr, address: &str) -> String {
         let t = ty(&e.ty);
         if !self.atomic_access(e) {
+            // BlockCopy and SetByte preserve the raw byte. CLR bool array
+            // elements can contain non-canonical nonzero values.
+            if e.ty == Type::Bool && matches!(&e.kind, ExprKind::Index(..) | ExprKind::Cell(..)) {
+                let byte = self.value(format_args!("load i8, ptr {address}, align 1"));
+                return self.value(format_args!("icmp ne i8 {byte}, 0"));
+            }
             if let Some(align) = self.custom_field_align(e) {
                 return self.value(format_args!("load {t}, ptr {address}, align {align}"));
             }
@@ -93,7 +99,7 @@ impl Emitter {
             let data = self.value(format_args!(
                 "load atomic i8, ptr {address} monotonic, align 1"
             ));
-            return self.value(format_args!("trunc i8 {data} to i1"));
+            return self.value(format_args!("icmp ne i8 {data}, 0"));
         }
         self.value(format_args!(
             "load atomic {t}, ptr {address} monotonic, align {}",

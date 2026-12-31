@@ -4517,14 +4517,11 @@ void *csxx_span_elements(Array *owner, int64_t stride) {
     return array_storage(owner)->data;
 }
 
-// The compiler checks both spans before obtaining the addresses. A null
-// owner denotes local stack storage. Check sharing here because a worker
-// can acquire the array after its view was constructed.
-void csxx_span_move(Array *source, const unsigned char *src,
-                    Array *target, unsigned char *dst, int32_t count) {
+// The caller has resolved any heap-local proxy. Check sharing here because
+// a worker can acquire an array after its view was constructed.
+static void move_storage(Array *from, const unsigned char *src,
+                         Array *to, unsigned char *dst, int32_t count) {
     if (!count || dst == src) return;
-    Array *from = source ? byte_storage(source) : NULL;
-    Array *to = target ? byte_storage(target) : NULL;
     if (!(from && bytes_shared(from)) && !(to && bytes_shared(to))) {
         memmove(dst, src, (size_t)count);
         return;
@@ -4537,6 +4534,58 @@ void csxx_span_move(Array *source, const unsigned char *src,
         unsigned char b = __atomic_load_n(src + k, __ATOMIC_RELAXED);
         __atomic_store_n(dst + k, b, __ATOMIC_RELAXED);
     }
+}
+
+// The compiler checks both spans before obtaining the addresses. A null
+// owner denotes local stack storage.
+void csxx_span_move(Array *source, const unsigned char *src,
+                    Array *target, unsigned char *dst, int32_t count) {
+    move_storage(source ? byte_storage(source) : NULL, src,
+                 target ? byte_storage(target) : NULL, dst, count);
+}
+
+static int64_t primitive_bytes(Array *a, int32_t supported) {
+    if (!a) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array");
+        return -1;
+    }
+    if (!supported || a->layout || a->stride <= 0 || a->stride > 8) {
+        runtime_fault(FAULT_ARGUMENT, "array must contain primitive elements");
+        return -1;
+    }
+    if (!can_borrow(a)) return -1;
+    return (int64_t)a->length * a->stride;
+}
+
+int32_t csxx_buffer_byte_length(Array *array, int32_t supported) {
+    int64_t length = primitive_bytes(array_storage(array), supported);
+    if (length > INT32_MAX) {
+        runtime_fault(FAULT_OVERFLOW, "array byte length exceeds Int32");
+        return 0;
+    }
+    return length < 0 ? 0 : (int32_t)length;
+}
+
+void csxx_buffer_block_copy(Array *source, int64_t start, Array *target,
+                            int64_t offset, int32_t count, int32_t supported) {
+    if (!source || !target) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array in Buffer.BlockCopy");
+        return;
+    }
+    Array *src = array_storage(source), *dst = array_storage(target);
+    int64_t available = primitive_bytes(src, supported);
+    if (available < 0) return;
+    int64_t capacity = primitive_bytes(dst, supported);
+    if (capacity < 0) return;
+    if (start < 0 || offset < 0 || count < 0) {
+        runtime_fault(FAULT_RANGE, "negative byte offset or count");
+        return;
+    }
+    if (start > available - count || offset > capacity - count) {
+        runtime_fault(FAULT_ARGUMENT, "byte range exceeds array");
+        return;
+    }
+    move_storage(src, src->data + start, dst, dst->data + offset, count);
 }
 
 void csxx_span_fill(Array *target, unsigned char *dst, int32_t count, int32_t value) {

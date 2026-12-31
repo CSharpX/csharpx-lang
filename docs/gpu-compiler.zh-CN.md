@@ -1239,3 +1239,26 @@ sealed override。普通自动属性仍走原先的字段布局。索引器独�
 - `tests/compatibility/match/binary_io.csxx` 用 .NET 10 对照逐字节十六进制、
   多字节字符串和截断输入。`tests/streams.rs` 另有一个每次只返回单字节的流，
   并在 GC 压力模式下验证超大声明长度、提前 EOF 与文件句柄所有权。
+
+### 原始字节复制和大于 2 GiB 的偏移
+
+`stdlib/Buffer.csxx` 依靠数组类型推断。标准 `Buffer.BlockCopy`、`GetByte`、
+`SetByte` 和 `ByteLength` 覆盖一维及二维原始类型数组。`BlockCopy64` 是本分支给
+大张量分块读写的扩展。源和目标偏移是有符号 64 位字节数，每次长度仍为 int，
+同时支持 Half 和 BFloat16。普通五参数 `BlockCopy` 的 int 偏移重载仍按 .NET 的
+原始类型范围检查，不允许用它复制 Half 或任意结构体。
+
+1. `src/sema/library.rs::buffer_array` 在泛型实参替换后检查实际元素类型，枚举、
+   原生整数和浮点数可识别。`unmanaged` 不等同于原始标量。以常量传递检查结果，
+   非法数组抛 ArgumentException，绝不能允许对包含引用的数组执行原始写入。
+2. `runtime/csxx.c::primitive_bytes` 再核对 layout 与 stride，先解析任务代理到
+   实际存储，再检查字节池所有权。字节数按 `(int64_t)length * stride` 算。
+   禁止负数。用 `offset > capacity - count` 排除加法溢出。所有检查在第一次
+   写入之前执行。`move_storage` 对普通数组使用 memmove，对共享数组取原子字节，
+   同一真实数组向后重叠时反向复制。整个区间不保证事务原子性。
+3. `src/llvm/library.rs` 和 `src/llvm/gc.rs` 同时标记可能抛出异常的调用，
+   `src/sema/freestanding.rs` 在无托管数组运行时的配置中拒绝它。`shared.rs`
+   读取 bool 元素时先载入 i8 再比较是否非零。`SetByte(..., 2)` 后读布尔值得到
+   true，`GetByte` 仍应返回 2。直接 `trunc i8 2 to i1` 会得到错误的 false。
+4. 测试 `buffer_blit` 对照 Roslyn。`tests/streams.rs` 另测 64 位溢出拒绝、
+   原样往返的低精度位型，以及已归还池的两个方向。大偏移的负例不分配大数组。

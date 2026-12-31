@@ -147,6 +147,8 @@ declare i64 @csxx_marshal_read(i64, i32, i32)
 declare void @csxx_marshal_write(i64, i32, i32, i64)
 declare void @csxx_marshal_copy_to_ptr(ptr, i32, i64, i32)
 declare void @csxx_marshal_copy_from_ptr(i64, ptr, i32, i32)
+declare i32 @csxx_buffer_byte_length(ptr, i32)
+declare void @csxx_buffer_block_copy(ptr, i64, ptr, i64, i32, i32)
 declare i64 @csxx_marshal_str_to_utf16(ptr, i32)
 declare ptr @csxx_marshal_utf16_to_str(i64, i32, i32)
 declare void @csxx_free_cotaskmem(i64)
@@ -1629,13 +1631,17 @@ impl Emitter {
                 "call i32 @csxx_stream_read(ptr {}, ptr {}, i32 {}, i32 {}, i64 {})",
                 values[0], values[1], values[2], values[3], values[4]
             )),
-            StreamWrite | StreamFlush | StreamSync | StreamClose | CopyBytes | WriteBytes => {
+            BufferByteLength => self.value(format_args!(
+                "call i32 @csxx_buffer_byte_length(ptr {}, i32 {})", values[0], values[1]
+            )),
+            StreamWrite | StreamFlush | StreamSync | StreamClose | CopyBytes | WriteBytes | BufferBlockCopy => {
                 let function = match op {
                     StreamWrite => "csxx_stream_write",
                     StreamFlush => "csxx_stream_flush",
                     StreamSync => "csxx_stream_sync",
                     StreamClose => "csxx_stream_close",
                     CopyBytes => "csxx_copy_bytes",
+                    BufferBlockCopy => "csxx_buffer_block_copy",
                     WriteBytes => "csxx_write_bytes",
                     _ => unreachable!(),
                 };
@@ -3537,6 +3543,8 @@ impl Emitter {
                     | StreamSync
                     | StreamClose
                     | CopyBytes
+                    | BufferByteLength
+                    | BufferBlockCopy
                     | NatLibLoad {
                         throw_on_fail: true
                     }

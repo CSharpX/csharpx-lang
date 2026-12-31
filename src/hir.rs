@@ -231,6 +231,8 @@ pub enum Builtin {
     StreamSync,
     StreamClose,
     CopyBytes,
+    BufferByteLength,
+    BufferBlockCopy,
     Wait,
     Await,
     Delay,

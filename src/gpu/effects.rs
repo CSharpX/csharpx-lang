@@ -16,6 +16,10 @@ const RETURNED: u8 = 8;
 pub(super) struct Summary(Vec<u8>);
 
 impl Summary {
+    pub(super) fn exclusive_access(&self, index: usize, write: bool) -> bool {
+        self.0[index] == if write { WRITE } else { READ }
+    }
+
     pub(super) fn describe(&self, sync: Sync) -> Value {
         let inputs = |mask| {
             self.0

@@ -54,7 +54,7 @@ library load or kernel launch is an error.
 | `cpu` | Generated reference loop with a contiguous inner axis | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
 | `nvidia` | 32 × 32 output tile, 16 × 16 threads and 4 KiB shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
 | `ascend` | Same SIMT tile using a unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
-| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../runtime/gpu/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tile expressions use AIV vector instructions. Ordinary independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng for custom kernels, `libnnopbase.so` and `libopapi_nn.so` |
+| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../runtime/gpu/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tiles use AIV vector instructions. [Staged block kernels](#staged-blocks) use multiple AIV cores. Other independent-lane kernels use one core. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng for custom kernels, `libnnopbase.so` and `libopapi_nn.so` |
 
 Use the installed toolkit's environment setup so that compiler executables,
 headers and dynamic libraries are discoverable. Both Huawei paths require
@@ -63,6 +63,28 @@ headers and dynamic libraries are discoverable. Both Huawei paths require
 and [CUDA programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html).
 Hardware availability, supported shapes and floating-point rounding depend on
 the installed software and chip. These are experimental targets.
+
+## Staged blocks
+
+[GpuBlocks](../examples/GpuBlocks/Kernels.csxx) keeps the usual `blockIdx`,
+`threadIdx` and `Dim3` API. Place one `BlockRead(ptr, elements)` or
+`BlockWrite(ptr, elements)` per pointer at the beginning of a kernel.
+The author guarantees independent blocks, valid indices, complete input
+storage and unique output ownership. The compiler checks direct indexed
+access and rejects aliases through helper calls, pointer rebinding and
+read-modify-write. On each target the launcher checks count arithmetic,
+pointer alignment and overlap with outputs. Read-only ranges can overlap.
+The declarations use element counts. The generated code cannot infer the
+allocated size of an arbitrary raw device pointer.
+
+On A2/A3 `gpu plan` reports `ascend-block-dma` and the buffer expressions in
+`block_plans`. Up to 32 AIV cores each process a contiguous range of blocks
+in x-major order. Logical lanes run sequentially on their owner core.
+Each input has a 4096-byte read cache. Each output combines adjacent writes
+up to 1024 bytes before a padded DMA. A gap or the end of the partition
+flushes the exact logical byte count. All other targets retain the original
+thread mapping. See [the compiler notes](gpu-compiler-next.zh-CN.md) for
+the checks, failure cases and limits.
 
 ## One-layer transformer
 

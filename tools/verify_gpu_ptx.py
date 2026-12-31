@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
+EXAMPLES = ("GpuVectorAdd", "GpuBlocks", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
             "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuPools", "GpuHost", "GpuArrays", "GpuLaunch", "GpuDag", "TorchMatmul")
 

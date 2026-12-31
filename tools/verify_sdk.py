@@ -276,6 +276,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchViews", "--backend", backend)
         run("gpu", "check", "examples/TorchDevice", "--backend", backend)
         run("gpu", "check", "examples/TorchPrecision", "--backend", backend)
+        run("gpu", "check", "examples/GpuBlocks", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
         run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
@@ -312,6 +313,8 @@ def verify(root):
         expected="Mapped kernel and three inferred copies passed\n")
     run("gpu", "run", "examples/GpuVolume", "--backend", "cpu", "--release",
         expected="3D offsets, slice strides and row guards passed\n")
+    run("gpu", "run", "examples/GpuBlocks", "--backend", "cpu", "--release",
+        expected="42 independent blocks and 84 padding elements passed\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
         expected="Explicit graph, clone and five replays passed\n")
     run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",

@@ -1580,7 +1580,7 @@ int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
 
 `src/gpu/check.rs::check_calls` 按已经绑定的函数编号将 `aiv_math` 从叶子传到入口。
 `src/gpu/emit.rs::device` 仅在普通设备代码需要时引入 `runtime/gpu/aiv_math.hpp`。
-纯 tile 计划仍直接发射向量计算。`serial_grid` 在遍历逻辑坐标之前创建一个 `TPipe` 和
+纯 tile 计划仍直接发射向量计算。`aiv_grid` 在遍历逻辑坐标之前创建一个 `TPipe` 和
 一个 `TBuf<VECCALC>`。前 32 字节作输入，后 32 字节作输出。`GpuLane` 传递缓冲区地址。
 `src/gpu/emit/body.rs` 把这些调用标成有副作用，保证嵌套调用的求值顺序。缓冲区被
 串行复用，若将来把多个逻辑线程同时映射到同一个 AIV，必须先分区，不能让线程共享临时值。
@@ -1877,7 +1877,7 @@ Philox 偏移、流捕获重放和异步设备端填充仍是独立工作。
 `span, gap, slot` 的常量循环展开。分支以整组共享的 `width` 选择。每个
 `v0..v7` 及 `id0..id7` 只保留 SSA 值，用 `select` 交换；`gap<32` 的所有
 线程都会执行相同数量的 shuffle。不能把 shuffle 移进依赖于 lane 的分支。
-A2/A3 是单个 AIV 标量路径，两个 256 项数组共 2048 字节，禁止套用 8 槽策略。
+A2/A3 的 SampleTopP 用分块 DMA 将不同行分配给多个 AIV 核，每行仍用两个 256 项数组，共 2048 字节。不要套用 8 槽策略。SampleOrdered 仍走标量回退。
 验收时检查 PTX 的 `ld.local/st.local` 和 ptxas 对该入口报告的寄存器、溢出量。
 仅凭设备源码有 `stackalloc` 无法判定最终是否落本地内存。
 

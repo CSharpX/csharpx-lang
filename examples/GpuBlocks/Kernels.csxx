@@ -1,0 +1,17 @@
+static unsafe class Kernels
+{
+    // The two inputs may be the same buffer. The output owns a separate
+    // range, with exactly one writer for each non-padding element.
+    public static void RotateAdd(float* left, float* right, float* dst, int width, int stride)
+    {
+        BlockRead(left, gridDim.x * gridDim.y * gridDim.z * stride);
+        BlockRead(right, gridDim.x * gridDim.y * gridDim.z * stride);
+        BlockWrite(dst, gridDim.x * gridDim.y * gridDim.z * stride);
+
+        int row = blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
+        int lane = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int first = row * stride;
+        for (int j = lane; j < width; j += blockDim.x * blockDim.y * blockDim.z)
+            dst[first + j] = left[first + j] + right[first + (j + row) % width];
+    }
+}

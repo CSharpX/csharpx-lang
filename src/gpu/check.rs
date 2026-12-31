@@ -21,6 +21,7 @@ pub(super) struct Module {
     pub order: Vec<usize>,
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
+    pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
 }
 
 // Parse declarations separately so source locations are unchanged and user code
@@ -210,6 +211,7 @@ const MATH: &[(&str, &str)] = &[
 
 fn prelude() -> Result<String> {
     let mut decls = String::new();
+    super::blocks::declare(&mut decls)?;
     super::warp::declare(&mut decls)?;
     for (code, result, name, input) in [
         ("f32_f16", "System.Half", "__float2half", "float"),
@@ -512,6 +514,7 @@ pub(super) fn check(
     } else {
         Vec::new()
     };
+    let blocks = super::blocks::collect(&mut program, &entries, &summary.order)?;
     let tiles = super::tile::collect(&mut program, &entries, profile)?;
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
@@ -521,11 +524,18 @@ pub(super) fn check(
             continue;
         }
         let name = super::emit::name(f)?;
+        ensure!(
+            !tiles.contains_key(&id) || !blocks.contains_key(&id),
+            "{name}: block staging and whole-kernel tiles require separate entries"
+        );
         if !simt && entries.contains(name) && !tiles.contains_key(&id) {
             let sync = &mut summary.sync[id];
             sync.aiv_workspace_bytes = profile
                 .scalar(sync.aiv_advanced)
                 .with_context(|| format!("cannot size scalar kernel {name}"))?;
+            if let Some(plan) = blocks.get(&id) {
+                plan.check_scratch(*sync)?;
+            }
         }
         // Distinct CSharpX types can have identical device ABI spellings, e.g.
         // Half and ushort. Keep source names for diagnostics and stable entry ABI.
@@ -552,6 +562,7 @@ pub(super) fn check(
         order: summary.order,
         spaces,
         tiles,
+        blocks,
     })
 }
 

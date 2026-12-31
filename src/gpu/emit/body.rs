@@ -18,6 +18,7 @@ struct Body<'a> {
     effects: usize,
     uses_reduced: bool,
     signature: Option<&'a Signature>,
+    blocks: Option<&'a super::BlockPlan>,
 }
 
 pub(super) fn emit(
@@ -41,6 +42,11 @@ pub(super) fn emit(
         effects: 0,
         uses_reduced: false,
         signature: module.spaces.get(id),
+        blocks: if backend == Backend::AscendA2 {
+            module.blocks.get(&id)
+        } else {
+            None
+        },
     };
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
@@ -270,7 +276,13 @@ impl Body<'_> {
                 let axis = ["x", "y", "z"][i % 3];
                 format!("static_cast<int32_t>({prefix}{object}.{axis})")
             }
-            E::Deref(p) => format!("(*{})", self.expr(p)?),
+            E::Deref(p) => {
+                if let Some(i) = self.blocks.and_then(|plan| plan.access(p, false)) {
+                    format!("io{i}.Read({})", self.expr(p)?)
+                } else {
+                    format!("(*{})", self.expr(p)?)
+                }
+            }
             E::Widen(x) => format!("static_cast<{t}>({})", self.expr(x)?),
             E::Builtin(B::NumericCast, args) if args.len() == 1 => {
                 let value = self.expr(&args[0])?;
@@ -385,7 +397,13 @@ impl Body<'_> {
             rhs
         };
         self.effects += 1;
-        sequence.push(format!("{lhs} = {rhs}"));
+        if let E::Deref(p) = &target.kind
+            && let Some(i) = self.blocks.and_then(|plan| plan.access(p, true))
+        {
+            sequence.push(format!("io{i}.Write(&{lhs}, {rhs})"));
+        } else {
+            sequence.push(format!("{lhs} = {rhs}"));
+        }
         sequence.extend(old);
         Ok(format!("({})", sequence.join(", ")))
     }

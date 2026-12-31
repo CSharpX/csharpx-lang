@@ -1148,3 +1148,77 @@ unsafe {
   不能按恒等式删除。`Cast → Matmul` 可以取消中间 GM 写回，但寄存器或 UB 内依然需要
   在乘法前完成该舍入。将 `1+2^-11` 和 `1+2^-11+2^-23` 分别与单位矩阵相乘，
   第一个结果应为 1，第二个应为 `1+2^-10`。这个反例可以防止融合错误。
+
+## P0.20 在 A2/A3 分配独立 block 并合并写回
+
+[可执行例子](../examples/GpuBlocks/Kernels.csxx) 用三维 grid 和三维 block。
+[编译器](../src/gpu/blocks.rs) 把两个声明收集为 `block_plans`。
+[生成的 C++ 模板](../src/gpu/blocks/staging.hpp) 处理 GM 和 UB。
+同一份 CSharpX 文件仍能用 CPU、NVIDIA、昇腾 950、A2、A3 上的入口 ABI。
+
+```csharp
+public static void Twice(float* x, float* dst, int n)
+{
+    BlockRead(x, n);
+    BlockWrite(dst, n);
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = x[i] * 2.0f;
+}
+```
+
+### 编译阶段
+
+1. 解析器不需要增加关键字。在 `check::prelude` 注册有类型的 `BlockRead` 和
+   `BlockWrite` 重载。只认解析到内部 `gpu_block_read_...` 和 `gpu_block_write_...`
+   的调用。用普通方法绑定处理参数类型与重载，不能按源文本匹配方法名。
+2. `blocks::collect` 遍历已经绑定的 HIR，收集入口最前方的无条件表达式语句。
+   移除声明语句后再做 `effects::infer`，只接受访问集与声明完全一致的程序。
+   对每个指针参数 i，统计 `Load(i)` 数、以 i 为根的直接解引用数和作为普通赋值左值的次数。
+   前两个必须相等且非零。输出参数的第三个数必须等于第二个，输入必须为零。
+   复合赋值、传给 helper、经另一个局部指针间接访问、经地址算术回写参数都会拒绝。
+   私有 `stackalloc` 数组及其 helper 没有这个限制。
+3. 表达式只允许非负整数、int 形参、`gridDim`、`blockDim`、加乘除和有限的条件选择。
+   分支条件可以是 bool 形参或 int 形参与零的相等比较。`threadIdx` 或 `blockIdx`
+   不能参与范围计算。形参可能在核内改变，范围一律取入核时的值。
+   [宿主检查](../src/gpu/blocks/guard.hpp) 按原运算树检查每个中间结果。用 i64 计算加乘，
+   超过 INT_MAX 或除以非正数返回负哨兵。`(INT_MAX*2)*0` 仍需报错，条件未选中的分支不求值。
+4. 所有目标的 launcher 在启动前检查空指针、地址对齐、区间回绕和写冲突。
+   对两个非空区间，`a.begin < b.end && b.begin < a.end` 且至少一个写入时返回错误 1。
+   输入可以共享，长度 0 的可选输出可传空指针。现有 graph 参数布局和 grid/block 接口不变。
+5. 程序员仍需保证每个输出元素的写入者唯一，访问不超过声明的逻辑长度，且实际分配足够。
+   例如 `dst[threadIdx.x]` 在 `gridDim.x > 1` 时可能有多个写入者。当前检查只证明参数访问方向，
+   未证明索引映射是单射。不得仅凭 `effects.read/write` 自动把任意内核调成多核。
+
+### 调度与缓存
+
+`groups = gx*gy*gz`，`cores = min(groups,32)`。第 c 核覆盖
+`[floor(groups*c/cores),floor(groups*(c+1)/cores))`。块号 b 还原为
+`(b%gx,b/gx%gy,b/gx/gy)`。核内逻辑线程按 z、y、x 嵌套执行，提前 return 只退出该线程。
+对每个只读参数分配 4096 字节。令 `capacity = 4096 / sizeof(T)`，读索引 i 时若未命中，
+从 `floor(i/capacity)*capacity` 开始预取不超过剩余长度的一页。对每个只写参数分配 1024 字节。
+当地址不连续、缓存已满、分区结束时，按实际元素数写回。相邻的核可能写同一 32 字节内的
+不同数据，禁止改成标量 GM 缓存写回整行。`TPipe` 的总预算包含 64 字节数学缓冲和所选
+CANN 高级函数工作区，超过 64 KiB 必须在代码生成前报错。
+
+[六个调用方](../libraries/TorchSharp/Kernels.csxx) 包括 `Route`、`ExpertBins`、
+`ExpertPack`、`ExpertMix`、`SampleTopP`、`VerifyDraft`。前两个专家投影维度不超过
+256 时，`Route` 按深度行读取门控权重，每个专家保持原累加顺序。`ExpertMix` 以
+128 列为一段，按路由顺序加权。跨逻辑 block 的段由首列线程写回，最后一段按实际长度处理。
+第 31 项在词表超过 256 时还会进入 `SampleOrdered`，该入口没有改成多核。
+
+### 复现和下一步
+
+- `cargo test --test gpu -- independent_blocks staged_blocks aiv_ranking`。三维测试逆序调度
+  1、2、3、7、32 核，检查 42 个 block、84 个保护元素。模型记录所有写出地址，重复即失败。
+  专家混合覆盖 127、128、129 和 4097 列，草稿验证覆盖非零 offset、空可选输出和 151936 词。
+- `csxx gpu plan examples/GpuBlocks --backend ascend-a2` 中 `RotateAdd` 应有两个只读区、
+  一个只写区，`staging_bytes=9216`。`gpu run examples/GpuBlocks --backend cpu --release`
+  验证同址输入、部分重叠输出、乘积溢出和负长度。
+- 建议下一个证明器把 `blockIdx`、`threadIdx`、循环归纳变量归约为
+  `base + ax*tx + ay*ty + az*tz + bx*gx + by*gy + bz*gz`。先支持 row-major 连续式，
+  用区间传播证明最大索引小于声明长度，再用逐轴步长乘积证明单射。若有间接索引，
+  例如专家打包的 `restore`，需要从生成它的稳定分桶算子传递排列证明，并绑定存储版本。
+  无法证明时保持显式契约。不要把 `IndexLimit` 当作唯一性证明。
+- 实机分别比较 1、2、8、16、32 核，测短行、超过页长和随机行排列三种输入。
+  记录每核的读命中、读字节、flush 次数、输出尾部保护区和最终耗时。
+  `ascend-block-dma` 表示块间并行，核内仍按顺序执行，不能据此推断与 SIMT 的吞吐等价。

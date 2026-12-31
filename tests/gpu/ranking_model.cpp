@@ -10,13 +10,7 @@
 #define __vector__
 #define __gm__ __attribute__((address_space(1)))
 enum class mem_dsb_t { DSB_DDR };
-namespace AscendC {
-enum class TPosition { VECCALC };
-template<TPosition> struct TBuf {};
-struct TPipe {
-    template<class T> void InitBuffer(T&, int bytes) { assert(bytes == 64); }
-};
-}
+#include "block_model.hpp"
 #define csxx_aiv_expf(x, lane) std::exp(x)
 void asc_init() {}
 void asc_dcci_entire_out() {}
@@ -54,8 +48,11 @@ static void routing(int depth, int experts) {
             else input[i * experts + j] = v;
         }
     }
-    for (int k : {1, 3, 8}) {
-        serial_Route(input, grad, output, ids, depth, experts, k, 0, rows,1,1,32,1,1);
+    for (int cores : {1,2,3,7,32}) for (int k : {1, 3, 8}) {
+        distributed(cores, 2*rows*k, partitioned_Route, input, grad, output, ids, depth, experts, k, 0, rows,1,1,32,1,1);
+        assert(AscendC::writes <= size_t(cores*2 + 2));
+        if (depth == 64 && experts == 32)
+            assert(AscendC::loads <= size_t(2*rows + 2*cores));
         double denom = 0;
         for (int j = 0; j < k; ++j) denom += std::exp(-j * 0.125);
         for (int i = 0; i < rows; ++i)
@@ -83,15 +80,15 @@ static void experts() {
     for (int i=0;i<e*f*h;i++) down[i]=float((i*11)%23-11)*.0625f;
     restore[m]=offsets[e+1]=-3;
     packed[m*d]=hidden[m*f]=output[n*h]=mix[n*d]=-77;
-    serial_ExpertBins(ids,restore,offsets,e,m,false, 2,1,1,32,1,1);
+    distributed(2, m+e+1, partitioned_ExpertBins, ids,restore,offsets,e,m,false, 2,1,1,32,1,1);
     order[m]=-17;
-    serial_ExpertBins(ids,restore,order,e,m,true, 2,1,1,32,1,1);
+    distributed(2, 2*m, partitioned_ExpertBins, ids,restore,order,e,m,true, 2,1,1,32,1,1);
     assert(order[m]==-17);
     for (int i=0;i<m;i++) assert(order[restore[i]]==i);
-    serial_ExpertPack(input,restore,packed,k,d,m*d, 1,1,1,256,1,1);
+    distributed(1, m*d, partitioned_ExpertPack, input,restore,packed,k,d,m*d, 1,1,1,256,1,1);
     serial_ExpertGateUp(input,ids,order,gate,up,hidden,k,d,f,m*f, 2,1,1,256,1,1);
     serial_ExpertDownMix(hidden,ids,restore,grad,down,output,k,f,h,n*h, 1,1,1,256,1,1);
-    serial_ExpertMix(packed,restore,grad,mix,k,d,n*d, 1,1,1,256,1,1);
+    distributed(1, n*d, partitioned_ExpertMix, packed,restore,grad,mix,k,d,n*d, 1,1,1,256,1,1);
     assert(restore[m]==-3 && offsets[e+1]==-3 && offsets[e]==m && packed[m*d]==-77);
     assert(hidden[m*f]==-77 && output[n*h]==-77 && mix[n*d]==-77);
     int pos=0;
@@ -113,6 +110,63 @@ static void experts() {
             ref+=grad[r]*g/(1+std::exp(-g))*u*down[(ids[r]*f+a)*h+j];
         }
         assert(std::abs(ref-output[i*h+j])<2e-6);
+    }
+}
+
+static void strips() {
+    // Strip tails, jumps between non-adjacent pages, and strips crossing
+    // a logical block boundary. Every column has a unique owner.
+    constexpr int rows = 7, k = 3;
+    static __gm__ int64_t restore[rows*k];
+    static __gm__ float weights[rows*k];
+    for (int i=0;i<rows*k;i++) {
+        restore[i] = rows*k-1-i;
+        weights[i] = (i%k+1)*.125f;
+    }
+    for (int width : {1, 127, 128, 129, 257, 1025, 4097}) {
+        int n = rows*width, groups = (n+255)/256;
+        for (int i=0;i<k*n;i++) input[i] = (i%73-36)*.125f;
+        output[n] = -77;
+        for (int cores : {1, 2, 5, 32}) {
+            distributed(std::min(cores,groups), n, partitioned_ExpertMix, input,restore,weights,output,
+                        k,width,n,groups,1,1,256,1,1);
+            for (int i=0;i<n;i++) {
+                float expected = 0;
+                for (int j=0;j<k;j++) {
+                    int r = i/width*k+j;
+                    expected += weights[r]*input[restore[r]*width+i%width];
+                }
+                assert(output[i] == expected);
+            }
+            assert(output[n] == -77);
+            if (width >= 257) assert(AscendC::loads < size_t(n));
+        }
+    }
+}
+
+static void draft_batches() {
+    constexpr int rows = 37, width = 4099, offset = 2;
+    static __gm__ int64_t proposed[rows];
+    static __gm__ uint8_t flags[rows];
+    for (int r=0;r<rows;r++) {
+        for (int j=0;j<width;j++) input[r*width+j] = j == 3*r ? 10.0f : -20.0f;
+        proposed[r] = r%2 ? 3*r : -1;
+        ids[r] = -123;
+        grad[r] = -123;
+        flags[r] = 231;
+    }
+    for (bool details : {false,true}) {
+        distributed(11,(rows-offset)*(details?3:1),partitioned_VerifyDraft,
+                    input,proposed,ids,details?grad:nullptr,details?flags:nullptr,width,.8f,details,offset,
+                    rows-offset,1,1,32,1,1);
+        for (int i=0;i<rows;i++) {
+            assert(ids[i] == (i<offset ? -123 : 3*i));
+            if (i<offset || !details) {
+                assert(flags[i]==231 && grad[i]==-123);
+            } else {
+                assert(flags[i] == i%2 && std::abs(grad[i] - float(i%2)) < 1e-5f);
+            }
+        }
     }
 }
 
@@ -158,7 +212,7 @@ static void sampling(int width) {
             ids[0] = ids[1] = -22;
             output[width] = -7;
             if (width <= 256)
-                serial_SampleTopP(input,draws,ids,width,.75f,p,0,1,1,1,32,1,1);
+                distributed(1, 1, partitioned_SampleTopP, input,draws,ids,width,.75f,p,0,1,1,1,32,1,1);
             else
                 serial_SampleOrdered(input,order,output,draws,ids,width,.75f,p,0,1,1,1,32,1,1);
             int expected = std::upper_bound(cdf.begin(),cdf.end(),kept*u)-cdf.begin();
@@ -169,7 +223,7 @@ static void sampling(int width) {
         proposed[0] = id;
         probabilities[1] = -1;
         accepted[1] = 243;
-        serial_VerifyDraft(input,proposed,ids,probabilities,accepted,width,0,true,0,1,1,1,32,1,1);
+        distributed(1, 3, partitioned_VerifyDraft, input,proposed,ids,probabilities,accepted,width,0,true,0,1,1,1,32,1,1);
         bool valid = id >= 0 && id < width;
         assert(ids[0] == (valid ? id : best) && ids[1] == -22);
         assert(bool(accepted[0]) == valid && accepted[1] == 243);
@@ -183,6 +237,8 @@ static void sampling(int width) {
 int main() {
     for (int width : {1,7,31,32,33,65,127,129,255,256,257,513,4097,32768,151936})
         sampling(width);
+    strips();
+    draft_batches();
     updates();
     experts();
     routing(0, 256);

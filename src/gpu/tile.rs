@@ -502,6 +502,14 @@ pub(super) fn describe(
     for entry in launch_abi.keys() {
         dispatch.insert(*entry, scalar);
     }
+    let mut blocks = BTreeMap::new();
+    for (&id, plan) in &module.blocks {
+        let entry = name(&module.program.functions[id])?;
+        blocks.insert(entry, plan);
+        if backend == Backend::AscendA2 {
+            dispatch.insert(entry, "ascend-block-dma");
+        }
+    }
     for (&id, plan) in &module.tiles {
         let engine = match plan {
             Plan::Attention(_) => attention::lowering(backend),
@@ -528,7 +536,7 @@ pub(super) fn describe(
     let tiles = module.tiles.values().collect::<Vec<_>>();
     Ok(serde_json::to_string_pretty(&serde_json::json!({
         "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
-        "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()),
+        "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()), "block_plans":blocks,
         "ascend_math_profile": &module.math_profile,
         "value_layouts": &module.records.layouts, "launch_abi":launch_abi,
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,

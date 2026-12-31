@@ -44,6 +44,18 @@ def inspect(compiler):
             raise SystemExit(f"{target}: wrong channel layout")
         if current["RowCrossEntropy"][2:4] != ([0,4],[1]):
             raise SystemExit(f"{target}: wrong target/score effects")
+        for name in ("Route","ExpertBins","ExpertPack","ExpertMix","SampleTopP","VerifyDraft"):
+            blocks = plan["block_plans"][name]
+            if target.startswith("ascend-a") and plan["dispatch"][name] != "ascend-block-dma":
+                raise SystemExit(f"{target}: {name} lost staged block distribution")
+            if blocks["staging_bytes"] > plan["scratch_budget"]:
+                raise SystemExit(f"{target}: {name} exceeds the staging budget")
+            for mode, index in (("read",2),("write",3)):
+                params = sorted(int(i) for i,s in blocks["spans"].items() if s["access"] == mode)
+                if params != current[name][index]:
+                    raise SystemExit(f"{target}: {name} {mode} spans disagree with effects")
+            if target != TARGETS[0] and blocks != plans[TARGETS[0]]["block_plans"][name]:
+                raise SystemExit(f"{target}: {name} block extents disagree with the CPU")
         plans[target] = plan
         print(f"{target}: {len(current)} entries, {len(tiles)} tiles, source layouts and effects checked",flush=True)
     if plans["ascend-a2"]["dispatch"] != plans["ascend-a3"]["dispatch"]:
@@ -103,7 +115,9 @@ def describe(plans, cases, target):
         "同一项的多组对照结果都计入列出的调用。参考[公式和复现步骤](gpu-tile-rs.zh-CN.md)。",
         "",
         f"A2/A3 的计划中有 {len(serial)} 项涉及串行 AIV 入口，分别为 " +
-        "、".join(f"#{n}" for n in serial) + "。" if serial else "所有样例均已脱离串行 AIV 路径。",
+        "、".join(f"#{n}" for n in serial) + "。" if serial else "33 项在 A2/A3 的静态计划中均未使用 `ascend-serial` 入口。",
+        "其中 `ascend-block-dma` 以 block 为单位分配核心，各核心内部依次执行逻辑线程。",
+        "这不表示所有输入尺寸、训练反向和未出现在表中的其他入口均已并行化。",
         "",
         "| 项 | 源码入口及次数 | NVIDIA | 昇腾 950 | 昇腾 A2/A3 |",
         "|---:|---|---|---|---|",

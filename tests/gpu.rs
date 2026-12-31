@@ -16,6 +16,98 @@ fn success(cmd: &mut Command) -> String {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn independent_blocks_preserve_3d_geometry_and_check_buffers_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuBlocks").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let buffers = &plan["block_plans"]["RotateAdd"];
+        assert_eq!(buffers["staging_bytes"], 9216);
+        assert_eq!(buffers["spans"]["1"]["access"], "read");
+        assert_eq!(buffers["spans"]["2"]["access"], "write");
+        assert_eq!(
+            plan["launch_abi"]["RotateAdd"]["effects"]["reads"],
+            serde_json::json!([0, 1])
+        );
+        let code = success(&mut gpu("emit", root, backend));
+        assert!(code.contains("csxx_span_mul(") && code.contains("ptr2 < end0"));
+        if !backend.starts_with("ascend-a") {
+            assert!(!code.contains("CsxxBlockWriter"));
+            continue;
+        }
+        assert_eq!(plan["dispatch"]["RotateAdd"], "ascend-block-dma");
+        assert!(!code.contains("serial_RotateAdd") && code.contains("io2.Flush();"));
+        if backend == "ascend-a2" {
+            let start = code.find("struct GpuDim ").unwrap();
+            let stop = code.find("extern \"C\" int gpu_launch_RotateAdd(").unwrap();
+            fs::write(root.join("blocks.hpp"), &code[start..stop]).unwrap();
+            let model = root.join("model");
+            let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+            success(
+                Command::new(clang)
+                    .args(["--driver-mode=g++", "-std=c++17", "-O2", "-Werror", "-I"])
+                    .arg(root)
+                    .arg("tests/gpu/blocks_model.cpp")
+                    .arg("-o")
+                    .arg(&model),
+            );
+            success(&mut Command::new(model));
+        }
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "42 independent blocks and 84 padding elements passed\n"
+    );
+}
+
+#[test]
+fn staged_blocks_reject_partial_contracts_escaping_pointers_and_invalid_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Bad.csxx");
+    let decl = "BlockRead(x,n); BlockWrite(y,n);";
+    for (body, reason) in [
+        (
+            "BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "missing BlockRead",
+        ),
+        (
+            "BlockRead(x,n); BlockRead(x,n); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "duplicate",
+        ),
+        (
+            "BlockRead(x,n++); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "invalid block extent",
+        ),
+        (
+            "BlockRead(x,threadIdx.x); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "invalid block extent",
+        ),
+        (
+            format!("if (n>0) {{ {decl} }} y[0]=x[0];"),
+            "unconditional prefix",
+        ),
+        (format!("{decl} y[0]+=x[0];"), "write-only"),
+        (format!("{decl} x[1]=x[0]; y[0]=x[0];"), "read-only"),
+        (format!("{decl} float* p=x; y[0]=p[0];"), "direct indexed"),
+        (format!("{decl} y[0]=Get(x);"), "direct indexed"),
+    ] {
+        fs::write(&input,format!("static unsafe class Kernels {{ static float Get(float* x) => x[0]; public static void Bad(float* x, float* y, int n) {{ {body} }} }}")).unwrap();
+        let result = gpu("emit", &input, "ascend-a2").output().unwrap();
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && message.contains(reason),
+            "{body}: {message}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn private_arrays_preserve_aiv_address_spaces_through_helpers_and_temporaries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -3570,6 +3662,14 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         header.push_str(line);
         header.push('\n');
     }
+    let staging = code
+        .find("template<class T, int Capacity> struct CsxxBlockReader")
+        .unwrap();
+    let writer = code
+        .find("template<class T, int Capacity> struct CsxxBlockWriter")
+        .unwrap();
+    let end = writer + code[writer..].find("\n};\n").unwrap() + 4;
+    header.push_str(&code[staging..end]);
     let begin = code.find("__aicore__ inline bool gpu_Earlier(").unwrap();
     let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[begin..end]);

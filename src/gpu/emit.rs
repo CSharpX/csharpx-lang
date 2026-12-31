@@ -5,7 +5,7 @@ mod body;
 mod capture;
 mod dynamic;
 
-use super::{Backend, check::Module, records::Entry};
+use super::{Backend, blocks::Plan as BlockPlan, check::Module, records::Entry};
 use crate::hir::{Function, Type};
 pub(super) use abi::launch_abi;
 use anyhow::{Context, Result, bail};
@@ -70,6 +70,7 @@ fn signature(
     backend: Backend,
     vote: bool,
     infer_pointers: bool,
+    blocks: Option<&BlockPlan>,
 ) -> Result<String> {
     let entry = interface.is_some();
     let qualifier = match (backend, entry) {
@@ -109,6 +110,9 @@ fn signature(
     }
     if backend == Backend::AscendA2 {
         parameters.push("const GpuLane& lane".into());
+        if let Some(plan) = blocks {
+            plan.signature(&mut parameters);
+        }
     }
     Ok(format!(
         "{prefix}{qualifier} {result} gpu_{}({})",
@@ -149,23 +153,32 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
     ) || super::tiling::mask(symbol) != 0
 }
 
-fn serial_grid(
+fn aiv_grid(
     out: &mut String,
     f: &Function,
     abi: &Entry,
     sync: super::check::Sync,
+    blocks: Option<&BlockPlan>,
 ) -> Result<()> {
     let mut args = abi.declarations(Backend::AscendA2)?;
     args.push(DIMS.into());
     writeln!(
         out,
-        "__global__ __vector__ void serial_{}({}) {{",
+        "__global__ __vector__ void {}_{}({}) {{",
+        if blocks.is_some() {
+            "partitioned"
+        } else {
+            "serial"
+        },
         name(f)?,
         args.join(", ")
     )?;
     out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
+    if sync.aiv_math || blocks.is_some() {
+        out.push_str("    AscendC::TPipe pipe;\n");
+    }
     if sync.aiv_math {
-        out.push_str("    AscendC::TPipe pipe;\n    AscendC::TBuf<AscendC::TPosition::VECCALC> math;\n    pipe.InitBuffer(math, 64);\n    lane.math = &math;\n");
+        out.push_str("    AscendC::TBuf<AscendC::TPosition::VECCALC> math;\n    pipe.InitBuffer(math, 64);\n    lane.math = &math;\n");
         if sync.aiv_workspace_bytes != 0 {
             writeln!(
                 out,
@@ -174,14 +187,19 @@ fn serial_grid(
             )?;
         }
     }
+    let mut args: Vec<_> = abi.params.iter().map(|p| p.name.clone()).collect();
+    args.push("lane".into());
+    if let Some(plan) = blocks {
+        plan.grid(out, name(f)?, &mut args)?;
+        out.push_str("}\n");
+        return Ok(());
+    }
     for (group, prefix) in [("blockIdx", "g"), ("threadIdx", "b")] {
         for axis in ["z", "y", "x"] {
             let i = format!("lane.{group}.{axis}");
             writeln!(out, "    for ({i} = 0; {i} < {prefix}{axis}; ++{i})")?;
         }
     }
-    let mut args: Vec<_> = abi.params.iter().map(|p| p.name.clone()).collect();
-    args.push("lane".into());
     writeln!(out, "        gpu_{}({});", name(f)?, args.join(", "))?;
     out.push_str("    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n}\n");
     Ok(())
@@ -203,6 +221,7 @@ fn launcher(
     abi: &Entry,
     backend: Backend,
     barriers: bool,
+    blocks: Option<&BlockPlan>,
 ) -> Result<()> {
     let name = name(f)?;
     let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
@@ -222,6 +241,9 @@ fn launcher(
     )?;
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
+    if let Some(plan) = blocks {
+        plan.host_guard(out)?;
+    }
     let mut args = Vec::new();
     for p in &abi.params {
         args.push(if p.ty == Type::Bool {
@@ -242,11 +264,15 @@ fn launcher(
         }
         Backend::AscendA2 => {
             args.push(AXES.into());
-            writeln!(
-                out,
-                "    serial_{name}<<<1, 0, stream>>>({});",
-                args.join(", ")
-            )?;
+            if let Some(plan) = blocks {
+                plan.launch(out, name, &args)?;
+            } else {
+                writeln!(
+                    out,
+                    "    serial_{name}<<<1, 0, stream>>>({});",
+                    args.join(", ")
+                )?;
+            }
         }
         Backend::Nvidia | Backend::Ascend => {
             let stream = if backend == Backend::Nvidia {
@@ -298,7 +324,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                 f.external.is_none() && !module.tiles.contains_key(&i) && module.sync[i].aiv_math
             });
             out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\n");
-            if math || !module.tiles.is_empty() {
+            if math || !module.tiles.is_empty() || !module.blocks.is_empty() {
                 out.push_str("#include \"kernel_operator.h\"\n");
             }
             out.push_str("struct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim;");
@@ -309,6 +335,12 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             if math {
                 out.push_str(include_str!("../../runtime/gpu/aiv_math.hpp"));
             }
+        }
+    }
+    if !module.blocks.is_empty() {
+        out.push_str(include_str!("blocks/guard.hpp"));
+        if backend == Backend::AscendA2 {
+            out.push_str(include_str!("blocks/staging.hpp"));
         }
     }
     module.records.device(&mut out, backend)?;
@@ -338,7 +370,8 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                     None,
                     backend,
                     module.sync[id].vote,
-                    false
+                    false,
+                    None
                 )?
             )?;
         }
@@ -367,7 +400,8 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                 abi.as_ref(),
                 backend,
                 module.sync[id].vote,
-                infer_pointers
+                infer_pointers,
+                module.blocks.get(&id)
             )?
         )?;
         if let Some(abi) = &abi {
@@ -377,9 +411,16 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         out.push_str("}\n");
         if let Some(abi) = abi {
             if backend == Backend::AscendA2 {
-                serial_grid(&mut out, f, &abi, module.sync[id])?;
+                aiv_grid(&mut out, f, &abi, module.sync[id], module.blocks.get(&id))?;
             }
-            launcher(&mut out, f, &abi, backend, module.barriers.contains(&id))?;
+            launcher(
+                &mut out,
+                f,
+                &abi,
+                backend,
+                module.barriers.contains(&id),
+                module.blocks.get(&id),
+            )?;
         }
     }
     if uses_reduced {

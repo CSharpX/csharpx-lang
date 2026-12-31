@@ -6,7 +6,9 @@
 此表没有统计 DMA、宿主循环、命令完成时间或厂商库内部调度。
 同一项的多组对照结果都计入列出的调用。参考[公式和复现步骤](gpu-tile-rs.zh-CN.md)。
 
-A2/A3 的计划中有 5 项涉及串行 AIV 入口，分别为 #16、#23、#25、#31、#32。
+33 项在 A2/A3 的静态计划中均未使用 `ascend-serial` 入口。
+其中 `ascend-block-dma` 以 block 为单位分配核心，各核心内部依次执行逻辑线程。
+这不表示所有输入尺寸、训练反向和未出现在表中的其他入口均已并行化。
 
 | 项 | 源码入口及次数 | NVIDIA | 昇腾 950 | 昇腾 A2/A3 |
 |---:|---|---|---|---|
@@ -25,21 +27,21 @@ A2/A3 的计划中有 5 项涉及串行 AIV 入口，分别为 #16、#23、#25�
 | 13 | `RowCrossEntropy` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 14 | 共享视图 | 无提交 | 无提交 | 无提交 |
 | 15 | `RmsNorm` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
-| 16 | `Route` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
+| 16 | `Route` | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
 | 17 | `Write32`、`Index32` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 18 | `PackHalf`、`UnpackHalf` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 19 | `Matmul` | `cuda-simt-matmul` | `ascend-simt-matmul` | `aclnnMm` |
 | 20 | `RmsNormPlain`、`Matmul`、`MlaPrepareInterleaved` | `cuda-simt`、`cuda-simt-matmul` | `ascend-simt`、`ascend-simt-matmul` | `ascend-vector`、`aclnnMm` |
 | 21 | `Matmul`、`MlaPrepareInterleaved` | `cuda-simt-matmul`、`cuda-simt` | `ascend-simt-matmul`、`ascend-simt` | `aclnnMm`、`ascend-vector` |
 | 22 | `Attention` × 2 | `cuda-warp-attention` | `ascend-warp-attention` | `ascend-vector-attention` |
-| 23 | `Route` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
+| 23 | `Route` | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
 | 24 | `Matmul` × 3、`SiluMul` | `cuda-simt-matmul`、`cuda-simt` | `ascend-simt-matmul`、`ascend-simt` | `aclnnMm`、`ascend-vector` |
-| 25 | `ExpertBins`、`ExpertPack`、`ExpertMix` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
+| 25 | `ExpertBins`、`ExpertPack`、`ExpertMix` | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
 | 26 | `Attention` | `cuda-warp-attention` | `ascend-warp-attention` | `ascend-vector-attention` |
 | 27 | `RmsNormPlain` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 28 | `QuantizeWeights` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 29 | `QuantizeWeights`、`DequantLinear` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 30 | `RowArgMax` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
-| 31 | `SampleTopP` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
-| 32 | `VerifyDraft` × 2 | `cuda-simt` | `ascend-simt` | `ascend-serial` |
+| 31 | `SampleTopP` | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
+| 32 | `VerifyDraft` × 2 | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
 | 33 | `Matmul` × 4 | `cuda-simt-matmul` | `ascend-simt-matmul` | `aclnnMm` |

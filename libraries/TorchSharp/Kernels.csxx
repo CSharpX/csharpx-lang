@@ -633,6 +633,10 @@ static unsafe class Kernels
     public static void Route(float* input, float* gate, float* weights, long* indices,
                              int depth, int experts, int k, int offset)
     {
+        BlockRead(input, (gridDim.x + offset) * (depth == 0 ? experts : depth));
+        BlockRead(gate, depth * experts);
+        BlockWrite(weights, (gridDim.x + offset) * k);
+        BlockWrite(indices, (gridDim.x + offset) * k);
         int row = blockIdx.x + offset;
         int lane = threadIdx.x;
 #if CSXX_SIMT
@@ -644,6 +648,24 @@ static unsafe class Kernels
         float* kept = stackalloc float[8];
         int* ids = stackalloc int[8];
         int used = 0;
+#if !CSXX_SIMT
+        // Read each gate page in row-major order. Each expert still
+        // accumulates in increasing depth order before the stable top-k.
+        if (depth != 0 && experts <= 256)
+        {
+            float* scores = stackalloc float[256];
+            for (int e = 0; e < experts; e++) scores[e] = 0.0f;
+            for (int d = 0; d < depth; d++)
+            {
+                float token = input[row * depth + d];
+                for (int e = 0; e < experts; e++)
+                    scores[e] += token * gate[d * experts + e];
+            }
+            for (int e = 0; e < experts; e++)
+                used = InsertTop(kept, ids, used, k, scores[e], e, true);
+        }
+        else
+#endif
         for (long j = lane; j < experts; j += step)
         {
             int expert = (int)j;
@@ -705,6 +727,9 @@ static unsafe class Kernels
     public static void SampleTopP(float* logits, float* draws, long* tokens,
                                   int width, float temperature, float p, int offset)
     {
+        BlockRead(logits, (gridDim.x + offset) * width);
+        BlockRead(draws, gridDim.x + offset);
+        BlockWrite(tokens, gridDim.x + offset);
         int row = blockIdx.x + offset;
         int start = row * width;
         int lane = threadIdx.x;
@@ -899,6 +924,11 @@ static unsafe class Kernels
     public static void VerifyDraft(float* x, long* draft, long* tokens, float* probability, byte* accepted,
                                     int width, float threshold, bool details, int offset)
     {
+        BlockRead(x, (gridDim.x + offset) * width);
+        BlockRead(draft, gridDim.x + offset);
+        BlockWrite(tokens, gridDim.x + offset);
+        BlockWrite(probability, details ? gridDim.x + offset : 0);
+        BlockWrite(accepted, details ? gridDim.x + offset : 0);
         int row = blockIdx.x + offset;
         int lane = threadIdx.x;
 #if CSXX_SIMT
@@ -960,6 +990,9 @@ static unsafe class Kernels
     // exactly one expert, so no global write races or atomics are needed.
     public static void ExpertBins(long* ids, long* restore, long* layout, int experts, int assignments, bool sortedSlots)
     {
+        BlockRead(ids, assignments);
+        BlockWrite(restore, assignments);
+        BlockWrite(layout, sortedSlots ? assignments : experts + 1);
         int expert = blockIdx.x * blockDim.x + threadIdx.x;
         if (expert < experts)
         {
@@ -985,6 +1018,9 @@ static unsafe class Kernels
 
     public static void ExpertPack(float* tokens, long* restore, float* packed, int k, int width, int n)
     {
+        BlockRead(tokens, n / k);
+        BlockRead(restore, n / width);
+        BlockWrite(packed, n);
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i < n)
         {
@@ -996,11 +1032,16 @@ static unsafe class Kernels
 
     public static void ExpertMix(float* packed, long* restore, float* weights, float* dst, int k, int width, int n)
     {
+        BlockRead(packed, n * k);
+        BlockRead(restore, n / width * k);
+        BlockRead(weights, n / width * k);
+        BlockWrite(dst, n);
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i < n)
         {
             int row = i / width;
             int column = i - row * width;
+#if CSXX_SIMT
             float sum = 0.0f;
             for (int j = 0; j < k; j++)
             {
@@ -1008,6 +1049,22 @@ static unsafe class Kernels
                 sum += weights[route] * packed[(int)restore[route] * width + column];
             }
             dst[i] = sum;
+#else
+            // Reuse a route's page for a strip of columns. The strip is
+            // owned by its first logical lane even at a block boundary.
+            if (column % 128 != 0) return;
+            int count = width - column < 128 ? width - column : 128;
+            float* strip = stackalloc float[128];
+            for (int t = 0; t < count; t++) strip[t] = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                int start = (int)restore[route] * width + column;
+                float weight = weights[route];
+                for (int t = 0; t < count; t++) strip[t] += weight * packed[start+t];
+            }
+            for (int t = 0; t < count; t++) dst[i+t] = strip[t];
+#endif
         }
     }
 

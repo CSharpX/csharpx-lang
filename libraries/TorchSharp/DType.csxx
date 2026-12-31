@@ -193,8 +193,8 @@ public static partial class torch
         }
 
         public float ReadCpuSingle(long i) => this.ReadCpuValue<float>(i);
-        public float ReadCpuFloat16(long i) => (float)(this.ReadCpuValue<Half>(i));
-        public float ReadCpuBFloat16(long i) => (float)(this.ReadCpuValue<BFloat16>(i));
+        public float ReadCpuFloat16(long i) => (float)this.ReadCpuValue<Half>(i);
+        public float ReadCpuBFloat16(long i) => (float)this.ReadCpuValue<BFloat16>(i);
 
         public T item<T>() where T : unmanaged
         {

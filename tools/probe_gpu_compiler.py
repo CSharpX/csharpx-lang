@@ -45,6 +45,10 @@ CASES = {
         "public class Tensor { int n; public int this[params long[] i] { get => n; set => n = value; } }"
     ),
     "half": "public class Tensor { public System.Half[] Values; }",
+    "generic_cast": (
+        "using System; class Reader { public T Get<T>(T x) => x; "
+        "public float Value(Half x) => (float)this.Get<Half>(x); }"
+    ),
     "static_constant": (
         "using static Cuda; System.Console.WriteLine(cudaSuccess); "
         "static class Cuda { public const int cudaSuccess = 0; }"

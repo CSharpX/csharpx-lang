@@ -61,6 +61,7 @@ pub(super) fn parse_uncached_with_defines(
         source,
         ascii: source.is_ascii(),
         grouped: HashMap::new(),
+        call_types: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
     preproc::preprocess(path, source, &mut input, defines)?;
@@ -71,15 +72,22 @@ pub(super) fn parse_uncached_with_defines(
             .parse(input.as_ref(), None)
             .ok_or_else(|| anyhow!("{}:1:1: error CSXX1001: C# parsing failed", path.display()))?;
         let root = tree.root_node();
-        let known = reader.grouped.len();
+        let known = reader.grouped.len() + reader.call_types.len();
         reader.validate(root, 0)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Other casts reach the checker.
-        if reader.grouped.len() == known || reparses == 2 {
+        if reader.grouped.len() + reader.call_types.len() == known || reparses == 2 {
             return reader.units(root);
         }
         for range in reader.grouped.keys() {
             input.to_mut()[range.clone()].fill(b'0');
+        }
+        for (range, _) in reader.call_types.values() {
+            for byte in &mut input.to_mut()[range.clone()] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
         }
         reparses += 1;
     }
@@ -90,6 +98,8 @@ struct Reader<'a> {
     source: &'a str,
     ascii: bool,
     grouped: HashMap<Range<usize>, String>,
+    // End of the method identifier -> ambiguous <T> span and recovered type.
+    call_types: HashMap<usize, (Range<usize>, Type)>,
 }
 
 // Keep punctuation for constructs where named children alone are ambiguous
@@ -189,6 +199,37 @@ impl<'a> Reader<'a> {
         }
         for child in node.children(&mut node.walk()) {
             self.validate(child, depth + 1)?;
+        }
+        // C# generic disambiguation: when a valid type argument list is
+        // followed by '(', the invocation wins. In particular the grammar
+        // can parse (float)x.Read<Half>(i) as two comparisons. Mask only
+        // the angle list and reparse so postfixes and casts bind normally.
+        if node.kind() == "binary_expression"
+            && let Some(gt) = node
+                .child_by_field_name("operator")
+                .filter(|t| t.kind() == ">")
+            && self.text(self.field(node, "right")?).starts_with('(')
+            && let left = self.field(node, "left")?
+            && left.kind() == "binary_expression"
+            && let Some(lt) = left
+                .child_by_field_name("operator")
+                .filter(|t| t.kind() == "<")
+        {
+            let arg = self.field(left, "right")?;
+            let mut last = self.field(left, "left")?;
+            while last.kind() != "identifier" && last.child_count() > 0 {
+                last = last.child(last.child_count() as u32 - 1).unwrap();
+            }
+            if last.kind() == "identifier"
+                && matches!(
+                    arg.kind(),
+                    "identifier" | "member_access_expression" | "qualified_name"
+                )
+                && let Ok(ty) = self.named_type(arg)
+            {
+                self.call_types
+                    .insert(last.end_byte(), (lt.start_byte()..gt.end_byte(), ty));
+            }
         }
         // C# §12.9.8: (id) followed by + - * & is grouping, not a cast.
         // A same-width integer token forces this interpretation in tree-sitter.
@@ -1208,6 +1249,23 @@ impl<'a> Reader<'a> {
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
         let arguments = self.field(node, "arguments")?;
+        if let Some((_, ty)) = self.call_types.get(&function.end_byte()) {
+            let args = self.arguments(arguments)?;
+            let types = vec![ty.clone()];
+            if function.kind() == "member_access_expression"
+                && let [base, dot, id] = parts(function)[..]
+                && dot.kind() == "."
+                && (!Self::dotted_receiver(base) || self.constructed_receiver(base)?)
+            {
+                return Ok(ExprKind::GenericInvoke(
+                    self.receiver(base)?,
+                    self.ident(id)?,
+                    types,
+                    args,
+                ));
+            }
+            return Ok(ExprKind::GenericCall(self.callee(function)?, types, args));
+        }
         if function.kind() == "is_pattern_expression" {
             return self.positional_is(node, function, arguments);
         }

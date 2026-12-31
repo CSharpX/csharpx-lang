@@ -301,3 +301,41 @@ fn inherited_generic_lookup_checks_access_shadowing_arity_and_cycles() {
         );
     }
 }
+
+#[test]
+fn cast_of_a_generic_invocation_binds_before_binary_operators() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Read.csxx");
+    fs::write(
+        &path,
+        r#"using System;
+var r = new Reader();
+Console.WriteLine(r.Load((Half)19.0f));
+Console.WriteLine(3 * (float)r.Get<System.Half>((Half)2.0f) + 5);
+Console.WriteLine((long)Reader.Identity<Reader>(r).Number + 3);
+Console.WriteLine((int)3.75 < 4 && 9 > (2));
+Console.WriteLine((float)new Reader().Get /* < */ < Half /* > */ > ((Half)4.0f));
+class Reader {
+    public int Number => 12;
+    public float Load(Half i) => (float)this.Get<Half>(i) + (float)Get<Half>(i);
+    public T Get<T>(T value) => value;
+    public static T Identity<T>(T value) => value;
+}
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "38\n11\n15\nTrue\n4\n"
+    );
+}

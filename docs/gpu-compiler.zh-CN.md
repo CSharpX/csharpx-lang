@@ -32,6 +32,21 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 
 ## 已实现，可独立审查
 
+### 强转后跟泛型方法调用
+
+`(float)this.Get<Half>(i)` 会触发 tree-sitter-c-sharp 0.24 的二义性。旧语法树是
+`((float)this.Get < Half) > (i)`，导致 CSXX2017 找不到 Get 字段。换成 `Get<int>`
+或给整个调用再加一对括号就能通过。按 [C# 规范第 6.2.5 节](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/lexical-structure#625-grammar-ambiguities)，
+当标识符后面是合法类型实参列表且再下一项是左括号时，应解析成调用。
+
+`src/parser.rs::Reader::validate` 找到嵌套的比较树，检查左侧末尾标识符、单个类型名和
+右操作数开头的左括号。`call_types` 用方法标识符的结束字节位置索引类型和尖括号区间。
+在 `parse_uncached_with_defines` 中等长遮盖该区间并保留换行，复用已有重解析逻辑。
+`Reader::invocation` 按该位置还原 `GenericCall` 或 `GenericInvoke`。不要只在语义分析
+失败后改树，这时后缀访问和乘加的优先级可能已经改变。多实参与预定义类型沿用正常解析。
+复现和回归用 `generic_cast` 与 `cargo test --test generics cast_of_a_generic_invocation`。
+例子同时检查限定类型名、注释、临时接收者和普通比较。
+
 - `src/parser/aggregates.rs` 的 `Reader::index` 修正 tree-sitter 把 `&p[i]` 分成
   `(&p)[i]` 的情况。显式括号仍然生效。`src/sema.rs` 的 `Checker::expr` 只对
   指针下标产生的 `Deref(ptr)` 取回地址。数组、字符串和 Span 不能绕过生命周期检查。

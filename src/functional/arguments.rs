@@ -122,6 +122,18 @@ impl Context<'_> {
     // private. Nested overloads can use a share of the parent's budget.
     fn probe_output(&self, arg: &Expr, inputs: Vec<Type>, probe_budget: usize) -> Option<Type> {
         let target = delegate(inputs, Type::Null);
+        let ty = self.speculate(probe_budget, |probe| {
+            probe.expr(&mut arg.clone(), Some(&target)).ok().flatten()
+        })?;
+        self.catalog.signature(&ty).map(|(_, result)| result)
+    }
+
+    // Keep speculative closures, captured names and out variables private.
+    pub(super) fn speculate<R>(
+        &self,
+        probe_budget: usize,
+        bind: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
         let mut serial = *self.serial;
         let mut probe = Context {
             catalog: self.catalog,
@@ -141,8 +153,7 @@ impl Context<'_> {
             vars: self.vars.clone(),
             captures: Captures::default(),
         };
-        let ty = probe.expr(&mut arg.clone(), Some(&target)).ok()??;
-        self.catalog.signature(&ty).map(|(_, result)| result)
+        bind(&mut probe)
     }
 
     // A return expression supplies a lower bound, including for value types.
@@ -219,11 +230,24 @@ impl Context<'_> {
         // A simple unbound result is supplied by normal lambda lowering.
         // Probe only when inputs compete or several sources can affect
         // the chosen delegate type.
-        if self.probe_budget < PROBE_BUDGET && deferred.is_empty() {
+        if self.probe_budget < PROBE_BUDGET {
             // A call inside a probe must accept its arguments. In particular,
             // the generated call for a method group cannot use a declared
             // return type as evidence when its only overload rejects the input.
-            candidates.retain(|c| self.catalog.possible(c, args, values, &[]));
+            candidates.retain(|c| {
+                if deferred.is_empty() {
+                    return self.catalog.possible(c, args, values, &[]);
+                }
+                // A lambda is insufficient evidence for a user-defined
+                // extension when its receiver already rules it out.
+                if c.0.extension
+                    && let Some(Evidence::Value(receiver)) = values.first()
+                    && let Some(ty) = ready(c.0.value_formal(0), c)
+                {
+                    return self.catalog.implicit(plain(receiver), plain(&ty), 0);
+                }
+                true
+            });
         }
         if candidates.len() == 1
             && (deferred.is_empty()

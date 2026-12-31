@@ -983,6 +983,93 @@ impl Context<'_> {
         })
     }
 
+    // User extensions can shadow a built-in query, including a receiver-
+    // specific First, Sum or Select. An unrelated overload must still leave
+    // imported LINQ available. Without that import the binder alone decides.
+    fn source_query(
+        &self,
+        e: &Expr,
+        owner: &Type,
+        method: &str,
+        args: &[Expr],
+        explicit: &[Type],
+    ) -> bool {
+        if !matches!(e.qualifier, Some(Qualifier::Extension(_))) {
+            return false;
+        }
+        if !self.linq {
+            return true;
+        }
+        self.probe_budget > 0
+            && self.speculate(self.probe_budget / 2, |probe| {
+                let methods = self.catalog.overloads(owner, method, Some(self.owner));
+                probe
+                    .receiver_arguments(
+                        e,
+                        Some(owner),
+                        method,
+                        &mut args.to_vec(),
+                        methods,
+                        explicit,
+                    )
+                    .is_ok_and(|ty| ty.is_some())
+            })
+    }
+
+    fn receiver_arguments(
+        &mut self,
+        e: &Expr,
+        receiver: Option<&Type>,
+        method: &str,
+        args: &mut Vec<Expr>,
+        mut methods: Vec<Signature>,
+        explicit: &[Type],
+    ) -> Result<Option<Type>> {
+        let mut reduced = false;
+        if let (Some(Qualifier::Extension(groups)), Some(ty)) = (&e.qualifier, receiver) {
+            // Provide evidence for generic/lambda inference without
+            // lowering or capturing the receiver a second time. The
+            // semantic binder resolves the original invocation.
+            methods.retain(|m| m.instance);
+            for sig in &mut methods {
+                sig.params.insert(0, ty.clone());
+                sig.param_names.insert(0, String::new());
+                sig.has_default.insert(0, false);
+                sig.in_flags.insert(0, false);
+            }
+            let depth = methods.last().map_or(0, |m| m.depth + 1);
+            for (index, group) in groups.iter().enumerate() {
+                for class in group {
+                    for mut sig in self.catalog.overloads(
+                        &Type::Struct(class.clone()),
+                        method,
+                        Some(self.owner),
+                    ) {
+                        if sig.extension && sig.depth == 0 {
+                            sig.depth = depth + index;
+                            methods.push(sig);
+                        }
+                    }
+                }
+            }
+            args.insert(
+                0,
+                Expr {
+                    loc: e.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind: E::Default(Some(ty.clone())),
+                },
+            );
+            reduced = true;
+        }
+        let resolved = self.arguments(args, methods, explicit)?;
+        if reduced {
+            args.remove(0);
+        }
+        Ok(resolved)
+    }
+
     fn call(&mut self, e: &mut Expr) -> Result<Option<Type>> {
         let at = e.loc.clone();
         let (mut obj, mut id, explicit, mut args) = match std::mem::replace(&mut e.kind, E::Null) {
@@ -1106,6 +1193,7 @@ impl Context<'_> {
         if let Some(base) = obj.as_ref()
             && element(&owner).is_some()
             && super::linq::extension(&owner, &method)
+            && !self.source_query(e, &owner, &method, &args, &explicit)
         {
             ensure!(
                 self.linq,
@@ -1279,48 +1367,14 @@ impl Context<'_> {
                 Some(Type::Struct(stdlib::BYTE_MEMORY.into()))
             }
             _ => {
-                let mut reduced = false;
-                if let (Some(Qualifier::Extension(groups)), Some(ty)) = (&e.qualifier, &receiver) {
-                    // Provide evidence for generic/lambda inference without
-                    // lowering or capturing the receiver a second time. The
-                    // semantic binder resolves the original invocation.
-                    methods.retain(|m| m.instance);
-                    for sig in &mut methods {
-                        sig.params.insert(0, ty.clone());
-                        sig.param_names.insert(0, String::new());
-                        sig.has_default.insert(0, false);
-                        sig.in_flags.insert(0, false);
-                    }
-                    let depth = methods.last().map_or(0, |m| m.depth + 1);
-                    for (index, group) in groups.iter().enumerate() {
-                        for class in group {
-                            for mut sig in self.catalog.overloads(
-                                &Type::Struct(class.clone()),
-                                &method,
-                                Some(self.owner),
-                            ) {
-                                if sig.extension && sig.depth == 0 {
-                                    sig.depth = depth + index;
-                                    methods.push(sig);
-                                }
-                            }
-                        }
-                    }
-                    args.insert(
-                        0,
-                        Expr {
-                            loc: at.clone(),
-                            label: None,
-                            qualifier: None,
-                            kind: E::Default(Some(ty.clone())),
-                        },
-                    );
-                    reduced = true;
-                }
-                let resolved = self.arguments(&mut args, methods, &explicit)?;
-                if reduced {
-                    args.remove(0);
-                }
+                let resolved = self.receiver_arguments(
+                    e,
+                    receiver.as_ref(),
+                    &method,
+                    &mut args,
+                    methods,
+                    &explicit,
+                )?;
                 resolved.or_else(|| builtin_result(&owner, &method))
             }
         };

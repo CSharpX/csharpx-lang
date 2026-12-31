@@ -1402,3 +1402,24 @@ cargo test --test frontend_cache -- specialization_probes
    `tests/gpu/ascend_abi.c` 强制主机地址和设备别名不同，注入注册、地址查询、解绑和释放四种失败。
    若解绑失败，保留可重试的记录。若解绑成功而释放失败，重试时只调用释放。
    上游约束见 [CANN 主机内存接口](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-02_host_memory_management.md)。
+
+### 扩展方法与 LINQ 同名时的绑定
+
+`array_pattern` 还暴露了类型匹配之前的独立故障。原程序声明
+`static float First<T>(this T[] data)`，未导入 `System.Linq`。命名空间解析保留了
+`Qualifier::Extension`，`src/functional/expressions.rs::call` 却在用户重载决议前把
+`x.First()` 改成内建查询，报 CSXX2026。改动和移植顺序如下。
+
+1. 将原有的扩展方法参数推断抽成 `receiver_arguments`，把接收者作为仅携带类型的
+   `Default(Some(ty))` 放到第零项。移除占位参数后才交给语义绑定，接收者表达式只求值一次。
+2. 在 `source_query` 检查当前文件的导入。没有 LINQ 且存在可见的扩展候选时，直接按用户
+   声明绑定。两者同时存在时，在 `src/functional/arguments.rs::speculate` 中复制变量表、
+   使用私有闭包列表并减半嵌套探测预算。按声明层级和实参类型筛选用户重载，
+   `First(v => v > 1)` 没有适用的本地声明才继续内建查询。
+3. `select_context` 对带 lambda 的候选也要检查接收者转换，避免
+   `Select(this float[], Func<float,int>)` 抢占 `int[].Select(...)`。
+   显式的 `Enumerable.First(x)` 继续调用静态 LINQ 方法。
+4. 运行 `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix linq_`
+   以及 `cargo test --test objects --test functional --test linq_collections`。
+   `linq_extension` 和 `linq_shadow` 在 .NET 10 对照共 16 个结果。这组测试没有证明
+   两个导入命名空间中完全等价的候选都能给出与 Roslyn 相同的二义性诊断。

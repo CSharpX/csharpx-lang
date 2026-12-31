@@ -918,3 +918,19 @@ fn generic_array_patterns_do_not_relax_concrete_array_assignment() {
         ),
     ]);
 }
+
+#[test]
+fn user_extensions_and_inapplicable_linq_names_resolve_once() {
+    run_both(
+        include_str!("compatibility/match/linq_extension.csxx"),
+        "14\n42\n3\n1\n42\n2\n15\n5\n7\n15\n106\n4\n",
+    );
+}
+
+#[test]
+fn array_extension_named_first_does_not_require_linq() {
+    run_both(
+        include_str!("compatibility/match/linq_shadow.csxx"),
+        "4\n4\n0\n6\n",
+    );
+}

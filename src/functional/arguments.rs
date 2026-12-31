@@ -540,7 +540,13 @@ impl Catalog {
                 }
             }
         }
+        let no_defaults = !a.0.expanded
+            && !b.0.expanded
+            && a.0.params.len() == a.2.len()
+            && b.0.params.len() > b.2.len()
+            && (!identical || a.0.generics.len() == b.0.generics.len());
         better
+            || no_defaults
             || (identical && !a.0.expanded && b.0.expanded)
             || (identical
                 && !b.0.generics.is_empty()

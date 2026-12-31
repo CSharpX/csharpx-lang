@@ -15,6 +15,11 @@ CASES = {
         "unsafe { nint* outputs = stackalloc nint[3]; ulong* sizes = stackalloc ulong[3]; "
         "int value = 4; outputs[0] = (nint)(&value); sizes[0] = 4UL; }"
     ),
+    "optional_tie": (
+        "System.Console.WriteLine(X.Sum(0)); enum E : sbyte { A } "
+        "static class X { public static int Sum(E? type = null) => 1; "
+        "public static int Sum(long dim, bool keepdim = false) => 2; }"
+    ),
     "array_pattern": (
         "var x = new float[] { 4.0f }; System.Console.WriteLine(x.First()); "
         "static class E { public static float First<T>(this T[] data) { "

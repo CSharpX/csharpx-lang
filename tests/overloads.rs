@@ -234,6 +234,14 @@ fn reject(cases: &[(&str, &str)]) {
 fn ambiguous_or_inapplicable_overloads_report_at_the_call() {
     reject(&[
         (
+            "C.F(3); class C { public static void F(int a, int b=0) {} public static void F(int a, int b=0, bool c=false) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
+            "C.F(0); enum E { A } class C { public static void F(E? dtype) {} public static void F(long dim) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
             "C.F(1, 1); class C { public static void F(int x, long y) {} public static void F(long x, int y) {} }",
             "CSXX2008: ambiguous call",
         ),
@@ -296,4 +304,20 @@ fn duplicate_signatures_and_mismatched_interface_contracts_are_rejected() {
             "CSXX2018",
         ),
     ]);
+}
+
+#[test]
+fn a_full_argument_list_breaks_a_tie_after_conversion_quality() {
+    run_both(
+        include_str!("compatibility/match/optional_preference.csxx"),
+        "1\n3\n6\n8\n9\n12\n",
+    );
+}
+
+#[test]
+fn nullable_enum_and_tensor_dimension_overloads_follow_roslyn() {
+    run_both(
+        include_str!("compatibility/match/reduce_overload.csxx"),
+        "1\n2\n3\n1\n1\n",
+    );
 }

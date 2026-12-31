@@ -638,8 +638,12 @@ impl<'a> Checker<'a> {
             }
             better |= self.prefers(arg.scalar(), a, b);
         }
+        // Roslyn also breaks an otherwise undecided conversion tie for
+        // unrelated parameter types this way (e.g. 0 to E? versus long).
+        // This never overrides a better conversion in either direction.
+        let no_defaults = left.omitted_defaults == 0 && right.omitted_defaults != 0;
         if !equal {
-            return better;
+            return better || (!left.expanded && !right.expanded && no_defaults);
         }
         if in_tie_favor_left != in_tie_favor_right {
             return in_tie_favor_left;
@@ -684,10 +688,9 @@ impl<'a> Checker<'a> {
             // with more declared parameters (fewer elements to pack).
             return left.method.params.len() > right.method.params.len();
         }
-        if left.omitted_defaults != right.omitted_defaults {
-            return left.omitted_defaults < right.omitted_defaults;
-        }
-        false
+        // One candidate must consume every declared parameter. Two calls
+        // both requiring substitution remain tied, regardless of count.
+        no_defaults
     }
 
     pub(super) fn with_prefix(prefix: Option<Expr>, call: Expr) -> Expr {

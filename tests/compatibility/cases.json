@@ -1,5 +1,7 @@
 {
   "match": {
+    "reduce_overload": { "stdout": "1\n2\n3\n1\n1\n" },
+    "optional_preference": { "stdout": "1\n3\n6\n8\n9\n12\n" },
     "stack_pointer": { "unsafe": true, "stdout": "22\n8589934609\n8\n5148\n0.125\n2147483649\nTrue\n" },
     "linq_shadow": { "stdout": "4\n4\n0\n6\n" },
     "linq_extension": { "stdout": "14\n42\n3\n1\n42\n2\n15\n5\n7\n15\n106\n4\n" },

@@ -1,0 +1,14 @@
+using System;
+var t = new Matrix();
+Console.WriteLine(t.sum(0));
+Console.WriteLine(t.sum(1));
+Console.WriteLine(t.sum(0,1));
+Console.WriteLine(t.sum(type: Kind.Float));
+Console.WriteLine(t.sum());
+enum Kind : sbyte { Float, Double }
+class Matrix
+{
+    public int sum(Kind? type = null) => 1;
+    public int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
+    public int sum(long dim0, long dim1, bool keepdim = false, Kind? type = null) => 3;
+}

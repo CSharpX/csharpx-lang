@@ -1485,3 +1485,27 @@ cargo test --test frontend_cache -- specialization_probes
 - 下一步在 HIR 显式保存 `Global / Shared / Private`。为参数记录调用点的地址空间约束，
   合流时要求同类。诊断应指向来源和合流表达式，同时在对原子和异步复制做内联前校验合法空间。
   当前没有完整的跨过程混合地址空间诊断，也没有跨设备共用的局部内存占用报告。
+
+## P0 可空枚举和零轴的重载
+
+`sum(0)` 暴露了两层问题，修复必须分开交付。对照是
+`tests/compatibility/match/reduce_overload.csxx` 和 [C# 成员优先级规则](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12643-better-function-member)。
+
+```csharp
+enum Kind : sbyte { Byte, Float32 }
+int sum(Kind? type = null) => 1;
+int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
+```
+
+- 编译器基线在常量 `0` 同时可转到 `Kind?` 和 `long` 时会报 CSXX2008。
+  Roslyn 5.9 在上面这个具体调用返回 1，换成 `sum(0L)` 或 `sum(1)` 则返回 2。
+  `src/sema/overloads.rs::better` 先比较每个实参的转换质量。
+  没有一方更好且两个候选都使用普通形态时，优先不需要补默认值的一方。
+  如果双方都缺参数，不能按少补一个就获胜。`tests/overloads.rs` 检查这类 CSXX2008。
+  `src/functional/arguments.rs::better_context` 在 lambda 的上下文推断也做相同初筛。
+- 库侧必须显式补 `sum(int dim, ...)` 和 `torch.sum(Tensor,int dim,...)`，
+  使字面量 0 精确命中维度。保留 `long` 轴以及 `ScalarType? type`，允许
+  `sum(type: int64)`。避免把 torch 的特殊枚举类型名写进编译器。
+- 验收用 `cargo test --test overloads --test inference --test functional`。
+  用 `tools/verify_compat.py` 分别筛选 `optional_preference` 与 `reduce_overload`，
+  检查 11 个输出和两种优化级别。`tests/gpu/TorchAxes.csxx` 验证真实第零轴的输出秩。

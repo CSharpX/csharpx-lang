@@ -162,6 +162,18 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 continue;
             }
             if nested_owners.contains(&c.name) {
+                // Lexical access from a nested class also includes private
+                // members. Never expose these through a using-static import.
+                let lexical = static_members
+                    .outer_values
+                    .entry(c.name.clone())
+                    .or_default();
+                lexical.extend(c.fields.iter().map(|f| f.name.clone()));
+                lexical.extend(
+                    c.methods
+                        .iter()
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                );
                 for member in c.fields.iter().map(|f| f.name.as_str()).chain(
                     c.methods
                         .iter()
@@ -278,6 +290,78 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
             import.path = path;
         }
+    }
+    if !nested_owners.is_empty() {
+        // Build only a shadowing index here. The actual inheritance checks
+        // (including cycles and access) still belong to the semantic pass.
+        // Collect bases before resolving bodies so declaration order and
+        // partial files do not affect the result.
+        let mut bases = HashMap::<String, Vec<String>>::new();
+        let mut visible = HashMap::<String, HashSet<String>>::new();
+        for file in units.iter() {
+            let mut resolver = file_resolver(
+                &mut required,
+                &types,
+                &value_types,
+                &ref_structs,
+                &enums,
+                &namespaces,
+                &file.namespace,
+                &file.imports,
+                &static_members,
+                true,
+            );
+            for c in &file.classes {
+                resolver.enclosing = Some(&c.name);
+                resolver.parameters = &c.type_params;
+                let values = visible.entry(c.name.clone()).or_default();
+                values.extend(
+                    c.fields
+                        .iter()
+                        .filter(|f| f.access != ast::Access::Private)
+                        .map(|f| f.name.clone()),
+                );
+                values.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| m.access != ast::Access::Private)
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                );
+                for (loc, base) in &c.interfaces {
+                    if let Type::Struct(name) | Type::Generic(name, _) = base
+                        && let Some(parent) = resolver.lookup(loc, name)?
+                    {
+                        bases.entry(c.name.clone()).or_default().push(parent);
+                    }
+                }
+            }
+        }
+        for (class, direct) in &bases {
+            if !nested_owners.contains(class)
+                && !class
+                    .rsplit_once('.')
+                    .is_some_and(|(outer, _)| nested_owners.contains(outer))
+            {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut pending = direct.iter().collect::<Vec<_>>();
+            let names = partial_members.entry(class.clone()).or_default();
+            while let Some(base) = pending.pop() {
+                if !seen.insert(base) {
+                    continue;
+                }
+                if let Some(values) = visible.get(base) {
+                    names.extend(values.iter().cloned());
+                    if let Some(outer) = static_members.outer_values.get_mut(class) {
+                        outer.extend(values.iter().cloned());
+                    }
+                }
+                pending.extend(bases.get(base).into_iter().flatten());
+            }
+        }
+    }
+    for file in units.iter_mut() {
         resolve_file(
             file,
             &mut required,
@@ -502,6 +586,39 @@ fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn file_resolver<'a>(
+    required: &'a mut HashSet<String>,
+    types: &'a HashSet<String>,
+    value_types: &'a HashSet<String>,
+    ref_structs: &'a HashSet<String>,
+    enums: &'a HashMap<String, Type>,
+    namespaces: &'a HashSet<String>,
+    namespace: &'a str,
+    imports: &'a [Import],
+    static_members: &'a StaticMembers,
+    has_nested: bool,
+) -> Resolver<'a> {
+    Resolver {
+        required,
+        types,
+        value_types,
+        ref_structs,
+        enums,
+        namespaces,
+        namespace,
+        enclosing: None,
+        has_nested,
+        imports,
+        static_members,
+        parameters: &[],
+        method_params: &[],
+        struct_params: HashSet::new(),
+        values: vec![],
+        top_fn_context: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
@@ -552,24 +669,19 @@ fn resolve_file(
         .filter(|c| c.name == ast::TOP_LEVEL_CLASS)
         .flat_map(|c| c.methods.iter().map(|m| m.name.clone()))
         .collect();
-    let mut resolver = Resolver {
+    let mut resolver = file_resolver(
         required,
         types,
         value_types,
         ref_structs,
         enums,
         namespaces,
-        namespace: &file.namespace,
-        enclosing: None,
-        has_nested,
-        imports: &file.imports,
+        &file.namespace,
+        &file.imports,
         static_members,
-        parameters: &[],
-        method_params: &[],
-        struct_params: HashSet::new(),
-        values: vec![ValueScope::new(["args".to_owned()])],
-        top_fn_context: None,
-    };
+        has_nested,
+    );
+    resolver.values.push(ValueScope::new(["args".to_owned()]));
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
     let mut struct_fields_by_owner: HashMap<String, Vec<String>> = HashMap::new();
@@ -768,6 +880,7 @@ impl ValueScope {
 struct StaticMembers {
     methods: HashMap<String, HashSet<String>>,
     values: HashMap<String, HashSet<String>>,
+    outer_values: HashMap<String, HashSet<String>>,
 }
 
 struct Resolver<'a> {
@@ -856,6 +969,24 @@ impl Resolver<'_> {
     }
 
     fn static_value_owner(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
+        if let Some(class) = self.enclosing
+            && !self.is_type_param(name)
+            && !self.values.iter().any(|s| s.names.contains(name))
+        {
+            for outer in ancestors(class)
+                .skip(1)
+                .take_while(|s| *s != self.namespace)
+            {
+                if self
+                    .static_members
+                    .outer_values
+                    .get(outer)
+                    .is_some_and(|values| values.contains(name))
+                {
+                    return Ok(Some(outer.to_owned()));
+                }
+            }
+        }
         let Some(mut owners) = self.static_owners(name, &self.static_members.values) else {
             return Ok(None);
         };

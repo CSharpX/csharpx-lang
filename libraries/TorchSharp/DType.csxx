@@ -152,7 +152,7 @@ public static partial class torch
             steps = DenseStrides(dimensions);
             dense = true;
             origin = 0;
-            version.Kind = torch.Supported(kind);
+            version.Kind = Supported(kind);
             version.Length = count;
             if (kind == ScalarType.Float32) version.Full = new float[count];
             else if (kind == ScalarType.Float16) version.Halves = new Half[count];

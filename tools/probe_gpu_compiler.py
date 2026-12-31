@@ -45,6 +45,10 @@ CASES = {
         "public class Tensor { int n; public int this[params long[] i] { get => n; set => n = value; } }"
     ),
     "half": "public class Tensor { public System.Half[] Values; }",
+    "nested_outer": (
+        "static class Outer { private const int Flag = 4; private static int Add(int x) => x + Flag; "
+        "public class Inner { public int Read() => Add(Flag); } }"
+    ),
     "generic_cast": (
         "using System; class Reader { public T Get<T>(T x) => x; "
         "public float Value(Half x) => (float)this.Get<Half>(x); }"

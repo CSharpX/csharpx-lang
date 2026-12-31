@@ -124,12 +124,7 @@ pub(super) fn register(
 impl Checker<'_> {
     // Access applies to a generic declaration across all of its closed types.
     pub(super) fn same_declaration(&self, class: &str) -> bool {
-        let current = self.definition.class.split('<').next().unwrap();
-        let owner = class.split('<').next().unwrap();
-        current == owner
-            || current
-                .split_once("#lambda")
-                .is_some_and(|(context, _)| context == owner)
+        super::inside_declaration(&self.definition.class, class)
     }
 
     pub(super) fn accessible(

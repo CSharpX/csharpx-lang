@@ -169,12 +169,7 @@ pub(super) struct ConstEnv<'a, 'b> {
 
 impl ConstEnv<'_, '_> {
     fn same_declaration(&self, class: &str) -> bool {
-        let current = self.current_class.split('<').next().unwrap();
-        let owner = class.split('<').next().unwrap();
-        current == owner
-            || current
-                .split_once("#lambda")
-                .is_some_and(|(context, _)| context == owner)
+        super::inside_declaration(&self.current_class, class)
     }
 
     fn accessible(&self, access: Access, owner: &str, through: &str) -> bool {

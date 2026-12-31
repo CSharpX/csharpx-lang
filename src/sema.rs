@@ -41,6 +41,22 @@ mod tasks;
 mod test_runner;
 use overloads::Receiver;
 
+// Qualified type names cannot also be namespace names (see namespaces::resolve).
+// Private access is lexical and directional. An outer class cannot use the
+// private members of its children, nor can a sibling or a string-prefix match.
+fn inside_declaration(current: &str, owner: &str) -> bool {
+    let current = current.split('<').next().unwrap();
+    let current = current
+        .split_once("#lambda")
+        .map_or(current, |(context, _)| context);
+    let owner = owner.split('<').next().unwrap();
+    current == owner
+        || (!owner.is_empty()
+            && current
+                .strip_prefix(owner)
+                .is_some_and(|tail| tail.starts_with('.')))
+}
+
 impl Type {
     pub(crate) fn numeric(&self) -> bool {
         self.integral() || self.floating() || *self == Decimal
@@ -2641,7 +2657,8 @@ impl<'a> Checker<'a> {
         {
             return self.invoke(loc, self.this(loc)?, name, args, false, type_args);
         }
-        if let Some(ast::Qualifier::StaticImport(owners)) = qualifier
+        if explicit.is_none()
+            && (class.contains('.') || matches!(qualifier, Some(ast::Qualifier::StaticImport(_))))
             && !self.has_method(name)
             && !self.has_field(name)
             && !self
@@ -2649,7 +2666,27 @@ impl<'a> Checker<'a> {
                 .chain(class)
                 .any(|owner| self.expansion.methods(owner, name).next().is_some())
         {
-            return self.method_call(loc, ("", name), Receiver::Imported(owners), args, type_args);
+            // Search the nearest enclosing type after the current hierarchy
+            // and before imported groups. A nested type has no outer "this".
+            let mut scope = class.split('<').next().unwrap();
+            while let Some((outer, _)) = scope.rsplit_once('.') {
+                if self.contracts.chain(outer).any(|owner| {
+                    self.symbols.contains_key(&(owner, name))
+                        || self.expansion.methods(owner, name).next().is_some()
+                }) {
+                    return self.method_call(loc, (outer, name), Receiver::Static, args, type_args);
+                }
+                scope = outer;
+            }
+            if let Some(ast::Qualifier::StaticImport(owners)) = qualifier {
+                return self.method_call(
+                    loc,
+                    ("", name),
+                    Receiver::Imported(owners),
+                    args,
+                    type_args,
+                );
+            }
         }
         let mut key = explicit.unwrap_or((class, name));
         let table;

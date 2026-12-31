@@ -409,3 +409,85 @@ fn imported_fields_reject_ambiguous_hidden_and_readonly_members() {
         );
     }
 }
+
+#[test]
+fn nested_lookup_prefers_current_then_lexical_then_imported_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Nested.csxx");
+    fs::write(
+        &path,
+        r#"using System;
+using static Other;
+Console.WriteLine(Lib.Outer.Inner.Test());
+Console.WriteLine(Lib.Outer.Inner.Nested.Test());
+Console.WriteLine(Lib.Outer.Middle.Child.Test());
+Console.WriteLine(Lib.Outer.Inner.Local(5));
+Console.WriteLine(Lib.Outer.Shadow.Test());
+Console.WriteLine(Lib.Outer.Inner.ReadName());
+Console.WriteLine(new WithBase.Inner().Get());
+class WithBase {
+    public const int Same = 18;
+    public static int P() => 7;
+    public class Inner : DirectParent { public int Get() => P() + Same; }
+}
+class DirectParent : Ancestor {}
+class Ancestor { public const int Same = 10; public static int P() => 5; }
+static class Other {
+    public static int Apply(int i) => 1000;
+    public const int Offset = 700;
+}
+namespace Lib {
+    public static partial class Outer {
+        private static int Count;
+        private const int Offset = 3;
+        private static int Apply(int i) => i + Offset;
+        private static string Name => "CSXX";
+        private static T Id<T>(T x) => x;
+
+        public static class Middle {
+            private static int Apply(int i) => 200 + i;
+            private const int Offset = 2;
+            public static class Child {
+                public static int Test() => Apply(Offset);
+            }
+        }
+    }
+    public static partial class Outer {
+        public static class Inner {
+            public static int Test() { Count++; return Id<int>(Apply(Offset)) + Count; }
+            public static int Local(int Offset) => Apply(Offset);
+            public static string ReadName() => Name.Substring(0,4);
+            public static class Nested {
+                public static int Test() => Outer.Apply(Count + Outer.Offset);
+            }
+        }
+        public static class Shadow {
+            private static int Apply(int i) => 700 + i;
+            public static int Test() => Apply(Offset);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(&path).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"7\n7\n202\n8\n703\nCSXX\n15\n");
+
+    for body in [
+        "class Outer { private int Data; public class Inner { public int Read() => Data; } }",
+        "class Outer { private int F() => 1; public class Inner { public int Read() => F(); } }",
+        "class A { public class B { private const int X = 4; } public static int Read() => B.X; }",
+        "class A { public class B { private static int F() => 1; } public class C { public int Read() => B.F(); } }",
+        "class A { private static int F() => 1; } class AB { public class C { public int Read() => A.F(); } }",
+        "class A { private static int F() => 1; public class B {} } class AB { public static int Read() => A.F(); }",
+    ] {
+        fs::write(&path, body).unwrap();
+        let out = command().arg("check").arg(&path).output().unwrap();
+        assert!(!out.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("CSXX2"),
+            "{body} {out:?}"
+        );
+    }
+}

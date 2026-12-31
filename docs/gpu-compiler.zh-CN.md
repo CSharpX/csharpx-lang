@@ -296,6 +296,26 @@ FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和
 
 ## P1.3 静态常量导入
 
+### 嵌套类访问外层成员
+
+`torch.Tensor` 构造器中的 `Supported(kind)` 旧报错为 CSXX2008。只补全 `torch.Supported`
+仍会留下同名基类字段和私有访问规则的问题。实验分支的处理顺序如下。
+
+1. `src/namespaces.rs::resolve` 先收集所有 partial 声明，补全 import 路径。存在嵌套类型
+   时才建立外层字段和属性表 `StaticMembers.outer_values`。这里包括私有成员，和公开
+   `using static` 的候选集分开。构造基类成员遮蔽表时只记录非私有成员，遍历时用 seen
+   去环，继承合法性仍由语义阶段决定。
+2. `Resolver::static_value_owner` 保留局部变量、类型参数、当前类及继承成员的优先级。
+   外层从近到远查，止于当前命名空间。结果用原有的类型限定访问表示。这样读、写、
+   常量求值和 `Name.Substring(...)` 的接收者都复用已有逻辑。
+3. `src/sema.rs` 对无显式接收者的调用先查当前类与基类上的普通及泛型方法，再查最近
+   外层的成员组，最后查静态导入。对外层只传 `Receiver::Static`，禁止凭空捕获外层
+   `this`。`inside_declaration` 要求类型名相同或带完整点分隔的外层前缀。不能单靠
+   `starts_with`，否则 `AB.C` 会获得 `A` 的私有权限。普通检查和常量求值共用该判定。
+4. `cargo test --test using_static nested_lookup` 检查私有方法、常量、可变字段、泛型、
+   多层嵌套、同名导入、基类遮蔽及无权访问。曾经 `Outer.Same=18` 抢先绑定了基类
+   `Same=10`，导致 `P()+Same` 算出 23。与 Roslyn 对照的正确值是 15。
+
 实验分支已补 `StaticMembers` 和 `Resolver::static_value`。与方法共用最近作用域的
 `static_owners`，排除参数、类型形参、局部和当前对象内已有的成员。对同层导入的所有者
 去重，若仍有多个候选则列出所有者。把唯一的结果重写成 `Member(TypeName(owner), name)`，

@@ -45,11 +45,10 @@ impl RowPlan {
         );
         writeln!(out, "    pipe.InitBuffer(tmp, {});", self.scratch_bytes)?;
         out.push_str("    auto x = tmp.Get<float>();\n");
-        writeln!(
-            out,
-            "    auto scratch = x[{WIDTH}];\n    auto result = x[{}];",
-            self.scratch_bytes / 4 - 8
-        )?;
+        if self.operation != Kind::Prod {
+            writeln!(out, "    auto scratch = x[{WIDTH}];")?;
+        }
+        writeln!(out, "    auto result = x[{}];", self.scratch_bytes / 4 - 8)?;
         if self.normalize() {
             writeln!(
                 out,
@@ -68,7 +67,11 @@ impl RowPlan {
         if self.normalize() {
             out.push_str("        float peak = -3.402823466e38f;\n");
         }
-        out.push_str("        float sum = 0.0f;\n");
+        out.push_str(if self.operation == Kind::Prod {
+            "        float sum = 1.0f;\n"
+        } else {
+            "        float sum = 0.0f;\n"
+        });
         chunk(out)?;
         load(out)?;
         if self.normalize() {
@@ -88,13 +91,33 @@ impl RowPlan {
             vector_op(out, "Adds(shifted, x, -peak, valid)")?;
             vector_op(out, "Exp(exps, shifted, valid)")?;
             vector_op(out, "ReduceSum<float>(result, exps, scratch, valid)")?;
+        } else if self.operation == Kind::Prod {
+            // Each upper half starts on a 32-byte boundary. The destination
+            // exactly aliases src0, and never touches the upper half. No tail
+            // padding participates in the product.
+            writeln!(
+                out,
+                r#"            for (int step = {}; step >= 8; step >>= 1) {{
+                if (valid > step) {{
+                    const int active = valid - step < step ? valid - step : step;
+                    AscendC::Mul(x, x, x[step], active);
+                    {SYNC}
+                }}
+            }}
+            for (int j = 0; j < 8 && j < valid; ++j) sum *= x.GetValue(j);
+            {SYNC}
+        }}"#,
+                WIDTH / 2
+            )?;
         } else {
             vector_op(out, "ReduceSum<float>(result, x, scratch, valid)")?;
         }
-        writeln!(
-            out,
-            "            sum += result.GetValue(0);\n            {SYNC}\n        }}"
-        )?;
+        if self.operation != Kind::Prod {
+            writeln!(
+                out,
+                "            sum += result.GetValue(0);\n            {SYNC}\n        }}"
+            )?;
+        }
         if self.normalize() {
             if self.operation == Kind::LogSoftmax {
                 writeln!(

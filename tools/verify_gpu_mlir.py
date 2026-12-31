@@ -91,10 +91,14 @@ def verify_indices(library, mlir=True):
     fp = ctypes.POINTER(f32)
     ip = ctypes.POINTER(index)
     sizes = (1, 3, 31, 32, 33, 63, 65, 127, 129, 255, 256, 257, 1023, 1024, 1025, 2051, 151936)
-    for name in ("RowArgMax", "RowArgMin"):
+    for name in ("RowArgMax", "RowArgMin", "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex"):
         kernel = getattr(library, name)
-        kernel.argtypes = ([fp, fp, index, index, index, ip, ip, index, index, index]
-                           if mlir else [fp, ip]) + [ctypes.c_int32] * 2
+        pair = name.endswith("WithIndex")
+        indexed = name.startswith("RowArg") or pair
+        dest = ip if indexed else fp
+        kernel.argtypes = (([fp, fp, index, index, index, dest, dest, index, index, index]
+                            if mlir else [fp, dest]) + [ctypes.c_int32] * 2
+                           + (([fp, fp, index, index, index] if mlir else [fp]) if pair else []))
         kernel.restype = None
         for n in sizes:
             # Tie across warps, ties across chunks, all-infinite rows,
@@ -107,18 +111,31 @@ def verify_indices(library, mlir=True):
             unordered = skew.copy()
             unordered[n//2] = unordered[-1] = math.nan
             cases = [finite, skew, low, unordered, [-math.inf]*n, [math.inf]*n,
-                     [(-0.0 if j%2 else 0.0) for j in range(n)]]
+                     [(-0.0 if j%2 else 0.0) for j in range(n)],
+                     [(0.0 if j%2 else -0.0) for j in range(n)]]
             rows = len(cases)
             data = (f32 * (rows*n))(*(v for row in cases for v in row))
-            out = (index * (rows+3))(*([-3] * (rows+3)))
-            args = [data, data, 0, rows*n, 1, out, out, 0, rows, 1] if mlir else [data, out]
-            kernel(*args, rows, n)
-            extreme = max if name == "RowArgMax" else min
+            index_store = (index * (rows+6))(*([-3] * (rows+6)))
+            value_store = (f32 * (rows+6))(*([-777] * (rows+6)))
+            out = ctypes.cast(ctypes.byref(index_store, 3*ctypes.sizeof(index)), ip)
+            values = ctypes.cast(ctypes.byref(value_store, 3*ctypes.sizeof(f32)), fp)
+            y = out if indexed else values
+            args = [data, data, 0, rows*n, 1, y, y, 0, rows, 1] if mlir else [data, y]
+            extra = ([values, values, 0, rows, 1] if mlir else [values]) if pair else []
+            kernel(*args, rows, n, *extra)
+            extreme = max if "Max" in name else min
             for r, row in enumerate(cases):
                 expected = n//2 if r == 3 else extreme(range(n), key=row.__getitem__)
-                if out[r] != expected:
+                if indexed and out[r] != expected:
                     raise SystemExit(f"{name} n={n} row={r}: expected {expected}, got {out[r]}")
-            assert list(out)[rows:] == [-3]*3
+                if not indexed or pair:
+                    a, b = row[expected], values[r]
+                    if math.isnan(a) and math.isnan(b):
+                        continue
+                    if a != b or math.copysign(1, a) != math.copysign(1, b):
+                        raise SystemExit(f"{name} n={n} row={r}: expected value {a}, got {b}")
+            assert index_store[:3] == index_store[-3:] == [-3]*3
+            assert value_store[:3] == value_store[-3:] == [-777]*3
         print(f"{name} passed {len(sizes)} widths, ties, NaNs, infinities and guards.", flush=True)
 
 
@@ -128,7 +145,7 @@ def verify_rows(library, mlir=True):
     pointer = ctypes.POINTER(f32)
     memref = [pointer, pointer, index, index, index]
     sizes = (1, 7, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 2051)
-    for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
+    for name in ("RowSum", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax"):
         kernel = getattr(library, name)
         kernel.restype = None
         kernel.argtypes = (memref * 2 if mlir else [pointer, pointer]) + [ctypes.c_int32] * 2
@@ -141,6 +158,16 @@ def verify_rows(library, mlir=True):
                 base = (i - 4) * 500
                 row = [base + (j % 13) - 6 for j in range(width)]
                 row[-1 if i % 2 else 0] += 10
+                if name == "RowProd":
+                    # Exact powers of two keep the result finite regardless
+                    # of folding order. A few markers catch skipped tails.
+                    row = [(-1.0 if (i+j) % 5 else 1.0) for j in range(width)]
+                    row[(257*i) % width] *= 2.0
+                    row[-1] *= 0.5 if i % 2 else 4.0
+                    if i == 2:
+                        row[width//2] = 0.0
+                    if i == 7:
+                        row[-1] = math.nan
                 if "Softmax" in name and width > 1024:
                     if i == 1:
                         row[:1024] = [-math.inf] * 1024
@@ -159,6 +186,8 @@ def verify_rows(library, mlir=True):
                     expected.append(sum(row))
                 elif name == "RowMean":
                     expected.append(sum(row) / width)
+                elif name == "RowProd":
+                    expected.append(math.prod(row))
                 else:
                     peak = max(row)
                     weights = [math.exp(v - peak) for v in row]
@@ -181,7 +210,7 @@ def verify_rows(library, mlir=True):
                     raise SystemExit(f"{name}[{i}] width {width} expected {value}, got {y[i]}")
             if list(y[count:]) != guard:
                 raise SystemExit(f"{name} overwrote a guard at width {width}")
-    print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
+    print(f"Five row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
 def project_attention(source, batches, heads, length, width, broadcast=False):

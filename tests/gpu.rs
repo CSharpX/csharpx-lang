@@ -381,6 +381,14 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
         let arg = tiles.iter().find(|t| t["name"] == "RowArgMax").unwrap();
+        let pair = tiles.iter().find(|t| t["name"] == "RowMaxWithIndex").unwrap();
+        assert_eq!(pair["index_dtype"], "i64");
+        assert_eq!(pair["scratch_bytes"], 4160);
+        assert_eq!(pair["simt_shared_bytes"], 64);
+        assert!(ir.contains("row values too small"));
+        let prod = tiles.iter().find(|t| t["name"] == "RowProd").unwrap();
+        assert_eq!(prod["scratch_bytes"], 4128);
+        assert_eq!(prod["operation"], "prod");
         let rotary = tiles.iter().find(|t| t["name"] == "Rotary").unwrap();
         assert_eq!(rotary["layout"], "split_half");
         assert_eq!(rotary["scratch_bytes"], 28672);

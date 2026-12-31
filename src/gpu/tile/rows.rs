@@ -21,6 +21,11 @@ const _: () = assert!(LANES.is_power_of_two() && WARPS <= WARP);
 enum Kind {
     Sum,
     Mean,
+    Prod,
+    Max,
+    Min,
+    MaxWithIndex,
+    MinWithIndex,
     ArgMax,
     ArgMin,
     Softmax,
@@ -54,34 +59,43 @@ impl RowPlan {
         let operation = match op {
             "gpu_tile_row_sum" => Kind::Sum,
             "gpu_tile_row_mean" => Kind::Mean,
+            "gpu_tile_row_prod" => Kind::Prod,
+            "gpu_tile_row_max" => Kind::Max,
+            "gpu_tile_row_min" => Kind::Min,
+            "gpu_tile_row_max_index" => Kind::MaxWithIndex,
+            "gpu_tile_row_min_index" => Kind::MinWithIndex,
             "gpu_tile_row_argmax" => Kind::ArgMax,
             "gpu_tile_row_argmin" => Kind::ArgMin,
             "gpu_tile_row_softmax" => Kind::Softmax,
             "gpu_tile_row_log_softmax" => Kind::LogSoftmax,
             _ => return Ok(None),
         };
-        let indices = matches!(operation, Kind::ArgMax | Kind::ArgMin);
+        let pair = matches!(operation, Kind::MaxWithIndex | Kind::MinWithIndex);
+        let indices = pair || matches!(operation, Kind::ArgMax | Kind::ArgMin);
+        let extreme = indices || matches!(operation, Kind::Max | Kind::Min);
+        let count = if pair { 5 } else { 4 };
+        let extra = if pair { ", float* values" } else { "" };
         let dest = if indices { "long" } else { "float" };
         ensure!(
-            f.param_count == 4
-                && args.len() == 4
+            f.param_count == count
+                && args.len() == count
                 && args
                     .iter()
                     .enumerate()
                     .all(|(i, arg)| matches!(arg.kind, E::Load(j) if i == j)),
-            "expected (float* input, {dest}* output, int rows, int columns) in declaration order"
+            "expected (float* input, {dest}* output, int rows, int columns{extra}) in declaration order"
         );
         // Reserve aligned regions for input, reduction workspace and result.
         // Normalization also needs shifted and exponentiated values.
         let normalize = matches!(operation, Kind::Softmax | Kind::LogSoftmax);
         let slots = if normalize {
             4
-        } else if indices {
+        } else if extreme || operation == Kind::Prod {
             1
         } else {
             2
         };
-        let scratch_bytes = (slots * WIDTH + 8) * 4;
+        let scratch_bytes = (slots * WIDTH + if pair { 16 } else { 8 }) * 4;
         ensure!(
             scratch_bytes <= super::BUDGET,
             "row scratch budget exceeded"
@@ -94,6 +108,11 @@ impl RowPlan {
             passes: match operation {
                 Kind::Sum => &["row_sum"],
                 Kind::Mean => &["row_sum", "scale_by_width"],
+                Kind::Prod => &["row_prod"],
+                Kind::Max => &["row_max", "first_nan_or_first_tie"],
+                Kind::Min => &["row_min", "first_nan_or_first_tie"],
+                Kind::MaxWithIndex => &["row_max_value_index", "first_nan_or_first_tie"],
+                Kind::MinWithIndex => &["row_min_value_index", "first_nan_or_first_tie"],
                 Kind::ArgMax => &["row_max_index", "first_nan_or_first_tie"],
                 Kind::ArgMin => &["row_min_index", "first_nan_or_first_tie"],
                 Kind::Softmax => &["row_max", "shift_exp_sum", "shift_exp_div"],
@@ -106,7 +125,7 @@ impl RowPlan {
             simt_lane_choices: LAUNCH_WIDTHS,
             simt_warp_width: WARP,
             simt_block_barriers_per_reduction: [0, 2],
-            simt_shared_bytes: WARPS * if indices { 8 } else { 4 },
+            simt_shared_bytes: WARPS * if extreme { 8 } else { 4 },
             line,
         }))
     }
@@ -115,20 +134,38 @@ impl RowPlan {
         matches!(self.operation, Kind::Softmax | Kind::LogSoftmax)
     }
 
+    fn extreme(&self) -> bool {
+        self.index_dtype.is_some() || matches!(self.operation, Kind::Max | Kind::Min)
+    }
+
+    fn pair(&self) -> bool {
+        matches!(self.operation, Kind::MaxWithIndex | Kind::MinWithIndex)
+    }
+
+    fn maximum(&self) -> bool {
+        matches!(
+            self.operation,
+            Kind::Max | Kind::MaxWithIndex | Kind::ArgMax
+        )
+    }
+
     pub(super) fn emit(&self, out: &mut String, backend: Backend) -> Result<()> {
         let name = &self.name;
-        let params = if self.index_dtype.is_some() {
+        let extra = if self.pair() { ", v4" } else { "" };
+        let params = if self.pair() {
+            "float* v0, int64_t* v1, int32_t v2, int32_t v3, float* v4"
+        } else if self.index_dtype.is_some() {
             "float* v0, int64_t* v1, int32_t v2, int32_t v3"
         } else {
             "float* v0, float* v1, int32_t v2, int32_t v3"
         };
         match backend {
-            Backend::AscendA2 if self.index_dtype.is_some() => self.index_vector(out)?,
+            Backend::AscendA2 if self.extreme() => self.index_vector(out)?,
             Backend::AscendA2 => self.vector(out)?,
             Backend::Cpu => {}
             _ => {
                 writeln!(out, "\n__global__ void gpu_{name}({params}) {{")?;
-                if self.index_dtype.is_some() {
+                if self.extreme() {
                     self.index_simt(out, backend)?;
                 } else {
                     self.simt(out, backend)?;
@@ -141,13 +178,16 @@ impl RowPlan {
             "\nextern \"C\" int gpu_launch_{name}({params}, void* stream) {{"
         )?;
         out.push_str("    if (v2 < 0 || v3 < 0) return 1;\n    if (!v2) return 0;\n    if (!v3 || v2 > 2147483647 / v3 || !v0 || !v1 || static_cast<void*>(v0) == v1) return 1;\n");
+        if self.pair() {
+            out.push_str("    if (!v4 || v4 == v0 || static_cast<void*>(v4) == v1) return 1;\n");
+        }
         match backend {
-            Backend::Cpu if self.index_dtype.is_some() => self.index_cpu(out)?,
+            Backend::Cpu if self.extreme() => self.index_cpu(out)?,
             Backend::Cpu => self.cpu(out),
             Backend::AscendA2 => {
                 writeln!(
                     out,
-                    "    gpu_{name}<<<v2 > 8 ? 8 : v2, 0, stream>>>(v0, v1, v2, v3);"
+                    "    gpu_{name}<<<v2 > 8 ? 8 : v2, 0, stream>>>(v0, v1, v2, v3{extra});"
                 )?;
                 writeln!(out, "    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);")?;
             }
@@ -166,7 +206,7 @@ impl RowPlan {
                 }
                 writeln!(
                     out,
-                    "    const int lanes = {width};\n    gpu_{name}<<<dim3(v2 > 65535 ? 65535 : v2), dim3(lanes), 0, {stream}>>>(v0, v1, v2, v3);\n    return {status};"
+                    "    const int lanes = {width};\n    gpu_{name}<<<dim3(v2 > 65535 ? 65535 : v2), dim3(lanes), 0, {stream}>>>(v0, v1, v2, v3{extra});\n    return {status};"
                 )?;
             }
         }
@@ -178,6 +218,8 @@ impl RowPlan {
         out.push_str("    (void)stream;\n    for (int64_t row = 0; row < v2; ++row) {\n        const int64_t base = row * v3;\n");
         if self.normalize() {
             out.push_str("        float peak = v0[base];\n        for (int j = 1; j < v3; ++j) peak = fmaxf(peak, v0[base+j]);\n        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) sum += expf(v0[base+j] - peak);\n");
+        } else if self.operation == Kind::Prod {
+            out.push_str("        float sum = 1.0f;\n        for (int j = 0; j < v3; ++j) sum *= v0[base+j];\n");
         } else {
             out.push_str("        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) sum += v0[base+j];\n");
         }
@@ -188,8 +230,8 @@ impl RowPlan {
     fn store(&self, out: &mut String, iteration: &str, simt: bool) {
         let guard = if simt { "if (lane == 0) " } else { "" };
         match self.operation {
-            Kind::ArgMax | Kind::ArgMin => unreachable!("indices handled separately"),
-            Kind::Sum => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
+            Kind::Max | Kind::Min | Kind::MaxWithIndex | Kind::MinWithIndex | Kind::ArgMax | Kind::ArgMin => unreachable!("extrema handled separately"),
+            Kind::Sum | Kind::Prod => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
             Kind::Mean => out.push_str(&format!("        {guard}v1[row] = sum / float(v3);\n")),
             Kind::Softmax => out.push_str(&format!("        for ({iteration}) v1[base+j] = expf(v0[base+j] - peak) / sum;\n")),
             Kind::LogSoftmax => out.push_str(&format!("        const float logSum = logf(sum);\n        for ({iteration}) v1[base+j] = (v0[base+j] - peak) - logSum;\n")),
@@ -227,13 +269,18 @@ impl RowPlan {
                 out.push_str("                held = partial;\n");
             }
             out.push_str("            }\n        } else {\n            partial *= expf(localPeak - peak);\n        }\n");
+        } else if self.operation == Kind::Prod {
+            writeln!(
+                out,
+                "        float partial = 1.0f;\n        for ({iteration}) partial *= v0[base+j];"
+            )?;
         } else {
             writeln!(
                 out,
                 "        float partial = 0.0f;\n        for ({iteration}) partial += v0[base+j];"
             )?;
         }
-        Self::reduce(out, backend, false)?;
+        Self::fold(out, backend, false, self.operation == Kind::Prod)?;
         out.push_str("        const float sum = partial;\n");
         if self.normalize() {
             let cached = if self.operation == Kind::Softmax {
@@ -258,6 +305,10 @@ impl RowPlan {
     // warp publishes one value; each subgroup of 'warps' lanes folds the same
     // list. A second barrier protects all readers before work[] is reused.
     pub(super) fn reduce(out: &mut String, backend: Backend, maximum: bool) -> Result<()> {
+        Self::fold(out, backend, maximum, false)
+    }
+
+    fn fold(out: &mut String, backend: Backend, maximum: bool, product: bool) -> Result<()> {
         let v = if maximum { "hi" } else { "partial" };
         let (sync, exchange) = if backend == Backend::Nvidia {
             (
@@ -272,6 +323,8 @@ impl RowPlan {
         };
         let update = if maximum {
             format!("fmaxf({v}, {exchange})")
+        } else if product {
+            format!("{v} * {exchange}")
         } else {
             format!("{v} + {exchange}")
         };

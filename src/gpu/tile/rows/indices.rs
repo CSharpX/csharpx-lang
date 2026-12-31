@@ -1,16 +1,12 @@
 //! Stable arg reduction. The comparison orders valid elements before idle
 //! lanes, NaNs before numbers and the lower logical index before any tie.
-use super::{Backend, Kind, RowPlan, WARP, WARPS, WIDTH};
+use super::{Backend, RowPlan, WARP, WARPS, WIDTH};
 use anyhow::Result;
 use std::fmt::Write;
 
 impl RowPlan {
     fn update(&self) -> String {
-        let cmp = if self.operation == Kind::ArgMax {
-            ">"
-        } else {
-            "<"
-        };
+        let cmp = if self.maximum() { ">" } else { "<" };
         // The -1 sentinel keeps an all-infinite row distinct from an empty
         // lane. Never perform the two shuffles in a short-circuit condition.
         format!(
@@ -18,8 +14,19 @@ impl RowPlan {
         )
     }
 
+    fn write_result(&self) -> &'static str {
+        if self.pair() {
+            "v1[row] = index; v4[row] = best;"
+        } else if self.index_dtype.is_some() {
+            "v1[row] = index;"
+        } else {
+            "v1[row] = best;"
+        }
+    }
+
     pub(super) fn index_cpu(&self, out: &mut String) -> Result<()> {
         let update = self.update();
+        let result = self.write_result();
         writeln!(
             out,
             r#"    (void)stream;
@@ -30,7 +37,7 @@ impl RowPlan {
             const float value = v0[row * v3 + at];
             {update}
         }}
-        v1[row] = index;
+        {result}
     }}
     return 0;"#
         )?;
@@ -53,6 +60,7 @@ impl RowPlan {
         let peer_value = shuffle("best");
         let peer_index = shuffle("index");
         let update = self.update();
+        let result = self.write_result();
         let half = WARP / 2;
         writeln!(
             out,
@@ -89,7 +97,7 @@ impl RowPlan {
                 {update}
             }}
         }}
-        if (lane == 0) v1[row] = index;
+        if (lane == 0) {{ {result} }}
     }}"#
         )?;
         Ok(())
@@ -99,23 +107,47 @@ impl RowPlan {
         let name = &self.name;
         let bytes = WIDTH * 4;
         let update = self.update();
+        let (ty, size, value) = if self.index_dtype.is_some() {
+            ("int64_t", 8, "int64_t(index)")
+        } else {
+            ("float", 4, "best")
+        };
+        let (extra, storage, write) = if self.pair() {
+            (
+                ", __gm__ float* v4",
+                r#"    AscendC::TBuf<AscendC::TPosition::VECCALC> winners;
+    pipe.InitBuffer(winners, 32);
+    auto yv = winners.Get<float>();
+    AscendC::GlobalTensor<float> values;
+    values.SetGlobalBuffer(v4, v2);
+"#,
+                r#"        yv.SetValue(0, best);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        const AscendC::DataCopyExtParams scalar{1, 4, 0, 0, 0};
+        AscendC::DataCopyPad(values[row], yv, scalar);
+        AscendC::PipeBarrier<PIPE_ALL>();
+"#,
+            )
+        } else {
+            ("", "", "")
+        };
         // A2/A3: transfer exact chunks to UB. Scalar comparison in UB keeps
         // ordering for NaNs and signed zero independent of ReduceMax modes.
         writeln!(
             out,
             r#"
-__global__ __vector__ void gpu_{name}(__gm__ float* v0, __gm__ int64_t* v1, int32_t v2, int32_t v3) {{
+__global__ __vector__ void gpu_{name}(__gm__ float* v0, __gm__ {ty}* v1, int32_t v2, int32_t v3{extra}) {{
     AscendC::TPipe pipe;
     AscendC::TBuf<AscendC::TPosition::VECCALC> tmp, result;
     pipe.InitBuffer(tmp, {bytes});
     pipe.InitBuffer(result, 32);
     auto x = tmp.Get<float>();
-    auto y = result.Get<int64_t>();
+    auto y = result.Get<{ty}>();
     AscendC::GlobalTensor<float> input;
-    AscendC::GlobalTensor<int64_t> output;
+    AscendC::GlobalTensor<{ty}> output;
     input.SetGlobalBuffer(v0, v2 * v3);
     output.SetGlobalBuffer(v1, v2);
-    for (int64_t row = AscendC::GetBlockIdx(); row < v2; row += AscendC::GetBlockNum()) {{
+{storage}    for (int64_t row = AscendC::GetBlockIdx(); row < v2; row += AscendC::GetBlockNum()) {{
         float best = 0.0f;
         int index = -1;
         for (int64_t pos = 0; pos < v3; pos += {WIDTH}) {{
@@ -130,12 +162,12 @@ __global__ __vector__ void gpu_{name}(__gm__ float* v0, __gm__ int64_t* v1, int3
             }}
             AscendC::PipeBarrier<PIPE_ALL>();
         }}
-        y.SetValue(0, int64_t(index));
+        y.SetValue(0, {value});
         AscendC::PipeBarrier<PIPE_ALL>();
-        const AscendC::DataCopyExtParams dst{{1, 8, 0, 0, 0}};
+        const AscendC::DataCopyExtParams dst{{1, {size}, 0, 0, 0}};
         AscendC::DataCopyPad(output[row], y, dst);
         AscendC::PipeBarrier<PIPE_ALL>();
-    }}
+{write}    }}
 }}"#
         )?;
         Ok(())

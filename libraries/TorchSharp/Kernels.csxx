@@ -261,6 +261,21 @@ static unsafe class Kernels
     public static void RowArgMin(float* x, long* y, int rows, int columns)
         => TileRowArgMin(x, y, rows, columns);
 
+    public static void RowProd(float* x, float* y, int rows, int columns)
+        => TileRowProd(x, y, rows, columns);
+
+    public static void RowMax(float* x, float* y, int rows, int columns)
+        => TileRowMax(x, y, rows, columns);
+
+    public static void RowMin(float* x, float* y, int rows, int columns)
+        => TileRowMin(x, y, rows, columns);
+
+    public static void RowMaxWithIndex(float* x, long* indices, int rows, int columns, float* values)
+        => TileRowMaxWithIndex(x, indices, rows, columns, values);
+
+    public static void RowMinWithIndex(float* x, long* indices, int rows, int columns, float* values)
+        => TileRowMinWithIndex(x, indices, rows, columns, values);
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

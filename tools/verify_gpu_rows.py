@@ -179,7 +179,8 @@ def model(compiler, clang, temp, backend):
         parts.append(norm_model(text, vector, name, buffers))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
-    for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin"):
+    for name in ("RowSum", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
+                 "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
         end = text.index("\n}\n", start) + 3
@@ -187,13 +188,16 @@ def model(compiler, clang, temp, backend):
         if not vector:
             body = body.replace("float* v0,", "CheckedRow v0,", 1)
         parts.append(body)
-        result_type = "int64_t" if name.startswith("RowArg") else "float"
-        parts.append(f'extern "C" void {name}(float* x, {result_type}* y, int rows, int cols) {{')
+        pair = name.endswith("WithIndex")
+        result_type = "int64_t" if name.startswith("RowArg") or pair else "float"
+        extra = ", float* values" if pair else ""
+        tail = ", values" if pair else ""
+        parts.append(f'extern "C" void {name}(float* x, {result_type}* y, int rows, int cols{extra}) {{')
         if vector:
             parts.append("  AscendC::read_bytes = 0;")
             parts.append("  AscendC::blocks = rows < 8 ? rows : 8;")
             parts.append("  for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)")
-            parts.append(f"    gpu_{name}(x, y, rows, cols);")
+            parts.append(f"    gpu_{name}(x, y, rows, cols{tail});")
             scans = "(cols <= 1024 ? 1 : 2)" if "Softmax" in name else "1"
             parts.append(f"  assert(AscendC::read_bytes == uint64_t(rows) * cols * 4 * {scans});")
         else:
@@ -206,7 +210,7 @@ def model(compiler, clang, temp, backend):
             parts.append("  assert(lanes == 32 || cols > lanes / 2);")
             parts.append("  std::atomic<int64_t> reads{0}; CheckedRow data{x, int64_t(rows) * cols, &reads};")
             parts.append("  int status = gpu_launch(dim3(1), dim3(lanes), true, [=] {")
-            parts.append(f"    gpu_{name}(data, y, rows, cols);")
+            parts.append(f"    gpu_{name}(data, y, rows, cols{tail});")
             parts.append("  }); assert(status == 0);")
             scans = "(cols <= lanes ? 1 : 2)" if "Softmax" in name else "1"
             parts.append(f"  assert(reads.load() == int64_t(rows) * cols * {scans});")

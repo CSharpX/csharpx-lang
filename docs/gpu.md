@@ -996,9 +996,9 @@ explicit lengths. Its caller must respect the same disjoint output contract.
 
 ## Row reductions and normalization
 
-Each row entry contains one of `TileRowSum`, `TileRowMean`, `TileRowArgMax`,
-`TileRowArgMin`, `TileSoftmax` or `TileLogSoftmax`. Pass the four parameters
-in declaration order.
+Single-output row entries use `TileRowSum`, `TileRowMean`, `TileRowProd`,
+`TileRowMax`, `TileRowMin`, `TileRowArgMax`, `TileRowArgMin`, `TileSoftmax`
+or `TileLogSoftmax`. Pass the four parameters in declaration order.
 
 ```csharp
 public static void RowSoftmax(float* x, float* y, int rows, int columns)
@@ -1008,13 +1008,19 @@ public static void RowSoftmax(float* x, float* y, int rows, int columns)
 ```
 
 Call `Kernels.RowSoftmax(x, y, rows, columns)` with an optional stream.
-Inputs are contiguous row-major float32. Sum and mean write one float per row.
+Inputs are contiguous row-major float32. Sum, mean, product and value-only
+extrema write one float per row. For both outputs, pass a fifth device buffer
+to `TileRowMaxWithIndex(x, indices, rows, columns, values)` or
+`TileRowMinWithIndex`. The buffers must be disjoint. The row is scanned once.
 The two index reductions accept `long*` as the second argument and write
 one Int64 per row. They choose the first NaN or the first matching extremum,
 including ties across warps and chunks. See [greedy selection](../tests/gpu/TorchExtrema.csxx).
 CUDA and 950 exchange a value and an index per warp, using at most 64 bytes
 of shared memory. A2/A3 compare in UB after an exact-length transfer, with
-4,128 bytes of scratch. Each input is read once. An unmasked call to
+4,128 bytes of scratch for one output and 4,160 for two. On A2/A3 the
+product path folds valid pairs in UB at multiples of eight floats and
+multiplies the last eight or fewer elements without touching tail padding.
+Each reduction reads its input once. An unmasked call to
 `logits.argmax(-1,true)` on resident FP32 logits only needs to return eight
 bytes per row to the host when the selected index is read.
 Normalizations write one float per input element. Input and output must be

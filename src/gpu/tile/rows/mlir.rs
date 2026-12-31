@@ -37,6 +37,9 @@ impl RowPlan {
         } else {
             "    %dst_ok = arith.cmpi ule, %rows, %ny : index\n"
         });
+        if self.pair() {
+            out.push_str("    %nv = memref.dim %arg4, %lo : memref<?xf32>\n    %values_ok = arith.cmpi ule, %rows, %nv : index\n    cf.assert %values_ok, \"row values too small\"\n");
+        }
         out.push_str(
             r#"    cf.assert %dst_ok, "row output too small"
     scf.for %r = %lo to %rows step %step {
@@ -44,14 +47,10 @@ impl RowPlan {
       %end = arith.addi %base, %cols : index
 "#,
         );
-        if self.index_dtype.is_some() {
+        if self.extreme() {
             // Walk in increasing column order. A strict comparison preserves
             // ties and an existing NaN is never superseded.
-            let cmp = if self.operation == Kind::ArgMax {
-                "ogt"
-            } else {
-                "olt"
-            };
+            let cmp = if self.maximum() { "ogt" } else { "olt" };
             out.push_str(&format!(r#"      %first = memref.load %arg0[%base] : memref<?xf32>
       %after = arith.addi %base, %step : index
       %picked:2 = scf.for %j = %after to %end step %step iter_args(%best = %first, %at = %base) -> (f32, index) {{
@@ -65,11 +64,35 @@ impl RowPlan {
         %next_at = arith.select %use, %j, %at : index
         scf.yield %next, %next_at : f32, index
       }}
-      %column = arith.subi %picked#1, %base : index
+"#));
+            if self.index_dtype.is_some() {
+                out.push_str(
+                    r#"      %column = arith.subi %picked#1, %base : index
       %result = arith.index_castui %column : index to i64
       memref.store %result, %arg1[%r] : memref<?xi64>
-    }}
-"#));
+"#,
+                );
+            }
+            if self.pair() {
+                out.push_str("      memref.store %picked#0, %arg4[%r] : memref<?xf32>\n");
+            } else if self.index_dtype.is_none() {
+                out.push_str("      memref.store %picked#0, %arg1[%r] : memref<?xf32>\n");
+            }
+            out.push_str("    }\n");
+            return;
+        }
+        if self.operation == Kind::Prod {
+            out.push_str(
+                r#"      %one_f = arith.constant 1.0 : f32
+      %product = scf.for %j = %base to %end step %step iter_args(%p = %one_f) -> (f32) {
+        %x = memref.load %arg0[%j] : memref<?xf32>
+        %next = arith.mulf %p, %x : f32
+        scf.yield %next : f32
+      }
+      memref.store %product, %arg1[%r] : memref<?xf32>
+    }
+"#,
+            );
             return;
         }
         if self.normalize() {

@@ -395,6 +395,11 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
   allocated until scope exit. Close in reverse order on the same physical
   thread and avoid spanning `await`. Tasks with independent heaps use
   separate managed scopes even if they run on the same worker.
+- Growing a scratch slot with queued work preserves the original address
+  until the stream's next normal synchronization. `DeviceScratchBytes`
+  includes retired buffers until that fence. On allocation pressure,
+  reclaim after a wait and retry at the exact requested size. A host
+  overwrite of an existing active buffer still waits for pending reads.
 
 ### Splitting and joining views
 
@@ -800,6 +805,37 @@ borrows these device inputs without packing. Incompatible batch or channel
 strides cause a gather for the affected input only. `gpu plan` lists these
 arguments under `view_args`. The [executable MLIR](../src/gpu/tile/attention/mlir.rs)
 also checks each declared capacity against its memref.
+
+### Sampling and speculative verification
+
+[TorchSampling](../examples/TorchSampling/Program.csxx) runs the shapes of
+[tile-rs samples 31–33](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+These three operations extend `torch.nn.functional`.
+
+- `sample_top_p(logits, temperature:0.7, top_p:0.9, generator:g)` returns one
+  Int64 token per row with a final dimension of one. The prefix includes the
+  first probability reaching the cutoff. Ties favor lower token IDs.
+  A second overload accepts Float32 uniforms in `[0,1)` of shape `[...]`
+  or `[...,1]`. Supply valid draws and a row with at least one finite logit,
+  no NaNs, and optionally masked values of negative infinity. There is no
+  synchronizing input scan. Use the explicit draws for deterministic replay.
+  One dispatch covers up to 256 columns and 65535 rows. Larger vocabularies
+  reuse the two Int32 merge buffers, one as an FP32 CDF. Threshold decisions
+  can vary across evaluation orders within floating-point roundoff.
+- `speculative_decode(draft_tokens, target_logits, threshold:0.5)` accepts a
+  valid Int64 token if its probability reaches the threshold. A rejected ID
+  maps to the target argmax. `draft_verify` also returns FP32 probabilities
+  and a Boolean acceptance mask. These decisions are independent per row.
+  The caller owns the prefix policy, KV truncation and residual sampling.
+- `mtp_draft_head(hidden, projection)` maps `[rows,D]` and `[heads,D,V]` to
+  `[heads,rows,V]` with a broadcast matrix product. Gradients from every
+  head accumulate into the shared input. Both selection operators are
+  inference-only. Training uses the unselected logits.
+
+Run `tools/verify_torchsharp.py` with `--group decoding_samples` for the
+numerical comparison. `tools/verify_gpu_collectives.py` exercises both
+generated SIMT bodies with the CPU collective runtime. The A2/A3 lane
+model in `cargo test --test gpu aiv_ranking` includes 151936 columns.
 
 ## Write a kernel
 

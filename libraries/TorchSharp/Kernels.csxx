@@ -782,6 +782,263 @@ static unsafe class Kernels
 #endif
     }
 
+    // tile-rs #31. A group owns one distribution. For up to 256
+    // categories, keep the stable ordering and the CDF off global memory.
+    // Every lane executes the same shuffles, even for a partial last row.
+    public static void SampleTopP(float* logits, float* draws, long* tokens,
+                                  int width, float temperature, float p, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+        float* values = stackalloc float[8];
+        int* ids = stackalloc int[8];
+#else
+        if (lane != 0) return;
+        int step = 1;
+        float* values = stackalloc float[256];
+        int* ids = stackalloc int[256];
+#endif
+        int padded = step;
+        while (padded < width) padded *= 2;
+        int slots = padded / step;
+        for (int j = 0; j < slots; j++)
+        {
+            int col = j * step + lane;
+            values[j] = col < width ? logits[start + col] : 0.0f;
+            ids[j] = col < width ? col : -1;
+        }
+        // Bitonic merge. Compare within one lane for large strides and
+        // exchange across lanes for the five low bits of a SIMT row.
+        for (int span = 2; span <= padded; span *= 2)
+        {
+            for (int gap = span / 2; gap > 0; gap /= 2)
+            {
+                for (int j = 0; j < slots; j++)
+                {
+                    int at = j * step + lane;
+                    bool descending = (at & span) == 0;
+                    int other = j ^ (gap / step);
+                    float v = values[j];
+                    int id = ids[j];
+#if CSXX_SIMT
+                    if (gap < step)
+                    {
+                        float peer = __shfl_xor_sync(0xffffffffu, v, gap);
+                        int peerId = __shfl_xor_sync(0xffffffffu, id, gap);
+                        bool first = descending == ((at & gap) == 0);
+                        if (first ? Earlier(peer, peerId, v, id, true) : Earlier(v, id, peer, peerId, true))
+                        {
+                            values[j] = peer;
+                            ids[j] = peerId;
+                        }
+                        continue;
+                    }
+#endif
+                    if (other <= j) continue;
+                    float x = values[other];
+                    int ix = ids[other];
+                    if (descending ? Earlier(x, ix, v, id, true) : Earlier(v, id, x, ix, true))
+                    {
+                        values[j] = x;
+                        ids[j] = ix;
+                        values[other] = v;
+                        ids[other] = id;
+                    }
+                }
+            }
+        }
+        float peak = values[0];
+#if CSXX_SIMT
+        peak = __shfl_sync(0xffffffffu, peak, 0);
+#endif
+        float total = 0.0f;
+        for (int j = 0; j < slots; j++)
+        {
+            float x = values[j];
+            float v = ids[j] < 0 ? 0.0f : (x == peak ? 1.0f : expf((x - peak) / temperature));
+#if CSXX_SIMT
+            for (int gap = 1; gap < step; gap *= 2)
+            {
+                float previous = __shfl_up_sync(0xffffffffu, v, gap);
+                if (lane >= gap) v += previous;
+            }
+#endif
+            values[j] = total + v;
+#if CSXX_SIMT
+            total = __shfl_sync(0xffffffffu, values[j], 31);
+#else
+            total = values[j];
+#endif
+        }
+        float boundary = p * total;
+        float kept = total;
+        for (int j = 0; j < slots; j++)
+            if (ids[j] >= 0 && values[j] >= boundary && values[j] < kept) kept = values[j];
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            float candidate = __shfl_xor_sync(0xffffffffu, kept, gap);
+            if (candidate < kept) kept = candidate;
+        }
+#endif
+        float draw = draws[row] * kept;
+        int winner = padded;
+        int token = ids[0];
+        for (int j = 0; j < slots; j++)
+        {
+            if (ids[j] >= 0 && (values[j] > draw || values[j] >= kept))
+            {
+                winner = j * step + lane;
+                token = ids[j];
+                break;
+            }
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            int pos = __shfl_xor_sync(0xffffffffu, winner, gap);
+            int other = __shfl_xor_sync(0xffffffffu, token, gap);
+            if (pos < winner) { winner = pos; token = other; }
+        }
+#endif
+        if (lane == 0) tokens[row] = token;
+    }
+
+    // Large vocabularies reuse RankMerge's two int32 workspaces. Replace
+    // the unused one with a row CDF and select from the retained mass.
+    public static void SampleOrdered(float* x, int* order, float* cdf, float* draws, long* tokens,
+                                     int width, float temperature, float p, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        float peak = x[start + order[start]];
+        float total = 0.0f;
+        float error = 0.0f;
+        for (long first = 0; first < width; first += step)
+        {
+            long at = first + lane;
+            float v = 0.0f;
+            if (at < width)
+            {
+                float value = x[start + order[start + (int)at]];
+                v = value == peak ? 1.0f : expf((value - peak) / temperature);
+            }
+#if CSXX_SIMT
+            for (int gap = 1; gap < step; gap *= 2)
+            {
+                float prev = __shfl_up_sync(0xffffffffu, v, gap);
+                if (lane >= gap) v += prev;
+            }
+#endif
+            // Carry the low part across chunks. Plain FP32 accumulation can
+            // move a draw across token boundaries in a wide vocabulary.
+            float corrected = v - error;
+            float next = total + corrected;
+            error = (next - total) - corrected;
+            if (at < width) cdf[start + (int)at] = next;
+#if CSXX_SIMT
+            total = __shfl_sync(0xffffffffu, next, 31);
+            error = __shfl_sync(0xffffffffu, error, 31);
+#else
+            total = next;
+#endif
+        }
+#if CSXX_SIMT
+        __syncthreads();
+#endif
+        if (lane != 0) return;
+        int low = 0;
+        int high = width - 1;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (cdf[start + mid] < p * total) low = mid + 1;
+            else high = mid;
+        }
+        float draw = draws[row] * cdf[start + low];
+        high = low;
+        low = 0;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (cdf[start + mid] <= draw) low = mid + 1;
+            else high = mid;
+        }
+        tokens[row] = order[start + low];
+    }
+
+    // tile-rs #32. Reduce the argmax once and keep only the probability
+    // at the proposed ID. An invalid ID is always rejected before indexing.
+    public static void VerifyDraft(float* x, long* draft, long* tokens, float* probability, byte* accepted,
+                                    int width, float threshold, bool details, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        int start = row * width;
+        int best = -1;
+        float peak = 0.0f;
+        for (long j = lane; j < width; j += step)
+        {
+            float value = x[start + (int)j];
+            if (Earlier(value, (int)j, peak, best, true)) { peak = value; best = (int)j; }
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            float v = __shfl_xor_sync(0xffffffffu, peak, gap);
+            int id = __shfl_xor_sync(0xffffffffu, best, gap);
+            if (Earlier(v, id, peak, best, true)) { peak = v; best = id; }
+        }
+#endif
+        float sum = 0.0f;
+        float error = 0.0f;
+        for (long j = lane; j < width; j += step)
+        {
+            float value = x[start + (int)j];
+            float weight = value == peak ? 1.0f : expf(value - peak);
+            float part = weight - error;
+            float next = sum + part;
+            error = (next - sum) - part;
+            sum = next;
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+            sum += __shfl_xor_sync(0xffffffffu, sum, gap);
+#endif
+        if (lane != 0) return;
+        long id64 = draft[row];
+        bool valid = id64 >= 0L && id64 < (long)width;
+        float prob = 0.0f;
+        if (valid)
+        {
+            float value = x[start + (int)id64];
+            prob = (value == peak ? 1.0f : expf(value - peak)) / sum;
+        }
+        bool accept = valid && prob >= threshold;
+        tokens[row] = accept ? id64 : (long)best;
+        if (details)
+        {
+            probability[row] = prob;
+            accepted[row] = (byte)(accept ? 1 : 0);
+        }
+    }
+
     // Stable expert-major ordering. Every assignment slot belongs to
     // exactly one expert, so no global write races or atomics are needed.
     public static void ExpertBins(long* ids, long* restore, long* layout, int experts, int assignments, bool sortedSlots)

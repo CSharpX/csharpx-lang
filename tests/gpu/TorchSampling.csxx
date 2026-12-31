@@ -1,0 +1,58 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] {0,0,0,0,0,0,0,0},new long[] {2,4},device:target);
+var u = tensor(new float[] {0.49f,.5f},device:target);
+var picked = sample_top_p(x,u,top_p:.5);
+var d = tensor(new long[] {3,5},device:target);
+var checkedTokens = draft_verify(d,x,.25);
+var rejected = speculative_decode(d,x,.3);
+var invalid = speculative_decode(d,x,0);
+var singleton = sample_top_p(x.narrow(1,0,1),u);
+var masked = tensor(new float[] {float.NegativeInfinity,3,4,0,0,0},new long[] {3,2},device:target);
+var transposed = sample_top_p(masked.t(),u,temperature:.02,top_p:.01);
+float[] sequence = new float[4097];
+for (int i=0; i<sequence.Length; i++) sequence[i] = ((i*31)%53-26)/8.0f;
+var wide = tensor(sequence,device:target);
+var upper = tensor(new float[] {.993f},device:target);
+var rare = sample_top_p(wide,upper,.75,1);
+#if CSXX_GPU_HOST
+if (scope.Downloads != 0 || scope.StreamSynchronizations != 0 || !rare.is_device_resident)
+    throw new Exception("Token selection forced a host read.");
+long activeScratch = 24 + 2*4097*4;
+if (scope.DeviceScratchBytes != activeScratch + 8 ||
+    scope.PeakDeviceBytes < scope.LiveDeviceBytes + scope.DeviceScratchBytes)
+    throw new Exception("Scratch growth discarded a pending view pack.");
+#endif
+if (picked.ReadCpuInt64(0) != 0 || picked.ReadCpuInt64(1) != 1 || singleton.ReadCpuInt64(1) != 0)
+    throw new Exception("Inverse CDF boundary.");
+#if CSXX_GPU_HOST
+if (scope.DeviceScratchBytes != activeScratch || scope.StreamSynchronizations != 1)
+    throw new Exception("Readback did not reclaim retired storage.");
+#endif
+if (rare.item<long>() != 2767 || transposed.ReadCpuInt64(0) != 1 || transposed.ReadCpuInt64(1) != 0)
+    throw new Exception("Wide or noncontiguous logits.");
+if (checkedTokens.tokens.ReadCpuInt64(0) != 3 || !checkedTokens.accepted.ReadCpuBool(0) ||
+    checkedTokens.probabilities.values[0] != .25f || checkedTokens.accepted.ReadCpuBool(1) ||
+    checkedTokens.probabilities.values[1] != 0 || invalid.ReadCpuInt64(1) != 0 || rejected.ReadCpuInt64(0) != 0)
+    throw new Exception("Threshold must admit a valid non-argmax ID and reject invalid IDs.");
+if (sample_top_p(zeros(0,8,device:target)).numel() != 0) throw new Exception("Empty batch.");
+int errors = 0;
+try { sample_top_p(x,temperature:0); } catch (ArgumentOutOfRangeException) { errors++; }
+try { sample_top_p(x,top_p:1.01); } catch (ArgumentOutOfRangeException) { errors++; }
+try { sample_top_p(x,top_p:double.NaN); } catch (ArgumentOutOfRangeException) { errors++; }
+try { sample_top_p(x,d); } catch (ArgumentException) { errors++; }
+try { sample_top_p(x,x); } catch (ArgumentException) { errors++; }
+try { sample_top_p(zeros(2,0)); } catch (ArgumentException) { errors++; }
+try { draft_verify(d,x,-.1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { draft_verify(u,x); } catch (ArgumentException) { errors++; }
+try { mtp_draft_head(u,x); } catch (ArgumentException) { errors++; }
+if (errors != 9) throw new Exception("Sampling validation.");
+Console.WriteLine("Draft and nucleus boundaries passed");

@@ -20,6 +20,12 @@ target is known. A matrix product can use a tiled SIMT kernel or a dedicated
 matrix operator. A CUDA thread index alone cannot describe an Ascend Cube
 unit's operand layouts or transfer schedule.
 
+The [sampling example](../examples/TorchSampling/Program.csxx) uses the
+public guide’s 8×256 nucleus, 4×256 threshold verification and four 64×256
+prediction heads. The implementation uses Int64 token tensors for downstream
+TorchSharp indexing. It defines its own stable order and inverse CDF because
+the public examples do not specify the private generator’s exact draws.
+
 ## Source methods and runtime boundaries
 
 | Source reviewed | Engineering consequence |

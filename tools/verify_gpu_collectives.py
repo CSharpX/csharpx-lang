@@ -61,6 +61,66 @@ def model(compiler, clang, root, backend):
     print(f"{backend} CPU model: {', '.join(kernels)}, 128 lanes and both guards passed")
 
 
+def sampling_model(compiler, clang, root, backend):
+    text = subprocess.check_output([
+        compiler, "gpu", "emit", ROOT / "libraries/TorchSharp/Kernels.csxx", "--backend", backend
+    ], text=True)
+    pieces = [PRELUDE, "#include <algorithm>\n#include <numeric>\n#include <cassert>"]
+    if backend == "ascend":
+        first = text.index("__aicore__ inline int32_t csxx_warp_source(")
+        pieces.append(text[first:text.index("__aicore__ inline uint32_t csxx_warp_ballot(", first)])
+    # The helper has a prototype and a definition. Preserve native shuffles
+    # and the backend-specific lane calculation when extracting the latter.
+    first = text.rindex("inline bool gpu_Earlier(")
+    pieces.append(text[first:text.index("\n}\n", first)+3])
+    for kernel in ("SampleTopP", "SampleOrdered", "VerifyDraft"):
+        first = text.index(f"__global__ void gpu_{kernel}(")
+        pieces.append(text[first:text.index("\n}\n", first)+3])
+    pieces.append(r"""
+int main() {
+    for (int n : {7,33,255,256,257,4097}) {
+        std::vector<float> logits(2*n), cdf(2*n+1,-1);
+        std::vector<int32_t> order(2*n);
+        for (int j=0; j<n; ++j) logits[n+j] = float((j*31)%53-26)/8;
+        std::iota(order.begin()+n, order.end(), 0);
+        std::stable_sort(order.begin()+n, order.end(),
+            [&](int i,int j) {return logits[n+i] > logits[n+j];});
+        float draws[] = {0,.993f};
+        int64_t ids[] = {-1,-1,-1}, draft[] = {0,order[n]};
+        float prob[] = {-1,-1,-1};
+        uint8_t accept[] = {9,9,9};
+        assert(!gpu_launch(dim3(1), dim3(32), true, [&] {
+            if (n <= 256) gpu_SampleTopP(logits.data(),draws,ids,n,.75f,1,1);
+            else gpu_SampleOrdered(logits.data(),order.data(),cdf.data(),draws,ids,n,.75f,1,1);
+        }));
+        std::vector<double> prefix;
+        double mass=0, denom=0;
+        for (int j=n; j<2*n; ++j) {
+            double value = logits[n+order[j]] - logits[n+order[n]];
+            mass += std::exp(value/.75);
+            denom += std::exp(value);
+            prefix.push_back(mass);
+        }
+        auto pos=std::upper_bound(prefix.begin(),prefix.end(),mass*draws[1])-prefix.begin();
+        assert(ids[0]==-1 && ids[2]==-1 && ids[1]==order[n+pos]);
+        assert(cdf[n-1]==-1 && cdf[2*n]==-1);
+        assert(!gpu_launch(dim3(1), dim3(32), true, [&] {
+            gpu_VerifyDraft(logits.data(),draft,ids,prob,accept,n,0,true,1);
+        }));
+        assert(ids[0]==-1 && ids[2]==-1 && ids[1]==order[n]);
+        assert(accept[0]==9 && accept[1]==1 && accept[2]==9);
+        assert(prob[0]==-1 && prob[2]==-1 && std::abs(prob[1] - 1/denom) < 1e-6);
+    }
+}
+""")
+    src = root / f"sampling-{backend}.cpp"
+    src.write_text("\n".join(pieces), encoding="utf-8")
+    exe = root / f"sampling-{backend}"
+    subprocess.run([clang, "-std=c++17", "-O2", "-pthread", "-I", ROOT, src, "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=120)
+    print(f"{backend} CPU model: nucleus sampling and draft verification, 6 widths and guards passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -69,6 +129,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-votes-") as temp:
         for backend in ("nvidia", "ascend"):
             model(args.compiler, args.clang, Path(temp), backend)
+            sampling_model(args.compiler, args.clang, Path(temp), backend)
 
 
 if __name__ == "__main__":

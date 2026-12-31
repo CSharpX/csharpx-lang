@@ -129,7 +129,63 @@ static void updates() {
     assert(copied[0]==5 && copied[3]==4 && copied[4]==5 && copied[5]==0x7fc01123u);
 }
 
+static __gm__ float draws[3], probabilities[3];
+static __gm__ int64_t proposed[3];
+static __gm__ uint8_t accepted[3];
+
+static void sampling(int width) {
+    std::vector<int> reference(width);
+    std::iota(reference.begin(),reference.end(),0);
+    for (int i=0; i<width; ++i)
+        input[i] = float((i*31)%53-26)/8;
+    std::stable_sort(reference.begin(),reference.end(),
+                     [](int a, int b) { return input[a] > input[b]; });
+    const int best = reference.front();
+    double total = 0;
+    std::vector<double> cdf;
+    for (int id : reference) {
+        total += std::exp(double(input[id]-input[best])/0.75);
+        cdf.push_back(total);
+    }
+    auto order = even;
+    auto spare = odd;
+    if (width > 256)
+        for (int run=1; run<width; run*=2) {
+            serial_RankMerge(input,order,spare,width,width,run,true,0,(width+255)/256,1,1,256,1,1);
+            std::swap(order,spare);
+        }
+    for (float p : {0.017f,0.79f,1.0f}) {
+        double kept = *std::lower_bound(cdf.begin(),cdf.end(),double(p)*total);
+        for (float u : {0.0f,0.37211f,0.993f}) {
+            draws[0] = u;
+            ids[0] = ids[1] = -22;
+            output[width] = -7;
+            if (width <= 256)
+                serial_SampleTopP(input,draws,ids,width,.75f,p,0,1,1,1,32,1,1);
+            else
+                serial_SampleOrdered(input,order,output,draws,ids,width,.75f,p,0,1,1,1,32,1,1);
+            int expected = std::upper_bound(cdf.begin(),cdf.end(),kept*u)-cdf.begin();
+            assert(ids[0] == reference[expected] && ids[1] == -22 && output[width] == -7);
+        }
+    }
+    for (int id : {-1,0,width-1,width}) {
+        proposed[0] = id;
+        probabilities[1] = -1;
+        accepted[1] = 243;
+        serial_VerifyDraft(input,proposed,ids,probabilities,accepted,width,0,true,0,1,1,1,32,1,1);
+        bool valid = id >= 0 && id < width;
+        assert(ids[0] == (valid ? id : best) && ids[1] == -22);
+        assert(bool(accepted[0]) == valid && accepted[1] == 243);
+        double sum = 0;
+        for (int i=0; i<width; ++i) sum += std::exp(double(input[i]-input[best]));
+        double p = valid ? std::exp(double(input[id]-input[best]))/sum : 0;
+        assert(std::abs(probabilities[0]-p) < 1e-5 && probabilities[1] == -1);
+    }
+}
+
 int main() {
+    for (int width : {1,7,31,32,33,65,127,129,255,256,257,513,4097,32768,151936})
+        sampling(width);
     updates();
     experts();
     routing(0, 256);

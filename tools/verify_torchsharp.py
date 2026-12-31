@@ -1852,6 +1852,48 @@ def generator_sequences(s):
     s.check("mtGlobalState","torch.random.get_rng_state()",u.get_state())
 
 
+def decoding_samples(s):
+    # Stable vocabulary order and explicit uniforms make the inverse CDF
+    # independent of the native backend's implementation of multinomial.
+    for i, width in enumerate((1, 7, 31, 32, 33, 63, 65, 127, 129, 255, 256, 257, 513, 1025)):
+        z = f"nucleus{i}"
+        count = 2 if width < 400 else 1
+        kind = (torch.float32,torch.float16,torch.bfloat16)[i % 3]
+        scores = (torch.arange(count*width).reshape(count,width) * 13 % 47 - 23).float() / 12
+        if width > 8:
+            scores[:,::7] = -torch.inf
+        x = s.tensor(z+"X",scores,False,kind).float()
+        draws = s.tensor(z+"U",torch.tensor([0.67441,0.12345])[:count],False)
+        t = (0.2,0.7,2.0)[i % 3]
+        p = (0.9,1.0,0.07,0.371)[i % 4]
+        values, ids = torch.sort(x,dim=-1,descending=True,stable=True)
+        cdf = torch.softmax(values/t,-1).cumsum(-1)
+        last = (cdf < p).sum(-1,keepdim=True).clamp(max=width-1)
+        target = cdf.gather(-1,last)*draws[:,None]
+        chosen = ids.gather(-1,(cdf <= target).sum(-1,keepdim=True).minimum(last))
+        s.check(z+"Ids",f"nn.functional.sample_top_p({z}X,{z}U,{t},{p})",chosen)
+
+        draft = s.tensor(z+"Draft",torch.tensor([width-1,-1])[:count],False,torch.int64)
+        good = draft >= 0
+        prob = torch.softmax(x,-1).gather(-1,draft[:,None].clamp(min=0)) * good[:,None]
+        keep = good[:,None] & (prob >= .01)
+        tokens = torch.where(keep,draft[:,None],x.argmax(-1,keepdim=True))
+        s.line(f"var {z}Verify = nn.functional.draft_verify({z}Draft,{z}X,0.01);")
+        s.check(z+"Out",z+"Verify.tokens",tokens)
+        s.check(z+"Prob",z+"Verify.probabilities",prob)
+        s.check(z+"Keep",z+"Verify.accepted",keep)
+
+    h = s.tensor("mtpHidden",torch.arange(30).reshape(5,6)/32)
+    w = s.tensor("mtpWeights",torch.sin(torch.arange(4*6*13).reshape(4,6,13)))
+    logits = h @ w
+    s.line("var mtpScores = nn.functional.mtp_draft_head(mtpHidden,mtpWeights);")
+    s.check("mtpScores","mtpScores",logits)
+    s.line("mtpScores.square().sum().backward();")
+    logits.square().sum().backward()
+    s.check("mtpDx","mtpHidden.grad",h.grad)
+    s.check("mtpDw","mtpWeights.grad",w.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1901,6 +1943,7 @@ GROUPS = (
     rounding_ops,
     affine_quantization,
     generator_sequences,
+    decoding_samples,
 )
 
 

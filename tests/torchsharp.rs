@@ -878,3 +878,11 @@ public static class Worker
 "#;
     assert_eq!(run(source, true), "ok\n");
 }
+
+#[test]
+fn draft_verification_nucleus_boundaries() {
+    assert_eq!(
+        run(include_str!("gpu/TorchSampling.csxx"), true),
+        "Draft and nucleus boundaries passed\n"
+    );
+}

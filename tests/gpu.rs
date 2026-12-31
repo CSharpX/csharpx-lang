@@ -1605,6 +1605,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchSampling/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchInt8/Program.csxx"),
     )
     .unwrap();
@@ -1843,6 +1852,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Generator and named views passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchSampling.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Draft and nucleus boundaries passed\n"
     );
     fs::write(
         root.join("Program.csxx"),
@@ -3088,6 +3106,9 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         "RankMerge",
         "RankPick",
         "RankScatter",
+        "SampleTopP",
+        "SampleOrdered",
+        "VerifyDraft",
         "Route",
         "ExpertBins",
         "ExpertPack",

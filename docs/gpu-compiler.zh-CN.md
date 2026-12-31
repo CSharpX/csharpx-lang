@@ -1853,3 +1853,61 @@ Philox 偏移、流捕获重放和异步设备端填充仍是独立工作。
 验收用 `cargo test --test torchsharp generator`、[TorchGenerator](../tests/gpu/TorchGenerator.csxx)
 和 `tools/verify_torchsharp.py ... --group generator_sequences`。两个 worker 各取
 4097 个元素，应当恰好匹配串行两次调用之一，最终状态逐字节相同。
+
+## tile-rs 第 31～33 例的选词和验证
+
+对照 [公开手册](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 的
+`sample_top_p_tile`、`speculative_decode_tile` 和 `mtp_draft_head_tile`。
+应用入口在 [TorchSampling](../examples/TorchSampling/Program.csxx)，
+参数检查在 [Sampling.csxx](../libraries/TorchSharp/Sampling.csxx)，
+提交逻辑在 [DeviceSampling.csxx](../libraries/TorchSharp/DeviceSampling.csxx)，
+内核在 [Kernels.csxx](../libraries/TorchSharp/Kernels.csxx)。这里有三个值得移进编译器的优化。
+
+### 1. 证明固定大小的私有数组可标量替换
+
+`SampleTopP` 取 `V<=256`。SIMT 以 32 个线程处理一行，每个线程持有 8 个值和
+8 个索引。`slot*32+lane` 是逻辑位置。对于跨度 `span` 和比较间距 `gap`，
+`gap>=32` 的另一项在本线程 `slot^(gap/32)`，其余通过 `__shfl_xor_sync` 取值。
+位于上升段或下降段、当前位置是否在比较对的低位共同决定选较早项还是较晚项。
+无效项用 ID -1 标识，必须排在所有有效项后，包含被遮蔽的负无穷。
+
+现在 [emit/body.rs](../src/gpu/emit/body.rs) 把 `B::StackBytes` 翻成固定长度
+局部数组。建议先在 HIR 上收集指针逃逸和所有下标。遇到 `capacity<=8` 且所有访问
+都是 `slot`、`slot^constant` 的循环，生成 `slots=1/2/4/8` 四种特化，把
+`span, gap, slot` 的常量循环展开。分支以整组共享的 `width` 选择。每个
+`v0..v7` 及 `id0..id7` 只保留 SSA 值，用 `select` 交换；`gap<32` 的所有
+线程都会执行相同数量的 shuffle。不能把 shuffle 移进依赖于 lane 的分支。
+A2/A3 是单个 AIV 标量路径，两个 256 项数组共 2048 字节，禁止套用 8 槽策略。
+验收时检查 PTX 的 `ld.local/st.local` 和 ptxas 对该入口报告的寄存器、溢出量。
+仅凭设备源码有 `stackalloc` 无法判定最终是否落本地内存。
+
+### 2. 给有序扫描保留数值语义和别名边界
+
+宽词表在 [DeviceRanking](../libraries/TorchSharp/DeviceRanking.csxx) 共用
+`OrderColumns`。输入占槽 0、1，双缓冲用槽 2、3。最终一轮交换后，当前缓冲
+为 `int32 order`，另一缓冲复用为 `float32 cdf`，容量各为 `rows*V*4`。
+同一流有先后关系，无需读回。若做跨流调度，旧缓冲最后一次读取完成后才能改作 CDF。
+SIMT 的每段使用 shuffle 上扫，段间保留补偿项 `e`，
+`part=v-e, next=sum+part, e=(next-sum)-part`。这段不能带 `reassoc` 或
+`fast`，也不能代数化简掉 `e`。一行所有线程写完后再做屏障和两次二分查找。
+第一次找最短前缀 `cdf>=p*total`，第二次在其中找 `cdf>u*cdf[last]`。
+回归 `V=4097`，第 `i` 项为 `((i*31)%53-26)/8`，温度 0.75，`p=1`，
+`u=0.993f`。AIV 朴素累加得 502.88040，双精度参照 502.87548，差值让 ID 从
+2767 变为 2714。修复后正确 ID 为 2767。带负无穷掩码、相等值、255/256/257 列、
+151936 列和非零行偏移都应覆盖。
+
+### 3. 让区间信息和存储生命周期独立
+
+`VerifyDraft` 先比较 `0<=draft[row]<V`，再窄化为 int 并访问目标概率。
+非法 ID 无条件退回有效 argmax。两个选词内核保证输出属于 `[0,V)`，因此可以给
+`StorageVersion.IndexLimit` 写入上界，让后续 embedding 跳过 CPU 索引扫描。
+任意别名写都要清除这个证明。`mtp_draft_head` 复用已有批量矩阵乘法，4 个左侧
+批偏移均为 0，右侧偏移为 `i*D*V`。反向对左侧贡献求和。
+
+[DisposeScope](../libraries/TorchSharp/DisposeScope.csxx) 扩容时把仍被流引用的
+旧槽挂到当前帧的 `RetiredScratch`。新容量至少为旧容量两倍，退休容量总和小于
+当前容量。计入 `DeviceScratchBytes` 和峰值，等同流已有同步或作用域关闭后再回收。
+内存不足时先等待再按精确需求重试，其他错误原样上报。CANN 的
+[207001](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/800alpha001/devguide/maintenref/troubleshooting/CANN%208.0.0.alpha001%20%E6%95%85%E9%9A%9C%E5%A4%84%E7%90%86%2001.pdf#page=42)
+与 CUDA 的 2 分开判断。计数器只能证明没有显式流同步。厂商 `malloc/free`
+可能内部等待，性能验收要用设备 profiler。测试见 [TorchSampling](../tests/gpu/TorchSampling.csxx)。

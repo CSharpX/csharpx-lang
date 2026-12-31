@@ -232,6 +232,9 @@ def verify(root):
     run("run", "examples/TorchConv", "--release", expected=conv)
     run("gpu", "run", "examples/TorchConv", "--backend", "cpu", "--release", expected=conv)
     packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
+    sampling = "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
+    run("run", "examples/TorchSampling", "--release", expected=sampling)
+    run("gpu", "run", "examples/TorchSampling", "--backend", "cpu", "--release", expected=sampling)
     run("run", "examples/TorchInt8", "--release", expected=packed)
     run("gpu", "run", "examples/TorchInt8", "--backend", "cpu", "--release", expected=packed)
     run("run", "examples/TorchMla", "--release", expected=mla)
@@ -260,6 +263,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchVq", "--backend", backend)
         run("gpu", "check", "examples/TorchConv", "--backend", backend)
         run("gpu", "check", "examples/TorchInt8", "--backend", backend)
+        run("gpu", "check", "examples/TorchSampling", "--backend", backend)
         run("gpu", "check", "examples/TorchMla", "--backend", backend)
         run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)

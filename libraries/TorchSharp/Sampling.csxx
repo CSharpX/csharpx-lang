@@ -1,0 +1,177 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // One uniform per row of logits. The explicit draw overload also
+            // works with a preallocated uniform tensor during stream capture.
+            public static Tensor sample_top_p(Tensor logits, double temperature = 0.7, double top_p = 0.9,
+                                              Generator? generator = null)
+                => logits.SampleTopP(temperature, top_p, generator, null);
+
+            public static Tensor sample_top_p(Tensor logits, Tensor draws, double temperature = 0.7, double top_p = 0.9)
+            {
+                if (draws is null) throw new ArgumentNullException("draws");
+                return logits.SampleTopP(temperature, top_p, null, draws);
+            }
+
+            // The threshold is applied independently to each proposed token.
+            // This operation does not commit a KV prefix or resample residuals.
+            public static Tensor speculative_decode(Tensor draft_tokens, Tensor target_logits, double threshold = 0.5)
+                => target_logits.VerifyDraft(draft_tokens, threshold, false).tokens;
+
+            public static (Tensor tokens, Tensor probabilities, Tensor accepted) draft_verify(
+                Tensor draft_tokens, Tensor target_logits, double threshold = 0.5)
+                => target_logits.VerifyDraft(draft_tokens, threshold, true);
+
+            // Packed projection order [heads, hidden, vocabulary]. Preserve
+            // the gradient edge to the input shared by every prediction head.
+            public static Tensor mtp_draft_head(Tensor hidden, Tensor projection)
+            {
+                if (hidden.dim() != 2 || projection.dim() != 3 || projection.size(0) == 0 ||
+                    projection.size(2) == 0 || !hidden.is_floating_point())
+                    throw new ArgumentException("Expected [rows, hidden] and [heads, hidden, vocabulary].");
+                return torch.matmul(hidden, projection);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        private long[] TokenShape()
+        {
+            if (!is_floating_point() || dim() < 1 || size(-1) <= 0)
+                throw new ArgumentException("Expected floating point logits with a nonempty vocabulary.");
+            long[] result = shape;
+            result[result.Length - 1] = 1;
+            return result;
+        }
+
+        private static void CheckTokenRows(Tensor input, long[] size)
+        {
+            int rank = size.Length;
+            if (input.dim() != rank && input.dim() != rank - 1)
+                throw new ArgumentException("Expected one value per row.");
+            for (int i = 0; i < input.dim(); i++)
+                if (input.size(i) != size[i]) throw new ArgumentException("Incompatible token batch dimensions.");
+        }
+
+        private Tensor TokenOutput(long[] size, ScalarType kind, int placement)
+        {
+            Tensor result = new Tensor(size, kind);
+            result.version.Placement = placement;
+            return result;
+        }
+
+        internal Tensor SampleTopP(double temperature, double p, Generator generator, Tensor draws)
+        {
+            long[] size = TokenShape();
+            float temp = (float)temperature;
+            if (!(temp > 0.0f) || float.IsInfinity(temp) || !(p > 0 && p <= 1))
+                throw new ArgumentOutOfRangeException("Expected temperature > 0 and top_p in (0, 1].");
+            if (draws is not null)
+            {
+                CheckTokenRows(draws, size);
+                if (draws.dtype != float32) throw new ArgumentException("Expected Float32 uniforms.");
+            }
+            int placement = ResolvePlacement(this, draws);
+            int width = (int)this.size(-1);
+            Tensor result = TokenOutput(size, int64, placement);
+            int rows = result.count;
+            if (rows == 0) return result;
+            using var generated = draws is null ? torch.rand(size, generator:StreamFor(generator, PreferredDevice)) : null;
+            Tensor u = draws ?? generated;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && HasFloatTile(dtype))
+            {
+                TorchDevice.SampleTopP(CastData(float32), u, result, width, temp, (float)p);
+                if (result.is_device_resident) result.version.IndexLimit = width;
+                return result;
+            }
+#endif
+            EnsureHost(false);
+            u.EnsureHost(false);
+            int[] ids = new int[width];
+            double[] cdf = new double[width];
+            for (int row = 0; row < rows; row++)
+            {
+                int start = row * width;
+                OrderedPrefix(ids, start, width, true);
+                double peak = ReadDouble(Address(start + ids[0]));
+                double total = 0.0;
+                for (int j = 0; j < width; j++)
+                {
+                    double value = ReadDouble(Address(start + ids[j]));
+                    total += value == peak ? 1.0 : Math.Exp((value - peak) / temp);
+                    cdf[j] = total;
+                }
+                int last = 0;
+                while (last < width - 1 && cdf[last] < p * total) last++;
+                double draw = u.ReadDouble(u.Address(row)) * cdf[last];
+                int winner = 0;
+                while (winner < last && cdf[winner] <= draw) winner++;
+                result.version.Longs[row] = ids[winner];
+            }
+            return result;
+        }
+
+        internal (Tensor tokens, Tensor probabilities, Tensor accepted) VerifyDraft(Tensor draft, double threshold,
+                                                                                    bool details)
+        {
+            long[] size = TokenShape();
+            if (!(threshold >= 0 && threshold <= 1)) throw new ArgumentOutOfRangeException("threshold");
+            if (draft.dtype != int64) throw new ArgumentException("Expected Int64 draft IDs.");
+            CheckTokenRows(draft, size);
+            int placement = ResolvePlacement(this, draft);
+            int width = (int)this.size(-1);
+            Tensor tokens = TokenOutput(size, int64, placement);
+            Tensor probs = details ? TokenOutput(size, float32, placement) : null;
+            Tensor mask = details ? TokenOutput(size, ScalarType.Bool, placement) : null;
+            int rows = tokens.count;
+            if (rows == 0) return (tokens, probs, mask);
+#if CSXX_GPU_HOST
+            if (placement >= 0 && HasFloatTile(dtype))
+            {
+                TorchDevice.VerifyDraft(CastData(float32), draft, tokens, probs, mask, width, (float)threshold);
+                if (tokens.is_device_resident) tokens.version.IndexLimit = width;
+                return (tokens, probs, mask);
+            }
+#endif
+            EnsureHost(false);
+            draft.EnsureHost(false);
+            for (int row = 0; row < rows; row++)
+            {
+                int start = row * width;
+                int best = 0;
+                for (int j = 1; j < width; j++)
+                    if (BeforeColumn(start, j, best, true)) best = j;
+                double peak = ReadDouble(Address(start + best));
+                long id = draft.ReadInteger(draft.Address(row));
+                bool valid = id >= 0L && id < (long)width;
+                double total = 0.0;
+                double mass = 0.0;
+                for (int j = 0; j < width; j++)
+                {
+                    double value = ReadDouble(Address(start + j));
+                    double weight = value == peak ? 1.0 : Math.Exp(value - peak);
+                    total += weight;
+                    if ((long)j == id) mass = weight;
+                }
+                float probability = (float)(mass / total);
+                bool accept = valid && probability >= (float)threshold;
+                tokens.version.Longs[row] = accept ? id : best;
+                if (details)
+                {
+                    probs.Write(row, probability);
+                    mask.WriteInteger(row, accept ? 1L : 0L);
+                }
+            }
+            return (tokens, probs, mask);
+        }
+    }
+}

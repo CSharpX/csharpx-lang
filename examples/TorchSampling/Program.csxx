@@ -1,0 +1,51 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// tile-rs #31–33. Every stage uses the same source on all three targets.
+using var scope = NewDisposeScope();
+using var inference = no_grad();
+using var generator = new Generator(42);
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+const int width = 256;
+var equalScores = zeros(8, width, device:target);
+float[] weights = new float[4 * 64 * width];
+for (int head = 0; head < 4; head++) weights[head * 64 * width + head + 1] = 12;
+var hidden = ones(1,64,device:target);
+var projection = tensor(weights,new long[] {4,64,width},device:target);
+var draft = tensor(new long[] {1,99,3,0},new long[] {4,1},device:target);
+
+long before = scope.Dispatches;
+var sampled = sample_top_p(equalScores,temperature:0.7,top_p:0.9,generator:generator);
+#if CSXX_GPU_HOST
+if (!sampled.is_device_resident || scope.Dispatches != before+1)
+    throw new Exception("Top-p must use one dispatch for 256 logits.");
+#endif
+var heads = mtp_draft_head(hidden,projection);
+var logits = heads.view(4,width);
+var decision = draft_verify(draft,logits,threshold:0.5);
+var tokens = speculative_decode(draft,logits);
+#if CSXX_GPU_HOST
+if (scope.Downloads != 0 || scope.StreamSynchronizations != 0 || !tokens.is_device_resident ||
+    !decision.probabilities.is_device_resident || !decision.accepted.is_device_resident)
+    throw new Exception("Draft verification read back logits.");
+#endif
+
+// The smallest prefix reaching 90% of equal mass has ceil(.9*256)=231 IDs.
+generator.manual_seed(42);
+var expectedDraws = rand(8,generator:generator,device:CPU);
+for (int i = 0; i < 8; i++)
+    if (sampled.ReadCpuInt64(i) != (long)(expectedDraws.values[i]*231))
+        throw new Exception("Incorrect stable nucleus.");
+for (int i = 0; i < 4; i++)
+{
+    bool keep = i == 0 || i == 2;
+    if (decision.accepted.ReadCpuBool(i) != keep || tokens.ReadCpuInt64(i) != i+1 ||
+        decision.tokens.ReadCpuInt64(i) != i+1 || (decision.probabilities.values[i] > .99f) != keep)
+        throw new Exception("Incorrect draft verification.");
+}
+Console.WriteLine("Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted");

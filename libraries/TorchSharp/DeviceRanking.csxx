@@ -6,6 +6,30 @@ namespace TorchSharp;
 
 internal static partial class TorchDevice
 {
+    // The second allocation is available to the next operation on this
+    // stream after the last merge pass. All inputs must use other slots.
+    private static nint OrderColumns(nint x, int count, int width, bool descending, int slot, out nint spare)
+    {
+        nint a = DisposeScope.Workspace(slot, (ulong)count * 4UL);
+        nint b = DisposeScope.Workspace(slot + 1, (ulong)count * 4UL);
+        for (long run = 1; run < width; run *= 2)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = Math.Min(65535 * 256, count - offset);
+                Cuda.Check(Kernels.RankMerge((n + 255) / 256, 256, x, a, b, count,
+                                              width, (int)run, descending, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            nint temp = a;
+            a = b;
+            b = temp;
+        }
+        spare = b;
+        return a;
+    }
+
     internal static void Rank(Tensor source, Tensor indices, Tensor values, int rows,
                               int width, int take, int skip, bool descending)
     {
@@ -30,22 +54,7 @@ internal static partial class TorchDevice
             else
             {
                 int count = (int)source.numel();
-                nint a = DisposeScope.Workspace(1, (ulong)count * 4UL);
-                nint b = DisposeScope.Workspace(2, (ulong)count * 4UL);
-                for (long run = 1; run < width; run *= 2)
-                {
-                    int offset = 0;
-                    while (offset < count)
-                    {
-                        int n = Math.Min(65535 * 256, count - offset);
-                        Cuda.Check(Kernels.RankMerge((n + 255) / 256, 256, x, a, b, count,
-                                                      width, (int)run, descending, offset, DisposeScope.BeginDispatch()));
-                        offset += n;
-                    }
-                    nint temp = a;
-                    a = b;
-                    b = temp;
-                }
+                nint a = OrderColumns(x, count, width, descending, 1, out nint unused);
                 int total = (int)values.numel();
                 int first = 0;
                 while (first < total)

@@ -25,6 +25,7 @@ internal struct ScopeFrame
     public nint Previous;
     public long Token;
     public nint Head;
+    public nint RetiredScratch;
     public nint Staging;
     public ulong Capacity;
     public long ScratchBytes;
@@ -171,6 +172,27 @@ public sealed unsafe partial class DisposeScope : IDisposable
         frame->Synchronizations++;
         Cuda.Check(Cuda.cudaStreamSynchronize(current.streamOwner.stream));
         current.streamOwner.pendingWork = false;
+        Cuda.Check(ReclaimScratch(frame));
+    }
+
+    // Frames on this thread share one ordered stream. An explicit fence
+    // makes superseded allocations in every enclosing frame reclaimable.
+    private static int ReclaimScratch(ScopeFrame* frame)
+    {
+        int status = 0;
+        while ((nint)frame != IntPtr.Zero)
+        {
+            while (frame->RetiredScratch != IntPtr.Zero)
+            {
+                DeviceBlock* old = (DeviceBlock*)frame->RetiredScratch;
+                frame->RetiredScratch = old->Next;
+                status = FirstFailure(status, Cuda.cudaFree(old->Address));
+                frame->ScratchBytes -= old->Bytes;
+                NativeMemory.Free(old);
+            }
+            frame = (ScopeFrame*)frame->Previous;
+        }
+        return status;
     }
 
     private static nint Host(ScopeFrame* frame, ulong bytes)
@@ -204,10 +226,39 @@ public sealed unsafe partial class DisposeScope : IDisposable
         DeviceScratch* entry = Slot(frame, slot);
         nint ptr = entry->Address;
         ulong capacity = entry->Capacity;
-        // A queued operation can reuse this slot on the same stream. Host
-        // overwrites and freeing a smaller allocation need a fence.
-        if (ptr != IntPtr.Zero && (!ordered || capacity < bytes)) Synchronize();
-        if (capacity >= bytes) return ptr;
+        // A same-stream consumer can reuse the slot without a fence. On
+        // growth, keep its old allocation valid until the next natural wait.
+        // Doubling bounds the sum of retired sizes below the live capacity.
+        if (capacity >= bytes)
+        {
+            if (!ordered) Synchronize();
+            return ptr;
+        }
+        if (ptr != IntPtr.Zero && current.streamOwner.pendingWork)
+        {
+            ulong grown = capacity <= (ulong)long.MaxValue / 2UL && capacity * 2UL > bytes
+                ? capacity * 2UL : bytes;
+            DeviceBlock* old = (DeviceBlock*)NativeMemory.AllocZeroed((nuint)sizeof(DeviceBlock));
+            int status = Cuda.cudaMalloc(out nint larger, grown);
+            if (status == 0)
+            {
+                old->Next = frame->RetiredScratch;
+                old->Address = ptr;
+                old->Bytes = (long)capacity;
+                frame->RetiredScratch = (nint)old;
+                entry->Address = larger;
+                entry->Capacity = grown;
+                frame->Allocations++;
+                frame->ScratchBytes += (long)grown;
+                RecordPeak(frame);
+                return larger;
+            }
+            NativeMemory.Free(old);
+            if (!Cuda.RetryAllocation(status)) Cuda.Check(status);
+            // On a constrained device, fence, reclaim and retry the exact
+            // requested number of bytes instead of doubling the allocation.
+            Synchronize();
+        }
         if (ptr != IntPtr.Zero) Cuda.Check(Cuda.cudaFree(ptr));
         frame->ScratchBytes -= (long)capacity;
         entry->Address = IntPtr.Zero;
@@ -423,6 +474,7 @@ public sealed unsafe partial class DisposeScope : IDisposable
             status = Cuda.cudaStreamSynchronize(streamOwner.stream);
             streamOwner.pendingWork = false;
         }
+        status = FirstFailure(status, ReclaimScratch(frame));
         streamOwner = null;
 #endif
         closed = frame[0];

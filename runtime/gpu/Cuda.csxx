@@ -28,6 +28,22 @@ public static partial class Cuda
             throw new Exception($"{Backend} failed with status {status}.");
     }
 
+    // A failed speculative allocation may leave the thread's last error
+    // set. Consume only that OOM before retrying with a smaller request.
+    internal static bool RetryAllocation(int status)
+    {
+#if CSXX_ASCEND
+        const int ACL_ERROR_RT_MEMORY_ALLOCATION = 207001;
+        if (status != ACL_ERROR_RT_MEMORY_ALLOCATION) return false;
+#else
+        if (status != cudaErrorMemoryAllocation) return false;
+#endif
+#if !CSXX_CPU
+        if (cudaPeekAtLastError() == status) cudaGetLastError();
+#endif
+        return true;
+    }
+
     // Querying availability must release just the initialization reference
     // taken here. It must not select a device or reset an existing context.
     public static int cudaProbeDeviceCount(out int count)

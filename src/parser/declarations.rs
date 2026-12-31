@@ -1677,6 +1677,8 @@ impl Reader<'_> {
         let (attr_lists, after_attrs) = children.split_at(attr_count);
         let mut field_offset: Option<u32> = None;
         let mut linker_section: Option<String> = None;
+        use crate::ast::StaticStorage;
+        let mut storage = StaticStorage::Global;
         for &list in attr_lists {
             for item in named(list) {
                 if item.kind() != "attribute" {
@@ -1689,6 +1691,21 @@ impl Reader<'_> {
                     _ => return Err(self.unsupported(item)),
                 };
                 let raw_name = self.callee(name_node)?;
+                let attr = raw_name.strip_suffix("Attribute").unwrap_or(&raw_name);
+                if matches!(attr, "ThreadStatic" | "System.ThreadStatic") {
+                    ensure!(
+                        storage == StaticStorage::Global
+                            && args_node.is_none_or(|args| named(args).next().is_none()),
+                        "{}: error CSXX1003: [ThreadStatic] takes no arguments and cannot be repeated",
+                        self.loc(item)
+                    );
+                    storage = if attr == "ThreadStatic" {
+                        StaticStorage::UnqualifiedThread
+                    } else {
+                        StaticStorage::Thread
+                    };
+                    continue;
+                }
                 let short = self.parse_interop_attr_name(name_node, &raw_name, using_interop)?;
                 match short {
                     "FieldOffset" if field_offset.is_none() => {
@@ -1737,6 +1754,13 @@ impl Reader<'_> {
             "{}: error CSXX1003: static fields cannot be required",
             self.loc(node)
         );
+        if storage != StaticStorage::Global {
+            ensure!(
+                flags.is_static && !flags.is_const && linker_section.is_none(),
+                "{}: error CSXX1003: [ThreadStatic] requires a non-const static field without [LinkerSection]",
+                self.loc(node)
+            );
+        }
         if field_offset.is_some() {
             ensure!(
                 in_struct && !flags.is_static && !flags.is_const,
@@ -1839,6 +1863,7 @@ impl Reader<'_> {
                     const_value: None,
                     field_offset,
                     linker_section: None,
+                    storage: StaticStorage::Global,
                     fixed_buffer: Some((ty.clone(), parsed_len as u32)),
                     setter: flags.setter(),
                 });
@@ -1883,6 +1908,7 @@ impl Reader<'_> {
                 const_value,
                 field_offset,
                 linker_section: linker_section.clone(),
+                storage,
                 fixed_buffer: None,
                 setter: if flags.is_const {
                     Setter::Constructor

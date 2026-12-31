@@ -8,6 +8,7 @@ pub struct StaticField {
     pub ty: Type,
     pub cctor: Option<usize>,
     pub linker_section: Option<String>,
+    pub thread_local: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

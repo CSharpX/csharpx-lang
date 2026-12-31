@@ -441,6 +441,15 @@ impl Access {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaticStorage {
+    #[default]
+    Global,
+    Thread,
+    // Requires namespace lookup, including global imports, before binding.
+    UnqualifiedThread,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct ClassField {
     pub loc: Loc,
@@ -451,6 +460,8 @@ pub struct ClassField {
     pub required: bool,
     #[serde(default)]
     pub is_static: bool,
+    #[serde(default)]
+    pub storage: StaticStorage,
     #[serde(default)]
     pub is_const: bool,
     #[serde(default)]

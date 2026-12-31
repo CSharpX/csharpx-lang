@@ -604,6 +604,19 @@ fn resolve_file(
             resolver.ty(loc, ty)?;
         }
         for field in &mut class.fields {
+            if field.storage == ast::StaticStorage::UnqualifiedThread {
+                ensure!(
+                    resolver.namespace == "System"
+                        || resolver.namespace.starts_with("System.")
+                        || resolver
+                            .imports
+                            .iter()
+                            .any(|i| !i.is_static && i.path == "System"),
+                    "{}: error CSXX1003: [ThreadStatic] requires 'using System;' or [System.ThreadStatic]",
+                    field.loc
+                );
+                field.storage = ast::StaticStorage::Thread;
+            }
             resolver.ty(&field.loc, &mut field.ty)?;
         }
         let inherited_struct_fields = ast::struct_owner(&class.name)

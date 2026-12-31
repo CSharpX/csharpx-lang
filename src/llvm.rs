@@ -231,6 +231,14 @@ fn lower(
             .any(|s| s.name.starts_with("#Shared<"));
     ir.cctors = program.cctors.iter().copied().collect();
     ir.static_cctors = program.statics.iter().map(|s| s.cctor).collect();
+    // The WebAssembly runtime currently has one thread, as for the GC and
+    // pending exception slots. Native targets need real TLS even in a
+    // library with no Task.Run calls, since a foreign thread can enter it.
+    if ir.target_arch != ffi::TargetArch::Wasm32 && program.statics.iter().any(|s| s.thread_local) {
+        ir.thread_statics = program.statics.iter().map(|s| s.thread_local).collect();
+        ir.globals
+            .push_str("declare ptr @llvm.threadlocal.address.p0(ptr)\n");
+    }
     ir.inline = !debug
         && crate::frontend::optimization("CSXX_INLINE")
         && ir.target_arch != ffi::TargetArch::Wasm32;
@@ -352,9 +360,14 @@ fn lower(
             )
             .unwrap();
         } else {
+            let storage = if ir.thread_statics.get(id) == Some(&true) {
+                "thread_local "
+            } else {
+                ""
+            };
             writeln!(
                 ir.globals,
-                "@csxx.static.{id} = internal global {} zeroinitializer, align 16",
+                "@csxx.static.{id} = internal {storage}global {} zeroinitializer, align 16",
                 ty(&item.ty)
             )
             .unwrap();
@@ -877,6 +890,7 @@ struct Emitter {
     current_fn: Option<usize>,
     cctors: std::collections::HashSet<usize>,
     static_cctors: Vec<Option<usize>>,
+    thread_statics: Vec<bool>,
     current_method: Option<(String, String)>,
     current_line: usize,
     frames: HashMap<String, usize>,
@@ -1823,7 +1837,13 @@ impl Emitter {
                     self.start(ready);
                     self.location = saved;
                 }
-                format!("@csxx.static.{id}")
+                if self.thread_statics.get(*id) == Some(&true) {
+                    self.value(format_args!(
+                        "call ptr @llvm.threadlocal.address.p0(ptr @csxx.static.{id})"
+                    ))
+                } else {
+                    format!("@csxx.static.{id}")
+                }
             }
             ExprKind::Deref(ptr) => self.expr(ptr),
             ExprKind::Field(obj, field) => {

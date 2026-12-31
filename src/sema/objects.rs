@@ -10,6 +10,7 @@ pub(super) struct StaticEntry {
     pub ty: Type,
     pub access: ast::Access,
     pub readonly: bool,
+    pub thread_local: bool,
     pub linker_section: Option<String>,
     pub loc: Loc,
 }
@@ -83,6 +84,7 @@ pub(super) fn register(
                 ty: field.ty.clone(),
                 access: field.access,
                 readonly: field.setter == Setter::Constructor,
+                thread_local: field.storage == ast::StaticStorage::Thread,
                 linker_section: field.linker_section.clone(),
                 loc: field.loc.clone(),
             };

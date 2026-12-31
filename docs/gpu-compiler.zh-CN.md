@@ -26,7 +26,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
-| P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
+| P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
@@ -195,14 +195,31 @@ FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和
 
 ## P1.2 线程上下文与资源释放
 
-- `src/parser/declarations.rs::class_fields` 识别 `[ThreadStatic]`，仅允许静态字段。
-  `ClassField`、静态 HIR 布局和缓存键都需保存这个标志。先支持无引用的标量和 `nint`。
-- `src/llvm.rs` 搜索 `@csxx.static.{id}`，TLS 字段需声明为 `thread_local`，
-  保持其读取、写入、取址一致。普通静态构造器只执行一次，其他线程的 TLS 槽从零初始化。
-  引用类型的 TLS 需要与 GC 线程注册、根枚举和线程退出协调，第一版先拒绝。
-- `no_grad()` 可用线程的禁用深度计数实现。进入时记录旧状态，在 `Dispose` 中恢复，
-  嵌套作用域和异常退出必须恢复。异步跨线程迁移时，另需定义逻辑执行上下文流动策略。
-  验收用两条并发工作线程，一条禁用记录，另一条反向传播，互相不能影响。
+实验分支已实现 [ThreadStatic](https://learn.microsoft.com/en-us/dotnet/api/system.threadstaticattribute)
+的原生线程存储。移植时按以下路径检查。
+
+1. `src/parser/declarations.rs::class_fields` 先匹配短名、`System.` 全名和可省略的
+   `Attribute` 后缀，再进入 Interop 属性的解析逻辑。拒绝参数、重复标注、实例、常量和
+   自定义链接段。`src/ast.rs::StaticStorage` 区分普通字段、已限定和待解析的线程字段。
+2. `src/namespaces.rs` 在导入合并之后检查短名是否可见，再把标志归一化。声明被序列化进
+   增量编译的声明摘要，不允许单改属性时复用旧布局。若独立维护缓存版本，需升级 AST schema。
+3. `src/sema/objects.rs::StaticEntry` 向 `src/hir.rs::StaticField` 传递 `thread_local`。
+   复用 `is_gc_free_static_type` 递归验证字段，拒绝托管引用、数组和含引用的结构。
+   Freestanding 和 Kernel 不能假定有系统 TLS，报告 CSXX2027。
+4. `src/llvm.rs::lower` 原生目标生成 `internal thread_local global`，初始值为零。
+   `Emitter::address` 在原有类型初始化检查之后调用
+   [llvm.threadlocal.address](https://llvm.org/docs/LangRef.html#llvm-threadlocal-address-intrinsic)，
+   让 load、store、ref 和 Interlocked 走同一路径。类型初始化仍按类型执行，避免把字段
+   初始化表达式复制到每个工作线程。单线程 Wasm 沿用 GC 槽的降级策略。
+5. `cargo test --test thread_static` 先在主线程设 41，再让工作线程原子自增。线程静态
+   返回 1，主线程仍为 41。移除属性重新构建，两个读数均为 42，再加回属性复测。
+   Debug 和 Release 都要执行，另外检查 IR 线程全局数量、错误属性和 GC 根的诊断。
+
+后续的逻辑上下文需要和物理 TLS 分开。建议在调度器创建任务时显式复制允许流动的标量，
+恢复任务前将目标线程的当前值保存到栈中，安装任务的快照。挂起、取消、异常和正常返回
+都要恢复原值。不要让原生流指针或设备上下文跟随任意任务跨线程迁移。线程静态引用若要
+开放，先实现 GC 线程注册、根枚举和退出清理，再放宽 CSXX2027。
+
 - 流和设备上下文分开保存。释放异步拷贝使用的临时缓冲区之前，必须等该流上的最后一次
   读写完成。对外部已初始化的 AscendCL 只释放自己持有的引用。验证失败路径的释放顺序。
 

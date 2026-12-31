@@ -273,6 +273,11 @@ pub fn check_with_profile(
     let layouts = aggregates::validate_layouts(&structs)?;
     for entry in &static_entries {
         ensure!(
+            !entry.thread_local || !memory_profile.is_no_gc(),
+            "{}: error CSXX2027: [ThreadStatic] requires a hosted thread runtime",
+            entry.loc
+        );
+        ensure!(
             !spans::is_ref_like_type(&entry.ty, &layouts)
                 && !spans::contains_ref_like_type(&entry.ty, &layouts),
             "{}: error CSXX2028: a field cannot store or capture '{}'",
@@ -501,6 +506,7 @@ pub fn check_with_profile(
                 .get(&(entry.owner.as_str(), "#cctor"))
                 .and_then(|g| g.first().map(|&(id, _)| id)),
             linker_section: entry.linker_section.clone(),
+            thread_local: entry.thread_local,
         })
         .collect();
     let task_env = tasks::TaskEnv {

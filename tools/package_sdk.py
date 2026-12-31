@@ -395,6 +395,7 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 
 # Keep accelerator examples and conformance tools runnable from a clean SDK.
 GPU_FILES = (
+    "src/gpu/tiling.rs", "tools/probe_ascend_math.cpp",
     "src/gpu/records.rs", "src/gpu/tile/projection.rs", "src/gpu/tile/projection.mlir",
     "src/gpu/tile/attention/layout.rs", "src/gpu/tile/attention/split.rs",
     "tests/gpu/TorchProjection.csxx", "tests/gpu/TorchMinMax.csxx", "tests/gpu/TorchScans.csxx",

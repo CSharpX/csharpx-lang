@@ -117,13 +117,6 @@ fn signature(
 const DIMS: &str = "int gx, int gy, int gz, int bx, int by, int bz";
 const AXES: &str = "gx, gy, gz, bx, by, bz";
 
-pub(super) fn aiv_advanced(symbol: &str) -> bool {
-    matches!(
-        symbol,
-        "gpu_erff" | "gpu_erfcf" | "gpu_tanhf" | "gpu_sinf" | "gpu_cosf"
-    )
-}
-
 // One AIV owns all writes. Multiple scalar workers updating distinct words of
 // the same GM cache line would lose updates. A lane return exits only gpu_NAME.
 pub(super) fn aiv_math(symbol: &str) -> bool {
@@ -147,7 +140,7 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
             | "gpu_log2f"
             | "gpu_log10f"
             | "gpu_hypotf"
-    ) || aiv_advanced(symbol)
+    ) || super::tiling::mask(symbol) != 0
 }
 
 fn serial_grid(
@@ -167,11 +160,11 @@ fn serial_grid(
     out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
     if sync.aiv_math {
         out.push_str("    AscendC::TPipe pipe;\n    AscendC::TBuf<AscendC::TPosition::VECCALC> math;\n    pipe.InitBuffer(math, 64);\n    lane.math = &math;\n");
-        if sync.aiv_advanced {
+        if sync.aiv_workspace_bytes != 0 {
             writeln!(
                 out,
                 "    AscendC::TBuf<AscendC::TPosition::VECCALC> advanced;\n    pipe.InitBuffer(advanced, {});\n    lane.advanced = &advanced;",
-                super::tile::MATH_WORKSPACE
+                sync.aiv_workspace_bytes
             )?;
         }
     }
@@ -276,6 +269,9 @@ fn launcher(
 pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     super::uniform::validate(module, backend)?;
     let mut out = String::from("// Generated from CSharpX device HIR.\n#include <stdint.h>\n");
+    if let Some(label) = &module.math_profile {
+        writeln!(out, "// Ascend math workspace: {label}")?;
+    }
     match backend {
         Backend::Cpu => {
             out.push_str("#include <math.h>\n");

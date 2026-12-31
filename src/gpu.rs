@@ -6,6 +6,7 @@ mod records;
 mod spaces;
 mod specialize;
 mod tile;
+mod tiling;
 mod uniform;
 mod warp;
 
@@ -65,6 +66,9 @@ pub(crate) struct Options {
     /// CUDA code generation target, e.g. sm_80 or sm_90a. Defaults to nvcc's target.
     #[arg(long, value_name = "SM", value_parser = CudaArch::parse)]
     cuda_arch: Option<CudaArch>,
+    /// CANN workspace query results for Atlas A2/A3. See tools/probe_ascend_math.cpp.
+    #[arg(long, value_name = "JSON")]
+    ascend_math_profile: Option<PathBuf>,
     /// Close an entry, e.g. --specialize 'Fill<float>' or 'Convert<System.Half,float>'. Repeat for more variants.
     #[arg(long, value_name = "KERNEL<T>")]
     specialize: Vec<String>,
@@ -200,6 +204,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         path,
         backend,
         cuda_arch,
+        ascend_math_profile,
         specialize,
         release,
         args,
@@ -212,6 +217,15 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         cuda_arch.is_none() || backend == Backend::Nvidia,
         "--cuda-arch requires --backend nvidia"
     );
+    ensure!(
+        ascend_math_profile.is_none() || backend == Backend::AscendA2,
+        "--ascend-math-profile requires --backend ascend-a2 or ascend-a3"
+    );
+    let profile = ascend_math_profile
+        .as_deref()
+        .map(tiling::Profile::read)
+        .transpose()?
+        .unwrap_or_default();
     let input = std::path::absolute(path)?;
     let single = input.extension().is_some_and(|ext| ext == "csxx") && !input.is_dir();
     let root = if input.is_dir() {
@@ -264,7 +278,13 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
     let source =
         fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
-    let module = check::check(&kernels, &source, backend != Backend::AscendA2, &specialize)?;
+    let module = check::check(
+        &kernels,
+        &source,
+        backend != Backend::AscendA2,
+        &specialize,
+        &profile,
+    )?;
     if matches!(action, Action::Plan | Action::Mlir) {
         ensure!(
             !module.tiles.is_empty()

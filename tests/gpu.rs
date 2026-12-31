@@ -3003,3 +3003,111 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     );
     success(&mut Command::new(model));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn cann_math_profile_tracks_all_tails_and_selects_a_feasible_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let probe = root.join("probe");
+    fs::create_dir_all(root.join("tiling/platform")).unwrap();
+    fs::copy(
+        "tests/gpu/tiling_stub.hpp",
+        root.join("tiling/tiling_api.h"),
+    )
+    .unwrap();
+    fs::write(root.join("tiling/platform/platform_ascendc.h"), "").unwrap();
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    success(
+        Command::new(clang)
+            .args(["-std=c++17", "-Werror", "-Wall", "-I"])
+            .arg(root)
+            .arg("tools/probe_ascend_math.cpp")
+            .arg("-o")
+            .arg(&probe),
+    );
+    let facts = success(Command::new(&probe).args(["Ascend910B1", "9.2.test"]));
+    for soc in ["Ascend950", "Ascend910B2", "Ascend910B1\n"] {
+        let result = Command::new(&probe)
+            .args([soc, "9.2.test"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    let json = root.join("sizes.json");
+    fs::write(&json, &facts).unwrap();
+    let file = root.join("Work.csxx");
+    fs::write(&file,r#"static unsafe class Kernels {
+        private static float Wave(float x) => sinf(x) + cosf(x);
+        public static void Scalar(float* x) { x[0] = Wave(x[0]); }
+        public static void A(float* x, float* y, int n) => TileStore(y, erff(TileLoad(x))+erfcf(TileLoad(x)), n);
+        public static void B(float* x, float* y, int n) => TileStore(y, tanhf(TileLoad(x)), n);
+        public static void C(float* x, float* y, int n) => TileStore(y, -TileLoad(x), n);
+    }"#).unwrap();
+    let run = |action: &str, target: &str| {
+        let mut cmd = gpu(action, &file, target);
+        cmd.arg("--ascend-math-profile").arg(&json);
+        cmd
+    };
+    let plan: serde_json::Value =
+        serde_json::from_str(&success(&mut run("plan", "ascend-a3"))).unwrap();
+    assert!(
+        plan["ascend_math_profile"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ascend910B1 CANN-9.2.test ")
+    );
+    let tiles = plan["tiles"].as_array().unwrap();
+    for (name, width, bytes) in [("A", 256, 12032), ("B", 512, 9024), ("C", 1024, 0)] {
+        let t = tiles.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(t["elements_per_tile"], width);
+        assert_eq!(t["math_scratch_bytes"], bytes);
+        assert!(t["scratch_bytes"].as_u64().unwrap() <= 65536);
+    }
+    let cpp = success(&mut run("emit", "ascend-a2"));
+    assert!(cpp.contains("pipe.InitBuffer(advanced, 320);"));
+    assert!(cpp.contains("pipe.InitBuffer(mathTmp, 12032);"));
+    assert!(cpp.contains("pipe.InitBuffer(mathTmp, 9024);"));
+    assert!(cpp.contains("Ascend910B1 CANN-9.2.test"));
+    for target in ["cpu", "nvidia", "ascend"] {
+        let output = run("check", target).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--ascend-math-profile requires"));
+    }
+    for (key, bad, expected) in [
+        ("/soc", serde_json::json!("Ascend950"), "Atlas A2/A3"),
+        ("/cann", serde_json::json!("9.2\ncode"), "invalid CANN"),
+        (
+            "/reuse_source",
+            serde_json::json!(true),
+            "reuse_source=false",
+        ),
+        ("/dtype", serde_json::json!("f16"), "FP32"),
+        (
+            "/ops/Sin",
+            serde_json::json!([[1, 32]]),
+            "512 valid lengths",
+        ),
+        ("/ops/Cos/500", serde_json::json!([99, 98]), "length 501"),
+        (
+            "/ops/Erf/1",
+            serde_json::json!([65536, 65536]),
+            "exceeds 64 KiB",
+        ),
+        (
+            "/ops/Sin/0",
+            serde_json::json!([65530, 65535]),
+            "scalar math requires",
+        ),
+    ] {
+        let mut doc: serde_json::Value = serde_json::from_str(&facts).unwrap();
+        *doc.pointer_mut(key).unwrap() = bad;
+        fs::write(&json, doc.to_string()).unwrap();
+        let output = run("check", "ascend-a2").output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(expected),
+            "{key} {err}"
+        );
+    }
+}

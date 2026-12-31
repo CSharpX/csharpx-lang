@@ -18,10 +18,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Value = usize;
-const BUDGET: usize = 64 * 1024;
-// AIV advanced math uses one disjoint workspace at a time. At most
-// 512 FP32 elements, allowing 16 intermediates per element.
-pub(super) const MATH_WORKSPACE: usize = 32 * 1024;
+pub(super) const BUDGET: usize = 64 * 1024;
 const MAX_NODES: usize = 512;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
@@ -126,7 +123,7 @@ pub(super) struct MapPlan {
 }
 
 impl MapPlan {
-    fn allocate(&mut self) -> Result<()> {
+    fn allocate(&mut self, profile: &super::tiling::Profile) -> Result<()> {
         // A destination never overlaps a live input to the same instruction.
         // Every slot starts at a multiple of 32 bytes even in a short last tile.
         let mut ends: Vec<usize> = Vec::new();
@@ -148,22 +145,20 @@ impl MapPlan {
                 }
             };
         }
-        let advanced = self.nodes.iter().any(|node| {
-            matches!(
-                node.op,
-                Op::Erf(_) | Op::Erfc(_) | Op::Tanh(_) | Op::Sin(_) | Op::Cos(_)
-            )
-        });
-        self.math_scratch_bytes = if advanced { MATH_WORKSPACE } else { 0 };
-        let mut width = if advanced { 512 } else { 1024 };
-        while width > 64 && width * 4 * ends.len() + self.math_scratch_bytes > BUDGET {
-            width /= 2;
+        let mut ops = 0;
+        for node in &self.nodes {
+            ops |= match node.op {
+                Op::Erf(_) => super::tiling::mask("gpu_erff"),
+                Op::Erfc(_) => super::tiling::mask("gpu_erfcf"),
+                Op::Tanh(_) => super::tiling::mask("gpu_tanhf"),
+                Op::Sin(_) => super::tiling::mask("gpu_sinf"),
+                Op::Cos(_) => super::tiling::mask("gpu_cosf"),
+                _ => 0,
+            };
         }
-        self.scratch_bytes = width * 4 * ends.len() + self.math_scratch_bytes;
-        ensure!(
-            self.scratch_bytes <= BUDGET,
-            "tile expression exceeds 64 KiB of planned buffer space"
-        );
+        let (width, math) = profile.select(ops, ends.len())?;
+        self.math_scratch_bytes = math;
+        self.scratch_bytes = width * 4 * ends.len() + math;
         self.elements_per_tile = width;
         Ok(())
     }
@@ -172,6 +167,7 @@ impl MapPlan {
 pub(super) fn collect(
     program: &mut Program,
     entries: &HashSet<String>,
+    profile: &super::tiling::Profile,
 ) -> Result<BTreeMap<usize, Plan>> {
     let intrinsics: HashSet<_> = program
         .functions
@@ -245,7 +241,7 @@ pub(super) fn collect(
                 store: None,
                 line: loc.line,
             };
-            let plan = builder.build().with_context(|| {
+            let plan = builder.build(profile).with_context(|| {
                 format!(
                     "{}:{}: invalid tile entry",
                     loc.file.display(),
@@ -294,7 +290,7 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn build(&mut self) -> Result<MapPlan> {
+    fn build(&mut self, profile: &super::tiling::Profile) -> Result<MapPlan> {
         self.statement(&self.function.body)?;
         let (output_arg, result, extent_arg) = self
             .store
@@ -321,7 +317,7 @@ impl Builder<'_> {
             math_scratch_bytes: 0,
             nodes: std::mem::take(&mut self.nodes),
         };
-        plan.allocate()?;
+        plan.allocate(profile)?;
         Ok(plan)
     }
 
@@ -504,6 +500,7 @@ pub(super) fn describe(
     Ok(serde_json::to_string_pretty(&serde_json::json!({
         "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
         "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()),
+        "ascend_math_profile": &module.math_profile,
         "value_layouts": &module.records.layouts,
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
     }))?)

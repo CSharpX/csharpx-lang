@@ -3,7 +3,7 @@ use crate::{
     ast::{Access, Class, MemoryProfile, Method, Type},
     generics, hir, namespaces, native_abi, parser, sema,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, fmt::Write, path::Path};
 
 pub(super) struct Module {
@@ -16,6 +16,7 @@ pub(super) struct Module {
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
     pub barriers: HashSet<usize>,
     pub sync: Vec<Sync>,
+    pub math_profile: Option<String>,
     /// Leaf-first order when private storage can reach a pointer helper.
     pub private_order: Option<Vec<usize>>,
     pub spaces: Vec<super::spaces::Signature>,
@@ -312,7 +313,8 @@ pub(super) struct Sync {
     pub vote: bool,
     pub warp: bool,
     pub aiv_math: bool,
-    pub aiv_advanced: bool,
+    pub aiv_advanced: u8,
+    pub aiv_workspace_bytes: usize,
 }
 
 struct CallSummary {
@@ -344,7 +346,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
         sync[id].aiv_math = super::emit::aiv_math(symbol);
-        sync[id].aiv_advanced = super::emit::aiv_advanced(symbol);
+        sync[id].aiv_advanced = super::tiling::mask(symbol);
         hir::walk::walk(&mut function.body, &mut |expr, _| {
             private |= matches!(
                 expr.kind,
@@ -393,7 +395,13 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
     })
 }
 
-pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String]) -> Result<Module> {
+pub(super) fn check(
+    path: &Path,
+    source: &str,
+    simt: bool,
+    requested: &[String],
+    profile: &super::tiling::Profile,
+) -> Result<Module> {
     let mut defines = vec!["CSXX_GPU".to_owned()];
     if simt {
         defines.push("CSXX_SIMT".into());
@@ -438,12 +446,12 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let records = super::records::Records::bind(&mut program, &record_names)?;
-    let summary = check_calls(&mut program, &entries)?;
+    let mut summary = check_calls(&mut program, &entries)?;
     let spaces = match (&summary.private_order, simt) {
         (Some(order), false) => super::spaces::infer(&mut program, &entries, order)?,
         _ => Vec::new(),
     };
-    let tiles = super::tile::collect(&mut program, &entries)?;
+    let tiles = super::tile::collect(&mut program, &entries, profile)?;
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
     for (id, f) in program.functions.iter().enumerate() {
@@ -452,6 +460,12 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
             continue;
         }
         let name = super::emit::name(f)?;
+        if !simt && entries.contains(name) && !tiles.contains_key(&id) {
+            let sync = &mut summary.sync[id];
+            sync.aiv_workspace_bytes = profile
+                .scalar(sync.aiv_advanced)
+                .with_context(|| format!("cannot size scalar kernel {name}"))?;
+        }
         // Distinct CSharpX types can have identical device ABI spellings, e.g.
         // Half and ushort. Keep source names for diagnostics and stable entry ABI.
         let symbol = if native_abi::valid_symbol(name) && used.insert(name) {
@@ -473,6 +487,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         entries,
         barriers: summary.barriers,
         sync: summary.sync,
+        math_profile: profile.label.clone(),
         private_order: summary.private_order,
         spaces,
         tiles,
@@ -489,6 +504,7 @@ mod tests {
             &format!("static unsafe class Kernels {{ {methods} }}"),
             true,
             &[],
+            &Default::default(),
         )
     }
 
@@ -571,10 +587,13 @@ mod tests {
                 public static void Cast(Reduced* x, Scalar* y, D d) { y[0] = Promote(x[0]) * d.scale; }
             }"#;
         for simt in [true, false] {
-            check(path, src, simt, &[])?;
+            check(path, src, simt, &[], &Default::default())?;
             for invalid in ["decimal", "int[]", "string", "bool", "Descriptor"] {
                 let src = src.replace("Scalar = float", &format!("Scalar = {invalid}"));
-                assert!(check(path, &src, simt, &[]).is_err(), "{invalid}");
+                assert!(
+                    check(path, &src, simt, &[], &Default::default()).is_err(),
+                    "{invalid}"
+                );
             }
         }
         Ok(())

@@ -1600,15 +1600,36 @@ AIV 函数，用标准数学库为 Exp、Ln、Sqrt、Erf、Erfc、Tanh、Sin 和
 有 5 个 FP32 槽，宽度 512，合计 `5 × 512 × 4 + 32768 = 43008` 字节。
 `TileLoad(x)` 虽然在源表达式出现两次，SIMT 和 AIV 都只读一次。
 
-这份预算是实验分支的保守预留，尚未用各 CANN 版本的 tiling 库确认。下一步可以在
-构建机执行小型 C++ 探针，按 `(CANN 版本, SoC, 操作, dtype, width, reuse=false)`
-记录 [GetErfMaxMinTmpSize](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMD-API/advanced_api/math_compute/Erf_api/GetErfMaxMinTmpSize.md)
-等 API 返回的 `(maxValue,minValue)`，单位是字节。支持的宽度包括标量 1，向量
-64、128、256、512 及每个尾长。传入 `ge::Shape({valid}), sizeof(float), false`。
-同一条流水线串行复用工作区，取各节点最小需求的最大值并向上对齐到 32 字节。
-由大到小尝试宽度，优先选能容纳推荐工作区的方案，底线是所有最小需求均能满足。
-不能满足时在构建期定位到首个超预算节点、源文件行号和需求量。交叉编译机未安装
-tiling 库时保留静态预算，明确标记未验证。不要把查询函数放进设备内核。
+没有提供外部配置时采用上述静态预算，`gpu plan` 显示 `ascend_math_profile: null`。
+已实现 [主机探针](../tools/probe_ascend_math.cpp) 和 [配置读取与选宽](../src/gpu/tiling.rs)。
+参见 [查询函数](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMD-API/advanced_api/math_compute/Erf_api/GetErfMaxMinTmpSize.md)、
+[高级数学算子 tiling 示例](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0611.html)
+以及 [平台初始化](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_1039.html)。
+
+在配置了 CANN 环境的 Linux 主机上，使用与 CANN 二进制匹配的 C++ ABI、头文件和链接库。
+这里用 `Ascend910B1` 与 `9.2.0` 示范传参，须填入部署设备的完整型号和实际工具链版本。
+不同版本的安装位置与链接依赖可能不同。优先链接同一 SDK 自带的 tiling、platform 和 graph。
+
+```sh
+mkdir -p target
+c++ -std=c++17 tools/probe_ascend_math.cpp -I"$ASCEND_HOME_PATH/include" \
+  -L"$ASCEND_HOME_PATH/lib64" -ltiling_api -lplatform -lgraph -o target/probe_ascend_math
+target/probe_ascend_math Ascend910B1 9.2.0 > target/a2-math.json
+csxx gpu plan examples/TorchMatmul --backend ascend-a2 --ascend-math-profile target/a2-math.json
+csxx gpu check examples/TorchMatmul --backend ascend-a2 --ascend-math-profile target/a2-math.json
+csxx gpu run examples/TorchMatmul --backend ascend-a2 --ascend-math-profile target/a2-math.json --release
+```
+
+探针为 Erf、Erfc、Sin、Cos、Tanh 分别传入 `ge::Shape({valid}), sizeof(float), false`。
+CANN 函数末尾两个引用的顺序是 max、min，JSON 的 `ops.Erf[valid-1]` 统一存成
+`[minBytes,maxBytes]`。必须覆盖 1 至 512 所有尾长。编译器验证表结构、版本、架构、
+类型和范围，并计算向上对齐到 32 字节的前缀最大值。同一流水线串行复用工作区，
+按参与的操作取最大需求，先尝试 512、256、128、64 下的推荐大小，均不满足才选
+能容纳最小需求的最宽方案。标量入口使用调用图中相关操作在长度 1 的需求，另计 64 字节。
+仍然超出 64 KiB 时拒绝编译。生成代码和计划包含配置指纹，配置变更会更新设备缓存键。
+`ascend-a2` 与 `ascend-a3` 共享 dav-2201 代码生成，编译器不连接实际硬件来校验型号或
+版本，部署时必须分别生成对应文件。`cargo test --test gpu -- cann_math_profile` 编译探针
+并用受控的 C++ 假实现测试非单调尾块、选宽、标量传播及错误输入。尚未在真实 CANN SDK 运行。
 
 `python3 tools/verify_gpu_rows.py target/debug/csxx --activation-only` 执行 AIV 和两种
 SIMT 的发射体，检查 9 个表达式的别名、读取次数与 12 种长度。

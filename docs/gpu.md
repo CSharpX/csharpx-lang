@@ -1137,6 +1137,12 @@ public static void RowSoftmax(float* x, float* y, int rows, int columns)
 ```
 
 Call `Kernels.RowSoftmax(x, y, rows, columns)` with an optional stream.
+`TileRowVarMean(x, variance, mean, rows, columns, correction)` and
+`TileRowStdMean(x, std, mean, rows, columns, correction)` use disjoint
+FP32 buffers. Each output contains `rows` elements. Pass 1 for a sample
+estimate or 0 for population statistics. An unbiased singleton yields a NaN
+and its original mean. Empty rows are handled by the tensor library.
+
 Inputs are contiguous row-major float32. Sum, mean, product and value-only
 extrema write one float per row. For both outputs, pass a fifth device buffer
 to `TileRowMaxWithIndex(x, indices, rows, columns, values)` or

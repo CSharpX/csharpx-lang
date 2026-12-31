@@ -1004,6 +1004,24 @@ CSharpX 层的验收条件是上传两次（输入、权重各一次），共四
 `rows <= int.MaxValue / width` 和各字节区间终点，再检查两个输出分别与前面所有
 区间无重叠。零行直接返回，非零行要求正宽度。
 
+同一个计划也接受 `TileRowVarMean`、`TileRowStdMean`。在 `NormPlan::recognize`
+中要求 `(float* x, float* stat, float* avg, int rows, int width, int correction)`
+逐项原序传递，`stat` 和 `avg` 各写 `rows` 个元素。调度器先拒绝超出 0、1 的
+`correction`，即使行数为零也检查。单元素样本保留原均值并输出 NaN 方差。
+编译器改动可按以下顺序验收。
+
+1. SIMT 的 lane 0 取首元素 `p`。单 warp 通过 shuffle 广播，多 warp 用
+   `work[8]` 和屏障广播，前 8 个槽留给分组求和。先算 `d=sum(x-p)/width`，
+   再算 `v=sum(((x-p)-d)²)/(width-correction)`。最后写 `p+d` 和 `v` 或
+   `sqrt(v)`。保留移位后的值到第二次归约，避免 FP32 均值舍入造成二次误差。
+2. A2/A3 在 UB 内以 `Adds` 做两次平移，`Mul` 和 `ReduceSum` 计算离差平方和，
+   两次 `DataCopyPad` 各写四字节。最大暂存 32,800 字节。宽度超过 2,048 时重读
+   输入，SIMT 和 AIV 均不生成全尺寸平方张量。主机用 double Welford 独立验证。
+3. 修改后跑 `cargo test --test gpu -- moments_validate row_tiles`、
+   `tools/verify_gpu_rows.py target/debug/csxx --moments-only` 和
+   `tools/verify_gpu_mlir.py`。模型检查大偏置、常数、尾块、越界和两种自由度。
+   模型不能证明设备上的舍入模式、DMA 合法性或实际带宽。
+
 - `NormPlan::simt` 调用 `rows.rs::RowPlan::reduce` 完成 warp 内与跨 warp 的归约。
   `row=blockIdx.x+t*gridDim.x`，`j=lane+h*blockDim.x`。宽度不超过 2,048 时
   每线程保留至多 8 个值，归约之后直接从缓存应用 scale、weight、bias。

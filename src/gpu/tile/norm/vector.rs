@@ -62,11 +62,7 @@ __global__ __vector__ void gpu_{}({params}) {{
             4 * WIDTH
         )?;
         for &b in self.buffers {
-            let len = if matches!(b, "weight" | "bias") {
-                "width"
-            } else {
-                "rows * width"
-            };
+            let len = Self::length(b, "rows * width");
             writeln!(
                 out,
                 "    AscendC::GlobalTensor<float> gm_{b};\n    gm_{b}.SetGlobalBuffer({b}, {len});"
@@ -74,10 +70,22 @@ __global__ __vector__ void gpu_{}({params}) {{
         }
         out.push_str("    for (int64_t row = AscendC::GetBlockIdx(); row < rows; row += AscendC::GetBlockNum()) {\n        const int64_t base = row * width;\n");
         if self.centered {
+            if self.moments() {
+                out.push_str("        float pivot = 0.0f;\n");
+            }
             out.push_str("        float mean = 0.0f;\n");
             chunk(out)?;
             load(out, "data", "gm_x[base+pos]")?;
-            accumulate(out, "data", "mean")?;
+            if self.moments() {
+                writeln!(
+                    out,
+                    "            if (pos == 0) pivot = data.GetValue(0);\n            {SYNC}"
+                )?;
+                op(out, "Adds(aux, data, -pivot, valid)")?;
+                accumulate(out, "aux", "mean")?;
+            } else {
+                accumulate(out, "data", "mean")?;
+            }
             out.push_str("        mean /= float(width);\n");
         }
         out.push_str("        float squares = 0.0f;\n");
@@ -91,13 +99,37 @@ __global__ __vector__ void gpu_{}({params}) {{
             writeln!(out, "            if (width > {WIDTH}) {{")?;
             load(out, "data", "gm_x[base+pos]")?;
             out.push_str("            }\n");
-            op(out, "Adds(aux, data, -mean, valid)")?;
+            if self.moments() {
+                op(out, "Adds(temp, data, -pivot, valid)")?;
+                op(out, "Adds(aux, temp, -mean, valid)")?;
+            } else {
+                op(out, "Adds(aux, data, -mean, valid)")?;
+            }
         } else {
             load(out, "data", "gm_x[base+pos]")?;
         }
         let value = if self.centered { "aux" } else { "data" };
         op(out, &format!("Mul(temp, {value}, {value}, valid)"))?;
         accumulate(out, "temp", "squares")?;
+        if self.moments() {
+            writeln!(
+                out,
+                "        const AscendC::DataCopyExtParams scalar{{1, 4u, 0, 0, 0}};\n        result.SetValue(0, squares / float(width - correction));\n        {SYNC}"
+            )?;
+            if self.standard() {
+                op(out, "Sqrt(work, result, 1)")?;
+                op(out, "DataCopyPad(gm_stat[row], work, scalar)")?;
+            } else {
+                op(out, "DataCopyPad(gm_stat[row], result, scalar)")?;
+            }
+            writeln!(
+                out,
+                "        result.SetValue(0, width == 1 ? pivot : pivot + mean);\n        {SYNC}"
+            )?;
+            op(out, "DataCopyPad(gm_avg[row], result, scalar)")?;
+            out.push_str("    }\n}\n");
+            return Ok(());
+        }
         writeln!(
             out,
             "        result.SetValue(0, squares / float(width) + eps);\n        {SYNC}\n        AscendC::Sqrt(work, result, 1);\n        {SYNC}\n        const float scale = 1.0f / work.GetValue(0);\n        {SYNC}"

@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection
+from verify_gpu_mlir import MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection
 
 SIMT = """
 #include <cassert>
@@ -109,8 +109,9 @@ def norm_model(text, vector, name, buffers):
     start = text.index(f"{prefix} void gpu_{name}(")
     end = text.index("\n}\n", start) + 3
     body = text[start:end]
-    params = ", ".join("float* " + b for b in buffers) + ", int rows, int width, float eps"
-    args = ", ".join(buffers) + ", rows, width, eps"
+    control = "int correction" if name in MOMENTS else "float eps"
+    params = ", ".join("float* " + b for b in buffers) + ", int rows, int width, " + control
+    args = ", ".join(buffers) + ", rows, width, " + control.split()[1]
     call = f"gpu_{name}({args});"
     header = f'extern "C" void {name}({params}) {{'
     long_scans = 3 if name.startswith("Layer") else 2
@@ -209,6 +210,8 @@ def model(compiler, clang, temp, backend):
     parts = [VECTOR if vector else SIMT, rotary_model(text, vector), projection_model(text, vector)]
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
+    for name in MOMENTS:
+        parts.append(norm_model(text, vector, name, ("x", "stat", "avg")))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
     for name in ("RowSum", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
@@ -291,12 +294,16 @@ def main():
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
     parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-rows-") as tmp:
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.moments_only:
+                verify_moments(library, mlir=False)
+                continue
             verify_attention(library.Attention, mlir=False, decode=args.decode)
             verify_attention(library.AttentionStrided, mlir=False, strided=True, decode=args.decode)
             if args.attention_only or args.decode:
@@ -306,6 +313,7 @@ def main():
             verify_rows(library, mlir=False)
             verify_indices(library, mlir=False)
             verify_norms(library, mlir=False)
+            verify_moments(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)
             if backend == "nvidia":

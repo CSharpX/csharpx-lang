@@ -10,6 +10,9 @@ impl NormPlan {
                 "    %{dim}_ok = arith.cmpi sge, %arg{arg}, %zero : i32\n    cf.assert %{dim}_ok, \"negative norm {dim}\"\n    %{dim} = arith.index_castui %arg{arg} : i32 to index"
             )?;
         }
+        if self.moments() {
+            out.push_str("    %maxcorr = arith.constant 1 : i32\n    %validcorr = arith.cmpi ule, %arg5, %maxcorr : i32\n    cf.assert %validcorr, \"moment correction must be zero or one\"\n");
+        }
         writeln!(
             out,
             r#"    %nonempty = arith.cmpi ne, %rows, %lo : index
@@ -23,17 +26,16 @@ impl NormPlan {
             n + 1
         )?;
         for (i, &b) in self.buffers.iter().enumerate() {
-            let len = if matches!(b, "weight" | "bias") {
-                "width"
-            } else {
-                "count"
-            };
+            let len = Self::length(b, "count");
             writeln!(
                 out,
                 "      %cap{i} = memref.dim %arg{i}, %lo : memref<?xf32>\n      %fits{i} = arith.cmpi ule, %{len}, %cap{i} : index\n      cf.assert %fits{i}, \"normalization buffer {i} too small\""
             )?;
         }
         out.push_str("      scf.for %r = %lo to %rows step %step {\n        %base = arith.muli %r, %width : index\n");
+        if self.moments() {
+            return self.moments_mlir(out);
+        }
         if self.centered {
             out.push_str(r#"        %sum = scf.for %j = %lo to %width step %step iter_args(%acc = %f0) -> (f32) {
           %i = arith.addi %base, %j : index
@@ -98,6 +100,47 @@ impl NormPlan {
             out,
             "          memref.store {result}, %arg{}[%addr] : memref<?xf32>\n        }}\n      }}\n    }}",
             n - 1
+        )?;
+        Ok(())
+    }
+
+    fn moments_mlir(&self, out: &mut String) -> Result<()> {
+        out.push_str(
+            r#"        %pivot = memref.load %arg0[%base] : memref<?xf32>
+        %sum = scf.for %j = %lo to %width step %step iter_args(%acc = %f0) -> (f32) {
+          %i = arith.addi %base, %j : index
+          %x = memref.load %arg0[%i] : memref<?xf32>
+          %shifted = arith.subf %x, %pivot : f32
+          %next = arith.addf %acc, %shifted : f32
+          scf.yield %next : f32
+        }
+        %center = arith.divf %sum, %widthf : f32
+        %avg = arith.addf %pivot, %center : f32
+        %single = arith.cmpi eq, %width, %step : index
+        %mean = arith.select %single, %pivot, %avg : f32
+        %ss = scf.for %j = %lo to %width step %step iter_args(%acc = %f0) -> (f32) {
+          %i = arith.addi %base, %j : index
+          %x = memref.load %arg0[%i] : memref<?xf32>
+          %shifted = arith.subf %x, %pivot : f32
+          %diff = arith.subf %shifted, %center : f32
+          %sq = arith.mulf %diff, %diff : f32
+          %next = arith.addf %acc, %sq : f32
+          scf.yield %next : f32
+        }
+        %den = arith.subi %arg4, %arg5 : i32
+        %denf = arith.sitofp %den : i32 to f32
+        %variance = arith.divf %ss, %denf : f32
+"#,
+        );
+        let value = if self.standard() {
+            out.push_str("        %std = math.sqrt %variance : f32\n");
+            "%std"
+        } else {
+            "%variance"
+        };
+        writeln!(
+            out,
+            "        memref.store {value}, %arg1[%r] : memref<?xf32>\n        memref.store %mean, %arg2[%r] : memref<?xf32>\n      }}\n    }}"
         )?;
         Ok(())
     }

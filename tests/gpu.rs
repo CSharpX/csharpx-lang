@@ -407,6 +407,13 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         assert_eq!(norm["operation"], "add_rms_norm");
         assert_eq!(norm["scratch_bytes"], 32800);
         assert_eq!(norm["simt_cached_per_lane"], 8);
+        for (name, op) in [("RowVarMean", "var_mean"), ("RowStdMean", "std_mean")] {
+            let moments = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(moments["operation"], op);
+            assert_eq!(moments["buffers"], serde_json::json!(["x", "stat", "avg"]));
+            assert_eq!(moments["scratch_bytes"], 32800);
+        }
+        assert!(ir.contains("moment correction must be zero or one"));
         assert_eq!(
             norm["buffers"],
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
@@ -2328,6 +2335,71 @@ try {
 }
 "#).unwrap();
     success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn moments_validate_both_result_buffers_and_degrees_of_freedom() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void RowVarMean(").unwrap();
+    let end = module.find("public static void LayerNormPlain(").unwrap();
+    let source = format!("static unsafe class Kernels {{ {} }}", &module[start..end]);
+    fs::write(
+        &file,
+        source.replace("x, variance, mean,", "x, mean, variance,"),
+    )
+    .unwrap();
+    let bad = gpu("plan", &file, "cpu").output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("declaration order"));
+    fs::write(&file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+using System.Runtime.InteropServices;
+nint z = IntPtr.Zero;
+Check(Kernels.RowStdMean(z,z,z,0,0,0));
+Check(cudaMallocHost(out nint x, 40UL));
+try
+{
+    nint a = IntPtr.Add(x,16);
+    nint b = IntPtr.Add(x,24);
+    nint wrap = new IntPtr(-4);
+    if (Kernels.RowVarMean(x,a,b,2,2,-1) == 0 ||
+        Kernels.RowStdMean(x,a,b,2,2,2) == 0 ||
+        Kernels.RowVarMean(x,a,b,1,0,0) == 0 ||
+        Kernels.RowVarMean(x,a,b,2,int.MaxValue,0) == 0 ||
+        Kernels.RowVarMean(x,a,b,2,3,0) == 0 ||
+        Kernels.RowStdMean(x,b,a,2,3,1) == 0 ||
+        Kernels.RowStdMean(x,a,IntPtr.Add(a,4),2,2,0) == 0 ||
+        Kernels.RowVarMean(x,a,wrap,2,2,1) == 0 ||
+        Kernels.RowStdMean(x,z,b,2,2,1) == 0)
+        throw new Exception("Moments preflight");
+    float[] data = new float[] { 1,3,65536,65540,0,0,0,0,13,14 };
+    Marshal.Copy(data,0,x,10);
+    Check(Kernels.RowVarMean(x,a,b,2,2,1));
+    Marshal.Copy(x,data,0,10);
+    if (data[4] != 2 || data[5] != 8 || data[6] != 2 || data[7] != 65538 || data[8] != 13)
+        throw new Exception("Variance and mean");
+    Check(Kernels.RowStdMean(x,a,b,2,2,0));
+    Marshal.Copy(x,data,0,10);
+    if (data[4] != 1 || data[5] != 2 || data[6] != 2 || data[7] != 65538 || data[8] != 13)
+        throw new Exception("Standard deviation and mean");
+}
+finally { cudaFreeHost(x); }
+Console.WriteLine("Moment guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Moment guards\n"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

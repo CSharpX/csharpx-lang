@@ -347,6 +347,50 @@ def verify_attention(kernel, mlir=True, strided=False, decode=False):
         print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
 
 
+MOMENTS = ("RowVarMean", "RowStdMean")
+
+
+def verify_moments(library, mlir=True):
+    f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
+    ptr = ctypes.POINTER(f32)
+    memref = [ptr, ptr, index, index, index]
+    widths = (1, 2, 17, 32, 33, 65, 127, 256, 513, 1536, 2048, 2049, 4113, 151936)
+    guard = [-777.0] * 13
+    rows = 3
+    for name in MOMENTS:
+        kernel = getattr(library, name)
+        kernel.restype = None
+        kernel.argtypes = (memref if mlir else [ptr]) * 3 + [i32] * 3
+        for width in widths:
+            # At this offset E[x*x]-E[x]**2 loses all the low-order bits.
+            src = [3.5] * width + [65536 + (i % 11 - 5) / 64 for i in range(width)]
+            src += [((i * 17) % 53 - 26) / 16 for i in range(width)]
+            x = (f32 * len(src))(*src)
+            for correction in (0, 1):
+                stat = (f32 * (rows + len(guard)))(*([-999.] * rows + guard))
+                avg = (f32 * (rows + len(guard)))(*([-999.] * rows + guard))
+                args = (x, stat, avg)
+                if mlir:
+                    args = [arg for buf, size in zip(args, (len(src), rows, rows))
+                            for arg in (buf, buf, 0, size, 1)]
+                kernel(*args, rows, width, correction)
+                if stat[rows:] != guard or avg[rows:] != guard:
+                    raise SystemExit(f"{name} wrote past the output")
+                for row in range(rows):
+                    values = src[row * width:(row + 1) * width]
+                    center = math.fsum(values) / width
+                    ss = math.fsum((v - center) ** 2 for v in values)
+                    expected = ss / (width - correction) if width > correction else math.nan
+                    if name == "RowStdMean":
+                        expected = math.sqrt(expected)
+                    close = math.isnan(stat[row]) if math.isnan(expected) else math.isclose(
+                        stat[row], expected, rel_tol=3e-4, abs_tol=2e-7)
+                    if not close or not math.isclose(avg[row], center, rel_tol=1e-7, abs_tol=3e-6):
+                        raise SystemExit(f"{name} width={width} correction={correction} row={row}: "
+                                         f"got {stat[row]}, {avg[row]}, expected {expected}, {center}")
+    print(f"Variance and std with mean passed both corrections at {len(widths)} widths.")
+
+
 NORM_ARGS = {
     "RmsNormPlain": ("x", "y"),
     "RmsNorm": ("x", "weight", "y"),
@@ -474,6 +518,7 @@ def main():
         verify_rows(library)
         verify_indices(library)
         verify_norms(library)
+        verify_moments(library)
         verify_matrices(library)
         verify_attention(library.Attention)
         verify_attention(library.AttentionStrided, strided=True)

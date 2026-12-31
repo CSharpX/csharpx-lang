@@ -758,6 +758,12 @@ static unsafe class Kernels
     public static void RmsNorm(float* x, float* weight, float* y, int rows, int columns, float eps)
         => TileRmsNorm(x, weight, y, rows, columns, eps);
 
+    public static void RowVarMean(float* x, float* variance, float* mean, int rows, int columns, int correction)
+        => TileRowVarMean(x, variance, mean, rows, columns, correction);
+
+    public static void RowStdMean(float* x, float* std, float* mean, int rows, int columns, int correction)
+        => TileRowStdMean(x, std, mean, rows, columns, correction);
+
     public static void LayerNormPlain(float* x, float* y, int rows, int columns, float eps)
         => TileLayerNorm(x, y, rows, columns, eps);
 

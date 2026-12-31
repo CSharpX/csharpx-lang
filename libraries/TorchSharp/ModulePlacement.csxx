@@ -92,6 +92,12 @@ public static partial class torch
             if (is_device_resident) CheckDeviceOwner();
 #endif
             var whole = new Tensor(this, new long[] { StorageLength }, new long[] { 1 }, 0);
+            if (quantizer != null)
+            {
+                if (type != dtype) throw new ArgumentException("Quantized module buffers retain their dtype.");
+                whole.BindQuantizer(null);
+                type = version.Kind;
+            }
             var result = whole.CastData(type);
             if (target != null) result = result.to(target, non_blocking:non_blocking);
 #if CSXX_GPU_HOST

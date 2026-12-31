@@ -127,7 +127,7 @@ public static partial class torch
 #if !CSXX_GPU_HOST
             if (!copy && target < 0) return FinishConversion(this, disposeAfter);
 #endif
-            var result = new Tensor(dimensions, dtype);
+            var result = NewCopy(dimensions);
 #if CSXX_GPU_HOST
             if (target > 0 && is_device_resident && count > 0)
             {

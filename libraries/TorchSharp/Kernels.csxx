@@ -461,6 +461,92 @@ static unsafe class Kernels
         if (i < count) output[i] = (BFloat16)input[i];
     }
 
+    public struct AffineMap
+    {
+        public int low;
+        public int high;
+        public int channels;
+        public int stride;
+        public int offset;
+        public int floating;
+        public int saveMask;
+        public float scale;
+        public float reciprocal;
+        public float zero;
+        public float nanCode;
+    }
+
+    private static int QuantIndex(int i, AffineMap q)
+    {
+        if (q.channels == 0) return 0;
+        return (i / q.stride % q.channels) * 3;
+    }
+
+    private static float QuantCode(float value, float* parameters, int c, AffineMap q)
+    {
+        float inv = q.channels == 0 ? q.reciprocal : parameters[c + 1];
+        float z = q.channels == 0 ? q.zero : parameters[c + 2];
+        float scaled = value * inv;
+        if (scaled != scaled) return q.nanCode;
+        if (q.floating != 0) return nearbyintf(scaled + z);
+        return nearbyintf(scaled) + z;
+    }
+
+    private static int QuantClip(float v, AffineMap q)
+    {
+        if (v <= (float)q.low) return q.low;
+        if (v >= (float)q.high) return q.high;
+        return (int)v;
+    }
+
+    private static float QuantRestore(int code, float* parameters, int c, AffineMap q)
+    {
+        float step = q.channels == 0 ? q.scale : parameters[c];
+        float z = q.channels == 0 ? q.zero : parameters[c + 2];
+        return ((float)code - z) * step;
+    }
+
+    public static void QuantByte(float* x, float* parameters, sbyte* codes, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int code = QuantClip(QuantCode(x[i], parameters, QuantIndex(i, q), q), q);
+        codes[i] = (sbyte)(code > 127 ? code - 256 : code);
+    }
+
+    public static void QuantInt(float* x, float* parameters, int* codes, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) codes[i] = QuantClip(QuantCode(x[i], parameters, QuantIndex(i, q), q), q);
+    }
+
+    public static void RestoreByte(sbyte* codes, float* parameters, float* y, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int code = (int)codes[i];
+        if (q.low == 0 && code < 0) code += 256;
+        y[i] = QuantRestore(code, parameters, QuantIndex(i, q), q);
+    }
+
+    public static void RestoreInt(int* codes, float* parameters, float* y, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        if (q.channels == 0) y[i] = (float)(int)((uint)codes[i] - (uint)q.offset) * q.scale;
+        else y[i] = QuantRestore(codes[i], parameters, QuantIndex(i, q), q);
+    }
+
+    public static void FakeQuant(float* input, float* parameters, float* y, float* mask, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int c = QuantIndex(i, q);
+        float v = QuantCode(input[i], parameters, c, q);
+        y[i] = QuantRestore(QuantClip(v, q), parameters, c, q);
+        if (q.saveMask != 0) mask[i] = v >= (float)q.low && v <= (float)q.high ? 1.0f : 0.0f;
+    }
+
     public static void Rounding(float* input, float* output, int count, int mode, float factor)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

@@ -20,6 +20,8 @@ public static partial class torch
             origin = start;
             source.RequireValid();
             version = source.version;
+            quantizer = source.quantizer;
+            storageQuantizer = source.storageQuantizer;
             long span = start;
             long expected = 1;
             bool contiguous = true;
@@ -187,6 +189,7 @@ public static partial class torch
         {
             if (GradMode.Enabled && (tracking || source.tracking))
                 throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
+            if (quantizer != null || source.quantizer != null) return QuantizedCopy(source);
             Tensor expanded = SameShape(dimensions, source.dimensions) ? source : source.broadcast_to(dimensions);
             ValidateWrite();
 #if CSXX_GPU_HOST
@@ -235,7 +238,14 @@ public static partial class torch
                 else if (i < pad && size[i] == 1 && i + 1 < size.Length)
                     layout[i] = ProductStride(layout[i + 1], size[i + 1]);
             }
-            return new Tensor(this, size, layout, origin);
+            Tensor result = new Tensor(this, size, layout, origin);
+            if (HasChannels)
+            {
+                int axis = quantizer.Axis;
+                int dst = axis + pad;
+                result.quantizer = MoveChannel(size, dst, 0, size[dst] == dimensions[axis] ? 1L : 0L);
+            }
+            return result;
         }
 
         public Tensor expand(params long[] sizes)
@@ -271,6 +281,7 @@ public static partial class torch
                 layout[i] = steps[d];
             }
             Tensor result = Track(new Tensor(this, size, layout, origin), Op.Permute, this);
+            if (HasChannels) result.quantizer = MoveChannel(size, (int)inverse[quantizer.Axis]);
             if (result.history != null) result.history.Permutation = inverse;
             return result;
         }
@@ -298,7 +309,9 @@ public static partial class torch
                     layout[i] = steps[k];
                 }
             }
-            return Track(new Tensor(this, size, layout, origin), Op.View, this);
+            Tensor result = new Tensor(this, size, layout, origin);
+            if (HasChannels) result.quantizer = MoveChannel(size, quantizer.Axis < axis ? quantizer.Axis : quantizer.Axis + 1);
+            return Track(result, Op.View, this);
         }
 
         private Tensor Squeezed(int axis)
@@ -316,7 +329,18 @@ public static partial class torch
                 size[dst] = dimensions[i];
                 layout[dst++] = steps[i];
             }
-            return Track(new Tensor(this, size, layout, origin), Op.View, this);
+            AffineParameters q = quantizer;
+            if (HasChannels)
+            {
+                int dstAxis = 0;
+                for (int i = 0; i < q.Axis; i++)
+                    if (dimensions[i] != 1 || (axis >= 0 && axis != i)) dstAxis++;
+                if (dimensions[q.Axis] == 1 && (axis == -1 || axis == q.Axis)) dstAxis = -1;
+                q = MoveChannel(size, dstAxis);
+            }
+            Tensor result = new Tensor(this, size, layout, origin);
+            result.quantizer = q;
+            return Track(result, Op.View, this);
         }
 
         public Tensor squeeze() => Squeezed(-1);

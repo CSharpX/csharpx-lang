@@ -58,7 +58,7 @@ public static partial class torch
             if (dense) DenseTransfer(stream, bufferSize, false);
             else
             {
-                var snapshot = new Tensor(dimensions, dtype);
+                var snapshot = NewCopy(dimensions);
                 for (int i = 0; i < count; i++) snapshot.CopyElement(this, Address(i), i);
                 snapshot.DenseTransfer(stream, bufferSize, false);
             }
@@ -89,6 +89,12 @@ public static partial class torch
             if (stream == null) throw new ArgumentNullException("stream");
             if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
             ValidateWrite();
+            if (quantizer != null)
+            {
+                using var raw = RawCodes();
+                raw.ReadBytesFromStream(stream, bufferSize);
+                return;
+            }
             var staged = ReadPayload(stream, dimensions, dtype, bufferSize);
             using var guard = no_grad();
             copy_(staged);
@@ -113,6 +119,14 @@ public static partial class torch
         {
             using var output = File.Create(location);
             Save(output);
+        }
+
+        // TorchSharp's binary header has no slot for an affine quantizer.
+        // Loading into an existing tensor keeps its supplied parameters.
+        internal Tensor ReadQuantizedRecord(Stream stream)
+        {
+            RequireValid();
+            return ReadPayload(stream, dimensions, version.Kind, TensorRecord.BlockBytes).BindQuantizer(quantizer);
         }
 
         public void Load(BinaryReader reader, bool skip = false)
@@ -149,7 +163,7 @@ internal sealed class TensorRecord
         long code = ReadLength(reader);
         if (code > 15) throw new InvalidDataException("Unknown tensor element type.");
         var kind = (torch.ScalarType)code;
-        torch.Supported(kind);
+        if (!torch.is_quantized(kind)) torch.Supported(kind);
         long rank = ReadLength(reader);
         var stream = reader.BaseStream;
         if (stream.CanSeek && rank > stream.Length - stream.Position) throw new EndOfStreamException();
@@ -184,7 +198,13 @@ internal sealed class TensorRecord
         else Consume(stream, size, null, BlockBytes);
     }
 
-    internal Tensor Materialize(Stream stream) => Tensor.ReadPayload(stream, Shape, Kind, BlockBytes);
+    internal Tensor Materialize(Stream stream, Tensor template = null)
+    {
+        if (!torch.is_quantized(Kind)) return Tensor.ReadPayload(stream, Shape, Kind, BlockBytes);
+        if (template is null || template.dtype != Kind || !Tensor.SameShape(template.shape, Shape))
+            throw new ArgumentException("The .NET record contains no scales. Load into a matching quantized tensor.");
+        return template.ReadQuantizedRecord(stream);
+    }
 }
 
 public static partial class TensorExtensionMethods

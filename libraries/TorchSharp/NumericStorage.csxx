@@ -53,6 +53,7 @@ public static partial class torch
 
         public Tensor fill_(long value)
         {
+            if (quantizer != null) return fill_((float)value);
             if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
             EnsureHost(false);
             for (int i = 0; i < count; i++) WriteInteger(Address(i), value);

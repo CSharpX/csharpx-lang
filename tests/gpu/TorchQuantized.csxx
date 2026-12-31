@@ -1,0 +1,97 @@
+using System;
+using System.IO;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] { -1.25f,-.75f,-.25f,.25f,.75f,1.25f,1.55f,3.55f }, device:target);
+var q = quantize_per_tensor(x, .5, 3, qint8);
+var bytes = q.int_repr();
+var decoded = q.dequantize();
+#if CSXX_GPU_HOST
+if (!q.is_device_resident || !bytes.is_device_resident || !decoded.is_device_resident ||
+    scope.StreamSynchronizations != 0) throw new Exception("Scalar quantization forced readback");
+#endif
+if (q.nbytes != 8 || bytes.dtype != int8 || q.q_scale() != .5 || q.q_zero_point() != 3 ||
+    !q.is_quantized() || q.is_integral() || q.requires_grad || decoded.dtype != float32 ||
+    bytes.ReadCpuSByte(0) != 1 || bytes.ReadCpuSByte(1) != 1 || bytes.ReadCpuSByte(5) != 5)
+    throw new Exception("Scalar quantization");
+bytes.zero_();
+if (q.int_repr().ReadCpuSByte(1) != 1 || q.values[0] != -1 || q.GetValue(3) != 0 ||
+    q[5].item<float>() != 1 || q[5].item() != 1)
+    throw new Exception("Raw storage escaped");
+var u = quantize_per_tensor(x, .1, 141, quint8);
+if (u.int_repr().ReadCpuByte(6) != 157 || u.int_repr().ReadCpuByte(7) != 177)
+    throw new Exception("Quantization reciprocal");
+var z = quantize_per_tensor(x, .25, 5, qint32);
+if (z.element_size() != 4 || z.nbytes != 32 || z.int_repr().ReadCpuInt32(0) != 0 ||
+    z.dequantize().GetValue(5) != 1.25f) throw new Exception("QInt32");
+
+var sc = tensor(new double[] { .5, .25 });
+var zp = tensor(new long[] { -3, 6 });
+var c = quantize_per_channel(x.reshape(2,4), sc, zp, 0, qint8);
+sc.zero_();
+zp.fill_(777);
+c.q_per_channel_scales().zero_();
+c.q_per_channel_zero_points().zero_();
+var t = c.t().unsqueeze(1).clone().squeeze(1);
+var row = t.select(1, 1);
+if (c.q_per_channel_scales().ReadCpuDouble(1) != .25 || t.q_per_channel_axis() != 1 ||
+    t.q_per_channel_zero_points().ReadCpuInt64(0) != -3 || row.q_zero_point() != 6 ||
+    row.q_scale() != .25 || row.int_repr().ReadCpuSByte(0) != 9 ||
+    t.dequantize().GetValue(0,1) != .75f || row.GetValue(1) != 1.25f)
+    throw new Exception("Channel remapping");
+var window = c.narrow(0,1,1);
+if (window.q_per_channel_scales().ReadCpuDouble(0) != .25 ||
+    window.expand(3,4).q_per_channel_zero_points().numel() != 3 ||
+    window.expand(3,4).dequantize().GetValue(2,0) != .75f)
+    throw new Exception("Channel window");
+var moved = t.cpu().clone().to(target);
+t.zero_();
+if (moved.GetValue(0,1) != .75f || t.int_repr().GetValue(0,1) != 6 || row.GetValue(1) != 0)
+    throw new Exception("Quantized alias");
+t.copy_(moved);
+if (row.GetValue(1) != 1.25f || c.GetValue(0,0) != -1) throw new Exception("Restored copy");
+using var file = new MemoryStream();
+using var writer = new BinaryWriter(file);
+t.Save(writer);
+writer.Flush();
+if (file.Length != 12) throw new Exception("Quantized header");
+file.Position = 0;
+using var reader = new BinaryReader(file);
+t.zero_();
+t.Load(reader);
+if (row.GetValue(1) != 1.25f || t.q_per_channel_axis() != 1)
+    throw new Exception("Quantized checkpoint");
+var empty = quantize_per_channel(zeros(2,0,4),zeros(0),zeros(0,dtype:int64),1,quint8);
+if (empty.int_repr().numel() != 0 || empty.dequantize().size(1) != 0 ||
+    empty.clone().q_per_channel_axis() != 1) throw new Exception("Empty channels");
+var v = tensor(new float[] { -1.5f,-1.25f,-.25f,.25f,1.25f,1.5f }, device:target, requires_grad:true);
+var outFake = fake_quantize_per_tensor_affine(v,tensor(.5f),tensor(1),-1,3);
+outFake.sum().backward();
+if (v.grad.GetValue(0) != 0 || v.grad.GetValue(1) != 1 || v.grad.GetValue(4) != 1 ||
+    v.grad.GetValue(5) != 0 || outFake.GetValue(5) != 1)
+    throw new Exception("Straight-through gradient");
+var rounded = tensor(new float[] { -1.5f,-.5f,.5f,2.5f }, device:target).reshape(2,2);
+round_(rounded.t());
+if (rounded.GetValue(1,1) != 2 || rounded.GetValue(0,1) != 0 || rounded.GetValue(0,0) != -2)
+    throw new Exception("Midpoint rule");
+int rejected = 0;
+try { quantize_per_tensor(x,0.0,0,qint8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_tensor(x,double.PositiveInfinity,0,qint8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_tensor(x,1.0,-1,quint8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_tensor(x,1.0,0,int8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_tensor(x.half(),1.0,0,qint8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_channel(x,sc,zp,0,qint8); } catch (ArgumentException) { rejected++; }
+try { quantize_per_channel(x,sc,zp,-1,qint8); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { fake_quantize_per_tensor_affine(x,1.0,0,5,-5); } catch (ArgumentException) { rejected++; }
+try { c.q_scale(); } catch (InvalidOperationException) { rejected++; }
+try { q.q_per_channel_axis(); } catch (InvalidOperationException) { rejected++; }
+try { x.int_repr(); } catch (InvalidOperationException) { rejected++; }
+try { c.flatten(); } catch (ArgumentException) { rejected++; }
+if (rejected != 12) throw new Exception("Invalid affine parameters");
+Console.WriteLine("Affine quantization, channels and gradients passed");

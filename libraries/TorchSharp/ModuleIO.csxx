@@ -114,7 +114,7 @@ public static partial class torch
                         item.Offset = stream.Position;
                         record.Skip(stream);
                     }
-                    else item.Pending = record.Materialize(stream);
+                    else item.Pending = record.Materialize(stream, destination);
                     plan.Add(item);
                 }
 

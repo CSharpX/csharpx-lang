@@ -1739,6 +1739,76 @@ def rounding_ops(s):
     s.check("roundIntExact", "round(roundInts)", v.round())
 
 
+def affine_quantization(s):
+    matrix = torch.tensor([[-9., -3.75, -.25, .25, 1.25, 3.75, 24.5],
+                           [-110.0, 1.55, 3.55, 6.45, 7.5, 12.75, 110.0]])
+    x = s.tensor("affineX", matrix, False)
+    for i, (dtype, step, zero) in enumerate((
+        (torch.qint8,.5,3), (torch.quint8,.1,141), (torch.qint32,.125,-153),
+    )):
+        z = f"affine{i}"
+        kind = dtype_name(dtype)
+        q = torch.quantize_per_tensor(x.t(),step,zero,dtype)
+        s.line(f"var {z} = quantize_per_tensor(affineX.t(), {step}, {zero}, {kind});")
+        s.line(f'if (!{z}.is_quantized() || {z}.dtype != {kind} || {z}.q_zero_point() != {zero} || '
+               f'{z}.q_scale() != {step}) throw new Exception("{z} metadata");')
+        s.check(z+"Raw", z+".int_repr()", q.int_repr())
+        s.check(z+"Deq", f"dequantize({z})", q.dequantize())
+        s.check(z+"Copy", z+".t().clone().dequantize()", q.dequantize().t())
+        s.check(z+"View", z+".narrow(0,1,4).int_repr()", q.int_repr()[1:5])
+    for i,(kind,zeroes,axis,zero_type) in enumerate((
+        (torch.qint8,[5,-1],1,torch.int64),
+        (torch.quint8,[171,2],0,torch.int32),
+        (torch.qint32,[-7,5],1,torch.int64),
+        (torch.qint8,[1.5,-.5],0,torch.float32),
+    )):
+        z = f"channelQ{i}"
+        scales = s.tensor(z+"S",[.5,.125],False,torch.float64)
+        offsets = s.tensor(z+"Z",zeroes,False,zero_type)
+        a = x.t() if axis else x
+        q = torch.quantize_per_channel(a,scales,offsets,axis,kind)
+        expr = "affineX.t()" if axis else "affineX"
+        s.line(f"var {z} = quantize_per_channel({expr}, {z}S, {z}Z, {axis}, {dtype_name(kind)});")
+        s.line(f'if ({z}.q_per_channel_axis() != {axis}) throw new Exception("{z} axis");')
+        s.check(z+"Scales", z+".q_per_channel_scales()", q.q_per_channel_scales())
+        s.check(z+"Zeros", z+".q_per_channel_zero_points()", q.q_per_channel_zero_points())
+        s.check(z+"Raw", z+".int_repr()", q.int_repr())
+        d = q.dequantize()
+        s.check(z+"Float", z+".dequantize()", d)
+        s.check(z+"View", z+".t().clone().dequantize()", d.t())
+        s.check(z+"Slice", z+f".narrow({axis},1,1).dequantize()", d.narrow(axis,1,1))
+        s.check(z+"Permute", z+".t().clone().int_repr()", q.int_repr().t())
+    for i, dtype in enumerate((torch.float32,torch.float16,torch.bfloat16,torch.float64)):
+        z = f"fakeTensor{i}"
+        a = s.tensor(z+"A",matrix,dtype=dtype)
+        b = torch.fake_quantize_per_tensor_affine(a,.5,3,-8,7)
+        s.line(f"var {z}Y = fake_quantize_per_tensor_affine({z}A, 0.5, 3, -8, 7);")
+        s.check(z+"Y",z+"Y",b)
+        s.line(f"{z}Y.sum().backward();")
+        b.sum().backward()
+        s.check(z+"G", z+"A.grad", a.grad)
+    for i, zd in enumerate((torch.int32,torch.float32)):
+        z = f"fakeAxis{i}"
+        a = s.tensor(z+"A",matrix)
+        scale = s.tensor(z+"S",[.5,.25],False)
+        zero = s.tensor(z+"Z",[3,-1] if i == 0 else [3.,-1.5],False,zd)
+        b = torch.fake_quantize_per_channel_affine(a.t(),scale,zero,1,-8,7)
+        s.line(f"var {z}Y = fake_quantize_per_channel_affine({z}A.t(), {z}S, {z}Z, 1, -8, 7);")
+        s.check(z+"Y", z+"Y", b)
+        b.square().sum().backward()
+        s.line(f"{z}Y.square().sum().backward();")
+        s.check(z+"G",z+"A.grad",a.grad)
+    w = torch.quantize_per_channel(x,torch.tensor([.5,.25]),torch.tensor([0,0]),0,torch.qint8)
+    a = s.tensor("affineInput",torch.randn(4,7))
+    y = F.linear(a,w.dequantize())
+    s.line("var affineW = quantize_per_channel(affineX, tensor(new float[] { .5f,.25f }), tensor(new long[] {0,0}), 0, qint8);")
+    s.line("var affineLinear = nn.functional.linear(affineInput, affineW);")
+    s.check("affineLinear","affineLinear",y)
+    s.line("affineLinear.sum().backward();")
+    y.sum().backward()
+    s.check("affineGrad","affineInput.grad",a.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1786,6 +1856,7 @@ GROUPS = (
     convolution_layers,
     int8_projection,
     rounding_ops,
+    affine_quantization,
 )
 
 

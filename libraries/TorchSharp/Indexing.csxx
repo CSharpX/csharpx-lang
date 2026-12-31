@@ -64,7 +64,14 @@ public static partial class torch
             }
             long offset = ProductStride(steps[axis], start);
             if (offset > int.MaxValue - origin) throw new ArgumentOutOfRangeException("Invalid storage offset.");
+            AffineParameters q = quantizer;
+            if (HasChannels)
+            {
+                if (axis == q.Axis) q = MoveChannel(size, remove ? -1 : axis, start, step);
+                else q = MoveChannel(size, remove && axis < q.Axis ? q.Axis - 1 : q.Axis);
+            }
             Tensor output = new Tensor(this, size, layout, origin + (int)offset);
+            output.quantizer = q;
             Track(output, Op.Slice, this, null, 1.0f, axis, start);
             if (output.history != null) output.history.Step = step;
             return output;

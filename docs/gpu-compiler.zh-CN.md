@@ -1782,3 +1782,37 @@ cargo test --test torchsharp -- packed_int8
 python3 tools/verify_gpu_rows.py target/debug/csxx --quantized-only
 python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin "$LLVM_BIN"
 ```
+
+## 仿射量化的常量传递、舍入和别名
+
+`libraries/TorchSharp/Quantization.csxx` 对接
+[TorchSharp 的静态入口](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs)
+与 [Tensor 方法](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Tensor.cs)。
+`DeviceAffine.csxx` 的五个内核共用一个按值传递的 `Kernels.AffineMap`。
+按张量传参时 `channels == 0`，指针 `parameters` 可为空。按通道传参时，
+第 `(i / stride) % channels` 项存储 FP32 的缩放、倒数和零点。
+`int_repr()` 产生独立副本，库内部的只读权重路径才借用原整数存储。
+
+- **浮点优化**。输入 `x=1.55f`、`s=0.1f`、`z=141` 时，按 FP32
+  `roundEven(x*(1/s))+z` 得 157，`roundEven(x/s)+z` 得 156。
+  对整数零点，先执行最近偶数舍入再加零点。浮点通道零点则先加再舍入。
+  在 LLVM 指令上为这条链关闭 `arcp` 和 `reassoc`。若将来对浮点偏置做
+  FMA 融合，还要核对半整数两侧的结果。`fake_quantize` 在裁剪前生成梯度掩码，
+  包含上下边界。只保存裁剪后的值无法区分饱和与边界。
+- **别名优化**。`QuantizedViews.csxx` 维护逻辑通道和物理地址两套索引。
+  `narrow` 裁剪参数，`permute` 调整逻辑轴，`select` 选中整数零点的通道后变成
+  单一缩放。读单个元素按原始存储地址定位通道，`clone` 后重新以密集坐标建图。
+  `Tensor.version.Kind` 保留载荷类型，公开 `dtype` 表示量化类型。
+  不能把从 `int_repr` 返回的可写副本消除成别名。
+- **参数优化**。若生产者已在设备上，可给 `AffineParameters` 增加设备端只读快照，
+  以 `(storage, version, axis, length, stream)` 标识，首次构造在当前流复制。
+  元数据访问器、跨设备搬运或主机回退时再读取。当前版本构造时读取一次通道参数，
+  后续发射会再次上传参数表。验收时比较 `scope.UploadBytes`、
+  `scope.StreamSynchronizations` 和释放外层作用域前后的存活字节。
+  如果使用跨流缓存，必须记录生产事件与最后消费事件，不能只检查版本号。
+
+```sh
+cargo test --test torchsharp -- affine_quantization
+python3 tools/verify_torchsharp.py target/debug/csxx --group affine_quantization --backend native
+python3 tools/verify_torchsharp.py target/debug/csxx --group affine_quantization --backend cpu --scoped --device CUDA
+```

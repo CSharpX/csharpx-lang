@@ -250,6 +250,7 @@ public static partial class torch
             if (op == Op.IndexCopy || op == Op.IndexAdd)
                 return UpdateGradient(node, g, y, right);
             if (op == Op.Scatter) return ScatterGradient(node, g, x);
+            if (op == Op.FakeQuant) return g.mul(node.Auxiliary.to_type(g.dtype));
             if (op == Op.Frac) return g;
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Where)

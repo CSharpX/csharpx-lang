@@ -1,0 +1,186 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor quantize_per_tensor(Tensor input, double scale, long zero_point, ScalarType dtype)
+        => input.AffineTensor(scale, zero_point, dtype, false, 0, 0);
+    public static Tensor quantize_per_tensor(Tensor input, Tensor scale, Tensor zero_point, ScalarType dtype)
+        => input.AffineChannels(scale, zero_point, -1, dtype, false, 0, 0, true);
+    public static Tensor quantize_per_channel(Tensor input, Tensor scales, Tensor zero_points, long axis, ScalarType dtype)
+        => input.AffineChannels(scales, zero_points, axis, dtype, false, 0, 0, false);
+    public static Tensor dequantize(Tensor input) => input.dequantize();
+
+    public static Tensor fake_quantize_per_tensor_affine(Tensor input, Tensor scale, Tensor zero_point, long quant_min, long quant_max)
+        => input.AffineChannels(scale, zero_point, -1, float32, true, quant_min, quant_max, true);
+    public static Tensor fake_quantize_per_tensor_affine(Tensor input, double scale, long zero_point, long quant_min, long quant_max)
+        => input.AffineTensor(scale, zero_point, float32, true, quant_min, quant_max);
+    public static Tensor fake_quantize_per_channel_affine(Tensor input, Tensor scale, Tensor zero_point, int axis, long quant_min, long quant_max)
+        => input.AffineChannels(scale, zero_point, axis, float32, true, quant_min, quant_max, false);
+
+    public partial class Tensor
+    {
+        private AffineParameters quantizer;
+        private AffineParameters storageQuantizer;
+        private Tensor BindQuantizer(AffineParameters q)
+        {
+            if (q != null && version.Kind != q.Storage)
+                throw new InvalidOperationException("Quantized storage type mismatch.");
+            quantizer = q;
+            storageQuantizer = q;
+            return this;
+        }
+
+        private AffineParameters Parameters(bool perChannel)
+        {
+            RequireValid();
+            if (quantizer == null || (quantizer.Axis >= 0) != perChannel)
+                throw new InvalidOperationException(perChannel ? "Expected per-channel quantization." : "Expected per-tensor quantization.");
+            return quantizer;
+        }
+
+        public double q_scale() => Parameters(false).Scales[0];
+        public long q_zero_point() => (long)Parameters(false).Zeros[0];
+        public long q_per_channel_axis() => Parameters(true).Axis;
+        public Tensor q_per_channel_scales()
+        {
+            AffineParameters q = Parameters(true);
+            return torch.tensor(q.Scales, dtype: q.FloatingZero ? float32 : float64);
+        }
+        public Tensor q_per_channel_zero_points()
+        {
+            AffineParameters q = Parameters(true);
+            return torch.tensor(q.Zeros, dtype: q.FloatingZero ? float32 : int64);
+        }
+
+        private Tensor RawCodes()
+        {
+            RequireValid();
+            if (quantizer == null) throw new InvalidOperationException("Expected a quantized tensor.");
+            return new Tensor(this, dimensions, steps, origin).BindQuantizer(null);
+        }
+
+        public Tensor int_repr()
+        {
+            using var raw = RawCodes();
+            return raw.clone();
+        }
+
+        public Tensor dequantize()
+        {
+            RequireValid();
+            if (quantizer == null) return to_type(float32);
+            Tensor result = new Tensor(dimensions, float32);
+            result.version.Placement = ResolvePlacement(this);
+#if CSXX_GPU_HOST
+            if (count > 0 && result.version.Placement >= 0)
+            {
+                AffineDevice(quantizer, result, null, true);
+                return result;
+            }
+#endif
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) result.version.Full[i] = Read(Address(i));
+            return result;
+        }
+
+        internal Tensor AffineTensor(double scale, long zero, ScalarType kind, bool fake, long low, long high)
+        {
+            if (!fake && !torch.is_quantized(kind)) throw new ArgumentException("Expected a quantized dtype.");
+            AffineParameters q = new AffineParameters(kind, new double[] { scale }, new double[] { zero }, false, -1, dimensions, low, high);
+            return EncodeAffine(q, fake);
+        }
+
+        internal Tensor AffineChannels(Tensor scales, Tensor zeros, long axis, ScalarType kind, bool fake,
+                                       long low, long high, bool single)
+        {
+            if (!single && (axis < 0 || axis >= dimensions.Length)) throw new ArgumentOutOfRangeException("axis");
+            if (!fake && !torch.is_quantized(kind)) throw new ArgumentException("Expected a quantized dtype.");
+            if (!scales.is_floating_point() || zeros.dtype == ScalarType.Bool || zeros.is_quantized())
+                throw new ArgumentException("Expected floating scales and numeric zero points.");
+            if (single)
+            {
+                if (scales.count != 1 || zeros.count != 1) throw new ArgumentException("Expected scalar quantization parameters.");
+                scales.EnsureHost(false);
+                zeros.EnsureHost(false);
+                double zero = zeros.ReadDouble(zeros.origin);
+                if (!(zero >= int.MinValue && zero <= int.MaxValue)) throw new ArgumentException("Invalid zero point.");
+                return AffineTensor(scales.ReadDouble(scales.origin), (long)zero, kind, fake, low, high);
+            }
+            int n = (int)dimensions[(int)axis];
+            if (scales.dim() != 1 || zeros.dim() != 1 || scales.count != n || zeros.count != n)
+                throw new ArgumentException("Expected scale and zero point vectors matching the selected axis.");
+            if (fake && zeros.dtype != int32 && zeros.dtype != float32 && zeros.dtype != float16)
+                throw new ArgumentException("Expected Int32, Float32 or Float16 zero points for fake quantization.");
+            bool floating = zeros.is_floating_point();
+            double[] s = new double[n];
+            double[] z = new double[n];
+            scales.EnsureHost(false);
+            zeros.EnsureHost(false);
+            for (int i = 0; i < n; i++)
+            {
+                double step = scales.ReadDouble(scales.Address(i));
+                double zero = zeros.ReadDouble(zeros.Address(i));
+                s[i] = floating ? (float)step : step;
+                z[i] = floating ? (float)zero : zero;
+            }
+            return EncodeAffine(new AffineParameters(kind, s, z, floating, (int)axis, dimensions, low, high), fake);
+        }
+
+        private Tensor EncodeAffine(AffineParameters q, bool fake)
+        {
+            if (fake ? !is_floating_point() : dtype != float32)
+                throw new ArgumentException("Quantization expects Float32 input. Fake quantization accepts floating input.");
+            Tensor result = new Tensor(dimensions, fake ? float32 : q.Storage);
+            result.version.Placement = ResolvePlacement(this);
+            Tensor mask = null;
+            if (fake && tracking && GradMode.Enabled)
+            {
+                mask = new Tensor(dimensions, float32);
+                mask.version.Placement = result.version.Placement;
+            }
+#if CSXX_GPU_HOST
+            if (count > 0 && result.version.Placement >= 0)
+                CastData(float32).AffineDevice(q, result, mask, false);
+            else
+#endif
+            {
+                EnsureHost(false);
+                for (int i = 0; i < count; i++)
+                {
+                    int c = q.Channel(i);
+                    float v = q.Encoded(Read(Address(i)), c);
+                    int code = q.Clip(v);
+                    if (fake)
+                    {
+                        result.version.Full[i] = q.Decode(code, c);
+                        if (mask is not null) mask.version.Full[i] = v >= q.Low && v <= q.High ? 1.0f : 0.0f;
+                    }
+                    else result.WriteInteger(i, code);
+                }
+            }
+            if (!fake) return result.BindQuantizer(q);
+            result = Track(result, Op.FakeQuant, this);
+            if (mask is not null) result.SaveAuxiliary(mask);
+            return result;
+        }
+
+        internal Tensor QuantizedLinear(Tensor input, Tensor bias)
+        {
+            AffineParameters q = quantizer;
+            if (q.Kind == qint8 && q.Axis <= 0 && HasFloatTile(input.dtype))
+            {
+                bool symmetric = true;
+                for (int i = 0; i < q.Zeros.Length; i++) if (q.Zeros[i] != 0.0) symmetric = false;
+                if (symmetric)
+                {
+                    float[] scales = new float[(int)dimensions[0]];
+                    for (int i = 0; i < scales.Length; i++) scales[i] = (float)q.Scales[q.Axis < 0 ? 0 : i];
+                    return nn.functional.dequant_linear(input, RawCodes(), torch.tensor(scales, device: PreferredDevice), bias);
+                }
+            }
+            return nn.functional.linear(input, dequantize().to_type(input.dtype), bias);
+        }
+    }
+}

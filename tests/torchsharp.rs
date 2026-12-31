@@ -830,3 +830,11 @@ fn packed_int8_gradients_rounding_and_storage() {
         "INT8 storage, rounding and versions passed\n"
     );
 }
+
+#[test]
+fn affine_quantization_preserves_storage_axes_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchQuantized.csxx"), true),
+        "Affine quantization, channels and gradients passed\n"
+    );
+}

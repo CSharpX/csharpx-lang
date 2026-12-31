@@ -34,6 +34,7 @@ public static partial class torch
                     throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");
                 if (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0)))
                     throw new ArgumentException("Linear bias must have one value per output feature.");
+                if (weight.is_quantized()) return weight.QuantizedLinear(input, bias);
                 Tensor result = input.matmul(weight.t());
                 return bias is null ? result : result.add(bias);
             }

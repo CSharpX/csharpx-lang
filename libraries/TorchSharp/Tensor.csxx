@@ -144,7 +144,13 @@ public static partial class torch
             }
             if (Count(result) != count) throw new ArgumentException("Cannot change the number of elements.");
             long[] layout = ReshapedStrides(result);
-            if (layout != null) return Track(new Tensor(this, result, layout, origin), Op.View, this);
+            if (layout != null)
+            {
+                AffineParameters q = ReshapedChannels(result);
+                Tensor view = new Tensor(this, result, layout, origin);
+                view.quantizer = q;
+                return Track(view, Op.View, this);
+            }
             if (viewOnly) throw new ArgumentException("Incompatible view strides. Use reshape() to allow a copy.");
             return CopyWithShape(result);
         }
@@ -172,7 +178,7 @@ public static partial class torch
 
         private Tensor CopyWithShape(long[] shape)
         {
-            Tensor copy = new Tensor(shape, dtype);
+            Tensor copy = NewCopy(shape);
 #if CSXX_GPU_HOST
             if (is_device_resident && count > 0)
             {

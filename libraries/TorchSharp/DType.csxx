@@ -147,10 +147,10 @@ public static partial class torch
             return tensor;
         }
 
-        public ScalarType dtype { get { RequireValid(); return version.Kind; } }
+        public ScalarType dtype { get { RequireValid(); return quantizer == null ? version.Kind : quantizer.Kind; } }
         public long ElementSize => ScalarSize(dtype);
         internal static long ScalarSize(ScalarType dtype) => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
-            (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 ? 4L :
+            (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 || dtype == qint32 ? 4L :
             (dtype == ScalarType.Float16 || dtype == ScalarType.BFloat16 || dtype == ScalarType.Int16 ? 2L : 1L));
         public long nbytes => ElementSize * count;
         public bool is_floating_point() => torch.is_floating_point(dtype);
@@ -191,6 +191,8 @@ public static partial class torch
             if (version.Halves != null) return (float)version.Halves[i];
             if (version.BFloatValues != null) return (float)version.BFloatValues[i];
             if (version.Doubles != null) return (float)version.Doubles[i];
+            if (storageQuantizer != null)
+                return storageQuantizer.Decode((int)ReadInteger(i), storageQuantizer.Channel(i));
             return (float)ReadInteger(i);
         }
 
@@ -201,12 +203,19 @@ public static partial class torch
             else if (version.BFloatValues != null) version.BFloatValues[i] = (BFloat16)value;
             else if (version.Doubles != null) version.Doubles[i] = value;
             else if (version.Bools != null) version.Bools[i] = value != 0.0f;
+            else if (storageQuantizer != null)
+            {
+                int c = storageQuantizer.Channel(i);
+                WriteInteger(i, storageQuantizer.Clip(storageQuantizer.Encoded(value, c)));
+            }
             else WriteInteger(i, (long)value);
         }
 
         private void CopyElement(Tensor source, int src, int dst)
         {
-            if (source.is_integral()) WriteInteger(dst, source.ReadInteger(src));
+            if (quantizer != null && source.quantizer != null) WriteInteger(dst, source.ReadInteger(src));
+            else if (quantizer != null) Write(dst, source.Read(src));
+            else if (source.is_integral()) WriteInteger(dst, source.ReadInteger(src));
             else if (source.version.Doubles != null) WriteDouble(dst, source.version.Doubles[src]);
             else if (dtype != source.dtype) Write(dst, source.Read(src));
             else if (version.Full != null) version.Full[dst] = source.version.Full[src];
@@ -219,6 +228,11 @@ public static partial class torch
             if (i < 0 || i >= count) throw new ArgumentOutOfRangeException("i");
             EnsureHost(false);
             int pos = Address((int)i);
+            if (quantizer != null)
+            {
+                if (Read(pos) is T decoded) return decoded;
+                throw new ArgumentException("Read quantized values as Float32 or use int_repr().");
+            }
             if (version.Full != null && version.Full[pos] is T fullValue) return fullValue;
             if (version.Halves != null && version.Halves[pos] is T halfValue) return halfValue;
             if (version.BFloatValues != null && version.BFloatValues[pos] is T bfValue) return bfValue;
@@ -253,6 +267,7 @@ public static partial class torch
         internal Tensor CastData(ScalarType type)
         {
             if (type == dtype) return this;
+            if (quantizer != null) throw new ArgumentException("Use dequantize() before changing dtype.");
             Tensor result = new Tensor(dimensions, type);
             result.version.Placement = version.Placement;
 #if CSXX_GPU_HOST
@@ -309,7 +324,7 @@ public static partial class torch
             EnsureHost(false);
             if (!dense)
             {
-                var packed = new Tensor(dimensions, dtype);
+                var packed = NewCopy(dimensions);
                 for (int i = 0; i < count; i++) packed.CopyElement(this, Address(i), i);
                 packed.PackHost(host);
             }

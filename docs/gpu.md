@@ -280,6 +280,7 @@ loss.backward();
 - [ScalarType](../libraries/TorchSharp/DType.csxx) uses the TorchSharp numeric
   identifiers. Tensor storage supports `Float32`, `Float16`, `BFloat16`,
   `Float64`, `Int64`, `Int32`, `Int16`, `Int8`, `Byte` and `Bool`.
+  The affine quantization factories also produce `QInt8`, `QUInt8` and `QInt32`.
   Unsupported formats throw at creation or conversion. The default for
   random floating tensors is float32. [Typed factories](../libraries/TorchSharp/NumericFactories.csxx)
   infer the storage type from CSharpX scalars and arrays.
@@ -511,6 +512,23 @@ weights in 24 steps. It checks both parameters and the mean square error.
   resolves midpoint ties to even. Use `nearbyintf` on the device. CUDA `roundf`
   resolves them away from zero. Fractional part passes through the gradient.
   The other five operations have zero derivative.
+- [Affine quantization](../libraries/TorchSharp/Quantization.csxx) provides
+  `quantize_per_tensor(input, scale, zero_point, qint8)`,
+  `quantize_per_channel(input, scales, zero_points, axis, quint8)`,
+  `dequantize`, `int_repr` and the five scalar or channel parameter accessors.
+  FP32 input becomes a typed integer payload. `int_repr()` copies those
+  bytes. Scalar reads on a quantized tensor project to FP32.
+  A channel reshape must keep the channel coordinate intact.
+  Integer zero points are added after rounding, floating channel offsets
+  before rounding. Both `fake_quantize_per_tensor_affine` and
+  `fake_quantize_per_channel_affine` save a mask before saturation for the
+  input gradient. Parameters are host snapshots, so resident parameter tensors
+  require a read at construction. Weight-only `nn.functional.linear` uses
+  the fused projection for symmetric QInt8 weights with a scalar or axis-0
+  scale and floating tile input. Other quantizers materialize a float weight.
+  The TorchSharp .NET binary record only carries dtype, shape and bytes.
+  Use `destination.Load(reader)` with the original quantization parameters.
+  [Tests](../tests/gpu/TorchQuantized.csxx) cover this case and strided views.
 - [Weight-only INT8](../examples/TorchInt8/Program.csxx) adds the CSharpX
   extensions `var (q, s) = nn.functional.quantize_weights(weight)` and
   `nn.functional.dequant_linear(x, q, s, bias)`. Each row of `[N,K]` has

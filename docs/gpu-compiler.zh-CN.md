@@ -706,12 +706,35 @@ python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin
    额外轴在主机按前缀拆分，输入偏移调用 `Address(first)`，输出偏移为 `first`。
    整数载荷避免普通浮点转换破坏信号 NaN、负零和 BF16 位模式。
 3. 非末轴归约将待归约轴移至末轴，其余轴顺序不变。softmax 还需在输出做逆置换。
-   [TorchViews](../examples/TorchViews/Program.csxx) 里两个非稠密 KV 输入共打包两次，
-   只回传 1088 字节。`cargo test --test gpu -- scoped_tensors grouped_decode` 还覆盖六维
+   [TorchViews](../examples/TorchViews/Program.csxx) 里两个非稠密 KV 输入原先共打包两次，
+   现已降至零，仍只回传 1088 字节。`cargo test --test gpu -- scoped_tensors grouped_decode` 还覆盖六维
    转置、步长 2、零步长、过期所有者和全部 65536 种 FP16 与 BF16 原始位模式。
 
-后续优先把投影融合到使用者的加载中。以 TorchViews 为验收，要求保留原数值和主机传输统计，
-把两次 KV 打包降到零。高秩强制转置可加按块读取的动态描述符，避免前缀数量等于发射数。
+已在 [TileAttentionStrided](../src/gpu/tile/attention/layout.rs) 将地址投影融合到消费端。
+在 `TileAttention` 原 12 个实参后追加单批 KV 头数 `kvHeads`，然后依次为 Q、K、V 追加
+`offset, batchStride, headStride, rowStride, capacity`。全部是以元素计的非负 int。
+指针是原始分配基址，末轴连续，输出为独立稠密分配。`gpu plan` 的 `view_args` 给出固定顺序。
+
+```text
+qHeads = kvHeads * groups
+batch  = (row / rows) / qHeads
+qh     = (row / rows) % qHeads
+kh     = qh / groups
+qBase  = qOffset + batch*qBatch + qh*qHead + (row%rows)*qRow
+kBase  = kOffset + batch*kBatch + kh*kHead
+vBase  = vOffset + batch*vBatch + kh*vHead
+key[j,c]   = K[kBase + j*kRow + c]
+value[j,c] = V[vBase + j*vRow + c]
+```
+
+`heads` 包含批次。先验 `groups > 0`、`heads % groups == 0`、`kvHeads > 0` 和
+`(heads/groups) % kvHeads == 0`，再计算 `qHeads`。针对非空输入，先检查
+`offset + channels <= capacity`，依次加上 batch、head、row 的 `(n-1)*stride`，
+每步使用 int64 并和容量比较。三个 32 位乘积一次相加可能溢出 int64。MLIR 再检查
+`capacity <= memref.dim(arg,0)`。任一轴不能表示时只打包相应的输入，其余输入保持借用。
+`tools/verify_gpu_mlir.py` 和 `tools/verify_gpu_rows.py` 用 NaN 填充间隙，覆盖跨批广播、
+行步长、非零偏移和奇数通道。`cargo test --test gpu -- strided_attention` 覆盖非法容量、
+负步长、参数错位和别名。后续让高秩强制转置按块读取动态描述符，避免前缀数量等于发射数。
 
 当前普通 `T*` 形参不带分配长度。`Tensor.BorrowDevice` 只接受稠密视图，转置、带间隙的
 KV 缓存以及滑动窗口会走打包。建议保留原有裸指针 ABI，同时在 tile IR 增加以下信息。

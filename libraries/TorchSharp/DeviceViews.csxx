@@ -14,6 +14,32 @@ public static partial class torch
             DisposeScope.CheckOwner(version.Owner);
         }
 
+        // A row is contiguous. Batch, head and sequence may have gaps
+        // or broadcast. Multiple batch axes must form one affine index.
+        internal nint BorrowAttention(int[] layout)
+        {
+            if (!is_device_resident) return IntPtr.Zero;
+            CheckDeviceOwner();
+            int rank = dimensions.Length;
+            if (rank < 2 || (dimensions[rank - 1] > 1 && steps[rank - 1] != 1))
+                return IntPtr.Zero;
+            long batch = 1;
+            long stride = 0;
+            for (int i = rank - 4; i >= 0; i--)
+            {
+                if (dimensions[i] == 1) continue;
+                if (batch == 1) stride = steps[i];
+                else if (steps[i] != batch * stride) return IntPtr.Zero;
+                batch *= dimensions[i];
+            }
+            layout[0] = origin;
+            layout[1] = (int)stride;
+            layout[2] = rank > 2 && dimensions[rank - 3] > 1 ? (int)steps[rank - 3] : 0;
+            layout[3] = dimensions[rank - 2] > 1 ? (int)steps[rank - 2] : 0;
+            layout[4] = StorageLength;
+            return version.Device;
+        }
+
         internal void CopyDeviceInto(Tensor result)
         {
             CheckDeviceOwner();

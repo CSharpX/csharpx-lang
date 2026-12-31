@@ -57,9 +57,10 @@ def emulate_mma(body, name):
     return "#define __CUDA_ARCH__ 800\n" + body.replace("gpu_" + name, "gpu_Mma" + name) + "\n#undef __CUDA_ARCH__"
 
 
-def attention_model(text, vector):
+def attention_model(text, vector, strided=False):
+    name = "AttentionStrided" if strided else "Attention"
     prefix = "__global__ __vector__" if vector else "__global__"
-    start = text.index(f"{prefix} void gpu_Attention(")
+    start = text.index(f"{prefix} void gpu_{name}(")
     end = text.index("\n}\n", start) + 3
     body = text[start:end]
     if not vector:
@@ -91,6 +92,14 @@ extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int
     });
     assert(!status && count.load() == reads);
 """
+    if strided:
+        fields = ["kvHeads"] + [p + field for p in "qkv" for field in ("Offset", "Batch", "Head", "Row", "Capacity")]
+        wrapper = wrapper.replace("Attention(", "AttentionStrided(")
+        wrapper = wrapper.replace("float scale)", "float scale, int " + ", int ".join(fields) + ")")
+        wrapper = wrapper.replace(",scale);", ",scale," + ",".join(fields) + ");")
+        for p, size in zip("qkv", ("int64_t(heads)*rows*depth", "int64_t(heads/groups)*keys*depth",
+                                   "int64_t(heads/groups)*keys*width")):
+            wrapper = wrapper.replace(size, p + "Capacity")
     return body + wrapper + "}\n"
 
 
@@ -101,6 +110,7 @@ def model(compiler, clang, temp, backend):
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT]
     parts.append(attention_model(text, vector))
+    parts.append(attention_model(text, vector, strided=True))
     for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
@@ -179,6 +189,7 @@ def main():
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             verify_attention(library.Attention, mlir=False)
+            verify_attention(library.AttentionStrided, mlir=False, strided=True)
             verify_rows(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)

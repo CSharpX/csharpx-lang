@@ -445,6 +445,27 @@ def strided_device(s):
                 t.transpose(1, 2).reshape(8, 12))
 
 
+def strided_attention(s):
+    q = s.tensor("cacheQ", torch.randn(2, 4, 6, 9), grad=False)
+    k = s.tensor("cacheK", torch.randn(1, 17, 2, 9), grad=False)
+    v = s.tensor("cacheV", torch.randn(2, 2, 17, 14), grad=False)
+    qv = q[:, 1:].transpose(1, 2)
+    kv = k[:, 2:16:2].transpose(1, 2).expand(2, -1, -1, -1)
+    vv = v[:, :, 2:16:2, 1::2]
+    s.line("var stridedQ = cacheQ.narrow(1,1,3).transpose(1,2);")
+    s.line("var stridedK = cacheK.slice(1,2,16,2).transpose(1,2).expand(2,-1,-1,-1);")
+    s.line("var stridedV = cacheV.slice(2,2,16,2).slice(-1,1,14,2);")
+    for causal in (True, False):
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+            expected = F.scaled_dot_product_attention(qv, kv, vv, enable_gqa=True, is_causal=causal)
+        s.check(f"strided attention {causal}", "nn.functional.scaled_dot_product_attention("
+                f"stridedQ,stridedK,stridedV,is_causal:{str(causal).lower()},enable_gqa:true)", expected)
+    with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+        expected = F.scaled_dot_product_attention(qv, qv, qv)
+    s.check("strided shared qkv", "nn.functional.scaled_dot_product_attention(stridedQ,stridedQ,stridedQ)",
+            expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -470,6 +491,7 @@ def main():
     grouped_attention(suite)
     online_attention(suite)
     strided_device(suite)
+    strided_attention(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

@@ -1521,6 +1521,78 @@ Console.WriteLine("Attention guards");
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn strided_attention_checks_offsets_capacities_batches_and_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void AttentionStrided(").unwrap();
+    let end = module[start..].find("public static void RowSum(").unwrap();
+    let source = format!(
+        "static unsafe class Kernels {{ {} }}",
+        &module[start..start + end]
+    );
+    fs::write(&file, &source).unwrap();
+    let reference = success(&mut gpu("mlir", &file, "cpu"));
+    assert!(reference.contains("attention k Row exceeds capacity"));
+    assert!(reference.contains("attention v Batch exceeds capacity"));
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let tile = &plan["tiles"][0];
+        assert_eq!(tile["layout"], "strided-BHSD");
+        assert_eq!(tile["view_args"][0], "kvHeads");
+        assert_eq!(tile["view_args"][15], "vCapacity");
+        assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);
+        let device = success(&mut gpu("emit", &file, backend));
+        assert!(device.contains("batch * kBatch + kh * kHead"));
+        assert!(device.contains("vBase+j*vStep"));
+    }
+    fs::write(
+        &file,
+        source.replace("kOffset, kBatch,", "kBatch, kOffset,"),
+    )
+    .unwrap();
+    let err = gpu("check", &file, "nvidia").output().unwrap();
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("invalid attention tile"));
+    fs::write(&file, source).unwrap();
+    fs::write(root.join("Program.csxx"), r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+var x = Marshal.AllocHGlobal(256);
+var y = Marshal.AllocHGlobal(64);
+try
+{
+    // H=4, groups=2, one KV head per batch, L=2, S=3, E=Ev=1.
+    // Read K via a zero-stride descriptor, V at offsets 1,3,5 and 8,10,12.
+    Check(cudaMemset(x,0,256UL));
+    Check(cudaMemset(y,255,64UL));
+    Marshal.Copy(new float[] {9,1,8,3,7,5,6,8,2,9,4,1,6},0,x,13);
+    int m = int.MaxValue;
+    if (Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,0,0,4,2,1,8,0,0,0,0,1,1,7,0,2,13) != 1 ||
+        Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,3,0,4,2,1,8,0,0,0,0,1,1,7,0,2,13) != 1 ||
+        Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,7,0,0,0,0,1,1,7,0,2,13) != 1 ||
+        Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,8,0,0,0,-1,1,1,7,0,2,13) != 1 ||
+        Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,8,0,0,0,0,1,1,7,0,2,12) != 1 ||
+        Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,8,m,m,m,m,m,1,7,0,2,13) != 1 ||
+        Kernels.AttentionStrided(x,x,x,x,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,8,0,0,0,0,1,1,7,0,2,13) != 1 ||
+        Marshal.ReadInt32(y,0) != -1) throw new Exception("Bad descriptor accepted");
+    Check(Kernels.AttentionStrided(x,x,x,y,4,2,2,3,1,1,0,1.0f,1,0,4,2,1,8,0,0,0,0,1,1,7,0,2,13));
+    float[] data = new float[9];
+    Marshal.Copy(y,data,0,9);
+    for (int i = 0; i < 8; ++i)
+        if (data[i] != 3 + i / 4) throw new Exception("Grouped batch projection");
+    if (!float.IsNaN(data[8])) throw new Exception("Past output");
+}
+finally { Marshal.FreeHGlobal(y); Marshal.FreeHGlobal(x); }
+"#).unwrap();
+    success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn grouped_decode_keeps_only_qkv_and_output_on_the_device() {
     let prog = Path::new("examples/TorchDecode");
     let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
@@ -1531,6 +1603,6 @@ fn grouped_decode_keeps_only_qkv_and_output_on_the_device() {
     let views = Path::new("examples/TorchViews");
     assert_eq!(
         success(gpu("run", views, &backend).arg("--release")),
-        "Strided GQA, 2 device packs, 1088 bytes down\n"
+        "Strided GQA, 0 device packs, 1088 bytes down\n"
     );
 }

@@ -21,8 +21,8 @@ using (scope)
     var activeV = v.narrow(1, 5, length).transpose(1, 2);
     var output = scaled_dot_product_attention(q, activeK, activeV, enable_gqa: true);
 #if CSXX_GPU_HOST
-    if (!output.is_device_resident || scope.DevicePacks != 2 ||
-        scope.DevicePackBytes != activeK.nbytes + activeV.nbytes ||
+    if (!output.is_device_resident || scope.DevicePacks != 0 ||
+        scope.DevicePackBytes != 0 || scope.DeviceAllocations != 4 ||
         scope.Uploads != 3 || scope.Downloads != 0 || scope.StreamSynchronizations != 0)
         throw new Exception("Unexpected transfer while reading the KV window");
 #endif

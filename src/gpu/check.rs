@@ -46,6 +46,12 @@ static unsafe class Kernels {
     [DllImport("__Internal", EntryPoint = "gpu_tile_attention")]
     static extern void TileAttention(float* query, float* key, float* value, float* output,
         int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_attention_strided")]
+    static extern void TileAttentionStrided(float* query, float* key, float* value, float* output,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale,
+        int kvHeads, int qOffset, int qBatch, int qHead, int qRow, int qCapacity,
+        int kOffset, int kBatch, int kHead, int kRow, int kCapacity,
+        int vOffset, int vBatch, int vHead, int vRow, int vCapacity);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
     [DllImport("__Internal", EntryPoint = "gpu_threadfence")]

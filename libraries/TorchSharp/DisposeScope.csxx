@@ -169,9 +169,27 @@ public sealed unsafe class DisposeScope : IDisposable
         return ptr;
     }
 
-    internal static nint Input(Tensor tensor, int slot)
+    internal static nint Input(Tensor tensor, int slot, int[] attentionLayout = null)
     {
         ScopeFrame* frame = (ScopeFrame*)top;
+        if (attentionLayout != null)
+        {
+            nint view = tensor.BorrowAttention(attentionLayout);
+            if (view != IntPtr.Zero)
+            {
+                frame->ReusedInputs++;
+                return view;
+            }
+            // The normal input path below stages or packs a dense buffer.
+            int width = (int)tensor.size(-1);
+            int head = width * (int)tensor.size(-2);
+            int heads = tensor.dim() > 2 ? (int)tensor.size(-3) : 1;
+            attentionLayout[0] = 0;
+            attentionLayout[1] = heads * head;
+            attentionLayout[2] = head;
+            attentionLayout[3] = width;
+            attentionLayout[4] = (int)tensor.numel();
+        }
         nint device = tensor.BorrowDevice();
         if (device != IntPtr.Zero)
         {

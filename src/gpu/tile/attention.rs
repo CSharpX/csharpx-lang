@@ -1,5 +1,6 @@
 //! Inference SDPA. A row owns one accumulator and shares a KV head with
 //! neighboring query heads. No intermediate has shape [heads, rows, keys].
+mod layout;
 mod mlir;
 mod vector;
 
@@ -32,6 +33,8 @@ pub(in crate::gpu) struct AttentionPlan {
     operation: &'static str,
     dtype: &'static str,
     layout: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view_args: Option<&'static [&'static str]>,
     shape_args: [&'static str; 8],
     max_head_dim: usize,
     score_storage_bytes: usize,
@@ -43,28 +46,40 @@ pub(in crate::gpu) struct AttentionPlan {
 
 impl AttentionPlan {
     pub(super) fn recognize(f: &Function, functions: &[Function]) -> Result<Option<Self>> {
-        let Some((line, "gpu_tile_attention", args)) = single_call(f, functions) else {
+        let Some((line, op, args)) = single_call(f, functions) else {
             return Ok(None);
         };
+        let view_args = match op {
+            "gpu_tile_attention" => None,
+            "gpu_tile_attention_strided" => Some(layout::VIEW_ARGS),
+            _ => return Ok(None),
+        };
+        let count = 12 + view_args.map_or(0, <[_]>::len);
         ensure!(
-            f.param_count == 12
+            f.param_count == count
                 && f.locals[..4]
                     .iter()
                     .all(|t| matches!(t, Type::Pointer(elem) if **elem == Type::Float))
                 && f.locals[4..11].iter().all(|t| *t == Type::Int)
                 && f.locals[11] == Type::Float
-                && args.len() == 12
+                && f.locals[12..count].iter().all(|t| *t == Type::Int)
+                && args.len() == count
                 && args
                     .iter()
                     .enumerate()
                     .all(|(i, a)| matches!(a.kind, E::Load(j) if i == j)),
-            "expected ({PTRS}, {SHAPE}) in declaration order"
+            "expected ({PTRS}, {SHAPE}) and any view arguments in declaration order"
         );
         Ok(Some(Self {
             name: name(f)?.to_owned(),
             operation: "online_attention",
             dtype: "f32",
-            layout: "BHSD",
+            layout: if view_args.is_some() {
+                "strided-BHSD"
+            } else {
+                "BHSD"
+            },
+            view_args,
             shape_args: [
                 "heads", "groups", "rows", "keys", "depth", "width", "causal", "scale",
             ],
@@ -79,18 +94,22 @@ impl AttentionPlan {
 
     pub(super) fn emit(&self, out: &mut String, backend: Backend) -> Result<()> {
         let name = &self.name;
+        let layout = self.layout();
+        let params = &layout.params;
+        let args = &layout.args;
+        let guards = layout.guards;
         match backend {
-            Backend::AscendA2 => self.vector(out)?,
+            Backend::AscendA2 => self.vector(out, &layout)?,
             Backend::Cpu => {}
             _ => {
-                writeln!(out, "\n__global__ void gpu_{name}({PTRS}, {SHAPE}) {{")?;
-                simt(out, backend)?;
+                writeln!(out, "\n__global__ void gpu_{name}({PTRS}, {params}) {{")?;
+                simt(out, backend, layout.project)?;
                 writeln!(out, "}}")?;
             }
         }
         writeln!(
             out,
-            "\nextern \"C\" int gpu_launch_{name}({PTRS}, {SHAPE}, void* stream) {{"
+            "\nextern \"C\" int gpu_launch_{name}({PTRS}, {params}, void* stream) {{"
         )?;
         // Check the two-dimensional products before multiplying by the head
         // width. Neither pointer ranges nor int32_t device offsets may wrap.
@@ -106,18 +125,19 @@ impl AttentionPlan {
     const uintptr_t end = dst + nq * width * sizeof(float);
     if (end < dst) return 1;
     const uintptr_t inputs[] = {{reinterpret_cast<uintptr_t>(q), reinterpret_cast<uintptr_t>(k), reinterpret_cast<uintptr_t>(v)}};
-    const int64_t sizes[] = {{nq * depth, nk * depth, nk * width}};
+{guards}
     for (int i = 0; i < 3; ++i) {{
+        if (sizes[i] < 0) return 1;
         const uintptr_t begin = inputs[i], last = begin + sizes[i] * sizeof(float);
         if (last < begin || (sizes[i] && dst < last && begin < end)) return 1;
     }}"#
         )?;
         match backend {
-            Backend::Cpu => cpu(out)?,
+            Backend::Cpu => cpu(out, layout.project)?,
             Backend::AscendA2 => {
                 writeln!(
                     out,
-                    "    gpu_{name}<<<nq > 8 ? 8 : int(nq), 0, stream>>>({ARGS});"
+                    "    gpu_{name}<<<nq > 8 ? 8 : int(nq), 0, stream>>>({args});"
                 )?;
                 writeln!(out, "    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);")?;
             }
@@ -136,7 +156,7 @@ impl AttentionPlan {
                 )?;
                 writeln!(
                     out,
-                    "    gpu_{name}<<<dim3(blocks > 65535 ? 65535 : blocks), dim3({}), 0, {stream}>>>({ARGS});\n    return {status};",
+                    "    gpu_{name}<<<dim3(blocks > 65535 ? 65535 : blocks), dim3({}), 0, {stream}>>>({args});\n    return {status};",
                     WARP * WARPS
                 )?;
             }
@@ -146,23 +166,23 @@ impl AttentionPlan {
     }
 }
 
-fn cpu(out: &mut String) -> Result<()> {
+fn cpu(out: &mut String, project: &str) -> Result<()> {
     writeln!(
         out,
         r#"    for (int64_t row = 0; row < nq; ++row) {{
-        const int64_t base = row / rows / groups * keys;
+{project}
         const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
         float acc[{MAX}] = {{}};
         float peak = -3.402823466e38f, total = 0.0f;
         for (int j = 0; j < count; ++j) {{
             float score = 0.0f;
-            for (int c = 0; c < depth; ++c) score += q[row*depth+c] * k[(base+j)*depth+c];
+            for (int c = 0; c < depth; ++c) score += q[qBase+c] * k[kBase+j*kStep+c];
             score *= scale;
             const float hi = score > peak ? score : peak;
             const float alpha = expf(peak-hi), weight = expf(score-hi);
             total = total * alpha + weight;
             for (int c = 0; c < width; ++c)
-                acc[c] = acc[c] * alpha + weight * v[(base+j)*width+c];
+                acc[c] = acc[c] * alpha + weight * v[vBase+j*vStep+c];
             peak = hi;
         }}
         for (int c = 0; c < width; ++c)
@@ -173,7 +193,7 @@ fn cpu(out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn simt(out: &mut String, backend: Backend) -> Result<()> {
+fn simt(out: &mut String, backend: Backend, project: &str) -> Result<()> {
     let shuffle = if backend == Backend::Nvidia {
         "__shfl_xor_sync(0xffffffffu, score, stride)"
     } else {
@@ -187,13 +207,13 @@ fn simt(out: &mut String, backend: Backend) -> Result<()> {
     const int lane = threadIdx.x % W;
     const int64_t begin = int64_t(blockIdx.x) * {WARPS} + threadIdx.x / W;
     for (int64_t row = begin; row < int64_t(heads)*rows; row += int64_t(gridDim.x)*{WARPS}) {{
-        const int64_t base = row / rows / groups * keys;
+{project}
         const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
         float query[N], acc[N];
         #pragma unroll
         for (int t = 0; t < N; ++t) {{
             const int c = lane + t * W;
-            query[t] = c < depth ? q[row*depth+c] : 0.0f;
+            query[t] = c < depth ? q[qBase+c] : 0.0f;
             acc[t] = 0.0f;
         }}
         float peak = -3.402823466e38f, total = 0.0f;
@@ -202,7 +222,7 @@ fn simt(out: &mut String, backend: Backend) -> Result<()> {
             #pragma unroll
             for (int t = 0; t < N; ++t) {{
                 const int c = lane + t * W;
-                if (c < depth) score += query[t] * k[(base+j)*depth+c];
+                if (c < depth) score += query[t] * k[kBase+j*kStep+c];
             }}
             #pragma unroll
             for (int stride = W/2; stride > 0; stride /= 2)
@@ -214,7 +234,7 @@ fn simt(out: &mut String, backend: Backend) -> Result<()> {
             #pragma unroll
             for (int t = 0; t < N; ++t) {{
                 const int c = lane + t * W;
-                if (c < width) acc[t] = acc[t] * alpha + weight * v[(base+j)*width+c];
+                if (c < width) acc[t] = acc[t] * alpha + weight * v[vBase+j*vStep+c];
             }}
             peak = hi;
         }}

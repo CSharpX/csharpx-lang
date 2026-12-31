@@ -203,8 +203,8 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
   slices and non-final row reductions use the same path. `DevicePacks` counts
   logical strided copies and `DevicePackBytes` counts their output bytes.
   [TorchViews](../examples/TorchViews/Program.csxx) projects a nonzero-offset
-  257-token window in two sequence-major caches. Its GPU path does two
-  device packs and downloads only the 1,088-byte attention result.
+  257-token window in two sequence-major caches. Its GPU path reads them
+  in place and downloads only the 1,088-byte attention result.
 - Keep backward inside the owning scopes. Return a CPU value with `x.cpu()`,
   use `x.MoveToOuterDisposeScope()` to move its shared buffer to the parent,
   or `x.DetachFromDisposeScope()` to materialize all aliases on the host.
@@ -303,6 +303,18 @@ allocated. Warp shuffles reduce the dot product on NVIDIA and Ascend 950.
 The [A2/A3 implementation](../src/gpu/tile/attention/vector.rs) reserves
 5,184 bytes in UB and reuses its K staging region for V. The code models
 the attention operation. KV cache management belongs to the caller.
+
+`TileAttentionStrided` extends the same signature with `kvHeads` per batch
+and three sets of signed 32-bit integers in Q, K, V order. Each set is
+`(offset, batchStride, headStride, rowStride, capacity)` in elements.
+Pass allocation bases. The final channel axis must be contiguous, other
+axes can have nonnegative strides including zero. Capacity is the element
+count of the original allocation. Each partial address is checked against
+it before launch. Output stays dense. The [layout adapter](../libraries/TorchSharp/DeviceViews.csxx)
+borrows these device inputs without packing. Incompatible batch or channel
+strides cause a gather for the affected input only. `gpu plan` lists these
+arguments under `view_args`. The [executable MLIR](../src/gpu/tile/attention/mlir.rs)
+also checks each declared capacity against its memref.
 
 ## Write a kernel
 

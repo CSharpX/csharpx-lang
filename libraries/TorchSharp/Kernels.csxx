@@ -58,6 +58,17 @@ static unsafe class Kernels
         TileAttention(query, key, value, output, heads, groups, rows, keys, depth, width, causal, scale);
     }
 
+    public static void AttentionStrided(float* query, float* key, float* value, float* output,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale,
+        int kvHeads, int qOffset, int qBatch, int qHead, int qRow, int qCapacity,
+        int kOffset, int kBatch, int kHead, int kRow, int kCapacity,
+        int vOffset, int vBatch, int vHead, int vRow, int vCapacity)
+    {
+        TileAttentionStrided(query, key, value, output, heads, groups, rows, keys, depth, width, causal, scale,
+            kvHeads, qOffset, qBatch, qHead, qRow, qCapacity, kOffset, kBatch, kHead, kRow, kCapacity,
+            vOffset, vBatch, vHead, vRow, vCapacity);
+    }
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

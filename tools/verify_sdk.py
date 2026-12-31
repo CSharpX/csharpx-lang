@@ -217,7 +217,7 @@ def verify(root):
     run("run", "examples/TorchResident", "--release", expected="Transfers: 0 bytes up, 0 bytes down\n")
     run("run", "examples/TorchViews", "--release", expected="Strided GQA, 0 device packs, 0 bytes down\n")
     run("gpu", "run", "examples/TorchViews", "--backend", "cpu", "--release",
-        expected="Strided GQA, 2 device packs, 1088 bytes down\n")
+        expected="Strided GQA, 0 device packs, 1088 bytes down\n")
     run("run", "examples/TorchDecode", "--release",
         expected="GQA decode 12/2 heads, 257 tokens, 0 bytes up, 0 bytes down\n")
     run("gpu", "run", "examples/TorchDecode", "--backend", "cpu", "--release",

@@ -1,13 +1,16 @@
 //! Atlas A2/A3 AIV. Cache Q in UB for the entire row. K and V occupy
 //! the same region at different times. Scratch is dead after ReduceSum.
-use super::{AttentionPlan, MAX, Result, SHAPE, UB_BYTES, Write};
+use super::{AttentionPlan, MAX, Result, UB_BYTES, Write, layout::Layout};
 
 impl AttentionPlan {
-    pub(super) fn vector(&self, out: &mut String) -> Result<()> {
+    pub(super) fn vector(&self, out: &mut String, layout: &Layout) -> Result<()> {
+        let params = &layout.params;
+        let project = layout.project;
+        let [q_size, k_size, v_size] = layout.capacities;
         writeln!(
             out,
             r#"
-__global__ __vector__ void gpu_{}(__gm__ float* q, __gm__ float* k, __gm__ float* v, __gm__ float* y, {SHAPE}) {{
+__global__ __vector__ void gpu_{}(__gm__ float* q, __gm__ float* k, __gm__ float* v, __gm__ float* y, {params}) {{
     AscendC::TPipe pipe;
     AscendC::TBuf<AscendC::TPosition::VECCALC> tmp;
     pipe.InitBuffer(tmp, {UB_BYTES});
@@ -19,24 +22,24 @@ __global__ __vector__ void gpu_{}(__gm__ float* q, __gm__ float* k, __gm__ float
     auto scalar = query[5 * {MAX}];
     auto factors = query[5 * {MAX} + 8];
     AscendC::GlobalTensor<float> Q, K, V, Y;
-    Q.SetGlobalBuffer(q, heads * rows * depth);
+    Q.SetGlobalBuffer(q, {q_size});
     Y.SetGlobalBuffer(y, heads * rows * width);
     if (keys) {{
-        K.SetGlobalBuffer(k, heads / groups * keys * depth);
-        V.SetGlobalBuffer(v, heads / groups * keys * width);
+        K.SetGlobalBuffer(k, {k_size});
+        V.SetGlobalBuffer(v, {v_size});
     }}
     const AscendC::DataCopyExtParams inner{{1, uint32_t(depth)*4u, 0, 0, 0}};
     const AscendC::DataCopyExtParams outer{{1, uint32_t(width)*4u, 0, 0, 0}};
     const AscendC::DataCopyPadExtParams<float> pad{{false, 0, 0, 0.0f}};
     for (int64_t row = AscendC::GetBlockIdx(); row < int64_t(heads)*rows; row += AscendC::GetBlockNum()) {{
-        const int64_t base = row / rows / groups * keys;
+{project}
         const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
-        AscendC::DataCopyPad(query, Q[row*depth], inner, pad);
+        AscendC::DataCopyPad(query, Q[qBase], inner, pad);
         AscendC::Duplicate<float>(acc, 0.0f, width);
         AscendC::PipeBarrier<PIPE_ALL>();
         float peak = -3.402823466e38f, total = 0.0f;
         for (int j = 0; j < count; ++j) {{
-            AscendC::DataCopyPad(kv, K[(base+j)*depth], inner, pad);
+            AscendC::DataCopyPad(kv, K[kBase+j*kStep], inner, pad);
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::Mul(prod, query, kv, depth);
             AscendC::PipeBarrier<PIPE_ALL>();
@@ -48,7 +51,7 @@ __global__ __vector__ void gpu_{}(__gm__ float* q, __gm__ float* k, __gm__ float
             scalar.SetValue(1, score-hi);
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::Exp(factors, scalar, 2);
-            AscendC::DataCopyPad(kv, V[(base+j)*width], outer, pad);
+            AscendC::DataCopyPad(kv, V[vBase+j*vStep], outer, pad);
             AscendC::PipeBarrier<PIPE_ALL>();
             const float alpha = factors.GetValue(0), weight = factors.GetValue(1);
             total = total * alpha + weight;

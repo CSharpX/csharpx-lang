@@ -11,12 +11,27 @@ internal static class TorchDevice
     internal static void Attention(Tensor q, Tensor k, Tensor v, Tensor y, int heads, int groups,
                                    int rows, int keys, int depth, int width, bool causal, float scale)
     {
-        nint query = DisposeScope.Input(q, 0);
-        nint key = q == k ? query : DisposeScope.Input(k, 1);
-        nint value = v == k ? key : (v == q ? query : DisposeScope.Input(v, 2));
+        bool strided = (q.is_device_resident && !q.is_contiguous()) ||
+                       (k.is_device_resident && !k.is_contiguous()) ||
+                       (v.is_device_resident && !v.is_contiguous());
+        int[] a = strided ? new int[5] : null;
+        int[] b = q == k ? a : (strided ? new int[5] : null);
+        int[] c = k == v ? b : (q == v ? a : (strided ? new int[5] : null));
+        nint query = DisposeScope.Input(q, 0, a);
+        nint key = q == k ? query : DisposeScope.Input(k, 1, b);
+        nint value = v == k ? key : (v == q ? query : DisposeScope.Input(v, 2, c));
         nint output = DisposeScope.Output((ulong)y.nbytes, out long owner);
-        Cuda.Check(Kernels.Attention(query, key, value, output, heads, groups,
-                                    rows, keys, depth, width, causal ? 1 : 0, scale, DisposeScope.BeginDispatch()));
+        nint stream = DisposeScope.BeginDispatch();
+        if (strided)
+        {
+            int kvHeads = k.dim() > 2 ? (int)k.size(-3) : 1;
+            Cuda.Check(Kernels.AttentionStrided(query, key, value, output, heads, groups,
+                rows, keys, depth, width, causal ? 1 : 0, scale, kvHeads,
+                a[0], a[1], a[2], a[3], a[4], b[0], b[1], b[2], b[3], b[4],
+                c[0], c[1], c[2], c[3], c[4], stream));
+        }
+        else Cuda.Check(Kernels.Attention(query, key, value, output, heads, groups,
+                                        rows, keys, depth, width, causal ? 1 : 0, scale, stream));
         y.AttachDevice(output, owner);
     }
 

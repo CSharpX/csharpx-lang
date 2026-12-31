@@ -13,12 +13,22 @@ impl AttentionPlan {
     %z = arith.constant 0 : i32
 "#,
         );
-        for (i, name) in self.shape_args[..7].iter().enumerate() {
+        let args = self.shape_args[..7]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i + 4, n))
+            .chain(
+                self.view_args
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (i + 12, n)),
+            );
+        for (arg, name) in args {
             let cmp = match *name {
-                "groups" | "depth" | "width" => "sgt",
+                "groups" | "kvHeads" | "depth" | "width" => "sgt",
                 _ => "sge",
             };
-            let arg = i + 4;
             writeln!(
                 out,
                 "    %{name}_ok = arith.cmpi {cmp}, %arg{arg}, %z : i32"
@@ -54,6 +64,17 @@ impl AttentionPlan {
       %k_ok = arith.cmpi ule, %nk, %limit : index
       cf.assert %k_ok, "attention key extent overflow""#
         )?;
+        let strided = self.view_args.is_some();
+        if strided {
+            out.push_str(
+                r#"      %subgroup = arith.remui %kv, %kvHeads : index
+      %whole = arith.cmpi eq, %subgroup, %lo : index
+      cf.assert %whole, "incomplete KV batch"
+      %batches = arith.divui %kv, %kvHeads : index
+      %qHeads = arith.muli %kvHeads, %groups : index
+"#,
+            );
+        }
         for (arg, (rows, cols)) in [
             ("nq", "depth"),
             ("nk", "depth"),
@@ -65,11 +86,15 @@ impl AttentionPlan {
         {
             writeln!(
                 out,
-                "      %need{arg} = arith.muli %{rows}, %{cols} : index"
+                "      %len{arg} = memref.dim %arg{arg}, %lo : memref<?xf32>"
             )?;
+            if strided && arg < 3 {
+                validate_view(out, arg, cols)?;
+                continue;
+            }
             writeln!(
                 out,
-                "      %len{arg} = memref.dim %arg{arg}, %lo : memref<?xf32>"
+                "      %need{arg} = arith.muli %{rows}, %{cols} : index"
             )?;
             writeln!(
                 out,
@@ -80,26 +105,27 @@ impl AttentionPlan {
                 "      cf.assert %fits{arg}, \"attention buffer {arg} too small\""
             )?;
         }
+        let (row_address, token_address) = if strided {
+            (STRIDED_ROW, STRIDED_TOKEN)
+        } else {
+            (DENSE_ROW, DENSE_TOKEN)
+        };
         writeln!(
             out,
             r#"      %acc = memref.alloca() : memref<{MAX}xf32>
       scf.for %row = %lo to %nq step %one {{
         %h = arith.divui %row, %rows : index
-        %kh = arith.divui %h, %groups : index
-        %base = arith.muli %kh, %keys : index
         %pos = arith.remui %row, %rows : index
         %end = arith.addi %pos, %one : index
         %upper = arith.minui %end, %keys : index
         %count = arith.select %is_causal, %upper, %keys : index
-        %q = arith.muli %row, %depth : index
+{row_address}
         %y = arith.muli %row, %width : index
         scf.for %c = %lo to %width step %one {{
           memref.store %zero, %acc[%c] : memref<{MAX}xf32>
         }}
         %last:2 = scf.for %j = %lo to %count step %one iter_args(%peak = %floor, %sum = %zero) -> (f32, f32) {{
-          %idx = arith.addi %base, %j : index
-          %k = arith.muli %idx, %depth : index
-          %v = arith.muli %idx, %width : index
+{token_address}
           %dot = scf.for %d0 = %lo to %depth step %one iter_args(%partial = %zero) -> (f32) {{
             %qi = arith.addi %q, %d0 : index
             %ki = arith.addi %k, %d0 : index
@@ -143,3 +169,72 @@ impl AttentionPlan {
         Ok(())
     }
 }
+
+// Every partial sum is bounded before adding the next product. Memref
+// lengths additionally constrain the capacities supplied by the host.
+fn validate_view(out: &mut String, arg: usize, width: &str) -> Result<()> {
+    let (p, heads, rows) = [
+        ("q", "qHeads", "rows"),
+        ("k", "kvHeads", "keys"),
+        ("v", "kvHeads", "keys"),
+    ][arg];
+    writeln!(
+        out,
+        r#"      %{p}Bounded = arith.cmpi ule, %{p}Capacity, %len{arg} : index
+      cf.assert %{p}Bounded, "attention buffer {arg} too small"
+      %{p}Read = arith.cmpi ne, %{rows}, %lo : index
+      scf.if %{p}Read {{
+        %{p}Start = arith.addi %{p}Offset, %{width} : index
+        %{p}Initial = arith.cmpi ule, %{p}Start, %{p}Capacity : index
+        cf.assert %{p}Initial, "attention {p} origin exceeds capacity""#
+    )?;
+    let mut prior = "Start";
+    for (step, size) in [("Batch", "batches"), ("Head", heads), ("Row", rows)] {
+        writeln!(
+            out,
+            r#"        %{p}{step}Last = arith.subi %{size}, %one : index
+        %{p}{step}Delta = arith.muli %{p}{step}Last, %{p}{step} : index
+        %{p}{step}End = arith.addi %{p}{prior}, %{p}{step}Delta : index
+        %{p}{step}Fits = arith.cmpi ule, %{p}{step}End, %{p}Capacity : index
+        cf.assert %{p}{step}Fits, "attention {p} {step} exceeds capacity""#
+        )?;
+        prior = match step {
+            "Batch" => "BatchEnd",
+            "Head" => "HeadEnd",
+            _ => "RowEnd",
+        };
+    }
+    writeln!(out, "      }}")?;
+    Ok(())
+}
+
+const DENSE_ROW: &str = r#"        %kh = arith.divui %h, %groups : index
+        %base = arith.muli %kh, %keys : index
+        %q = arith.muli %row, %depth : index"#;
+
+const DENSE_TOKEN: &str = r#"          %idx = arith.addi %base, %j : index
+          %k = arith.muli %idx, %depth : index
+          %v = arith.muli %idx, %width : index"#;
+
+const STRIDED_ROW: &str = r#"        %batch = arith.divui %h, %qHeads : index
+        %qh = arith.remui %h, %qHeads : index
+        %kh = arith.divui %qh, %groups : index
+        %qb = arith.muli %batch, %qBatch : index
+        %kb = arith.muli %batch, %kBatch : index
+        %vb = arith.muli %batch, %vBatch : index
+        %qa = arith.addi %qb, %qOffset : index
+        %ka = arith.addi %kb, %kOffset : index
+        %va = arith.addi %vb, %vOffset : index
+        %qhs = arith.muli %qh, %qHead : index
+        %khs = arith.muli %kh, %kHead : index
+        %vhs = arith.muli %kh, %vHead : index
+        %qbase = arith.addi %qa, %qhs : index
+        %kbase = arith.addi %ka, %khs : index
+        %vbase = arith.addi %va, %vhs : index
+        %qr = arith.muli %pos, %qRow : index
+        %q = arith.addi %qbase, %qr : index"#;
+
+const STRIDED_TOKEN: &str = r#"          %kr = arith.muli %j, %kRow : index
+          %vr = arith.muli %j, %vRow : index
+          %k = arith.addi %kbase, %kr : index
+          %v = arith.addi %vbase, %vr : index"#;

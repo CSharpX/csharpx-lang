@@ -114,12 +114,34 @@ def verify_rows(library, mlir=True):
     print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
-def verify_attention(kernel, mlir=True):
+def project_attention(source, batches, heads, length, width, broadcast=False):
+    """Represent a dense reference as a sequence-major window with poisoned gaps."""
+    head = width + 3
+    token = heads * head * 2
+    batch = 0 if broadcast else (length + 5) * token
+    origin = token + 7
+    capacity = origin + (batches - 1) * batch + max(0, length - 1) * token + (heads - 1) * head + width
+    backing = (ctypes.c_float * capacity)(*([math.nan] * capacity))
+    for b in range(batches):
+        for h in range(heads):
+            for t in range(length):
+                index = ((b * heads + h) * length + t) * width
+                dst = origin + b * batch + h * head + t * token
+                if broadcast and b:
+                    source[index:index+width] = backing[dst:dst+width]
+                else:
+                    backing[dst:dst+width] = source[index:index+width]
+    return backing, [origin, batch, head, token, capacity]
+
+
+def verify_attention(kernel, mlir=True, strided=False):
     f32, index = ctypes.c_float, ctypes.c_int64
     pointer = ctypes.POINTER(f32)
     kernel.restype = None
     memref = [pointer, pointer, index, index, index]
     kernel.argtypes = (memref * 4 if mlir else [pointer] * 4) + [ctypes.c_int32] * 7 + [f32]
+    if strided:
+        kernel.argtypes += [ctypes.c_int32] * 16
     shapes = [
         # H, group, L, S, key width, value width, causal
         (1, 1, 1, 0, 1, 1, 0), (1, 1, 3, 1, 33, 31, 1),
@@ -146,10 +168,19 @@ def verify_attention(kernel, mlir=True):
         guard = [-1987.0] * 17
         out = (f32 * (size + len(guard)))(*([-999.0] * size + guard))
         args = [q, k, v, out]
+        layout = []
+        if strided:
+            batches = 2 if (heads // groups) % 2 == 0 else 1
+            kv_heads = heads // groups // batches
+            layout = [kv_heads]
+            for i, (h, length, channels) in enumerate(((heads // batches, rows, depth),
+                                                        (kv_heads, keys, depth), (kv_heads, keys, width))):
+                args[i], view = project_attention(args[i], batches, h, length, channels, broadcast=i == 1)
+                layout.extend(view)
         if mlir:
             args = [x for buf in args for x in (buf, buf, 0, size if buf is out else len(buf), 1)]
         scale = f32(1 / math.sqrt(depth)).value
-        kernel(*args, *shape, scale)
+        kernel(*args, *shape, scale, *layout)
         for row in range(heads * rows):
             base = row // rows // groups * keys
             count = min(keys, row % rows + 1) if causal else keys
@@ -165,7 +196,8 @@ def verify_attention(kernel, mlir=True):
                     raise SystemExit(f"Attention {shape} [{row},{c}] expected {expected}, got {actual}")
         if out[size:] != guard:
             raise SystemExit(f"Attention {shape} overwrote a guard")
-    print(f"Online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
+    mode = "Strided" if strided else "Dense"
+    print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
 
 
 def matrix_bits(value, dtype):
@@ -231,6 +263,7 @@ def main():
         verify_rows(library)
         verify_matrices(library)
         verify_attention(library.Attention)
+        verify_attention(library.AttentionStrided, strided=True)
 
 
 if __name__ == "__main__":

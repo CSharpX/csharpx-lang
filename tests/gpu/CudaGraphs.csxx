@@ -1,0 +1,31 @@
+using System;
+using static Cuda;
+nint stream = new IntPtr(4294967300L);
+int mode = cudaStreamCaptureModeRelaxed;
+Check(cudaThreadExchangeStreamCaptureMode(ref mode));
+if (mode != 1) throw new Exception("Mode exchange");
+Check(cudaStreamBeginCapture(stream, mode));
+Check(cudaStreamIsCapturing(stream, out int status));
+if (status != 1) throw new Exception("Start");
+Check(cudaStreamGetCaptureInfo(stream, out status, out ulong id, out nint graph, out nint deps, out ulong count));
+if (status != 1 || id != 9223372036854775809UL || graph.ToInt64() != 4294967301L ||
+    count != 4294967303UL || deps == IntPtr.Zero) throw new Exception("v2 info");
+Check(cudaStreamGetCaptureInfo_v3(stream, out status, out ulong id3, out nint g3,
+    out nint deps3, out nint edges, out ulong count3));
+if (status != 1 || id3 != id || g3 != graph || deps3 != deps || count3 != count ||
+    edges == IntPtr.Zero || edges == deps3) throw new Exception("v3 info");
+Check(cudaStreamEndCapture(stream, out nint captured));
+Check(cudaStreamGetCaptureInfo(stream, out status));
+if (status != 0 || captured != graph) throw new Exception("End");
+Check(cudaGraphInstantiate(out nint exec, captured));
+if (exec.ToInt64() != 4294967302L ||
+    cudaGraphInstantiateWithFlags(out nint other, graph, id) != 701 ||
+    other != IntPtr.Zero) throw new Exception("Instantiate");
+Check(cudaGraphExecGetFlags(exec, out ulong flags));
+if (flags != id) throw new Exception("Flags truncated");
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphUpload(exec, stream));
+Check(cudaGraphLaunch(exec, stream));
+Check(cudaGraphLaunch(exec));
+if (cudaGraphExecDestroy(exec) != 915) throw new Exception("Destroy");
+Console.WriteLine("CUDA graph ABI passed");

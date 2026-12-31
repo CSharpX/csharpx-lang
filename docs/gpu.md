@@ -673,9 +673,46 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
   `cudaFreeAsync` synchronizes that stream before freeing. A failed wait
   leaves the allocation live. See CANN 9.2 [streams](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)
   and [events](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md).
-* CPU calls finish synchronously and use monotonic host timestamps.
-  CPU and Ascend reject IPC events and external capture flags. They have
-  no CUDA memory pool or graph capture.
+* Outside capture, CPU calls finish synchronously and use monotonic host
+  timestamps. CPU and Ascend reject IPC events and external capture flags.
+
+### Stream capture and graph replay
+
+[GpuGraph](../examples/GpuGraph/Program.csxx) captures a device copy,
+a kernel taking a struct with a half-precision scale and a fused tile activation.
+It instantiates the graph once, destroys the source graph and replays the
+executable on another stream with four different inputs. Scalar values are
+captured by value. Pointers retain their addresses. Keep all buffers valid
+through the last use, including pinned host memory for captured transfers.
+
+```sh
+csxx gpu run examples/GpuGraph --backend cpu --release
+csxx gpu check examples/GpuGraph --backend nvidia
+csxx gpu check examples/GpuGraph --backend ascend-a2
+```
+
+* [Graphs.csxx](../runtime/gpu/Graphs.csxx) binds the CUDA 12.6
+  [stream capture](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__STREAM.html)
+  and [graph APIs](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html).
+  The current unversioned capture query links to `cudaStreamGetCaptureInfo_v2`.
+  The full `_v3` overload exposes a driver-owned edge-data array.
+* Ascend uses [CANN 9.2 model running instances](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/15_model_running_instance_management.md).
+  One immutable captured instance backs all its executable handles. Same-stream
+  submissions reuse an event. Switching streams or dropping the last handle
+  waits for the outstanding submission. Concurrent access to a busy instance
+  returns `cudaErrorNotReady`. Retry a failed final release before freeing buffers.
+* The [CPU recorder](../runtime/gpu/GraphCpu.csxx) supports one explicit
+  stream per capture, kernels, tiles, asynchronous copies and fills including
+  pitched rows. Synchronizing that stream invalidates capture. Event joins,
+  stream-ordered allocation and launching another graph during capture
+  also invalidate it. Use `cudaStreamEndCapture` to discard an invalidated graph.
+  Legacy implicit synchronization with stream zero is outside this model.
+* On CPU and Ascend use zero instantiation flags. Upload checks the handles
+  because the capture is already ready to submit. Use capture queries with
+  status, ID and graph outputs. Requesting raw CUDA dependency arrays for an
+  active capture returns `cudaErrorNotSupported`. Allocate outside capture.
+  A2/A3 ACLNN matmul may require temporary storage and synchronization.
+  Its capture and replay require a separate workspace lifetime plan.
 
 ### Pinned and mapped memory
 

@@ -404,6 +404,8 @@ GPU_FILES = (
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",
     "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
+    "runtime/gpu/Graphs.csxx", "runtime/gpu/GraphCpu.csxx",
+    "tests/gpu/cuda_graphs.c", "tests/gpu/CudaGraphs.csxx", "tests/gpu/GraphState.csxx",
     "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Memory.csxx", "runtime/gpu/Managed.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp", "runtime/gpu/aiv_math.hpp",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/AivMath.csxx", "tests/gpu/aiv_math.cpp",

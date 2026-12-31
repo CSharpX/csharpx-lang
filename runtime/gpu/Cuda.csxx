@@ -293,7 +293,7 @@ public static partial class Cuda
     public static int cudaInit(int device) => cudaSetDevice(device);
     public static int cudaShutdown(int device) => cudaSetDevice(device);
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
-    public static int cudaDeviceSynchronize() => cudaSuccess;
+    public static int cudaDeviceSynchronize() => GpuGraphs.Conflict(true);
     public static int cudaStreamQuery(nint stream) => cudaStreamSynchronize(stream);
     public static int cudaEventQuery(nint evt) => cudaEventSynchronize(evt);
 
@@ -326,6 +326,8 @@ public static partial class Cuda
     public static int cudaFree(nint ptr)
     {
         if (ptr == IntPtr.Zero) return cudaSuccess;
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
         int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
         if (status != 0) return status;
         if (value.kind == cudaMemoryTypeManaged) GpuRanges.FreeManaged(value);
@@ -344,8 +346,12 @@ public static partial class Cuda
 
     public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
     {
-        int status = cudaStreamSynchronize(stream);
-        return status == 0 ? cudaMemcpy(dst, src, bytes, kind) : status;
+        int status = cudaStreamGetFlags(stream, out uint flags);
+        if (status != 0) return status;
+        if (!GpuGraphs.Capturing(stream)) return cudaMemcpy(dst, src, bytes, kind);
+        status = PrepareCopy(dst, bytes, src, bytes, ref kind);
+        if (status != 0 || bytes == 0UL) return status;
+        return GpuGraphs.Memory(stream, dst, src, bytes, kind, false);
     }
 
     public static int cudaMemset(nint dst, int value, ulong bytes)
@@ -358,8 +364,12 @@ public static partial class Cuda
 
     public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
     {
-        int status = cudaStreamSynchronize(stream);
-        return status == 0 ? cudaMemset(dst, value, bytes) : status;
+        int status = cudaStreamGetFlags(stream, out uint flags);
+        if (status != 0) return status;
+        if (!GpuGraphs.Capturing(stream)) return cudaMemset(dst, value, bytes);
+        status = GpuRanges.CheckSpan(dst, bytes);
+        if (status != 0 || bytes == 0UL) return status;
+        return GpuGraphs.Memory(stream, dst, IntPtr.Zero, bytes, value, true);
     }
 
 #else

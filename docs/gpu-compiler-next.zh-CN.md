@@ -220,6 +220,35 @@ Match {
    `heads*parts*align_up(width+2,8)*4` 字节的同流工作区并启动第二个归并内核。
    不能假设不同 AIV 的局部屏障会同步。预算不足时继续用单核配对。
 
+## P0.5 捕获推理工作负载时要区分三种生命周期
+
+[GpuGraph](../examples/GpuGraph/Program.csxx) 已验证跨流重放的 CSharpX 调用方式。
+按 [CUDA 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
+和 [CANN 9.2](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/15_model_running_instance_management.md)
+分别处理图、可执行句柄和被捕获参数指向的存储。
+
+1. `src/gpu/emit/capture.rs::Replay::binding` 复用 `module.records.entry(f)` 展开的标量表。
+   普通 kernel 前六项是网格和线程块，tile 入口没有这六项。每个标量按 ABI 宽度写到
+   独立 8 字节槽，bool 和窄整数在主机已扩宽，Half 和 BF16 保留原位型。录制不保存流。
+   生成的 `Kernels.__csxxReplay` 匹配函数编号与总字节数，用启动时的流调用原入口。
+   只为 CPU 模拟生成这段代码。NVIDIA、昇腾走驱动原生捕获。
+2. `runtime/gpu/Graphs.csxx` 在昇腾调用 `aclmdlRICaptureBegin/End`。`aclmdlRI` 由
+   源图和所有实例共同持有。销毁源图只减一次引用。最后一个引用等待完成事件，再销毁
+   事件和模型。等待失败保留事件，模型销毁失败保留实例以供重试。避免把 id、句柄、指针
+   和依赖数都写成 int。CUDA 的 id、flags 和 count 是 64 位，CANN 的模型 id 是 uint32。
+3. 待做的 Torch 解码捕获应先在预热阶段计算形状、工作区、ACLNN executor 的重用条件。
+   建议在 `gpu plan` 为每个操作附加 `reads / writes / temporaries / stream`，令
+   每个临时值的区间为首写到最后读取。只在同一条流上且区间不重叠时复用，地址按目标
+   对齐并检查乘加溢出。把 arena 的所有权交给 exec，禁止内部 DisposeScope 提前释放。
+   对跨流读写加事件依赖。先保留独立设备缓冲区承载 token、步号和有效 KV 长度。
+   当前按值捕获的 `keys` 不会随解码步数变化，直接重复第 0 步会读错缓存。
+4. 建议引入显式 `capture_safe` 分析，沿调用图传播分配、释放、D2H、主机分支、同步、
+   未知 FFI 的副作用。默认在第一处不安全调用报告内核名和源码位置。只有通过重用约束的
+   设备操作才进入捕获。未通过时保留当前分步执行路径和诊断。
+5. `cargo test --test gpu -- graph_replay graph_cuda_abi ascend_ffi` 覆盖捕获期不执行、
+   跨线程结束、失效后清空、多实例、64 位 ABI、销毁源图后再运行、等待失败和释放重试。
+   实机验收还要对照未捕获路径的每步 logits，分别记录首次实例化与后续重放耗时。
+
 ## P1 语言与运行时
 
 ### P1.1 别名已在实验分支实现

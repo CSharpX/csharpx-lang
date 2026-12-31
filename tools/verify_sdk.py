@@ -247,6 +247,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
+        run("gpu", "check", "examples/GpuGraph", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
         run("gpu", "check", "examples/GpuScratch", "--backend", backend)
         run("gpu", "check", "examples/GpuDescriptors", "--backend", backend)

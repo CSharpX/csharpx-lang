@@ -11,6 +11,58 @@ static int pending = 12345;
 static unsigned selected, event_flags;
 static int fail_wait, configured;
 static int peer, peer_copies, peer_async, peer_planes;
+static int capturing, graph_live, dispatches, fence, waits, releases;
+#define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
+
+int aclmdlRICaptureThreadExchangeMode(int *mode) {
+    assert(*mode == 2);
+    *mode = 1;
+    return 0;
+}
+int aclmdlRICaptureBegin(void *s, int mode) {
+    assert(active && s == &stream && mode == 1 && !graph_live && !capturing);
+    capturing = 1;
+    return 0;
+}
+int aclmdlRICaptureEnd(void *s, void **model) {
+    assert(active && s == &stream && capturing);
+    capturing = 0;
+    graph_live = 1;
+    *model = INSTANCE;
+    return 0;
+}
+int aclmdlRICaptureGetInfo(void *s, int *status, void **model) {
+    assert(s == &stream && active);
+    *status = capturing;
+    *model = capturing ? INSTANCE : NULL;
+    return 0;
+}
+int aclmdlRIGetId(void *model, uint32_t *id) {
+    assert(model == INSTANCE && capturing);
+    *id = 0xf0000001u;
+    return 0;
+}
+int aclmdlRIExecuteAsync(void *model, void *s) {
+    assert(s == &stream && active && model == INSTANCE && graph_live);
+    if (!dispatches++) return 771;
+    return 0;
+}
+int aclrtRecordEvent(void *event, void *s) {
+    assert(s == &stream && active && graph_live && event == &fence && !waits);
+    assert(fence + 2 == dispatches);
+    ++fence;
+    return 0;
+}
+int aclrtSynchronizeEvent(void *event) {
+    assert(event == &fence && graph_live && fence == 2);
+    return !waits++ ? 772 : 0;
+}
+int aclmdlRIDestroy(void *model) {
+    assert(model == INSTANCE && graph_live && waits == 2 && fence == -1);
+    if (!releases++) return 773;
+    graph_live = 0;
+    return 0;
+}
 
 int aclInit(void *path) {
     assert(!path);
@@ -286,12 +338,23 @@ int aclrtStreamGetPriority(void *s, uint32_t *priority) {
     return 0;
 }
 int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
+    if (graph_live) {
+        assert(flags == 1 && !fence);
+        *e = &fence;
+        return 0;
+    }
     assert(flags == (event_flags ? 9 : 1));
     *e = &event_flags;
     event_flags = flags;
     return 0;
 }
-int aclrtDestroyEvent(void *e) { assert(e == &event_flags); return 0; }
+int aclrtDestroyEvent(void *e) {
+    if (e == &fence) {
+        assert(graph_live && waits == 2 && fence == 2);
+        fence = -1;
+    } else assert(e == &event_flags);
+    return 0;
+}
 int aclrtMalloc(void **ptr, size_t size, int policy) {
     assert(policy == 2 && size == 192 && !workspace);
     workspace = *ptr = malloc(size);
@@ -314,7 +377,7 @@ int aclrtSynchronizeStream(void *s) {
     return 0;
 }
 int aclrtDestroyStream(void *s) {
-    assert(s == &stream && active && synced);
+    assert(s == &stream && active && synced && !graph_live && !capturing);
     active = 0;
     return 0;
 }

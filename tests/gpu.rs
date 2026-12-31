@@ -604,6 +604,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Streams.csxx").unwrap(),
         ),
         (
+            "Graphs.csxx",
+            fs::read_to_string("runtime/gpu/Graphs.csxx").unwrap(),
+        ),
+        (
             "Memory.csxx",
             fs::read_to_string("runtime/gpu/Memory.csxx").unwrap(),
         ),
@@ -1878,6 +1882,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
     for file in [
         "Cuda.csxx",
         "Streams.csxx",
+        "Graphs.csxx",
         "Memory.csxx",
         "Managed.csxx",
         "Volume.csxx",
@@ -2555,4 +2560,39 @@ finally { cudaFreeHost(ptr); }
         success(&mut gpu("check", root, backend));
     }
     assert_eq!(success(gpu("run", root, "cpu").arg("--release")), "4\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn graph_cuda_abi_preserves_capture_version_flags_and_dependencies() {
+    mock_cuda_abi(
+        "cuda_graphs.c",
+        "CudaGraphs.csxx",
+        "CUDA graph ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuGraph").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Graph replay passed, 4 x 1032 values\n"
+    );
+    fs::copy("tests/gpu/GraphState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Graph state passed\n"
+        );
+    }
 }

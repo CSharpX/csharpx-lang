@@ -1,6 +1,7 @@
 //! Emit from checked HIR only. All C++ identifiers except the checked method
 //! suffix are compiler-owned, including the names of locals and parameters.
 mod body;
+mod capture;
 
 use super::{Backend, check::Module, records::Entry};
 use crate::hir::{Function, Type};
@@ -387,6 +388,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
     module.records.bindings(&mut out, false)?;
     out.push_str("public static class Kernels\n{\n");
     module.records.bindings(&mut out, true)?;
+    let mut replay = capture::Replay::default();
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
             continue;
@@ -398,7 +400,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             "public"
         };
         let mut decl = String::new();
-        let mut abi = String::new();
+        let mut abi = Vec::new();
         let mut args = String::new();
         for (i, t) in f.locals[..f.param_count].iter().enumerate() {
             let host = host_type(t);
@@ -409,14 +411,13 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             let arg = &p.value;
             let field = &p.name;
             if *t == Type::Bool {
-                write!(abi, ", int {field}")?;
+                abi.push((Type::Int, field.clone()));
                 write!(args, ", {arg} ? 1 : 0")?;
             } else if widen_integer(t) {
-                write!(abi, ", int {field}")?;
+                abi.push((Type::Int, field.clone()));
                 write!(args, ", (int){arg}")?;
             } else {
-                let host = host_type(t);
-                write!(abi, ", {host} {field}")?;
+                abi.push((t.clone(), field.clone()));
                 write!(args, ", {arg}")?;
             }
         }
@@ -430,16 +431,14 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
                 )?;
                 continue;
             }
+            replay.binding(&mut out, backend, library, name, id, true, &abi)?;
             writeln!(
                 out,
-                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({decl}, nint stream);\n    {access} static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    {access} static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
+                "    {access} static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    {access} static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
             )?;
             continue;
         }
-        writeln!(
-            out,
-            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({DIMS}, nint stream{abi});"
-        )?;
+        replay.binding(&mut out, backend, library, name, id, false, &abi)?;
         for (dim, axes) in [
             ("int", "grid, 1, 1, block, 1, 1"),
             ("Dim3", "grid.x, grid.y, grid.z, block.x, block.y, block.z"),
@@ -452,6 +451,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             }
         }
     }
+    replay.finish(&mut out)?;
     super::specialize::bindings(&mut out, module)?;
     out.push_str("}\n");
     if module.tiles.values().any(|plan| plan.uses_aclnn(backend)) {

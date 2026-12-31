@@ -164,6 +164,29 @@ if (Cuda.cudaStreamGetFlags(ordered, out streamFlags) != 355) throw new Exceptio
 Cuda.Check(Cuda.cudaStreamCreateWithPriority(out ordered, Cuda.cudaStreamDefault, -9));
 Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out streamFlags));
 if (streamFlags != 0U) throw new Exception("Stream handle reuse");
+int captureMode = cudaStreamCaptureModeRelaxed;
+Check(cudaThreadExchangeStreamCaptureMode(ref captureMode));
+Check(cudaStreamBeginCapture(ordered, captureMode));
+Check(cudaStreamGetCaptureInfo(ordered, out int captureState, out ulong captureId, out nint current));
+if (captureState != 1 || captureId != 4026531841UL || current.ToInt64() != 8589935393L)
+    throw new Exception("CANN capture state");
+Check(cudaStreamEndCapture(ordered, out nint graph));
+Check(cudaStreamIsCapturing(ordered, out captureState));
+if (captureState != 0 || current != graph) throw new Exception("CANN capture handle");
+Check(cudaGraphInstantiateWithFlags(out nint firstExec, graph, 0UL));
+Check(cudaGraphInstantiate(out nint secondExec, graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphUpload(firstExec, ordered));
+if (cudaGraphLaunch(firstExec, ordered) != 771) throw new Exception("CANN launch error");
+Check(cudaGraphLaunch(firstExec, ordered));
+Check(cudaGraphExecDestroy(firstExec));
+Check(cudaGraphLaunch(secondExec, ordered));
+if (cudaGraphExecDestroy(secondExec) != 772 || cudaGraphExecDestroy(secondExec) != 773)
+    throw new Exception("Retry event synchronization and release");
+Check(cudaGraphExecDestroy(secondExec));
+if (cudaGraphLaunch(firstExec, ordered) != cudaErrorInvalidResourceHandle ||
+    cudaGraphExecDestroy(secondExec) != cudaErrorInvalidResourceHandle)
+    throw new Exception("Released CANN graph");
 Cuda.Check(Cuda.cudaStreamSynchronize(ordered));
 Cuda.Check(Cuda.cudaStreamDestroy(ordered));
 

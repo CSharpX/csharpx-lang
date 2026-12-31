@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Memory", "Managed", "Volume", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Volume", "DeviceProperties", "Peers")
 TYPES = ("cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation")
 
@@ -60,7 +60,7 @@ def generate(work):
                   f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
             check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{field})",
                   f"sizeof({elem}) * {length or 1}")
-    constants = re.findall(r"\bpublic const u?int (cuda\w+) =", text)
+    constants = re.findall(r"\bpublic const (?:u?int|ulong) (cuda\w+) =", text)
     for name in constants:
         check(name, name, "Cuda." + name)
     c += ["return 0;", "}"]

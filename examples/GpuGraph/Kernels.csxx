@@ -1,0 +1,23 @@
+using System;
+using Scalar = float;
+
+public struct Transform
+{
+    public long count;
+    public Half scale;
+    public bool addBias;
+    public float bias;
+}
+
+static unsafe class Kernels
+{
+    public static void Affine(Scalar* values, Transform p)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < p.count)
+            values[i] = values[i] * (float)p.scale + (p.addBias ? p.bias : 0.0f);
+    }
+
+    public static void Activate(float* x, float* y, int count)
+        => TileStore(y, TileRelu(TileLoad(x)), count);
+}

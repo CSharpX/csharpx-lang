@@ -1,0 +1,81 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int n = 1032;
+const ulong bytes = 4128UL;
+nint recording = IntPtr.Zero;
+nint playback = IntPtr.Zero;
+nint input = IntPtr.Zero;
+nint work = IntPtr.Zero;
+nint result = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+bool capturing = false;
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreateWithFlags(out recording, cudaStreamNonBlocking));
+    Check(cudaStreamCreateWithFlags(out playback, cudaStreamNonBlocking));
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out input, bytes));
+    Check(cudaMalloc(out work, bytes));
+    Check(cudaMalloc(out result, bytes));
+    var p = new Transform { count = n, scale = (Half)2.0f, addBias = true, bias = -3.0f };
+
+    Check(cudaStreamBeginCapture(recording, cudaStreamCaptureModeThreadLocal));
+    capturing = true;
+    Check(cudaStreamGetCaptureInfo(recording, out int status, out ulong id, out nint current));
+    if (status != cudaStreamCaptureStatusActive || current == IntPtr.Zero) throw new Exception("Capture");
+    Check(cudaMemcpyAsync(work, input, bytes, cudaMemcpyDeviceToDevice, recording));
+    Check(Kernels.Affine(5, 256, work, p, recording));
+    Check(Kernels.Activate(work, result, n, recording));
+    Check(cudaStreamGetCaptureInfo(recording, out status, out ulong repeatedId));
+    if (repeatedId != id) throw new Exception("Capture ID");
+    int end = cudaStreamEndCapture(recording, out graph);
+    capturing = false;
+    Check(end);
+    if (graph != current) throw new Exception("Graph identity");
+    Check(cudaStreamIsCapturing(recording, out status));
+    if (status != cudaStreamCaptureStatusNone) throw new Exception("Capture still active");
+
+    Check(cudaGraphInstantiate(out exec, graph));
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    Check(cudaGraphUpload(exec, playback));
+    p.bias = 999.0f;
+    float[] data = new float[n];
+    for (int step = 0; step < 4; step++)
+    {
+        for (int i = 0; i < n; i++) data[i] = (float)(i % 19 - step);
+        Marshal.Copy(data, 0, host, n);
+        Check(cudaMemcpyAsync(input, host, bytes, cudaMemcpyHostToDevice, playback));
+        Check(cudaGraphLaunch(exec, playback));
+        Check(cudaMemcpyAsync(host, result, bytes, cudaMemcpyDeviceToHost, playback));
+        Check(cudaStreamSynchronize(playback));
+        Marshal.Copy(host, data, 0, n);
+        for (int i = 0; i < n; i++)
+        {
+            float expected = (i % 19 - step) * 2.0f - 3.0f;
+            if (data[i] != (expected < 0.0f ? 0.0f : expected)) throw new Exception("Replay");
+        }
+    }
+    Check(cudaGraphExecDestroy(exec));
+    exec = IntPtr.Zero;
+}
+finally
+{
+    if (capturing) cudaStreamEndCapture(recording, out graph);
+    if (playback != IntPtr.Zero) cudaStreamSynchronize(playback);
+    if (exec != IntPtr.Zero) cudaGraphExecDestroy(exec);
+    if (graph != IntPtr.Zero) cudaGraphDestroy(graph);
+    if (result != IntPtr.Zero) cudaFree(result);
+    if (work != IntPtr.Zero) cudaFree(work);
+    if (input != IntPtr.Zero) cudaFree(input);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (playback != IntPtr.Zero) cudaStreamDestroy(playback);
+    if (recording != IntPtr.Zero) cudaStreamDestroy(recording);
+    cudaShutdown(0);
+}
+Console.WriteLine("Graph replay passed, 4 x 1032 values");

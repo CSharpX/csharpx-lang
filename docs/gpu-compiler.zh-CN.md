@@ -1185,7 +1185,7 @@ logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 15
 `tools/verify_cuda_layout.py` 在两个独立进程里计算结果。C 端用 `_Alignof`、
 `offsetof` 与 `sizeof`。CSharpX 端用 `sizeof(T)`、首部插入一个 byte 的
 `Align<T>` 等价具体结构、字段地址差。定长数组对比首元素偏移并核对全长。
-CUDA 12.6 的 64 位测试覆盖 9 个结构、130 个字段和 200 个常量。`cudaDeviceProp`
+CUDA 12.6 的 64 位测试覆盖 9 个结构、130 个字段和 219 个常量。`cudaDeviceProp`
 共 1032 字节，`uuid` 在 256，`maxThreadsPerBlock` 在 320，`maxGridSize` 在 336。
 `cudaMemcpy3DPeerParms` 共 168 字节，两个设备号都在对应指针之后，不能挪到尾部。
 校验命令见 [GPU 指南](gpu.md#write-a-kernel)。有 C 头文件就可以做这一步。

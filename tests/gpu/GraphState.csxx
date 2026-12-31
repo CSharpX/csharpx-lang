@@ -1,0 +1,98 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using static Cuda;
+
+Check(cudaStreamCreateWithFlags(out nint s, cudaStreamNonBlocking));
+Check(cudaStreamCreateWithFlags(out nint t, cudaStreamNonBlocking));
+Check(cudaMallocHost(out nint host, 64UL));
+Check(cudaMalloc(out nint data, 64UL));
+Check(cudaMemset(data, 0, 64UL));
+Marshal.WriteInt32(host, 0, 19);
+Marshal.WriteInt32(host, 16, 41);
+if (cudaStreamBeginCapture(IntPtr.Zero, 0) != 900 ||
+    cudaStreamBeginCapture(s, 3) != 1 ||
+    cudaStreamEndCapture(s, out nint graph) != 903 || graph != IntPtr.Zero)
+    throw new Exception("Capture validation");
+Check(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+Check(cudaStreamGetCaptureInfo(s, out int state, out ulong id, out nint recording));
+if (state != 1 || id == 0UL || recording == IntPtr.Zero ||
+    cudaGraphInstantiate(out nint early, recording) != 400 || early != IntPtr.Zero ||
+    cudaStreamEndCapture(t, out graph) != 903 ||
+    cudaStreamBeginCapture(s, 0) != 900)
+    throw new Exception("Capture visibility");
+Check(cudaMemset2DAsync(data, 16UL, 7, 12UL, 2UL, s));
+Check(cudaMemcpy2DAsync(data, 16UL, host, 16UL, 4UL, 2UL, cudaMemcpyHostToDevice, s));
+Check(cudaMemcpyAsync(host, data, 32UL, cudaMemcpyDeviceToHost, s));
+if (Marshal.ReadInt32(data, 0) != 0 || Marshal.ReadInt32(data, 16) != 0)
+    throw new Exception("Captured work executed early");
+Check(cudaStreamEndCapture(s, out graph));
+if (graph != recording || cudaGraphInstantiateWithFlags(out nint exec, graph, 4UL) != 801 ||
+    exec != IntPtr.Zero || cudaGraphInstantiate(out exec, graph, 2UL) != 1)
+    throw new Exception("Graph flags");
+Check(cudaGraphInstantiateWithFlags(out exec, graph, 0UL));
+Check(cudaGraphInstantiate(out nint second, graph));
+Check(cudaGraphExecGetFlags(exec, out ulong flags));
+if (flags != 0UL || exec == graph || second == exec || cudaGraphDestroy(exec) != 400 ||
+    cudaGraphExecDestroy(graph) != 400) throw new Exception("Handle types");
+Check(cudaGraphExecDestroy(exec));
+Check(cudaGraphDestroy(graph));
+Check(cudaStreamDestroy(s));
+if (cudaGraphDestroy(graph) != 400 || cudaGraphLaunch(exec, t) != 400 || cudaGraphLaunch(second, s) != 400)
+    throw new Exception("Stale handles");
+for (int i = 0; i < 5; i++)
+{
+    Marshal.WriteInt32(host, 0, 11 + i);
+    Marshal.WriteInt32(host, 16, 100 - i);
+    Check(cudaGraphLaunch(second, t));
+    if (Marshal.ReadInt32(host, 0) != 11 + i || Marshal.ReadInt32(host, 16) != 100 - i ||
+        Marshal.ReadInt32(host, 4) != 117901063 || Marshal.ReadInt32(host, 12) != 0 ||
+        Marshal.ReadInt32(host, 24) != 117901063 || Marshal.ReadInt32(host, 28) != 0)
+        throw new Exception("Pitched replay");
+}
+Check(cudaGraphExecDestroy(second));
+Check(cudaStreamBeginCapture(t, 0));
+Check(cudaMemsetAsync(data, 41, 64UL, t));
+if (cudaStreamSynchronize(t) != 900) throw new Exception("Stream sync");
+Check(cudaStreamIsCapturing(t, out state));
+if (state != 2 || cudaMemsetAsync(data, 1, 1UL, t) != 901 ||
+    cudaStreamEndCapture(t, out graph) != 901 || graph != IntPtr.Zero ||
+    Marshal.ReadInt32(data, 0) != 15) throw new Exception("Discard invalid capture");
+Check(cudaStreamBeginCapture(t, 0));
+if (cudaMalloc(out nint illegal, 32UL) != 900 || illegal != IntPtr.Zero ||
+    cudaStreamEndCapture(t, out graph) != 901) throw new Exception("Unsafe allocation");
+Check(cudaStreamBeginCapture(t, cudaStreamCaptureModeThreadLocal));
+Other.stream = t;
+if (Task.Run(() => Other.End()).Result != cudaErrorStreamCaptureWrongThread)
+    throw new Exception("End from wrong thread");
+int mode = cudaStreamCaptureModeRelaxed;
+Check(cudaThreadExchangeStreamCaptureMode(ref mode));
+if (mode != cudaStreamCaptureModeGlobal) throw new Exception("Initial mode");
+Check(cudaMalloc(out nint temporary, 16UL));
+Check(cudaFree(temporary));
+Check(cudaThreadExchangeStreamCaptureMode(ref mode));
+if (mode != cudaStreamCaptureModeRelaxed) throw new Exception("Restored mode");
+Check(cudaStreamEndCapture(t, out graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaStreamBeginCapture(t, cudaStreamCaptureModeRelaxed));
+Check(Task.Run(() => Other.End()).Result);
+Check(cudaGraphDestroy(Other.graph));
+Check(cudaStreamBeginCapture(t, 0));
+if (cudaDeviceSynchronize() != 900 || cudaStreamEndCapture(t, out graph) != 901)
+    throw new Exception("Device sync");
+Check(cudaFree(data));
+Check(cudaFreeHost(host));
+Check(cudaStreamDestroy(t));
+Console.WriteLine("Graph state passed");
+
+static class Other
+{
+    public static nint stream;
+    public static nint graph;
+    public static int End()
+    {
+        int rc = Cuda.cudaStreamEndCapture(stream, out nint result);
+        graph = result;
+        return rc;
+    }
+}

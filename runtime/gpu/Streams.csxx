@@ -221,8 +221,17 @@ public static partial class Cuda
         return cudaStreamGetFlags(stream, out uint flags);
     }
 
-    public static int cudaStreamSynchronize(nint stream) => cudaStreamGetFlags(stream, out uint flags);
-    public static int cudaStreamDestroy(nint stream) => GpuHandles.Remove(stream, false);
+    public static int cudaStreamSynchronize(nint stream)
+    {
+        int rc = GpuGraphs.Invalidate(stream);
+        return rc == 0 ? cudaStreamGetFlags(stream, out uint flags) : rc;
+    }
+
+    public static int cudaStreamDestroy(nint stream)
+    {
+        int rc = GpuGraphs.Invalidate(stream);
+        return rc == 0 ? GpuHandles.Remove(stream, false) : rc;
+    }
 
     public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
     {

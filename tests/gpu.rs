@@ -612,6 +612,82 @@ try {
 }
 
 #[test]
+fn gpu_host_cache_covers_bindings_targets_specializations_and_invalid_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let example = Path::new("examples/GpuGeneric");
+    let kernels = root.join("Kernels.csxx");
+    let host = root.join("Program.csxx");
+    let code = fs::read_to_string(example.join("Kernels.csxx")).unwrap();
+    let program = fs::read_to_string(example.join("Program.csxx")).unwrap();
+    fs::write(&kernels, &code).unwrap();
+    fs::write(&host, &program).unwrap();
+    let run = |action: &str, target, args: &[&str], expected: &str| {
+        let result = gpu(action, root, target)
+            .args(args)
+            .env("CSXX_CACHE_DIR", root.join("cache"))
+            .env("CSXX_BUILD_TRACE", "1")
+            .env_remove("CSXX_NO_CACHE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let hit = matches!(expected, "hit" | "miss" | "disabled");
+        assert_eq!(result.status.success(), hit, "{stderr}");
+        if hit {
+            let events: Vec<_> = stderr
+                .lines()
+                .filter_map(|l| l.strip_prefix("csxx-trace "))
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                .collect();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["stage"] == "frontend" && e["status"] == expected),
+                "{stderr}"
+            );
+            if expected == "hit" {
+                assert!(!events.iter().any(|e| e["stage"] == "lower"), "{stderr}");
+            }
+            if action == "build" && expected == "miss" {
+                assert_eq!(events.iter().filter(|e| e["stage"] == "lower").count(), 1);
+            }
+        } else {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+    };
+    run("check", "nvidia", &[], "miss");
+    run("check", "nvidia", &[], "hit");
+    run("check", "nvidia", &["--no-cache"], "disabled");
+    run("check", "nvidia", &["--cuda-arch", "sm_80"], "miss");
+    run(
+        "check",
+        "nvidia",
+        &["--specialize", "Copy<float>"],
+        "Kernels.Copy<int>",
+    );
+    run("check", "ascend-a2", &[], "miss");
+    run("check", "ascend-a2", &[], "hit");
+    fs::write(&kernels, format!("{code}\n// device source changed\n")).unwrap();
+    run("check", "nvidia", &[], "miss");
+    fs::write(&host, format!("MissingHostMethod();\n{program}")).unwrap();
+    run("check", "nvidia", &[], "error CSXX");
+    fs::write(&host, &program).unwrap();
+    run("check", "nvidia", &[], "hit");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        run("build", "cpu", &[], "miss");
+        run("build", "cpu", &[], "hit");
+        run("check", "cpu", &[], "hit");
+        run(
+            "build",
+            "cpu",
+            &["--specialize", "Copy<int>"],
+            "Kernels.Copy<float>",
+        );
+    }
+}
+
+#[test]
 fn generic_entries_are_closed_before_device_lowering() {
     let root = Path::new("examples/GpuGeneric");
     for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {

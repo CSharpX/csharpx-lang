@@ -4,7 +4,7 @@ use super::{check::Module, emit};
 use crate::{
     Snapshot,
     ast::{Access, Class, Method, Type},
-    functional, generics, native_abi, sema,
+    cache, frontend, functional, generics, hir, native_abi, sema,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -126,10 +126,13 @@ pub(super) fn close(
     Ok(entries)
 }
 
-pub(super) fn validate_host(snapshot: &Snapshot, entries: &Entries) -> Result<()> {
+pub(super) fn analyze_host(snapshot: &Snapshot, entries: &Entries) -> Result<hir::Program> {
+    if entries.is_empty() {
+        return snapshot.analyze(sema::Mode::Application);
+    }
     let mut files = snapshot.resolve()?;
-    functional::lower(&mut files)?;
-    generics::check_instances(
+    cache::measured("lower", || functional::lower(&mut files))?;
+    let mut program = generics::check_instances(
         files,
         sema::Mode::Application,
         snapshot.memory_profile,
@@ -148,7 +151,8 @@ pub(super) fn validate_host(snapshot: &Snapshot, entries: &Entries) -> Result<()
             Ok(())
         },
     )?;
-    Ok(())
+    cache::measured("optimize", || frontend::optimize(&mut program));
+    Ok(program)
 }
 
 pub(super) fn is_closed(entries: &Entries, name: &str) -> bool {

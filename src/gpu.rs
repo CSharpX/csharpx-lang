@@ -388,13 +388,20 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         .iter()
         .map(|(path, source)| (path.as_path(), *source))
         .collect::<Vec<_>>();
-    let snapshot = Snapshot::load_with_generated(&project, None, &generated_sources)?;
-    if !module.generic.is_empty() {
-        specialize::validate_host(&snapshot, &module.generic)?;
-    } else if action == Action::Check {
-        snapshot.analyze(sema::Mode::Application)?;
-    }
+    let mut snapshot = Snapshot::load_with_generated(&project, None, &generated_sources)?;
+    // Generated bindings already contribute their full source stamps to
+    // the snapshot. Also isolate GPU checks from plain host certificates
+    // and include the complete device/architecture key and requested types.
+    snapshot.id = cache::key(&[
+        b"gpu-host-v1",
+        snapshot.id.as_bytes(),
+        key.as_bytes(),
+        source.as_bytes(),
+        &postcard::to_allocvec(&specialize)?,
+    ]);
+    let analyze = || specialize::analyze_host(&snapshot, &module.generic);
     if action == Action::Check {
+        snapshot.check_using(analyze)?;
         return Ok(ExitCode::SUCCESS);
     }
     ensure!(
@@ -402,7 +409,8 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         "gpu build/run currently supports Linux and macOS hosts"
     );
     let native = !project.native_sources.is_empty();
-    let product = snapshot.product(sema::Mode::Application, release, native)?;
+    let product =
+        snapshot.product_using(sema::Mode::Application, release, native, None, analyze)?;
     // A pure ACLNN module calls CANN entirely from the CSharpX host.
     if module
         .tiles

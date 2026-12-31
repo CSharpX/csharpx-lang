@@ -367,17 +367,23 @@ impl<'a> Snapshot<'a> {
     }
 
     pub fn check(&self, library: bool) -> Result<()> {
+        self.check_using(|| {
+            self.analyze(if library {
+                sema::Mode::Library
+            } else {
+                sema::Mode::Application
+            })
+        })
+    }
+
+    pub(crate) fn check_using(&self, analyze: impl FnOnce() -> Result<hir::Program>) -> Result<()> {
         let start = Instant::now();
         if cache::get("checked", &self.id).as_deref() == Some(b"ok") {
             cache::trace("frontend", "hit", start);
             return Ok(());
         }
         cache::trace("frontend", miss(), start);
-        self.analyze(if library {
-            sema::Mode::Library
-        } else {
-            sema::Mode::Application
-        })?;
+        analyze()?;
         cache::put("checked", &self.id, b"ok");
         Ok(())
     }
@@ -394,6 +400,17 @@ impl<'a> Snapshot<'a> {
         native: bool,
         target: Option<crate::target::TargetSpec>,
     ) -> Result<Product> {
+        self.product_using(mode, release, native, target, || self.analyze(mode))
+    }
+
+    pub(crate) fn product_using(
+        &self,
+        mode: sema::Mode,
+        release: bool,
+        native: bool,
+        target: Option<crate::target::TargetSpec>,
+        analyze: impl FnOnce() -> Result<hir::Program>,
+    ) -> Result<Product> {
         let start = Instant::now();
         let tests = matches!(mode, sema::Mode::Tests(_));
         let options = [tests, release, native].map(u8::from);
@@ -404,7 +421,7 @@ impl<'a> Snapshot<'a> {
             return Ok(product);
         }
         cache::trace("frontend", miss(), start);
-        let program = self.analyze(mode)?;
+        let program = analyze()?;
         let product = lower_product_for_target(&program, release, native, target)?;
         cache::write("frontend", &key, &product);
         if !tests {

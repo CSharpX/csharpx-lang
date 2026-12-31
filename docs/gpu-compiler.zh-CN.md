@@ -1345,3 +1345,20 @@ cargo test --test frontend_cache -- specialization_probes
    `requests` 是特化请求数。上述普通检查的 14 次试探合计检查了 221 个函数体，推迟了
    31,646 次重复绑定。该统计不包含完整轮次。验收时同时比较冷、热、仅编辑函数体、
    变更签名、禁用缓存和未使用模板约束错误，尤其检查缓存与 `--no-cache` 输出的 LLVM IR 完全相同。
+
+## P0 GPU 主机检查的缓存边界
+
+旧版 `gpu check` 对未改动的工程仍直接走 `snapshot.analyze`。泛型设备入口还会在 `build` 前
+独立执行一次宿主绑定，随后生成主机 LLVM IR 时重查。修复流程如下。
+
+1. `src/gpu.rs::execute` 仍先验证设备代码，再生成启动器。`Snapshot::load_with_generated`
+   已对宿主源码、运行时、绑定和条件定义做标识。用 `cache::key` 再加入 GPU 专用版本串、
+   完整设备键（设备发射内容、后端、CUDA 架构）、原始内核源码和带长度的特化列表。
+   文件名里截断的 16 个十六进制字符仅用于定位设备库。
+2. `src/frontend.rs` 增加 `check_using` 和 `product_using`，把主机分析保留成一次性回调。
+   命中缓存时不执行回调。`src/gpu/specialize.rs::analyze_host` 在同一轮泛型检查中核对
+   `requested_types`，验证完毕后直接交出优化后的 HIR。缺少任一设备特化不能写入成功记录。
+3. `cargo test --test gpu -- gpu_host_cache generic_entries generic_host` 验证普通重用、禁用缓存、
+   切换设备、改变架构或源码、缺少特化、非法宿主和冷编译只执行一次宿主降级。
+   对 `a14702d` 交错运行前节基准三次，未编辑的 `gpu check` 中位数在 NVIDIA 路径由
+   399.9 降到 15.3 毫秒，昇腾 A2 路径由 410.0 降到 15.4 毫秒。仍有一轮设备语义校验。

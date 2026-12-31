@@ -1369,3 +1369,10 @@ Roslyn 5.9 在 B 的 `File` 给出 CS0103，CSharpX 在对应位置给出 CSXX20
 - 运行 `cargo test --test namespaces -- partial_intrinsics`。
   该测试交换文件名、重复热编译、添加与删除导入，并检查泛型方法和静态字段初始化。
   另跑 `cargo test --test frontend_cache --test using_static --test file_async`。
+
+**方法组需要额外处理。** `Action<string> log = Console.WriteLine;` 在命名空间阶段只有
+`E::Member`，直到 [functional/closures.rs](../src/functional/closures.rs) 才产生真正的
+`E::Call`。为其保留同一个导入标记，再在生成委托包装前把内建 owner 规范化为全名。
+这也保证 `log == (Action<string>)System.Console.WriteLine` 的目标方法身份一致。
+验证 `cargo test --test namespaces --test functional`，覆盖 `Math.Abs`、
+`File.Exists`、委托相等性和普通函数调用。

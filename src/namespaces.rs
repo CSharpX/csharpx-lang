@@ -1707,6 +1707,19 @@ impl Resolver<'_> {
         Ok(Some(E::ScalarConstant(ty.clone(), *value)))
     }
 
+    fn intrinsic_import(&self, owner: &str) -> bool {
+        let namespace = match owner {
+            "File" => "System.IO",
+            "Console" | "Console.Error" | "Math" | "Boolean" | "Char" | "Byte" | "SByte"
+            | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "Single"
+            | "Double" | "Decimal" | "String" => "System",
+            _ => return false,
+        };
+        self.imports
+            .iter()
+            .any(|i| !i.is_static && i.path == namespace)
+    }
+
     fn span_extension(&mut self, method: &str) -> Option<Qualifier> {
         if matches!(method, "AsSpan" | "AsMemory")
             && (self.namespace == "System"
@@ -2049,6 +2062,10 @@ impl Resolver<'_> {
                                     _ => resolved,
                                 };
                                 owner.kind = E::TypeName(Type::Struct(mapped));
+                            } else if self.intrinsic_import(&cand) {
+                                // A method group has no argument list yet. Keep its
+                                // lexical owner until the delegate wrapper is built.
+                                e.qualifier = Some(Qualifier::ImportedIntrinsic);
                             }
                         }
                     }
@@ -2480,17 +2497,7 @@ impl Resolver<'_> {
                 // partial merging moves methods and field initializers.
                 if e.qualifier.is_none()
                     && let Some((owner, _)) = ast::call_parts(name)
-                    && let Some(namespace) = match owner {
-                        "File" => Some("System.IO"),
-                        "Console" | "Console.Error" | "Math" | "Boolean" | "Char" | "Byte"
-                        | "SByte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64"
-                        | "UInt64" | "Single" | "Double" | "Decimal" | "String" => Some("System"),
-                        _ => None,
-                    }
-                    && self
-                        .imports
-                        .iter()
-                        .any(|i| !i.is_static && i.path == namespace)
+                    && self.intrinsic_import(owner)
                 {
                     e.qualifier = Some(Qualifier::ImportedIntrinsic);
                 }

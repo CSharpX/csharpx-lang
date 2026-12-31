@@ -293,3 +293,36 @@ fn partial_intrinsics_keep_their_own_imports_after_merge_and_cache_reuse() {
         }
     }
 }
+
+#[test]
+fn imported_intrinsic_method_groups_survive_partial_delegate_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("App.csxxproj"), r#"<Project Sdk="CSharpX.Sdk"/>"#).unwrap();
+    fs::write(root.join("A.csxx"), "P.Run(); static partial class P { }").unwrap();
+    fs::write(
+        root.join("B.csxx"),
+        r#"using System;
+using System.IO;
+static partial class P {
+    public static void Run() {
+        Action<string> log = Console.WriteLine;
+        Action<string> full = System.Console.WriteLine;
+        Func<int,int> positive = Math.Abs;
+        Func<string,bool> exists = File.Exists;
+        log("partial");
+        Console.WriteLine(log == full);
+        Console.WriteLine(positive(-7));
+        Console.WriteLine(exists("does-not-exist"));
+    }
+}"#,
+    )
+    .unwrap();
+    let out = command()
+        .current_dir(root)
+        .args(["run", "."])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"partial\nTrue\n7\nFalse\n");
+}

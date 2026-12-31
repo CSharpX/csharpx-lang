@@ -708,6 +708,9 @@ impl Context<'_> {
     }
 
     fn known_method_group(&self, arg: &Expr) -> bool {
+        if matches!(arg.qualifier, Some(Qualifier::ImportedIntrinsic)) {
+            return true;
+        }
         let (owner, id) = match &arg.kind {
             E::Name(id) if !self.vars.contains_key(id) => (Type::Struct(self.owner.into()), id),
             E::Member(base, id) => {

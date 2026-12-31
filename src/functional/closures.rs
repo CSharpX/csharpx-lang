@@ -47,9 +47,12 @@ impl Context<'_> {
                 } else if let Some(s) = dotted(base)
                     && !self.vars.contains_key(s.split('.').next().unwrap())
                     && (self.catalog.known(&s)
+                        || matches!(e.qualifier, Some(Qualifier::ImportedIntrinsic))
                         || matches!(
                             s.as_str(),
                             "System.Console"
+                                | "System.Console.Error"
+                                | "System.IO.File"
                                 | "Console"
                                 | "System.Math"
                                 | "Math"
@@ -62,7 +65,18 @@ impl Context<'_> {
                                 | "float"
                         ))
                 {
-                    E::Call(format!("{s}.{id}"), args)
+                    // Canonicalize before computing method identity. Short
+                    // and fully qualified spellings denote the same target.
+                    let owner = if matches!(e.qualifier, Some(Qualifier::ImportedIntrinsic)) {
+                        if s == "File" {
+                            "System.IO.File".to_owned()
+                        } else {
+                            format!("System.{s}")
+                        }
+                    } else {
+                        s
+                    };
+                    E::Call(format!("{owner}.{id}"), args)
                 } else {
                     let mut obj = *base.clone();
                     let Some(ty) = self.expr(&mut obj, None)? else {

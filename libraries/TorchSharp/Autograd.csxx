@@ -50,6 +50,9 @@ internal sealed class GradNode
     internal long OutputVersion;
     internal Tensor Auxiliary;
     internal long AuxiliaryVersion;
+    internal int[] LogicalOffsets;
+    internal Tensor[] SavedIndices;
+    internal long[] IndexVersions;
     internal Tensor[] Parents;
     internal int[] Starts;
 }
@@ -231,6 +234,10 @@ public static partial class torch
                     foreach (Tensor input in node.Parents) Discover(input, pending, stack);
                     continue;
                 }
+                if (node.SavedIndices != null)
+                    for (int i = 0; i < node.SavedIndices.Length; i++)
+                        if (node.SavedIndices[i].version.Value != node.IndexVersions[i])
+                            throw new InvalidOperationException("An index required for backward was modified in place.");
                 if (node.Left.version.Value != node.LeftVersion ||
                     (node.Auxiliary is not null && node.Auxiliary.version.Value != node.AuxiliaryVersion) ||
                     (node.Right is not null && node.Right.version.Value != node.RightVersion) ||
@@ -321,6 +328,7 @@ public static partial class torch
         private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
         {
             Op op = node.Kind;
+            if (op == Op.Take) return GatherGradient(g, x, node.LogicalOffsets, node.Axis);
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Where)
             {

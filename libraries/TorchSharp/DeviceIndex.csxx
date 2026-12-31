@@ -1,0 +1,36 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal static partial class TorchDevice
+{
+    // The host validates the logical block table once before dispatch.
+    // Device inputs are dense or packed by DisposeScope.Input.
+    internal static void Gather(Tensor input, Tensor result, int[] starts, int width)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int n = (int)result.numel();
+            int blocks = 1 + (n - 1) / 256;
+            nint x = DisposeScope.Input(input, 0);
+            nint map = DisposeScope.Input(torch.from_array(starts), 1);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int rc;
+            if (input.ElementSize == 1) rc = Kernels.Index8(blocks, 256, x, map, dst, width, n, stream);
+            else if (input.ElementSize == 2) rc = Kernels.Index16(blocks, 256, x, map, dst, width, n, stream);
+            else if (input.ElementSize == 4) rc = Kernels.Index32(blocks, 256, x, map, dst, width, n, stream);
+            else if (input.ElementSize == 8) rc = Kernels.Index64(blocks, 256, x, map, dst, width, n, stream);
+            else throw new ArgumentException("Unsupported index storage width.");
+            Cuda.Check(rc);
+            result.AttachDevice(dst, owner);
+            if (own) result.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

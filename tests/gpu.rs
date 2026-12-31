@@ -1121,6 +1121,15 @@ Console.WriteLine(errors);
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchIndex.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Tensor indexing passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();

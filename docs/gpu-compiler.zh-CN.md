@@ -870,3 +870,27 @@ D2H 调用返回不能直接使目标可读，首次主机使用和释放固定�
 - `python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --device CUDA --scoped --group comparison_masks`
   在同一套输入上核对精确整数、浮点、双分支梯度与布尔掩码。用 `--group typed_numbers`
   复查 100 对类型的提升规则。移除 `--group` 会执行全部组。
+
+### 从行索引到设备 gather 和反向 scatter
+
+`libraries/TorchSharp/Gather.csxx` 把 `index_select(x,0,ids)` 表示成 `(starts[],width)`。
+例如 `x[3,2]`、`ids=[2,1,2]` 对应 `starts=[4,2,4]`、`width=2`。沿其他轴选择时
+把之前的维度折入行号。`gather` 的非选择轴只能缩小前缀，`take_along_dim` 才广播。
+`AdvancedIndex.csxx` 的多个张量下标先广播，再保留尾部整个通道块。布尔掩码占据
+的维度必须完全一致。所有块先检查 `0 <= start <= count-width`，再允许第一次写入。
+
+- 目前 `DeviceIndex.csxx` 上传 int32 偏移表，`Kernels.Index8/16/32/64` 按存储字宽搬运。
+  如果索引由上一个内核产生，这会引入回读同步。下一步建议在 `src/gpu/tile.rs`
+  增加 `GatherPlan { axis, outer, extent, inner, index_kind, negative_mode }`。
+  直接读取 int32/int64，负数只在 `take` 或高级索引中加一次 extent，先在 int64 判界
+  再缩窄。错误的 lane 不发起访问，用 `atomicMin` 记录首个错误的逻辑位置。
+  `scope.Synchronize` 和下载前统一检查状态。严格同步报错的 API 仍需等待校验。
+- 按 `row=linear/inner` 和 `col=linear%inner` 分组。连续通道可由一个 warp 或一块
+  AIV 搬运。只有基址、通道字节宽和源步长都整除 16 才能发出 128 位向量访问。
+  多轴广播的零步长不能参与连续合并。空索引和空通道跳过 launch。
+- 反向现在按逻辑顺序累加，低精度先升 FP32。快速模式可用 `atomicAdd`，确定模式
+  按 `(start,original_position)` 稳定排序再按段规约。测试 `[2,1,2]` 的第一和第三项
+  都必须贡献给第 2 行。若不保序，`1e20,-1e20,1` 可以得到不同结果。
+- `cargo test --test torchsharp index_selection` 检查索引原地修改、错误前无部分写入和
+  大整数。`tools/verify_torchsharp.py` 的 `--group indexed` 比较非连续输入、标量布尔、
+  重复索引、广播、空轴和所有已支持的存储类型，含 30 个张量、766 个数值。

@@ -134,6 +134,46 @@ static unsafe class Kernels
         if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
     }
 
+    public static void Index8(byte* source, int* starts, byte* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int block = i / width;
+            dst[i] = source[starts[block] + (i - block * width)];
+        }
+    }
+
+    public static void Index16(ushort* source, int* starts, ushort* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int block = i / width;
+            dst[i] = source[starts[block] + (i - block * width)];
+        }
+    }
+
+    public static void Index32(uint* source, int* starts, uint* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int block = i / width;
+            dst[i] = source[starts[block] + (i - block * width)];
+        }
+    }
+
+    public static void Index64(ulong* source, int* starts, ulong* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int block = i / width;
+            dst[i] = source[starts[block] + (i - block * width)];
+        }
+    }
+
     public static void PackHalf(float* input, Half* output, int count)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

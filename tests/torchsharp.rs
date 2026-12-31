@@ -598,3 +598,11 @@ fn boolean_comparisons_where_and_saved_mask_gradients() {
         "Tensor comparisons passed\n"
     );
 }
+
+#[test]
+fn index_selection_validates_maps_and_accumulates_repeated_rows() {
+    assert_eq!(
+        run(include_str!("gpu/TorchIndex.csxx"), true),
+        "Tensor indexing passed\n"
+    );
+}

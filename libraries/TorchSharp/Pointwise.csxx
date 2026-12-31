@@ -6,7 +6,7 @@ internal enum Op
 {
     View, Transfer, Permute, Slice, Matmul, Sum, Mean, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
-    Tanh, Pow, Sin, Cos, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where
+    Tanh, Pow, Sin, Cos, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take
 }
 
 public static partial class torch

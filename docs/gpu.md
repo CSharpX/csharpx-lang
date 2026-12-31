@@ -79,6 +79,15 @@ detaching it first.
   indices, prefix selection, broadcast assignment, `select`, `narrow` and
   positive-step `slice` are supported. Gradients scatter to the input's
   logical coordinates. Multi-element copies into an expanded axis are rejected.
+- [Tensor indices](../libraries/TorchSharp/AdvancedIndex.csxx) support
+  `x[rows,cols]`, `x[mask]`, `index` and `index_put_` with optional accumulation.
+  Integer index tensors broadcast together. A Bool mask consumes a matching
+  prefix. Scalar integer indices return views. [Selection](../libraries/TorchSharp/Gather.csxx)
+  includes `index_select`, `gather`, `take`, `take_along_dim`, `masked_select`,
+  `nonzero`, `argwhere` and `where(condition)`. The host validates offsets
+  (downloading pending indices when needed), then device kernels copy
+  entire blocks without converting payloads. Indexed updates and gradient
+  scatter run on the host. Repeated indices accumulate in output order.
 - [Joining and splitting](../libraries/TorchSharp/Joining.csxx) supports
   `cat`, `concat`, `concatenate`, `stack` on tensor arrays, `repeat` and
   the view operations `split`, `chunk`, `tensor_split`, `unbind`. Concatenation
@@ -112,13 +121,13 @@ detaching it first.
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
   expansion uses host packing or a device gather. Nonempty sum, mean, softmax
   and log_softmax call [row kernels](#row-reductions-and-normalization).
-  Noncontiguous axes are packed on the host. Other operations, random
+  Noncontiguous axes are packed on device for resident inputs. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.
   By default each call uploads distinct inputs once and downloads the output.
   Ascend initialization and shutdown on the selected device span a call or the outermost
   [device scope](#device-lifetime).
-- The library omits higher-order derivatives, advanced tensor indexing
+- The library omits higher-order derivatives, mixed slices and tensor indices
   and model serialization.
 
 ## Precision and type conversions

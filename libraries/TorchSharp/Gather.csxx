@@ -1,0 +1,215 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor index_select(Tensor input, long dim, Tensor index) => input.index_select(dim, index);
+    public static Tensor gather(Tensor input, long dim, Tensor index) => input.gather(dim, index);
+    public static Tensor take(Tensor input, Tensor index) => input.take(index);
+    public static Tensor take_along_dim(Tensor input, Tensor indices, long dim = 0L) => input.take_along_dim(indices, dim);
+    public static Tensor masked_select(Tensor input, Tensor mask) => input.masked_select(mask);
+    public static Tensor nonzero(Tensor input) => input.nonzero();
+    public static Tensor argwhere(Tensor input) => input.argwhere();
+    public static bool is_nonzero(Tensor input) => input.is_nonzero();
+    public static Tensor[] where(Tensor condition) => condition.nonzero_indices();
+
+    public sealed partial class Tensor
+    {
+        // Logical offsets count elements, never bytes. Grouping adjacent
+        // channels uses one offset per selected row instead of per element.
+        private Tensor GatherBlocks(Tensor index, long[] size, int[] starts, int width)
+        {
+            int placement = index.version.Placement < 0 ? ResolvePlacement(this) : ResolvePlacement(this, index);
+            if (width < 1 || (long)width * starts.Length != Count(size))
+                throw new ArgumentException("Invalid gather block size.");
+            for (int i = 0; i < starts.Length; i++)
+                if (starts[i] < 0 || starts[i] > count - width)
+                    throw new ArgumentOutOfRangeException("Gather exceeds input.");
+            Tensor result = new Tensor(size, dtype);
+            if (result.count != 0)
+            {
+#if CSXX_GPU_HOST
+                if (placement >= 0) TorchDevice.Gather(this, result, starts, width);
+                else
+#endif
+                {
+                    EnsureHost(false);
+                    for (int i = 0; i < starts.Length; i++)
+                        for (int j = 0; j < width; j++)
+                            result.CopyElement(this, Address(starts[i] + j), i * width + j);
+                }
+            }
+            Track(result, Op.Take, this, null, 1.0f, width);
+            result.version.Placement = placement;
+            if (result.history != null)
+            {
+                result.history.LogicalOffsets = starts;
+                result.SaveAuxiliary(index);
+            }
+            return result;
+        }
+
+        private static Tensor GatherGradient(Tensor g, Tensor input, int[] starts, int width)
+        {
+            // Repeated indices add in output order. Reduction uses at least
+            // FP32 before Contribute converts back to the original dtype.
+            Tensor delta = new Tensor(input.dimensions,
+                input.dtype == ScalarType.Float64 ? ScalarType.Float64 : ScalarType.Float32);
+            delta.version.Placement = input.version.Placement;
+            g.EnsureHost(false);
+            for (int i = 0; i < starts.Length; i++)
+                for (int j = 0; j < width; j++)
+                {
+                    int from = g.Address(i * width + j);
+                    int to = starts[i] + j;
+                    if (delta.version.Full != null) delta.version.Full[to] += g.Read(from);
+                    else delta.version.Doubles[to] += g.ReadDouble(from);
+                }
+            return delta;
+        }
+
+        private void RequireIndices(bool allowInt32)
+        {
+            if (dtype != ScalarType.Int64 && (!allowInt32 || dtype != ScalarType.Int32))
+                throw new ArgumentException("Expected integer indices of the correct width.");
+            EnsureHost(false);
+        }
+
+        private int CheckedIndex(int i, int bound, bool negative)
+        {
+            long value = ReadInteger(Address(i));
+            if (negative && value < 0) value += bound;
+            if (value < 0 || value >= bound) throw new ArgumentOutOfRangeException("Tensor index out of range.");
+            return (int)value;
+        }
+
+        public Tensor index_select(long dim, Tensor index)
+        {
+            int axis = Axis(dim, Math.Max(dimensions.Length, 1));
+            if (index.dim() > 1 || (dimensions.Length == 0 && index.count != 1))
+                throw new ArgumentException("index_select expects a vector or a scalar index.");
+            index.RequireIndices(true);
+            int extent = dimensions.Length == 0 ? 1 : (int)dimensions[axis];
+            long[] size = shape;
+            if (dimensions.Length != 0) size[axis] = index.count;
+            int n = Count(size);
+            if (n == 0) return GatherBlocks(index, size, new int[0], 1);
+            int width = 1;
+            for (int i = axis + 1; i < dimensions.Length; i++) width *= (int)dimensions[i];
+            int[] starts = new int[n / width];
+            for (int i = 0; i < starts.Length; i++)
+                starts[i] = (i / index.count * extent + index.CheckedIndex(i % index.count, extent, false)) * width;
+            return GatherBlocks(index, size, starts, width);
+        }
+
+        public Tensor take(Tensor index)
+        {
+            index.RequireIndices(false);
+            int[] starts = new int[index.count];
+            for (int i = 0; i < starts.Length; i++) starts[i] = index.CheckedIndex(i, count, true);
+            return GatherBlocks(index, index.dimensions, starts, 1);
+        }
+
+        // Gather does not expand the non-indexed dimensions. The index
+        // tensor can describe a smaller prefix along any of those axes.
+        public Tensor gather(long dim, Tensor index)
+        {
+            int rank = Math.Max(1, dimensions.Length);
+            int axis = Axis(dim, rank);
+            long[] size = index.shape;
+            int[] starts = new int[index.count];
+            if (starts.Length == 0) return GatherBlocks(index, size, starts, 1);
+            index.RequireIndices(true);
+            if (Math.Max(1, size.Length) != rank) throw new ArgumentException("gather rank mismatch.");
+            long[] src = dimensions.Length == 0 ? new long[] { 1 } : dimensions;
+            long[] dst = size.Length == 0 ? new long[] { 1 } : size;
+            for (int d = 0; d < rank; d++)
+                if (d != axis && dst[d] > src[d]) throw new ArgumentException("gather index dimension too large.");
+            long[] stride = DenseStrides(src);
+            for (int i = 0; i < starts.Length; i++)
+            {
+                int rest = i;
+                long offset = index.CheckedIndex(i, (int)src[axis], false) * stride[axis];
+                for (int d = rank - 1; d >= 0; d--)
+                {
+                    if (d != axis) offset += (rest % dst[d]) * stride[d];
+                    rest /= (int)dst[d];
+                }
+                starts[i] = (int)offset;
+            }
+            return GatherBlocks(index, size, starts, 1);
+        }
+
+        public Tensor take_along_dim(Tensor indices) => reshape(-1).gather(0, indices.reshape(-1));
+
+        public Tensor take_along_dim(Tensor indices, long dim)
+        {
+            if (dimensions.Length != indices.dim())
+                throw new ArgumentException("take_along_dim rank mismatch.");
+            if (dimensions.Length == 0) return gather(dim, indices);
+            int axis = Axis(dim, dimensions.Length);
+            long[] source = shape;
+            long[] target = indices.shape;
+            long n = target[axis];
+            target[axis] = source[axis];
+            source = torch.Broadcast(source, target);
+            target = CopyShape(source);
+            target[axis] = n;
+            return broadcast_to(source).gather(axis, indices.Expanded(target));
+        }
+
+        public bool is_nonzero()
+        {
+            if (count != 1) throw new ArgumentException("is_nonzero requires one element.");
+            EnsureHost(false);
+            return Truth(origin);
+        }
+
+        private int[] NonzeroFlat()
+        {
+            EnsureHost(false);
+            int n = 0;
+            for (int i = 0; i < count; i++) if (Truth(Address(i))) n++;
+            int[] offsets = new int[n];
+            int pos = 0;
+            for (int i = 0; i < count; i++)
+                if (Truth(Address(i))) offsets[pos++] = i;
+            return offsets;
+        }
+
+        public Tensor nonzero()
+        {
+            int[] offsets = NonzeroFlat();
+            int rank = dimensions.Length;
+            Tensor result = new Tensor(new long[] { offsets.Length, rank }, ScalarType.Int64);
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                int flat = offsets[i];
+                for (int d = rank - 1; d >= 0; d--)
+                {
+                    result.version.Longs[i * rank + d] = flat % dimensions[d];
+                    flat /= (int)dimensions[d];
+                }
+            }
+            return result.Place(PreferredDevice);
+        }
+
+        public Tensor argwhere() => nonzero();
+
+        internal Tensor[] nonzero_indices()
+        {
+            if (dimensions.Length == 0) return unsqueeze(0).nonzero_indices();
+            return nonzero().unbind(1);
+        }
+
+        public Tensor masked_select(Tensor mask)
+        {
+            if (mask.dtype != ScalarType.Bool) throw new ArgumentException("masked_select expects a bool mask.");
+            long[] size = torch.Broadcast(dimensions, mask.dimensions);
+            int[] starts = mask.Expanded(size).NonzeroFlat();
+            Tensor source = SameShape(size, dimensions) ? this : broadcast_to(size);
+            return source.GatherBlocks(mask, new long[] { starts.Length }, starts, 1);
+        }
+    }
+}

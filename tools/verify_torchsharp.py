@@ -574,6 +574,64 @@ def comparison_masks(s):
         s.check(tag + " select", f"where({tag} == {tag}Other,{tag},{tag}Other)", torch.where(test, x, y))
 
 
+def indexed(s):
+    x = s.tensor("idxSource", torch.arange(60).view(3, 4, 5) * 0.25 - 4)
+    ids = s.tensor("idxVec", [2, 0, 2, 1, 0], False, torch.int64)
+    a = s.tensor("idxRows", [[2], [-1], [1]], False, torch.int64)
+    b = s.tensor("idxCols", [3, -2, 2, 0], False, torch.int32)
+    g = s.tensor("idxG", [[[2, 3, 1], [1, 0, 1]], [[1, 1, 1], [2, 3, 2]]], False, torch.int64)
+    h = s.tensor("idxAlong", [[[1], [3], [1]]], False, torch.int64)
+    flat = s.tensor("idxFlat", [[0, -1], [-60, 31]], False, torch.int64)
+    mask = s.tensor("idxMask", [[1, 0, 1, 0], [0, 0, 0, 0], [0, 1, 1, 0]], False, torch.bool)
+    tiny = s.tensor("idxTiny", [[[1], [1], [0], [0]]], False, torch.bool)
+    empty = s.tensor("idxEmpty", [], False, torch.int64)
+    scalar = s.tensor("idxScalar", -2, False, torch.int64)
+    zero = s.tensor("idxZero", 0, False, torch.int64)
+    cases = [
+        ("index_select(idxSource,0,idxVec)", x.index_select(0, ids)),
+        ("idxSource.transpose(2,1).index_select(-1,idxVec)", x.transpose(2, 1).index_select(-1, ids)),
+        ("idxSource.index_select(1,idxZero)", x.index_select(1, zero)),
+        ("idxSource.index_select(0,idxEmpty)", x.index_select(0, empty)),
+        ("idxSource.gather(1,idxG)", x.gather(1, g)),
+        ("idxSource.take(idxFlat)", x.take(flat)),
+        ("idxSource.take_along_dim(idxAlong,1)", x.take_along_dim(h, 1)),
+        ("idxSource.take_along_dim(idxG)", x.take_along_dim(g)),
+        ("idxSource[idxRows,idxCols]", x[a, b]),
+        ("idxSource[idxScalar]", x[scalar]),
+        ("idxSource[idxMask]", x[mask]),
+        ("idxSource[idxEmpty]", x[empty]),
+        ("idxSource[idxRows]", x[a]),
+        ("idxSource.masked_select(idxTiny)", x.masked_select(tiny)),
+        ("idxSource.masked_select(idxSource > 0)", x.masked_select(x > 0)),
+    ]
+    loss = 0
+    parts = []
+    for n, (expr, ref) in enumerate(cases):
+        var = f"idxResult{n}"
+        s.line(f"var {var} = {expr};")
+        s.check(f"index {n}", var, ref)
+        loss += ref.square().sum()
+        parts.append(var + ".square().sum()")
+    loss.backward()
+    s.line("(" + " + ".join(parts) + ").backward();")
+    s.check("index grad", "idxSource.grad", x.grad)
+    s.check("index nonzero", "idxMask.nonzero()", mask.nonzero())
+    s.check("index argwhere", "argwhere(idxSource.tanh() < 0)", (x.tanh() < 0).argwhere())
+    s.check("index where", "where(idxMask)[1]", torch.where(mask)[1])
+    s.check("index scalar nonzero", "idxScalar.nonzero()", scalar.nonzero())
+    y = x.detach().clone()
+    y[mask] = 9
+    y.index_put_((a, b), x[0, 0].detach(), accumulate=True)
+    s.line("var idxCopy = idxSource.detach().clone();")
+    s.line("idxCopy[idxMask] = tensor(9.0f);")
+    s.line("idxCopy.index_put_(idxSource.detach()[0,0], new Tensor[] { idxRows, idxCols }, accumulate:true);")
+    s.check("index put", "idxCopy", y)
+    for dtype in (*PRIMITIVES, torch.float16, torch.bfloat16):
+        tag = "indexTest" + str(dtype).split(".")[-1]
+        v = s.tensor(tag, [[1, 0, 2], [3, 4, 5]], False, dtype)
+        s.check(tag, f"{tag}.t()[idxVec]", v.t()[ids])
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -591,6 +649,7 @@ GROUPS = (
     strided_attention,
     typed_numbers,
     comparison_masks,
+    indexed,
 )
 
 

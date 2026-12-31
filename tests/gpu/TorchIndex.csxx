@@ -1,0 +1,46 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { 1, 2, 3, 4, 5, 6 }, new long[] { 3, 2 }, device:target, requires_grad:true);
+var rows = tensor(new long[] { 2, 1, 2 }, device:target);
+var y = index_select(x, 0, rows);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || scope.Downloads != 0) throw new Exception("Index selection downloaded data");
+#endif
+if (y.sum().item() != 29) throw new Exception("Index selection");
+y.sum().backward();
+if (x.grad[2,1].item() != 2 || x.grad[0,0].item() != 0 || x.grad[1,0].item() != 1)
+    throw new Exception("Repeated index gradient");
+var cols = tensor(new int[] { 1, 1, 0 }, device:target);
+var t = x[rows, cols];
+if (t.sum().item() != 15 || x[x > 2].sum().item() != 18) throw new Exception("Tensor index");
+var z = x.detach().clone();
+var neg = tensor(-1L);
+z[neg].fill_(-10);
+if (z[2,1].item() != -10) throw new Exception("Expected a scalar-indexed view");
+z[tensor(new long[] { 1, 0 })] = z.narrow(0,0,2);
+if (z[1,1].item() != 2 || z[0,0].item() != 3) throw new Exception("Overlapping indexed assignment");
+z[z < 0] = tensor(7.0f);
+if (z.t()[tensor(true)].size(0) != 1 || z[tensor(false)].numel() != 0 || z[2,0].item() != 7)
+    throw new Exception("Boolean index");
+var large = tensor(new long[] { 9007199254740993L, 3 }, device:target);
+large.index_put_(tensor(2L), new Tensor[] { tensor(new long[] { 0, 0 }) }, accumulate:true);
+if (large.take(tensor(-2L)).item<long>() != 9007199254740997L) throw new Exception("Typed accumulation");
+int errors = 0;
+cols.zero_();
+try { t.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { x.take(tensor(6L)); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.index_select(0,neg); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.index(tensor(new bool[] { true, true })); } catch (ArgumentException) { errors++; }
+try { x.gather(0,tensor(new long[] { 0 })); } catch (ArgumentException) { errors++; }
+try { x.index(x); } catch (ArgumentException) { errors++; }
+try { x[rows] = x; } catch (InvalidOperationException) { errors++; }
+try { z.index_put_(tensor(8.0f),tensor(new long[] { 1, 3 })); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 8 || z[1,0].item() != 1) throw new Exception("Index validation");
+Console.WriteLine("Tensor indexing passed");

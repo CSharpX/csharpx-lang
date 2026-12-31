@@ -135,6 +135,11 @@ internal static unsafe partial class GpuGraphs
             used = sizeof(cudaHostNodeParamsV2);
             data.Host = *(cudaHostNodeParams*)(&p.host);
         }
+        else if (p.type == Cuda.cudaGraphNodeTypeGraph)
+        {
+            used = sizeof(cudaChildGraphNodeParams);
+            data.Child = p.graph.graph;
+        }
         else if (p.type == Cuda.cudaGraphNodeTypeWaitEvent)
         {
             used = sizeof(cudaEventWaitNodeParams);

@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using static Cuda;
 
 nint none = IntPtr.Zero;
+string dotPath = Environment.GetEnvironmentVariable("CSXX_GRAPH_TEST_DOT");
 if (cudaGraphCreate(out nint bad,1U) != cudaErrorInvalidValue || bad != none)
     throw new Exception("Flags");
 Check(cudaGraphCreate(out nint g));
@@ -219,6 +220,20 @@ unsafe
     if (cudaGraphAddNode(out bad,tagged,(nint)(&wait),1UL,ref p) != cudaErrorInvalidValue) throw new Exception("Copy flags");
     p.memcpy.flags = 0;
     Check(cudaGraphAddNode(out nint read,tagged,(nint)(&wait),1UL,ref p));
+    if (dotPath != null)
+    {
+        Check(cudaGraphDebugDotPrint(tagged,dotPath));
+        string plain = System.IO.File.ReadAllText(dotPath);
+        if (!plain.Contains("digraph cudaGraph") || !plain.Contains("Kernel Ramp") ||
+            !plain.Contains("Memcpy DeviceToHost") || plain.Contains("handle=") || !plain.Contains(" -> "))
+            throw new Exception("Default DOT");
+        Check(cudaGraphDebugDotPrint(tagged,dotPath,cudaGraphDebugDotFlagsVerbose));
+        string detail = System.IO.File.ReadAllText(dotPath);
+        if (!detail.Contains("block=8x1x1") || !detail.Contains("value=6") || !detail.Contains("extent=32x1x1") ||
+            !detail.Contains("handle=") || !detail.Contains("event=")) throw new Exception("Detailed DOT");
+        if (cudaGraphDebugDotPrint(tagged,dotPath + "/no.dot") != cudaErrorOperatingSystem ||
+            cudaGraphDebugDotPrint(tagged,"") != cudaErrorInvalidValue) throw new Exception("Invalid DOT path");
+    }
     Check(cudaGraphInstantiate(out nint exe,tagged));
     if (cudaGraphExecNodeSetParams(exe,fill,ref p) != cudaErrorInvalidValue) throw new Exception("Union tag");
     Check(cudaGraphLaunch(exe));
@@ -230,6 +245,72 @@ unsafe
     Check(cudaGraphDestroy(tagged));
     Check(cudaGraphLaunch(exe));
     for (int i=0;i<8;i++) if (Marshal.ReadInt32(host,4*i) != i*3 + 16) throw new Exception("Tagged exec update");
+    Check(cudaGraphExecDestroy(exe));
+}
+// The nested graph is borrowed and mutable, but the executable owns
+// the parameter values as they were at the last successful update.
+unsafe
+{
+    Check(cudaGraphCreate(out nint leaf));
+    var fill = new cudaMemsetParams { dst=buf, width=8UL, height=1UL, elementSize=4U, value=9U };
+    Check(cudaGraphAddMemsetNode(out nint init,leaf,none,0UL,ref fill));
+    Check(cudaGraphCreate(out nint middle));
+    Check(cudaGraphAddChildGraphNode(out nint child,middle,none,0UL,leaf));
+    Check(cudaGraphChildGraphNodeGetGraph(child,out nint embedded));
+    if (embedded == leaf || cudaGraphDestroy(embedded) == 0 ||
+        cudaGraphAddChildGraphNode(out bad,embedded,none,0UL,middle) == 0)
+        throw new Exception("Child ownership");
+    Check(cudaGraphNodeFindInClone(out nint embeddedFill,init,embedded));
+    Check(cudaGraphDestroy(leaf));
+    fill.value = 12U;
+    Check(cudaGraphMemsetNodeSetParams(embeddedFill,ref fill));
+    Check(cudaGraphCreate(out nint mainGraph));
+    cudaGraphNodeParams p = default;
+    p.type = cudaGraphNodeTypeGraph;
+    p.graph.graph = middle;
+    Check(cudaGraphAddNode(out nint level,mainGraph,none,0UL,ref p));
+    Check(cudaGraphAddMemcpyNode1D(out nint read,mainGraph,(nint)(&level),1UL,host,buf,32UL,cudaMemcpyDeviceToHost));
+    Check(cudaGraphInstantiate(out nint exe,mainGraph));
+    if (dotPath != null)
+    {
+        Check(cudaGraphDebugDotPrint(mainGraph,dotPath));
+        if (!System.IO.File.ReadAllText(dotPath).Contains("subgraph cluster_")) throw new Exception("Nested DOT");
+    }
+    fill.value = 15U;
+    Check(cudaGraphMemsetNodeSetParams(embeddedFill,ref fill));
+    Check(cudaGraphLaunch(exe));
+    if (Marshal.ReadInt32(host) != 12) throw new Exception("Child alias");
+    Check(cudaGraphExecChildGraphNodeSetParams(exe,level,middle));
+    Check(cudaGraphLaunch(exe));
+    if (Marshal.ReadInt32(host) != 15) throw new Exception("Nested executable update");
+    fill.value = 24U;
+    Check(cudaGraphMemsetNodeSetParams(embeddedFill,ref fill));
+    Check(cudaGraphExecNodeSetParams(exe,level,ref p));
+    Check(cudaGraphLaunch(exe));
+    if (Marshal.ReadInt32(host) != 24) throw new Exception("Tagged child update");
+    Check(cudaGraphChildGraphNodeGetGraph(level,out nint prior));
+    Check(cudaGraphNodeSetParams(level,ref p));
+    ulong n = 0UL;
+    if (cudaGraphGetNodes(prior,none,ref n) == 0) throw new Exception("Stale subgraph");
+    Check(cudaGraphAddEmptyNode(out nint extra,embedded,none,0UL));
+    if (cudaGraphExecChildGraphNodeSetParams(exe,level,middle) != cudaErrorInvalidValue)
+        throw new Exception("Nested topology");
+    Check(cudaGraphNodeSetParams(level,ref p));
+    if (cudaGraphExecUpdate(exe,mainGraph,out var info) != cudaErrorGraphExecUpdateFailure ||
+        info.result != cudaGraphExecUpdateErrorTopologyChanged) throw new Exception("Full nested topology");
+    Check(cudaGraphLaunch(exe));
+    if (Marshal.ReadInt32(host) != 24) throw new Exception("Nested rollback");
+    Check(cudaGraphDestroyNode(extra));
+    fill.value = 31U;
+    Check(cudaGraphMemsetNodeSetParams(embeddedFill,ref fill));
+    Check(cudaGraphNodeSetParams(level,ref p));
+    Check(cudaGraphExecUpdate(exe,mainGraph,out info));
+    Check(cudaGraphDestroyNode(child));
+    if (cudaGraphGetNodes(embedded,none,ref n) == 0) throw new Exception("Dangling borrow");
+    Check(cudaGraphDestroy(middle));
+    Check(cudaGraphDestroy(mainGraph));
+    Check(cudaGraphLaunch(exe));
+    if (Marshal.ReadInt32(host) != 31) throw new Exception("Nested replay");
     Check(cudaGraphExecDestroy(exe));
 }
 Check(cudaEventDestroy(firstEvent));

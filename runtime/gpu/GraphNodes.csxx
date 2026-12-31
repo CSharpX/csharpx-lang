@@ -102,6 +102,12 @@ public static partial class Cuda
     [DllImport("cudart")]
     public static extern int cudaGraphAddEmptyNode(out nint node, nint graph, nint dependencies, ulong count);
     [DllImport("cudart")]
+    public static extern int cudaGraphAddChildGraphNode(out nint node, nint graph, nint dependencies, ulong count, nint childGraph);
+    [DllImport("cudart")]
+    public static extern int cudaGraphChildGraphNodeGetGraph(nint node, out nint graph);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecChildGraphNodeSetParams(nint exec, nint node, nint childGraph);
+    [DllImport("cudart")]
     public static extern int cudaGraphAddKernelNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaKernelNodeParams p);
     [DllImport("cudart")]
     public static extern int cudaGraphKernelNodeGetParams(nint node, out cudaKernelNodeParams p);
@@ -216,6 +222,16 @@ public static partial class Cuda
         => GpuGraphs.EditEdges(graph,from,to,edgeData,count,false);
     public static int cudaGraphAddEmptyNode(out nint node, nint graph, nint dependencies, ulong count)
         => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeEmpty });
+    public static int cudaGraphAddChildGraphNode(out nint node, nint graph, nint dependencies, ulong count, nint childGraph)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeGraph, Child = childGraph });
+    public static int cudaGraphChildGraphNodeGetGraph(nint node, out nint graph)
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeGraph,out GraphParams p);
+        graph = p.Child;
+        return rc;
+    }
+    public static int cudaGraphExecChildGraphNodeSetParams(nint exec, nint node, nint childGraph)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeGraph, Child = childGraph });
     public static int cudaGraphAddKernelNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaKernelNodeParams p)
         => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeKernel, Kernel = p });
     public static int cudaGraphKernelNodeGetParams(nint node, out cudaKernelNodeParams p)

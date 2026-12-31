@@ -982,6 +982,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphGeneric.csxx").unwrap(),
         ),
         (
+            "GraphDot.csxx",
+            fs::read_to_string("runtime/gpu/GraphDot.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2648,6 +2652,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphNodes.csxx",
         "GraphUpdate.csxx",
         "GraphGeneric.csxx",
+        "GraphDot.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
@@ -3636,7 +3641,11 @@ fn explicit_graph_clones_schedule_dependencies_and_freeze_kernel_parameters() {
     fs::copy("tests/gpu/GraphDagState.csxx", root.join("Program.csxx")).unwrap();
     for profile in [None, Some("--release")] {
         assert_eq!(
-            success(gpu("run", root, "cpu").args(profile)),
+            success(
+                gpu("run", root, "cpu")
+                    .args(profile)
+                    .env("CSXX_GRAPH_TEST_DOT", root.join("嵌套 graph.dot"))
+            ),
             "Graph topology and node updates passed\n"
         );
     }

@@ -8,6 +8,7 @@ unsafe
     nint dst = new IntPtr(12884901889L);
     const ulong width = 4294967305UL;
     Check(cudaGraphCreate(out nint graph,0U));
+    Check(cudaGraphDebugDotPrint(graph,"嵌套 graph.dot",cudaGraphDebugDotFlagsKernelNodeParams | cudaGraphDebugDotFlagsHandles));
     Check(cudaGraphAddEmptyNode(out nint a,graph,IntPtr.Zero,0UL));
     Check(cudaGraphClone(out nint clone,graph));
     Check(cudaGraphNodeFindInClone(out nint b,a,clone));
@@ -34,6 +35,10 @@ unsafe
     Check(cudaGraphGetRootNodes(graph,input,ref n));
     Check(cudaGraphGetEdges(graph,input,output,ref n));
     Check(cudaGraphGetEdges_v2(graph,input,output,tag,ref n));
+    Check(cudaGraphAddChildGraphNode(out nint child,graph,input,width,clone));
+    Check(cudaGraphChildGraphNodeGetGraph(child,out nint borrowed));
+    if (borrowed != clone) throw new Exception("Borrowed child handle");
+    Check(cudaGraphExecChildGraphNodeSetParams(e,child,borrowed));
     if (first != a || second != b || edge.from_port != 2 || edge.type != 1) throw new Exception("Edge data");
     Check(cudaGraphNodeGetDependencies(a,output,ref n));
     Check(cudaGraphNodeGetDependencies_v2(a,output,tag,ref n));

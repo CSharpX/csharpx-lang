@@ -297,7 +297,9 @@ internal static unsafe partial class GpuGraphs
                 for (int j = 0; j < i; j++) if (ids[j] == ids[i]) return BadNode;
             }
             GraphVertex* prior = (GraphVertex*)body->Tail;
-            GraphVertex* target = AppendVertex(body,Snapshot(data));
+            rc = SnapshotNode(body,data,false,out GraphParams paramsCopy,out nint problem);
+            if (rc != 0) return rc;
+            GraphVertex* target = AppendVertex(body,paramsCopy);
             for (int i = 0; i < (int)count; i++)
             {
                 GraphVertex* parent = prior->Id == ids[i] ? prior : Vertex(body,ids[i],false);
@@ -502,13 +504,59 @@ internal static unsafe partial class GpuGraphs
         return BadNode;
     }
 
+    private static int SnapshotNode(GpuGraphStorage* owner, GraphParams data, bool executable,
+                                    out GraphParams snapshot, out nint problem)
+    {
+        problem = IntPtr.Zero;
+        snapshot = default;
+        if (data.Kind != Cuda.cudaGraphNodeTypeGraph)
+        {
+            snapshot = Snapshot(data);
+            return Cuda.cudaSuccess;
+        }
+        nint source = data.ChildStorage;
+        if (source == IntPtr.Zero)
+        {
+            int rc = Dag(data.Child,false,out source);
+            if (rc != 0) return rc;
+        }
+        // Avoid recursive ownership, and bound native stack use for
+        // deeply nested graphs. Flat node chains use iterative walks.
+        int depth = 0;
+        nint cursor = (nint)owner;
+        while (cursor != IntPtr.Zero)
+        {
+            if (source == cursor) return BadNode;
+            if (++depth > 64) return Cuda.cudaErrorNotSupported;
+            GpuGraphStorage* item = (GpuGraphStorage*)cursor;
+            cursor = item->Parent;
+        }
+        int status = DuplicateInto((GpuGraphStorage*)source,executable,(nint)owner,out nint storage,out problem);
+        if (status != 0) return status;
+        snapshot.Kind = data.Kind;
+        snapshot.ChildStorage = storage;
+        if (!executable)
+        {
+            GpuGraphStorage* child = (GpuGraphStorage*)storage;
+            GpuGraphHandle* borrowed = Make(storage,false);
+            child->EmbeddedHandle = (nint)borrowed;
+            Link(borrowed);
+            snapshot.Child = borrowed->Handle;
+        }
+        return Cuda.cudaSuccess;
+    }
+
     // Both cudaGraphClone and cudaGraphInstantiate take a deep snapshot.
     // Device pointers stay addresses. Kernel argument *values* are copied.
     private static int Duplicate(GpuGraphStorage* body, bool executable, out nint storage, out nint problem)
+        => DuplicateInto(body,executable,IntPtr.Zero,out storage,out problem);
+
+    private static int DuplicateInto(GpuGraphStorage* body, bool executable, nint parent, out nint storage, out nint problem)
     {
         storage = IntPtr.Zero;
         problem = IntPtr.Zero;
         GpuGraphStorage* copy = NewDag();
+        copy->Parent = parent;
         bool success = false;
         try
         {
@@ -516,7 +564,9 @@ internal static unsafe partial class GpuGraphs
             while (cursor != IntPtr.Zero)
             {
                 GraphVertex* src = (GraphVertex*)cursor;
-                GraphVertex* dst = AppendVertex(copy,Snapshot(src->Data));
+                int status = SnapshotNode(copy,src->Data,executable,out GraphParams data,out problem);
+                if (status != 0) return status;
+                GraphVertex* dst = AppendVertex(copy,data);
                 dst->Original = src->Id;
                 src->Mapped = (nint)dst;
                 cursor = src->Next;
@@ -627,8 +677,17 @@ internal static unsafe partial class GpuGraphs
                 v = Vertex((GpuGraphStorage*)storage,node,true);
                 if ((nint)v == IntPtr.Zero) return BadNode;
                 if (!Updatable(v->Data,data)) return BadNode;
+                if (data.Kind == Cuda.cudaGraphNodeTypeGraph)
+                {
+                    rc = Dag(data.Child,false,out nint source);
+                    if (rc != 0) return rc;
+                    cudaGraphExecUpdateResultInfo info = default;
+                    rc = UpdateDag((GpuGraphStorage*)v->Data.ChildStorage,(GpuGraphStorage*)source,ref info);
+                    return rc == Cuda.cudaErrorGraphExecUpdateFailure ? BadNode : rc;
+                }
             }
-            GraphParams next = Snapshot(data);
+            rc = SnapshotNode((GpuGraphStorage*)owner,data,executable,out GraphParams next,out nint problem);
+            if (rc != 0) return rc;
             DropParams(v->Data);
             v->Data = next;
             return Cuda.cudaSuccess;

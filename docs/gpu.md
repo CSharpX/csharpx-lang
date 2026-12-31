@@ -1234,6 +1234,16 @@ or select the target device. Check all seven results against 259 integers.
   APIs. Start with `default`, set `type`, fill one union arm and pass the
   record by `ref`. Clear the entire record before changing its type.
   `eventWait.@event` and `eventRecord.@event` escape the C# keyword.
+* Child graph nodes snapshot their input. `cudaGraphChildGraphNodeGetGraph`
+  returns an editable borrowed graph. Replacing or deleting the node or
+  dropping its parent invalidates the borrow. Clones and executables own
+  independent copies. CPU and Ascend reject an ancestor as a new child and
+  bound nesting to 64 child levels. A failed nested update leaves every
+  previously installed parameter in place.
+* `cudaGraphDebugDotPrint(graph, path, 0U)` exports the topology and
+  node labels. CPU and Ascend label each dependency by input index and
+  put embedded graphs in subgraph clusters. Enable parameter and handle
+  flags only for private diagnostics as they can expose addresses.
 * [GraphUpdate.csxx](../runtime/gpu/GraphUpdate.csxx) pairs exits by creation
   order and predecessors by edge insertion order. A full update snapshots
   parameters and checks every pair before committing. The original node

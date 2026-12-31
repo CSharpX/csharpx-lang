@@ -169,6 +169,8 @@ internal struct GpuGraphStorage
     internal int References;
     internal bool Busy;
     internal bool Explicit;
+    internal nint Parent;
+    internal nint EmbeddedHandle;
     internal int VertexCount;
     internal nint Vertices;
     internal nint Tail;
@@ -371,6 +373,11 @@ internal static unsafe partial class GpuGraphs
             return Cuda.cudaErrorInvalidResourceHandle;
         }
         GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+        if (body->Parent != IntPtr.Zero)
+        {
+            Exit();
+            return Cuda.cudaErrorInvalidValue;
+        }
         if (body->Busy)
         {
             Exit();
@@ -392,12 +399,14 @@ internal static unsafe partial class GpuGraphs
         Unlink(item);
         body->References--;
         bool last = body->References == 0;
-        Exit();
         if (last)
         {
+            // Removing borrowed graph handles must be atomic with removal
+            // of their parent. All device work is already drained above.
             if (body->Explicit) DropDag(body);
             NativeMemory.Free((void*)body);
         }
+        Exit();
         NativeMemory.Free((void*)item);
         return Cuda.cudaSuccess;
     }

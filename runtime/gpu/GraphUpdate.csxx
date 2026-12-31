@@ -161,6 +161,11 @@ internal static unsafe partial class GpuGraphs
                 info.result = Cuda.cudaGraphExecUpdateErrorParametersChanged;
                 return Cuda.cudaErrorGraphExecUpdateFailure;
             }
+            if (a->Data.Kind == Cuda.cudaGraphNodeTypeGraph)
+            {
+                int child = PairGraph((GpuGraphStorage*)a->Data.ChildStorage,(GpuGraphStorage*)b->Data.ChildStorage,ref info);
+                if (child != 0) return child;
+            }
             cursor = a->Next;
         }
         info.errorNode = IntPtr.Zero;
@@ -174,9 +179,29 @@ internal static unsafe partial class GpuGraphs
         while (cursor != IntPtr.Zero)
         {
             GraphVertex* v = (GraphVertex*)cursor;
+            if (v->Data.ChildStorage != IntPtr.Zero) ResetMapping((GpuGraphStorage*)v->Data.ChildStorage);
             v->Mapped = IntPtr.Zero;
             v->PairNext = IntPtr.Zero;
             cursor = v->Next;
+        }
+    }
+
+    private static void ApplyGraph(GpuGraphStorage* current)
+    {
+        nint cursor = current->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* dst = (GraphVertex*)cursor;
+            if (dst->Data.ChildStorage != IntPtr.Zero)
+                ApplyGraph((GpuGraphStorage*)dst->Data.ChildStorage);
+            else
+            {
+                GraphVertex* src = (GraphVertex*)dst->Mapped;
+                GraphParams previous = dst->Data;
+                dst->Data = src->Data;
+                src->Data = previous;
+            }
+            cursor = dst->Next;
         }
     }
 
@@ -196,16 +221,7 @@ internal static unsafe partial class GpuGraphs
         {
             rc = PairGraph(current,candidate,ref info);
             if (rc != 0) return rc;
-            nint cursor = current->Vertices;
-            while (cursor != IntPtr.Zero)
-            {
-                GraphVertex* dst = (GraphVertex*)cursor;
-                GraphVertex* src = (GraphVertex*)dst->Mapped;
-                GraphParams previous = dst->Data;
-                dst->Data = src->Data;
-                src->Data = previous;
-                cursor = dst->Next;
-            }
+            ApplyGraph(current);
             return Cuda.cudaSuccess;
         }
         finally

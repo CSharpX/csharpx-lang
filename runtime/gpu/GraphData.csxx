@@ -2,8 +2,8 @@ using System;
 using System.Runtime.InteropServices;
 
 #if CSXX_CPU || CSXX_ASCEND
-// No managed references in graph storage. The kernel argv table, including
-// its scalar payload, is the only allocation owned by a node descriptor.
+// No managed references in graph storage. Kernel nodes own argv and its
+// scalar payload. Child nodes own a deep copy, never the source graph.
 internal struct GraphParams
 {
     internal int Kind;
@@ -12,6 +12,8 @@ internal struct GraphParams
     internal cudaMemsetParams Fill;
     internal cudaHostNodeParams Host;
     internal nint Event;
+    internal nint Child;
+    internal nint ChildStorage;
 }
 
 public static partial class Cuda
@@ -74,6 +76,8 @@ internal static unsafe partial class GpuGraphs
 
     private static int ValidateParams(GraphParams p)
     {
+        if (p.Kind == Cuda.cudaGraphNodeTypeGraph)
+            return p.Child == IntPtr.Zero ? BadNode : Cuda.cudaSuccess;
         if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) return Cuda.cudaSuccess;
         if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) return Cuda.CheckGraphCopy(p.Copy);
         if (p.Kind == Cuda.cudaGraphNodeTypeMemset) return Cuda.CheckGraphFill(p.Fill);
@@ -122,6 +126,18 @@ internal static unsafe partial class GpuGraphs
 
     private static void DropParams(GraphParams p)
     {
+        if (p.ChildStorage != IntPtr.Zero)
+        {
+            GpuGraphStorage* child = (GpuGraphStorage*)p.ChildStorage;
+            if (child->EmbeddedHandle != IntPtr.Zero)
+            {
+                GpuGraphHandle* h = (GpuGraphHandle*)child->EmbeddedHandle;
+                Unlink(h);
+                NativeMemory.Free((void*)h);
+            }
+            DropDag(child);
+            NativeMemory.Free((void*)child);
+        }
         if (p.Kind == Cuda.cudaGraphNodeTypeKernel && p.Kernel.kernelParams != IntPtr.Zero)
             NativeMemory.Free((void*)p.Kernel.kernelParams);
     }
@@ -205,6 +221,7 @@ internal static unsafe partial class GpuGraphs
                 cudaKernelNodeParams k = p.Kernel;
                 rc = Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
             }
+            else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) rc = RunDag((GpuGraphStorage*)p.ChildStorage,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) rc = Cuda.cudaMemcpy3DAsync(p.Copy,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeMemset) rc = RunFill(p.Fill,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeHost) rc = Cuda.cudaLaunchHostFunc(stream,p.Host.fn,p.Host.userData);

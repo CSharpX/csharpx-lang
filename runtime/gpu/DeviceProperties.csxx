@@ -302,6 +302,8 @@ public static partial class Cuda
         if (error == cudaErrorInvalidDevice) return nameof(cudaErrorInvalidDevice);
         if (error == cudaErrorPeerAccessUnsupported) return nameof(cudaErrorPeerAccessUnsupported);
         if (error == cudaErrorInvalidResourceHandle) return nameof(cudaErrorInvalidResourceHandle);
+        if (error == cudaErrorOperatingSystem) return nameof(cudaErrorOperatingSystem);
+        if (error == cudaErrorGraphExecUpdateFailure) return nameof(cudaErrorGraphExecUpdateFailure);
         if (error == cudaErrorNotReady) return nameof(cudaErrorNotReady);
         if (error == cudaErrorHostMemoryAlreadyRegistered) return nameof(cudaErrorHostMemoryAlreadyRegistered);
         if (error == cudaErrorHostMemoryNotRegistered) return nameof(cudaErrorHostMemoryNotRegistered);
@@ -324,6 +326,8 @@ public static partial class Cuda
         if (error == cudaErrorInvalidMemcpyDirection) return "invalid copy direction for memcpy";
         if (error == cudaErrorInvalidDevice) return "invalid device ordinal";
         if (error == cudaErrorInvalidResourceHandle) return "invalid resource handle";
+        if (error == cudaErrorOperatingSystem) return "operating system call failed";
+        if (error == cudaErrorGraphExecUpdateFailure) return "graph executable update failed";
         if (error == cudaErrorNotReady) return "device not ready";
         if (error == cudaErrorHostMemoryAlreadyRegistered) return "host memory already registered";
         if (error == cudaErrorHostMemoryNotRegistered) return "host memory not registered";

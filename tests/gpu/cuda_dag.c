@@ -86,6 +86,19 @@ cudaError_t cudaGraphExecNodeSetParams(cudaGraphExec_t e, cudaGraphNode_t node, 
 cudaError_t cudaGraphClone(cudaGraph_t *out, cudaGraph_t g) {
     assert(g==G); *out=C; return 0;
 }
+cudaError_t cudaGraphDebugDotPrint(cudaGraph_t g, const char *path, unsigned flags) {
+    assert(g==G && !strcmp(path,"嵌套 graph.dot") && flags==1028); return 0;
+}
+cudaError_t cudaGraphAddChildGraphNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
+                                       size_t n, cudaGraph_t child) {
+    assert(g==G && *deps==A && n==W && child==C); *out=B; return 0;
+}
+cudaError_t cudaGraphChildGraphNodeGetGraph(cudaGraphNode_t node, cudaGraph_t *out) {
+    assert(node==B); *out=C; return 0;
+}
+cudaError_t cudaGraphExecChildGraphNodeSetParams(cudaGraphExec_t e, cudaGraphNode_t node, cudaGraph_t child) {
+    assert(e==E && node==B && child==C); return 0;
+}
 cudaError_t cudaGraphNodeFindInClone(cudaGraphNode_t *out, cudaGraphNode_t node, cudaGraph_t g) {
     assert(node==A && g==C); *out=B; return 0;
 }

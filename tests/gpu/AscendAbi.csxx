@@ -268,7 +268,10 @@ try
     Check(cudaGraphCreate(out nint explicitGraph));
     var rowFill = new cudaMemsetParams { dst = dagData, elementSize = 2U, width = 3UL,
                                         height = 2UL, pitch = 8UL, value = 0x1234U };
-    Check(cudaGraphAddMemsetNode(out nint prefix,explicitGraph,IntPtr.Zero,0UL,ref rowFill));
+    Check(cudaGraphCreate(out nint nested));
+    Check(cudaGraphAddMemsetNode(out nint subnode,nested,IntPtr.Zero,0UL,ref rowFill));
+    Check(cudaGraphAddChildGraphNode(out nint prefix,explicitGraph,IntPtr.Zero,0UL,nested));
+    Check(cudaGraphDestroy(nested));
     var failNode = new cudaMemsetParams { dst = dagData, elementSize = 4U, width = 1UL,
                                          height = 1UL, value = 0xdeadbeefU };
     unsafe {

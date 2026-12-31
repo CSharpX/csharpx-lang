@@ -49,7 +49,10 @@ try
         bias = -1;
         origin = 6L;
         delta = (Half)3.0f;
-        var config = new cudaLaunchConfig_t { gridDim = grid, blockDim = block, stream = stream };
+        cudaLaunchAttribute attribute = default;
+        attribute.id = cudaLaunchAttributeIgnore;
+        var config = new cudaLaunchConfig_t { gridDim = grid, blockDim = block, stream = stream,
+            attrs = (nint)(&attribute), numAttrs = 1U };
         Check(cudaLaunchKernelExC(ref config,func,(nint)argv));
     }
     Check(cudaStreamSynchronize(stream));

@@ -17,6 +17,8 @@ try
     Check(cudaStreamCreateWithFlags(out consumer, cudaStreamNonBlocking));
     Check(cudaStreamGetFlags(producer, out uint flags));
     Check(cudaStreamGetPriority(producer, out int priority));
+    Check(cudaStreamGetAttribute(producer, cudaStreamAttributePriority, out cudaStreamAttrValue attribute));
+    if (attribute.priority != priority) throw new Exception("Priority attribute");
     Check(cudaStreamGetId(producer, out ulong a));
     Check(cudaStreamGetId(consumer, out ulong b));
     if (least < greatest || priority != greatest || flags != cudaStreamNonBlocking || a == b)

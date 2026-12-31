@@ -1085,8 +1085,9 @@ schedule work or recycle temporary allocations.
 [Launch.csxx](../runtime/gpu/Launch.csxx) passes `dim3` by value to CUDART.
 For 950, A2/A3 and the CPU model, the compiler emits a dispatch table to route
 the same argument list through the existing checked launcher. Those targets
-accept `cudaLaunchKernelExC` with zero attributes and zero dynamic shared
-memory. Cooperative launch, occupancy, function resource statistics and cache
+accept `cudaLaunchKernelExC` with zero dynamic shared memory. Its attribute
+array can contain `cudaLaunchAttributeIgnore`, the stream's existing priority
+and disabled features. Cooperative launch, occupancy, function resource statistics and cache
 settings require NVIDIA. Unknown, private and tile entry names return a zero
 handle. Tile plans retain control of their own geometry and temporary storage.
 
@@ -1146,6 +1147,30 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
   and [events](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md).
 * Outside capture, CPU calls finish synchronously and use monotonic host
   timestamps. CPU and Ascend reject IPC events and external capture flags.
+
+### Stream and graph attributes
+
+[Attributes.csxx](../runtime/gpu/Attributes.csxx) uses one 64-byte explicit
+union for `cudaStreamAttrValue`, `cudaKernelNodeAttrValue` and
+`cudaLaunchAttributeValue`. Getters take `out`, setters take `ref`.
+`cudaStreamCopyAttributes(dst,src)` and `cudaGraphKernelNodeCopyAttributes(src,dst)`
+use opposite argument order in the CUDA 12.6 headers. NVIDIA sends the original
+attribute IDs and records to CUDART, including cluster and event fields.
+The portable graph keeps a priority hint across parameter replacement,
+clone and graph update. Instantiating with `UseNodePriority` remains unsupported.
+
+- CPU records host wait policies for queries and copies. Its stream work
+  already completes synchronously. CUDA stream flags remain independent.
+  `cudaStreamAttachMemAsync` accepts the base of a whole managed allocation,
+  with length zero or its size. Rebinding replaces the previous association.
+  Destroying the owning stream restores the creation policy. The caller
+  remains responsible for ordering device access to this region.
+- [CANN stream creation](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)
+  sets priority. The wrapper queries it through ACL and rejects changes to
+  a different priority. Explicit host wait policies and managed stream
+  attachment return `cudaErrorNotSupported`. Neither portable backend
+  provides CUDA L2 cache reservation, cooperative grid launch, or remote
+  synchronization domains.
 
 ### Host functions
 

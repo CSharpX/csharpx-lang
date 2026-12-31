@@ -202,9 +202,32 @@ public static partial class Cuda
 #endif
     }
 
-    public static int cudaLaunchKernelExC(ref cudaLaunchConfig_t config, nint func, nint args)
+    public static unsafe int cudaLaunchKernelExC(ref cudaLaunchConfig_t config, nint func, nint args)
     {
-        if (config.numAttrs != 0U) return cudaErrorNotSupported;
+        if (config.numAttrs != 0U)
+        {
+            if (config.attrs == IntPtr.Zero || config.numAttrs > 2147483647U) return cudaErrorInvalidValue;
+            cudaLaunchAttribute* attributes = (cudaLaunchAttribute*)config.attrs;
+            GpuLaunchHints hints = default;
+            for (int i = 0; i < (int)config.numAttrs; i++)
+            {
+                int attr = attributes[i].id;
+                if (attr == cudaLaunchAttributeIgnore) continue;
+                if (attr == cudaLaunchAttributePriority)
+                {
+                    int status = cudaStreamGetPriority(config.stream,out int priority);
+                    if (status != 0) return status;
+                    if (attributes[i].val.priority != priority) return cudaErrorNotSupported;
+                    continue;
+                }
+                if (attr == cudaLaunchAttributeSynchronizationPolicy) return cudaErrorInvalidValue;
+                if (attr == cudaLaunchAttributeProgrammaticStreamSerialization ||
+                    attr == cudaLaunchAttributeProgrammaticEvent || attr == cudaLaunchAttributeLaunchCompletionEvent)
+                    return cudaErrorNotSupported;
+                int rc = hints.Set(attr,false,attributes[i].val);
+                if (rc != 0) return rc;
+            }
+        }
         return cudaLaunchKernel(func, config.gridDim, config.blockDim, args, config.dynamicSmemBytes, config.stream);
     }
 

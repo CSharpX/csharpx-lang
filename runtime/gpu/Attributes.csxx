@@ -1,0 +1,439 @@
+global using cudaLaunchAttributeID = System.Int32;
+global using cudaStreamAttrID = System.Int32;
+global using cudaKernelNodeAttrID = System.Int32;
+global using cudaStreamAttrValue = cudaLaunchAttributeValue;
+global using cudaKernelNodeAttrValue = cudaLaunchAttributeValue;
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA 12.6 aliases stream and kernel-node attribute values to the launch
+// union. All three names must have identical layout, also through ref/out.
+public struct cudaAccessPolicyWindow
+{
+    public nint base_ptr;
+    public ulong num_bytes;
+    public float hitRatio;
+    public int hitProp;
+    public int missProp;
+}
+
+public struct cudaLaunchMemSyncDomainMap
+{
+    public byte default_;
+    public byte remote;
+}
+
+public struct cudaProgrammaticEventValue
+{
+    public nint @event;
+    public int flags;
+    public int triggerAtBlockStart;
+}
+
+public struct cudaCompletionEventValue
+{
+    public nint @event;
+    public int flags;
+}
+
+public struct cudaDeviceUpdatableKernelValue
+{
+    public int deviceUpdatable;
+    public nint devNode;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 64)]
+public unsafe struct cudaLaunchAttributeValue
+{
+    [FieldOffset(0)] public fixed byte pad[64];
+    [FieldOffset(0)] public cudaAccessPolicyWindow accessPolicyWindow;
+    [FieldOffset(0)] public int cooperative;
+    [FieldOffset(0)] public int syncPolicy;
+    [FieldOffset(0)] public dim3 clusterDim;
+    [FieldOffset(0)] public int clusterSchedulingPolicyPreference;
+    [FieldOffset(0)] public int programmaticStreamSerializationAllowed;
+    [FieldOffset(0)] public cudaProgrammaticEventValue programmaticEvent;
+    [FieldOffset(0)] public int priority;
+    [FieldOffset(0)] public cudaLaunchMemSyncDomainMap memSyncDomainMap;
+    [FieldOffset(0)] public int memSyncDomain;
+    [FieldOffset(0)] public cudaCompletionEventValue launchCompletionEvent;
+    [FieldOffset(0)] public cudaDeviceUpdatableKernelValue deviceUpdatableKernelNode;
+    [FieldOffset(0)] public uint sharedMemCarveout;
+}
+
+public unsafe struct cudaLaunchAttribute
+{
+    public int id;
+    public fixed byte pad[4];
+    public cudaLaunchAttributeValue val;
+}
+
+public static partial class Cuda
+{
+    public const int cudaAccessPropertyNormal = 0;
+    public const int cudaAccessPropertyStreaming = 1;
+    public const int cudaAccessPropertyPersisting = 2;
+    public const int cudaSyncPolicyAuto = 1;
+    public const int cudaSyncPolicySpin = 2;
+    public const int cudaSyncPolicyYield = 3;
+    public const int cudaSyncPolicyBlockingSync = 4;
+    public const int cudaLaunchMemSyncDomainDefault = 0;
+    public const int cudaLaunchMemSyncDomainRemote = 1;
+    public const int cudaLaunchAttributeIgnore = 0;
+    public const int cudaLaunchAttributeAccessPolicyWindow = 1;
+    public const int cudaLaunchAttributeCooperative = 2;
+    public const int cudaLaunchAttributeSynchronizationPolicy = 3;
+    public const int cudaLaunchAttributeClusterDimension = 4;
+    public const int cudaLaunchAttributeClusterSchedulingPolicyPreference = 5;
+    public const int cudaLaunchAttributeProgrammaticStreamSerialization = 6;
+    public const int cudaLaunchAttributeProgrammaticEvent = 7;
+    public const int cudaLaunchAttributePriority = 8;
+    public const int cudaLaunchAttributeMemSyncDomainMap = 9;
+    public const int cudaLaunchAttributeMemSyncDomain = 10;
+    public const int cudaLaunchAttributeLaunchCompletionEvent = 12;
+    public const int cudaLaunchAttributeDeviceUpdatableKernelNode = 13;
+    public const int cudaLaunchAttributePreferredSharedMemoryCarveout = 14;
+
+    public const int cudaStreamAttributeAccessPolicyWindow = cudaLaunchAttributeAccessPolicyWindow;
+    public const int cudaStreamAttributeSynchronizationPolicy = cudaLaunchAttributeSynchronizationPolicy;
+    public const int cudaStreamAttributePriority = cudaLaunchAttributePriority;
+    public const int cudaStreamAttributeMemSyncDomainMap = cudaLaunchAttributeMemSyncDomainMap;
+    public const int cudaStreamAttributeMemSyncDomain = cudaLaunchAttributeMemSyncDomain;
+
+    public const int cudaKernelNodeAttributeAccessPolicyWindow = cudaLaunchAttributeAccessPolicyWindow;
+    public const int cudaKernelNodeAttributeCooperative = cudaLaunchAttributeCooperative;
+    public const int cudaKernelNodeAttributePriority = cudaLaunchAttributePriority;
+    public const int cudaKernelNodeAttributeMemSyncDomainMap = cudaLaunchAttributeMemSyncDomainMap;
+    public const int cudaKernelNodeAttributeMemSyncDomain = cudaLaunchAttributeMemSyncDomain;
+    public const int cudaKernelNodeAttributeClusterDimension = cudaLaunchAttributeClusterDimension;
+    public const int cudaKernelNodeAttributeClusterSchedulingPolicyPreference = cudaLaunchAttributeClusterSchedulingPolicyPreference;
+    public const int cudaKernelNodeAttributePreferredSharedMemoryCarveout = cudaLaunchAttributePreferredSharedMemoryCarveout;
+    public const int cudaKernelNodeAttributeDeviceUpdatableKernelNode = cudaLaunchAttributeDeviceUpdatableKernelNode;
+
+    public static int cudaStreamAttachMemAsync(nint stream, nint devPtr, ulong length = 0UL, uint flags = cudaMemAttachSingle)
+        => AttachMemAsync(stream,devPtr,length,flags);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaStreamAttachMemAsync")]
+    private static extern int AttachMemAsync(nint stream, nint devPtr, ulong length, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaStreamGetAttribute(nint hStream, int attr, out cudaStreamAttrValue value_out);
+    [DllImport("cudart")]
+    public static extern int cudaStreamSetAttribute(nint hStream, int attr, ref cudaStreamAttrValue value);
+    [DllImport("cudart")]
+    public static extern int cudaStreamCopyAttributes(nint dst, nint src);
+    [DllImport("cudart")]
+    public static extern int cudaGraphKernelNodeGetAttribute(nint hNode, int attr, out cudaKernelNodeAttrValue value_out);
+    [DllImport("cudart")]
+    public static extern int cudaGraphKernelNodeSetAttribute(nint hNode, int attr, ref cudaKernelNodeAttrValue value);
+    // CUDA reverses the stream-copy order for kernel nodes.
+    [DllImport("cudart")]
+    public static extern int cudaGraphKernelNodeCopyAttributes(nint hSrc, nint hDst);
+#else
+    private static int AttachMemAsync(nint stream, nint devPtr, ulong length, uint flags)
+    {
+        if (devPtr == IntPtr.Zero ||
+            (flags != cudaMemAttachGlobal && flags != cudaMemAttachHost && flags != cudaMemAttachSingle) ||
+            (flags == cudaMemAttachSingle && stream == IntPtr.Zero)) return cudaErrorInvalidValue;
+#if CSXX_CPU
+        int status = GpuGraphs.Invalidate(stream);
+        return status != 0 ? status : GpuHandles.Attach(stream,devPtr,length,flags);
+#else
+        // ACL managed prefetch does not establish exclusive stream ownership.
+        return cudaErrorNotSupported;
+#endif
+    }
+
+    public static int cudaStreamGetAttribute(nint hStream, int attr, out cudaStreamAttrValue value_out)
+    {
+        value_out = default;
+        int rc = GpuHandles.ReadHints(hStream,out GpuLaunchHints hints);
+        if (rc != 0) return rc;
+        return hints.Read(attr,true,out value_out);
+    }
+
+    public static int cudaStreamSetAttribute(nint hStream, int attr, ref cudaStreamAttrValue value)
+        => GpuHandles.WriteHint(hStream,attr,value);
+
+    public static int cudaStreamCopyAttributes(nint dst, nint src)
+        => GpuHandles.CopyHints(dst,src);
+
+    public static int cudaGraphKernelNodeGetAttribute(nint hNode, int attr, out cudaKernelNodeAttrValue value_out)
+        => GpuGraphs.NodeHint(hNode,attr,false,default,out value_out);
+
+    public static int cudaGraphKernelNodeSetAttribute(nint hNode, int attr, ref cudaKernelNodeAttrValue value)
+        => GpuGraphs.NodeHint(hNode,attr,true,value,out _);
+
+    public static int cudaGraphKernelNodeCopyAttributes(nint hSrc, nint hDst)
+        => GpuGraphs.CopyNodeHints(hSrc,hDst);
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+// Portable scheduling is synchronous on CPU, and fixed by aclrtCreateStream
+// on Ascend. Keep performance hints distinct from features which affect
+// correctness (such as cooperative launch, clusters and event triggers).
+internal struct GpuLaunchHints
+{
+    internal int Priority;
+    internal int Synchronization;
+    internal cudaAccessPolicyWindow Window;
+
+    internal int Read(int attr, bool stream, out cudaLaunchAttributeValue value)
+    {
+        value = default;
+        if (attr == Cuda.cudaLaunchAttributeAccessPolicyWindow) value.accessPolicyWindow = Window;
+        else if (attr == Cuda.cudaLaunchAttributePriority) value.priority = Priority;
+        else if (attr == Cuda.cudaLaunchAttributeMemSyncDomainMap || attr == Cuda.cudaLaunchAttributeMemSyncDomain)
+            return Cuda.cudaSuccess; // one ordering domain, id zero
+        else if (stream && attr == Cuda.cudaLaunchAttributeSynchronizationPolicy)
+            value.syncPolicy = Synchronization == 0 ? Cuda.cudaSyncPolicyAuto : Synchronization;
+        else if (!stream && (attr == Cuda.cudaLaunchAttributeCooperative ||
+                 attr == Cuda.cudaLaunchAttributeClusterDimension ||
+                 attr == Cuda.cudaLaunchAttributeClusterSchedulingPolicyPreference ||
+                 attr == Cuda.cudaLaunchAttributeDeviceUpdatableKernelNode))
+            return Cuda.cudaSuccess; // these features are disabled
+        else if (!stream && attr == Cuda.cudaLaunchAttributePreferredSharedMemoryCarveout)
+            return Cuda.cudaErrorNotSupported;
+        else return Cuda.cudaErrorInvalidValue;
+        return Cuda.cudaSuccess;
+    }
+
+    internal int Set(int attr, bool stream, cudaLaunchAttributeValue value)
+    {
+        if (attr == Cuda.cudaLaunchAttributeAccessPolicyWindow)
+        {
+            cudaAccessPolicyWindow w = value.accessPolicyWindow;
+            if (!(w.hitRatio >= 0.0f && w.hitRatio <= 1.0f) || w.hitProp < 0 ||
+                w.hitProp > Cuda.cudaAccessPropertyPersisting || w.missProp < 0 ||
+                w.missProp > Cuda.cudaAccessPropertyStreaming ||
+                (w.num_bytes != 0UL && w.base_ptr == IntPtr.Zero)) return Cuda.cudaErrorInvalidValue;
+            if (w.num_bytes != 0UL) return Cuda.cudaErrorNotSupported;
+            Window = w;
+        }
+        else if (attr == Cuda.cudaLaunchAttributePriority)
+        {
+            if (stream && Priority != value.priority) return Cuda.cudaErrorNotSupported;
+            Priority = value.priority;
+        }
+        else if (attr == Cuda.cudaLaunchAttributeMemSyncDomainMap)
+        {
+            if (value.memSyncDomainMap.default_ != 0 || value.memSyncDomainMap.remote != 0)
+                return Cuda.cudaErrorInvalidValue;
+        }
+        else if (attr == Cuda.cudaLaunchAttributeMemSyncDomain)
+        {
+            if (value.memSyncDomain == Cuda.cudaLaunchMemSyncDomainRemote) return Cuda.cudaErrorNotSupported;
+            if (value.memSyncDomain != Cuda.cudaLaunchMemSyncDomainDefault) return Cuda.cudaErrorInvalidValue;
+        }
+        else if (stream && attr == Cuda.cudaLaunchAttributeSynchronizationPolicy)
+        {
+            if (value.syncPolicy < Cuda.cudaSyncPolicyAuto || value.syncPolicy > Cuda.cudaSyncPolicyBlockingSync)
+                return Cuda.cudaErrorInvalidValue;
+#if CSXX_ASCEND
+            if (value.syncPolicy != Cuda.cudaSyncPolicyAuto) return Cuda.cudaErrorNotSupported;
+#endif
+            Synchronization = value.syncPolicy;
+        }
+        else if (!stream && attr == Cuda.cudaLaunchAttributeCooperative)
+        {
+            if (value.cooperative != 0) return Cuda.cudaErrorNotSupported;
+        }
+        else if (!stream && attr == Cuda.cudaLaunchAttributeClusterDimension)
+        {
+            if (value.clusterDim.x != 0U || value.clusterDim.y != 0U || value.clusterDim.z != 0U)
+                return Cuda.cudaErrorNotSupported;
+        }
+        else if (!stream && attr == Cuda.cudaLaunchAttributeClusterSchedulingPolicyPreference)
+        {
+            int p = value.clusterSchedulingPolicyPreference;
+            if (p < 0 || p > Cuda.cudaClusterSchedulingPolicyLoadBalancing) return Cuda.cudaErrorInvalidValue;
+            if (p != Cuda.cudaClusterSchedulingPolicyDefault) return Cuda.cudaErrorNotSupported;
+        }
+        else if (!stream && (attr == Cuda.cudaLaunchAttributeDeviceUpdatableKernelNode ||
+                 attr == Cuda.cudaLaunchAttributePreferredSharedMemoryCarveout)) return Cuda.cudaErrorNotSupported;
+        else return Cuda.cudaErrorInvalidValue;
+        return Cuda.cudaSuccess;
+    }
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    internal static int NodeHint(nint node, int attr, bool write, cudaLaunchAttributeValue input,
+                                 out cudaLaunchAttributeValue value)
+    {
+        value = default;
+        Enter();
+        try
+        {
+            GraphVertex* v = Locate(node,out nint owner);
+            if ((nint)v == IntPtr.Zero || v->Data.Kind != Cuda.cudaGraphNodeTypeKernel) return BadNode;
+            GpuLaunchHints hints = v->Hints;
+            if (!write) return hints.Read(attr,false,out value);
+            int rc = hints.Set(attr,false,input);
+            if (rc == 0) v->Hints = hints;
+            return rc;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int CopyNodeHints(nint src, nint dst)
+    {
+        Enter();
+        try
+        {
+            GraphVertex* from = Locate(src,out nint source);
+            GraphVertex* to = Locate(dst,out nint target);
+            if ((nint)from == IntPtr.Zero || (nint)to == IntPtr.Zero ||
+                from->Data.Kind != Cuda.cudaGraphNodeTypeKernel || to->Data.Kind != Cuda.cudaGraphNodeTypeKernel)
+                return BadNode;
+            to->Hints = from->Hints;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+}
+
+internal static unsafe partial class GpuHandles
+{
+    private static GpuLaunchHints defaults;
+
+    internal static int ReadHints(nint stream, out GpuLaunchHints hints)
+    {
+        hints = default;
+        Enter();
+        GpuHandleInfo* record = Find(stream,false);
+        if (stream == IntPtr.Zero) hints = defaults;
+        else if ((nint)record != IntPtr.Zero) hints = record->Hints;
+        Exit();
+#if CSXX_ASCEND
+        // Query the driver outside the registry lock. Raw ACL streams can be
+        // read but cannot store emulated CUDA-only hints.
+        int rc = Cuda.cudaStreamGetPriority(stream,out int priority);
+        if (rc != 0) return rc;
+        hints.Priority = priority;
+#else
+        if (stream != IntPtr.Zero && (nint)record == IntPtr.Zero) return Cuda.cudaErrorInvalidResourceHandle;
+#endif
+        return Cuda.cudaSuccess;
+    }
+
+    internal static int WriteHint(nint stream, int attr, cudaLaunchAttributeValue value)
+    {
+#if CSXX_ASCEND
+        int rc = Cuda.cudaStreamGetPriority(stream,out int priority);
+        if (rc != 0) return rc;
+#endif
+        Enter();
+        try
+        {
+            GpuHandleInfo* record = Find(stream,false);
+            GpuLaunchHints hints = default;
+            if (stream == IntPtr.Zero) hints = defaults;
+            else if ((nint)record != IntPtr.Zero) hints = record->Hints;
+#if CSXX_ASCEND
+            hints.Priority = priority;
+#else
+            else return Cuda.cudaErrorInvalidResourceHandle;
+#endif
+            int status = hints.Set(attr,true,value);
+            if (status != 0) return status;
+            if (stream == IntPtr.Zero) defaults = hints;
+            else if ((nint)record != IntPtr.Zero) record->Hints = hints;
+            else return Cuda.cudaErrorNotSupported;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int CopyHints(nint dst, nint src)
+    {
+        int rc = ReadHints(src,out GpuLaunchHints hints);
+        if (rc != 0) return rc;
+#if CSXX_ASCEND
+        rc = Cuda.cudaStreamGetPriority(dst,out int priority);
+        if (rc != 0) return rc;
+        if (priority != hints.Priority) return Cuda.cudaErrorNotSupported;
+#endif
+        Enter();
+        try
+        {
+            if (dst == IntPtr.Zero) defaults = hints;
+            else
+            {
+                GpuHandleInfo* record = Find(dst,false);
+#if CSXX_ASCEND
+                if ((nint)record == IntPtr.Zero) return Cuda.cudaErrorNotSupported;
+#else
+                if ((nint)record == IntPtr.Zero) return Cuda.cudaErrorInvalidResourceHandle;
+#endif
+                record->Hints = hints;
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+#if CSXX_CPU
+    internal static int Attach(nint stream, nint ptr, ulong bytes, uint flags)
+    {
+        // Lock order is handles then allocations. Unlinking a stream prevents
+        // any new attachments before its associations are restored.
+        Enter();
+        try
+        {
+            if (stream != IntPtr.Zero && (nint)Find(stream,false) == IntPtr.Zero)
+                return Cuda.cudaErrorInvalidResourceHandle;
+            return GpuRanges.AssignStream(stream,ptr,bytes,flags);
+        }
+        finally { Exit(); }
+    }
+#endif
+}
+#endif
+
+#if CSXX_CPU
+internal static unsafe partial class GpuRanges
+{
+    internal static int AssignStream(nint stream, nint ptr, ulong bytes, uint flags)
+    {
+        Enter();
+        try
+        {
+            nint at = first;
+            while (at != IntPtr.Zero)
+            {
+                GpuAllocation* p = (GpuAllocation*)at;
+                if (p->address == ptr && p->kind == Cuda.cudaMemoryTypeManaged)
+                {
+                    if (p->busy) return Cuda.cudaErrorNotReady;
+                    if (bytes != 0UL && bytes != p->bytes) return Cuda.cudaErrorInvalidValue;
+                    p->association = flags;
+                    p->stream = flags == Cuda.cudaMemAttachSingle ? stream : IntPtr.Zero;
+                    return Cuda.cudaSuccess;
+                }
+                at = p->next;
+            }
+            return Cuda.cudaErrorInvalidValue;
+        }
+        finally { Leave(); }
+    }
+
+    internal static void RestoreStream(nint stream)
+    {
+        Enter();
+        nint at = first;
+        while (at != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)at;
+            if (p->kind == Cuda.cudaMemoryTypeManaged && p->stream == stream)
+            {
+                p->association = p->flags;
+                p->stream = IntPtr.Zero;
+            }
+            at = p->next;
+        }
+        Leave();
+    }
+}
+#endif

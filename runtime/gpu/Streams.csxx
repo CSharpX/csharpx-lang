@@ -13,9 +13,10 @@ internal struct GpuHandleInfo
     internal uint Flags;
     internal bool Event;
     internal long Stamp;
+    internal GpuLaunchHints Hints;
 }
 
-internal static unsafe class GpuHandles
+internal static unsafe partial class GpuHandles
 {
     private static nint first;
     private static int gate;
@@ -273,7 +274,9 @@ public static partial class Cuda
     public static int cudaStreamDestroy(nint stream)
     {
         int rc = GpuGraphs.Invalidate(stream);
-        return rc == 0 ? GpuHandles.Remove(stream, false) : rc;
+        if (rc == 0) rc = GpuHandles.Remove(stream, false);
+        if (rc == 0) GpuRanges.RestoreStream(stream);
+        return rc;
     }
 
     public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
@@ -373,7 +376,7 @@ public static partial class Cuda
     {
         int status = GpuHandles.Get(stream, false, out flags, out long stamp);
         if (status == cudaSuccess) return cudaSuccess;
-        // A raw stream from cudaStreamCreate or from another ACL user has
+        // A raw stream from another ACL user has
         // no CUDA flags. Validate its native handle before returning zero.
         return aclrtStreamGetPriority(stream, out uint priority);
     }

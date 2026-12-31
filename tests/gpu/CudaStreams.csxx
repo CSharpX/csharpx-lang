@@ -15,6 +15,32 @@ Check(cudaEventRecordWithFlags(e, s, cudaEventRecordExternal));
 Check(cudaHostAlloc(out nint host, 4294967297UL, cudaHostAllocPortable | cudaHostAllocWriteCombined));
 Check(cudaMallocAsync(out nint data, 8589934593UL, s));
 if (host != data || cudaFreeAsync(data, s) != 997) throw new Exception("Allocator ABI");
+unsafe
+{
+    cudaStreamAttrValue window = default;
+    window.accessPolicyWindow = new cudaAccessPolicyWindow { base_ptr = data, num_bytes = 8589934599UL,
+        hitRatio = 0.75f, hitProp = cudaAccessPropertyPersisting, missProp = cudaAccessPropertyStreaming };
+    cudaStreamAttrID attr = cudaStreamAttributeAccessPolicyWindow;
+    Check(cudaStreamSetAttribute(s,attr,ref window));
+    Check(cudaStreamGetAttribute(s,cudaStreamAttributePriority,out cudaStreamAttrValue read));
+    if (read.priority != -9 || read.pad[63] != 81) throw new Exception("Stream attribute union");
+    Check(cudaStreamCopyAttributes(new IntPtr(8589934595L),s));
+    Check(cudaStreamAttachMemAsync(s,data));
+    if (cudaStreamAttachMemAsync(s,data,8589934597UL,cudaMemAttachHost) != 750)
+        throw new Exception("Association ABI");
+    nint src = new IntPtr(12884901889L);
+    nint dst = new IntPtr(17179869186L);
+    cudaKernelNodeAttrID key = cudaKernelNodeAttributeDeviceUpdatableKernelNode;
+    Check(cudaGraphKernelNodeGetAttribute(src,key,out cudaKernelNodeAttrValue result));
+    if (result.deviceUpdatableKernelNode.deviceUpdatable != 1 ||
+        result.deviceUpdatableKernelNode.devNode.ToInt64() != 21474836483L)
+        throw new Exception("Kernel attribute union");
+    cudaLaunchAttributeValue change = default;
+    change.clusterDim = new dim3(3,2,1);
+    change.pad[63] = 127;
+    Check(cudaGraphKernelNodeSetAttribute(dst,cudaKernelNodeAttributeClusterDimension,ref change));
+    Check(cudaGraphKernelNodeCopyAttributes(src,dst));
+}
 nint state = Marshal.AllocHGlobal(8);
 try
 {

@@ -31,6 +31,8 @@ internal struct GpuAllocation
     internal nint alias;
 #if CSXX_CPU
     internal nint pages;
+    internal uint association;
+    internal nint stream;
 #endif
     internal ulong bytes;
     internal uint flags;

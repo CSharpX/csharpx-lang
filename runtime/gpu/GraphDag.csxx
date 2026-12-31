@@ -15,6 +15,7 @@ internal struct GraphVertex
     internal nint LastInput;
     internal int Inputs;
     internal GraphParams Data;
+    internal GpuLaunchHints Hints;
     internal bool Disabled;
     internal nint Mapped;
     internal nint PairNext;
@@ -567,6 +568,7 @@ internal static unsafe partial class GpuGraphs
                 int status = SnapshotNode(copy,src->Data,executable,out GraphParams data,out problem);
                 if (status != 0) return status;
                 GraphVertex* dst = AppendVertex(copy,data);
+                dst->Hints = src->Hints;
                 dst->Original = src->Id;
                 src->Mapped = (nint)dst;
                 cursor = src->Next;

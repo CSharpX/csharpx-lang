@@ -199,6 +199,7 @@ internal static unsafe partial class GpuGraphs
                 GraphVertex* src = (GraphVertex*)dst->Mapped;
                 GraphParams previous = dst->Data;
                 dst->Data = src->Data;
+                dst->Hints = src->Hints;
                 src->Data = previous;
             }
             cursor = dst->Next;

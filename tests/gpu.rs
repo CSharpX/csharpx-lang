@@ -1057,6 +1057,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphDot.csxx").unwrap(),
         ),
         (
+            "Attributes.csxx",
+            fs::read_to_string("runtime/gpu/Attributes.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2615,6 +2619,19 @@ Check(cudaStreamDestroy(next));
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn launch_attributes_priority_snapshots_and_managed_stream_associations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::copy("examples/GpuDag/Kernels.csxx", root.join("Kernels.csxx")).unwrap();
+    fs::copy("tests/gpu/AttributeState.csxx", root.join("Program.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Stream associations and graph attributes passed\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn stream_cuda_abi_keeps_flags_signed_priority_ids_and_size_t() {
     mock_cuda_abi(
         "cuda_streams.c",
@@ -2760,6 +2777,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphUpdate.csxx",
         "GraphGeneric.csxx",
         "GraphDot.csxx",
+        "Attributes.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

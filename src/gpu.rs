@@ -474,6 +474,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/GraphDot.csxx"),
         ),
         (
+            generated.join("Attributes.csxx"),
+            include_str!("../runtime/gpu/Attributes.csxx"),
+        ),
+        (
             generated.join("DeviceControl.csxx"),
             include_str!("../runtime/gpu/DeviceControl.csxx"),
         ),

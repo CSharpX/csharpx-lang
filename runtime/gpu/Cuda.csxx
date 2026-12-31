@@ -299,7 +299,24 @@ public static partial class Cuda
             (flags == cudaEventWaitExternal ? cudaErrorNotSupported : cudaErrorInvalidValue);
 
     [DllImport("ascendcl", EntryPoint = "aclrtCreateStream")]
-    public static extern int cudaStreamCreate(out nint stream);
+    private static extern int aclrtCreateStream(out nint stream);
+
+    public static int cudaStreamCreate(out nint stream)
+    {
+        stream = IntPtr.Zero;
+        int rc = aclrtCreateStream(out nint created);
+        if (rc != 0) return rc;
+        try
+        {
+            GpuHandles.Add(created,cudaStreamDefault,false);
+            stream = created;
+            return cudaSuccess;
+        }
+        finally
+        {
+            if (stream == IntPtr.Zero) aclrtDestroyStream(created);
+        }
+    }
     [DllImport("ascendcl")]
     private static extern int aclrtSynchronizeStream(nint stream);
     public static int cudaStreamSynchronize(nint stream) => GpuPools.Synchronized(aclrtSynchronizeStream(stream));

@@ -7,9 +7,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
+         "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
          "cudaGraphNodeParams", "cudaKernelNodeParamsV2", "cudaMemsetParamsV2", "cudaHostNodeParamsV2",
          "cudaMemcpyNodeParams", "cudaChildGraphNodeParams", "cudaEventWaitNodeParams", "cudaEventRecordNodeParams",
          "dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
@@ -48,6 +49,7 @@ def generate(work):
     count = 0
     for i, name in enumerate(TYPES):
         ty = name if name in ("cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData",
+                              "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
                               "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo") else f"struct {name}"
         match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)
         if not match:
@@ -68,6 +70,15 @@ def generate(work):
                   f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
             check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{native_field})",
                   f"sizeof({elem}) * {length or 1}")
+            if name == "cudaLaunchAttributeValue" and field in (
+                    "programmaticEvent", "launchCompletionEvent", "deviceUpdatableKernelNode", "clusterDim"):
+                inner = re.search(rf"\bstruct {elem}\s*\{{(.*?)\n\}}", text, re.DOTALL)
+                for sub_type, sub in re.findall(r"public (\w+) (@?\w+);", inner[1]):
+                    path = native_field + "." + sub.lstrip("@")
+                    count += 1
+                    check(f"{name}.{path} offset", f"offsetof({ty},{path})",
+                          f"(long)(nint)(&s{i}.{field}.{sub}) - (long)(nint)(&s{i})")
+                    check(f"{name}.{path} size", f"sizeof((({ty}*)0)->{path})", f"sizeof({sub_type})")
     constants = re.findall(r"\bpublic const (?:u?int|ulong) (cuda\w+) =", text)
     for name in constants:
         check(name, name, "Cuda." + name)

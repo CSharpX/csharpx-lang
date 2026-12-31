@@ -200,6 +200,14 @@ Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out uint streamFlags));
 Cuda.Check(Cuda.cudaStreamGetPriority(ordered, out int priority));
 Cuda.Check(Cuda.cudaStreamGetId(ordered, out ulong streamId));
 if (priority != 7 || streamFlags != 1U || streamId != 731UL) throw new Exception("Stream config");
+Check(cudaStreamGetAttribute(ordered,cudaStreamAttributePriority,out cudaStreamAttrValue attrPriority));
+if (attrPriority.priority != 7) throw new Exception("ACL priority mapping");
+Check(cudaStreamSetAttribute(ordered,cudaStreamAttributePriority,ref attrPriority));
+attrPriority.priority = 4;
+if (cudaStreamSetAttribute(ordered,cudaStreamAttributePriority,ref attrPriority) != cudaErrorNotSupported ||
+    cudaStreamAttachMemAsync(ordered,one) != cudaErrorNotSupported)
+    throw new Exception("Unmapped CANN stream policy");
+Check(cudaStreamCopyAttributes(ordered,ordered));
 Cuda.Check(Cuda.cudaEventCreateWithFlags(out nint evt, Cuda.cudaEventDisableTiming));
 Cuda.Check(Cuda.cudaEventDestroy(evt));
 Cuda.Check(Cuda.cudaEventCreateWithFlags(out evt, Cuda.cudaEventBlockingSync));

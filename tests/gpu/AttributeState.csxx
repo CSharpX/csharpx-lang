@@ -1,0 +1,113 @@
+using System;
+using static Cuda;
+
+nint none = IntPtr.Zero;
+Check(cudaStreamCreate(out nint first));
+Check(cudaStreamCreateWithFlags(out nint second,cudaStreamNonBlocking));
+Check(cudaStreamGetAttribute(first,cudaStreamAttributeSynchronizationPolicy,out cudaStreamAttrValue sync));
+if (sync.syncPolicy != cudaSyncPolicyAuto) throw new Exception("Initial sync policy");
+sync.syncPolicy = cudaSyncPolicyYield;
+Check(cudaStreamSetAttribute(first,cudaStreamAttributeSynchronizationPolicy,ref sync));
+Check(cudaStreamCopyAttributes(second,first));
+sync.syncPolicy = cudaSyncPolicySpin;
+Check(cudaStreamSetAttribute(first,cudaStreamAttributeSynchronizationPolicy,ref sync));
+Check(cudaStreamGetAttribute(second,cudaStreamAttributeSynchronizationPolicy,out var copied));
+Check(cudaStreamGetFlags(second,out uint flags));
+if (copied.syncPolicy != cudaSyncPolicyYield || flags != cudaStreamNonBlocking)
+    throw new Exception("Stream attributes and flags must be independent");
+sync.syncPolicy = 0;
+if (cudaStreamSetAttribute(second,cudaStreamAttributeSynchronizationPolicy,ref sync) != cudaErrorInvalidValue ||
+    cudaStreamGetAttribute(second,cudaLaunchAttributeCooperative,out _) != cudaErrorInvalidValue)
+    throw new Exception("Invalid stream keys");
+Check(cudaStreamGetAttribute(second,cudaStreamAttributeSynchronizationPolicy,out copied));
+if (copied.syncPolicy != cudaSyncPolicyYield) throw new Exception("Failed write was visible");
+
+Check(cudaMallocManaged(out nint managed,96UL,cudaMemAttachHost));
+Check(cudaStreamAttachMemAsync(first,managed));
+State(managed,cudaMemAttachSingle,first);
+Check(cudaStreamAttachMemAsync(second,managed,96UL));
+if (cudaStreamAttachMemAsync(second,managed,95UL) != cudaErrorInvalidValue ||
+    cudaStreamAttachMemAsync(none,managed) != cudaErrorInvalidValue ||
+    cudaStreamAttachMemAsync(first,new IntPtr(managed.ToInt64()+1)) != cudaErrorInvalidValue ||
+    cudaStreamAttachMemAsync(second,managed,0UL,3U) != cudaErrorInvalidValue)
+    throw new Exception("Invalid managed association");
+Check(cudaStreamDestroy(first));
+State(managed,cudaMemAttachSingle,second);
+if (cudaStreamGetAttribute(first,cudaStreamAttributePriority,out _) != cudaErrorInvalidResourceHandle ||
+    cudaStreamCopyAttributes(second,first) != cudaErrorInvalidResourceHandle ||
+    cudaStreamCopyAttributes(first,second) != cudaErrorInvalidResourceHandle ||
+    cudaStreamAttachMemAsync(first,managed) != cudaErrorInvalidResourceHandle)
+    throw new Exception("Stale stream");
+Check(cudaStreamDestroy(second));
+State(managed,cudaMemAttachHost,none);
+Check(cudaStreamAttachMemAsync(none,managed,flags:cudaMemAttachGlobal));
+State(managed,cudaMemAttachGlobal,none);
+Check(cudaFree(managed));
+
+unsafe
+{
+    int count = 2;
+    Check(cudaMalloc(out nint data,8UL));
+    Check(cudaMemset(data,0,8UL));
+    short step = 5;
+    int offset = 9;
+    nint* argv = stackalloc nint[4];
+    argv[0] = (nint)(&data);
+    argv[1] = (nint)(&count);
+    argv[2] = (nint)(&step);
+    argv[3] = (nint)(&offset);
+    var launch = new cudaKernelNodeParams { func = Kernel("Ramp"), gridDim = new dim3(1),
+        blockDim = new dim3(2), kernelParams = (nint)argv };
+    Check(cudaGraphCreate(out nint graph));
+    Check(cudaGraphAddKernelNode(out nint a,graph,none,0UL,ref launch));
+    Check(cudaGraphAddKernelNode(out nint b,graph,(nint)(&a),1UL,ref launch));
+    Check(cudaGraphAddEmptyNode(out nint empty,graph,none,0UL));
+    cudaKernelNodeAttrValue hint = default;
+    hint.priority = -4;
+    Check(cudaGraphKernelNodeSetAttribute(a,cudaKernelNodeAttributePriority,ref hint));
+    Check(cudaGraphKernelNodeCopyAttributes(a,b));
+    Check(cudaGraphClone(out nint clone,graph));
+    Check(cudaGraphNodeFindInClone(out nint copy,b,clone));
+    hint.priority = 1;
+    Check(cudaGraphKernelNodeSetAttribute(b,cudaKernelNodeAttributePriority,ref hint));
+    Check(cudaGraphKernelNodeSetParams(copy,ref launch));
+    Check(cudaGraphKernelNodeGetAttribute(copy,cudaKernelNodeAttributePriority,out var snapshot));
+    if (snapshot.priority != -4 || cudaGraphKernelNodeCopyAttributes(a,empty) != cudaErrorInvalidValue ||
+        cudaGraphKernelNodeSetAttribute(b,cudaKernelNodeAttributeCooperative,ref hint) != cudaErrorNotSupported)
+        throw new Exception("Node priority snapshot or unsupported mode");
+    Check(cudaGraphKernelNodeGetAttribute(b,cudaKernelNodeAttributePriority,out hint));
+    if (hint.priority != 1) throw new Exception("Failed node write was visible");
+    Check(cudaGraphDestroy(clone));
+    if (cudaGraphKernelNodeGetAttribute(copy,cudaKernelNodeAttributePriority,out _) != cudaErrorInvalidValue)
+        throw new Exception("Stale graph node");
+    Check(cudaGraphDestroy(graph));
+
+    cudaLaunchAttribute* attrs = stackalloc cudaLaunchAttribute[2];
+    attrs[0] = default;
+    attrs[1] = default;
+    attrs[1].id = cudaLaunchAttributeCooperative;
+    attrs[1].val = hint;
+    var config = new cudaLaunchConfig_t { gridDim=launch.gridDim, blockDim=launch.blockDim,
+        attrs=(nint)attrs, numAttrs=2U };
+    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorNotSupported)
+        throw new Exception("Cooperative launch must be rejected");
+    attrs[1].id = cudaLaunchAttributePriority;
+    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorNotSupported)
+        throw new Exception("Cannot override the stream priority on the CPU.");
+    attrs[1].val = default;
+    Check(cudaLaunchKernelExC(ref config,launch.func,(nint)argv));
+    config.attrs = none;
+    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorInvalidValue)
+        throw new Exception("Missing attribute array");
+    int* values = stackalloc int[2];
+    Check(cudaMemcpy((nint)values,data,8UL,cudaMemcpyDeviceToHost));
+    if (values[0] != 9 || values[1] != 14) throw new Exception("Exactly one launch should run");
+    Check(cudaFree(data));
+}
+Console.WriteLine("Stream associations and graph attributes passed");
+
+static void State(nint p, uint expected, nint stream)
+{
+    Check(GpuRanges.Query(p,out GpuAllocation record,out long offset,out bool mapped));
+    if (record.association != expected || record.stream != stream) throw new Exception("Managed association");
+}

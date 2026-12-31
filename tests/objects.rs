@@ -1019,3 +1019,11 @@ fn using_aliases_qualify_types_and_namespaces_in_lexical_order() {
         "8\n999\n999\nT\nTypes\nMake\nValue\n10\n4294967297\n9223372036854775807\n1\n4\nzero\n5\n16\n999\n9\n123\n31\n333\nclosed\n17\nPrint\n0\n88\n",
     );
 }
+
+#[test]
+fn builtin_type_imports_respect_arity_and_internal_property_setters() {
+    run_both(
+        include_str!("compatibility/match/builtin_arity.csxx"),
+        "12\n1\n13\n",
+    );
+}

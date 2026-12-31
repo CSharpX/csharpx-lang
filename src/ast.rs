@@ -493,6 +493,7 @@ pub enum Setter {
     Private,
     Constructor,
     Init,
+    Internal,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -17,16 +17,25 @@ pub(super) enum Use<'a> {
     Qualified(String),
 }
 
-// These library templates have no source declarations until the resolver
-// requests them. Do the arity check even for a never-used alias.
+// The resolver sees built-ins before it requests their sources. Apply the
+// same arity filter to imports and to never-used aliases.
 pub(super) fn builtin_arities(name: &str) -> Option<&'static [usize]> {
     use stdlib::*;
     match name {
-        PAIR | DICTIONARY | PRIORITY_QUEUE => Some(&[2]),
+        PAIR | DICTIONARY | PRIORITY_QUEUE | GROUPING | LOOKUP => Some(&[2]),
         RESULT => Some(&[0, 2]),
         LIST | HASH_SET | QUEUE | BLOCKING | GENERIC_QUEUE | STACK | CHANNEL_READER
-        | CHANNEL_WRITER | NULLABLE => Some(&[1]),
-        IMMUTABLE_ARRAY | OPTION | CHANNEL | VECTOR128 | VECTOR256 => Some(&[0, 1]),
+        | CHANNEL_WRITER | NULLABLE | NATIVE_BUFFER | READONLY_SPAN | SPAN | MEMORY
+        | READONLY_MEMORY | ARRAY_POOL | MEMORY_POOL | MEMORY_OWNER | JSON_TYPE_INFO | ORDERED
+        | SEQUENCE | ITERATOR | ASYNC_SEQUENCE | ASYNC_ITERATOR | "System.Predicate"
+        | "System.Comparison" => Some(&[1]),
+        IMMUTABLE_ARRAY | OPTION | CHANNEL | VECTOR128 | VECTOR256 | TASK | VALUE_TASK => {
+            Some(&[0, 1])
+        }
+        "System.Func" => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
+        "System.Action" => Some(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+        // Generated LINQ iterator types have private, varying arities.
+        _ if is_builtin_type_prefix(name) && !name.starts_with("System.Linq.") => Some(&[0]),
         _ => None,
     }
 }

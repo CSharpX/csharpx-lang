@@ -1,0 +1,22 @@
+using System;
+using System.Collections.Generic;
+using Data;
+using F = System.Func<int, int>;
+using Block = Data.Buffer<int>;
+
+Block box = new Buffer<int>();
+box.Value = Buffer.ByteLength(new int[3]);
+Console.WriteLine(box.Value);
+var a = new List();
+var b = new List<int>();
+b.Add(4);
+a.Count = b.Count;
+Console.WriteLine(a.Count);
+F fn = x => x + 1;
+Console.WriteLine(fn(box.Value));
+
+namespace Data
+{
+    public struct Buffer<T> { public T Value; }
+    public class List { public int Count { get; internal set; } }
+}

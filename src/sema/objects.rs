@@ -360,6 +360,7 @@ impl Checker<'_> {
         let owner = &self.contracts.field_owners[class][index];
         let allowed = match field.setter {
             Setter::Public => true,
+            Setter::Internal => self.accessible(ast::Access::Internal, owner, class, base),
             Setter::Private => self.same_declaration(owner),
             Setter::Protected => self.accessible(ast::Access::Protected, owner, class, base),
             Setter::Init => {

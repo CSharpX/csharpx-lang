@@ -2047,6 +2047,7 @@ impl Reader<'_> {
                 {
                     setter = Some(match (self.text(*access), flags.access) {
                         ("private", access) if access != Access::Private => Setter::Private,
+                        ("internal", Access::Public) => Setter::Internal,
                         ("protected", Access::Public) if !flags.is_static => Setter::Protected,
                         _ => return Err(self.unsupported(accessor)),
                     });

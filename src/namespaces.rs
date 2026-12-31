@@ -1077,6 +1077,8 @@ impl Resolver<'_> {
                 .static_members
                 .arities
                 .get(candidate)
+                .map(Vec::as_slice)
+                .or_else(|| aliases::builtin_arities(candidate))
                 .is_some_and(|set| !set.contains(&arity))
             {
                 mismatch.get_or_insert_with(|| candidate.to_owned());

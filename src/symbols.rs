@@ -192,6 +192,7 @@ pub fn print(project: &Project) -> Result<()> {
                             crate::ast::Setter::Private => "private",
                             crate::ast::Setter::Protected => "protected",
                             crate::ast::Setter::Public => "public",
+                            crate::ast::Setter::Internal => "internal",
                         }
                     });
                     entries.push(item);

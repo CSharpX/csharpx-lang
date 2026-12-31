@@ -21,6 +21,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | --- | --- | --- | --- |
 | P0 | `value_pattern`，CSXX2007 | `Tensor.item<float>()` | 实验分支已补标量到 `T : struct` 的精确匹配 |
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
+| P0 | `address_field`，CSXX2015 | 直接核验 CUDA 结构布局 | 已补可写非托管字段、定长数组元素和局部指针别名追踪 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束、布局判定和单类型参数的设备特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`、`nested_instance`、`nested_enum`、`nested_module`，CSXX1002/2002 | `torch.nn.Module<Tensor,Tensor>`、`torch.optim`、`torch.Tensor` | 已补非泛型外层的公开嵌套类、按泛型参数个数区分类型和 8 种枚举底层类型 |
@@ -31,6 +32,35 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
 ## 已实现，可独立审查
+
+### 非托管字段与连续投影的地址
+
+复现用 `tests/compatibility/match/field_address.csxx`。`&p.grid[i++]` 在所用的
+tree-sitter 语法里可能先生成 `((&p).grid)[i++]`。只移动第一层 `&` 时会把
+`(&p.grid)[i++]` 当作整个定长缓冲区的指针运算。`i=0` 恰好会掩盖错误。
+
+1. `src/parser.rs::projection` 用同一个入口处理成员、箭头和单下标。
+   逐层将 `Unary("&",x)` 变换为 `Unary("&",project(x))`。遇到显式 `Group`
+   停止。`&p->inner.value` 中的解引用放在投影内部。
+2. `src/ast.rs::Struct.auto_properties` 在解析普通结构体和记录结构体时保留属性名。
+   `src/namespaces.rs` 合并 partial 时也要合并它。单看 `Setter::Mutable`
+   无法区分可写字段与可写自动属性。位置记录的合成属性另由 `stored_field` 判断。
+3. `src/sema/aggregates.rs::check_unmanaged_address` 从真实 `Field` 和内联数组
+   `Index` 向上走，逐层排除只读存储和属性，根节点要求可写 unmanaged 局部或
+   原始指针的 `Deref`。固定数组衰减也走这条检查，并保留 Kernel 分配器依赖的
+   普通可写非托管静态缓冲区衰减，排除只读字段和线程本地字段。`&*ptr` 直接返回 `ptr`，
+   字段和数组用 `Borrow` 进入 LLVM 已有的地址生成路径。不要先 load 整个聚合再
+   写入临时栈槽，否则写回消失，偏移量也会失真。
+4. `Checker.stack_pointers` 记录初始化自局部地址的指针槽。现有语言禁止重赋值
+   指针局部，因此用集合就能覆盖直接别名、投影和指针加法。返回这些指针时给出
+   CSXX2015。这里尚未证明跨方法返回值、整数中转或未知 FFI 如何使用地址。
+   如需放开指针重赋值，先把来源放进 `src/sema/flow.rs` 的每个基本块，
+   合流取可能来源并集，调用摘要保存返回值可能别名的形参集合。对原生调用
+   分开标记只读、可写、不逃逸，不能给所有 DllImport 自动加 `nocapture`。
+5. `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix field_address`
+   会用 Roslyn 的 `-unsafe` 运行 Debug 和 Release。除字段偏移外还要比较
+   `i++` 的次数、经由多层成员的写回及显式括号。`cargo test --test unmanaged`
+   检查托管根、临时值、属性、按只读引用传入的参数和局部地址逃逸。
 
 ### 公开嵌套泛型与同名基类
 

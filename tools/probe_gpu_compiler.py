@@ -34,6 +34,11 @@ CASES = {
         "ScalarType dtype = Float16; unsafe { System.Console.WriteLine(sizeof(torch.ScalarType)); } "
         "static class torch { public enum ScalarType : sbyte { Float16 = 5, Float32, BFloat16 = 15 } }"
     ),
+    "address_field": (
+        "unsafe { P p = default; int i = 1; int* x = &p.grid[i++]; *x = 7; "
+        "System.Console.WriteLine(p.grid[1]); } "
+        "unsafe struct P { public fixed int grid[3]; }"
+    ),
     "visit_fields": (
         'new Child().Visit(); class Root { [CSharpX.VisitFields("Collect")] public virtual void Visit() {} '
         'protected void Collect(string name, Root value) {} } class Child : Root { Root first = new Root(); }'

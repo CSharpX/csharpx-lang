@@ -207,24 +207,9 @@ impl Reader<'_> {
             );
         };
         let index = self.expr(self.only_child(*arg)?)?;
-        // Tree-sitter can group &p[i] as (&p)[i]. Keep explicit parentheses
-        // meaningful and let the checker reject addresses of managed elements.
-        if base.kind() == "prefix_unary_expression"
-            && let [op, target] = parts(base)[..]
-            && op.kind() == "&"
-        {
-            self.require_unsafe(node)?;
-            return Ok(ExprKind::Unary(
-                "&".into(),
-                Box::new(Expr {
-                    loc: self.loc(node),
-                    label: None,
-                    qualifier: None,
-                    kind: ExprKind::Index(Box::new(self.expr(target)?), Box::new(index)),
-                }),
-            ));
-        }
-        Ok(ExprKind::Index(Box::new(self.expr(base)?), Box::new(index)))
+        Ok(self.projection(node, self.expr(base)?, |owner| {
+            ExprKind::Index(owner, Box::new(index))
+        }))
     }
 
     pub(super) fn struct_decl(
@@ -472,6 +457,11 @@ impl Reader<'_> {
                 .map(|f| (f.access, f.setter))
                 .collect()
         };
+        let auto_properties = instance_fields
+            .iter()
+            .filter(|f| f.property)
+            .map(|f| f.name.clone())
+            .collect();
         let fields = instance_fields
             .into_iter()
             .map(|f| (f.loc, f.ty, f.name))
@@ -512,6 +502,7 @@ impl Reader<'_> {
             contracts: header.contracts,
             record: None,
             stored_fields,
+            auto_properties,
             rules,
             type_params: header.type_params,
             fields,

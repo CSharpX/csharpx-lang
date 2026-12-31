@@ -224,6 +224,102 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
 }
 
 impl Checker<'_> {
+    // Field projections and embedded arrays preserve their owner's storage.
+    // Movable objects, managed array cells, properties, temporaries and
+    // byrefs require a different lifetime contract (e.g. a fixed statement).
+    pub(super) fn check_unmanaged_address(
+        &self,
+        loc: &Loc,
+        value: &Expr,
+        fixed_buffer_decay: bool,
+    ) -> Result<()> {
+        let mut base = value;
+        loop {
+            match &base.kind {
+                E::Field(owner, index) => {
+                    let Type::Struct(key) = &owner.ty else { break };
+                    let Some(layout) = self.layouts.get(key.as_str()) else {
+                        break;
+                    };
+                    let field = &layout.fields[*index].2;
+                    ensure!(
+                        !layout.readonly
+                            && !layout.auto_properties.contains(field)
+                            && !(layout.record.is_some() && layout.stored_field(*index).is_none())
+                            && !matches!(
+                                layout.stored_field(*index),
+                                Some((_, ast::Setter::Constructor | ast::Setter::Init))
+                            ),
+                        "{loc}: error CSXX2015: '{key}.{field}' must be a mutable field, not a property"
+                    );
+                    base = owner;
+                }
+                E::Index(owner, _) if self.inline_array_info(&owner.ty).is_some() => {
+                    base = owner;
+                }
+                E::Load(slot) if !self.readonly.contains_key(slot) => {
+                    if crate::native_abi::is_unmanaged_value(
+                        &base.ty,
+                        self.layouts,
+                        &mut HashSet::new(),
+                    ) {
+                        return Ok(());
+                    }
+                    break;
+                }
+                // Kernel mode uses static fixed buffers as allocator arenas.
+                // Preserve their existing decay, without making &Class.Field
+                // generally valid or allowing readonly/thread-local escapes.
+                E::Static(id) if fixed_buffer_decay => {
+                    let entry = &self.static_entries[*id];
+                    if !entry.readonly
+                        && !entry.thread_local
+                        && crate::native_abi::is_unmanaged_value(
+                            &base.ty,
+                            self.layouts,
+                            &mut HashSet::new(),
+                        )
+                    {
+                        return Ok(());
+                    }
+                    break;
+                }
+                E::Deref(pointer) if matches!(pointer.ty, Type::Pointer(_)) => return Ok(()),
+                _ => break,
+            }
+        }
+        bail!(
+            "{loc}: error CSXX2015: field address requires a mutable unmanaged local or raw pointer"
+        );
+    }
+
+    pub(super) fn is_local_address(&self, value: &Expr) -> bool {
+        if !matches!(value.ty, Type::Pointer(_)) {
+            return false;
+        }
+        match &value.kind {
+            E::Address(_) => true,
+            E::Load(slot) => self.stack_pointers.contains(slot),
+            E::Borrow(target) => {
+                let mut base = target.as_ref();
+                while let E::Field(owner, _) | E::Index(owner, _) = &base.kind {
+                    base = owner;
+                }
+                match &base.kind {
+                    E::Load(_) => true,
+                    E::Deref(ptr) => self.is_local_address(ptr),
+                    _ => false,
+                }
+            }
+            E::Binary(_, a, b) => self.is_local_address(a) || self.is_local_address(b),
+            E::Widen(x) | E::Unary(_, x) | E::Sequence(_, x) => self.is_local_address(x),
+            E::Choice(_, a, b) => {
+                self.is_local_address(a) || b.as_deref().is_some_and(|v| self.is_local_address(v))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn inline_array_info(&self, ty: &Type) -> Option<(Type, u32, bool)> {
         let Type::Struct(name) = ty else {
             return None;

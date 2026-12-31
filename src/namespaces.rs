@@ -2474,6 +2474,7 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                 }
                 primary.fields.extend(other.fields);
                 primary.field_offsets.extend(other.field_offsets);
+                primary.auto_properties.extend(other.auto_properties);
             } else {
                 primary_structs.insert(key, (fi, si));
                 si += 1;

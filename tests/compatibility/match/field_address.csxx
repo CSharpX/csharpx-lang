@@ -1,0 +1,31 @@
+using System;
+unsafe {
+    Layout p = default;
+    long b = (long)(nint)(&p);
+    int index = 1;
+    int* addr = &p.grid[index++];
+    *addr = 33;
+    Console.WriteLine((long)(nint)(&p.grid[0]) - b);
+    Console.WriteLine((long)(nint)(&p.threads) - b);
+    Console.WriteLine((long)(nint)(&p.inner.value) - b);
+    Console.WriteLine(index);
+    Console.WriteLine(p.grid[1]);
+    Layout* ptr = &p;
+    int* field = Ops.Get(ptr);
+    *field = 54;
+    int* next = &ptr->grid[2];
+    *next = 65;
+    int* head = &ptr[0].grid[0];
+    *head = 76;
+    int* direct = &*next;
+    Console.WriteLine(p.inner.value);
+    Console.WriteLine(*direct);
+    Console.WriteLine(*head);
+    Console.WriteLine((&p.grid[0])[1]);
+}
+unsafe struct Layout { public fixed int grid[3]; public int threads; public Info inner; }
+struct Info { public int value; }
+
+static unsafe class Ops {
+    public static int* Get(Layout* ptr) => &ptr->inner.value;
+}

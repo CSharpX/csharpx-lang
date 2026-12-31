@@ -1176,6 +1176,7 @@ impl Reader<'_> {
                 "{loc}: error CSXX1003: a record struct cannot be declared sealed"
             );
             let mut stored_fields = vec![];
+            let mut auto_properties = vec![];
             if !members.methods.is_empty()
                 || !members.fields.is_empty()
                 || !members.static_initializers.is_empty()
@@ -1203,6 +1204,9 @@ impl Reader<'_> {
                         field.loc
                     );
                     stored_fields.push((field.access, field.setter));
+                    if field.property {
+                        auto_properties.push(field.name.clone());
+                    }
                     fields.push((field.loc, field.ty, field.name));
                 }
                 if !members.static_initializers.is_empty() || members.static_ctor.is_some() {
@@ -1222,6 +1226,7 @@ impl Reader<'_> {
                 must_dispose: attrs.must_dispose,
                 interfaces: record_interfaces,
                 stored_fields,
+                auto_properties,
                 record: Some(if flags.readonly {
                     RecordStruct::ReadOnly
                 } else {

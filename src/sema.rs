@@ -756,6 +756,7 @@ struct Checker<'a> {
     const_values: &'a [Expr],
     contracts: &'a interfaces::Contracts,
     readonly: HashMap<usize, &'static str>,
+    stack_pointers: HashSet<usize>,
     locals: Vec<Type>,
     local_names: Vec<(usize, String, usize)>,
     scopes: Vec<Scope>,
@@ -802,6 +803,7 @@ impl<'a> Checker<'a> {
             const_values,
             contracts,
             readonly: HashMap::new(),
+            stack_pointers: HashSet::new(),
             locals: vec![],
             local_names: vec![],
             scopes: vec![Scope::default()],
@@ -1193,6 +1195,11 @@ impl<'a> Checker<'a> {
                     self.stack_budget.mark_scoped(id, loc);
                 }
                 let value = self.convert(loc, value, ty)?;
+                // Pointer locals cannot be reassigned. Propagate a local
+                // storage origin to aliases and pointer arithmetic.
+                if self.is_local_address(&value) {
+                    self.stack_pointers.insert(id);
+                }
                 if spans::is_ref_like_type(&value.ty, self.layouts) {
                     self.stack_budget.initialize(
                         id,
@@ -1307,7 +1314,7 @@ impl<'a> Checker<'a> {
                         self.layouts,
                     )?;
                     ensure!(
-                        !matches!(result.kind, E::Address(_)),
+                        !self.is_local_address(&result),
                         "{loc}: error CSXX2015: cannot return the address of a local variable"
                     );
                     return Ok((
@@ -1318,7 +1325,7 @@ impl<'a> Checker<'a> {
                 let ret_expr = value.as_ref().map(|v| self.value_as(v, ret)).transpose()?;
                 if let Some(ref expr) = ret_expr {
                     ensure!(
-                        !matches!(expr.kind, E::Address(_)),
+                        !self.is_local_address(expr),
                         "{loc}: error CSXX2015: cannot return the address of a local variable"
                     );
                 }
@@ -2091,11 +2098,17 @@ impl<'a> Checker<'a> {
                         // Pointer indexing is already *(p + i). Taking its
                         // address must neither load memory nor evaluate i twice.
                         // ByRef, managed array and span elements stay excluded.
-                        if matches!(arg.kind, A::Index(..))
-                            && let E::Deref(pointer) = &value.kind
+                        if let E::Deref(pointer) = &value.kind
                             && matches!(pointer.ty, Type::Pointer(_))
                         {
                             return Ok(*pointer.clone());
+                        }
+                        if matches!(value.kind, E::Field(..) | E::Index(..)) {
+                            self.check_unmanaged_address(loc, &value, false)?;
+                            return Ok(Expr {
+                                ty: Type::Pointer(Box::new(value.ty.clone())),
+                                kind: E::Borrow(Box::new(value)),
+                            });
                         }
                         let E::Load(slot) = value.kind else {
                             bail!("{loc}: error CSXX2015: expected an unmanaged local variable");

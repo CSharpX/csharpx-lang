@@ -142,10 +142,7 @@ impl Checker<'_> {
                 self.unsafe_depth > 0,
                 "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an unsafe block"
             );
-            ensure!(
-                self.is_addressable_for_in(&value),
-                "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an addressable variable"
-            );
+            self.check_unmanaged_address(loc, &value, true)?;
             return Ok(Expr {
                 ty,
                 kind: E::Borrow(Box::new(value)),

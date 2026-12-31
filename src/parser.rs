@@ -1182,6 +1182,32 @@ impl<'a> Reader<'a> {
 
     // The grammar allows bare base expressions. C# only permits base here
     // as the immediate receiver of a member access or invocation.
+    // The C# grammar in tree-sitter can group &p.x[i].y as ((&p).x[i]).y.
+    // Move the prefix across each projection. An explicit (&p) is a Group,
+    // so its parentheses stop this rewrite at the intended boundary.
+    fn projection(
+        &self,
+        node: Node,
+        base: Expr,
+        project: impl FnOnce(Box<Expr>) -> ExprKind,
+    ) -> ExprKind {
+        match base {
+            Expr {
+                kind: ExprKind::Unary(op, target),
+                ..
+            } if op == "&" => ExprKind::Unary(
+                op,
+                Box::new(Expr {
+                    loc: self.loc(node),
+                    label: None,
+                    qualifier: None,
+                    kind: project(target),
+                }),
+            ),
+            other => project(Box::new(other)),
+        }
+    }
+
     fn receiver(&self, node: Node) -> Result<Box<Expr>> {
         let expr = if node.kind() == "base" {
             Expr {
@@ -1461,35 +1487,24 @@ impl<'a> Reader<'a> {
                         );
                         E::String(String::new())
                     }
-                    [base, dot, id]
-                        if dot.kind() == "."
-                            && base.kind() == "prefix_unary_expression"
-                            && matches!(parts(*base).as_slice(), [op, _] if op.kind() == "&") =>
-                    {
-                        self.require_unsafe(node)?;
-                        let [_, inner] = parts(*base)[..] else {
-                            unreachable!()
-                        };
-                        let member_expr = Expr {
-                            loc: self.loc(node),
-                            label: None,
-                            qualifier: None,
-                            kind: E::Member(self.receiver(inner)?, self.ident(*id)?),
-                        };
-                        E::Unary("&".into(), Box::new(member_expr))
-                    }
                     [base, dot, id] if dot.kind() == "." => {
-                        E::Member(self.receiver(*base)?, self.ident(*id)?)
+                        let name = self.ident(*id)?;
+                        self.projection(node, *self.receiver(*base)?, |owner| {
+                            E::Member(owner, name)
+                        })
                     }
                     [base, arrow, id] if arrow.kind() == "->" => {
                         self.require_unsafe(node)?;
-                        let deref = Expr {
-                            loc: self.loc(*base),
-                            label: None,
-                            qualifier: None,
-                            kind: E::Unary("*".into(), self.operand(*base)?),
-                        };
-                        E::Member(Box::new(deref), self.ident(*id)?)
+                        let name = self.ident(*id)?;
+                        self.projection(node, *self.operand(*base)?, |pointer| {
+                            let deref = Expr {
+                                loc: self.loc(*base),
+                                label: None,
+                                qualifier: None,
+                                kind: E::Unary("*".into(), pointer),
+                            };
+                            E::Member(Box::new(deref), name)
+                        })
                     }
                     _ => return Err(self.unsupported(node)),
                 }

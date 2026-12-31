@@ -114,3 +114,89 @@ static unsafe class Ops {{
         );
     }
 }
+
+#[test]
+fn addresses_reject_movable_storage_properties_and_local_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Address.csxx");
+    for (statement, declaration) in [
+        (
+            "",
+            "unsafe struct P { public fixed int Buf[3]; } static unsafe class Leak { static readonly P p; public static int* Ptr() { return p.Buf; } }",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { static P p; public static int* Ptr() { return &p.Field; } }",
+        ),
+        (
+            "P p = default; int* x = &p.Prop;",
+            "struct P { public int Prop {get; set;} }",
+        ),
+        (
+            "P p = default; int* x = &p.Field;",
+            "struct P { public readonly int Field; }",
+        ),
+        (
+            "P p = default; int* x = &p.Field;",
+            "readonly struct P { public readonly int Field; }",
+        ),
+        (
+            "P p = default; int* x = &p.Field;",
+            "struct P { public int Field; public string Managed; }",
+        ),
+        (
+            "P p = new P(); int* x = &p.Field;",
+            "class P { public int Field; }",
+        ),
+        (
+            "P[] p = new P[1]; int* x = &p[0].Field;",
+            "struct P { public int Field; }",
+        ),
+        ("int* x = &new P().Field;", "struct P { public int Field; }"),
+        (
+            "P p = default; int* x = &p.Prop;",
+            "partial struct P { public int f; } partial struct P { public int Prop {get; set;} }",
+        ),
+        (
+            "P p = default; int* x = &p.Prop;",
+            "record struct P(int Prop);",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { public static int* Ptr() { P v=default; return &v.Field; } }",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { public static int* Ptr() { P v=default; int* p = &v.Field; return p+1; } }",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { public static int* Ptr() { P v=default; P* p = &v; return &p->Field; } }",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { public static int* Ptr(in P v) { return &v.Field; } }",
+        ),
+        (
+            "",
+            "struct P { public int Field; } static unsafe class Leak { public static int* Ptr() { int a=1; int b = 2; int* p=&a; p=&b; return p; } }",
+        ),
+        (
+            "",
+            "unsafe struct P { public fixed int Buf[3]; } static unsafe class Leak { public static int* Ptr() { P p = default; return p.Buf; } }",
+        ),
+    ] {
+        fs::write(&src, format!("unsafe {{ {statement} }} {declaration}")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("check")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{statement} {declaration}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            message.contains("CSXX2015"),
+            "{statement} {declaration}: {message}"
+        );
+    }
+}

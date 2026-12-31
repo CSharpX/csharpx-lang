@@ -237,6 +237,10 @@ pub struct Struct {
     pub record: Option<RecordStruct>,
     // Explicit fields follow positional properties in the native layout.
     pub stored_fields: Vec<(Access, Setter)>,
+    // Stored auto-properties share the field layout but have no address
+    // accessible to user code. Names survive partial-struct concatenation.
+    #[serde(default)]
+    pub auto_properties: Vec<String>,
     pub type_params: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,

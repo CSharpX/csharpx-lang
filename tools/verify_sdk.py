@@ -216,6 +216,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchMatmul", "--backend", backend)
         run("gpu", "check", "examples/TorchTrain", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
+        run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
     run("run", "examples/VerifiedArithmetic", "--release",

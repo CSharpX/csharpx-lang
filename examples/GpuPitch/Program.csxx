@@ -1,0 +1,62 @@
+using System;
+using System.Runtime.InteropServices;
+
+const int rows = 5;
+const int cols = 7;
+const int hostPitch = 64;
+const ulong width = 28UL;
+const ulong copied = 32UL; // Retain a four-byte device guard after each row.
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint done = IntPtr.Zero;
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMallocHost(out host, 320UL));
+    Cuda.Check(Cuda.cudaMallocPitch(out data, out ulong pitch, copied, 5UL));
+    if (pitch < copied || pitch % 4UL != 0UL || pitch > (ulong)int.MaxValue)
+        throw new Exception("Invalid row stride");
+    Cuda.Check(Cuda.cudaStreamCreate(out stream));
+    Cuda.Check(Cuda.cudaEventCreate(out done));
+    for (int i = 0; i < rows; i++)
+    {
+        for (int j = 0; j < cols; j++) Marshal.WriteInt32(host, i * hostPitch + j * 4, i * 10 + j);
+        Marshal.WriteInt32(host, i * hostPitch + 32, -17);
+    }
+    Cuda.Check(Cuda.cudaMemset2DAsync(data, pitch, 0x5a, copied, 5UL, stream));
+    Cuda.Check(Cuda.cudaMemcpy2DAsync(data, pitch, host, 64UL, width, 5UL,
+        Cuda.cudaMemcpyHostToDevice, stream));
+    Cuda.Check(Kernels.AddRows(new Dim3(1, rows, 1), new Dim3(16, 1, 1),
+        data, (int)(pitch / 4UL), cols, rows, stream));
+    Cuda.Check(Cuda.cudaMemcpy2DAsync(host, 64UL, data, pitch, copied, 5UL,
+        Cuda.cudaMemcpyDeviceToHost, stream));
+    Cuda.Check(Cuda.cudaEventRecord(done, stream));
+    Cuda.Check(Cuda.cudaEventSynchronize(done));
+    Cuda.Check(Cuda.cudaEventQuery(done));
+    Cuda.Check(Cuda.cudaStreamSynchronize(stream));
+    Cuda.Check(Cuda.cudaStreamQuery(stream));
+    for (int i = 0; i < rows; i++)
+    {
+        for (int j = 0; j < cols; j++)
+            if (Marshal.ReadInt32(host, i * hostPitch + j * 4) != i * 11 + j + 1)
+                throw new Exception("Wrong row value");
+        if (Marshal.ReadInt32(host, i * hostPitch + 28) != 0x5a5a5a5a ||
+            Marshal.ReadInt32(host, i * hostPitch + 32) != -17)
+            throw new Exception("Row guard overwritten");
+    }
+    Cuda.Check(Cuda.cudaMemset2D(data, pitch, 0, width, 5UL));
+    Cuda.Check(Cuda.cudaMemcpy2D(host, 64UL, data, pitch, copied, 5UL, Cuda.cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host, 280) != 0 || Marshal.ReadInt32(host, 284) != 0x5a5a5a5a)
+        throw new Exception("Partial row memset");
+    Console.WriteLine("Pitched rows and padding passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) Cuda.cudaStreamSynchronize(stream);
+    if (done != IntPtr.Zero) Cuda.cudaEventDestroy(done);
+    if (stream != IntPtr.Zero) Cuda.cudaStreamDestroy(stream);
+    if (data != IntPtr.Zero) Cuda.cudaFree(data);
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    Cuda.cudaShutdown(0);
+}

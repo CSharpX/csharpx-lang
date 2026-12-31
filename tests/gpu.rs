@@ -405,3 +405,95 @@ fn tiled_tail_does_not_overwrite_guard_region() {
         "Tile: 2051 values, 13 guards\n"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join(format!("libmock{}", std::env::consts::DLL_SUFFIX));
+    success(
+        Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()))
+            .args([
+                "-std=c11",
+                "-fPIC",
+                "-shared",
+                "tests/gpu/ascend_abi.c",
+                "-o",
+            ])
+            .arg(&library),
+    );
+    fs::write(
+        root.join("Probe.csxxproj"),
+        r#"
+<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+  <DefineConstants>CSXX_ASCEND;CSXX_ASCEND_A2</DefineConstants>
+</PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    for file in [
+        "runtime/gpu/Cuda.csxx",
+        "libraries/TorchSharp/AscendMm.csxx",
+    ] {
+        // Resolve all three names to the same test library to share lifetime
+        // counters and avoid touching a machine's real CANN installation.
+        let mut source = fs::read_to_string(file).unwrap();
+        for name in ["ascendcl", "nnopbase", "opapi_nn"] {
+            source = source.replace(&format!("\"{name}\""), &format!("{:?}", library));
+        }
+        fs::write(root.join(Path::new(file).file_name().unwrap()), source).unwrap();
+    }
+    fs::copy("tests/gpu/AscendAbi.csxx", root.join("Program.csxx")).unwrap();
+    assert_eq!(
+        success(
+            Command::new(env!("CARGO_BIN_EXE_csxx"))
+                .arg("run")
+                .arg(root)
+                .arg("--release")
+        ),
+        "Ascend ABI passed\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pitched_rows_keep_guards_and_reject_overflow_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuPitch").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Pitched rows and padding passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+if (Cuda.cudaMallocPitch(out nint x, out ulong pitch, ulong.MaxValue, 2UL) != 1 ||
+    x != IntPtr.Zero || pitch != 0UL) throw new Exception("Width overflow");
+if (Cuda.cudaMallocPitch(out x, out pitch, 1UL, ulong.MaxValue) != 1 ||
+    x != IntPtr.Zero || pitch != 0UL) throw new Exception("Size overflow");
+Cuda.Check(Cuda.cudaMalloc(out nint buffer, 8UL));
+try {
+    Marshal.WriteInt32(buffer, 100);
+    if (Cuda.cudaMemset2D(buffer, 3UL, 0, 4UL, 2UL) != 12 ||
+        Cuda.cudaMemset2D(buffer, 4UL, 0, 4UL, ulong.MaxValue) != 1 ||
+        Cuda.cudaMemcpy2D(buffer, 4UL, buffer, 4UL, 4UL, 1UL, 4) != 21 ||
+        Cuda.cudaMemcpy2D(buffer, 4UL, buffer, 1UL, 4UL, 1UL, 0) != 12 ||
+        Cuda.cudaMemcpy2D(buffer, 4UL, buffer, ulong.MaxValue, 4UL, 2UL, 0) != 1 ||
+        Marshal.ReadInt32(buffer) != 100) throw new Exception("Invalid copy changed memory");
+    Cuda.Check(Cuda.cudaMemset2D(IntPtr.Zero, 0UL, 0, 0UL, 1UL));
+    Console.WriteLine("ok");
+} finally { Cuda.cudaFree(buffer); }
+"#,
+    )
+    .unwrap();
+    assert_eq!(success(&mut gpu("run", root, "cpu")), "ok\n");
+}

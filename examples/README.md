@@ -12,6 +12,7 @@ See the [language guide](../docs/language.md), [memory profiles](../docs/memory.
 - [GpuTile](GpuTile/Kernels.csxx) fuses scaling, addition and ReLU on a partial tile.
 - [GpuReduction](GpuReduction/Kernels.csxx) combines shared memory, a barrier and an atomic add.
 - [GpuAtomics](GpuAtomics/Kernels.csxx) checks a contended histogram, fences and atomic return values.
+- [GpuPitch](GpuPitch/Program.csxx) copies a padded matrix through a stream and validates row guards.
 
 Use [the GPU driver](../docs/gpu.md) for the device examples.
 

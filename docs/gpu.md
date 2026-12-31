@@ -158,6 +158,19 @@ provides allocation, pinned host buffers, copies, memset, streams and events.
 All lengths are bytes. Success is zero. `Cuda.Check` throws on failure and
 preserves the numeric status. Native error numbers differ across vendors.
 
+[GpuPitch](../examples/GpuPitch/Program.csxx) uses `cudaMallocPitch`,
+`cudaMemcpy2D`, `cudaMemset2D` and both async variants. Width and pitch are
+in bytes, height in rows. The pitch returned by the allocator can exceed
+the requested width. Ascend uses [CANN 2D copies](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-03_memory_copy_and_set.md)
+for supported sizes and directions. Other rectangles and fills are submitted
+row by row, preserving the stream. Keep all queued buffers alive until a
+successful synchronization. `cudaStreamQuery` and `cudaEventQuery` return
+`cudaErrorNotReady` (600) for pending work. Hardware builds expose
+`cudaMemGetInfo`, `cudaGetLastError`, `cudaPeekAtLastError` and
+`cudaDeviceReset`. These four return `cudaErrorNotSupported` (801) on CPU.
+Launchers already read and clear the vendor's last error when returning their
+status. Check that return value directly.
+
 ### Device subset
 
 - Public static void methods are entries. Private static methods are device
@@ -205,6 +218,9 @@ if the host SDK version must be overridden. It cross-compiles the host launchers
 checks device entries, shared arrays, barriers and atomics, and needs no GPU.
 
 The GPU tests check source generation, invalid input and failure propagation.
+The [Ascend ABI test double](../tests/gpu/ascend_abi.c) checks C call arguments,
+event and stream status conversion, repeated initialization, two workspace
+sizes and cleanup after an injected ACLNN failure. It needs no device SDK.
 Linux and macOS also exercise the C++ reference executor, including a
 17 × 19 by 19 × 23 matrix with partial tiles in all three dimensions.
 To run the rectangular test, input reuse check and 1024 × 1024 example on a

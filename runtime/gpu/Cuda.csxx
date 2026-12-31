@@ -11,6 +11,11 @@ using System.Runtime.InteropServices;
 public static class Cuda
 {
     public const int cudaSuccess = 0;
+    public const int cudaErrorInvalidValue = 1;
+    public const int cudaErrorInvalidPitchValue = 12;
+    public const int cudaErrorInvalidMemcpyDirection = 21;
+    public const int cudaErrorNotReady = 600;
+    public const int cudaErrorNotSupported = 801;
     public const int cudaMemcpyHostToHost = 0;
     public const int cudaMemcpyHostToDevice = 1;
     public const int cudaMemcpyDeviceToHost = 2;
@@ -41,12 +46,32 @@ public static class Cuda
     [DllImport("cudart")]
     public static extern int cudaSetDevice(int device);
     [DllImport("cudart")]
-    private static extern int cudaDeviceReset();
+    public static extern int cudaDeviceReset();
+    [DllImport("cudart")]
+    public static extern int cudaGetLastError();
+    [DllImport("cudart")]
+    public static extern int cudaPeekAtLastError();
+    [DllImport("cudart")]
+    public static extern int cudaMemGetInfo(out ulong available, out ulong total);
+    [DllImport("cudart")]
+    public static extern int cudaStreamQuery(nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaEventQuery(nint evt);
     [DllImport("cudart")]
     public static extern int cudaDeviceSynchronize();
 
     [DllImport("cudart")]
     public static extern int cudaMalloc(out nint ptr, ulong bytes);
+    [DllImport("cudart")]
+    public static extern int cudaMallocPitch(out nint ptr, out ulong pitch, ulong width, ulong height);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2D(nint dst, ulong dpitch, nint src, ulong spitch, ulong width, ulong height, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DAsync(nint dst, ulong dpitch, nint src, ulong spitch, ulong width, ulong height, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemset2D(nint dst, ulong pitch, int value, ulong width, ulong height);
+    [DllImport("cudart")]
+    public static extern int cudaMemset2DAsync(nint dst, ulong pitch, int value, ulong width, ulong height, nint stream);
     [DllImport("cudart")]
     public static extern int cudaFree(nint ptr);
     [DllImport("cudart")]
@@ -86,6 +111,50 @@ public static class Cuda
     private const int ACL_MEM_MALLOC_NORMAL_ONLY = 2;
 
     private const int ACL_ERROR_REPEAT_INITIALIZE = 100002;
+    private const int ACL_HBM_MEM = 1;
+    private const int ACL_RT_THREAD_LEVEL = 0;
+    private const int ACL_STREAM_STATUS_COMPLETE = 0;
+    private const int ACL_EVENT_RECORDED_STATUS_COMPLETE = 1;
+
+    public static int cudaDeviceReset()
+    {
+        int status = cudaGetDevice(out int device);
+        return status == cudaSuccess ? aclrtResetDevice(device) : status;
+    }
+
+    public static int cudaGetLastError() => aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    public static int cudaPeekAtLastError() => aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+    public static int cudaMemGetInfo(out ulong available, out ulong total)
+        => aclrtGetMemInfo(ACL_HBM_MEM, out available, out total);
+
+    public static int cudaStreamQuery(nint stream)
+    {
+        int status = aclrtStreamQuery(stream, out int state);
+        if (status != cudaSuccess) return status;
+        return state == ACL_STREAM_STATUS_COMPLETE ? cudaSuccess : cudaErrorNotReady;
+    }
+
+    public static int cudaEventQuery(nint evt)
+    {
+        int status = aclrtQueryEventStatus(evt, out int state);
+        if (status != cudaSuccess) return status;
+        return state == ACL_EVENT_RECORDED_STATUS_COMPLETE ? cudaSuccess : cudaErrorNotReady;
+    }
+
+    [DllImport("ascendcl")]
+    private static extern int aclrtPeekAtLastError(int level);
+    [DllImport("ascendcl")]
+    private static extern int aclrtGetLastError(int level);
+    [DllImport("ascendcl")]
+    private static extern int aclrtGetMemInfo(int attr, out ulong available, out ulong total);
+    [DllImport("ascendcl")]
+    private static extern int aclrtStreamQuery(nint stream, out int state);
+    [DllImport("ascendcl")]
+    private static extern int aclrtQueryEventStatus(nint evt, out int state);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemcpy2d(nint dst, ulong dpitch, nint src, ulong spitch, ulong width, ulong height, int kind);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemcpy2dAsync(nint dst, ulong dpitch, nint src, ulong spitch, ulong width, ulong height, int kind, nint stream);
 
     // CANN 9.2 increments its reference count even on repeat initialization.
     // Release only our own reference, including when device selection fails.
@@ -199,6 +268,19 @@ public static class Cuda
     public static int cudaShutdown(int device) => cudaSetDevice(device);
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
     public static int cudaDeviceSynchronize() => cudaSuccess;
+    public static int cudaStreamQuery(nint stream) => cudaSuccess;
+    public static int cudaEventQuery(nint evt) => cudaEventSynchronize(evt);
+
+    // The reference executor cannot report device-side memory or driver state.
+    public static int cudaDeviceReset() => cudaErrorNotSupported;
+    public static int cudaGetLastError() => cudaErrorNotSupported;
+    public static int cudaPeekAtLastError() => cudaErrorNotSupported;
+    public static int cudaMemGetInfo(out ulong available, out ulong total)
+    {
+        available = 0UL;
+        total = 0UL;
+        return cudaErrorNotSupported;
+    }
 
     public static int cudaGetDeviceCount(out int count)
     {
@@ -292,5 +374,89 @@ public static class Cuda
         => evt == IntPtr.Zero ? InvalidHandle : cudaFree(evt);
 #else
 #error Define CSXX_NVIDIA, CSXX_ASCEND, or CSXX_CPU to select a GPU backend.
+#endif
+
+#if CSXX_ASCEND || CSXX_CPU
+    // Width and both pitches are byte counts. Padding belongs to the caller.
+    public static int cudaMallocPitch(out nint ptr, out ulong pitch, ulong width, ulong height)
+    {
+        ptr = IntPtr.Zero;
+        pitch = 0UL;
+        if (width == 0UL || height == 0UL || width > (ulong)long.MaxValue - 127UL)
+            return cudaErrorInvalidValue;
+        ulong stride = ((width + 127UL) / 128UL) * 128UL;
+        if (height > (ulong)long.MaxValue / stride) return cudaErrorInvalidValue;
+        int status = cudaMalloc(out ptr, stride * height);
+        if (status == cudaSuccess) pitch = stride;
+        return status;
+    }
+
+    private static bool ValidRectangle(nint ptr, ulong pitch, ulong width, ulong height)
+    {
+        if (ptr == IntPtr.Zero || width > (ulong)long.MaxValue || pitch < width) return false;
+        // The caller owns the allocation. Reject an overflowing span or pointer
+        // before submitting even the first row to an asynchronous stream.
+        if (height - 1UL > ((ulong)long.MaxValue - width) / pitch) return false;
+        ulong last = (height - 1UL) * pitch + (width - 1UL);
+        return (ulong)ptr.ToInt64() <= ulong.MaxValue - last;
+    }
+
+    public static int cudaMemcpy2D(nint dst, ulong dpitch, nint src, ulong spitch,
+        ulong width, ulong height, int kind)
+        => CopyRows(dst, dpitch, src, spitch, width, height, kind, false, IntPtr.Zero);
+
+    public static int cudaMemcpy2DAsync(nint dst, ulong dpitch, nint src, ulong spitch,
+        ulong width, ulong height, int kind, nint stream)
+        => CopyRows(dst, dpitch, src, spitch, width, height, kind, true, stream);
+
+    private static int CopyRows(nint dst, ulong dpitch, nint src, ulong spitch,
+        ulong width, ulong height, int kind, bool queued, nint stream)
+    {
+        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDeviceToDevice)
+            return cudaErrorInvalidMemcpyDirection;
+        if (width == 0UL || height == 0UL) return cudaSuccess;
+        if (width > dpitch || width > spitch) return cudaErrorInvalidPitchValue;
+        if (!ValidRectangle(dst, dpitch, width, height) || !ValidRectangle(src, spitch, width, height))
+            return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        // The synchronous CANN 2D API only supports H2D and D2H. The async
+        // form on A2/A3 and 950 additionally supports device-to-device copies.
+        if (width <= 5000000UL && height <= 5242880UL && kind != cudaMemcpyHostToHost)
+        {
+            if (queued) return aclrtMemcpy2dAsync(dst, dpitch, src, spitch, width, height, kind, stream);
+            if (kind != cudaMemcpyDeviceToDevice)
+                return aclrtMemcpy2d(dst, dpitch, src, spitch, width, height, kind);
+        }
+#endif
+        for (ulong i = 0UL; i < height; i++)
+        {
+            nint d = new IntPtr(dst.ToInt64() + (long)(i * dpitch));
+            nint s = new IntPtr(src.ToInt64() + (long)(i * spitch));
+            int status = queued ? cudaMemcpyAsync(d, s, width, kind, stream) : cudaMemcpy(d, s, width, kind);
+            if (status != cudaSuccess) return status;
+        }
+        return cudaSuccess;
+    }
+
+    public static int cudaMemset2D(nint dst, ulong pitch, int value, ulong width, ulong height)
+        => FillRows(dst, pitch, value, width, height, false, IntPtr.Zero);
+
+    public static int cudaMemset2DAsync(nint dst, ulong pitch, int value, ulong width, ulong height, nint stream)
+        => FillRows(dst, pitch, value, width, height, true, stream);
+
+    private static int FillRows(nint dst, ulong pitch, int value, ulong width, ulong height,
+        bool queued, nint stream)
+    {
+        if (width == 0UL || height == 0UL) return cudaSuccess;
+        if (width > pitch) return cudaErrorInvalidPitchValue;
+        if (!ValidRectangle(dst, pitch, width, height)) return cudaErrorInvalidValue;
+        for (ulong i = 0UL; i < height; i++)
+        {
+            nint d = new IntPtr(dst.ToInt64() + (long)(i * pitch));
+            int status = queued ? cudaMemsetAsync(d, value, width, stream) : cudaMemset(d, value, width);
+            if (status != cudaSuccess) return status;
+        }
+        return cudaSuccess;
+    }
 #endif
 }

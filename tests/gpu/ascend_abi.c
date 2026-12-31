@@ -1,0 +1,142 @@
+// ABI-only test double. No Ascend libraries, compiler or device are required.
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int references, finished, active, synced, runs, live, async_copies, copies;
+static char stream;
+static void *workspace;
+static int pending = 12345;
+
+int aclInit(void *path) {
+    assert(!path);
+    return references++ ? 100002 : 0;
+}
+
+int aclFinalizeReference(void *remaining) {
+    assert(!remaining && references > 0);
+    --references;
+    return 0;
+}
+
+int aclrtSetDevice(int device) { return device == 1 ? 0 : 397; }
+int aclrtResetDevice(int device) { assert(device == 1); ++finished; return 0; }
+int aclrtPeekAtLastError(int level) { assert(level == 0); return pending; }
+int aclrtGetLastError(int level) {
+    int value = aclrtPeekAtLastError(level);
+    pending = 0;
+    return value;
+}
+
+int aclrtGetMemInfo(int attr, size_t *available, size_t *total) {
+    assert(attr == 1);
+    *available = (1ull << 33) + 2;
+    *total = 1ull << 35;
+    return 0;
+}
+
+// Deliberately different completion enum values.
+int aclrtQueryEventStatus(void *event, int *status) {
+    if (!event) return 77;
+    *status = (uintptr_t)event == 1;
+    return 0;
+}
+int aclrtStreamQuery(void *s, int *status) {
+    if (!s) return 78;
+    *status = (uintptr_t)s != 1;
+    return 0;
+}
+
+int aclrtMemcpy2d(void *dst, size_t dpitch, const void *src, size_t spitch,
+                  size_t width, size_t height, int kind) {
+    assert(kind == 1 && dpitch == 16 && spitch == 12 && width == 8 && height == 2);
+    for (size_t i = 0; i < height; ++i)
+        memcpy((char *)dst + i * dpitch, (const char *)src + i * spitch, width);
+    ++copies;
+    return 0;
+}
+
+int aclrtMemcpy2dAsync(void *dst, size_t dpitch, const void *src, size_t spitch,
+                       size_t width, size_t height, int kind, void *s) {
+    assert(kind == 2 && dpitch == 12 && spitch == 16 && width == 8 && height == 2);
+    assert((uintptr_t)s == 1);
+    for (size_t i = 0; i < height; ++i)
+        memcpy((char *)dst + i * dpitch, (const char *)src + i * spitch, width);
+    ++async_copies;
+    return 0;
+}
+
+typedef struct { int64_t *shape; float *data; } tensor;
+static struct { tensor *a, *b, *c; } executor;
+
+void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides, int64_t offset,
+                      int format, int64_t *storage, uint64_t storage_rank, void *data) {
+    assert(rank == 2 && storage_rank == 2 && format == 2 && !offset && !type);
+    assert(storage == shape && strides[0] == shape[1] && strides[1] == 1);
+    tensor *t = malloc(sizeof(*t));
+    *t = (tensor){shape, data};
+    ++live;
+    return t;
+}
+
+int aclDestroyTensor(tensor *t) {
+    assert(live > 0 && !active && !workspace);
+    --live;
+    free(t);
+    return 0;
+}
+int aclrtCreateStream(void **s) {
+    assert(!active);
+    *s = &stream;
+    active = 1;
+    synced = 0;
+    return 0;
+}
+int aclrtMalloc(void **ptr, size_t size, int policy) {
+    assert(policy == 2 && size == 192 && !workspace);
+    workspace = *ptr = malloc(size);
+    return 0;
+}
+int aclrtFree(void *ptr) {
+    assert(ptr == workspace && synced);
+    free(ptr);
+    workspace = NULL;
+    return 0;
+}
+int aclrtSynchronizeStream(void *s) {
+    assert(s == &stream && active);
+    synced = 1;
+    return 0;
+}
+int aclrtDestroyStream(void *s) {
+    assert(s == &stream && active && synced);
+    active = 0;
+    return 0;
+}
+int aclnnMmGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
+    assert(a->shape[0] == 2 && a->shape[1] == 3 && b->shape[0] == 3 && b->shape[1] == 4);
+    assert(c->shape[0] == 2 && c->shape[1] == 4 && math == 0 && live == 3 && active);
+    executor.a = a;
+    executor.b = b;
+    executor.c = c;
+    *e = &executor;
+    *bytes = ++runs == 2 ? 0 : 192;
+    return 0;
+}
+int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
+    assert(w == workspace && bytes == (runs == 2 ? 0 : 192) && e == &executor && s == &stream && active);
+    if (runs == 3) return 919;
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) {
+        float value = 0;
+        for (int k = 0; k < 3; ++k)
+            value += executor.a->data[i * 3 + k] * executor.b->data[k * 4 + j];
+        executor.c->data[i * 4 + j] = value;
+    }
+    return 0;
+}
+
+__attribute__((destructor)) static void verify_cleanup(void) {
+    assert(!live && runs == 3 && !workspace && !active && synced);
+    assert(!references && finished == 2 && copies == 1 && async_copies == 1);
+}

@@ -1816,7 +1816,7 @@ mod tests {
             System /*x*/ . Console.WriteLine(/*note*/"A\n\x42\uD83D\uDE80\u2713\U0001F600\\\"");"#,
         )
         .unwrap();
-        assert!(file.using_system);
+        assert!(file.imports.iter().any(|i| i.path == "System"));
         let StmtKind::Local(None, name, value) = &file.top_level[0].kind else {
             panic!()
         };
@@ -1953,7 +1953,8 @@ mod tests {
             }",
         )
         .unwrap();
-        assert!(file.using_io && !file.using_system);
+        assert!(file.imports.iter().any(|i| i.path == "System.IO"));
+        assert!(!file.imports.iter().any(|i| i.path == "System"));
         let main = &file.classes[0].methods[0];
         assert_eq!(main.params[0].1, Type::Array(Box::new(Type::String)));
         let StmtKind::Block(body) = &main.body.kind else {

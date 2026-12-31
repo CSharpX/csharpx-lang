@@ -642,6 +642,7 @@ impl Checker<'_> {
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],
+        imported: bool,
     ) -> Result<Option<Expr>> {
         use crate::stdlib::{
             HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER, LISTENER, LISTENER_HANDLE,
@@ -2096,17 +2097,9 @@ impl Checker<'_> {
         }
         let qualified = if let Some(suffix) = name.strip_prefix("System.") {
             suffix.to_owned()
-        } else if name.starts_with("File.")
-            && self.definition.using_io
-            && !self.symbols.keys().any(|(owner, _)| *owner == "File")
-        {
+        } else if imported && name.starts_with("File.") {
             format!("IO.{name}")
-        } else if (self.definition.using_system
-            && !name.starts_with("IO.")
-            && !self
-                .symbols
-                .keys()
-                .any(|(owner, _)| *owner == name.split('.').next().unwrap()))
+        } else if imported
             || matches!(
                 name.split('.').next(),
                 Some(

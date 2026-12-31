@@ -128,8 +128,6 @@ pub struct File {
     pub imports: Vec<Import>,
     #[serde(default)]
     pub aliases: Vec<UsingAlias>,
-    pub using_system: bool,
-    pub using_io: bool,
     // Filled at namespace resolution before partial classes (including
     // instance and static initializers) move between source units.
     #[serde(skip)]
@@ -816,6 +814,7 @@ pub enum Qualifier {
     Extension(Box<[Vec<String>]>), // Declaring types, grouped in lexical lookup order.
     ValueTypePattern,              // Test involved an open value type before specialization.
     ArrayTypePattern,              // Test involved an array with an open element type.
+    ImportedIntrinsic, // Unqualified System or System.IO call bound before merging partials.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -512,7 +512,9 @@ impl<'a> Rewrite<'a> {
                         return Ok(());
                     }
                     Some(Qualifier::Type(original)) => original.as_ref(),
-                    Some(Qualifier::StaticImport(_)) | None => name.as_str(),
+                    Some(Qualifier::StaticImport(_) | Qualifier::ImportedIntrinsic) | None => {
+                        name.as_str()
+                    }
                 };
                 let first = spelling.split('.').next().unwrap_or(spelling);
                 self.binding(loc, first)?;

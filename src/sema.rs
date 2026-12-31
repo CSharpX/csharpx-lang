@@ -145,8 +145,6 @@ impl std::fmt::Display for Type {
 
 struct Definition {
     class: String,
-    using_system: bool,
-    using_io: bool,
     method: Method,
 }
 
@@ -237,8 +235,6 @@ pub(crate) fn check_round(
             };
             definitions.push(Definition {
                 class: top_class,
-                using_system: file.using_system,
-                using_io: file.using_io,
                 method: Method {
                     contracts: vec![],
                     is_async: false,
@@ -306,8 +302,6 @@ pub(crate) fn check_round(
                 );
                 definitions.push(Definition {
                     class: name.clone(),
-                    using_system: file.using_system,
-                    using_io: file.using_io,
                     method,
                 });
             }
@@ -2638,7 +2632,7 @@ impl<'a> Checker<'a> {
         let spelling = match qualifier {
             Some(ast::Qualifier::Predefined) => {
                 return self
-                    .builtin(loc, name, args)?
+                    .builtin(loc, name, args, false)?
                     .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{name}'"));
             }
             Some(ast::Qualifier::Type(original)) => original.as_ref(),
@@ -2687,8 +2681,10 @@ impl<'a> Checker<'a> {
             explicit.is_none() || !self.has_method(first),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
+        let imported = matches!(qualifier, Some(ast::Qualifier::ImportedIntrinsic));
         if type_args.is_none()
             && (qualifier.is_none()
+                || imported
                 || matches!(
                     explicit,
                     Some((
@@ -2709,7 +2705,7 @@ impl<'a> Checker<'a> {
                         _
                     ))
                 ))
-            && let Some(result) = self.builtin(loc, name, args)?
+            && let Some(result) = self.builtin(loc, name, args, imported)?
         {
             return Ok(result);
         }

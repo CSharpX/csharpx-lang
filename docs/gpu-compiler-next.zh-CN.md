@@ -1315,3 +1315,43 @@ struct FrozenNode {
 第三轮仍取 2。用同地址的两代 KV 分配检验 ABA，比较优化开关下的输出和 ABI 记录。
 [CUDA 12.6 图接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
 规定了错误结果和边的配对规则。当前显式图在 CPU 和昇腾按拓扑顺序向单流提交。
+
+## P0.23 合并 partial class 前保存内建调用的 using 作用域
+
+这个问题已在实验分支修复。可将对应提交独立移植到编译器。
+[GraphDot.csxx](../runtime/gpu/GraphDot.csxx) 与其他 `GpuGraphs` 声明位于不同文件，
+只有导出 DOT 的文件使用 `using System.IO;`。过去合并 partial 后，
+`Definition.using_io` 来自保留类声明的文件。交换两个文件的排序会改变编译结果。
+
+```csharp
+// A.csxx
+static partial class Parts { }
+// B.csxx
+using System;
+using System.IO;
+static partial class Parts {
+    public static int Value = Math.Abs(-23);
+    public static void Report<T>() { Console.WriteLine(File.Exists("not-present")); }
+}
+// Program.csxx
+Parts.Report<int>();
+System.Console.WriteLine(Parts.Value);
+```
+
+正确输出是 `False` 和 `23`。把 B 的 `using System.IO;` 移到 A 中，
+Roslyn 5.9 在 B 的 `File` 给出 CS0103，CSharpX 在对应位置给出 CSXX2008。
+不能把多个文件的导入取并集，这会放过第二个用例。
+
+- 在 [namespaces.rs](../src/namespaces.rs) 的 `Resolver::resolve_expr` 优先处理本地值、
+  类型、别名、静态导入、文件工厂和异步文件入口。只有仍无 qualifier 且词法作用域中
+  确实导入了对应命名空间的内建调用才加 `Qualifier::ImportedIntrinsic`。
+- [generics/rewrite.rs](../src/generics/rewrite.rs) 需保留原名，继续检查遮蔽。
+  [sema.rs](../src/sema.rs) 的 `call` 传入调用点标记，
+  [sema/library.rs](../src/sema/library.rs) 的 `builtin` 依标记解析。
+  `System.IO.File` 全名、`int.Parse` 关键字以及用户定义的同名类仍走各自路径。
+- [sema/incremental.rs](../src/sema/incremental.rs) 的方法体序列化包含表达式标记，
+  去掉宿主文件级两个布尔值。只改一行 `using` 也必须令受影响的方法失效。
+  新增内建类型时同步维护短名解析，长期可让类型注册表直接返回内建 owner。
+- 运行 `cargo test --test namespaces -- partial_intrinsics`。
+  该测试交换文件名、重复热编译、添加与删除导入，并检查泛型方法和静态字段初始化。
+  另跑 `cargo test --test frontend_cache --test using_static --test file_async`。

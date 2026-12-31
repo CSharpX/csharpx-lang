@@ -71,8 +71,6 @@ impl Reader<'_> {
             namespace,
             imports,
             aliases,
-            using_system: false,
-            using_io: false,
             linq_sites: vec![],
             top_level: vec![],
             classes: vec![],
@@ -282,8 +280,6 @@ impl Reader<'_> {
             });
         }
         file.top_level = super::using::scope(file.top_level)?;
-        file.using_system = file.imports.iter().any(|i| i.path == "System");
-        file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
         units.push(file);
         Ok(())
     }

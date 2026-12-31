@@ -2475,6 +2475,25 @@ impl Resolver<'_> {
                 {
                     self.required.insert(stdlib::TASK.into());
                 }
+                // Intrinsic-only classes have no type declaration for lookup
+                // to bind. Record their lexical import on this call, before
+                // partial merging moves methods and field initializers.
+                if e.qualifier.is_none()
+                    && let Some((owner, _)) = ast::call_parts(name)
+                    && let Some(namespace) = match owner {
+                        "File" => Some("System.IO"),
+                        "Console" | "Console.Error" | "Math" | "Boolean" | "Char" | "Byte"
+                        | "SByte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64"
+                        | "UInt64" | "Single" | "Double" | "Decimal" | "String" => Some("System"),
+                        _ => None,
+                    }
+                    && self
+                        .imports
+                        .iter()
+                        .any(|i| !i.is_static && i.path == namespace)
+                {
+                    e.qualifier = Some(Qualifier::ImportedIntrinsic);
+                }
                 // Preserve the distinction between a lambda body and a direct
                 // call argument until the receiver has been resolved. A user
                 // type or local named Task cannot opt into lambda lowering.

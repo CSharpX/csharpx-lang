@@ -375,8 +375,6 @@ fn body_stamp(def: &Definition) -> Option<Stamp> {
         &def.method.param_in,
         &def.method.param_scoped,
         def.method.is_params,
-        def.using_system,
-        def.using_io,
     ))
     .ok()?;
     Some(cache::digest(&[&payload]))

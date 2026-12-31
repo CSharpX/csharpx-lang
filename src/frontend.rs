@@ -370,8 +370,6 @@ impl<'a> Snapshot<'a> {
                         }
                     }
                 }
-                file.using_system = file.imports.iter().any(|i| i.path == "System");
-                file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
                 files.push(file);
             }
         }

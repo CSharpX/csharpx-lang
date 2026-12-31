@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows
+from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices
 
 SIMT = """
 #include <cassert>
@@ -150,7 +150,7 @@ def model(compiler, clang, temp, backend):
         parts.append(norm_model(text, vector, name, buffers))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
-    for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
+    for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
         end = text.index("\n}\n", start) + 3
@@ -158,7 +158,8 @@ def model(compiler, clang, temp, backend):
         if not vector:
             body = body.replace("float* v0,", "CheckedRow v0,", 1)
         parts.append(body)
-        parts.append(f'extern "C" void {name}(float* x, float* y, int rows, int cols) {{')
+        result_type = "int64_t" if name.startswith("RowArg") else "float"
+        parts.append(f'extern "C" void {name}(float* x, {result_type}* y, int rows, int cols) {{')
         if vector:
             parts.append("  AscendC::read_bytes = 0;")
             parts.append("  AscendC::blocks = rows < 8 ? rows : 8;")
@@ -232,6 +233,7 @@ def main():
             verify_attention(library.Attention, mlir=False)
             verify_attention(library.AttentionStrided, mlir=False, strided=True)
             verify_rows(library, mlir=False)
+            verify_indices(library, mlir=False)
             verify_norms(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)

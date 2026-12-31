@@ -731,6 +731,24 @@ def gated_activations(s):
         s.check(f"silu_ft{i}", f"actft{i}.silu()", F.silu(a))
 
 
+def arg_reductions(s):
+    x = s.tensor("argx", torch.arange(6*7*9).remainder(13).reshape(6, 7, 9))
+    s.line("var argview = argx.transpose(0,2).narrow(2,1,5).square();")
+    view = x.transpose(0,2).narrow(2,1,5).square()
+    for k, op in enumerate(("argmin", "argmax")):
+        fn = getattr(torch, op)
+        s.check("all_" + op, f"{op}(argview)", fn(view))
+        for d in (0, 1, -1):
+            s.check(f"{op}_{d}", f"argview.{op}({d},keepdim:true)", fn(view, d, keepdim=True))
+        s.check(f"{op}_scalar", f"argx[0,0,0].{op}(0,true)", fn(x[0,0,0], 0, keepdim=True))
+    for i, dt in enumerate((torch.float64, torch.float16, torch.bfloat16, torch.int8, torch.int64)):
+        q = s.tensor(f"argt{i}", [[1, 5, 5, -1], [-3, -3, 1, 1]], False, dt)
+        s.check(f"arg_typed_{i}", f"argmax(argt{i}, -1)", q.argmax(-1))
+        s.check(f"arg_min_typed_{i}", f"argt{i}.argmin(0)", q.argmin(0))
+    z = s.tensor("argbig", [2**54, 2**54+1, 2**54+1], False, torch.int64)
+    s.check("index_exact", "argbig.argmax()", z.argmax())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -752,6 +770,7 @@ GROUPS = (
     feature_norms,
     embeddings,
     gated_activations,
+    arg_reductions,
 )
 
 

@@ -735,8 +735,9 @@ explicit lengths. Its caller must respect the same disjoint output contract.
 
 ## Row reductions and normalization
 
-Each row entry contains one of `TileRowSum`, `TileRowMean`, `TileSoftmax`
-or `TileLogSoftmax`. Pass the four parameters in declaration order.
+Each row entry contains one of `TileRowSum`, `TileRowMean`, `TileRowArgMax`,
+`TileRowArgMin`, `TileSoftmax` or `TileLogSoftmax`. Pass the four parameters
+in declaration order.
 
 ```csharp
 public static void RowSoftmax(float* x, float* y, int rows, int columns)
@@ -746,7 +747,15 @@ public static void RowSoftmax(float* x, float* y, int rows, int columns)
 ```
 
 Call `Kernels.RowSoftmax(x, y, rows, columns)` with an optional stream.
-Inputs are contiguous row-major float32. Reductions write one float per row.
+Inputs are contiguous row-major float32. Sum and mean write one float per row.
+The two index reductions accept `long*` as the second argument and write
+one Int64 per row. They choose the first NaN or the first matching extremum,
+including ties across warps and chunks. See [greedy selection](../tests/gpu/TorchExtrema.csxx).
+CUDA and 950 exchange a value and an index per warp, using at most 64 bytes
+of shared memory. A2/A3 compare in UB after an exact-length transfer, with
+4,128 bytes of scratch. Each input is read once. An unmasked call to
+`logits.argmax(-1,true)` on resident FP32 logits only needs to return eight
+bytes per row to the host when the selected index is read.
 Normalizations write one float per input element. Input and output must be
 disjoint. Zero rows are a no-op. Otherwise columns must be positive and
 `rows * columns` must fit a signed int. TorchSharp handles empty axes itself.

@@ -342,6 +342,12 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
+        let arg = tiles.iter().find(|t| t["name"] == "RowArgMax").unwrap();
+        assert_eq!(arg["index_dtype"], "i64");
+        assert_eq!(arg["operation"], "arg_max");
+        assert_eq!(arg["scratch_bytes"], 4128);
+        assert_eq!(arg["simt_shared_bytes"], 64);
+        assert!(ir.contains("memref<?xi64>") && ir.contains("first_nan"));
         assert_eq!(
             row["passes"],
             serde_json::json!(["row_max", "shift_exp_sum", "shift_exp_div"])
@@ -360,6 +366,7 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         assert!(code.contains("v2 > 2147483647 / v3"));
         if matches!(backend, "nvidia" | "ascend") {
             assert!(code.contains("float work[8]") && code.contains("dim3(lanes)"));
+            assert!(code.contains("int32_t indices[8]") && code.contains("at < index"));
             assert!(code.contains(if backend == "ascend" {
                 "asc_shfl("
             } else {
@@ -368,6 +375,7 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         }
         if backend.starts_with("ascend-a") {
             assert!(code.contains("ReduceMax<float>") && code.contains("ReduceSum<float>"));
+            assert!(code.contains("AscendC::GlobalTensor<int64_t> output;"));
             assert!(code.contains("sum += result.GetValue(0)"));
             assert!(!code.contains("serial_RowSoftmax"));
         }
@@ -1198,6 +1206,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "SwiGLU passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchExtrema.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Greedy selection passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

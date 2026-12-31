@@ -34,9 +34,15 @@ template<class T> struct View {
 template<class T> using GlobalTensor = View<T>;
 template<TPosition> struct TBuf {
     std::vector<float> values;
+    int64_t indices[4] = {};
     template<class T> View<T> Get() {
-        static_assert(std::is_same_v<T, float>);
-        return {values.data(), int(values.size())};
+        if constexpr (std::is_same_v<T, int64_t>) {
+            assert(values.size() == 8);
+            return {indices, 4};
+        } else {
+            static_assert(std::is_same_v<T, float>);
+            return {values.data(), int(values.size())};
+        }
     }
 };
 struct TPipe {
@@ -48,6 +54,10 @@ struct TPipe {
 struct DataCopyExtParams { uint32_t count, bytes, src, dst, reserved; };
 template<class T> struct DataCopyPadExtParams { bool pad; int left, right; T value; };
 
+inline void DataCopyPad(View<int64_t> dst, View<int64_t> src, DataCopyExtParams p) {
+    assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes == 8);
+    dst.SetValue(0, src.GetValue(0));
+}
 inline void DataCopyPad(View<float> dst, View<float> src, DataCopyExtParams p) {
     assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes % 4 == 0);
     assert(p.bytes > 0 && p.bytes / 4 <= unsigned(dst.count) && p.bytes / 4 <= unsigned(src.count));

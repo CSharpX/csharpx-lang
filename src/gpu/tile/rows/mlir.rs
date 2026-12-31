@@ -23,11 +23,15 @@ impl RowPlan {
     %fits = arith.cmpi ule, %n, %limit : index
     cf.assert %fits, "row dimensions overflow"
     %nx = memref.dim %arg0, %lo : memref<?xf32>
-    %ny = memref.dim %arg1, %lo : memref<?xf32>
     %src_ok = arith.cmpi ule, %n, %nx : index
     cf.assert %src_ok, "row input too small"
 "#,
         );
+        out.push_str(if self.index_dtype.is_some() {
+            "    %ny = memref.dim %arg1, %lo : memref<?xi64>\n"
+        } else {
+            "    %ny = memref.dim %arg1, %lo : memref<?xf32>\n"
+        });
         out.push_str(if self.normalize() {
             "    %dst_ok = arith.cmpi ule, %n, %ny : index\n"
         } else {
@@ -40,6 +44,34 @@ impl RowPlan {
       %end = arith.addi %base, %cols : index
 "#,
         );
+        if self.index_dtype.is_some() {
+            // Walk in increasing column order. A strict comparison preserves
+            // ties and an existing NaN is never superseded.
+            let cmp = if self.operation == Kind::ArgMax {
+                "ogt"
+            } else {
+                "olt"
+            };
+            out.push_str(&format!(r#"      %first = memref.load %arg0[%base] : memref<?xf32>
+      %after = arith.addi %base, %step : index
+      %picked:2 = scf.for %j = %after to %end step %step iter_args(%best = %first, %at = %base) -> (f32, index) {{
+        %v = memref.load %arg0[%j] : memref<?xf32>
+        %better = arith.cmpf {cmp}, %v, %best : f32
+        %nan = arith.cmpf uno, %v, %v : f32
+        %ordered = arith.cmpf ord, %best, %best : f32
+        %first_nan = arith.andi %nan, %ordered : i1
+        %use = arith.ori %better, %first_nan : i1
+        %next = arith.select %use, %v, %best : f32
+        %next_at = arith.select %use, %j, %at : index
+        scf.yield %next, %next_at : f32, index
+      }}
+      %column = arith.subi %picked#1, %base : index
+      %result = arith.index_castui %column : index to i64
+      memref.store %result, %arg1[%r] : memref<?xi64>
+    }}
+"#));
+            return;
+        }
         if self.normalize() {
             out.push_str(
                 r#"      %initial = memref.load %arg0[%base] : memref<?xf32>

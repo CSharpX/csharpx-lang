@@ -33,6 +33,10 @@ static unsafe class Kernels {
     static extern void TileRowSum(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_mean")]
     static extern void TileRowMean(float* input, float* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_row_argmax")]
+    static extern void TileRowArgMax(float* input, long* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_row_argmin")]
+    static extern void TileRowArgMin(float* input, long* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_softmax")]
     static extern void TileSoftmax(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_log_softmax")]

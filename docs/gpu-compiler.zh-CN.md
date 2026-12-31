@@ -1048,3 +1048,33 @@ class Derived : Base {
 形参更多的那个。此规则同时用于构造函数、方法、泛型方法和索引器。用
 `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix params_omitted`
 核对 Roslyn Debug、Release 和本地实现，包含无参重载、空数组、null 和多余元素。
+
+## P0 把选词写成带索引的有序归约
+
+对应 [tile-rs 解码章节](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+中的 argmax_greedy。CSharpX 的 `TileRowArgMax`、`TileRowArgMin` 使用
+`(float* x, long* y, int rows, int columns)`，`torch.Tensor.argmax` 结果直接为 Int64。
+不能把索引编码成 float，超过 2²⁴ 后会丢位。现有限制为单个输入元素数 ≤ 2³¹−1。
+
+1. `src/gpu/check.rs` 声明签名，`src/gpu/tile/rows.rs::recognize` 保留
+   `index_dtype`。编译期验实参来自同位置的形参，启动时验证空行、列数和元素数乘积。
+2. `src/gpu/tile/rows/indices.rs` 按同一比较器归并 `(float value, int index)`。
+   空 lane 用 −1，合法索引优先于空 lane。NaN 优先于数字。两个 NaN、相等的数
+   或异号零均选较小索引。每个 lane 先归约间隔为 blockDim.x 的列，再对值和索引
+   分别做一次相同掩码的 shuffle，最后才判断是否更新。不要把 shuffle 放进短路表达式。
+3. 一个 warp 归约不需要块屏障。多个 warp 写入 `values[8]`、`indices[8]` 后全块
+   同步，读取后再次同步，防止 grid-stride 下一行重用同一块共享内存。昇腾 A2/A3
+   当前按行分配 AIV，1024 个 FP32 分块搬入 UB，逐个读取有效部分，另留 32 字节
+   写回一个 8 字节索引。单行大词表的并行度受限。
+4. `src/gpu/tile/mlir.rs` 将 `long*` 映射为 `memref<?xi64>`。
+   `rows/mlir.rs` 用 `scf.for iter_args(%best, %at)` 做顺序参照，`cmpf uno`
+   只允许第一个 NaN 覆盖已有数字，最终减去行基址再做 `index_castui`。
+5. 下一步适合为 `rows ≤ 4 && columns > 16384` 试验两阶段计划。先把列划为若干
+   段，按 `(row, part)` 写 `float[rows,parts]` 和 `int[rows,parts]`，每段保存原列号。
+   同一 stream 再按行用同一比较器归并，scratch 在第二个 kernel 完成后释放。
+   在真实 151936 列词表上测不同 part 数的提交开销和 p50/p95，按硬件选择阈值。
+   该阈值是实验起点。不要把仅在模拟器上测出的时间写入调度规则。
+
+`tools/verify_gpu_rows.py`、`tools/verify_gpu_mlir.py` 测 17 个宽度，包括 31/32/33、
+1023/1024/1025、151936，覆盖重复最大值、全无穷、NaN、正负零、尾部哨兵。
+`tests/gpu/TorchExtrema.csxx` 检查返回 token 前无下载、读取一个 token 只下载 8 字节。

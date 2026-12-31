@@ -1,0 +1,32 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var data = new float[151936];
+data[24577] = data[151935] = 2;
+var logits = tensor(data, device:target, requires_grad:true).view(1,151936).relu();
+var token = logits.argmax(-1,true);
+#if CSXX_GPU_HOST
+if (!token.is_device_resident || scope.Downloads != 0 || scope.Uploads != 1 || scope.DeviceAllocations != 3)
+    throw new Exception("Vocabulary selection should be device resident.");
+#endif
+if (token.dtype != int64 || token.dim() != 2 || token.size(0) != 1 || token.size(1) != 1 ||
+    token.requires_grad || token.item<long>() != 24577) throw new Exception("Greedy token selection");
+#if CSXX_GPU_HOST
+if (scope.DownloadBytes != 8 || scope.StreamSynchronizations != 1) throw new Exception("Token transfer");
+#endif
+var exceptional = tensor(new float[]{float.NegativeInfinity, float.NaN, float.PositiveInfinity, float.NaN},
+                         device:target);
+if (argmin(exceptional).item<long>() != 1 || argmax(exceptional).item<long>() != 1 ||
+    zeros(0,3,device:target).argmin(1).numel() != 0) throw new Exception("Exceptional reduction");
+int errors = 0;
+try { zeros(3,0).argmin(1); } catch (ArgumentException) { errors++; }
+try { zeros(0,3).argmax(); } catch (ArgumentException) { errors++; }
+try { tensor(true).argmax(); } catch (ArgumentException) { errors++; }
+if (errors != 3) throw new Exception("Reduction error handling");
+Console.WriteLine("Greedy selection passed");

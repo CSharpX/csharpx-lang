@@ -296,13 +296,7 @@ public static partial class torch
         int width = (int)source[axis];
         int stride = 1;
         for (int d = axis + 1; d < source.Length; d++) stride *= (int)source[d];
-        long[] shape = new long[keepdim ? source.Length : source.Length - 1];
-        int dst = 0;
-        for (int d = 0; d < source.Length; d++)
-        {
-            if (d != axis) shape[dst++] = source[d];
-            else if (keepdim) shape[dst++] = 1;
-        }
+        long[] shape = Tensor.ReducedShape(source, axis, keepdim);
 
         if (!HasFloatTile(input.dtype))
             return input.NumericReduction(shape, axis, width, stride, average ? Op.Mean : Op.Sum);

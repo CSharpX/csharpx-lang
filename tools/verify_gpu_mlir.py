@@ -52,6 +52,43 @@ def verify(kernel):
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
 
 
+def verify_indices(library, mlir=True):
+    f32 = ctypes.c_float
+    index = ctypes.c_int64
+    fp = ctypes.POINTER(f32)
+    ip = ctypes.POINTER(index)
+    sizes = (1, 3, 31, 32, 33, 63, 65, 127, 129, 255, 256, 257, 1023, 1024, 1025, 2051, 151936)
+    for name in ("RowArgMax", "RowArgMin"):
+        kernel = getattr(library, name)
+        kernel.argtypes = ([fp, fp, index, index, index, ip, ip, index, index, index]
+                           if mlir else [fp, ip]) + [ctypes.c_int32] * 2
+        kernel.restype = None
+        for n in sizes:
+            # Tie across warps, ties across chunks, all-infinite rows,
+            # signed zero and a NaN arriving after another lane's later NaN.
+            pivot = min(31, n-1)
+            finite = [float((i*31) % 17 - 8) for i in range(n)]
+            skew = finite.copy()
+            skew[pivot] = skew[-1] = 17.0
+            low = [-x for x in skew]
+            unordered = skew.copy()
+            unordered[n//2] = unordered[-1] = math.nan
+            cases = [finite, skew, low, unordered, [-math.inf]*n, [math.inf]*n,
+                     [(-0.0 if j%2 else 0.0) for j in range(n)]]
+            rows = len(cases)
+            data = (f32 * (rows*n))(*(v for row in cases for v in row))
+            out = (index * (rows+3))(*([-3] * (rows+3)))
+            args = [data, data, 0, rows*n, 1, out, out, 0, rows, 1] if mlir else [data, out]
+            kernel(*args, rows, n)
+            extreme = max if name == "RowArgMax" else min
+            for r, row in enumerate(cases):
+                expected = n//2 if r == 3 else extreme(range(n), key=row.__getitem__)
+                if out[r] != expected:
+                    raise SystemExit(f"{name} n={n} row={r}: expected {expected}, got {out[r]}")
+            assert list(out)[rows:] == [-3]*3
+        print(f"{name} passed {len(sizes)} widths, ties, NaNs, infinities and guards.", flush=True)
+
+
 def verify_rows(library, mlir=True):
     f32 = ctypes.c_float
     index = ctypes.c_int64
@@ -323,6 +360,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_rows(library)
+        verify_indices(library)
         verify_norms(library)
         verify_matrices(library)
         verify_attention(library.Attention)

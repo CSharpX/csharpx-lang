@@ -630,3 +630,11 @@ fn fused_gate_updates_both_projection_gradients() {
         "SwiGLU passed\n"
     );
 }
+
+#[test]
+fn first_extreme_index_and_nan_order() {
+    assert_eq!(
+        run(include_str!("gpu/TorchExtrema.csxx"), true),
+        "Greedy selection passed\n"
+    );
+}

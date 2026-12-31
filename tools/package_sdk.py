@@ -419,7 +419,7 @@ GPU_FILES = (
     "src/gpu/tile/norm/mlir.rs", "src/gpu/tile/norm/vector.rs",
     "tests/gpu/TorchRanking.csxx", "tests/gpu/ranking_model.cpp",
     "tests/gpu/TorchExtensions.csxx", "tests/gpu/TorchJoins.csxx", "tests/gpu/TorchGenerator.csxx",
-    "tests/gpu/TorchDistributions.csxx",
+    "tests/gpu/TorchDistributions.csxx", "tests/gpu/TorchInit.csxx",
     "tools/benchmark_gpu_frontend.py", "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_launch.c", "tests/gpu/CudaLaunch.csxx",

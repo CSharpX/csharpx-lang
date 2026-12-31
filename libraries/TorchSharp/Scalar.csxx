@@ -1,0 +1,127 @@
+using System;
+using CSharpX;
+
+namespace TorchSharp;
+
+// Match the scalar categories used by ATen. Keep signed integers in their
+// own field so values beyond 2^53 survive indexing, filling and conversion.
+public sealed class Scalar : IDisposable
+{
+    private readonly torch.ScalarType kind;
+    private readonly long integer;
+    private readonly double real;
+    private readonly double imag;
+    private bool disposed;
+
+    internal Scalar(long value, torch.ScalarType kind)
+    {
+        this.kind = kind;
+        integer = value;
+    }
+
+    internal Scalar(double value, double imaginary, bool complex)
+    {
+        real = value;
+        imag = imaginary;
+        kind = complex ? torch.complex128 : torch.float64;
+    }
+
+    public torch.ScalarType Type
+    {
+        get
+        {
+            if (disposed) throw new ObjectDisposedException("Scalar");
+            return kind;
+        }
+    }
+
+    internal double RealPart() => torch.is_integral(Type) ? (double)integer : real;
+    internal double ImaginaryPart() => Type == torch.complex128 ? imag : 0.0;
+    internal bool Truth() => torch.is_integral(Type) ? integer != 0L : (real != 0.0 || imag != 0.0);
+
+    internal double RealNumber()
+    {
+        if (ImaginaryPart() != 0.0) throw new InvalidCastException("Scalar has an imaginary component.");
+        return RealPart();
+    }
+
+    internal long Integer(long min, long max)
+    {
+        long result;
+        if (torch.is_integral(Type)) result = integer;
+        else
+        {
+            double x = RealNumber();
+            if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0))
+                throw new OverflowException("Scalar exceeds Int64.");
+            result = (long)x;
+        }
+        if (result < min || result > max) throw new OverflowException("Scalar exceeds the requested range.");
+        return result;
+    }
+
+    public static implicit operator Scalar(bool value) => new Scalar(value ? 1L : 0L,torch.ScalarType.Bool);
+    public static implicit operator Scalar(byte value) => new Scalar((long)value,torch.int64);
+    public static implicit operator Scalar(sbyte value) => new Scalar((long)value,torch.int64);
+    public static implicit operator Scalar(short value) => new Scalar((long)value,torch.int64);
+    public static implicit operator Scalar(int value) => new Scalar((long)value,torch.int64);
+    public static implicit operator Scalar(long value) => new Scalar((long)value,torch.int64);
+    public static implicit operator Scalar(Half value) => new Scalar((double)value,0.0,false);
+    public static implicit operator Scalar(BFloat16 value) => new Scalar((double)(float)value,0.0,false);
+    public static implicit operator Scalar(float value) => new Scalar((double)value,0.0,false);
+    public static implicit operator Scalar(double value) => new Scalar(value,0.0,false);
+    public static implicit operator Scalar((float, float) value) => new Scalar(value.Item1,value.Item2,true);
+
+    public void Dispose() { disposed = true; }
+}
+
+public static class ScalarExtensionMethods
+{
+    public static Scalar ToScalar(this bool value) => value;
+    public static Scalar ToScalar(this byte value) => value;
+    public static Scalar ToScalar(this sbyte value) => value;
+    public static Scalar ToScalar(this short value) => value;
+    public static Scalar ToScalar(this int value) => value;
+    public static Scalar ToScalar(this long value) => value;
+    public static Scalar ToScalar(this Half value) => value;
+    public static Scalar ToScalar(this BFloat16 value) => value;
+    public static Scalar ToScalar(this float value) => value;
+    public static Scalar ToScalar(this double value) => value;
+    public static Scalar ToScalar(this (float, float) value) => value;
+    public static Scalar ToBFloat16Scalar(this float value) => (BFloat16)value;
+    public static bool ToBoolean(this Scalar value) => value.Truth();
+    public static byte ToByte(this Scalar value) => (byte)value.Integer(byte.MinValue,byte.MaxValue);
+    public static sbyte ToSByte(this Scalar value) => (sbyte)value.Integer(sbyte.MinValue,sbyte.MaxValue);
+    public static short ToInt16(this Scalar value) => (short)value.Integer(short.MinValue,short.MaxValue);
+    public static int ToInt32(this Scalar value) => (int)value.Integer(int.MinValue,int.MaxValue);
+    public static long ToInt64(this Scalar value) => value.Integer(long.MinValue,long.MaxValue);
+    public static Half ToHalf(this Scalar value) => (Half)value.RealNumber();
+    public static BFloat16 ToBFloat16(this Scalar value) => (BFloat16)(float)value.RealNumber();
+    public static float ToSingle(this Scalar value) => (float)value.RealNumber();
+    public static double ToDouble(this Scalar value) => value.RealNumber();
+    public static (float Real, float Imaginary) ToComplexFloat32(this Scalar value) => ((float)value.RealPart(), (float)value.ImaginaryPart());
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Scalar ToScalar()
+        {
+            if (count != 1) throw new ArgumentException("A single element is required.");
+            EnsureHost(false);
+            if (is_integral()) return new Scalar(ReadInteger(origin),dtype == ScalarType.Bool ? ScalarType.Bool : int64);
+            if (is_floating_point()) return new Scalar(ReadDouble(origin),0.0,false);
+            throw new ArgumentException("Unsupported scalar storage.");
+        }
+
+        public Tensor fill_(Scalar value)
+        {
+            if (value is null) throw new ArgumentNullException("value");
+            if (dtype == ScalarType.Bool) return fill_(value.Truth());
+            if (torch.is_integral(value.Type)) return fill_(value.ToInt64());
+            if (quantizer != null) return fill_(value.ToSingle());
+            return fill_(value.ToDouble());
+        }
+    }
+}

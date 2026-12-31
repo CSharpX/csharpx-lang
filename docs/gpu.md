@@ -476,6 +476,22 @@ weights in 24 steps. It checks both parameters and the mean square error.
   Explicit factory flags still apply. A shared-storage view keeps its flag
   without adding an edge. Dispose guards in reverse order on their original
   thread. A guard is not a task context, so avoid spanning suspension points.
+- [Initializers](../libraries/TorchSharp/Init.csxx) cover the 18 names in
+  [TorchSharp nn.init](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Init.cs).
+  `nn.init.CalculateFanInAndFanOut(weight)` returns a named tuple. Kaiming,
+  Xavier, Glorot, constant, Dirac, identity, normal, uniform, sparse,
+  orthogonal and truncated normal fills run under `no_grad()`, preserve views
+  and update the storage version. Linear and convolution reset directly in
+  the parameter dtype. Truncation follows the two rejection paths in
+  [PyTorch 2.14](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/nn/init.py).
+  Orthogonal initialization uses host Householder QR. These initializers
+  can synchronize a device tensor. Run the `initializers` group of the
+  numerical oracle to check draws and both generator states.
+- [Scalar](../libraries/TorchSharp/Scalar.csxx) retains 64-bit integer payloads
+  for `Tensor.ToScalar()`, `fill_(Scalar)` and `nn.init.constant_`.
+  Implicit conversions accept real primitives, Half, BFloat16 and
+  `(float,float)`. A nonzero imaginary component cannot be filled into real
+  storage. Complex tensor storage is outside this implementation.
 - [Modules](../libraries/TorchSharp/Modules.csxx) include Linear, Sequential,
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters

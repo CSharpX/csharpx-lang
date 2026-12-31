@@ -902,3 +902,11 @@ fn distribution_sampling_and_state_replay() {
         "Distribution sampling and state replay passed\n"
     );
 }
+
+#[test]
+fn torchsharp_initializers_scalars_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchInit.csxx"), true),
+        "Initialization, scalar precision and gradients passed\n"
+    );
+}

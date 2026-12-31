@@ -1983,6 +1983,64 @@ def random_distributions(s):
     s.check("drawState","rdGen.get_state()",g.get_state())
 
 
+def initializers(s):
+    init = torch.nn.init
+    torch.manual_seed(119)
+    s.line("using var initDefault = manual_seed(119);")
+    for i, dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z = f"initLinear{i}"
+        m = torch.nn.Linear(9, 11, dtype=dtype)
+        s.line(f"var {z} = nn.Linear(9,11,{s.device}dtype:{dtype_name(dtype)});")
+        s.check(z+"W",z+".weight",m.weight)
+        s.check(z+"B",z+".bias",m.bias)
+        m.reset_parameters()
+        s.line(f"{z}.reset_parameters();")
+        s.check(z+"Reset",z+".weight",m.weight)
+    conv = torch.nn.Conv2d(4,6,(3,3),groups=2)
+    s.line(f"var initConv = nn.Conv2d(4,6,3,{s.device}groups:2);")
+    s.check("initConvWeight","initConv.weight",conv.weight)
+    s.check("initConvBias","initConv.bias",conv.bias)
+    for i,(op,shape,args,call) in enumerate((
+        ("ones_",(3,4),(),""),
+        ("zeros_",(3,4),(),""),
+        ("constant_",(3,4),(-1.75,),",-1.75"),
+        ("eye_",(7,3),(),""),
+        ("dirac_",(5,3,4),(),""),
+        ("dirac_",(8,3,3,4),(2,),",2"),
+        ("dirac_",(6,2,3,4,5),(3,),",3"),
+        ("uniform_",(3,8),(-1.5,2.0),",-1.5,2.0"),
+        ("normal_",(3,7),(0.25,0.75),",0.25,0.75"),
+        ("trunc_normal_",(12,7),(0.375,0.7,-1.0,1.5),",0.375,0.7,-1.0,1.5"),
+        ("sparse_",(9,5),(0.34,0.05),",0.34,0.05"),
+        ("kaiming_uniform_",(5,9,3),(0.25,"fan_out","leaky_relu"),",0.25,nn.init.FanInOut.FanOut"),
+        ("kaiming_normal_",(5,3,2,4),(0.0,"fan_in","relu"),",nonlinearity:nn.init.NonlinearityType.ReLU"),
+        ("xavier_uniform_",(7,9,3),(1.25,),",1.25"),
+        ("xavier_normal_",(9,7,2),(0.875,),",0.875"),
+        ("orthogonal_",(8,3),(1.25,),",1.25"),
+        ("orthogonal_",(4,7),(),""),
+        ("orthogonal_",(4,3,2),(),""),
+        ("orthogonal_",(1,6),(),""),
+    )):
+        z = f"init{i}"
+        kind = torch.float64 if i in (7,11,13,16,17) else torch.float32
+        t = torch.empty(shape,requires_grad=True,dtype=kind)
+        ref = getattr(init,op)(t,*args)
+        dest = f"empty(new long[] {{ {','.join(map(str,shape))} }}, {s.device}dtype:{dtype_name(kind)},requires_grad:true)"
+        s.check(z+op,f"nn.init.{op}({dest}{call})",ref)
+    g = torch.Generator().manual_seed(347)
+    s.line("using var initGen = new Generator(347);")
+    for i, op in enumerate(("uniform_", "normal_", "trunc_normal_")):
+        val = torch.empty(7,5,dtype=torch.float64).t()
+        ref = getattr(init,op)(val,generator=g)
+        s.check(f"initIndependent{i}",f"nn.init.{op}(empty(7,5,dtype:float64).t(),generator:initGen)",ref)
+    for i, (a,b) in enumerate(((1.1,1.5),(-3.25,-1.5),(-0.04,0.32))):
+        val = torch.empty(25,12)
+        y = init.trunc_normal_(val,a=a,b=b,generator=g)
+        s.check(f"initTail{i}",f"nn.init.trunc_normal_(empty(25,12),a:{a},b:{b},generator:initGen)",y)
+    s.check("initDefaultState","initDefault.get_state()",torch.get_rng_state())
+    s.check("initLocalState","initGen.get_state()",g.get_state())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2035,6 +2093,7 @@ GROUPS = (
     decoding_samples,
     shapes_and_grids,
     random_distributions,
+    initializers,
 )
 
 

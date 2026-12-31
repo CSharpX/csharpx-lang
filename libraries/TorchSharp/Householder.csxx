@@ -1,0 +1,80 @@
+using System;
+
+namespace TorchSharp;
+
+// Row-major packed QR. The diagonal and upper triangle hold R. Each
+// reflector has an implicit leading 1 and its tail is kept below R.
+internal sealed class Householder
+{
+    internal readonly double[] Values;
+    internal readonly int Rows;
+    internal readonly int Columns;
+    internal readonly double[] Tau;
+    internal int Rank => Tau.Length;
+
+    internal Householder(int rows, int columns)
+    {
+        Rows = rows;
+        Columns = columns;
+        Values = new double[checked(rows * columns)];
+        Tau = new double[Math.Min(rows,columns)];
+    }
+
+    internal void Factor()
+    {
+        for (int k = 0; k < Rank; k++)
+        {
+            int diag = k*Columns + k;
+            double x = Values[diag];
+            double scale = 0.0;
+            for (int i = k+1; i < Rows; i++)
+                scale = Math.Max(scale, Math.Abs(Values[i*Columns+k]));
+            if (scale == 0.0)
+            {
+                Tau[k] = 0.0;
+                continue;
+            }
+            // Scale first so the sum of squares is safe for subnormals and
+            // for columns with magnitudes close to the floating-point limit.
+            scale = Math.Max(scale,Math.Abs(x));
+            double sum = 0.0;
+            for (int i = k; i < Rows; i++)
+            {
+                double term = Values[i*Columns+k]/scale;
+                sum += term*term;
+            }
+            double beta = x < 0.0 ? Math.Sqrt(sum) : -Math.Sqrt(sum);
+            double difference = x/scale - beta;
+            Tau[k] = -difference / beta;
+            Values[diag] = scale*beta;
+            for (int i = k+1; i < Rows; i++)
+                Values[i*Columns+k] = (Values[i*Columns+k]/scale) / difference;
+            Apply(k,Values,Columns,k+1);
+        }
+    }
+
+    private void Apply(int k, double[] matrix, int width, int firstColumn)
+    {
+        double tau = Tau[k];
+        if (tau == 0.0) return;
+        for (int col = firstColumn; col < width; col++)
+        {
+            double dot = matrix[k*width+col];
+            for (int row = k+1; row < Rows; row++)
+                dot += Values[row*Columns+k]*matrix[row*width+col];
+            dot *= tau;
+            matrix[k*width+col] -= dot;
+            for (int row = k+1; row < Rows; row++)
+                matrix[row*width+col] -= Values[row*Columns+k]*dot;
+        }
+    }
+
+    internal double[] FormQ(int width, bool positiveDiagonal)
+    {
+        double[] result = new double[checked(Rows*width)];
+        for (int i = 0; i < width; i++)
+            result[i*width+i] = positiveDiagonal && i < Rank && Values[i*Columns+i] < 0.0 ? -1.0 : 1.0;
+        for (int k = Rank-1; k >= 0; k--) Apply(k,result,width,k);
+        return result;
+    }
+}

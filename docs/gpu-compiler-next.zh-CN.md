@@ -876,3 +876,20 @@ MT19937。对齐的是 [PyTorch CPU 分布实现](https://github.com/pytorch/pyt
 3. `tests/gpu/TorchDistributions.csxx` 检查别名、转置视图、失败后状态不变和零梯度。
    `tools/verify_torchsharp.py --group random_distributions` 再比对 4 种浮点 dtype，
    多项采样、跨阈值泊松采样和末尾所有状态字节。复现时指定编译器路径为首个参数。
+
+### 用 nn.init 复现重载和精度问题
+
+`tests/gpu/TorchInit.csxx` 可以作为编译器端到端回归。以下三处可直接下断点。
+
+1. `src/sema/conversions.rs` 为 `nn.init.constant_(x, 9007199254741009L)` 选中
+   `Scalar.op_Implicit(long)`，先按 Int64 算精确匹配，再考虑标准隐式转换和用户转换。
+   `Scalar` 是引用类型，`torch.Size` 是值类型，两者都要支持转换。字面量 `1` 调
+   `x.fill_(1)` 时优先已有的标准整数重载。不能因增加 `fill_(Scalar)` 改变这个调用。
+2. `CalculateFanInAndFanOut` 返回的元组必须在跨文件引用时保留 `fanIn` 和 `fanOut`，
+   并且在解构时只计算一次。形状 [8,3,3,4] 的结果是 (36,96)。对空权重不能解引用
+   第一个卷积核来求感受野。`nn.init.FanInOut.FanOut` 等嵌套枚举也要进入默认参数绑定。
+3. [Init.csxx](../libraries/TorchSharp/Init.csxx) 对截断正态在区间概率大于 0.3 时
+   生成整块正态提案，否则用一块均匀提案加一块接受阈值。整块重采样只覆盖上轮拒绝的
+   位置。不能将循环优化为仅生成剩余位置的随机数。正交初始化应先生成原形状的连续矩阵，
+   需要时再转置，对 QR 的 Q 按 R 的对角线符号逐列校正。`Linear(9,11,dtype:float64)`
+   连同偏置消耗 220 个 32 位随机字，先生成 Float32 再转型会少取 110 个。

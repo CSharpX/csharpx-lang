@@ -84,9 +84,8 @@ public abstract class Convolution : Module
     {
         long fan = weight.numel() / weight.size(0);
         double bound = 1.0 / Math.Sqrt(fan);
-        using var guard = torch.no_grad();
-        weight.InitializeUniform(-bound, bound);
-        if (bias is not null) bias.InitializeUniform(-bound, bound);
+        torch.nn.init.uniform_(weight,-bound,bound);
+        if (bias is not null) torch.nn.init.uniform_(bias,-bound,bound);
     }
 
     public void SetPadding(long[] padding)

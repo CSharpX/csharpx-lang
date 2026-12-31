@@ -191,3 +191,45 @@ if ((int)(Half)(CSharpX.BFloat16)(ushort)6 != 6) throw new Exception("Mixed cast
         );
     }
 }
+
+#[test]
+fn reduced_scalars_format_numerically_and_preserve_hash_equality() {
+    let root = tempfile::tempdir().unwrap();
+    let source = r#"using System;
+using CSharpX;
+var x = (BFloat16)1.5f;
+if (x.ToString("N2") != "1.50" || $"{x:F3}" != "1.500" || "x=" + x != "x=1.5")
+    throw new Exception("Expected decimal output");
+for (int i = 0; i < 65536; i++)
+{
+    var h = BitConverter.UInt16BitsToHalf((ushort)i);
+    var b = BitConverter.UInt16BitsToBFloat16((ushort)i);
+    int mag = i & 0x7fff;
+    if (h.GetHashCode() != (mag == 0 ? 0 : (mag > 0x7c00 ? 0x7c00 : i)) ||
+        b.GetHashCode() != (mag == 0 ? 0 : (mag > 0x7f80 ? 0x7f80 : i)))
+        throw new Exception("Invalid reduced hash");
+    if (!h.Equals(h) || !b.Equals(b)) throw new Exception("NaN equality");
+    if (mag < 0x7f80 && BitConverter.BFloat16ToUInt16Bits((BFloat16)float.Parse(b.ToString())) != i)
+        throw new Exception($"BF16 round trip failed for {i}");
+}
+Console.WriteLine(BitConverter.UInt16BitsToHalf(0x2400));
+Console.WriteLine(BitConverter.UInt16BitsToHalf(0xa400));
+Console.WriteLine(BitConverter.UInt16BitsToBFloat16(0x8000));"#;
+    let src = root.path().join("Display.csxx");
+    fs::write(&src, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .arg("run")
+        .arg(&src)
+        .arg("--release")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "0.01563\n-0.01563\n-0\n"
+    );
+}

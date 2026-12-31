@@ -82,7 +82,9 @@ impl Type {
             || matches!(self, Bool | Char | Type::Enum(_) | Type::Struct(_))
     }
     fn printable(&self) -> bool {
-        self.numeric() || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
+        self.numeric()
+            || self.reduced_float()
+            || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
     }
 }
 
@@ -2556,7 +2558,9 @@ impl<'a> Checker<'a> {
                 receiver.ty.span_view()
                     || receiver.ty.byte_memory()
                     || matches!(receiver.ty, Type::Struct(_))
-                    || (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+                    || (receiver.ty.numeric()
+                        || receiver.ty.reduced_float()
+                        || matches!(receiver.ty, Bool | Char))
                         && matches!(method, "ToString" | "GetHashCode" | "Equals")
                     || matches!(
                         receiver.ty,
@@ -2841,6 +2845,7 @@ impl<'a> Checker<'a> {
                             | "ToLowerInvariant"
                     ))
             }
+            Type::Half | Type::BFloat16 => matches!(member, "ToString" | "Equals" | "GetHashCode"),
             Float | Double => matches!(
                 member,
                 "Parse"

@@ -1,5 +1,6 @@
 {
   "match": {
+    "half_text": { "stdout": "1.5\n1.500\n1.5|1.5|  1.5\nmax=65500\nTrue\nTrue\nFalse\n2112848896\n2515471040323\n" },
     "systems_async_cancel": { "stdout": "returned\ncanceled\nclosed\nTrue\nfault\n" },
     "systems_immutable": { "stdout": "1\n6\n" },
     "systems_interface_constraint": { "stdout": "42\n" },

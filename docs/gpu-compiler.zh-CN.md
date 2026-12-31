@@ -236,6 +236,15 @@ Half 转整数沿用现有 checked 和 unchecked 溢出规则。`src/sema/number
 另验 256007 个 double 到 Half 再到 ushort 的输入。NaN 只核对类别，其余比对二进制位。
 对真机要同时检查编译选项中的 fast-math、次正规数冲零和 FMA 合并。
 
+普通托管宿主的 `Half` / `BFloat16` 支持 `ToString`、插值、`Equals` 和 `GetHashCode`。
+`src/llvm/library.rs::display_float` 必须先数值扩展再传格式标签，直接把 i16 交给整数
+格式化函数会打印原始编码。`runtime/csxx.c::roundtrips_reduced` 分别检查两个相邻中点，
+正规数是 2 的整数次幂时要注意下侧间距较小。`0.015625` 的最短文本为 `0.01563`。
+`src/llvm/collections.rs` 把两个零的哈希都规范成 0，所有 NaN 的哈希规范为指数掩码，
+保留无穷符号。`Equals` 对两个 NaN 为真，数值运算符 `==` 对 NaN 仍为假。验收用
+`python3 tools/verify_compat.py --compiler target/debug/csxx --prefix half_text`
+和 `cargo test --test reduced_float`。裸机直接输出沿用原来的单精度打印路径。
+
 实验分支已实现以下最小闭环，主编译器可以逐项移植。普通张量仍然存储 float32。
 
 | 层 | 实现位置 | 不能丢失的语义 |

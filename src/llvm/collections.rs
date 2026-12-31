@@ -293,8 +293,15 @@ impl Emitter {
             }
             Type::Enum(def) => self.hash_code(&def.underlying(), v, nested),
             Type::Half | Type::BFloat16 => {
-                let value = self.numeric_cast(t, &Type::Float, v.to_string(), false);
-                self.hash_code(&Type::Float, &value, nested)
+                // Half.GetHashCode folds signed zeros and NaN payloads, but
+                // keeps the sign of infinities and all finite nonzero bits.
+                let exp = if *t == Type::Half { 0x7c00 } else { 0x7f80 };
+                let mag = self.value(format_args!("and i16 {v}, 32767"));
+                let nan = self.value(format_args!("icmp ugt i16 {mag}, {exp}"));
+                let zero = self.value(format_args!("icmp eq i16 {mag}, 0"));
+                let bits = self.value(format_args!("select i1 {nan}, i16 {exp}, i16 {v}"));
+                let result = self.value(format_args!("select i1 {zero}, i16 0, i16 {bits}"));
+                self.value(format_args!("zext i16 {result} to i32"))
             }
             Type::Float | Type::Double => {
                 let bits = self.floating_bits(t, v);

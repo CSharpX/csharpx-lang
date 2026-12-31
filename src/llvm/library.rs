@@ -714,6 +714,23 @@ impl Emitter {
         ))
     }
 
+    // Match the runtime's round-trip precision tags. Widen the numeric
+    // value, not the unsigned storage representation used for the ABI.
+    fn display_float(&mut self, t: &Type, v: String) -> (String, i32) {
+        let kind = match t {
+            Type::Double => return (v, 0),
+            Type::Float => 1,
+            Type::Half => 2,
+            Type::BFloat16 => 3,
+            _ => unreachable!("non-floating display"),
+        };
+        let f32 = self.numeric_cast(t, &Type::Float, v, false);
+        (
+            self.value(format_args!("fpext float {f32} to double")),
+            kind,
+        )
+    }
+
     pub(super) fn stringify(&mut self, t: &Type, v: String) -> String {
         match t {
             Type::Enum(def) => self.enum_text(def, &v),
@@ -733,8 +750,6 @@ impl Emitter {
             | Type::Byte
             | Type::Short
             | Type::UShort
-            | Type::Half
-            | Type::BFloat16
             | Type::Int
             | Type::Long
             | Type::UInt => {
@@ -750,16 +765,10 @@ impl Emitter {
                 self.checked_pointer(&s);
                 s
             }
-            Type::Double | Type::Float => {
-                let single = t == &Type::Float;
-                let value = if single {
-                    self.value(format_args!("fpext float {v} to double"))
-                } else {
-                    v
-                };
+            Type::Double | Type::Float | Type::Half | Type::BFloat16 => {
+                let (value, kind) = self.display_float(t, v);
                 self.value(format_args!(
-                    "call ptr @csxx_from_double(double {value}, i32 {})",
-                    i32::from(single)
+                    "call ptr @csxx_from_double(double {value}, i32 {kind})"
                 ))
             }
             _ => unreachable!("non-printable type"),
@@ -1020,11 +1029,10 @@ impl Emitter {
                         "call ptr @csxx_decimal_format(i64 {lo}, i64 {hi}, ptr {})",
                         values[1]
                     ))
-                } else if t.floating() {
-                    let n = self.numeric_cast(t, &Type::Double, values[0].clone(), false);
+                } else if t.floating() || t.reduced_float() {
+                    let (n, kind) = self.display_float(t, values[0].clone());
                     self.value(format_args!(
-                        "call ptr @csxx_format_double(double {n}, i32 {}, ptr {})",
-                        i32::from(t == &Type::Float),
+                        "call ptr @csxx_format_double(double {n}, i32 {kind}, ptr {})",
                         values[1]
                     ))
                 } else {
@@ -1434,16 +1442,11 @@ impl Emitter {
                                 "call void @csxx_print_i64(i64 {wide}, i32 {nl}, i32 {err})"
                             ));
                         }
-                        Type::Float | Type::Double => {
-                            let single = arg.ty == Type::Float;
-                            let wide = if single {
-                                self.value(format_args!("fpext float {v} to double"))
-                            } else {
-                                v
-                            };
+                        Type::Float | Type::Double | Type::Half | Type::BFloat16 => {
+                            let (wide, kind) = self.display_float(&arg.ty, v);
                             self.line(format_args!(
                                 "call void @csxx_print_f64(double {wide}, i32 {}, i32 {nl}, i32 {err})",
-                                i32::from(single)
+                                i32::from(kind != 0)
                             ));
                         }
                         Type::Decimal => {

@@ -1,0 +1,25 @@
+using System;
+var x = (Half)1.5f;
+Console.WriteLine(x);
+Console.WriteLine(x.ToString("F3"));
+Console.WriteLine($"{x:F1}|{x:G}|{x,5}");
+Console.WriteLine("max=" + BitConverter.UInt16BitsToHalf(0x7bff));
+var neg = BitConverter.UInt16BitsToHalf(0x8000);
+Console.WriteLine(neg.Equals((Half)0));
+var nan = BitConverter.UInt16BitsToHalf(0x7fff);
+var nan2 = BitConverter.UInt16BitsToHalf(0xfe01);
+Console.WriteLine(nan.Equals(nan2));
+Console.WriteLine(nan == nan2);
+long hashTotal = 0;
+long textTotal = 0;
+for (int i = 0; i < 65536; i++)
+{
+    Half h = BitConverter.UInt16BitsToHalf((ushort)i);
+    hashTotal += h.GetHashCode();
+    if ((i & 0x7fff) >= 0x7c00) continue;
+    var s = h.ToString();
+    for (int j = 0; j < s.Length; j++)
+        textTotal += (long)(j + 1) * (i + 1) * (int)s[j];
+}
+Console.WriteLine(hashTotal);
+Console.WriteLine(textTotal);

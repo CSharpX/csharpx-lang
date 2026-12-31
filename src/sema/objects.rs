@@ -896,9 +896,10 @@ impl Checker<'_> {
                 ),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        let number = receiver.ty.numeric() || receiver.ty.reduced_float();
+        if (number || matches!(receiver.ty, Bool | Char))
             && name == "ToString"
-            && (args.is_empty() || (receiver.ty.numeric() && args.len() == 1))
+            && (args.is_empty() || (number && args.len() == 1))
         {
             let mut values = vec![receiver];
             if let [format] = args {
@@ -916,7 +917,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::ScalarText, values),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
+        if (number || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "GetHashCode"
             && args.is_empty()
         {
@@ -925,7 +926,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
+        if (number || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "Equals"
             && let [other] = args
         {

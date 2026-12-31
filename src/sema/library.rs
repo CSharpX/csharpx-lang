@@ -631,6 +631,7 @@ impl Checker<'_> {
                 matches!(&format.kind, ast::ExprKind::String(s) if s.starts_with(['G', 'g']));
             ensure!(
                 receiver.ty.integral()
+                    || (receiver.ty.reduced_float() && (fixed_or_grouped || general))
                     || (fixed_or_grouped && (receiver.ty.floating() || receiver.ty == Decimal))
                     || (general && receiver.ty == Decimal),
                 "{loc}: error CSXX2007: interpolation format requires {}, found '{}'",

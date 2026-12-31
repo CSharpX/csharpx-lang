@@ -2101,22 +2101,60 @@ invalid:
     return NULL;
 }
 
+// The reduced value was already widened exactly by the caller. A decimal
+// rounds back into its interval between the two neighboring midpoints.
+// Powers of two have half the spacing on the low side, except at emin.
+static int roundtrips_reduced(double value, double candidate, int kind) {
+    if (value == candidate) return 1;
+    if (value == 0.0) return 0;
+    const int fraction = kind == 2 ? 10 : 7;
+    const int emin = kind == 2 ? -14 : -126;
+    int exponent;
+    const double magnitude = fabs(value);
+    const double mantissa = frexp(magnitude, &exponent);
+    --exponent;
+    const double ulp = ldexp(1.0, (exponent < emin ? emin : exponent) - fraction);
+    const double delta = fabs(candidate) - magnitude;
+    const double limit = mantissa == 0.5 && exponent > emin && delta < 0 ? ulp*0.25 : ulp*0.5;
+    return fabs(delta) < limit || (fabs(delta) == limit && !((uint32_t)(magnitude/ulp) & 1u));
+}
+
 // C programs start in the "C" locale. Find a precision that round-trips the
 // original type, keeping fixed-point notation for small integral powers of ten.
-void *csxx_from_double(double value, int32_t single) {
-    if (single) value = (float)value;
+// kind 0 = double, 1 = float, 2 = Half, 3 = BFloat16.
+void *csxx_from_double(double value, int32_t kind) {
+    if (kind == 1) value = (float)value;
     if (isnan(value)) return csxx_string("NaN", 3);
     if (isinf(value))
         return value < 0 ? csxx_string("-Infinity", 9) : csxx_string("Infinity", 8);
     char number[64];
-    int max_digits = single ? 9 : 17;
+    int max_digits = kind == 3 ? 4 : kind == 2 ? 5 : kind == 1 ? 9 : 17;
     for (int digits = 1; digits <= max_digits; ++digits) {
         int length = snprintf(number, sizeof number, "%.*G", digits, value);
         if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
-        double parsed = single ? (double)strtof(number, NULL) : strtod(number, NULL);
-        if (parsed != value) continue;
+        double parsed = kind == 1 ? (double)strtof(number, NULL) : strtod(number, NULL);
+        if (kind < 2 && parsed != value) continue;
+        if (kind >= 2 && !roundtrips_reduced(value, parsed, kind)) {
+            // At an exact power of two the lower interval can be too
+            // small for the nearest decimal, but the next higher decimal
+            // still fits the upper interval (e.g. 0.015625 -> 0.01563).
+            int exponent;
+            if (fabs(parsed) >= fabs(value) || frexp(value, &exponent) != copysign(0.5, value))
+                continue;
+            char step[32];
+            snprintf(step, sizeof step, "1e%d", (int)floor(log10(fabs(value))) - digits + 1);
+            double higher = parsed + copysign(strtod(step, NULL), value);
+            length = snprintf(number, sizeof number, "%.*G", digits, higher);
+            if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
+            parsed = strtod(number, NULL);
+            if (!roundtrips_reduced(value, parsed, kind)) continue;
+        }
         char *exp = strchr(number, 'E');
-        if (exp && exp[1] == '+' && atoi(exp + 2) < max_digits) continue;
+        if (exp && exp[1] == '+' && atoi(exp + 2) < max_digits) {
+            if (kind < 2) continue;
+            length = snprintf(number, sizeof number, "%.0f", parsed);
+            if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
+        }
         return csxx_string(number, length);
     }
     FAIL("cannot round-trip number");

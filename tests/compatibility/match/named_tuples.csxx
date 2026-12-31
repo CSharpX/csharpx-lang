@@ -20,7 +20,7 @@ int b = 2;
 (a, b) = (b, a);
 Console.WriteLine(a * 10 + b);
 var item = Top.Wrap(new Tensor(23));
-Console.WriteLine(item.value.Data + item.index);
+Console.WriteLine(item.value.Read() + item.index);
 Console.WriteLine(Top.First(item).Data);
 var list = new (int value, int index)[] { (7, 1), (9, 2) };
 foreach (var (value, index) in list) Console.WriteLine(value * index);
@@ -34,6 +34,7 @@ Console.WriteLine(left.Data - right.Data);
 class Tensor
 {
     public int Data;
+    public int Read() => Data;
     public Tensor(int data) { Data = data; }
 }
 static class Top

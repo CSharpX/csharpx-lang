@@ -1142,11 +1142,20 @@ impl Context<'_> {
             let mut segments = path.split('.');
             let first = segments.next().unwrap();
             if let Some((mut value, mut ty)) = self.variable(first, &at) {
+                // Dotted invocation receivers can be flattened into the call
+                // name by the parser, bypassing the E::Member branch.
+                let mut projected = false;
                 for field in segments {
+                    let alias = ty.as_ref().and_then(|t| match plain(t) {
+                        Type::Generic(name, _) => crate::tuples::field(name, field),
+                        _ => None,
+                    });
+                    projected |= alias.is_some();
+                    let field = alias.as_deref().unwrap_or(field);
                     value = member(value, field);
                     ty = ty.as_ref().and_then(|t| self.catalog.field(t, field));
                 }
-                if self.vars.get(first).is_some_and(|b| b.cell)
+                if projected || self.vars.get(first).is_some_and(|b| b.cell)
                     || self.in_lambda
                     || ty
                         .as_ref()

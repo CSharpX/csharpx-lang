@@ -6,6 +6,7 @@ mod codegen;
 mod matrix;
 mod mlir;
 mod norm;
+mod rotary;
 mod rows;
 pub(super) use mlir::mlir;
 
@@ -65,6 +66,7 @@ pub(super) enum Plan {
     Rows(rows::RowPlan),
     Matrix(matrix::MatrixPlan),
     Norm(norm::NormPlan),
+    Rotary(rotary::RotaryPlan),
     Attention(attention::AttentionPlan),
 }
 
@@ -92,6 +94,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
+        Plan::Rotary(rotary) => rotary.emit(out, backend),
         Plan::Matrix(product) => product.emit(out, backend),
         Plan::Attention(plan) => plan.emit(out, backend),
     }
@@ -192,6 +195,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid normalization tile"))?
             {
                 tiles.insert(id, Plan::Norm(norm));
+                continue;
+            }
+            if let Some(rotary) = rotary::RotaryPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid rotary tile"))?
+            {
+                tiles.insert(id, Plan::Rotary(rotary));
                 continue;
             }
             if let Some(row) = rows::RowPlan::recognize(f, &program.functions)

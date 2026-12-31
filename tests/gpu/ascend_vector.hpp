@@ -54,6 +54,9 @@ struct TPipe {
 struct DataCopyExtParams { uint32_t count, bytes, src, dst, reserved; };
 template<class T> struct DataCopyPadExtParams { bool pad; int left, right; T value; };
 
+inline void Sub(View<float> dst, View<float> a, View<float> b, int count) {
+    for (int j = 0; j < count; ++j) dst.SetValue(j, a.GetValue(j) - b.GetValue(j));
+}
 inline void DataCopyPad(View<int64_t> dst, View<int64_t> src, DataCopyExtParams p) {
     assert(p.count == 1 && !p.src && !p.dst && !p.reserved && p.bytes == 8);
     dst.SetValue(0, src.GetValue(0));

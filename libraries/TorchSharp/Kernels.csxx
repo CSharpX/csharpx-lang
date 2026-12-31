@@ -215,6 +215,9 @@ static unsafe class Kernels
             vOffset, vBatch, vHead, vRow, vCapacity);
     }
 
+    public static void Rotary(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width)
+        => TileRotary(x, cos, sin, y, rows, sequence, width);
+
     public static void RowArgMax(float* x, long* y, int rows, int columns)
         => TileRowArgMax(x, y, rows, columns);
 

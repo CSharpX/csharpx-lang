@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices
+from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary
 
 SIMT = """
 #include <cassert>
@@ -140,12 +140,41 @@ def norm_model(text, vector, name, buffers):
     return body + "\n" + wrapper
 
 
+def rotary_model(text, vector):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_Rotary(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    wrapper = 'extern "C" void Rotary(float* x, float* cs, float* sn, float* y, int rows, int seq, int width) {'
+    if vector:
+        wrapper += """
+    AscendC::read_bytes = 0;
+    AscendC::blocks = rows < 8 ? rows : 8;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_Rotary(x, cs, sn, y, rows, seq, width);
+    assert(AscendC::read_bytes == int64_t(rows) * width * 8);
+}"""
+    else:
+        body = body.replace("float* x, float* cs, float* sn,", "CheckedRow x, CheckedRow cs, CheckedRow sn,")
+        wrapper += """
+    std::atomic<int64_t> loads{0};
+    CheckedRow data{x, int64_t(rows) * width, &loads};
+    CheckedRow cosine{cs, seq * width / 2, &loads};
+    CheckedRow sine{sn, seq * width / 2, &loads};
+    int status = gpu_launch(dim3(2), dim3(256), false, [=] {
+        gpu_Rotary(data, cosine, sine, y, rows, seq, width);
+    });
+    assert(status == 0 && loads.load() == int64_t(rows) * width * 2);
+}"""
+    return body + "\n" + wrapper
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
-    parts = [VECTOR if vector else SIMT]
+    parts = [VECTOR if vector else SIMT, rotary_model(text, vector)]
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
     parts.append(attention_model(text, vector))
@@ -232,6 +261,7 @@ def main():
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             verify_attention(library.Attention, mlir=False)
             verify_attention(library.AttentionStrided, mlir=False, strided=True)
+            verify_rotary(library, mlir=False)
             verify_rows(library, mlir=False)
             verify_indices(library, mlir=False)
             verify_norms(library, mlir=False)

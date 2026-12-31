@@ -638,3 +638,11 @@ fn first_extreme_index_and_nan_order() {
         "Greedy selection passed\n"
     );
 }
+
+#[test]
+fn rotary_tables_and_cache_append_on_one_stream() {
+    assert_eq!(
+        run(include_str!("gpu/TorchKV.csxx"), true),
+        "Rotary and KV cache passed\n"
+    );
+}

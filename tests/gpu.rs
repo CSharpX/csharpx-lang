@@ -343,6 +343,11 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
         let arg = tiles.iter().find(|t| t["name"] == "RowArgMax").unwrap();
+        let rotary = tiles.iter().find(|t| t["name"] == "Rotary").unwrap();
+        assert_eq!(rotary["layout"], "split_half");
+        assert_eq!(rotary["scratch_bytes"], 28672);
+        assert_eq!(rotary["pairs_per_tile"], 1024);
+        assert!(ir.contains("rotary dimensions overflow") && ir.contains("partial sequence"));
         assert_eq!(arg["index_dtype"], "i64");
         assert_eq!(arg["operation"], "arg_max");
         assert_eq!(arg["scratch_bytes"], 4128);
@@ -382,6 +387,12 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* c, float* s, float* y, int r, int n, int d) { TileRotary(x, c, s, y, n, r, d); } }").unwrap();
+    let result = gpu("emit", &input, "ascend").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("invalid rotary tile")
+    );
     fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* w, float* y, int r, int n, float eps) { TileRmsNorm(x,x,y,r,n,eps); } }").unwrap();
     let result = gpu("emit", &input, "ascend-a2").output().unwrap();
     assert!(
@@ -1215,6 +1226,11 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Greedy selection passed\n"
+    );
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchKV.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Rotary and KV cache passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

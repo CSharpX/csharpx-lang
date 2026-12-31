@@ -52,6 +52,39 @@ def verify(kernel):
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
 
 
+def verify_rotary(library, mlir=True):
+    f32 = ctypes.c_float
+    fp = ctypes.POINTER(f32)
+    i64 = ctypes.c_int64
+    kernel = library.Rotary
+    kernel.argtypes = ([fp, fp, i64, i64, i64]*4 if mlir else [fp]*4) + [ctypes.c_int32]*3
+    kernel.restype = None
+    cases = ((1,1,2), (2,3,14), (12,1,128), (12,5,128), (2,1,2048), (3,7,2050), (1,2,4110))
+    for heads, seq, width in cases:
+        rows = heads * seq
+        n, span = rows * width, width//2
+        size = seq * span
+        values = [(i % 43 - 21) * .125 for i in range(n)]
+        cs = (f32*size)(*(math.cos(i*.25) for i in range(size)))
+        sn = (f32*size)(*(math.sin(i*.25) for i in range(size)))
+        for inplace in (False, True):
+            x = (f32*(n+2))(*values, -707, -707)
+            output = x if inplace else (f32*(n+2))(*([-707]*(n+2)))
+            args = [x, cs, sn, output]
+            if mlir:
+                args = [p for buf, count in zip(args, (n,size,size,n)) for p in (buf,buf,0,count,1)]
+            kernel(*args, rows, seq, width)
+            for i in range(n):
+                row, j = divmod(i, width)
+                at = (row%seq)*span + j%span
+                partner = values[i+span if j < span else i-span]
+                expected = values[i]*cs[at] + (-partner if j < span else partner)*sn[at]
+                if not math.isclose(output[i], expected, rel_tol=1e-6, abs_tol=5e-7):
+                    raise SystemExit(f"Rotary {(rows,seq,width)} index {i}: got {output[i]}, expected {expected}")
+            assert output[n] == output[n+1] == -707
+    print(f"Rotary passed {len(cases)} shapes, shared tables, in-place and guards.", flush=True)
+
+
 def verify_indices(library, mlir=True):
     f32 = ctypes.c_float
     index = ctypes.c_int64
@@ -359,6 +392,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_rotary(library)
         verify_rows(library)
         verify_indices(library)
         verify_norms(library)

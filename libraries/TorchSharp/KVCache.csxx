@@ -1,0 +1,132 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        // An inference cache grows along the penultimate axis only. All
+        // leading axes are preserved, so SDPA can borrow the strided prefix.
+        public sealed class KVCache
+        {
+            private Tensor keyStorage;
+            private Tensor valueStorage;
+            public long capacity { get; }
+            public long length { get; private set; }
+            public Tensor keys => Prefix(keyStorage);
+            public Tensor values => Prefix(valueStorage);
+
+            public KVCache(long capacity)
+            {
+                if (capacity < 1 || capacity > int.MaxValue) throw new ArgumentOutOfRangeException("capacity");
+                this.capacity = capacity;
+            }
+
+            private Tensor Prefix(Tensor storage)
+            {
+                if (storage is null) throw new InvalidOperationException("The cache has not been initialized.");
+                return storage.narrow(-2,0,length);
+            }
+
+            public void append(Tensor key, Tensor value)
+            {
+                int rank = (int)key.dim();
+                if (rank < 3 || rank != value.dim() || !key.is_floating_point() ||
+                    key.dtype != value.dtype || key.numel() == 0 || value.numel() == 0)
+                    throw new ArgumentException("Use matching floating [..., heads, tokens, width] tensors.");
+                for (int d = 0; d < rank - 1; d++)
+                    if (key.size(d) != value.size(d)) throw new ArgumentException("Key/value batch, heads and length must agree.");
+                if (GradMode.Enabled && (key.requires_grad || value.requires_grad))
+                    throw new InvalidOperationException("Append inference results inside no_grad().");
+                long tokens = key.size(-2);
+                if (tokens > capacity - length) throw new ArgumentOutOfRangeException("capacity");
+                int placement = Tensor.ResolvePlacement(key, value);
+                if (keyStorage is null)
+                {
+                    var k = Tensor.CacheStorage(key, capacity, placement);
+                    var v = Tensor.CacheStorage(value, capacity, placement);
+                    keyStorage = k;
+                    valueStorage = v;
+                }
+                // Reject all source/storage aliases, also crossed K/V aliases.
+                keyStorage.CheckCacheInput(key, valueStorage);
+                valueStorage.CheckCacheInput(value, keyStorage);
+                keyStorage.AppendCache(key, length);
+                valueStorage.AppendCache(value, length);
+                // An error while queueing a copy leaves the old prefix valid.
+                length += tokens;
+            }
+
+            // Prior prefix views alias the reused memory. Clone them if a
+            // request needs a snapshot that outlives the next append.
+            public void clear() { length = 0; }
+
+            public KVCache MoveToOuterDisposeScope()
+            {
+                if (keyStorage is not null)
+                {
+                    keyStorage.MoveToOuterDisposeScope();
+                    valueStorage.MoveToOuterDisposeScope();
+                }
+                return this;
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal static Tensor CacheStorage(Tensor source, long capacity, int placement)
+        {
+            long[] shape = source.shape;
+            shape[shape.Length-2] = capacity;
+            Tensor storage = new Tensor(shape,source.dtype);
+            storage.version.Placement = placement;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && DisposeScope.Active)
+            {
+                nint address = DisposeScope.Output((ulong)storage.nbytes, out long owner);
+                Cuda.Check(Cuda.cudaMemsetAsync(address, 0, (ulong)storage.nbytes, DisposeScope.BeginDispatch()));
+                storage.AttachDevice(address,owner);
+            }
+#endif
+            return storage;
+        }
+
+        internal void CheckCacheInput(Tensor source, Tensor other)
+        {
+            ResolvePlacement(this,source);
+            if (version == source.version || other.version == source.version ||
+                dtype != source.dtype || dim() != source.dim())
+                throw new ArgumentException("Invalid cache alias, dtype or rank.");
+            for (int i = 0; i < dimensions.Length; i++)
+                if (i != dimensions.Length - 2 && dimensions[i] != source.dimensions[i])
+                    throw new ArgumentException("Cache shape changed.");
+#if CSXX_GPU_HOST
+            if (is_device_resident) CheckDeviceOwner();
+            if (source.is_device_resident) source.CheckDeviceOwner();
+#endif
+        }
+
+        internal void AppendCache(Tensor source, long start)
+        {
+#if CSXX_GPU_HOST
+            if (is_device_resident)
+            {
+                long rowBytes = size(-1) * ElementSize;
+                ulong copied = (ulong)(source.size(-2) * rowBytes);
+                ulong pitch = (ulong)(size(-2) * rowBytes);
+                ulong heads = (ulong)nbytes / pitch;
+                nint data = DisposeScope.Input(source, 0);
+                nint dest = new IntPtr(version.Device.ToInt64() + start * rowBytes);
+                version.Value++;
+                version.Pending = true;
+                Cuda.Check(Cuda.cudaMemcpy2DAsync(dest, pitch, data, copied, copied, heads,
+                                                 Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+                return;
+            }
+#endif
+            narrow(-2,start,source.size(-2)).copy_(source);
+        }
+    }
+}

@@ -749,6 +749,52 @@ def arg_reductions(s):
     s.check("index_exact", "argbig.argmax()", z.argmax())
 
 
+def rotary(s):
+    def reference(t, c, sn):
+        a, b = t.chunk(2, -1)
+        return torch.cat((a*c - b*sn, a*sn + b*c), -1)
+
+    q = s.tensor("rotQ", torch.linspace(-2, 2, 2*3*5*14).view(2,3,5,14))
+    c = s.tensor("rotC", torch.randn(13,7))
+    sn = s.tensor("rotS", torch.randn(13,7))
+    y = reference(q,c[7:12],sn[7:12])
+    (y * y).mean().backward()
+    s.line("var rotY = nn.functional.rotary_embedding(rotQ,rotC,rotS,offset:7);")
+    s.line("rotY.square().mean().backward();")
+    s.check("rotary_train", "rotY", y)
+    for name, grad in [("rotQ", q.grad), ("rotC", c.grad), ("rotS", sn.grad)]:
+        s.check(name + "_grad", name + ".grad", grad)
+    s.line("nn.functional.rotary_tables(23, 14, out Tensor rotCos, out Tensor rotSin, theta:5000);")
+    angles = torch.arange(23).double()[:,None] * (5000. ** (-torch.arange(7).double() / 7.))
+    for i, dt in enumerate((torch.float32, torch.float16, torch.bfloat16)):
+        x = s.tensor(f"rotX{i}", torch.rand(2, 5, 14)-.5, False, dt)
+        r = reference(x.float(),angles[18:].cos().float(),angles[18:].sin().float()).to(dt)
+        s.check(f"rotary_eval{i}", f"nn.functional.rotary_embedding(rotX{i},rotCos,rotSin,18)", r)
+    s.check("rot_zero", "nn.functional.rotary_embedding(rotX0.narrow(1,0,0),rotCos,rotSin,23)",
+            torch.empty(2,0,14))
+
+
+def cache_attention(s):
+    s.line("var kvStore = new nn.KVCache(11);")
+    keys, vals = [], []
+    for i, n in enumerate((3, 1, 2, 5)):
+        k = s.tensor(f"kvK{i}", torch.randn(2, 2, n, 8), False)
+        v = s.tensor(f"kvV{i}", torch.randn(2, 2, n, 5), False)
+        q = s.tensor(f"kvQ{i}", torch.randn(2, 8, 1, 8), False)
+        keys.append(k)
+        vals.append(v)
+        full_k = torch.cat(keys, -2)
+        full_v = torch.cat(vals, -2)
+        s.line(f"kvStore.append(kvK{i},kvV{i});")
+        out = F.scaled_dot_product_attention(q, full_k, full_v, enable_gqa=True)
+        s.check(f"cached_{i}", f"nn.functional.scaled_dot_product_attention(kvQ{i},kvStore.keys,kvStore.values,enable_gqa:true)", out)
+    s.check("full_key_cache", "kvStore.keys", full_k)
+    s.check("full_value_cache", "kvStore.values", full_v)
+    s.line("kvStore.clear(); kvStore.append(kvK1,kvV1);")
+    s.check("reused_key_cache", "kvStore.keys", keys[1])
+    s.check("reused_value_cache", "kvStore.values", vals[1])
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -771,6 +817,8 @@ GROUPS = (
     embeddings,
     gated_activations,
     arg_reductions,
+    rotary,
+    cache_attention,
 )
 
 

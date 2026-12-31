@@ -317,6 +317,37 @@ or `--backend ascend-a2` to qualify one device against the same cases.
 
 ## Attention and feature normalization
 
+Two CSharpX extensions support token-by-token inference from the
+[tile-rs design](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+The [cache regression](../tests/gpu/TorchKV.csxx) covers the complete sequence.
+
+```csharp
+using var scope = NewDisposeScope();
+using var guard = no_grad();
+nn.functional.rotary_tables(2048, 128, out Tensor cos, out Tensor sin, device: CUDA);
+var cache = new nn.KVCache(2048);
+// q, k and v have shape [batch, heads, 1, 128] at each step.
+var query = nn.functional.rotary_embedding(q, cos, sin, cache.length);
+cache.append(nn.functional.rotary_embedding(k, cos, sin, cache.length), v);
+var context = nn.functional.scaled_dot_product_attention(query, cache.keys, cache.values, enable_gqa: true);
+```
+
+`TileRotary(x,cos,sin,y,rows,sequence,width)` rotates split-half pairs in
+FP32, with a shared `[sequence,width/2]` table for all heads. Pass the table
+window starting at the desired position. Each kernel owns both channels
+of a pair. Exact in-place use is allowed, partial overlap is rejected.
+The library uses a separate output, converts FP16 and BF16 for computation,
+and switches to a differentiable graph when any operand requires gradients.
+
+`KVCache` allocates on the first append. It preserves all leading axes and
+allows a separate value width. Each append issues two pitched D2D copies if
+the cache is resident. The storage belongs to the first append's scope.
+Use `MoveToOuterDisposeScope()` before exiting a nested creation scope.
+`clear()` resets length and retains storage. Exposed prefixes are views.
+Use `clone()` for an independent snapshot. The cache is inference-only.
+With multiple new queries and a prior prefix, provide a mask with the
+correct position offset. The standard causal flag starts at position zero.
+
 [TorchAttention](../examples/TorchAttention/Program.csxx) projects Q, K and V
 in one linear operation and splits the result into two heads using views.
 It checks the first causal row and backpropagates through a residual connection.

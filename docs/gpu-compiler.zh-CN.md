@@ -1078,3 +1078,31 @@ class Derived : Base {
 `tools/verify_gpu_rows.py`、`tools/verify_gpu_mlir.py` 测 17 个宽度，包括 31/32/33、
 1023/1024/1025、151936，覆盖重复最大值、全无穷、NaN、正负零、尾部哨兵。
 `tests/gpu/TorchExtrema.csxx` 检查返回 token 前无下载、读取一个 token 只下载 8 字节。
+
+## P0 旋转位置编码和 KV 缓存
+
+`src/gpu/tile/rotary.rs` 是一条保留通道配对关系的 Tile 指令，输入形状按
+`[rows / seq, seq, width]` 展平。把宽度的一半记为 `h`。对逻辑 pair 编号 `i`，
+左列地址为 `i + (i / h) * h`，右列再加 `h`，查表地址为 `i % (seq * h)`。
+后者复用 batch 和 head 的余弦正弦表。绝对位置偏移在调用端对表做 narrow，
+不要下沉为每线程计算三角函数。`src/gpu/tile/rotary.mlir` 是可执行的参照循环。
+入口先验证非空时 `rows % seq == 0`、宽度为正偶数和乘积上界。
+
+- SIMT 每个 lane 先取 a、b、c、s，写 `a*c - b*s` 与 `a*s + b*c`。
+  编译器只有在地址完全一致或不重叠时才可采用这种并行顺序。主机启动器比较字节
+  区间并检测指针回绕。向量 AIV 用 7 个 1024 元素槽，共 28672 字节，分块读取两半
+  和两张表，复用两个乘积槽和一个结果槽。尾块只传输 valid 个元素。
+- `libraries/TorchSharp/KVCache.csxx` 用 `pitch = capacity * D * sizeof(T)`，
+  从 `base + oldLength * D * sizeof(T)` 开始，每个 head 追加 `newLength * D * sizeof(T)`
+  个字节。value 可能有独立的 Dv。复制前同时验证两个源和两个目标，拒绝交叉别名。
+  复用原始 `StorageVersion`，更新版本并置 Pending，两个提交都成功才发布新长度。
+  `DeviceViews.csxx::BorrowAttention` 用原有 pitch 访问前缀，禁止把 head 间距缩到
+  当前长度。`tests/gpu/TorchKV.csxx` 验证追加后的 attention 无主机回读、无 gather、
+  无显式 stream 等待，`tools/verify_torchsharp.py --group cache_attention` 对照多批次的
+  3、1、2、5 token 追加与缓存复用。
+- 下一项编译器优化可把 K 的旋转输出直接写入缓存。给计划增加 `dstOrigin`、
+  `dstHeadStride` 与 `dstElements`，在主机端用 checked 64 位计算
+  `dstOrigin + (heads - 1) * dstHeadStride + seq * width <= dstElements`。
+  要求 `dstHeadStride >= seq * width`，非连续目的地址禁止与输入重叠。这样可以减少
+  一个 K 临时分配和一次二维拷贝。配套测例要包含两个 batch、头间空洞、最后一个
+  合法 token 和越过容量一位的拒绝路径。

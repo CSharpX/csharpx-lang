@@ -959,3 +959,18 @@ CSharpX 层的验收条件是上传两次（输入、权重各一次），共四
   `dbias=sum_rows(dy)`，和前一个 kernel 使用同一个 stream。对同一源既作为 x
   又作为 residual 的情况，DAG 必须累加两条输入边。先检查含重复引用的小形状
   中心差分，再测 1×1536 和 128×4096 的流量、寄存器及闭包内存峰值。
+
+### Embedding 需要保留的语义
+
+`EmbeddingLookup` 一次读取整行。`input=[3,1,1,0,1,3]`、`padding_idx=-1`、
+`weight.shape=[4,D]` 和 `scale_grad_by_freq=true` 的梯度除数依次为
+`[0,3,3,1,3,0]`。0 表示跳过写回。冻结表不建立节点。预训练表的 padding 行允许
+非零值，不能在前向直接把结果强制清零。`max_norm` 先校验所有下标，再对每个
+被引用的行原地重标定一次。不能在同一张表的两个 lookup 之间无条件消除该操作。
+反向只读取偏移和缩放因子，所以下一次重标定不会使之前的 lookup 失效，修改下标仍会报错。
+
+设备优化可复用上面的 `GatherPlan`，原始 id 已是 int32 时直接计算 `id*D+lane`，
+先验证再做乘法。若输入来自 CPU 且权重在设备，保留一次块偏移上传即可。批量较小、
+词表很大时，频率表只按出现过的 token 建立。未实现的稀疏梯度需要独立的
+`indices[nnz]` 和 `values[nnz,D]`，并让优化器区分重复 id 合并之前与之后的状态。
+验收用 `--group embeddings`，另测第二次 forward 重标定后对两个结果同时 backward。

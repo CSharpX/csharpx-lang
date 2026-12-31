@@ -245,6 +245,18 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
 
 ## Train a model
 
+`nn.Linear`, `nn.LayerNorm`, `nn.RMSNorm` and `nn.Embedding` accept
+`device` and `dtype` at construction. [Embedding](../libraries/TorchSharp/Embedding.csxx)
+uses Int32 or Int64 token IDs of any rank and appends one feature dimension.
+`nn.Embedding_from_pretrained` defaults to a frozen shared weight when no
+conversion is requested. A new embedding zeros its padding row. A pretrained
+one retains its value. Both skip that row in backward. `max_norm` modifies
+each selected row at most once after validating every index. Optional
+`scale_grad_by_freq` divides each gradient contribution by that token's
+frequency in this invocation. Lookup reuses device block selection. The
+frequency table, renormalization and dense backward run on the host.
+`sparse:true` raises `NotSupportedException`.
+
 Run `csxx run examples/TorchTrain --release` or select a device using
 `csxx gpu run examples/TorchTrain --backend nvidia --release`. The
 [training example](../examples/TorchTrain/Program.csxx) fits a line from zero

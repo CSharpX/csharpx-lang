@@ -26,13 +26,13 @@ public sealed class Linear : Module
     public long in_features => weight.size(1);
     public long out_features => weight.size(0);
 
-    public Linear(long inputSize, long outputSize, bool hasBias = true)
+    public Linear(long inputSize, long outputSize, bool hasBias = true, Device? device = null, ScalarType? dtype = null)
     {
         if (inputSize < 1 || outputSize < 1)
             throw new ArgumentException("Linear requires positive feature counts.");
         float limit = 1.0f / MathF.Sqrt((float)inputSize);
-        weight = Initialize(torch.rand(outputSize, inputSize), limit);
-        bias = hasBias ? Initialize(torch.rand(outputSize), limit) : null;
+        weight = Initialize(torch.rand(outputSize, inputSize), limit, device, dtype);
+        bias = hasBias ? Initialize(torch.rand(outputSize), limit, device, dtype) : null;
     }
 
     public Linear(Tensor weight, Tensor bias = null)
@@ -45,11 +45,12 @@ public sealed class Linear : Module
         this.bias = bias;
     }
 
-    private static Tensor Initialize(Tensor t, float limit)
+    private static Tensor Initialize(Tensor t, float limit, Device? device, ScalarType? dtype)
     {
-        for (int i = 0; i < t.values.Length; i++)
-            t.values[i] = (2.0f * t.values[i] - 1.0f) * limit;
-        return t.requires_grad_();
+        float[] data = t.values;
+        for (int i = 0; i < data.Length; i++)
+            data[i] = (2.0f * data[i] - 1.0f) * limit;
+        return t.CastData(dtype ?? torch.float32).Place(device).requires_grad_();
     }
 
     public override Tensor[] parameters()
@@ -161,14 +162,14 @@ public sealed class LayerNorm : Module
     public double eps { get; set; }
     public long[] normalized_shape { get; }
 
-    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias)
+    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias, Device? device, ScalarType? dtype)
     {
         torch.CheckNormalizedShape(shape);
         normalized_shape = new long[shape.Length];
         for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
         eps = epsilon;
-        weight = affine ? torch.ones(shape, true) : null;
-        bias = affine && includeBias ? torch.zeros(shape, true) : null;
+        weight = affine ? torch.ones(shape, dtype, device, true) : null;
+        bias = affine && includeBias ? torch.zeros(shape, dtype, device, true) : null;
     }
 
     public override Tensor[] parameters()
@@ -187,16 +188,51 @@ public sealed class RMSNorm : Module
     public double eps { get; set; }
     public long[] normalized_shape { get; }
 
-    internal RMSNorm(long[] shape, double epsilon, bool affine)
+    internal RMSNorm(long[] shape, double epsilon, bool affine, Device? device, ScalarType? dtype)
     {
         torch.CheckNormalizedShape(shape);
         normalized_shape = new long[shape.Length];
         for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
         eps = epsilon;
-        weight = affine ? torch.ones(shape, true) : null;
+        weight = affine ? torch.ones(shape, dtype, device, true) : null;
     }
 
     public override Tensor[] parameters() => weight is null ? new Tensor[0] : new Tensor[] { weight };
     public override Tensor forward(Tensor input)
         => torch.nn.functional.rms_norm(input, normalized_shape, weight, eps);
+}
+
+public sealed class Embedding : Module
+{
+    private Tensor table;
+    public Tensor weight
+    {
+        get => table;
+        set
+        {
+            if (value is null || value.dim() != 2 || !value.is_floating_point() || !value.is_leaf)
+                throw new ArgumentException("Embedding weight must be a floating leaf matrix.");
+            torch.PaddingIndex(padding_idx, value.size(0));
+            table = value;
+        }
+    }
+    public long num_embeddings => weight.size(0);
+    public long embedding_dim => weight.size(1);
+    public long? padding_idx { get; }
+    public double? max_norm { get; }
+    public double norm_type { get; }
+    public bool scale_grad_by_freq { get; }
+
+    internal Embedding(Tensor embeddings, long? pad, double? max, double norm, bool scale)
+    {
+        padding_idx = pad;
+        max_norm = max;
+        norm_type = norm;
+        scale_grad_by_freq = scale;
+        weight = embeddings;
+    }
+
+    public override Tensor[] parameters() => new Tensor[] { weight };
+    public override Tensor forward(Tensor input)
+        => weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
 }

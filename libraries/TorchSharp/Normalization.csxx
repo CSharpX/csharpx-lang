@@ -54,24 +54,26 @@ public static partial class torch
 
     public static partial class nn
     {
-        public static LayerNorm LayerNorm(long[] normalized_shape, double eps = 1e-5,
-                                          bool elementwise_affine = true, bool bias = true)
-            => new LayerNorm(normalized_shape, eps, elementwise_affine, bias);
-        public static LayerNorm LayerNorm(long normalized_shape, double eps = 1e-5,
-                                          bool elementwise_affine = true, bool bias = true)
-            => LayerNorm(new long[] { normalized_shape }, eps, elementwise_affine, bias);
+        public static LayerNorm LayerNorm(long[] normalized_shape, double eps = 1e-05,
+                                          bool elementwise_affine = true, bool bias = true,
+                                          Device? device = null, ScalarType? dtype = null)
+            => new LayerNorm(normalized_shape, eps, elementwise_affine, bias, device, dtype);
+        public static LayerNorm LayerNorm(long normalized_shape, double eps = 1e-05,
+                                          bool elementwise_affine = true, bool bias = true,
+                                          Device? device = null, ScalarType? dtype = null)
+            => LayerNorm(new long[] { normalized_shape }, eps, elementwise_affine, bias, device, dtype);
 
         public static RMSNorm RMSNorm(long normalized_shape, double eps = 1.1920928955078125e-7,
-                                      bool elementwise_affine = true)
-            => new RMSNorm(new long[] { normalized_shape }, eps, elementwise_affine);
+                                      bool elementwise_affine = true, Device? device = null, ScalarType? dtype = null)
+            => new RMSNorm(new long[] { normalized_shape }, eps, elementwise_affine, device, dtype);
         public static RMSNorm RMSNorm(long[] normalized_shape, double eps = 1.1920928955078125e-7,
-                                      bool elementwise_affine = true)
-            => new RMSNorm(normalized_shape, eps, elementwise_affine);
+                                      bool elementwise_affine = true, Device? device = null, ScalarType? dtype = null)
+            => new RMSNorm(normalized_shape, eps, elementwise_affine, device, dtype);
 
         public static partial class functional
         {
-            public static Tensor layer_norm(Tensor input, long[] normalized_shape, Tensor weight = null,
-                                             Tensor bias = null, double eps = 1e-5)
+            public static Tensor layer_norm(Tensor input, long[] normalized_shape, Tensor? weight = null,
+                                             Tensor? bias = null, double eps = 1e-5)
                 => torch.NormalizeFeatures(input, normalized_shape, weight, bias, eps, true);
 
             // CSharpX extension. Return the residual sum separately for the

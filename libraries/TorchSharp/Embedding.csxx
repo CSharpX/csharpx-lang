@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    internal static int PaddingIndex(long? padding, long rows)
+    {
+        if (!padding.HasValue) return -1;
+        long row = padding.Value;
+        if (row < 0) row += rows;
+        if (row < 0 || row >= rows) throw new ArgumentOutOfRangeException("padding_idx");
+        return (int)row;
+    }
+
+    public sealed partial class Tensor
+    {
+        // Renormalize once per referenced row, even for repeated tokens.
+        // Read the actual strided storage so a pretrained view keeps its aliases.
+        private bool RenormRow(int start, int width, double max, double p)
+        {
+            double norm = p == double.NegativeInfinity ? double.PositiveInfinity : 0.0;
+            for (int j = 0; j < width; j++)
+            {
+                double v = Math.Abs(ReadDouble(Address(start + j)));
+                if (p == double.PositiveInfinity) norm = Math.Max(norm, v);
+                else if (p == double.NegativeInfinity) norm = Math.Min(norm, v);
+                else if (p == 0.0) norm += v == 0.0 ? 0.0 : 1.0;
+                else if (p == 2.0) norm += v * v;
+                else norm += Math.Pow(v, p);
+            }
+            if (p != 0.0 && !double.IsInfinity(p)) norm = Math.Pow(norm, 1.0 / p);
+            if (!(norm > max)) return false;
+            double factor = max / (norm + 1.0e-7);
+            for (int j = 0; j < width; j++)
+            {
+                int at = Address(start + j);
+                WriteDouble(at, ReadDouble(at) * factor);
+            }
+            return true;
+        }
+
+        internal Tensor EmbeddingLookup(Tensor input, long? padding, double? max, double p, bool scale)
+        {
+            if (dim() != 2 || !is_floating_point()) throw new ArgumentException("Embedding requires a floating weight matrix.");
+            int pad = PaddingIndex(padding, size(0));
+            input.RequireIndices(true);
+            if (input.version.Placement > 0) ResolvePlacement(this, input);
+            int width = (int)size(1);
+            long[] shape = new long[input.dimensions.Length + 1];
+            for (int i = 0; i < input.dimensions.Length; i++) shape[i] = input.dimensions[i];
+            shape[shape.Length - 1] = width;
+            Count(shape);
+            int[] starts = new int[input.count];
+            for (int i = 0; i < starts.Length; i++)
+                starts[i] = input.CheckedIndex(i, (int)size(0), false) * width;
+            if (width == 0) return GatherBlocks(input, shape, new int[0], 1);
+
+            bool grad = GradMode.Enabled && tracking;
+            int[] divisors = grad && (pad >= 0 || scale) ? new int[starts.Length] : null;
+            if (max.HasValue || (grad && scale))
+            {
+                var freq = new Dictionary<int, int>();
+                if (max.HasValue)
+                {
+                    ValidateWrite();
+                    EnsureHost(false);
+                }
+                bool changed = false;
+                for (int i = 0; i < starts.Length; i++)
+                {
+                    int pos = starts[i];
+                    if (freq.TryGetValue(pos, out int hits)) freq[pos] = hits + 1;
+                    else
+                    {
+                        freq.Add(pos, 1);
+                        if (max.HasValue && RenormRow(pos, width, max.Value, p)) changed = true;
+                    }
+                }
+                if (changed) Changed();
+                if (divisors != null)
+                    for (int i = 0; i < starts.Length; i++)
+                        divisors[i] = starts[i] / width == pad ? 0 : (scale ? freq[starts[i]] : 1);
+            }
+            else if (divisors != null)
+                for (int i = 0; i < starts.Length; i++)
+                    divisors[i] = starts[i] / width == pad ? 0 : 1;
+
+            Tensor result = GatherBlocks(input, shape, starts, width);
+            if (result.history != null)
+            {
+                result.history.Kind = Op.Embedding;
+                result.history.Divisors = divisors;
+            }
+            return result;
+        }
+    }
+
+    public static partial class nn
+    {
+        public static Embedding Embedding(long num_embeddings, long embedding_dims, long? padding_idx = null,
+            double? max_norm = null, double norm_type = 2.0, bool scale_grad_by_freq = false,
+            bool sparse = false, Device? device = null, ScalarType? dtype = null)
+        {
+            if (sparse) throw new NotSupportedException("Sparse embedding gradients require sparse storage.");
+            int pad = PaddingIndex(padding_idx, num_embeddings);
+            Tensor table = torch.randn(new long[] {num_embeddings, embedding_dims}, dtype:dtype);
+            if (pad >= 0) table[pad].zero_();
+            return new Embedding(table.Place(device).requires_grad_(), padding_idx, max_norm, norm_type, scale_grad_by_freq);
+        }
+
+        public static Embedding Embedding_from_pretrained(Tensor embeddings, bool freeze = true,
+            long? padding_idx = null, double? max_norm = null, double norm_type = 2.0,
+            bool scale_grad_by_freq = false, bool sparse = false, Device? device = null, ScalarType? dtype = null)
+        {
+            if (sparse) throw new NotSupportedException("Sparse embedding gradients require sparse storage.");
+            if (embeddings.dim() != 2) throw new ArgumentException("Expected a pretrained weight matrix.");
+            PaddingIndex(padding_idx, embeddings.size(0));
+            Tensor table = embeddings.detach().CastData(dtype ?? embeddings.dtype);
+            if (device != null) table = table.to(device);
+            return new Embedding(table.requires_grad_(!freeze), padding_idx, max_norm, norm_type, scale_grad_by_freq);
+        }
+
+        public static partial class functional
+        {
+            public static Tensor embedding(Tensor input, Tensor weight, long? padding_idx = null,
+                double? max_norm = null, double norm_type = 2.0, bool scale_grad_by_freq = false, bool sparse = false)
+            {
+                if (sparse) throw new NotSupportedException("Sparse embedding gradients require sparse storage.");
+                return weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
+            }
+        }
+    }
+}

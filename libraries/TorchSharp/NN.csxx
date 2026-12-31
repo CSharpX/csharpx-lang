@@ -10,9 +10,10 @@ public static partial class torch
         public static Tensor Parameter(Tensor data, bool requires_grad = true)
             => data.detach().requires_grad_(requires_grad);
 
-        public static Linear Linear(long inputSize, long outputSize, bool hasBias = true)
-            => new Linear(inputSize, outputSize, hasBias);
-        public static Linear Linear(Tensor weight, Tensor bias = null) => new Linear(weight, bias);
+        public static Linear Linear(long inputSize, long outputSize, bool hasBias = true,
+                                    Device? device = null, ScalarType? dtype = null)
+            => new Linear(inputSize, outputSize, hasBias, device, dtype);
+        public static Linear Linear(Tensor weight, Tensor? bias = null) => new Linear(weight, bias);
         public static Sequential Sequential(params Module[] modules) => new Sequential(modules);
         public static ReLU ReLU() => new ReLU();
         public static Tanh Tanh() => new Tanh();
@@ -24,7 +25,7 @@ public static partial class torch
 
         public static partial class functional
         {
-            public static Tensor linear(Tensor input, Tensor weight, Tensor bias = null)
+            public static Tensor linear(Tensor input, Tensor weight, Tensor? bias = null)
             {
                 if (input.dim() == 0 || weight.dim() != 2 || input.size(-1) != weight.size(1))
                     throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");

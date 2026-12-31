@@ -671,6 +671,41 @@ def feature_norms(s):
         s.check("residual norm grad " + prefix, f"fnTrain{prefix}.grad", value.grad)
 
 
+def embeddings(s):
+    data = torch.tensor([[3., 4., 0.], [-2., 1., -3.], [2., -1., 0.], [0., 3., -4.]])
+    ids = s.tensor("emIds", [[3, 1, 1], [0, 1, 3]], False, torch.int64)
+    token = s.tensor("emToken", 2, False, torch.int32)
+    blank = s.tensor("emEmpty", torch.empty(2, 0), False, torch.int64)
+    for suffix, scale, p in [("Plain", False, 2.0), ("Freq", True, 2.0), ("L1", True, 1.0)]:
+        tag = "em" + suffix
+        w = s.tensor(tag + "W", data, False)
+        module = torch.nn.Embedding.from_pretrained(w, freeze=False, padding_idx=-1, max_norm=1.5,
+                                                    norm_type=p, scale_grad_by_freq=scale)
+        y = module(ids)
+        z = module(token)
+        (y.square().sum() + z.sum()).backward()
+        s.line(f"var {tag} = nn.Embedding_from_pretrained({tag}W, freeze:false, padding_idx:-1, "
+               f"max_norm:1.5, norm_type:{p}, scale_grad_by_freq:{str(scale).lower()});")
+        s.line(f"var {tag}Y = {tag}.forward(emIds);")
+        s.line(f"var {tag}Z = {tag}.call(emToken);")
+        s.line(f"({tag}Y.square().sum() + {tag}Z.sum()).backward();")
+        s.check(tag, tag + "Y", y)
+        s.check(tag + " scalar", tag + "Z", z)
+        s.check(tag + " weight", tag + ".weight", module.weight)
+        s.check(tag + " shared", tag + "W", w)
+        s.check(tag + " grad", tag + ".weight.grad", module.weight.grad)
+        s.check(tag + " empty", tag + ".forward(emEmpty)", module(blank))
+    for dtype in (torch.float16, torch.bfloat16, torch.float64):
+        tag = "em" + str(dtype).split(".")[-1]
+        w = s.tensor(tag + "Table", data, True, dtype)
+        y = F.embedding(ids.t(), w, padding_idx=1, scale_grad_by_freq=True)
+        y.sum().backward()
+        s.line(f"var {tag}Result = nn.functional.embedding(emIds.t(),{tag}Table,padding_idx:1,scale_grad_by_freq:true);")
+        s.line(f"{tag}Result.sum().backward();")
+        s.check(tag + " forward", tag + "Result", y)
+        s.check(tag + " grad", tag + "Table.grad", w.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -690,6 +725,7 @@ GROUPS = (
     comparison_masks,
     indexed,
     feature_norms,
+    embeddings,
 )
 
 

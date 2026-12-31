@@ -606,3 +606,11 @@ fn index_selection_validates_maps_and_accumulates_repeated_rows() {
         "Tensor indexing passed\n"
     );
 }
+
+#[test]
+fn embedding_padding_frequency_pretrained_maxnorm_and_half_parameters() {
+    assert_eq!(
+        run(include_str!("gpu/TorchEmbedding.csxx"), true),
+        "Embedding passed\n"
+    );
+}

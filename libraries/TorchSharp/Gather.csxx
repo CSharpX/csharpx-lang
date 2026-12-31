@@ -50,7 +50,7 @@ public static partial class torch
             return result;
         }
 
-        private static Tensor GatherGradient(Tensor g, Tensor input, int[] starts, int width)
+        private static Tensor GatherGradient(Tensor g, Tensor input, int[] starts, int width, int[] divisors)
         {
             // Repeated indices add in output order. Reduction uses at least
             // FP32 before Contribute converts back to the original dtype.
@@ -59,13 +59,17 @@ public static partial class torch
             delta.version.Placement = input.version.Placement;
             g.EnsureHost(false);
             for (int i = 0; i < starts.Length; i++)
+            {
+                int divisor = divisors == null ? 1 : divisors[i];
+                if (divisor == 0) continue;
                 for (int j = 0; j < width; j++)
                 {
                     int from = g.Address(i * width + j);
                     int to = starts[i] + j;
-                    if (delta.version.Full != null) delta.version.Full[to] += g.Read(from);
-                    else delta.version.Doubles[to] += g.ReadDouble(from);
+                    if (delta.version.Full != null) delta.version.Full[to] += g.Read(from) / divisor;
+                    else delta.version.Doubles[to] += g.ReadDouble(from) / divisor;
                 }
+            }
             return delta;
         }
 

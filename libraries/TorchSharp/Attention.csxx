@@ -4,16 +4,18 @@ namespace TorchSharp;
 
 public static partial class torch
 {
-    private static Tensor RepeatHeads(Tensor input, long heads)
+    // [*, Hq, L, D] -> [*, Hkv, groups, L, D]. Broadcast the KV matrix
+    // index across groups instead of expanding data in the sequence dimension.
+    private static Tensor GroupQueries(Tensor input, long kv)
     {
-        long current = input.size(-3);
-        if (current < 1 || heads % current != 0)
-            throw new ArgumentException("Query heads must be a multiple of KV heads.");
-        if (current == heads) return input;
-        Tensor grouped = input.unsqueeze(-3);
-        long[] shape = grouped.shape;
-        shape[shape.Length - 3] = heads / current;
-        return grouped.expand(shape).flatten(-4, -3);
+        int rank = (int)input.dim();
+        long[] shape = new long[rank + 1];
+        for (int i = 0; i < rank - 3; i++) shape[i] = input.size(i);
+        shape[rank - 3] = kv;
+        shape[rank - 2] = input.size(-3) / kv;
+        shape[rank - 1] = input.size(-2);
+        shape[rank] = input.size(-1);
+        return input.reshape(shape);
     }
 
     internal static Tensor Attention(Tensor query, Tensor key, Tensor value, Tensor mask, double p,
@@ -24,17 +26,36 @@ public static partial class torch
             throw new ArgumentException("Attention expects [...,L,E], [...,S,E] and [...,S,Ev].");
         if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
         if (causal && mask != null) throw new ArgumentException("Use either a causal or an explicit mask.");
+        ScalarType kind = query.dtype;
+        if (key.dtype != kind || value.dtype != kind)
+            throw new ArgumentException("Attention requires matching query, key and value dtypes.");
+        if (mask != null && mask.dtype != ScalarType.Float32 && mask.dtype != kind)
+            throw new ArgumentException("The additive mask must be Float32 or match the query dtype.");
+        long kv = 0;
         if (grouped)
         {
             if (query.dim() < 3 || key.dim() < 3 || value.dim() < 3 ||
                 key.size(-3) != value.size(-3) || query.size(-3) == 0)
                 throw new ArgumentException("GQA requires query heads and matching KV head counts.");
-            key = RepeatHeads(key, query.size(-3));
-            value = RepeatHeads(value, query.size(-3));
+            if (key.size(-3) <= 0 || query.size(-3) % key.size(-3) != 0)
+                throw new ArgumentException("Query heads must be a multiple of KV heads.");
+            if (key.size(-3) != query.size(-3)) kv = key.size(-3);
+        }
+        // Keep logits, softmax, dropout and the value reduction in Float32.
+        // The final conversion remains in the gradient graph.
+        query = query.@float();
+        key = key.@float();
+        value = value.@float();
+        if (kv != 0)
+        {
+            query = GroupQueries(query, kv);
+            key = key.unsqueeze(-3);
+            value = value.unsqueeze(-3);
         }
         long depth = query.size(-1);
         float scale = depth == 0 ? 1.0f : (float)(1.0 / Math.Sqrt(depth));
         Tensor scores = query.matmul(key.transpose(-1,-2)).mul(scale);
+        if (kv != 0) scores = scores.flatten(-4, -3);
         if (causal)
         {
             int rows = (int)query.size(-2);
@@ -52,7 +73,10 @@ public static partial class torch
         }
         Tensor weights = Normalize(scores, -1, false, true);
         if (p != 0) weights = nn.functional.dropout(weights, p, true);
-        return weights.matmul(value);
+        if (kv != 0) weights = GroupQueries(weights, kv);
+        Tensor output = weights.matmul(value);
+        if (kv != 0) output = output.flatten(-4, -3);
+        return output.to_type(kind);
     }
 
     public static partial class nn

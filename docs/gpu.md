@@ -262,8 +262,11 @@ accepts broadcastable additive float masks, dropout probability `p`, the
 [TorchSharp parameter](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Transformer.cs)
 `is_casual`, the alias `is_causal` and `enable_gqa`. All-negative-infinity
 rows yield zeros in attention. Ordinary softmax retains its NaN behavior.
-These functions compose the existing kernels with host layout transforms.
-The intermediate score matrix and repeated KV heads are materialized.
+GQA splits the query head axis into KV heads and groups. Broadcast batch
+offsets reuse each K and V matrix. The backward pass folds grouped gradients
+into the original heads. The training path stores the score matrix. FP16 and
+BF16 inputs use FP32 intermediates and round the final result to the input
+dtype. Additive masks can be FP32 or match the query dtype.
 
 ## Write a kernel
 

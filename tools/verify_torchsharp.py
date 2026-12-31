@@ -362,6 +362,42 @@ def precision(s):
         s.check(tag + " join", f"cat(new Tensor[] {{ {tag}Y, {tag}Y }}, -1)", torch.cat((y, y), -1))
 
 
+def grouped_attention(s):
+    # Distinct L, S, E and Ev plus broadcast over one batch and three heads.
+    # Force the math reference so output/grad comparisons do not depend on
+    # platform-specific CPU flash attention kernels.
+    for case, fmt in enumerate((torch.float32, torch.float16, torch.bfloat16)):
+        name = f"group{case}"
+        q = s.tensor(name + "Q", torch.randn(2, 6, 3, 4) * 0.5, dtype=fmt)
+        k = s.tensor(name + "K", torch.randn(1, 2, 5, 4) * 0.5, dtype=fmt)
+        v = s.tensor(name + "V", torch.randn(2, 2, 5, 7) * 0.5, dtype=fmt)
+        mask = s.tensor(name + "Mask", torch.randn(6, 3, 5) * 0.25)
+        with torch.no_grad():
+            mask[1, 1].fill_(float("-inf"))
+        s.line(f"using (no_grad()) {{ {name}Mask[1,1].fill_(float.NegativeInfinity); }}")
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+            y = F.scaled_dot_product_attention(q, k, v, mask, enable_gqa=True)
+            y.float().sum().backward()
+        s.line(f"var {name}Y = nn.functional.scaled_dot_product_attention("
+               f"{name}Q, {name}K, {name}V, {name}Mask, enable_gqa:true);")
+        s.line(f"{name}Y.@float().sum().backward();")
+        s.check(name + " output", name + "Y", y)
+        for var, value in zip(("Q", "K", "V", "Mask"), (q, k, v, mask)):
+            s.check(name + " gradient " + var, name + var + ".grad", value.grad)
+        if fmt != torch.float32:
+            # Mask is binary for p=0.5, including on 16-bit storage. Counting
+            # drawn samples (or matching a generator bit stream) is out of scope.
+            s.line(f"var {name}Drop = nn.functional.dropout(ones_like({name}V), 0.5);")
+            s.line(f"if ({name}Drop.dtype != {name}V.dtype) throw new Exception(\"Dropout dtype\");")
+            s.line(f"var {name}Samples = {name}Drop.values;")
+            s.line(f"int {name}Kept = 0;")
+            s.line(f"for (int i = 0; i < {name}Samples.Length; i++) {{ "
+                   f"if ({name}Samples[i] == 2.0f) {name}Kept++; "
+                   f"else if ({name}Samples[i] != 0.0f) throw new Exception(\"Dropout mask\"); }}")
+            s.line(f"if ({name}Kept == 0 || {name}Kept == {name}Samples.Length) "
+                   "throw new Exception(\"Degenerate mask\");")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -384,6 +420,7 @@ def main():
     products(suite)
     attention(suite)
     precision(suite)
+    grouped_attention(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

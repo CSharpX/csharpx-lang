@@ -46,10 +46,11 @@ public static partial class torch
                 if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
                 if (!training || p == 0.0) return input;
                 if (p == 1.0) return input.mul(0.0f);
-                Tensor mask = torch.rand_like(input);
+                Tensor mask = torch.rand(input.shape);
+                float[] samples = mask.values;
                 float scale = (float)(1.0 / (1.0 - p));
-                for (int i = 0; i < mask.values.Length; i++) mask.values[i] = mask.values[i] < p ? 0.0f : scale;
-                return input.mul(mask);
+                for (int i = 0; i < samples.Length; i++) samples[i] = samples[i] < p ? 0.0f : scale;
+                return input.mul(mask.to_type(input.dtype));
             }
         }
     }

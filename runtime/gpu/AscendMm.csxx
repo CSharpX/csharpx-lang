@@ -6,7 +6,10 @@ namespace CSharpX.Gpu
     // CANN 9.2 dispatch for Atlas A2/A3. The caller owns the three device buffers.
     internal static class AscendMm
     {
-        private const int ACL_FLOAT = 0;
+        // CANN aclDataType identifiers. TorchSharp ScalarType uses other ids.
+        internal const int ACL_FLOAT = 0;
+        internal const int ACL_FLOAT16 = 1;
+        internal const int ACL_BF16 = 27;
         private const int ACL_FORMAT_ND = 2;
         private const sbyte KEEP_DTYPE = 0;
         private const int LayoutBytes = 32; // Two int64 dimensions and two int64 strides.
@@ -22,21 +25,24 @@ namespace CSharpX.Gpu
         [DllImport("opapi_nn")]
         private static extern int aclnnMm(nint workspace, ulong bytes, nint executor, nint stream);
 
-        private static nint Matrix(nint layout, nint data, int rows, int cols)
+        private static nint Matrix(nint layout, nint data, int rows, int cols, int dtype)
         {
             Marshal.WriteInt64(layout, 0, rows);
             Marshal.WriteInt64(layout, 8, cols);
             Marshal.WriteInt64(layout, 16, cols);
             Marshal.WriteInt64(layout, 24, 1L);
-            nint tensor = aclCreateTensor(layout, 2UL, ACL_FLOAT, IntPtr.Add(layout, 16),
+            nint tensor = aclCreateTensor(layout, 2UL, dtype, IntPtr.Add(layout, 16),
                 0L, ACL_FORMAT_ND, layout, 2UL, data);
             return tensor;
         }
 
         private static int FirstFailure(int current, int next) => current == 0 ? next : current;
 
-        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream)
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype)
         {
+            if (dtype != ACL_FLOAT && dtype != ACL_FLOAT16 && dtype != ACL_BF16)
+                return Cuda.cudaErrorInvalidValue;
+            ulong elementBytes = dtype == ACL_FLOAT ? 4UL : 2UL;
             if (rows < 0 || cols < 0 || depth < 0) return Cuda.cudaErrorInvalidValue;
             if (rows == 0 || cols == 0) return Cuda.cudaSuccess;
             if (output == IntPtr.Zero || (depth != 0 && (left == IntPtr.Zero || right == IntPtr.Zero)) ||
@@ -45,9 +51,9 @@ namespace CSharpX.Gpu
             ulong x = (ulong)left.ToInt64();
             ulong y = (ulong)right.ToInt64();
             ulong z = (ulong)output.ToInt64();
-            ulong sx = (ulong)(rows * depth) * 4UL;
-            ulong sy = (ulong)(depth * cols) * 4UL;
-            ulong sz = (ulong)(rows * cols) * 4UL;
+            ulong sx = (ulong)(rows * depth) * elementBytes;
+            ulong sy = (ulong)(depth * cols) * elementBytes;
+            ulong sz = (ulong)(rows * cols) * elementBytes;
             if (x > ulong.MaxValue - sx || y > ulong.MaxValue - sy || z > ulong.MaxValue - sz ||
                 (depth != 0 && ((x < z + sz && z < x + sx) || (y < z + sz && z < y + sy))))
                 return Cuda.cudaErrorInvalidValue;
@@ -64,9 +70,9 @@ namespace CSharpX.Gpu
             int status = 0;
             try
             {
-                a = Matrix(layouts, left, rows, depth);
-                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols);
-                c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols);
+                a = Matrix(layouts, left, rows, depth, dtype);
+                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols, dtype);
+                c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols, dtype);
                 if (a == IntPtr.Zero || b == IntPtr.Zero || c == IntPtr.Zero)
                     status = Cuda.cudaErrorInvalidValue;
                 if (status == 0 && stream == IntPtr.Zero) status = Cuda.cudaStreamCreate(out stream);

@@ -1,4 +1,5 @@
 using System;
+using CSharpX;
 using System.Runtime.InteropServices;
 using static Cuda;
 
@@ -59,6 +60,41 @@ try
     Marshal.Copy(host, result, 0, size);
     for (int i = 0; i < size; i++)
         if (result[i] != (i < m * n ? 0.0f : -9999.0f)) throw new Exception($"Empty sum at {i}");
+    // Reuse the buffers for FP16 and BF16. Compare the final rounded bits,
+    // including the last partial tile. Leave a nonzero guard after each row set.
+    ushort[] words = new ushort[size];
+    ulong narrow = (ulong)size * 2UL;
+    for (int mode = 0; mode < 2; mode++)
+    {
+        for (int i = 0; i < left.Length; i++)
+            words[i] = mode == 0 ? BitConverter.HalfToUInt16Bits((Half)left[i]) :
+                                  BitConverter.BFloat16ToUInt16Bits((BFloat16)left[i]);
+        Marshal.Copy(words, 0, host, left.Length);
+        Check(cudaMemcpy(a, host, (ulong)left.Length * 2UL, cudaMemcpyHostToDevice));
+        for (int i = 0; i < right.Length; i++)
+            words[i] = mode == 0 ? BitConverter.HalfToUInt16Bits((Half)right[i]) :
+                                  BitConverter.BFloat16ToUInt16Bits((BFloat16)right[i]);
+        Marshal.Copy(words, 0, host, right.Length);
+        Check(cudaMemcpy(b, host, (ulong)right.Length * 2UL, cudaMemcpyHostToDevice));
+        Check(cudaMemset(c, 0xa5, narrow));
+        if (mode == 0) Check(Kernels.MatmulHalf(a, b, c, m, k, n, stream));
+        else Check(Kernels.MatmulBFloat(a, b, c, m, k, n, stream));
+        Check(cudaStreamSynchronize(stream));
+        Check(cudaMemcpy(host, c, narrow, cudaMemcpyDeviceToHost));
+        Marshal.Copy(host, words, 0, size);
+        for (int i = 0; i < size; i++)
+        {
+            ushort expected = 0xa5a5;
+            if (i < m * n)
+            {
+                float sum = 0.0f;
+                for (int p = 0; p < k; p++) sum += left[i / n * k + p] * right[p * n + i % n];
+                expected = mode == 0 ? BitConverter.HalfToUInt16Bits((Half)sum) :
+                                       BitConverter.BFloat16ToUInt16Bits((BFloat16)sum);
+            }
+            if (words[i] != expected) throw new Exception($"Reduced matrix mismatch at {i}");
+        }
+    }
     Console.WriteLine("Matmul 33x17 by 17x35, empty sum and guards passed");
 }
 finally

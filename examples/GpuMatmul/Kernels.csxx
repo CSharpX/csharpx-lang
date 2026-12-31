@@ -1,5 +1,12 @@
+using System;
+using CSharpX;
+
 static unsafe class Kernels
 {
     public static void Matmul(float* a, float* b, float* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+    public static void MatmulHalf(Half* a, Half* b, Half* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+    public static void MatmulBFloat(BFloat16* a, BFloat16* b, BFloat16* c, int m, int k, int n)
         => TileMatmul(a, b, c, m, k, n);
 }

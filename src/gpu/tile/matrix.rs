@@ -1,6 +1,6 @@
 //! One row-major contraction. M, K, N survive binding, so an A2/A3 host
 //! can select ACLNN directly without ever translating scalar thread indices.
-use super::{Backend, E, Function, name, single_call};
+use super::{Backend, E, Function, Type, name, single_call};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::fmt::Write;
@@ -18,11 +18,52 @@ pub(super) fn lowering(backend: Backend) -> &'static str {
     }
 }
 
+// The typed intrinsic chooses memory representation. All three matrix
+// accesses use that representation. Shared tiles and accumulators stay FP32.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Element {
+    F32,
+    F16,
+    BF16,
+}
+
+impl Element {
+    fn bytes(self) -> usize {
+        if self == Self::F32 { 4 } else { 2 }
+    }
+
+    fn ir(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::BF16 => "bf16",
+        }
+    }
+
+    fn load(self, input: &str) -> String {
+        if self == Self::F32 {
+            input.to_owned()
+        } else {
+            format!("csxx_{}_f32({input})", self.ir())
+        }
+    }
+
+    fn store(self, value: &str) -> String {
+        if self == Self::F32 {
+            value.to_owned()
+        } else {
+            format!("csxx_f32_{}({value})", self.ir())
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(in crate::gpu) struct MatrixPlan {
     name: String,
     operation: &'static str,
-    dtype: &'static str,
+    dtype: Element,
+    element_bytes: usize,
     accumulate: &'static str,
     layout: &'static str,
     shape_args_mkn: [usize; 3],
@@ -35,22 +76,32 @@ pub(in crate::gpu) struct MatrixPlan {
 
 impl MatrixPlan {
     pub(super) fn recognize(f: &Function, functions: &[Function]) -> Result<Option<Self>> {
-        let Some((line, "gpu_tile_matmul", args)) = single_call(f, functions) else {
+        let Some((line, op, args)) = single_call(f, functions) else {
             return Ok(None);
+        };
+        let (dtype, ty) = match op {
+            "gpu_tile_matmul" => (Element::F32, Type::Float),
+            "gpu_tile_matmul_f16" => (Element::F16, Type::Half),
+            "gpu_tile_matmul_bf16" => (Element::BF16, Type::BFloat16),
+            _ => return Ok(None),
         };
         ensure!(
             f.param_count == 6
+                && f.locals[..3]
+                    .iter()
+                    .all(|t| matches!(t, Type::Pointer(elem) if **elem == ty))
                 && args.len() == 6
                 && args
                     .iter()
                     .enumerate()
                     .all(|(i, arg)| matches!(arg.kind, E::Load(j) if i == j)),
-            "expected (float* left, float* right, float* output, int rows, int depth, int columns) in declaration order"
+            "expected (T* left, T* right, T* output, int rows, int depth, int columns) in declaration order with matching float, Half or BFloat16 buffers"
         );
         Ok(Some(Self {
             name: name(f)?.to_owned(),
             operation: "matmul",
-            dtype: "f32",
+            dtype,
+            element_bytes: dtype.bytes(),
             accumulate: "f32",
             layout: "row_major",
             shape_args_mkn: [3, 4, 5],
@@ -62,6 +113,18 @@ impl MatrixPlan {
         }))
     }
 
+    pub(super) fn reduced(&self) -> bool {
+        self.dtype != Element::F32
+    }
+
+    pub(super) fn acl_type(&self) -> &'static str {
+        match self.dtype {
+            Element::F32 => "ACL_FLOAT",
+            Element::F16 => "ACL_FLOAT16",
+            Element::BF16 => "ACL_BF16",
+        }
+    }
+
     pub(super) fn emit(&self, out: &mut String, backend: Backend) -> Result<()> {
         let name = &self.name;
         if backend == Backend::AscendA2 {
@@ -71,7 +134,9 @@ impl MatrixPlan {
             )?;
             return Ok(());
         }
-        let params = "float* a, float* b, float* c, int32_t m, int32_t k, int32_t n";
+        let scalar = if self.reduced() { "uint16_t" } else { "float" };
+        let params =
+            format!("{scalar}* a, {scalar}* b, {scalar}* c, int32_t m, int32_t k, int32_t n");
         if backend != Backend::Cpu {
             writeln!(out, "\n__global__ void gpu_{name}({params}) {{")?;
             self.simt(out, backend)?;
@@ -90,12 +155,34 @@ impl MatrixPlan {
         k > 2147483647 / m || k > 2147483647 / n) return 1;
     const uintptr_t x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
     const uintptr_t z = reinterpret_cast<uintptr_t>(c);
-    const uintptr_t sx = uintptr_t(m) * k * 4, sy = uintptr_t(k) * n * 4, sz = uintptr_t(m) * n * 4;
+    const uintptr_t sx = uintptr_t(m) * k * sizeof(*a), sy = uintptr_t(k) * n * sizeof(*b), sz = uintptr_t(m) * n * sizeof(*c);
     if (x + sx < x || y + sy < y || z + sz < z ||
         (k && ((x < z + sz && z < x + sx) || (y < z + sz && z < y + sy)))) return 1;
 "#,
         );
-        if backend == Backend::Cpu {
+        if backend == Backend::Cpu && self.reduced() {
+            // Accumulate in chunks to avoid an extra matrix-sized allocation.
+            // Never round the running sum into the destination between K steps.
+            let a = self.dtype.load("a[row * k + p]");
+            let b = self.dtype.load("b[p * n + col + j]");
+            let result = self.dtype.store("acc[j]");
+            writeln!(
+                out,
+                r#"    (void)stream;
+    for (int row = 0; row < m; ++row) {{
+        for (int64_t col = 0; col < n; col += 64) {{
+            const int width = n - col < 64 ? int(n - col) : 64;
+            float acc[64] = {{}};
+            for (int p = 0; p < k; ++p) {{
+                const float v = {a};
+                for (int j = 0; j < width; ++j) acc[j] += v * {b};
+            }}
+            for (int j = 0; j < width; ++j) c[row * n + col + j] = {result};
+        }}
+    }}
+    return 0;"#
+            )?;
+        } else if backend == Backend::Cpu {
             // Keep the inner loop contiguous for both B and C.
             out.push_str(
                 r#"    (void)stream;
@@ -138,6 +225,9 @@ impl MatrixPlan {
         } else {
             ("__ubuf__", "asc_syncthreads")
         };
+        let a = self.dtype.load("a[ar * k + ac]");
+        let b = self.dtype.load("b[br * n + bc]");
+        let [r00, r01, r10, r11] = ["c00", "c01", "c10", "c11"].map(|v| self.dtype.store(v));
         // Each lane loads two A and two B values. Reindex B loads across
         // 32 columns so a warp reads a single row. Both barriers are uniform.
         writeln!(
@@ -155,8 +245,8 @@ impl MatrixPlan {
             for (int q = lane; q < T * S; q += S * S) {{
                 const int64_t ar = r + q / S, ac = p + q % S;
                 const int64_t br = p + q / T, bc = col + q % T;
-                lhs[q] = ar < m && ac < k ? a[ar * k + ac] : 0.0f;
-                rhs[q] = br < k && bc < n ? b[br * n + bc] : 0.0f;
+                lhs[q] = ar < m && ac < k ? {a} : 0.0f;
+                rhs[q] = br < k && bc < n ? {b} : 0.0f;
             }}
             {barrier}();
             for (int h = 0; h < S; ++h) {{
@@ -167,16 +257,17 @@ impl MatrixPlan {
             }}
             {barrier}();
         }}
-        if (i < m && j < n) c[i * n + j] = c00;
-        if (i < m && j + S < n) c[i * n + j + S] = c01;
-        if (i + S < m && j < n) c[(i + S) * n + j] = c10;
-        if (i + S < m && j + S < n) c[(i + S) * n + j + S] = c11;
+        if (i < m && j < n) c[i * n + j] = {r00};
+        if (i < m && j + S < n) c[i * n + j + S] = {r01};
+        if (i + S < m && j < n) c[(i + S) * n + j] = {r10};
+        if (i + S < m && j + S < n) c[(i + S) * n + j + S] = {r11};
     }}"#
         )?;
         Ok(())
     }
 
     pub(super) fn mlir(&self, out: &mut String) -> Result<()> {
+        let element = self.dtype.ir();
         out.push_str("    %zero = arith.constant 0 : i32\n    %lo = arith.constant 0 : index\n    %step = arith.constant 1 : index\n    %limit = arith.constant 2147483647 : index\n    %zero_f = arith.constant 0.0 : f32\n");
         for (i, dim) in ["m", "k", "n"].into_iter().enumerate() {
             let arg = self.shape_args_mkn[i];
@@ -189,7 +280,7 @@ impl MatrixPlan {
         for (i, (rows, cols)) in [("m", "k"), ("k", "n"), ("m", "n")].into_iter().enumerate() {
             writeln!(
                 out,
-                "      %len{i} = arith.muli %{rows}, %{cols} : index\n      %fits{i} = arith.cmpi ule, %len{i}, %limit : index\n      cf.assert %fits{i}, \"matrix dimensions overflow\"\n      %cap{i} = memref.dim %arg{i}, %lo : memref<?xf32>\n      %ok{i} = arith.cmpi ule, %len{i}, %cap{i} : index\n      cf.assert %ok{i}, \"matrix buffer {i} too small\""
+                "      %len{i} = arith.muli %{rows}, %{cols} : index\n      %fits{i} = arith.cmpi ule, %len{i}, %limit : index\n      cf.assert %fits{i}, \"matrix dimensions overflow\"\n      %cap{i} = memref.dim %arg{i}, %lo : memref<?x{element}>\n      %ok{i} = arith.cmpi ule, %len{i}, %cap{i} : index\n      cf.assert %ok{i}, \"matrix buffer {i} too small\""
             )?;
         }
         out.push_str(
@@ -201,19 +292,43 @@ impl MatrixPlan {
             %a = arith.addi %ar, %p : index
             %br = arith.muli %p, %n : index
             %b = arith.addi %br, %j : index
-            %va = memref.load %arg0[%a] : memref<?xf32>
-            %vb = memref.load %arg1[%b] : memref<?xf32>
-            %mul = arith.mulf %va, %vb : f32
+"#,
+        );
+        for (arg, var) in ["a", "b"].into_iter().enumerate() {
+            let suffix = if self.reduced() { "_raw" } else { "" };
+            writeln!(
+                out,
+                "            %v{var}{suffix} = memref.load %arg{arg}[%{var}] : memref<?x{element}>"
+            )?;
+            if self.reduced() {
+                writeln!(
+                    out,
+                    "            %v{var} = arith.extf %v{var}_raw : {element} to f32"
+                )?;
+            }
+        }
+        out.push_str(
+            r#"            %mul = arith.mulf %va, %vb : f32
             %next = arith.addf %acc, %mul : f32
             scf.yield %next : f32
           }
           %c = arith.addi %cr, %j : index
-          memref.store %product, %arg2[%c] : memref<?xf32>
-        }
-      }
-    }
 "#,
         );
+        let result = if self.reduced() {
+            writeln!(
+                out,
+                "          %rounded = arith.truncf %product : f32 to {element}"
+            )?;
+            "%rounded"
+        } else {
+            "%product"
+        };
+        writeln!(
+            out,
+            "          memref.store {result}, %arg2[%c] : memref<?x{element}>"
+        )?;
+        out.push_str("        }\n      }\n    }\n");
         Ok(())
     }
 }

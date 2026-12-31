@@ -2,7 +2,7 @@
 
 This branch runs a CSharpX host and type-checks device methods with the same
 compiler. Its compatibility target is CSharpX source. It covers part of the
-CUDA programming model and a float32 subset of the TorchSharp API. It does
+CUDA programming model and a three-precision subset of the TorchSharp API. It does
 not load existing CUDA binaries, PTX, .NET assemblies or PyTorch models.
 There is no dependency on .NET, Python, LibTorch or the upstream TorchSharp package.
 
@@ -367,7 +367,7 @@ on two values of the same format computes in float then rounds once per
 operator. For a FP32 accumulator, cast each input to float before multiplication.
 Generic specializations use full names, for example
 `--specialize 'Copy<System.Half>'`. The storage types are available to
-ordinary source code and device kernels. TorchSharp tensors still use float32.
+ordinary source code, device kernels and [TorchSharp tensors](#precision-and-type-conversions).
 
 Kernels accept `__float2half`, `__float2half_rn`, `__half2float`,
 `__float2bfloat16`, `__float2bfloat16_rn`, `__bfloat162float` and the
@@ -529,6 +529,14 @@ The [standalone matrix example](../examples/GpuMatmul/Kernels.csxx) and
 public static void Matmul(float* a, float* b, float* c, int m, int k, int n)
     => TileMatmul(a, b, c, m, k, n);
 ```
+
+The same intrinsic accepts three `System.Half*` or three `CSharpX.BFloat16*`
+buffers. `gpu plan` reports the storage dtype, bytes per element and FP32
+accumulator. SIMT widens on load and rounds once on store. The MLIR reference
+uses `memref<?xf16>` or `memref<?xbf16>` with explicit `extf` and `truncf`.
+The Atlas A2/A3 binding uses the matching [ACL data type](https://www.hiascend.com/document/detail/en/canncommercial/850/API/appdevgapi/aclcppdevg_03_1346.html)
+with the vendor's KEEP_DTYPE policy. Intermediate precision on ACLNN depends
+on the installed software and chip.
 
 Call `Kernels.Matmul(a, b, c, m, k, n, stream)` on the host. The optional
 stream is the only additional parameter. Operands have contiguous row-major

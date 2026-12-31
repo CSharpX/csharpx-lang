@@ -68,15 +68,16 @@ int aclrtMemcpy2dAsync(void *dst, size_t dpitch, const void *src, size_t spitch,
     return 0;
 }
 
-typedef struct { int64_t *shape; float *data; } tensor;
+typedef struct { int64_t *shape; float *data; int dtype; } tensor;
 static struct { tensor *a, *b, *c; } executor;
 
 void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides, int64_t offset,
                       int format, int64_t *storage, uint64_t storage_rank, void *data) {
-    assert(rank == 2 && storage_rank == 2 && format == 2 && !offset && !type);
+    assert(rank == 2 && storage_rank == 2 && format == 2 && !offset);
+    assert(type == (runs < 4 ? 0 : runs == 4 ? 1 : 27));
     assert(storage == shape && strides[0] == shape[1] && strides[1] == 1);
     tensor *t = malloc(sizeof(*t));
-    *t = (tensor){shape, data};
+    *t = (tensor){shape, data, type};
     ++live;
     return t;
 }
@@ -116,7 +117,7 @@ int aclrtDestroyStream(void *s) {
     return 0;
 }
 int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
-    assert(cap == 32 && value == 0 && bytes == cap && s == &stream && active && synced);
+    assert(cap == (runs == 4 ? 32 : 16) && value == 0 && bytes == cap && s == &stream && active && synced);
     memset(dst, value, bytes);
     return 0;
 }
@@ -133,6 +134,15 @@ int aclnnMmGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64
 int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
     assert(w == workspace && bytes == (runs == 2 ? 0 : 192) && e == &executor && s == &stream && active);
     if (runs == 3) return 919;
+    if (runs > 4) {
+        // Return a raw type marker only. Arithmetic is covered by SIMT and MLIR tests.
+        uint16_t *a = (uint16_t *)executor.a->data;
+        uint16_t *b = (uint16_t *)executor.b->data;
+        uint16_t *c = (uint16_t *)executor.c->data;
+        assert(a[5] == 0x1234 && b[11] == 0x5678);
+        c[7] = (uint16_t)executor.c->dtype;
+        return 0;
+    }
     for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) {
         float value = 0;
         for (int k = 0; k < 3; ++k)
@@ -143,6 +153,6 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 }
 
 __attribute__((destructor)) static void verify_cleanup(void) {
-    assert(!live && runs == 4 && !workspace && !active && synced);
+    assert(!live && runs == 6 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 1 && async_copies == 1);
 }

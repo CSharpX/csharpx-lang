@@ -39,7 +39,7 @@ unit's operand layouts or transfer schedule.
 | [TileLang GEMM](https://github.com/tile-ai/tilelang/blob/main/examples/gemm/example_gemm.py) | Track output tile size, reduction depth, input staging and accumulator type separately. Changing the staging schedule should preserve the public matrix shape contract. |
 | [TileLang Ascend GEMM](https://github.com/tile-ai/tilelang-ascend/blob/ascendc_pto/examples/gemm/example_gemm_intrinsic.py) | The Cube example stages inputs through L1 and L0A/L0B, accumulates in L0C and coordinates transfers with events. Its half-precision, aligned example needs separate validation for float32 and irregular dimensions. |
 
-For dense float32 products on Atlas A2/A3, the [CANN aclnnMm contract](https://gitcode.com/cann/ops-nn/blob/e5906752e6313bb19c817bd62a1e48c4df257753/matmul/mat_mul_v3/docs/aclnnMm_en.md)
+For dense FP32, FP16 and BF16 products on Atlas A2/A3, the [CANN aclnnMm contract](https://gitcode.com/cann/ops-nn/blob/e5906752e6313bb19c817bd62a1e48c4df257753/matmul/mat_mul_v3/docs/aclnnMm_en.md)
 offers a way to express the whole operation. Request preserved input precision,
 query the workspace size, allocate on the device when needed, and synchronize
 before releasing storage. This optimization applies only to a known matrix

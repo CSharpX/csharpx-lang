@@ -10,22 +10,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ROOT, verify_matrix, verify_rows
+from verify_gpu_mlir import ROOT, verify_matrices, verify_rows
 
 SIMT = """
 #include <cassert>
 #include <math.h>
 #include "runtime/gpu/cpu.hpp"
-struct CheckedRow {
-    const float* input;
+#define CSXX_FP_INLINE inline
+#include "runtime/gpu/reduced.hpp"
+template <class T>
+struct CheckedInput {
+    const T* input;
     int64_t count;
     std::atomic<int64_t>* loads;
-    float operator[](int64_t i) const {
+    T operator[](int64_t i) const {
         assert(i >= 0 && i < count);
         loads->fetch_add(1, std::memory_order_relaxed);
         return input[i];
     }
 };
+using CheckedRow = CheckedInput<float>;
 #define __global__
 #define __shared__ static
 #define __ubuf__ static
@@ -75,22 +79,26 @@ def model(compiler, clang, temp, backend):
     if not vector:
         # Run a single block even for multi-tile outputs to exercise the
         # barrier at the end of every contraction, including the last chunk.
-        start = text.index("__global__ void gpu_Matmul(")
-        end = text.index("\n}\n", start) + 3
-        body = text[start:end].replace("float* a, float* b,", "CheckedRow a, CheckedRow b,", 1)
-        parts.append(body)
-        parts.append("""
-extern "C" void Matmul(float* a, float* b, float* c, int m, int k, int n) {
+        for name, scalar in (("Matmul", "float"), ("MatmulHalf", "uint16_t"),
+                             ("MatmulBFloat", "uint16_t")):
+            start = text.index(f"__global__ void gpu_{name}(")
+            end = text.index("\n}\n", start) + 3
+            checked = f"CheckedInput<{scalar}>"
+            body = text[start:end].replace(f"{scalar}* a, {scalar}* b,",
+                                           f"{checked} a, {checked} b,", 1)
+            parts.append(body)
+            parts.append(f"""
+extern "C" void {name}({scalar}* a, {scalar}* b, {scalar}* c, int m, int k, int n) {{
     if (!m || !n) return;
-    std::atomic<int64_t> al{0}, bl{0};
-    CheckedRow left{a, int64_t(m)*k, &al}, right{b, int64_t(k)*n, &bl};
-    int status = gpu_launch(dim3(1), dim3(16, 16), true, [=] {
-        gpu_Matmul(left, right, c, m, k, n);
-    });
+    std::atomic<int64_t> al{{0}}, bl{{0}};
+    {checked} left{{a, int64_t(m)*k, &al}}, right{{b, int64_t(k)*n, &bl}};
+    int status = gpu_launch(dim3(1), dim3(16, 16), true, [=] {{
+        gpu_{name}(left, right, c, m, k, n);
+    }});
     assert(status == 0);
     assert(al.load() == int64_t(m)*k*((n+31)/32));
     assert(bl.load() == int64_t(k)*n*((m+31)/32));
-}
+}}
 """)
     source = temp / f"{backend}.cpp"
     source.write_text("\n".join(parts), encoding="utf-8")
@@ -112,7 +120,7 @@ def main():
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             verify_rows(library, mlir=False)
             if backend != "ascend-a2":
-                verify_matrix(library.Matmul, mlir=False)
+                verify_matrices(library, mlir=False)
 
 
 if __name__ == "__main__":

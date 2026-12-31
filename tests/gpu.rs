@@ -1031,6 +1031,22 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
         assert_eq!(plan["dispatch"]["Matmul"], engine);
         assert_eq!(plan["lowering"], engine);
         assert_eq!(tile["operation"], "matmul");
+        for (entry, dtype, bytes) in [
+            ("Matmul", "f32", 4),
+            ("MatmulHalf", "f16", 2),
+            ("MatmulBFloat", "bf16", 2),
+        ] {
+            let t = plan["tiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == entry)
+                .unwrap();
+            assert_eq!(t["dtype"], dtype);
+            assert_eq!(t["accumulate"], "f32");
+            assert_eq!(t["element_bytes"], bytes);
+            assert_eq!(plan["dispatch"][entry], engine);
+        }
         assert_eq!(tile["simt_shared_bytes"], 4096);
         assert_eq!(tile["simt_tile_mkn"], serde_json::json!([32, 16, 32]));
         let device = success(&mut gpu("emit", root, backend));
@@ -1055,6 +1071,10 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
         "Matmul 33x17 by 17x35, empty sum and guards passed\n"
     );
     let file = root.join("Kernels.csxx");
+    fs::write(&file, "using System; static unsafe class Kernels { public static void Wrong(Half* x, float* y, Half* z, int m, int k, int n) { TileMatmul(x,y,z,m,k,n); } }").unwrap();
+    let result = gpu("check", &file, "nvidia").output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("TileMatmul"));
     for body in [
         "TileMatmul(a,b,c,n,k,m);",
         "TileMatmul(a,a,c,m,k,n);",

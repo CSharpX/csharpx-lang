@@ -66,7 +66,18 @@ pub(super) enum Plan {
 
 impl Plan {
     pub(super) fn uses_aclnn(&self, backend: Backend) -> bool {
-        matches!(self, Plan::Matrix(_)) && backend == Backend::AscendA2
+        self.acl_type(backend).is_some()
+    }
+
+    pub(super) fn acl_type(&self, backend: Backend) -> Option<&'static str> {
+        match self {
+            Plan::Matrix(plan) if backend == Backend::AscendA2 => Some(plan.acl_type()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn uses_reduced(&self, backend: Backend) -> bool {
+        matches!(self, Plan::Matrix(p) if p.reduced()) && !self.uses_aclnn(backend)
     }
 }
 

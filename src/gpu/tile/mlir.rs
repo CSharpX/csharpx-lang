@@ -16,6 +16,8 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
                 let ty = match ty {
                     Type::Float => "f32",
                     Type::Int => "i32",
+                    Type::Pointer(inner) if **inner == Type::Half => "memref<?xf16>",
+                    Type::Pointer(inner) if **inner == Type::BFloat16 => "memref<?xbf16>",
                     Type::Pointer(_) => "memref<?xf32>",
                     _ => unreachable!("checked tile argument"),
                 };

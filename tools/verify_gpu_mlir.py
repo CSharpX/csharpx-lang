@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import math
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -113,10 +114,21 @@ def verify_rows(library, mlir=True):
     print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
-def verify_matrix(kernel, mlir=True):
-    f32 = ctypes.c_float
+def matrix_bits(value, dtype):
+    if dtype == "f32":
+        return value
+    if dtype == "f16":
+        return int.from_bytes(struct.pack("<e", value), "little")
+    # All test values are finite. BF16 takes the high 16 bits of FP32,
+    # rounding to the nearest representable value with ties to even.
+    u = int.from_bytes(struct.pack("<f", value), "little")
+    return (u + 0x7fff + ((u >> 16) & 1)) >> 16
+
+
+def verify_matrix(kernel, mlir=True, dtype="f32"):
+    scalar = ctypes.c_float if dtype == "f32" else ctypes.c_uint16
     index = ctypes.c_int64
-    pointer = ctypes.POINTER(f32)
+    pointer = ctypes.POINTER(scalar)
     memref = [pointer, pointer, index, index, index]
     kernel.argtypes = (memref * 3 if mlir else [pointer] * 3) + [ctypes.c_int32] * 3
     kernel.restype = None
@@ -124,24 +136,34 @@ def verify_matrix(kernel, mlir=True):
               (15, 16, 17), (31, 15, 31), (32, 32, 32), (33, 17, 35),
               (37, 34, 1), (65, 48, 63), (97, 5, 66))
     for m, k, n in shapes:
-        a = (f32 * (m*k))(*(i % 31 - 16 for i in range(m*k)))
-        b = (f32 * (k*n))(*(i % 7 - 3 for i in range(k*n)))
+        # Products are exact in FP32. An implementation that spills narrowed
+        # partial sums into C will disagree on the longer contractions.
+        left = [((i * 31) % 137 - 68) / 64 for i in range(m*k)]
+        right = [((i * 41) % 133 - 66) / 64 for i in range(k*n)]
+        a = (scalar * (m*k))(*(matrix_bits(x, dtype) for x in left))
+        b = (scalar * (k*n))(*(matrix_bits(x, dtype) for x in right))
         if m == k == n:
-            b = a
-        guard = [-9876.0] * 19
-        c = (f32 * (m*n + len(guard)))(*([-999.0] * (m*n) + guard))
+            right, b = left, a
+        guard = [matrix_bits(-9876.0, dtype)] * 19
+        c = (scalar * (m*n + len(guard)))(*([matrix_bits(-999.0, dtype)] * (m*n) + guard))
         args = (a, b, c)
         if mlir:
             args = [arg for buf, size in zip(args, (m*k, k*n, m*n))
                     for arg in (buf, buf, 0, size, 1)]
         kernel(*args, m, k, n)
         for i in range(m*n):
-            value = sum(a[i//n*k+p] * b[p*n+i%n] for p in range(k))
-            if c[i] != value:
-                raise SystemExit(f"Matmul {m,k,n} [{i}] expected {value}, got {c[i]}")
+            value = sum(left[i//n*k+p] * right[p*n+i%n] for p in range(k))
+            expected = matrix_bits(value, dtype)
+            if c[i] != expected:
+                raise SystemExit(f"Matmul {dtype} {m,k,n} [{i}] expected {expected}, got {c[i]}")
         if list(c[m*n:]) != guard:
-            raise SystemExit(f"Matmul {m,k,n} overwrote a guard")
-    print(f"Matrix multiplication passed {len(shapes)} shapes including tails and shared reads.")
+            raise SystemExit(f"Matmul {dtype} {m,k,n} overwrote a guard")
+    print(f"Matrix {dtype} passed {len(shapes)} shapes including tails and shared reads.")
+
+
+def verify_matrices(library, mlir=True):
+    for name, dtype in (("Matmul", "f32"), ("MatmulHalf", "f16"), ("MatmulBFloat", "bf16")):
+        verify_matrix(getattr(library, name), mlir=mlir, dtype=dtype)
 
 
 def main():
@@ -153,7 +175,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_rows(library)
-        verify_matrix(library.Matmul)
+        verify_matrices(library)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,14 @@ public static partial class torch
     public static Tensor matmul(Tensor input, Tensor other)
         => Tensor.Track(Product(input, other), Op.Matmul, input, other);
 
+    private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
+    {
+#if CSXX_GPU_HOST
+        if (Tensor.Accelerate(input, other)) return new Tensor(shape, input.dtype);
+#endif
+        return zeros(shape);
+    }
+
     private static Tensor Product(Tensor input, Tensor other)
     {
         if (input.dtype != other.dtype)
@@ -34,7 +42,7 @@ public static partial class torch
         else if (leftRank == 1) shape = new long[] { cols };
         else if (rightRank == 1) shape = new long[] { rows };
         else shape = new long[] { rows, cols };
-        Tensor result = zeros(shape);
+        Tensor result = ProductStorage(shape, input, other);
         if (result.numel() == 0 || depth == 0) return result;
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input, other))
@@ -62,7 +70,7 @@ public static partial class torch
         for (int d = 0; d < batch.Length; d++) shape[d] = batch[d];
         if (input.dim() != 1) shape[batch.Length] = rows;
         if (other.dim() != 1) shape[shape.Length - 1] = cols;
-        Tensor result = zeros(shape);
+        Tensor result = ProductStorage(shape, input, other);
         if (result.numel() == 0 || depth == 0) return result;
 
         // A shared RHS is a single taller GEMM. This removes a dispatch per

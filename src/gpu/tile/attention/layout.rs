@@ -26,6 +26,7 @@ pub(super) struct Layout {
     pub args: String,
     pub guards: &'static str,
     pub project: &'static str,
+    pub q_head: &'static str,
     pub capacities: [&'static str; 3],
 }
 
@@ -36,6 +37,7 @@ impl AttentionPlan {
                 params: SHAPE.into(),
                 args: ARGS.into(),
                 guards: "    const int64_t sizes[] = {nq * depth, nk * depth, nk * width};",
+                q_head: "depth",
                 project: r#"        const int64_t kh = row / rows / groups;
         const int64_t qBase = row * depth, kBase = kh * keys * depth, vBase = kh * keys * width;
         const int kStep = depth, vStep = width;"#,
@@ -49,6 +51,7 @@ impl AttentionPlan {
         Layout {
             params: format!("{SHAPE}, int32_t {}", fields.join(", int32_t ")),
             args: format!("{ARGS}, {}", fields.join(", ")),
+            q_head: "qHead",
             guards: r#"    if (kvHeads < 1 || (heads / groups) % kvHeads) return 1;
     const int batches = (heads / groups) / kvHeads;
     // Bound every product before adding another. Three full i32 products

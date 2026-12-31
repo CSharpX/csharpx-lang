@@ -267,7 +267,7 @@ def project_attention(source, batches, heads, length, width, broadcast=False):
     return backing, [origin, batch, head, token, capacity]
 
 
-def verify_attention(kernel, mlir=True, strided=False):
+def verify_attention(kernel, mlir=True, strided=False, decode=False):
     f32, index = ctypes.c_float, ctypes.c_int64
     pointer = ctypes.POINTER(f32)
     kernel.restype = None
@@ -281,9 +281,13 @@ def verify_attention(kernel, mlir=True, strided=False):
         (6, 3, 2, 5, 7, 9, 0), (6, 3, 3, 5, 7, 9, 1),
         (4, 2, 7, 3, 32, 64, 1), (2, 1, 2, 9, 255, 256, 0),
         (12, 6, 1, 7, 128, 128, 0), (1, 1, 1, 33, 256, 1, 0),
+        (1, 1, 1, 128, 256, 256, 0), (2, 2, 1, 129, 17, 33, 0),
+        (6, 3, 1, 131, 7, 11, 0), (2, 2, 1, 129, 16, 17, 1),
     ]
     if mlir:
         shapes.append((2, 2, 1, 1031, 33, 65, 0))
+    if decode:
+        shapes = [(12, 6, 1, 257, 128, 128, 0)]
     for shape in shapes:
         heads, groups, rows, keys, depth, width, causal = shape
         def data(size, step, modulus, denom):
@@ -297,6 +301,13 @@ def verify_attention(kernel, mlir=True, strided=False):
                 q[i] = 1
             for i in range(len(k)):
                 k[i] += 128
+        if keys == 129 and not causal:
+            # Make a different shard dominate each head by hundreds of log units.
+            for i in range(depth):
+                q[i] = 1
+                q[i+depth] = -1
+            for i in range(len(k)):
+                k[i] += 64 * ((i // depth) * 4 // keys - 2)
         size = heads * rows * width
         guard = [-1987.0] * 17
         out = (f32 * (size + len(guard)))(*([-999.0] * size + guard))
@@ -330,7 +341,10 @@ def verify_attention(kernel, mlir=True, strided=False):
         if out[size:] != guard:
             raise SystemExit(f"Attention {shape} overwrote a guard")
     mode = "Strided" if strided else "Dense"
-    print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
+    if decode:
+        print(f"{mode} GQA decode passed 12 query heads, 2 KV heads and 257 tokens.")
+    else:
+        print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
 
 
 NORM_ARGS = {

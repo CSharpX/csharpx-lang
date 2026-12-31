@@ -2,6 +2,7 @@
 //! neighboring query heads. No intermediate has shape [heads, rows, keys].
 mod layout;
 mod mlir;
+mod split;
 mod vector;
 
 use super::{Backend, E, Function, Type, name, single_call};
@@ -12,7 +13,8 @@ use std::fmt::Write;
 const MAX: usize = 256;
 const WARP: usize = 32;
 const WARPS: usize = 4;
-const UB_BYTES: usize = (5 * MAX + 2 * 8) * 4;
+const MIN_SPLIT: usize = 128;
+const UB_BYTES: usize = (7 * MAX + 3 * 8) * 4;
 const _: () = assert!(UB_BYTES <= super::BUDGET);
 const ARGS: &str = "q, k, v, y, heads, groups, rows, keys, depth, width, causal, scale";
 const SHAPE: &str = "int32_t heads, int32_t groups, int32_t rows, int32_t keys, int32_t depth, int32_t width, int32_t causal, float scale";
@@ -40,6 +42,9 @@ pub(in crate::gpu) struct AttentionPlan {
     score_storage_bytes: usize,
     simt_warp_width: usize,
     simt_warps_per_block: usize,
+    decode_min_keys: usize,
+    decode_queries_per_group_tile: usize,
+    decode_simt_shared_bytes: usize,
     scratch_bytes: usize,
     line: usize,
 }
@@ -87,6 +92,9 @@ impl AttentionPlan {
             score_storage_bytes: 0,
             simt_warp_width: WARP,
             simt_warps_per_block: WARPS,
+            decode_min_keys: MIN_SPLIT,
+            decode_queries_per_group_tile: 2,
+            decode_simt_shared_bytes: split::SHARED,
             scratch_bytes: UB_BYTES,
             line,
         }))
@@ -103,6 +111,7 @@ impl AttentionPlan {
             Backend::Cpu => {}
             _ => {
                 writeln!(out, "\n__global__ void gpu_{name}({PTRS}, {params}) {{")?;
+                split::simt(out, backend, &layout)?;
                 simt(out, backend, layout.project)?;
                 writeln!(out, "}}")?;
             }
@@ -137,7 +146,7 @@ impl AttentionPlan {
             Backend::AscendA2 => {
                 writeln!(
                     out,
-                    "    gpu_{name}<<<nq > 8 ? 8 : int(nq), 0, stream>>>({args});"
+                    "    const int jobs = rows == 1 && !causal && keys >= {MIN_SPLIT}\n        ? (heads / groups) * ((groups - 1) / 2 + 1) : int(nq);\n    gpu_{name}<<<jobs > 8 ? 8 : jobs, 0, stream>>>({args});"
                 )?;
                 writeln!(out, "    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);")?;
             }
@@ -152,7 +161,7 @@ impl AttentionPlan {
                 };
                 writeln!(
                     out,
-                    "    const int blocks = int((nq + {WARPS} - 1) / {WARPS});"
+                    "    const int blocks = rows == 1 && !causal && keys >= {MIN_SPLIT}\n        ? (heads / groups) * ((groups - 1) / 2 + 1)\n        : int((nq + {WARPS} - 1) / {WARPS});"
                 )?;
                 writeln!(
                     out,
@@ -172,18 +181,36 @@ fn cpu(out: &mut String, project: &str) -> Result<()> {
         r#"    for (int64_t row = 0; row < nq; ++row) {{
 {project}
         const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
+        const int shards = rows == 1 && !causal && keys >= {MIN_SPLIT} ? {WARPS} : 1;
         float acc[{MAX}] = {{}};
         float peak = -3.402823466e38f, total = 0.0f;
-        for (int j = 0; j < count; ++j) {{
-            float score = 0.0f;
-            for (int c = 0; c < depth; ++c) score += q[qBase+c] * k[kBase+j*kStep+c];
-            score *= scale;
-            const float hi = score > peak ? score : peak;
-            const float alpha = expf(peak-hi), weight = expf(score-hi);
-            total = total * alpha + weight;
-            for (int c = 0; c < width; ++c)
-                acc[c] = acc[c] * alpha + weight * v[vBase+j*vStep+c];
-            peak = hi;
+        for (int part = 0; part < shards; ++part) {{
+            const int first = int(int64_t(count)*part/shards);
+            const int last = int(int64_t(count)*(part+1)/shards);
+            float tmp[{MAX}] = {{}};
+            float high = -3.402823466e38f, sum = 0.0f;
+            for (int j = first; j < last; ++j) {{
+                float score = 0.0f;
+                for (int c = 0; c < depth; ++c) score += q[qBase+c] * k[kBase+j*kStep+c];
+                score *= scale;
+                const float hi = score > high ? score : high;
+                const float alpha = expf(high-hi), weight = expf(score-hi);
+                sum = sum * alpha + weight;
+                for (int c = 0; c < width; ++c)
+                    tmp[c] = tmp[c] * alpha + weight * v[vBase+j*vStep+c];
+                high = hi;
+            }}
+            if (part == 0) {{
+                peak = high;
+                total = sum;
+                for (int c = 0; c < width; ++c) acc[c] = tmp[c];
+            }} else {{
+                const float next = high > peak ? high : peak;
+                const float a = expf(peak-next), b = expf(high-next);
+                total = total*a + sum*b;
+                for (int c = 0; c < width; ++c) acc[c] = acc[c]*a + tmp[c]*b;
+                peak = next;
+            }}
         }}
         for (int c = 0; c < width; ++c)
             y[row*width+c] = total == 0.0f ? 0.0f : acc[c] / total;

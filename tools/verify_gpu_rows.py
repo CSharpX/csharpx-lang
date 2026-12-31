@@ -70,8 +70,9 @@ def attention_model(text, vector, strided=False):
 extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int groups,
                           int rows, int keys, int depth, int width, int causal, float scale) {
     int64_t reads = int64_t(heads) * rows * depth;
+    const int jobs = rows == 1 && !causal && keys >= 128 ? (heads/groups) * ((groups+1)/2) : heads;
     for (int i = 0; i < rows; ++i)
-        reads += int64_t(heads) * (causal && i < keys ? i+1 : keys) * (depth + width);
+        reads += int64_t(jobs) * (causal && i < keys ? i+1 : keys) * (depth + width);
 """
     if vector:
         wrapper += """
@@ -289,13 +290,17 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
+    parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-rows-") as tmp:
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
-            verify_attention(library.Attention, mlir=False)
-            verify_attention(library.AttentionStrided, mlir=False, strided=True)
+            verify_attention(library.Attention, mlir=False, decode=args.decode)
+            verify_attention(library.AttentionStrided, mlir=False, strided=True, decode=args.decode)
+            if args.attention_only or args.decode:
+                continue
             verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)
             verify_rows(library, mlir=False)

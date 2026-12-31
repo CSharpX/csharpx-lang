@@ -559,9 +559,16 @@ Q is [heads,L,E], K and V are [heads/groups,S,E or Ev] and output is
 output must be disjoint from inputs. Empty KV returns zeros. A row keeps
 its running maximum, denominator and value accumulator. No L×S buffer is
 allocated. Warp shuffles reduce the dot product on NVIDIA and Ascend 950.
-The [A2/A3 implementation](../src/gpu/tile/attention/vector.rs) reserves
-5,184 bytes in UB and reuses its K staging region for V. The code models
-the attention operation. KV cache management belongs to the caller.
+For L=1, S≥128 and the causal flag off, the device pairs adjacent query
+heads within a KV group. Both consume a single load of K and V. An odd
+final head stays within its own group. The [SIMT implementation](../src/gpu/tile/attention/split.rs)
+divides the keys into four contiguous ranges and combines partial maxima,
+denominators and unnormalized values in 8,448 bytes of shared memory.
+The [A2/A3 implementation](../src/gpu/tile/attention/vector.rs) uses a
+single AIV core per pair, with 7,264 bytes of UB. Each K tile is reused for V.
+CPU and MLIR check the four-part reduction sequentially. Run
+`python3 tools/verify_gpu_rows.py target/debug/csxx --decode` to check
+the generated device bodies and count loads using a CPU model.
 
 `TileAttentionStrided` extends the same signature with `kvHeads` per batch
 and three sets of signed 32-bit integers in Q, K, V order. Each set is

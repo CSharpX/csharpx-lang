@@ -2076,7 +2076,10 @@ fn online_attention_is_one_portable_plan_and_bounds_the_kv_cache() {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
         assert_eq!(plan["dispatch"]["Run"], engine);
-        assert_eq!(plan["tiles"][0]["scratch_bytes"], 5184);
+        assert_eq!(plan["tiles"][0]["scratch_bytes"], 7264);
+        assert_eq!(plan["tiles"][0]["decode_min_keys"], 128);
+        assert_eq!(plan["tiles"][0]["decode_queries_per_group_tile"], 2);
+        assert_eq!(plan["tiles"][0]["decode_simt_shared_bytes"], 8448);
         assert_eq!(plan["tiles"][0]["score_storage_bytes"], 0);
         assert!(success(&mut gpu("emit", &file, backend)).contains(operation));
         assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);

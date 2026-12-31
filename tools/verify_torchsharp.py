@@ -1388,6 +1388,48 @@ def latent_attention(s):
         s.line("}")
 
 
+def gaussian(s):
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        a = f"gaX{i}"
+        x = s.tensor(a, [[-.79, -.46, -.002], [0, .23, .81]], dtype=dtype)
+        mode = "TorchSharp.Modules.GELU.Approximate.tanh"
+        expressions = [
+            (f"nn.functional.gelu({a})", F.gelu(x)),
+            (f"nn.GELU({mode}).forward({a})", F.gelu(x, approximate="tanh")),
+            (f"nn.functional.quick_gelu({a})", x * torch.sigmoid(1.702*x)),
+            (f"{a}.erf()", x.erf()), (f"erfc({a})", x.erfc()), (f"erfinv({a})", x.erfinv()),
+            (f"special.erfcx({a})", torch.special.erfcx(x)),
+            (f"special.ndtr({a})", torch.special.ndtr(x)),
+            (f"special.ndtri({a}.mul(0.5f).add(0.5f))", torch.special.ndtri(x*.5+.5)),
+        ]
+        for k, (expr, expected) in enumerate(expressions):
+            y = f"gaY{i}Z{k}"
+            s.line(f"var {y} = {expr};")
+            s.check(y, y, expected)
+            d, = torch.autograd.grad(expected.sum(), x, create_graph=True)
+            dd, = torch.autograd.grad(d.sum(), x)
+            s.line(f"var {y}D = autograd.grad(new Tensor[] {{ {y}.sum() }}, new Tensor[] {{ {a} }}, "
+                   "retain_graph:true, create_graph:true)[0];")
+            s.check(y+"D", y+"D", d)
+            s.check(y+"DD", f"autograd.grad(new Tensor[] {{ {y}D.sum() }}, new Tensor[] {{ {a} }})[0]", dd)
+        b = f"gaTail{i}"
+        t = s.tensor(b, [-math.inf, -20, -3.25, -1.4, -1, -.99999994, -1e-9, -0., 0, 1e-30, .5,
+                         .99999994, 1., 1.4, 1.5, 2.9, 3, 8.4, 18, 30, math.inf, math.nan],
+                     False, dtype=dtype)
+        for fn in ("erf", "erfc", "erfcx", "erfinv", "ndtr", "ndtri"):
+            s.check(b+fn, f"special.{fn}({b})", getattr(torch.special, fn)(t))
+        s.check(b+"gelu", f"{b}.gelu()", F.gelu(t))
+        s.check(b+"tanh", f"{b}.gelu({mode})", F.gelu(t, approximate="tanh"))
+    for i, dtype in enumerate((torch.float16, torch.bfloat16)):
+        a = f"gaHalf{i}"
+        x = s.tensor(a, [-2, -1.2, -.7, 0., .09, .6, 1.2, 2.], False, dtype=dtype)
+        s.check(a+"G", f"{a}.gelu()", F.gelu(x))
+        s.check(a+"T", f"nn.functional.gelu({a}, {mode})", F.gelu(x, approximate="tanh"))
+        s.check(a+"E", f"special.erf({a})", x.erf())
+    t = s.tensor("gaRare", [1e-298, 1e-137, 1e-45, 1e-21, 1e-6, 1.0 - 1e-15], False, torch.float64)
+    s.check("gaRareP", "special.ndtri(gaRare)", torch.special.ndtri(t))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1426,6 +1468,7 @@ GROUPS = (
     axis_joins,
     attention_scale,
     latent_attention,
+    gaussian,
 )
 
 

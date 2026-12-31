@@ -189,6 +189,13 @@ public static partial class torch
                 throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
             Tensor expanded = SameShape(dimensions, source.dimensions) ? source : source.broadcast_to(dimensions);
             ValidateWrite();
+#if CSXX_GPU_HOST
+            if (count > 0 && is_device_resident && expanded.is_device_resident && dtype == expanded.dtype)
+            {
+                CopyResident(expanded);
+                return this;
+            }
+#endif
             if (dense && expanded.dense && dtype == expanded.dtype)
             {
                 expanded.EnsureHost(false);

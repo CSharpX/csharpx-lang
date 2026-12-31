@@ -142,6 +142,7 @@ fn aiv_math_propagates_workspace_through_nested_helpers() {
     }
     let code = success(&mut gpu("emit", source, "ascend-a2"));
     assert_eq!(code.matches("pipe.InitBuffer(math, 64)").count(), 1);
+    assert_eq!(code.matches("pipe.InitBuffer(advanced, 32768)").count(), 1);
     let start = code.find("struct GpuDim").unwrap();
     let end = code.find("extern \"C\" int gpu_launch_Math").unwrap();
     let mut device = code[start..end].to_owned();
@@ -452,6 +453,22 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tiles = plan["tiles"].as_array().unwrap();
+        let gelu = tiles.iter().find(|t| t["name"] == "Gelu").unwrap();
+        assert_eq!(gelu["elements_per_tile"], 512);
+        assert_eq!(gelu["math_scratch_bytes"], 32768);
+        assert_eq!(gelu["scratch_bytes"], 43008);
+        assert_eq!(
+            gelu["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|node| node["op"].get("load").is_some())
+                .count(),
+            1
+        );
+        let quick = tiles.iter().find(|t| t["name"] == "QuickGelu").unwrap();
+        assert_eq!(quick["math_scratch_bytes"], 0);
+        assert_eq!(quick["elements_per_tile"], 1024);
         let norm = tiles.iter().find(|t| t["name"] == "AddRmsNorm").unwrap();
         assert_eq!(norm["operation"], "add_rms_norm");
         assert_eq!(norm["scratch_bytes"], 32800);
@@ -1737,6 +1754,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Axis joins and pitched copies passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchGelu.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "GELU and resident updates passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

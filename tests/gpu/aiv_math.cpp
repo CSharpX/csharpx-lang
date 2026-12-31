@@ -28,7 +28,7 @@ int main() {
         y.push_back((int(rng() % 1000001) - 500000) * 0.0001f);
     }
     const int n = int(x.size());
-    std::vector<float> dst(19 * n + 2, -723.f);
+    std::vector<float> dst(24 * n + 2, -723.f);
     serial_Math(x.data(), y.data(), dst.data() + 1, n, (n+62)/63, 1, 1, 63, 1, 1);
     assert(dst.front() == -723.f && dst.back() == -723.f);
     for (int i = 0; i < n; ++i) {
@@ -42,9 +42,10 @@ int main() {
                           std::nextafter(a,b), std::round(a), std::rint(a), std::nearbyint(a),
                           std::exp(a), std::log(a), std::sqrt(a), 1.f/std::sqrt(a),
                           std::log1p(a), std::expm1(a), std::log2(a), std::log10(a), std::hypot(a,b),
+                          std::erf(a), std::erfc(a), std::tanh(a), std::sin(a), std::cos(a),
                           std::log1p(std::expm1(a < -0.5f ? -0.5f : a))};
-        for (int j = 0; j < 19; ++j) {
-            const float ref = expect[j], got = dst[i*19 + j + 1];
+        for (int j = 0; j < 24; ++j) {
+            const float ref = expect[j], got = dst[i*24 + j + 1];
             if (std::isnan(ref) && std::isnan(got)) continue;
             if (ref == got && std::signbit(ref) == std::signbit(got)) continue;
             if (j >= 9 && std::isfinite(got) && std::isfinite(ref) &&

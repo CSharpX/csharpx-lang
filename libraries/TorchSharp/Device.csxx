@@ -85,6 +85,13 @@ internal static partial class TorchDevice
         }
     }
 
+    // Every tile reads its element before writing it. The caller has
+    // proved the two pointers and layouts identical, including the offset.
+    internal static void ApplyInPlace(Op op, nint data, int count)
+    {
+        Cuda.Check(Map(op, data, IntPtr.Zero, data, count, 1.0f, DisposeScope.BeginDispatch()));
+    }
+
     private static int Map(Op op, nint x, nint y, nint z, int n, float alpha, nint stream)
     {
         if (op == Op.Add) return Kernels.Add(x, y, z, alpha, n, stream);
@@ -96,6 +103,18 @@ internal static partial class TorchDevice
         if (op == Op.Exp) return Kernels.Exp(x, z, n, stream);
         if (op == Op.Log) return Kernels.Log(x, z, n, stream);
         if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n, stream);
+        if (op == Op.Sin) return Kernels.Sin(x, z, n, stream);
+        if (op == Op.Cos) return Kernels.Cos(x, z, n, stream);
+        if (op == Op.Tanh) return Kernels.Tanh(x, z, n, stream);
+        if (op == Op.Erf) return Kernels.Erf(x, z, n, stream);
+        if (op == Op.Erfc) return Kernels.Erfc(x, z, n, stream);
+        if (op == Op.Ndtr) return Kernels.Ndtr(x, z, n, stream);
+        if (op == Op.Gelu) return Kernels.Gelu(x, z, n, stream);
+        if (op == Op.GeluTanh) return Kernels.GeluTanh(x, z, n, stream);
+        if (op == Op.QuickGelu) return Kernels.QuickGelu(x, z, n, stream);
+        if (op == Op.Erfcx) return Kernels.Erfcx((n - 1) / 256 + 1, 256, x, z, n, stream);
+        if (op == Op.ErfInv) return Kernels.ErfInv((n - 1) / 256 + 1, 256, x, z, n, stream);
+        if (op == Op.Ndtri) return Kernels.Ndtri((n - 1) / 256 + 1, 256, x, z, n, stream);
         if (op == Op.Square) return Kernels.Square(x, z, n, stream);
         if (op == Op.Silu) return Kernels.Silu(x, z, n, stream);
         if (op == Op.SiluMul) return Kernels.SiluMul(x, y, z, n, stream);

@@ -116,6 +116,11 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
             Sqrt(a) => format!("sqrtf(t{a})"),
             Exp(a) => format!("expf(t{a})"),
             Log(a) => format!("logf(t{a})"),
+            Erf(a) => format!("erff(t{a})"),
+            Erfc(a) => format!("erfcf(t{a})"),
+            Tanh(a) => format!("tanhf(t{a})"),
+            Sin(a) => format!("sinf(t{a})"),
+            Cos(a) => format!("cosf(t{a})"),
             Add(a, b) => format!("t{a} + t{b}"),
             Sub(a, b) => format!("t{a} - t{b}"),
             Mul(a, b) => format!("t{a} * t{b}"),
@@ -142,9 +147,16 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     writeln!(
         out,
         "    pipe.InitBuffer(tmp, {});\n    auto arena = tmp.Get<float>();",
-        plan.scratch_bytes
+        plan.scratch_bytes - plan.math_scratch_bytes
     )?;
-    for i in 0..plan.scratch_bytes / (width * 4) {
+    if plan.math_scratch_bytes != 0 {
+        writeln!(
+            out,
+            "    AscendC::TBuf<AscendC::TPosition::VECCALC> mathTmp;\n    pipe.InitBuffer(mathTmp, {});\n    auto workspace = mathTmp.Get<uint8_t>();",
+            plan.math_scratch_bytes
+        )?;
+    }
+    for i in 0..(plan.scratch_bytes - plan.math_scratch_bytes) / (width * 4) {
         writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
     }
     let mut buffers = std::collections::BTreeSet::from([output]);
@@ -174,6 +186,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     for node in &plan.nodes {
         let dst = node.slot;
         let unary = |op: &str, a: usize| format!("{op}(s{dst}, s{}, valid)", slot(a));
+        let advanced = |op: &str, a: usize| format!("{op}(s{dst}, s{}, workspace, valid)", slot(a));
         let binary = |op: &str, a: usize, b: usize| {
             format!("{op}(s{dst}, s{}, s{}, valid)", slot(a), slot(b))
         };
@@ -189,6 +202,11 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             Sqrt(a) => unary("Sqrt", a),
             Exp(a) => unary("Exp", a),
             Log(a) => unary("Ln", a),
+            Erf(a) => advanced("Erf", a),
+            Erfc(a) => advanced("Erfc", a),
+            Tanh(a) => advanced("Tanh", a),
+            Sin(a) => advanced("Sin", a),
+            Cos(a) => advanced("Cos", a),
             Add(a, b) => binary("Add", a, b),
             Sub(a, b) => binary("Sub", a, b),
             Mul(a, b) => binary("Mul", a, b),

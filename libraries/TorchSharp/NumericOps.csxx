@@ -78,7 +78,8 @@ public static partial class torch
                 else if (op == Op.Sin) y = Math.Sin(x);
                 else if (op == Op.Cos) y = Math.Cos(x);
                 else if (op == Op.Pow) y = Math.Pow(x, parameter);
-                else y = Math.Abs(x);
+                else if (op == Op.Abs) y = Math.Abs(x);
+                else y = GaussianValue(op, x);
                 result.version.Doubles[i] = y;
             }
             if (dtype == ScalarType.Bool) result.version.Placement = version.Placement;

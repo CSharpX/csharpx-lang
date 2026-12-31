@@ -798,3 +798,11 @@ fn axis_joins_preserve_strided_integer_values() {
         "Axis joins and pitched copies passed\n"
     );
 }
+
+#[test]
+fn gaussian_functions_in_place_views_and_saved_versions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchGelu.csxx"), true),
+        "GELU and resident updates passed\n"
+    );
+}

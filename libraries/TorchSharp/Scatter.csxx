@@ -74,12 +74,12 @@ public static partial class torch
         public Tensor index_add_(long dim, Tensor index, Tensor source, long alpha = 1)
         {
             CheckUpdate(index, source);
-            return FinishUpdate(index_add(dim, index, source, alpha));
+            return copy_(index_add(dim, index, source, alpha));
         }
         public Tensor index_add_(long dim, Tensor index, Tensor source, double alpha)
         {
             CheckUpdate(index, source);
-            return FinishUpdate(index_add(dim, index, source, alpha));
+            return copy_(index_add(dim, index, source, alpha));
         }
 
         public Tensor index_fill(long dim, Tensor index, long value)
@@ -91,17 +91,17 @@ public static partial class torch
         public Tensor index_fill_(long dim, Tensor index, long value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(index_fill(dim, index, value));
+            return copy_(index_fill(dim, index, value));
         }
         public Tensor index_fill_(long dim, Tensor index, double value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(index_fill(dim, index, value));
+            return copy_(index_fill(dim, index, value));
         }
         public Tensor index_fill_(long dim, Tensor index, bool value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(index_fill(dim, index, value));
+            return copy_(index_fill(dim, index, value));
         }
 
         public Tensor scatter(long dim, Tensor index, long value)
@@ -113,17 +113,17 @@ public static partial class torch
         public Tensor scatter_(long dim, Tensor index, long value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(scatter(dim, index, value));
+            return copy_(scatter(dim, index, value));
         }
         public Tensor scatter_(long dim, Tensor index, double value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(scatter(dim, index, value));
+            return copy_(scatter(dim, index, value));
         }
         public Tensor scatter_(long dim, Tensor index, bool value)
         {
             CheckUpdate(index, null);
-            return FinishUpdate(scatter(dim, index, value));
+            return copy_(scatter(dim, index, value));
         }
 
         // Stable counting sort. Reuse the prefix entries as reverse cursors
@@ -218,24 +218,6 @@ public static partial class torch
                 throw new InvalidOperationException("The destination overlaps the index or source. Clone it first.");
         }
 
-        private Tensor FinishUpdate(Tensor result)
-        {
-#if CSXX_GPU_HOST
-            if (count > 0 && dense && result.dense && is_device_resident && result.is_device_resident)
-            {
-                nint dst = BorrowDevice();
-                nint src = result.BorrowDevice();
-                Cuda.Check(Cuda.cudaMemcpyAsync(dst, src, (ulong)nbytes, Cuda.cudaMemcpyDeviceToDevice,
-                                               DisposeScope.BeginDispatch()));
-                version.Value++;
-                version.IndexLimit = 0;
-                version.Pending = true;
-                return this;
-            }
-#endif
-            return copy_(result);
-        }
-
         private Tensor ScatterSource(Tensor index, Tensor src)
         {
             if (src.dtype != dtype) throw new ArgumentException("scatter expects matching dtypes.");
@@ -260,12 +242,12 @@ public static partial class torch
         public Tensor scatter_(long dim, Tensor index, Tensor src)
         {
             CheckUpdate(index, src);
-            return FinishUpdate(scatter(dim, index, src));
+            return copy_(scatter(dim, index, src));
         }
         public Tensor scatter_add_(long dim, Tensor index, Tensor src)
         {
             CheckUpdate(index, src);
-            return FinishUpdate(scatter_add(dim, index, src));
+            return copy_(scatter_add(dim, index, src));
         }
 
         private int[] IndexDestinations(long dim, Tensor index, bool add, bool fill, out long[] size, out int width)
@@ -309,7 +291,7 @@ public static partial class torch
         public Tensor index_copy_(long dim, Tensor index, Tensor source)
         {
             CheckUpdate(index, source);
-            return FinishUpdate(index_copy(dim, index, source));
+            return copy_(index_copy(dim, index, source));
         }
     }
 }

@@ -1,0 +1,196 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Integrate the origin series near zero. Beyond 1.5 use the Laplace
+    // continued fraction for exp(x*x)*erfc(x) so that the tail retains its
+    // significant digits even where 1-erf(x) has already rounded to zero.
+    private static double OriginErf(double x)
+    {
+        if (x == 0.0) return x;
+        double term = x;
+        double sum = x;
+        for (int i = 1; i < 40; i++)
+        {
+            term *= -x * x / i;
+            double next = sum + term / (2 * i + 1);
+            if (next == sum) break;
+            sum = next;
+        }
+        return sum * 1.1283791670955125739;
+    }
+
+    private static double ScaledTail(double x)
+    {
+        if (x < 1.5) return Math.Exp(x * x) * (1.0 - OriginErf(x));
+        double fraction = 0.0;
+        int depth = x > 8.0 ? 12 : x > 3.0 ? 36 : 100;
+        for (int i = depth; i > 0; i--) fraction = (i * 0.5) / (x + fraction);
+        return 0.56418958354775628695 / (x + fraction);
+    }
+
+    private static double Tail(double x)
+    {
+        if (x < 1.5) return 1.0 - OriginErf(x);
+        return Math.Exp(-x * x) * ScaledTail(x);
+    }
+
+    private static double Complement(double x) => x < 0.0 ? 2.0 - Tail(-x) : Tail(x);
+
+    private static double ErrorIntegral(double x)
+    {
+        if (Math.Abs(x) < 1.5) return OriginErf(x);
+        return x < 0.0 ? Tail(-x) - 1.0 : 1.0 - Tail(x);
+    }
+
+    // Use a central residual for tiny arguments and a log(erfc) residual
+    // in the tails. Pass q independently to preserve tiny ndtri probabilities.
+    private static double InverseError(double a, double q)
+    {
+        if (q < 0.0) return double.NaN;
+        if (q == 0.0) return double.PositiveInfinity;
+        if (a < 0.5)
+        {
+            double x = a * 0.88622692545275801365;
+            for (int i = 0; i < 5; i++)
+                x += (a - OriginErf(x)) * 0.88622692545275801365 * Math.Exp(x * x);
+            return x;
+        }
+        double logQ = Math.Log(q);
+        double value = Math.Sqrt(-logQ);
+        for (int i = 0; i < 6; i++)
+        {
+            double f = ScaledTail(value);
+            value += (Math.Log(f) - value * value - logQ) * f * 0.88622692545275801365;
+        }
+        return value;
+    }
+
+    private static double GaussianValue(Op op, double x)
+    {
+        if (op == Op.Erf) return ErrorIntegral(x);
+        if (op == Op.Erfc) return Complement(x);
+        if (op == Op.Erfcx) return x < 0.0 ? 2.0 * Math.Exp(x * x) - ScaledTail(-x) : ScaledTail(x);
+        if (op == Op.ErfInv)
+        {
+            if (x == 0.0) return x;
+            double inverse = InverseError(Math.Abs(x), 1.0 - Math.Abs(x));
+            return x < 0.0 ? -inverse : inverse;
+        }
+        if (op == Op.Ndtr) return 0.5 * Complement(-x * 0.7071067811865475244);
+        if (op == Op.Ndtri)
+        {
+            double q = (x < 0.5 ? x : 1.0 - x) * 2.0;
+            double inverse = 1.4142135623730950488 * InverseError(Math.Abs(x * 2.0 - 1.0), q);
+            return x < 0.5 ? -inverse : inverse;
+        }
+        if (op == Op.QuickGelu) return x / (1.0 + Math.Exp(-1.702 * x));
+        if (op == Op.GeluTanh) return x * 0.5 * (1.0 + Math.Tanh(0.7978845608028653559 * (x + 0.044715 * x * x * x)));
+        if (op == Op.Gelu) return x * 0.5 * (1.0 + ErrorIntegral(x * 0.7071067811865475244));
+        throw new ArgumentException("Unknown Gaussian operation.");
+    }
+
+    public static Tensor erf(Tensor input) => input.erf();
+    public static Tensor erf_(Tensor input) => input.erf_();
+    public static Tensor erfc(Tensor input) => input.erfc();
+    public static Tensor erfc_(Tensor input) => input.erfc_();
+    public static Tensor erfinv(Tensor input) => input.erfinv();
+    public static Tensor erfinv_(Tensor input) => input.erfinv_();
+
+    public static partial class special
+    {
+        public static Tensor erf(Tensor input) => input.erf();
+        public static Tensor erfc(Tensor input) => input.erfc();
+        public static Tensor erfcx(Tensor input) => Unary(input, Op.Erfcx);
+        public static Tensor erfinv(Tensor input) => input.erfinv();
+        public static Tensor ndtr(Tensor input) => Unary(input, Op.Ndtr);
+        public static Tensor ndtri(Tensor input) => Unary(input, Op.Ndtri);
+        public static Tensor expit(Tensor input) => input.sigmoid();
+        public static Tensor softmax(Tensor input, long dim, ScalarType? dtype = null)
+            => (dtype.HasValue ? input.to_type(dtype.Value) : input).softmax(dim);
+        public static Tensor log_softmax(Tensor input, long dim, ScalarType? dtype = null)
+            => (dtype.HasValue ? input.to_type(dtype.Value) : input).log_softmax(dim);
+    }
+
+    public partial class Tensor
+    {
+        private static Tensor ConstantLike(Tensor x, double value)
+            => x.dtype == float64 ? torch.tensor(value) : torch.tensor((float)value);
+
+        private static Tensor GaussianGradient(Op op, Tensor g, Tensor x, Tensor z)
+        {
+            if (op == Op.Erf || op == Op.Erfc)
+                return g.mul(x.square().neg().exp()).mul(ConstantLike(x, op == Op.Erf ? 1.1283791670955126 : -1.1283791670955126));
+            if (op == Op.Erfcx)
+                return g.mul(x.mul(z).mul(2.0f).sub(ConstantLike(x, 1.1283791670955126)));
+            if (op == Op.ErfInv)
+                return g.mul(z.square().exp()).mul(ConstantLike(x, 0.8862269254527580));
+            if (op == Op.Ndtri)
+                return g.mul(z.square().mul(0.5f).exp()).mul(ConstantLike(x, 2.5066282746310005));
+            if (op == Op.Gelu || op == Op.Ndtr)
+            {
+                Tensor density = x.square().mul(-0.5f).exp().mul(ConstantLike(x, 0.39894228040143268));
+                return op == Op.Ndtr ? g.mul(density) : g.mul(special.ndtr(x).add(x.mul(density)));
+            }
+            if (op == Op.QuickGelu)
+            {
+                Tensor t = x.mul(ConstantLike(x, 1.702));
+                Tensor s = t.sigmoid();
+                return g.mul(s).mul(t.mul(s.neg().add(1.0f)).add(1.0f));
+            }
+            Tensor coefficient = ConstantLike(x, 0.7978845608028653559);
+            Tensor cube = x.square().mul(ConstantLike(x, 0.044715));
+            Tensor value = cube.add(1.0f).mul(x).mul(coefficient).tanh();
+            Tensor slope = cube.mul(3.0f).add(1.0f).mul(coefficient);
+            Tensor extra = value.square().neg().add(1.0f).mul(slope).mul(x);
+            return g.mul(value.add(1.0f).add(extra)).mul(0.5f);
+        }
+
+        public Tensor alias() => Track(new Tensor(this), Op.View, this);
+        public Tensor erf() => Unary(this, Op.Erf);
+        public Tensor erfc() => Unary(this, Op.Erfc);
+        public Tensor erfinv() => Unary(this, Op.ErfInv);
+        public Tensor erf_() => UnaryInPlace(Op.Erf);
+        public Tensor erfc_() => UnaryInPlace(Op.Erfc);
+        public Tensor erfinv_() => UnaryInPlace(Op.ErfInv);
+        public Tensor gelu() => gelu(GELU.Approximate.none);
+        public Tensor gelu_(GELU.Approximate approximate) => UnaryInPlace(GeluMode(approximate));
+        public Tensor gelu_() => gelu_(GELU.Approximate.none);
+        public Tensor gelu(GELU.Approximate approximate)
+        {
+            if (!is_floating_point()) throw new ArgumentException("GELU requires floating point input.");
+            return Unary(this, GeluMode(approximate));
+        }
+        private static Op GeluMode(GELU.Approximate approximate)
+        {
+            if (approximate == GELU.Approximate.none) return Op.Gelu;
+            if (approximate == GELU.Approximate.tanh) return Op.GeluTanh;
+            throw new ArgumentException("Invalid GELU approximation.");
+        }
+    }
+
+    public static partial class nn
+    {
+        public static GELU GELU() => new GELU(false);
+        public static GELU GELU(bool inplace) => new GELU(inplace);
+        public static GELU GELU(GELU.Approximate approximate, bool inplace = false) => new GELU(inplace, approximate);
+
+        public static partial class functional
+        {
+            public static Tensor gelu(Tensor x) => x.gelu();
+            public static Tensor gelu(Tensor x, bool inplace) => inplace ? x.gelu_().alias() : x.gelu();
+            public static Tensor gelu(Tensor x, GELU.Approximate approximate, bool inplace = false)
+                => inplace ? x.gelu_(approximate).alias() : x.gelu(approximate);
+
+            // The explicit 1.702 variant used by tile-rs.
+            public static Tensor quick_gelu(Tensor x)
+            {
+                if (!x.is_floating_point()) throw new ArgumentException("QuickGELU requires floating point input.");
+                return Unary(x, Op.QuickGelu);
+            }
+        }
+    }
+}

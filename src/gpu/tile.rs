@@ -19,6 +19,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Value = usize;
 const BUDGET: usize = 64 * 1024;
+// AIV advanced math uses one disjoint workspace at a time. At most
+// 512 FP32 elements, allowing 16 intermediates per element.
+pub(super) const MATH_WORKSPACE: usize = 32 * 1024;
 const MAX_NODES: usize = 512;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
@@ -33,6 +36,11 @@ enum Op {
     Sqrt(Value),
     Exp(Value),
     Log(Value),
+    Erf(Value),
+    Erfc(Value),
+    Tanh(Value),
+    Sin(Value),
+    Cos(Value),
     Add(Value, Value),
     Sub(Value, Value),
     Mul(Value, Value),
@@ -44,7 +52,8 @@ impl Op {
         use Op::*;
         match self {
             Load(_) | Splat(_) | Constant(_) => [None, None],
-            Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) => [Some(x), None],
+            Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
+            | Sin(x) | Cos(x) => [Some(x), None],
             Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y)],
         }
         .into_iter()
@@ -112,6 +121,7 @@ pub(super) struct MapPlan {
     result: Value,
     elements_per_tile: usize,
     scratch_bytes: usize,
+    math_scratch_bytes: usize,
     nodes: Vec<Node>,
 }
 
@@ -138,11 +148,18 @@ impl MapPlan {
                 }
             };
         }
-        let mut width = 1024;
-        while width > 64 && width * 4 * ends.len() > BUDGET {
+        let advanced = self.nodes.iter().any(|node| {
+            matches!(
+                node.op,
+                Op::Erf(_) | Op::Erfc(_) | Op::Tanh(_) | Op::Sin(_) | Op::Cos(_)
+            )
+        });
+        self.math_scratch_bytes = if advanced { MATH_WORKSPACE } else { 0 };
+        let mut width = if advanced { 512 } else { 1024 };
+        while width > 64 && width * 4 * ends.len() + self.math_scratch_bytes > BUDGET {
             width /= 2;
         }
-        self.scratch_bytes = width * 4 * ends.len();
+        self.scratch_bytes = width * 4 * ends.len() + self.math_scratch_bytes;
         ensure!(
             self.scratch_bytes <= BUDGET,
             "tile expression exceeds 64 KiB of planned buffer space"
@@ -301,6 +318,7 @@ impl Builder<'_> {
             result,
             elements_per_tile: 0,
             scratch_bytes: 0,
+            math_scratch_bytes: 0,
             nodes: std::mem::take(&mut self.nodes),
         };
         plan.allocate()?;
@@ -400,6 +418,11 @@ impl Builder<'_> {
                 Some("gpu_fabsf") => Op::Abs(self.value(&args[0])?),
                 Some("gpu_sqrtf") => Op::Sqrt(self.value(&args[0])?),
                 Some("gpu_expf") => Op::Exp(self.value(&args[0])?),
+                Some("gpu_erff") => Op::Erf(self.value(&args[0])?),
+                Some("gpu_erfcf") => Op::Erfc(self.value(&args[0])?),
+                Some("gpu_tanhf") => Op::Tanh(self.value(&args[0])?),
+                Some("gpu_sinf") => Op::Sin(self.value(&args[0])?),
+                Some("gpu_cosf") => Op::Cos(self.value(&args[0])?),
                 Some("gpu_logf") => Op::Log(self.value(&args[0])?),
                 _ => bail!("only pure tile intrinsics are allowed in a tile expression"),
             },

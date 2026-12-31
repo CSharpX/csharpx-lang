@@ -50,6 +50,41 @@ public static partial class torch
             result.AttachDevice(dst, owner);
         }
 
+        private void MarkDeviceWrite()
+        {
+            version.Value++;
+            version.IndexLimit = 0;
+            version.Pending = true;
+        }
+
+        // Keep aliases and the allocation itself intact. Take a snapshot
+        // before the first write if any part of the source might overlap.
+        private void CopyResident(Tensor source)
+        {
+            CheckDeviceOwner();
+            source.CheckDeviceOwner();
+            if (dense && source.version != version)
+            {
+                MarkDeviceWrite();
+                source.CopyToDevice(BorrowDevice());
+                return;
+            }
+            nint input;
+            if (source.version != version && source.dense)
+                input = source.BorrowDevice();
+            else
+            {
+                input = DisposeScope.Workspace(0, (ulong)nbytes);
+                source.CopyToDevice(input);
+            }
+            MarkDeviceWrite();
+            if (dense)
+                Cuda.Check(Cuda.cudaMemcpyAsync(BorrowDevice(), input, (ulong)nbytes,
+                    Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+            else
+                ProjectDevice(input, true);
+        }
+
         // Destination is an independent dense output or a stream-ordered
         // scratch slot. Inputs may overlap or broadcast with zero strides.
         internal void CopyToDevice(nint dst)
@@ -62,6 +97,13 @@ public static partial class torch
                 return;
             }
 
+            ProjectDevice(dst, false);
+        }
+
+        // reverse=true scatters from an independent dense buffer. The
+        // destination has passed ValidateWrite, so no two lanes alias.
+        private void ProjectDevice(nint buffer, bool reverse)
+        {
             // Collapse adjacent compatible axes, including runs of broadcast
             // dimensions. A singleton's stride may exceed int.MaxValue.
             int[] d = new int[] { 1, 1, 1, 1 };
@@ -91,20 +133,20 @@ public static partial class torch
                 int start = Address(first);
                 int status;
                 if (ElementSize == 8)
-                    status = Kernels.Gather64(blocks, 256, version.Device, dst, start, first, span,
-                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                    status = Kernels.Gather64(blocks, 256, version.Device, buffer, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else if (ElementSize == 1)
-                    status = Kernels.Gather8(blocks, 256, version.Device, dst, start, first, span,
-                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                    status = Kernels.Gather8(blocks, 256, version.Device, buffer, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else if (ElementSize == 4)
-                    status = Kernels.Gather32(blocks, 256, version.Device, dst, start, first, span,
-                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                    status = Kernels.Gather32(blocks, 256, version.Device, buffer, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else
-                    status = Kernels.Gather16(blocks, 256, version.Device, dst, start, first, span,
-                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                    status = Kernels.Gather16(blocks, 256, version.Device, buffer, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 Cuda.Check(status);
             }
-            DisposeScope.RecordPack(nbytes);
+            if (!reverse) DisposeScope.RecordPack(nbytes);
         }
     }
 }

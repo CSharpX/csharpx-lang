@@ -92,20 +92,26 @@ public sealed class Sequential : Module
 
 public sealed class ReLU : Module
 {
+    public bool inplace { get; set; }
     public ReLU() : base("ReLU") { }
-    public override Tensor forward(Tensor input) => input.relu();
+    internal ReLU(bool inplace) : base("ReLU") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.relu(tensor, inplace);
 }
 
 public sealed class Tanh : Module
 {
+    public bool inplace { get; set; }
     public Tanh() : base("Tanh") { }
-    public override Tensor forward(Tensor input) => input.tanh();
+    internal Tanh(bool inplace) : base("Tanh") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.tanh(tensor, inplace);
 }
 
 public sealed class Sigmoid : Module
 {
+    public bool inplace { get; set; }
     public Sigmoid() : base("Sigmoid") { }
-    public override Tensor forward(Tensor input) => input.sigmoid();
+    internal Sigmoid(bool inplace) : base("Sigmoid") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.sigmoid(tensor, inplace);
 }
 
 public sealed class Softmax : Module
@@ -218,6 +224,19 @@ public sealed class Embedding : Module
 
     public override Tensor forward(Tensor input)
         => weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
+}
+
+public sealed class GELU : Module
+{
+    public enum Approximate { none, tanh }
+    public bool inplace { get; set; }
+    public Approximate approximate { get; set; }
+    internal GELU(bool inplace, Approximate approximate = Approximate.none) : base("GELU")
+    {
+        this.inplace = inplace;
+        this.approximate = approximate;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.gelu(tensor, approximate, inplace);
 }
 
 public sealed class SiLU : Module

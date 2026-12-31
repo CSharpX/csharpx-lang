@@ -6,6 +6,7 @@ internal enum Op
 {
     View, Transfer, Permute, Slice, Matmul, Sum, Mean, ArgMax, ArgMin, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
+    Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
     Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take, Embedding,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd
@@ -73,7 +74,8 @@ public static partial class torch
         Tensor result = zeros(input.shape);
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
-            op == Op.Square || op == Op.Sigmoid || op == Op.Silu || op == Op.Relu))
+            op == Op.Square || op == Op.Sigmoid || op == Op.Silu || op == Op.Relu ||
+            op == Op.Tanh || op == Op.Cos || op == Op.Sin || (op >= Op.Erf && op <= Op.QuickGelu)))
         {
             TorchDevice.Run(op, input, null, result);
             return Tensor.Track(result, op, input);
@@ -97,7 +99,8 @@ public static partial class torch
             else if (op == Op.Sin) output[i] = MathF.Sin(x);
             else if (op == Op.Cos) output[i] = MathF.Cos(x);
             else if (op == Op.Pow) output[i] = MathF.Pow(x, parameter);
-            else output[i] = MathF.Abs(x);
+            else if (op == Op.Abs) output[i] = MathF.Abs(x);
+            else output[i] = (float)GaussianValue(op, x);
         }
         return Tensor.Track(result, op, input, null, parameter);
     }

@@ -456,6 +456,21 @@ weights in 24 steps. It checks both parameters and the mean square error.
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
   are returned once by Sequential. Training mode controls dropout.
+- [GELU](../libraries/TorchSharp/Gaussian.csxx) uses the Gaussian integral by
+  default. `nn.GELU(TorchSharp.Modules.GELU.Approximate.tanh)` selects the
+  cubic tanh approximation. `nn.functional.quick_gelu(x)` uses the separate
+  1.702 sigmoid formula from [tile-rs](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  `torch.special` exposes `erf`, `erfc`, `erfcx`, `erfinv`, `ndtr`, `ndtri`,
+  `expit`, `softmax` and `log_softmax`. The static `torch.erfinv` computes the
+  inverse like `Tensor.erfinv()` and PyTorch. The [pinned TorchSharp forwarding
+  method](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L700)
+  calls `input.erf()` in that revision.
+- [In-place updates](../libraries/TorchSharp/InPlace.csxx) on a dense
+  resident FP32 tensor reuse the allocation. `nn.functional.gelu(x, inplace:true)`
+  returns a distinct alias. `copy_` between resident tensors of equal dtype
+  can gather and scatter views on device. Shared storage takes a snapshot
+  on the same stream. Tracked destinations require `no_grad()`. See
+  [TorchGelu](../tests/gpu/TorchGelu.csxx) for version checks.
 - [Gated activations](../libraries/TorchSharp/Activations.csxx) include
   `nn.SiLU`, `nn.GLU`, `nn.Mish` and `nn.LogSigmoid`. Use
   `nn.functional.silu_mul(gate, up)` to combine the two projections of a

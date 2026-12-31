@@ -1587,5 +1587,30 @@ int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
 
 `log1pf` 对 `1+x` 舍入损失做修正，`expm1f` 在小区间避免直接相减。舍入函数用 IEEE-754
 位模式区分邻近偶数、远离零、正负零。`cargo test --test gpu -- aiv_math` 抽取发射后的
-AIV 函数，用标准数学库为 Exp、Ln、Sqrt 建模，对比 20,225 对输入和 19 个结果。
+AIV 函数，用标准数学库为 Exp、Ln、Sqrt、Erf、Erfc、Tanh、Sin 和 Cos 建模，对比 20,225 对输入和 24 个结果。
 该测试覆盖代码生成、域边界及外层公式，未验证 CANN 算子的真实精度、流水时序和子正规数处理。
+
+### 高级数学工作区和 GELU
+
+`src/gpu/check.rs::Sync.aiv_advanced` 沿设备调用图的每条边做逻辑或。只在普通标量入口
+能调用后五个高级函数时才增加第二个 `TBuf<VECCALC>`。它独占 32 KiB，实参为
+`LocalTensor<uint8_t>`。`src/gpu/tile.rs::MapPlan::allocate` 对纯 tile 走独立路径。
+先求值编号、公共子表达式和最后使用位置，按 `end < id` 复用槽，不能覆盖同一条指令
+的输入。计划的 `scratch_bytes` 包含 `math_scratch_bytes`。例子中的精确 GELU
+有 5 个 FP32 槽，宽度 512，合计 `5 × 512 × 4 + 32768 = 43008` 字节。
+`TileLoad(x)` 虽然在源表达式出现两次，SIMT 和 AIV 都只读一次。
+
+这份预算是实验分支的保守预留，尚未用各 CANN 版本的 tiling 库确认。下一步可以在
+构建机执行小型 C++ 探针，按 `(CANN 版本, SoC, 操作, dtype, width, reuse=false)`
+记录 [GetErfMaxMinTmpSize](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMD-API/advanced_api/math_compute/Erf_api/GetErfMaxMinTmpSize.md)
+等 API 返回的 `(maxValue,minValue)`，单位是字节。支持的宽度包括标量 1，向量
+64、128、256、512 及每个尾长。传入 `ge::Shape({valid}), sizeof(float), false`。
+同一条流水线串行复用工作区，取各节点最小需求的最大值并向上对齐到 32 字节。
+由大到小尝试宽度，优先选能容纳推荐工作区的方案，底线是所有最小需求均能满足。
+不能满足时在构建期定位到首个超预算节点、源文件行号和需求量。交叉编译机未安装
+tiling 库时保留静态预算，明确标记未验证。不要把查询函数放进设备内核。
+
+`python3 tools/verify_gpu_rows.py target/debug/csxx --activation-only` 执行 AIV 和两种
+SIMT 的发射体，检查 9 个表达式的别名、读取次数与 12 种长度。
+`tools/verify_gpu_mlir.py` 先做 `convert-math-to-llvm`，然后用
+`convert-math-to-libm` 处理 erf/erfc 等剩余操作，最后链接 `-lm`。

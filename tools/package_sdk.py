@@ -420,6 +420,7 @@ GPU_FILES = (
     "tools/probe_gpu_compiler.py", "tools/verify_torchsharp.py", "tools/benchmark_gpu_build.py",
     "tools/verify_gpu_precision.py", "tools/verify_gpu_collectives.py", "tools/verify_gpu_rows.py",
     "tools/verify_gpu_ptx.py", "tools/verify_gpu_mlir.py", "tools/verify_gpu_decode.py",
+    "tests/gpu/TorchGelu.csxx", "src/gpu/tile.rs", "src/gpu/tile/codegen.rs", "src/gpu/tile/mlir.rs",
     "tests/gpu/TorchModule.csxx", "tests/gpu/TorchGates.csxx", "tests/gpu/TorchExtrema.csxx",
     "tests/gpu/TorchKV.csxx", "src/gpu/tile/rows/indices.rs", "src/gpu/tile/rotary.rs",
     "src/gpu/tile/rotary.mlir",

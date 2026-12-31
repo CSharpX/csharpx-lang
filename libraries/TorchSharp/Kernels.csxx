@@ -15,31 +15,43 @@ static unsafe class Kernels
     }
 
     public static void Gather8(byte* input, byte* output, int start, int offset, int count,
-                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3, bool reverse)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        if (reverse) input[p] = output[offset + i];
+        else output[offset + i] = input[p];
     }
 
     public static void Gather64(ulong* input, ulong* output, int start, int offset, int count,
-                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3, bool reverse)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        if (reverse) input[p] = output[offset + i];
+        else output[offset + i] = input[p];
     }
 
     public static void Gather32(uint* input, uint* output, int start, int offset, int count,
-                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3, bool reverse)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        if (reverse) input[p] = output[offset + i];
+        else output[offset + i] = input[p];
     }
 
     public static void Gather16(ushort* input, ushort* output, int start, int offset, int count,
-                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3, bool reverse)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        if (reverse) input[p] = output[offset + i];
+        else output[offset + i] = input[p];
     }
 
     private static byte TestFloat(float x, float y, int op)
@@ -968,6 +980,73 @@ static unsafe class Kernels
     public static void Log(float* x, float* y, int n) => TileStore(y, logf(TileLoad(x)), n);
     public static void Sqrt(float* x, float* y, int n) => TileStore(y, sqrtf(TileLoad(x)), n);
     public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
+    public static void Sin(float* x, float* y, int n) => TileStore(y, sinf(TileLoad(x)), n);
+    public static void Cos(float* x, float* y, int n) => TileStore(y, cosf(TileLoad(x)), n);
+    public static void Tanh(float* x, float* y, int n) => TileStore(y, tanhf(TileLoad(x)), n);
+    public static void Erf(float* x, float* y, int n) => TileStore(y, erff(TileLoad(x)), n);
+    public static void Erfc(float* x, float* y, int n) => TileStore(y, erfcf(TileLoad(x)), n);
+    public static void Ndtr(float* x, float* y, int n)
+        => TileStore(y, 0.5f * erfcf(-0.70710678118f * TileLoad(x)), n);
+    public static void Gelu(float* x, float* y, int n)
+        => TileStore(y, 0.5f * TileLoad(x) * (1.0f + erff(0.70710678118f * TileLoad(x))), n);
+    public static void GeluTanh(float* x, float* y, int n)
+        => TileStore(y, 0.5f * TileLoad(x) * (1.0f + tanhf(0.7978845608f *
+            (TileLoad(x) + 0.044715f * TileLoad(x) * TileLoad(x) * TileLoad(x)))), n);
+    public static void QuickGelu(float* x, float* y, int n)
+        => TileStore(y, TileLoad(x) / (1.0f + expf(-1.702f * TileLoad(x))), n);
+
+    private static float ScaledTail(float x)
+    {
+        if (x < 3.0f) return expf(x * x) * erfcf(x);
+        float fraction = 0.0f;
+        for (int i = 16; i > 0; i--) fraction = (0.5f * i) / (x + fraction);
+        return 0.56418958355f / (x + fraction);
+    }
+
+    private static float InverseError(float a, float q)
+    {
+        if (q <= 0.0f) return -logf(q);
+        if (a < 0.5f)
+        {
+            float x = a * 0.88622692545f;
+            for (int i = 0; i < 4; i++)
+                x += (a - erff(x)) * 0.88622692545f * expf(x * x);
+            return x;
+        }
+        float logQ = logf(q);
+        float value = sqrtf(-logQ);
+        for (int i = 0; i < 5; i++)
+        {
+            float f = ScaledTail(value);
+            value += (logf(f) - value * value - logQ) * f * 0.88622692545f;
+        }
+        return value;
+    }
+
+    public static void Erfcx(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) y[i] = ScaledTail(x[i]);
+    }
+
+    public static void ErfInv(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float a = fabsf(x[i]);
+        y[i] = copysignf(InverseError(a, 1.0f - a), x[i]);
+    }
+
+    public static void Ndtri(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float p = x[i];
+        float q = (p < 0.5f ? p : 1.0f - p) * 2.0f;
+        float z = 1.41421356237f * InverseError(fabsf(2.0f * p - 1.0f), q);
+        y[i] = p < 0.5f ? -z : z;
+    }
+
     public static void Silu(float* x, float* y, int n) => TileStore(y, TileLoad(x) / (1.0f + expf(-TileLoad(x))), n);
     public static void SiluMul(float* gate, float* up, float* output, int n)
         => TileStore(output, TileLoad(gate) / (1.0f + expf(-TileLoad(gate))) * TileLoad(up), n);

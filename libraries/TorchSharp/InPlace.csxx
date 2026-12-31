@@ -1,0 +1,57 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor absolute(Tensor input) => input.abs();
+    public static Tensor absolute_(Tensor input) => input.abs_();
+    public static Tensor negative(Tensor input) => input.neg();
+    public static Tensor negative_(Tensor input) => input.neg_();
+    public static Tensor abs_(Tensor input) => input.abs_();
+    public static Tensor neg_(Tensor input) => input.neg_();
+    public static Tensor exp_(Tensor input) => input.exp_();
+    public static Tensor log_(Tensor input) => input.log_();
+    public static Tensor sqrt_(Tensor input) => input.sqrt_();
+    public static Tensor sin_(Tensor input) => input.sin_();
+    public static Tensor cos_(Tensor input) => input.cos_();
+    public static Tensor tanh_(Tensor input) => input.tanh_();
+    public static Tensor sigmoid_(Tensor input) => input.sigmoid_();
+
+    public partial class Tensor
+    {
+        public Tensor absolute() => abs();
+        public Tensor absolute_() => abs_();
+        public Tensor negative() => neg();
+        public Tensor negative_() => neg_();
+        public Tensor abs_() => UnaryInPlace(Op.Abs);
+        public Tensor neg_() => UnaryInPlace(Op.Neg);
+        public Tensor exp_() => UnaryInPlace(Op.Exp);
+        public Tensor log_() => UnaryInPlace(Op.Log);
+        public Tensor sqrt_() => UnaryInPlace(Op.Sqrt);
+        public Tensor sin_() => UnaryInPlace(Op.Sin);
+        public Tensor cos_() => UnaryInPlace(Op.Cos);
+        public Tensor tanh_() => UnaryInPlace(Op.Tanh);
+        public Tensor sigmoid_() => UnaryInPlace(Op.Sigmoid);
+        public Tensor relu_() => UnaryInPlace(Op.Relu);
+
+        private Tensor UnaryInPlace(Op op)
+        {
+            RequireValid();
+            if (GradMode.Enabled && tracking)
+                throw new InvalidOperationException("Use no_grad() before modifying a tracked tensor.");
+            if (dtype == ScalarType.Bool || (is_integral() && op != Op.Neg && op != Op.Abs && op != Op.Relu))
+                throw new ArgumentException("Cannot store this result in the input dtype.");
+            ValidateWrite();
+#if CSXX_GPU_HOST
+            if (count > 0 && is_device_resident && dense && dtype == float32 && Accelerate(this))
+            {
+                TorchDevice.ApplyInPlace(op, BorrowDevice(), count);
+                MarkDeviceWrite();
+                return this;
+            }
+#endif
+            return copy_(Unary(this, op));
+        }
+    }
+}

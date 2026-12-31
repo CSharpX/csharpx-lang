@@ -16,9 +16,11 @@ public static partial class torch
         public static Linear Linear(Tensor weight, Tensor? bias = null) => new Linear(weight, bias);
         public static Sequential Sequential() => new Sequential();
         public static Sequential Sequential(params torch.nn.Module<Tensor, Tensor>[] modules) => new Sequential(modules);
-        public static ReLU ReLU() => new ReLU();
+        public static ReLU ReLU(bool inplace = false) => new ReLU(inplace);
         public static Tanh Tanh() => new Tanh();
+        public static Tanh Tanh(bool inplace) => new Tanh(inplace);
         public static Sigmoid Sigmoid() => new Sigmoid();
+        public static Sigmoid Sigmoid(bool inplace) => new Sigmoid(inplace);
         public static Softmax Softmax(long dim) => new Softmax(dim);
         public static LogSoftmax LogSoftmax(long dim) => new LogSoftmax(dim);
         public static Flatten Flatten(long start_dim = 1, long end_dim = -1) => new Flatten(start_dim, end_dim);
@@ -36,9 +38,10 @@ public static partial class torch
                 return bias is null ? result : result.add(bias);
             }
 
-            public static Tensor relu(Tensor input) => input.relu();
-            public static Tensor sigmoid(Tensor input) => input.sigmoid();
-            public static Tensor tanh(Tensor input) => input.tanh();
+            public static Tensor relu(Tensor x, bool inplace = false) => inplace ? x.relu_().alias() : x.relu();
+            public static Tensor sigmoid(Tensor x) => x.sigmoid();
+            public static Tensor sigmoid(Tensor x, bool inplace) => inplace ? x.sigmoid_().alias() : x.sigmoid();
+            public static Tensor tanh(Tensor x, bool inplace = false) => inplace ? x.tanh_().alias() : x.tanh();
             public static Tensor softmax(Tensor input, long dim) => input.softmax(dim);
             public static Tensor log_softmax(Tensor input, long dim) => input.log_softmax(dim);
 

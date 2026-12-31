@@ -59,6 +59,11 @@ __aicore__ inline float csxx_aiv_unary(float x, const GpuLane& lane) {
     if constexpr (Op == 0) AscendC::Exp(output, input, 1);
     if constexpr (Op == 1) AscendC::Ln(output, input, 1);
     if constexpr (Op == 2) AscendC::Sqrt(output, input, 1);
+    if constexpr (Op == 3) AscendC::Erf(output, input, lane.advanced->Get<uint8_t>(), 1);
+    if constexpr (Op == 4) AscendC::Erfc(output, input, lane.advanced->Get<uint8_t>(), 1);
+    if constexpr (Op == 5) AscendC::Tanh(output, input, lane.advanced->Get<uint8_t>(), 1);
+    if constexpr (Op == 6) AscendC::Sin(output, input, lane.advanced->Get<uint8_t>(), 1);
+    if constexpr (Op == 7) AscendC::Cos(output, input, lane.advanced->Get<uint8_t>(), 1);
     AscendC::PipeBarrier<PIPE_ALL>();
     float result = output.GetValue(0);
     AscendC::PipeBarrier<PIPE_ALL>();
@@ -116,4 +121,19 @@ __aicore__ inline float csxx_aiv_hypotf(float x, float y, const GpuLane& lane) {
     if (b == 0.0f) return a;
     const float r = b / a;
     return a * csxx_aiv_sqrtf(1.0f + r * r, lane);
+}
+__aicore__ inline float csxx_aiv_erff(float x, const GpuLane& lane) {
+    return csxx_aiv_unary<3>(x, lane);
+}
+__aicore__ inline float csxx_aiv_erfcf(float x, const GpuLane& lane) {
+    return csxx_aiv_unary<4>(x, lane);
+}
+__aicore__ inline float csxx_aiv_tanhf(float x, const GpuLane& lane) {
+    return csxx_aiv_unary<5>(x, lane);
+}
+__aicore__ inline float csxx_aiv_sinf(float x, const GpuLane& lane) {
+    return csxx_aiv_unary<6>(x, lane);
+}
+__aicore__ inline float csxx_aiv_cosf(float x, const GpuLane& lane) {
+    return csxx_aiv_unary<7>(x, lane);
 }

@@ -312,6 +312,7 @@ pub(super) struct Sync {
     pub vote: bool,
     pub warp: bool,
     pub aiv_math: bool,
+    pub aiv_advanced: bool,
 }
 
 struct CallSummary {
@@ -343,6 +344,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
         sync[id].aiv_math = super::emit::aiv_math(symbol);
+        sync[id].aiv_advanced = super::emit::aiv_advanced(symbol);
         hir::walk::walk(&mut function.body, &mut |expr, _| {
             private |= matches!(
                 expr.kind,
@@ -372,6 +374,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
             sync[caller].aiv_math |= sync[id].aiv_math;
+            sync[caller].aiv_advanced |= sync[id].aiv_advanced;
             pending[caller] -= 1;
             if pending[caller] == 0 {
                 ready.push(caller);

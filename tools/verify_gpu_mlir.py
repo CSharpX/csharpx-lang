@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PASSES = (
     "--canonicalize", "--cse", "--convert-scf-to-cf", "--convert-math-to-llvm",
-    "--convert-arith-to-llvm", "--convert-index-to-llvm", "--finalize-memref-to-llvm",
+    "--convert-math-to-libm", "--convert-arith-to-llvm", "--convert-index-to-llvm", "--finalize-memref-to-llvm",
     "--convert-cf-to-llvm", "--convert-func-to-llvm", "--reconcile-unrealized-casts",
 )
 
@@ -50,6 +50,43 @@ def verify(kernel):
             if value != expected:
                 raise SystemExit(f"n={n}, index={i}: expected {expected}, got {value}")
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
+
+
+ACTIVATIONS = {
+    "Erf": math.erf, "Erfc": math.erfc, "Tanh": math.tanh, "Sin": math.sin, "Cos": math.cos,
+    "Gelu": lambda x: x*.5*(1 + math.erf(x/math.sqrt(2))),
+    "GeluTanh": lambda x: x*.5*(1 + math.tanh(math.sqrt(2/math.pi)*(x+.044715*x**3))),
+    "QuickGelu": lambda x: x / (1 + math.exp(-1.702*x)),
+    "Ndtr": lambda x: .5 * math.erfc(-x/math.sqrt(2)),
+}
+
+
+def verify_activations(library, mlir=True):
+    f32, i64 = ctypes.c_float, ctypes.c_int64
+    fp = ctypes.POINTER(f32)
+    lengths = (0, 1, 7, 63, 509, 511, 512, 513, 1025, 4096, 4103, 8271)
+    for name, operation in ACTIVATIONS.items():
+        kernel = getattr(library, name)
+        kernel.argtypes = ([fp, fp, i64, i64, i64]*2 if mlir else [fp]*2) + [ctypes.c_int32]
+        kernel.restype = None
+        for n in lengths:
+            source = [((i*73+1) % 997 - 496)/37 for i in range(n)]
+            if n > 4:
+                source[-3:] = [-0., 0., math.nan]
+            x = (f32*(n+1))(*source, -99)
+            y = (f32*(n+1))(*([91.]*(n+1)))
+            expected = [operation(x[i]) for i in range(n)]
+            for dst in (y, x):
+                args = [v for a in (x, dst) for v in (a, a, 0, n, 1)] if mlir else [x, dst]
+                kernel(*args, n)
+                if y[n] != 91 or x[n] != -99:
+                    raise AssertionError(f"{name} wrote beyond {n}")
+                for j, want in enumerate(expected):
+                    if math.isnan(want) and math.isnan(dst[j]):
+                        continue
+                    if not math.isclose(dst[j], want, rel_tol=6e-7, abs_tol=7e-7):
+                        raise AssertionError(f"{name} n={n} i={j}, expected {want} got {dst[j]}")
+    print(f"Passed {len(ACTIVATIONS)} activations at {len(lengths)} lengths with in-place and tail guards.")
 
 
 def verify_projection(library, mlir=True):
@@ -554,6 +591,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_activations(library)
         verify_projection(library)
         verify_rotary(library)
         verify_mla(library)

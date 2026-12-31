@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
+from verify_gpu_mlir import ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
 
 SIMT = """
 #include <cassert>
@@ -202,6 +202,32 @@ def rotary_model(text, vector):
     return body + "\n" + wrapper
 
 
+def activation_model(text, vector, name):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    body = text[start:text.index("\n}\n", start)+3]
+    wrapper = f'extern "C" void {name}(float* x, float* y, int n) {{\n'
+    if vector:
+        sizes = [int(v) for v in re.findall(r'InitBuffer\(\w+, (\d+)\)', body)]
+        assert 0 < sum(sizes) <= 65536 and len(sizes) == (1 if name == "QuickGelu" else 2)
+        wrapper += """
+    AscendC::read_bytes = 0;
+    AscendC::blocks = 8;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_NAME(x, y, n);
+    assert(AscendC::read_bytes == uint64_t(n)*4);
+}"""
+    else:
+        body = body.replace("float* v0,", "CheckedRow v0,")
+        wrapper += """
+    std::atomic<int64_t> loads{0};
+    CheckedRow data{x, n, &loads};
+    int status = gpu_launch(dim3(2), dim3(32), false, [=] { gpu_NAME(data, y, n); });
+    assert(status == 0 && loads.load() == n);
+}"""
+    return body + "\n" + wrapper.replace("gpu_NAME", "gpu_" + name)
+
+
 def mla_model(text, vector):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_MlaPrepare(")
@@ -241,6 +267,7 @@ def model(compiler, clang, temp, backend):
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, rotary_model(text, vector), mla_model(text, vector), projection_model(text, vector)]
+    parts.extend(activation_model(text, vector, name) for name in ACTIVATIONS)
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
     for name in MOMENTS:
@@ -327,6 +354,7 @@ def main():
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
     parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
@@ -335,6 +363,9 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.activation_only:
+                verify_activations(library, mlir=False)
+                continue
             if args.mla_only:
                 verify_mla(library, mlir=False)
                 continue
@@ -345,6 +376,7 @@ def main():
             verify_attention(library.AttentionStrided, mlir=False, strided=True, decode=args.decode)
             if args.attention_only or args.decode:
                 continue
+            verify_activations(library, mlir=False)
             verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)
             verify_mla(library, mlir=False)

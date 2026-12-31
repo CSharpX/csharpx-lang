@@ -19,8 +19,12 @@ if (MathF.Abs(up.grad[0,8959].item() - 0.7310586f) > 1e-6f ||
     MathF.Abs(gate.grad[0,0].item() - 0.9276705f) > 1e-6f)
     throw new Exception("SwiGLU gradient");
 var negative = tensor(-1.0f, device:target);
-if (!object.ReferenceEquals(negative, nn.SiLU(true).call(negative)) ||
+var activated = nn.SiLU(true).call(negative);
+if (object.ReferenceEquals(negative, activated) || activated.item() != negative.item() ||
     MathF.Abs(negative.item()+0.26894143f) > 1e-6f) throw new Exception("In-place SiLU");
+activated.fill_(2.0f);
+activated.Dispose();
+if (negative.item() != 2.0f) throw new Exception("SiLU must return a separate shared-storage wrapper");
 int errors = 0;
 try { gate.silu_(); } catch (InvalidOperationException) { errors++; }
 try { relu(gate).narrow(1,0,3).glu(); } catch (ArgumentException) { errors++; }

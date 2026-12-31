@@ -39,6 +39,8 @@ template<TPosition> struct TBuf {
         if constexpr (std::is_same_v<T, int64_t>) {
             assert(values.size() == 8);
             return {indices, 4};
+        } else if constexpr (std::is_same_v<T, uint8_t>) {
+            return {reinterpret_cast<uint8_t*>(values.data()), int(values.size()*4)};
         } else {
             static_assert(std::is_same_v<T, float>);
             return {values.data(), int(values.size())};
@@ -100,6 +102,26 @@ inline void Add(View<float> dst, View<float> a, View<float> b, int n) {
 }
 inline void Muls(View<float> dst, View<float> src, float value, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, src.GetValue(j) * value);
+}
+template<class Unary> void Advanced(View<float> dst, View<float> src, View<uint8_t> temp, int n, Unary op) {
+    assert(n > 0 && n <= 512 && temp.count == 32768 && dst.ptr != src.ptr);
+    assert(reinterpret_cast<void*>(temp.ptr) != src.ptr && reinterpret_cast<void*>(temp.ptr) != dst.ptr);
+    for (int j = 0; j < n; ++j) dst.SetValue(j, op(src.GetValue(j)));
+}
+inline void Erf(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
+    Advanced(dst, src, temp, n, [](float x) { return std::erf(x); });
+}
+inline void Erfc(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
+    Advanced(dst, src, temp, n, [](float x) { return std::erfc(x); });
+}
+inline void Tanh(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
+    Advanced(dst, src, temp, n, [](float x) { return std::tanh(x); });
+}
+inline void Sin(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
+    Advanced(dst, src, temp, n, [](float x) { return std::sin(x); });
+}
+inline void Cos(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
+    Advanced(dst, src, temp, n, [](float x) { return std::cos(x); });
 }
 inline void Exp(View<float> dst, View<float> src, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, std::exp(src.GetValue(j)));

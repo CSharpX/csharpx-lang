@@ -1587,8 +1587,16 @@ int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
 
 `log1pf` 对 `1+x` 舍入损失做修正，`expm1f` 在小区间避免直接相减。舍入函数用 IEEE-754
 位模式区分邻近偶数、远离零、正负零。`cargo test --test gpu -- aiv_math` 抽取发射后的
-AIV 函数，用标准数学库为 Exp、Ln、Sqrt、Erf、Erfc、Tanh、Sin 和 Cos 建模，对比 20,225 对输入和 24 个结果。
+AIV 函数，用标准数学库为 Exp、Ln、Sqrt、Erf、Erfc、Tanh、Sin 和 Cos 建模，对比 20,225 对输入和 27 个结果。
 该测试覆盖代码生成、域边界及外层公式，未验证 CANN 算子的真实精度、流水时序和子正规数处理。
+
+`floorf`、`ceilf`、`truncf` 走 `csxx_aiv_directed`。绝对值大于等于 2²³ 的
+FP32 直接返回。非零且小于 1 的值按方向与符号返回带符号零或 ±1，
+其余值按指数构造最低整数位和尾数掩码。用例要求与 C++ 参考检查符号位。
+`Rounding.csxx` 的 `round(decimals)` 在小数位缩放后先按原工作精度舍入，
+再做最近偶数判定。请勿将此操作折叠到 [CUDA roundf](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html)。
+一个最小反例是 `2.5f`，TorchSharp 应返回 2，`roundf` 返回 3。
+当后端启用快速数学时，`x / factor` 改写成 `x * (1/factor)` 也会移动半整数边界。
 
 ### 高级数学工作区和 GELU
 

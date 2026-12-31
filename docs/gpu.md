@@ -505,6 +505,12 @@ weights in 24 steps. It checks both parameters and the mean square error.
   or `B * Cout * kernel_volume * input_volume` for transposed convolution.
   Half and BF16 windows preserve bits on extraction and sum overlaps in FP32.
   Float64 window operations run on the host.
+- [Rounding](../libraries/TorchSharp/Rounding.csxx) supports `round` with
+  positive and negative decimals, `trunc`, `fix`, `floor`, `ceil`, `frac` and
+  their in-place methods. [Torch rounding](https://docs.pytorch.org/docs/2.14/generated/torch.round.html)
+  resolves midpoint ties to even. Use `nearbyintf` on the device. CUDA `roundf`
+  resolves them away from zero. Fractional part passes through the gradient.
+  The other five operations have zero derivative.
 - [Weight-only INT8](../examples/TorchInt8/Program.csxx) adds the CSharpX
   extensions `var (q, s) = nn.functional.quantize_weights(weight)` and
   `nn.functional.dequant_linear(x, q, s, bias)`. Each row of `[N,K]` has
@@ -1208,10 +1214,10 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   This executor cannot certify race freedom or hardware performance.
 - On A2/A3 a single vector core iterates logical coordinates for independent
   kernels. This path rejects shared storage, atomics and block barriers.
-  It accepts [18 scalar math functions](../runtime/gpu/aiv_math.hpp)
+  It accepts [21 scalar math functions](../runtime/gpu/aiv_math.hpp)
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,
   `log2f`, `log10f`, `hypotf`, `fabsf`, `copysignf`, `nextafterf`,
-  `fminf`, `fmaxf`, `fdimf`, `roundf`, `nearbyintf` and `rintf`.
+  `fminf`, `fmaxf`, `fdimf`, `floorf`, `ceilf`, `truncf`, `roundf`, `nearbyintf` and `rintf`.
   The latter two round to nearest with ties to even. Kernels reaching these
   functions reuse a 64-byte UB area per serial grid. This path prioritizes
   compatibility. Use tile operations for dense workloads. Other SIMT math

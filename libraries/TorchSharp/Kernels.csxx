@@ -461,6 +461,19 @@ static unsafe class Kernels
         if (i < count) output[i] = (BFloat16)input[i];
     }
 
+    public static void Rounding(float* input, float* output, int count, int mode, float factor)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        float x = input[i];
+        if (mode == 1) output[i] = ceilf(x);
+        else if (mode == 2) output[i] = floorf(x);
+        else if (mode == 3) output[i] = truncf(x);
+        else if (mode == 4) output[i] = x - truncf(x);
+        else if (mode == 5) output[i] = nearbyintf(x / factor) * factor;
+        else output[i] = nearbyintf(x * factor) / factor;
+    }
+
     public static void UnpackInt8(sbyte* input, float* output, int count)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

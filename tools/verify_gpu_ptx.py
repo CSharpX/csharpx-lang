@@ -15,7 +15,7 @@ EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch",
 MATH = {
     "x": "sqrtf rsqrtf cbrtf expf exp2f expm1f logf log2f log10f log1pf logbf "
          "fabsf sinf cosf tanf asinf acosf atanf sinhf coshf tanhf asinhf acoshf "
-         "atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf",
+         "atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf floorf ceilf truncf",
     "x, y": "atan2f hypotf powf fminf fmaxf fdimf fmodf remainderf copysignf nextafterf",
     "x, y, x": "fmaf",
     "x, 3": "ldexpf scalbnf",

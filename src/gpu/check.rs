@@ -150,7 +150,7 @@ pub(super) const ATOMICS: &[(&str, &str, &[&str])] = &[
 const MATH: &[(&str, &str)] = &[
     (
         "float x",
-        "sqrtf rsqrtf cbrtf expf exp2f expm1f logf log2f log10f log1pf logbf fabsf sinf cosf tanf asinf acosf atanf sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf",
+        "sqrtf rsqrtf cbrtf expf exp2f expm1f logf log2f log10f log1pf logbf fabsf sinf cosf tanf asinf acosf atanf sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf floorf ceilf truncf",
     ),
     (
         "float x, float y",

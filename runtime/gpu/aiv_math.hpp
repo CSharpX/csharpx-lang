@@ -50,6 +50,22 @@ __aicore__ inline float csxx_aiv_roundf(float x, const GpuLane&) { return csxx_a
 __aicore__ inline float csxx_aiv_rintf(float x, const GpuLane&) { return csxx_aiv_round(x, true); }
 __aicore__ inline float csxx_aiv_nearbyintf(float x, const GpuLane&) { return csxx_aiv_round(x, true); }
 
+// The scalar AIV path has no dependency on the host rounding mode. Cut
+// fractional bits directly so tiny signed inputs still round outwards.
+__aicore__ inline float csxx_aiv_directed(float x, int direction) {
+    uint32_t raw = csxx_aiv_bits(x), mag = raw & 0x7fffffffu;
+    if (!mag || mag >= 0x4b000000u) return x;
+    uint32_t sign = raw & 0x80000000u;
+    bool away = sign ? direction < 0 : direction > 0;
+    if (mag < 0x3f800000u) return csxx_aiv_float(sign | (away ? 0x3f800000u : 0u));
+    uint32_t unit = 1u << (150u - (mag >> 23));
+    uint32_t tail = mag & (unit - 1u);
+    return csxx_aiv_float(raw - tail + (away && tail ? unit : 0u));
+}
+__aicore__ inline float csxx_aiv_floorf(float x, const GpuLane&) { return csxx_aiv_directed(x, -1); }
+__aicore__ inline float csxx_aiv_ceilf(float x, const GpuLane&) { return csxx_aiv_directed(x, 1); }
+__aicore__ inline float csxx_aiv_truncf(float x, const GpuLane&) { return csxx_aiv_directed(x, 0); }
+
 template<int Op>
 __aicore__ inline float csxx_aiv_unary(float x, const GpuLane& lane) {
     auto input = lane.math->Get<float>();

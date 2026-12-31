@@ -1,0 +1,96 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor ceil(Tensor input) => input.ceil();
+    public static Tensor ceil_(Tensor input) => input.ceil_();
+    public static Tensor floor(Tensor input) => input.floor();
+    public static Tensor floor_(Tensor input) => input.floor_();
+    public static Tensor trunc(Tensor input) => input.trunc();
+    public static Tensor trunc_(Tensor input) => input.trunc_();
+    public static Tensor fix(Tensor input) => input.fix();
+    public static Tensor fix_(Tensor input) => input.fix_();
+    public static Tensor frac(Tensor input) => input.frac();
+    public static Tensor frac_(Tensor input) => input.frac_();
+    public static Tensor round(Tensor input, long decimals = 0L) => input.round(decimals);
+    public static Tensor round_(Tensor input, long decimals = 0L) => input.round_(decimals);
+
+    public partial class Tensor
+    {
+        public Tensor ceil() => Rounded(1, 0);
+        public Tensor ceil_() => copy_(ceil());
+        public Tensor floor() => Rounded(2, 0);
+        public Tensor floor_() => copy_(floor());
+        public Tensor trunc() => Rounded(3, 0);
+        public Tensor trunc_() => copy_(trunc());
+        public Tensor fix() => trunc();
+        public Tensor fix_() => trunc_();
+        public Tensor frac() => Rounded(4, 0);
+        public Tensor frac_() => copy_(frac());
+        public Tensor round(long decimals = 0L) => Rounded(decimals < 0 ? 5 : 0, decimals);
+        public Tensor round_(long decimals = 0L) => copy_(round(decimals));
+
+        private static double RoundValue(double x, int mode, double factor, bool wide)
+        {
+            if (mode == 1) return Math.Ceiling(x);
+            if (mode == 2) return Math.Floor(x);
+            if (mode == 3) return Math.Truncate(x);
+            if (mode == 4) return x - Math.Truncate(x);
+            if (wide)
+                return mode == 5 ? Math.Round(x / factor) * factor : Math.Round(x * factor) / factor;
+            // The value at the midpoint test must already have FP32 precision.
+            float f = (float)factor;
+            float scaled = mode == 5 ? (float)x / f : (float)x * f;
+            float rounded = (float)Math.Round(scaled);
+            return mode == 5 ? rounded * f : rounded / f;
+        }
+
+        private Tensor Rounded(int mode, long decimals)
+        {
+            if (!is_floating_point())
+            {
+                if (is_integral() && dtype != ScalarType.Bool && decimals == 0 && mode != 4)
+                    return clone();
+                throw new ArgumentException("This rounding operation requires floating-point input.");
+            }
+            double factor = decimals == 0 ? 1.0 : Math.Pow(10.0, Math.Abs((double)decimals));
+            bool wide = dtype == float64;
+            Tensor result = new Tensor(dimensions, wide ? float64 : float32);
+            result.version.Placement = ResolvePlacement(this);
+#if CSXX_GPU_HOST
+            if (!wide && count > 0 && result.version.Placement >= 0)
+                CastData(float32).RoundDevice(result, mode, (float)factor);
+            else
+#endif
+            {
+                EnsureHost(false);
+                for (int i = 0; i < count; i++)
+                    result.WriteDouble(i, RoundValue(ReadDouble(Address(i)), mode, factor, wide));
+            }
+            return Track(result, mode == 4 ? Op.Frac : Op.Ignored, this);
+        }
+
+#if CSXX_GPU_HOST
+        private void RoundDevice(Tensor result, int mode, float factor)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint src = DisposeScope.Input(this, 0);
+                nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                Cuda.Check(Kernels.Rounding(1 + (count - 1) / 256, 256, src, dst, count, mode, factor, stream));
+                result.AttachDevice(dst, owner);
+                if (own) result.EnsureHost(true);
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+#endif
+    }
+}

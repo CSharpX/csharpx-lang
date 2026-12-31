@@ -1721,6 +1721,24 @@ def int8_projection(s):
             s.check(prefix+suffix,prefix+suffix+".grad",dx)
 
 
+def rounding_ops(s):
+    for t, dtype in enumerate((torch.float32, torch.float16, torch.bfloat16, torch.float64)):
+        z = f"rounding{t}"
+        x = s.tensor(z + "X", [[-2.5,-.5,.5,1.5,2.5],[125.,-135.,2.125,1.235,-.01]], True, dtype)
+        for op in ("ceil","floor","trunc","fix","frac","round"):
+            s.check(z+op, f"{op}({z}X.t())", getattr(x.t(), op)())
+        for i, d in enumerate((-1, 2)):
+            s.check(z+"D"+str(i), f"{z}X.round(decimals: {d})", x.round(decimals=d))
+        y = x.round() + x.frac()*2 + x.trunc() + x.ceil() + x.floor()
+        s.line(f"var {z}Y = {z}X.round().add({z}X.frac().mul(2.0f)).add({z}X.trunc()).add({z}X.ceil()).add({z}X.floor());")
+        s.line(f"{z}Y.sum().backward();")
+        y.sum().backward()
+        s.check(z+"Grad", z+"X.grad", x.grad)
+        s.check(z+"Inplace", f"round_({z}X.detach().clone().t(), -1)", x.t().detach().clone().round_(decimals=-1))
+    v = s.tensor("roundInts", [0, 39, -9223372036854775807], False, torch.int64)
+    s.check("roundIntExact", "round(roundInts)", v.round())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1767,6 +1785,7 @@ GROUPS = (
     convolutions,
     convolution_layers,
     int8_projection,
+    rounding_ops,
 )
 
 

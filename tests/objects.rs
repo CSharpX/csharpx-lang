@@ -1365,3 +1365,11 @@ fn pointer_dereference_applies_to_complete_postfix_operands() {
         "17\n51\n215\nTrue\n23\n56\n23\n24\nonce\n56\n56\n56\n56\n56\n56\nTrue\n8\n",
     );
 }
+
+#[test]
+fn pointer_returning_calls_are_writable_places_and_evaluate_once() {
+    run_both(
+        include_str!("compatibility/match/pointer_call_target.csxx"),
+        "12\n2\n52\n40\n5\n58\n723\n723\n9\n83\n83\n11\n20\n",
+    );
+}

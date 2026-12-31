@@ -143,6 +143,10 @@ CASES = {
         "unsafe { int n=23; nint* slots=stackalloc nint[1]; slots[0]=(nint)(&n); "
         "*(int*)slots[0]+=5; System.Console.WriteLine(n); }"
     ),
+    "pointer_call_target": (
+        "unsafe { int n=23; *Pick(&n)+=5; System.Console.WriteLine(n); } "
+        "unsafe int* Pick(int* p) => p;"
+    ),
     "jagged_shapes": (
         "long[][] dims = new long[2][]; dims[0] = [3,1]; dims[1] = [1,4]; "
         "System.Console.WriteLine(Axes(dims)); System.Console.WriteLine(Axes([[3,1],[1,4]])); "

@@ -63,6 +63,7 @@ pub(super) fn parse_uncached_with_defines(
         ascii: source.is_ascii(),
         grouped: HashMap::new(),
         pointer_updates: HashMap::new(),
+        pointer_targets: HashMap::new(),
         call_types: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
@@ -74,12 +75,15 @@ pub(super) fn parse_uncached_with_defines(
             .parse(input.as_ref(), None)
             .ok_or_else(|| anyhow!("{}:1:1: error CSXX1001: C# parsing failed", path.display()))?;
         let root = tree.root_node();
-        if reader.recover_pointer_updates(root, &mut input) {
+        if reader.recover_pointer_updates(root, &mut input)
+            || reader.recover_pointer_targets(root, &mut input)
+        {
             continue;
         }
         let known = reader.grouped.len() + reader.call_types.len();
         reader.validate(root, 0)?;
         reader.validate_pointer_updates(root)?;
+        reader.validate_pointer_targets(root)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Other casts reach the checker.
         if reader.grouped.len() + reader.call_types.len() == known || reparses == 2 {
@@ -105,6 +109,7 @@ struct Reader<'a> {
     ascii: bool,
     grouped: HashMap<Range<usize>, String>,
     pointer_updates: HashMap<usize, pointers::Update>,
+    pointer_targets: HashMap<Range<usize>, bool>,
     // End of the method identifier -> ambiguous <T> span and recovered type.
     call_types: HashMap<usize, (Range<usize>, Type)>,
 }
@@ -1324,10 +1329,15 @@ impl<'a> Reader<'a> {
 
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
-        self.invocation_target(node, function)
+        self.invocation_target(node, function, Some(self.field(node, "arguments")?))
     }
 
-    fn invocation_target(&self, node: Node, function: Node) -> Result<ExprKind> {
+    fn invocation_target(
+        &self,
+        node: Node,
+        function: Node,
+        arguments: Option<Node>,
+    ) -> Result<ExprKind> {
         // Handle *GetPointer() and *(int*)Native.Get() before processing
         // the argument list. Bind the call once, inside the prefixes.
         let invoked = |inner| -> Result<Box<Expr>> {
@@ -1335,7 +1345,7 @@ impl<'a> Reader<'a> {
                 loc: self.loc(inner),
                 label: None,
                 qualifier: None,
-                kind: self.invocation_target(node, inner)?,
+                kind: self.invocation_target(node, inner, arguments)?,
             }))
         };
         if function.kind() == "prefix_unary_expression"
@@ -1351,9 +1361,9 @@ impl<'a> Reader<'a> {
                 invoked(self.field(function, "value")?)?,
             ));
         }
-        let arguments = self.field(node, "arguments")?;
+        let call_args = || arguments.map_or_else(|| Ok(Vec::new()), |args| self.arguments(args));
         if let Some((_, ty)) = self.call_types.get(&function.end_byte()) {
-            let args = self.arguments(arguments)?;
+            let args = call_args()?;
             let types = vec![ty.clone()];
             if function.kind() == "member_access_expression"
                 && let [base, dot, id] = parts(function)[..]
@@ -1369,16 +1379,22 @@ impl<'a> Reader<'a> {
             }
             return Ok(ExprKind::GenericCall(self.callee(function)?, types, args));
         }
-        if function.kind() == "is_pattern_expression" {
+        if function.kind() == "is_pattern_expression"
+            && let Some(arguments) = arguments
+        {
             return self.positional_is(node, function, arguments);
         }
         if function.kind() == "member_access_expression"
             && self.text(function).ends_with("Run")
+            && let Some(arguments) = arguments
             && let Some(call) = self.worker_lambda(function, arguments)?
         {
             return Ok(call);
         }
-        if function.kind() == "identifier" && self.text(function) == "nameof" {
+        if function.kind() == "identifier"
+            && self.text(function) == "nameof"
+            && let Some(arguments) = arguments
+        {
             let arg_nodes: Vec<Node> = named(arguments).collect();
             if let [arg] = arg_nodes.as_slice()
                 && let [target] = parts(*arg).as_slice()
@@ -1387,7 +1403,7 @@ impl<'a> Reader<'a> {
                 return Ok(ExprKind::NameOf(Box::new(expr), simple));
             }
         }
-        let args = self.arguments(arguments)?;
+        let args = call_args()?;
         if matches!(
             function.kind(),
             "element_access_expression" | "invocation_expression" | "parenthesized_expression"
@@ -1454,6 +1470,11 @@ impl<'a> Reader<'a> {
         use ExprKind as E;
         let loc = self.loc(node);
         let kind = match node.kind() {
+            _ if !self.pointer_targets.is_empty()
+                && self.pointer_targets.contains_key(&node.byte_range()) =>
+            {
+                self.pointer_target(node, self.pointer_targets[&node.byte_range()])?
+            }
             "identifier" => E::Name(self.ident(node)?),
             "this" => E::This,
             "character_literal" => self.character_expression(node)?,
@@ -2080,6 +2101,21 @@ mod tests {
         assert!(
             matches!(&base.kind, ExprKind::Index(_, index) if matches!(index.kind, ExprKind::Increment(_, true, false)))
         );
+    }
+
+    #[test]
+    fn pointer_call_targets_require_unsafe_and_cannot_turn_a_call_into_a_variable() {
+        for source in [
+            "*Get() = 2;",
+            "*Get(p) += 3;",
+            "unsafe { Get(p) += 1; }",
+            "unsafe { a * Get(b) = 2; }",
+            "unsafe { *Get(p) == 2; }",
+            "unsafe { *Get()() = 2; }",
+            "unsafe { x + *Get(p) = 1; }",
+        ] {
+            assert!(read(source).is_err(), "{source}");
+        }
     }
 
     #[test]

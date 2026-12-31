@@ -927,3 +927,31 @@ python3 -c 'import json; x=json.load(open("target/abi.json")); print(x["launch_a
 `tools/verify_gpu_ptx.py` 解出全局入口名，将各 PTX `.param` 按顺序与 `raw_bytes * 8`
 比较。要继续支持向量、显式对齐或保留结构体 ABI 时，先给 `width` 拆出独立的对齐规则，
 同步修改 `cudaFuncGetParamInfo`、`GraphData.Snapshot` 和捕获槽大小，再扩展 PTX 比对器。
+
+## P0.14 把返回指针的调用作为可写左值
+
+测试源 [pointer_call_target.csxx](../tests/compatibility/match/pointer_call_target.csxx)
+在 Roslyn C# 14、CSharpX Debug 和 Release 输出相同。编译器探针名 `pointer_call_target`。
+这个分支已修好，移植时请同时带上 [pointers.rs](../src/parser/pointers.rs)、
+[parser.rs](../src/parser.rs) 和负例。
+
+```csharp
+unsafe int* Pick(int* a, int* b, bool useA) => useA ? a : b;
+unsafe {
+    int x = 10, y = 17;
+    *Pick(&x, &y, true) += 2;
+    System.Console.WriteLine(x);
+}
+```
+
+- Tree-sitter 会先把 `*Pick(...)` 分组成 `(*Pick)(...)`，调用节点作为赋值左侧时
+  可能产生 ERROR，零参数的 `*ptr.Read() = value` 甚至把等号吞进参数列表。
+  在带错的语法树中按 token 配平括号，核对函数前缀和赋值运算符，排除 `==` 与 `=>`。
+  只改写外层参数列表的两个分隔符，非空时使用中括号，空时使用空格。保留原字节范围。
+- 重解析后要求该范围正好是赋值左侧，可跳过外层分组。重新检查 `unsafe`。
+  `Reader::invocation_target` 接收原参数节点或空参数，并在前缀内部绑定一次调用。
+  恢复后根节点必须是解引用。普通 `Get() = 2`、`a * Get(b) = 2` 仍须拒绝。
+- 对 `*Pick(...) += Rhs()`，按顺序计算 `addr = Pick(...)`、`old = load(addr)`、
+  `rhs = Rhs()`、`store(addr, old + rhs)`。即使右侧把 x 改为 900，返回 2，
+  结果仍应为 12。GPU 生成器见 `src/gpu/emit/body.rs::assign`。仅用纯右值测试
+  无法发现重复调用或先读右侧的问题。

@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void Add(int* data, int bias, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) data[i] += bias;
+    }
+}

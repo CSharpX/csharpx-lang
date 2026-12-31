@@ -493,6 +493,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             "Cuda.csxx",
             fs::read_to_string("runtime/gpu/Cuda.csxx").unwrap(),
         ),
+        (
+            "Streams.csxx",
+            fs::read_to_string("runtime/gpu/Streams.csxx").unwrap(),
+        ),
         ("Bindings.csxx", bindings),
     ] {
         // Resolve all three names to the same test library to share lifetime
@@ -1099,28 +1103,111 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn volume_cuda_abi_preserves_nested_structs_and_size_t_arguments() {
+    mock_cuda_abi(
+        "cuda_volume.c",
+        "CudaVolume.csxx",
+        "CUDA volume ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn stream_event_ordering_and_invalid_handle_validation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let library = root.join(format!("libvolume{}", std::env::consts::DLL_SUFFIX));
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuStreams").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Two streams, 1027 ordered results\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+if (cudaStreamCreateWithFlags(out nint s, 2U) != 1 || s != IntPtr.Zero ||
+    cudaEventCreateWithFlags(out nint e, 8U) != 1 || e != IntPtr.Zero ||
+    cudaEventCreateWithFlags(out e, cudaEventInterprocess) != 1 ||
+    cudaEventCreateWithFlags(out e, 6U) != cudaErrorNotSupported ||
+    cudaHostAlloc(out nint storage, 8UL, cudaHostAllocMapped) != cudaErrorNotSupported ||
+    storage != IntPtr.Zero) throw new Exception("Invalid flags");
+Check(cudaStreamCreate(out s));
+Check(cudaEventCreate(out e));
+Check(cudaEventCreateWithFlags(out nint disabled, cudaEventDisableTiming));
+if (cudaEventElapsedTime(out float ms, e, e) != 400 ||
+    cudaEventRecordWithFlags(e, s, 1U) != cudaErrorNotSupported ||
+    cudaStreamWaitEvent(s, e, 1U) != cudaErrorNotSupported ||
+    cudaStreamDestroy(e) != 400 || cudaEventDestroy(s) != 400) throw new Exception("Type validation");
+Check(cudaEventRecord(e));
+Check(cudaEventRecordWithFlags(disabled, s));
+Check(cudaEventElapsedTime(out ms, e, e));
+if (ms != 0.0f || cudaEventElapsedTime(out ms, e, disabled) != 400)
+    throw new Exception("Timing flag");
+Check(cudaEventDestroy(e));
+Check(cudaEventDestroy(disabled));
+Check(cudaStreamDestroy(s));
+Check(cudaStreamCreate(out nint next));
+if (s == next || cudaEventDestroy(e) != 400 || cudaStreamQuery(s) != 400 ||
+    cudaStreamDestroy(s) != 400 || cudaStreamWaitEvent(next, e) != 400 ||
+    cudaMallocAsync(out storage, 8UL, s) != 400 || storage != IntPtr.Zero ||
+    cudaMemsetAsync(IntPtr.Zero, 0, 8UL, s) != 400 ||
+    cudaMemcpyAsync(IntPtr.Zero, IntPtr.Zero, 8UL, 1, s) != 400)
+    throw new Exception("Stale handle");
+Check(cudaStreamDestroy(next));
+"#,
+    )
+    .unwrap();
+    success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn stream_cuda_abi_keeps_flags_signed_priority_ids_and_size_t() {
+    mock_cuda_abi(
+        "cuda_streams.c",
+        "CudaStreams.csxx",
+        "CUDA stream ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join(format!("libcuda_mock{}", std::env::consts::DLL_SUFFIX));
     let mut cc = Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()));
     cc.args(["-std=c11", "-fPIC", "-shared"]);
     if let Some(path) = std::env::var_os("CSXX_TEST_CUDA_INCLUDE") {
         cc.args(["-DCSXX_TEST_CUDA_HEADERS", "-isystem"]).arg(path);
     }
-    success(cc.arg("tests/gpu/cuda_volume.c").arg("-o").arg(&library));
+    success(
+        cc.arg(Path::new("tests/gpu").join(shim))
+            .arg("-o")
+            .arg(&library),
+    );
     fs::write(
-        root.join("Volume.csxxproj"),
+        root.join("Probe.csxxproj"),
         r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
       <DefineConstants>CSXX_NVIDIA</DefineConstants></PropertyGroup></Project>"#,
     )
     .unwrap();
-    for file in ["Cuda.csxx", "Volume.csxx"] {
+    for file in ["Cuda.csxx", "Streams.csxx", "Volume.csxx"] {
         let source = fs::read_to_string(Path::new("runtime/gpu").join(file))
             .unwrap()
             .replace("\"cudart\"", &format!("{library:?}"));
         fs::write(root.join(file), source).unwrap();
     }
-    fs::copy("tests/gpu/CudaVolume.csxx", root.join("Program.csxx")).unwrap();
+    fs::copy(
+        Path::new("tests/gpu").join(probe),
+        root.join("Program.csxx"),
+    )
+    .unwrap();
     for profile in [None, Some("--release")] {
         assert_eq!(
             success(
@@ -1129,7 +1216,7 @@ fn volume_cuda_abi_preserves_nested_structs_and_size_t_arguments() {
                     .arg(root)
                     .args(profile)
             ),
-            "CUDA volume ABI passed\n"
+            message
         );
     }
 }

@@ -730,3 +730,43 @@ struct ViewOperand {
 - 验收至少要包含 `transpose(1,2)`、`narrow(-2,5,257)`、步长为 2 的切片、
   `expand` 的零步长、多批次容量大于有效长度的 KV、靠近边界的 offset、不同视图互相别名、
   非法写广播和空轴。先与显式 `contiguous()` 做数值对照，再要求跨设备往返次数不增加。
+
+## 流、事件与内存序的下沉
+
+实现和回归入口分别是 [Streams.csxx](../runtime/gpu/Streams.csxx)、
+[双流示例](../examples/GpuStreams/Program.csxx) 和 [GPU 测试](../tests/gpu.rs)。
+手写 CSharpX 现在可以显式排队。编译器自动插事件、推迟销毁和缓存复用仍需实现。
+
+| 操作 | NVIDIA ABI | 昇腾适配与编译器约束 |
+|---|---|---|
+| `cudaDeviceGetStreamPriorityRange` | 两个 `int*`，顺序为 least、greatest | `aclrtDeviceGetStreamPriorityRange`，先对有符号值做范围检查 |
+| `cudaStreamCreateWithPriority` | `void**,uint32_t,int32_t` | 先夹到设备范围，再转 `uint32_t`，传 `aclrtCreateStreamWithConfig(&s,selected,0)`，CUDA 的 bit 0 不可直接当成 CANN 的 FAST_LAUNCH |
+| `cudaStreamGetId` | `unsigned long long*` | `aclrtStreamGetId` 输出 `int32_t*`，用局部变量接收后零扩展。流 ID 仅作观测，分配归属另存代际计数 |
+| `cudaEventCreateWithFlags` | `void**,uint32_t` | `aclrtCreateEventWithFlag` 的同步事件为 1，需要时间线时合并 8。不能直接透传 CUDA 位。IPC 和外部捕获返回不支持 |
+| `cudaMallocAsync/freeAsync` | 大小 `size_t`，流是最后一个参数 | 昇腾先分配，释放前等待指定流，等待失败不释放。CPU 为同步参考。仅 NVIDIA 走原生池 |
+
+实现调度时为每个设备分配赋予 `(context,device,allocation_id,generation)`，切片和别名保留同一键。
+对每次提交按程序顺序生成效果，`read`、`write`、`record`、`wait`、`hostObserve`、`free`，
+记录 `(stream,epoch)`。同一 kernel 的输入输出若指向同一段，先合并为读写再更新状态。
+对未知外部函数，优先使用声明的效果摘要，缺失时保守标记借用外逃。不要给排队的外部调用标注
+LLVM `readnone`、`readonly` 或 `speculatable`。
+
+```text
+before_read(a,s)    = wait_foreign(s, a.last_writer)
+before_write(a,s)   = wait_foreign(s, a.last_writer ∪ a.readers)
+after_submit_read   = a.readers[s] := epoch
+after_submit_write  = a.last_writer := (s,epoch), a.readers := {}
+before_recycle(a,s) = before_write(a,s)
+```
+
+只在成功提交之后推进 epoch。每次事件重录都是新版本。不同流入队等待前先证实记录已入队，
+否则某些运行时会将未记录事件当成已完成。分支汇合需保留所有可能的生产者或按边插同步。
+D2H 调用返回不能直接使目标可读，首次主机使用和释放固定页前须等完成。析构时保留首个错误，
+在等待失败时隔离尚可能在用的存储。独立流需要显式依赖，不可假设 CANN 自动提供 CUDA 旧默认流语义。
+
+`CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu -- stream_ ascend_ffi`
+覆盖真实头文件声明、超过 32 位的数值、负优先级、错误码、句柄复用与等待失败重试。
+实机还应测两流反复读写同一分配、优先级范围、事件重录、驱动不支持内存池和异步提交失败。
+对照 [CUDA 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__STREAM.html)、
+[CANN 流](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)、
+[CANN 事件](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md)。

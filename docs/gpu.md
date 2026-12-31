@@ -339,6 +339,27 @@ provides allocation, pinned host buffers, copies, memset, streams and events.
 All lengths are bytes. Success is zero. `Cuda.Check` throws on failure and
 preserves the numeric status. Native error numbers differ across vendors.
 
+[GpuStreams](../examples/GpuStreams/Program.csxx) allocates on one stream,
+records an event after the first kernel and uses `cudaStreamWaitEvent` on
+the second stream before updating, downloading and freeing 1,027 values.
+The [stream API](../runtime/gpu/Streams.csxx) also exposes creation flags,
+priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
+
+* NVIDIA forwards to [CUDA streams](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__STREAM.html),
+  [events](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EVENT.html)
+  and the [stream-ordered allocator](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html).
+  Check driver support for memory pools before relying on this example.
+* Ascend clamps priority to the native range and preserves CUDA creation flags
+  for queries. Use explicit event dependencies across independent streams.
+  CUDA legacy default-stream barriers and the host sleep policy of
+  `cudaEventBlockingSync` are not emulated. Allocation is eager.
+  `cudaFreeAsync` synchronizes that stream before freeing. A failed wait
+  leaves the allocation live. See CANN 9.2 [streams](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)
+  and [events](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md).
+* CPU calls finish synchronously and use monotonic host timestamps.
+  CPU and Ascend reject IPC events, external capture flags and non-default
+  host-allocation flags. They have no CUDA memory pool or graph capture.
+
 [GpuPitch](../examples/GpuPitch/Program.csxx) uses `cudaMallocPitch`,
 `cudaMemcpy2D`, `cudaMemset2D` and both async variants. Width and pitch are
 in bytes, height in rows. The pitch returned by the allocator can exceed

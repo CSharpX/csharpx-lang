@@ -1,0 +1,390 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+#if CSXX_CPU || CSXX_ASCEND
+// Stream flags from the CUDA API have no bit-for-bit correspondence to
+// CANN's scheduling policy. Keep the original flags apart from native
+// handles. The reference backend also records event times here.
+internal struct GpuHandleInfo
+{
+    internal nint Next;
+    internal nint Handle;
+    internal uint Flags;
+    internal bool Event;
+    internal long Stamp;
+}
+
+internal static unsafe class GpuHandles
+{
+    private static nint first;
+    private static int gate;
+#if CSXX_CPU
+    private static long sequence;
+#endif
+
+    // Hold the lock only while linking, unlinking or copying a record.
+    // No driver calls, managed allocation or waits on a stream under it.
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+    private static void Exit() => Interlocked.Exchange(ref gate, 0);
+
+    internal static nint Add(nint handle, uint flags, bool evt)
+    {
+#if CSXX_CPU
+        // Never use a freed address as a new handle. Values 0, 1 and 2
+        // are reserved by the CUDA stream ABI.
+        handle = new IntPtr(Interlocked.Increment(ref sequence) + 2L);
+#endif
+        GpuHandleInfo* p = (GpuHandleInfo*)NativeMemory.AllocZeroed((nuint)sizeof(GpuHandleInfo));
+        p->Handle = handle;
+        p->Flags = flags;
+        p->Event = evt;
+        p->Stamp = -1L;
+        Enter();
+        p->Next = first;
+        first = (nint)p;
+        Exit();
+        return handle;
+    }
+
+    private static GpuHandleInfo* Find(nint handle, bool evt)
+    {
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuHandleInfo* p = (GpuHandleInfo*)cursor;
+            if (p->Handle == handle && p->Event == evt) return p;
+            cursor = p->Next;
+        }
+        return (GpuHandleInfo*)IntPtr.Zero;
+    }
+
+    internal static int Get(nint handle, bool evt, out uint flags, out long stamp)
+    {
+        flags = 0U;
+        stamp = -1L;
+        if (!evt && handle == IntPtr.Zero) return Cuda.cudaSuccess;
+        Enter();
+        GpuHandleInfo* p = Find(handle, evt);
+        if ((nint)p != IntPtr.Zero)
+        {
+            flags = p->Flags;
+            stamp = p->Stamp;
+        }
+        Exit();
+        return (nint)p == IntPtr.Zero ? Cuda.cudaErrorInvalidResourceHandle : Cuda.cudaSuccess;
+    }
+
+    internal static int Remove(nint handle, bool evt)
+    {
+        Enter();
+        nint previous = IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuHandleInfo* p = (GpuHandleInfo*)cursor;
+            if (p->Handle == handle && p->Event == evt)
+            {
+                if (previous == IntPtr.Zero) first = p->Next;
+                else
+                {
+                    GpuHandleInfo* last = (GpuHandleInfo*)previous;
+                    last->Next = p->Next;
+                }
+                break;
+            }
+            previous = cursor;
+            cursor = p->Next;
+        }
+        Exit();
+        if (cursor == IntPtr.Zero) return Cuda.cudaErrorInvalidResourceHandle;
+        NativeMemory.Free((void*)cursor);
+        return Cuda.cudaSuccess;
+    }
+
+#if CSXX_CPU
+    internal static int Record(nint evt)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        Enter();
+        GpuHandleInfo* p = Find(evt, true);
+        if ((nint)p != IntPtr.Zero) p->Stamp = now;
+        Exit();
+        return (nint)p == IntPtr.Zero ? Cuda.cudaErrorInvalidResourceHandle : Cuda.cudaSuccess;
+    }
+#endif
+}
+#endif
+
+public static partial class Cuda
+{
+    public const int cudaErrorInvalidResourceHandle = 400;
+    public const uint cudaStreamDefault = 0U;
+    public const uint cudaStreamNonBlocking = 1U;
+    public const uint cudaEventDefault = 0U;
+    public const uint cudaEventBlockingSync = 1U;
+    public const uint cudaEventDisableTiming = 2U;
+    public const uint cudaEventInterprocess = 4U;
+    public const uint cudaEventRecordDefault = 0U;
+    public const uint cudaEventRecordExternal = 1U;
+    public const uint cudaEventWaitDefault = 0U;
+    public const uint cudaEventWaitExternal = 1U;
+    public const uint cudaHostAllocDefault = 0U;
+    public const uint cudaHostAllocPortable = 1U;
+    public const uint cudaHostAllocMapped = 2U;
+    public const uint cudaHostAllocWriteCombined = 4U;
+
+    public static int cudaStreamWaitEvent(nint stream, nint evt)
+        => cudaStreamWaitEvent(stream, evt, cudaEventWaitDefault);
+    public static int cudaEventRecord(nint evt) => cudaEventRecord(evt, IntPtr.Zero);
+    public static int cudaEventRecordWithFlags(nint evt)
+        => cudaEventRecordWithFlags(evt, IntPtr.Zero, cudaEventRecordDefault);
+    public static int cudaEventRecordWithFlags(nint evt, nint stream)
+        => cudaEventRecordWithFlags(evt, stream, cudaEventRecordDefault);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetStreamPriorityRange(out int leastPriority, out int greatestPriority);
+    [DllImport("cudart")]
+    public static extern int cudaStreamCreateWithFlags(out nint stream, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaStreamCreateWithPriority(out nint stream, uint flags, int priority);
+    [DllImport("cudart")]
+    public static extern int cudaStreamGetPriority(nint stream, out int priority);
+    [DllImport("cudart")]
+    public static extern int cudaStreamGetFlags(nint stream, out uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaStreamGetId(nint stream, out ulong streamId);
+    [DllImport("cudart")]
+    public static extern int cudaEventCreateWithFlags(out nint evt, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaEventRecordWithFlags(nint evt, nint stream, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaHostAlloc(out nint ptr, ulong bytes, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaMallocAsync(out nint ptr, ulong bytes, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaFreeAsync(nint ptr, nint stream);
+#else
+    public static int cudaStreamCreateWithFlags(out nint stream, uint flags)
+        => cudaStreamCreateWithPriority(out stream, flags, 0);
+
+    public static int cudaEventRecordWithFlags(nint evt, nint stream, uint flags)
+    {
+        if (flags == cudaEventRecordDefault) return cudaEventRecord(evt, stream);
+        return flags == cudaEventRecordExternal ? cudaErrorNotSupported : cudaErrorInvalidValue;
+    }
+
+    public static int cudaHostAlloc(out nint ptr, ulong bytes, uint flags)
+    {
+        ptr = IntPtr.Zero;
+        if ((flags & ~7U) != 0U) return cudaErrorInvalidValue;
+        if (flags != cudaHostAllocDefault) return cudaErrorNotSupported;
+        return cudaMallocHost(out ptr, bytes);
+    }
+
+    private static int ValidateEventFlags(uint flags)
+    {
+        if ((flags & ~7U) != 0U) return cudaErrorInvalidValue;
+        if ((flags & cudaEventInterprocess) != 0U)
+            return (flags & cudaEventDisableTiming) == 0U ? cudaErrorInvalidValue : cudaErrorNotSupported;
+        return cudaSuccess;
+    }
+#endif
+
+#if CSXX_CPU
+    public static int cudaDeviceGetStreamPriorityRange(out int leastPriority, out int greatestPriority)
+    {
+        leastPriority = 0;
+        greatestPriority = 0;
+        return cudaSuccess;
+    }
+
+    public static int cudaStreamCreate(out nint stream) => cudaStreamCreateWithFlags(out stream, cudaStreamDefault);
+
+    public static int cudaStreamCreateWithPriority(out nint stream, uint flags, int priority)
+    {
+        stream = IntPtr.Zero;
+        if (flags > cudaStreamNonBlocking) return cudaErrorInvalidValue;
+        stream = GpuHandles.Add(IntPtr.Zero, flags, false);
+        return cudaSuccess;
+    }
+
+    public static int cudaStreamGetFlags(nint stream, out uint flags)
+        => GpuHandles.Get(stream, false, out flags, out long stamp);
+
+    public static int cudaStreamGetId(nint stream, out ulong streamId)
+    {
+        int status = cudaStreamGetFlags(stream, out uint flags);
+        streamId = status == 0 ? (ulong)stream.ToInt64() : 0UL;
+        return status;
+    }
+
+    public static int cudaStreamGetPriority(nint stream, out int priority)
+    {
+        priority = 0;
+        return cudaStreamGetFlags(stream, out uint flags);
+    }
+
+    public static int cudaStreamSynchronize(nint stream) => cudaStreamGetFlags(stream, out uint flags);
+    public static int cudaStreamDestroy(nint stream) => GpuHandles.Remove(stream, false);
+
+    public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
+    {
+        if (flags != cudaEventWaitDefault)
+            return flags == cudaEventWaitExternal ? cudaErrorNotSupported : cudaErrorInvalidValue;
+        int status = cudaStreamSynchronize(stream);
+        return status != 0 ? status : cudaEventSynchronize(evt);
+    }
+
+    public static int cudaEventCreate(out nint evt) => cudaEventCreateWithFlags(out evt, cudaEventDefault);
+    public static int cudaEventCreateWithFlags(out nint evt, uint flags)
+    {
+        evt = IntPtr.Zero;
+        int status = ValidateEventFlags(flags);
+        if (status == 0) evt = GpuHandles.Add(IntPtr.Zero, flags, true);
+        return status;
+    }
+
+    public static int cudaEventSynchronize(nint evt)
+        => GpuHandles.Get(evt, true, out uint flags, out long stamp);
+
+    public static int cudaEventRecord(nint evt, nint stream)
+    {
+        int status = cudaStreamSynchronize(stream);
+        return status != 0 ? status : GpuHandles.Record(evt);
+    }
+
+    public static int cudaEventElapsedTime(out float ms, nint start, nint end)
+    {
+        ms = 0.0f;
+        int status = GpuHandles.Get(start, true, out uint af, out long a);
+        if (status != 0) return status;
+        status = GpuHandles.Get(end, true, out uint bf, out long b);
+        if (status != 0) return status;
+        if (a < 0L || b < 0L || ((af | bf) & cudaEventDisableTiming) != 0U)
+            return cudaErrorInvalidResourceHandle;
+        ms = (float)(b - a) / 1000000.0f;
+        return cudaSuccess;
+    }
+
+    public static int cudaEventDestroy(nint evt) => GpuHandles.Remove(evt, true);
+
+    public static int cudaMallocAsync(out nint ptr, ulong bytes, nint stream)
+    {
+        ptr = IntPtr.Zero;
+        int status = cudaStreamSynchronize(stream);
+        return status == 0 ? cudaMalloc(out ptr, bytes) : status;
+    }
+
+    public static int cudaFreeAsync(nint ptr, nint stream)
+    {
+        int status = cudaStreamSynchronize(stream);
+        return status == 0 ? cudaFree(ptr) : status;
+    }
+#elif CSXX_ASCEND
+    private const uint ACL_EVENT_SYNC = 1U;
+    private const uint ACL_EVENT_TIME_LINE = 8U;
+
+    [DllImport("ascendcl", EntryPoint = "aclrtDeviceGetStreamPriorityRange")]
+    public static extern int cudaDeviceGetStreamPriorityRange(out int leastPriority, out int greatestPriority);
+    [DllImport("ascendcl")]
+    private static extern int aclrtCreateStreamWithConfig(out nint stream, uint priority, uint flag);
+    [DllImport("ascendcl")]
+    private static extern int aclrtStreamGetPriority(nint stream, out uint priority);
+    [DllImport("ascendcl")]
+    private static extern int aclrtStreamGetId(nint stream, out int streamId);
+    [DllImport("ascendcl")]
+    private static extern int aclrtCreateEventWithFlag(out nint evt, uint flags);
+    [DllImport("ascendcl")]
+    private static extern int aclrtDestroyStream(nint stream);
+
+    public static int cudaStreamCreateWithPriority(out nint stream, uint flags, int priority)
+    {
+        stream = IntPtr.Zero;
+        if (flags > cudaStreamNonBlocking) return cudaErrorInvalidValue;
+        int rc = cudaDeviceGetStreamPriorityRange(out int least, out int greatest);
+        if (rc != 0) return rc;
+        if (greatest < 0 || least < greatest) return cudaErrorNotSupported;
+        uint selected = (uint)Math.Max(greatest, Math.Min(priority, least));
+        // Native ACL streams are independent. CUDA bit 1 must not turn
+        // into ACL_STREAM_FAST_LAUNCH, which changes resource provisioning.
+        rc = aclrtCreateStreamWithConfig(out nint created, selected, 0U);
+        if (rc != 0) return rc;
+        try
+        {
+            GpuHandles.Add(created, flags, false);
+            stream = created;
+            return cudaSuccess;
+        }
+        finally
+        {
+            if (stream == IntPtr.Zero) aclrtDestroyStream(created);
+        }
+    }
+
+    public static int cudaStreamGetFlags(nint stream, out uint flags)
+    {
+        int status = GpuHandles.Get(stream, false, out flags, out long stamp);
+        if (status == cudaSuccess) return cudaSuccess;
+        // A raw stream from cudaStreamCreate or from another ACL user has
+        // no CUDA flags. Validate its native handle before returning zero.
+        return aclrtStreamGetPriority(stream, out uint priority);
+    }
+
+    public static int cudaStreamGetPriority(nint stream, out int priority)
+    {
+        int status = aclrtStreamGetPriority(stream, out uint nativePriority);
+        priority = status == 0 ? (int)nativePriority : 0;
+        return status;
+    }
+
+    public static int cudaStreamGetId(nint stream, out ulong streamId)
+    {
+        int status = aclrtStreamGetId(stream, out int nativeId);
+        streamId = status == 0 ? (ulong)(uint)nativeId : 0UL;
+        return status;
+    }
+
+    public static int cudaStreamDestroy(nint stream)
+    {
+        int status = aclrtDestroyStream(stream);
+        if (status == 0) GpuHandles.Remove(stream, false);
+        return status;
+    }
+
+    public static int cudaEventCreateWithFlags(out nint evt, uint flags)
+    {
+        evt = IntPtr.Zero;
+        int status = ValidateEventFlags(flags);
+        if (status != 0) return status;
+        uint mode = ACL_EVENT_SYNC;
+        if ((flags & cudaEventDisableTiming) == 0U) mode |= ACL_EVENT_TIME_LINE;
+        return aclrtCreateEventWithFlag(out evt, mode);
+    }
+
+    // Eager fresh allocations are visible before the next stream command.
+    // Do not release storage until all preceding users on this stream finish.
+    // This fallback may block the host. No native pool or capture is implied.
+    public static int cudaMallocAsync(out nint ptr, ulong bytes, nint stream)
+    {
+        ptr = IntPtr.Zero;
+        if (stream != IntPtr.Zero)
+        {
+            int status = aclrtStreamGetPriority(stream, out uint priority);
+            if (status != 0) return status;
+        }
+        return cudaMalloc(out ptr, bytes);
+    }
+
+    public static int cudaFreeAsync(nint ptr, nint stream)
+    {
+        int status = cudaStreamSynchronize(stream);
+        if (status != 0) return status;
+        return ptr == IntPtr.Zero ? cudaSuccess : cudaFree(ptr);
+    }
+#endif
+}

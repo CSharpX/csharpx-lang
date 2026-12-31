@@ -19,6 +19,26 @@ if (Cuda.cudaPeekAtLastError() != 12345 || Cuda.cudaGetLastError() != 12345 ||
 Cuda.Check(Cuda.cudaMemGetInfo(out ulong available, out ulong total));
 if (available != 8589934594UL || total != 34359738368UL) throw new Exception("Size truncation");
 
+Cuda.Check(Cuda.cudaStreamCreateWithPriority(out nint ordered, Cuda.cudaStreamNonBlocking, 100));
+Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out uint streamFlags));
+Cuda.Check(Cuda.cudaStreamGetPriority(ordered, out int priority));
+Cuda.Check(Cuda.cudaStreamGetId(ordered, out ulong streamId));
+if (priority != 7 || streamFlags != 1U || streamId != 731UL) throw new Exception("Stream config");
+Cuda.Check(Cuda.cudaEventCreateWithFlags(out nint evt, Cuda.cudaEventDisableTiming));
+Cuda.Check(Cuda.cudaEventDestroy(evt));
+Cuda.Check(Cuda.cudaEventCreateWithFlags(out evt, Cuda.cudaEventBlockingSync));
+Cuda.Check(Cuda.cudaEventDestroy(evt));
+Cuda.Check(Cuda.cudaMallocAsync(out nint storage, 192UL, ordered));
+if (Cuda.cudaFreeAsync(storage, ordered) != 781) throw new Exception("Stream wait failure");
+Cuda.Check(Cuda.cudaFreeAsync(storage, ordered));
+Cuda.Check(Cuda.cudaStreamDestroy(ordered));
+if (Cuda.cudaStreamGetFlags(ordered, out streamFlags) != 355) throw new Exception("Stale flags");
+Cuda.Check(Cuda.cudaStreamCreateWithPriority(out ordered, Cuda.cudaStreamDefault, -9));
+Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out streamFlags));
+if (streamFlags != 0U) throw new Exception("Stream handle reuse");
+Cuda.Check(Cuda.cudaStreamSynchronize(ordered));
+Cuda.Check(Cuda.cudaStreamDestroy(ordered));
+
 nint left = Marshal.AllocHGlobal(24);
 nint right = Marshal.AllocHGlobal(48);
 nint output = Marshal.AllocHGlobal(32);

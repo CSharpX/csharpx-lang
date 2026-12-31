@@ -252,14 +252,13 @@ public static partial class Cuda
     private static extern int aclrtMemsetAsync(nint dst, ulong capacity, int value, ulong bytes, nint stream);
 
     public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
-        => flags == 0U ? aclrtStreamWaitEvent(stream, evt) : 1;
+        => flags == cudaEventWaitDefault ? aclrtStreamWaitEvent(stream, evt) :
+            (flags == cudaEventWaitExternal ? cudaErrorNotSupported : cudaErrorInvalidValue);
 
     [DllImport("ascendcl", EntryPoint = "aclrtCreateStream")]
     public static extern int cudaStreamCreate(out nint stream);
     [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeStream")]
     public static extern int cudaStreamSynchronize(nint stream);
-    [DllImport("ascendcl", EntryPoint = "aclrtDestroyStream")]
-    public static extern int cudaStreamDestroy(nint stream);
     [DllImport("ascendcl")]
     private static extern int aclrtStreamWaitEvent(nint stream, nint evt);
     [DllImport("ascendcl", EntryPoint = "aclrtCreateEvent")]
@@ -278,7 +277,6 @@ public static partial class Cuda
     private const int InvalidValue = 1;
     private const int InvalidDirection = 21;
     private const int InvalidDevice = 101;
-    private const int InvalidHandle = 400;
 
     // Single synchronous device. Streams have distinct opaque handles but
     // every operation finishes before returning. Events measure host time.
@@ -286,7 +284,7 @@ public static partial class Cuda
     public static int cudaShutdown(int device) => cudaSetDevice(device);
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
     public static int cudaDeviceSynchronize() => cudaSuccess;
-    public static int cudaStreamQuery(nint stream) => cudaSuccess;
+    public static int cudaStreamQuery(nint stream) => cudaStreamSynchronize(stream);
     public static int cudaEventQuery(nint evt) => cudaEventSynchronize(evt);
 
     // The reference executor cannot report device-side memory or driver state.
@@ -339,7 +337,10 @@ public static partial class Cuda
     }
 
     public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
-        => cudaMemcpy(dst, src, bytes, kind);
+    {
+        int status = cudaStreamSynchronize(stream);
+        return status == 0 ? cudaMemcpy(dst, src, bytes, kind) : status;
+    }
 
     public static int cudaMemset(nint dst, int value, ulong bytes)
     {
@@ -350,46 +351,11 @@ public static partial class Cuda
     }
 
     public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
-        => cudaMemset(dst, value, bytes);
-
-    public static int cudaStreamCreate(out nint stream) => cudaMalloc(out stream, 1UL);
-    public static int cudaStreamSynchronize(nint stream) => cudaSuccess;
-    public static int cudaStreamDestroy(nint stream)
-        => stream == IntPtr.Zero ? InvalidHandle : cudaFree(stream);
-
-    public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
-        => flags == 0U ? cudaEventSynchronize(evt) : InvalidValue;
-
-    public static int cudaEventCreate(out nint evt)
     {
-        int status = cudaMalloc(out evt, 8UL);
-        if (status == cudaSuccess) Marshal.WriteInt64(evt, -1L);
-        return status;
+        int status = cudaStreamSynchronize(stream);
+        return status == 0 ? cudaMemset(dst, value, bytes) : status;
     }
 
-    public static int cudaEventRecord(nint evt, nint stream)
-    {
-        if (evt == IntPtr.Zero) return InvalidHandle;
-        Marshal.WriteInt64(evt, System.Diagnostics.Stopwatch.GetTimestamp());
-        return cudaSuccess;
-    }
-
-    public static int cudaEventSynchronize(nint evt)
-        => evt == IntPtr.Zero ? InvalidHandle : cudaSuccess;
-
-    public static int cudaEventElapsedTime(out float ms, nint start, nint end)
-    {
-        ms = 0.0f;
-        if (start == IntPtr.Zero || end == IntPtr.Zero) return InvalidHandle;
-        long a = Marshal.ReadInt64(start);
-        long b = Marshal.ReadInt64(end);
-        if (a < 0L || b < 0L) return InvalidHandle;
-        ms = (float)(b - a) / 1000000.0f;
-        return cudaSuccess;
-    }
-
-    public static int cudaEventDestroy(nint evt)
-        => evt == IntPtr.Zero ? InvalidHandle : cudaFree(evt);
 #else
 #error Define CSXX_NVIDIA, CSXX_ASCEND, or CSXX_CPU to select a GPU backend.
 #endif

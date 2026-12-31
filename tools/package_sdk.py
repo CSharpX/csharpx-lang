@@ -395,7 +395,7 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 
 # Keep accelerator examples and conformance tools runnable from a clean SDK.
 GPU_FILES = (
-    "runtime/gpu/Cuda.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
+    "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",

@@ -1,0 +1,17 @@
+using System;
+using static Cuda;
+
+Check(cudaDeviceGetStreamPriorityRange(out int low, out int high));
+Check(cudaStreamCreateWithPriority(out nint s, cudaStreamNonBlocking, high));
+Check(cudaStreamCreateWithFlags(out nint second, cudaStreamNonBlocking));
+Check(cudaStreamGetId(s, out ulong id));
+Check(cudaStreamGetFlags(s, out uint flags));
+Check(cudaStreamGetPriority(s, out int priority));
+if (s != second || low != 0 || high != -7 || priority != -7 || id != 9223372036854775813UL || flags != 1U)
+    throw new Exception("Stream ABI");
+Check(cudaEventCreateWithFlags(out nint e, cudaEventBlockingSync | cudaEventDisableTiming));
+Check(cudaEventRecordWithFlags(e, s, cudaEventRecordExternal));
+Check(cudaHostAlloc(out nint host, 4294967297UL, cudaHostAllocPortable | cudaHostAllocWriteCombined));
+Check(cudaMallocAsync(out nint data, 8589934593UL, s));
+if (host != data || cudaFreeAsync(data, s) != 997) throw new Exception("Allocator ABI");
+Console.WriteLine("CUDA stream ABI passed");

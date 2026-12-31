@@ -8,6 +8,8 @@ static int references, finished, active, synced, runs, live, async_copies, copie
 static char stream;
 static void *workspace;
 static int pending = 12345;
+static unsigned selected, event_flags;
+static int fail_wait, configured;
 
 int aclInit(void *path) {
     assert(!path);
@@ -95,6 +97,34 @@ int aclrtCreateStream(void **s) {
     synced = 0;
     return 0;
 }
+int aclrtDeviceGetStreamPriorityRange(int32_t *least, int32_t *greatest) {
+    *least = 7;
+    *greatest = 0;
+    return 0;
+}
+int aclrtCreateStreamWithConfig(void **s, uint32_t priority, uint32_t flag) {
+    assert(priority == (configured == 0 ? 7 : 0) && !flag);
+    selected = priority;
+    fail_wait = ++configured == 1;
+    return aclrtCreateStream(s);
+}
+int aclrtStreamGetId(void *s, int32_t *id) {
+    assert(s == &stream && active);
+    *id = 731;
+    return 0;
+}
+int aclrtStreamGetPriority(void *s, uint32_t *priority) {
+    if (s != &stream || !active) return 355;
+    *priority = selected;
+    return 0;
+}
+int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
+    assert(flags == (event_flags ? 9 : 1));
+    *e = &event_flags;
+    event_flags = flags;
+    return 0;
+}
+int aclrtDestroyEvent(void *e) { assert(e == &event_flags); return 0; }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
     assert(policy == 2 && size == 192 && !workspace);
     workspace = *ptr = malloc(size);
@@ -108,6 +138,10 @@ int aclrtFree(void *ptr) {
 }
 int aclrtSynchronizeStream(void *s) {
     assert(s == &stream && active);
+    if (fail_wait) {
+        fail_wait = 0;
+        return 781;
+    }
     synced = 1;
     return 0;
 }
@@ -153,6 +187,7 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 }
 
 __attribute__((destructor)) static void verify_cleanup(void) {
+    assert(configured == 2 && event_flags == 9);
     assert(!live && runs == 6 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 1 && async_copies == 1);
 }

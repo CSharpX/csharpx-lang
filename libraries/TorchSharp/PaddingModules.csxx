@@ -1,0 +1,69 @@
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public abstract class PadBase : Module
+{
+    private readonly PaddingModes mode;
+    public long[] padding { get; set; }
+    public double value { get; set; }
+
+    protected PadBase(string name, PaddingModes mode, double value, params long[] padding) : base(name)
+    {
+        this.mode = mode;
+        this.padding = padding;
+        this.value = value;
+    }
+
+    public override Tensor forward(Tensor input) => nn.functional.pad(input, padding, mode, value);
+}
+
+public sealed class ReflectionPad1d : PadBase
+{
+    internal ReflectionPad1d(long[] padding) : base("ReflectionPad1d", PaddingModes.Reflect, 0.0, padding) { }
+}
+
+public sealed class ReflectionPad2d : PadBase
+{
+    internal ReflectionPad2d(long[] padding) : base("ReflectionPad2d", PaddingModes.Reflect, 0.0, padding) { }
+}
+
+public sealed class ReflectionPad3d : PadBase
+{
+    internal ReflectionPad3d(long[] padding) : base("ReflectionPad3d", PaddingModes.Reflect, 0.0, padding) { }
+}
+
+public sealed class ReplicationPad1d : PadBase
+{
+    internal ReplicationPad1d(long[] padding) : base("ReplicationPad1d", PaddingModes.Replicate, 0.0, padding) { }
+}
+
+public sealed class ReplicationPad2d : PadBase
+{
+    internal ReplicationPad2d(long[] padding) : base("ReplicationPad2d", PaddingModes.Replicate, 0.0, padding) { }
+}
+
+public sealed class ReplicationPad3d : PadBase
+{
+    internal ReplicationPad3d(long[] padding) : base("ReplicationPad3d", PaddingModes.Replicate, 0.0, padding) { }
+}
+
+public sealed class ConstantPad1d : PadBase
+{
+    internal ConstantPad1d(long[] padding, double value) : base("ConstantPad1d", PaddingModes.Constant, value, padding) { }
+}
+
+public sealed class ConstantPad2d : PadBase
+{
+    internal ConstantPad2d(long[] padding, double value) : base("ConstantPad2d", PaddingModes.Constant, value, padding) { }
+}
+
+public sealed class ConstantPad3d : PadBase
+{
+    internal ConstantPad3d(long[] padding, double value) : base("ConstantPad3d", PaddingModes.Constant, value, padding) { }
+}
+
+public sealed class ZeroPad2d : PadBase
+{
+    internal ZeroPad2d(long[] padding) : base("ZeroPad2d", PaddingModes.Zeros, 0.0, padding) { }
+}

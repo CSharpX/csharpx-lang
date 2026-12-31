@@ -1,0 +1,129 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static Unfold Unfold(long kernel_size, long dilation = 1, long padding = 0, long stride = 1)
+            => Unfold((kernel_size, kernel_size), (dilation, dilation), (padding, padding), (stride, stride));
+
+        public static Unfold Unfold((long, long) kernel_size, (long, long)? dilation = null,
+                                    (long, long)? padding = null, (long, long)? stride = null)
+            => new Unfold(kernel_size, dilation ?? (1, 1), padding ?? (0, 0), stride ?? (1, 1));
+
+        public static Fold Fold(long output_size, long kernel_size, long dilation = 1,
+                                long padding = 0, long stride = 1)
+            => Fold((output_size, output_size), (kernel_size, kernel_size),
+                    (dilation, dilation), (padding, padding), (stride, stride));
+
+        public static Fold Fold((long, long) output_size, (long, long) kernel_size,
+                                (long, long)? dilation = null, (long, long)? padding = null, (long, long)? stride = null)
+            => new Fold(output_size, kernel_size, dilation ?? (1, 1), padding ?? (0, 0), stride ?? (1, 1));
+
+        internal static long[] Pair((long, long) value) => new long[] { value.Item1, value.Item2 };
+        internal static long[] Triple((long, long, long) value) => new long[] { value.Item1, value.Item2, value.Item3 };
+
+        public static partial class functional
+        {
+            public static Tensor unfold(Tensor input, long kernel_size, long dilation = 1,
+                                        long padding = 0, long stride = 1)
+                => unfold(input, (kernel_size, kernel_size), (dilation, dilation), (padding, padding), (stride, stride));
+
+            public static Tensor unfold(Tensor input, (long, long) kernel_size, (long, long)? dilation = null,
+                                        (long, long)? padding = null, (long, long)? stride = null)
+            {
+                var plan = new WindowPlan(WindowPlan.Sizes(input, 2), nn.Pair(kernel_size), nn.Pair(stride ?? (1, 1)),
+                                          nn.Pair(padding ?? (0, 0)), nn.Pair(dilation ?? (1, 1)));
+                return input.Columns(plan, false);
+            }
+
+            public static Tensor fold(Tensor input, long output_size, long kernel_size, long dilation = 1,
+                                      long padding = 0, long stride = 1)
+                => fold(input, (output_size, output_size), (kernel_size, kernel_size),
+                        (dilation, dilation), (padding, padding), (stride, stride));
+
+            public static Tensor fold(Tensor input, (long, long) output_size, (long, long) kernel_size,
+                                      (long, long)? dilation = null, (long, long)? padding = null, (long, long)? stride = null)
+            {
+                var plan = new WindowPlan(nn.Pair(output_size), nn.Pair(kernel_size), nn.Pair(stride ?? (1, 1)),
+                                          nn.Pair(padding ?? (0, 0)), nn.Pair(dilation ?? (1, 1)));
+                return input.Columns(plan, true);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor Columns(WindowPlan plan, bool inverse)
+        {
+            RequireValid();
+            int spatial = inverse ? 1 : plan.Rank;
+            bool batched = dim() == spatial + 2;
+            if (!batched && dim() != spatial + 1)
+                throw new ArgumentException("Expected channels and spatial sizes with an optional batch.");
+            long batch = batched ? size(0) : 1;
+            long channels = size(-spatial - 1);
+            if (channels < 1) throw new ArgumentException("Expected positive channel count.");
+            long[] shape;
+            if (inverse)
+            {
+                if (channels % plan.Taps != 0 || size(-1) != plan.Patches)
+                    throw new ArgumentException("Fold column count or kernel dimensions do not match output_size.");
+                shape = plan.ImageShape(batch, channels / plan.Taps, batched, false);
+            }
+            else
+            {
+                for (int d = 0; d < plan.Rank; d++)
+                    if (size(d - plan.Rank) != plan.Image[d]) throw new ArgumentException("Window shape mismatch.");
+                shape = batched ? new long[] { batch, channels * plan.Taps, plan.Patches }
+                                : new long[] { channels * plan.Taps, plan.Patches };
+            }
+            if (!is_floating_point() && dtype != ScalarType.Bool)
+                throw new ArgumentException("Fold and unfold require floating point or bool input.");
+            Tensor output = new Tensor(shape, dtype);
+            if (count > 0)
+            {
+#if CSXX_GPU_HOST
+                if (Accelerate(this) && HasFloatTile(dtype)) WindowDevice(output, plan, inverse);
+                else
+#endif
+                    WindowHost(output, plan, inverse);
+            }
+            Tensor result = Track(output, inverse ? Op.Fold : Op.Unfold, this);
+            if (result.history != null) result.history.Window = plan;
+            return result;
+        }
+
+        private void WindowHost(Tensor output, WindowPlan plan, bool inverse)
+        {
+            EnsureHost(false);
+            // Copy each column entry exactly once. The transposed operation
+            // adds overlaps in tap order and rounds reduced precision once.
+            bool wide = dtype == ScalarType.Float64;
+            float[] sums = inverse && !wide ? new float[output.count] : null;
+            int step = plan.Taps * plan.Patches;
+            int end = inverse ? count : output.count;
+            for (int k = 0; k < plan.Taps; k++)
+                for (int p = 0; p < plan.Patches; p++)
+                {
+                    int offset = plan.Pixel(k, p);
+                    if (offset < 0) continue;
+                    int col = k * plan.Patches + p;
+                    int planes = end / step;
+                    for (int i = 0; i < planes; i++)
+                    {
+                        int a = offset + i * plan.Pixels;
+                        int b = col + i * step;
+                        if (!inverse) output.CopyElement(this, Address(a), b);
+                        else if (wide) output.version.Doubles[a] += ReadDouble(Address(b));
+                        else sums[a] += (float)ReadDouble(Address(b));
+                    }
+                }
+            if (sums != null)
+                for (int i = 0; i < output.count; i++) output.WriteDouble(i, sums[i]);
+        }
+    }
+}

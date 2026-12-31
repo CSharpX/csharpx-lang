@@ -1588,6 +1588,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchConv/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Conv1d passed, 32 positions, 64 input and 64 output channels\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchMla/Program.csxx"),
     )
     .unwrap();
@@ -1781,6 +1790,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Distance gradients and validation passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchConv.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Convolution layers and window validation passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

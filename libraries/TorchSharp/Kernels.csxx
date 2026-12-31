@@ -4,6 +4,122 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    public struct WindowAxis
+    {
+        public int pixels;
+        public int grid;
+        public int taps;
+        public int stride;
+        public int dilation;
+        public int pad;
+    }
+
+    private static int WindowCoordinate(WindowAxis a, int tap, int patch)
+    {
+        return (patch % a.grid) * a.stride + (tap % a.taps) * a.dilation - a.pad;
+    }
+
+    private static int WindowPixel(WindowAxis z, WindowAxis y, WindowAxis x, int i)
+    {
+        int row = i / (x.grid * y.grid * z.grid);
+        int u = WindowCoordinate(x, row, i);
+        int v = WindowCoordinate(y, row / x.taps, i / x.grid);
+        int w = WindowCoordinate(z, row / (x.taps * y.taps), i / (x.grid * y.grid));
+        if (u < 0 || u >= x.pixels || v < 0 || v >= y.pixels || w < 0 || w >= z.pixels)
+            return -1;
+        int plane = row / (x.taps * y.taps * z.taps);
+        return ((plane * z.pixels + w) * y.pixels + v) * x.pixels + u;
+    }
+
+    public static void Unfold32(uint* image, uint* columns, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int p = WindowPixel(z, y, x, i);
+            columns[i] = p < 0 ? 0u : image[p];
+        }
+    }
+
+    public static void Unfold16(ushort* image, ushort* columns, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int p = WindowPixel(z, y, x, i);
+            columns[i] = p < 0 ? (ushort)0 : image[p];
+        }
+    }
+
+    // One owner per output pixel. Resolve the inverse affine map in a
+    // fixed order, so overlapping windows require no inter-block atomics.
+    private static int WindowOrigin(WindowAxis a, int k, int i)
+    {
+        int shifted = i % a.pixels + a.pad - (k % a.taps) * a.dilation;
+        if (shifted < 0 || shifted % a.stride != 0) return -1;
+        int p = shifted / a.stride;
+        return p < a.grid ? p : -1;
+    }
+
+    private static int WindowColumn(WindowAxis z, WindowAxis y, WindowAxis x, int i, int k)
+    {
+        int u = WindowOrigin(x, k, i);
+        int v = WindowOrigin(y, k / x.taps, i / x.pixels);
+        int w = WindowOrigin(z, k / (x.taps * y.taps), i / (x.pixels * y.pixels));
+        if (u < 0 || v < 0 || w < 0) return -1;
+        int plane = i / (x.pixels * y.pixels * z.pixels);
+        int row = plane * (x.taps * y.taps * z.taps) + k;
+        return ((row * z.grid + w) * y.grid + v) * x.grid + u;
+    }
+
+    public static void Fold32(float* columns, float* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += columns[p];
+            }
+            image[i] = sum;
+        }
+    }
+
+    public static void FoldHalf(Half* columns, Half* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += (float)columns[p];
+            }
+            image[i] = (Half)sum;
+        }
+    }
+
+    public static void FoldBFloat(BFloat16* columns, BFloat16* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += (float)columns[p];
+            }
+            image[i] = (BFloat16)sum;
+        }
+    }
+
     // d0 is the innermost dimension. The remaining quotient addresses
     // the outer dimension. View validation proves every partial sum fits.
     private static int Project(int i, int start, int d0, int d1, int d2, int s0, int s1, int s2, int s3)

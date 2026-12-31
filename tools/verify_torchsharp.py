@@ -1520,6 +1520,168 @@ def vector_norms(s):
     s.check("vnDD","autograd.grad(new Tensor[] { vnDG.sum() }, new Tensor[] {vnD})[0]",dd)
 
 
+def window_columns(s):
+    for i, (shape, k, d, p, step, dtype) in enumerate([
+        ((2,3,5,6), (2,3), (1,1), (0,1), (2,1), torch.float32),
+        ((2,4,5), (3,2), (1,2), (1,2), (1,2), torch.float32),
+        ((1,2,5,5), (2,2), (2,2), (1,1), (1,1), torch.float64),
+        ((0,2,4,4), (2,2), (1,1), (0,0), (1,1), torch.float32),
+        ((2,2,4,5), (2,3), (2,1), (1,1), (2,1), torch.float16),
+        ((1,2,4,5), (2,3), (1,2), (1,1), (1,2), torch.bfloat16),
+        ((1,1,5,7), (1,1), (1,1), (0,0), (1,1), torch.float32),
+    ]):
+        z = f"win{i}"
+        x = s.tensor(z+"X", torch.randint(-10,11,shape)*.125, dtype=dtype)
+        data = x.transpose(-1,-2) if i == 1 else x
+        size = tuple(data.shape[-2:])
+        cols = F.unfold(data, k, d, p, step)
+        image = F.fold(cols, size, k, d, p, step)
+        y = s.tensor(z+"G", torch.randint(-8,9,image.shape)*.25, False, dtype=dtype)
+        dx, dc = torch.autograd.grad(image, (x,cols), y)
+        args = "2, 2, 1, 1" if i == 2 else f"{k}, {d}, {p}, {step}"
+        out = "5" if i == 2 else str(size)
+        inp = z+"X.transpose(-1,-2)" if i == 1 else z+"X"
+        if i % 2 == 0:
+            s.line(f"var {z}C = nn.Unfold({args}).forward({inp});")
+            s.line(f"var {z}Y = nn.Fold({out}, {args}).forward({z}C);")
+        else:
+            s.line(f"var {z}C = nn.functional.unfold({inp}, {args});")
+            s.line(f"var {z}Y = nn.functional.fold({z}C, {out}, {args});")
+        s.line(f"{z}C.retain_grad(); {z}Y.backward({z}G);")
+        s.check(z+"C", z+"C", cols)
+        s.check(z+"Y", z+"Y", image)
+        s.check(z+"dc", z+"C.grad", dc)
+        s.check(z+"dx", z+"X.grad", dx)
+
+
+def border_padding(s):
+    for i, (shape, pad, mode, mod) in enumerate([
+        ((2,3,4), (1,2), "constant", "ConstantPad1d"),
+        ((3,4), (-2,3), "reflect", None),
+        ((2,2,4,5), (2,-1,1,2), "replicate", "ReplicationPad2d"),
+        ((2,4,5), (1,2,-1,1), "circular", None),
+        ((1,2,3,4,3), (1,1,1,1,1,1), "reflect", "ReflectionPad3d"),
+        ((2,2,4,5), (1,2,3,0), "constant", "ZeroPad2d"),
+        ((2,2), (1,1,1,1), "constant", None),
+        ((1,3,4), (-2,-1), "constant", None),
+        ((1,3,4), (-4,2), "constant", None),
+        ((2,4,3), (1,2), "replicate", None),
+        ((2,3,3,4), (0,0,0,0), "reflect", None),
+        ((1,2,3,4), (1,-1,-2,1), "constant", "ConstantPad2d"),
+    ]):
+        z = f"pad{i}"
+        dtype = torch.float64 if i in (0,9) else torch.float32
+        value = -.75 if mode == "constant" and mod != "ZeroPad2d" else 0.
+        x = s.tensor(z+"X", torch.randn(shape), dtype=dtype)
+        expected = F.pad(x, pad, mode, value)
+        dy = s.tensor(z+"G", torch.randn_like(expected)*.25, False, dtype)
+        dx, = torch.autograd.grad(expected, (x,), dy)
+        if mod:
+            args = f"{pad}, {value}" if value else str(pad)
+            call = f"nn.{mod}({args}).forward({z}X)"
+        else:
+            args = "1L" if i == 6 else str(pad)
+            call = f"nn.functional.pad({z}X, {args}, PaddingModes.{mode.capitalize()}, {value})"
+        s.line(f"var {z}Y = {call}; {z}Y.backward({z}G);")
+        s.check(z+"Y", z+"Y", expected)
+        s.check(z+"grad", z+"X.grad", dx)
+
+
+def convolutions(s):
+    # Include a non-contiguous channels-last view, per-group weights, even
+    # kernels with asymmetric same padding and output_padding >= stride.
+    cases = [
+        ((2,4,7), (6,4,1), 1, 0, 1, 1, None, True),
+        ((4,8), (4,2,3), 2, 1, 2, 2, None, False),
+        ((2,3,8), (6,1,4), 1, "same", 1, 3, None, True),
+        ((2,4,5,7), (6,2,2,3), (1,2), (1,1), (2,1), 2, None, True),
+        ((3,7,5), (4,3,2,3), (1,1), "same", (1,1), 1, None, False),
+        ((1,2,3,5,4), (2,1,2,2,2), (1,2,1), (0,1,1), (1,1,2), 2, None, True),
+        ((2,4,5,6), (3,2,2,1,2), (1,1,1), "valid", (2,2,1), 1, None, False),
+        ((2,4,5), (4,3,2), 2, 1, 1, 2, 1, True),
+        ((2,3), (2,3,3), 1, 1, 3, 1, 2, False),
+        ((1,4,3,4), (4,3,3,2), (2,1), (1,0), (1,2), 2, (1,0), True),
+        ((1,2,3,4,2), (2,3,2,1,2), (2,2,1), (1,0,1), (2,1,2), 1, (0,1,0), True),
+        ((0,2,4,5), (3,2,2,2), (1,1), (0,0), (1,1), 1, None, True),
+        ((2,3,4,5), (4,3,1,1), (1,1), (0,0), (1,1), 1, None, True),
+        ((1,2,4,6), (2,2,2,3), (1,2), (1,1), (1,1), 1, None, True),
+        ((2,4,5), (4,2,3), 2, 1, 1, 2, None, False),
+        ((2,3,4), (3,4,1), 1, 0, 1, 1, 0, True),
+        ((2,4,5), (4,2,3), 1, 1, 1, 2, None, True),
+        ((2,3,5,6), (3,2,2,3), (1,2), (1,1), (1,2), 1, (0,1), False),
+    ]
+    for i, (shape, kernel, stride, pad, dilation, groups, op, with_bias) in enumerate(cases):
+        z = f"cnv{i}"
+        rank = len(kernel) - 2
+        trans = op is not None
+        cl = i in (0,12,15)
+        dtype = {13: torch.float64, 14: torch.float16, 16: torch.bfloat16, 17: torch.float16}.get(i,torch.float32)
+        def sample(shape):
+            if dtype in (torch.float16, torch.bfloat16):
+                return torch.randint(-2,3,shape)*.25
+            return torch.randn(*shape)*.25
+        source = (shape[0], *shape[2:], shape[1]) if cl else shape
+        x = s.tensor(z+"X", sample(source), dtype=dtype)
+        w = s.tensor(z+"W", sample(kernel), dtype=dtype)
+        b = s.tensor(z+"B", sample((kernel[1]*groups if trans else kernel[0],)), dtype=dtype) if with_bias else None
+        args = dict(stride=stride, padding=pad, dilation=dilation, groups=groups)
+        if trans:
+            args["output_padding"] = op
+        name = ("conv_transpose" if trans else "conv") + str(rank) + "d"
+        data = x.movedim(-1,1) if cl else x
+        expected = getattr(F,name)(data, w, b, **args)
+        dy = s.tensor(z+"G", sample(expected.shape), False, dtype)
+        inputs = (x,w,b) if with_bias else (x,w)
+        grads = torch.autograd.grad(expected, inputs, dy)
+        def fmt(value):
+            if isinstance(value, str):
+                return "Padding." + value.capitalize()
+            if rank == 1:
+                return str(value)
+            return "new long[] { " + ", ".join(map(str,value)) + " }"
+        trailing = [fmt(stride),fmt(pad)] + ([fmt(op)] if trans else []) + [fmt(dilation),str(groups)]
+        mode = "_padding" if isinstance(pad,str) else ""
+        source = z+"X" + (".permute(0, " + str(rank+1) + ", " + ", ".join(map(str,range(1,rank+1))) + ")" if cl else "")
+        bias = z+"B" if with_bias else "null"
+        s.line(f"var {z}Y = nn.functional.{name}{mode}({source}, {z}W, {bias}, {', '.join(trailing)});")
+        s.line(f"{z}Y.backward({z}G);")
+        s.check(z+"Y", z+"Y", expected)
+        for suffix, g in zip("XWB", grads):
+            s.check(z+suffix, z+suffix+".grad", g)
+
+
+def convolution_layers(s):
+    cases = [
+        ("Conv1d", (2,4,6), 4, 6, 3, 2, 1, 1, 2, "circular", None),
+        ("Conv1d", (2,5), 2, 4, 2, 1, "same", 1, 1, "reflect", None),
+        ("Conv2d", (2,2,5,6), 2, 4, (2,3), (1,2), (2,1), (2,1), 2, "replicate", None),
+        ("Conv2d", (1,2,4,5), 2, 3, (2,3), (1,1), "same", (1,1), 1, "reflect", None),
+        ("Conv3d", (2,4,4,3), 2, 2, (2,1,3), (1,1,1), "same", (1,1,1), 1, "circular", None),
+        ("ConvTranspose1d", (1,4,4), 4, 4, 3, 2, 1, 1, 2, "zeros", [8]),
+        ("ConvTranspose2d", (2,4,2,3), 4, 2, (2,3), (1,2), (0,1), (1,2), 2, "zeros", [2,2,3,8]),
+        ("ConvTranspose3d", (2,2,2,3), 2, 2, (2,3,1), (2,1,2), (1,0,0), (1,2,1), 1, "zeros", [3,6,5]),
+    ]
+    for i, (name, shape, ci, co, k, st, pad, dil, groups, mode, size) in enumerate(cases):
+        z = f"layerC{i}"
+        layer = getattr(torch.nn,name)(ci, co, k, stride=st, padding=pad, dilation=dil, groups=groups,
+                                        padding_mode=mode)
+        x = s.tensor(z+"X", torch.randn(*shape)*.25)
+        s.tensor(z+"W", layer.weight, False)
+        s.tensor(z+"B", layer.bias, False)
+        y = layer(x) if size is None else layer(x, output_size=size)
+        dy = s.tensor(z+"G", torch.randn_like(y)*.25, False)
+        grads = torch.autograd.grad(y, (x,layer.weight,layer.bias), dy)
+        p = "Padding.Same" if pad == "same" else str(pad)
+        s.line(f"var {z} = nn.{name}({ci}, {co}, {k}, padding:{p}, stride:{st}, "
+               f"dilation:{dil}, groups:{groups}, padding_mode:PaddingModes.{mode.capitalize()});")
+        s.line(f"{z}.weight = nn.Parameter({z}W); {z}.bias = nn.Parameter({z}B);")
+        output = "" if size is None else ", new long[] { " + ", ".join(map(str,size)) + " }"
+        s.line(f"var {z}Y = {z}.forward({z}X{output}); {z}Y.backward({z}G);")
+        s.check(z+"Y", z+"Y", y)
+        for suffix, g in zip(["X",".weight",".bias"], grads):
+            s.check(z+suffix, z+suffix+".grad", g)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1561,6 +1723,10 @@ GROUPS = (
     gaussian,
     distances,
     vector_norms,
+    window_columns,
+    border_padding,
+    convolutions,
+    convolution_layers,
 )
 
 

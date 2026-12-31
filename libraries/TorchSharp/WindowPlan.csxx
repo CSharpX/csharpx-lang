@@ -1,0 +1,150 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public enum PaddingModes { Zeros = 0, Reflect = 1, Replicate = 2, Circular = 3, Constant = 4 }
+public enum Padding { Valid = 0, Same = 1 }
+
+// Forward, transposed, unfold and fold all use the same sparse linear map.
+// Image is the size before extracting windows. Grid counts window origins.
+// Snapshot caller-owned arrays so a later module edit cannot change backward.
+internal sealed class WindowPlan
+{
+    internal readonly int Rank;
+    internal readonly long[] Image;
+    internal readonly long[] Grid;
+    internal readonly long[] Kernel;
+    internal readonly long[] Stride;
+    internal readonly long[] Dilation;
+    internal readonly long[] Before;
+    internal readonly long[] After;
+    internal readonly int Pixels;
+    internal readonly int Patches;
+    internal readonly int Taps;
+    internal readonly bool Pointwise;
+
+    internal static long[] Repeat(int rank, long value)
+    {
+        long[] result = new long[rank];
+        for (int i = 0; i < rank; i++) result[i] = value;
+        return result;
+    }
+
+    internal static long[] Sizes(Tensor tensor, int rank)
+    {
+        if (tensor.dim() < rank) throw new ArgumentException("Missing spatial dimensions.");
+        long[] result = new long[rank];
+        for (int i = 0; i < rank; i++) result[i] = tensor.size(i - rank);
+        return result;
+    }
+
+    internal static long[] Vector(long[] values, int rank, long fallback, long minimum, string name)
+    {
+        if (values != null && values.Length != 1 && values.Length != rank)
+            throw new ArgumentException(name + " needs one entry or one per spatial dimension.");
+        long[] result = new long[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            long value = values == null ? fallback : values[values.Length == 1 ? 0 : i];
+            if (value < minimum || value > int.MaxValue)
+                throw new ArgumentOutOfRangeException(name);
+            result[i] = value;
+        }
+        return result;
+    }
+
+    internal WindowPlan(long[] size, long[] kernel, long[] stride, long[] pad, long[] dilation,
+                        Padding? kind = null, bool transposed = false, long[] extra = null,
+                        long[] outputSize = null)
+    {
+        Rank = size.Length;
+        if (Rank < 1 || Rank > 3) throw new ArgumentException("Expected one to three spatial dimensions.");
+        if (kind.HasValue && (kind.Value != Padding.Valid && kind.Value != Padding.Same || transposed))
+            throw new ArgumentException("Invalid convolution padding type.");
+        if (outputSize != null && outputSize.Length != Rank)
+            throw new ArgumentException("Invalid number of output dimensions.");
+        Image = new long[Rank];
+        Grid = new long[Rank];
+        Kernel = Vector(kernel, Rank, 0, 1, "kernel_size");
+        Stride = Vector(stride, Rank, 1, 1, "stride");
+        Dilation = Vector(dilation, Rank, 1, 1, "dilation");
+        Before = Vector(kind.HasValue ? null : pad, Rank, 0, 0, "padding");
+        After = new long[Rank];
+        long[] tail = Vector(extra, Rank, 0, 0, "output_padding");
+        bool point = true;
+        for (int i = 0; i < Rank; i++)
+        {
+            if (size[i] <= 0 || size[i] > int.MaxValue)
+                throw new ArgumentOutOfRangeException("Spatial sizes must be positive.");
+            long span = Dilation[i] * (Kernel[i] - 1) + 1;
+            if (span > int.MaxValue) throw new ArgumentException("Dilated kernel exceeds the indexing limit.");
+            if (kind.HasValue && kind.Value == Padding.Same)
+            {
+                if (Stride[i] != 1) throw new ArgumentException("Same padding requires stride 1.");
+                Before[i] = (span - 1) / 2;
+                After[i] = span - 1 - Before[i];
+            }
+            else After[i] = Before[i];
+            if (transposed)
+            {
+                Grid[i] = size[i];
+                long minimum = (size[i] - 1) * Stride[i] + span - Before[i] - After[i];
+                if (outputSize != null)
+                {
+                    if (outputSize[i] < minimum || outputSize[i] >= minimum + Stride[i])
+                        throw new ArgumentException("Requested output_size is outside the valid stride interval.");
+                    tail[i] = outputSize[i] - minimum;
+                }
+                if (tail[i] >= Stride[i] && tail[i] >= Dilation[i])
+                    throw new ArgumentException("Output padding must be smaller than stride or dilation.");
+                Image[i] = minimum + tail[i];
+                if (Image[i] < 1) throw new ArgumentException("Nonpositive transposed convolution output size.");
+            }
+            else
+            {
+                Image[i] = size[i];
+                long available = size[i] + Before[i] + After[i] - span;
+                if (available < 0) throw new ArgumentException("Dilated kernel exceeds the padded image.");
+                Grid[i] = available / Stride[i] + 1;
+            }
+            // Proves both directions of the device index map fit signed int.
+            if (Image[i] + Before[i] + After[i] > int.MaxValue)
+                throw new ArgumentException("Padded image exceeds the indexing limit.");
+            if (Kernel[i] != 1 || Stride[i] != 1 || Before[i] != 0 || After[i] != 0 || Image[i] != Grid[i])
+                point = false;
+        }
+        Pointwise = point;
+        Pixels = Tensor.Count(Image);
+        Patches = Tensor.Count(Grid);
+        Taps = Tensor.Count(Kernel);
+    }
+
+    internal long[] ImageShape(long batches, long channels, bool batched, bool grid)
+    {
+        int start = batched ? 2 : 1;
+        long[] shape = new long[start + Rank];
+        if (batched) shape[0] = batches;
+        shape[start - 1] = channels;
+        for (int i = 0; i < Rank; i++) shape[start + i] = grid ? Grid[i] : Image[i];
+        return shape;
+    }
+
+    internal int Pixel(int tap, int patch)
+    {
+        int offset = 0;
+        int step = 1;
+        for (int i = Rank - 1; i >= 0; i--)
+        {
+            int k = tap % (int)Kernel[i];
+            int p = patch % (int)Grid[i];
+            int x = p * (int)Stride[i] + k * (int)Dilation[i] - (int)Before[i];
+            if (x < 0 || x >= Image[i]) return -1;
+            offset += x * step;
+            step *= (int)Image[i];
+            tap /= (int)Kernel[i];
+            patch /= (int)Grid[i];
+        }
+        return offset;
+    }
+}

@@ -45,6 +45,7 @@ internal sealed class StorageVersion
 internal sealed class GradNode
 {
     internal Op Kind;
+    internal WindowPlan Window;
     internal Tensor Left;
     internal Tensor Right;
     internal bool NeedLeft;
@@ -230,6 +231,7 @@ public static partial class torch
         private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
         {
             Op op = node.Kind;
+            if (op == Op.Unfold || op == Op.Fold) return g.Columns(node.Window, op == Op.Unfold);
             if (op == Op.PNorm)
                 return NormGradient(x, z.unsqueeze(-1), g.unsqueeze(-1), node.Order, true);
             if (op == Op.CDist || op == Op.SquaredDistance)

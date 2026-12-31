@@ -188,7 +188,13 @@ public static partial class torch
             {
                 EnsureActive();
                 for (int i = 0; i < weights.Count; i++)
-                    if (weights[i].name == name) { weights[i] = new NamedParameter(name, value); return; }
+                    if (weights[i].name == name)
+                    {
+                        if (value is null) weights.RemoveAt(i);
+                        else weights[i] = new NamedParameter(name, value);
+                        return;
+                    }
+                if (value is null) return;
                 CheckName(name);
                 weights.Add(new NamedParameter(name, value));
             }

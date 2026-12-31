@@ -1,0 +1,79 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+manual_seed(941);
+var layer = nn.Conv2d(2, 4, (2,3), stride:(1,2), padding:(1,0), dilation:(2,1),
+                      groups:2, device:target);
+if (layer.parameters().Length != 2 || layer.weight.numel() != 24 ||
+    layer.weight.abs().max().item() > 1.0f / MathF.Sqrt(6) || !layer.weight.requires_grad)
+    throw new Exception("Initialization and parameter registration.");
+var old = layer.weight;
+layer.reset_parameters();
+if (!object.ReferenceEquals(old, layer.weight)) throw new Exception("Reset replaced the parameter.");
+layer.bias = null;
+if (layer.has_parameter("bias") || layer.parameters().Length != 1) throw new Exception("Removing bias.");
+layer.bias = nn.Parameter(ones(4,device:target));
+layer.weight = nn.Parameter(ones(4,1,2,3,device:target));
+if (!object.ReferenceEquals(layer.weight,layer.get_parameter("weight")) || layer.state_dict().Count != 2)
+    throw new Exception("Replacing parameters.");
+var input = ones(1,2,5,7,device:target,requires_grad:true);
+var result = layer.forward(input);
+if (result.size(-1) != 3 || result.size(-2) != 5 || result[0,1,2,1].item() != 7 ||
+    result[0,1,0,0].item() != 4) throw new Exception("Grouped convolution.");
+layer.stride[1] = 1;
+layer.SetPadding(Padding.Same);
+if (layer.padding != null || layer.padding_type.Value != Padding.Same ||
+    layer.call(input).size(-1) != 7) throw new Exception("Same padding.");
+layer.SetPadding(new long[] {0,0});
+if (layer.padding_type.HasValue || layer.forward(input).size(-1) != 5)
+    throw new Exception("Changing padding.");
+result.sum().backward();
+if (layer.bias.grad[0].item() != 15 || layer.weight.grad[0,0,0,0].item() != 12 ||
+    input.grad.sum().item() != 288) throw new Exception("Backward must retain the original window.");
+
+var volume = ones(new long[] {1,2,4,3,4},device:target);
+var basic = nn.Conv3d(2,3,1,Padding.Valid,bias:false,dtype:float64);
+if (basic.forward(volume.to_type(float64)).dtype != float64) throw new Exception("Double convolution.");
+var up = nn.ConvTranspose2d(2,3,3,stride:2,padding:1,output_padding:1,device:target);
+if (up.forward(input).size(-1) != 14 || up.forward(input,new long[] {9,13}).size(-2) != 9)
+    throw new Exception("Output size override.");
+var patch = ones(1,1,5,6,device:target);
+#if CSXX_GPU_HOST
+long start = scope.Dispatches;
+long waits = scope.StreamSynchronizations;
+long reads = scope.Downloads;
+long writes = scope.Uploads;
+#endif
+var patches = nn.functional.unfold(patch,(3,2),padding:(1,0));
+var restored = nn.functional.fold(patches,(5,6),(3,2),padding:(1,0));
+#if CSXX_GPU_HOST
+if (!restored.is_device_resident || scope.Dispatches != start + 2 || scope.StreamSynchronizations != waits ||
+    scope.Uploads != writes || scope.Downloads != reads)
+    throw new Exception("Shape records should travel by value.");
+#endif
+if (restored[0,0,0,0].item() != 2 || restored[0,0,2,3].item() != 6)
+    throw new Exception("Overlapping patches.");
+
+int rejected = 0;
+try { nn.Conv2d(3,4,3,groups:2); } catch (ArgumentException) { rejected++; }
+try { nn.Conv1d(3,4,3,Padding.Same,stride:2); } catch (ArgumentException) { rejected++; }
+try { nn.ConvTranspose1d(2,2,3,padding_mode:PaddingModes.Reflect); } catch (ArgumentException) { rejected++; }
+try { nn.functional.conv1d(input, layer.weight); } catch (ArgumentException) { rejected++; }
+try { nn.functional.conv2d(input, layer.weight); } catch (ArgumentException) { rejected++; }
+try { nn.functional.conv2d(input, ones(3,2,2,2).half()); } catch (ArgumentException) { rejected++; }
+try { nn.functional.conv2d(input, ones(3,2,6,2)); } catch (ArgumentException) { rejected++; }
+try { up.forward(input,new long[] {9,15}); } catch (ArgumentException) { rejected++; }
+try { up.SetPadding(Padding.Valid); } catch (ArgumentException) { rejected++; }
+try { nn.functional.fold(patches,(6,6),(3,2),padding:(1,0)); } catch (ArgumentException) { rejected++; }
+try { nn.functional.pad(input,(7,1),PaddingModes.Reflect); } catch (ArgumentException) { rejected++; }
+try { nn.functional.pad(input,new long[] {0,1,1}); } catch (ArgumentException) { rejected++; }
+try { nn.Conv1d(2,4,3,dilation:0); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { nn.functional.unfold(input,3,padding:int.MaxValue); } catch (ArgumentException) { rejected++; }
+if (rejected != 14) throw new Exception("Invalid convolution arguments.");
+Console.WriteLine("Convolution layers and window validation passed");

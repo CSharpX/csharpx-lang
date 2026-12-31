@@ -1,0 +1,161 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static Tensor conv1d(Tensor input, Tensor weight, Tensor? bias = null,
+                long? stride = null, long? padding = null, long? dilation = null, long groups = 1)
+                => Convolve(1, input, weight, bias, new long[] { stride ?? 1 }, new long[] { padding ?? 0 }, null,
+                            new long[] { dilation ?? 1 }, groups);
+
+            public static Tensor conv1d_padding(Tensor input, Tensor weight, Tensor? bias = null,
+                long? stride = null, Padding padding = Padding.Valid, long? dilation = null, long groups = 1)
+                => Convolve(1, input, weight, bias, new long[] { stride ?? 1 }, null, padding,
+                            new long[] { dilation ?? 1 }, groups);
+
+            public static Tensor conv_transpose1d(Tensor input, Tensor weight, Tensor? bias = null,
+                long? stride = null, long? padding = null, long? output_padding = null, long? dilation = null, long groups = 1)
+                => Convolve(1, input, weight, bias, new long[] { stride ?? 1 }, new long[] { padding ?? 0 }, null,
+                            new long[] { dilation ?? 1 }, groups, true, new long[] { output_padding ?? 0 });
+
+            public static Tensor conv2d(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, long[]? padding = null, long[]? dilation = null, long groups = 1)
+                => Convolve(2, input, weight, bias, strides, padding, null,
+                            dilation, groups);
+
+            public static Tensor conv2d_padding(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, Padding padding = Padding.Valid, long[]? dilation = null, long groups = 1)
+                => Convolve(2, input, weight, bias, strides, null, padding,
+                            dilation, groups);
+
+            public static Tensor conv_transpose2d(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, long[]? padding = null, long[]? output_padding = null, long[]? dilation = null, long groups = 1)
+                => Convolve(2, input, weight, bias, strides, padding, null,
+                            dilation, groups, true, output_padding);
+
+            public static Tensor conv3d(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, long[]? padding = null, long[]? dilation = null, long groups = 1)
+                => Convolve(3, input, weight, bias, strides, padding, null,
+                            dilation, groups);
+
+            public static Tensor conv3d_padding(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, Padding padding = Padding.Valid, long[]? dilation = null, long groups = 1)
+                => Convolve(3, input, weight, bias, strides, null, padding,
+                            dilation, groups);
+
+            public static Tensor conv_transpose3d(Tensor input, Tensor weight, Tensor? bias = null,
+                long[]? strides = null, long[]? padding = null, long[]? output_padding = null, long[]? dilation = null, long groups = 1)
+                => Convolve(3, input, weight, bias, strides, padding, null,
+                            dilation, groups, true, output_padding);
+
+            internal static Tensor Convolve(int rank, Tensor input, Tensor weight, Tensor bias, long[] stride,
+                long[] padding, Padding? kind, long[] dilation, long groups, bool transposed = false,
+                long[] outputPadding = null, long[] outputSize = null, PaddingModes mode = PaddingModes.Zeros)
+            {
+                bool batched = input.dim() == rank + 2;
+                if ((!batched && input.dim() != rank + 1) || weight.dim() != rank + 2)
+                    throw new ArgumentException("Invalid input or weight rank for convolution.");
+                if (!input.is_floating_point() || input.dtype != weight.dtype ||
+                    (bias is not null && input.dtype != bias.dtype))
+                    throw new ArgumentException("Convolution requires matching floating point dtypes.");
+                Tensor.ResolvePlacement(input, weight);
+                if (bias is not null)
+                {
+                    Tensor.ResolvePlacement(input, bias);
+                    Tensor.ResolvePlacement(weight, bias);
+                }
+                long channels = input.size(-rank - 1);
+                if (groups < 1 || groups > channels || weight.size(0) < 1 || weight.size(1) < 1 ||
+                    channels % groups != 0 || weight.size(0) % groups != 0 ||
+                    (transposed ? channels != weight.size(0) : channels / groups != weight.size(1)))
+                    throw new ArgumentException("Invalid convolution channels or groups.");
+                long outputs = transposed ? groups * weight.size(1) : weight.size(0);
+                if (outputs > int.MaxValue || (bias is not null && (bias.dim() != 1 || bias.size(0) != outputs)))
+                    throw new ArgumentException("Expected a bias with one entry per output channel.");
+                if (transposed && mode != PaddingModes.Zeros)
+                    throw new ArgumentException("Transposed convolution requires zero padding.");
+                if (outputSize != null && outputSize.Length == input.dim())
+                {
+                    long[] request = new long[rank];
+                    for (int i = 0; i < rank; i++) request[i] = outputSize[outputSize.Length - rank + i];
+                    outputSize = request;
+                }
+                long[] kernel = WindowPlan.Sizes(weight, rank);
+                var plan = new WindowPlan(WindowPlan.Sizes(input, rank), kernel, stride, padding, dilation,
+                                          kind, transposed, outputPadding, outputSize);
+                Tensor x = batched ? input : input.unsqueeze(0);
+                if (mode != PaddingModes.Zeros)
+                {
+                    long[] edges = new long[2 * rank];
+                    for (int i = 0; i < rank; i++)
+                    {
+                        edges[2 * i] = plan.Before[rank - 1 - i];
+                        edges[2 * i + 1] = plan.After[rank - 1 - i];
+                    }
+                    x = pad(x, edges, mode);
+                    plan = new WindowPlan(WindowPlan.Sizes(x, rank), kernel, stride, null, dilation);
+                }
+
+                long batch = x.size(0);
+                long[] shape = plan.ImageShape(batch, outputs, true, !transposed);
+                Tensor.Count(shape);
+                Tensor result;
+                // A channels-last pointwise input is already [B * L, Cin].
+                // Preserve that layout across the contraction and optional bias.
+                if (plan.Pointwise && groups == 1 && x.stride(1) == 1)
+                {
+                    long[] order = new long[rank + 2];
+                    long[] restore = new long[rank + 2];
+                    long[] sizes = new long[rank + 2];
+                    order[rank + 1] = 1;
+                    restore[1] = rank + 1;
+                    sizes[0] = batch;
+                    sizes[rank + 1] = outputs;
+                    for (int i = 0; i < rank; i++)
+                    {
+                        order[i + 1] = i + 2;
+                        restore[i + 2] = i + 1;
+                        sizes[i + 1] = plan.Grid[i];
+                    }
+                    var rows = x.permute(order).reshape(batch * plan.Pixels, channels);
+                    var matrix = transposed ? weight.reshape(channels, outputs) : weight.reshape(outputs, channels).t();
+                    var flat = rows.matmul(matrix);
+                    if (bias is not null) flat = flat.add(bias);
+                    result = flat.reshape(sizes).permute(restore);
+                }
+                else
+                {
+                    if (transposed)
+                    {
+                        var matrix = weight.reshape(groups, channels / groups, outputs / groups * plan.Taps);
+                        var values = x.reshape(batch, groups, channels / groups, plan.Patches);
+                        var columns = matrix.transpose(-2, -1).matmul(values);
+                        result = plan.Pointwise ? columns.reshape(shape)
+                            : columns.reshape(batch, outputs * plan.Taps, plan.Patches).Columns(plan, true);
+                    }
+                    else
+                    {
+                        long depth = channels / groups * plan.Taps;
+                        var matrix = weight.reshape(groups, outputs / groups, depth);
+                        var source = plan.Pointwise ? x : x.Columns(plan, false);
+                        var columns = source.reshape(batch, groups, depth, plan.Patches);
+                        result = matrix.matmul(columns).reshape(shape);
+                    }
+                    if (bias is not null)
+                    {
+                        long[] view = WindowPlan.Repeat(rank + 1, 1);
+                        view[0] = outputs;
+                        result = result.add(bias.reshape(view));
+                    }
+                }
+                return batched ? result : result.squeeze(0);
+            }
+        }
+    }
+}

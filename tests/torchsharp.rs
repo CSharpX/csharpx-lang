@@ -814,3 +814,11 @@ fn distance_norm_gradient_ties_empty_domains_and_modes() {
         "Distance gradients and validation passed\n"
     );
 }
+
+#[test]
+fn convolution_modules_transpose_and_folding() {
+    assert_eq!(
+        run(include_str!("gpu/TorchConv.csxx"), true),
+        "Convolution layers and window validation passed\n"
+    );
+}

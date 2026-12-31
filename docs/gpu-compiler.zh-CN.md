@@ -1649,7 +1649,7 @@ SIMT 的发射体，检查 9 个表达式的别名、读取次数与 12 种长�
 SIMT 每个 warp 处理一对，AIV 以 1024 个 FP32 元素分块，预留 12,320 字节。
 两种调用均限制每个张量的元素数不超过 `int.MaxValue`。按因子顺序先相除再判断，
 禁止先算三维乘积再检查回绕。右侧和左侧允许共享输入，输出地址区间须和两个输入分离。
-MLIR 同时验证 memref 容量。`K=0` 时直接内核返回零，空批次无需有效地址。
+MLIR 同时验证 memref 容量。`D=0` 时直接内核返回零，空批次无需有效地址。
 
 `cdist(p=2)` 记录单个反向边。先取 `W = where(D == 0, 0, G / D)`，再计算
 `dX = X * rowsum(W) - W @ C`，对称交换并转置得到 `dC`。按原始批维做 `SumTo`。
@@ -1661,3 +1661,50 @@ MLIR 同时验证 memref 容量。`K=0` 时直接内核返回零，空批次无�
 验收使用 `cargo test --test gpu -- distance_tiles_check`、
 `python3 tools/verify_gpu_rows.py target/debug/csxx --distance-only` 及
 `python3 tools/verify_torchsharp.py target/debug/csxx --group distances --group vector_norms`。
+
+## 卷积窗口的同一份索引映射
+
+[第 8 个 tile-rs 样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 把 `[B,L,C]`
+看作 `[B*L,C]`。[TorchConv](../examples/TorchConv/Program.csxx) 用 B=4、L=8、Cin=Cout=64。
+调用端传 `x.transpose(1,2)` 和 `[O,C,1]` 权重。[调度入口](../libraries/TorchSharp/Convolution.csxx)
+遇到卷积核每维为 1、步长为 1、无填充、groups=1、通道步长为 1 时，把通道移到末维。
+满足原始稠密布局时 `reshape` 只改变元数据。`weight.reshape(O,C).t()` 直接走
+`TileMatmulT`。无偏置示例在两个输入就位后断言一次提交、零打包、零下载、零同步。
+普通通道优先的点卷积沿用 `weight @ x`，同样跳过展开。
+
+### 一般卷积和反向
+
+- [WindowPlan](../libraries/TorchSharp/WindowPlan.csxx) 为每个空间轴保存输入长 I、
+  输出长 P、核长 K、步长 S、膨胀 D、前后填充 A 和 B。有效核宽 `E=(K-1)*D+1`。
+  正向 `P=floor((I+A+B-E)/S)+1`，转置 `I=(P-1)*S+E-A-B+output_padding`。
+  `Same` 强制 S=1，A 取 `floor((E-1)/2)`。额外位置在末端，偶数核会非对称。
+  `output_size` 显式覆盖时，每维取最小输出尺寸至最小值加 S 减 1。
+  参考 [Conv2d](https://docs.pytorch.org/docs/2.14/generated/torch.nn.Conv2d.html) 和
+  [ConvTranspose2d](https://docs.pytorch.org/docs/2.14/generated/torch.nn.ConvTranspose2d.html)。
+- `Kernels.WindowAxis` 的六个 int 由 `src/gpu/records.rs` 展平传参。每次传三组，
+  缺失维度设为大小 1 和零填充。主机先用 long 证明所有非负乘积和加法在 int 范围。
+  直接把 K、S、D 写成设备常数会导致每个输入形状单独编译，当前都用按值参数。
+- 正向映射 `i=p*S+k*D-A`。`Unfold16/32` 对越界位置写零，其余位置按位复制。
+  `Fold32/Half/BFloat` 每线程拥有一个输入像素。按核的字典序检查
+  `v=i+A-k*D` 非负、`v%S==0`、`v/S<P`，然后累加相应列。每个像素只写一次，
+  避免重复位置的原子争用。转置和输入反向复用同一路径。
+- `GradNode.Window` 保存参数快照。`Unfold` 的反向调用 `Fold`，反之亦然。
+  测试在正向后修改模块的 stride 和 padding，再求导。分组矩阵乘和偏置广播继续由
+  `MatrixGradient` 与 `SumTo` 处理。非零边界模式经 `index_select` 回传到原始像素。
+
+### 编译器下一步可以直接动手的地方
+
+1. 在 `src/gpu/tile.rs` 增加窗口装载节点，操作数显式保存步长、核坐标和有效范围。
+   把 `B,G,Cg*K,P` 列矩阵作为逻辑视图。只在消费者需要物化或跨多个未知调用时生成
+   `Unfold`，对紧邻的矩阵乘在 K 循环里取 `k=depth%K`、`c=depth/K`。
+   NVIDIA 和 950 的共享内存装载处对越界写零，所有线程仍到达块同步。
+2. A2/A3 以连续的 P 段为单位装载。S=1 的段可切成左填零、连续 GM 拷贝、右填零。
+   累加区和两块输入缓冲的生命周期交给 UB 规划器。一般 S、D 先保留现有
+   `Unfold + ACLNN` 路径，禁止把物理跨度当成有效元素数。不要给同步矩阵指令传不完整的协作组。
+3. 对分组权重增加批矩阵描述符 `(base,batchStride,groupStride,rowStride)`，
+   在 batchStride=0 时广播权重。当前普通分组卷积会物化所有列，提交多次矩阵乘。
+   比较峰值设备字节、物理启动次数和真实时延，分别测 1×1、3×3、深度可分离和空批次。
+4. 以 `tools/verify_torchsharp.py` 的 `window_columns`、`border_padding`、
+   `convolutions`、`convolution_layers` 作回归。`tests/gpu/TorchConv.csxx` 检查
+   14 个拒绝用例和两次窗口操作间的上传、下载、同步计数。设备检查和模拟执行均不能
+   证明真机吞吐，也不能验证 CANN 版本兼容性。

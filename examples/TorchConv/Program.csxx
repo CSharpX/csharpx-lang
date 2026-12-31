@@ -1,0 +1,48 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// tile-rs example 8. Preserve physical [B,L,C] while using the standard
+// TorchSharp [B,C,L] input and [Cout,Cin,1] weight conventions.
+const int batch = 4;
+const int length = 8;
+const int channels = 64;
+float[] signal = new float[batch * length * channels];
+float[] filters = new float[channels * channels];
+for (int i = 0; i < signal.Length; i++) signal[i] = ((i * 13 + 7) % 101 - 50) / 32.0f;
+for (int i = 0; i < channels; i++)
+{
+    filters[i * channels + i] = 0.5f;
+    filters[i * channels + (i + 3) % channels] = -0.25f;
+}
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(signal, new long[] { batch, length, channels }, device: target);
+var w = tensor(filters, new long[] { channels, channels, 1 }, device: target);
+#if CSXX_GPU_HOST
+long start = scope.Dispatches;
+long waits = scope.StreamSynchronizations;
+#endif
+var y = conv1d(x.transpose(1, 2), w);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != start + 1 || scope.Uploads != 2 || scope.Downloads != 0 ||
+    scope.DevicePacks != 0 || scope.StreamSynchronizations != waits || !y.is_device_resident)
+    throw new Exception("Pointwise convolution should launch one matrix product without staging.");
+#endif
+var rows = y.transpose(1, 2);
+if (!rows.is_contiguous() || rows.size(0) != batch || rows.size(1) != length || rows.size(2) != channels)
+    throw new Exception("Wrong convolution layout.");
+float[] result = rows.values;
+for (int i = 0; i < batch * length; i++)
+    for (int j = 0; j < channels; j++)
+    {
+        int ix = i * channels + j;
+        float expected = signal[ix] * 0.5f - signal[i * channels + (j + 3) % channels] * 0.25f;
+        if (result[ix] != expected) throw new Exception("Incorrect channel contraction.");
+    }
+Console.WriteLine("Conv1d passed, 32 positions, 64 input and 64 output channels");

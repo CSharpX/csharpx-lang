@@ -490,6 +490,21 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `nn.functional.vector_quantize(x,book)` returns the chosen vectors and Int64
   indices. Argmin breaks ties by first occurrence. Gradients for selected codes
   accumulate into the codebook. There is no straight-through gradient for x.
+- [Convolution](../libraries/TorchSharp/Convolution.csxx) covers `nn.Conv1d`,
+  `Conv2d`, `Conv3d` and their `ConvTranspose` counterparts, including groups,
+  dilation, batched and unbatched inputs and optional bias. Functional calls
+  accept spatial arrays in 2D and 3D, modules accept tuples. Use
+  `nn.Conv2d(4, 8, (3, 5), stride: (1, 2), padding: (1, 2), groups: 2)`.
+  `nn.functional.conv2d_padding` accepts `Padding.Same` with stride 1. Use
+  `nn.functional.pad` for explicit trailing-dimension pairs in reverse axis
+  order. Constant, reflection, replication and circular padding are available.
+  [TorchConv](../examples/TorchConv/Program.csxx) checks a channels-last
+  pointwise convolution in one matrix dispatch. General convolutions use
+  [unfold and fold](../libraries/TorchSharp/Fold.csxx). These materialize
+  `B * Cin * kernel_volume * output_volume` elements for forward convolution,
+  or `B * Cout * kernel_volume * input_volume` for transposed convolution.
+  Half and BF16 windows preserve bits on extraction and sum overlaps in FP32.
+  Float64 window operations run on the host.
 - [Decode projections](../libraries/TorchSharp/Projection.csxx) use
   `nn.functional.silu_projection(x, gate, up)` or `silu_projection(x, gate_up)`
   with two [N,K] weights or one stacked [2N,K] weight. This CSharpX extension

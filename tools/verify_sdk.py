@@ -228,6 +228,9 @@ def verify(root):
     vq = "VQ passed, 32 points, 32 codes, 64 features\n"
     run("run", "examples/TorchVq", "--release", expected=vq)
     run("gpu", "run", "examples/TorchVq", "--backend", "cpu", "--release", expected=vq)
+    conv = "Conv1d passed, 32 positions, 64 input and 64 output channels\n"
+    run("run", "examples/TorchConv", "--release", expected=conv)
+    run("gpu", "run", "examples/TorchConv", "--backend", "cpu", "--release", expected=conv)
     run("run", "examples/TorchMla", "--release", expected=mla)
     run("run", "examples/TorchExperts", "--release", expected=experts)
     run("gpu", "run", "examples/TorchMla", "--backend", "cpu", "--release", expected=mla)
@@ -252,6 +255,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchDecode", "--backend", backend)
         run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
         run("gpu", "check", "examples/TorchVq", "--backend", backend)
+        run("gpu", "check", "examples/TorchConv", "--backend", backend)
         run("gpu", "check", "examples/TorchMla", "--backend", backend)
         run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)

@@ -1,0 +1,168 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public abstract class Convolution : Module
+{
+    private Parameter filter;
+    private Parameter offset;
+    private readonly int rank;
+
+    public Parameter weight
+    {
+        get => filter;
+        set
+        {
+            if (value is null || !value.is_floating_point() || value.dim() != rank + 2)
+                throw new ArgumentException("Invalid convolution weight.");
+            SetParameter("weight", value);
+            filter = value;
+            value.DetachFromDisposeScope();
+        }
+    }
+
+    public Parameter? bias
+    {
+        get => offset;
+        set
+        {
+            if (value is not null && (value.dim() != 1 || value.size(0) != out_channels))
+                throw new ArgumentException("Invalid convolution bias.");
+            SetParameter("bias", value);
+            offset = value;
+            if (value is not null) value.DetachFromDisposeScope();
+        }
+    }
+
+    public long in_channels { get; }
+    public long out_channels { get; }
+    public bool transposed { get; }
+    public Padding? padding_type { get; private set; }
+    public long[]? padding { get; private set; }
+    public PaddingModes padding_mode { get; set; }
+    public long groups { get; set; }
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] dilation { get; set; }
+    public long[] output_padding { get; set; }
+
+    protected Convolution(string name, long in_channels, long out_channels, long[] kernel_size, long[] stride,
+                          long[]? padding, Padding? padding_type, long[] dilation, bool transposed,
+                          long[] output_padding, long groups, bool bias, PaddingModes padding_mode,
+                          Device? device = null, ScalarType? dtype = null) : base(name)
+    {
+        if (groups <= 0 || in_channels <= 0 || out_channels <= 0 ||
+            in_channels % groups != 0 || out_channels % groups != 0)
+            throw new ArgumentException("Channel counts must be positive multiples of groups.");
+        if (transposed && padding_mode != PaddingModes.Zeros)
+            throw new ArgumentException("Transposed convolution requires zero padding.");
+        if (!torch.is_floating_point(dtype ?? float32))
+            throw new ArgumentException("Convolution parameters must be floating point.");
+        rank = kernel_size.Length;
+        this.in_channels = in_channels;
+        this.out_channels = out_channels;
+        this.transposed = transposed;
+        this.groups = groups;
+        this.padding_mode = padding_mode;
+        this.kernel_size = WindowPlan.Vector(kernel_size, rank, 0, 1, "kernel_size");
+        this.stride = WindowPlan.Vector(stride, rank, 1, 1, "stride");
+        this.dilation = WindowPlan.Vector(dilation, rank, 1, 1, "dilation");
+        this.output_padding = WindowPlan.Vector(output_padding, rank, 0, 0, "output_padding");
+        if (padding_type.HasValue) SetPadding(padding_type.Value);
+        else SetPadding(padding);
+        long[] shape = new long[rank + 2];
+        shape[0] = transposed ? in_channels : out_channels;
+        shape[1] = (transposed ? out_channels : in_channels) / groups;
+        for (int i = 0; i < rank; i++) shape[i + 2] = this.kernel_size[i];
+        weight = new Parameter(torch.empty(shape, dtype: dtype, device: device));
+        if (bias) this.bias = new Parameter(torch.empty(out_channels, dtype: dtype, device: device));
+        reset_parameters();
+    }
+
+    public void reset_parameters()
+    {
+        long fan = weight.numel() / weight.size(0);
+        double bound = 1.0 / Math.Sqrt(fan);
+        using var guard = torch.no_grad();
+        weight.InitializeUniform(-bound, bound);
+        if (bias is not null) bias.InitializeUniform(-bound, bound);
+    }
+
+    public void SetPadding(long[] padding)
+    {
+        this.padding = WindowPlan.Vector(padding, rank, 0, 0, "padding");
+        padding_type = null;
+    }
+
+    public void SetPadding(Padding padding)
+    {
+        if (transposed || (padding != Padding.Valid && padding != Padding.Same))
+            throw new ArgumentException("Unsupported convolution padding.");
+        if (padding == Padding.Same)
+            for (int i = 0; i < rank; i++)
+                if (stride[i] != 1) throw new ArgumentException("Same padding requires stride 1.");
+        padding_type = padding;
+        this.padding = null;
+    }
+
+    protected Tensor ApplyWindow(Tensor input, long[] outputSize)
+    {
+        EnsureActive();
+        return nn.functional.Convolve(rank, input, weight, bias, stride, padding, padding_type,
+            dilation, groups, transposed, output_padding, outputSize, padding_mode);
+    }
+
+    public override Tensor forward(Tensor input) => ApplyWindow(input, null);
+}
+
+public abstract class ConvolutionTranspose : Convolution
+{
+    protected ConvolutionTranspose(string name, long ci, long co, long[] kernel, long[] step, long[] pad,
+        long[] dilate, long[] extra, long group, bool bias, PaddingModes mode, Device? device, ScalarType? dtype)
+        : base(name, ci, co, kernel, step, pad, null, dilate, true, extra, group, bias, mode, device, dtype) { }
+
+    public virtual Tensor forward(Tensor input, long[]? output_size) => ApplyWindow(input, output_size);
+}
+
+public sealed class Conv1d : Convolution
+{
+    internal Conv1d(long ci, long co, long[] kernel, long[] step, long[] pad, Padding? kind,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("Conv1d", ci, co, kernel, step, pad, kind, dilate, false, null, group, bias, mode, device, dtype) { }
+}
+
+public sealed class Conv2d : Convolution
+{
+    internal Conv2d(long ci, long co, long[] kernel, long[] step, long[] pad, Padding? kind,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("Conv2d", ci, co, kernel, step, pad, kind, dilate, false, null, group, bias, mode, device, dtype) { }
+}
+
+public sealed class Conv3d : Convolution
+{
+    internal Conv3d(long ci, long co, long[] kernel, long[] step, long[] pad, Padding? kind,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("Conv3d", ci, co, kernel, step, pad, kind, dilate, false, null, group, bias, mode, device, dtype) { }
+}
+
+public sealed class ConvTranspose1d : ConvolutionTranspose
+{
+    internal ConvTranspose1d(long ci, long co, long[] kernel, long[] step, long[] pad, long[] extra,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("ConvTranspose1d", ci, co, kernel, step, pad, dilate, extra, group, bias, mode, device, dtype) { }
+}
+
+public sealed class ConvTranspose2d : ConvolutionTranspose
+{
+    internal ConvTranspose2d(long ci, long co, long[] kernel, long[] step, long[] pad, long[] extra,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("ConvTranspose2d", ci, co, kernel, step, pad, dilate, extra, group, bias, mode, device, dtype) { }
+}
+
+public sealed class ConvTranspose3d : ConvolutionTranspose
+{
+    internal ConvTranspose3d(long ci, long co, long[] kernel, long[] step, long[] pad, long[] extra,
+        long[] dilate, PaddingModes mode, long group, bool bias, Device? device, ScalarType? dtype)
+        : base("ConvTranspose3d", ci, co, kernel, step, pad, dilate, extra, group, bias, mode, device, dtype) { }
+}

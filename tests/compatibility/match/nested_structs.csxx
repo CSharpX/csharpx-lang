@@ -1,0 +1,38 @@
+using System;
+using static Grid;
+var p = new Grid.Tile { start = 4294967297L, xy = new Axis { x = 3, y = 5 } };
+var q = Grid.Offset(p,2);
+Console.WriteLine(p.xy.x);
+Console.WriteLine(q.xy.x);
+Console.WriteLine(q.start);
+Console.WriteLine(q.Area());
+Console.WriteLine(Tile.Origin);
+Console.WriteLine(new Grid.Layout.Tile(12).Width);
+Console.WriteLine(new Grid.Box<Tile> { value = q }.value.xy.y);
+Console.WriteLine(default(Grid.Tile).start);
+var buf = new Grid.Tile[2];
+buf[1].xy.y = 15;
+Console.WriteLine(buf[1].xy.y);
+Console.WriteLine(nameof(Grid.Tile));
+static class Grid
+{
+    private static int OriginValue = 127;
+    public struct Axis { public int x; public int y; }
+    public struct Tile
+    {
+        public long start;
+        public Axis xy;
+        public int Area() => xy.x * xy.y;
+        public static int Origin => OriginValue;
+    }
+    public struct Box<T> { public T value; }
+    public static Tile Offset(Tile v, int n) { v.xy.x += n; v.start += n; return v; }
+    public static class Layout
+    {
+        public struct Tile
+        {
+            public int Width;
+            public Tile(int size) { Width = size; }
+        }
+    }
+}

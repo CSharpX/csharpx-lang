@@ -42,6 +42,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 .iter()
                 .map(|c| &c.name)
                 .chain(file.enums.iter().map(|e| &e.name))
+                .chain(file.structs.iter().map(|s| &s.name))
                 .filter_map(|name| {
                     name.rsplit_once('.')
                         .map(|(owner, _)| qualify(&file.namespace, owner))
@@ -739,6 +740,7 @@ fn resolve_file(
     resolver.values.clear();
     let mut struct_fields_by_owner: HashMap<String, Vec<String>> = HashMap::new();
     for s in &mut file.structs {
+        resolver.enclosing = has_nested.then_some(&s.name);
         resolver.parameters = &s.type_params;
         resolver.struct_params = s
             .rules

@@ -199,7 +199,7 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.CompilerServices");
-                    self.struct_decl(node, &mut file, interop, compiler_services)?;
+                    self.struct_decl(node, &mut file, interop, compiler_services, "")?;
                     declarations = true;
                 }
                 _ => bail!("{}", self.unsupported(node)),

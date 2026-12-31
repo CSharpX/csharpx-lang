@@ -986,3 +986,28 @@ fn tuple_conversions_comparisons_and_formatting() {
         "2\n3\n1\n2\na\n3\n4\n3\n(2, 3)\n(1, (2, three))\nTrue\nTrue\nFalse\nFalse\n4\nTrue\n8\n(4, 4)\n3\n5\n",
     );
 }
+
+#[test]
+fn nested_public_structs_preserve_owners_and_member_bindings() {
+    run_both(
+        include_str!("compatibility/match/nested_structs.csxx"),
+        "3\n5\n4294967299\n25\n127\n12\n5\n0\n15\nTile\n",
+    );
+}
+
+#[test]
+fn nested_structs_reject_inaccessible_duplicate_and_recursive_declarations() {
+    reject(&[
+        ("class X { struct A {} }", "CSXX1002"),
+        ("class X { public struct X {} }", "CSXX2002"),
+        ("class X { public struct A {} public int A; }", "CSXX2002"),
+        (
+            "class X { public struct A {} public class A {} }",
+            "CSXX2002",
+        ),
+        (
+            "class X { public struct A { public B b; } public struct B { public A a; } }",
+            "CSXX2010",
+        ),
+    ]);
+}

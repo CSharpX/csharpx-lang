@@ -943,6 +943,23 @@ impl Reader<'_> {
                     );
                     file.classes.push(child);
                 }
+                "struct_declaration" if type_params.is_empty() && com_import.is_none() => {
+                    ensure!(
+                        named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
+                        "{}: error CSXX1002: nested structs must be public",
+                        self.loc(member)
+                    );
+                    ensure!(
+                        self.text(self.field(member, "name")?) != name,
+                        "{}: error CSXX2002: a nested struct cannot have its enclosing type's name",
+                        self.loc(member)
+                    );
+                    let services = file
+                        .imports
+                        .iter()
+                        .any(|i| i.path == "System.Runtime.CompilerServices");
+                    self.struct_decl(member, file, using_interop, services, &declared_name)?;
+                }
                 "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
                     ensure!(
                         named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),

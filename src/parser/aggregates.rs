@@ -218,12 +218,13 @@ impl Reader<'_> {
         file: &mut crate::ast::File,
         using_interop: bool,
         using_compiler_services: bool,
+        owner: &str,
     ) -> Result<()> {
         use crate::ast::{
             Access, Class, ClassField, ExprKind as E, Method, Setter, Stmt, StmtKind as S,
             StructLayoutKind, struct_members,
         };
-        let header = self.type_decl_ex(node, using_interop, using_compiler_services)?;
+        let mut header = self.type_decl_ex(node, using_interop, using_compiler_services)?;
         let loc = self.loc(self.field(node, "name")?);
         let rules = self.parameter_rules(node, &header.type_params)?;
         let mut member_fields: Vec<ClassField> = vec![];
@@ -379,6 +380,11 @@ impl Reader<'_> {
             &methods,
             !header.type_params.is_empty(),
         )?;
+        // Source constructors spell the simple name. Qualify only after
+        // parsing them, before naming the member table and fixed buffers.
+        if !owner.is_empty() {
+            header.name = format!("{owner}.{}", header.name);
+        }
         if !static_initializers.is_empty() || static_ctor.is_some() {
             methods.push(Self::static_init_method(
                 &loc,

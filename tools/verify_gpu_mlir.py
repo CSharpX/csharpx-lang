@@ -1,6 +1,7 @@
 """Lower CSharpX tile MLIR with a local LLVM/MLIR installation and execute it."""
 import argparse
 import ctypes
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -50,6 +51,53 @@ def verify(kernel):
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
 
 
+def verify_rows(library, mlir=True):
+    f32 = ctypes.c_float
+    index = ctypes.c_int64
+    pointer = ctypes.POINTER(f32)
+    memref = [pointer, pointer, index, index, index]
+    sizes = (1, 7, 63, 64, 65, 255, 256, 257, 1023, 1024, 1025, 2051)
+    for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
+        kernel = getattr(library, name)
+        kernel.restype = None
+        kernel.argtypes = (memref * 2 if mlir else [pointer, pointer]) + [ctypes.c_int32] * 2
+        for width in sizes:
+            rows = 9
+            n = rows * width
+            x = (f32 * n)()
+            expected = []
+            for i in range(rows):
+                base = (i - 4) * 500
+                row = [base + (j % 13) - 6 for j in range(width)]
+                row[-1 if i % 2 else 0] += 10
+                x[i * width:(i + 1) * width] = row
+                if name == "RowSum":
+                    expected.append(sum(row))
+                elif name == "RowMean":
+                    expected.append(sum(row) / width)
+                else:
+                    peak = max(row)
+                    weights = [math.exp(v - peak) for v in row]
+                    total = sum(weights)
+                    if name == "RowSoftmax":
+                        expected.extend(w / total for w in weights)
+                    else:
+                        expected.extend((v - peak) - math.log(total) for v in row)
+            count = len(expected)
+            guard = [-271.0] * 17
+            y = (f32 * (count + len(guard)))(*([-999.0] * count + guard))
+            if mlir:
+                kernel(x, x, 0, n, 1, y, y, 0, count, 1, rows, width)
+            else:
+                kernel(x, y, rows, width)
+            for i, value in enumerate(expected):
+                if not math.isclose(y[i], value, rel_tol=3e-6, abs_tol=2e-5):
+                    raise SystemExit(f"{name}[{i}] width {width} expected {value}, got {y[i]}")
+            if list(y[count:]) != guard:
+                raise SystemExit(f"{name} overwrote a guard at width {width}")
+    print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -57,6 +105,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
+        verify_rows(compile_ir(args, Path(temp), "TorchMatmul"))
 
 
 if __name__ == "__main__":

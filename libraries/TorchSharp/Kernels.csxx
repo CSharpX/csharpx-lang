@@ -1,6 +1,26 @@
 #if CSXX_GPU
 static unsafe class Kernels
 {
+    public static void RowSum(float* x, float* y, int rows, int columns)
+    {
+        TileRowSum(x, y, rows, columns);
+    }
+
+    public static void RowMean(float* x, float* y, int rows, int columns)
+    {
+        TileRowMean(x, y, rows, columns);
+    }
+
+    public static void RowSoftmax(float* x, float* y, int rows, int columns)
+    {
+        TileSoftmax(x, y, rows, columns);
+    }
+
+    public static void RowLogSoftmax(float* x, float* y, int rows, int columns)
+    {
+        TileLogSoftmax(x, y, rows, columns);
+    }
+
     public static void Add(float* x, float* y, float* z, float alpha, int n)
     {
         TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);

@@ -323,6 +323,41 @@ Console.WriteLine("ok");
 }
 
 #[test]
+fn row_tiles_share_a_plan_and_emit_checked_reductions() {
+    let root = Path::new("libraries/TorchSharp/Kernels.csxx");
+    let ir = success(&mut gpu("mlir", root, "nvidia"));
+    assert!(ir.contains("iter_args(%m") && ir.contains("iter_args(%s"));
+    assert!(ir.contains("row dimensions overflow") && ir.contains("row output too small"));
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        assert_eq!(success(&mut gpu("mlir", root, backend)), ir);
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let tiles = plan["tiles"].as_array().unwrap();
+        let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
+        assert_eq!(
+            row["passes"],
+            serde_json::json!(["row_max", "shift_exp_sum", "shift_exp_div"])
+        );
+        assert_eq!(row["scratch_bytes"], 16416);
+        let code = success(&mut gpu("emit", root, backend));
+        assert!(code.contains("v2 > 2147483647 / v3"));
+        if backend.starts_with("ascend-a") {
+            assert!(code.contains("ReduceMax<float>") && code.contains("ReduceSum<float>"));
+            assert!(code.contains("sum += result.GetValue(0)"));
+            assert!(!code.contains("serial_RowSoftmax"));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* y, int r, int n) { TileSoftmax(x, y, n, r); } }").unwrap();
+    let result = gpu("emit", &input, "nvidia").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("declaration order")
+    );
+}
+
+#[test]
 fn tile_plan_is_shared_across_backends_and_reuses_dead_slots() {
     let root = Path::new("examples/GpuTile");
     let nvidia = success(&mut gpu("mlir", root, "nvidia"));

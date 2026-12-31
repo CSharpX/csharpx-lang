@@ -128,6 +128,9 @@ public static partial class torch
             int width = input.dim() == 0 ? 1 : (int)input.size(axis);
             int stride = 1;
             for (int d = axis + 1; d < input.dim(); d++) stride *= (int)input.size(d);
+#if CSXX_GPU_HOST
+            TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride);
+#else
             float[] x = input.values;
             float[] y = output.values;
             for (int i = 0; i < x.Length / width; i++)
@@ -149,6 +152,7 @@ public static partial class torch
                     y[at] = logarithm ? (float)(x[at] - peak - normalizer) : (float)(y[at] / normalizer);
                 }
             }
+#endif
         }
         return Tensor.Track(output, logarithm ? Op.LogSoftmax : Op.Softmax, input, null, 1.0f, axis);
     }

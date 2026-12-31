@@ -245,8 +245,22 @@ public static partial class torch
         return total;
     }
 
-    public static Tensor sum(Tensor input) => Tensor.Track(tensor((float)Total(input.values)), Op.Sum, input);
-    public static Tensor mean(Tensor input) => Tensor.Track(tensor((float)(Total(input.values) / input.numel())), Op.Mean, input);
+    private static Tensor ReduceAll(Tensor input, Op op)
+    {
+#if CSXX_GPU_HOST
+        if (input.numel() > 0)
+        {
+            var result = tensor(0.0f);
+            TorchDevice.Rows(op, input, result, input.values.Length, 1);
+            return Tensor.Track(result, op, input);
+        }
+#endif
+        double total = Total(input.values);
+        return Tensor.Track(tensor((float)(op == Op.Mean ? total / input.numel() : total)), op, input);
+    }
+
+    public static Tensor sum(Tensor input) => ReduceAll(input, Op.Sum);
+    public static Tensor mean(Tensor input) => ReduceAll(input, Op.Mean);
     public static Tensor sum(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, false);
     public static Tensor mean(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, true);
 
@@ -269,6 +283,15 @@ public static partial class torch
 
         float[] data = input.values;
         float[] output = new float[Tensor.Count(shape)];
+#if CSXX_GPU_HOST
+        if (data.Length > 0)
+        {
+            Tensor result = new Tensor(output, shape);
+            Op op = average ? Op.Mean : Op.Sum;
+            TorchDevice.Rows(op, input, result, width, stride);
+            return Tensor.Track(result, op, input, null, 1.0f, axis);
+        }
+#endif
         for (int i = 0; i < output.Length; i++)
         {
             int start = i / stride * width * stride + i % stride;

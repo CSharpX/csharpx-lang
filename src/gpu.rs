@@ -219,7 +219,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     if matches!(action, Action::Plan | Action::Mlir) {
         ensure!(
             !module.tiles.is_empty(),
-            "no TileStore entries in the module"
+            "no TileStore or row tile entries in the module"
         );
         if action == Action::Plan {
             println!("{}", tile::describe(&module, backend)?);

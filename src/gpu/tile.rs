@@ -3,7 +3,7 @@
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
 mod codegen;
 mod mlir;
-pub(super) use codegen::emit;
+mod rows;
 pub(super) use mlir::mlir;
 
 use super::{Backend, check::Module, emit::name};
@@ -56,7 +56,21 @@ struct Node {
 }
 
 #[derive(Serialize)]
-pub(super) struct Plan {
+#[serde(untagged)]
+pub(super) enum Plan {
+    Map(MapPlan),
+    Rows(rows::RowPlan),
+}
+
+pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend) -> Result<()> {
+    match plan {
+        Plan::Map(map) => codegen::emit(out, map, f, backend),
+        Plan::Rows(row) => row.emit(out, backend),
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct MapPlan {
     name: String,
     dtype: &'static str,
     extent_arg: usize,
@@ -67,7 +81,7 @@ pub(super) struct Plan {
     nodes: Vec<Node>,
 }
 
-impl Plan {
+impl MapPlan {
     fn allocate(&mut self) -> Result<()> {
         // A destination never overlaps a live input to the same instruction.
         // Every slot starts at a multiple of 32 bytes even in a short last tile.
@@ -134,6 +148,12 @@ pub(super) fn collect(
                 entries.contains(name(f)?),
                 "{loc}: tile operations require a public kernel entry"
             );
+            if let Some(row) = rows::RowPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid row tile"))?
+            {
+                tiles.insert(id, Plan::Rows(row));
+                continue;
+            }
             let mut builder = Builder {
                 functions: &program.functions,
                 function: f,
@@ -150,7 +170,7 @@ pub(super) fn collect(
                     builder.line
                 )
             })?;
-            tiles.insert(id, plan);
+            tiles.insert(id, Plan::Map(plan));
         }
     }
     Ok(tiles)
@@ -167,7 +187,7 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn build(&mut self) -> Result<Plan> {
+    fn build(&mut self) -> Result<MapPlan> {
         self.statement(&self.function.body)?;
         let (output_arg, result, extent_arg) = self
             .store
@@ -183,7 +203,7 @@ impl Builder<'_> {
                 "tile parameters must be float*, float, or the int count passed to TileStore"
             );
         }
-        let mut plan = Plan {
+        let mut plan = MapPlan {
             name: name(self.function)?.to_owned(),
             dtype: "f32",
             extent_arg,

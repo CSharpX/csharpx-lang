@@ -1,6 +1,6 @@
 //! The same checked plan is read by the CUDA/950 SIMT, Atlas AIV and
 //! reference loop emitters. Counts are element counts except at DMA calls.
-use super::{Op, Plan};
+use super::{MapPlan as Plan, Op};
 use crate::{
     gpu::{
         Backend,

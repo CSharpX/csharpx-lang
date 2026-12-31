@@ -22,15 +22,23 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
                 format!("%arg{i}: {ty}")
             })
             .collect::<Vec<_>>();
-        writeln!(out, "  func.func @{}({}) {{", plan.name, params.join(", "))?;
-        body(&mut out, plan)?;
+        writeln!(
+            out,
+            "  func.func @{}({}) {{",
+            super::name(function)?,
+            params.join(", ")
+        )?;
+        match plan {
+            Plan::Map(map) => body(&mut out, map)?,
+            Plan::Rows(row) => row.mlir(&mut out),
+        }
         writeln!(out, "    return\n  }}")?;
     }
     out.push_str("}\n");
     Ok(out)
 }
 
-fn body(out: &mut String, p: &Plan) -> Result<()> {
+fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
     use Op::*;
     let n = p.extent_arg;
     writeln!(out, "    %zero = arith.constant 0 : i32")?;

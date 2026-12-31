@@ -73,7 +73,9 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   Each batch matrix uses a separate launch with offsets into shared input buffers.
   [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
-  expansion is performed on the host before upload. Other operations, random
+  expansion is performed on the host before upload. Nonempty sum, mean, softmax
+  and log_softmax call [row kernels](#row-reductions-and-normalization).
+  Noncontiguous axes are packed on the host. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.
   A call uploads each distinct input array once and downloads the output.
@@ -286,6 +288,43 @@ To compile and execute the exported example independently, run
 from the checkout with MLIR and Clang 22 installed.
 The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
 front-end changes and proposed longer-term work.
+
+## Row reductions and normalization
+
+Each row entry contains one of `TileRowSum`, `TileRowMean`, `TileSoftmax`
+or `TileLogSoftmax`. Pass the four parameters in declaration order.
+
+```csharp
+public static void RowSoftmax(float* x, float* y, int rows, int columns)
+{
+    TileSoftmax(x, y, rows, columns);
+}
+```
+
+Call `Kernels.RowSoftmax(x, y, rows, columns)` with an optional stream.
+Inputs are contiguous row-major float32. Reductions write one float per row.
+Normalizations write one float per input element. Input and output must be
+disjoint. Zero rows are a no-op. Otherwise columns must be positive and
+`rows * columns` must fit a signed int. TorchSharp handles empty axes itself.
+
+The [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+illustrates rowwise maximum, shifted exponential sum and normalization.
+Here the peak and denominator span the entire row, including tails beyond 1024
+columns. CUDA and 950 use one 256-lane reduction tree per active block.
+When a row fits in a single AIV tile, input, shifted values and exponentials
+stay in UB, reducing global input reads from three to one.
+A2/A3 stream 1024-element chunks on each AIV, using
+[ReduceMax](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0076.html)
+and [ReduceSum](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0078.html)
+with 16,416 bytes of scratch for normalization or 8,224 for reductions.
+Floating-point sums may differ by reduction order. Device accumulators are f32.
+
+Inspect `csxx gpu plan examples/TorchMatmul --backend ascend-a2`. Run
+`python3 tools/verify_gpu_rows.py target/debug/csxx` to execute generated
+row bodies on CPU models of SIMT and Ascend vector operations. The models
+exercise 12 widths and guard values. They omit SDK headers, driver calls and
+pipeline timing. Run `tools/verify_torchsharp.py` with each real backend for
+on-device comparisons including gradients and reductions across inner axes.
 
 ## Incremental builds
 

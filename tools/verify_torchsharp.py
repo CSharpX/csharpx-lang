@@ -69,6 +69,8 @@ class Suite:
             raise SystemExit(f"{backend}: got {len(actual)} scalars, expected {len(self.expected)}")
         worst = 0.0
         for a, (name, i, expected) in zip(actual, self.expected):
+            if math.isnan(a) and math.isnan(expected):
+                continue
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
                 raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {a}")
             worst = max(worst, abs(a - expected))
@@ -162,6 +164,32 @@ def training(s):
             s.check(f"{v}_grad", f"w{name}.grad", w.grad)
 
 
+def row_ops(s):
+    x = torch.arange(2 * 2051, dtype=torch.float32).remainder(13).reshape(2, 2051) - 1300
+    x[0, 2049] = -1279
+    x.requires_grad_()
+    s.line("var wide = zeros(2,2051);")
+    s.line("for (int i = 0; i < wide.values.Length; i++) wide.values[i] = i % 13 - 1300;")
+    s.line("wide.values[2049] = -1279; wide.requires_grad_();")
+    p = x.softmax(-1)
+    q = x.log_softmax(-1)
+    (p.square().sum() + q.mean()).backward()
+    s.line("var wideP = wide.softmax(-1); var wideQ = wide.log_softmax(-1);")
+    s.line("wideP.square().sum().add(wideQ.mean()).backward();")
+    s.check("wide-softmax", "wideP", p)
+    s.check("wide-logsoftmax", "wideQ", q)
+    s.check("wide-grad", "wide.grad", x.grad)
+    u = torch.arange(3*4*5, dtype=torch.float32).reshape(3,4,5)
+    s.line("var strided = zeros(3,4,5);")
+    s.line("for (int i = 0; i < strided.values.Length; i++) strided.values[i] = i;")
+    s.check("strided-softmax", "strided.softmax(1)", u.softmax(1))
+    s.check("strided-logsoftmax", "strided.log_softmax(0)", u.log_softmax(0))
+    s.check("strided-mean", "strided.mean(-2,true)", u.mean(-2, keepdim=True))
+    s.check("strided-sum", "strided.sum(0)", u.sum(0))
+    s.check("empty-mean", "zeros(3,0).mean(1)", torch.zeros(3,0).mean(1))
+    s.check("empty-sum", "zeros(3,0).sum()", torch.zeros(3,0).sum())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -174,6 +202,7 @@ def main():
     calculus(suite)
     losses(suite)
     training(suite)
+    row_ops(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

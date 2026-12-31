@@ -279,3 +279,24 @@ cargo test --locked --test native_cache gpu_manifests
 - 建议进一步给 `gpu check`、`gpu plan` 和设备 HIR 构建分段计时。先单独计量 prelude 解析、
   约束展开、tile 规划和 C++ 发射，再决定是否缓存。若缓存设备 HIR，键必须包括内核正文、
   源路径、预处理符号、内建函数表、设备能力版本和编译器 ABI。带源码位置的诊断不能跨文件回放。
+
+## 行归约的编译器实现和下一步优化
+
+参考 [tile-rs 的 Softmax 分解](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)。
+在 `src/gpu/tile/rows.rs`，`RowPlan::recognize` 仅接受已绑定内建符号，且四个参数必须是
+`Load(0..3)`。它们分别是两个 float 指针、行数和列数。禁止调换参数、写入输入或夹带其他语句。
+`gpu plan` 已列出每个操作的 pass 顺序、AIV 暂存字节数和 SIMT 共享内存用量。
+`rows/mlir.rs` 用 `scf.for iter_args` 表达顺序基准，`rows/vector.rs` 实现多块 AIV 路径。
+
+| 优化 | 具体写法 | 正确性门槛 |
+| --- | --- | --- |
+| 小行归约 | 按列数选择 32、64、128、256 通道特化。把通道数传入 tree、共享数组大小和启动参数，禁止三处使用不同常数 | 1、31、32、33、255、256、257 列，每个块连续处理至少两行，检查落后通道读取旧共享槽的时序 |
+| 单块归一化（实验分支已实现） | 对 `cols <= 1024` 保留输入与指数向量在 UB，计算完 sum 后直接从指数向量乘倒数，移除两次 GM 重读和第二次 Exp。log_softmax 保留 shifted 向量 | `verify_gpu_rows.py` 统计模拟 DMA 字节数，单块每元素读取 4 字节，多块读取 12 字节。真实 DMA 与 V 的事件依赖还需硬件验证 |
+| 跨块归一化 | 当前按 max、sum、输出三遍扫描。可把前两遍合成在线更新 `m' = max(m, blockMax)` 和 `s' = s*exp(m-m') + blockSum*exp(blockMax-m')`。第一块单独初始化，显式处理所有输入均为负无穷大的行 | 测 1023、1024、1025、2051，分别将全局最大值放在首块与尾块。禁止每块独立除以自身 sum |
+| 非末轴 | 把当前 `TorchDevice.Rows` 的 host 打包显式表示为 `outer × width × inner`，SIMT 用 `((row / inner) * width + j) * inner + row % inner` 加载。AIV 先为常见 stride 生成二维 DMA 与转置 | 对照形状 (3,4,5)、dim 0 / 1 / -1 及 softmax 反向。宽度为 0 的 sum 返回 0，mean 返回 NaN |
+| 指令同步 | 为每个 UB 槽保存上一写者和未完成的读者。MTE2→V、V→MTE3 和 V→S 分别选择对应事件。覆盖旧槽前补读完成依赖，循环退出前等待最后一次 DMA | 用 CANN 真机 profiler 看空闲周期和 DMA 重叠。CPU 模型无法证明事件位置正确，先保留 PIPE_ALL 基线 |
+
+验收命令为 `python3 tools/verify_gpu_rows.py target/debug/csxx`、
+`python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/bin`，
+再运行 `tools/verify_torchsharp.py`。前两项分别执行生成内核体的 CPU 模型和实际下降后的
+MLIR。第三项需在每种硬件上单独加 `--backend`，并检查厂商 profiler 中的真实内核名称。

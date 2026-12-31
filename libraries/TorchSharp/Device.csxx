@@ -60,6 +60,33 @@ internal static class TorchDevice
         throw new ArgumentException("Unsupported tile operation.");
     }
 
+    internal static void Rows(Op op, Tensor input, Tensor result, int width, int stride)
+    {
+        int rows = input.values.Length / width;
+        if (stride == 1)
+        {
+            Run(op, input, null, result, 1.0f, rows, 0, width);
+            return;
+        }
+        // Materialize noncontiguous input axes for the same row kernel.
+        // The row order is already the order of a reduced output tensor.
+        Tensor packed = torch.zeros(rows, width);
+        for (int i = 0; i < rows; i++)
+        {
+            int start = i / stride * width * stride + i % stride;
+            for (int j = 0; j < width; j++) packed.values[i * width + j] = input.values[start + j * stride];
+        }
+        bool normalize = op == Op.Softmax || op == Op.LogSoftmax;
+        Tensor output = normalize ? torch.zeros(rows, width) : result;
+        Run(op, packed, null, output, 1.0f, rows, 0, width);
+        if (!normalize) return;
+        for (int i = 0; i < rows; i++)
+        {
+            int start = i / stride * width * stride + i % stride;
+            for (int j = 0; j < width; j++) result.values[start + j * stride] = output.values[i * width + j];
+        }
+    }
+
     internal static Tensor Run(Op op, Tensor input, Tensor other, Tensor result,
                                float alpha = 1.0f, int rows = 0, int depth = 0,
                                int cols = 0, int[] offsets = null)
@@ -68,7 +95,8 @@ internal static class TorchDevice
         ulong leftBytes = (ulong)input.numel() * 4UL;
         ulong rightBytes = other == null ? 0UL : (ulong)other.numel() * 4UL;
         ulong resultBytes = (ulong)result.numel() * 4UL;
-        if (op != Op.Matmul && (leftBytes != resultBytes || (other != null && rightBytes != resultBytes)))
+        if (op != Op.Matmul && op != Op.Sum && op != Op.Mean &&
+            (leftBytes != resultBytes || (other != null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");
         ulong capacity = Math.Max(resultBytes, Math.Max(leftBytes, rightBytes));
         nint host = IntPtr.Zero;
@@ -91,6 +119,10 @@ internal static class TorchDevice
             nint rhs = shared ? left : right;
             pending = true;
             if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets);
+            else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols));
+            else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols));
+            else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols));
+            else if (op == Op.LogSoftmax) Cuda.Check(Kernels.RowLogSoftmax(left, output, rows, cols));
             else Cuda.Check(Map(op, left, rhs, output, result.values.Length, alpha));
             Cuda.Check(Cuda.cudaDeviceSynchronize());
             pending = false;

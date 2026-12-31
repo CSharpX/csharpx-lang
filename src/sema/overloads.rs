@@ -100,7 +100,7 @@ impl Applicable<'_> {
     }
 
     fn is_in(&self, p: usize) -> bool {
-        !self.expanded && self.method.is_in_param(p)
+        self.method.is_in_param(p)
     }
 }
 
@@ -594,6 +594,7 @@ impl<'a> Checker<'a> {
         right: &Applicable,
         raw_args: &[ast::Expr],
         args: &[Argument],
+        reduced: bool,
     ) -> bool {
         let mut equal = true;
         let mut better = false;
@@ -603,13 +604,13 @@ impl<'a> Checker<'a> {
         {
             let a_raw = left.formal(lp);
             let b_raw = right.formal(rp);
-            let a = match (left.is_in(lp), a_raw) {
+            let a = match (left.is_in(lp) || (reduced && lp == 0), a_raw) {
                 (true, Type::ByRef(inner, false)) if !matches!(raw.kind, A::InRef(_)) => {
                     inner.as_ref()
                 }
                 _ => a_raw,
             };
-            let b = match (right.is_in(rp), b_raw) {
+            let b = match (right.is_in(rp) || (reduced && rp == 0), b_raw) {
                 (true, Type::ByRef(inner, false)) if !matches!(raw.kind, A::InRef(_)) => {
                     inner.as_ref()
                 }
@@ -1035,6 +1036,7 @@ impl<'a> Checker<'a> {
             Receiver::Imported(owners) | Receiver::Extension(owners, _) => owners,
             _ => &[],
         };
+        let reduced = matches!(receiver, Receiver::Extension(..));
         let hierarchy = self
             .contracts
             .chain(class)
@@ -1314,6 +1316,15 @@ impl<'a> Checker<'a> {
                             }
                             _ => {}
                         }
+                    } else if reduced
+                        && p == 0
+                        && matches!(open.params[0].1, Type::ByRef(_, false))
+                        && let Evidence::Value(ty) = &actual[i]
+                    {
+                        // Ref type arguments use exact inference. Other
+                        // overloads must still see a plain value receiver.
+                        ordered_actual[p] =
+                            Evidence::Value(Type::ByRef(Box::new(ty.clone()), false));
                     } else {
                         ordered_actual[p] = actual[i].clone();
                     }
@@ -1376,9 +1387,9 @@ impl<'a> Checker<'a> {
         if let Receiver::Extension(_, value) = receiver {
             // Unlike ordinary arguments, an extension receiver cannot use
             // numeric widening or an implicit constant conversion.
-            candidates.retain(|c| {
-                let first = c.formal(0);
-                *first == value.ty || self.contracts.accepts(first, &value.ty)
+            candidates.retain(|c| match c.formal(0) {
+                Type::ByRef(inner, false) => **inner == value.ty,
+                first => *first == value.ty || self.contracts.accepts(first, &value.ty),
             });
             ensure!(
                 !candidates.is_empty(),
@@ -1393,7 +1404,8 @@ impl<'a> Checker<'a> {
                     .zip(args)
                     .zip(&c.order)
                     .all(|((value, arg), &p)| {
-                        self.accepts_argument(value, arg, c.formal(p), c.is_in(p))
+                        (reduced && p == 0)
+                            || self.accepts_argument(value, arg, c.formal(p), c.is_in(p))
                     })
             });
             ensure!(
@@ -1430,7 +1442,7 @@ impl<'a> Checker<'a> {
         let rest = rest.iter().take_while(|c| c.depth == first.depth);
         let mut best = first;
         for other in rest.clone() {
-            if self.better(other, best, args, &values) {
+            if self.better(other, best, args, &values, reduced) {
                 best = other;
             }
         }
@@ -1443,8 +1455,8 @@ impl<'a> Checker<'a> {
         };
         for other in std::iter::once(first).chain(rest) {
             let same_entry = other.index == best.index && other.expanded == best.expanded;
-            if !same_entry && !self.better(best, other, args, &values) {
-                return Err(extensions::AmbiguousCall(format!(
+            if !same_entry && !self.better(best, other, args, &values, reduced) {
+                return Err(extensions::ResolvedGroupError(format!(
                     "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
                     signature(declaring_type(best.index), best.method),
                     signature(declaring_type(other.index), other.method)
@@ -1489,8 +1501,22 @@ impl<'a> Checker<'a> {
         }
         let mut evaluated = Vec::with_capacity(args.len());
         for ((value, arg), &p) in values.into_iter().zip(args).zip(&order) {
-            let converted =
-                self.convert_argument(arg, value, best_app.formal(p), best_app.is_in(p))?;
+            let converted = if reduced
+                && p == 0
+                && !best_app.is_in(p)
+                && matches!(best_app.formal(0), Type::ByRef(_, false))
+            {
+                // Reuse the bound receiver. Rebinding a[i++] would allocate
+                // a second set of temporaries and could repeat side effects.
+                let Argument::Scalar(Some(target)) = value else {
+                    unreachable!()
+                };
+                self.checked_storage(arg, target, false)
+                    .and_then(|storage| self.borrow(&arg.loc, storage, false))
+                    .map_err(|error| extensions::ResolvedGroupError(error.to_string()))?
+            } else {
+                self.convert_argument(arg, value, best_app.formal(p), best_app.is_in(p))?
+            };
             evaluated.push((&arg.loc, p, converted));
         }
         let owner = ast::struct_owner(class);

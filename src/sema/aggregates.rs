@@ -1095,6 +1095,15 @@ impl Checker<'_> {
 
     pub(super) fn assignment_target(&mut self, expr: &ast::Expr, indexers: bool) -> Result<Expr> {
         let target = self.expr(expr)?;
+        self.checked_storage(expr, target, indexers)
+    }
+
+    pub(super) fn checked_storage(
+        &mut self,
+        expr: &ast::Expr,
+        target: Expr,
+        indexers: bool,
+    ) -> Result<Expr> {
         if indexers && self.is_index_read(&target) {
             return Ok(target);
         }

@@ -212,7 +212,7 @@ impl Checker<'_> {
         })
     }
 
-    fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
+    pub(super) fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
         ensure!(
             !spans::is_ref_like_type(&target.ty, self.layouts)
                 && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer()),

@@ -1329,8 +1329,8 @@ TorchSharp.Modules.Linear same = model.to(CUDA, float16, non_blocking: true).cpu
 
 回归使用 `cargo test --test objects -- extension` 和 `python3 tools/verify_compat.py --prefix extension`。
 `tests/compatibility/match/extension.csxx` 与 Roslyn 比较 15 项输出，另有 13 条反例。
-当前支持按值接收者。后续的 `this ref T`、`this in T` 需要在 `call_argument` 前保存可写位置、
-只读借用及生存期。要优化大量嵌套调用，先记录每个调用点的候选组数、绑定次数、克隆的局部数量，
+扩展方法也支持 `this ref T` 与 `this in T`，详见[编译器实现清单](gpu-compiler-next.zh-CN.md)
+的 P1.5。要优化大量嵌套调用，先记录每个调用点的候选组数、绑定次数、克隆的局部数量，
 再把 `Checker::clone` 换成按局部表、作用域、逃逸分析和栈空间预算分别回滚的事务。
 
 ## P0 继承层级中的运算符

@@ -2412,14 +2412,28 @@ impl Reader<'_> {
                 }
                 other => other,
             };
-            let (mod_word, rest) = match after_scoped {
+            // Both orders are legal. Keep extension lookup orthogonal to
+            // the existing ref/in ABI, including when called as E.M(ref x).
+            let (receiver, mod_word, rest) = match after_scoped {
+                [a, b, rest @ ..]
+                    if self.text(*a) == "this"
+                        && matches!(self.text(*b), "ref" | "in" | "out" | "params") =>
+                {
+                    (true, Some(self.text(*b)), rest)
+                }
+                [a, b, rest @ ..]
+                    if self.text(*b) == "this" && matches!(self.text(*a), "ref" | "in") =>
+                {
+                    (true, Some(self.text(*a)), rest)
+                }
+                [a, rest @ ..] if self.text(*a) == "this" => (true, None, rest),
                 [modifier, rest @ ..]
                     if modifier.kind() == "modifier"
-                        || matches!(modifier.kind(), "params" | "in" | "ref" | "out" | "this") =>
+                        || matches!(modifier.kind(), "params" | "in" | "ref" | "out") =>
                 {
-                    (Some(self.text(*modifier)), rest)
+                    (false, Some(self.text(*modifier)), rest)
                 }
-                other => (None, other),
+                other => (false, None, other),
             };
             let (mut ty_node, id_node, def_node) = match rest {
                 [ty, id] => (*ty, *id, None),
@@ -2432,18 +2446,21 @@ impl Reader<'_> {
                     .last()
                     .ok_or_else(|| self.unsupported(ty_node))?;
             }
+            if receiver {
+                ensure!(
+                    index == 0
+                        && !allow_com_attrs
+                        && !is_scoped
+                        && def_node.is_none()
+                        && matches!(mod_word, None | Some("ref" | "in")),
+                    "{}: error CSXX1003: 'this' must mark the first required value, ref or in parameter of an extension method",
+                    self.loc(p)
+                );
+                extension = true;
+            }
             let mut is_in = false;
             let ty = match mod_word {
                 None => self.ty_or_ptr(ty_node, false)?,
-                Some("this") => {
-                    ensure!(
-                        index == 0 && !allow_com_attrs && !is_scoped && def_node.is_none(),
-                        "{}: error CSXX1003: 'this' must mark the first required value parameter of an extension method",
-                        self.loc(p)
-                    );
-                    extension = true;
-                    self.ty_or_ptr(ty_node, false)?
-                }
                 Some("ref" | "out") => {
                     ensure!(
                         def_node.is_none(),

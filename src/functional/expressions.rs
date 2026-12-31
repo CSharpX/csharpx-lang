@@ -1112,6 +1112,11 @@ impl Context<'_> {
                         Some(self.owner),
                     ) {
                         if sig.extension && sig.depth == 0 {
+                            // The synthetic argument below represents a
+                            // value. Ref storage is validated later by sema.
+                            if let Type::ByRef(inner, false) = &sig.params[0] {
+                                sig.params[0] = *inner.clone();
+                            }
                             sig.depth = depth + index;
                             methods.push(sig);
                         }

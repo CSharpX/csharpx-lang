@@ -832,6 +832,27 @@ fn resolve_file(
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
             }
+            if method.extension
+                && let (loc, Type::ByRef(inner, _), _) = &method.params[0]
+            {
+                // A constraint applies to a type parameter, not to a closed
+                // use such as Box<T>. Check the declaration even if unused.
+                let valid = match inner.as_ref() {
+                    Type::Struct(p) if method.type_params.contains(p) => {
+                        !method.is_in_param(0) && resolver.struct_params.contains(p)
+                    }
+                    Type::Struct(n) | Type::Generic(n, _) => resolver.value_types.contains(n),
+                    t => {
+                        t.numeric()
+                            || t.reduced_float()
+                            || matches!(t, Type::Char | Type::Bool | Type::Enum(_))
+                    }
+                };
+                ensure!(
+                    valid,
+                    "{loc}: error CSXX1003: by-reference extension receivers require a value type. Only ref permits a type parameter constrained to struct or unmanaged"
+                );
+            }
             if method.name.starts_with("#op_") {
                 let owner = ast::struct_owner(&class.name);
                 let owner = owner.as_deref().unwrap_or(&class.name);

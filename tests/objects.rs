@@ -1027,3 +1027,70 @@ fn builtin_type_imports_respect_arity_and_internal_property_setters() {
         "12\n1\n13\n",
     );
 }
+
+#[test]
+fn borrowed_extensions_alias_writable_storage_and_keep_source_order() {
+    run_both(
+        include_str!("compatibility/match/ref_extension.csxx"),
+        "2\n5\n12\n1\n24\n24\n12\n9\n27\n27\n12\n10\n10\n1\n18\n18\n3\n6\n6\n0\n42\n5\n",
+    );
+}
+
+#[test]
+fn ref_extension_declarations_mutability_and_exact_receivers() {
+    reject(&[(
+        r#"System.Console.WriteLine(N.X.C.F());
+           namespace N {
+               public static class B { public static int M(this int x) => 1; }
+               namespace X {
+                   public static class A {public static int M(this ref int x) => 2;}
+                   class C {public static int F() => (5).M();}
+               }
+           }"#,
+        "CSXX2010",
+    )]);
+    let refs = "static class E { public static void Inc(this ref int x) { x++; } }";
+    for (body, error) in [
+        ("int i = 1; (i+1).Inc();", "CSXX2010"),
+        (
+            "int[] a = new int[1]; foreach (int x in a) x.Inc();",
+            "CSXX2010",
+        ),
+        (
+            "var b = new B(); b.X.Inc(); class B { public int X {get;set;} }",
+            "CSXX2021",
+        ),
+        (
+            "var b = new B(); b.X.Inc(); class B { public readonly int X; }",
+            "CSXX2017",
+        ),
+        ("short y = 1; y.Inc();", "CSXX2003"),
+        (
+            "class B {public static void Y(in int x) { x.Inc(); }}",
+            "CSXX2010",
+        ),
+        (
+            "int i = 1; i.Inc(); static class V {public static void Inc(this int x){}}",
+            "ambiguous call",
+        ),
+        ("int i = 1; E.Inc(i);", "CSXX2003"),
+    ] {
+        reject(&[(&format!("{body} {refs}"), error)]);
+    }
+    for declaration in [
+        "M(this ref string x)",
+        "M(this in int[] x)",
+        "M(this ref S x)",
+        "M(this out int x)",
+        "M<T>(this ref T x)",
+        "M<T>(this ref T x) where T:class",
+        "M<T>(this in T x) where T:struct",
+        "M(this ref int x = 42)",
+        "M(int i, this ref int x)",
+    ] {
+        reject(&[(
+            &format!("class S {{}} static class E {{ public static void {declaration} {{}} }}"),
+            "CSXX1003",
+        )]);
+    }
+}

@@ -295,7 +295,7 @@ Match {
 
 `using T = TorchSharp.torch.Tensor;`、`using F = TorchSharp.torch.nn.functional;`
 和 `using Scalar = float;` 可分别用于张量、函数调用和 GPU 的 `Scalar*` 形参。
-同一组 38 项探针目前 NVIDIA 通过 35 项，昇腾通过 34 项。两边共同剩下以下三项，
+同一组 38 项探针目前 NVIDIA 通过 36 项，昇腾通过 35 项。两边共同剩下两项，
 昇腾还会按目标能力拒绝 FP64。
 
 1. `src/ast.rs::UsingAlias` 保存 `loc/scope/name/target/global/namespace`，
@@ -383,12 +383,34 @@ Match {
    `#lambda` 边界与普通字符串前缀。先剥离合成后缀会让异步迭代器无法调用自己的
    `#ProduceAsync`。回归入口为 `cargo test --test phase3_async_generators yield_iterators`。
 
-### P1.5 待补的三项
+### P1.5 可写和只读扩展接收器已在实验分支实现
+
+用于就地调整结构描述符或将句柄置零。例如 `views[i++].Advance(stride: 4, count: 2)`。
+修改顺序影响地址身份、求值次数和最终泛型实例。
+
+1. `src/parser/declarations.rs::method_parameters_inner` 将 `this ref` 和 `ref this`
+   归一成 `extension=true` 加 `ByRef(T,false)`。`this in` 还记录 `param_in[0]`。
+   `src/namespaces.rs::resolve_file` 在限定类型名后检查装箱前的真实类型。按引用的
+   泛型接收者只允许 `ref T where T:struct` 或 `unmanaged`，`in` 需要具体值类型。
+2. `src/functional/expressions.rs` 给 lambda 做上下文推断时只使用接收者的值类型。
+   真实调用由 `src/sema/overloads.rs::resolve_call_ordered` 对每个候选单独处理，
+   给引用接收者补 `Evidence::Value(ByRef(T,false))` 作精确推断。不能污染按值重载的证据。
+3. `better` 比较解开的首参类型。`ref int` 和 `int` 同时适用时报歧义，`in int`
+   和 `int` 同时适用时优先按值。静态显式调用仍要求 `E.Inc(ref x)`。
+4. 选中 `ref` 后，把已经绑定的 HIR 交给 `aggregates.rs::checked_storage`
+   和 `references.rs::borrow`。不能二次绑定 `views[i++]`，也不能借用一个临时副本。
+   `in` 沿用已有的只读借用及必要的临时槽。`extensions.rs::ResolvedGroupError`
+   让不可写接收器在当前命名空间报错，严禁退回更远一层的按值方法。
+5. 运行 `cargo test --test objects -- extension` 和
+   `python3 tools/verify_compat.py --prefix ref_extension`。Roslyn 对照 22 个结果，
+   覆盖数组下标副作用、命名参数重排、泛型委托、可空整数和参数数组。现有 Span
+   与原生缓冲元素的借用限制仍生效，跨挂起点需要额外的逃逸证明。
+
+### P1.6 待补的两项
 
 | 项 | 第一处改动 | 下一步与回归 |
 |---|---|---|
 | 泛型外层 | `src/parser.rs::ty` 保留每个限定段的实参 | `SourceSymbols` 和泛型重写合并外层捕获与内层参数，键含全部实参，`Outer<int>.Inner` 和 `Outer<long>.Inner` 不能共享静态字段 |
-| ref 扩展 | `src/parser/declarations.rs::method_parameters_inner` 保留 this + byref | `src/sema/extensions.rs::invoke_with_extensions` 仅允许可写、精确匹配的值类型接收器，按普通 ref 路径传地址。验证 `array[i++].Increment()`、临时值拒绝、只读字段拒绝 |
 | 流回调 | 先使用 `[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 的静态 ABI | `src/llvm/ffi.rs` 与运行时建立任务 ID 和存活表。外部线程只投递完成状态，闭包在所属托管线程取回。保证成功、提交失败、取消、关闭和回调异常每条路径只释放一次。需要强同步语义时必须验证回调完成前后继工作不会启动 |
 
 ### 最低验收集

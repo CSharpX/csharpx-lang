@@ -1,5 +1,6 @@
 {
   "match": {
+    "ref_extension": { "stdout": "2\n5\n12\n1\n24\n24\n12\n9\n27\n27\n12\n10\n10\n1\n18\n18\n3\n6\n6\n0\n42\n5\n" },
     "partial_linq": { "stdout": "4\n11\n8\n18\n" },
     "builtin_arity": { "stdout": "12\n1\n13\n" },
     "reference_patterns": { "stdout": "True\n8\n8\nTrue\n8\n8\nFalse\n0\nTrue\n2\nFalse\n9\n3\nFalse\n0\n-1\n4\n8\n0\n42\n-1\n-1\n9\n" },

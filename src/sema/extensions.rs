@@ -1,19 +1,21 @@
-//! C# reduced extension calls. Value receivers are bound once, then supplied
+//! C# reduced extension calls. Receivers are bound once, then supplied
 //! as argument zero to the ordinary static method and generic inference path.
 use super::*;
 
+// Once a group has applicable methods, ambiguity or a failed storage
+// check must not start a new search in a more distant namespace.
 #[derive(Debug)]
-pub(super) struct AmbiguousCall(pub(super) String);
+pub(super) struct ResolvedGroupError(pub(super) String);
 
-impl std::fmt::Display for AmbiguousCall {
+impl std::fmt::Display for ResolvedGroupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
-impl std::error::Error for AmbiguousCall {}
+impl std::error::Error for ResolvedGroupError {}
 
 fn terminal(err: &anyhow::Error) -> bool {
-    err.is::<AmbiguousCall>() || err.is::<crate::generics::Required>()
+    err.is::<ResolvedGroupError>() || err.is::<crate::generics::Required>()
 }
 
 impl Checker<'_> {

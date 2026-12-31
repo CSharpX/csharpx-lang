@@ -12,6 +12,7 @@ mod deconstruction;
 mod enums;
 mod exceptions;
 mod functional;
+mod pointers;
 mod preproc;
 mod records;
 mod strings;
@@ -61,6 +62,7 @@ pub(super) fn parse_uncached_with_defines(
         source,
         ascii: source.is_ascii(),
         grouped: HashMap::new(),
+        pointer_updates: HashMap::new(),
         call_types: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
@@ -72,8 +74,12 @@ pub(super) fn parse_uncached_with_defines(
             .parse(input.as_ref(), None)
             .ok_or_else(|| anyhow!("{}:1:1: error CSXX1001: C# parsing failed", path.display()))?;
         let root = tree.root_node();
+        if reader.recover_pointer_updates(root, &mut input) {
+            continue;
+        }
         let known = reader.grouped.len() + reader.call_types.len();
         reader.validate(root, 0)?;
+        reader.validate_pointer_updates(root)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Other casts reach the checker.
         if reader.grouped.len() + reader.call_types.len() == known || reparses == 2 {
@@ -98,6 +104,7 @@ struct Reader<'a> {
     source: &'a str,
     ascii: bool,
     grouped: HashMap<Range<usize>, String>,
+    pointer_updates: HashMap<usize, pointers::Update>,
     // End of the method identifier -> ambiguous <T> span and recovered type.
     call_types: HashMap<usize, (Range<usize>, Type)>,
 }
@@ -407,6 +414,7 @@ impl<'a> Reader<'a> {
                     "class_declaration"
                         | "struct_declaration"
                         | "method_declaration"
+                        | "local_function_statement"
                         | "constructor_declaration"
                         | "field_declaration"
                 ) && parts(p)
@@ -1630,15 +1638,31 @@ impl<'a> Reader<'a> {
                 };
                 let (op, value) = if prefix { (a, b) } else { (b, a) };
                 match op.kind() {
-                    // Tree-sitter groups *p++ as (*p)++. The former would
-                    // increment a pointer in C#, which is unsupported.
+                    // Tree-sitter groups *p++ as (*p)++. Explicit grouping
+                    // has a parenthesized_expression and stays untouched.
                     "++" | "--" if !prefix && value.kind() == "prefix_unary_expression" => {
+                        if let [star, id] = parts(value)[..]
+                            && star.kind() == "*"
+                        {
+                            return Ok(Expr {
+                                loc: self.loc(node),
+                                label: None,
+                                qualifier: None,
+                                kind: self.updated_pointer(star, id, op.kind() == "++", false)?,
+                            });
+                        }
                         return Err(self.unsupported(node));
                     }
                     "++" | "--" => E::Increment(self.target(value)?, op.kind() == "++", prefix),
                     "*" | "&" if prefix => {
                         self.require_unsafe(node)?;
-                        E::Unary(op.kind().to_owned(), self.operand(value)?)
+                        if op.kind() == "*"
+                            && let Some(update) = self.recovered_pointer(op, value)?
+                        {
+                            update
+                        } else {
+                            E::Unary(op.kind().to_owned(), self.operand(value)?)
+                        }
                     }
                     "+" | "-" | "~" | "!" if prefix => {
                         E::Unary(op.kind().to_owned(), self.operand(value)?)

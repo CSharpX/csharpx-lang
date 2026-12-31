@@ -36,6 +36,7 @@ pub(crate) mod numbers;
 use numbers::Overflow;
 mod objects;
 mod overloads;
+mod pointers;
 pub(crate) use overloads::effective_param_name;
 mod record_equality;
 mod references;
@@ -759,7 +760,7 @@ struct Checker<'a> {
     const_values: &'a [Expr],
     contracts: &'a interfaces::Contracts,
     readonly: HashMap<usize, &'static str>,
-    stack_pointers: HashSet<usize>,
+    pointer_flow: pointers::PointerFlow,
     locals: Vec<Type>,
     local_names: Vec<(usize, String, usize)>,
     scopes: Vec<Scope>,
@@ -806,7 +807,7 @@ impl<'a> Checker<'a> {
             const_values,
             contracts,
             readonly: HashMap::new(),
-            stack_pointers: HashSet::new(),
+            pointer_flow: pointers::PointerFlow::default(),
             locals: vec![],
             local_names: vec![],
             scopes: vec![Scope::default()],
@@ -883,6 +884,7 @@ impl<'a> Checker<'a> {
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
+        checker.pointer_flow.validate(checker.locals.len())?;
         let name = if def.class.is_empty() || def.class == ast::TOP_LEVEL_CLASS {
             if method.name == "<entry>" {
                 "Program.Main".to_owned()
@@ -1133,14 +1135,10 @@ impl<'a> Checker<'a> {
                     }
                     _ => value,
                 };
-                // A pointer always designates a scalar with at least the same
-                // lexical lifetime. Rebinding and storing it elsewhere are forbidden.
                 if matches!(value.ty, Type::Pointer(_)) || matches!(ty, Some(Type::Pointer(_))) {
                     ensure!(
-                        self.unsafe_depth > 0
-                            && ty.as_ref() == Some(&value.ty)
-                            && !matches!(value.kind, E::Null),
-                        "{loc}: error CSXX2015: a pointer local requires an explicit type and a valid pointer initializer"
+                        self.unsafe_depth > 0 && matches!(ty, Some(Type::Pointer(_))),
+                        "{loc}: error CSXX2015: a pointer local requires an explicit pointer type in unsafe code"
                     );
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
@@ -1201,11 +1199,7 @@ impl<'a> Checker<'a> {
                     self.stack_budget.mark_scoped(id, loc);
                 }
                 let value = self.convert(loc, value, ty)?;
-                // Pointer locals cannot be reassigned. Propagate a local
-                // storage origin to aliases and pointer arithmetic.
-                if self.is_local_address(&value) {
-                    self.stack_pointers.insert(id);
-                }
+                self.pointer_store(loc, Some(id), &value);
                 if spans::is_ref_like_type(&value.ty, self.layouts) {
                     self.stack_budget.initialize(
                         id,
@@ -1319,10 +1313,6 @@ impl<'a> Checker<'a> {
                         self.definitions,
                         self.layouts,
                     )?;
-                    ensure!(
-                        !self.is_local_address(&result),
-                        "{loc}: error CSXX2015: cannot return the address of a local variable"
-                    );
                     return Ok((
                         Stmt::Located(loc.line, Box::new(Stmt::Return(Some(result)))),
                         true,
@@ -1330,10 +1320,7 @@ impl<'a> Checker<'a> {
                 }
                 let ret_expr = value.as_ref().map(|v| self.value_as(v, ret)).transpose()?;
                 if let Some(ref expr) = ret_expr {
-                    ensure!(
-                        !self.is_local_address(expr),
-                        "{loc}: error CSXX2015: cannot return the address of a local variable"
-                    );
+                    self.pointer_store(loc, None, expr);
                 }
                 Stmt::Return(ret_expr)
             }
@@ -2335,30 +2322,8 @@ impl<'a> Checker<'a> {
                     return Ok(simd_val);
                 }
                 if matches!(op.as_str(), "+" | "-") {
-                    if let Type::Pointer(elem) = &lhs.ty {
-                        ensure!(
-                            self.unsafe_depth > 0,
-                            "{loc}: error CSXX2015: pointer arithmetic requires an unsafe block"
-                        );
-                        ensure!(
-                            **elem != Void,
-                            "{loc}: error CSXX2015: pointer arithmetic requires a typed non-void pointer"
-                        );
-                        let step = promote_narrow(loc, rhs)?;
-                        ensure!(
-                            step.ty.integral(),
-                            "{loc}: error CSXX2007: pointer arithmetic requires an integer offset"
-                        );
-                        let offset = enums::cast(loc, step, Long, Overflow::Unchecked)?;
-                        let ptr_ty = lhs.ty.clone();
-                        return Ok(Expr {
-                            ty: ptr_ty,
-                            kind: E::Binary(
-                                if op == "+" { "ptr+" } else { "ptr-" }.into(),
-                                Box::new(lhs),
-                                Box::new(offset),
-                            ),
-                        });
+                    if matches!(lhs.ty, Type::Pointer(_)) || matches!(rhs.ty, Type::Pointer(_)) {
+                        return self.pointer_binary(loc, op, lhs, rhs);
                     }
                     if lhs.ty.is_native_int() && (rhs.ty.integral() || rhs.ty == lhs.ty) {
                         let res_ty = lhs.ty.clone();
@@ -2498,6 +2463,9 @@ impl<'a> Checker<'a> {
                             self.layouts,
                         )?;
                     }
+                    if let E::Load(slot) = target.kind {
+                        self.pointer_store(loc, Some(slot), &value);
+                    }
                     let assigned = assign(target, (op == "??=").then(|| "??".into()), value, false);
                     if unwrap_result && let Some(inner) = target_nullable {
                         return Ok(Expr {
@@ -2509,6 +2477,9 @@ impl<'a> Checker<'a> {
                 } else {
                     let value = self.expr(rhs)?;
                     let trimmed = op.trim_end_matches('=');
+                    if matches!(target.ty, Type::Pointer(_)) {
+                        return self.pointer_update(loc, target, trimmed, value, false);
+                    }
                     if let Some(candidate) =
                         self.operator_candidate(loc, trimmed, &[&target, &value])?
                     {
@@ -2559,6 +2530,15 @@ impl<'a> Checker<'a> {
                     return Ok(expr);
                 }
                 let target = self.assignment_target(target, true)?;
+                if matches!(target.ty, Type::Pointer(_)) {
+                    return self.pointer_update(
+                        loc,
+                        target,
+                        if *inc { "+" } else { "-" },
+                        constant(Long, 1),
+                        !*prefix,
+                    );
+                }
                 ensure!(
                     target.ty.numeric()
                         || target.ty.reduced_float()

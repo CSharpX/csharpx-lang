@@ -309,11 +309,10 @@ internal static unsafe class GpuPools
             int trimmed = TrimIdle(pool, 0UL);
             if (trimmed != 0) return trimmed;
         }
-        nint record = IntPtr.Zero;
+        PoolBlock* fresh = null;
         try
         {
-            record = (nint)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
-            PoolBlock* fresh = (PoolBlock*)record;
+            fresh = (PoolBlock*)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
             int status = cudaMalloc(out nint ptr, bytes);
             if (status != cudaSuccess) return status;
             fresh->Address = ptr;
@@ -336,7 +335,7 @@ internal static unsafe class GpuPools
                 Enter();
                 pool->Pending -= bytes;
                 Exit();
-                if (record != IntPtr.Zero) NativeMemory.Free((void*)record);
+                if (fresh != null) NativeMemory.Free(fresh);
             }
         }
     }

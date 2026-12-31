@@ -8,14 +8,24 @@ static unsafe class Kernels
         int* tail = Offset(local, 1);
         int* input = Offset(data, i);
         int k = 0;
-        local[0] = input[0];
-        tail[0] = i;
-        tail[1] = 5;
-        tail[2] = 7;
+        int* cursor = local;
+        *cursor++ = *input++;
+        *cursor++ = i;
+        *cursor++ = 5;
+        *cursor++ = 7;
+        input--;
+        if (cursor - local != 4 || input == null) return;
+        cursor = 2 + local;
+        cursor -= 1;
+        if (cursor != tail || *(++cursor) != 5 || *cursor-- != 5 || *cursor != i) return;
         tail[k++] += Read(local, 2);
         data[i] = Read(input, 0) + Read(tail, 0) + Read(local, 3) + k;
     }
 
-    static int* Offset(int* p, int i) => p + i;
+    static int* Offset(int* p, int i)
+    {
+        p += i;
+        return p;
+    }
     static int Read(int* p, int i) => p[i];
 }

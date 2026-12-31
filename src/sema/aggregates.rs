@@ -293,36 +293,6 @@ impl Checker<'_> {
         );
     }
 
-    pub(super) fn is_local_address(&self, value: &Expr) -> bool {
-        if !matches!(value.ty, Type::Pointer(_)) {
-            return false;
-        }
-        match &value.kind {
-            E::Address(_) | E::Builtin(crate::hir::Builtin::StackBytes(_), _) => true,
-            // A pointer-returning helper can forward its pointer arguments.
-            // Without a separate lifetime contract, retain their origins.
-            E::Call(_, args) => args.iter().any(|arg| self.is_local_address(arg)),
-            E::Load(slot) => self.stack_pointers.contains(slot),
-            E::Borrow(target) => {
-                let mut base = target.as_ref();
-                while let E::Field(owner, _) | E::Index(owner, _) = &base.kind {
-                    base = owner;
-                }
-                match &base.kind {
-                    E::Load(_) => true,
-                    E::Deref(ptr) => self.is_local_address(ptr),
-                    _ => false,
-                }
-            }
-            E::Binary(_, a, b) => self.is_local_address(a) || self.is_local_address(b),
-            E::Widen(x) | E::Unary(_, x) | E::Sequence(_, x) => self.is_local_address(x),
-            E::Choice(_, a, b) => {
-                self.is_local_address(a) || b.as_deref().is_some_and(|v| self.is_local_address(v))
-            }
-            _ => false,
-        }
-    }
-
     pub(super) fn inline_array_info(&self, ty: &Type) -> Option<(Type, u32, bool)> {
         let Type::Struct(name) = ty else {
             return None;
@@ -1231,10 +1201,15 @@ impl Checker<'_> {
                     self.readonly[&slot]
                 )
             }
-            E::Load(_) if matches!(target.ty, Type::Pointer(_)) => bail!(
-                "{}: error CSXX2015: pointer locals cannot be reassigned",
-                expr.loc
-            ),
+            E::Load(_)
+                if matches!(target.ty, Type::Pointer(_))
+                    && (!indexers || self.unsafe_depth == 0) =>
+            {
+                bail!(
+                    "{}: error CSXX2015: pointer variables can only be assigned directly in unsafe code",
+                    expr.loc
+                )
+            }
             E::Static(id) => {
                 self.check_static_write(&expr.loc, *id)?;
                 Ok(target)

@@ -1,0 +1,75 @@
+using System;
+
+unsafe
+{
+    int* values = stackalloc int[8];
+    int* p = null;
+    Console.WriteLine(p == null);
+    p = values;
+    int* end = values + 8;
+    int i = 0;
+    while (p < end) *p++ = ++i * 11;
+    Console.WriteLine(p - values);
+    Console.WriteLine(values - p);
+    Console.WriteLine(*--p);
+    Console.WriteLine(*p--);
+    Console.WriteLine(*p);
+    Console.WriteLine(*(p -= 3U));
+    Console.WriteLine(*(p += 2L));
+    Console.WriteLine(*(++p));
+    Console.WriteLine(*(1 + values));
+    Console.WriteLine(*(2UL + values));
+    Console.WriteLine(*(p = values + 2));
+    Console.WriteLine(*((p++ - values) + p++));
+    Console.WriteLine(*p);
+    p = values;
+    p += (p++ - values) + 2;
+    Console.WriteLine(*p);
+    int a = 101;
+    int b = 303;
+    int* q = &a;
+    q = &b;
+    *q = 707;
+    Console.WriteLine(a);
+    Console.WriteLine(b);
+    Console.WriteLine(q != (byte*)values);
+    void* address = values;
+    Console.WriteLine(address == values);
+    q = null;
+    Console.WriteLine(null == q);
+    Pair* start = stackalloc Pair[3];
+    Pair* cursor = start;
+    cursor->tag = 1;
+    (++cursor)->value = 123L;
+    Console.WriteLine(cursor - start);
+    Console.WriteLine((byte*)cursor - (byte*)start);
+    Console.WriteLine(start[1].value);
+    Console.WriteLine(Next(values, 7) - values);
+
+    int* result = stackalloc int[4];
+    int* r = result;
+    int* t = values;
+    result[1] = 3;
+    *r++ = *t++;
+    *r++ += *t++;
+    *r++ = *++t;
+    *r++ = *--t;
+    int j = 3;
+    Console.WriteLine(2 * ++j);
+    Console.WriteLine(3 * j++);
+    for (int k = 0; k < 4; k++) Console.WriteLine(result[k]);
+    Console.WriteLine(r - result);
+    Console.WriteLine(t - values);
+}
+
+static unsafe int* Next(int* p, int count)
+{
+    for (int j = 0; j < count; j++) ++p;
+    return p;
+}
+
+struct Pair
+{
+    public byte tag;
+    public long value;
+}

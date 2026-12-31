@@ -319,8 +319,8 @@ impl Checker<'_> {
             return binary_with(loc, op, addr, constant(ULong, 0), self.overflow);
         }
         if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
-            && lhs.ty == rhs.ty
-            && let Type::Pointer(_) = &lhs.ty
+            && matches!(lhs.ty, Type::Pointer(_))
+            && matches!(rhs.ty, Type::Pointer(_))
         {
             ensure!(
                 self.unsafe_depth > 0,

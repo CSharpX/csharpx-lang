@@ -53,12 +53,11 @@ tree-sitter 语法里可能先生成 `((&p).grid)[i++]`。只移动第一层 `&`
    普通可写非托管静态缓冲区衰减，排除只读字段和线程本地字段。`&*ptr` 直接返回 `ptr`，
    字段和数组用 `Borrow` 进入 LLVM 已有的地址生成路径。不要先 load 整个聚合再
    写入临时栈槽，否则写回消失，偏移量也会失真。
-4. `Checker.stack_pointers` 记录初始化自局部地址的指针槽。现有语言禁止重赋值
-   指针局部，因此用集合就能覆盖直接别名、投影和指针加法。返回这些指针时给出
-   CSXX2015。这里尚未证明跨方法返回值、整数中转或未知 FFI 如何使用地址。
-   如需放开指针重赋值，先把来源放进 `src/sema/flow.rs` 的每个基本块，
-   合流取可能来源并集，调用摘要保存返回值可能别名的形参集合。对原生调用
-   分开标记只读、可写、不逃逸，不能给所有 DllImport 自动加 `nocapture`。
+4. `src/sema/pointers.rs::PointerFlow` 对局部、赋值和返回建立依赖。
+   `p = &x`、`p += step`、`*p++`、`q - p` 的最小复现和检查顺序见
+   [编译器清单](gpu-compiler-next.zh-CN.md#pointer-updates)。局部地址逃逸仍给出
+   CSXX2015。对原生调用还要分开标记只读、可写、不逃逸，不能给所有 DllImport
+   自动加 `nocapture`。
 5. `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix field_address`
    会用 Roslyn 的 `-unsafe` 运行 Debug 和 Release。除字段偏移外还要比较
    `i++` 的次数、经由多层成员的写回及显式括号。`cargo test --test unmanaged`
@@ -1488,7 +1487,7 @@ cargo test --test frontend_cache -- specialization_probes
    同一方法所有指针与 span 分配共同受 32 KiB 和 64 个分配点限制。
 3. `src/llvm/spans.rs::stack_bytes` 生成入口块 `alloca [N x T]` 和使用点清零。指针结果返回地址，
    span 结果构造四字段描述符。`src/proof/engine.rs` 只为实际 span 建模，不把裸指针当作有长度的视图。
-4. `src/sema/aggregates.rs::is_local_address` 识别栈地址、别名、指针运算和可能转发指针的函数。
+4. `src/sema/pointers.rs::collect_origins` 识别栈地址、别名、指针运算和可能转发指针的函数。
    对 `return Next(p);` 作保守拒绝。不能据此推断 `nint` 强制转换、外部函数或异步 DMA 的完整生命周期。
    `src/sema/spans/prefix.rs::outline` 必须检查只使用裸指针的异步程序。
    旧的 `layouts` 是否包含 span 的短路会让栈分配进入协程，触发后端断言。

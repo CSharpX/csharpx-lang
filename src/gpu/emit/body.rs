@@ -17,6 +17,7 @@ struct Body<'a> {
     effects: usize,
     uses_reduced: bool,
     infer_pointers: bool,
+    declared: Vec<bool>,
 }
 
 pub(super) fn emit(
@@ -40,14 +41,15 @@ pub(super) fn emit(
         effects: 0,
         uses_reduced: false,
         infer_pointers: backend == Backend::AscendA2 && module.private_order.is_some(),
+        declared: (0..f.locals.len()).map(|i| i < f.param_count).collect(),
     };
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
     }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
-        // Pointer locals have exactly one initializer and cannot be
-        // rebound. Defer AIV declarations until its origin is known.
+        // Defer AIV pointer declarations to the initializer. Updates
+        // retain that slot's declared address space.
         if body.infer_pointers && matches!(t, Type::Pointer(_)) {
             continue;
         }
@@ -165,15 +167,16 @@ impl Body<'_> {
         }
         Ok(match &e.kind {
             E::Load(i) => format!("decltype(v{i})"),
+            E::Assign { target, .. } => self.pointer_type(target)?,
+            E::Null => ty(&e.ty, self.backend)?,
             E::Builtin(B::StackBytes(_), _) => format!("{}*", ty(inner, self.backend)?),
             E::Sequence(_, value) => self.pointer_type(value)?,
-            E::Binary(op, a, b) if matches!(op.as_str(), "ptr+" | "ptr-") => {
-                self.pointer_type(if matches!(a.ty, Type::Pointer(_)) {
+            E::Binary(op, a, b) if matches!(op.as_str(), "ptr+" | "ptr-" | "revptr+") => self
+                .pointer_type(if matches!(a.ty, Type::Pointer(_)) {
                     a
                 } else {
                     b
-                })?
-            }
+                })?,
             E::Choice(_, a, Some(b)) => format!(
                 "decltype(true ? static_cast<{}>(nullptr) : static_cast<{}>(nullptr))",
                 self.pointer_type(a)?,
@@ -225,6 +228,12 @@ impl Body<'_> {
                 format!("{:?}f", *x as f32)
             }
             E::Load(i) => format!("v{i}"),
+            E::Null if matches!(e.ty, Type::Pointer(_)) => "nullptr".into(),
+            E::Builtin(B::PtrCast, args)
+                if e.ty == Type::ULong && matches!(args[0].ty, Type::Pointer(_)) =>
+            {
+                format!("reinterpret_cast<uint64_t>({})", self.expr(&args[0])?)
+            }
             E::Builtin(B::DefaultValue, args) if args.is_empty() => {
                 if matches!(e.ty, Type::Pointer(_)) {
                     format!("static_cast<{t}>(nullptr)")
@@ -365,9 +374,11 @@ impl Body<'_> {
         if self.infer_pointers
             && let E::Load(i) = target.kind
             && matches!(target.ty, Type::Pointer(_))
+            && !self.declared[i]
         {
             let pointer = self.pointer_type(value)?;
             writeln!(self.declarations, "    {pointer} v{i};")?;
+            self.declared[i] = true;
         }
         if let E::Deref(pointer) = &target.kind
             && (op.is_some() || self.effects != before)
@@ -542,8 +553,9 @@ impl Body<'_> {
 fn binary(op: &str, a: &str, b: &str, result: &Type, backend: Backend) -> Result<String> {
     let t = ty(result, backend)?;
     let op = match op {
-        "ptr+" => "+",
+        "ptr+" | "revptr+" => "+",
         "ptr-" => "-",
+        "ptrdiff" => return Ok(format!("static_cast<int64_t>(({a}) - ({b}))")),
         "+" | "-" | "*" if matches!(result, Type::Int | Type::Long) => {
             return Ok(format!(
                 "static_cast<{t}>(static_cast<u{t}>({a}) {op} static_cast<u{t}>({b}))"

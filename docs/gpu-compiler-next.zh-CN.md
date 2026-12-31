@@ -132,6 +132,60 @@ Unknown 与已知取已知，两个已知但不同的空间为 Conflict。
    仅在入口处恢复全局地址。新增正反例参照 `tests/gpu/aiv_scratch.cpp`。
    主机给出的 offset、stride 和真实分配容量仍需调用方检查。
 
+<a id="pointer-updates"></a>
+
+### 指针局部赋值、游标及元素步幅
+
+已在实验分支实现。复现源于 [PortablePools.csxx](../runtime/gpu/PortablePools.csxx)
+的 `AllocateHeld`。旧版在 `checked_storage` 见到 `Load(pointer)` 就报 CSXX2015，
+只能把地址暂存在 `nint`，每次访问重新转换。下面是原生分配与设备循环的两个最小输入。
+
+```csharp
+unsafe {
+    int* p = null;
+    try {
+        p = (int*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)32);
+        int* cursor = p;
+        int* end = p + 8;
+        while (cursor < end) *cursor++ = 11;
+        System.Console.WriteLine(end - p);
+    }
+    finally { if (p != null) System.Runtime.InteropServices.NativeMemory.Free(p); }
+}
+```
+
+1. `src/parser/pointers.rs` 仅在出现语法错误时对 `*p++ = value` 或 `*--p` 的
+   更新符做等长遮蔽，第二次解析必须在原字节位置拿到同一个标识符和解引用。
+   对原解析成功的 `*p++`，将语法树的 `Increment(Deref(p))` 调为
+   `Deref(Increment(p))`。显式 `(*p)++` 中的分组必须保留。单独写 `*p++;` 仍应
+   拒绝，因为整个表达式是解引用。参照 [C# 24.6](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/unsafe-code)。
+2. `src/sema/pointers.rs` 在每个声明、普通赋值和返回收集 `Store`。
+   约定调用者深度为 0，每进一个作用域加 1。`direct` 是 `&local`、`Borrow`
+   或 `StackBytes` 得到的来源深度，`inputs` 是可能转发地址的槽。为每个槽构建
+   `uses[slot]` 反向索引，工作队列只在来源深度增加时传播。来源深度超过目标
+   存活范围时给出 CSXX2015。这样循环回边的 `p=q; q=&x;` 也能影响前面的 `return p`。
+   这一实现保守合并整个方法，不会因后来的 `p=null` 丢掉较短的生命周期。
+3. `src/llvm.rs::binary` 把 `offset + p` 保持为 `revptr+` 到两个操作数求值之后，
+   再生成 `getelementptr`。`ptrdiff` 先用有符号 64 位字节差再按 `stride(T)`
+   做 `sdiv`，不能按字段大小求和。`src/gpu/emit/body.rs::assign` 在右侧有副作用时
+   暂存旧值，后缀更新返回旧值。AIV 按局部槽只声明一次，参数槽从一开始就视作已声明。
+4. 下一步可把 `PointerFlow` 的槽状态接到 `src/sema/flow.rs` 的分支与循环出口。
+   每次确定覆盖时替换来源，合流取并集，回边直到不动点。由此可接受
+   `int* p=&x; p=external; return p;`，仍须拒绝只在一个分支覆盖后返回。
+   增加函数摘要 `returned_aliases` 和 `retained_arguments`，分别表示返回值和
+   外部资源可能保存的参数。必要测试包括指针转整数后写入数组、原生调用异步保留
+   指针、异常路径 finally 中的重赋值。当前仅追踪可识别的局部整数中转，不能证明
+   任意地址运算、间接内存写入及外部代码的安全性。
+
+```sh
+cargo test --locked --test pointers
+cargo test --locked --test gpu -- private_arrays pools_select
+python3 tools/verify_compat.py --compiler target/debug/csxx --prefix pointer_cursor
+```
+
+`pointer_cursor` 和 Roslyn 对照 32 行输出。`GpuScratch` 在同一 helper 内分别使用
+全局与局部指针，验证 1027 个元素、两侧保护值和 AIV 地址空间。
+
 ## P0.4 重点参考 tile-rs 的解码过程
 
 [tile-rs 公开设计和算子表](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)

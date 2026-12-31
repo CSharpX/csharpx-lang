@@ -1981,6 +1981,24 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if op == "revptr+" {
+            let Type::Pointer(elem) = &b.ty else {
+                unreachable!()
+            };
+            return self.value(format_args!(
+                "getelementptr {}, ptr {right}, i64 {left}",
+                ty(elem)
+            ));
+        }
+        if op == "ptrdiff" {
+            let Type::Pointer(elem) = lhs else {
+                unreachable!()
+            };
+            let a = self.value(format_args!("ptrtoint ptr {left} to i64"));
+            let b = self.value(format_args!("ptrtoint ptr {right} to i64"));
+            let bytes = self.value(format_args!("sub i64 {a}, {b}"));
+            return self.value(format_args!("sdiv i64 {bytes}, {}", stride(elem)));
+        }
         if matches!(op, "ptr+" | "ptr-") {
             let Type::Pointer(elem) = lhs else {
                 unreachable!("pointer arithmetic expects a pointer")

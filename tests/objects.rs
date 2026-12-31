@@ -1094,3 +1094,11 @@ fn ref_extension_declarations_mutability_and_exact_receivers() {
         )]);
     }
 }
+
+#[test]
+fn pointer_updates_preserve_evaluation_order_and_element_strides() {
+    run_both(
+        include_str!("compatibility/match/pointer_cursor.csxx"),
+        "True\n8\n-8\n88\n88\n77\n44\n66\n77\n22\n33\n33\n66\n55\n33\n101\n707\nTrue\nTrue\nTrue\n1\n16\n123\n7\n8\n12\n11\n25\n44\n33\n4\n2\n",
+    );
+}

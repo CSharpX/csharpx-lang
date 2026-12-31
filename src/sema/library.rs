@@ -694,6 +694,26 @@ impl Checker<'_> {
         if name == "#recordHash" {
             return self.intrinsic(loc, "Hash", args).map(Some);
         }
+        if name == "#referenceEquals" {
+            ensure!(
+                args.len() == 2,
+                "{loc}: error CSXX2003: ReferenceEquals requires two arguments"
+            );
+            let mut values = Vec::with_capacity(2);
+            for arg in args {
+                let value = self.expr(arg)?;
+                ensure!(
+                    value.ty.reference() || value.ty == Type::Null,
+                    "{loc}: error CSXX2003: ReferenceEquals expects references. Boxing '{}' is unavailable",
+                    value.ty
+                );
+                values.push(value);
+            }
+            return Ok(Some(Expr {
+                ty: Bool,
+                kind: E::Builtin(B::ReferenceEquals, values),
+            }));
+        }
         if name == "#identity"
             && let [target] = args
         {

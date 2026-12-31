@@ -1,5 +1,6 @@
 {
   "match": {
+    "operator_pairs": { "stdout": "1\n0\nFalse\n9\nFalse\nTrue\nTrue\nFalse\n5\n23\nTrue\nTrue\n-1\n0\n" },
     "half_text": { "stdout": "1.5\n1.500\n1.5|1.5|  1.5\nmax=65500\nTrue\nTrue\nFalse\n2112848896\n2515471040323\n" },
     "systems_async_cancel": { "stdout": "returned\ncanceled\nclosed\nTrue\nfault\n" },
     "systems_immutable": { "stdout": "1\n6\n" },
@@ -202,6 +203,8 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "operator_pairs_return": { "roslyn": "CS0216", "csxx": "CSXX1003" },
+    "operator_pairs_order": { "roslyn": "CS0216", "csxx": "CSXX1003" },
     "systems_immutable_write": { "roslyn": "CS0200", "csxx": "CSXX2010" },
     "systems_fault_type": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "pattern_subsumed": { "roslyn": "CS8510", "csxx": "CSXX1003" },

@@ -813,7 +813,7 @@ fn resolve_file(
                 let owner = owner.as_deref().unwrap_or(&class.name);
                 ensure!(
                     !class.static_class || ast::struct_owner(&class.name).is_some(),
-                    "{}: error CSXX1003: static classes cannot declare arithmetic operators",
+                    "{}: error CSXX1003: static classes cannot declare operators",
                     method.loc
                 );
                 ensure!(
@@ -1832,6 +1832,27 @@ impl Resolver<'_> {
                 }
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
+                if !generic
+                    && matches!(
+                        name.as_str(),
+                        "Object.ReferenceEquals" | "System.Object.ReferenceEquals"
+                    )
+                    && let Some((owner, _)) = ast::call_parts(name)
+                    && (owner == "System.Object"
+                        || self.namespace == "System"
+                        || self.namespace.starts_with("System.")
+                        || self
+                            .imports
+                            .iter()
+                            .any(|i| !i.is_static && i.path == "System"))
+                    && !self
+                        .values
+                        .iter()
+                        .any(|s| s.names.contains(owner.split('.').next().unwrap()))
+                    && self.lookup(loc, owner)?.is_none()
+                {
+                    *name = "#referenceEquals".into();
+                }
                 if name == "System.Linq.Enumerable.Pair"
                     && self.imports.iter().any(|i| i.path == "System.Linq")
                 {
@@ -2477,6 +2498,36 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
     for file in units.iter_mut() {
         for class in &mut file.classes {
             merge_partial_methods(&mut class.methods)?;
+            validate_operator_pairs(&class.methods)?;
+        }
+    }
+    Ok(())
+}
+
+// Overloaded comparisons must have an exact partner, including return
+// type. The two declarations can live in different partial class files.
+fn validate_operator_pairs(methods: &[ast::Method]) -> Result<()> {
+    for method in methods.iter().filter(|m| m.name.starts_with("#op_")) {
+        for (left, right) in [("==", "!="), ("<", ">"), ("<=", ">=")] {
+            let (token, partner) = if Some(method.name.as_str()) == ast::user_operator(left, 2) {
+                (left, right)
+            } else if Some(method.name.as_str()) == ast::user_operator(right, 2) {
+                (right, left)
+            } else {
+                continue;
+            };
+            let pair = ast::user_operator(partner, 2).unwrap();
+            ensure!(
+                methods.iter().any(|other| other.name == pair
+                    && other.ret == method.ret
+                    && other
+                        .params
+                        .iter()
+                        .map(|p| &p.1)
+                        .eq(method.params.iter().map(|p| &p.1))),
+                "{}: error CSXX1003: operator '{token}' requires a matching operator '{partner}' with identical parameter and return types",
+                method.loc
+            );
         }
     }
     Ok(())

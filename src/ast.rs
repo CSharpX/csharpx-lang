@@ -253,7 +253,7 @@ pub enum RecordStruct {
 
 // These names cannot be spelled by a source identifier. Sharing names with
 // ordinary methods named op_Addition would accidentally make them operators.
-pub fn arithmetic_operator(token: &str, arity: usize) -> Option<&'static str> {
+pub fn user_operator(token: &str, arity: usize) -> Option<&'static str> {
     Some(match (token, arity) {
         ("+", 1) => "#op_UnaryPlus",
         ("-", 1) => "#op_UnaryNegation",
@@ -262,6 +262,17 @@ pub fn arithmetic_operator(token: &str, arity: usize) -> Option<&'static str> {
         ("*", 2) => "#op_Multiply",
         ("/", 2) => "#op_Division",
         ("%", 2) => "#op_Modulus",
+        ("!", 1) => "#op_LogicalNot",
+        ("~", 1) => "#op_OnesComplement",
+        ("&", 2) => "#op_BitwiseAnd",
+        ("|", 2) => "#op_BitwiseOr",
+        ("^", 2) => "#op_ExclusiveOr",
+        ("==", 2) => "#op_Equality",
+        ("!=", 2) => "#op_Inequality",
+        ("<", 2) => "#op_LessThan",
+        (">", 2) => "#op_GreaterThan",
+        ("<=", 2) => "#op_LessThanOrEqual",
+        (">=", 2) => "#op_GreaterThanOrEqual",
         _ => return None,
     })
 }

@@ -187,16 +187,24 @@ public class Tensor {
 }
 ```
 
-- 实验分支在 `src/parser/declarations.rs` 解析 `operator_declaration`。`src/ast.rs::arithmetic_operator`
-  把一元 + / - 与二元加、减、乘、除、取余 映射到不可用普通标识符伪造的内部名，例如
+- 实验分支在 `src/parser/declarations.rs` 解析 `operator_declaration`。`src/ast.rs::user_operator`
+  把一元加减、逻辑非、按位取反，二元算术、比较、按位与或异或映射到不可用普通标识符伪造的内部名，例如
   `#op_Addition`。`namespaces.rs` 在类型名解析后验证至少一个操作数是声明类型。
   要求 public static、返回非 void、实参数量正确且无可选参数或 ref/out。
-- `src/sema/overloads.rs::arithmetic_candidate` 从两侧已经定型的 HIR 操作数查表、按方法 ID
+- `src/sema/overloads.rs::operator_candidate` 从两侧已经定型的 HIR 操作数查表、按方法 ID
   去重，复用 `accepts_value` 和 `prefers` 做隐式转换与优先级比较。仅在确定胜者后用
-  `arithmetic_call` 构造普通 `hir::ExprKind::Call`，避免二次绑定含副作用的 AST。
+  `operator_call` 构造普通 `hir::ExprKind::Call`，避免二次绑定含副作用的 AST。
   两个同等可行声明会同时报告位置。标量与 SIMD 原有路径保留。复合赋值复用
-  `hoist_lvalue` 捕获目标。`tests/arithmetic_operators.rs` 验收类、record struct、歧义和求值顺序。
-  仍需主编译器处理受检重载、用户隐式转换、比较运算符配对与提升到可空类型的规则。
+  `hoist_lvalue` 捕获目标。`tests/user_operators.rs` 验收类、record struct、歧义和求值顺序。
+  仍需主编译器处理受检重载、用户隐式转换、`true/false` 与提升到可空类型的规则。
+- `src/namespaces.rs::validate_operator_pairs` 在合并 partial 以后逐签名检查 `==/!=`、
+  `</>`、`<=/>=`，要求相同的返回类型和相同顺序的形参，不能强制返回 bool。
+  用户定义的 `Tensor == Tensor` 可返回布尔张量，条件分支仍要求布尔标量。
+  `x == null` 可能调用用户方法。`x is null` 走 `Pattern` 的空值检查，保持独立。
+  `object.ReferenceEquals(a,b)` 对两个引用各求值一次，降低为 `Builtin::ReferenceEquals`，
+  LLVM 用 `icmp eq ptr`。`Object` 被同名用户类型或变量遮蔽时保留普通解析。值类型装箱尚未支持。
+  `python3 tools/verify_compat.py --prefix operator_pairs` 对照 Roslyn 检查求值次序、
+  非 bool 返回值、跨 partial 配对、身份与值比较、返回类型及操作数顺序错误。
 - `src/parser/declarations.rs::computed_property` 复用属性访问器，实现类实例索引器。
   `bracketed_parameter_list` 经 `method_parameters` 解析成内部方法 `#index_get` 和
   `#index_set`。getter 允许末尾 `params`。setter 接收已打包的数组和最后一个 `value`。

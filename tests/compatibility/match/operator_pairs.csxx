@@ -1,0 +1,35 @@
+using System;
+var a = new Mask(2);
+var b = new Mask(2);
+Console.WriteLine(a == b);
+Console.WriteLine(a != b);
+Console.WriteLine(a is null);
+Console.WriteLine(a == null);
+Console.WriteLine(object.ReferenceEquals(a, b));
+Console.WriteLine(Object.ReferenceEquals(a, a));
+Console.WriteLine(System.Object.ReferenceEquals(null, null));
+Console.WriteLine(object.ReferenceEquals(new string[] {"x"}, new string[] {"x"}));
+Console.WriteLine(Mask.Read(2) < Mask.Read(3));
+Console.WriteLine(Mask.Trace);
+Console.WriteLine(4 >= a);
+Console.WriteLine(1 <= a);
+Console.WriteLine((~(a & b) | new Mask(2)).Value);
+Console.WriteLine((!a).Value);
+partial class Mask {
+    public int Value;
+    public static int Trace;
+    public Mask(int value) { Value = value; }
+    public static Mask Read(int x) { Trace = Trace * 10 + x; return new Mask(x); }
+    public static int operator ==(Mask x, Mask y) => y is null ? 9 : (x.Value == y.Value ? 1 : 0);
+    public static int operator <(Mask x, Mask y) => x.Value < y.Value ? 5 : 6;
+    public static bool operator >=(long x, Mask y) => x >= y.Value;
+    public static Mask operator &(Mask x, Mask y) => new Mask(x.Value & y.Value);
+    public static Mask operator |(Mask x, Mask y) => new Mask(x.Value | y.Value);
+    public static Mask operator !(Mask x) => new Mask(x.Value == 0 ? 1 : 0);
+    public static Mask operator ~(Mask x) => new Mask(~x.Value);
+}
+partial class Mask {
+    public static int operator !=(Mask x, Mask y) => 1 - (x == y);
+    public static int operator >(Mask x, Mask y) => x.Value > y.Value ? 5 : 6;
+    public static bool operator <=(long x, Mask y) => x <= y.Value;
+}

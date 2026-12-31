@@ -2996,7 +2996,7 @@ impl Reader<'_> {
             (false, [ty, keyword, id, tail @ ..]) if operator && keyword.kind() == "operator" => {
                 ensure!(
                     attributes.is_empty() && flags.is_static && flags.access == Access::Public,
-                    "{}: error CSXX1003: arithmetic operators must be public static without attributes",
+                    "{}: error CSXX1003: operators must be public static without attributes",
                     self.loc(node)
                 );
                 (self.ty_or_ptr(*ty, true)?, id, tail)
@@ -3031,11 +3031,11 @@ impl Reader<'_> {
                     && params
                         .iter()
                         .all(|(_, ty, _)| !matches!(ty, Type::ByRef(..))),
-                "{}: error CSXX1003: arithmetic operators require a return value and ordinary required value parameters",
+                "{}: error CSXX1003: operators require a return value and ordinary required value parameters",
                 self.loc(*id)
             );
             let token = self.text(*id);
-            let Some(name) = arithmetic_operator(token, params.len()) else {
+            let Some(name) = user_operator(token, params.len()) else {
                 bail!(
                     "{}: error CSXX1003: unsupported operator '{token}' with arity {}",
                     self.loc(*id),

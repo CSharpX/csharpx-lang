@@ -455,6 +455,7 @@ pub enum Builtin {
     HttpReceive,
     Trim,
     CompareOrdinal,
+    ReferenceEquals,
     DelegateTarget,
     Contains,
     StringIndexOf,

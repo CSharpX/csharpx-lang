@@ -81,8 +81,8 @@ impl Checker<'_> {
                     previous = Some(self.hoist_value(loc, old.clone(), &mut steps));
                 }
                 let binary = op.trim_end_matches('=');
-                if let Some(candidate) = self.arithmetic_candidate(loc, binary, &[&old, &arg])? {
-                    let computed = self.arithmetic_call(loc, candidate, vec![old, arg])?;
+                if let Some(candidate) = self.operator_candidate(loc, binary, &[&old, &arg])? {
+                    let computed = self.operator_call(loc, candidate, vec![old, arg])?;
                     self.convert(loc, computed, target.ty.clone())?
                 } else {
                     update(loc, old, binary, arg, false, self.overflow)?

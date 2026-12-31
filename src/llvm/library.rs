@@ -2846,6 +2846,7 @@ impl Emitter {
                     values[0], values[1]
                 ))
             }
+            ReferenceEquals => self.value(format_args!("icmp eq ptr {}, {}", values[0], values[1])),
             DelegateTarget => self.value(format_args!("ptrtoint ptr {} to i64", values[0])),
             CompareOrdinal => self.value(format_args!(
                 "call i32 @csxx_compare_ordinal(ptr {}, ptr {})",

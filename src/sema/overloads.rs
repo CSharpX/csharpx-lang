@@ -304,13 +304,13 @@ impl<'a> Checker<'a> {
 
     // Operands already have HIR. Preserve those nodes so selection cannot
     // bind side effects twice, or expand an expression tree for every overload.
-    pub(super) fn arithmetic_candidate(
+    pub(super) fn operator_candidate(
         &self,
         loc: &Loc,
         op: &str,
         values: &[&Expr],
     ) -> Result<Option<Candidate<'a>>> {
-        let Some(name) = ast::arithmetic_operator(op, values.len()) else {
+        let Some(name) = ast::user_operator(op, values.len()) else {
             return Ok(None);
         };
         let mut candidates: Vec<Candidate<'a>> = Vec::new();
@@ -370,7 +370,7 @@ impl<'a> Checker<'a> {
         Ok(Some(best))
     }
 
-    pub(super) fn arithmetic_call(
+    pub(super) fn operator_call(
         &self,
         loc: &Loc,
         (id, method): Candidate,

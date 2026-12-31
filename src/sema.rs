@@ -2015,6 +2015,12 @@ impl<'a> Checker<'a> {
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
                 }
                 let receiver = self.expr(base)?;
+                ensure!(
+                    name != ast::INDEX_GET || self.has_indexer(&receiver.ty),
+                    "{loc}: error CSXX2010: '{}' does not support {} indices",
+                    receiver.ty,
+                    args.len()
+                );
                 self.check_receiver(loc, &receiver, name, args, node.qualifier.as_ref())?;
                 let call = self.invoke(
                     loc,

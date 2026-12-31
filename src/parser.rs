@@ -1948,7 +1948,6 @@ mod tests {
             "int[] x = [..arr];",
             "a[ref i]++;",
             "a[1,] = 0;",
-            "a[i,j,k] = 0;",
             "foreach (ref int v in a) v++;",
             "struct S { protected int X; }",
             "struct S { public required int X; }",
@@ -1964,6 +1963,8 @@ mod tests {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
+        // The binder distinguishes user indexers from arrays and matrices.
+        read("a[i,j,k] = 0;").unwrap();
         read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();
     }
 

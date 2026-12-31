@@ -124,3 +124,26 @@ fn reject_invalid_indexer_usage() {
         );
     }
 }
+
+#[test]
+fn array_rank_diagnostics_happen_after_resolving_the_receiver() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("Rank.csxx");
+    for source in [
+        "var a = new int[2]; a[0,1,2] = 0;",
+        "var a = new int[2,3]; var n = a[0,1,2];",
+        "var a = new int[2,3]; a[0,1,2]++;",
+    ] {
+        fs::write(&src, source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("check")
+            .arg(&src)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("CSXX2010") && err.contains("3 indices"),
+            "{source}: {err}"
+        );
+    }
+}

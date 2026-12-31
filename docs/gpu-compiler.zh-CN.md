@@ -1533,3 +1533,17 @@ int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
 `src/sema/objects.rs` 的 `DeconstructValue` 继续使用 LLVM 的 `extractvalue`。
 不能把元组相等降成原始内存比较，浮点 NaN、重载和不同元素类型的比较规则都会改变。
 校验使用 `CSXX_GC_STRESS=1`、Debug 和 Release，两个 Roslyn 程序共 37 行输出。
+
+## P0 昇腾 A2/A3 的标量数学调用
+
+`src/gpu/check.rs::check_calls` 按已经绑定的函数编号将 `aiv_math` 从叶子传到入口。
+`src/gpu/emit.rs::device` 仅在普通设备代码需要时引入 `runtime/gpu/aiv_math.hpp`。
+纯 tile 计划仍直接发射向量计算。`serial_grid` 在遍历逻辑坐标之前创建一个 `TPipe` 和
+一个 `TBuf<VECCALC>`。前 32 字节作输入，后 32 字节作输出。`GpuLane` 传递缓冲区地址。
+`src/gpu/emit/body.rs` 把这些调用标成有副作用，保证嵌套调用的求值顺序。缓冲区被
+串行复用，若将来把多个逻辑线程同时映射到同一个 AIV，必须先分区，不能让线程共享临时值。
+
+`log1pf` 对 `1+x` 舍入损失做修正，`expm1f` 在小区间避免直接相减。舍入函数用 IEEE-754
+位模式区分邻近偶数、远离零、正负零。`cargo test --test gpu -- aiv_math` 抽取发射后的
+AIV 函数，用标准数学库为 Exp、Ln、Sqrt 建模，对比 20,225 对输入和 19 个结果。
+该测试覆盖代码生成、域边界及外层公式，未验证 CANN 算子的真实精度、流水时序和子正规数处理。

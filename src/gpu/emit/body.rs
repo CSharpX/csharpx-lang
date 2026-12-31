@@ -410,6 +410,11 @@ impl Body<'_> {
                     .context("invalid precision intrinsic")?;
                 format!("csxx_{code}")
             }
+            Some(s) if serial && super::aiv_math(s) => {
+                self.effects += 1;
+                values.push("lane".into());
+                format!("csxx_aiv_{}", &s[4..])
+            }
             Some(s) if serial => bail!(
                 "{} is unavailable on serial Atlas A2/A3",
                 s.trim_start_matches("gpu_")

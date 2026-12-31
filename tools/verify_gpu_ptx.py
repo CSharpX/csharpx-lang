@@ -96,6 +96,7 @@ def main():
         inputs = [(name, ROOT / "examples" / name) for name in EXAMPLES]
         inputs.append(("Math", math_probe(directory)))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
+        inputs.append(("AivMath", ROOT / "tests/gpu/AivMath.csxx"))
         count = sum(verify(args.compiler.resolve(), args.clang, args.cuda_path.resolve(), args.arch,
                            args.sdk_version, directory, name, source) for name, source in inputs)
         print(f"{count} PTX entries verified for {args.arch}. No hardware execution.")

@@ -112,7 +112,31 @@ const AXES: &str = "gx, gy, gz, bx, by, bz";
 
 // One AIV owns all writes. Multiple scalar workers updating distinct words of
 // the same GM cache line would lose updates. A lane return exits only gpu_NAME.
-fn serial_grid(out: &mut String, f: &Function) -> Result<()> {
+pub(super) fn aiv_math(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "gpu_fabsf"
+            | "gpu_copysignf"
+            | "gpu_fminf"
+            | "gpu_fmaxf"
+            | "gpu_fdimf"
+            | "gpu_nextafterf"
+            | "gpu_roundf"
+            | "gpu_rintf"
+            | "gpu_nearbyintf"
+            | "gpu_expf"
+            | "gpu_logf"
+            | "gpu_sqrtf"
+            | "gpu_rsqrtf"
+            | "gpu_log1pf"
+            | "gpu_expm1f"
+            | "gpu_log2f"
+            | "gpu_log10f"
+            | "gpu_hypotf"
+    )
+}
+
+fn serial_grid(out: &mut String, f: &Function, math: bool) -> Result<()> {
     let mut args = params(f, Backend::AscendA2)?;
     args.push(DIMS.into());
     writeln!(
@@ -122,6 +146,9 @@ fn serial_grid(out: &mut String, f: &Function) -> Result<()> {
         args.join(", ")
     )?;
     out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
+    if math {
+        out.push_str("    AscendC::TPipe pipe;\n    AscendC::TBuf<AscendC::TPosition::VECCALC> math;\n    pipe.InitBuffer(math, 64);\n    lane.math = &math;\n");
+    }
     for (group, prefix) in [("blockIdx", "g"), ("threadIdx", "b")] {
         for axis in ["z", "y", "x"] {
             let i = format!("lane.{group}.{axis}");
@@ -220,11 +247,26 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             out.push_str(include_str!("../../runtime/gpu/cpu.hpp"));
         }
         Backend::Nvidia => out.push_str("#include <cuda_runtime.h>\n"),
-        Backend::Ascend => out.push_str("#include \"acl/acl.h\"\n#include \"simt_api/asc_simt.h\"\n"),
-        Backend::AscendA2 => out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\nstruct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim; };\n"),
-    }
-    if backend == Backend::AscendA2 && !module.tiles.is_empty() {
-        out.push_str("#include \"kernel_operator.h\"\n");
+        Backend::Ascend => {
+            out.push_str("#include \"acl/acl.h\"\n#include \"simt_api/asc_simt.h\"\n")
+        }
+        Backend::AscendA2 => {
+            let math = module.program.functions.iter().enumerate().any(|(i, f)| {
+                f.external.is_none() && !module.tiles.contains_key(&i) && module.sync[i].aiv_math
+            });
+            out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\n");
+            if math || !module.tiles.is_empty() {
+                out.push_str("#include \"kernel_operator.h\"\n");
+            }
+            out.push_str("struct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim;");
+            if math {
+                out.push_str(" AscendC::TBuf<AscendC::TPosition::VECCALC>* math = nullptr;");
+            }
+            out.push_str(" };\n");
+            if math {
+                out.push_str(include_str!("../../runtime/gpu/aiv_math.hpp"));
+            }
+        }
     }
     let funcs = module
         .program
@@ -287,7 +329,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         out.push_str("}\n");
         if entry {
             if backend == Backend::AscendA2 {
-                serial_grid(&mut out, f)?;
+                serial_grid(&mut out, f, module.sync[id].aiv_math)?;
             }
             launcher(&mut out, f, backend, module.barriers.contains(&id))?;
         }

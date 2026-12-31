@@ -1,0 +1,35 @@
+static unsafe class Kernels
+{
+    static float Nested(float x) => log1pf(expm1f(x < -0.5f ? -0.5f : x));
+    static float Eval(float x, float y, int id)
+    {
+        if (id == 0) return fabsf(x);
+        if (id == 1) return copysignf(x, y);
+        if (id == 2) return fminf(x, y);
+        if (id == 3) return fmaxf(x, y);
+        if (id == 4) return fdimf(x, y);
+        if (id == 5) return nextafterf(x, y);
+        if (id == 6) return roundf(x);
+        if (id == 7) return rintf(x);
+        if (id == 8) return nearbyintf(x);
+        if (id == 9) return expf(x);
+        if (id == 10) return logf(x);
+        if (id == 11) return sqrtf(x);
+        if (id == 12) return rsqrtf(x);
+        if (id == 13) return log1pf(x);
+        if (id == 14) return expm1f(x);
+        if (id == 15) return log2f(x);
+        if (id == 16) return log10f(x);
+        if (id == 17) return hypotf(x, y);
+        return Nested(x);
+    }
+
+    public static void Math(float* x, float* y, float* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        for (int op = 0; op < 19; op++) dst[19 * i + op] = Eval(x[i], y[i], op);
+    }
+
+    public static void Copy(float* input, float* output) { output[0] = input[0]; }
+}

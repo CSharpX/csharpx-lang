@@ -82,6 +82,38 @@ fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
     assert!(a2.contains("asc_dcci_entire_out()"));
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn aiv_math_propagates_workspace_through_nested_helpers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/AivMath.csxx");
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a3"] {
+        success(&mut gpu("check", source, backend));
+    }
+    let code = success(&mut gpu("emit", source, "ascend-a2"));
+    assert_eq!(code.matches("pipe.InitBuffer(math, 64)").count(), 1);
+    let start = code.find("struct GpuDim").unwrap();
+    let end = code.find("extern \"C\" int gpu_launch_Math").unwrap();
+    let mut device = code[start..end].to_owned();
+    let rest = code[end..].find("\n}\n").unwrap() + end + 3;
+    let copy = code.find("extern \"C\" int gpu_launch_Copy").unwrap();
+    device.push_str(&code[rest..copy]);
+    device.push_str(&code[code[copy..].find("\n}\n").unwrap() + copy + 3..]);
+    fs::write(root.join("aiv_body.hpp"), device).unwrap();
+    let model = root.join("aiv_math");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    success(
+        Command::new(clang)
+            .args(["-std=c++17", "-Werror", "-O2", "-I"])
+            .arg(root)
+            .arg("tests/gpu/aiv_math.cpp")
+            .arg("-o")
+            .arg(&model),
+    );
+    success(&mut Command::new(model));
+}
+
 #[test]
 fn invalid_kernels_fail_before_emission() {
     let dir = tempfile::tempdir().unwrap();

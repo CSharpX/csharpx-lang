@@ -856,9 +856,15 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   Thread creation failure returns 701 and a mismatched barrier can return 719.
   This executor cannot certify race freedom or hardware performance.
 - On A2/A3 a single vector core iterates logical coordinates for independent
-  kernels. Use small examples. This compatibility path rejects shared
-  storage, atomics, block barriers and the SIMT math functions. The
-  separate ACLNN matrix operation avoids scalar emulation for TorchSharp.
+  kernels. This path rejects shared storage, atomics and block barriers.
+  It accepts [18 scalar math functions](../runtime/gpu/aiv_math.hpp)
+  including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,
+  `log2f`, `log10f`, `hypotf`, `fabsf`, `copysignf`, `nextafterf`,
+  `fminf`, `fmaxf`, `fdimf`, `roundf`, `nearbyintf` and `rintf`.
+  The latter two round to nearest with ties to even. Kernels reaching these
+  functions reuse a 64-byte UB area per serial grid. This path prioritizes
+  compatibility. Use tile operations for dense workloads. Other SIMT math
+  functions still require a supported target.
 
 ## Verification
 

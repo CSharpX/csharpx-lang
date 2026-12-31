@@ -258,6 +258,13 @@ FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和
 用 `tests/using_static.rs` 和 `examples/GpuPitch` 验收。静态字段保存托管引用仍受
 CSXX2027 限制。字符串常量在编译期展开，不需要给全局字段分配跨线程的 GC 根。
 
+实际用例中，`CPU.ToString()` 被解析为点分调用，`CPU` 没有经过一般的 `Name` 分支。
+实验分支将导入值的所有者选择提取到 `Resolver::static_value_owner`。
+在 `Resolver::expr` 的 `Call` 和 `GenericCall` 分支，先查局部值、类型形参和显式限定类型，
+再用首段查导入的字段或属性。命中时将完整的原接收者路径接到所有者上，继续复用
+`Invoke/GenericInvoke`。测试 `Current.Child.Read<int>(19)` 的 Current 访问器只运行一次，
+同名参数遮蔽导入，同层两个不同所有者继续报 CSXX2016。移植时保留原调用点 Loc。
+
 ## P1.4 设备内存空间和跨目标优化
 
 依据 [tile-rs 设计文档](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)

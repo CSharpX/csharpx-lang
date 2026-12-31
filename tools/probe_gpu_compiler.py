@@ -40,6 +40,11 @@ CASES = {
         "static class Cuda { public const int cudaSuccess = 0; }"
     ),
     "thread_static": "static class X { [System.ThreadStatic] static int state; }",
+    "imported_receiver": (
+        "using static API; System.Console.WriteLine(CPU.Read()); "
+        "static class API { public static Device CPU => new Device(); } "
+        "class Device { public int Read() => 1; }"
+    ),
     "gpu_address": "public static void Increment(int* p,int i) { atomicAdd(&p[i],1); }",
     "gpu_bool": "public static void Select(int* p,bool b) { p[0] = b ? 1 : 0; }",
     "gpu_double": "public static void Scale(double* x, double a) { x[0] *= a; }",

@@ -843,7 +843,7 @@ impl Resolver<'_> {
         None
     }
 
-    fn static_value(&self, loc: &Loc, name: &str) -> Result<Option<E>> {
+    fn static_value_owner(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
         let Some(mut owners) = self.static_owners(name, &self.static_members.values) else {
             return Ok(None);
         };
@@ -852,13 +852,20 @@ impl Resolver<'_> {
             "{loc}: error CSXX2016: ambiguous imported member '{name}' from {}",
             owners.join(", ")
         );
+        Ok(owners.pop())
+    }
+
+    fn static_value(&self, loc: &Loc, name: &str) -> Result<Option<E>> {
+        let Some(declaring) = self.static_value_owner(loc, name)? else {
+            return Ok(None);
+        };
         // Keep the normal qualified field access. The same assignment,
         // accessibility and constant-folding rules apply to both spellings.
         let owner = Expr {
             loc: loc.clone(),
             label: None,
             qualifier: None,
-            kind: E::TypeName(Type::Struct(owners.pop().unwrap())),
+            kind: E::TypeName(Type::Struct(declaring)),
         };
         Ok(Some(E::Member(Box::new(owner), name.into())))
     }
@@ -1825,6 +1832,14 @@ impl Resolver<'_> {
                                 hit = Some((resolved, &owner[idx + 1..]));
                                 break;
                             }
+                        }
+                        // A dotted call may start with a property or field
+                        // brought into scope by using static. Keep the entire
+                        // value path and invoke on it exactly once.
+                        if hit.is_none()
+                            && let Some(resolved) = self.static_value_owner(loc, first)?
+                        {
+                            hit = Some((resolved, owner));
                         }
                         hit
                     } {

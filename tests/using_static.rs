@@ -276,6 +276,56 @@ Console.WriteLine(b.First);
 }
 
 #[test]
+fn imported_value_receivers_keep_one_evaluation_and_generic_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Receiver.csxx");
+    fs::write(
+        &src,
+        r#"
+using System;
+using static Api;
+Console.WriteLine(Current.Child.Read<int>(19));
+Console.WriteLine(Current.Value());
+Console.WriteLine(Calls);
+Console.WriteLine(Shadow.Get(new Node()));
+public class Node {
+    public Node Child => this;
+    public int Value() => 7;
+    public T Read<T>(T x) => x;
+}
+public static class Api {
+    public static int Calls;
+    public static Node Current { get { Calls++; return new Node(); } }
+}
+public static class Shadow {
+    public static int Get(Node Current) => Current.Value() + Api.Calls;
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(&src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"19\n7\n2\n9\n");
+    fs::write(
+        &src,
+        r#"
+using static A;
+using static B;
+System.Console.WriteLine(Text.ToString());
+public static class A { public const string Text = "a"; }
+public static class B { public const string Text = "b"; }
+"#,
+    )
+    .unwrap();
+    let out = command().arg("check").arg(&src).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("ambiguous imported member"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn imported_fields_use_normal_assignment_and_shadowing_rules() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("Fields.csxx");

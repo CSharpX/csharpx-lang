@@ -46,6 +46,9 @@ class Suite:
         def literal(v):
             if dtype == torch.bool:
                 return str(v).lower()
+            if isinstance(v, float) and not math.isfinite(v):
+                kind = "double" if dtype == torch.float64 else "float"
+                return kind + (".NaN" if math.isnan(v) else ".NegativeInfinity" if v < 0 else ".PositiveInfinity")
             if dtype == torch.float64:
                 return f"{v:.17e}"
             if dtype in PRIMITIVES:
@@ -1031,6 +1034,57 @@ def ranking(s):
     s.check("sort-empty-rank", "zeros(0,3,2).sort(0).Indices", torch.zeros(0, 3, 2).sort(0).indices)
 
 
+def order_statistics(s):
+    x = s.tensor("osX", [[4, 7, 3, 1, 8], [0, 2, 3, 5, -4], [6, -4, 1, 11, 14]])
+    q = s.tensor("osQ", [0., .0625, .25, .5, .625, .75, .8, 1., .0625])
+    sample = torch.quantile(x.t(), q, dim=0, keepdim=True)
+    s.line("var osV = quantile(osX.t(), osQ, dim: 0, keepdim: true);")
+    s.check("quantiles", "osV", sample)
+    m = x.median(-1)
+    s.line("var osMedian = osX.median(-1);")
+    s.check("median-axis", "osMedian.values", m.values)
+    s.check("median-axis-indices", "osMedian.indices", m.indices)
+    (sample.square().sum() + x.median() + m.values.sum()).backward()
+    s.line("(osV.square().sum() + median(osX) + osMedian.values.sum()).backward();")
+    s.check("quantile-gradient", "osX.grad", x.grad)
+    s.check("quantile-dq", "osQ.grad", q.grad)
+    z = s.tensor("osZ", [[1, 2, 1, 3, 3, 1], [8, 8, 7, 11, 7, 12]])
+    modes = z.mode()
+    s.line("var osModes = mode(osZ);")
+    s.check("modes", "osModes.values", modes.values)
+    s.check("mode-indices", "osModes.indices", modes.indices)
+    (z.median() + modes.values.sum()).backward()
+    s.line("(osZ.median() + osModes.values.sum()).backward();")
+    s.check("mode-gradient", "osZ.grad", z.grad)
+    nan = float("nan")
+    y = s.tensor("osY", [[nan, 2, nan, 7, 4], [nan] * 5, [-3, -1, nan, -1, 4]])
+    p = s.tensor("osP", [.2, .5, .9])
+    nq = torch.nanquantile(y, p, dim=-1)
+    s.line("var osNQ = osY.nanquantile(osP);")
+    s.check("nanquantiles", "osNQ", nq)
+    s.check("nanquantile-axis", "osY.quantile(osP)", y.quantile(p, dim=-1))
+    s.check("nanmedian", "nanmedian(osY)", y.nanmedian())
+    s.check("median-nans", "osY.median()", y.median())
+    s.check("nanmedian-row", "nanmedian(osY, 1, true).values", y.nanmedian(1, keepdim=True).values)
+    (nq.sum() + y.nanmedian() + y.median()).backward()
+    s.line("(osNQ.sum() + osY.nanmedian() + osY.median()).backward();")
+    s.check("nan-gradient", "osY.grad", y.grad)
+    s.check("nan-dq", "osP.grad", p.grad)
+    f = s.tensor("osD", [[2.01, 2., 2.005, -4.5], [1., 2., 5., 7.]], dtype=torch.float64)
+    r = s.tensor("osR", .77, dtype=torch.float64)
+    v = torch.quantile(f, r, dim=-1)
+    s.line("var osDV = quantile(osD, osR);")
+    s.check("quantile-f64", "osDV", v)
+    s.line("osDV.sum().backward();")
+    v.sum().backward()
+    s.check("quantile-f64-dx", "osD.grad", f.grad)
+    s.check("quantile-f64-dq", "osR.grad", r.grad)
+    i = s.tensor("osI", [[2**54, 2**54+1, 2**54+1, 2**54+4]], False, torch.int64)
+    s.check("mode-int64", "osI.mode().values", i.mode().values)
+    s.check("median-int64", "osI.median()", i.median())
+    s.check("median-empty", "zeros(0).median()", torch.empty(0).median())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1061,6 +1115,7 @@ GROUPS = (
     cumulative_scans,
     silu_projections,
     ranking,
+    order_statistics,
 )
 
 

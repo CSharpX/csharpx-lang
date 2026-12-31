@@ -67,6 +67,63 @@ internal static partial class TorchDevice
         finally { if (own) scope.Dispose(); }
     }
 
+    internal static void Statistic(Tensor sorted, Tensor order, Tensor values, Tensor indices,
+                                   int rows, int width, int kind)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(sorted, 0);
+            nint col = DisposeScope.Input(order, 1);
+            nint y = DisposeScope.Output((ulong)values.nbytes, out long ownerY);
+            nint ids = DisposeScope.Output((ulong)indices.nbytes, out long ownerI);
+            int offset = 0;
+            while (offset < rows)
+            {
+                int n = Math.Min(65535 * 128, rows - offset);
+                Cuda.Check(Kernels.RowStatistic((n + 127) / 128, 128, x, col, y, ids, rows,
+                                                 width, kind, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            indices.AttachDevice(ids, ownerI);
+            values.AttachDevice(y, ownerY);
+            if (own)
+            {
+                indices.DetachFromDisposeScope();
+                values.DetachFromDisposeScope();
+            }
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static void Quantiles(Tensor sorted, Tensor q, Tensor grad, Tensor output, bool ignore, int op)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int rows = (int)sorted.size(0);
+            int width = (int)sorted.size(1);
+            nint x = DisposeScope.Input(sorted, 0);
+            nint p = DisposeScope.Input(q, 1);
+            nint g = grad is null ? IntPtr.Zero : DisposeScope.Input(grad, 2);
+            nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
+            if (op == 1) Cuda.Check(Cuda.cudaMemsetAsync(y, 0, (ulong)output.nbytes, DisposeScope.BeginDispatch()));
+            int offset = 0;
+            while (offset < rows)
+            {
+                int n = Math.Min(65535 * 128, rows - offset);
+                Cuda.Check(Kernels.RowQuantile((n + 127) / 128, 128, x, p, g, y, rows, width,
+                                                (int)q.numel(), ignore, op, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            output.AttachDevice(y, owner);
+            if (own) output.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
     internal static Tensor RankGradient(Tensor grad, Tensor indices, Tensor delta, int width, int take)
     {
         bool own = !DisposeScope.Active;

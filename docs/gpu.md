@@ -131,6 +131,15 @@ detaching it first.
   selected values and Int64 indices. Only the selected positions receive
   the gradient. Int64 and Float64 comparisons preserve precision on the host.
   See [ranking and backward tests](../tests/gpu/TorchRanking.csxx).
+- [Median and mode](../libraries/TorchSharp/OrderStatistics.csxx) use the
+  stable rank order. A global median splits its derivative across ties.
+  `median(dim)`, `nanmedian(dim)` and `mode(dim)` return values and indices.
+  [Linear quantiles](../libraries/TorchSharp/Quantile.csxx) accept a scalar
+  or 1D `q` of the same Float32 or Float64 dtype. The vector of quantiles
+  becomes the leading dimension. Validation reads `q` on the host. The FP32
+  device path keeps the sorted matrix resident, accumulates repeated samples
+  and computes gradients for both inputs. `nanquantile` excludes NaNs unless
+  an entire row is NaN. The default axis follows TorchSharp (`-1`).
 - [Scans and logical reductions](../libraries/TorchSharp/Scans.csxx) include
   `prod`, `cumsum`, `cumprod`, `logcumsumexp`, `any`, `all` and `count_nonzero`.
   A single warp scans a row in chunks of 32 and carries the final lane to the

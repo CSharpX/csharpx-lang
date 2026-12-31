@@ -138,6 +138,8 @@ public static partial class torch
                 return g.where(mask, 0L);
             }
             Tensor matches = x.eq(result.reshape(rows, 1));
+            if (node.Kind == Op.Median)
+                matches = matches.logical_or(x.isnan().logical_and(result.reshape(rows, 1).isnan()));
             if (node.Kind == Op.Max || node.Kind == Op.Min) matches = matches.logical_or(x.isnan());
             // amax/amin divide by zero on a row containing NaN, matching
             // PyTorch. A global max/min instead splits between the NaNs.

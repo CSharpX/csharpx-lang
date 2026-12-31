@@ -408,6 +408,101 @@ static unsafe class Kernels
         if (index >= 0 && index < width) delta[i / take * width + index] = gradient[i];
     }
 
+    private static int OrderedCount(float* x, int start, int width)
+    {
+        int lo = 0;
+        int hi = width;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            float candidate = x[start + mid];
+            if (candidate != candidate) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    public static void RowStatistic(float* sorted, long* order, float* values, long* indices,
+                                    int rows, int width, int kind, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        int best = start;
+        if (kind == 2)
+        {
+            int longest = 1;
+            int run = 1;
+            float previous = sorted[start];
+            for (int j = 1; j < width; j++)
+            {
+                float v = sorted[start + j];
+                run = v == previous ? run + 1 : 1;
+                if (run > longest)
+                {
+                    best = start + j;
+                    longest = run;
+                }
+                previous = v;
+            }
+        }
+        else
+        {
+            int valid = OrderedCount(sorted, start, width);
+            if (kind == 0 && valid < width) best += valid;
+            else if (valid != 0) best += (valid - 1) / 2;
+        }
+        values[row] = sorted[best];
+        indices[row] = order[best];
+    }
+
+    // Operation 0 interpolates, 1 accumulates into sorted values and 2
+    // computes one q derivative per (q,row). Each lane owns a complete
+    // row, including repeated quantiles, so there are no scatter races.
+    public static void RowQuantile(float* sorted, float* q, float* grad, float* output, int rows,
+                                   int width, int samples, bool ignore, int operation, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        int valid = OrderedCount(sorted, start, width);
+        bool poison = !ignore && valid < width;
+        for (int i = 0; i < samples; i++)
+        {
+            int j = i * rows + row;
+            float p = q[i];
+            float rank = poison ? (float)(width - 1) : (valid > 1 ? p * (valid - 1) : 0.0f);
+            int lo = (int)rank;
+            int hi = rank == (float)lo ? lo : lo + 1;
+            float f = rank - lo;
+            if (operation == 1)
+            {
+                float g = grad[j];
+                if (lo == hi) output[start + lo] += g;
+                else
+                {
+                    float upper = g * f;
+                    output[start + lo] += g - upper;
+                    output[start + hi] += upper;
+                }
+            }
+            else
+            {
+                float a = sorted[start + lo];
+                float b = sorted[start + hi];
+                if (operation == 0)
+                    output[j] = f < 0.5f ? a + f * (b - a) : b - (1.0f - f) * (b - a);
+                else
+                {
+                    bool constant = poison || (valid == 0 && p > 0.0f);
+                    output[j] = constant ? 0.0f : grad[j] * (b - a) * (valid - 1);
+                }
+            }
+        }
+    }
+
     // RowTruth and RowScan launch one warp per row. The AIV fallback
     // uses the same host signature and a single lane per row.
     public static void RowTruth(byte* x, long* counts, byte* flags, int width, int mode, int offset)

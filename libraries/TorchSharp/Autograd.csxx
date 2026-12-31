@@ -222,6 +222,7 @@ public static partial class torch
             Op op = node.Kind;
             if (op == Op.Take || op == Op.Embedding)
                 return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
+            if (op == Op.Quantile) return QuantileGradient(g, x, y, node.Axis == 1, right);
             if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
             if (op == Op.Scatter) return ScatterGradient(node, g, x);
             if (op == Op.Ignored) return torch.zeros_like(x);
@@ -236,7 +237,7 @@ public static partial class torch
                 return g.ScanMatrix(op == Op.CumSum ? Op.ReverseSum : Op.CumSum);
             if (op == Op.Prod || op == Op.CumProd || op == Op.LogCumSumExp)
                 return ScanGradient(op, g, x, z);
-            if (op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
+            if (op == Op.Median || op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
                 op == Op.MaxDim || op == Op.MinDim)
                 return ExtremeGradient(node, g, x, z);
             if (op == Op.Maximum || op == Op.Minimum)

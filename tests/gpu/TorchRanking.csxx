@@ -58,4 +58,28 @@ bool rejected = false;
 try { saved.Values.sum().backward(); }
 catch (InvalidOperationException) { rejected = true; }
 if (!rejected) throw new Exception("Modified indices");
+var sample = tensor(new float[] { 4, 0, 6 }, device: target, requires_grad: true);
+var q = tensor(0.25f, device: target, requires_grad: true);
+var value = sample.quantile(q);
+var first = autograd.grad(new Tensor[] { value }, new Tensor[] { sample, q }, create_graph: true, retain_graph: true);
+var cross = autograd.grad(new Tensor[] { first[1] }, new Tensor[] { sample })[0];
+if (value.item<float>() != 2 || first[1].item<float>() != 8 || first[0][0].item<float>() != 0.5f ||
+    cross[0].item<float>() != 2 || cross[1].item<float>() != -2 || cross[2].item<float>() != 0)
+    throw new Exception("Mixed quantile derivative");
+var repeated = tensor(new float[] { 2, 1, 2, 1, 8, 1 }, device: target, requires_grad: true);
+var frequent = mode(repeated);
+var m = repeated.median();
+if (m.item<float>() != 1 || frequent.values.item<float>() != 1 || frequent.indices.item<long>() != 5)
+    throw new Exception("Median or mode");
+(m * 3.0f + frequent.values).backward();
+if (repeated.grad[1].item<float>() != 1 || repeated.grad[5].item<float>() != 2)
+    throw new Exception("Median shares ties but mode scatters to one element");
+var partial = tensor(new float[] { float.NaN, 1, 7, 5 }, device: target);
+if (!float.IsNaN(partial.median().item<float>()) || partial.nanmedian().item<float>() != 5 ||
+    nanquantile(partial, q).item<float>() != 3) throw new Exception("NaN reduction");
+if (quantile(sample, zeros(0, device: target)).numel() != 0) throw new Exception("Empty q");
+rejected = false;
+try { quantile(sample, tensor(float.NaN, device: target)); }
+catch (ArgumentOutOfRangeException) { rejected = true; }
+if (!rejected) throw new Exception("NaN quantile");
 Console.WriteLine("Tensor ranking passed");

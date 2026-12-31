@@ -1376,3 +1376,43 @@ Roslyn 5.9 在 B 的 `File` 给出 CS0103，CSharpX 在对应位置给出 CSXX20
 这也保证 `log == (Action<string>)System.Console.WriteLine` 的目标方法身份一致。
 验证 `cargo test --test namespaces --test functional`，覆盖 `Math.Abs`、
 `File.Exists`、委托相等性和普通函数调用。
+
+## P0.24 识别池化窗口与反向区间，省去中间列和重复归约
+
+[PoolPlan](../libraries/TorchSharp/PoolPlan.csxx) 在进入反向图前快照几何尺寸，
+[PoolWindows、PoolTranspose、PoolSelect](../libraries/TorchSharp/Kernels.csxx) 给出基础实现。
+[设备入口](../libraries/TorchSharp/DevicePooling.csxx) 按 256 个元素分块，
+一次最多 65535 个 block。与 [tile-rs 的池化分类](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+对应的是全局池化、LP 池化及池化后融合激活。当前全局平均仍按窗口求和，以下是建议的优化步骤。
+
+1. 在 `src/gpu/tile.rs` 表示 `WindowReduce`，带 `axis[]`、`kind`、`ceil_mode`、
+   `count_include_pad`、`divisor_override`、`return_indices`，不要用 padding 值推断有效性。
+   每轴输入 `I`、输出 `O`、步长 `S`、膨胀 `D`、左填充 `P`、核宽 `K`。
+   固定窗口的第 `o` 个起点为 `b=o*S-P`，合法 tap 满足 `0<=b+t*D<I` 且 `0<=t<K`。
+   若起点为负，沿 D 前进到第一个合法点。只把负值截断到 0 会破坏膨胀相位。
+   `ceil_mode` 删除 `o*S >= I+P` 的末窗。平均池化计入 pad 时每轴分母是
+   `min(K,I+2P-o*S)`，不计 ceil 额外延伸的尾部。`divisor_override` 覆盖整个乘积。
+2. 自适应正向区间是 `[floor(o*I/O), ceil((o+1)*I/O))`。
+   反向转置对像素 `i` 仅枚举 `[floor(i*O/I), ceil((i+1)*O/I))` 的候选输出。
+   用 64 位中间乘积。固定窗口候选区间起点为
+   `max(0,ceil((i+P-(K-1)*D)/S))`，终点为 `min(O,floor((i+P)/S)+1)`。
+   对 max 再检查保存的平面内索引。每个像素由一个线程写，避免重叠写和原子冲突。
+3. 当各轴的输出都是 1、有效 tap 完整覆盖整个平面，且没有额外分母时，
+   用行归约替代窗口循环。SIMT 在 warp 内合并 `(value,index,valid)`，
+   保证相等时选较小索引，NaN 优先且多个 NaN 选最后一个。A2/A3 用连续 DMA
+   加局部归约，尾块维护 valid。禁止用有限负大数作为全负无穷的初值。
+   只有下游未读取 indices 且反向不需要它时才删除索引写回。
+4. 对 `avg_pool → sigmoid` 若中间结果无其他消费者且不用于反向，直接接入归约 epilogue。
+   FP16/BF16 融合时要保留中间舍入点。对照
+   [PyTorch 2.14 AvgPoolKernel](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/AvgPoolKernel.cpp)
+   的 CPU 梯度，先把 `g/divisor` 舍入到存储类型，重叠贡献按顺序逐次更新。
+   直接累积到 FP32 最后舍入一次，会把回归中一个 BF16 值从 0.0419921875 改成 0.041748046875。
+5. 为 MaxUnpool 快路径保存 `(pool_plan_id, index_storage_id, version, shape, strides)`。
+   仅在证明没有重叠且请求的输出尺寸与原平面一致时，才允许每个 pooled 元素直接写入
+   一张预清零的图。`indices` 改写、重排或尺寸变化使证明失效，
+   退回有边界检查的 scatter。LP 的无穷范数用绝对值和极值，有限范数保留零点导数。
+
+验收用 `python3 tools/verify_torchsharp.py target/release/csxx --group pooling --group adaptive_pools --group unpool_and_lp`，
+再追加 `--backend cpu --device CUDA --scoped`。三组共 138 个张量、9507 个值。
+`cargo test --test gpu -- aiv_ranking` 在主机上执行抽取出的 AIV 代码，检查 18 组
+输入几何、精度和归约方式组合，每个目标位置恰写一次。它不测 NPU 吞吐，也不代表真机编译通过。

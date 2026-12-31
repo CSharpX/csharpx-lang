@@ -14,6 +14,145 @@ static unsafe class Kernels
         public int pad;
     }
 
+    // Spatial window coordinates are independent of batch and channel.
+    // Adaptive bins overlap when pixels is not a multiple of grid.
+    private static int PoolBegin(WindowAxis a, int o)
+    {
+        if (a.taps == 0) return (int)((long)o * a.pixels / a.grid);
+        int s = o * a.stride - a.pad;
+        if (s < 0) s += ((-s - 1) / a.dilation + 1) * a.dilation;
+        return s;
+    }
+
+    private static int PoolLimit(WindowAxis a, int o)
+    {
+        if (a.taps == 0) return (int)(((long)(o + 1) * a.pixels + a.grid - 1) / a.grid);
+        int end = o * a.stride - a.pad + (a.taps - 1) * a.dilation + 1;
+        return end < a.pixels ? end : a.pixels;
+    }
+
+    private static int PoolCount(WindowAxis a, int o, bool include)
+    {
+        if (a.taps == 0 || !include) return PoolLimit(a,o) - PoolBegin(a,o);
+        int n = a.pixels + 2 * a.pad - o * a.stride;
+        return n < a.taps ? n : a.taps;
+    }
+
+    private static int PoolFirstOutput(WindowAxis a, int i)
+    {
+        if (a.taps == 0) return (int)((long)i * a.grid / a.pixels);
+        int left = i + a.pad - (a.taps - 1) * a.dilation;
+        return left <= 0 ? 0 : (left - 1) / a.stride + 1;
+    }
+
+    private static int PoolOutputEnd(WindowAxis a, int i)
+    {
+        if (a.taps == 0) return (int)(((long)(i + 1) * a.grid + a.pixels - 1) / a.pixels);
+        int last = (i + a.pad) / a.stride + 1;
+        return last < a.grid ? last : a.grid;
+    }
+
+    public static void PoolWindows(float* input, float* output, long* indices, WindowAxis z, WindowAxis y, WindowAxis x,
+                                   int length, int n, int divisor, bool include, bool maximum, int offset, float empty)
+    {
+        BlockRead(input,length);
+        BlockWrite(output,n);
+        BlockWrite(indices,maximum ? n : 0);
+        int at = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (at >= n) return;
+        int i = at % x.grid;
+        int j = (at / x.grid) % y.grid;
+        int k = (at / (x.grid * y.grid)) % z.grid;
+        int origin = at / (x.grid * y.grid * z.grid) * (x.pixels * y.pixels * z.pixels);
+        int left = PoolBegin(x,i);
+        int top = PoolBegin(y,j);
+        int front = PoolBegin(z,k);
+        int right = PoolLimit(x,i);
+        int bottom = PoolLimit(y,j);
+        int back = PoolLimit(z,k);
+        int index = (front * y.pixels + top) * x.pixels + left;
+        float result = maximum ? empty : 0.0f;
+        for (int a = front; a < back; a += z.dilation)
+        for (int b = top; b < bottom; b += y.dilation)
+        for (int c = left; c < right; c += x.dilation)
+        {
+            int pos = (a * y.pixels + b) * x.pixels + c;
+            float value = input[origin + pos];
+            if (!maximum) result += value;
+            else if (value > result || value != value)
+            {
+                result = value;
+                index = pos;
+            }
+        }
+        if (maximum) indices[at] = index;
+        else
+        {
+            int d = divisor == 0 ? PoolCount(z,k,include) * PoolCount(y,j,include) * PoolCount(x,i,include) : divisor;
+            result /= (float)d;
+        }
+        output[at] = result;
+    }
+
+    // Match the scalar storage of the gradient update, even though the
+    // input and output bridges use FP32 for all three precisions.
+    private static float PoolRound(float v, int precision)
+    {
+        if (precision == 1) return (float)(Half)v;
+        if (precision == 2) return (float)(BFloat16)v;
+        return v;
+    }
+
+    // Each input pixel owns its gradient. Enumerate only windows whose
+    // bounds contain the pixel. Overlaps never require atomic additions.
+    public static void PoolTranspose(float* gradient, long* indices, float* output, WindowAxis z, WindowAxis y, WindowAxis x,
+                                     int length, int n, int divisor, bool include, bool maximum, int offset, int precision)
+    {
+        BlockRead(gradient,length);
+        BlockRead(indices,maximum ? length : 0);
+        BlockWrite(output,n);
+        int at = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (at >= n) return;
+        int pixels = x.pixels * y.pixels * z.pixels;
+        int local = at % pixels;
+        int i = local % x.pixels;
+        int j = (local / x.pixels) % y.pixels;
+        int k = local / (x.pixels * y.pixels);
+        int first = at / pixels * (z.grid * y.grid * x.grid);
+        int endX = PoolOutputEnd(x,i);
+        int endY = PoolOutputEnd(y,j);
+        int endZ = PoolOutputEnd(z,k);
+        float sum = 0.0f;
+        for (int a = PoolFirstOutput(z,k); a < endZ; a++)
+        for (int b = PoolFirstOutput(y,j); b < endY; b++)
+        for (int c = PoolFirstOutput(x,i); c < endX; c++)
+        {
+            int pos = first + (a * y.grid + b) * x.grid + c;
+            if (maximum)
+            {
+                if (indices[pos] == local) sum = PoolRound(sum + gradient[pos],precision);
+            }
+            else
+            {
+                int d = divisor == 0 ? PoolCount(z,a,include) * PoolCount(y,b,include) * PoolCount(x,c,include) : divisor;
+                float delta = PoolRound(gradient[pos] / (float)d,precision);
+                sum = PoolRound(sum + delta,precision);
+            }
+        }
+        output[at] = sum;
+    }
+
+    public static void PoolSelect(float* image, long* indices, float* result, int pixels, int patches, int length, int n, int offset)
+    {
+        BlockRead(image,length);
+        BlockRead(indices,n);
+        BlockWrite(result,n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= n) return;
+        long p = indices[i];
+        result[i] = p >= 0 && p < pixels ? image[(i / patches) * pixels + (int)p] : 0.0f;
+    }
+
     private static int WindowCoordinate(WindowAxis a, int tap, int patch)
     {
         return (patch % a.grid) * a.stride + (tap % a.taps) * a.dilation - a.pad;

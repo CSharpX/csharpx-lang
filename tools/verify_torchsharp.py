@@ -2259,6 +2259,153 @@ def classification(s):
     s.check("ceProbT","ceProbT.grad",t.grad)
 
 
+def pooling(s):
+    # Include fractional last windows, dilation, repeated maxima, NaNs,
+    # empty batches and adaptive upsampling with overlapping intervals.
+    configs = [
+        (1, (2,3,10), 3,2,1,1,True),
+        (1, (2,7), 2,1,1,2,False),
+        (2, (1,3,6,8), (3,2),(2,3),(1,1),(2,1),True),
+        (2, (2,5,4), (2,3),(1,2),(0,1),(1,1),False),
+        (3, (2,2,4,5,6), (2,2,3),(2,1,2),(1,0,1),(1,2,1),True),
+        (3, (1,3,4,5), (2,3,2),(2,2,1),(1,1,0),(1,1,1),True),
+        (2, (0,3,7,8), (3,3),(2,2),(1,1),(1,1),False),
+        (2, (1,1,3,6), (3,2),(1,2),(1,1),(1,2),False),
+        (1, (1,5), 3,1,1,1,False),
+        (2, (2,3,6,7), (2,2),(1,2),(1,0),(1,2),True),
+        (3, (2,4,4,6), (2,2,2),(2,2,1),(0,0,0),(1,1,1),False),
+    ]
+    def arg(x):
+        if isinstance(x, tuple):
+            return "new long[] { " + ", ".join(map(str,x)) + " }"
+        return str(x).lower()
+    for i,(rank,shape,kernel,stride,pad,dilation,ceil) in enumerate(configs):
+        for maximum in [False, True]:
+            z = f"pool{i}{int(maximum)}"
+            dtype = {3: torch.float64, 9: torch.float16, 10: torch.bfloat16}.get(i,torch.float32)
+            # CPU PyTorch has no reduced avg_pool3d kernel.
+            if i == 10 and not maximum:
+                dtype = torch.float32
+            if i == 7:
+                dtype = torch.bfloat16
+            data = torch.randint(-3,4,shape) * .25
+            if i == 8 and maximum:
+                data = torch.tensor([[float('nan'),float('nan'),1.,float('nan'),1.]])
+            x = s.tensor(z+"X",data,True,dtype)
+            t = x.transpose(-2,-1) if i in (3,7) else x
+            src = z+"X" + (".transpose(-2,-1)" if t is not x else "")
+            fn = ("max" if maximum else "avg") + f"_pool{rank}d"
+            opts = [kernel,stride,pad,dilation,ceil] if maximum else [kernel,stride,pad,ceil,i%2==0]
+            if not maximum and i in (3,4):
+                opts.append(5)
+            call = f"nn.functional.{fn}" + ("_with_indices" if maximum else "")
+            s.line(f"var {z}P = {call}({src}, {', '.join(map(arg,opts))});")
+            if maximum:
+                y,indices = getattr(F,fn)(t,*opts,return_indices=True)
+                s.check(z+"I",z+"P.indices",indices)
+                s.line(f"var {z}Y = {z}P.output;")
+            else:
+                y = getattr(F,fn)(t,*opts)
+                s.line(f"var {z}Y = {z}P;")
+            g = s.tensor(z+"G",torch.randint(-3,4,y.shape)*.25,False,dtype)
+            dx, = torch.autograd.grad(y,x,g)
+            s.line(f"{z}Y.backward({z}G);")
+            s.check(z+"Y",z+"Y",y)
+            s.check(z+"X",z+"X.grad",dx)
+            if not maximum and i in (2,4):
+                s.check(z+"explicit",f"nn.functional.{fn}_backward({z}G,{src},{', '.join(map(arg,opts))})",dx)
+
+
+def adaptive_pools(s):
+    for i,(shape,bins,dtype) in enumerate([
+            ((2,3,13),5,torch.float32), ((2,6),9,torch.float64),
+            ((2,3,5,7),(3,4),torch.float32), ((1,3,4),(7,5),torch.float32),
+            ((2,1,4,3,6),(2,4,3),torch.float32), ((3,3,5,4),(1,2,2),torch.float64),
+            ((1,1,5,7),(3,2),torch.float16), ((1,1,6,5),(4,3),torch.bfloat16),
+            ((0,3,2,5),(1,1),torch.float32),
+            ((1,1,7,9),(0,3),torch.float32)]):
+        rank = len(bins) if isinstance(bins, tuple) else 1
+        param = str(bins)
+        for maximum in [False,True]:
+            z = f"apool{i}{int(maximum)}"
+            x = s.tensor(z+"X",torch.randint(-4,5,shape)*.25,True,dtype)
+            layer = ("AdaptiveMax" if maximum else "AdaptiveAvg") + f"Pool{rank}d"
+            s.line(f"var {z}L = nn.{layer}({param});")
+            if maximum:
+                y,ids = getattr(F,f"adaptive_max_pool{rank}d")(x,bins,True)
+                s.line(f"var {z}P = {z}L.forward_with_indices({z}X);")
+                s.line(f"var {z}Y = {z}P.Item1;")
+                s.check(z+"I",z+"P.Item2",ids)
+                s.check(z+"M",f"{z}L.call({z}X)",y)
+            else:
+                y = getattr(F,f"adaptive_avg_pool{rank}d")(x,bins)
+                s.line(f"var {z}Y = {z}L.call({z}X);")
+            s.check(z+"Y",z+"Y",y)
+            if y.numel() == 0:
+                continue
+            g = s.tensor(z+"G",torch.randint(-3,4,y.shape)*.25,False,dtype)
+            dx, = torch.autograd.grad(y,x,g)
+            s.line(f"{z}Y.backward({z}G);")
+            s.check(z+"X",z+"X.grad",dx)
+            if rank == 3 and not maximum:
+                s.check(z+"explicit",f"nn.functional.adaptive_avg_pool3d_backward(zeros_like({z}X),{z}G,{z}X)",dx)
+
+    # Grad-grad for a nonuniform probe exercises the transpose of the
+    # max pool scatter. This must re-use the original winner coordinates.
+    for i,maximum in enumerate([False,True]):
+        z = f"poold{i}"
+        x = s.tensor(z+"X",torch.randn(1,2,5,6))
+        fn = "max_pool2d" if maximum else "avg_pool2d"
+        y = getattr(F,fn)(x,3,1,1)
+        g = s.tensor(z+"G",torch.randn_like(y))
+        v = s.tensor(z+"V",torch.randn_like(x),False)
+        first, = torch.autograd.grad(y,x,g,create_graph=True)
+        second, = torch.autograd.grad(first,g,v)
+        s.line(f"var {z}Y = nn.functional.{fn}({z}X,3,1,1);")
+        s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}Y }}, new Tensor[] {{ {z}X }}, "
+               f"new Tensor[] {{ {z}G }}, retain_graph:true, create_graph:true)[0];")
+        s.check(z+"DD",f"autograd.grad(new Tensor[] {{ {z}D }}, new Tensor[] {{ {z}G }}, "
+                f"new Tensor[] {{ {z}V }})[0]",second)
+
+
+def unpool_and_lp(s):
+    for rank,shape,kernel in [(1,(2,3,9),2), (2,(3,5,6),(2,3)), (3,(1,2,5,4,6),(2,2,3))]:
+        z = f"unpool{rank}"
+        x = s.tensor(z+"X",torch.randn(shape))
+        y,i = getattr(F,f"max_pool{rank}d")(x,kernel,return_indices=True)
+        out = getattr(F,f"max_unpool{rank}d")(y,i,kernel,output_size=shape[-rank:])
+        s.line(f"var {z}L = nn.MaxPool{rank}d({kernel});")
+        s.line(f"var {z}P = {z}L.forward_with_indices({z}X);")
+        s.line(f"var {z}U = nn.MaxUnpool{rank}d({kernel});")
+        source = f"{z}P.Values,{z}P.Indices"
+        size = "new long[] { " + ", ".join(map(str,shape[-rank:])) + " }"
+        s.line(f"var {z}Y = {z}U.call({source},{size});")
+        s.check(z+"Y",z+"Y",out)
+        default = getattr(F,f"max_unpool{rank}d")(y,i,kernel)
+        s.check(z+"Default",f"{z}U.call({source})",default)
+        g = s.tensor(z+"G",torch.randn_like(out),False)
+        out.backward(g)
+        s.line(f"{z}Y.backward({z}G);")
+        s.check(z+"DX",z+"X.grad",x.grad)
+    for i,(rank,kernel,p,steps) in enumerate([
+            (1,3,2.,2), (1,2,3.,1), (2,(2,3),2.,(2,2)),
+            (2,2,1.5,1), (1,3,float("inf"),1), (2,2,-float("inf"),1)]):
+        z = f"lp{i}"
+        shape = (2,3,9) if rank==1 else (2,2,6,7)
+        data = torch.rand(shape)+.2
+        if p == 2.:
+            data.flatten()[:9] = 0
+        x = s.tensor(z+"X",data)
+        y = getattr(F,f"lp_pool{rank}d")(x,p,kernel,steps,True)
+        exponent = ("double.PositiveInfinity" if p>0 else "double.NegativeInfinity") if math.isinf(p) else str(p)
+        s.line(f"var {z}L = nn.LPPool{rank}d({exponent},{kernel},{steps},true);")
+        s.line(f"var {z}Y = {z}L.call({z}X);")
+        s.check(z+"Y",z+"Y",y)
+        y.sum().backward()
+        s.line(f"{z}Y.sum().backward();")
+        s.check(z+"DX",z+"X.grad",x.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2316,6 +2463,9 @@ GROUPS = (
     diagonal_ops,
     paired_rotary,
     classification,
+    pooling,
+    adaptive_pools,
+    unpool_and_lp,
 )
 
 

@@ -397,6 +397,7 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 GPU_FILES = (
     "tests/gpu/TorchDistance.csxx",
     "tests/gpu/TorchConv.csxx",
+    "tests/gpu/TorchPool.csxx",
     "tests/gpu/TorchSampling.csxx",
     "tests/gpu/TorchSize.csxx",
     "tests/gpu/TorchPacked.csxx",

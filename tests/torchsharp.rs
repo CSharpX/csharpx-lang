@@ -934,3 +934,11 @@ fn indexed_cross_entropy_and_log_reductions() {
         "Sparse cross entropy, NLL and logsumexp passed\n"
     );
 }
+
+#[test]
+fn pooling_boundaries_gradient_indices_and_invalid_geometry() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPool.csxx"), true),
+        "Pooling edge cases passed\n"
+    );
+}

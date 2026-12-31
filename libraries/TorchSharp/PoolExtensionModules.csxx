@@ -1,0 +1,73 @@
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class LPPool1d : Module
+{
+    public double norm_type { get; set; }
+    public long kernel_size { get; set; }
+    public long? stride { get; set; }
+    public bool ceil_mode { get; set; }
+    internal LPPool1d() : base("LPPool1d") { }
+    public override Tensor forward(Tensor input)
+        => nn.functional.lp_pool1d(input,norm_type,kernel_size,stride,ceil_mode);
+}
+
+public sealed class LPPool2d : Module
+{
+    public double norm_type { get; set; }
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public bool ceil_mode { get; set; }
+    internal LPPool2d() : base("LPPool2d") { }
+    public override Tensor forward(Tensor input)
+        => nn.functional.lp_pool2d(input,norm_type,kernel_size,stride,ceil_mode);
+}
+
+public sealed class MaxUnpool1d : nn.Module<Tensor, Tensor, long[], Tensor>
+{
+    public long kernel_size { get; set; }
+    public long? stride { get; set; }
+    public long? padding { get; set; }
+    internal MaxUnpool1d() : base("MaxUnpool1d") { }
+
+    public override Tensor forward(Tensor tensor, Tensor indices, long[] output_size = null)
+        => nn.functional.max_unpool1d(tensor,indices,kernel_size,stride,padding,output_size);
+    public Tensor call(Tensor tensor, Tensor indices)
+    {
+        EnsureActive();
+        return forward(tensor,indices,null);
+    }
+}
+
+public sealed class MaxUnpool2d : nn.Module<Tensor, Tensor, long[], Tensor>
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    internal MaxUnpool2d() : base("MaxUnpool2d") { }
+
+    public override Tensor forward(Tensor tensor, Tensor indices, long[] output_size = null)
+        => nn.functional.max_unpool2d(tensor,indices,kernel_size,stride,padding,output_size);
+    public Tensor call(Tensor tensor, Tensor indices)
+    {
+        EnsureActive();
+        return forward(tensor,indices,null);
+    }
+}
+
+public sealed class MaxUnpool3d : nn.Module<Tensor, Tensor, long[], Tensor>
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    internal MaxUnpool3d() : base("MaxUnpool3d") { }
+
+    public override Tensor forward(Tensor tensor, Tensor indices, long[] output_size = null)
+        => nn.functional.max_unpool3d(tensor,indices,kernel_size,stride,padding,output_size);
+    public Tensor call(Tensor tensor, Tensor indices)
+    {
+        EnsureActive();
+        return forward(tensor,indices,null);
+    }
+}

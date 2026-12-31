@@ -628,6 +628,23 @@ weights in 24 steps. It checks both parameters and the mean square error.
   or `B * Cout * kernel_volume * input_volume` for transposed convolution.
   Half and BF16 windows preserve bits on extraction and sum overlaps in FP32.
   Float64 window operations run on the host.
+- [Pooling](../libraries/TorchSharp/Pooling.csxx) handles fixed and adaptive
+  average and max pooling in one to three dimensions. Both functional and
+  module forms accept an optional batch. Use `forward_with_indices` or the
+  `_with_indices` function to retain plane-local Int64 positions.
+  [TorchPool](../examples/TorchPool/Program.csxx) uses max pooling followed by
+  global adaptive averaging in two device dispatches. A saved max index is
+  reused for the transpose and higher derivatives. A2/A3 split independent
+  output blocks over AIV cores. Reduced precision uses FP32 bridge buffers
+  and rounds the gradient contributions and overlap updates to storage
+  precision. Float64 runs on the host. The standalone TorchSharp
+  `avg_pool2d_backward` defaults to stride 1. Autograd always uses the
+  actual forward stride. The 3D backward defaults to the kernel dimensions.
+  [MaxUnpool and LP pooling](../libraries/TorchSharp/PoolExtensions.csxx)
+  compose existing scatter and tensor operations. Pass `output_size` for
+  odd dimensions. Scatter currently validates the indices on the host and
+  picks the last source at a collision. Upstream permits nondeterministic
+  results for repeated unpool indices. Use distinct winners for portability.
 - [Rounding](../libraries/TorchSharp/Rounding.csxx) supports `round` with
   positive and negative decimals, `trunc`, `fix`, `floor`, `ceil`, `frac` and
   their in-place methods. [Torch rounding](https://docs.pytorch.org/docs/2.14/generated/torch.round.html)

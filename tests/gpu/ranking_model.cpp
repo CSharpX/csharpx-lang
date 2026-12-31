@@ -234,7 +234,74 @@ static void sampling(int width) {
     }
 }
 
+// Compare emitted reverse-gather kernels with a scatter reference.
+// Use non-square tiles crossing both UB pages and CUDA block boundaries.
+static void spatial_pool(bool adaptive, bool maximum, bool include, int precision) {
+    constexpr int H=23, W=35, planes=7, pixels=H*W, n=pixels*planes;
+    const int h=adaptive? 29 : (maximum? 11 : 12), w=adaptive? 11 : 18;
+    const int patches=h*w, m=planes*patches;
+    const int sy=adaptive? 0 : 2, sx=adaptive? 0 : 2;
+    const int dy=adaptive || !maximum? 1 : 2;
+    const int ky=adaptive? 0 : 3, kx=adaptive? 0 : 2;
+    const int py=adaptive? 0 : 1, px=adaptive? 0 : 1;
+    const int grid=(m+255)/256, reverse=(n+255)/256;
+    auto round=[&](float v) {
+        if (precision==1) return csxx_f16_f32(csxx_f32_f16(v));
+        if (precision==2) return csxx_bf16_f32(csxx_f32_bf16(v));
+        return v;
+    };
+    for (int i=0;i<n;i++) input[i]=float((73*i+61)%37-18)*.25f;
+    if (maximum) input[16]=input[17]=NAN;
+    std::vector<float> ref(n,0);
+    output[m]=delta[n]=ids[m]=-99;
+    distributed(5, maximum ? 2*m : m, partitioned_PoolWindows, input,output,ids,
+        1,1,1,1,1,0, H,h,ky,sy,dy,py, W,w,kx,sx,1,px,
+        n,m,0,include,maximum,0,-INFINITY, grid,1,1,256,1,1);
+    for (int i=0;i<m;i++) {
+        grad[i]=float(i%21-10)*.125f;
+        const int base=(i/patches)*pixels, y=i%patches/w, x=i%w;
+        const int startY=adaptive? y*H/h : y*sy-py, startX=adaptive? x*W/w : x*sx-px;
+        const int stopY=adaptive? ((y+1)*H+h-1)/h : startY+ky*dy;
+        const int stopX=adaptive? ((x+1)*W+w-1)/w : startX+kx;
+        int denom=0, index=-1;
+        float sum=0, best=-INFINITY;
+        std::vector<int> taps;
+        for (int v=startY;v<stopY;v+=dy) for (int u=startX;u<stopX;u++) {
+            if (v>=H+py || u>=W+px) continue;
+            if (v<0 || u<0 || v>=H || u>=W) { if (include) denom++; continue; }
+            int pos=v*W+u;
+            float value=input[base+pos];
+            taps.push_back(pos);
+            denom++;
+            sum+=value;
+            if (index<0 || value>best || std::isnan(value)) { best=value; index=pos; }
+        }
+        if (maximum) {
+            assert(index>=0 && ids[i]==index);
+            assert(output[i]==best || (std::isnan(output[i]) && std::isnan(best)));
+            ref[base+index]=round(ref[base+index]+grad[i]);
+        } else {
+            assert(output[i]==sum/denom);
+            for (int p:taps) ref[base+p]=round(ref[base+p]+round(grad[i]/denom));
+        }
+    }
+    distributed(7,n,partitioned_PoolTranspose,grad,ids,delta,
+        1,1,1,1,1,0, H,h,ky,sy,dy,py, W,w,kx,sx,1,px,
+        m,n,0,include,maximum,0,precision, reverse,1,1,256,1,1);
+    for (int i=0;i<n;i++) assert(delta[i]==ref[i]);
+    if (maximum) {
+        distributed(3,m,partitioned_PoolSelect,delta,ids,output,pixels,patches,n,m,0,grid,1,1,256,1,1);
+        for (int i=0;i<m;i++) assert(output[i]==ref[(i/patches)*pixels+ids[i]]);
+    }
+    assert(output[m]==-99 && ids[m]==-99 && delta[n]==-99);
+}
+
 int main() {
+    for (bool adaptive : {false,true}) for (int precision : {0,1,2}) {
+        spatial_pool(adaptive,true,false,precision);
+        spatial_pool(adaptive,false,true,precision);
+        spatial_pool(adaptive,false,false,precision);
+    }
     for (int width : {1,7,31,32,33,65,127,129,255,256,257,513,4097,32768,151936})
         sampling(width);
     strips();

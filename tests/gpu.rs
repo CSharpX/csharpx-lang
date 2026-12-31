@@ -1887,6 +1887,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchPool/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Pool, adaptive average and unpool passed for 210 pixels\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchSampling/Program.csxx"),
     )
     .unwrap();
@@ -2197,6 +2206,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Sparse cross entropy, NLL and logsumexp passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchPool.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Pooling edge cases passed\n"
     );
     fs::write(
         root.join("Program.csxx"),
@@ -3720,6 +3738,14 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         .unwrap();
     let end = writer + code[writer..].find("\n};\n").unwrap() + 4;
     header.push_str(&code[staging..end]);
+    let end_fp =
+        code.find("#undef CSXX_CPU_REDUCED\n").unwrap() + "#undef CSXX_CPU_REDUCED\n".len();
+    header.push_str(&code[end..end_fp]);
+    let pool = code.find("__aicore__ inline float gpu_PoolRound(").unwrap();
+    let last = code
+        .find("__aicore__ inline void gpu_PoolTranspose(")
+        .unwrap();
+    header.push_str(&code[pool..last]);
     let begin = code.find("__aicore__ inline bool gpu_Earlier(").unwrap();
     let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[begin..end]);
@@ -3730,6 +3756,9 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     let end = insert + code[insert..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[template..end]);
     for name in [
+        "PoolWindows",
+        "PoolTranspose",
+        "PoolSelect",
         "RowTop",
         "RankMerge",
         "RankPick",

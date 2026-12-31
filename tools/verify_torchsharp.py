@@ -2135,6 +2135,41 @@ def diagonal_ops(s):
     s.check("diag1","diag(traceInput.flatten(),1)",z.flatten().diag(1))
 
 
+def paired_rotary(s):
+    # The tile-rs layout rotates adjacent pairs. Odd content width ensures
+    # positions are relative to the suffix, even when it starts on an odd channel.
+    for i,(rows,width,kind) in enumerate(((1,128,torch.float32),(5,14,torch.float64),
+                                         (3,10,torch.float16),(4,6,torch.bfloat16))):
+        z = "paired"+str(i)
+        x = s.tensor(z+"X",torch.randn(2,rows,width+5)*.25,True,kind)
+        angles = torch.randn(rows+3,width//2)
+        c = s.tensor(z+"C",angles.cos())
+        sn = s.tensor(z+"S",angles.sin())
+        suffix = x[...,5:]
+        a,b = suffix[...,0::2],suffix[...,1::2]
+        dtype = torch.float64 if kind == torch.float64 else torch.float32
+        a,b = a.to(dtype),b.to(dtype)
+        pairs = torch.stack((a*c[3:]-b*sn[3:],a*sn[3:]+b*c[3:]),-1)
+        rotated = pairs.flatten(-2).to(kind)
+        args = f"{z}C,{z}S,offset:3,interleaved:true"
+        s.line(f"var {z}Input = {z}X.narrow(-1,5,{width});")
+        s.line(f"var {z}Y = nn.functional.rotary_embedding({z}Input,{args});")
+        s.check(z+"Y",z+"Y",rotated)
+        rotated.sum().backward()
+        s.line(z+"Y.sum().backward();")
+        for var,ref in (("X",x),("C",c),("S",sn)):
+            s.check(z+"d"+var,z+var+".grad",ref.grad)
+        s.line("using (no_grad()) {")
+        s.check(z+"Tile",f"nn.functional.rotary_embedding({z}Input,{args})",rotated)
+        s.check(z+"Packed",f"nn.functional.mla_prepare({z}X,{z}C,{z}S,false,3,interleaved:true)",
+                torch.cat((x[...,:5],rotated),-1))
+        if kind == torch.float32:
+            norm = F.rms_norm(x[...,:5],(5,),eps=1e-6)
+            s.check(z+"Norm",f"nn.functional.mla_prepare({z}X,{z}C,{z}S,true,3,interleaved:true)",
+                    torch.cat((norm,rotated),-1))
+        s.line("}")
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2190,6 +2225,7 @@ GROUPS = (
     initializers,
     dropout_masks,
     diagonal_ops,
+    paired_rotary,
 )
 
 

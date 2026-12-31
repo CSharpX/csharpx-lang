@@ -59,6 +59,7 @@ fn bad_pointer_types_and_escaping_addresses_are_rejected() {
         "static unsafe class P { public static int* Bad(int* q) { int x = 4; q = &x; return q; } }",
         "static unsafe class P { public static byte* Bad() { int x = 0; return (byte*)(&x); } }",
         "static unsafe class P { public static int* Bad() { int* p = null; int a = 4; return p = &a; } }",
+        "static unsafe class P { public static int* Bad(bool first) { int x = 4; return first ? null : &x; } }",
         "static unsafe class P { public static int* Bad(int n) { int* p = null; int* q = null; int a = 0; while (n-- > 0) { if (n == 0) return p; p = q; q = &a; } return null; } }",
         "unsafe { foreach (int x in new[] { 1 }) { int* p = &x; } }",
         "unsafe { int x = 1; return &x; }",

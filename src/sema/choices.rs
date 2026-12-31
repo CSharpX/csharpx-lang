@@ -300,6 +300,17 @@ impl Checker<'_> {
 
     // Unlike ??, a conditional can convert its selected array to a view.
     fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+        if self.unsafe_depth > 0 {
+            for (target, source) in [(a, b), (b, a)] {
+                if let Type::Pointer(inner) = target
+                    && (*source == Null
+                        || source == target
+                        || (**inner == Void && matches!(source, Type::Pointer(_))))
+                {
+                    return Ok(target.clone());
+                }
+            }
+        }
         if self.view_of(a, b) || a.memory_of(b) {
             return Ok(a.clone());
         }

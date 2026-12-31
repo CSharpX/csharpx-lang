@@ -116,21 +116,28 @@ public static void Read(float* data, View2D view, float* dst) {
    实际 offset 取 2。`tests/gpu/descriptor_model.cpp` 运行生成的两种昇腾函数体，
    验证截断、禁用、非单位步长和两侧保护值。AIV 的 GM 指针使用 Clang address_space(1)。
 
-**下一步开发指针空间。** 先在 `src/gpu/check.rs` 增加只在设备阶段使用的旁表，
-以 `(FunctionId,LocalSlot)` 记录 `Unknown / Global / Shared / Private / Conflict`，
-避免改动主机 `Type::Pointer` 的序列化格式。入口指针为 Global，`StackBytes` 为
-Private，`SharedFloat` 等为 Shared。指针加减继承左值空间，`Choice` 相同空间合并，
-Unknown 与已知取已知，两个已知但不同的空间为 Conflict。
+**A2/A3 的 GM 与 Private 推断已实现。** 入口在 `src/gpu/check.rs`，仅出现
+`stackalloc` 时按 `check_calls` 给出的叶函数优先顺序执行 `src/gpu/spaces.rs::infer`。
+`Module.spaces[function_id]` 持有每个参数、局部及返回值的地址空间，主机
+`Type::Pointer` 及其序列化格式保持不变。
 
-1. 由 `check_calls` 提供无递归调用图，传递实际的指针空间元组给 helper，按
-   `(callee, spaces[])` 记忆返回值空间。同一 helper 从 GM 和私有栈分别调用应分别特化，
-   避免把两个独立调用误判为同一变量冲突。循环依赖用单调工作队列迭代到不动点。
-2. 在发射前拒绝私有地址返回到外层栈、跨空间条件表达式、UB/shared 地址逃逸到 GM、
-   指针变整数再恢复导致来源未知。边界诊断带冲突两端的声明位置。跨辅助函数返回调用方
-   传入的 Private 指针可以保留调用方的生命周期，不能返回被调方自己的 stackalloc。
-3. 在上述证明稳定前仍禁止传含指针结构。下一阶段可把 GM 指针字段拆成独立 nint，
-   仅在入口处恢复全局地址。新增正反例参照 `tests/gpu/aiv_scratch.cpp`。
-   主机给出的 offset、stride 和真实分配容量仍需调用方检查。
+1. `hir::walk::roots` 暴露语句行号和返回边。入口指针为 Global，`StackBytes` 为
+   Private。普通局部和 helper 参数先是独立的 `Slot(i)`，空指针允许延后确定。
+   赋值、条件分支、指针相减和多个返回出口建立等式。`Solver::unify` 合并等价类，
+   合并时优先保留序号较小的形参。已确定的 Global 和 Private 相遇时给出来源行号。
+   循环中的反向依赖和正向依赖进入同一等价类，无须按调用路径反复遍历函数体。
+2. `Signature.equal` 只导出形参之间或形参与确定空间间的约束。若
+   `Pick(p,q,b) => b ? p : q`，其摘要约束 `space(p) == space(q)`，结果跟随第一个形参。
+   `Pick(local,local+1,true)` 和 `Pick(gm,gm+1,false)` 可同时出现。嵌套转调后
+   `Pick(local,gm,flag)` 仍须在 `gpu check` 阶段失败。空指针作为唯一实参采用 GM 类型。
+3. `src/gpu/emit/body.rs::address_type` 根据最终摘要发射 `T*`、`volatile __gm__ T*`
+   或 `decltype(vN)`，后者引用参数类型。临时变量复用摘要，避免在 `decltype` 中再次
+   拼接带 `i++` 的表达式。`tests/gpu/aiv_scratch.cpp` 用 Clang address_space(1)
+   核验生成结果。运行 `cargo test --test gpu -- aiv_address private_arrays`。
+4. 下一步给昇腾 950 的 `SharedFloat` 等增加 Shared，区分 UB 与 GM，并用可读、
+   可写和对齐能力验证每个 intrinsic 的实参。NVIDIA 的通用地址指针应按其目标规则
+   处理。在上述检查稳定前仍禁止传含指针结构。后续可把 GM 指针字段拆成独立
+   `nint`，仅在入口处恢复全局地址。offset、stride 和真实分配容量仍需调用方检查。
 
 <a id="pointer-updates"></a>
 

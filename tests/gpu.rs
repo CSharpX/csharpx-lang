@@ -53,6 +53,55 @@ fn private_arrays_preserve_aiv_address_spaces_through_helpers_and_temporaries() 
 }
 
 #[test]
+fn aiv_address_inference_separates_instantiations_and_rejects_mixed_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    let source = |body: &str| {
+        format!(
+            r#"static unsafe class Kernels {{
+    public static void Copy(int* data, int n) {{
+        int* p = stackalloc int[4];
+        int* g = data;
+        {body}
+    }}
+    static int* Pick(int* a, int* b, bool first) => first ? a : b;
+    static int* Indirect(int* a, int* b) => Pick(a, b, false);
+}}"#
+        )
+    };
+    for example in [
+        "g = p;",
+        "int* cursor = n == 1 ? g : p;",
+        "long distance = g - p;",
+        "int* cursor = Indirect(p,g);",
+        "int* cursor = g; int* next = cursor; while (n-- > 0) { cursor = next; next = p; }",
+    ] {
+        fs::write(&file, source(example)).unwrap();
+        let result = gpu("check", &file, "ascend-a2").output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success()
+                && error.contains("AIV address space conflict")
+                && error.contains("Private")
+                && error.contains("Global")
+                && error.contains("Kernels.csxx:5:"),
+            "{example}: {error}"
+        );
+    }
+    fs::write(
+        &file,
+        source("int* a = Indirect(p, p+1); int* b = Indirect(g, g+1); *b = *a;"),
+    )
+    .unwrap();
+    let code = success(&mut gpu("emit", &file, "ascend-a2"));
+    assert!(code.contains("int32_t* v4;"));
+    assert!(code.contains("volatile __gm__ int32_t* v5;"));
+    // NVIDIA permits generic address-space joins on the same device.
+    fs::write(&file, source("int* cursor = n == 1 ? g : p; *cursor = n;")).unwrap();
+    success(&mut gpu("check", &file, "nvidia"));
+}
+
+#[test]
 fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
     let sum = Path::new("examples/GpuReduction/Kernels.csxx");
     let cuda = success(&mut gpu("emit", sum, "nvidia"));

@@ -3,6 +3,7 @@ mod artifact;
 mod check;
 mod emit;
 mod records;
+mod spaces;
 mod specialize;
 mod tile;
 mod uniform;

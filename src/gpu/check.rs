@@ -18,6 +18,7 @@ pub(super) struct Module {
     pub sync: Vec<Sync>,
     /// Leaf-first order when private storage can reach a pointer helper.
     pub private_order: Option<Vec<usize>>,
+    pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
 }
 
@@ -433,6 +434,10 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let summary = check_calls(&mut program, &entries)?;
+    let spaces = match (&summary.private_order, simt) {
+        (Some(order), false) => super::spaces::infer(&mut program, &entries, order)?,
+        _ => Vec::new(),
+    };
     let tiles = super::tile::collect(&mut program, &entries)?;
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
@@ -464,6 +469,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         barriers: summary.barriers,
         sync: summary.sync,
         private_order: summary.private_order,
+        spaces,
         tiles,
     })
 }

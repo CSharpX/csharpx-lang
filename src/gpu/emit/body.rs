@@ -1,5 +1,6 @@
 //! Lower the freestanding scalar and pointer subset. Reject other HIR before
 //! invoking a toolchain, including in check mode and in unused helpers.
+use super::super::spaces::{Signature, Space};
 use super::{Backend, Module, ty};
 use crate::hir::{Builtin as B, Expr, ExprKind as E, Stmt as S, Type};
 use anyhow::{Context, Result, bail, ensure};
@@ -16,8 +17,7 @@ struct Body<'a> {
     temps: usize,
     effects: usize,
     uses_reduced: bool,
-    infer_pointers: bool,
-    declared: Vec<bool>,
+    signature: Option<&'a Signature>,
 }
 
 pub(super) fn emit(
@@ -40,24 +40,18 @@ pub(super) fn emit(
         temps: 0,
         effects: 0,
         uses_reduced: false,
-        infer_pointers: backend == Backend::AscendA2 && module.private_order.is_some(),
-        declared: (0..f.locals.len()).map(|i| i < f.param_count).collect(),
+        signature: module.spaces.get(id),
     };
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
     }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
-        // Defer AIV pointer declarations to the initializer. Updates
-        // retain that slot's declared address space.
-        if body.infer_pointers && matches!(t, Type::Pointer(_)) {
-            continue;
-        }
-        writeln!(
-            out,
-            "    {} v{i};",
-            ty(t, backend).with_context(|| format!("{loc}"))?
-        )?;
+        let declaration = match body.signature {
+            Some(sig) if matches!(t, Type::Pointer(_)) => body.address_type(t, sig.slots[i])?,
+            _ => ty(t, backend).with_context(|| format!("{loc}"))?,
+        };
+        writeln!(out, "    {declaration} v{i};")?;
     }
     body.stmt(&f.body, 1)
         .with_context(|| format!("{}:{}: GPU code generation", loc.file.display(), body.line))?;
@@ -125,7 +119,16 @@ impl Body<'_> {
             }
             S::Return(None) => writeln!(self.code, "{pad}return;")?,
             S::Return(Some(value)) => {
-                let text = self.expr(value)?;
+                let text = if let Some(sig) = self.signature
+                    && matches!(value.kind, E::Null)
+                {
+                    format!(
+                        "static_cast<{}>(nullptr)",
+                        self.address_type(&value.ty, sig.output)?
+                    )
+                } else {
+                    self.expr(value)?
+                };
                 writeln!(self.code, "{pad}return {text};")?;
             }
             S::Break => writeln!(self.code, "{pad}break;")?,
@@ -155,51 +158,27 @@ impl Body<'_> {
         }
     }
 
-    // Rebuild only type information. Decltype over a lowered expression
-    // containing i++ would duplicate effects in the text and trigger Clang
-    // diagnostics. Never use the value of a side-effecting index here.
-    fn pointer_type(&self, e: &Expr) -> Result<String> {
-        let Type::Pointer(inner) = &e.ty else {
-            return ty(&e.ty, self.backend);
+    fn address_type(&self, t: &Type, space: Space) -> Result<String> {
+        let Type::Pointer(inner) = t else {
+            return ty(t, self.backend);
         };
-        if !self.infer_pointers {
-            return ty(&e.ty, self.backend);
+        match space {
+            Space::Global | Space::Null => ty(t, self.backend),
+            Space::Private => Ok(format!("{}*", ty(inner, self.backend)?)),
+            Space::Slot(i) => Ok(format!("decltype(v{i})")),
         }
-        Ok(match &e.kind {
-            E::Load(i) => format!("decltype(v{i})"),
-            E::Assign { target, .. } => self.pointer_type(target)?,
-            E::Null => ty(&e.ty, self.backend)?,
-            E::Builtin(B::StackBytes(_), _) => format!("{}*", ty(inner, self.backend)?),
-            E::Sequence(_, value) => self.pointer_type(value)?,
-            E::Binary(op, a, b) if matches!(op.as_str(), "ptr+" | "ptr-" | "revptr+") => self
-                .pointer_type(if matches!(a.ty, Type::Pointer(_)) {
-                    a
-                } else {
-                    b
-                })?,
-            E::Choice(_, a, Some(b)) => format!(
-                "decltype(true ? static_cast<{}>(nullptr) : static_cast<{}>(nullptr))",
-                self.pointer_type(a)?,
-                self.pointer_type(b)?
-            ),
-            E::Call(id, args) if self.module.program.functions[*id].external.is_none() => {
-                let mut inputs = vec![];
-                for arg in args {
-                    inputs.push(if matches!(arg.ty, Type::Pointer(_)) {
-                        format!("static_cast<{}>(nullptr)", self.pointer_type(arg)?)
-                    } else {
-                        format!("{}{{}}", ty(&arg.ty, self.backend)?)
-                    });
-                }
-                inputs.push("lane".into());
-                format!(
-                    "decltype(gpu_{}({}))",
-                    self.module.symbols[*id],
-                    inputs.join(", ")
-                )
-            }
-            _ => bail!("cannot infer AIV address space for '{}'", e.ty),
-        })
+    }
+
+    // Recover the address space from the typed summary, without rendering
+    // an index, a call or a post-increment a second time in decltype.
+    fn pointer_type(&self, e: &Expr) -> Result<String> {
+        if let Some(sig) = self.signature
+            && matches!(e.ty, Type::Pointer(_))
+        {
+            self.address_type(&e.ty, sig.expression(e, &self.module.spaces)?)
+        } else {
+            ty(&e.ty, self.backend)
+        }
     }
 
     fn temp(&mut self, expr: &Expr) -> Result<String> {
@@ -371,15 +350,6 @@ impl Body<'_> {
         let rhs = self.expr(value)?;
         let mut sequence = vec![];
         // Capture the address once, before evaluating a potentially mutating RHS.
-        if self.infer_pointers
-            && let E::Load(i) = target.kind
-            && matches!(target.ty, Type::Pointer(_))
-            && !self.declared[i]
-        {
-            let pointer = self.pointer_type(value)?;
-            writeln!(self.declarations, "    {pointer} v{i};")?;
-            self.declared[i] = true;
-        }
         if let E::Deref(pointer) = &target.kind
             && (op.is_some() || self.effects != before)
         {
@@ -428,7 +398,16 @@ impl Body<'_> {
         let before = self.effects;
         let mut values = args
             .iter()
-            .map(|arg| self.expr(arg))
+            .map(|arg| {
+                if self.signature.is_some() && matches!(arg.kind, E::Null) {
+                    Ok(format!(
+                        "static_cast<{}>(nullptr)",
+                        ty(&arg.ty, self.backend)?
+                    ))
+                } else {
+                    self.expr(arg)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut sequence = vec![];
         if values.len() > 1 && self.effects != before {

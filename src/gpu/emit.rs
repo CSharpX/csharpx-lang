@@ -1,11 +1,13 @@
 //! Emit from checked HIR only. All C++ identifiers except the checked method
 //! suffix are compiler-owned, including the names of locals and parameters.
+mod abi;
 mod body;
 mod capture;
 mod dynamic;
 
 use super::{Backend, check::Module, records::Entry};
 use crate::hir::{Function, Type};
+pub(super) use abi::launch_abi;
 use anyhow::{Context, Result, bail};
 use std::fmt::Write;
 
@@ -207,13 +209,11 @@ fn launcher(
     // Use i32 for a boolean at the C ABI boundary. C++, LLVM i1 and C#
     // interop do not share a portable standalone bool representation.
     for p in &abi.params {
-        let t = &p.ty;
-        let host = if *t == Type::Bool || widen_integer(t) {
-            Type::Int
-        } else {
-            t.clone()
-        };
-        inputs.push(format!("{} {}", ty(&host, Backend::Cpu)?, p.name));
+        inputs.push(format!(
+            "{} {}",
+            ty(abi::bridge_type(&p.ty), Backend::Cpu)?,
+            p.name
+        ));
     }
     writeln!(
         out,
@@ -431,11 +431,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             continue;
         }
         let name = name(f)?;
-        let access = if super::specialize::is_closed(&module.generic, name) {
-            "private"
-        } else {
-            module.records.host_access(f)
-        };
+        let access = abi::access(module, name, f);
         let mut decl = String::new();
         let mut abi = Vec::new();
         let mut args = String::new();
@@ -446,16 +442,13 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         let entry = module.records.entry(f)?;
         for p in &entry.params {
             let t = &p.ty;
-            let arg = &p.value;
-            let field = &p.name;
+            let arg = p.expression();
+            abi.push((abi::bridge_type(t).clone(), p.name.clone()));
             if *t == Type::Bool {
-                abi.push((Type::Int, field.clone()));
                 write!(args, ", {arg} ? 1 : 0")?;
             } else if widen_integer(t) {
-                abi.push((Type::Int, field.clone()));
                 write!(args, ", (int){arg}")?;
             } else {
-                abi.push((t.clone(), field.clone()));
                 write!(args, ", {arg}")?;
             }
         }

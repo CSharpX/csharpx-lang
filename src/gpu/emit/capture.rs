@@ -30,12 +30,7 @@ impl Replay {
         }
         let stream_index = if tile { params.len() } else { fields.len() };
         for (ty, arg) in params {
-            let stride = match ty {
-                Type::Int | Type::UInt | Type::Float => 2,
-                Type::Half | Type::BFloat16 => 4,
-                Type::Long | Type::ULong | Type::Double | Type::Pointer(_) => 1,
-                _ => anyhow::bail!("unexpected launch ABI type '{ty}'"),
-            };
+            let stride = 8 / super::abi::width(ty)?;
             fields.push((host_type(ty), arg, stride));
         }
         let mut decl = fields

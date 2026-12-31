@@ -1,5 +1,6 @@
 """Cross-compile emitted CUDA using an LLVM build with NVPTX and CUDA headers."""
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -37,6 +38,30 @@ def math_probe(directory):
     return source
 
 
+def verify_parameters(compiler, source, flags, name, ptx):
+    plan = json.loads(subprocess.check_output(
+        [compiler, "gpu", "plan", source, "--backend", "nvidia", *flags]))
+    found = set()
+    for symbol, params in re.findall(r"\.visible\s+\.entry\s+(\w+)\s*\(([^)]*)\)", ptx):
+        # Only kernels at global scope are generated. Read the identifier
+        # length from Clang's Itanium name, excluding the argument encoding.
+        prefix = re.match(r"_Z(\d+)", symbol)
+        if prefix:
+            symbol = symbol[prefix.end():prefix.end()+int(prefix[1])]
+        entry = symbol.removeprefix("gpu_")
+        abi = plan["launch_abi"].get(entry)
+        if not abi or entry in found:
+            raise RuntimeError(f"{name} unexpected PTX entry {symbol}")
+        found.add(entry)
+        actual = [int(n) for n in re.findall(r"\.param\s+\.[subf](\d+)\b", params)]
+        expected = [8*leaf["raw_bytes"] for leaf in abi["parameters"]]
+        if actual != expected or params.count(".param") != len(expected):
+            raise RuntimeError(f"{name}.{entry} PTX {actual} disagrees with gpu plan {expected}")
+    missing = set(plan["launch_abi"]) - found
+    if missing:
+        raise RuntimeError(f"{name} missing PTX entries {sorted(missing)}")
+
+
 def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     cu = directory / f"{name}.cu"
     flags = (["--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>"]
@@ -58,6 +83,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     expected = cu.read_text(encoding="utf-8").count('extern "C" int gpu_launch_')
     if not entries or entries != expected:
         raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
+    verify_parameters(compiler, source, flags, name, text)
     if name == "GpuLaunch":
         widths = re.findall(r"^\s*\.param\s+\.u(\d+)\b", text, re.MULTILINE)
         if widths != ["64", "8", "8", "16", "32", "64", "16"]:

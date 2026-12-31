@@ -45,7 +45,20 @@ pub(super) struct Records {
 pub(super) struct Parameter {
     pub ty: Type,
     pub name: String,
-    pub value: String,
+    pub input: usize,
+    pub fields: Vec<String>,
+    pub record_offset: usize,
+}
+
+impl Parameter {
+    pub fn expression(&self) -> String {
+        let mut result = format!("v{}", self.input);
+        for field in &self.fields {
+            result.push_str(".@");
+            result.push_str(field);
+        }
+        result
+    }
 }
 
 #[derive(Default)]
@@ -300,7 +313,7 @@ impl Records {
     pub fn entry(&self, f: &Function) -> Result<Entry> {
         let mut entry = Entry::default();
         for (i, t) in f.locals[..f.param_count].iter().enumerate() {
-            let input = self.expand(&mut entry.params, t, format!("v{i}"), format!("v{i}"));
+            let input = self.expand(&mut entry.params, t, format!("v{i}"), i, &mut Vec::new(), 0);
             if matches!(t, Type::Struct(_)) {
                 writeln!(entry.init, "    auto v{i} = {input};")?;
             }
@@ -318,7 +331,9 @@ impl Records {
         params: &mut Vec<Parameter>,
         t: &Type,
         label: String,
-        value: String,
+        input: usize,
+        path: &mut Vec<String>,
+        offset: usize,
     ) -> String {
         if let Type::Struct(name) = t {
             let fields = self.layouts[name]
@@ -326,12 +341,17 @@ impl Records {
                 .iter()
                 .enumerate()
                 .map(|(i, f)| {
-                    self.expand(
+                    path.push(f.name.clone());
+                    let leaf = self.expand(
                         params,
                         &f.ty,
                         format!("{label}_{i}"),
-                        format!("{value}.@{}", f.name),
-                    )
+                        input,
+                        path,
+                        offset + f.offset,
+                    );
+                    path.pop();
+                    leaf
                 })
                 .collect::<Vec<_>>();
             format!("{}{{{}}}", symbol(name), fields.join(", "))
@@ -339,7 +359,9 @@ impl Records {
             params.push(Parameter {
                 ty: t.clone(),
                 name: label.clone(),
-                value,
+                input,
+                fields: path.clone(),
+                record_offset: offset,
             });
             label
         }

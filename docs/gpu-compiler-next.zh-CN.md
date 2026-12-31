@@ -795,8 +795,8 @@ unsafe {
   最后按外部 C ABI 扩宽。CPU 捕获时继续进入 `csxx_invoke_ID`，不可绕过捕获层。
 - 后续优化可把尺寸字符串替换为只读 `{offset:u16,size:u8,align:u8,kind:u8}`
   表。加入向量与按值结构体之前，必须分离 size 和 align，检查偏移溢出。
-  在 `gpu plan` 输出叶子路径、设备宽度和宿主桥接宽度，便于工具自动打包；
-  不要拿主机对象内存直接覆盖 PTX 参数区。为项目级多模块入口引入模块标识和代际，
+  `gpu plan` 已经输出叶子路径、设备宽度和宿主桥接宽度，见下面的 P0.13。
+  不能拿主机对象内存直接覆盖 PTX 参数区。为项目级多模块入口引入模块标识和代际，
   禁止用旧程序的数值 ID 调用别的 kernel。
 - 验收用 `cargo test --test gpu -- raw_launch` 和 `tools/verify_gpu_ptx.py`。
   `examples/GpuLaunch` 比对输出值，`tests/gpu/cuda_launch.c` 校验 12 字节 dim3、
@@ -829,7 +829,7 @@ unsafe {
 
 **给编译器的具体改动建议**
 
-1. 在 `src/gpu/emit/dynamic.rs` 生成布局的同一处输出每个叶子的
+1. 已在 `src/gpu/emit/abi.rs` 和 `dynamic.rs` 统一布局，输出每个叶子的
    `(field_path, raw_bytes, host_bytes, align, is_pointer, address_space)`。
    CPU 捕获、显式图、PTX 入口共用叶子顺序，按各自 ABI 选 raw 或 host 宽度。
    对 `layout.len() * 16`、行距与行数的乘加做溢出检查。对 bool、short、Half、BF16
@@ -893,3 +893,37 @@ MT19937。对齐的是 [PyTorch CPU 分布实现](https://github.com/pytorch/pyt
    位置。不能将循环优化为仅生成剩余位置的随机数。正交初始化应先生成原形状的连续矩阵，
    需要时再转置，对 QR 的 Q 按 R 的对角线符号逐列校正。`Linear(9,11,dtype:float64)`
    连同偏置消耗 220 个 32 位随机字，先生成 Float32 再转型会少取 110 个。
+
+## P0.13 直接读取 launch_abi 核对布局
+
+实验分支已经实现。移植入口为 [records.rs](../src/gpu/records.rs) 的 `Records::expand`、
+[abi.rs](../src/gpu/emit/abi.rs) 的 `width / bridge_type / launch_abi` 和
+[emit.rs](../src/gpu/emit.rs) 的 `bindings / launcher`。叶子路径由参数槽编号与
+声明字段组成。不要从生成的 C++ 名称反推原始类型，`ushort`、`Half`、`BFloat16`
+在 C++ 边界的物理表示相同。
+
+```sh
+target/debug/csxx gpu plan examples/GpuDescriptors --backend cpu > target/abi.json
+python3 -c 'import json; x=json.load(open("target/abi.json")); print(x["launch_abi"]["Paint"]["parameters"][7])'
+```
+
+| 查哪一层 | `region.active` 的期望值 | 如何算 |
+|---|---:|---|
+| `input` | 1 | 第二个源参数，前面是 dst |
+| `record_offset` | 23 | 从 Region 起始地址累加各层字段偏移 |
+| `index` | 7 | 结构体按声明次序深度优先展开，指针表从零开始计 |
+| `raw_offset` | 31 | 前一个参数的尾地址按当前参数的 `align` 向上对齐 |
+| `raw_bytes` | 1 | 从 argv[7] 指向的对象只读一个字节 |
+| `host_index` | 14 | 显式网格的 C 入口有六个维度和一个 stream 前缀 |
+| `host_bytes` | 4 | bool 在桥接时转换为 0 或 1 |
+| `cpu_capture_offset` | 104 | 8 × (6 + 7)，重放时另传 stream |
+
+`Cuda.Kernel` 仅接受 `raw_launch=true` 的条目。`raw_extent` 是最后一项的末端，
+没有末尾补齐。`cudaLaunchKernel` 接受逐个指向实参存储的地址。连续字节区不能直接
+转成 `void**`。tile 的 stream 在参数末尾，ACLNN 专用入口没有 C 包装符号。
+跨后端逐项比较 `type、field_path、raw_bytes、host_bytes` 即可，别要求调度和符号相等。
+
+验收先运行 `cargo test --test gpu -- raw_launch gpu_value_descriptors matrix_tile_chooses`。
+`tools/verify_gpu_ptx.py` 解出全局入口名，将各 PTX `.param` 按顺序与 `raw_bytes * 8`
+比较。要继续支持向量、显式对齐或保留结构体 ABI 时，先给 `width` 拆出独立的对齐规则，
+同步修改 `cudaFuncGetParamInfo`、`GraphData.Snapshot` 和捕获槽大小，再扩展 PTX 比对器。

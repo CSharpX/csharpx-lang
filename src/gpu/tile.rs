@@ -473,23 +473,14 @@ pub(super) fn describe(
         Backend::AscendA2 => "ascend-vector",
     };
     let mut dispatch = BTreeMap::new();
-    if !module.records.layouts.is_empty() {
-        let scalar = if backend == Backend::AscendA2 {
-            "ascend-serial"
-        } else {
-            lowering
-        };
-        for f in module
-            .program
-            .functions
-            .iter()
-            .filter(|f| f.external.is_none())
-        {
-            let entry = name(f)?;
-            if module.entries.contains(entry) {
-                dispatch.insert(entry, scalar);
-            }
-        }
+    let launch_abi = super::emit::launch_abi(module, backend)?;
+    let scalar = if backend == Backend::AscendA2 {
+        "ascend-serial"
+    } else {
+        lowering
+    };
+    for entry in launch_abi.keys() {
+        dispatch.insert(*entry, scalar);
     }
     for (&id, plan) in &module.tiles {
         let engine = match plan {
@@ -519,7 +510,7 @@ pub(super) fn describe(
         "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
         "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()),
         "ascend_math_profile": &module.math_profile,
-        "value_layouts": &module.records.layouts,
+        "value_layouts": &module.records.layouts, "launch_abi":launch_abi,
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
     }))?)
 }

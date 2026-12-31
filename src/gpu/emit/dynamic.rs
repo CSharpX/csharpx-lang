@@ -3,7 +3,7 @@
 //! after we load them, and bool occupies one byte in the parameter buffer.
 use super::{Backend, Entry, host_type, widen_integer};
 use crate::hir::Type;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::fmt::Write;
 
 #[derive(Default)]
@@ -41,14 +41,7 @@ impl Table {
         let mut sizes = String::new();
         let mut args = String::new();
         for (i, p) in entry.params.iter().enumerate() {
-            let width = match &p.ty {
-                Type::Bool | Type::Byte | Type::SByte => '1',
-                Type::Half | Type::BFloat16 | Type::Short | Type::UShort => '2',
-                Type::Float | Type::Int | Type::UInt => '4',
-                Type::Pointer(_) | Type::Long | Type::ULong | Type::Double => '8',
-                t => bail!("unsupported raw GPU parameter '{t}'"),
-            };
-            sizes.push(width);
+            write!(sizes, "{}", super::abi::width(&p.ty)?)?;
             let read = format!("(*({}*)(argv[{i}]))", host_type(&p.ty));
             if p.ty == Type::Bool {
                 write!(args, ", {read} ? 1 : 0")?;

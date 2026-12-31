@@ -42,7 +42,7 @@ enum Action {
     Emit,
     /// Print the corresponding CSharpX host bindings, including vendor operators.
     Bindings,
-    /// Inspect typed tile operations, live ranges and planned scratch buffers.
+    /// Inspect kernel argument layouts, tile operations and scratch buffers.
     Plan,
     /// Print portable standard-dialect MLIR for the module's tile entries.
     Mlir,
@@ -286,18 +286,15 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         &profile,
     )?;
     if matches!(action, Action::Plan | Action::Mlir) {
-        ensure!(
-            !module.tiles.is_empty()
-                || (action == Action::Plan && !module.records.layouts.is_empty()),
-            "no TileStore, matrix or row tile entries in the module"
-        );
         if action == Action::Plan {
-            if !module.records.layouts.is_empty() {
-                // Validate target-specific field types and the flattened signature.
-                emit::device(&module, backend)?;
-            }
+            // Validate target-specific field types and actual launch signatures.
+            emit::device(&module, backend)?;
             println!("{}", tile::describe(&module, backend, cuda_arch.as_ref())?);
         } else {
+            ensure!(
+                !module.tiles.is_empty(),
+                "no TileStore, matrix or row tile entries in the module"
+            );
             print!("{}", tile::mlir(&module)?);
         }
         return Ok(ExitCode::SUCCESS);

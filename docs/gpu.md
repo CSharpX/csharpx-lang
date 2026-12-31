@@ -928,6 +928,20 @@ Struct parameters follow the scalar field order in the emitted kernel signature.
 Use the ordinary typed launch when working with aggregate arguments.
 Kernel handles belong to the compiled module. Do not serialize them.
 
+`csxx gpu plan examples/GpuLaunch --backend cpu` includes a `launch_abi`
+entry for each kernel, even in a module without tile operations or records.
+Read `parameters` in argument order. `field_path` starts with the original
+argument name. `record_offset` is relative to that argument. `raw_offset`,
+`raw_bytes` and `align` describe the flattened device parameter area.
+`raw_extent` ends at the last byte used, without trailing padding.
+`host_index` counts the C bridge arguments, including launch dimensions
+and stream. `host_bytes` uses 4 bytes for bool and narrow integers.
+CPU capture offsets index a third layout with eight-byte slots and no stream.
+Only use `Cuda.Kernel` if `raw_launch` is true. A tile has its own geometry,
+and an `aclnn` entry has no C launch symbol. Null fields mark layouts that
+do not apply. [The PTX checker](../tools/verify_gpu_ptx.py) compares the
+ordered scalar widths to Clang output for every generated CUDA entry.
+
 [Launch.csxx](../runtime/gpu/Launch.csxx) passes `dim3` by value to CUDART.
 For 950, A2/A3 and the CPU model, the compiler emits a dispatch table to route
 the same argument list through the existing checked launcher. Those targets

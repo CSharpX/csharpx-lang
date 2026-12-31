@@ -1954,6 +1954,23 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tile = &plan["tiles"][0];
         assert_eq!(plan["dispatch"]["Matmul"], engine);
+        let abi = &plan["launch_abi"]["Matmul"];
+        assert_eq!(abi["raw_launch"], false);
+        assert!(abi["layout"].is_null() && abi["parameters"][3]["raw_offset"].is_null());
+        if engine == "aclnnMm" {
+            assert_eq!(abi["kind"], "aclnn");
+            assert!(abi["launcher"].is_null() && abi["stream_index"].is_null());
+            assert!(abi["parameters"][3]["host_index"].is_null());
+        } else {
+            assert_eq!(abi["kind"], "tile");
+            assert_eq!(abi["launcher"], "gpu_launch_Matmul");
+            assert_eq!(abi["stream_index"], 6);
+            assert_eq!(abi["parameters"][3]["host_index"], 3);
+        }
+        if backend == "cpu" {
+            assert_eq!(abi["parameters"][3]["cpu_capture_offset"], 24);
+            assert_eq!(abi["cpu_capture_bytes"], 48);
+        }
         assert_eq!(
             plan["lowering"],
             if backend == "nvidia" { "mixed" } else { engine }
@@ -2223,6 +2240,39 @@ fn raw_launch_uses_device_widths_before_host_argument_widening() {
     }
     for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
         success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let abi = &plan["launch_abi"]["Affine"];
+        assert_eq!(abi["layout"], "8112482");
+        assert_eq!(abi["raw_extent"], 26);
+        assert_eq!(abi["stream_index"], 6);
+        assert_eq!(abi["raw_launch"], true);
+        assert_eq!(abi["parameters"][0]["address_space"], "global");
+        assert_eq!(abi["parameters"][0]["host_type"], "nint");
+        assert_eq!(
+            abi["parameters"][2]["field_path"],
+            serde_json::json!(["add"])
+        );
+        for (i, (width, host, offset)) in [
+            (8, 8, 0),
+            (1, 4, 8),
+            (1, 4, 9),
+            (2, 4, 10),
+            (4, 4, 12),
+            (8, 8, 16),
+            (2, 2, 24),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let leaf = &abi["parameters"][i];
+            assert_eq!(leaf["raw_bytes"], width);
+            assert_eq!(leaf["align"], width);
+            assert_eq!(leaf["host_bytes"], host);
+            assert_eq!(leaf["raw_offset"], offset);
+            assert_eq!(leaf["host_index"], 7 + i);
+            assert!(leaf["cpu_capture_offset"].is_null());
+        }
         let bindings = success(&mut gpu("bindings", root, backend));
         if backend == "nvidia" {
             assert!(bindings.contains("gpu_symbol_Affine"));
@@ -2965,6 +3015,25 @@ fn gpu_value_descriptors_use_a_flat_abi_and_checked_layouts() {
         assert_eq!(region["fields"][5]["offset"], 24);
         assert_eq!(region["fields"][6]["offset"], 32);
         assert_eq!(plan["value_layouts"]["View2D"]["size"], 16);
+        let abi = &plan["launch_abi"]["Paint"];
+        assert_eq!(abi["source_count"], 2);
+        assert_eq!(abi["layout"], "8844421128");
+        assert_eq!(
+            abi["parameters"][2]["field_path"],
+            serde_json::json!(["region", "view", "stride0"])
+        );
+        assert_eq!(abi["parameters"][2]["input"], 1);
+        assert_eq!(abi["parameters"][2]["symbol"], "v1_0_1");
+        assert_eq!(abi["parameters"][2]["record_offset"], 8);
+        assert_eq!(abi["parameters"][2]["raw_offset"], 16);
+        assert_eq!(abi["parameters"][7]["record_offset"], 23);
+        assert_eq!(abi["parameters"][7]["raw_offset"], 31);
+        assert_eq!(abi["parameters"][7]["host_bytes"], 4);
+        if backend == "cpu" {
+            assert_eq!(abi["parameters"][7]["cpu_capture_offset"], 104);
+            assert_eq!(abi["cpu_capture_bytes"], 128);
+        }
+        assert!(plan["launch_abi"].get("Shift").is_none());
         let bindings = success(&mut gpu("bindings", root, backend));
         assert!(bindings.contains("Kernels.@Region v1"));
         assert!(bindings.contains("long v1_0_0, int v1_0_1, int v1_0_2"));

@@ -12,7 +12,7 @@
 | `TensorExtensionMethods` | 27 | 2 | 25 | 0 |
 | `torch` | 539 | 136 | 403 | 95 |
 | `torch.Tensor` | 561 | 176 | 385 | 147 |
-| `torch.autograd` | 4 | 0 | 4 | 0 |
+| `torch.autograd` | 4 | 4 | 0 | 2 |
 | `torch.cuda` | 6 | 6 | 0 | 5 |
 | `torch.fft` | 22 | 0 | 22 | 0 |
 | `torch.linalg` | 38 | 0 | 38 | 0 |
@@ -250,11 +250,11 @@
 
 ## `torch.autograd`
 
-### 已同名（0）
-
-### 缺少（4）
+### 已同名（4）
 
 - `backward`、`detect_anomaly`、`grad`、`set_detect_anomaly`
+
+### 缺少（0）
 
 ## `torch.cuda`
 

@@ -110,7 +110,7 @@ class Suite:
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
                 raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {a}")
             worst = max(worst, abs(a - expected))
-        print(f"{backend}: {len(self.names)} tensors, {len(actual)} values, max absolute error {worst:.3g}")
+        return len(self.names), len(actual), worst
 
 
 def matmul(s):
@@ -795,6 +795,46 @@ def cache_attention(s):
     s.check("reused_value_cache", "kvStore.values", vals[1])
 
 
+def reverse_derivatives(s):
+    x = s.tensor("adX", [[0.4, -0.9, 1.2], [1.1, 0.7, -0.8]])
+    w = s.tensor("adW", [[-0.2, 0.1], [0.7, 0.2], [-0.5, 0.9]])
+    v = s.tensor("adV", [[0.2, -0.3], [1.7, 0.9]])
+    a = x @ w
+    b = torch.softmax(a, 1)
+    c = (b.square() + a.sin() * a.tanh()).sum()
+    d = torch.autograd.grad([c, a, c], [x, w, a, x, v], [None, v, None], retain_graph=True,
+                            create_graph=True, allow_unused=True)
+    s.line("var adA = adX.matmul(adW); var adB = adA.softmax(1);")
+    s.line("var adC = (adB.square() + adA.sin() * adA.tanh()).sum();")
+    s.line("var adD = autograd.grad(new Tensor[] {adC,adA,adC}, new Tensor[] {adX,adW,adA,adX,adV}, "
+           "new Tensor[] {null,adV,null}, retain_graph:true, create_graph:true, allow_unused:true);")
+    s.line('if (adD[4] is not null || adX.grad is not null) throw new Exception("unused input or accumulation");')
+    h = torch.autograd.grad(d[0].square().sum() + d[1].square().sum(), [x, w, v])
+    s.line("var adH = autograd.grad(new Tensor[] {adD[0].square().sum() + adD[1].square().sum()}, "
+           "new Tensor[] {adX, adW, adV});")
+    for name, derivatives in [("adD", d[:4]), ("adH", h)]:
+        for i, derivative in enumerate(derivatives):
+            s.check(f"{name}{i}", f"{name}[{i}]", derivative)
+
+    y = s.tensor("adY", [[-0.4, 0.9, -1.3], [0.7, -1.1, 0.5], [0.9, -0.9, 1.2]])
+    index = s.tensor("adIndex", [1, 0, 1, 2], grad=False, dtype=torch.int64)
+    r = torch.index_select(y, 0, index)[:, ::2]
+    t = r.square().sum() + F.silu(y[0]).sum() + y.relu().sum() + y.abs().sum()
+    dy = torch.autograd.grad(t, y, create_graph=True, retain_graph=True)[0]
+    hy = torch.autograd.grad(dy.sum(), y)[0]
+    s.line("var adR = adY.index_select(0,adIndex).slice(1,0,3,2);")
+    s.line("var adT = adR.square().sum() + adY[0].silu().sum() + adY.relu().sum() + adY.abs().sum();")
+    s.line("var adDy = autograd.grad(new Tensor[] {adT}, new Tensor[] {adY}, "
+           "create_graph:true, retain_graph:true)[0];")
+    s.line("var adHy = autograd.grad(new Tensor[] {adDy.sum()}, new Tensor[] {adY})[0];")
+    s.check("indexed_dy", "adDy", dy)
+    s.check("indexed_hy", "adHy", hy)
+    u = s.tensor("adU", [[1.0000000001, -0.5], [1.0000000002, 3]], dtype=torch.float64)
+    u[0].square().sum().backward()
+    s.line("adU[0].square().sum().backward();")
+    s.check("double_slice_gradient", "adU.grad", u.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -819,6 +859,7 @@ GROUPS = (
     arg_reductions,
     rotary,
     cache_attention,
+    reverse_derivatives,
 )
 
 
@@ -830,18 +871,33 @@ def main():
     parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
     parser.add_argument("--group", action="append", choices=[test.__name__ for test in GROUPS],
                         help="Limit the reference to one or more test groups")
+    parser.add_argument("--batch-size", type=int, default=96,
+                        help="Start a fresh consumer after this many checks, keeping each group intact (0 for one project)")
     args = parser.parse_args()
+    if args.batch_size < 0:
+        parser.error("--batch-size cannot be negative")
     torch.set_num_threads(1)
     torch.manual_seed(123)
-    suite = Suite(args.device)
-    if args.scoped:
-        suite.line("using var testScope = NewDisposeScope();")
+    suites = []
     for test in GROUPS:
         if not args.group or test.__name__ in args.group:
-            test(suite)
+            if not suites or (args.batch_size and len(suites[-1].names) >= args.batch_size):
+                suites.append(Suite(args.device))
+                if args.scoped:
+                    suites[-1].line("using var testScope = NewDisposeScope();")
+            test(suites[-1])
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
-        suite.run(args.compiler, backend)
+        total = values = 0
+        maximum = 0.0
+        for index, suite in enumerate(suites):
+            n, count, error = suite.run(args.compiler, backend)
+            total += n
+            values += count
+            maximum = max(maximum, error)
+            if len(suites) > 1:
+                print(f"{backend} batch {index + 1}/{len(suites)} passed ({n} tensors)", flush=True)
+        print(f"{backend}: {total} tensors, {values} values, max absolute error {maximum:.3g}")
 
 
 if __name__ == "__main__":

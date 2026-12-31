@@ -20,7 +20,7 @@ public static partial class torch
         // channels uses one offset per selected row instead of per element.
         private Tensor GatherBlocks(Tensor index, long[] size, int[] starts, int width)
         {
-            int placement = index.version.Placement < 0 ? ResolvePlacement(this) : ResolvePlacement(this, index);
+            int placement = index is null || index.version.Placement < 0 ? ResolvePlacement(this) : ResolvePlacement(this, index);
             if (width < 1 || (long)width * starts.Length != Count(size))
                 throw new ArgumentException("Invalid gather block size.");
             for (int i = 0; i < starts.Length; i++)
@@ -45,7 +45,7 @@ public static partial class torch
             if (result.history != null)
             {
                 result.history.LogicalOffsets = starts;
-                result.SaveAuxiliary(index);
+                if (index is not null) result.SaveAuxiliary(index);
             }
             return result;
         }
@@ -70,7 +70,25 @@ public static partial class torch
                     else delta.version.Doubles[to] += g.ReadDouble(from) / divisor;
                 }
             }
+            delta = Track(delta, Op.Scatter, g, null, 1.0f, width);
+            if (delta.history != null)
+            {
+                delta.history.LogicalOffsets = starts;
+                delta.history.Divisors = divisors;
+            }
             return delta;
+        }
+
+        private static Tensor ScatterGradient(GradNode node, Tensor g, Tensor x)
+        {
+            Tensor blocks = g.GatherBlocks(null, x.dimensions, node.LogicalOffsets, node.Axis);
+            if (node.Divisors == null || blocks.count == 0) return blocks;
+            var factors = new float[node.Divisors.Length];
+            for (int i = 0; i < factors.Length; i++) factors[i] = node.Divisors[i];
+            var d = torch.tensor(factors, dtype:g.dtype, device:g.PreferredDevice).reshape(-1, 1);
+            var safe = torch.where(d.eq(0), torch.ones_like(d), d);
+            var rows = blocks.reshape(-1, node.Axis);
+            return torch.where(d.eq(0), torch.zeros_like(rows), rows.div(safe)).reshape(x.shape);
         }
 
         private void RequireIndices(bool allowInt32)

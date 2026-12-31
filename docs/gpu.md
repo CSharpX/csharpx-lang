@@ -159,8 +159,8 @@ detaching it first.
   By default each call uploads distinct inputs once and downloads the output.
   Ascend initialization and shutdown on the selected device span a call or the outermost
   [device scope](#device-lifetime).
-- The library omits higher-order derivatives, mixed slices and tensor indices
-  and model serialization.
+- Mixed slice/tensor index syntax and general Python or LibTorch archive
+  serialization remain outside the implemented surface.
 
 ## Precision and type conversions
 
@@ -294,13 +294,30 @@ Run `csxx run examples/TorchTrain --release` or select a device using
 [training example](../examples/TorchTrain/Program.csxx) fits a line from zero
 weights in 24 steps. It checks both parameters and the mean square error.
 
-- [Autograd](../libraries/TorchSharp/Autograd.csxx) supports first-order
-  reverse mode, explicit upstream gradients, `retain_grad()`, `retain_graph`,
+- [Autograd](../libraries/TorchSharp/Autograd.csxx) supports reverse mode,
+  explicit upstream gradients, `retain_grad()`, `retain_graph`,
   accumulation at leaves, `detach()` and `zero_grad()`. All paths sharing
   a tensor contribute before its derivative is applied. Saved inputs have
   version checks for view, `SetValue` and optimizer writes. Direct writes through
   `values` or an external array bypass these checks. Avoid them while a graph
   is live. Release happens on backward unless `retain_graph: true` is passed.
+- [Multiple roots and higher derivatives](../libraries/TorchSharp/Reverse.csxx)
+  use `autograd.grad(outputs, inputs, grad_outputs)` and
+  `autograd.backward(tensors, grad_tensors, inputs: targets)` with `Tensor[]`
+  instead of the upstream `IList<Tensor>`. Duplicate roots and shared paths
+  contribute once per edge. Requested gradients are returned in input order.
+  `allow_unused: true` yields `null` for a disconnected input. `grad` leaves
+  ordinary leaf gradients alone. Non-leaves with `retain_grad()` accumulate.
+  With `create_graph: true`, derivative rules use recorded tensor operations.
+  Pass `retain_graph: true` to `grad` when the derivative needs to traverse
+  the original forward graph again. The
+  [reverse graph test](../tests/gpu/TorchReverse.csxx) checks three derivatives
+  of a cubic. `tools/verify_torchsharp.py --group reverse_derivatives` checks
+  products with a Hessian through matmul, softmax, slicing and repeated gathers.
+  This does not guarantee higher derivatives for every operation. A nested
+  `using var guard = autograd.detect_anomaly();` checks backward outputs for
+  NaNs and reports the operation and element index. This can read device data
+  on the host. Forward stack traces are unavailable.
 - [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
   a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
   `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.

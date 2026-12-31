@@ -74,20 +74,21 @@ public static partial class torch
         // Scatter by logical coordinates, independent of the input's physical layout.
         private static Tensor SliceGradient(GradNode node, Tensor g, Tensor x)
         {
-            Tensor result = torch.zeros(x.shape);
+            Tensor result = new Tensor(x.dimensions, g.dtype);
+            Track(result, Op.SliceScatter, g, null, 1.0f, node.Axis, node.Second);
+            if (result.history != null) result.history.Step = node.Step;
             if (g.numel() == 0) return result;
             int axis = node.Axis;
             int width = (int)x.size(axis);
             int length = g.dim() < x.dim() ? 1 : (int)g.size(axis);
             int inner = 1;
             for (int i = axis + 1; i < x.dim(); i++) inner *= (int)x.size(i);
-            float[] data = g.values;
-            float[] output = result.values;
-            for (int i = 0; i < data.Length; i++)
+            g.EnsureHost(false);
+            for (int i = 0; i < g.count; i++)
             {
                 int row = i / inner;
                 int at = node.Second + (int)((row % length) * node.Step);
-                output[(row / length * width + at) * inner + i % inner] = data[i];
+                result.CopyElement(g, g.Address(i), (row / length * width + at) * inner + i % inner);
             }
             return result;
         }

@@ -272,7 +272,12 @@ try { loss.backward(); } catch (InvalidOperationException) { errors++; }
 try { x.backward(); } catch (ArgumentException) { errors++; }
 try { x.backward(ones(1)); } catch (ArgumentException) { errors++; }
 try { x.detach().sum().backward(); } catch (InvalidOperationException) { errors++; }
-try { x.sum().backward(create_graph:true); } catch (ArgumentException) { errors++; }
+try { x.sum().backward(inputs:new Tensor[0]); } catch (ArgumentException) { errors++; }
+x.zero_grad();
+x.square().sum().backward(create_graph:true);
+if (!x.grad.requires_grad) throw new Exception("differentiable backward");
+var h = autograd.grad(new Tensor[] {x.grad.sum()}, new Tensor[] {x})[0];
+if (h.sum().item() != 8.0f) throw new Exception("second derivative");
 x.zero_grad(false);
 if (x.grad.sum().item() != 0.0f) throw new Exception("zero_grad");
 var stale = x.square().sum();
@@ -671,5 +676,13 @@ fn generic_module_moves_preserve_weights_buffers_and_gradients() {
     assert_eq!(
         run(include_str!("gpu/TorchModulePlacement.csxx"), true),
         "Module placement passed\n"
+    );
+}
+
+#[test]
+fn reverse_graph_pruning_repeated_roots_and_higher_derivatives() {
+    assert_eq!(
+        run(include_str!("gpu/TorchReverse.csxx"), true),
+        "Reverse graph passed\n"
     );
 }

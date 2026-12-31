@@ -6,6 +6,7 @@ use crate::stdlib;
 #[derive(Default)]
 pub(super) struct Contracts {
     pub(super) delegates: HashSet<String>,
+    pub(super) conversions: HashMap<String, Vec<usize>>,
     pub(super) records: HashSet<String>,
     // A variant interface reuses the source implementation for the same
     // declaration slot. Do not add these edges to the nominal inference graph.
@@ -121,6 +122,9 @@ impl Contracts {
 
 impl Checker<'_> {
     pub(super) fn convert(&mut self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+        if let Some(plan) = self.user_conversion(loc, &value, &ty, false)? {
+            return self.apply_conversion(loc, value, ty, plan);
+        }
         if let (Type::Struct(from), Type::Struct(to)) = (&value.ty, &ty)
             && from != to
             && crate::tuples::is_tuple(from)

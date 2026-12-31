@@ -461,6 +461,54 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
    用 Roslyn、Debug、Release 对照 20 行输出。包括泛型、二维、重载、数组元素、
    值拷贝和 `??=`。`cargo test --test indexers` 覆盖反例。
 
+## P0.7 自定义转换与 torch.Size 的重载
+
+本分支已实现普通 `implicit operator` 和 `explicit operator`。依据
+[C# 第 10.5 节](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#105-user-defined-conversions)
+选择源、目标后再生成调用。建议移植时按以下边界拆开。
+
+```csharp
+Size s = (2, 3);
+System.Console.WriteLine(s[1]);
+public struct Size
+{
+    private long[] a;
+    public Size(long[] data) { a = data; }
+    public long this[int i] => a[i];
+    public static implicit operator Size((long rows, long cols) v)
+        => new Size(new long[] { v.rows, v.cols });
+}
+```
+
+1. `src/parser/declarations.rs::method` 和 `src/parser/aggregates.rs` 接受
+   `conversion_operator_declaration`。文法顺序为修饰符、implicit 或 explicit、
+   operator、返回类型、参数表、函数体。内部名称为 `#op_Implicit/#op_Explicit`。
+   要求 public static，一个输入，可用 `in`。`src/namespaces.rs` 解析完返回值与参数后，
+   检查去掉 Nullable 包装的两端不同且至少一端为声明者，保留泛型形参顺序。
+2. `src/sema.rs::check_round` 对普通方法仍按参数判重。转换签名包含目标类型，
+   但不区分 implicit 和 explicit。`Size -> int` 和 `Size -> long` 可以共存。
+   闭合后的声明索引挂到 `Contracts.conversions[owner]`。接口和已有继承关系的
+   两个类不能通过用户声明改写既有转换。缓存 `method_key` 已包含返回类型。
+3. `src/sema/conversions.rs::conversion_plans` 只在表达式类型、目标类型和适用的
+   基类方法表上查找。`standard_implicit` 禁止用户转换递归参与端点判定，包括
+   元组各字段。候选由标准前转换、一次静态调用、标准后转换构成。
+   `int -> A -> B` 若两步都需要用户代码必须拒绝。显式强制转换允许使用显式声明
+   和受支持的反向标准数值、引用转换；`as` 和模式匹配不得调用用户代码。
+4. `conversion_dominates` 分开比较源和目标。优先精确端点，再找最具体的源和
+   允许的最宽结果。每端都必须占优或相同，不可将两端的成本加起来。
+   `overloads.rs::accepts_value` 只判断候选。实际绑定后 `interfaces.rs::convert`
+   与 `A::Cast` 调用 `apply_conversion`。表达式求值一次，后端复用 `E::Call`。
+   `in_argument` 对可寻址变量借用原位置，其余值先存入临时槽。
+5. `int? -> Size?` 保存输入一次，用 `HasValue` 控制 `E::Choice`，
+   空值路径构造空目标，非空路径才提取载荷、调用和包装。显式 `(Size)empty`
+   必须抛 `InvalidOperationException`。如果用户直接声明以 `Nullable<T>` 为参数的
+   运算符，允许该方法收到空值。
+
+验收用 `cargo test --test overloads` 及
+`python3 tools/verify_compat.py --compiler target/debug/csxx --prefix conversion_operator`。
+正例同 Roslyn 对照 38 行，另有 9 个共同拒绝样例。还要单独处理 `explicit operator checked`、
+接口静态抽象运算符、复杂的可空重载交叉和常量折叠。当前只承诺普通静态转换。
+
 ## P1 嵌套类型的可见性
 
 实验分支已支持类中的 `private`、`internal`、`public` 和默认私有声明。

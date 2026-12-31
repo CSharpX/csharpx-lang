@@ -386,7 +386,7 @@ impl Checker<'_> {
                 return self.convert(loc, value, target_ty.clone()).map(Some);
             }
             if self.nullable_inner(target_ty).is_some() {
-                if self.implicit(&value.ty, target_ty) {
+                if self.standard_implicit(&value.ty, target_ty) {
                     return self.convert(loc, value, target_ty.clone()).map(Some);
                 }
                 bail!(

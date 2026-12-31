@@ -321,3 +321,53 @@ fn nullable_enum_and_tensor_dimension_overloads_follow_roslyn() {
         "1\n2\n3\n1\n1\n",
     );
 }
+
+#[test]
+fn implicit_explicit_lifted_and_in_conversions_follow_roslyn() {
+    run_both(
+        include_str!("compatibility/match/conversion_operator.csxx"),
+        "2\n2\n15\n30\n8\n100\n22\n12\n102\n202\n202\n27\n8\n22\n27\n34\n43\n56\n18\n7\n7\n14\n214\n-1\n-2\n17\n217\n5\n7\nempty\n7\n17\n101\n123\n135\n2\n3\n3\n",
+    );
+}
+
+#[test]
+fn reject_invalid_and_ambiguous_user_conversions() {
+    reject(&[
+        (
+            include_str!("compatibility/reject/conversion_operator_chain.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_ambiguous.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_self.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_duplicate.csxx"),
+            "CSXX2002",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_base.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_as.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_explicit.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_interface.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_unrelated.csxx"),
+            "CSXX1003",
+        ),
+    ]);
+}

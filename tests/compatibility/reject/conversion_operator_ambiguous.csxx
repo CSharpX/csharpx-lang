@@ -1,0 +1,4 @@
+X x = new X();
+Y y = x;
+public struct X { public static implicit operator Y(X a) => new Y(); }
+public struct Y { public static implicit operator Y(X x) => new Y(); }

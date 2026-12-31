@@ -20,6 +20,7 @@ mod choices;
 mod collections;
 mod com;
 mod consts;
+mod conversions;
 pub(crate) mod enums;
 mod exceptions;
 mod extensions;
@@ -363,8 +364,32 @@ pub(crate) fn check_round(
                 ty => (false, ty),
             })
             .collect::<Vec<_>>();
+        // The result participates in conversion signatures. Conversions
+        // with the same endpoints cannot differ only by implicit/explicit.
+        let result = if ast::conversion_operator(&m.name) {
+            let source = m.conversion_source();
+            let interface = |ty: &Type| matches!(ty, Type::Class(n) if contracts.is_interface(n));
+            ensure!(
+                !interface(source)
+                    && !interface(&m.ret)
+                    && !contracts.accepts(&m.ret, source)
+                    && !contracts.accepts(source, &m.ret),
+                "{}: error CSXX1003: conversion operators cannot convert interfaces or related base and derived types",
+                m.loc
+            );
+            let owner = ast::struct_owner(&def.class).unwrap_or_else(|| def.class.clone());
+            contracts.conversions.entry(owner).or_default().push(index);
+            Some(&m.ret)
+        } else {
+            None
+        };
+        let signature_key = if result.is_some() {
+            (key.0, ast::IMPLICIT_CONVERSION)
+        } else {
+            key
+        };
         ensure!(
-            signatures.insert((key, params)),
+            signatures.insert((signature_key, params, result)),
             "{}: error CSXX2002: duplicate method signature '{}'",
             m.loc,
             overloads::signature(&def.class, m)
@@ -1453,6 +1478,9 @@ impl<'a> Checker<'a> {
                 let v = self.expr(value)?;
                 if v.ty == *ty {
                     return Ok(v);
+                }
+                if let Some(plan) = self.user_conversion(loc, &v, ty, true)? {
+                    return self.apply_conversion(loc, v, ty.clone(), plan);
                 }
                 if let Some(casted) = self.reference_cast_or_as(loc, v.clone(), ty, false)? {
                     return Ok(casted);

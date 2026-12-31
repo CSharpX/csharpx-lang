@@ -74,6 +74,16 @@ pub(super) fn signature(class: &str, method: &Method) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    if ast::conversion_operator(&method.name) {
+        let owner = ast::struct_owner(class);
+        let class = owner.as_deref().unwrap_or(class);
+        let kind = if method.name == ast::IMPLICIT_CONVERSION {
+            "implicit"
+        } else {
+            "explicit"
+        };
+        return format!("{class}.{kind} operator {}({params})", method.ret);
+    }
     format!("{}({params})", method_label(class, &method.name))
 }
 
@@ -261,6 +271,14 @@ impl Argument {
 
 impl<'a> Checker<'a> {
     pub(super) fn implicit(&self, source: &Type, target: &Type) -> bool {
+        self.implicit_kind(source, target, true)
+    }
+
+    pub(super) fn standard_implicit(&self, source: &Type, target: &Type) -> bool {
+        self.implicit_kind(source, target, false)
+    }
+
+    fn implicit_kind(&self, source: &Type, target: &Type, user: bool) -> bool {
         if let (Type::Struct(a), Type::Struct(b)) = (source, target)
             && a != b
             && crate::tuples::is_tuple(a)
@@ -271,7 +289,7 @@ impl<'a> Checker<'a> {
                 && a.fields
                     .iter()
                     .zip(&b.fields)
-                    .all(|((_, a, _), (_, b, _))| self.implicit(a, b));
+                    .all(|((_, a, _), (_, b, _))| self.implicit_kind(a, b, user));
         }
         source == target
             || self.view_of(target, source)
@@ -293,9 +311,10 @@ impl<'a> Checker<'a> {
                     || widens(src, &inner)
                     || (crate::tuples::value(src)
                         && crate::tuples::value(&inner)
-                        && self.implicit(src, &inner))
+                        && self.implicit_kind(src, &inner, user))
             })
             || self.contracts.accepts(target, source)
+            || (user && self.has_user_conversion(source, target, None))
     }
 
     fn call_argument(&mut self, arg: &ast::Expr) -> Result<Argument> {
@@ -312,7 +331,13 @@ impl<'a> Checker<'a> {
     }
 
     fn accepts_value(&self, v: &Expr, ty: &Type) -> bool {
-        self.implicit(&v.ty, ty)
+        self.standard_value(v, ty)
+            || self.has_user_conversion(&v.ty, ty, Some(v))
+            || (self.tuple_operand(ty) && self.implicit(&v.ty, ty))
+    }
+
+    pub(super) fn standard_value(&self, v: &Expr, ty: &Type) -> bool {
+        self.standard_implicit(&v.ty, ty)
             || enums::zero(v, ty)
             || numbers::implicit_constant(v, ty)
             || self.nullable_inner(ty).is_some_and(|inner| {
@@ -490,6 +515,28 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn in_argument(&mut self, val: Expr) -> Expr {
+        let ty = val.ty.clone();
+        let target = Type::ByRef(Box::new(ty.clone()), false);
+        if self.is_addressable_for_in(&val) {
+            return Expr {
+                ty: target,
+                kind: E::Borrow(Box::new(val)),
+            };
+        }
+        let slot = self.locals.len();
+        self.locals.push(ty.clone());
+        let init = store(slot, val);
+        let borrow = Expr {
+            ty: target.clone(),
+            kind: E::Borrow(Box::new(local(slot, ty))),
+        };
+        Expr {
+            ty: target,
+            kind: E::Sequence(Box::new(init), Box::new(borrow)),
+        }
+    }
+
     fn convert_argument(
         &mut self,
         arg: &ast::Expr,
@@ -519,23 +566,7 @@ impl<'a> Checker<'a> {
                 arg.loc
             );
             let val = self.convert_argument(arg, value, inner, false)?;
-            if val.ty == **inner && self.is_addressable_for_in(&val) {
-                return Ok(Expr {
-                    ty: target.clone(),
-                    kind: E::Borrow(Box::new(val)),
-                });
-            }
-            let slot = self.locals.len();
-            self.locals.push((**inner).clone());
-            let init = store(slot, val);
-            let borrow = Expr {
-                ty: target.clone(),
-                kind: E::Borrow(Box::new(local(slot, (**inner).clone()))),
-            };
-            return Ok(Expr {
-                ty: target.clone(),
-                kind: E::Sequence(Box::new(init), Box::new(borrow)),
-            });
+            return Ok(self.in_argument(val));
         }
         ensure!(
             !matches!(arg.kind, A::InRef(_)),

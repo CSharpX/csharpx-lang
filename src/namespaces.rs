@@ -875,22 +875,43 @@ fn resolve_file(
                     "{}: error CSXX1003: static classes cannot declare operators",
                     method.loc
                 );
-                ensure!(
-                    method.params.iter().any(|(_, ty, _)| match ty {
-                        Type::Struct(n) | Type::Class(n) =>
-                            n == owner && class.type_params.is_empty(),
-                        Type::Generic(n, args) =>
-                            n == owner
-                                && args.len() == class.type_params.len()
-                                && args
-                                    .iter()
-                                    .zip(&class.type_params)
-                                    .all(|(arg, p)| matches!(arg, Type::Struct(n) if n == p)),
-                        _ => false,
-                    }),
-                    "{}: error CSXX1003: an operand must be the declaring type '{owner}'",
-                    method.loc
-                );
+                let declaring = |ty: &Type| match ty {
+                    Type::Struct(n) | Type::Class(n) => n == owner && class.type_params.is_empty(),
+                    Type::Generic(n, args) => {
+                        n == owner
+                            && args.len() == class.type_params.len()
+                            && args
+                                .iter()
+                                .zip(&class.type_params)
+                                .all(|(arg, p)| matches!(arg, Type::Struct(n) if n == p))
+                    }
+                    _ => false,
+                };
+                if ast::conversion_operator(&method.name) {
+                    fn underlying(ty: &Type) -> &Type {
+                        if let Type::Generic(n, args) = ty
+                            && n == stdlib::NULLABLE
+                            && let [inner] = args.as_slice()
+                        {
+                            inner
+                        } else {
+                            ty
+                        }
+                    }
+                    let source = underlying(method.conversion_source());
+                    let target = underlying(&method.ret);
+                    ensure!(
+                        source != target && (declaring(source) || declaring(target)),
+                        "{}: error CSXX1003: conversion must be between '{owner}' and a different type",
+                        method.loc
+                    );
+                } else {
+                    ensure!(
+                        method.params.iter().any(|(_, ty, _)| declaring(ty)),
+                        "{}: error CSXX1003: an operand must be the declaring type '{owner}'",
+                        method.loc
+                    );
+                }
             }
             for e in method.param_defaults.iter_mut().flatten() {
                 resolver.expr(e)?;

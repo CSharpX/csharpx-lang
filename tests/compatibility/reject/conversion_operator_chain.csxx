@@ -1,0 +1,3 @@
+Y y = 1;
+public struct X { public static implicit operator X(int x) => new X(); }
+public struct Y { public static implicit operator Y(X x) => new Y(); }

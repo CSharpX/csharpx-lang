@@ -1,5 +1,6 @@
 {
   "match": {
+    "conversion_operator": { "stdout": "2\n2\n15\n30\n8\n100\n22\n12\n102\n202\n202\n27\n8\n22\n27\n34\n43\n56\n18\n7\n7\n14\n214\n-1\n-2\n17\n217\n5\n7\nempty\n7\n17\n101\n123\n135\n2\n3\n3\n" },
     "struct_indexer": { "stdout": "4\n15\n17\n11\n5\n4\n1\n3\n12\n1234\n10\n12\n13\n12\n15\n15\n23\n23\nready\nready\n" },
     "nested_access": { "stdout": "14\n42\n5\n17\n91\n28\nFP16\n6\n31\n256\n15\n0\n37\n" },
     "nullable_tuples": { "stdout": "6\n12\n6\n4\n3\nTrue\nTrue\nTrue\nTrue\n3\n4\nTrue\n4\nFalse\nTrue\n6\n13\nTrue\nFalse\nFalse\nFalse\n2\nitem-3\n3\nTrue\nTrue\nTrue\n" },
@@ -231,6 +232,15 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "conversion_operator_chain": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "conversion_operator_ambiguous": { "roslyn": "CS0457", "csxx": "CSXX2003" },
+    "conversion_operator_self": { "roslyn": "CS0555", "csxx": "CSXX1003" },
+    "conversion_operator_duplicate": { "roslyn": "CS0557", "csxx": "CSXX2002" },
+    "conversion_operator_base": { "roslyn": "CS0553", "csxx": "CSXX1003" },
+    "conversion_operator_as": { "roslyn": "CS0039", "csxx": "CSXX2003" },
+    "conversion_operator_explicit": { "roslyn": "CS0266", "csxx": "CSXX2003" },
+    "conversion_operator_interface": { "roslyn": "CS0552", "csxx": "CSXX1003" },
+    "conversion_operator_unrelated": { "roslyn": "CS0556", "csxx": "CSXX1003" },
     "nested_arity_partial": { "roslyn": "CS0264", "csxx": "CSXX2002" },
     "nested_arity_unknown": { "roslyn": "CS0305", "csxx": "CSXX2014" },
     "nested_arity_duplicate": { "roslyn": "CS0102", "csxx": "CSXX2002" },

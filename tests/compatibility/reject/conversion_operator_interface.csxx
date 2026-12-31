@@ -1,0 +1,3 @@
+System.Console.WriteLine(0);
+public interface I {}
+public class X { public static explicit operator X(I value) => new X(); }

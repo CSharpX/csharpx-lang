@@ -139,6 +139,12 @@ CASES = {
     ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
+    "shape_conversion": (
+        "Size x=(2,3); System.Console.WriteLine(x[1]); "
+        "public struct Size { private long[] a; public Size(long[] data){a=data;} "
+        "public long this[int i] => a[i]; public static implicit operator Size((long a,long b) dims) "
+        "=> new Size(new long[]{dims.a,dims.b}); }"
+    ),
     "struct_indexer": (
         "var sizes = new Size[2]; sizes[1][0] += 3; System.Console.WriteLine(sizes[1][0L]); "
         "public struct Size { long n; public long this[int i] { get => n; set => n = value; } "

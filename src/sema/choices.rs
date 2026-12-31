@@ -320,6 +320,13 @@ impl Checker<'_> {
                 return Ok(target.clone());
             }
         }
+        if !self.contracts.conversions.is_empty() && a != b {
+            let ab = self.has_user_conversion(a, b, None);
+            let ba = self.has_user_conversion(b, a, None);
+            if ab != ba {
+                return Ok(if ab { b } else { a }.clone());
+            }
+        }
         if *a == Null && self.nullable_inner(b).is_some() {
             return Ok(b.clone());
         }

@@ -277,6 +277,13 @@ pub enum RecordStruct {
     ReadOnly,
 }
 
+pub const IMPLICIT_CONVERSION: &str = "#op_Implicit";
+pub const EXPLICIT_CONVERSION: &str = "#op_Explicit";
+
+pub fn conversion_operator(name: &str) -> bool {
+    matches!(name, IMPLICIT_CONVERSION | EXPLICIT_CONVERSION)
+}
+
 // These names cannot be spelled by a source identifier. Sharing names with
 // ordinary methods named op_Addition would accidentally make them operators.
 pub fn user_operator(token: &str, arity: usize) -> Option<&'static str> {
@@ -705,6 +712,14 @@ impl Method {
                     && matches!(self.params.as_slice(),
                     [(_, Type::Array(inner), _)] if **inner == Type::String)))
             && matches!(self.result(), Type::Int | Type::Void)
+    }
+
+    pub fn conversion_source(&self) -> &Type {
+        debug_assert!(conversion_operator(&self.name));
+        match &self.params[0].1 {
+            Type::ByRef(inner, false) if self.is_in_param(0) => inner,
+            source => source,
+        }
     }
 
     pub fn is_in_param(&self, index: usize) -> bool {

@@ -127,6 +127,7 @@ impl Reader<'_> {
                             "class_declaration"
                                 | "method_declaration"
                                 | "operator_declaration"
+                                | "conversion_operator_declaration"
                                 | "constructor_declaration"
                                 | "property_declaration"
                                 | "field_declaration"
@@ -1036,7 +1037,10 @@ impl Reader<'_> {
                         self.loc(member)
                     );
                 }
-                "method_declaration" | "constructor_declaration" | "operator_declaration" => {
+                "method_declaration"
+                | "constructor_declaration"
+                | "operator_declaration"
+                | "conversion_operator_declaration" => {
                     let parsed = self.method(member, &name, using_interop, false, false)?;
                     ensure!(
                         !parsed.extension
@@ -1189,7 +1193,10 @@ impl Reader<'_> {
         if let Some(body) = body {
             for member in named(body) {
                 match member.kind() {
-                    "method_declaration" | "constructor_declaration" | "operator_declaration" => {
+                    "method_declaration"
+                    | "constructor_declaration"
+                    | "operator_declaration"
+                    | "conversion_operator_declaration" => {
                         let parsed = self.method(member, &name, false, true, false)?;
                         if parsed.name == "#cctor" {
                             ensure!(
@@ -3002,7 +3009,8 @@ impl Reader<'_> {
         in_struct: bool,
     ) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
-        let operator = node.kind() == "operator_declaration";
+        let conversion = node.kind() == "conversion_operator_declaration";
+        let operator = conversion || node.kind() == "operator_declaration";
         let children = parts(node);
         let count = children.partition_point(|n| n.kind() == "attribute_list");
         let (attributes, declaration) = children.split_at(count);
@@ -3176,6 +3184,18 @@ impl Reader<'_> {
             );
         }
         let (ret, id, tail) = match (constructor, decl) {
+            (false, [id, keyword, ty, tail @ ..]) if conversion && keyword.kind() == "operator" => {
+                ensure!(
+                    attributes.is_empty()
+                        && flags.is_static
+                        && flags.access == Access::Public
+                        && matches!(id.kind(), "implicit" | "explicit")
+                        && ty.kind() != "checked",
+                    "{}: error CSXX1003: conversion operators must be public static and unchecked",
+                    self.loc(node)
+                );
+                (self.ty_or_ptr(*ty, false)?, id, tail)
+            }
             (false, [ty, keyword, id, tail @ ..]) if operator && keyword.kind() == "operator" => {
                 ensure!(
                     attributes.is_empty() && flags.is_static && flags.access == Access::Public,
@@ -3221,20 +3241,26 @@ impl Reader<'_> {
                 ret != Type::Void
                     && type_params.is_empty()
                     && !is_params
-                    && param_defaults.iter().all(Option::is_none)
-                    && params
-                        .iter()
-                        .all(|(_, ty, _)| !matches!(ty, Type::ByRef(..))),
+                    && (conversion || param_defaults.iter().all(Option::is_none))
+                    && params.iter().enumerate().all(|(i, (_, ty, _))| !matches!(
+                        ty,
+                        Type::ByRef(..)
+                    ) || conversion
+                        && param_in.get(i) == Some(&true)),
                 "{}: error CSXX1003: operators require a return value and ordinary required value parameters",
                 self.loc(*id)
             );
             let token = self.text(*id);
-            let Some(name) = user_operator(token, params.len()) else {
-                bail!(
-                    "{}: error CSXX1003: unsupported operator '{token}' with arity {}",
-                    self.loc(*id),
-                    params.len()
-                );
+            let name = match (token, params.len()) {
+                ("implicit", 1) if conversion => IMPLICIT_CONVERSION,
+                ("explicit", 1) if conversion => EXPLICIT_CONVERSION,
+                _ => user_operator(token, params.len()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: error CSXX1003: unsupported operator '{token}' with arity {}",
+                        self.loc(*id),
+                        params.len()
+                    )
+                })?,
             };
             name.to_owned()
         } else {

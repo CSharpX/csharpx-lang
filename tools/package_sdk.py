@@ -400,7 +400,7 @@ GPU_FILES = (
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",
     "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
-    "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Memory.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
+    "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Memory.csxx", "runtime/gpu/Managed.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",

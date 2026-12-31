@@ -29,6 +29,9 @@ internal struct GpuAllocation
     internal nint next;
     internal nint address;
     internal nint alias;
+#if CSXX_CPU
+    internal nint pages;
+#endif
     internal ulong bytes;
     internal uint flags;
     internal int device;
@@ -38,7 +41,7 @@ internal struct GpuAllocation
     internal bool busy;
 }
 
-internal static unsafe class GpuRanges
+internal static unsafe partial class GpuRanges
 {
     private static nint first;
     private static int gate;
@@ -330,7 +333,7 @@ public static partial class Cuda
         try { return aclrtMemAllocManaged(out devPtr, size, 1U); }
         catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
 #else
-        return AllocateCpu(out devPtr, size, cudaMemoryTypeManaged, flags);
+        return GpuRanges.AllocateManaged(out devPtr, size, flags);
 #endif
     }
 

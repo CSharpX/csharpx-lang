@@ -129,6 +129,33 @@ int aclrtMemAllocManaged(void **ptr, uint64_t bytes, uint32_t flags) {
     *ptr = MANAGED_BASE;
     return 0;
 }
+struct uvm_location { int type, id; };
+#define UVM_SIZE (1ULL << 32)
+int aclrtMemManagedAdvise(const void *ptr, uint64_t bytes, int kind, struct uvm_location loc) {
+    static int expected;
+    assert(ptr == MANAGED_BASE && bytes == UVM_SIZE && kind == expected && kind <= 5);
+    ++expected;
+    if (kind == 2 || kind >= 4) assert(loc.type == 1 && loc.id == 7);
+    return 0;
+}
+int aclrtMemManagedPrefetchAsync(const void *ptr, size_t size, struct uvm_location loc,
+                                  uint32_t flags, void *s) {
+    assert(ptr == MANAGED_BASE && size == UVM_SIZE && flags == 0 && (uintptr_t)s == 2);
+    assert(loc.type == 1 && loc.id == 7);
+    return 0;
+}
+int aclrtMemManagedGetAttr(int attr, const void *ptr, size_t size, void *data, size_t data_size) {
+    assert(ptr == MANAGED_BASE && size == UVM_SIZE && data_size == 4 && attr == 5);
+    *(int *)data = 7;
+    return 0;
+}
+int aclrtMemManagedGetAttrs(int *attrs, size_t n, const void *ptr, size_t size, void **data, size_t *sizes) {
+    assert(ptr == MANAGED_BASE && size == UVM_SIZE && n == 2);
+    assert(attrs[0] == 4 && attrs[1] == 5 && sizes[0] == 4 && sizes[1] == 4);
+    *(int *)data[0] = 1;
+    *(int *)data[1] = 7;
+    return 0;
+}
 static int inferred(void *dst, const void *src, int kind) {
     int to = dst == DEVICE_BASE || dst == MANAGED_BASE;
     int from = src == DEVICE_BASE || src == MANAGED_BASE;

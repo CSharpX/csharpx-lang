@@ -1,0 +1,371 @@
+using System;
+using System.Runtime.InteropServices;
+
+// The location argument is an eight-byte value. The pointer-query location
+// in aclrtPtrAttributes uses a different field order and enum numbering.
+public struct cudaMemLocation
+{
+    public int type;
+    public int id;
+}
+
+public static partial class Cuda
+{
+    public const int cudaMemLocationTypeInvalid = 0;
+    public const int cudaMemLocationTypeDevice = 1;
+    public const int cudaMemLocationTypeHost = 2;
+    public const int cudaMemLocationTypeHostNuma = 3;
+    public const int cudaMemLocationTypeHostNumaCurrent = 4;
+    public const int cudaMemAdviseSetReadMostly = 1;
+    public const int cudaMemAdviseUnsetReadMostly = 2;
+    public const int cudaMemAdviseSetPreferredLocation = 3;
+    public const int cudaMemAdviseUnsetPreferredLocation = 4;
+    public const int cudaMemAdviseSetAccessedBy = 5;
+    public const int cudaMemAdviseUnsetAccessedBy = 6;
+    public const int cudaMemRangeAttributeReadMostly = 1;
+    public const int cudaMemRangeAttributePreferredLocation = 2;
+    public const int cudaMemRangeAttributeAccessedBy = 3;
+    public const int cudaMemRangeAttributeLastPrefetchLocation = 4;
+    public const int cudaMemRangeAttributePreferredLocationType = 5;
+    public const int cudaMemRangeAttributePreferredLocationId = 6;
+    public const int cudaMemRangeAttributeLastPrefetchLocationType = 7;
+    public const int cudaMemRangeAttributeLastPrefetchLocationId = 8;
+
+    public static int cudaMemPrefetchAsync(nint devPtr, ulong count, int dstDevice)
+        => cudaMemPrefetchAsync(devPtr, count, dstDevice, IntPtr.Zero);
+    public static int cudaMemPrefetchAsync_v2(nint devPtr, ulong count, cudaMemLocation location, uint flags)
+        => cudaMemPrefetchAsync_v2(devPtr, count, location, flags, IntPtr.Zero);
+
+    public static unsafe int cudaMemRangeGetAttribute(out int data, int attribute, nint devPtr, ulong count)
+    {
+        int result = 0;
+        int status = cudaMemRangeGetAttribute((nint)(&result), 4UL, attribute, devPtr, count);
+        data = result;
+        return status;
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaMemAdvise(nint devPtr, ulong count, int advice, int device);
+    [DllImport("cudart")]
+    public static extern int cudaMemAdvise_v2(nint devPtr, ulong count, int advice, cudaMemLocation location);
+    [DllImport("cudart")]
+    public static extern int cudaMemPrefetchAsync(nint devPtr, ulong count, int dstDevice, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemPrefetchAsync_v2(nint devPtr, ulong count, cudaMemLocation location,
+                                                     uint flags, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemRangeGetAttribute(nint data, ulong dataSize, int attribute,
+                                                      nint devPtr, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaMemRangeGetAttributes(nint data, nint dataSizes, nint attributes,
+                                                       ulong numAttributes, nint devPtr, ulong count);
+#else
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemManagedAdvise(nint ptr, ulong size, int advise, cudaMemLocation location);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemManagedPrefetchAsync(nint ptr, ulong size, cudaMemLocation location,
+                                                            uint flags, nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemManagedGetAttr(int attribute, nint ptr, ulong size,
+                                                     nint data, ulong dataSize);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemManagedGetAttrs(nint attributes, ulong n, nint ptr, ulong size,
+                                                      nint data, nint dataSizes);
+
+    // CANN places PreferredLocationType/Id before the three reserved
+    // last-prefetch attributes. Never pass a CUDA number through blindly.
+    private static int AscendAttribute(int attr)
+        => attr <= cudaMemRangeAttributeAccessedBy ? attr : attr - 1;
+#endif
+
+    private static cudaMemLocation LocationOf(int device)
+        => new cudaMemLocation { type = device == cudaCpuDeviceId ? cudaMemLocationTypeHost
+                                                                  : cudaMemLocationTypeDevice,
+                                 id = device == cudaCpuDeviceId ? 0 : device };
+
+    private static int ValidateLocation(cudaMemLocation location)
+    {
+        if (location.type == cudaMemLocationTypeDevice)
+        {
+            if (location.id < 0) return cudaErrorInvalidDevice;
+#if CSXX_CPU
+            if (location.id != 0) return cudaErrorInvalidDevice;
+#endif
+            return 0;
+        }
+        if (location.type == cudaMemLocationTypeHost) return 0;
+        if (location.type != cudaMemLocationTypeHostNuma && location.type != cudaMemLocationTypeHostNumaCurrent)
+            return cudaErrorInvalidValue;
+#if CSXX_CPU
+        return cudaErrorNotSupported;
+#else
+        return location.type == cudaMemLocationTypeHostNuma && location.id < 0 ? cudaErrorInvalidValue : 0;
+#endif
+    }
+
+    public static int cudaMemPrefetchAsync(nint devPtr, ulong count, int dstDevice, nint stream)
+        => cudaMemPrefetchAsync_v2(devPtr, count, LocationOf(dstDevice), 0U, stream);
+
+    public static int cudaMemPrefetchAsync_v2(nint devPtr, ulong count, cudaMemLocation location,
+                                              uint flags, nint stream)
+    {
+        if (!GpuRanges.Valid(devPtr, count) || flags != 0U) return cudaErrorInvalidValue;
+        int status = ValidateLocation(location);
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        // Forward the original byte range. Rounding to a CANN granule here
+        // can access memory the caller did not allocate.
+        try { return aclrtMemManagedPrefetchAsync(devPtr, count, location, flags, stream); }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+#else
+        status = cudaStreamSynchronize(stream);
+        if (status != 0) return status;
+        return GpuRanges.SetManaged(devPtr, count, 0, location.type);
+#endif
+    }
+
+    public static int cudaMemAdvise(nint devPtr, ulong count, int advice, int device)
+        => cudaMemAdvise_v2(devPtr, count, advice, LocationOf(device));
+
+    public static int cudaMemAdvise_v2(nint devPtr, ulong count, int advice, cudaMemLocation location)
+    {
+        if (!GpuRanges.Valid(devPtr, count) || advice < 1 || advice > 6) return cudaErrorInvalidValue;
+        if (advice == cudaMemAdviseSetReadMostly || advice == cudaMemAdviseUnsetReadMostly ||
+            advice == cudaMemAdviseUnsetPreferredLocation)
+            location = LocationOf(cudaCpuDeviceId);
+        int status = ValidateLocation(location);
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        try { return aclrtMemManagedAdvise(devPtr, count, advice - 1, location); }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+#else
+        return GpuRanges.SetManaged(devPtr, count, advice, location.type);
+#endif
+    }
+
+    private static int ValidateAttribute(nint data, ulong dataSize, int attribute)
+    {
+        if (!GpuRanges.Valid(data, dataSize) || (dataSize & 3UL) != 0UL ||
+            (attribute != cudaMemRangeAttributeAccessedBy && dataSize != 4UL) ||
+            attribute < 1 || attribute > 8) return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        if (attribute == cudaMemRangeAttributeLastPrefetchLocation ||
+            attribute == cudaMemRangeAttributeLastPrefetchLocationType ||
+            attribute == cudaMemRangeAttributeLastPrefetchLocationId) return cudaErrorNotSupported;
+#endif
+        return 0;
+    }
+
+    public static int cudaMemRangeGetAttribute(nint data, ulong dataSize, int attribute, nint devPtr, ulong count)
+    {
+        if (!GpuRanges.Valid(devPtr, count)) return cudaErrorInvalidValue;
+        int status = ValidateAttribute(data, dataSize, attribute);
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        try { return aclrtMemManagedGetAttr(AscendAttribute(attribute), devPtr, count, data, dataSize); }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+#else
+        return GpuRanges.ReadManaged(devPtr, count, data, dataSize, attribute);
+#endif
+    }
+
+    public static unsafe int cudaMemRangeGetAttributes(nint data, nint dataSizes, nint attributes,
+                                                       ulong numAttributes, nint devPtr, ulong count)
+    {
+        if (numAttributes > (ulong)long.MaxValue / 8UL || !GpuRanges.Valid(devPtr, count) ||
+            !GpuRanges.Valid(data, numAttributes * 8UL) || !GpuRanges.Valid(dataSizes, numAttributes * 8UL) ||
+            !GpuRanges.Valid(attributes, numAttributes * 4UL)) return cudaErrorInvalidValue;
+        nint* outputs = (nint*)data;
+        ulong* sizes = (ulong*)dataSizes;
+        int* attrs = (int*)attributes;
+        for (long i = 0; i < (long)numAttributes; i++)
+        {
+            int status = ValidateAttribute(outputs[i], sizes[i], attrs[i]);
+            if (status != 0) return status;
+        }
+#if CSXX_ASCEND
+        int* translated = (int*)NativeMemory.Alloc((nuint)numAttributes, (nuint)4);
+        try
+        {
+            for (long i = 0; i < (long)numAttributes; i++) translated[i] = AscendAttribute(attrs[i]);
+            return aclrtMemManagedGetAttrs((nint)translated, numAttributes, devPtr, count, data, dataSizes);
+        }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+        finally { NativeMemory.Free(translated); }
+#else
+        return GpuRanges.ReadManagedMany(devPtr, count, data, dataSizes, attributes, numAttributes);
+#endif
+    }
+#endif
+}
+
+#if CSXX_CPU
+// CPU reference model. A location fits in the type field because this
+// backend has one device (ordinal 0) and one host. Missing information is 0.
+internal struct CpuManagedPage
+{
+    internal int preferred;
+    internal int prefetched;
+    internal int accessed;
+    internal bool readMostly;
+}
+
+internal static unsafe partial class GpuRanges
+{
+    private const ulong PageBytes = 4096UL;
+
+    internal static int AllocateManaged(out nint ptr, ulong size, uint flags)
+    {
+        ptr = IntPtr.Zero;
+        ulong pages = 1UL + (size - 1UL) / PageBytes;
+        if (pages > (ulong)long.MaxValue / PageBytes) return Cuda.cudaErrorMemoryAllocation;
+        GpuAllocation value = default;
+        value.kind = Cuda.cudaMemoryTypeManaged;
+        value.flags = flags;
+        value.bytes = size;
+        value.address = (nint)NativeMemory.AlignedAlloc((nuint)(pages * PageBytes), (nuint)PageBytes);
+        if (value.address == IntPtr.Zero) return Cuda.cudaErrorMemoryAllocation;
+        bool reserved = false;
+        try
+        {
+            value.pages = (nint)NativeMemory.AllocZeroed((nuint)pages, (nuint)sizeof(CpuManagedPage));
+            if (value.pages == IntPtr.Zero) return Cuda.cudaErrorMemoryAllocation;
+            int status = Reserve(value);
+            if (status != 0) return status;
+            reserved = true;
+            ptr = value.address;
+            Finish(ptr, ptr, false);
+            return 0;
+        }
+        finally
+        {
+            if (!reserved) FreeManaged(value);
+        }
+    }
+
+    internal static void FreeManaged(GpuAllocation value)
+    {
+        NativeMemory.Free((void*)value.pages);
+        NativeMemory.AlignedFree((void*)value.address);
+    }
+
+    // All callers hold the metadata lock until done reading or updating
+    // these pages. A racing cudaFree therefore cannot retire the page map.
+    private static int ManagedPages(nint ptr, ulong bytes, out nint start, out long pages)
+    {
+        start = IntPtr.Zero;
+        pages = 0;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)cursor;
+            if (p->kind == Cuda.cudaMemoryTypeManaged && Contains(p->address, p->bytes, ptr))
+            {
+                if (p->busy) return Cuda.cudaErrorNotReady;
+                ulong offset = (ulong)(ptr.ToInt64() - p->address.ToInt64());
+                if (bytes > p->bytes - offset) return Cuda.cudaErrorInvalidValue;
+                ulong page = offset / PageBytes;
+                pages = (long)((offset + bytes - 1UL) / PageBytes - page + 1UL);
+                start = new IntPtr(p->pages.ToInt64() + (long)page * sizeof(CpuManagedPage));
+                return 0;
+            }
+            cursor = p->next;
+        }
+        return Cuda.cudaErrorInvalidValue;
+    }
+
+    internal static int SetManaged(nint ptr, ulong bytes, int advice, int type)
+    {
+        Enter();
+        try
+        {
+            int status = ManagedPages(ptr, bytes, out nint start, out long pages);
+            if (status != 0) return status;
+            CpuManagedPage* p = (CpuManagedPage*)start;
+            for (long i = 0; i < pages; i++)
+            {
+                if (advice == 0) p[i].prefetched = type;
+                else if (advice == Cuda.cudaMemAdviseSetReadMostly) p[i].readMostly = true;
+                else if (advice == Cuda.cudaMemAdviseUnsetReadMostly) p[i].readMostly = false;
+                else if (advice == Cuda.cudaMemAdviseSetPreferredLocation) p[i].preferred = type;
+                else if (advice == Cuda.cudaMemAdviseUnsetPreferredLocation) p[i].preferred = 0;
+                else if (advice == Cuda.cudaMemAdviseSetAccessedBy) p[i].accessed |= type;
+                else p[i].accessed &= ~type;
+            }
+            return 0;
+        }
+        finally { Leave(); }
+    }
+
+    private static CpuManagedPage CommonPage(nint start, long pages)
+    {
+        CpuManagedPage* p = (CpuManagedPage*)start;
+        CpuManagedPage summary = *p;
+        for (long i = 1; i < pages; i++)
+        {
+            if (summary.preferred != p[i].preferred) summary.preferred = 0;
+            if (summary.prefetched != p[i].prefetched) summary.prefetched = 0;
+            if (!p[i].readMostly) summary.readMostly = false;
+            summary.accessed &= p[i].accessed;
+        }
+        return summary;
+    }
+
+    private static void WriteAttribute(CpuManagedPage page, nint data, ulong dataSize, int attribute)
+    {
+        int* result = (int*)data;
+        if (attribute == Cuda.cudaMemRangeAttributeAccessedBy)
+        {
+            long count = (long)(dataSize / 4UL);
+            long i = 0;
+            if ((page.accessed & Cuda.cudaMemLocationTypeDevice) != 0) { result[i] = 0; i++; }
+            if ((page.accessed & Cuda.cudaMemLocationTypeHost) != 0 && i < count)
+            {
+                result[i] = Cuda.cudaCpuDeviceId;
+                i++;
+            }
+            while (i < count) { result[i] = Cuda.cudaInvalidDeviceId; i++; }
+            return;
+        }
+        if (attribute == Cuda.cudaMemRangeAttributeReadMostly)
+        {
+            *result = page.readMostly ? 1 : 0;
+            return;
+        }
+        bool last = attribute == Cuda.cudaMemRangeAttributeLastPrefetchLocation ||
+                    attribute == Cuda.cudaMemRangeAttributeLastPrefetchLocationType ||
+                    attribute == Cuda.cudaMemRangeAttributeLastPrefetchLocationId;
+        int location = last ? page.prefetched : page.preferred;
+        if (attribute == Cuda.cudaMemRangeAttributeLastPrefetchLocationType ||
+            attribute == Cuda.cudaMemRangeAttributePreferredLocationType) *result = location;
+        else if (location == Cuda.cudaMemLocationTypeDevice) *result = 0;
+        else if (location == Cuda.cudaMemLocationTypeHost && (attribute == Cuda.cudaMemRangeAttributePreferredLocation ||
+                 attribute == Cuda.cudaMemRangeAttributeLastPrefetchLocation)) *result = Cuda.cudaCpuDeviceId;
+        else *result = Cuda.cudaInvalidDeviceId;
+    }
+
+    internal static int ReadManaged(nint ptr, ulong bytes, nint data, ulong size, int attribute)
+        => ReadManagedMany(ptr, bytes, (nint)(&data), (nint)(&size), (nint)(&attribute), 1UL);
+
+    internal static int ReadManagedMany(nint ptr, ulong bytes, nint data, nint dataSizes, nint attributes,
+                                        ulong n)
+    {
+        CpuManagedPage summary;
+        Enter();
+        try
+        {
+            int status = ManagedPages(ptr, bytes, out nint start, out long pages);
+            if (status != 0) return status;
+            summary = CommonPage(start, pages);
+        }
+        finally { Leave(); }
+        nint* outputs = (nint*)data;
+        ulong* sizes = (ulong*)dataSizes;
+        int* names = (int*)attributes;
+        for (long i = 0; i < (long)n; i++) WriteAttribute(summary, outputs[i], sizes[i], names[i]);
+        return 0;
+    }
+}
+#endif

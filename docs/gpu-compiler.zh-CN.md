@@ -1174,7 +1174,7 @@ logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 15
 `tools/verify_cuda_layout.py` 在两个独立进程里计算结果。C 端用 `_Alignof`、
 `offsetof` 与 `sizeof`。CSharpX 端用 `sizeof(T)`、首部插入一个 byte 的
 `Align<T>` 等价具体结构、字段地址差。定长数组对比首元素偏移并核对全长。
-CUDA 12.6 的 64 位测试覆盖 8 个结构、128 个字段和 181 个常量。`cudaDeviceProp`
+CUDA 12.6 的 64 位测试覆盖 9 个结构、130 个字段和 200 个常量。`cudaDeviceProp`
 共 1032 字节，`uuid` 在 256，`maxThreadsPerBlock` 在 320，`maxGridSize` 在 336。
 `cudaMemcpy3DPeerParms` 共 168 字节，两个设备号都在对应指针之后，不能挪到尾部。
 校验命令见 [GPU 指南](gpu.md#write-a-kernel)。有 C 头文件就可以做这一步。
@@ -1446,3 +1446,21 @@ cargo test --test frontend_cache -- specialization_probes
    `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix stack_pointer`。
    额外检查 `unsafe { int* p = stackalloc int[1]; p[0] = 3; } await Task.Delay(1);` 返回 CSXX2028。
    当前尚不支持非常量长度、内联初始值和从 `var` 推断指针。
+
+## 统一内存的按值 ABI 与枚举转换
+
+- 上游定义见 [CUDA 12.6 内存管理](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html)、
+  [aclrtMemManagedLocation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2170.html)
+  和 [CANN 枚举表](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/25-02_Enumerations.md)。
+  `cudaMemLocation` 是两个连续的 `int`，顺序为 `type,id`，按值传入。
+  `aclrtPtrAttributes.location` 的顺序是 `id,type`。保持两种结构独立。
+- `cudaMemAdvise` 的枚举 1–6 映射到 CANN 0–5。批量 `cudaMemRangeGetAttributes` 的属性
+  1/2/3 直接传，5/6 转为 4/5。属性 4/7/8 在 CANN 表中保留，当前返回 801。
+  构造独立临时数组，保留传入的属性编号。先检查输出大小再调用，`AccessedBy` 的输出
+  是一个或多个 32 位整数，其他属性正好写 4 字节。
+- `tests/gpu/ManagedPages.csxx` 检查从偏移 4095 开始的 2 字节影响两个参考页、
+  8193 字节查询的交集、设备 0 与主机 -1、空位 -2、非法大小不会留下半份结果。
+  `tests/gpu/cuda_memory.c` 与 `tests/gpu/ascend_abi.c` 使用超过 32 位的字节数，
+  独立断言位置结构、流指针、属性顺序。测试入口为 `cargo test --test gpu -- managed_ memory_ ascend_ffi`。
+  CPU 逻辑页大小是测试模型参数。CANN 的[预取接口](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2192.html)
+  要求长度为 2 MiB 的整数倍，库保留原始范围，绝不扩到相邻分配。

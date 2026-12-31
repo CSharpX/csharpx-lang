@@ -16,4 +16,28 @@ Check(cudaPointerGetAttributes(out attributes, data));
 if (flags != 5U || data.ToInt64() != 34359738659L || attributes.type != cudaMemoryTypeManaged ||
     attributes.hostPointer != data || attributes.devicePointer != data)
     throw new Exception("Managed pointer");
+var gpu = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 7 };
+Check(cudaMemAdvise(data, bytes, cudaMemAdviseSetAccessedBy, cudaCpuDeviceId));
+Check(cudaMemAdvise_v2(data, bytes, cudaMemAdviseSetPreferredLocation, gpu));
+Check(cudaMemPrefetchAsync(data, bytes, cudaCpuDeviceId));
+Check(cudaMemPrefetchAsync_v2(data, bytes, gpu, 0U, alias));
+Check(cudaMemRangeGetAttribute(out int last, cudaMemRangeAttributeLastPrefetchLocation, data, bytes));
+if (last != -1) throw new Exception("Last prefetch location");
+unsafe
+{
+    nint* targets = stackalloc nint[2];
+    ulong* sizes = stackalloc ulong[2];
+    int* attrs = stackalloc int[2];
+    int location = 0;
+    int ordinal = 0;
+    targets[0] = (nint)(&location);
+    targets[1] = (nint)(&ordinal);
+    sizes[0] = 4UL;
+    sizes[1] = 4UL;
+    attrs[0] = cudaMemRangeAttributePreferredLocationType;
+    attrs[1] = cudaMemRangeAttributePreferredLocationId;
+    Check(cudaMemRangeGetAttributes((nint)targets, (nint)sizes, (nint)attrs, 2UL, data, bytes));
+    if (location != cudaMemLocationTypeDevice || ordinal != 7 || attrs[0] != 5 || attrs[1] != 6)
+        throw new Exception("Batch location attributes");
+}
 Console.WriteLine("CUDA memory ABI passed");

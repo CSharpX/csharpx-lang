@@ -664,6 +664,27 @@ freeing it in the original allocator.
   read-only protection. Arbitrary external pointers remain the caller's
   responsibility.
 
+### Managed memory
+
+[GpuManaged](../examples/GpuManaged/Program.csxx) uses one 2 MiB allocation
+for host initialization, device updates and verification. There is no
+explicit copy. Set `CSXX_TEST_GPU_UVM=nvidia` or `CSXX_TEST_GPU_UVM=ascend-a2`
+on a machine with UVM support when running `cargo test --test gpu managed_`.
+The default runs on the CPU and checks all four device target names.
+
+* NVIDIA calls both ordinal and `cudaMemLocation` forms of
+  [advice and prefetch](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html).
+* [Managed.csxx](../runtime/gpu/Managed.csxx) translates advice and range
+  attribute values to the [CANN enumerations](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/25-02_Enumerations.md).
+  [CANN prefetch](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2192.html)
+  requires 2 MiB multiples. The adapter never rounds an arbitrary user
+  range up. Check the returned device status and explicitly wait for
+  completion. Reserved last-prefetch queries and missing UVM symbols
+  return `cudaErrorNotSupported`. CANN support varies by chip and driver.
+* The CPU executor tracks logical advice and the last requested prefetch
+  for each 4 KiB page. Queries intersect all touched pages. No physical
+  migration occurs. NUMA-specific locations are unsupported.
+
 [GpuPitch](../examples/GpuPitch/Program.csxx) uses `cudaMallocPitch`,
 `cudaMemcpy2D`, `cudaMemset2D` and both async variants. Width and pitch are
 in bytes, height in rows. The pitch returned by the allocator can exceed

@@ -41,6 +41,30 @@ Check(cudaMemcpy(plain, host, 12UL, cudaMemcpyDefault));
 Check(cudaMemcpy(device, host, 12UL, cudaMemcpyDefault));
 Check(cudaMemcpy(plain, device, 12UL, cudaMemcpyDefault));
 Check(cudaMemcpyAsync(managed, device, 12UL, cudaMemcpyDefault, one));
+const ulong managedBytes = 4294967296UL;
+var gpu = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 7 };
+for (int hint = 1; hint <= 6; hint++) Check(cudaMemAdvise_v2(managed, managedBytes, hint, gpu));
+Check(cudaMemPrefetchAsync_v2(managed, managedBytes, gpu, 0U, two));
+Check(cudaMemRangeGetAttribute(out int preferred, cudaMemRangeAttributePreferredLocationId, managed, managedBytes));
+if (preferred != 7 || cudaMemRangeGetAttribute(out int last, cudaMemRangeAttributeLastPrefetchLocation,
+    managed, managedBytes) != cudaErrorNotSupported) throw new Exception("UVM mapping");
+unsafe
+{
+    nint* targets = stackalloc nint[2];
+    ulong* sizes = stackalloc ulong[2];
+    int* attrs = stackalloc int[2];
+    int location = 0;
+    int ordinal = 0;
+    targets[0] = (nint)(&location);
+    targets[1] = (nint)(&ordinal);
+    sizes[0] = 4UL;
+    sizes[1] = 4UL;
+    attrs[0] = cudaMemRangeAttributePreferredLocationType;
+    attrs[1] = cudaMemRangeAttributePreferredLocationId;
+    Check(cudaMemRangeGetAttributes((nint)targets, (nint)sizes, (nint)attrs, 2UL, managed, managedBytes));
+    if (location != cudaMemLocationTypeDevice || ordinal != 7 || attrs[0] != 5 || attrs[1] != 6)
+        throw new Exception("Batch location attributes");
+}
 Check(cudaFree(managed));
 Check(cudaFreeHost(host));
 int registered = cudaHostRegister(plain, 4096UL, cudaHostRegisterMapped | cudaHostRegisterReadOnly);

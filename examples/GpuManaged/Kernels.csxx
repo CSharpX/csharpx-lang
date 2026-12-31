@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void Update(int* data, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) data[i] += i * 2;
+    }
+}

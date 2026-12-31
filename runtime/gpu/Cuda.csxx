@@ -328,7 +328,8 @@ public static partial class Cuda
         if (ptr == IntPtr.Zero) return cudaSuccess;
         int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
         if (status != 0) return status;
-        Marshal.FreeHGlobal(ptr);
+        if (value.kind == cudaMemoryTypeManaged) GpuRanges.FreeManaged(value);
+        else Marshal.FreeHGlobal(ptr);
         GpuRanges.Finish(ptr, IntPtr.Zero, true);
         return cudaSuccess;
     }

@@ -527,6 +527,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Memory.csxx").unwrap(),
         ),
         (
+            "Managed.csxx",
+            fs::read_to_string("runtime/gpu/Managed.csxx").unwrap(),
+        ),
+        (
             "Volume.csxx",
             fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
         ),
@@ -1533,6 +1537,32 @@ fn memory_mapped_kernel_and_inferred_copies_respect_boundaries_and_ownership() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn managed_memory_hints_and_queries_intersect_every_touched_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuManaged").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    // Managed memory support is product-specific even on the same backend.
+    let backend = std::env::var("CSXX_TEST_GPU_UVM").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Managed prefetch and 524288 results passed\n"
+    );
+    fs::copy("tests/gpu/ManagedPages.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Managed pages passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn memory_cuda_abi_preserves_native_pointer_attributes_and_registration_flags() {
     mock_cuda_abi(
         "cuda_memory.c",
@@ -1642,6 +1672,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Cuda.csxx",
         "Streams.csxx",
         "Memory.csxx",
+        "Managed.csxx",
         "Volume.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

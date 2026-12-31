@@ -173,6 +173,65 @@ unsafe
     Check(cudaGraphDestroy(right));
     Check(cudaGraphExecDestroy(paired));
 }
+unsafe
+{
+    Check(cudaGraphCreate(out nint tagged));
+    cudaGraphNodeParams p = default;
+    p.type = cudaGraphNodeTypeMemset;
+    p.memset = new cudaMemsetParamsV2 { dst=buf, value=4U, elementSize=4U, width=8UL, height=1UL };
+    p.reserved0[1] = 1;
+    if (cudaGraphAddNode(out bad,tagged,none,0UL,ref p) != cudaErrorInvalidValue) throw new Exception("Reserved header");
+    p.reserved0[1] = 0;
+    p.reserved1[28] = 9L;
+    if (cudaGraphAddNode(out bad,tagged,none,0UL,ref p) != cudaErrorInvalidValue) throw new Exception("Reserved tail");
+    p.reserved1[28] = 0L;
+    Check(cudaGraphAddNode(out nint fill,tagged,none,0UL,ref p));
+    p.memset.value = 6U;
+    Check(cudaGraphNodeSetParams(fill,ref p));
+    p = default;
+    p.type = cudaGraphNodeTypeKernel;
+    int count = 8;
+    short step = 3;
+    int offset = -5;
+    nint* argsPtr = stackalloc nint[4];
+    argsPtr[0]=(nint)(&buf); argsPtr[1]=(nint)(&count); argsPtr[2]=(nint)(&step); argsPtr[3]=(nint)(&offset);
+    p.kernel = new cudaKernelNodeParamsV2 { func=Kernel("Ramp"), gridDim=new dim3(1), blockDim=new dim3(8), kernelParams=(nint)argsPtr };
+    cudaGraphEdgeData edge = default;
+    edge.type = 1;
+    if (cudaGraphAddNode_v2(out bad,tagged,(nint)(&fill),(nint)(&edge),1UL,ref p) != cudaErrorNotSupported)
+        throw new Exception("Programmatic dependency");
+    edge.type = 0;
+    Check(cudaGraphAddNode_v2(out nint call,tagged,(nint)(&fill),(nint)(&edge),1UL,ref p));
+    offset = 999;
+    p = default;
+    p.type = cudaGraphNodeTypeEventRecord;
+    p.eventRecord.@event = firstEvent;
+    Check(cudaGraphAddNode(out nint record,tagged,(nint)(&call),1UL,ref p));
+    p.type = cudaGraphNodeTypeWaitEvent;
+    Check(cudaGraphAddNode(out nint wait,tagged,(nint)(&record),1UL,ref p));
+    p = default;
+    p.type = cudaGraphNodeTypeMemcpy;
+    p.memcpy.copyParams.srcPtr = make_cudaPitchedPtr(buf,32UL,32UL,1UL);
+    p.memcpy.copyParams.dstPtr = make_cudaPitchedPtr(host,32UL,32UL,1UL);
+    p.memcpy.copyParams.extent = make_cudaExtent(32UL,1UL,1UL);
+    p.memcpy.copyParams.kind = cudaMemcpyDeviceToHost;
+    p.memcpy.flags = 1;
+    if (cudaGraphAddNode(out bad,tagged,(nint)(&wait),1UL,ref p) != cudaErrorInvalidValue) throw new Exception("Copy flags");
+    p.memcpy.flags = 0;
+    Check(cudaGraphAddNode(out nint read,tagged,(nint)(&wait),1UL,ref p));
+    Check(cudaGraphInstantiate(out nint exe,tagged));
+    if (cudaGraphExecNodeSetParams(exe,fill,ref p) != cudaErrorInvalidValue) throw new Exception("Union tag");
+    Check(cudaGraphLaunch(exe));
+    for (int i=0;i<8;i++) if (Marshal.ReadInt32(host,4*i) != i*3 + 1) throw new Exception("Tagged kernel");
+    p = default;
+    p.type = cudaGraphNodeTypeMemset;
+    p.memset = new cudaMemsetParamsV2 { dst=buf, value=21U, elementSize=4U, width=8UL, height=1UL };
+    Check(cudaGraphExecNodeSetParams(exe,fill,ref p));
+    Check(cudaGraphDestroy(tagged));
+    Check(cudaGraphLaunch(exe));
+    for (int i=0;i<8;i++) if (Marshal.ReadInt32(host,4*i) != i*3 + 16) throw new Exception("Tagged exec update");
+    Check(cudaGraphExecDestroy(exe));
+}
 Check(cudaEventDestroy(firstEvent));
 Check(cudaEventDestroy(secondEvent));
 Check(cudaFree(buf));

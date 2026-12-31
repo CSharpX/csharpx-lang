@@ -52,6 +52,27 @@ unsafe
     var fill = new cudaMemsetParams { dst=dst,pitch=width,elementSize=2U,width=width,height=width };
     var host = new cudaHostNodeParams { fn=src,userData=dst };
     {
+        cudaGraphNodeParams tagged = default;
+        tagged.type = cudaGraphNodeTypeKernel;
+        tagged.kernel = new cudaKernelNodeParamsV2 { func=src, gridDim=new dim3(2,3,31), sharedMemBytes=12U, kernelParams=dst };
+        Check(cudaGraphAddNode(out node,graph,input,width,ref tagged));
+        if (node != b) throw new Exception("Generic kernel node ABI");
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeMemcpy;
+        tagged.memcpy.copyParams.extent.width = width;
+        tagged.memcpy.copyParams.dstPtr.ptr = dst;
+        Check(cudaGraphAddNode_v2(out node,graph,input,tag,width,ref tagged));
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeMemset;
+        tagged.memset.width = width;
+        tagged.memset.dst = dst;
+        Check(cudaGraphNodeSetParams(a,ref tagged));
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeWaitEvent;
+        tagged.eventWait.@event = ev;
+        Check(cudaGraphExecNodeSetParams(e,a,ref tagged));
+    }
+    {
         Check(cudaGraphAddKernelNode(out node,graph,input,n,ref k));
         Check(cudaGraphKernelNodeGetParams(node,out var x));
         if (x.func != src || x.gridDim.z != 7 || x.blockDim.y != 13 || x.sharedMemBytes != 31U || x.kernelParams != dst) throw new Exception("Kernel node ABI");

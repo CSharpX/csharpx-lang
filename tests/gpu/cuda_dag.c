@@ -30,6 +30,17 @@ struct cudaMemcpy3DParms {
     struct { size_t width,height,depth; } extent;
     enum cudaMemcpyKind kind;
 };
+struct cudaGraphNodeParams {
+    int type, reserved0[3];
+    union {
+        long long reserved1[29];
+        struct cudaKernelNodeParams kernel;
+        struct { int flags, reserved[3]; struct cudaMemcpy3DParms copyParams; } memcpy;
+        struct cudaMemsetParams memset;
+        struct { cudaEvent_t event; } eventWait;
+    };
+    long long reserved2;
+};
 #endif
 
 #define G ((cudaGraph_t)(uintptr_t)0x100000001ULL)
@@ -52,6 +63,25 @@ cudaError_t cudaGraphInstantiateWithParams(cudaGraphExec_t *out, cudaGraph_t g, 
 cudaError_t cudaGraphExecUpdate(cudaGraphExec_t e, cudaGraph_t g, cudaGraphExecUpdateResultInfo *info) {
     assert(e==E && g==C);
     info->result=2; info->errorNode=B; info->errorFromNode=A; return 910;
+}
+cudaError_t cudaGraphAddNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
+                             size_t n, struct cudaGraphNodeParams *p) {
+    assert(g==G && *deps==A && n==W && p->type==0 && p->kernel.func==SRC);
+    assert(p->kernel.gridDim.z==31 && p->kernel.sharedMemBytes==12 && (void *)p->kernel.kernelParams==DST);
+    assert(!p->reserved0[0] && !p->reserved2);
+    *out=B; return 0;
+}
+cudaError_t cudaGraphAddNode_v2(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
+                                const cudaGraphEdgeData *edge, size_t n, struct cudaGraphNodeParams *p) {
+    assert(g==G && *deps==A && edge->type==1 && n==W && p->type==1);
+    assert(!p->memcpy.flags && p->memcpy.copyParams.extent.width==W && p->memcpy.copyParams.dstPtr.ptr==DST);
+    *out=B; return 0;
+}
+cudaError_t cudaGraphNodeSetParams(cudaGraphNode_t node, struct cudaGraphNodeParams *p) {
+    assert(node==A && p->type==2 && p->memset.dst==DST && p->memset.width==W); return 0;
+}
+cudaError_t cudaGraphExecNodeSetParams(cudaGraphExec_t e, cudaGraphNode_t node, struct cudaGraphNodeParams *p) {
+    assert(e==E && node==A && p->type==6 && p->eventWait.event==EVT); return 0;
 }
 cudaError_t cudaGraphClone(cudaGraph_t *out, cudaGraph_t g) {
     assert(g==G); *out=C; return 0;

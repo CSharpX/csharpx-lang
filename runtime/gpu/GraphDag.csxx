@@ -269,6 +269,9 @@ internal static unsafe partial class GpuGraphs
     }
 
     internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data)
+        => Add(out node,graph,dependencies,count,data,IntPtr.Zero);
+
+    internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data, nint edgeData)
     {
         node = IntPtr.Zero;
         if (count != 0UL && dependencies == IntPtr.Zero) return BadNode;
@@ -281,6 +284,12 @@ internal static unsafe partial class GpuGraphs
             if (rc != 0) return rc;
             GpuGraphStorage* body = (GpuGraphStorage*)storage;
             if (count > (ulong)body->VertexCount || body->VertexCount == int.MaxValue) return BadNode;
+            if (edgeData != IntPtr.Zero)
+            {
+                ulong* annotations = (ulong*)edgeData;
+                for (int i = 0; i < (int)count; i++)
+                    if (annotations[i] != 0UL) return Cuda.cudaErrorNotSupported;
+            }
             nint* ids = (nint*)dependencies;
             for (int i = 0; i < (int)count; i++)
             {

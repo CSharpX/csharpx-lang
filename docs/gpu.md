@@ -1229,6 +1229,11 @@ or select the target device. Check all seven results against 259 integers.
   Editing or cloning opaque stream captures, extended dependency annotations,
   device launch, priority scheduling and packed kernel `extra` parameters are
   outside this portable subset.
+* [GraphGeneric.csxx](../runtime/gpu/GraphGeneric.csxx) declares the
+  256-byte `cudaGraphNodeParams` tagged union and the generic add and set
+  APIs. Start with `default`, set `type`, fill one union arm and pass the
+  record by `ref`. Clear the entire record before changing its type.
+  `eventWait.@event` and `eventRecord.@event` escape the C# keyword.
 * [GraphUpdate.csxx](../runtime/gpu/GraphUpdate.csxx) pairs exits by creation
   order and predecessors by edge insertion order. A full update snapshots
   parameters and checks every pair before committing. The original node

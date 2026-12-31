@@ -434,6 +434,7 @@ GPU_FILES = (
     "runtime/gpu/GraphDag.csxx",
     "runtime/gpu/GraphData.csxx",
     "runtime/gpu/GraphUpdate.csxx",
+    "runtime/gpu/GraphGeneric.csxx",
     "runtime/gpu/DeviceControl.csxx", "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
     "runtime/gpu/Graphs.csxx", "runtime/gpu/GraphCpu.csxx",
     "tests/gpu/cuda_dag.c", "tests/gpu/CudaDag.csxx", "tests/gpu/GraphDagState.csxx",

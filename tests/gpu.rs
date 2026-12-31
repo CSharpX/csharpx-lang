@@ -978,6 +978,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphUpdate.csxx").unwrap(),
         ),
         (
+            "GraphGeneric.csxx",
+            fs::read_to_string("runtime/gpu/GraphGeneric.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2643,6 +2647,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Launch.csxx",
         "GraphNodes.csxx",
         "GraphUpdate.csxx",
+        "GraphGeneric.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

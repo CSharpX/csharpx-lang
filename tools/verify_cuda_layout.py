@@ -7,9 +7,11 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
+         "cudaGraphNodeParams", "cudaKernelNodeParamsV2", "cudaMemsetParamsV2", "cudaHostNodeParamsV2",
+         "cudaMemcpyNodeParams", "cudaChildGraphNodeParams", "cudaEventWaitNodeParams", "cudaEventRecordNodeParams",
          "dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
@@ -50,7 +52,7 @@ def generate(work):
         match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)
         if not match:
             raise SystemExit(f"missing declaration of {name}")
-        fields = re.findall(r"public (?:fixed )?(\w+) (\w+)(?:\[(\d+)\])?;", match[1])
+        fields = re.findall(r"public (?:fixed )?(\w+) (@?\w+)(?:\[(\d+)\])?;", match[1])
         if not fields:
             raise SystemExit(f"no fields found for {name}")
         align.append(f"struct Align{i} {{ public byte prefix; public {name} value; }}")
@@ -61,9 +63,10 @@ def generate(work):
         for elem, field, length in fields:
             count += 1
             suffix = "[0]" if length else ""
-            check(f"{name}.{field} offset", f"offsetof({ty},{field})",
+            native_field = field.lstrip("@")
+            check(f"{name}.{field} offset", f"offsetof({ty},{native_field})",
                   f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
-            check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{field})",
+            check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{native_field})",
                   f"sizeof({elem}) * {length or 1}")
     constants = re.findall(r"\bpublic const (?:u?int|ulong) (cuda\w+) =", text)
     for name in constants:

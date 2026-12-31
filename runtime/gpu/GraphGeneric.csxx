@@ -1,0 +1,158 @@
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA 12.6 driver_types.h uses distinct V2 C types inside the tagged union.
+public struct cudaKernelNodeParamsV2
+{
+    public nint func;
+    public dim3 gridDim;
+    public dim3 blockDim;
+    public uint sharedMemBytes;
+    public nint kernelParams;
+    public nint extra;
+}
+
+public struct cudaMemsetParamsV2
+{
+    public nint dst;
+    public ulong pitch;
+    public uint value;
+    public uint elementSize;
+    public ulong width;
+    public ulong height;
+}
+
+public struct cudaHostNodeParamsV2
+{
+    public nint fn;
+    public nint userData;
+}
+
+public unsafe struct cudaMemcpyNodeParams
+{
+    public int flags;
+    public fixed int reserved[3];
+    public cudaMemcpy3DParms copyParams;
+}
+
+public struct cudaChildGraphNodeParams
+{
+    public nint graph;
+}
+
+public struct cudaEventWaitNodeParams
+{
+    public nint @event;
+}
+
+public struct cudaEventRecordNodeParams
+{
+    public nint @event;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 256)]
+public unsafe struct cudaGraphNodeParams
+{
+    [FieldOffset(0)] public int type;
+    [FieldOffset(4)] public fixed int reserved0[3];
+    [FieldOffset(16)] public fixed long reserved1[29];
+    [FieldOffset(16)] public cudaKernelNodeParamsV2 kernel;
+    [FieldOffset(16)] public cudaMemcpyNodeParams memcpy;
+    [FieldOffset(16)] public cudaMemsetParamsV2 memset;
+    [FieldOffset(16)] public cudaHostNodeParamsV2 host;
+    [FieldOffset(16)] public cudaChildGraphNodeParams graph;
+    [FieldOffset(16)] public cudaEventWaitNodeParams eventWait;
+    [FieldOffset(16)] public cudaEventRecordNodeParams eventRecord;
+    [FieldOffset(248)] public long reserved2;
+}
+
+public static partial class Cuda
+{
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaGraphNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddNode_v2(out nint node, nint graph, nint dependencies, nint edgeData, ulong count, ref cudaGraphNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeSetParams(nint node, ref cudaGraphNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecNodeSetParams(nint exec, nint node, ref cudaGraphNodeParams p);
+#else
+    public static int cudaGraphAddNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaGraphNodeParams p)
+        => cudaGraphAddNode_v2(out node,graph,dependencies,IntPtr.Zero,count,ref p);
+    public static int cudaGraphAddNode_v2(out nint node, nint graph, nint dependencies, nint edgeData, ulong count, ref cudaGraphNodeParams p)
+    {
+        node = IntPtr.Zero;
+        int rc = GpuGraphs.Decode(p,out GraphParams data);
+        if (rc != 0) return rc;
+        return GpuGraphs.Add(out node,graph,dependencies,count,data,edgeData);
+    }
+    public static int cudaGraphNodeSetParams(nint node, ref cudaGraphNodeParams p)
+    {
+        int rc = GpuGraphs.Decode(p,out GraphParams data);
+        if (rc != 0) return rc;
+        return GpuGraphs.Replace(IntPtr.Zero,node,false,data);
+    }
+    public static int cudaGraphExecNodeSetParams(nint exec, nint node, ref cudaGraphNodeParams p)
+    {
+        int rc = GpuGraphs.Decode(p,out GraphParams data);
+        if (rc != 0) return rc;
+        return GpuGraphs.Replace(exec,node,true,data);
+    }
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+internal static unsafe partial class GpuGraphs
+{
+    internal static int Decode(cudaGraphNodeParams p, out GraphParams data)
+    {
+        data = default;
+        byte* raw = (byte*)(&p);
+        for (int i = 4; i < 16; i++)
+            if (raw[i] != 0) return BadNode;
+        int used = 0;
+        data.Kind = p.type;
+        if (p.type == Cuda.cudaGraphNodeTypeKernel)
+        {
+            used = sizeof(cudaKernelNodeParamsV2);
+            data.Kernel = *(cudaKernelNodeParams*)(&p.kernel);
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeMemcpy)
+        {
+            used = sizeof(cudaMemcpyNodeParams);
+            for (int i = 16; i < 32; i++)
+                if (raw[i] != 0) return BadNode;
+            data.Copy = p.memcpy.copyParams;
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeMemset)
+        {
+            used = sizeof(cudaMemsetParamsV2);
+            data.Fill = *(cudaMemsetParams*)(&p.memset);
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeHost)
+        {
+            used = sizeof(cudaHostNodeParamsV2);
+            data.Host = *(cudaHostNodeParams*)(&p.host);
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeWaitEvent)
+        {
+            used = sizeof(cudaEventWaitNodeParams);
+            data.Event = p.eventWait.@event;
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeEventRecord)
+        {
+            used = sizeof(cudaEventRecordNodeParams);
+            data.Event = p.eventRecord.@event;
+        }
+        else if (p.type != Cuda.cudaGraphNodeTypeEmpty)
+        {
+            if (p.type < 0 || p.type >= Cuda.cudaGraphNodeTypeCount || p.type == 12) return BadNode;
+            return Cuda.cudaErrorNotSupported;
+        }
+        for (int i = 16 + used; i < sizeof(cudaGraphNodeParams); i++)
+            if (raw[i] != 0) return BadNode;
+        return Cuda.cudaSuccess;
+    }
+}
+#endif

@@ -827,14 +827,7 @@ impl<'a> Checker<'a> {
         } else {
             formal
         };
-        let val = if matches!(def_expr.kind, A::Default(None))
-            || matches!(&def_expr.kind, A::Default(Some(t)) if t == value_ty)
-        {
-            Expr {
-                ty: value_ty.clone(),
-                kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
-            }
-        } else {
+        let val = {
             let mut env = consts::ConstEnv {
                 current_class: declaring_class.to_owned(),
                 entries: self.const_entries,
@@ -852,7 +845,7 @@ impl<'a> Checker<'a> {
                 symbols: self.symbols,
                 expansion: self.expansion,
             };
-            env.eval_as(def_expr, value_ty, 0, Overflow::Default)?
+            env.parameter_default(def_expr, value_ty)?
         };
         if is_in {
             let slot = self.locals.len();

@@ -1626,12 +1626,20 @@ impl Checker<'_> {
             (
                 crate::stdlib::MARSHAL,
                 "Intrinsic.CopyToPtr"
+                | "Intrinsic.CopyShortsToPtr"
+                | "Intrinsic.CopyUShortsToPtr"
+                | "Intrinsic.CopyHalvesToPtr"
+                | "Intrinsic.CopyBFloat16sToPtr"
                 | "Intrinsic.CopyIntsToPtr"
                 | "Intrinsic.CopyLongsToPtr"
                 | "Intrinsic.CopyFloatsToPtr"
                 | "Intrinsic.CopyDoublesToPtr",
             ) => {
                 let elem = match name {
+                    "Intrinsic.CopyShortsToPtr" => Short,
+                    "Intrinsic.CopyUShortsToPtr" => UShort,
+                    "Intrinsic.CopyHalvesToPtr" => Type::Half,
+                    "Intrinsic.CopyBFloat16sToPtr" => Type::BFloat16,
                     "Intrinsic.CopyIntsToPtr" => Int,
                     "Intrinsic.CopyLongsToPtr" => Long,
                     "Intrinsic.CopyFloatsToPtr" => Float,
@@ -1647,12 +1655,20 @@ impl Checker<'_> {
             (
                 crate::stdlib::MARSHAL,
                 "Intrinsic.CopyFromPtr"
+                | "Intrinsic.CopyShortsFromPtr"
+                | "Intrinsic.CopyUShortsFromPtr"
+                | "Intrinsic.CopyHalvesFromPtr"
+                | "Intrinsic.CopyBFloat16sFromPtr"
                 | "Intrinsic.CopyIntsFromPtr"
                 | "Intrinsic.CopyLongsFromPtr"
                 | "Intrinsic.CopyFloatsFromPtr"
                 | "Intrinsic.CopyDoublesFromPtr",
             ) => {
                 let elem = match name {
+                    "Intrinsic.CopyShortsFromPtr" => Short,
+                    "Intrinsic.CopyUShortsFromPtr" => UShort,
+                    "Intrinsic.CopyHalvesFromPtr" => Type::Half,
+                    "Intrinsic.CopyBFloat16sFromPtr" => Type::BFloat16,
                     "Intrinsic.CopyIntsFromPtr" => Int,
                     "Intrinsic.CopyLongsFromPtr" => Long,
                     "Intrinsic.CopyFloatsFromPtr" => Float,

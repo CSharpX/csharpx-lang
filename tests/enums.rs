@@ -139,6 +139,14 @@ fn malformed_members_and_unsafe_conversions_are_rejected() {
         ("enum E : char { X }", "underlying types"),
         ("enum E : sbyte { X = 127, Y }", "overflows sbyte"),
         ("enum E : byte { X = -1 }", "cannot convert"),
+        (
+            "enum E { X } class P { public static void Bad(E? kind = 2) {} }",
+            "cannot implicitly convert",
+        ),
+        (
+            "enum E { X } class P { public const E? Bad = null; }",
+            "cannot be declared const",
+        ),
         ("enum E : ushort { X = 65536 }", "cannot convert"),
         ("enum E : uint { X = 4294967295U, Y }", "overflows uint"),
         (
@@ -245,5 +253,27 @@ namespace Lib {
     }
 }"#,
         "1\nFloat16\nBFloat16\nFloat32\n-1\n-42\n6\nLow, High\n254\n129\n1\n16\n65000\n-12345\nTrue\n2147483648\n4294967295\nTrue\nTrue\n18446744073709551615\n18446744073709551614\nNext\n",
+    );
+}
+
+#[test]
+fn optional_nullable_enum_arguments_match_roslyn() {
+    profiles(
+        r#"using System;
+using static torch;
+Console.WriteLine(Describe());
+Console.WriteLine(Describe(n:null, dtype: ScalarType.BFloat16));
+Console.WriteLine(Describe(ScalarType.Float16, 1));
+Console.WriteLine(Describe(default, 0));
+Console.WriteLine(Describe(0));
+static class torch {
+    public enum ScalarType : sbyte { Byte, Float16 = 5, Float32, BFloat16 = 15 }
+    public static string Describe(ScalarType? dtype = null, int? n = 5) {
+        ScalarType? compare = ScalarType.BFloat16;
+        return (dtype ?? ScalarType.Float32).ToString() + ":" + (n ?? -1) + ":" + dtype.Equals(compare) + ":" + dtype.GetHashCode();
+    }
+}
+"#,
+        "Float32:5:False:0\nBFloat16:-1:True:15\nFloat16:1:False:5\nFloat32:0:False:0\nByte:5:False:0\n",
     );
 }

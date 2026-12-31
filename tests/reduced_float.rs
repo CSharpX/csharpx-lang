@@ -97,3 +97,50 @@ fn implicit_reinterpretation_and_ambiguous_mixed_precision_are_rejected() {
         );
     }
 }
+
+#[test]
+fn interop_copies_two_byte_elements_without_converting_nan_payloads() {
+    let root = tempfile::tempdir().unwrap();
+    let source = r#"using System;
+using CSharpX;
+using System.Runtime.InteropServices;
+nint p = Marshal.AllocHGlobal(8);
+try {
+    var a = new Half[] { (Half)4.0f, BitConverter.UInt16BitsToHalf(0x7c01), (Half)(-0.0f) };
+    var b = new BFloat16[4];
+    var c = new Half[3];
+    var d = new short[] { -4, -3, -2, -1 };
+    var u = new ushort[4];
+    Marshal.Copy(d, 0, p, 4);
+    Marshal.Copy(a, 1, p, 2);
+    Marshal.Copy(p, b, 1, 3);
+    Marshal.Copy(p, u, 0, 4);
+    if (u[0] != 0x7c01 || u[1] != 0x8000 || u[2] != 65534 || u[3] != 65535)
+        throw new Exception("incorrect stride or range");
+    if (BitConverter.BFloat16ToUInt16Bits(b[1]) != u[0] || BitConverter.BFloat16ToUInt16Bits(b[2]) != u[1])
+        throw new Exception("raw bits changed");
+    Marshal.Copy(b, 0, p, 4);
+    Marshal.Copy(p, c, 0, 3);
+    if (BitConverter.HalfToUInt16Bits(c[1]) != 0x7c01 || BitConverter.HalfToUInt16Bits(c[2]) != 0x8000)
+        throw new Exception("narrow roundtrip");
+    Marshal.Copy(u, 2, p, 2);
+    Marshal.Copy(p, d, 2, 2);
+    if (d[2] != -2 || d[3] != -1) throw new Exception("signed roundtrip");
+    Marshal.Copy(a, a.Length, p, 0);
+    bool caught = false;
+    try { Marshal.Copy(p, b, 2, 3); } catch (ArgumentOutOfRangeException) { caught = true; }
+    if (!caught) throw new Exception("range check");
+} finally { Marshal.FreeHGlobal(p); }
+Console.WriteLine("ok");"#;
+    fs::write(root.path().join("Copy.csxx"), source).unwrap();
+    for release in [false, true] {
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(root.path())
+            .args(["run", "Copy.csxx"])
+            .args(release.then_some("--release"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"ok\n");
+    }
+}

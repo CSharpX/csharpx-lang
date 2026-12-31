@@ -921,7 +921,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::ScalarText, values),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "GetHashCode"
             && args.is_empty()
         {
@@ -930,7 +930,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "Equals"
             && let [other] = args
         {

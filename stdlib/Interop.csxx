@@ -371,6 +371,18 @@ namespace System.Runtime.InteropServices
         public static void Copy(byte[] source, int startIndex, System.IntPtr destination, int length)
             => Intrinsic.CopyToPtr(source, startIndex, destination.ToInt64(), length);
 
+        public static void Copy(short[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyShortsToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(ushort[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyUShortsToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(System.Half[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyHalvesToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(CSharpX.BFloat16[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyBFloat16sToPtr(source, startIndex, destination.ToInt64(), length);
+
         public static void Copy(int[] source, int startIndex, System.IntPtr destination, int length)
             => Intrinsic.CopyIntsToPtr(source, startIndex, destination.ToInt64(), length);
 
@@ -385,6 +397,18 @@ namespace System.Runtime.InteropServices
 
         public static void Copy(System.IntPtr source, byte[] destination, int startIndex, int length)
             => Intrinsic.CopyFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, short[] destination, int startIndex, int length)
+            => Intrinsic.CopyShortsFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, ushort[] destination, int startIndex, int length)
+            => Intrinsic.CopyUShortsFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, System.Half[] destination, int startIndex, int length)
+            => Intrinsic.CopyHalvesFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, CSharpX.BFloat16[] destination, int startIndex, int length)
+            => Intrinsic.CopyBFloat16sFromPtr(source.ToInt64(), destination, startIndex, length);
 
         public static void Copy(System.IntPtr source, int[] destination, int startIndex, int length)
             => Intrinsic.CopyIntsFromPtr(source.ToInt64(), destination, startIndex, length);

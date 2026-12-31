@@ -471,11 +471,6 @@ pub fn check_with_profile(
             } else {
                 formal
             };
-            if matches!(def_expr.kind, A::Default(None))
-                || matches!(&def_expr.kind, A::Default(Some(t)) if t == value_ty)
-            {
-                continue;
-            }
             let mut env = consts::ConstEnv {
                 current_class: def.class.clone(),
                 entries: &const_entries,
@@ -493,7 +488,7 @@ pub fn check_with_profile(
                 symbols: &symbols,
                 expansion,
             };
-            env.eval_as(def_expr, value_ty, 0, Overflow::Default)?;
+            env.parameter_default(def_expr, value_ty)?;
         }
     }
     let mut cctors = Vec::new();

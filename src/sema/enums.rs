@@ -361,7 +361,9 @@ impl Checker<'_> {
                     kind: E::Builtin(Builtin::HasFlag, vec![receiver, mask]),
                 })
             }
-            _ => bail!("{loc}: error CSXX2008: enum values support ToString() and HasFlag(mask)"),
+            _ => bail!(
+                "{loc}: error CSXX2008: enum values support ToString(), Equals(value), GetHashCode() and HasFlag(mask)"
+            ),
         }
     }
 }

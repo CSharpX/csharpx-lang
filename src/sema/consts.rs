@@ -234,6 +234,36 @@ impl ConstEnv<'_, '_> {
         res
     }
 
+    // Call sites build an omitted nullable argument as a value. The parameter
+    // itself need not be a legal type for a C# const field or local.
+    pub(super) fn parameter_default(&mut self, node: &ast::Expr, target: &Type) -> Result<Expr> {
+        let mut expr = node;
+        while let A::Group(inner) = &expr.kind {
+            expr = inner;
+        }
+        let empty = || Expr {
+            ty: target.clone(),
+            kind: E::Builtin(Builtin::DefaultValue, vec![]),
+        };
+        if matches!(expr.kind, A::Default(None))
+            || matches!(&expr.kind, A::Default(Some(t)) if t == target)
+        {
+            return Ok(empty());
+        }
+        let Some(inner) = self.expansion.nullable_inner(target) else {
+            return self.eval_as(expr, target, 0, Overflow::Default);
+        };
+        let value = self.eval(expr, 0, Overflow::Default)?;
+        if value.ty == Null {
+            return Ok(empty());
+        }
+        let converted = Self::convert_const(&expr.loc, value, inner, Overflow::Default)?;
+        Ok(Expr {
+            ty: target.clone(),
+            kind: E::Struct(None, vec![(0, converted), (1, constant(Bool, 1))]),
+        })
+    }
+
     pub(super) fn eval_as(
         &mut self,
         node: &ast::Expr,

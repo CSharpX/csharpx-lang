@@ -146,6 +146,19 @@ Tensor 的声明已迁到 torch 内部。测试见 `tests/using_static.rs` 和 `
   负数、无符号顶位、字段偏移和返回值。开发下一步若支持 GPU 内核枚举参数，应将
   `EnumRepr` 映射到设备有符号或无符号定宽标量，并保留宿主形参的完整限定枚举名。
 
+### 可空参数与重载
+
+上游工厂的 `ScalarType? dtype = null` 必须在方法声明检查和省略参数的调用点得到同一结果。
+`src/sema/consts.rs::parameter_default` 现在供两处调用。空值生成 `DefaultValue`，
+非空值先按内层类型做常量转换，然后构造 `{value, true}`。普通 `const ScalarType?`
+仍然非法。`src/sema/objects.rs` 让枚举参与同类型 Equals 和 GetHashCode，保证
+`stdlib/Nullable.csxx` 在特化时可编译。测试用 `tests/enums.rs` 的
+`optional_nullable_enum_arguments_match_roslyn`，5 行结果与本机 Roslyn 5.9 一致。
+
+若同时声明 `zeros(long, ScalarType? = null)` 和 `zeros(long, long, ScalarType? = null)`，
+`zeros(2, 0)` 的第二个常量允许转为枚举零值或 long，Roslyn 报 CS0121，CSharpX 报 CSXX2008。
+保留这条通用诊断。在库层提供末维为 int 的尺寸重载，让 0 有精确匹配，或显式传入尺寸数组。
+
 ## P0.4 运算符与索引器
 
 ```csharp

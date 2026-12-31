@@ -288,6 +288,9 @@ impl Contracts {
                 .or_default()
                 .extend(ifaces);
         }
+        // Visit each declaration's own fields before inheritance merges
+        // payloads. The generated methods then follow ordinary virtual binding.
+        field_visitor::synthesize(files, &contracts)?;
         for class in files.iter_mut().flat_map(|f| &mut f.classes) {
             let own_statics: Vec<_> = class
                 .fields

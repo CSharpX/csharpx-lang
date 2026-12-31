@@ -2864,6 +2864,7 @@ impl Reader<'_> {
         let mut linker_section: Option<String> = None;
         let mut is_panic_handler = false;
         let mut is_fuzz_target = false;
+        let mut visit_fields = None;
         for &list in attributes {
             if self.has_contract(list) {
                 self.contracts(list, &mut contracts)?;
@@ -2895,6 +2896,29 @@ impl Reader<'_> {
                     _ => return Err(self.unsupported(item)),
                 };
                 let raw_name = self.callee(name_node)?;
+                if matches!(
+                    raw_name.as_str(),
+                    "CSharpX.VisitFields" | "CSharpX.VisitFieldsAttribute"
+                ) {
+                    let args = args_node
+                        .map(|a| named(a).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    ensure!(
+                        visit_fields.is_none()
+                            && args.len() == 1
+                            && self.named_attr_arg(args[0])?.is_none(),
+                        "{}: error CSXX1003: [CSharpX.VisitFields] expects one callback name",
+                        self.loc(item)
+                    );
+                    let callback = self.string_arg(self.only_child(args[0])?)?;
+                    ensure!(
+                        !callback.is_empty() && !callback.contains(['#', '.', '\0']),
+                        "{}: error CSXX1003: invalid field callback name",
+                        self.loc(item)
+                    );
+                    visit_fields = Some(callback);
+                    continue;
+                }
                 if matches!(
                     raw_name.as_str(),
                     "FuzzTarget"
@@ -2968,6 +2992,19 @@ impl Reader<'_> {
                     && !flags.is_async
                     && flags.dispatch == Dispatch::Normal,
                 "{}: error CSXX1003: [FuzzTarget] requires a synchronous static method with a body",
+                self.loc(node)
+            );
+        }
+        if visit_fields.is_some() {
+            ensure!(
+                !flags.is_static
+                    && !flags.external
+                    && !flags.is_async
+                    && !in_struct
+                    && !flags.is_partial
+                    && flags.dispatch == Dispatch::Virtual
+                    && flags.access != Access::Private,
+                "{}: error CSXX1003: [CSharpX.VisitFields] requires an accessible virtual instance method",
                 self.loc(node)
             );
         }
@@ -3242,6 +3279,7 @@ impl Reader<'_> {
             linker_section,
             is_panic_handler,
             is_fuzz_target,
+            visit_fields,
             body,
         })
     }

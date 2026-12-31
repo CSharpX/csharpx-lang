@@ -19,6 +19,7 @@ mod com;
 mod consts;
 pub(crate) mod enums;
 mod exceptions;
+mod field_visitor;
 mod flow;
 mod freestanding;
 mod hierarchy;

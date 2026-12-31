@@ -223,6 +223,7 @@ fn signature(m: &Method) -> Result<()> {
             && !m.is_params
             && !m.is_panic_handler
             && !m.is_fuzz_target
+            && m.visit_fields.is_none()
             && m.type_params.is_empty()
             && m.ffi.is_none()
             && m.linker_section.is_none()

@@ -381,6 +381,7 @@ fn lower_async_value_task_method(method: &mut Method, serial: usize) -> Option<M
         linker_section: None,
         is_panic_handler: false,
         is_fuzz_target: false,
+        visit_fields: None,
         body: Stmt {
             loc: at.clone(),
             kind: S::Block(suffix),
@@ -2529,6 +2530,7 @@ fn make_method(
         linker_section: None,
         is_panic_handler: false,
         is_fuzz_target: false,
+        visit_fields: None,
     }
 }
 

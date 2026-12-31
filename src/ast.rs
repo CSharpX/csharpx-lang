@@ -601,6 +601,8 @@ pub struct Method {
     pub is_panic_handler: bool,
     #[serde(default)]
     pub is_fuzz_target: bool,
+    #[serde(default)]
+    pub visit_fields: Option<String>,
     pub body: Stmt,
 }
 

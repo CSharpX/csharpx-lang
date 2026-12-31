@@ -996,3 +996,36 @@ CSharpX 层的验收条件是上传两次（输入、权重各一次），共四
 词表很大时，频率表只按出现过的 token 建立。未实现的稀疏梯度需要独立的
 `indices[nnz]` 和 `values[nnz,D]`，并让优化器区分重复 id 合并之前与之后的状态。
 验收用 `--group embeddings`，另测第二次 forward 重标定后对两个结果同时 backward。
+
+## P0 自定义模型的字段登记
+
+TorchSharp 的 [RegisterComponents](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Module.cs)
+需要查找实例里的子模块和参数。实验分支提供 `[CSharpX.VisitFields("Collect")]` 这个
+编译期扩展。库的调用者照常写字段和 `RegisterComponents()`，无需维护字段名列表。
+
+```csharp
+class Base {
+    [CSharpX.VisitFields("Collect")]
+    protected virtual void Visit() {}
+    protected void Collect(string name, Base child) { /* 处理子层 */ }
+}
+class Derived : Base {
+    private Base proj = new Base();
+    // 编译器在这里生成下面的方法
+    // protected override void Visit() { base.Visit(); Collect("proj", this.proj); }
+}
+```
+
+- `src/parser/declarations.rs::method` 仅接受全限定名和一个回调字符串。
+  `ast::Method.visit_fields` 跟随 AST 序列化和实例化。设备函数不允许这个标记。
+- `src/sema/hierarchy.rs::Contracts::collect` 在已建好父类链、尚未合并字段布局时
+  调用 `src/sema/field_visitor.rs::synthesize`。这时 `Holder<T>.item` 已有具体类型，
+  可用 `Contracts::derives` 比较回调第二个参数。只收集声明为类类型的非静态字段，
+  排除属性、常量和数组。字段的实际值允许 null，由回调决定如何处理。
+- 方法必须为无参、无返回值且方法体为空的 virtual 声明。回调是可访问的实例方法
+  `void Collect(string, T)`，可按 T 重载。含匹配字段的派生类先调用基类再访问自身
+  字段。无新增字段时直接继承。不要遍历合并后的 payload，否则会重复登记祖先字段。
+  禁止在子类中隐藏回调或替换生成的访问方法。用户自定义注册逻辑放在普通包装方法中。
+- 最终 AST 只包含 `Base`、`This`、`Member`、字符串和普通 `Invoke`，沿用原有访问控制、
+  虚派发与增量缓存。`cargo test --test field_visitor` 验证三层继承、私有字段、
+  形参特化、partial 类、回调重载、只改字段名的增量构建和非法声明。

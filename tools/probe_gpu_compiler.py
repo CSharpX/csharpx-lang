@@ -34,6 +34,10 @@ CASES = {
         "ScalarType dtype = Float16; unsafe { System.Console.WriteLine(sizeof(torch.ScalarType)); } "
         "static class torch { public enum ScalarType : sbyte { Float16 = 5, Float32, BFloat16 = 15 } }"
     ),
+    "visit_fields": (
+        'new Child().Visit(); class Root { [CSharpX.VisitFields("Collect")] public virtual void Visit() {} '
+        'protected void Collect(string name, Root value) {} } class Child : Root { Root first = new Root(); }'
+    ),
     "nested_module": (
         "using static torch; nn.Module<int,int> m = new Layer(); System.Console.WriteLine(m.call(20)); "
         "class Layer : nn.Module<int,int> { public override int forward(int x) => x + 1; } "

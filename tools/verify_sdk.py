@@ -210,6 +210,9 @@ def verify(root):
     verify_output_paths(root, consumer, run)
     greeting = "Hello, World!\n"
     run("run", "examples/Hello", expected=greeting)
+    run("run", "examples/TorchMatmul", "--release", expected="matmul: 1024 x 1024\n")
+    for backend in ("nvidia", "ascend", "ascend-a2"):
+        run("gpu", "check", "examples/TorchMatmul", "--backend", backend)
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")
     verify_dispatch(root, run)

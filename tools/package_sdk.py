@@ -383,6 +383,10 @@ HTTPS package downloads require curl and an explicit SHA-256 pin or verified reg
 See the [language guide](docs/language.md), [package guide](docs/packages.md),
 [native ABI & C FFI 2.0 guide](docs/native-abi.md), and [HTTP/SSE/WebSocket server guide](docs/http-server.md).
 
+Run the [CSharpX TorchSharp example](docs/gpu.md) with
+`{command} run examples/TorchMatmul --release`. The GPU guide covers
+NVIDIA and Ascend backends and their toolkit requirements.
+
 Review the [compatibility contract](docs/stability.md) for the supported
 subset, preview features and migration steps before switching SDKs.
 See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
@@ -394,6 +398,8 @@ def sdk_document(name):
     # trees omitted from the archive need a link to the repository.
     def repository_link(match):
         target = match.group(1).decode("utf-8")
+        if target == "runtime/gpu/Cuda.csxx":
+            return match.group(0)
         path = ROOT / target
         if not path.exists():
             raise SystemExit(f"{name} links to missing source {target}")
@@ -468,9 +474,14 @@ def main():
                 "See the [BSD 2-Clause license](licenses/xxhash/LICENSE).\n\n"
                 + xxhash.read_text(encoding="utf-8"))
     files.update(examples())
+    files["runtime/gpu/Cuda.csxx"] = ROOT / "runtime/gpu/Cuda.csxx"
+    # TorchMatmul references the source library via a relative project path.
+    for path in sorted((ROOT / "libraries/TorchSharp").glob("*.csxx*")):
+        if path.suffix in {".csxx", ".csxxproj"} and not path.is_symlink():
+            files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

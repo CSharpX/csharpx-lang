@@ -9,6 +9,11 @@ or choose the version you are using.
 | 0.42.0-beta.1 · development | [Build from source](https://github.com/CSharpX/csharpx-lang/blob/main/README.md#build-from-source) · [Migrate from 0.37](stability.md#upgrading-from-037) |
 | 1.0.0-rc.4 · internal rehearsal | [Four-host results](quality-results.md) · [Review the CI runs](release-rehearsal.md#review-the-rc4-runs) · [Requirements for 1.0](roadmap.md#release-decision) |
 
+## Accelerator experiment
+
+- [CSharpX kernels and TorchSharp](gpu.md) covers source compatibility, CPU execution, CUDA, Ascend 950 and Atlas A2/A3.
+- [GPU compiler reading notes](gpu-references.md) connect 15 projects to the design and tests.
+
 ## 1. Getting started, CLI & packages
 
 - [Compatibility contract and beta migration](stability.md) — Supported project and tool inputs, observable behavior, preview boundaries, upgrade checks and data rollback.

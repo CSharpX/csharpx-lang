@@ -1,0 +1,170 @@
+# CSharpX kernels and TorchSharp experiment
+
+This branch runs a CSharpX host and type-checks device methods with the same
+compiler. Its compatibility target is CSharpX source. It covers part of the
+CUDA programming model and a float32 subset of the TorchSharp API. It does
+not load existing CUDA binaries, PTX, .NET assemblies or PyTorch models.
+There is no dependency on .NET, Python, LibTorch or the upstream TorchSharp package.
+
+## Run the matrix example
+
+Use the `bin/csxx` from this experimental SDK, or run `cargo build --locked`
+in a source checkout and use `target/debug/csxx` in the commands below. The [example project](../examples/TorchMatmul/TorchMatmul.csxxproj)
+references the [CSharpX library](../libraries/TorchSharp/TorchSharp.csxxproj).
+Its [program](../examples/TorchMatmul/Program.csxx) starts with these lines.
+
+```csharp
+using TorchSharp;
+using static TorchSharp.torch;
+
+var x = randn(1024, 1024);
+var y = matmul(x, x);
+```
+
+```sh
+csxx run examples/TorchMatmul --release
+csxx gpu run examples/TorchMatmul --backend cpu --release
+csxx gpu run examples/TorchMatmul --backend nvidia --release
+csxx gpu run examples/TorchMatmul --backend ascend --release
+csxx gpu run examples/TorchMatmul --backend ascend-a2 --release
+```
+
+Each command checks the output shape and recomputes one dot product in double
+precision before printing `matmul: 1024 x 1024`. Only run a hardware command
+on a matching machine. The CPU executor is explicit. A failed vendor build,
+library load or kernel launch is an error.
+
+| Command or backend | Implementation for nonempty 2D float32 products | Requirements |
+| --- | --- | --- |
+| Ordinary `csxx run` | 4 × 8 CPU tiles with `Vector256` and scalar edges | Native CSharpX host toolchain |
+| `cpu` | Executes generated kernels. Small products use the shared tile. Outputs above 1024 elements or contraction widths above 256 use the independent-lane kernel to limit host threads. | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
+| `nvidia` | 16 × 16 SIMT tile in shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
+| `ascend` | Same 16 × 16 SIMT tile in unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
+| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../libraries/TorchSharp/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Other independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng, `libnnopbase.so` and `libopapi_nn.so` |
+
+Use the installed toolkit's environment setup so that compiler executables,
+headers and dynamic libraries are discoverable. Both Huawei paths require
+`libascendcl.so`. See the [CANN SIMT architecture table](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/programming_guide/language_extension/simt_builtin_keywords.md),
+[ACLNN Mm API](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnMm.md)
+and [CUDA programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html).
+Hardware availability, supported shapes and floating-point rounding depend on
+the installed software and chip. These are experimental targets.
+
+## What runs where
+
+[Tensor](../libraries/TorchSharp/Tensor.csxx) owns shape metadata and uses a
+contiguous, row-major host `float[]`. Access elements with `GetValue`,
+`SetValue`, `values` or single-element `item()`. Shapes are `long[]` copies.
+Dimensions and the backing element count are bounded by `int.MaxValue`.
+
+- [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
+  `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
+  variants. `tensor` copies input arrays. `from_array`, `view`, `reshape` and
+  `flatten` share storage. `clone` makes a copy.
+- `manual_seed(long)` returns void and resets the local SplitMix64 sequence.
+  Normal draws use Box–Muller. Bitwise agreement with PyTorch is outside scope.
+- [Operations](../libraries/TorchSharp/Ops.csxx) include `matmul`, `mm`, `mv`,
+  `dot`, `bmm`, broadcast `add/sub/mul/div`, `relu`, `t`, `transpose`, `sum`
+  and `mean`. Batched matrix multiplication broadcasts leading axes. `bmm`
+  requires two rank-three tensors with equal batch counts. Transposing two
+  different axes materializes a contiguous result.
+- The GPU driver selects a [device implementation](../libraries/TorchSharp/Device.csxx)
+  for nonempty 2D matrix pairs only. Other operations, vector inputs, empty
+  contractions, random generation and batched products run on the host.
+  A call uploads each distinct input array once and downloads the output.
+  The Ascend path pairs initialization and shutdown on device 0 per call.
+  Tensors do not hold persistent device allocations.
+- The library omits autograd, optimizers, `nn`, generic dtype selection,
+  noncontiguous views and model serialization. `item<float>()` would need
+  type-safe generic scalar extraction. This version exposes `float item()`.
+
+## Write a kernel
+
+A module is one `Kernels.csxx` file. Place it beside `Program.csxx` in a
+standalone directory or in the executable's source project graph. A library
+with a dual CPU/device build can wrap its module in `#if CSXX_GPU`.
+See [vector addition](../examples/GpuVectorAdd/Program.csxx) for upload,
+launch, synchronization, download and cleanup.
+
+```csharp
+static unsafe class Kernels
+{
+    public static void Add(float* a, float* b, float* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = a[i] + b[i];
+    }
+}
+```
+
+The compiler exposes this entry as `Kernels.Add(grid, block, a, b, output,
+count)` with an optional last `nint stream`. Supply two ints for a 1D launch
+or two `new Dim3(x, y, z)` values. Pass device pointers as `nint`. Positive
+dimensions must fit the portable launch limits of 65,535 blocks, 1,024
+threads per block and 64 threads along block z. Invalid dimensions return 9.
+Check the returned status and synchronize before reading device results.
+
+```sh
+csxx gpu check examples/GpuVectorAdd --backend ascend-a2
+csxx gpu emit examples/GpuVectorAdd/Kernels.csxx --backend nvidia
+csxx gpu build examples/GpuVectorAdd --backend nvidia --release
+csxx gpu run examples/GpuVectorAdd --backend cpu
+csxx gpu run examples/GpuReduction --backend cpu --release
+```
+
+`check` validates CSharpX and lowering without invoking an SDK. A single
+kernel file checks only device code. `emit` prints the generated device source
+and launch wrappers. `build` prints the host executable path. Keep its
+content-keyed device library next to the executable. `run` also forwards
+arguments after `--`. The [CUDA-style runtime](../runtime/gpu/Cuda.csxx)
+provides allocation, pinned host buffers, copies, memset, streams and events.
+All lengths are bytes. Success is zero. `Cuda.Check` throws on failure and
+preserves the numeric status. Native error numbers differ across vendors.
+
+### Device subset
+
+- Public static void methods are entries. Private static methods are device
+  helpers. Use distinct method names. Recursion and device-side launches
+  are rejected. Parameters support `int`, `uint`, `long`, `ulong`, `float`,
+  pointers to those types, and `byte*`, `sbyte*`, `short*` and `ushort*`.
+- `threadIdx`, `blockIdx`, `blockDim` and `gridDim` have read-only `int` axes
+  `x/y/z`. Use scalar arithmetic, casts, conditionals, loops and typed pointer
+  indexing. Pointers are unsafe. Callers own size, aliasing, valid shifts,
+  divisors, conversion ranges and race-free access. Avoid division by zero
+  and signed minimum divided by negative one. Device exceptions are unavailable.
+- Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)` and
+  `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
+  per block. All lanes must reach every `__syncthreads()` in the same order.
+  `atomicAdd(pointer, value)` supports `int`, `uint` and `float` and returns
+  the prior value. Math intrinsics include `sqrtf`, `expf`, `logf`, `fabsf`,
+  `sinf`, `cosf` and `fmaf`.
+- [Reduction](../examples/GpuReduction/Kernels.csxx) checks 1003 elements
+  with a neutral value in inactive lanes. The expected sum is 503506.
+  The CPU reference serializes blocks and creates OS threads for barriers.
+  Thread creation failure returns 701 and a mismatched barrier can return 719.
+  This executor cannot certify race freedom or hardware performance.
+- On A2/A3 a single vector core iterates logical coordinates for independent
+  kernels. Use small examples. This compatibility path rejects shared
+  storage, atomics, block barriers and the SIMT math functions. The
+  separate ACLNN matrix operation avoids scalar emulation for TorchSharp.
+
+## Verification
+
+```sh
+cargo test --locked --bin csxx --test gpu --test torchsharp --test using_static --test ffi2
+```
+
+The GPU tests check source generation, invalid input and failure propagation.
+Linux and macOS also exercise the C++ reference executor, including a
+17 × 19 by 19 × 23 matrix with partial tiles in all three dimensions.
+To run the rectangular test, input reuse check and 1024 × 1024 example on a
+device, set `CSXX_TEST_GPU` to the installed backend. For example,
+
+```sh
+CSXX_TEST_GPU=nvidia cargo test --locked --test gpu torch_device_dispatch
+```
+
+Use `ascend`, `ascend-a2` or `ascend-a3` for Huawei devices. Run vector
+addition on the same backend. For NVIDIA and Ascend 950, also run the reduction.
+The [15-project review](gpu-references.md) records design choices and
+the distinction between source portability and driver compatibility.

@@ -1,0 +1,230 @@
+use std::{fs, path::Path, process::Command};
+
+fn gpu(action: &str, path: &Path, backend: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_csxx"));
+    cmd.args(["gpu", action])
+        .arg(path)
+        .args(["--backend", backend]);
+    cmd
+}
+
+fn success(cmd: &mut Command) -> String {
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{cmd:?} failed: {out:?}");
+    String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+}
+
+#[test]
+fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
+    let sum = Path::new("examples/GpuReduction/Kernels.csxx");
+    let cuda = success(&mut gpu("emit", sum, "nvidia"));
+    let ascend = success(&mut gpu("emit", sum, "ascend"));
+    for text in [&cuda, &ascend] {
+        assert!(text.contains("__global__ void gpu_Sum("));
+        assert!(text.contains("threadIdx.x"));
+        assert!(text.contains("gpu_Sum<<<dim3("));
+        assert!(text.contains("extern \"C\" int gpu_launch_Sum("));
+    }
+    assert!(cuda.contains("__shared__ int32_t"));
+    assert!(cuda.contains("__syncthreads()"));
+    assert!(cuda.contains("atomicAdd("));
+    assert!(cuda.contains("cudaGetLastError()"));
+    assert!(ascend.contains("__ubuf__ int32_t"));
+    assert!(ascend.contains("asc_syncthreads()"));
+    assert!(ascend.contains("asc_atomic_add("));
+    assert!(ascend.contains("aclrtGetLastError("));
+
+    let out = gpu("check", sum, "ascend-a2").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unavailable on serial Atlas"));
+    let mm = Path::new("libraries/TorchSharp/Kernels.csxx");
+    let a2 = success(&mut gpu("emit", mm, "ascend-a2"));
+    assert!(a2.contains("__global__ __vector__ void serial_Matmul("));
+    assert!(a2.contains("serial_Matmul<<<1, 0, stream>>>"));
+    assert!(a2.contains("asc_dcci_entire_out()"));
+}
+
+#[test]
+fn invalid_kernels_fail_before_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Bad.csxx");
+    for (stmt, error) in [
+        ("int* s = SharedInt(n);", "constant length"),
+        ("int* s = SharedInt(0);", "48 KiB"),
+        (
+            "int* s = SharedInt(12000); float* t = SharedFloat(512);",
+            "48 KiB",
+        ),
+        ("double a = n;", "unsupported device type"),
+        ("int i = checked(n + 1);", "checked+"),
+    ] {
+        fs::write(
+            &input,
+            format!("static unsafe class Kernels {{ public static void Bad(int n) {{ {stmt} }} }}"),
+        )
+        .unwrap();
+        let out = gpu("emit", &input, "nvidia").output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{stmt}: {out:?}"
+        );
+        assert!(
+            diagnostic.contains(error) && diagnostic.contains("Bad.csxx:"),
+            "{stmt}: {diagnostic}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn reference_executor_preserves_indices_order_and_barriers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    static int Pair(int a, int b) => a * 10 + b;
+    static void Barrier() { __syncthreads(); }
+    public static void Work(int* data) {
+        int block = (blockIdx.z * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x;
+        int lane = (threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x + threadIdx.x;
+        int* scratch = SharedInt(8);
+        int i = lane;
+        scratch[lane] = Pair(i++, i);
+        Barrier();
+        data[block * 8 + lane] = 100 * block + scratch[7 - lane];
+    }
+    public static void Diverge() { if (threadIdx.x > 0) Barrier(); }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+Cuda.Check(Cuda.cudaMalloc(out nint data, 256UL));
+try {
+    var cube = new Dim3(2, 2, 2);
+    Cuda.Check(Kernels.Work(cube, cube, data));
+    for (int i = 0; i < 64; i++) {
+        int expected = (i / 8) * 100 + (7 - i % 8) * 11 + 1;
+        if (Marshal.ReadInt32(data, i * 4) != expected) throw new Exception("Wrong index");
+    }
+    if (Kernels.Work(2, 0, data) != 9) throw new Exception("Invalid block");
+    if (Kernels.Work(65536, 8, data) != 9) throw new Exception("Invalid grid");
+    if (Kernels.Diverge(1, 8) != 719) throw new Exception("Barrier mismatch");
+    Console.WriteLine("ok");
+} finally { Cuda.cudaFree(data); }
+"#,
+    )
+    .unwrap();
+    assert_eq!(success(&mut gpu("run", root, "cpu")), "ok\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn reduce_non_multiple_length_and_never_fallback_to_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuReduction").join(name),
+            root.join(name),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Sum: 503506\n"
+    );
+    for (backend, variable) in [("nvidia", "CSXX_NVCC"), ("ascend", "CSXX_BISHENG")] {
+        let out = gpu("run", root, backend)
+            .env(variable, root.join("missing"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(variable),
+            "{out:?}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn torch_device_dispatch_handles_partial_tiles_and_shared_operands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let library = Path::new("libraries/TorchSharp/TorchSharp.csxxproj")
+        .canonicalize()
+        .unwrap();
+    // Use a relative reference so that paths with spaces remain ordinary XML.
+    let module = root.join("Lib");
+    fs::create_dir(&module).unwrap();
+    for file in fs::read_dir(library.parent().unwrap()).unwrap() {
+        let path = file.unwrap().path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("csxx" | "csxxproj")
+        ) {
+            fs::copy(&path, module.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    fs::write(
+        root.join("App.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><ItemGroup>
+        <ProjectReference Include="Lib/TorchSharp.csxxproj"/>
+    </ItemGroup></Project>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static TorchSharp.torch;
+var x = zeros(17, 19);
+var y = zeros(19, 23);
+for (int i = 0; i < x.values.Length; i++) x.values[i] = i % 11 - 5;
+for (int i = 0; i < y.values.Length; i++) y.values[i] = i % 7;
+var p = matmul(x, y);
+for (int i = 0; i < 17; i++)
+    for (int j = 0; j < 23; j++) {
+        float sum = 0.0f;
+        for (int k = 0; k < 19; k++) sum += x.GetValue(i,k) * y.GetValue(k,j);
+        if (p.GetValue(i,j) != sum) throw new Exception("Partial tile");
+    }
+var s = tensor(new float[] {1, 2, 3, 4}, 2, 2);
+if (matmul(s, s).GetValue(1,1) != 22) throw new Exception("Input reuse");
+Console.WriteLine("ok");
+"#,
+    )
+    .unwrap();
+    for backend in ["nvidia", "ascend", "ascend-a2"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert!(
+        matches!(
+            backend.as_str(),
+            "cpu" | "nvidia" | "ascend" | "ascend-a2" | "ascend-a3"
+        ),
+        "unknown CSXX_TEST_GPU backend {backend}"
+    );
+    assert_eq!(success(gpu("run", root, &backend).arg("--release")), "ok\n");
+
+    // Also exercise the user's program on the selected backend. Each program
+    // runs in its own process, as it would for an ordinary csxx gpu run.
+    fs::copy(
+        "examples/TorchMatmul/Program.csxx",
+        root.join("Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "matmul: 1024 x 1024\n"
+    );
+}

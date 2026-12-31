@@ -1,0 +1,304 @@
+using System;
+using System.Runtime.Intrinsics;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Promote a left vector to one row and a right vector to one column.
+    // Remove those axes again when constructing the result, including a scalar dot.
+    public static Tensor matmul(Tensor input, Tensor other)
+    {
+        long leftRank = input.dim();
+        long rightRank = other.dim();
+        if (leftRank == 0 || rightRank == 0)
+            throw new ArgumentException("matmul expects tensors with at least one dimension.");
+        int depth = (int)input.size(-1);
+        if (depth != other.size(rightRank == 1 ? -1 : -2))
+            throw new ArgumentException("matmul requires matching inner dimensions.");
+
+        int rows = leftRank == 1 ? 1 : (int)input.size(-2);
+        int cols = rightRank == 1 ? 1 : (int)other.size(-1);
+        if (leftRank > 2 || rightRank > 2)
+            return BatchedMatmul(input, other, rows, depth, cols);
+
+        if ((long)rows * cols > int.MaxValue)
+            throw new ArgumentException("matmul output exceeds the contiguous storage limit.");
+#if CSXX_GPU_HOST
+        if (leftRank == 2 && rightRank == 2 && rows > 0 && cols > 0 && depth > 0)
+            return TorchDevice.Matmul(input, other);
+#endif
+        float[] output = new float[rows * cols];
+        if (output.Length > 0 && depth > 0)
+            Multiply(input.values, other.values, output, rows, depth, cols);
+
+        if (leftRank == 1 && rightRank == 1) return new Tensor(output, new long[0]);
+        if (leftRank == 1) return new Tensor(output, new long[] { cols });
+        if (rightRank == 1) return new Tensor(output, new long[] { rows });
+        return new Tensor(output, new long[] { rows, cols });
+    }
+
+    private static long[] BatchShape(Tensor input)
+    {
+        int rank = Math.Max(0, (int)input.dim() - 2);
+        long[] batch = new long[rank];
+        for (int d = 0; d < rank; d++) batch[d] = input.size(d);
+        return batch;
+    }
+
+    private static Tensor BatchedMatmul(Tensor input, Tensor other, int rows, int depth, int cols)
+    {
+        long[] left = BatchShape(input);
+        long[] right = BatchShape(other);
+        long[] batch = Broadcast(left, right);
+        int axes = input.dim() == 1 || other.dim() == 1 ? 1 : 2;
+        long[] shape = new long[batch.Length + axes];
+        for (int d = 0; d < batch.Length; d++) shape[d] = batch[d];
+        if (input.dim() != 1) shape[batch.Length] = rows;
+        if (other.dim() != 1) shape[shape.Length - 1] = cols;
+        Tensor result = zeros(shape);
+        if (result.numel() == 0 || depth == 0) return result;
+
+        // Strides count whole matrices. Repeated batches alias their source
+        // span, so no expanded operand or per-batch tensor allocation is needed.
+        int[] lhs = Strides(left, batch.Length);
+        int[] rhs = Strides(right, batch.Length);
+        int leftSize = rows * depth;
+        int rightSize = depth * cols;
+        int area = rows * cols;
+        for (int i = 0; i < result.values.Length / area; i++)
+        {
+            int a = Offset(i, batch, lhs);
+            int b = Offset(i, batch, rhs);
+            Multiply(input.values.AsSpan(a * leftSize, leftSize),
+                     other.values.AsSpan(b * rightSize, rightSize),
+                     result.values.AsSpan(i * area, area), rows, depth, cols);
+        }
+        return result;
+    }
+
+    public static Tensor bmm(Tensor input, Tensor mat2)
+    {
+        if (input.dim() != 3 || mat2.dim() != 3 || input.size(0) != mat2.size(0))
+            throw new ArgumentException("bmm expects two rank-3 tensors with equal batch sizes.");
+        return matmul(input, mat2);
+    }
+
+    public static Tensor mm(Tensor input, Tensor mat2)
+    {
+        if (input.dim() != 2 || mat2.dim() != 2)
+            throw new ArgumentException("mm expects two matrices.");
+        return matmul(input, mat2);
+    }
+
+    public static Tensor mv(Tensor input, Tensor vec)
+    {
+        if (input.dim() != 2 || vec.dim() != 1)
+            throw new ArgumentException("mv expects a matrix and a vector.");
+        return matmul(input, vec);
+    }
+
+    public static Tensor dot(Tensor input, Tensor other)
+    {
+        if (input.dim() != 1 || other.dim() != 1)
+            throw new ArgumentException("dot expects two vectors.");
+        return matmul(input, other);
+    }
+
+    private static void Multiply(ReadOnlySpan<float> a, ReadOnlySpan<float> right, Span<float> output,
+                                 int rows, int depth, int cols)
+    {
+        // A 4 x 8 tile reuses each right-hand load four times. Each
+        // accumulator keeps the same ascending k order as the scalar edges.
+        int tiledRows = rows - rows % 4;
+        int tiledCols = cols - cols % 8;
+        for (int i = 0; i < tiledRows; i += 4)
+        {
+            for (int j = 0; j < tiledCols; j += 8)
+            {
+                var c0 = Vector256.Create(0.0f);
+                var c1 = c0;
+                var c2 = c0;
+                var c3 = c0;
+                for (int k = 0; k < depth; k++)
+                {
+                    int offset = i * depth + k;
+                    var row = Vector256.Load(right.Slice(k * cols + j, 8));
+                    c0 = c0 + Vector256.Create(a[offset]) * row;
+                    c1 = c1 + Vector256.Create(a[offset + depth]) * row;
+                    c2 = c2 + Vector256.Create(a[offset + depth * 2]) * row;
+                    c3 = c3 + Vector256.Create(a[offset + depth * 3]) * row;
+                }
+                int pos = i * cols + j;
+                Vector256.Store(c0, output.Slice(pos, 8));
+                Vector256.Store(c1, output.Slice(pos + cols, 8));
+                Vector256.Store(c2, output.Slice(pos + cols * 2, 8));
+                Vector256.Store(c3, output.Slice(pos + cols * 3, 8));
+            }
+        }
+
+        for (int i = 0; i < rows; i++)
+        {
+            int start = i < tiledRows ? tiledCols : 0;
+            for (int j = start; j < cols; j++)
+            {
+                float value = 0.0f;
+                for (int k = 0; k < depth; k++)
+                    value += a[i * depth + k] * right[k * cols + j];
+                output[i * cols + j] = value;
+            }
+        }
+    }
+
+    public static Tensor t(Tensor input)
+    {
+        if (input.dim() > 2) throw new ArgumentException("t expects at most two dimensions.");
+        return input.dim() == 2 ? transpose(input, 0, 1) : input;
+    }
+
+    public static Tensor transpose(Tensor input, long dim0, long dim1)
+    {
+        long[] shape = input.shape;
+        int rank = Math.Max(1, shape.Length);
+        int a = Tensor.Axis(dim0, rank);
+        int b = Tensor.Axis(dim1, rank);
+        if (a == b) return input;
+
+        // Swapping axes materializes a contiguous copy in the new order.
+        float[] source = input.values;
+        float[] output = new float[source.Length];
+        int[] strides = Strides(shape, shape.Length);
+        int stride = strides[a];
+        strides[a] = strides[b];
+        strides[b] = stride;
+        long length = shape[a];
+        shape[a] = shape[b];
+        shape[b] = length;
+        for (int i = 0; i < output.Length; i++)
+            output[i] = source[Offset(i, shape, strides)];
+        return new Tensor(output, shape);
+    }
+
+    // Left-pad shapes to the result rank. A zero stride repeats the only
+    // element of a singleton dimension when broadcasting.
+    private static int[] Strides(long[] shape, int rank)
+    {
+        int[] result = new int[rank];
+        int step = 1;
+        for (int d = shape.Length - 1; d >= 0; d--)
+        {
+            if (shape[d] != 1) result[d + rank - shape.Length] = step;
+            step *= (int)shape[d];
+        }
+        return result;
+    }
+
+    private static int Offset(int index, long[] shape, int[] strides)
+    {
+        int address = 0;
+        for (int d = shape.Length - 1; d >= 0; d--)
+        {
+            int width = (int)shape[d];
+            address += (index % width) * strides[d];
+            index /= width;
+        }
+        return address;
+    }
+
+    private static long[] Broadcast(long[] a, long[] b)
+    {
+        int rank = Math.Max(a.Length, b.Length);
+        long[] shape = new long[rank];
+        for (int d = 1; d <= rank; d++)
+        {
+            long x = d > a.Length ? 1L : a[a.Length - d];
+            long y = d > b.Length ? 1L : b[b.Length - d];
+            if (x != y && x != 1 && y != 1)
+                throw new ArgumentException("Tensor sizes cannot be broadcast together.");
+            shape[rank - d] = x == 1 ? y : x;
+        }
+        return shape;
+    }
+
+    private static Tensor Binary(Tensor left, Tensor right, char op, float alpha)
+    {
+        long[] a = left.shape;
+        long[] b = right.shape;
+        long[] shape = Broadcast(a, b);
+        int rank = shape.Length;
+        float[] output = new float[Tensor.Count(shape)];
+        float[] lhs = left.values;
+        float[] rhs = right.values;
+        int[] leftStrides = Strides(a, rank);
+        int[] rightStrides = Strides(b, rank);
+        for (int i = 0; i < output.Length; i++)
+        {
+            float x = lhs[lhs.Length == output.Length ? i : Offset(i, shape, leftStrides)];
+            float y = rhs[rhs.Length == output.Length ? i : Offset(i, shape, rightStrides)];
+            if (op == '+') output[i] = x + alpha * y;
+            else if (op == '-') output[i] = x - y;
+            else if (op == '*') output[i] = x * y;
+            else output[i] = x / y;
+        }
+        return new Tensor(output, shape);
+    }
+
+    public static Tensor add(Tensor left, Tensor right, float alpha = 1.0f) => Binary(left, right, '+', alpha);
+    public static Tensor add(Tensor left, float right, float alpha = 1.0f) => add(left, tensor(right), alpha);
+    public static Tensor sub(Tensor left, Tensor right) => Binary(left, right, '-', 1.0f);
+    public static Tensor sub(Tensor left, float right) => sub(left, tensor(right));
+    public static Tensor mul(Tensor left, Tensor right) => Binary(left, right, '*', 1.0f);
+    public static Tensor mul(Tensor left, float right) => mul(left, tensor(right));
+    public static Tensor div(Tensor dividend, Tensor divisor) => Binary(dividend, divisor, '/', 1.0f);
+    public static Tensor div(Tensor dividend, float divisor) => div(dividend, tensor(divisor));
+
+    public static Tensor relu(Tensor input)
+    {
+        float[] data = input.values;
+        float[] output = new float[data.Length];
+        for (int i = 0; i < data.Length; i++)
+            output[i] = data[i] < 0.0f ? 0.0f : data[i];
+        return new Tensor(output, input.shape);
+    }
+
+    private static double Total(float[] data)
+    {
+        double total = 0.0;
+        for (int i = 0; i < data.Length; i++) total += data[i];
+        return total;
+    }
+
+    public static Tensor sum(Tensor input) => tensor((float)Total(input.values));
+    public static Tensor mean(Tensor input) => tensor((float)(Total(input.values) / input.numel()));
+    public static Tensor sum(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, false);
+    public static Tensor mean(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, true);
+
+    private static Tensor Reduce(Tensor input, long dim, bool keepdim, bool average)
+    {
+        long[] source = input.shape;
+        int axis = Tensor.Axis(dim, Math.Max(1, source.Length));
+        if (source.Length == 0) return tensor(input.values[0]);
+
+        int width = (int)source[axis];
+        int stride = 1;
+        for (int d = axis + 1; d < source.Length; d++) stride *= (int)source[d];
+        long[] shape = new long[keepdim ? source.Length : source.Length - 1];
+        int dst = 0;
+        for (int d = 0; d < source.Length; d++)
+        {
+            if (d != axis) shape[dst++] = source[d];
+            else if (keepdim) shape[dst++] = 1;
+        }
+
+        float[] data = input.values;
+        float[] output = new float[Tensor.Count(shape)];
+        for (int i = 0; i < output.Length; i++)
+        {
+            int start = i / stride * width * stride + i % stride;
+            double total = 0.0;
+            for (int k = 0; k < width; k++) total += data[start + k * stride];
+            output[i] = average ? (float)(total / width) : (float)total;
+        }
+        return new Tensor(output, shape);
+    }
+}

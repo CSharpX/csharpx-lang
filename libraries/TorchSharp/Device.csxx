@@ -1,0 +1,80 @@
+#if CSXX_GPU_HOST
+using System;
+using System.Runtime.InteropServices;
+
+namespace TorchSharp;
+
+// Tensors stay host-resident. Transfer the inputs and fetch the result
+// synchronously so no device operation outlives its backing storage.
+internal static class TorchDevice
+{
+    private static void Upload(float[] data, nint host, nint device)
+    {
+        Marshal.Copy(data, 0, host, data.Length);
+        Cuda.Check(Cuda.cudaMemcpy(device, host, (ulong)data.Length * 4UL, Cuda.cudaMemcpyHostToDevice));
+    }
+
+    internal static Tensor Matmul(Tensor input, Tensor other)
+    {
+        int rows = (int)input.size(0);
+        int cols = (int)other.size(1);
+        int depth = (int)input.size(1);
+        var result = torch.zeros(rows, cols);
+        ulong leftBytes = (ulong)input.numel() * 4UL;
+        ulong rightBytes = (ulong)other.numel() * 4UL;
+        ulong resultBytes = (ulong)result.numel() * 4UL;
+        ulong capacity = Math.Max(resultBytes, Math.Max(leftBytes, rightBytes));
+        nint host = IntPtr.Zero;
+        nint left = IntPtr.Zero;
+        nint right = IntPtr.Zero;
+        nint output = IntPtr.Zero;
+#if CSXX_ASCEND
+        // AscendCL requires an explicit process lifetime. NVIDIA's runtime
+        // initializes lazily. Never reset a caller's CUDA context.
+        Cuda.Check(Cuda.cudaInit(0));
+#endif
+        try
+        {
+            Cuda.Check(Cuda.cudaMallocHost(out host, capacity));
+            Cuda.Check(Cuda.cudaMalloc(out left, leftBytes));
+            // Views of the same contiguous allocation share one device upload.
+            bool shared = input.values == other.values;
+            if (!shared) Cuda.Check(Cuda.cudaMalloc(out right, rightBytes));
+            Cuda.Check(Cuda.cudaMalloc(out output, resultBytes));
+            Upload(input.values, host, left);
+            if (!shared) Upload(other.values, host, right);
+            nint rhs = shared ? left : right;
+#if CSXX_ASCEND_A2
+            AscendMm.Run(left, rhs, output, rows, depth, cols);
+#else
+            int gx = Math.Min((cols - 1) / 16 + 1, 255);
+            int gy = Math.Min((rows - 1) / 16 + 1, 255);
+            var grid = new Dim3(gx, gy, 1);
+            var block = new Dim3(16, 16, 1);
+#if CSXX_CPU
+            // The reference executor uses an OS thread per lane for barriers.
+            // Keep large CPU checks on the independent-lane algorithm.
+            if (rows * cols > 1024 || depth > 256)
+                Cuda.Check(Kernels.Matmul(grid, block, left, rhs, output, rows, depth, cols));
+            else
+#endif
+                Cuda.Check(Kernels.MatmulTiled(grid, block, left, rhs, output, rows, depth, cols));
+            Cuda.Check(Cuda.cudaDeviceSynchronize());
+#endif
+            Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));
+            Marshal.Copy(host, result.values, 0, result.values.Length);
+            return result;
+        }
+        finally
+        {
+            if (output != IntPtr.Zero) Cuda.cudaFree(output);
+            if (right != IntPtr.Zero) Cuda.cudaFree(right);
+            if (left != IntPtr.Zero) Cuda.cudaFree(left);
+            if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+#if CSXX_ASCEND
+            Cuda.cudaShutdown(0);
+#endif
+        }
+    }
+}
+#endif

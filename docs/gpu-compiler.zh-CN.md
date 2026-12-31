@@ -1170,8 +1170,10 @@ struct IndexRange {
 可写指针逃逸、跨流缺少事件依赖要使证明失效。控制流汇合只保留双方都能证明的
 上界，必要时取两者最大值。见 `tests/gpu/TorchExtrema.csxx` 的缩小词表和别名改写路径。
 
-`examples/TorchTransformer` 把一次 QKV 投影拆为三个连续视图，把 gate 和 up 合成
-一次投影。`tools/verify_gpu_decode.py` 用独立 PyTorch 算子验证四个 token 及 1028 个
+`examples/TorchTransformer` 把一次 QKV 投影拆为三个连续视图，用
+`silu_projection(normalized,gateUp.weight)` 在同一内核完成两路投影及 SwiGLU，
+省去 `[1, 2*8960]` FP32 中间张量。见 [门控投影的优化条件](gpu-compiler-next.zh-CN.md#单步门控投影)。
+`tools/verify_gpu_decode.py` 用独立 PyTorch 算子验证四个 token 及 1028 个
 logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 1536、12、2、128、8960。
 词表固定 257，权重是可复现的测试数据。设备模拟下初始化完成后只再上传 4 字节的
 首个行偏移，四步之间不回读，最终只读 8 字节的 Int64。上述统计只覆盖作用域内显式传输。

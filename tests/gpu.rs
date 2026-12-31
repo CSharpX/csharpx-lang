@@ -1569,6 +1569,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchProjection.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Fused gate and up projection passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -2275,4 +2284,97 @@ try {
 }
 "#).unwrap();
     success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn silu_projection_checks_order_bounds_aliases_and_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void SiluProjection(").unwrap();
+    let end = module[start..]
+        .find("public static void Attention(")
+        .unwrap();
+    let source = format!(
+        "static unsafe class Kernels {{ {} }}",
+        &module[start..start + end]
+    );
+    fs::write(&file, &source).unwrap();
+    let reference = success(&mut gpu("mlir", &file, "cpu"));
+    assert!(reference.contains("projection input and output overlap"));
+    assert_eq!(reference.matches("memref.load ").count(), 3);
+    assert_eq!(reference.matches("memref.store ").count(), 1);
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let tile = &plan["tiles"][0];
+        assert_eq!(tile["operation"], "silu_projection");
+        assert_eq!(tile["scratch_bytes"], 16416);
+        assert_eq!(tile["avoided_intermediate_bytes_per_output"], 8);
+        assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);
+        let device = success(&mut gpu("emit", &file, backend));
+        match backend {
+            "ascend-a2" | "ascend-a3" => {
+                assert_eq!(device.matches("ReduceSum<float>").count(), 2);
+                assert!(device.contains("pipe.InitBuffer(tmp, 16416)"));
+                assert_eq!(device.matches("DataCopyPad(data, gm_x[").count(), 1);
+            }
+            "nvidia" => assert!(device.contains("__shfl_xor_sync(0xffffffffu, g, delta)")),
+            "ascend" => assert!(device.contains("asc_shfl(u, lane ^ delta, 32)")),
+            _ => {}
+        }
+    }
+    fs::write(
+        &file,
+        source.replace("input, gate, up,", "input, up, gate,"),
+    )
+    .unwrap();
+    let bad = gpu("plan", &file, "cpu").output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid SiLU projection tile"));
+    fs::write(&file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+nint z = IntPtr.Zero;
+nint a = new IntPtr(1024);
+nint b = new IntPtr(1028);
+nint c = new IntPtr(2048);
+nint wrap = new IntPtr(-4);
+if (Kernels.SiluProjection(z,z,z,z,0,1,1) != 0 ||
+    Kernels.SiluProjection(z,z,z,z,1,1,0) != 0 ||
+    Kernels.SiluProjection(a,c,c,b,1,2,1) == 0 ||
+    Kernels.SiluProjection(c,a,c,b,1,2,1) == 0 ||
+    Kernels.SiluProjection(c,c,a,b,1,2,1) == 0 ||
+    Kernels.SiluProjection(a,b,c,c,1,1,1) == 0 ||
+    Kernels.SiluProjection(a,b,c,wrap,1,1,2) == 0 ||
+    Kernels.SiluProjection(a,b,wrap,c,1,3,1) == 0 ||
+    Kernels.SiluProjection(a,b,c,a,-1,3,1) == 0 ||
+    Kernels.SiluProjection(z,a,a,c,1,2,1) == 0 ||
+    Kernels.SiluProjection(a,a,a,c,2,int.MaxValue,1) == 0 ||
+    Kernels.SiluProjection(a,a,a,c,1,2,int.MaxValue) == 0 ||
+    Kernels.SiluProjection(a,a,a,c,2,0,int.MaxValue) == 0)
+    throw new Exception("Projection validation");
+Check(cudaMallocHost(out nint host, 12UL));
+try
+{
+    Check(cudaMemset(host,255,12UL));
+    Check(Kernels.SiluProjection(z,z,z,host,1,0,3));
+    float[] output = new float[3];
+    System.Runtime.InteropServices.Marshal.Copy(host,output,0,3);
+    if (output[0] != 0 || output[1] != 0 || output[2] != 0) throw new Exception("Empty K");
+}
+finally { cudaFreeHost(host); }
+Console.WriteLine("Projection guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Projection guards\n"
+    );
 }

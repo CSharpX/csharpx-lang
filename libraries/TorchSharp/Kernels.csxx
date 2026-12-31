@@ -235,6 +235,10 @@ static unsafe class Kernels
         if (i < count) output[i] = (float)input[i];
     }
 
+    public static void SiluProjection(float* input, float* gate, float* up, float* output,
+                                      int rows, int inner, int columns)
+        => TileSiluProjection(input, gate, up, output, rows, inner, columns);
+
     public static void Attention(float* query, float* key, float* value, float* output,
         int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale)
     {

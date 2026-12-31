@@ -31,6 +31,7 @@ internal struct ScopeFrame
     public long UploadBytes;
     public long DownloadBytes;
     public long Allocations;
+    public long Dispatches;
     public long ReusedInputs;
     public long DevicePacks;
     public long DevicePackBytes;
@@ -112,6 +113,8 @@ public sealed unsafe class DisposeScope : IDisposable
     public long UploadBytes => Snapshot().UploadBytes;
     public long DownloadBytes => Snapshot().DownloadBytes;
     public long DeviceAllocations => Snapshot().Allocations;
+    // Host submissions. One call can enqueue several physical kernels.
+    public long Dispatches => Snapshot().Dispatches;
     public long ReusedInputs => Snapshot().ReusedInputs;
     public long DevicePacks => Snapshot().DevicePacks;
     public long DevicePackBytes => Snapshot().DevicePackBytes;
@@ -122,6 +125,8 @@ public sealed unsafe class DisposeScope : IDisposable
     // since a batch can fail after submitting only part of its work.
     internal static nint BeginDispatch()
     {
+        ScopeFrame* frame = (ScopeFrame*)top;
+        frame->Dispatches++;
         pendingWork = true;
         return stream;
     }

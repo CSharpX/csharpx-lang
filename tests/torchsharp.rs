@@ -718,3 +718,11 @@ fn cumulative_scans_and_truth() {
         "Cumulative scans and truth reductions passed\n"
     );
 }
+
+#[test]
+fn single_dispatch_gate_up_and_silu() {
+    assert_eq!(
+        run(include_str!("gpu/TorchProjection.csxx"), true),
+        "Fused gate and up projection passed\n"
+    );
+}

@@ -52,6 +52,40 @@ def verify(kernel):
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
 
 
+def verify_projection(library, mlir=True):
+    f32 = ctypes.c_float
+    fp = ctypes.POINTER(f32)
+    i64 = ctypes.c_int64
+    kernel = library.SiluProjection
+    kernel.argtypes = ([fp, fp, i64, i64, i64]*4 if mlir else [fp]*4) + [ctypes.c_int32]*3
+    kernel.restype = None
+    cases = [(0, 7, 5), (2, 7, 0), (3, 0, 9), (1, 1, 1), (1, 31, 7), (2, 33, 8),
+             (3, 257, 9), (1, 1024, 16), (1, 1536, 17), (1, 1537, 129), (2, 2051, 5)]
+    for rows, k, n in cases:
+        def data(size, a, b):
+            return (f32 * (size + 1))(*(((i * a + b) % 31 - 15) / 32 for i in range(size)), math.nan)
+        x = data(rows*k, 19, 13)
+        gate = data(n*k, 7, 11)
+        up = data(n*k, 5, 23)
+        out = (f32 * (rows*n + 16))(*([-999] * (rows*n + 16)))
+        y = ctypes.cast(ctypes.byref(out, 32), fp)
+        args = [x, gate, up, y]
+        if mlir:
+            args = [arg for buf, size in zip(args, (rows*k, n*k, n*k, rows*n))
+                    for arg in (buf, buf, 0, size, 1)]
+        kernel(*args, rows, k, n)
+        for i in range(rows*n):
+            def dot(weight):
+                return sum(x[i//n*k+t] * weight[i%n*k+t] for t in range(k))
+            g, u = dot(gate), dot(up)
+            expected = g / (1 + math.exp(-g)) * u
+            if not math.isclose(y[i], expected, abs_tol=2e-6, rel_tol=2e-6):
+                raise SystemExit(f"SiluProjection {(rows,k,n)} [{i}] got {y[i]}, expected {expected}")
+        if list(out[:8]) + list(out[-8:]) != [-999] * 16:
+            raise SystemExit(f"SiluProjection {(rows,k,n)} overwrote a guard")
+    print(f"SiluProjection passed {len(cases)} shapes, K tails and both guards.", flush=True)
+
+
 def verify_rotary(library, mlir=True):
     f32 = ctypes.c_float
     fp = ctypes.POINTER(f32)
@@ -421,6 +455,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_projection(library)
         verify_rotary(library)
         verify_rows(library)
         verify_indices(library)

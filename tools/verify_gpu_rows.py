@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary
+from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection
 
 SIMT = """
 #include <cassert>
@@ -140,6 +140,37 @@ def norm_model(text, vector, name, buffers):
     return body + "\n" + wrapper
 
 
+def projection_model(text, vector):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_SiluProjection(")
+    body = text[start:text.index("\n}\n", start) + 3]
+    wrapper = ('extern "C" void SiluProjection(float* x, float* gate, float* up, float* y, '
+               'int rows, int k, int n) {\n    if (!rows || !n) return;')
+    if vector:
+        wrapper += """
+    const int groups = (n + 7) / 8;
+    AscendC::read_bytes = 0;
+    AscendC::blocks = rows * groups < 3 ? rows * groups : 3;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_SiluProjection(x, gate, up, y, rows, k, n);
+    assert(AscendC::read_bytes == uint64_t(rows) * k * (groups + 2 * n) * 4);
+}"""
+    else:
+        body = body.replace("float* x, float* gate, float* up,", "CheckedRow x, CheckedRow gate, CheckedRow up,")
+        wrapper += """
+    std::atomic<int64_t> input{0}, weights{0};
+    CheckedRow data{x, int64_t(rows)*k, &input};
+    CheckedRow g{gate, int64_t(n)*k, &weights};
+    CheckedRow u{up, int64_t(n)*k, &weights};
+    int status = gpu_launch(dim3(1), dim3(128), true, [=] {
+        gpu_SiluProjection(data, g, u, y, rows, k, n);
+    });
+    assert(status == 0 && input.load() == int64_t(rows)*n*k);
+    assert(weights.load() == 2*int64_t(rows)*n*k);
+}"""
+    return body + "\n" + wrapper
+
+
 def rotary_model(text, vector):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_Rotary(")
@@ -174,7 +205,7 @@ def model(compiler, clang, temp, backend):
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
-    parts = [VECTOR if vector else SIMT, rotary_model(text, vector)]
+    parts = [VECTOR if vector else SIMT, rotary_model(text, vector), projection_model(text, vector)]
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
     parts.append(attention_model(text, vector))
@@ -265,6 +296,7 @@ def main():
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             verify_attention(library.Attention, mlir=False)
             verify_attention(library.AttentionStrided, mlir=False, strided=True)
+            verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)
             verify_rows(library, mlir=False)
             verify_indices(library, mlir=False)

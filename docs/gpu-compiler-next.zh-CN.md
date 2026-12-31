@@ -126,17 +126,47 @@ u = dot(x[b,:], up[n,:])
 out[b,n] = (g / (1 + exp(-g))) * u
 ```
 
-1. 在 `src/gpu/check.rs` 声明内置方法。`src/gpu/tile.rs::collect` 新增严格的形参匹配，
-   仅在 K 连续、无输出别名、无外部副作用、两路投影除了这个消费点无其他使用时融合。
-   图模式、偏置、训练、不同 dtype 的舍入点应分别验证，必要时继续执行原始三步。
-2. 参照 `src/gpu/tile/matrix.rs` 的单行转置权重路径。SIMT 每个 warp 处理一列，
-   lane 同时累加 gate 与 up，输入只加载一次。两组 FP32 归约都完成后 lane 0 写结果。
-   昇腾 A2/A3 沿 K 分块，同一块输入在 UB 复用。只对实际有效长度做乘法和求和，
-   尾块按目标要求填零。UB 预算计入两套输入队列、乘积、对齐和归约临时空间。
-3. 以 `B=1, K=1536, N=8960` 测试。FP32 情况两块中间结果合计 71,680 字节，
-   完全融合可少写再少读各 71,680 字节，投影和激活从三次启动减到一次。
-   这是数据流预算。真实收益取决于寄存器溢出、占用率和实际带宽，需要两家硬件上的时间线。
-   反例用 K=1/31/33/257/1537、N=1/129，检查负数、零、非整块和与输出重叠的输入。
+**已实现的部分**。`src/gpu/check.rs` 增加 `TileSiluProjection`，在
+`src/gpu/tile/projection.rs::recognize` 校验七个参数必须一一按声明顺序传入。
+`libraries/TorchSharp/Projection.csxx` 提供显式融合入口，支持 `[2N,K]` 拼接权重和
+两块 `[N,K]`。输入为 1 至 8 行、K 连续的密集 FP32，只有无需记录梯度时才选中。
+训练、半精度和非连续视图继续执行两次 `linear` 加 `silu_mul`。
+
+- `simt` 每块 4 个 warp，每个 warp 负责一列，lane 按 `p=lane+32*t` 同时累加两路，
+  二次 XOR 归约后由 lane 0 写回。每输出读 K 个输入和 2K 个权重。
+- `vector` 各 AIV 核每组最多 8 列。沿 K 切 1024 个元素，每组只搬一次输入。
+  UB 中依次是输入、权重、乘积、ReduceSum 工作区、对齐后的单值结果，合计
+  `4*1024*4+32=16416` 字节。最后一块只对 `valid` 个元素运算。完成点积后原位复用
+  前四个槽执行 `Muls/Exp/Adds/Div/Mul`。读入元素数为
+  `B*K*(ceil(N/8)+2*N)`，已在 `tools/verify_gpu_rows.py` 的计数模型中断言。
+- `B=1, K=1536, N=8960`，省掉一块 71,680 字节中间张量，各少写、读 71,680 字节。
+  原解码示例已有拼接权重，提交从两次减到一次。分开调用两次线性层的形式从三次减到一次。
+  `tests/gpu/TorchProjection.csxx` 断言仅一次提交、一次输出分配，`tests/gpu.rs` 检查
+  错位、溢出、别名和空 K。MLIR 及三套内核模型覆盖 11 组形状，包括 K=1/31/33/257/1537，
+  N=1/129。这里没有测得硬件加速比。
+
+**编译器下一步可直接做的部分**。先在优化器建立只读的匹配记录，不要在遍历时改写 use 列表。
+
+```text
+Match {
+    x: ValueId, gate: ValueId, up: ValueId, result: ValueId,
+    reads: [(StorageId, Version); 3], original_calls: Vec<InstId>
+}
+```
+
+1. 仅识别已完成重载绑定的 `functional.linear` 和 `functional.silu_mul`，通过实际
+   callee 身份排除用户同名函数。直接匹配 `silu_mul(linear(x,g),linear(x,u))`，
+   拼接形式要求两个 `narrow(轴=最后一维, 起点=0/N, 长度=N)` 共享唯一的投影结果。
+   禁止把用户可重写的 `Module.call`、hook 或含 bias 的调用视作纯函数。
+2. 检查两路输入同一 SSA 值，两个投影无其他使用，读取版本在这段区间内不变。
+   `copy_`、`index_put_`、`.values` 可写数组逃逸、未知 extern、可能抛异常的跨越和
+   `DisposeScope` 或 stream 变化都终止匹配。禁止省略用户能观察到的输出。
+3. 运行时先验证设备、类型、行数、步长和 GradMode。守卫失败跳原块，成功调用
+   `ProjectSilu`。半精度优化应分别对每个点积结果做原存储类型的舍入，再扩回
+   FP32 做 SiLU，最后再转回原类型。验收包含训练梯度、别名修改、重复消费者和不连续视图。
+4. AIV 进一步优化可把权重换成 ping-pong 两个槽，每个槽使用独立的 MTE2→V 和 V→MTE2
+   事件，区分首次预取、稳态、末尾排空。在 `gpu plan` 记录槽数、事件数和 UB 字节数。
+   对照当前 `PIPE_ALL` 版本实测流水空泡。保留原实现供运行时回退。
 
 ### GQA 的 stride、分片与合并
 

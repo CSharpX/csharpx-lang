@@ -966,6 +966,29 @@ def cumulative_scans(s):
     s.check("any-empty", "zeros(3,0).any(0)", torch.zeros(3, 0).any(0))
 
 
+def silu_projections(s):
+    x = s.tensor("sjX", torch.arange(18, dtype=torch.float32).reshape(2, 3, 3)/8 - 1)
+    w = s.tensor("sjW", torch.arange(30, dtype=torch.float32).reshape(10, 3)/16 - 0.75)
+    def reference(data, weights):
+        gate, up = weights.chunk(2, 0)
+        return F.silu(F.linear(data, gate)) * F.linear(data, up)
+    expected = reference(x, w)
+    s.line("var sjY = nn.functional.silu_projection(sjX, sjW);")
+    s.check("silu-projection-training", "sjY", expected)
+    s.line("sjY.square().sum().backward();")
+    expected.square().sum().backward()
+    s.check("silu-projection-input-grad", "sjX.grad", x.grad)
+    s.check("silu-projection-shared-weight-grad", "sjW.grad", w.grad)
+    s.check("silu-projection-packed", "nn.functional.silu_projection(sjX.detach(), sjW.detach())", expected)
+    s.check("silu-projection-unpacked",
+            "nn.functional.silu_projection(sjX.detach(),sjW.detach().narrow(0,0,5),sjW.detach().narrow(0,5,5))",
+            expected)
+    s.check("silu-projection-stride", "nn.functional.silu_projection(sjX.detach().transpose(1,2),sjW.detach())",
+            reference(x.transpose(1, 2), w))
+    s.check("silu-projection-empty", "nn.functional.silu_projection(zeros(2,0),zeros(6,0))",
+            reference(torch.zeros(2, 0), torch.zeros(6, 0)))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -994,6 +1017,7 @@ GROUPS = (
     dimension_reductions,
     extreme_values,
     cumulative_scans,
+    silu_projections,
 )
 
 

@@ -112,8 +112,7 @@ sealed class Decoder : nn.Module<Tensor,Tensor>
         var context = scaled_dot_product_attention(query,cache.keys,cache.values,enable_gqa:true);
         var projected = output.call(context.view(1,hidden));
         var normalized = add_rms_norm(projected,x,normShape,gamma,out Tensor skip);
-        var pair = gateUp.call(normalized);
-        var gated = silu_mul(pair.narrow(1,0,features),pair.narrow(1,features,features));
+        var gated = silu_projection(normalized,gateUp.weight);
         var final = add_rms_norm(down.call(gated),skip,normShape,gamma,out Tensor unused);
         return head.call(final);
     }

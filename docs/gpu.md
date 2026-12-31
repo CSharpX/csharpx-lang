@@ -366,6 +366,15 @@ weights in 24 steps. It checks both parameters and the mean square error.
   SwiGLU layer. One map evaluates the sigmoid and both products before
   rounding back to the storage dtype. The two input gradients reduce over
   broadcast dimensions separately. See [TorchGates](../tests/gpu/TorchGates.csxx).
+- [Decode projections](../libraries/TorchSharp/Projection.csxx) use
+  `nn.functional.silu_projection(x, gate, up)` or `silu_projection(x, gate_up)`
+  with two [N,K] weights or one stacked [2N,K] weight. This CSharpX extension
+  fuses two dot products and the SiLU product in a single dispatch for one to
+  eight dense FP32 rows without gradient recording. Training, strided inputs
+  and other real formats retain the two `linear` operations and `silu_mul`.
+  `DisposeScope.Dispatches` counts calls to `BeginDispatch`, which may submit
+  more than one physical kernel. [TorchProjection](../tests/gpu/TorchProjection.csxx)
+  checks the allocation count, submissions and differentiable path.
 - [Custom modules](../libraries/TorchSharp/Module.csxx) derive from
   `nn.Module<Tensor,Tensor>` or its two- to six-input siblings. Call
   `RegisterComponents()` after initializing child module and `Parameter`

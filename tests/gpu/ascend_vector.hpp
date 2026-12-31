@@ -92,6 +92,9 @@ template<class T> void Duplicate(View<T> dst, T value, int n) {
 inline void Mul(View<float> dst, View<float> a, View<float> b, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, a.GetValue(j) * b.GetValue(j));
 }
+inline void Div(View<float> dst, View<float> a, View<float> b, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, a.GetValue(j) / b.GetValue(j));
+}
 inline void Add(View<float> dst, View<float> a, View<float> b, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, a.GetValue(j) + b.GetValue(j));
 }

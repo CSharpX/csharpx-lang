@@ -57,28 +57,33 @@ public static partial class torch
             for (int row = 0; row < result.count; row++)
             {
                 int start = row / stride * width * stride + row % stride;
-                int best = 0;
-                if (is_integral())
-                {
-                    long value = ReadInteger(Address(start));
-                    for (int j = 1; j < width; j++)
-                    {
-                        long v = ReadInteger(Address(start+j*stride));
-                        if (maximum ? v > value : v < value) { value = v; best = j; }
-                    }
-                }
-                else
-                {
-                    double value = ReadDouble(Address(start));
-                    for (int j = 1; j < width && !double.IsNaN(value); j++)
-                    {
-                        double v = ReadDouble(Address(start+j*stride));
-                        if (double.IsNaN(v) || (maximum ? v > value : v < value)) { value = v; best = j; }
-                    }
-                }
-                result.version.Longs[row] = best;
+                result.version.Longs[row] = Winner(start, width, stride, maximum);
             }
             return result;
+        }
+
+        private int Winner(int start, int width, int stride, bool maximum)
+        {
+            int best = 0;
+            if (is_integral())
+            {
+                long value = ReadInteger(Address(start));
+                for (int j = 1; j < width; j++)
+                {
+                    long v = ReadInteger(Address(start+j*stride));
+                    if (maximum ? v > value : v < value) { value = v; best = j; }
+                }
+            }
+            else
+            {
+                double value = ReadDouble(Address(start));
+                for (int j = 1; j < width && !double.IsNaN(value); j++)
+                {
+                    double v = ReadDouble(Address(start+j*stride));
+                    if (double.IsNaN(v) || (maximum ? v > value : v < value)) { value = v; best = j; }
+                }
+            }
+            return best;
         }
     }
 }

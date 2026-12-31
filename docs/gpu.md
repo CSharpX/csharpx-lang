@@ -114,6 +114,13 @@ detaching it first.
   `T`, `mT`, `H`, `mH`, `adjoint`, `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
   `broadcast_to`. `view` rejects incompatible strides. `reshape` and `flatten`
   copy only when needed. `clone` always copies. `contiguous()` packs a strided view.
+- [Minimum and maximum](../libraries/TorchSharp/MinMax.csxx) support
+  `var (values, indexes) = x.max(-1)`, `x.min(0).indexes`, `aminmax`,
+  `amax`, `amin`, `maximum` and `minimum`. When an axis is specified,
+  `min` and `max` save the first index and send its element the gradient.
+  Global and multi-axis value reductions share the gradient across ties.
+  `aminmax` runs two value reductions. An `out` argument must already have
+  the exact shape and dtype. Integral and Float64 extrema use host storage.
 - [Integer indexing](../libraries/TorchSharp/Indexing.csxx) returns a shared
   view, including rank-zero tensors for `x[i,j].item<float>()`. Negative
   indices, prefix selection, broadcast assignment, `select`, `narrow` and

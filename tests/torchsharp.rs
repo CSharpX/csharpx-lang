@@ -702,3 +702,11 @@ fn multiple_axes_use_one_reduction_and_keep_zero_as_a_dimension() {
         "Axis reduction and dtype checks passed\n"
     );
 }
+
+#[test]
+fn extrema_pair_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMinMax.csxx"), true),
+        "Extrema, indices and tie gradients passed\n"
+    );
+}

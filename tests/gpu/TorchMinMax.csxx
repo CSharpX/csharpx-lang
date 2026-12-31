@@ -1,0 +1,52 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { 1, 3, 3, -4, -4, 6 }, new long[] { 2, 3 },
+               device: target, requires_grad: true);
+var winners = max(x, -1, keepdim: true);
+var (low, index) = x.min(1);
+var bounds = x.aminmax(1);
+var high = x.amax(1);
+#if CSXX_GPU_HOST
+if (!winners.values.is_device_resident || !winners.indexes.is_device_resident ||
+    !low.is_device_resident || !index.is_device_resident || !high.is_device_resident || scope.Downloads != 0)
+    throw new Exception("Unexpected reduction download");
+#endif
+if (winners.values.size(1) != 1 || winners.indexes.dtype != int64 ||
+    winners.indexes[0,0].item<long>() != 1 || low[1].item<float>() != -4.0f ||
+    index[1].item<long>() != 0 || bounds.min[0].item<float>() != 1.0f ||
+    bounds.max[1].item<float>() != 6.0f) throw new Exception("Winner");
+var loss = winners.Item1.sum() + high.sum() + x.min();
+loss.backward();
+float[] g = x.grad.values;
+if (g[0] != 0.0f || g[1] != 1.5f || g[2] != 0.5f || g[3] != 0.5f ||
+    g[4] != 0.5f || g[5] != 2.0f) throw new Exception("Tie gradients");
+var n = tensor(new float[] { 4.0f, float.NaN, 9.0f, float.NaN }, device: target, requires_grad: true);
+var nan = n.max(0);
+if (!float.IsNaN(nan.values.item<float>()) || nan.indexes.item<long>() != 1) throw new Exception("NaN winner");
+n.max().backward();
+if (n.grad[1].item<float>() != 0.5f || n.grad[3].item<float>() != 0.5f) throw new Exception("NaN gradient");
+var integers = tensor(new long[] { 9007199254740992L, 9007199254740993L });
+if (integers.max().item<long>() != 9007199254740993L || integers.max(0).indexes.item<long>() != 1L)
+    throw new Exception("Integer precision");
+var destination = zeros(2, device: target);
+var output = amin(x.detach(), new long[] { 1 }, @out: destination);
+if (!object.ReferenceEquals(output, destination) || destination[0].item<float>() != 1.0f)
+    throw new Exception("Output storage");
+var saved = x.max(0);
+saved.indexes.zero_();
+bool invalid = false;
+try { saved.values.sum().backward(); }
+catch (InvalidOperationException) { invalid = true; }
+if (!invalid) throw new Exception("Modified saved indices");
+bool empty = false;
+try { zeros(3, 0).min(1); }
+catch (ArgumentException) { empty = true; }
+if (!empty || zeros(0, 3).max(1).values.numel() != 0) throw new Exception("Empty dimensions");
+Console.WriteLine("Extrema, indices and tie gradients passed");

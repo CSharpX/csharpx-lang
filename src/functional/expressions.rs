@@ -1155,7 +1155,8 @@ impl Context<'_> {
                     value = member(value, field);
                     ty = ty.as_ref().and_then(|t| self.catalog.field(t, field));
                 }
-                if projected || self.vars.get(first).is_some_and(|b| b.cell)
+                if projected
+                    || self.vars.get(first).is_some_and(|b| b.cell)
                     || self.in_lambda
                     || ty
                         .as_ref()

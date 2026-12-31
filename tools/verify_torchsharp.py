@@ -872,6 +872,52 @@ def dimension_reductions(s):
     s.check("sum-empty-outer", "zeros(0, 3, 2).sum(1, 2)", torch.zeros(0, 3, 2).sum((1, 2)))
 
 
+def extreme_values(s):
+    x = s.tensor("exInput", [[[-9, 4, 3, 4], [-9, 4, 2, 1], [-2, 1, 3, 1]],
+                             [[-9, 3, 3, 2], [0, 5, 5, 0], [4, 4, 0, 0]]])
+    y = x.transpose(0, 1)
+    s.line("var exView = exInput.transpose(0, 1);")
+    maxima = y.max(1, keepdim=True)
+    minima = y.min(-1)
+    s.line("var exPair = max(exView, 1, keepdim: true);")
+    s.line("var (exMin, exIndex) = exView.min(-1);")
+    s.check("max-values", "exPair.values", maxima.values)
+    s.check("max-indexes", "exPair.indexes", maxima.indices)
+    s.check("min-values", "exMin", minima.values)
+    s.check("min-indexes", "exIndex", minima.indices)
+    s.check("max-global", "max(exView)", y.max())
+    s.check("min-global", "exInput.min()", x.min())
+    s.check("max-tuple-direct", "exView.max(-1).Item1", y.max(-1).values)
+    s.check("aminmax-min", "aminmax(exView, -2).min", torch.aminmax(y, dim=-2).min)
+    s.check("aminmax-max", "exView.aminmax(keepdim: true).max", torch.aminmax(y, keepdim=True).max)
+    reduced = torch.amax(y, (0, -1), keepdim=True)
+    s.line("var exMany = exView.amax(new long[] { 0, -1 }, true);")
+    s.check("amax-many", "exMany", reduced)
+    s.check("amin-many", "exView.amin(0, 1)", y.amin((0, 1)))
+    s.check("amax-all", "exView.amax()", y.amax())
+    s.check("amin-span", "amin(exView, new long[] { 1 }.AsSpan())", y.amin(1))
+    loss = maxima.values.sum() + minima.values.sum() + y.max() + x.min() + reduced.sum()
+    loss.backward()
+    s.line("(exPair.values.sum() + exMin.sum() + exView.max() + exInput.min() + exMany.sum()).backward();")
+    s.check("max-min-grad", "exInput.grad", x.grad)
+    a = s.tensor("exA", [[-2, 2, 4], [1, 2, 0]])
+    b = s.tensor("exB", [[1, 2, -1]])
+    s.check("max-broadcast", "maximum(exA, exB)", torch.maximum(a, b))
+    s.check("min-broadcast", "exA.min(exB)", torch.minimum(a, b))
+    (torch.maximum(a, b) * 2 + torch.minimum(a, b)).sum().backward()
+    s.line("(exA.maximum(exB) * 2.0f + minimum(exA, exB)).sum().backward();")
+    s.check("max-broadcast-grad-a", "exA.grad", a.grad)
+    s.check("max-broadcast-grad-b", "exB.grad", b.grad)
+    for i, dtype in enumerate((torch.int64, torch.int32, torch.int16, torch.bool, torch.float16,
+                               torch.bfloat16, torch.float64)):
+        v = f"exType{i}"
+        offset = 2**54 if i == 0 else 0
+        source = s.tensor(v, [[offset+1, offset+3, offset+2], [0, 0, 1]], False, dtype)
+        s.check(f"max-typed-{i}", v+".max(1).values", source.max(1).values)
+        s.check(f"min-index-typed-{i}", v+".min(1).indexes", source.min(1).indices)
+        s.check(f"min-typed-{i}", v+".amin(1)", source.amin(1))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -898,6 +944,7 @@ GROUPS = (
     cache_attention,
     reverse_derivatives,
     dimension_reductions,
+    extreme_values,
 )
 
 

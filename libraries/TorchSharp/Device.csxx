@@ -138,6 +138,9 @@ internal static partial class TorchDevice
         if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeRight, stream);
         else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
         else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
+        else if (op == Op.Prod) Cuda.Check(Kernels.RowProd(left, output, rows, cols, stream));
+        else if (op == Op.Max || op == Op.AMax) Cuda.Check(Kernels.RowMax(left, output, rows, cols, stream));
+        else if (op == Op.Min || op == Op.AMin) Cuda.Check(Kernels.RowMin(left, output, rows, cols, stream));
         else if (op == Op.ArgMax) Cuda.Check(Kernels.RowArgMax(left, output, rows, cols, stream));
         else if (op == Op.ArgMin) Cuda.Check(Kernels.RowArgMin(left, output, rows, cols, stream));
         else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols, stream));
@@ -177,6 +180,7 @@ internal static partial class TorchDevice
         ulong rightBytes = other is null ? 0UL : (ulong)other.nbytes;
         ulong resultBytes = (ulong)result.nbytes;
         if (op != Op.Matmul && op != Op.Sum && op != Op.Mean && op != Op.ArgMax && op != Op.ArgMin &&
+            op != Op.Max && op != Op.Min && op != Op.AMax && op != Op.AMin && op != Op.Prod &&
             (leftBytes != resultBytes || (other is not null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");
         if (DisposeScope.Active)

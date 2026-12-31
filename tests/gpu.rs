@@ -381,7 +381,10 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
         let arg = tiles.iter().find(|t| t["name"] == "RowArgMax").unwrap();
-        let pair = tiles.iter().find(|t| t["name"] == "RowMaxWithIndex").unwrap();
+        let pair = tiles
+            .iter()
+            .find(|t| t["name"] == "RowMaxWithIndex")
+            .unwrap();
         assert_eq!(pair["index_dtype"], "i64");
         assert_eq!(pair["scratch_bytes"], 4160);
         assert_eq!(pair["simt_shared_bytes"], 64);
@@ -1513,6 +1516,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Axis reduction and dtype checks passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchMinMax.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Extrema, indices and tie gradients passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

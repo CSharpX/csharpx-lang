@@ -231,6 +231,17 @@ public static partial class torch
                 return SumTo(masked, right ? y : x);
             }
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
+            if (op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
+                op == Op.MaxDim || op == Op.MinDim)
+                return ExtremeGradient(node, g, x, z);
+            if (op == Op.Maximum || op == Op.Minimum)
+            {
+                Tensor a = right ? y : x;
+                Tensor b = right ? x : y;
+                Tensor lose = op == Op.Maximum ? a.lt(b) : a.gt(b);
+                Tensor split = g.mul(0.5f).where(a.eq(b), g);
+                return SumTo(split.masked_fill(lose, 0L), a);
+            }
             if (op == Op.View) return g.reshape(x.shape);
             if (op == Op.Transfer)
             {

@@ -750,3 +750,11 @@ fn torchsharp_order_statistics() {
         "Tensor ranking passed\n"
     );
 }
+
+#[test]
+fn dispose_scopes_track_identities_promotion_faults_and_workers() {
+    assert_eq!(
+        run(include_str!("gpu/TorchScope.csxx"), true),
+        "TorchSharp dispose scopes passed\n"
+    );
+}

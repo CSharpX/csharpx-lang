@@ -10,6 +10,12 @@ namespace TorchSharp;
 internal sealed class StorageVersion
 {
     internal long Value;
+#if CSXX_GPU_HOST
+    // An explicit Dispose can return storage before scope exit only
+    // when no other tensor or saved derivative can still read it.
+    internal long Handles;
+    internal bool Saved;
+#endif
     internal ScalarType Kind;
     internal int Length;
     internal float[] Full;
@@ -168,6 +174,9 @@ public static partial class torch
                 if (a && output.version == left.version) output.tracking = true;
                 return output;
             }
+            left.SaveForBackward();
+            if (right is not null) right.SaveForBackward();
+            output.SaveForBackward();
             var node = new GradNode();
             node.Kind = operation;
             node.Left = left;

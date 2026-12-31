@@ -147,7 +147,7 @@ public static partial class torch
             return tensor;
         }
 
-        public ScalarType dtype => version.Kind;
+        public ScalarType dtype { get { RequireValid(); return version.Kind; } }
         public long ElementSize => ScalarSize(dtype);
         internal static long ScalarSize(ScalarType dtype) => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
             (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 ? 4L :
@@ -171,7 +171,7 @@ public static partial class torch
             origin = 0;
             version.Kind = Supported(kind);
             version.Length = count;
-            if (!allocate) return;
+            if (!allocate) { RegisterLifetime(); return; }
             if (kind == ScalarType.Float32) version.Full = new float[count];
             else if (kind == ScalarType.Float16) version.Halves = new Half[count];
             else if (kind == ScalarType.BFloat16) version.BFloatValues = new BFloat16[count];
@@ -182,6 +182,7 @@ public static partial class torch
             else if (kind == ScalarType.Int8) version.Signed = new sbyte[count];
             else if (kind == ScalarType.Bool) version.Bools = new bool[count];
             else if (kind == ScalarType.Float64) version.Doubles = new double[count];
+            RegisterLifetime();
         }
 
         private float Read(int i)
@@ -271,9 +272,8 @@ public static partial class torch
 
         public Tensor to_type(ScalarType type, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
         {
-            if (disposeAfter) throw new InvalidOperationException("Use a disposal scope for native storage.");
-            if (type == dtype) return copy ? clone() : this;
-            return Track(CastData(type), Op.Transfer, this);
+            if (type == dtype) return FinishConversion(copy ? clone() : this, disposeAfter);
+            return FinishConversion(Track(CastData(type), Op.Transfer, this), disposeAfter);
         }
 
         public Tensor to(ScalarType type, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
@@ -283,7 +283,8 @@ public static partial class torch
                          bool disposeAfter = false, bool non_blocking = false)
         {
             if (type == dtype) return to(device, copy, disposeAfter, non_blocking);
-            return to_type(type, false, disposeAfter, non_blocking).to(device, false, false, non_blocking);
+            var converted = to_type(type, false, false, non_blocking);
+            return FinishConversion(converted.to(device, false, false, non_blocking), disposeAfter);
         }
 
         public Tensor type(ScalarType dtype) => to_type(dtype);

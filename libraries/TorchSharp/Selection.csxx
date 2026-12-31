@@ -15,6 +15,7 @@ public static partial class torch
         private void SaveAuxiliary(Tensor auxiliary)
         {
             if (history == null) return;
+            auxiliary.SaveForBackward();
             history.Auxiliary = auxiliary;
             history.AuxiliaryVersion = auxiliary.version.Value;
         }

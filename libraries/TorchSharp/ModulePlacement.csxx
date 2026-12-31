@@ -68,6 +68,10 @@ internal sealed class ModuleTransfer
                 source.Device = result.Device;
                 source.Pending = result.Pending;
                 source.IndexLimit = result.IndexLimit;
+                // Ownership has been transferred to the module's shared store.
+                result.Device = IntPtr.Zero;
+                result.Pending = false;
+                result.Owner = 0;
 #endif
                 source.Value++;
             }

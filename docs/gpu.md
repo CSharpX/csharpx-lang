@@ -329,12 +329,23 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
   [TorchViews](../examples/TorchViews/Program.csxx) projects a nonzero-offset
   257-token window in two sequence-major caches. Its GPU path reads them
   in place and downloads only the 1,088-byte attention result.
-- Keep backward inside the owning scopes. Return a CPU value with `x.cpu()`,
-  use `x.MoveToOuterDisposeScope()` to move its shared buffer to the parent,
-  or `x.DetachFromDisposeScope()` to materialize all aliases on the host.
-  Promotion does not move other tensors saved for backward. Access to an expired
-  buffer fails before dereferencing it. Scopes only manage native resources.
-  Close in reverse order on the same physical thread and avoid spanning `await`.
+- [Tensor lifetimes](../libraries/TorchSharp/Lifetime.csxx) follow
+  `CurrentDisposeScope` on both CPU and device. Each view gets its own
+  disposable handle. Move a result and the storage needed by its backward
+  graph with `x.MoveToOuterDisposeScope()`. For an independent host result
+  use `x.cpu().DetachFromDisposeScope()`. Detaching materializes shared
+  mirrors on the host. A disposed handle remains invalid even when a sibling
+  view keeps the allocation alive. Use `IsInvalid` to inspect the handle.
+- [Scope operations](../libraries/TorchSharp/ScopeItems.csxx) include
+  `Attach`, `Detach`, `MoveToOther`, `DisposeEverythingBut` and manual
+  registration of other `IDisposable` objects. `DisposablesView` is an array
+  snapshot. `DisposeScopeManager.Statistics` counts constructors and explicit
+  disposal, including library intermediates. CSharpX has no finalizer that
+  updates these counters for unreachable unscoped handles. `LiveDeviceBytes`
+  counts registered output buffers. Storage saved for derivatives can stay
+  allocated until scope exit. Close in reverse order on the same physical
+  thread and avoid spanning `await`. Tasks with independent heaps use
+  separate managed scopes even if they run on the same worker.
 
 ## Train a model
 

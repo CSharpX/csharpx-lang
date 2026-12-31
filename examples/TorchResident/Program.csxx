@@ -16,7 +16,7 @@ using (scope)
         scope.ReusedInputs != 3 || scope.StreamSynchronizations != 0 || !sumOfRows.is_device_resident)
         throw new Exception("Unexpected intermediate transfer");
 #endif
-    result = sumOfRows.cpu();
+    result = sumOfRows.cpu().DetachFromDisposeScope();
 }
 if (!(Math.Abs(result.item<float>() - 31.0f) < 0.0001f)) throw new Exception("Incorrect row sums");
 #if CSXX_GPU_HOST

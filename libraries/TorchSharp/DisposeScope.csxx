@@ -8,11 +8,18 @@ namespace TorchSharp;
 public static partial class torch
 {
     public static DisposeScope NewDisposeScope() => new DisposeScope();
+    public static DisposeScope CurrentDisposeScope => DisposeScope.Current;
+
+    public static Tensor WrappedTensorDisposeScope(Func<Tensor> expr)
+    {
+        using var scope = NewDisposeScope();
+        return expr().MoveToOuterDisposeScope();
+    }
 }
 
-// Never put a managed object in TLS. The stack and lists contain only native
-// handles and counters. A token, rather than the address of a reusable frame,
-// identifies which storage can be borrowed by this thread.
+// Native frames never hold managed references. The managed TLS chain owns
+// these frames, so a nested task borrowing the same worker sees its own scope.
+// Tokens disambiguate device storage even when a frame address gets reused.
 internal struct ScopeFrame
 {
     public nint Previous;
@@ -31,6 +38,8 @@ internal struct ScopeFrame
     public long UploadBytes;
     public long DownloadBytes;
     public long Allocations;
+    public long LiveAllocations;
+    public long LiveBytes;
     public long Dispatches;
     public long ReusedInputs;
     public long DevicePacks;
@@ -42,14 +51,20 @@ internal struct DeviceBlock
 {
     public nint Next;
     public nint Address;
+    public long Bytes;
 }
 
-public sealed unsafe class DisposeScope : IDisposable
+public sealed unsafe partial class DisposeScope : IDisposable
 {
-    [ThreadStatic] private static nint top;
+    [ThreadStatic] private static DisposeScope current;
+    internal static DisposeScope Current => current;
+    private static nint top => current == null ? IntPtr.Zero : current.address;
+    private readonly nint address;
+    private DisposeScope outer;
 #if CSXX_GPU_HOST
-    [ThreadStatic] private static nint stream;
-    [ThreadStatic] private static bool pendingWork;
+    private DisposeScope streamOwner;
+    private nint stream;
+    private bool pendingWork;
 #endif
     private static long sequence;
     private readonly long token;
@@ -58,6 +73,9 @@ public sealed unsafe class DisposeScope : IDisposable
 
     internal DisposeScope()
     {
+        if (current != null && current.closing)
+            throw new InvalidOperationException("Cannot open a scope during disposal.");
+        outer = current;
         token = Interlocked.Increment(ref sequence);
         ScopeFrame* frame = (ScopeFrame*)NativeMemory.AllocZeroed((nuint)sizeof(ScopeFrame));
         frame->Previous = top;
@@ -86,10 +104,12 @@ public sealed unsafe class DisposeScope : IDisposable
                 Cuda.Check(rc);
             }
             stream = created;
-            pendingWork = false;
+            streamOwner = this;
         }
+        else streamOwner = current.streamOwner;
 #endif
-        top = (nint)frame;
+        address = (nint)frame;
+        current = this;
     }
 
     internal static bool Active => top != IntPtr.Zero;
@@ -113,6 +133,9 @@ public sealed unsafe class DisposeScope : IDisposable
     public long UploadBytes => Snapshot().UploadBytes;
     public long DownloadBytes => Snapshot().DownloadBytes;
     public long DeviceAllocations => Snapshot().Allocations;
+    // Output storage only. Scratch and staging buffers belong to the stream.
+    public long LiveDeviceAllocations => Snapshot().LiveAllocations;
+    public long LiveDeviceBytes => Snapshot().LiveBytes;
     // Host submissions. One call can enqueue several physical kernels.
     public long Dispatches => Snapshot().Dispatches;
     public long ReusedInputs => Snapshot().ReusedInputs;
@@ -127,17 +150,17 @@ public sealed unsafe class DisposeScope : IDisposable
     {
         ScopeFrame* frame = (ScopeFrame*)top;
         frame->Dispatches++;
-        pendingWork = true;
-        return stream;
+        current.streamOwner.pendingWork = true;
+        return current.streamOwner.stream;
     }
 
     internal static void Synchronize()
     {
-        if (!pendingWork) return;
+        if (!current.streamOwner.pendingWork) return;
         ScopeFrame* frame = (ScopeFrame*)top;
         frame->Synchronizations++;
-        Cuda.Check(Cuda.cudaStreamSynchronize(stream));
-        pendingWork = false;
+        Cuda.Check(Cuda.cudaStreamSynchronize(current.streamOwner.stream));
+        current.streamOwner.pendingWork = false;
     }
 
     private static nint Host(ScopeFrame* frame, ulong bytes)
@@ -260,6 +283,9 @@ public sealed unsafe class DisposeScope : IDisposable
             Cuda.Check(status);
         }
         block->Address = ptr;
+        block->Bytes = (long)bytes;
+        frame->LiveBytes += block->Bytes;
+        frame->LiveAllocations++;
         block->Next = frame->Head;
         frame->Head = (nint)block;
         frame->Allocations++;
@@ -281,11 +307,8 @@ public sealed unsafe class DisposeScope : IDisposable
         frame->DownloadBytes += (long)bytes;
     }
 
-    internal static long Promote(long owner, nint device)
+    private static DeviceBlock* TakeBlock(ScopeFrame* frame, nint device, bool release)
     {
-        ScopeFrame* frame = Find(owner);
-        if (frame->Previous == IntPtr.Zero) return 0;
-        ScopeFrame* outer = (ScopeFrame*)frame->Previous;
         nint cursor = frame->Head;
         nint previous = IntPtr.Zero;
         while (cursor != IntPtr.Zero)
@@ -293,15 +316,17 @@ public sealed unsafe class DisposeScope : IDisposable
             DeviceBlock* block = (DeviceBlock*)cursor;
             if (block->Address == device)
             {
+                // A failed free leaves the registration intact for frame cleanup.
+                if (release) Cuda.Check(Cuda.cudaFree(device));
                 if (previous == IntPtr.Zero) frame->Head = block->Next;
                 else
                 {
                     DeviceBlock* prior = (DeviceBlock*)previous;
                     prior->Next = block->Next;
                 }
-                block->Next = outer->Head;
-                outer->Head = cursor;
-                return outer->Token;
+                frame->LiveBytes -= block->Bytes;
+                frame->LiveAllocations--;
+                return block;
             }
             previous = cursor;
             cursor = block->Next;
@@ -309,25 +334,63 @@ public sealed unsafe class DisposeScope : IDisposable
         throw new InvalidOperationException("Unregistered device buffer.");
     }
 
+    internal static void ReleaseStorage(StorageVersion storage)
+    {
+        if (storage.Device == IntPtr.Zero || current == null || current.closing ||
+            !current.Includes(storage.Owner)) return;
+        ScopeFrame* frame = Find(storage.Owner);
+        Synchronize();
+        DeviceBlock* block = TakeBlock(frame, storage.Device, true);
+        NativeMemory.Free(block);
+        storage.Device = IntPtr.Zero;
+        storage.Pending = false;
+        storage.Owner = 0;
+    }
+
+    internal static long Promote(long owner, nint device)
+    {
+        ScopeFrame* frame = Find(owner);
+        if (frame->Previous == IntPtr.Zero) return 0;
+        ScopeFrame* parent = (ScopeFrame*)frame->Previous;
+        DeviceBlock* block = TakeBlock(frame, device, false);
+        block->Next = parent->Head;
+        parent->Head = (nint)block;
+        parent->LiveAllocations++;
+        parent->LiveBytes += block->Bytes;
+        return parent->Token;
+    }
+
     private static int FirstFailure(int status, int next) => status != 0 ? status : next;
 #endif
 
     public void Dispose()
     {
-        if (disposed) return;
+        if (disposed || closing) return;
         ScopeFrame* frame = Find(token);
         if ((nint)frame != top) throw new InvalidOperationException("Dispose innermost scope first.");
+        closing = true;
+        try { Drain(null); }
+        finally { ReleaseFrame(); }
+    }
+
+    private void ReleaseFrame()
+    {
+        ScopeFrame* frame = (ScopeFrame*)address;
 #if CSXX_GPU_HOST
         int status = 0;
-        if (pendingWork)
+        if (streamOwner.pendingWork)
         {
             frame->Synchronizations++;
-            status = Cuda.cudaStreamSynchronize(stream);
-            pendingWork = false;
+            status = Cuda.cudaStreamSynchronize(streamOwner.stream);
+            streamOwner.pendingWork = false;
         }
+        streamOwner = null;
 #endif
         closed = frame[0];
-        top = frame->Previous;
+        closed.LiveAllocations = 0;
+        closed.LiveBytes = 0;
+        current = outer;
+        outer = null;
         disposed = true;
 #if CSXX_GPU_HOST
         nint cursor = frame->Head;

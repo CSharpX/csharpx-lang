@@ -15,6 +15,8 @@ public static partial class torch
 
         internal static int ResolvePlacement(Tensor left, Tensor right = null)
         {
+            left.RequireValid();
+            if (right is not null) right.RequireValid();
             int a = left.version.Placement;
             int b = right is null ? 0 : right.version.Placement;
             if (a < 0 && b > 0 && left.dim() == 0) a = 0;
@@ -60,6 +62,7 @@ public static partial class torch
 
         internal nint BorrowDevice()
         {
+            RequireValid();
             if (!is_device_resident || !dense) return IntPtr.Zero;
             DisposeScope.CheckOwner(version.Owner);
             return new IntPtr(version.Device.ToInt64() + ElementSize * origin);
@@ -72,6 +75,7 @@ public static partial class torch
         // A scalar read or the packed copy of a strided view can retain the mirror.
         private void EnsureHost(bool expose)
         {
+            RequireValid();
 #if CSXX_GPU_HOST
             if (!is_device_resident) return;
             DisposeScope.CheckOwner(version.Owner);
@@ -80,7 +84,11 @@ public static partial class torch
                 DisposeScope.Download(version.Owner, version.Device, this);
                 version.Pending = false;
             }
-            if (expose) version.Device = IntPtr.Zero;
+            if (expose)
+            {
+                DisposeScope.ReleaseStorage(version);
+                version.Device = IntPtr.Zero;
+            }
 #endif
         }
 
@@ -105,19 +113,19 @@ public static partial class torch
 
         public Tensor to(torch.Device device, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
         {
-            if (disposeAfter) throw new InvalidOperationException("Use a disposal scope for native storage.");
+            RequireValid();
             int target = torch.cuda.Resolve(device);
             if (!copy && (version.Placement == target || (target > 0 && is_device_resident)))
             {
 #if CSXX_GPU_HOST
                 if (is_device_resident) DisposeScope.CheckOwner(version.Owner);
-                if (target < 0 || !DisposeScope.Active || is_device_resident || count == 0) return this;
+                if (target < 0 || !DisposeScope.Active || is_device_resident || count == 0) return FinishConversion(this, disposeAfter);
 #else
-                return this;
+                return FinishConversion(this, disposeAfter);
 #endif
             }
 #if !CSXX_GPU_HOST
-            if (!copy && target < 0) return this;
+            if (!copy && target < 0) return FinishConversion(this, disposeAfter);
 #endif
             var result = new Tensor(dimensions, dtype);
 #if CSXX_GPU_HOST
@@ -125,30 +133,25 @@ public static partial class torch
             {
                 CopyDeviceInto(result);
                 result.version.Placement = target;
-                return Track(result, Op.Transfer, this);
+                return FinishConversion(Track(result, Op.Transfer, this), disposeAfter);
             }
 #endif
             EnsureHost(false);
             for (int i = 0; i < count; i++) result.CopyElement(this, Address(i), i);
-            return Track(result.Place(device), Op.Transfer, this);
+            return FinishConversion(Track(result.Place(device), Op.Transfer, this), disposeAfter);
         }
 
         public Tensor DetachFromDisposeScope()
         {
-            EnsureHost(true);
+            if (registration == null) KeepStorage(null);
+            else registration.Owner.Detach(this);
             return this;
         }
 
         public Tensor MoveToOuterDisposeScope()
         {
-#if CSXX_GPU_HOST
-            if (is_device_resident)
-            {
-                long owner = DisposeScope.Promote(version.Owner, version.Device);
-                if (owner == 0) return DetachFromDisposeScope();
-                version.Owner = owner;
-            }
-#endif
+            RequireValid();
+            if (registration != null) registration.Owner.MoveToOuter(this);
             return this;
         }
     }

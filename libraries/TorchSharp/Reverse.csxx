@@ -224,6 +224,20 @@ public static partial class torch
                     throw new ArgumentException("The upstream gradient shape must match the output.");
                 if (seed is not null) ResolvePlacement(root, seed);
             }
+            foreach (var output in outputs) output.RequireValid();
+            if (inputs != null) foreach (var input in inputs) input.RequireValid();
+            // Saved graph edges are independent of the public tensor handle.
+            // Always leave the override before exposing control to callers.
+            savedReads++;
+            try { return RunReverse(outputs, seeds, inputs, retainGraph, createGraph,
+                                    accumulate, allowUnused, requested, route); }
+            finally { savedReads--; }
+        }
+
+        private static Tensor[] RunReverse(Tensor[] outputs, Tensor[] seeds, Tensor[] inputs,
+            bool retainGraph, bool createGraph, bool accumulate, bool allowUnused,
+            HashSet<long> requested, HashSet<long> route)
+        {
             var pending = new Dictionary<long, int>();
             var propagate = new HashSet<long>();
             PlanReverse(outputs, pending, route, propagate);
@@ -257,7 +271,11 @@ public static partial class torch
                                       (item.retain && !item.is_leaf)))
                 {
                     Tensor current = item.gradientValue;
-                    item.gradientValue = current is null ? upstream.clone() : current.add(upstream);
+                    var updated = current is null ? upstream.clone() : current.add(upstream);
+                    // The leaf can outlive the scope running backward().
+                    if (!item.disposed && updated.OwningDisposeScope != item.OwningDisposeScope)
+                        updated.MoveToOtherDisposeScope(item.OwningDisposeScope);
+                    item.gradientValue = updated;
                 }
                 if (!propagate.Contains(item.id)) continue;
                 GradNode node = item.history;

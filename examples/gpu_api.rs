@@ -40,6 +40,9 @@ type Methods = BTreeMap<String, BTreeSet<Declaration>>;
 type Surfaces = BTreeMap<String, Methods>;
 
 const OWNERS: &[&str] = &[
+    "DisposeScope",
+    "LifetimeStatistics",
+    "ThreadDisposeScopeStatistics",
     "ModuleExtensionMethods",
     "TensorExtensionMethods",
     "torch",

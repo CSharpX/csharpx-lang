@@ -29,7 +29,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `nested`、`nested_instance`、`nested_enum`、`nested_module`，CSXX1002/2002 | `torch.nn.Module<Tensor,Tensor>`、`torch.optim`、`torch.Tensor` | 已补非泛型外层的公开嵌套类、按泛型参数个数区分类型和 8 种枚举底层类型 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换、GPU ABI、张量存储和作用域内设备转换。SM80 以上提供 MMA，昇腾矩阵后端仍需真机验收 |
-| P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
+| P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补原生 TLS 与任务堆隔离的托管槽，异步逻辑上下文待实现 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
@@ -577,15 +577,21 @@ CPU 的 `__activemask()` 当前假定物理 warp 内全部有效线程汇合，�
 不包含驱动隐式等待、A2/A3 释放 ACLNN 工作区前的同步或 profiler 报告的实际总线流量。
 
 1. `StorageVersion` 记录一组视图共用的设备首地址、所有者令牌和待下载位。
-   连续视图按 `base + origin * 4` 计算地址。获得可写 host 数组会使整组别名失效。
-   局部拷贝切片、`item` 和导出到 CPU 需要区分读取与可写暴露。反向图保存的输入也占有
-   生命周期，提升结果时不能推断整张图都已经提升。
-2. `[ThreadStatic] nint top` 只保存原生链表。`runtime/tasks.c::restore_heap` 会切换堆，
-   因而不能把托管张量或对象地址转成整数放进 TLS。`Find` 必须先在当前线程的活跃链中查找
+   连续视图按 `base + origin * ElementSize` 计算地址。获得可写 host 数组会使整组设备镜像失效。
+   每个句柄各自注册。`Lifetime.csxx::KeepStorage` 用迭代遍历沿反向图访问父结点、掩码、
+   索引与已有梯度，按对象 ID 去重，保证作用域外继续求导时所需的存储有效。
+2. `[ThreadStatic] DisposeScope current` 保存当前托管作用域，原生链表仅保存地址与计数。
+   `runtime/tasks.c::restore_heap` 会切换堆，因而不能把托管对象地址转成整数放进 TLS。
+   `Find` 必须先在当前线程的活跃链中查找
    不重复的令牌，再解引用设备地址。回收器复用同一原生地址时，旧张量必须继续报错。
 3. `BeginDispatch` 在发起第一批工作前设置待完成位。借用同流输出可直接提交。
    原地改写输入暂存区、下载、异常退出和退出作用域均需等待读取者完成。多个对象释放失败
    时继续释放其余对象，保留首个非零状态。与其他运行库共用 AscendCL 时配对自己的初始化引用。
+   `StorageVersion.Handles` 在新建视图时递增，显式释放时递减。最后一个句柄释放且
+   `Saved == false` 时可提前归还输出。已保留的前向值暂时等作用域整体释放。
+   整体释放先同步一次再批量清理。`LiveDeviceBytes` 和 `LiveDeviceAllocations`
+   排除临时输入槽。`tests/gpu/TorchScope.csxx` 中 9 个 FP32 值有三层别名，
+   释放原始张量和切片后仍有 36 字节，释放标量视图才降到 0。
 4. 建议在 `src/hir.rs` 之后添加独立的设备资源分析。每个分配产生 `AllocId`，
    视图引用 `(AllocId, offset, shape, stride)`。为提交记录 `(stream, sequence)`，
    为缓冲区记录最后写者和各流最后读者。读等最后写，写等全部读写。同流按序，

@@ -82,6 +82,7 @@ public static partial class torch
                 node.IndexVersions = new long[indices.Length];
                 for (int i = 0; i < indices.Length; i++)
                 {
+                    indices[i].SaveForBackward();
                     node.SavedIndices[i] = indices[i];
                     node.IndexVersions[i] = indices[i].version.Value;
                 }

@@ -93,6 +93,7 @@ public static partial class torch
                 node.OutputVersion = result.version.Value;
                 result.tracking = true;
                 result.history = node;
+                result.SaveForBackward();
             }
             int offset = 0;
             int edge = 0;
@@ -101,6 +102,7 @@ public static partial class torch
                 Tensor x = inputs[i];
                 if (node != null && x.tracking)
                 {
+                    x.SaveForBackward();
                     node.Parents[edge] = x;
                     node.Starts[edge++] = offset;
                 }

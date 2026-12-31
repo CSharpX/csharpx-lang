@@ -6,7 +6,7 @@ public static partial class torch
 {
     // A tensor owns its shape and layout. Views keep a shared array and version.
     // values exports a packed array for consumers that require contiguous input.
-    public partial class Tensor
+    public partial class Tensor : IDisposable
     {
         private readonly long[] dimensions;
         private readonly long[] steps;
@@ -14,10 +14,10 @@ public static partial class torch
         private readonly int count;
         private readonly bool dense;
         public float[] values => Packed();
-        public long[] shape => CopyShape(dimensions);
-        public long Dimensions => dimensions.Length;
+        public long[] shape { get { RequireValid(); return CopyShape(dimensions); } }
+        public long Dimensions { get { RequireValid(); return dimensions.Length; } }
         public long ndim => Dimensions;
-        public long NumberOfElements => count;
+        public long NumberOfElements { get { RequireValid(); return count; } }
 
         public Tensor(float[] data, long[] shape)
         {
@@ -32,6 +32,7 @@ public static partial class torch
             steps = DenseStrides(dimensions);
             origin = 0;
             dense = true;
+            RegisterLifetime();
         }
 
         private static long[] CopyShape(long[] size)
@@ -73,7 +74,11 @@ public static partial class torch
         }
 
         public long[] size() => shape;
-        public long size(long dim) => dimensions[Axis(dim, dimensions.Length)];
+        public long size(long dim)
+        {
+            RequireValid();
+            return dimensions[Axis(dim, dimensions.Length)];
+        }
         public long dim() => Dimensions;
         public long numel() => NumberOfElements;
         public long element_size() => ElementSize;

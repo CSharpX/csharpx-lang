@@ -734,6 +734,87 @@ fn gpu_host_cache_covers_bindings_targets_specializations_and_invalid_edits() {
 }
 
 #[test]
+fn mixed_device_types_are_matched_as_ordered_tuples() {
+    let root = Path::new("examples/GpuMixed");
+    let variants = [
+        "--specialize",
+        "Convert<System.Half,float>",
+        "--specialize",
+        "Convert<float,int>",
+    ];
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(gpu("check", root, backend).args(variants));
+        let text = success(gpu("emit", root, backend).args(variants));
+        assert!(text.contains("gpu_launch_Convert__System_Half__float("));
+        assert!(text.contains("gpu_launch_Convert__float__int("));
+        assert_eq!(text.matches("int gpu_launch_").count(), 2);
+        assert!(!text.contains("gpu_Load<") && !text.contains("gpu_Store<"));
+    }
+    for (args, expected) in [
+        (
+            vec!["Convert<float,System.Half>", "Convert<float,int>"],
+            "Kernels.Convert<System.Half,float>",
+        ),
+        (
+            vec!["Convert<int, float>", "Convert<System.Int32,System.Single>"],
+            "duplicate GPU specialization",
+        ),
+        (vec!["Convert<float>"], "expects 2 type arguments"),
+        (vec!["Convert<int,int,int>"], "expects 2 type arguments"),
+        (vec!["Convert<int,>"], "unsupported GPU type"),
+        (vec!["Convert<string,int>"], "unsupported GPU type"),
+    ] {
+        let mut cmd = gpu("check", root, "nvidia");
+        for arg in args {
+            cmd.args(["--specialize", arg]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{cmd:?}: {result:?}"
+        );
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+        let text = success(gpu("run", root, &backend).args(variants).arg("--release"));
+        assert!(text.contains("Mixed GPU templates passed"));
+    }
+}
+
+#[test]
+fn private_device_overloads_are_resolved_before_abi_erasure() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    let program = r#"static unsafe class Kernels {
+        static int Kind(ushort x) => 1;
+        static int Kind(System.Half x) => 2;
+        static T Id<T>(T x) where T : unmanaged => x;
+        public static void Write(int* y, ushort a, System.Half b, byte c) {
+            y[0] = Kind(Id(a)) + Kind(Id(b)) + Kind(Id(b)) + c;
+        }
+    }"#;
+    fs::write(&file, program).unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2"] {
+        let text = success(&mut gpu("emit", &file, backend));
+        assert!(text.contains("gpu_Kind(uint16_t v0") && text.contains("gpu_csxx_helper_"));
+        assert_eq!(text.matches("int gpu_launch_").count(), 1);
+        assert!(!text.contains("gpu_Id<"));
+    }
+    for body in [
+        "static T Id<T>(T x) => x; public static void F() {}",
+        "static int Id(int x) => x; public static void Id(int* x) {}",
+        "static T Recur<T>(T x) where T : unmanaged => Recur(x); public static void F(int* x) { x[0] = Recur(x[0]); }",
+        "static void Wait<T>(T x) where T : unmanaged { __syncthreads(); } public static void F(int* x) { if (threadIdx.x == 0) Wait(x[0]); }",
+    ] {
+        fs::write(&file, format!("static unsafe class Kernels {{ {body} }}")).unwrap();
+        let cmd = gpu("check", &file, "nvidia").output().unwrap();
+        assert!(!cmd.status.success(), "{body}");
+        assert!(!String::from_utf8_lossy(&cmd.stderr).contains("panicked"));
+    }
+}
+
+#[test]
 fn generic_entries_are_closed_before_device_lowering() {
     let root = Path::new("examples/GpuGeneric");
     for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {

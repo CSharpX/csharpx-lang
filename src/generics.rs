@@ -117,17 +117,17 @@ pub(crate) fn check_instances(
 
 // Device entry points have no enclosing generic type or host dependencies.
 // Substitute the complete AST, including pointer targets, locals and typeof.
-pub(crate) fn specialize_device(method: &Method, ty: &Type) -> Result<Method> {
+pub(crate) fn specialize_device(method: &Method, types: &[Type]) -> Result<Method> {
     ensure!(
-        method.type_params.len() == 1,
-        "expected one device type parameter"
+        !types.is_empty() && method.type_params.len() == types.len(),
+        "unexpected number of device type arguments"
     );
     let mut result = method.clone();
     Rewrite::new(
         &mut Expansion::default(),
         "Kernels",
         &method.type_params,
-        std::slice::from_ref(ty),
+        types,
     )
     .constraints(&method.rules)
     .method(&mut result)?;

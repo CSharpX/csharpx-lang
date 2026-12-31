@@ -1,6 +1,6 @@
 //! Lower the freestanding scalar and pointer subset. Reject other HIR before
 //! invoking a toolchain, including in check mode and in unused helpers.
-use super::{Backend, Module, name, ty};
+use super::{Backend, Module, ty};
 use crate::hir::{Builtin as B, Expr, ExprKind as E, Stmt as S, Type};
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
@@ -191,7 +191,7 @@ impl Body<'_> {
                 inputs.push("lane".into());
                 format!(
                     "decltype(gpu_{}({}))",
-                    name(&self.module.program.functions[*id])?,
+                    self.module.symbols[*id],
                     inputs.join(", ")
                 )
             }
@@ -401,7 +401,7 @@ impl Body<'_> {
                 } else if ascend && self.module.sync[id].vote {
                     values.push("csxx_votes".into());
                 }
-                format!("gpu_{}", name(f)?)
+                format!("gpu_{}", self.module.symbols[id])
             }
             Some(s) if s.starts_with("gpu_reduced_") => {
                 self.uses_reduced = true;

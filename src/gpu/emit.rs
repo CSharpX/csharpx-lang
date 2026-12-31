@@ -60,6 +60,7 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
 
 fn signature(
     f: &Function,
+    symbol: &str,
     entry: bool,
     backend: Backend,
     vote: bool,
@@ -101,7 +102,7 @@ fn signature(
     }
     Ok(format!(
         "{prefix}{qualifier} {result} gpu_{}({})",
-        name(f)?,
+        symbol,
         parameters.join(", ")
     ))
 }
@@ -245,7 +246,14 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             writeln!(
                 out,
                 "{};",
-                signature(f, false, backend, module.sync[id].vote, false)?
+                signature(
+                    f,
+                    &module.symbols[id],
+                    false,
+                    backend,
+                    module.sync[id].vote,
+                    false
+                )?
             )?;
         }
     }
@@ -266,7 +274,14 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         writeln!(
             out,
             "\n{} {{",
-            signature(f, entry, backend, module.sync[id].vote, infer_pointers)?
+            signature(
+                f,
+                &module.symbols[id],
+                entry,
+                backend,
+                module.sync[id].vote,
+                infer_pointers
+            )?
         )?;
         uses_reduced |= body::emit(&mut out, module, id, backend, entry)?;
         out.push_str("}\n");

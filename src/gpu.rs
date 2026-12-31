@@ -63,7 +63,7 @@ pub(crate) struct Options {
     /// CUDA code generation target, e.g. sm_80 or sm_90a. Defaults to nvcc's target.
     #[arg(long, value_name = "SM", value_parser = CudaArch::parse)]
     cuda_arch: Option<CudaArch>,
-    /// Close a generic entry, e.g. --specialize 'Fill<float>'. Repeat for more types.
+    /// Close an entry, e.g. --specialize 'Fill<float>' or 'Convert<System.Half,float>'. Repeat for more variants.
     #[arg(long, value_name = "KERNEL<T>")]
     specialize: Vec<String>,
     /// Optimize both the host and the device library.

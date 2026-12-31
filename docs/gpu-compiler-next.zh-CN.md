@@ -60,6 +60,10 @@ System.Console.WriteLine(r.values + r.Item1 + v + i); // 126
 
 ## P0.2 设备模板和私有方法共享闭合类型身份
 
+**实验分支已实现以下四步。** 参见 [GpuMixed](../examples/GpuMixed/Kernels.csxx)。
+运行 `cargo test --test gpu -- mixed_device private_device generic_`。
+待做的是从主机调用点自动收集混合类型组合。目前通过 `--specialize` 显式指定。
+
 1. `src/gpu/specialize.rs::parse/close` 把单个 `Type` 换成有序 `Vec<Type>`。
    例如 `Convert<System.Half,float>` 和 `Convert<Half,System.Single>` 应归一成同一键，
    `Convert<float,Half>` 属于另一个键。拒绝缺项、额外项、托管引用和别名重复。

@@ -253,10 +253,15 @@ def verify(root):
         run("gpu", "check", "examples/GpuMemory", "--backend", backend)
         run("gpu", "check", "examples/GpuVolume", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
+        run("gpu", "check", "examples/GpuMixed", "--backend", backend,
+            "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>")
         run("gpu", "check", "examples/GpuPrecision", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
             run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
+    run("gpu", "run", "examples/GpuMixed", "--backend", "cpu", "--release",
+        "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>",
+        expected="Mixed GPU templates passed\n")
     run("gpu", "run", "examples/GpuScratch", "--backend", "cpu", "--release",
         expected="Private arrays and helper aliases passed\n")
     run("gpu", "run", "examples/GpuManaged", "--backend", "cpu", "--release",

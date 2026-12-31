@@ -8,6 +8,8 @@ use std::{collections::HashSet, fmt::Write, path::Path};
 
 pub(super) struct Module {
     pub program: hir::Program,
+    // Indexed by bound function ID, so C++ never has to resolve overloads.
+    pub symbols: Vec<String>,
     pub generic: super::specialize::Entries,
     pub entries: HashSet<String>,
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
@@ -223,6 +225,13 @@ fn parameter(ty: &Type) -> bool {
 }
 
 fn signature(m: &Method) -> Result<()> {
+    let supported = |ty: &Type| {
+        parameter(ty)
+            || matches!(
+                if let Type::Pointer(inner) = ty { &**inner } else { ty },
+                Type::Struct(p) if m.type_params.contains(p)
+            )
+    };
     ensure!(
         !m.instance
             && !m.external
@@ -232,19 +241,20 @@ fn signature(m: &Method) -> Result<()> {
             && !m.is_panic_handler
             && !m.is_fuzz_target
             && m.visit_fields.is_none()
-            && m.type_params.is_empty()
+            && (m.type_params.is_empty()
+                || (m.access == Access::Private && super::specialize::unmanaged_params(m)))
             && m.ffi.is_none()
             && m.linker_section.is_none()
             && m.contracts.is_empty()
             && m.param_defaults.iter().all(Option::is_none)
             && !m.param_scoped.iter().any(|&s| s),
-        "{}: GPU methods must be ordinary static methods without attributes, type parameters or optional arguments",
+        "{}: GPU methods require ordinary static declarations, unmanaged type parameters and no attributes or optional arguments",
         m.loc
     );
     ensure!(
         match m.access {
             Access::Public => m.ret == Type::Void,
-            Access::Private => m.ret == Type::Void || parameter(&m.ret),
+            Access::Private => m.ret == Type::Void || supported(&m.ret),
             _ => false,
         },
         "{}: expected a public static void kernel or a private static device helper with a supported return type",
@@ -252,14 +262,14 @@ fn signature(m: &Method) -> Result<()> {
     );
     for (loc, ty, name) in &m.params {
         ensure!(
-            parameter(ty),
+            supported(ty),
             "{loc}: unsupported GPU parameter type '{ty}' for '{name}'"
         );
     }
     Ok(())
 }
 
-fn declarations(class: &Class, intrinsics: &[Method]) -> Result<HashSet<String>> {
+fn declarations(class: &Class) -> Result<HashSet<String>> {
     ensure!(
         class.name == "Kernels"
             && class.static_class
@@ -270,15 +280,8 @@ fn declarations(class: &Class, intrinsics: &[Method]) -> Result<HashSet<String>>
         "{}: expected a non-generic static class Kernels with methods only",
         class.loc
     );
-    let mut names: HashSet<_> = intrinsics.iter().map(|m| m.name.as_str()).collect();
     let mut entries = HashSet::new();
     for m in &class.methods {
-        ensure!(
-            native_abi::valid_symbol(&m.name) && names.insert(&m.name),
-            "{}: GPU method '{}' must have a unique, non-reserved ASCII name",
-            m.loc,
-            m.name
-        );
         signature(m)?;
         if m.access == Access::Public {
             entries.insert(m.name.clone());
@@ -394,7 +397,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     let builtins = classes.remove(0);
     let intrinsics = builtins.methods;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
-    let entries = declarations(&files[0].classes[0], &intrinsics)?;
+    let entries = declarations(&files[0].classes[0])?;
     if simt {
         files[0].classes[0].fields.extend(builtins.fields);
     }
@@ -411,8 +414,30 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let summary = check_calls(&mut program, &entries)?;
     let tiles = super::tile::collect(&mut program, &entries)?;
+    let mut used = HashSet::new();
+    let mut symbols = Vec::with_capacity(program.functions.len());
+    for (id, f) in program.functions.iter().enumerate() {
+        if f.external.is_some() {
+            symbols.push(String::new());
+            continue;
+        }
+        let name = super::emit::name(f)?;
+        // Distinct CSharpX types can have identical device ABI spellings, e.g.
+        // Half and ushort. Keep source names for diagnostics and stable entry ABI.
+        let symbol = if native_abi::valid_symbol(name) && used.insert(name) {
+            name.to_owned()
+        } else {
+            ensure!(
+                !entries.contains(name),
+                "duplicate or invalid GPU entry '{name}'"
+            );
+            format!("csxx_helper_{id}")
+        };
+        symbols.push(symbol);
+    }
     Ok(Module {
         program,
+        symbols,
         generic,
         entries,
         barriers: summary.barriers,
@@ -509,10 +534,10 @@ mod tests {
             "public static void Wrong(float[] a) {}",
             "public static void Wrong(float* a) { atomicAdd(a, true); }",
             "public static void Wrong(int* a) { a[0] = missing; }",
-            "public static void Wrong(byte b) {}",
+            "public static void Wrong(decimal b) {}",
             "public static void Wrong(ref int a) {}",
             "public static void Wrong<T>() {}",
-            "public static void Wrong() {} static int Helper() => 1; static int Helper(int x) => x;",
+            "public static void Wrong() {} static int Helper() => 1; static float Helper() => 2.0f;",
             "public static void Wrong(int n = 3) {}",
             "public static void Wrong() { threadIdx.x = 1; }",
             "public static void Wrong() { Other(); } public static void Other() {}",

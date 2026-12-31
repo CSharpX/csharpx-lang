@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuStreams",
+EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged", "GpuScratch", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
@@ -38,8 +38,10 @@ def math_probe(directory):
 
 def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     cu = directory / f"{name}.cu"
+    flags = (["--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>"]
+             if name == "GpuMixed" else [])
     with cu.open("wb") as output:
-        subprocess.run([compiler, "gpu", "emit", source, "--backend", "nvidia"],
+        subprocess.run([compiler, "gpu", "emit", source, "--backend", "nvidia", *flags],
                        check=True, stdout=output)
     common = [clang, "-std=c++17", f"--cuda-path={toolkit}", f"--cuda-gpu-arch={arch}",
               "-O2", "-Werror", cu]
@@ -58,6 +60,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     checks = {
         "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
         "GpuPrecision": [r"cvt\.rn\.f16\.f32", r"cvt\.f32\.f16"],
+        "GpuMixed": [r"cvt\.f32\.f16", r"cvt\.rzi\.s32\.f32"],
         "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],

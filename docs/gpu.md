@@ -740,8 +740,24 @@ keep their defaults. Each selected instance must type-check independently and
 meet the backend's parameter restrictions below. The host binder checks every
 closed call against the device list, including calls inside generic helpers.
 `emit` on a kernel file only checks the device. Unknown entries, duplicates
-(including aliases) and unsupported device types are errors. Generic private
-device helpers and multiple type parameters per kernel are unsupported.
+(including aliases) and unsupported device types are errors.
+
+The [mixed example](../examples/GpuMixed/Kernels.csxx) specializes two
+independent unmanaged parameters. Pass each ordered combination in full.
+The defaults for two parameters are `<float,float>`, `<int,int>` and
+`<uint,uint>`. More parameters use the same three homogeneous defaults.
+Explicit casts such as `(U)value` inside a kernel entry are checked after
+substitution. Ordinary host methods still follow the usual generic constraints.
+
+```sh
+csxx gpu run examples/GpuMixed --backend cpu --release --specialize 'Convert<System.Half,float>' --specialize 'Convert<float,int>'
+```
+
+Private helpers support ordinary overload resolution and generic unmanaged
+parameters, including inferred arguments. Bound overloads get distinct
+device symbols even if the C++ ABI erases their type difference. Public
+entries must have unique names. Recursion and calls to public entries from
+device code remain invalid.
 
 ### Mixed precision
 

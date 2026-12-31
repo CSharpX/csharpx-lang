@@ -1588,8 +1588,17 @@ stream is optional. Tile entries choose their own launch dimensions. Each buffer
 must contain at least `count` contiguous float32 elements. Exact in-place use is
 allowed. Overlap at shifted offsets is unsafe. Each entry ends in one `TileStore`
 and may use float locals, scalar float parameters, constants, `+ - * /`, unary
-minus, `sqrtf`, `expf`, `logf`, `fabsf` and `TileRelu`. Keep pointer arithmetic,
-thread coordinates, side effects and divergent control flow in ordinary kernels.
+minus, `sqrtf`, `expf`, `logf`, `fabsf` and `TileRelu`. Float comparisons can
+select per-lane results, including nested `x > 0.0f ? x : slope * x`.
+Each comparison may use `<`, `<=`, `>`, `>=`, `==` or `!=`. Both arms must
+be pure float tile expressions and can be evaluated for every lane. Keep
+pointer arithmetic, side effects, thread coordinates and branches that guard
+invalid addresses in ordinary kernels. `mask_bytes` in `gpu plan` counts the
+shared predicate storage within `scratch_bytes`. A2/A3 use
+[Compare](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0066.html) and
+[Select](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0070.html) with a packed mask.
+The last comparison rounds up to complete 64-float repeats in local storage.
+Global reads and writes use only the requested element count.
 
 ```sh
 csxx gpu plan examples/GpuTile --backend ascend-a2

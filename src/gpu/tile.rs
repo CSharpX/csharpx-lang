@@ -27,6 +27,17 @@ const MAX_NODES: usize = 512;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+enum Relation {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Op {
     Load(usize),
     Splat(usize),
@@ -46,16 +57,18 @@ enum Op {
     Sub(Value, Value),
     Mul(Value, Value),
     Div(Value, Value),
+    Select(Relation, Value, Value, Value, Value),
 }
 
 impl Op {
     fn operands(self) -> impl Iterator<Item = Value> {
         use Op::*;
         match self {
-            Load(_) | Splat(_) | Constant(_) => [None, None],
+            Load(_) | Splat(_) | Constant(_) => [None; 4],
             Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
-            | Sin(x) | Cos(x) => [Some(x), None],
-            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y)],
+            | Sin(x) | Cos(x) => [Some(x), None, None, None],
+            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y), None, None],
+            Select(_, a, b, x, y) => [Some(a), Some(b), Some(x), Some(y)],
         }
         .into_iter()
         .flatten()
@@ -132,6 +145,7 @@ pub(super) struct MapPlan {
     elements_per_tile: usize,
     scratch_bytes: usize,
     math_scratch_bytes: usize,
+    mask_bytes: usize,
     nodes: Vec<Node>,
 }
 
@@ -169,9 +183,11 @@ impl MapPlan {
                 _ => 0,
             };
         }
-        let (width, math) = profile.select(ops, ends.len())?;
+        let needs_mask = self.nodes.iter().any(|n| matches!(n.op, Op::Select(..)));
+        let (width, math, mask) = profile.select(ops, ends.len(), needs_mask)?;
         self.math_scratch_bytes = math;
-        self.scratch_bytes = width * 4 * ends.len() + math;
+        self.mask_bytes = mask;
+        self.scratch_bytes = width * 4 * ends.len() + math + mask;
         self.elements_per_tile = width;
         Ok(())
     }
@@ -352,6 +368,7 @@ impl Builder<'_> {
             elements_per_tile: 0,
             scratch_bytes: 0,
             math_scratch_bytes: 0,
+            mask_bytes: 0,
             nodes: std::mem::take(&mut self.nodes),
         };
         plan.allocate(profile)?;
@@ -434,6 +451,29 @@ impl Builder<'_> {
                     .context("uninitialized tile temporary");
             }
             E::Unary(op, arg) if op == "-" => Op::Neg(self.value(arg)?),
+            // Every leaf is a pure per-lane float operation. No speculative
+            // stores, arbitrary pointer reads, or helper calls in either arm.
+            E::Choice(test, yes, Some(no)) => {
+                let E::Binary(op, lhs, rhs) = &test.kind else {
+                    bail!("tile condition requires a float comparison");
+                };
+                let relation = match op.as_str() {
+                    "<" => Relation::Lt,
+                    "<=" => Relation::Le,
+                    ">" => Relation::Gt,
+                    ">=" => Relation::Ge,
+                    "==" => Relation::Eq,
+                    "!=" => Relation::Ne,
+                    _ => bail!("tile condition requires a float comparison"),
+                };
+                Op::Select(
+                    relation,
+                    self.value(lhs)?,
+                    self.value(rhs)?,
+                    self.value(yes)?,
+                    self.value(no)?,
+                )
+            }
             E::Binary(op, a, b) => {
                 let lhs = self.value(a)?;
                 let rhs = self.value(b)?;

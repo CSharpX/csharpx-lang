@@ -59,7 +59,26 @@ inline void Gather(View<float> dst, View<float> src, View<uint32_t> offset, uint
     }
 }
 
-enum class CMPMODE { GE, LT };
+enum class CMPMODE { GE, LT, LE, GT, EQ };
+enum class SELMODE { VSEL_TENSOR_TENSOR_MODE };
+inline void Compare(View<uint8_t> dst, View<float> a, View<float> b, CMPMODE mode, int n) {
+    assert(n > 0 && n % 64 == 0 && dst.count >= n/8);
+    for (int i = 0; i < n; i += 8) {
+        uint8_t result = 0;
+        for (int j = 0; j < 8; ++j) {
+            float x = a.GetValue(i+j), y = b.GetValue(i+j);
+            bool bit = mode == CMPMODE::LT ? x < y : mode == CMPMODE::GT ? x > y :
+                       mode == CMPMODE::LE ? x <= y : mode == CMPMODE::GE ? x >= y : x == y;
+            result |= int(bit) << j;
+        }
+        dst.SetValue(i/8, result);
+    }
+}
+inline void Select(View<float> dst, View<uint8_t> mask, View<float> yes, View<float> no, SELMODE mode, int n) {
+    assert(mode == SELMODE::VSEL_TENSOR_TENSOR_MODE);
+    for (int j = 0; j < n; ++j)
+        dst.SetValue(j, (mask.GetValue(j/8) >> (j%8)) & 1 ? yes.GetValue(j) : no.GetValue(j));
+}
 inline void Abs(View<float> dst, View<float> src, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, std::fabs(src.GetValue(j)));
 }

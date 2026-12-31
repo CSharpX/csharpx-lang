@@ -1416,3 +1416,40 @@ Roslyn 5.9 在 B 的 `File` 给出 CS0103，CSharpX 在对应位置给出 CSXX20
 再追加 `--backend cpu --device CUDA --scoped`。三组共 138 个张量、9507 个值。
 `cargo test --test gpu -- aiv_ranking` 在主机上执行抽取出的 AIV 代码，检查 18 组
 输入几何、精度和归约方式组合，每个目标位置恰写一次。它不测 NPU 吞吐，也不代表真机编译通过。
+
+## P0.25 把分段激活降成同一张逐元素图
+
+本分支已经在 `src/gpu/tile.rs` 的 `Builder::value` 识别 `E::Choice`，
+在 `src/gpu/tile/{codegen,mlir}.rs` 生成三条路径。下面是一个最小输入。
+
+```csharp
+public static void Leaky(float* input, float* output, float slope, int n)
+{
+    float x = TileLoad(input);
+    TileStore(output, x > 0.0f ? x : x * slope, n);
+}
+```
+
+1. 条件只接受已绑定的两个 FP32 操作数。把两个分支都交给原来的纯表达式检查，
+   禁止通过条件掩盖越界读、写或原子操作。`Select(rel,a,b,yes,no)` 必须把四个
+   value id 全部列入 `operands()`，否则分配器可能在读取比较值前就覆写它。
+   结果槽要和所有活跃输入分开，即使全局输入输出指针完全相同。
+2. MLIR 用 `arith.cmpf olt/ole/ogt/oge/oeq/une` 接 `arith.select`。
+   `NaN != x` 为真，不能写 `one`。不把 `x >= b` 改写成 `!(x < b)`。
+   CUDA 和 950 的标量表达式按 C# 比较顺序发出。不要给整图开 `nnan` 或 `nsz`。
+3. A2/A3 在 `src/gpu/tiling.rs` 的 `Profile::select` 每试一个宽度 W，
+   同时计算 `slots * W * 4 + max(32,W/8) + math_workspace`。没有选择操作时
+   掩码占零。对照 [Compare](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0066.html)
+   与 [Select](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0070.html)，先给比较输入槽的尾段补零，
+   再按实际长度加载。比较长度向上取整到 64 个 float，选择及回写用 valid。
+   `!=` 用 EQ 交换两臂，避免依赖硬件如何处理无序 NE。每次选择后才能复用掩码。
+4. 下一步建议支持 `bool keep = x > threshold;`。在 `Builder` 给临时值加
+   `F32(value)` 和 `Mask(relation,lhs,rhs)` 两类，禁止布尔值经 `TileStore` 写到
+   float 指针。初版可以在每个消费点重新比较，维持目前的单掩码证明。
+   要优化复用时，把比较插入节点序列、单独分配位掩码槽并做最后使用分析。
+   当多掩码会使 W 降档时，可以重算廉价比较。须对照 CANN 实测占用和吞吐再选策略。
+
+验收运行 `cargo test --test gpu -- tile_conditions tile_rejects tile_plan_is_shared`。
+`tests/gpu/tile_select.cpp` 对抽出的 AIV 核函数验证六种比较、NaN、
+正负零、无穷、7 核交错、14 种长度、原地和独立输出，读取字节数必须等于 `4*n`。
+该主机模型不校验物理流水线时序。

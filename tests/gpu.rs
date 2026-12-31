@@ -859,6 +859,57 @@ fn tile_plan_is_shared_across_backends_and_reuses_dead_slots() {
     assert_eq!(a2.matches("PipeBarrier<PIPE_ALL>").count(), 7);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn tile_conditions_share_one_mask_and_preserve_nan_and_signed_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+    public static void Branch(float* x, float* y, float lo, float hi, int n)
+    {
+        float t = TileLoad(x);
+        float top = t > hi ? 9.0f : t == hi ? 5.0f : t;
+        float bot = t < lo ? -9.0f : t != lo ? t : -5.0f;
+        TileStore(y, t >= 0.0f ? top : t <= 0.0f ? bot : 101.0f, n);
+    }
+}"#,
+    )
+    .unwrap();
+    let mut baseline = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let entry = &plan["tiles"][0];
+        assert_eq!(entry["mask_bytes"], 128);
+        assert_eq!(entry["scratch_bytes"], 6 * 4096 + 128);
+        assert_eq!(baseline.get_or_insert_with(|| entry.clone()), entry);
+    }
+    let ir = success(&mut gpu("mlir", &file, "cpu"));
+    for predicate in ["olt", "ogt", "ole", "oge", "oeq", "une"] {
+        assert!(ir.contains(&format!("arith.cmpf {predicate},")));
+    }
+    let code = success(&mut gpu("emit", &file, "ascend-a2"));
+    assert_eq!(code.matches("AscendC::Compare(").count(), 6);
+    assert_eq!(code.matches("AscendC::Select(").count(), 6);
+    let start = code.find("__global__ __vector__ void gpu_Branch(").unwrap();
+    let end = code[start..].find("\n}\n").unwrap() + start + 3;
+    fs::write(root.join("tile_select.hpp"), &code[start..end]).unwrap();
+    let model = root.join("tile_select");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    success(
+        Command::new(clang)
+            .args(["-std=c++17", "-Werror", "-O2", "-I"])
+            .arg(root)
+            .arg("tests/gpu/tile_select.cpp")
+            .arg("-o")
+            .arg(&model),
+    );
+    success(&mut Command::new(model));
+}
+
 #[test]
 fn tile_rejects_effects_and_aliasing_expressions() {
     let dir = tempfile::tempdir().unwrap();
@@ -868,6 +919,14 @@ fn tile_rejects_effects_and_aliasing_expressions() {
         ("TileStore(a + 1, 1.0f, n);", "direct entry"),
         ("TileStore(a, TileLoad(a), n - 1);", "direct entry"),
         ("TileStore(a, atomicAdd(a, 1.0f), n);", "pure tile"),
+        (
+            "TileStore(a, TileLoad(a) >= 0.0f ? 0.0f : atomicAdd(a, 1.0f), n);",
+            "pure tile",
+        ),
+        (
+            "TileStore(a, n == 0 ? 1.0f : TileLoad(a), n);",
+            "float32 operands",
+        ),
         ("TileStore(a, a[threadIdx.x], n);", "TileLoad"),
         (
             "TileStore(a, 1.0f, n); TileStore(a, 2.0f, n);",

@@ -131,6 +131,24 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
             Sub(x, y) => binary("subf", x, y),
             Mul(x, y) => binary("mulf", x, y),
             Div(x, y) => binary("divf", x, y),
+            Select(relation, a, b, x, y) => {
+                use super::Relation::*;
+                let predicate = match relation {
+                    Lt => "olt",
+                    Le => "ole",
+                    Gt => "ogt",
+                    Ge => "oge",
+                    Eq => "oeq",
+                    Ne => "une",
+                };
+                writeln!(
+                    out,
+                    "        %cmp{id} = arith.cmpf {predicate}, {}, {} : f32",
+                    value(a),
+                    value(b)
+                )?;
+                format!("arith.select %cmp{id}, {}, {} : f32", value(x), value(y))
+            }
         };
         writeln!(out, "        %v{id} = {rhs}")?;
     }

@@ -122,24 +122,27 @@ impl Profile {
 
     // Try each preferred size before choosing the widest legal minimal
     // configuration. A single stream of operations shares one workspace.
-    pub fn select(&self, ops: u8, slots: usize) -> Result<(usize, usize)> {
+    pub fn select(&self, ops: u8, slots: usize, needs_mask: bool) -> Result<(usize, usize, usize)> {
         let mut fallback = None;
         for width in [1024, 512, 256, 128, 64] {
             if ops != 0 && width > WIDTH {
                 continue;
             }
-            let base = slots * width * 4;
+            // A compare writes one bit per lane. All selects in this
+            // straight-line expression share one 32-byte aligned mask.
+            let mask = if needs_mask { (width / 8).max(32) } else { 0 };
+            let base = slots * width * 4 + mask;
             let [min, max] = self.range(ops, width);
             if base <= BUDGET && max <= BUDGET - base {
-                return Ok((width, max));
+                return Ok((width, max, mask));
             }
             if base <= BUDGET && min <= BUDGET - base {
-                fallback.get_or_insert((width, min));
+                fallback.get_or_insert((width, min, mask));
             }
         }
         fallback.with_context(|| format!(
-            "tile expression exceeds 64 KiB of planned buffer space at width 64 ({} bytes of slots and {} bytes of math workspace)",
-            slots * 64 * 4, self.range(ops, 64)[0]))
+            "tile expression exceeds 64 KiB of planned buffer space at width 64 ({} bytes of slots, {} bytes of masks and {} bytes of math workspace)",
+            slots * 64 * 4, if needs_mask {32} else {0}, self.range(ops, 64)[0]))
     }
 
     pub fn scalar(&self, ops: u8) -> Result<usize> {

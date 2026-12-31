@@ -125,6 +125,18 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
             Sub(a, b) => format!("t{a} - t{b}"),
             Mul(a, b) => format!("t{a} * t{b}"),
             Div(a, b) => format!("t{a} / t{b}"),
+            Select(relation, a, b, x, y) => {
+                use super::Relation::*;
+                let cmp = match relation {
+                    Lt => "<",
+                    Le => "<=",
+                    Gt => ">",
+                    Ge => ">=",
+                    Eq => "==",
+                    Ne => "!=",
+                };
+                format!("t{a} {cmp} t{b} ? t{x} : t{y}")
+            }
         };
         writeln!(out, "        const float t{id} = {v};")?;
     }
@@ -138,6 +150,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     let count = plan.extent_arg;
     let output = plan.output_arg;
     let slot = |id: usize| plan.nodes[id].slot;
+    let data_bytes = plan.scratch_bytes - plan.math_scratch_bytes - plan.mask_bytes;
     // Every instruction writes a separate, 32-byte aligned UB region.
     // PIPE_ALL protects both cross-pipeline dependencies and slot reuse.
     writeln!(
@@ -147,8 +160,15 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     writeln!(
         out,
         "    pipe.InitBuffer(tmp, {});\n    auto arena = tmp.Get<float>();",
-        plan.scratch_bytes - plan.math_scratch_bytes
+        data_bytes
     )?;
+    if plan.mask_bytes > 0 {
+        writeln!(
+            out,
+            "    AscendC::TBuf<AscendC::TPosition::VECCALC> maskTmp;\n    pipe.InitBuffer(maskTmp, {});\n    auto predicate = maskTmp.Get<uint8_t>();",
+            plan.mask_bytes
+        )?;
+    }
     if plan.math_scratch_bytes != 0 {
         writeln!(
             out,
@@ -156,7 +176,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             plan.math_scratch_bytes
         )?;
     }
-    for i in 0..(plan.scratch_bytes - plan.math_scratch_bytes) / (width * 4) {
+    for i in 0..data_bytes / (width * 4) {
         writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
     }
     let mut buffers = std::collections::BTreeSet::from([output]);
@@ -183,6 +203,30 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
         out,
         "        const AscendC::DataCopyExtParams bytes{{1, uint32_t(valid) * 4u, 0, 0, 0}};"
     )?;
+    if plan.mask_bytes != 0 {
+        // Compare requires whole 256-byte repeats. Initialize the last
+        // repeat of each compared slot on a partial tile, before any loads.
+        let mut padded = std::collections::BTreeSet::new();
+        for node in &plan.nodes {
+            if let Select(_, a, b, _, _) = node.op {
+                padded.extend([slot(a), slot(b)]);
+            }
+        }
+        writeln!(
+            out,
+            "        const int rounded = (valid + 63) & ~63;\n        if (valid != rounded) {{"
+        )?;
+        for id in padded {
+            writeln!(
+                out,
+                "            AscendC::Duplicate(s{id}[rounded - 64], 0.0f, 64);"
+            )?;
+        }
+        writeln!(
+            out,
+            "            AscendC::PipeBarrier<PIPE_ALL>();\n        }}"
+        )?;
+    }
     for node in &plan.nodes {
         let dst = node.slot;
         let unary = |op: &str, a: usize| format!("{op}(s{dst}, s{}, valid)", slot(a));
@@ -211,6 +255,29 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             Sub(a, b) => binary("Sub", a, b),
             Mul(a, b) => binary("Mul", a, b),
             Div(a, b) => binary("Div", a, b),
+            Select(relation, a, b, x, y) => {
+                use super::Relation::*;
+                // Invert EQ by swapping arms for unordered != including NaN.
+                let cmp = match relation {
+                    Lt => "LT",
+                    Le => "LE",
+                    Gt => "GT",
+                    Ge => "GE",
+                    Eq | Ne => "EQ",
+                };
+                let (yes, no) = if relation == Ne { (y, x) } else { (x, y) };
+                writeln!(
+                    out,
+                    "        AscendC::Compare(predicate, s{}, s{}, AscendC::CMPMODE::{cmp}, rounded);\n        AscendC::PipeBarrier<PIPE_ALL>();",
+                    slot(a),
+                    slot(b)
+                )?;
+                format!(
+                    "Select(s{dst}, predicate, s{}, s{}, AscendC::SELMODE::VSEL_TENSOR_TENSOR_MODE, valid)",
+                    slot(yes),
+                    slot(no)
+                )
+            }
         };
         writeln!(
             out,

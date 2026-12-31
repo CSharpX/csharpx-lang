@@ -551,6 +551,16 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   reduction tails, uses two barriers for each K tile and writes four guarded
   results per lane. The CPU models in `tools/verify_gpu_rows.py` force a
   single block to traverse multiple tiles and count global input reads.
+- Add `--cuda-arch sm_80` to `gpu plan`, `gpu build` and `gpu run` for
+  Ampere. Choose the actual target on other machines. For SM80 and above
+  the [MMA emitter](../src/gpu/tile/matrix/mma.rs) packs 16-bit operands
+  into paired registers and runs eight warps per 32×32 output tile with
+  FP32 accumulators. See the [PTX fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16816-float).
+  Earlier targets and FP32 keep the SIMT path. If omitted, the CUDA
+  compiler's default architecture controls `__CUDA_ARCH__`. In that case
+  the plan lists alternatives. Architecture is part of the device cache key.
+  `verify_gpu_ptx.py --arch sm_75` and `--arch sm_80` check the emitted
+  instructions. Validate rounding, registers and occupancy on the target GPU.
 - `csxx gpu bindings examples/GpuMatmul --backend ascend-a2` prints the
   CSharpX ACLNN call, including the descriptors, workspace and cleanup.
   `gpu emit` prints only the device side. A pure A2/A3 matrix module needs no

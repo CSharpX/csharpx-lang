@@ -6,11 +6,12 @@ Use the vendor toolchain and on-device tests for actual device validation.
 """
 import argparse
 import ctypes
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ROOT, verify_matrices, verify_rows
+from verify_gpu_mlir import ROOT, verify_matrices, verify_matrix, verify_rows
 
 SIMT = """
 #include <cassert>
@@ -33,10 +34,27 @@ using CheckedRow = CheckedInput<float>;
 #define __global__
 #define __shared__ static
 #define __ubuf__ static
+#include "tests/gpu/mma_model.hpp"
 #define asc_syncthreads __syncthreads
 #define asc_shfl(value, src, width) __shfl_sync(0xffffffffu, (value), (src), (width))
 """
 VECTOR = '#include "tests/gpu/ascend_vector.hpp"\n'
+
+
+def emulate_mma(body, name):
+    # Replace just the warp instruction. Retain generated loads, packing,
+    # both CTA barriers, grid stride, guards, rounding and scatter code.
+    kind = "f16" if name == "MatmulHalf" else "bf16"
+    assert f"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32" in body
+    def replace(match):
+        regs = re.findall(r'"(?:\+f|r)"\((\w+)\)', match.group())
+        assert len(regs) == 10
+        assert "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3}" in match.group()
+        return f"mma_model<{'true' if kind == 'bf16' else 'false'}>({', '.join(regs)});"
+
+    body, count = re.subn(r'asm volatile\("mma\.sync\..*?\)\);', replace, body, flags=re.DOTALL)
+    assert count == 1
+    return "#define __CUDA_ARCH__ 800\n" + body.replace("gpu_" + name, "gpu_Mma" + name) + "\n#undef __CUDA_ARCH__"
 
 
 def model(compiler, clang, temp, backend):
@@ -87,7 +105,7 @@ def model(compiler, clang, temp, backend):
             body = text[start:end].replace(f"{scalar}* a, {scalar}* b,",
                                            f"{checked} a, {checked} b,", 1)
             parts.append(body)
-            parts.append(f"""
+            wrapper = f"""
 extern "C" void {name}({scalar}* a, {scalar}* b, {scalar}* c, int m, int k, int n) {{
     if (!m || !n) return;
     std::atomic<int64_t> al{{0}}, bl{{0}};
@@ -99,7 +117,11 @@ extern "C" void {name}({scalar}* a, {scalar}* b, {scalar}* c, int m, int k, int 
     assert(al.load() == int64_t(m)*k*((n+31)/32));
     assert(bl.load() == int64_t(k)*n*((m+31)/32));
 }}
-""")
+"""
+            parts.append(wrapper)
+            if backend == "nvidia" and scalar == "uint16_t":
+                parts.append(emulate_mma(body, name))
+                parts.append(wrapper.replace(name, "Mma" + name))
     source = temp / f"{backend}.cpp"
     source.write_text("\n".join(parts), encoding="utf-8")
     output = source.with_suffix(".so")
@@ -121,6 +143,10 @@ def main():
             verify_rows(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)
+            if backend == "nvidia":
+                print("CPU model of sm_80 fragment packing, instruction and stores", flush=True)
+                verify_matrix(library.MmaMatmulHalf, mlir=False, dtype="f16")
+                verify_matrix(library.MmaMatmulBFloat, mlir=False, dtype="bf16")
 
 
 if __name__ == "__main__":

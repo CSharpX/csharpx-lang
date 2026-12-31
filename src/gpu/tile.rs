@@ -385,7 +385,11 @@ impl Builder<'_> {
     }
 }
 
-pub(super) fn describe(module: &Module, backend: Backend) -> Result<String> {
+pub(super) fn describe(
+    module: &Module,
+    backend: Backend,
+    cuda_arch: Option<&super::CudaArch>,
+) -> Result<String> {
     let lowering = match backend {
         Backend::Cpu => "host-loop",
         Backend::Nvidia => "cuda-simt",
@@ -395,7 +399,17 @@ pub(super) fn describe(module: &Module, backend: Backend) -> Result<String> {
     let mut dispatch = BTreeMap::new();
     for (&id, plan) in &module.tiles {
         let engine = match plan {
-            Plan::Matrix(_) => matrix::lowering(backend),
+            Plan::Matrix(matrix) => {
+                if backend == Backend::Nvidia && matrix.reduced() {
+                    match cuda_arch {
+                        Some(target) if target.capability >= 80 => "cuda-mma-m16n8k16",
+                        None => "cuda-arch-matmul",
+                        _ => matrix::lowering(backend),
+                    }
+                } else {
+                    matrix::lowering(backend)
+                }
+            }
             _ => lowering,
         };
         dispatch.insert(name(&module.program.functions[id])?, engine);
@@ -408,6 +422,7 @@ pub(super) fn describe(module: &Module, backend: Backend) -> Result<String> {
     let tiles = module.tiles.values().collect::<Vec<_>>();
     Ok(serde_json::to_string_pretty(&serde_json::json!({
         "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
+        "cuda_arch": cuda_arch.map(|arch| arch.name.as_str()),
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
     }))?)
 }

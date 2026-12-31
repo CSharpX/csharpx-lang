@@ -489,6 +489,8 @@ PTO 和真实设备的性能比较仍需单独验证。手动复现一条不依�
 csxx gpu plan examples/GpuMatmul --backend ascend-a2
 csxx gpu bindings examples/GpuMatmul --backend ascend-a2
 csxx gpu emit examples/GpuMatmul --backend nvidia
+csxx gpu plan examples/GpuMatmul --backend nvidia --cuda-arch sm_80
+csxx gpu build examples/GpuMatmul --backend nvidia --cuda-arch sm_80
 csxx gpu mlir examples/GpuMatmul --backend ascend
 csxx gpu run examples/GpuMatmul --backend cpu --release
 ```
@@ -505,6 +507,21 @@ csxx gpu run examples/GpuMatmul --backend cpu --release
   为 2048 字节。普通 SIMT 加载后转成 FP32，统一使用 4096 字节共享区。写回一次舍入。
   M、K、N 分别做边界检查，缺失位置填零。每轮在读之前和再次覆盖之前同步。
   分块编号是 64 位，允许有限个 CTA 跨步处理任意余块。
+- `src/gpu.rs` 解析 `--cuda-arch`，只在 NVIDIA 接受 `sm_数字[后缀]`，传递给 nvcc
+  并放入缓存键。未指定时保留编译器默认值。`gpu plan` 区分编译时决定的分派、
+  普通 SIMT 和 `cuda-mma-m16n8k16`。FP32 保持原精度，不自动开 TF32。
+  `matrix/mma.rs` 用 `__CUDA_ARCH__ >= 800` 保护 FP16 和 BF16 的指令。
+  参考 [PTX 的 m16n8k16 片段布局](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16816-float)。
+  先写共享区 `A[32][18]` 和转置的 `Bt[32][18]` 共 2304 字节。越界补零。
+  `tid=16*y+x, w=tid/32, g=(tid%32)/4, p=2*(tid%4)`。8 个 warp 按 2×4 排列，
+  块内行 `r=16*(w/4)+g`，起始列 `c=8*(w%4)`。A 的四个 32 位寄存器顺序为
+  `(r,p),(r+8,p),(r,p+8),(r+8,p+8)`，Bt 的两个为 `(c+g,p),(c+g,p+8)`。
+  每项包括相邻两列，低 16 位在前。四个结果顺序为 `(r,c+p)`、`(r,c+p+1)`、
+  `(r+8,c+p)`、`(r+8,c+p+1)`。仅在写回时检查边界，保证全 warp 参与计算。
+  `tests/gpu/mma_model.hpp` 反向重建两个片段，验证布局、索引和读写次数。
+  `tools/verify_gpu_ptx.py` 分别传 `--arch sm_75` 和 `--arch sm_80` 检查指令选择。
+  下一步用 `nvcc -Xptxas=-v` 记录寄存器和 spill，采集共享内存 bank conflict、
+  Tensor Core 利用率和不同 K 尾块的误差。CPU 模型无法预测设备实际舍入。
 - `matrix.rs::mlir` 逐个检查非负维度，再转 index。对有输出的形状检查 `M*K`、
   `K*N`、`M*N` 不超过 int.MaxValue 且不超过各个 memref 容量。三重 scf.for 的最内层
   由 iter_args 传递 FP32 部分和。零 K 保留初值，零 M 或 N 不访问输入与输出。

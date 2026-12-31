@@ -65,6 +65,14 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuMatmul": [r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
+    if name in ("GpuMatmul", "TorchMatmul"):
+        # Clang emits PTX on a CPU-only host. ptxas or an on-device launch
+        # remains necessary to validate final assembly and execution.
+        target = int(re.match(r"sm_(\d+)", arch).group(1))
+        for kind in ("f16", "bf16"):
+            opcode = f"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32"
+            if (opcode in text) != (target >= 80):
+                raise RuntimeError(f"Unexpected {opcode} selection on {arch}")
     for pattern in checks.get(name, ()):
         if not re.search(pattern, text):
             raise RuntimeError(f"{name} is missing PTX pattern {pattern}")

@@ -1,5 +1,6 @@
 //! One row-major contraction. M, K, N survive binding, so an A2/A3 host
 //! can select ACLNN directly without ever translating scalar thread indices.
+mod mma;
 use super::{Backend, E, Function, Type, name, single_call};
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -71,6 +72,8 @@ pub(in crate::gpu) struct MatrixPlan {
     simt_threads_xy: [usize; 2],
     simt_register_tile_mn: [usize; 2],
     simt_shared_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cuda_mma: Option<mma::Layout>,
     line: usize,
 }
 
@@ -109,6 +112,7 @@ impl MatrixPlan {
             simt_threads_xy: [SIDE, SIDE],
             simt_register_tile_mn: [2, 2],
             simt_shared_bytes: SHARED,
+            cuda_mma: (dtype != Element::F32).then(mma::layout),
             line,
         }))
     }
@@ -139,7 +143,15 @@ impl MatrixPlan {
             format!("{scalar}* a, {scalar}* b, {scalar}* c, int32_t m, int32_t k, int32_t n");
         if backend != Backend::Cpu {
             writeln!(out, "\n__global__ void gpu_{name}({params}) {{")?;
-            self.simt(out, backend)?;
+            if backend == Backend::Nvidia && self.reduced() {
+                out.push_str("#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n");
+                self.mma(out)?;
+                out.push_str("#else\n");
+                self.simt(out, backend)?;
+                out.push_str("#endif\n");
+            } else {
+                self.simt(out, backend)?;
+            }
             writeln!(out, "}}")?;
         }
         writeln!(

@@ -1029,7 +1029,10 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tile = &plan["tiles"][0];
         assert_eq!(plan["dispatch"]["Matmul"], engine);
-        assert_eq!(plan["lowering"], engine);
+        assert_eq!(
+            plan["lowering"],
+            if backend == "nvidia" { "mixed" } else { engine }
+        );
         assert_eq!(tile["operation"], "matmul");
         for (entry, dtype, bytes) in [
             ("Matmul", "f32", 4),
@@ -1045,7 +1048,12 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             assert_eq!(t["dtype"], dtype);
             assert_eq!(t["accumulate"], "f32");
             assert_eq!(t["element_bytes"], bytes);
-            assert_eq!(plan["dispatch"][entry], engine);
+            let dispatch = if backend == "nvidia" && bytes == 2 {
+                "cuda-arch-matmul"
+            } else {
+                engine
+            };
+            assert_eq!(plan["dispatch"][entry], dispatch);
         }
         assert_eq!(tile["simt_shared_bytes"], 4096);
         assert_eq!(tile["simt_tile_mkn"], serde_json::json!([32, 16, 32]));
@@ -1205,4 +1213,73 @@ fn reduced_storage_and_device_conversions_keep_the_same_source() {
         success(gpu("run", project, &backend).arg("--release")),
         "Float16 forward and backward passed\nBFloat16 forward and backward passed\n"
     );
+}
+
+#[test]
+fn cuda_arch_selects_mma_only_for_supported_matrix_elements() {
+    let file = Path::new("examples/GpuMatmul/Kernels.csxx");
+    let mut previous = String::new();
+    for (arch, engine) in [
+        ("sm_75", "cuda-simt-matmul"),
+        ("sm_80", "cuda-mma-m16n8k16"),
+        ("sm_90a", "cuda-mma-m16n8k16"),
+        ("sm_100", "cuda-mma-m16n8k16"),
+    ] {
+        let plan: serde_json::Value = serde_json::from_str(&success(
+            gpu("plan", file, "nvidia").args(["--cuda-arch", arch]),
+        ))
+        .unwrap();
+        assert_eq!(plan["cuda_arch"], arch);
+        assert_eq!(plan["dispatch"]["Matmul"], "cuda-simt-matmul");
+        assert_eq!(plan["dispatch"]["MatmulHalf"], engine);
+        assert_eq!(plan["dispatch"]["MatmulBFloat"], engine);
+        let t = plan["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "MatmulHalf")
+            .unwrap();
+        assert_eq!(t["cuda_mma"]["shared_bytes"], 2304);
+        let bindings = success(gpu("bindings", file, "nvidia").args(["--cuda-arch", arch]));
+        assert_ne!(
+            previous, bindings,
+            "targets must use independent cache keys"
+        );
+        previous = bindings;
+    }
+    let cuda = success(&mut gpu("emit", file, "nvidia"));
+    for kind in ["f16", "bf16"] {
+        assert!(cuda.contains(&format!(
+            "mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32"
+        )));
+    }
+    assert!(cuda.contains("__CUDA_ARCH__ >= 800"));
+    for backend in ["cpu", "ascend", "ascend-a2"] {
+        let body = success(&mut gpu("emit", file, backend));
+        assert!(!body.contains("mma.sync"));
+        let rejected = gpu("plan", file, backend)
+            .args(["--cuda-arch", "sm_80"])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("--backend nvidia"));
+    }
+    for bad in [
+        "native",
+        "compute_80",
+        "sm_0",
+        "sm_75,-O3",
+        "sm_12af",
+        "sm_000",
+        "sm_8.0",
+    ] {
+        assert!(
+            !gpu("plan", file, "nvidia")
+                .args(["--cuda-arch", bad])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
 }

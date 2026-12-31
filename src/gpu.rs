@@ -60,6 +60,9 @@ pub(crate) struct Options {
     /// Explicit target. Hardware requests never fall back to the CPU.
     #[arg(long, value_enum)]
     backend: Backend,
+    /// CUDA code generation target, e.g. sm_80 or sm_90a. Defaults to nvcc's target.
+    #[arg(long, value_name = "SM", value_parser = CudaArch::parse)]
+    cuda_arch: Option<CudaArch>,
     /// Close a generic entry, e.g. --specialize 'Fill<float>'. Repeat for more types.
     #[arg(long, value_name = "KERNEL<T>")]
     specialize: Vec<String>,
@@ -69,6 +72,30 @@ pub(crate) struct Options {
     /// Arguments forwarded to the host by run.
     #[arg(last = true)]
     args: Vec<std::ffi::OsString>,
+}
+
+#[derive(Clone)]
+struct CudaArch {
+    name: String,
+    capability: u16,
+}
+
+impl CudaArch {
+    fn parse(name: &str) -> std::result::Result<Self, String> {
+        let invalid = || format!("expected an NVIDIA target such as sm_80 or sm_90a, got '{name}'");
+        let number = name.strip_prefix("sm_").ok_or_else(invalid)?;
+        let number = number.strip_suffix(['a', 'f']).unwrap_or(number);
+        if !(2..=3).contains(&number.len())
+            || number.starts_with('0')
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            capability: number.parse().map_err(|_| invalid())?,
+        })
+    }
 }
 
 impl Backend {
@@ -88,6 +115,7 @@ impl Backend {
         output: &Path,
         device_key: &str,
         release: bool,
+        cuda_arch: Option<&CudaArch>,
     ) -> Result<()> {
         let (variable, compiler, flags): (_, _, &[&str]) = match self {
             Self::Nvidia => (
@@ -113,6 +141,9 @@ impl Backend {
         };
         let mut cmd = Command::new(env::var_os(variable).unwrap_or_else(|| compiler.into()));
         cmd.args(flags).arg(if release { "-O2" } else { "-O0" });
+        if let Some(target) = cuda_arch {
+            cmd.arg(format!("--gpu-architecture={}", target.name));
+        }
         let start = std::time::Instant::now();
         let manifest = artifact::Manifest::probe(self, &cmd, device_key, source, output);
         if manifest.as_ref().is_some_and(|m| m.matches(output)) {
@@ -166,6 +197,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         action,
         path,
         backend,
+        cuda_arch,
         specialize,
         release,
         args,
@@ -173,6 +205,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     ensure!(
         args.is_empty() || action == Action::Run,
         "only gpu run accepts host arguments"
+    );
+    ensure!(
+        cuda_arch.is_none() || backend == Backend::Nvidia,
+        "--cuda-arch requires --backend nvidia"
     );
     let input = std::path::absolute(path)?;
     let single = input.extension().is_some_and(|ext| ext == "csxx") && !input.is_dir();
@@ -233,7 +269,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             "no TileStore, matrix or row tile entries in the module"
         );
         if action == Action::Plan {
-            println!("{}", tile::describe(&module, backend)?);
+            println!("{}", tile::describe(&module, backend, cuda_arch.as_ref())?);
         } else {
             print!("{}", tile::mlir(&module)?);
         }
@@ -245,7 +281,12 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // An executable and its device library must agree on the argument ABI.
-    let key = cache::key(&[device.as_bytes(), backend.name().as_bytes()]);
+    let target = cuda_arch.as_ref().map_or("", |arch| arch.name.as_str());
+    let key = cache::key(&[
+        device.as_bytes(),
+        backend.name().as_bytes(),
+        target.as_bytes(),
+    ]);
     let library = format!(
         "{}gpu_{}_{}{}",
         env::consts::DLL_PREFIX,
@@ -370,7 +411,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         let staged = work.path().join(&library);
         let bin = root.join("bin").join(tools::profile(release));
         fs::create_dir_all(&bin)?;
-        backend.compile(&device_file, &staged, &bin.join(&library), &key, release)?;
+        backend.compile(
+            &device_file,
+            &staged,
+            &bin.join(&library),
+            &key,
+            release,
+            cuda_arch.as_ref(),
+        )?;
     }
     let executable = tools::build(
         &project,

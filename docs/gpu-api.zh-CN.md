@@ -10,8 +10,8 @@
 | `Cuda` | 302 | 78 | 224 | — |
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 |
-| `torch` | 539 | 136 | 403 | 95 |
-| `torch.Tensor` | 561 | 176 | 385 | 147 |
+| `torch` | 539 | 136 | 403 | 96 |
+| `torch.Tensor` | 561 | 176 | 385 | 148 |
 | `torch.autograd` | 4 | 4 | 0 | 2 |
 | `torch.cuda` | 6 | 6 | 0 | 5 |
 | `torch.fft` | 22 | 0 | 22 | 0 |

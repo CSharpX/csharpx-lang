@@ -161,6 +161,14 @@ detaching it first.
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
   expansion uses host packing or a device gather. Nonempty sum, mean, softmax
   and log_softmax call [row kernels](#row-reductions-and-normalization).
+  [Multi-axis reductions](../libraries/TorchSharp/Reductions.csxx) accept
+  negative dimensions and `keepdim`. For example,
+  `x.sum(new long[] { 0, -1 }, keepdim: true, type: float32)` reduces the
+  first and last axes in one pass after packing when necessary. Repeated
+  axes are rejected. Empty dimension lists reduce all axes. Integral sums
+  default to Int64. For an integral mean, request a floating output type.
+  An exact `int dim` overload keeps `sum(0)` on axis zero even though
+  the integer literal zero can also convert to `ScalarType?`.
   Noncontiguous axes are packed on device for resident inputs. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.

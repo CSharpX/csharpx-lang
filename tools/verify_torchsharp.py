@@ -835,6 +835,43 @@ def reverse_derivatives(s):
     s.check("double_slice_gradient", "adU.grad", u.grad)
 
 
+def dimension_reductions(s):
+    x = s.tensor("redX", torch.arange(120, dtype=torch.float32).view(2, 3, 4, 5) / 16 - 3)
+    y = x.transpose(0, 2)
+    s.line("var redY = redX.transpose(0, 2);")
+    s.check("sum-zero-is-axis", "redX.sum(0)", x.sum(0))
+    s.check("static-sum-zero", "sum(redX, 0)", x.sum(0))
+    s.check("sum-two", "redY.sum(2, 0)", y.sum((2, 0)))
+    s.check("sum-three", "redY.sum(1, -1, 0, true)", y.sum((1, -1, 0), keepdim=True))
+    s.check("sum-span", "sum(redY, new long[] { 1, 2, 3 }.AsSpan())", y.sum((1, 2, 3)))
+    s.check("sum-all-keep", "redY.sum(new long[0], true)", y.sum((), keepdim=True))
+    s.check("sum-explicit-double", "redX.sum(type: float64)", x.sum(dtype=torch.float64))
+    s.check("mean-two", "mean(redY, new long[] { 0, -2 })", y.mean((0, -2)))
+    s.check("mean-double", "redY.mean(new long[] { 1, 3 }, true, float64)",
+            y.mean((1, 3), keepdim=True, dtype=torch.float64))
+    s.check("sum-half-rows", "redY.half().sum(new long[] { 1, -1 })", y.half().sum((1, -1)))
+    s.check("sum-bfloat-upcast", "redY.bfloat16().sum(-1, 0, type: float32)",
+            y.bfloat16().sum((-1, 0), dtype=torch.float32))
+    loss = y.sum((2, 0)).square().mean() + y.mean((1, 3), keepdim=True).sum()
+    loss.backward()
+    s.line("redY.sum(2, 0).square().mean().add(redY.mean(new long[] {1, 3}, true).sum()).backward();")
+    s.check("sum-mean-grad", "redX.grad", x.grad)
+    z = s.tensor("redBig", [[2**54+1, 3, -7], [5, -9, 12]], False, torch.int64)
+    s.check("sum-int64-row", "redBig.sum(1)", z.sum(1))
+    s.check("sum-int32", "redBig.sum(type: int32)", z.sum(dtype=torch.int32))
+    s.check("mean-numeric", "redBig.mean(1, true, float64)", z.mean(1, True, dtype=torch.float64))
+    small = s.tensor("redShort", [[120, 30], [58, -12]], False, torch.int8)
+    s.check("sum-promote", "redShort.sum(0)", small.sum(0))
+    s.check("sum-signed-byte", "redShort.sum(1, type: int8)", small.sum(1, dtype=torch.int8))
+    b = s.tensor("redMask", [[True, True], [False, False]], False, torch.bool)
+    s.check("sum-mask-bool", "redMask.sum(1, type: ScalarType.Bool)", b.sum(1, dtype=torch.bool))
+    s.check("sum-mask", "redMask.sum(0)", b.sum(0))
+    scalar = s.tensor("redScalar", 3.5, False)
+    s.check("sum-scalar", "redScalar.sum(new long[] {-1}, true)", scalar.sum((-1,), keepdim=True))
+    s.check("sum-empty", "zeros(3, 0, 2).sum(1, 2, true)", torch.zeros(3, 0, 2).sum((1, 2), True))
+    s.check("sum-empty-outer", "zeros(0, 3, 2).sum(1, 2)", torch.zeros(0, 3, 2).sum((1, 2)))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -860,6 +897,7 @@ GROUPS = (
     rotary,
     cache_attention,
     reverse_derivatives,
+    dimension_reductions,
 )
 
 

@@ -694,3 +694,11 @@ fn tensor_extensions_keep_aliases_and_scalar_dtypes() {
         "Tensor extensions passed\n"
     );
 }
+
+#[test]
+fn multiple_axes_use_one_reduction_and_keep_zero_as_a_dimension() {
+    assert_eq!(
+        run(include_str!("gpu/TorchAxes.csxx"), true),
+        "Axis reduction and dtype checks passed\n"
+    );
+}

@@ -1,0 +1,143 @@
+using System;
+
+namespace TorchSharp;
+
+// Retained dimensions precede reduced dimensions, each in logical order.
+// This gives even a nonadjacent set of axes a single row-reduction pass.
+// Keep the reshape and permutation in the graph so the ordinary inverse
+// transforms restore every source stride and gradient.
+internal sealed class ReductionPlan
+{
+    internal long[] Output;
+    internal long[] Order;
+    internal int Width;
+    internal int Rows;
+    internal bool All;
+    private bool reorder;
+
+    internal ReductionPlan(long[] shape, long[] dims, bool keepdim)
+    {
+        int rank = shape.Length;
+        bool[] reduced = new bool[Math.Max(rank, 1)];
+        int selected = 0;
+        if (dims == null || dims.Length == 0)
+        {
+            for (int i = 0; i < rank; i++) reduced[i] = true;
+            selected = rank;
+        }
+        else
+        {
+            for (int i = 0; i < dims.Length; i++)
+            {
+                int axis = torch.Tensor.Axis(dims[i], reduced.Length);
+                if (reduced[axis]) throw new ArgumentException("A reduction dimension occurs twice.");
+                reduced[axis] = true;
+                if (rank != 0) selected++;
+            }
+        }
+        All = selected == rank;
+        Output = new long[keepdim ? rank : rank - selected];
+        Order = new long[rank];
+        long[] sizes = new long[selected];
+        int k = 0;
+        int r = 0;
+        int d = 0;
+        for (int i = 0; i < rank; i++)
+        {
+            int destination;
+            if (reduced[i])
+            {
+                destination = rank - selected + r;
+                sizes[r++] = shape[i];
+                if (keepdim) Output[d++] = 1;
+            }
+            else
+            {
+                destination = k++;
+                Output[d++] = shape[i];
+            }
+            Order[destination] = i;
+            if (destination != i) reorder = true;
+        }
+        Width = torch.Tensor.Count(sizes);
+        Rows = torch.Tensor.Count(Output);
+    }
+
+    internal torch.Tensor Matrix(torch.Tensor input)
+        => (reorder ? input.permute(Order) : input).reshape(Rows, Width);
+}
+
+public static partial class torch
+{
+    internal static long[] DimensionList(ReadOnlySpan<long> dimensions)
+    {
+        long[] result = new long[dimensions.Length];
+        for (int i = 0; i < dimensions.Length; i++) result[i] = dimensions[i];
+        return result;
+    }
+
+    private static Tensor SumRows(Tensor input, long[] dims, bool keepdim, ScalarType? type, Op op)
+    {
+        ScalarType target = type ?? (op == Op.Sum && input.is_integral() ? int64 : input.dtype);
+        if (op == Op.Mean && !is_floating_point(target))
+            throw new ArgumentException("mean requires a floating dtype.");
+        // NumericReduction already uses an Int64 accumulator for integral
+        // inputs. Avoid materializing a full-width copy for default sums.
+        ScalarType computation = type ?? input.dtype;
+        Tensor source = input.dtype == computation ? input : input.to_type(computation);
+        Tensor result;
+        if (!keepdim && (dims == null || dims.Length == 0))
+            result = ReduceAll(source, op);
+        else if (dims != null && dims.Length == 1)
+            result = Reduce(source, dims[0], keepdim, op == Op.Mean);
+        else
+        {
+            var plan = new ReductionPlan(source.shape, dims, keepdim);
+            result = plan.All ? ReduceAll(source, op) : Reduce(plan.Matrix(source), 1, false, op == Op.Mean);
+            result = result.reshape(plan.Output);
+        }
+        return result.dtype == target ? result : result.to_type(target);
+    }
+
+    public static Tensor sum(Tensor input, ScalarType? type = null)
+        => SumRows(input, null, false, type, Op.Sum);
+    // C# allows constant 0 as a nullable enum. Keep axis zero exact even
+    // when the ScalarType overload consumes fewer optional parameters.
+    public static Tensor sum(Tensor input, int dim, bool keepdim = false, ScalarType? type = null)
+        => sum(input, (long)dim, keepdim, type);
+    public static Tensor sum(Tensor input, long dim, bool keepdim = false, ScalarType? type = null)
+        => type == null ? Reduce(input, dim, keepdim, false)
+                        : SumRows(input, new long[] { dim }, keepdim, type, Op.Sum);
+    public static Tensor sum(Tensor input, long[] dim, bool keepdim = false, ScalarType? type = null)
+        => SumRows(input, dim, keepdim, type, Op.Sum);
+    public static Tensor sum(Tensor input, ReadOnlySpan<long> dim, bool keepdim = false, ScalarType? type = null)
+        => SumRows(input, DimensionList(dim), keepdim, type, Op.Sum);
+    public static Tensor mean(Tensor input) => SumRows(input, null, false, null, Op.Mean);
+    public static Tensor mean(Tensor input, long dim, bool keepdim = false, ScalarType? type = null)
+        => type == null ? Reduce(input, dim, keepdim, true)
+                        : SumRows(input, new long[] { dim }, keepdim, type, Op.Mean);
+    public static Tensor mean(Tensor input, long[] dimensions, bool keepdim = false, ScalarType? type = null)
+        => SumRows(input, dimensions, keepdim, type, Op.Mean);
+
+    public partial class Tensor
+    {
+        public Tensor sum(ScalarType? type = null) => torch.sum(this, type);
+        public Tensor sum(int dim, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, (long)dim, keepdim, type);
+        public Tensor sum(long dim, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, dim, keepdim, type);
+        public Tensor sum(long[] dim, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, dim, keepdim, type);
+        public Tensor sum(ReadOnlySpan<long> dim, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, dim, keepdim, type);
+        public Tensor sum(long dim0, long dim1, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, new long[] { dim0, dim1 }, keepdim, type);
+        public Tensor sum(long dim0, long dim1, long dim2, bool keepdim = false, ScalarType? type = null)
+            => torch.sum(this, new long[] { dim0, dim1, dim2 }, keepdim, type);
+        public Tensor mean() => torch.mean(this);
+        public Tensor mean(long dim, bool keepdim = false, ScalarType? type = null)
+            => torch.mean(this, dim, keepdim, type);
+        public Tensor mean(long[] dimensions, bool keepdim = false, ScalarType? type = null)
+            => torch.mean(this, dimensions, keepdim, type);
+    }
+}

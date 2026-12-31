@@ -180,10 +180,6 @@ public static partial class torch
             return Track(copy, Op.View, this);
         }
 
-        public Tensor sum() => torch.sum(this);
-        public Tensor mean() => torch.mean(this);
-        public Tensor sum(long dim, bool keepdim = false) => torch.sum(this, dim, keepdim);
-        public Tensor mean(long dim, bool keepdim = false) => torch.mean(this, dim, keepdim);
         public Tensor matmul(Tensor other) => torch.matmul(this, other);
         public Tensor bmm(Tensor mat2) => torch.bmm(this, mat2);
         public Tensor mm(Tensor other) => torch.mm(this, other);

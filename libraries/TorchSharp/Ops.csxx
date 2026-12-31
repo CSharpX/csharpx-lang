@@ -282,11 +282,6 @@ public static partial class torch
         return Tensor.Track(tensor((float)(op == Op.Mean ? total / input.numel() : total)), op, input);
     }
 
-    public static Tensor sum(Tensor input) => ReduceAll(input, Op.Sum);
-    public static Tensor mean(Tensor input) => ReduceAll(input, Op.Mean);
-    public static Tensor sum(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, false);
-    public static Tensor mean(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, true);
-
     private static Tensor Reduce(Tensor input, long dim, bool keepdim, bool average)
     {
         long[] source = input.shape;

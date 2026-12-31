@@ -27,7 +27,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 编译器复用重载和赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
-| P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 名称解析和可见性 |
+| P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
 ## 已实现，可独立审查
@@ -186,11 +186,12 @@ FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和
 
 ## P1.3 静态常量导入
 
-在 `src/namespaces.rs` 已有的 `static_methods` 旁增加可见常量和静态字段索引，
-保留成员类型和访问性。在 `Resolver::expr` 的裸名字分支先检查局部值、参数和当前类型。
-对同层导入的所有者去重，若仍有多个候选，报歧义并列出所有者。常量要经过原有常量求值器，
-`readonly` 的赋值和初始化规则不变。测试 `using static Cuda;` 后直接读 `cudaSuccess`，
-局部同名常量、跨工程 private 成员和两个类导入同名字段。
+实验分支已补 `StaticMembers` 和 `Resolver::static_value`。与方法共用最近作用域的
+`static_owners`，排除参数、类型形参、局部和当前对象内已有的成员。对同层导入的所有者
+去重，若仍有多个候选则列出所有者。把唯一的结果重写成 `Member(TypeName(owner), name)`，
+沿用已有的常量求值、访问控制、`readonly` 和赋值规则。`nameof` 同样处理。
+用 `tests/using_static.rs` 和 `examples/GpuPitch` 验收。静态字段保存托管引用仍受
+CSXX2027 限制。字符串常量在编译期展开，不需要给全局字段分配跨线程的 GC 根。
 
 ## P1.4 设备内存空间和跨目标优化
 

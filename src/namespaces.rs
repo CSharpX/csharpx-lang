@@ -113,12 +113,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
         }
     }
-    // Imported methods are collected from source declarations before resolving
+    // Imported members are collected from source declarations before resolving
     // any calls, including partial declarations and referenced projects.
     let has_static_imports = units
         .iter()
         .any(|file| file.imports.iter().any(|i| i.is_static));
-    let mut static_methods: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut static_members = StaticMembers::default();
     let mut partial_members: HashMap<String, Vec<String>> = HashMap::new();
     for file in units.iter() {
         for s in &file.structs {
@@ -148,12 +148,25 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 }
             }
             if has_static_imports && c.type_params.is_empty() {
-                let names = static_methods.entry(c.name.clone()).or_default();
+                let names = static_members.methods.entry(c.name.clone()).or_default();
                 names.extend(
                     c.methods
                         .iter()
                         .filter(|m| !m.instance && m.access.visible())
                         .map(|m| m.name.clone()),
+                );
+                let values = static_members.values.entry(c.name.clone()).or_default();
+                values.extend(
+                    c.fields
+                        .iter()
+                        .filter(|f| (f.is_const || f.is_static) && f.access.visible())
+                        .map(|f| f.name.clone()),
+                );
+                values.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| !m.instance && m.access.visible())
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
                 );
             }
             let entry = partial_members.entry(c.name.clone()).or_default();
@@ -261,7 +274,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &enums,
             &namespaces,
             &partial_members,
-            &static_methods,
+            &static_members,
             !nested_owners.is_empty(),
         )?;
     }
@@ -283,7 +296,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &HashMap::new(),
             &namespaces,
             &empty_partials,
-            &HashMap::new(),
+            &StaticMembers::default(),
             false,
         )?;
     }
@@ -485,7 +498,7 @@ fn resolve_file(
     enums: &HashMap<String, Type>,
     namespaces: &HashSet<String>,
     partial_members: &HashMap<String, Vec<String>>,
-    static_methods: &HashMap<String, HashSet<String>>,
+    static_members: &StaticMembers,
     has_nested: bool,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
@@ -537,7 +550,7 @@ fn resolve_file(
         enclosing: None,
         has_nested,
         imports: &file.imports,
-        static_methods,
+        static_members,
         parameters: &[],
         method_params: &[],
         struct_params: HashSet::new(),
@@ -700,6 +713,12 @@ impl ValueScope {
     }
 }
 
+#[derive(Default)]
+struct StaticMembers {
+    methods: HashMap<String, HashSet<String>>,
+    values: HashMap<String, HashSet<String>>,
+}
+
 struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
@@ -711,7 +730,7 @@ struct Resolver<'a> {
     enclosing: Option<&'a str>,
     has_nested: bool,
     imports: &'a [Import],
-    static_methods: &'a HashMap<String, HashSet<String>>,
+    static_members: &'a StaticMembers,
     parameters: &'a [String],
     method_params: &'a [String],
     struct_params: HashSet<String>,
@@ -752,8 +771,12 @@ impl Resolver<'_> {
 
     // Keep all declaring types in the nearest scope. The ordinary overload
     // binder chooses between them once the argument types are known.
-    fn static_import(&self, name: &str) -> Option<Qualifier> {
-        if self.static_methods.is_empty()
+    fn static_owners(
+        &self,
+        name: &str,
+        members: &HashMap<String, HashSet<String>>,
+    ) -> Option<Vec<String>> {
+        if members.is_empty()
             || self.values.iter().any(|s| s.names.contains(name))
             || self.is_type_param(name)
         {
@@ -766,8 +789,7 @@ impl Resolver<'_> {
                 .iter()
                 .filter(|i| i.is_static && i.scope == scope)
             {
-                if self
-                    .static_methods
+                if members
                     .get(&i.path)
                     .is_some_and(|names| names.contains(name))
                     && !owners.contains(&i.path)
@@ -776,10 +798,30 @@ impl Resolver<'_> {
                 }
             }
             if !owners.is_empty() {
-                return Some(Qualifier::StaticImport(owners.into_boxed_slice()));
+                return Some(owners);
             }
         }
         None
+    }
+
+    fn static_value(&self, loc: &Loc, name: &str) -> Result<Option<E>> {
+        let Some(mut owners) = self.static_owners(name, &self.static_members.values) else {
+            return Ok(None);
+        };
+        ensure!(
+            owners.len() == 1,
+            "{loc}: error CSXX2016: ambiguous imported member '{name}' from {}",
+            owners.join(", ")
+        );
+        // Keep the normal qualified field access. The same assignment,
+        // accessibility and constant-folding rules apply to both spellings.
+        let owner = Expr {
+            loc: loc.clone(),
+            label: None,
+            qualifier: None,
+            kind: E::TypeName(Type::Struct(owners.pop().unwrap())),
+        };
+        Ok(Some(E::Member(Box::new(owner), name.into())))
     }
 
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
@@ -1780,7 +1822,9 @@ impl Resolver<'_> {
                         e.qualifier = Some(q);
                     }
                 } else if e.qualifier.is_none() {
-                    e.qualifier = self.static_import(name);
+                    e.qualifier = self
+                        .static_owners(name, &self.static_members.methods)
+                        .map(|owners| Qualifier::StaticImport(owners.into_boxed_slice()));
                 }
                 // Load the stream factories only for resolved System.IO calls.
                 // A user-defined File or a local receiver retains precedence.
@@ -1868,6 +1912,10 @@ impl Resolver<'_> {
             }
             E::Name(name) if name == "_" => self.remember_underscore(loc),
             E::Name(name) => {
+                if let Some(member) = self.static_value(loc, name)? {
+                    e.kind = member;
+                    return Ok(());
+                }
                 if let Some((fn_name, top_locals, top_methods)) = self.top_fn_context
                     && !self.values.iter().any(|scope| scope.names.contains(name))
                     && !top_methods.contains(name)
@@ -1915,6 +1963,10 @@ impl Resolver<'_> {
             }
             E::TypeName(ty) => return self.ty(&loc, ty),
             E::Name(id) => {
+                if let Some(member) = self.static_value(&loc, id)? {
+                    target.kind = member;
+                    return Ok(());
+                }
                 if !self.values.iter().any(|scope| scope.names.contains(id))
                     && !self
                         .parameters

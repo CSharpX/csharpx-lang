@@ -2927,7 +2927,11 @@ impl<'a> Checker<'a> {
         match &target.kind {
             A::TypeName(Type::Generic(_, args)) if args.iter().all(|a| *a == Void) => Ok(None),
             A::TypeName(ty) => {
-                self.validate_type(loc, ty)?;
+                // As in validate_nameof_entity, static classes are valid
+                // qualifiers even though they have no instance layout.
+                if !self.expansion.static_class_exists(ty) {
+                    self.validate_type(loc, ty)?;
+                }
                 Ok(Some(ty.clone()))
             }
             A::This => {

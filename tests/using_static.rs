@@ -199,3 +199,88 @@ namespace TorchSharp {
         assert!(String::from_utf8_lossy(&out.stderr).contains("CSXX"));
     }
 }
+
+#[test]
+fn imported_fields_use_normal_assignment_and_shadowing_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Fields.csxx");
+    fs::write(
+        &src,
+        r#"
+using System;
+using static Toolkit.Cuda;
+using static Toolkit.Cuda;
+Console.WriteLine(cudaSuccess);
+Console.WriteLine(nameof(cudaSuccess));
+counter += 7;
+Console.WriteLine(Toolkit.Cuda.counter);
+Console.WriteLine(label);
+Console.WriteLine(constant);
+Console.WriteLine(Other.Run(22));
+Console.WriteLine(Inner.Use.Run());
+Console.WriteLine(Owner.Run());
+namespace Toolkit {
+    public static class Cuda {
+        public const int cudaSuccess = 0;
+        public static int counter = 1;
+        public const string label = "cuda";
+        public static readonly int constant = 72;
+    }
+    public static class InnerApi { public const int cudaSuccess = 42; }
+}
+namespace Inner {
+    using static Toolkit.InnerApi;
+    public static class Use { public static int Run() => cudaSuccess; }
+}
+static class Other {
+    public static int Run(int cudaSuccess) {
+        int counter = 2;
+        return counter + cudaSuccess;
+    }
+}
+static class Owner {
+    private const int cudaSuccess = 3;
+    public static int Run() => cudaSuccess;
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"0\ncudaSuccess\n8\ncuda\n72\n24\n42\n3\n");
+}
+
+#[test]
+fn imported_fields_reject_ambiguous_hidden_and_readonly_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Invalid.csxx");
+    for (body, needle) in [
+        (
+            "using static A; using static B; System.Console.WriteLine(X); class A { public const int X = 1; } class B { public const int X = 2; }",
+            "ambiguous imported member 'X' from A, B",
+        ),
+        (
+            "using static A; X = 2; class A { public static readonly int X = 1; }",
+            "readonly",
+        ),
+        (
+            "using static A; X = 2; class A { public const int X = 1; }",
+            "",
+        ),
+        (
+            "using static A; System.Console.WriteLine(X); class A { private static int X; }",
+            "unknown local 'X'",
+        ),
+        (
+            "using static A; System.Console.WriteLine(X); class A { public int X; }",
+            "unknown local 'X'",
+        ),
+    ] {
+        fs::write(&src, body).unwrap();
+        let out = command().arg("check").arg(&src).output().unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(needle),
+            "{body}: {out:?}"
+        );
+    }
+}

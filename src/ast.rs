@@ -539,6 +539,8 @@ pub struct Method {
 // Computed properties are zero-argument instance methods with an internal
 // name that cannot collide with a user-callable identifier.
 const GETTER_PREFIX: &str = "#get_";
+pub const INDEX_GET: &str = "#index_get";
+pub const INDEX_SET: &str = "#index_set";
 const SETTER_PREFIX: &str = "#set_";
 
 pub fn getter_name(property: &str) -> String {

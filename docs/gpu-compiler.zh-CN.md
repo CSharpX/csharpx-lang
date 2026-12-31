@@ -24,7 +24,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 编译器增加类型恒等比较 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
-| P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载，索引器需保留赋值求值顺序 |
+| P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
@@ -135,12 +135,16 @@ public class Tensor {
   两个同等可行声明会同时报告位置。标量与 SIMD 原有路径保留。复合赋值复用
   `hoist_lvalue` 捕获目标。`tests/arithmetic_operators.rs` 验收类、record struct、歧义和求值顺序。
   仍需主编译器处理受检重载、用户隐式转换、比较运算符配对与提升到可空类型的规则。
-- 索引器在声明处合成 `get_Item`、`set_Item`，复用访问控制、形参绑定和重载。
-  `src/parser/aggregates.rs::index` 已区分一个和两个索引。一般化时把索引参数列表留在 AST，
-  在 `src/sema/aggregates.rs::index` 和 `target` 先判定数组、Span、指针、用户类。
-  读写赋值要在 `src/sema.rs` 的赋值入口处理，不能把 getter 的返回值当作可写地址。
+- `src/parser/declarations.rs::computed_property` 复用属性访问器，实现类实例索引器。
+  `bracketed_parameter_list` 经 `method_parameters` 解析成内部方法 `#index_get` 和
+  `#index_set`。getter 允许末尾 `params`。setter 接收已打包的数组和最后一个 `value`。
+  `src/parser/aggregates.rs::index` 保留数组、指针和矩阵原有的一维、二维 AST，更多下标采用
+  合成调用。`src/sema/indexers.rs::store_index` 按 getter 所属类型、所有已转换的下标类型
+  及返回类型匹配 setter，再单独验证 setter 的可访问性。这样 `int` 和 `long` 两个重载不会串用。
+  `assignment_target` 只在赋值和自增入口接受这类 getter，`ref` 和取址仍需真实存储位置。
+  目前限定类实例和必选值参数，不支持仅写、结构体索引器、默认参数和 ref 返回值。
 
-建议将 `Get()[i++] += Rhs()` 降为以下顺序。`Rhs` 抛异常时不执行 setter。
+实验分支将 `Get()[i++] += Rhs()` 降为以下顺序。`Rhs` 抛异常时不执行 setter。
 
 ```text
 receiver = evaluate(Get())
@@ -151,8 +155,9 @@ call set_Item(receiver, index, next)
 result = next
 ```
 
-后缀自增应返回 `old`。测试还应覆盖 `float * Tensor`、多个重载、没有 setter 的索引器、
-两个索引中第二个抛异常、`ref` 传递失败、同一操作数被使用两次和 Debug/Release 一致性。
+`tests/indexers.rs` 在 Debug 和 Release 下核对追踪值 `12345`，并验证后缀自增返回
+`old`、泛型类 `??=` 按需执行、多个重载、没有 setter 和 private setter、第二个索引
+或右值抛异常时不写入，以及 `ref` 传递失败。
 
 ## P1.1 半精度、设备参数和对齐
 

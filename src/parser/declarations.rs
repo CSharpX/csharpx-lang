@@ -983,6 +983,9 @@ impl Reader<'_> {
                     false,
                     false,
                 )?,
+                "indexer_declaration" if !static_class => {
+                    self.computed_property(member, &mut methods, true)?
+                }
                 "property_declaration" => {
                     if self.is_computed_property(member) {
                         self.computed_property(member, &mut methods, true)?;
@@ -1260,7 +1263,26 @@ impl Reader<'_> {
             self.loc(*id)
         );
         let prop_loc = self.loc(*id);
-        let prop_name = self.ident(*id)?;
+        let first = methods.len();
+        let (prop_name, body, index) = if node.kind() == "indexer_declaration" {
+            let [list, rest @ ..] = body else {
+                return Err(self.unsupported(node));
+            };
+            let (params, defaults, _, scoped, variadic) = self.method_parameters(*list)?;
+            ensure!(
+                !flags.is_static
+                    && !params.is_empty()
+                    && defaults.iter().all(Option::is_none)
+                    && !scoped.contains(&true)
+                    && params
+                        .iter()
+                        .all(|(_, ty, id)| !matches!(ty, Type::ByRef(..)) && id != "value"),
+                "{prop_loc}: error CSXX1003: indexers require one or more value parameters without defaults"
+            );
+            ("#index".to_owned(), rest, Some((params, variadic)))
+        } else {
+            (self.ident(*id)?, body, None)
+        };
         let prop_ty = self.ty(*ty, false)?;
         let instance = !flags.is_static;
         match body {
@@ -1278,7 +1300,7 @@ impl Reader<'_> {
                 };
                 methods.push(Method {
                     contracts: vec![],
-                    loc: prop_loc,
+                    loc: prop_loc.clone(),
                     name: getter_name(&prop_name),
                     instance,
                     external: false,
@@ -1426,6 +1448,23 @@ impl Reader<'_> {
                 );
             }
             _ => return Err(self.unsupported(node)),
+        }
+        if let Some((params, variadic)) = index {
+            for method in &mut methods[first..] {
+                let getter = method.computed_property().is_some();
+                ensure!(
+                    !getter || method.access == flags.access,
+                    "{prop_loc}: error CSXX1003: an indexer getter must have the declared accessibility"
+                );
+                method.name = if getter { INDEX_GET } else { INDEX_SET }.into();
+                method.params.splice(..0, params.clone());
+                // A setter receives the getter's already packed params array,
+                // followed by the assigned value.
+                method.is_params = getter && variadic;
+                method.param_defaults.resize(method.params.len(), None);
+                method.param_scoped.resize(method.params.len(), false);
+                method.param_in.resize(method.params.len(), false);
+            }
         }
         Ok(())
     }
@@ -2167,13 +2206,13 @@ impl Reader<'_> {
         bool,
         Vec<Option<ComMarshalAs>>,
     )> {
-        if list.kind() != "parameter_list" {
+        if !matches!(list.kind(), "parameter_list" | "bracketed_parameter_list") {
             return Err(self.unsupported(list));
         }
         let all_parts = parts(list);
         let tokens: Vec<Node> = all_parts
             .into_iter()
-            .filter(|n| !matches!(n.kind(), "(" | ")" | ","))
+            .filter(|n| !matches!(n.kind(), "(" | ")" | "[" | "]" | ","))
             .collect();
         let (nodes, trailing_params) = match tokens.as_slice() {
             [head @ .., kw, ty_node, id_node]

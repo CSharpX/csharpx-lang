@@ -23,6 +23,7 @@ mod flow;
 mod freestanding;
 mod hierarchy;
 mod incremental;
+mod indexers;
 mod interfaces;
 mod library;
 pub(crate) mod linq;
@@ -1866,6 +1867,16 @@ impl<'a> Checker<'a> {
             }
             A::Cell(base, row, col) => {
                 let array = self.expr(base)?;
+                if self.has_indexer(&array.ty) {
+                    return self.invoke(
+                        loc,
+                        array,
+                        ast::INDEX_GET,
+                        &[(**row).clone(), (**col).clone()],
+                        false,
+                        None,
+                    );
+                }
                 let Type::Matrix(item) = &array.ty else {
                     bail!("{loc}: error CSXX2010: two indices require a rectangular array");
                 };
@@ -2302,7 +2313,10 @@ impl<'a> Checker<'a> {
                 {
                     return Ok(expr);
                 }
-                let target = self.target(target)?;
+                let target = self.assignment_target(target, true)?;
+                if self.is_index_read(&target) {
+                    return self.store_index(loc, target, op, Some(rhs), false);
+                }
                 if op == "=" || op == "??=" {
                     let target_nullable = self.nullable_inner(&target.ty);
                     ensure!(
@@ -2400,11 +2414,20 @@ impl<'a> Checker<'a> {
                 }
             }
             A::Increment(target, inc, prefix) => {
-                let target = self.target(target)?;
+                let target = self.assignment_target(target, true)?;
                 ensure!(
                     target.ty.numeric() || target.ty == Char || matches!(target.ty, Type::Enum(_)),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
+                if self.is_index_read(&target) {
+                    return self.store_index(
+                        loc,
+                        target,
+                        if *inc { "+" } else { "-" },
+                        None,
+                        !*prefix,
+                    );
+                }
                 let step = if target.ty == Char {
                     constant(Char, 1)
                 } else {

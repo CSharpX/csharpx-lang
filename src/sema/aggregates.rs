@@ -836,6 +836,16 @@ impl Checker<'_> {
 
     pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
+        if self.has_indexer(&base.ty) {
+            return self.invoke(
+                loc,
+                base,
+                ast::INDEX_GET,
+                std::slice::from_ref(index),
+                false,
+                None,
+            );
+        }
         if let Some(simd_elem) = self.simd_index(loc, base.clone(), index)? {
             return Ok(simd_elem);
         }
@@ -950,7 +960,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
+        self.assignment_target(expr, false)
+    }
+
+    pub(super) fn assignment_target(&mut self, expr: &ast::Expr, indexers: bool) -> Result<Expr> {
         let target = self.expr(expr)?;
+        if indexers && self.is_index_read(&target) {
+            return Ok(target);
+        }
         if let E::Deref(reference) = &target.kind
             && matches!(reference.kind, E::Load(0))
             && self.definition.method.instance

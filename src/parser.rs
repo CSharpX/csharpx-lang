@@ -960,6 +960,9 @@ impl<'a> Reader<'a> {
                 Ok(Box::new(expr))
             }
             ExprKind::Unary(ref op, _) if op == "*" => Ok(Box::new(expr)),
+            ExprKind::Invoke(_, ref method, _) if method == crate::ast::INDEX_GET => {
+                Ok(Box::new(expr))
+            }
             _ => bail!(
                 "{}: error CSXX1002: expected a writable variable",
                 self.loc(node)

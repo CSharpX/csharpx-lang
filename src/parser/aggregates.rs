@@ -183,6 +183,16 @@ impl Reader<'_> {
         }
         let subscript = self.field(node, "subscript")?;
         let children = parts(subscript);
+        if children.len() > 5 {
+            let args = named(subscript)
+                .map(|arg| self.expr(self.only_child(arg)?))
+                .collect::<Result<_>>()?;
+            return Ok(ExprKind::Invoke(
+                Box::new(self.expr(base)?),
+                crate::ast::INDEX_GET.into(),
+                args,
+            ));
+        }
         if let [_, row, _, col, _] = children.as_slice() {
             return Ok(ExprKind::Cell(
                 Box::new(self.expr(base)?),

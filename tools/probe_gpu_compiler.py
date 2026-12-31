@@ -20,7 +20,10 @@ CASES = {
     "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
-    "indexer": "public class Tensor { public float this[int i] { get { return i; } } }",
+    "indexer": (
+        "var t = new Tensor(); t[1] = 2; t[1, 2] += 3; System.Console.WriteLine(t[1, 2, 3]); "
+        "public class Tensor { int n; public int this[params long[] i] { get => n; set => n = value; } }"
+    ),
     "half": "public class Tensor { public System.Half[] Values; }",
     "static_constant": (
         "using static Cuda; System.Console.WriteLine(cudaSuccess); "

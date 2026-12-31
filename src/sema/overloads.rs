@@ -328,17 +328,29 @@ impl<'a> Checker<'a> {
                 }
                 _ => continue,
             };
-            if let Some(group) = self.symbols.get(&(owner, name)) {
+            // Each operand contributes the first level of its hierarchy
+            // containing an applicable declaration. A shared base can be
+            // reached twice. Even a duplicate still stops this lookup.
+            for level in self.contracts.chain(owner) {
+                let Some(group) = self.symbols.get(&(level, name)) else {
+                    continue;
+                };
+                let mut found = false;
                 for &(id, method) in group {
                     if method.params.len() == values.len()
-                        && !candidates.iter().any(|(i, _)| *i == id)
                         && values
                             .iter()
                             .zip(&method.params)
                             .all(|(arg, (_, ty, _))| self.accepts_value(arg, ty))
                     {
-                        candidates.push((id, method));
+                        found = true;
+                        if !candidates.iter().any(|(i, _)| *i == id) {
+                            candidates.push((id, method));
+                        }
                     }
+                }
+                if found {
+                    break;
                 }
             }
         }

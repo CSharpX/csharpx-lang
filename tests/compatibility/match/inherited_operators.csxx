@@ -1,0 +1,35 @@
+using System;
+
+var a = new Parameter();
+var b = new Parameter();
+Console.WriteLine(a * b);
+Console.WriteLine(-a);
+Console.WriteLine(a * 3);
+Console.WriteLine(a * "len");
+Console.WriteLine(a * 5.0);
+Console.WriteLine(2 * a);
+Console.WriteLine(new Weight() * new Weight());
+Console.WriteLine(new Weight() * a);
+Console.WriteLine(Fixture.Get() * Fixture.Get());
+Console.WriteLine(Fixture.calls);
+
+class Tensor {
+    public static int operator *(Tensor l, Tensor r) => 10;
+    public static int operator *(Tensor l, int i) => 20 + i;
+    public static int operator *(Tensor l, string value) => 30 + value.Length;
+    public static int operator *(int i, Tensor r) => 40 + i;
+    public static int operator -(Tensor l) => 50;
+}
+class Parameter : Tensor {
+    public static int operator *(Parameter l, double d) => 60 + (int)d;
+}
+class Weight : Parameter {
+    public static int operator *(Weight l, Weight r) => 70;
+}
+static class Fixture {
+    public static int calls;
+    public static Parameter Get() {
+        calls++;
+        return new Parameter();
+    }
+}

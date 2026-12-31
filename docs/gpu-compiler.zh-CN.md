@@ -1296,3 +1296,13 @@ TorchSharp.Modules.Linear same = model.to(CUDA, float16, non_blocking: true).cpu
 当前支持按值接收者。后续的 `this ref T`、`this in T` 需要在 `call_argument` 前保存可写位置、
 只读借用及生存期。要优化大量嵌套调用，先记录每个调用点的候选组数、绑定次数、克隆的局部数量，
 再把 `Checker::clone` 换成按局部表、作用域、逃逸分析和栈空间预算分别回滚的事务。
+
+## P0 继承层级中的运算符
+
+`Parameter : Tensor` 最初在 `p * p` 报 `CSXX2007`。`src/sema/overloads.rs` 的
+`operator_candidate` 原来仅搜索左右操作数的静态声明类。对每个操作数分别遍历
+`self.contracts.chain(owner)`，把首个有可用声明的层级加入候选集。按函数 ID 去重。
+另一个操作数已经加入过该声明时仍然要停止向上搜索。接着执行原有的转换排序。
+例如 `Parameter * double` 可用时，`Parameter * 3` 不能因基类有 `Tensor * int` 而选择基类。
+派生类仅声明了其他不匹配的运算符时应继续向上。测试 `inherited_operators` 覆盖一元、二元、
+不同派生深度和左右求值次数。这个改动对任何继承用户运算符的类型都适用。

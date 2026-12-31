@@ -11,6 +11,10 @@ import tempfile
 
 
 CASES = {
+    "inherited_operator": (
+        "var p = new Parameter(); Tensor y = p * p; class Parameter : Tensor {} "
+        "class Tensor { public static Tensor operator *(Tensor a, Tensor b) => a; }"
+    ),
     "generic_extension": (
         "using Model; Linear layer = new Linear().cuda(); "
         "namespace Model { public class Module {} public class Linear : Module {} "

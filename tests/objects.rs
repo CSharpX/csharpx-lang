@@ -883,3 +883,11 @@ fn extension_declarations_candidates_and_ambiguity_are_checked() {
         ),
     ]);
 }
+
+#[test]
+fn operator_lookup_stops_at_the_first_applicable_base_per_operand() {
+    run_both(
+        include_str!("compatibility/match/inherited_operators.csxx"),
+        "10\n50\n63\n33\n65\n42\n70\n10\n10\n2\n",
+    );
+}

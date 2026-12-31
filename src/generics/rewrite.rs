@@ -473,6 +473,10 @@ impl<'a> Rewrite<'a> {
                     return Ok(());
                 }
                 let qualified = call_parts(name);
+                if qualified.is_none() && self.class.contains("#arity") {
+                    self.expansion
+                        .request_enclosing_methods(self.class, name, loc)?;
+                }
 
                 let spelling = match &expr.qualifier {
                     Some(Qualifier::TaskLambda) => {

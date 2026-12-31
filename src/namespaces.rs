@@ -1,6 +1,7 @@
 //! Bind source spellings before generic expansion. A using directive belongs
 //! to its lexical scope, so sibling namespace blocks cannot leak imports.
 mod aliases;
+mod nested;
 use crate::ast::{
     self, Expr, ExprKind as E, File, Import, Loc, Qualifier, Stmt, StmtKind as S, Type,
 };
@@ -52,6 +53,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         })
         .collect();
     let mut static_members = SourceSymbols::default();
+    static_members.generic_owners.extend(
+        nested_owners
+            .iter()
+            .filter(|n| n.contains("#arity"))
+            .cloned(),
+    );
     // Namespace binding still works with source spellings. Give overloaded
     // generic types distinct internal owners before collecting their fields,
     // inherited members or partial declarations.
@@ -924,6 +931,7 @@ impl ValueScope {
 
 #[derive(Default)]
 struct SourceSymbols {
+    generic_owners: HashSet<String>,
     arities: HashMap<String, Vec<usize>>,
     extensions: HashMap<String, Vec<String>>,
     methods: HashMap<String, HashSet<String>>,
@@ -935,8 +943,12 @@ impl SourceSymbols {
     fn symbol(&self, mut name: String, arity: usize) -> String {
         // '#' cannot be typed as part of a source identifier. Preserve all
         // existing identities where no disambiguation is needed.
-        if arity != 0 && self.arities.get(&name).is_some_and(|set| set.len() > 1) {
-            name.push_str(&format!("#arity{arity}"));
+        if arity != 0
+            && (self.arities.get(&name).is_some_and(|set| set.len() > 1)
+                || (!self.generic_owners.is_empty()
+                    && self.generic_owners.contains(&ast::type_owner(&name, arity))))
+        {
+            name = ast::type_owner(&name, arity);
         }
         name
     }
@@ -1074,7 +1086,7 @@ impl Resolver<'_> {
             loc: loc.clone(),
             label: None,
             qualifier: None,
-            kind: E::TypeName(Type::Struct(declaring)),
+            kind: E::TypeName(self.declaring_type(declaring)),
         };
         Ok(Some(E::Member(Box::new(owner), name.into())))
     }
@@ -1147,10 +1159,13 @@ impl Resolver<'_> {
             {
                 // A namespace import exposes its types, not its child namespaces.
                 // A static import can expose a directly nested public type.
-                if let Some((first, _)) = name.split_once('.')
-                    && !self.types.contains(&qualify(&import.path, first))
-                {
-                    continue;
+                if let Some((first, _)) = name.split_once('.') {
+                    let owner = qualify(&import.path, first);
+                    if !self.types.contains(&owner)
+                        && !self.static_members.generic_owners.contains(&owner)
+                    {
+                        continue;
+                    }
                 }
                 let candidate = qualify(&import.path, name);
                 if accepts(&candidate) {
@@ -1177,6 +1192,24 @@ impl Resolver<'_> {
     }
 
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        if let Type::Struct(name) | Type::Generic(name, _) = &*ty
+            && !self.static_members.generic_owners.is_empty()
+        {
+            let own = match &*ty {
+                Type::Generic(_, args) => args.len(),
+                _ => 0,
+            };
+            if let Some(Type::Generic(symbol, mut prefix)) = self.nested_type(loc, name, own)? {
+                if let Type::Generic(_, args) = ty {
+                    for arg in args.iter_mut() {
+                        self.ty(loc, arg)?;
+                    }
+                    prefix.append(args);
+                }
+                *ty = Type::Generic(symbol, prefix);
+                return Ok(());
+            }
+        }
         if let Type::Struct(name) | Type::Generic(name, _) = ty
             && let Some(binding) = self.alias_use(loc, name)?
         {
@@ -1940,8 +1973,12 @@ impl Resolver<'_> {
                                 | "string"
                         ) && !self.values.iter().any(|scope| scope.names.contains(first))
                         {
-                            if let Some(AliasUse::Type(ty @ (Type::Generic(..) | Type::Task(_)))) =
-                                self.alias_use(loc, &cand)?
+                            if let Some(ty) = self.nested_type(loc, &cand, 0)? {
+                                owner.kind = E::TypeName(ty);
+                                return Ok(());
+                            } else if let Some(AliasUse::Type(
+                                ty @ (Type::Generic(..) | Type::Task(_)),
+                            )) = self.alias_use(loc, &cand)?
                             {
                                 owner.kind = E::TypeName(ty.clone());
                                 return Ok(());
@@ -1965,7 +2002,11 @@ impl Resolver<'_> {
                         }
                     }
                     self.expr(owner)?;
-                    if member == "Empty"
+                    if let E::TypeName(Type::Generic(name, args)) = &owner.kind
+                        && let Some(child) = self.child_symbol(name, args.len(), member, 0)
+                    {
+                        e.kind = E::TypeName(Type::Generic(child, args.clone()));
+                    } else if member == "Empty"
                         && let E::TypeName(t) = &owner.kind
                         && (t.span_view() || t.byte_memory())
                     {
@@ -2078,11 +2119,17 @@ impl Resolver<'_> {
                         .values
                         .iter()
                         .any(|v| v.names.contains(owner.split('.').next().unwrap()))
-                    && let Some(alias) = self.alias_use(loc, owner)?
                 {
-                    if let AliasUse::Type(ty @ (Type::Generic(..) | Type::Task(_))) = alias {
+                    let alias = self.alias_use(loc, owner)?;
+                    let closed = self.nested_type(loc, owner, 0)?.or_else(|| match &alias {
+                        Some(AliasUse::Type(t @ (Type::Generic(..) | Type::Task(_)))) => {
+                            Some((*t).clone())
+                        }
+                        _ => None,
+                    });
+                    if let Some(ty) = closed {
                         let base = Box::new(Expr {
-                            kind: E::TypeName(ty.clone()),
+                            kind: E::TypeName(ty),
                             loc: loc.clone(),
                             label: None,
                             qualifier: None,
@@ -2103,8 +2150,8 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     let canonical = match alias {
-                        AliasUse::Type(Type::Struct(n)) => Some(n.clone()),
-                        AliasUse::Qualified(n) => Some(n),
+                        Some(AliasUse::Type(Type::Struct(n))) => Some(n.clone()),
+                        Some(AliasUse::Qualified(n)) => Some(n),
                         _ => None,
                     };
                     if let Some(canonical) = canonical.filter(|n| aliases::intrinsic(n)) {
@@ -2298,7 +2345,7 @@ impl Resolver<'_> {
                             self.enum_constant(loc, &resolved, path.next().unwrap())?
                                 .expect("resolved enum")
                         } else {
-                            E::TypeName(Type::Struct(resolved))
+                            E::TypeName(self.declaring_type(resolved))
                         };
                         let mut receiver = Expr {
                             loc: loc.clone(),

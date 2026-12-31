@@ -521,12 +521,21 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
    覆盖数组下标副作用、命名参数重排、泛型委托、可空整数和参数数组。现有 Span
    与原生缓冲元素的借用限制仍生效，跨挂起点需要额外的逃逸证明。
 
-### P1.6 待补的两项
+### P1.6 泛型外层在实验分支的实现
 
-| 项 | 第一处改动 | 下一步与回归 |
-|---|---|---|
-| 泛型外层 | `src/parser.rs::ty` 保留每个限定段的实参 | `SourceSymbols` 和泛型重写合并外层捕获与内层参数，键含全部实参，`Outer<int>.Inner` 和 `Outer<long>.Inner` 不能共享静态字段 |
-| 流回调 | 先使用 `[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 的静态 ABI | `src/llvm/ffi.rs` 与运行时建立任务 ID 和存活表。外部线程只投递完成状态，闭包在所属托管线程取回。保证成功、提交失败、取消、关闭和回调异常每条路径只释放一次。需要强同步语义时必须验证回调完成前后继工作不会启动 |
+`generic_owner` 已通过。要移植这项改动，建议按以下顺序核对。
+
+1. 在 [type_path](../src/parser/units.rs) 顺着限定名自左向右收集 `Vec<Type>`，每碰到一个中间段就把**至此累计**的参数数写入该段的内部名称。例子 `A<int>.B<double>.C<long>` 变成 `Type::Generic("A#arity1.B#arity2.C",[int,double,long])`。`A<int,double>.B.C<long>` 的第一段应为 `A#arity2`。只用总参数数做键会串用字段布局和静态存储。
+2. [Enclosing::capture](../src/parser/declarations.rs) 先解析本层 `where`，再把外层的参数和约束插到本层列表的前缀。结构体的字段表和合成方法表都要包含同一组前缀。外层没有实例接收器传给内层。`new Container<string>.Node()` 必须验证外层 `where T:struct`，即使 Node 没有使用 T。
+3. [nested_type 和 child_symbol](../src/namespaces/nested.rs) 处理 `using C = N.Container<int>`、`C.Node` 和类体里的 `Node` 简写。沿用已绑定的别名参数，只在调用位置解析显式给出的后缀。导入命名空间时允许通过 `SourceSymbols::generic_owners` 找到首段。对 `Outer<int>.Value.Name`，只有 Value 确实是嵌套类型时才把它折成 `TypeName`，对象属性仍然求值。
+4. 在 [Expansion::enclosing_key](../src/generics.rs) 取 `closed_args(class)[..parent_arity]` 来闭合外层，不能取泛型方法的参数。仅在非限定调用需要外层方法时请求外层实例。查找顺序为当前类型及其基类、由近及远的外层、静态导入。私有成员沿词法路径单向可见。
+5. 对照 [C# 14 程序](../tests/compatibility/match/generic_enclosing_types.csxx) 的 21 行输出。重点检查 `Entry<int>` 和 `Entry<long>` 的计数不串用，三级嵌套调用和同名方法各自返回 4 和 300。运行 `cargo test --test objects -- nested_generic_owners` 还会覆盖分文件 partial、错误参数数、私有权限及实例字段。当前仅支持公开嵌套类和结构体，外层为泛型时尚未支持嵌套枚举。内外两层同名参数需要先做符号重命名，当前报 CSXX2014。
+
+### P1.7 流回调与委托
+
+`[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 已有静态 ABI。特别注意 .NET 10 允许编译 `Marshal.GetFunctionPointerForDelegate(action)`，但当具体委托类型是 `Action<nint>` 时在运行期抛出 `ArgumentException`。请用具体的 `delegate void HostFn(nint data)` 单独验收成功路径。参见 [Microsoft 文档](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.marshal.getfunctionpointerfordelegate?view=net-10.0)。
+
+在 `src/llvm/ffi.rs` 与运行时建立任务 ID 和存活表。外部线程只投递完成状态，闭包在所属托管线程取回。保证成功、提交失败、取消、关闭和回调异常每条路径只释放一次。需要强同步语义时必须验证回调完成前后继工作不会启动。
 
 ### 最低验收集
 

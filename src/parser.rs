@@ -1202,9 +1202,14 @@ impl<'a> Reader<'a> {
     }
 
     fn constructed_receiver(&self, node: Node) -> Result<bool> {
-        Ok(node.kind() == "generic_name"
-            || (node.kind() == "member_access_expression"
-                && self.field(node, "name")?.kind() == "generic_name"))
+        let mut current = node;
+        while current.kind() == "member_access_expression" {
+            if self.field(current, "name")?.kind() == "generic_name" {
+                return Ok(true);
+            }
+            current = self.field(current, "expression")?;
+        }
+        Ok(current.kind() == "generic_name")
     }
 
     // The grammar allows bare base expressions. C# only permits base here
@@ -1243,7 +1248,10 @@ impl<'a> Reader<'a> {
                 qualifier: None,
                 kind: ExprKind::Base,
             }
-        } else if self.constructed_receiver(node)? {
+        } else if node.kind() == "generic_name"
+            || (node.kind() == "member_access_expression"
+                && self.field(node, "name")?.kind() == "generic_name")
+        {
             // A closed type can qualify a static call or a method group.
             Expr {
                 loc: self.loc(node),

@@ -308,6 +308,17 @@ pub fn struct_members(owner: &str) -> String {
     name
 }
 
+/// A type used as a lexical owner carries the cumulative arity at this
+/// segment. This distinguishes A<T>.B<U> from A<T,U>.B without inventing
+/// a second representation for closed types in the generic expander.
+pub fn type_owner(name: &str, arity: usize) -> String {
+    if arity == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}#arity{arity}")
+    }
+}
+
 pub fn struct_owner(table: &str) -> Option<String> {
     table.split('<').next()?.strip_suffix("#members")?;
     Some(table.replacen("#members", "", 1))

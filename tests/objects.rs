@@ -1102,3 +1102,99 @@ fn pointer_updates_preserve_evaluation_order_and_element_strides() {
         "True\n8\n-8\n88\n88\n77\n44\n66\n77\n22\n33\n33\n66\n55\n33\n101\n707\nTrue\nTrue\nTrue\n1\n16\n123\n7\n8\n12\n11\n25\n44\n33\n4\n2\n",
     );
 }
+
+#[test]
+fn nested_generic_owners_capture_outer_arguments_constraints_and_static_state() {
+    run_both(
+        include_str!("compatibility/match/generic_enclosing_types.csxx"),
+        "21\n43\n1\n1\n42\n4\n2\n21\n17\n2.5\n33\ntag\n91\n17\nnested\n19\n4\n11\n7\n300\n4\n",
+    );
+}
+
+#[test]
+fn nested_generic_owners_check_arity_and_access_at_each_level() {
+    reject(&[
+        (
+            "var x = new A<int, int>.B(); class A<T> { public class B<U> {} }",
+            "CSXX2014",
+        ),
+        (
+            "var x = new A<int>.B<int>(); class A<T,U> { public class B {} }",
+            "CSXX2014",
+        ),
+        (
+            "var x = new A<string>.B(); class A<T> where T:struct { public struct B { public T Item; } }",
+            "T : struct",
+        ),
+        (
+            "var x = new A<int>.B<string>(); class A<T> { public class B<U> where U:struct {} }",
+            "U : struct",
+        ),
+        (
+            "var x = new A<int>.B(); class A<T> { private T item; public class B { public T Get() => item; } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = A<int>.item; class A<T> { private static T item; public class B { public T Get() => item; } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new A<int>.B(); class A { private static int V; } class A<T> { public class B { public int Get() => V; } }",
+            "CSXX2005",
+        ),
+        (
+            "var x = new A<int>.B(); class A<T> { public class B { public int Get() => A.F(); } } class A { private static int F()=>0; }",
+            "CSXX2008",
+        ),
+    ]);
+}
+
+#[test]
+fn nested_generic_owners_resolve_aliases_across_compilation_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Nested.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"/>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Definitions.csxx"),
+        r#"
+namespace Devices;
+public partial class View<T> where T:struct {
+    public class Entry {
+        public T Value;
+        public T Read() => Echo<T>(Value);
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Members.csxx"),
+        r#"
+namespace Devices;
+public partial class View<T> where T:struct {
+    private static U Echo<U>(U value) => value;
+    public static Entry From(T x) => new Entry { Value=x };
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using Devices;
+using Slot = global::Devices.View<int>.Entry;
+Slot entry = View<int>.From(42);
+System.Console.WriteLine(entry.Read());
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(root)
+        .args(["run", "."])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+}

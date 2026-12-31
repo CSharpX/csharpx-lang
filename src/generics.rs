@@ -848,6 +848,42 @@ impl Expansion {
             .map_or(&[], |(_, args)| args.as_slice())
     }
 
+    // The lexical path is the open declaration. Preserve the caller's
+    // captured prefix even in a generic method, whose own arguments are
+    // unrelated. Do not instantiate an outer type just for naming a child.
+    fn enclosing_key(&self, class: &str, outer: &str) -> Option<(usize, Vec<Type>)> {
+        let id = *self.type_templates.get(outer)?;
+        let n = self.templates[id].signature().2.len();
+        Some((id, self.closed_args(class).get(..n)?.to_vec()))
+    }
+
+    pub(crate) fn enclosing_instance<'a>(&'a self, class: &str, outer: &'a str) -> &'a str {
+        if outer.contains("#arity")
+            && let Some(key) = self.enclosing_key(class, outer)
+            && let Some(instance) = self.instances.get(&key)
+        {
+            return instance;
+        }
+        outer
+    }
+
+    fn request_enclosing_methods(&mut self, class: &str, member: &str, loc: &Loc) -> Result<()> {
+        let mut scope = class.split('<').next().unwrap();
+        while let Some((outer, _)) = scope.rsplit_once('.') {
+            if !outer.contains("#arity") {
+                break;
+            }
+            if let Some((id, arguments)) = self.enclosing_key(class, outer)
+                && let Declaration::Class(c) = &self.templates[id].declaration
+                && (!c.interfaces.is_empty() || c.methods.iter().any(|m| m.name == member))
+            {
+                self.request(id, arguments, loc)?;
+            }
+            scope = outer;
+        }
+        Ok(())
+    }
+
     fn contains_witness(&self, ty: &Type) -> bool {
         match ty {
             Type::Array(item) | Type::Matrix(item) | Type::Task(item) => {

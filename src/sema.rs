@@ -2743,11 +2743,18 @@ impl<'a> Checker<'a> {
             // and before imported groups. A nested type has no outer "this".
             let mut scope = class.split('<').next().unwrap();
             while let Some((outer, _)) = scope.rsplit_once('.') {
-                if self.contracts.chain(outer).any(|owner| {
+                let parent = self.expansion.enclosing_instance(class, outer);
+                if self.contracts.chain(parent).any(|owner| {
                     self.symbols.contains_key(&(owner, name))
                         || self.expansion.methods(owner, name).next().is_some()
                 }) {
-                    return self.method_call(loc, (outer, name), Receiver::Static, args, type_args);
+                    return self.method_call(
+                        loc,
+                        (parent, name),
+                        Receiver::Static,
+                        args,
+                        type_args,
+                    );
                 }
                 scope = outer;
             }

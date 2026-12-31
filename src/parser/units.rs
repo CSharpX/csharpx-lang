@@ -6,36 +6,50 @@ use tree_sitter::Node;
 
 impl Reader<'_> {
     pub(super) fn named_type(&self, node: Node) -> Result<Type> {
-        let (prefix, name) = if node.kind() == "alias_qualified_name" {
-            let [alias, _, name] = parts(node)[..] else {
-                return Err(self.unsupported(node));
-            };
-            (format!("{}::", self.ident(alias)?), name)
-        } else if node.kind() == "qualified_name" {
-            let owner = self.callee(self.field(node, "qualifier")?)?;
-            (format!("{owner}."), self.field(node, "name")?)
-        } else if node.kind() == "member_access_expression" {
-            let owner = self.callee(self.field(node, "expression")?)?;
-            (format!("{owner}."), self.field(node, "name")?)
+        if node.kind() == "identifier" {
+            return Ok(Type::Struct(self.ident(node)?));
+        }
+        let mut args = Vec::new();
+        let path = self.type_path(node, &mut args)?;
+        Ok(if args.is_empty() {
+            Type::Struct(path)
         } else {
-            (String::new(), node)
+            Type::Generic(path, args)
+        })
+    }
+
+    // Keep explicit arguments in lexical order. Record each enclosing
+    // boundary in the path so arity cannot migrate between segments.
+    fn type_path(&self, node: Node, args: &mut Vec<Type>) -> Result<String> {
+        let (mut path, name) = match node.kind() {
+            "alias_qualified_name" => {
+                let [alias, _, name] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                (format!("{}::", self.ident(alias)?), name)
+            }
+            "qualified_name" | "member_access_expression" => {
+                let [base, dot, name] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                ensure!(dot.kind() == ".", "{}", self.unsupported(node));
+                let mut owner = self.type_path(base, args)?;
+                if !args.is_empty() {
+                    owner = crate::ast::type_owner(&owner, args.len());
+                }
+                owner.push('.');
+                (owner, name)
+            }
+            _ => (String::new(), node),
         };
         if name.kind() == "generic_name" {
-            let [id, list] = parts(name)[..] else {
-                return Err(self.unsupported(name));
-            };
-            let args = named(list)
-                .map(|arg| self.ty(arg, false))
-                .collect::<Result<Vec<_>>>()?;
-            ensure!(
-                !args.is_empty(),
-                "{}: error CSXX1003: expected type arguments",
-                self.loc(name)
-            );
-            Ok(Type::Generic(prefix + &self.ident(id)?, args))
+            let (ident, types) = self.generic_name(name)?;
+            path.push_str(&ident);
+            args.extend(types);
         } else {
-            Ok(Type::Struct(prefix + &self.ident(name)?))
+            path.push_str(&self.ident(name)?);
         }
+        Ok(path)
     }
 
     pub(super) fn units(&self, root: Node) -> Result<Vec<File>> {
@@ -213,7 +227,7 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
-                    let outer = self.class(node, interop, "", &mut file)?;
+                    let outer = self.class(node, interop, Default::default(), &mut file)?;
                     file.classes.push(outer);
                     declarations = true;
                 }
@@ -230,7 +244,13 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.CompilerServices");
-                    self.struct_decl(node, &mut file, interop, compiler_services, "")?;
+                    self.struct_decl(
+                        node,
+                        &mut file,
+                        interop,
+                        compiler_services,
+                        Default::default(),
+                    )?;
                     declarations = true;
                 }
                 _ => bail!("{}", self.unsupported(node)),

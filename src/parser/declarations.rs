@@ -4,6 +4,35 @@ use crate::ast::*;
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct Enclosing<'a> {
+    pub(super) path: &'a str,
+    parameters: &'a [String],
+    rules: &'a [ParameterRule],
+}
+
+impl Enclosing<'_> {
+    pub(super) fn capture(
+        self,
+        loc: &Loc,
+        parameters: &mut Vec<String>,
+        rules: &mut Vec<ParameterRule>,
+    ) -> Result<()> {
+        if self.parameters.is_empty() {
+            return Ok(());
+        }
+        for p in parameters.iter() {
+            ensure!(
+                !self.parameters.contains(p),
+                "{loc}: error CSXX2014: use a distinct name for nested type parameter '{p}'"
+            );
+        }
+        parameters.splice(0..0, self.parameters.iter().cloned());
+        rules.splice(0..0, self.rules.iter().cloned());
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Modifiers {
     pub(super) is_async: bool,
@@ -879,12 +908,12 @@ impl Reader<'_> {
         &self,
         node: Node,
         using_interop: bool,
-        owner: &str,
+        owner: Enclosing<'_>,
         file: &mut File,
     ) -> Result<Class> {
         let TypeHeader {
             name,
-            type_params,
+            mut type_params,
             readonly: _,
             is_ref: _,
             is_partial,
@@ -903,14 +932,22 @@ impl Reader<'_> {
         } = self.type_decl(node, using_interop)?;
         let interface = node.kind() == "interface_declaration";
         let loc = self.loc(self.field(node, "name")?);
-        let declared_name = if owner.is_empty() {
+        let declared_name = if owner.path.is_empty() {
             name.clone()
         } else {
             ensure!(
                 named(node).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
                 "{loc}: error CSXX1002: nested classes must be public"
             );
-            format!("{owner}.{name}")
+            format!("{}.{name}", owner.path)
+        };
+        let mut rules = self.parameter_rules(node, &type_params)?;
+        owner.capture(&loc, &mut type_params, &mut rules)?;
+        let path = type_owner(&declared_name, type_params.len());
+        let enclosing = Enclosing {
+            path: &path,
+            parameters: &type_params,
+            rules: &rules,
         };
         if com_import.is_some() {
             ensure!(
@@ -934,8 +971,8 @@ impl Reader<'_> {
                     self.interface_property(member, &mut methods)?;
                 }
                 _ if interface => return Err(self.unsupported(member)),
-                "class_declaration" if type_params.is_empty() && com_import.is_none() => {
-                    let child = self.class(member, using_interop, &declared_name, file)?;
+                "class_declaration" if com_import.is_none() => {
+                    let child = self.class(member, using_interop, enclosing, file)?;
                     ensure!(
                         self.text(self.field(member, "name")?) != name,
                         "{}: error CSXX2002: a nested class cannot have its enclosing type's name",
@@ -943,7 +980,7 @@ impl Reader<'_> {
                     );
                     file.classes.push(child);
                 }
-                "struct_declaration" if type_params.is_empty() && com_import.is_none() => {
+                "struct_declaration" if com_import.is_none() => {
                     ensure!(
                         named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
                         "{}: error CSXX1002: nested structs must be public",
@@ -958,7 +995,7 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.CompilerServices");
-                    self.struct_decl(member, file, using_interop, services, &declared_name)?;
+                    self.struct_decl(member, file, using_interop, services, enclosing)?;
                 }
                 "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
                     ensure!(
@@ -1004,7 +1041,7 @@ impl Reader<'_> {
                     let parsed = self.method(member, &name, using_interop, false, false)?;
                     ensure!(
                         !parsed.extension
-                            || (owner.is_empty() && static_class && type_params.is_empty()),
+                            || (owner.path.is_empty() && static_class && type_params.is_empty()),
                         "{}: error CSXX1003: extension methods require a top-level non-generic static class",
                         parsed.loc
                     );
@@ -1071,7 +1108,7 @@ impl Reader<'_> {
             json_serializable,
             loc,
             name: declared_name,
-            rules: self.parameter_rules(node, &type_params)?,
+            rules,
             type_params,
             static_class,
             abstract_class,

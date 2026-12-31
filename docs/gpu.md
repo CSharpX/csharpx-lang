@@ -222,6 +222,12 @@ device helpers and multiple type parameters per kernel are unsupported.
 - Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)`, `SharedUInt(n)` and
   `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
   per block. All lanes must reach every `__syncthreads()` in the same order.
+  `__syncthreads_count`, `__syncthreads_and` and `__syncthreads_or` accept
+  int or bool predicates. The [collectives example](../examples/GpuCollectives/Kernels.csxx)
+  exercises repeated votes and helper calls in 3D blocks. Ascend 950 reserves
+  four bytes of the block budget for votes. Vendor compilation conservatively
+  rejects barriers under potentially lane-dependent control flow. Put the
+  condition on the data so that every lane reaches the collective.
   `__threadfence()` and `__threadfence_block()` order memory operations.
   See [GpuAtomics](../examples/GpuAtomics/Kernels.csxx) for a histogram and
   read-modify-write checks. All atomic functions return the previous value.
@@ -246,6 +252,7 @@ device helpers and multiple type parameters per kernel are unsupported.
 ```sh
 cargo test --locked --bin csxx --test gpu --test torchsharp --test using_static --test ffi2
 python3 tools/verify_gpu_ptx.py target/debug/csxx --cuda-path "$CUDA_HOME" --arch sm_80
+python3 tools/verify_gpu_collectives.py target/debug/csxx
 ```
 
 The optional PTX check needs an LLVM clang++ with NVPTX support, CUDA headers

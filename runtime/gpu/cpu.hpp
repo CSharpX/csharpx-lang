@@ -29,14 +29,22 @@ struct Barrier {
     std::condition_variable changed;
     unsigned generation = 0;
     int waiting = 0;
+    int vote_kind = 0;
+    int votes = 0;
+    int completed = 0;
     bool exited = false;
     bool cancelled = false;
 
-    void wait() {
+    int wait(int kind = 0, bool predicate = false) {
         std::unique_lock lock(mutex);
         if (exited) throw Diverged{};
+        if (!waiting) vote_kind = kind;
+        if (kind != vote_kind) throw Diverged{};
         unsigned current = generation;
+        votes += predicate;
         if (++waiting == lanes) {
+            completed = kind == 2 ? votes == lanes : (kind == 3 ? votes != 0 : votes);
+            votes = 0;
             waiting = 0;
             ++generation;
             changed.notify_all();
@@ -44,6 +52,8 @@ struct Barrier {
             changed.wait(lock, [&] { return generation != current || cancelled; });
             if (cancelled) throw Diverged{};
         }
+        // The next generation cannot complete until this lane returns.
+        return completed;
     }
 
     // A lane can exit normally after a completed barrier, even if peers are
@@ -93,6 +103,14 @@ inline void __syncthreads() {
     if (!csxx_cpu::active) throw csxx_cpu::Diverged{};
     csxx_cpu::active->wait();
 }
+
+inline int csxx_block_vote(int predicate, int kind) {
+    if (!csxx_cpu::active) throw csxx_cpu::Diverged{};
+    return csxx_cpu::active->wait(kind, predicate != 0);
+}
+inline int __syncthreads_count(int p) { return csxx_block_vote(p, 1); }
+inline int __syncthreads_and(int p) { return csxx_block_vote(p, 2); }
+inline int __syncthreads_or(int p) { return csxx_block_vote(p, 3); }
 
 inline void __threadfence() { std::atomic_thread_fence(std::memory_order_seq_cst); }
 inline void __threadfence_block() { __threadfence(); }

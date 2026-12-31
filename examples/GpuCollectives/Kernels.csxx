@@ -1,0 +1,24 @@
+static unsafe class Kernels
+{
+    private static int Count(bool selected) => __syncthreads_count(selected);
+
+    public static void Vote(int* output)
+    {
+        int lane = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int lanes = blockDim.x * blockDim.y * blockDim.z;
+        int valid = 1;
+        for (int i = 0; i < 4; i++)
+        {
+            int limit = i * 11 + blockIdx.x;
+            int total = Count(lane < limit);
+            int every = __syncthreads_and(lane >= 0);
+            int some = __syncthreads_or(lane == limit);
+            int nonzero = __syncthreads_count(lane == 3 ? -7 : 0);
+            int missing = __syncthreads_and(lane);
+            int none = __syncthreads_or(0);
+            if (total != limit || every != 1 || some != 1 || nonzero != 1 || missing != 0 || none != 0)
+                valid = 0;
+        }
+        output[blockIdx.x * lanes + lane] = valid;
+    }
+}

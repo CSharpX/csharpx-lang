@@ -58,7 +58,7 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
         .collect()
 }
 
-fn signature(f: &Function, entry: bool, backend: Backend) -> Result<String> {
+fn signature(f: &Function, entry: bool, backend: Backend, vote: bool) -> Result<String> {
     let qualifier = match (backend, entry) {
         (Backend::Cpu, _) => "static",
         (Backend::AscendA2, _) => "__aicore__ inline",
@@ -67,6 +67,9 @@ fn signature(f: &Function, entry: bool, backend: Backend) -> Result<String> {
         (Backend::Nvidia, _) => "__device__ inline",
     };
     let mut parameters = params(f, backend)?;
+    if !entry && vote && backend == Backend::Ascend {
+        parameters.push("__ubuf__ int32_t* csxx_votes".into());
+    }
     if backend == Backend::AscendA2 {
         parameters.push("const GpuLane& lane".into());
     }
@@ -175,6 +178,7 @@ fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) ->
 }
 
 pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
+    super::uniform::validate(module, backend)?;
     let mut out = String::from("// Generated from CSharpX device HIR.\n#include <stdint.h>\n");
     match backend {
         Backend::Cpu => {
@@ -194,9 +198,16 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         .iter()
         .enumerate()
         .filter(|(_, f)| f.external.is_none());
-    for (_, f) in funcs.clone() {
+    if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].vote) {
+        out.push_str(include_str!("../../runtime/gpu/ascend_vote.hpp"));
+    }
+    for (id, f) in funcs.clone() {
         if !module.entries.contains(name(f)?) {
-            writeln!(out, "{};", signature(f, false, backend)?)?;
+            writeln!(
+                out,
+                "{};",
+                signature(f, false, backend, module.sync[id].vote)?
+            )?;
         }
     }
     for (id, f) in funcs {
@@ -205,8 +216,12 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             continue;
         }
         let entry = module.entries.contains(name(f)?);
-        writeln!(out, "\n{} {{", signature(f, entry, backend)?)?;
-        body::emit(&mut out, module, f, backend, entry)?;
+        writeln!(
+            out,
+            "\n{} {{",
+            signature(f, entry, backend, module.sync[id].vote)?
+        )?;
+        body::emit(&mut out, module, id, backend, entry)?;
         out.push_str("}\n");
         if entry {
             if backend == Backend::AscendA2 {

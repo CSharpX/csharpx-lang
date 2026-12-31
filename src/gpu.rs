@@ -4,6 +4,7 @@ mod check;
 mod emit;
 mod specialize;
 mod tile;
+mod uniform;
 
 use crate::{Project, Snapshot, cache, sema, tools};
 use anyhow::{Context, Result, ensure};

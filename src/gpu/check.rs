@@ -12,6 +12,7 @@ pub(super) struct Module {
     pub entries: HashSet<String>,
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
     pub barriers: HashSet<usize>,
+    pub sync: Vec<Sync>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
 }
 
@@ -86,6 +87,15 @@ const MATH: &[(&str, &str)] = &[
 
 fn prelude() -> Result<String> {
     let mut decls = String::new();
+    for mode in ["count", "and", "or"] {
+        for pred in ["int", "bool"] {
+            writeln!(
+                decls,
+                r#"[DllImport("__Internal", EntryPoint = "gpu_syncthreads_{mode}_{pred}")]
+    static extern int __syncthreads_{mode}({pred} predicate);"#
+            )?;
+        }
+    }
     for &(op, name, types) in ATOMICS {
         for ty in types {
             let compare = if op == "cas" {
@@ -193,13 +203,23 @@ fn declarations(class: &Class, intrinsics: &[Method]) -> Result<HashSet<String>>
     Ok(entries)
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct Sync {
+    pub block: bool,
+    pub vote: bool,
+    pub warp: bool,
+}
+
 // Visit leaves first. A helper may reach a barrier through any number of
 // intervening calls. Counting edges also detects cycles without recursive DFS.
-fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<HashSet<usize>> {
+fn check_calls(
+    program: &mut hir::Program,
+    entries: &HashSet<String>,
+) -> Result<(HashSet<usize>, Vec<Sync>)> {
     let count = program.functions.len();
     let mut callers = vec![vec![]; count];
     let mut pending = vec![0usize; count];
-    let mut barrier = vec![false; count];
+    let mut sync = vec![Sync::default(); count];
     let mut ready = vec![];
     let mut kernels = HashSet::new();
     for (id, function) in program.functions.iter_mut().enumerate() {
@@ -209,7 +229,10 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         {
             kernels.insert(id);
         }
-        barrier[id] = function.external.as_deref() == Some("gpu_syncthreads");
+        let symbol = function.external.as_deref().unwrap_or_default();
+        sync[id].vote = symbol.starts_with("gpu_syncthreads_");
+        sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
+        sync[id].warp = symbol.starts_with("gpu_warp_");
         hir::walk::walk(&mut function.body, &mut |expr, _| {
             if let hir::ExprKind::Call(callee, _) = expr.kind {
                 callers[callee].push(id);
@@ -228,7 +251,9 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
     }
     while let Some(id) = ready.pop() {
         for &caller in &callers[id] {
-            barrier[caller] |= barrier[id];
+            sync[caller].block |= sync[id].block;
+            sync[caller].vote |= sync[id].vote;
+            sync[caller].warp |= sync[id].warp;
             pending[caller] -= 1;
             if pending[caller] == 0 {
                 ready.push(caller);
@@ -239,8 +264,8 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         let (name, loc) = program.functions[id].source.as_ref().unwrap();
         bail!("{loc}: '{name}' reaches a recursive device call");
     }
-    kernels.retain(|&id| barrier[id]);
-    Ok(kernels)
+    kernels.retain(|&id| sync[id].block || sync[id].warp);
+    Ok((kernels, sync))
 }
 
 pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String]) -> Result<Module> {
@@ -275,13 +300,14 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     );
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
-    let barriers = check_calls(&mut program, &entries)?;
+    let (barriers, sync) = check_calls(&mut program, &entries)?;
     let tiles = super::tile::collect(&mut program, &entries)?;
     Ok(Module {
         program,
         generic,
         entries,
         barriers,
+        sync,
         tiles,
     })
 }

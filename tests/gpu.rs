@@ -604,3 +604,100 @@ fn generic_host_uses_concrete_types_through_a_forwarding_method() {
     ]));
     assert!(text.contains("generic float and int verified"), "{text}");
 }
+
+#[test]
+fn unsafe_block_control_flow_is_rejected_before_vendor_compilation() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("Divergence.csxx");
+    for body in [
+        "if (threadIdx.x == 0) Wait();",
+        "int lane = threadIdx.x; if (lane > 2) return; Wait();",
+        "if (data[0] == 1) __syncthreads();",
+        "bool stop = threadIdx.x == 0 && __syncthreads_or(1) != 0;",
+        "int value = threadIdx.y > 1 ? __syncthreads_count(0) : 3;",
+        "if (Lane() > 1) __syncthreads();",
+        "int n = 0; if (threadIdx.z == 0) n = 1; if (n == 1) Wait();",
+        "for (int i=0; i<threadIdx.x; i++) Wait();",
+        "for (int i=0; i<4; i++) { Wait(); if(threadIdx.x == i) break; }",
+        "for (int i=0; i<4; i++) { if(threadIdx.x == i) continue; Wait(); }",
+        "int end = 8; while (end > 0) { Wait(); end -= threadIdx.x; }",
+        "Maybe(threadIdx.x);",
+    ] {
+        fs::write(
+            &source,
+            format!(
+                "static unsafe class Kernels {{
+            public static void Bad(int* data) {{ {body} }}
+            static void Maybe(int i) {{ if (i == 1) Wait(); }}
+            static void Wait() {{ __syncthreads(); }}
+            static int Lane() => threadIdx.y;
+        }}"
+            ),
+        )
+        .unwrap();
+        for backend in ["nvidia", "ascend"] {
+            let out = gpu("emit", &source, backend).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success()
+                    && out.stdout.is_empty()
+                    && err.contains("divergent")
+                    && err.contains("Divergence.csxx:"),
+                "{body}: {out:?}"
+            );
+        }
+    }
+    fs::write(
+        &source,
+        "static unsafe class Kernels {
+        public static void Good(int count) {
+            int vote=__syncthreads_count(threadIdx.x < count);
+            if (vote > 0 && blockIdx.x == 0) __syncthreads();
+            if (threadIdx.x < count) { int i = 2; while (i > 0) i--; }
+            __syncthreads();
+        }
+    }",
+    )
+    .unwrap();
+    success(&mut gpu("check", &source, "ascend"));
+    fs::write(
+        &source,
+        "static unsafe class Kernels {
+        public static void Budget() {
+            int* all = SharedInt(12288);
+            all[threadIdx.x] = __syncthreads_count(1);
+        }
+    }",
+    )
+    .unwrap();
+    success(&mut gpu("check", &source, "nvidia"));
+    let out = gpu("check", &source, "ascend").output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("48 KiB"));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn simt_collectives_are_transitive_and_share_reserved_scratch() {
+    let root = Path::new("examples/GpuCollectives");
+    let cuda = success(&mut gpu("emit", root, "nvidia"));
+    let asc = success(&mut gpu("emit", root, "ascend"));
+    assert!(
+        cuda.contains("__syncthreads_count(")
+            && cuda.contains("__syncthreads_and(")
+            && cuda.contains("__syncthreads_or(")
+    );
+    assert!(asc.contains("asc_atomic_add(votes, 1)"));
+    assert_eq!(asc.matches("__ubuf__ int32_t csxx_votes[1];").count(), 1);
+    assert!(asc.contains("gpu_Count(bool v0, __ubuf__ int32_t* csxx_votes)"));
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    if matches!(backend.as_str(), "cpu" | "ascend" | "nvidia") {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["Kernels.csxx", "Program.csxx"] {
+            fs::copy(root.join(file), dir.path().join(file)).unwrap();
+        }
+        assert_eq!(
+            success(gpu("run", dir.path(), &backend).arg("--release")),
+            "SIMT collectives passed\n"
+        );
+    }
+}

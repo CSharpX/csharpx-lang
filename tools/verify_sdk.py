@@ -220,6 +220,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
+            run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")
     verify_dispatch(root, run)

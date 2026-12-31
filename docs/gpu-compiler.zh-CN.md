@@ -322,3 +322,24 @@ cargo test --locked --test native_cache gpu_manifests
 `python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/bin`，
 再运行 `tools/verify_torchsharp.py`。前两项分别执行生成内核体的 CPU 模型和实际下降后的
 MLIR。第三项需在每种硬件上单独加 `--backend`，并检查厂商 profiler 中的真实内核名称。
+
+## SIMT 发散与屏障
+
+实验分支的 `src/gpu/check.rs::check_calls` 从调用图叶子向上合并 block、vote、warp
+三项信息。间接调用辅助方法的入口也要开 CPU 协作线程。`src/gpu/uniform.rs` 在 NVIDIA
+和昇腾 950 发射前做保守分析。`threadIdx`、指针读取、原子旧值是线程相关量，grid、
+block 坐标、入口标量和块级投票结果是块内一致量。维护每个函数的局部变量位图、返回值位和
+循环回边状态，沿调用实参、表达式和控制依赖反复传播直到稳定。线程相关分支里的写入会标记
+局部变量，短路逻辑的右侧必须带上左侧约束。return 影响后续语句和外层循环，break 和
+continue 只影响本层迭代。编译器在发现可能只有一部分线程进入屏障时报告文件、行号和目标函数。
+
+`runtime/gpu/ascend_vote.hpp` 用一个区块共享计数槽和三次同步完成投票，第三次同步防止
+下一次重置抢先覆盖结果。该槽计入 48 KiB 预算，并经隐式参数传给调用链上的辅助方法。
+CPU 使用屏障代数区分上一轮结果和本轮累加值。验证用 `tests/gpu.rs` 的 12 组发散反例、
+`examples/GpuCollectives` 和 `tools/verify_gpu_collectives.py`。后者用 CPU 线程运行两种
+发射结果，无法验证设备地址空间或硬件内存序。
+
+进一步优化时建议为每个函数记录“参数依赖位集 + 内部读取线程索引或内存”的返回摘要，
+调用处按实参替换依赖，避免一个线程相关调用污染其他一致调用。再引入 SSA、后支配树和
+分支汇合信息，允许在汇合后清除控制依赖。当前算法不证明无数据竞争，也不识别所有相同值
+的重复赋值。别把加载地址一致推成加载值一致，除非有只读存储和别名分析的证据。

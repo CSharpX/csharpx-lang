@@ -1,7 +1,7 @@
 //! Lower the freestanding scalar and pointer subset. Reject other HIR before
 //! invoking a toolchain, including in check mode and in unused helpers.
 use super::{Backend, Module, name, ty};
-use crate::hir::{Builtin as B, Expr, ExprKind as E, Function, Stmt as S, Type};
+use crate::hir::{Builtin as B, Expr, ExprKind as E, Stmt as S, Type};
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
 
@@ -20,10 +20,11 @@ struct Body<'a> {
 pub(super) fn emit(
     out: &mut String,
     module: &Module,
-    f: &Function,
+    id: usize,
     backend: Backend,
     entry: bool,
 ) -> Result<()> {
+    let f = &module.program.functions[id];
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
     let mut body = Body {
         module,
@@ -36,6 +37,10 @@ pub(super) fn emit(
         temps: 0,
         effects: 0,
     };
+    if entry && backend == Backend::Ascend && module.sync[id].vote {
+        writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
+        body.shared_bytes = 4;
+    }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
         writeln!(
             out,
@@ -283,6 +288,8 @@ impl Body<'_> {
                 self.effects += 1;
                 if serial {
                     values.push("lane".into());
+                } else if ascend && self.module.sync[id].vote {
+                    values.push("csxx_votes".into());
                 }
                 format!("gpu_{}", name(f)?)
             }
@@ -294,6 +301,27 @@ impl Body<'_> {
                 self.effects += 1;
                 let prefix = if ascend { "asc_" } else { "__" };
                 format!("{prefix}{}", &s[4..])
+            }
+            Some(s) if s.starts_with("gpu_syncthreads_") => {
+                self.effects += 1;
+                let (mode, _) = s["gpu_syncthreads_".len()..]
+                    .split_once('_')
+                    .context("invalid vote mode")?;
+                if ascend {
+                    values.push("csxx_votes".into());
+                    values.push(
+                        match mode {
+                            "count" => "0",
+                            "and" => "1",
+                            "or" => "2",
+                            _ => bail!("unknown block vote"),
+                        }
+                        .into(),
+                    );
+                    "csxx_block_vote".to_owned()
+                } else {
+                    format!("__syncthreads_{mode}")
+                }
             }
             Some(s) if s.starts_with("gpu_atomic_") => {
                 self.effects += 1;

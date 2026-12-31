@@ -307,6 +307,7 @@ public static partial class Cuda
         if (error == cudaErrorHostMemoryNotRegistered) return nameof(cudaErrorHostMemoryNotRegistered);
         if (error == cudaErrorPeerAccessAlreadyEnabled) return nameof(cudaErrorPeerAccessAlreadyEnabled);
         if (error == cudaErrorPeerAccessNotEnabled) return nameof(cudaErrorPeerAccessNotEnabled);
+        if (error == cudaErrorUnsupportedLimit) return nameof(cudaErrorUnsupportedLimit);
         if (error == cudaErrorNotSupported) return nameof(cudaErrorNotSupported);
         if (error == cudaErrorUnknown) return nameof(cudaErrorUnknown);
         return $"{Backend} status {error}";
@@ -325,6 +326,7 @@ public static partial class Cuda
         if (error == cudaErrorNotReady) return "device not ready";
         if (error == cudaErrorHostMemoryAlreadyRegistered) return "host memory already registered";
         if (error == cudaErrorHostMemoryNotRegistered) return "host memory not registered";
+        if (error == cudaErrorUnsupportedLimit) return "unsupported limit";
         if (error == cudaErrorNotSupported) return "operation not supported";
         return cudaGetErrorName(error);
     }
@@ -397,6 +399,13 @@ public static partial class Cuda
             return cudaSuccess;
         }
 #if CSXX_ASCEND
+        if (attr == cudaDevAttrPciBusId || attr == cudaDevAttrPciDeviceId || attr == cudaDevAttrPciDomainId)
+        {
+            int rc = PciFields(device, out int domain, out int bus, out int slot);
+            if (rc != cudaSuccess) return rc;
+            value = attr == cudaDevAttrPciBusId ? bus : attr == cudaDevAttrPciDeviceId ? slot : domain;
+            return cudaSuccess;
+        }
         int key = AclAttribute(attr);
         if (key < 0) return cudaErrorNotSupported;
         int status = aclrtGetDeviceInfo((uint)device,key,out long raw);
@@ -436,6 +445,14 @@ public static partial class Cuda
         status = cudaDeviceGetAttribute(out int l2,cudaDevAttrL2CacheSize,device);
         if (status != 0) return status;
         prop.l2CacheSize = l2;
+        // HCCS and Unified Bus systems need not have a PCI identifier.
+        // A PCI-specific query reports its native status directly.
+        if (PciFields(device, out int domain, out int bus, out int slot) == cudaSuccess)
+        {
+            prop.pciDomainID = domain;
+            prop.pciBusID = bus;
+            prop.pciDeviceID = slot;
+        }
         string model = Marshal.PtrToStringUTF8(aclrtGetSocName());
         WriteName(ref prop,string.IsNullOrEmpty(model) ? Backend : model);
 #else

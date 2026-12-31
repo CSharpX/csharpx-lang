@@ -424,7 +424,7 @@ GPU_FILES = (
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",
     "runtime/gpu/Pools.csxx", "runtime/gpu/PortablePools.csxx",
     "runtime/gpu/Arrays.csxx", "runtime/gpu/PortableArrays.csxx",
-    "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
+    "runtime/gpu/DeviceControl.csxx", "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
     "runtime/gpu/Graphs.csxx", "runtime/gpu/GraphCpu.csxx",
     "tests/gpu/cuda_graphs.c", "tests/gpu/CudaGraphs.csxx", "tests/gpu/GraphState.csxx",
     "tests/gpu/cuda_pools.c", "tests/gpu/CudaPools.csxx", "tests/gpu/PoolState.csxx",

@@ -894,6 +894,26 @@ Unmapped fields are zero. Use `cudaDeviceGetAttribute` when availability matters
 requirements on non-CUDA targets. CUDA versions, initialization flags and
 primary context flags return `cudaErrorNotSupported` there.
 
+[DeviceControl.csxx](../runtime/gpu/DeviceControl.csxx) adds PCI bus IDs,
+resource limits, cache and shared bank configuration, graph memory statistics,
+RDMA visibility and the legacy thread entry points. On NVIDIA, these use
+the CUDA runtime. On Ascend, a PCI identifier is available on PCIe systems.
+Read it with `cudaDeviceGetPCIBusId(out string id, device)` or a native
+buffer of at least 13 bytes. `cudaDeviceGetByPCIBusId(out int index, id)`
+accepts a full ID, an omitted domain or an omitted function. A virtual PCI ID
+is local to the VM or container. HCCS and UB may have no PCI ID at all.
+
+For 950 SIMT, set stack and printf limits *before* the first device selection.
+`cudaInit(device, (cudaLimitStackSize, stackBytes), (cudaLimitPrintfFifoSize, fifoBytes))`
+does this between `aclInit` and `aclrtSetDevice`, using unsigned 64-bit byte
+counts. Consult the [CANN resource limits](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/25-02_Enumerations.md)
+for valid sizes. CANN applies these settings process-wide. A later change may
+require a device reset and reselection to take effect. A failed initialization
+releases the acquired runtime reference. Earlier successful limit writes can
+remain in effect. The CPU model and A2/A3 report `cudaErrorUnsupportedLimit`.
+CUDA-specific cache partition, shared bank, resource interop, graph memory and
+RDMA controls return `cudaErrorNotSupported` outside NVIDIA.
+
 [Peers.csxx](../runtime/gpu/Peers.csxx) forwards
 [peer operations](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__PEER.html)
 to NVIDIA. For Ascend, select the source device, query the directional pair

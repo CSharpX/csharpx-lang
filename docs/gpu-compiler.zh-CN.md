@@ -1934,3 +1934,26 @@ SIMT 的每段使用 shuffle 上扫，段间保留补偿项 `e`，
 - `tests/gpu/TorchSize.csxx` 覆盖整数、元组、数组、Span、命名轴和失败路径。
   `tools/verify_torchsharp.py --group shapes_and_grids` 对照 PyTorch 2.14，
   19 个张量、397 个值，检查非连续输入、步长和梯度。本机原生与 GPU CPU 模型均逐值相同。
+
+## CUDA 设备控制与 CANN 9.2 的调用顺序
+
+[CUDA 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html)
+和 [CANN 9.2 设备管理](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/04_device_management.md)
+中名称接近的 API 有不同的 ABI。实现见 `runtime/gpu/DeviceControl.csxx`。
+`cudaDeviceGetPCIBusId(buffer,len,device)` 到昇腾要把 device 放到首位，
+反查则把 `out int device` 从首位移到末尾。后者接受完整的 12 字符 PCI 地址。
+`cudaGetDeviceProperties` 遇到非 PCIe 拓扑仍返回其他字段。专用查询保留原始错误。
+
+1. `cudaDeviceGetLimit(out ulong value,int limit)` 对应 `aclrtDeviceGetLimit(int kind,out ulong value)`。
+   `cudaLimitStackSize=0` 映射 0，`cudaLimitPrintfFifoSize=1` 映射 4。
+   CANN 的值 1 是 SIMT 分歧栈。不能直接透传 CUDA 枚举。
+2. `Cuda.StartAscend` 将配置放在 aclInit 成功和第一次选卡之间。同一进程中再配置
+   不会保证当前活动设备立即采用新值。不能为了配置静默 reset，已有流、事件、显存均可能失效。
+   CUDA 的限制跟随当前上下文，先选卡再设置。A2/A3 的逐核 SIMD 配置不能映射为逐线程 SIMT 栈。
+3. `tests/gpu/ascend_abi.c` 验证初始化失败的引用数、调用顺序、64 位输出、BDF 变体和无 PCI 的错误。
+   `tests/gpu/cuda_devices.c` 含 12.6 头文件原型对照。`tools/verify_cuda_layout.py`
+   此时覆盖 15 种结构、153 个字段和 308 个常量。
+4. 设备 API 缺失时需要在编译器的 SDK 探测阶段区分“没有符号”和“符号存在但不支持机型”。
+   后续可把 `EntryPoint`、目标 SDK、最低版本和可选标记写进 FFI 清单，
+   针对 9.2 和旧版分别跑仅链接的测试。先缓存动态装载结果，再判断支持位，
+   让可选查询失败只影响调用处。当前直接链接要求厂商库具备所引用的符号。

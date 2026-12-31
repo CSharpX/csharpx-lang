@@ -425,6 +425,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/PortableArrays.csxx"),
         ),
         (
+            generated.join("DeviceControl.csxx"),
+            include_str!("../runtime/gpu/DeviceControl.csxx"),
+        ),
+        (
             generated.join("DeviceProperties.csxx"),
             include_str!("../runtime/gpu/DeviceProperties.csxx"),
         ),

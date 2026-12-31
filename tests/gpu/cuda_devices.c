@@ -12,6 +12,13 @@ _Static_assert(offsetof(struct cudaDeviceProp, maxGridSize) == 336, "grid dimens
 _Static_assert(sizeof(struct cudaMemcpy3DPeerParms) == 168, "peer layout");
 #else
 typedef int cudaError_t;
+enum cudaLimit { cudaLimitStackSize, cudaLimitPrintfFifoSize, cudaLimitMallocHeapSize };
+enum cudaFuncCache { cudaFuncCachePreferL1 = 2 };
+enum cudaSharedMemConfig { cudaSharedMemBankSizeEightByte = 2 };
+enum cudaFlushGPUDirectRDMAWritesTarget { cudaFlushGPUDirectRDMAWritesTargetCurrentDevice };
+enum cudaFlushGPUDirectRDMAWritesScope { cudaFlushGPUDirectRDMAWritesToOwner = 100 };
+enum cudaGraphMemAttributeType { cudaGraphMemAttrReservedMemHigh = 3 };
+struct cudaChannelFormatDesc { int x,y,z,w,f; };
 typedef void *cudaStream_t;
 enum cudaDeviceAttr { cudaDevAttrHostNumaId = 134 };
 enum cudaDeviceP2PAttr { cudaDevP2PAttrAccessSupported = 2 };
@@ -29,6 +36,60 @@ struct cudaMemcpy3DPeerParms {
 #define DST ((void *)(uintptr_t)0x100000005ull)
 #define SRC ((void *)(uintptr_t)0x100000007ull)
 #define STREAM ((cudaStream_t)(uintptr_t)0x100000009ull)
+static size_t configured[3];
+cudaError_t cudaDeviceSetLimit(enum cudaLimit key, size_t v) {
+    assert(key >= 0 && key <= cudaLimitMallocHeapSize);
+    configured[key] = v;
+    return 0;
+}
+cudaError_t cudaDeviceGetLimit(size_t *v, enum cudaLimit key) {
+    assert(key >= 0 && key <= cudaLimitMallocHeapSize);
+    *v = configured[key];
+    return 0;
+}
+cudaError_t cudaSetDevice(int d) { assert(d == 3); return 0; }
+cudaError_t cudaDeviceReset(void) { return 619; }
+cudaError_t cudaDeviceSynchronize(void) { return 617; }
+cudaError_t cudaDeviceSetCacheConfig(enum cudaFuncCache c) { assert(c == cudaFuncCachePreferL1); return 0; }
+cudaError_t cudaDeviceGetCacheConfig(enum cudaFuncCache *c) { *c = cudaFuncCachePreferL1; return 0; }
+cudaError_t cudaDeviceSetSharedMemConfig(enum cudaSharedMemConfig c) { assert(c == cudaSharedMemBankSizeEightByte); return 0; }
+cudaError_t cudaDeviceGetSharedMemConfig(enum cudaSharedMemConfig *c) { *c = cudaSharedMemBankSizeEightByte; return 0; }
+cudaError_t cudaDeviceGetPCIBusId(char *buf, int len, int d) {
+    assert(d == 3 && len >= 13);
+    memcpy(buf, "0000:bd:0a.4", 13);
+    return 0;
+}
+cudaError_t cudaDeviceGetByPCIBusId(int *d, const char *id) {
+    assert(!strcmp(id, "0000:bd:0a.4"));
+    *d = 3;
+    return 0;
+}
+cudaError_t cudaDeviceGetTexture1DLinearMaxWidth(size_t *w, const struct cudaChannelFormatDesc *f, int d) {
+    assert(d == 3 && f->x == 16 && f->y == 16 && !f->z && !f->w && f->f == 2);
+    *w = BYTES;
+    return 0;
+}
+cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(enum cudaFlushGPUDirectRDMAWritesTarget target,
+                                              enum cudaFlushGPUDirectRDMAWritesScope scope) {
+    assert(target == cudaFlushGPUDirectRDMAWritesTargetCurrentDevice && scope == cudaFlushGPUDirectRDMAWritesToOwner);
+    return 0;
+}
+cudaError_t cudaDeviceGraphMemTrim(int d) { assert(d == 3); return 0; }
+cudaError_t cudaDeviceGetGraphMemAttribute(int d, enum cudaGraphMemAttributeType key, void *v) {
+    assert(d == 3 && key == cudaGraphMemAttrReservedMemHigh);
+    *(uint64_t *)v = BYTES;
+    return 0;
+}
+cudaError_t cudaDeviceSetGraphMemAttribute(int d, enum cudaGraphMemAttributeType key, void *v) {
+    assert(d == 3 && key == cudaGraphMemAttrReservedMemHigh && !*(uint64_t *)v);
+    return 0;
+}
+cudaError_t cudaSetValidDevices(int *ids, int n) { assert(n == 2 && ids[0] == 3 && ids[1] == 2); return 0; }
+cudaError_t cudaDeviceGetNvSciSyncAttributes(void *p, int d, int flags) {
+    assert(p == DST && d == 3 && flags == 3);
+    return 0;
+}
+cudaError_t cudaCtxResetPersistingL2Cache(void) { return 613; }
 cudaError_t cudaGetDeviceProperties_v2(struct cudaDeviceProp *p, int d) {
     assert(d == 3);
     unsigned char *bytes = (unsigned char *)p;

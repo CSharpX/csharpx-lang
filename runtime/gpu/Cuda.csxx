@@ -194,11 +194,14 @@ public static partial class Cuda
 
     // CANN 9.2 increments its reference count even on repeat initialization.
     // Release only our own reference, including when device selection fails.
-    public static int cudaInit(int device)
+    public static int cudaInit(int device) => StartAscend(device, null);
+
+    private static int StartAscend(int device, (int limit, ulong value)[] limits)
     {
         int status = aclInit(IntPtr.Zero);
         if (status != cudaSuccess && status != ACL_ERROR_REPEAT_INITIALIZE) return status;
-        status = cudaSetDevice(device);
+        status = limits == null ? cudaSuccess : SetInitialLimits(limits);
+        if (status == cudaSuccess) status = cudaSetDevice(device);
         if (status != cudaSuccess) aclFinalizeReference(IntPtr.Zero);
         return status;
     }

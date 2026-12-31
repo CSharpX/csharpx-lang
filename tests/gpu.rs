@@ -720,6 +720,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/PortableArrays.csxx").unwrap(),
         ),
         (
+            "DeviceControl.csxx",
+            fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
+        ),
+        (
             "DeviceProperties.csxx",
             fs::read_to_string("runtime/gpu/DeviceProperties.csxx").unwrap(),
         ),
@@ -2205,6 +2209,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Pools.csxx",
         "Volume.csxx",
         "Arrays.csxx",
+        "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
     ] {
@@ -2651,6 +2656,11 @@ if (prop.Name != Backend || prop.warpSize != 32 || prop.multiProcessorCount != 1
     bad.multiProcessorCount != 0 || cudaGetErrorName(101) != "cudaErrorInvalidDevice" ||
     cudaGetErrorString(1) != "invalid argument" ||
     cudaRuntimeGetVersion(out int runtime) != cudaErrorNotSupported || runtime != 0 ||
+    cudaDeviceGetLimit(out ulong limit, cudaLimitStackSize) != cudaErrorUnsupportedLimit || limit != 0 ||
+    cudaGetErrorName(cudaErrorUnsupportedLimit) != "cudaErrorUnsupportedLimit" ||
+    cudaDeviceSetLimit(cudaLimitStackSize, 512UL) != cudaErrorUnsupportedLimit ||
+    cudaDeviceGetPCIBusId(out string pci, 0) != cudaErrorNotSupported || pci != "" ||
+    cudaThreadGetCacheConfig(out int config) != cudaErrorNotSupported || config != cudaFuncCachePreferNone ||
     cudaInitDevice(0, 0U, 0U) != cudaErrorNotSupported) throw new Exception("Reference capabilities");
 Check(cudaMalloc(out nint src, 48UL));
 Check(cudaMalloc(out nint dst, 48UL));

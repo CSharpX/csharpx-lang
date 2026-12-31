@@ -77,7 +77,37 @@ int aclFinalizeReference(void *remaining) {
     return 0;
 }
 
-int aclrtSetDevice(int device) { return device == 1 ? 0 : 397; }
+static size_t stack_size, fifo_size;
+static int device_calls;
+int aclrtSetDevice(int device) { ++device_calls; return device == 1 ? 0 : 397; }
+int aclrtDeviceSetLimit(int limit, size_t bytes) {
+    assert(references == 1 && !device_calls);
+    if (bytes == 333) return 411;
+    if (limit == 0) stack_size = bytes;
+    else if (limit == 4) fifo_size = bytes;
+    else assert(0);
+    return 0;
+}
+int aclrtDeviceGetLimit(int limit, size_t *value) {
+    assert(references > 0 && device_calls);
+    assert(limit == 0 || limit == 4);
+    *value = limit == 0 ? stack_size : fifo_size;
+    return 0;
+}
+int aclrtDeviceGetPCIBusId(int32_t device, char *id, int32_t len) {
+    assert(len >= 13 && references > 0);
+    if (!device) return 518;
+    if (device == 2) { memcpy(id, "short", 6); return 0; }
+    memcpy(id,"000a:bd:0f.1",13);
+    return 0;
+}
+int aclrtDeviceGetByPCIBusId(const char *id, int32_t *device) {
+    if (!strcmp(id,"0000:3e:00.1")) *device = 0;
+    else if (!strcmp(id,"000a:bd:0f.0")) *device = 2;
+    else if (!strcmp(id,"000a:bd:0f.1")) *device = 1;
+    else return 512;
+    return 0;
+}
 int aclrtGetDevice(int32_t *id) { assert(references > 0); *id = 1; return 0; }
 const char *aclrtGetSocName(void) { return "Ascend test"; }
 int aclrtGetDeviceInfo(uint32_t device, int attr, int64_t *value) {

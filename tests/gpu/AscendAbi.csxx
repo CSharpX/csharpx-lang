@@ -4,7 +4,20 @@ using static Cuda;
 
 Cuda.Check(Cuda.cudaProbeDeviceCount(out int before));
 if (before != 2) throw new Exception("Uninitialized device probe");
+if (cudaInit(1, (cudaLimitMallocHeapSize, 8192UL)) != cudaErrorUnsupportedLimit)
+    throw new Exception("Unsupported CUDA limit");
+#if CSXX_ASCEND_A2
+if (cudaInit(1, (cudaLimitStackSize, 1024UL)) != cudaErrorUnsupportedLimit ||
+    cudaDeviceGetLimit(out ulong aiv, cudaLimitPrintfFifoSize) != cudaErrorUnsupportedLimit || aiv != 0)
+    throw new Exception("AIV has no SIMT FIFO");
 Cuda.Check(Cuda.cudaInit(1));
+#else
+if (cudaInit(1, (cudaLimitStackSize, 333UL)) != 411) throw new Exception("Configuration failure");
+Check(cudaInit(1, (cudaLimitStackSize,8589934597UL), (cudaLimitPrintfFifoSize, 16384UL)));
+Check(cudaThreadGetLimit(out ulong stack, cudaLimitStackSize));
+Check(cudaDeviceGetLimit(out ulong fifo, cudaLimitPrintfFifoSize));
+if (stack != 8589934597UL || fifo != 16384UL) throw new Exception("SIMT limit mapping");
+#endif
 Cuda.Check(Cuda.cudaProbeDeviceCount(out int during));
 if (during != 2) throw new Exception("Nested device probe");
 Cuda.Check(Cuda.cudaInit(1));
@@ -76,7 +89,31 @@ if (registered != cudaErrorNotSupported)
         cudaFreeHost(plain) != cudaErrorInvalidValue) throw new Exception("External registration");
     Check(cudaHostUnregister(plain));
 }
+Check(cudaDeviceGetPCIBusId(out string pci, 1));
+Check(cudaDeviceGetByPCIBusId(out int pciDevice, pci));
+Check(cudaDeviceGetByPCIBusId(out int shortDevice, "3E:0.1"));
+Check(cudaDeviceGetByPCIBusId(out int noFunction, "a:bd:F"));
+Check(cudaDeviceGetAttribute(out int domainId, cudaDevAttrPciDomainId, 1));
+Check(cudaDeviceGetAttribute(out int busId, cudaDevAttrPciBusId, 1));
+Check(cudaDeviceGetAttribute(out int slotId, cudaDevAttrPciDeviceId, 1));
+unsafe {
+    byte* id = stackalloc byte[13];
+    Check(cudaDeviceGetPCIBusId((nint)id,13,1));
+    Check(cudaDeviceGetByPCIBusId(out int fromRaw,(nint)id));
+    if (fromRaw != 1 || cudaDeviceGetPCIBusId((nint)id,12,1) != cudaErrorInvalidValue)
+        throw new Exception("PCI ID buffer");
+}
+if (pciDevice != 1 || shortDevice != 0 || noFunction != 2 || domainId != 10 || busId != 189 || slotId != 15 ||
+    cudaDeviceGetAttribute(out int noBus, cudaDevAttrPciBusId, 0) != 518 || noBus != 0 ||
+    cudaDeviceGetAttribute(out int malformed, cudaDevAttrPciBusId, 2) != cudaErrorInvalidValue || malformed != 0 ||
+    cudaDeviceGetByPCIBusId(out int lost, "0:000:") != cudaErrorInvalidValue ||
+    cudaDeviceGetByPCIBusId(out lost, "0:101:3.0") != cudaErrorInvalidValue ||
+    cudaDeviceGetByPCIBusId(out lost, "ff:00.0") != 512 ||
+    cudaDeviceGetCacheConfig(out int cache) != cudaErrorNotSupported || cache != 0)
+    throw new Exception("PCI ID mapping");
 Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 1));
+if (prop.pciDomainID != 10 || prop.pciBusID != 189 || prop.pciDeviceID != 15)
+    throw new Exception("PCI property fields");
 if (prop.Name != "Ascend test" || prop.totalGlobalMem != 34359738369UL ||
     prop.multiProcessorCount != 21 || prop.l2CacheSize != 123456 ||
     cudaDeviceGetAttribute(out int numa, cudaDevAttrHostNumaId, 1) != cudaErrorNotSupported || numa != 0 ||

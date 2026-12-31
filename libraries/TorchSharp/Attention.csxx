@@ -41,6 +41,12 @@ public static partial class torch
                 throw new ArgumentException("Query heads must be a multiple of KV heads.");
             if (key.size(-3) != query.size(-3)) kv = key.size(-3);
         }
+        if (p == 0 && mask == null &&
+            (!GradMode.Enabled || (!query.requires_grad && !key.requires_grad && !value.requires_grad)))
+        {
+            Tensor fast = Tensor.TryOnlineAttention(query, key, value, causal, grouped);
+            if (fast != null) return fast;
+        }
         // Keep logits, softmax, dropout and the value reduction in Float32.
         // The final conversion remains in the gradient graph.
         query = query.@float();

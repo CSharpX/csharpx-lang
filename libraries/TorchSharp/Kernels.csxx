@@ -28,6 +28,12 @@ static unsafe class Kernels
         if (i < count) output[i] = (float)input[i];
     }
 
+    public static void Attention(float* query, float* key, float* value, float* output,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale)
+    {
+        TileAttention(query, key, value, output, heads, groups, rows, keys, depth, width, causal, scale);
+    }
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

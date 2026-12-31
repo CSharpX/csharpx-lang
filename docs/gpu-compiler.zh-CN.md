@@ -25,7 +25,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`、`nested_instance`、`nested_enum`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 已补公开非泛型嵌套类和嵌套枚举，支持 8 种整数底层类型 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
-| P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换、GPU ABI、张量存储和作用域内设备转换。专用矩阵指令待补 |
+| P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换、GPU ABI、张量存储和作用域内设备转换。SM80 以上提供 MMA，昇腾矩阵后端仍需真机验收 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
@@ -582,3 +582,94 @@ csxx gpu run examples/GpuMatmul --backend cpu --release
 - 验收用 `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu volume_`。
   未指定头文件时使用独立 C 结构。运行 `csxx gpu run examples/GpuVolume --backend cpu --release`
   核对不同 pitch、部分拷贝、层偏移和每一行 padding，再在两个厂商的设备上复测。
+
+## P0 从 GQA 的实际访问式出发做布局分析
+
+对应实现位于 `src/gpu/tile/attention.rs`、`attention/vector.rs`、`attention/mlir.rs` 和
+`libraries/TorchSharp/OnlineAttention.csxx`。参考 [tile-rs 公开设计的多后端 decode 案例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+选取 12 个查询头、2 个 KV 头、每头 128 个通道作为验收形状。这里的 CSharpX 实现独立生成，
+没有复用该项目的编译器或性能数据。
+
+```sh
+csxx gpu plan examples/TorchDecode --backend ascend-a2
+csxx gpu emit examples/TorchDecode --backend nvidia
+csxx gpu mlir examples/TorchDecode --backend ascend
+csxx gpu run examples/TorchDecode --backend cpu --release
+cargo test --test gpu -- online_attention grouped_decode
+python3 tools/verify_gpu_rows.py target/debug/csxx
+python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin
+```
+
+### 已实现的形状、访存和归约契约
+
+1. `TileAttention` 的 4 个指针均为 FP32。后续参数依次为 `heads=B*Hq`、
+   `groups=Hq/Hkv`、`L`、`S`、`D`、`Dv`、`causal` 和 `scale`。
+   `groups>0` 且整除 `heads`。支持 1 到 256 的 D 和 Dv，二者允许不相等。
+   先用 64 位算 `nq=heads*L`、`nk=heads/groups*S`，与 `int.MaxValue/max(D,Dv)`
+   比较。验证通过后再求以字节为单位的半开区间。输出不能和输入重叠。
+   `nq=0` 走空操作，`S=0` 允许 K、V 为空且输出清零。MLIR 另检查 4 个 memref 容量。
+2. 第 `r` 行读取 Q 的起点为 `r*D`。设 `h=r/L`，`base=(h/groups)*S`。
+   第 j 个 K 和 V 起点分别是 `(base+j)*D`、`(base+j)*Dv`。
+   因果掩码用 `j<min(S,r%L+1)` 截断。增量解码的单行查询若要看到整个已有缓存，
+   直接传入有效的 K、V 且关闭此掩码。不能把左上角因果掩码误当右下角。
+3. 初始最大值为可表示的最小有限 FP32，分母和未归一化的输出向量为 0。
+   令 `s=dot(q,k)*scale`，`h=max(m,s)`，`a=exp(m-h)`，`b=exp(s-h)`。
+   更新 `o=o*a+v*b`、`l=l*a+b`、`m=h`。末尾只除一次 `o/l`，`l=0` 时为零。
+   合并两段时将两段部分和分别乘以相对于新最大值的指数因子。这允许后续引入 split-KV。
+4. NVIDIA 与昇腾 950 在同一个 CTA 中放四个独立的 32 线程 warp。每个线程保存
+   `lane+32*t` 对应的最多 8 个 Q 分量和 8 个 O 分量。点积用 16、8、4、2、1 的 XOR
+   顺序归约。维度尾部只屏蔽读写，warp 内的 shuffle 要全部执行。不同 warp 的循环
+   次数可能不同，因此循环内禁止块级同步。A2/A3 每个 AIV 按行跨步。UB 按 32 字节对齐，
+   分配五段各 256 个 FP32，依次放 Q、K/V、乘积、归约临时区和 O，另有两段各 8 个
+   FP32 保存标量和指数。合计 5184 字节。现有全流水线屏障保守，替换前须先证实读写依赖。
+5. `TryOnlineAttention` 仅在无需梯度、无额外掩码且 `p=0` 时选择融合实现。
+   FP16/BF16 转 FP32 后执行，输出再按原精度存储。训练路径用 `GroupQueries` 把
+   `[B,Hq,L,D]` 变为 `[B,Hkv,groups,L,D]`，K、V 在分组轴插入长度 1 的维度。
+   `BatchedMatmul` 的广播偏移复用同一个矩阵，`SumTo` 汇总共享头上的梯度。
+   训练路径仍会存储注意力分数。`tools/verify_torchsharp.py` 用 PyTorch 的 math 后端
+   核对因果、GQA、全屏蔽行的输出以及 Q/K/V/掩码梯度。
+6. 内存验收用 `DisposeScope` 的上传、下载、设备分配和同步计数。FP32 测例应上传
+   `(12+2*2*257)*128*4=532480` 字节，下载 `12*128*4=6144` 字节，只有四次设备分配。
+   SIMT 和 AIV 的模型用输入元素读取数断言验证 `heads*L*D + heads*sum(valid_j)*(D+Dv)`。
+   这些计数不包含驱动内部行为。实际吞吐、溢出寄存器、流水线和设备的数值误差仍需实测。
+
+### 建议给编译器补的通用布局描述符
+
+当前普通 `T*` 形参不带分配长度。`Tensor.BorrowDevice` 只接受稠密视图，转置、带间隙的
+KV 缓存以及滑动窗口会走打包。建议保留原有裸指针 ABI，同时在 tile IR 增加以下信息。
+下列 Rust 结构是建议接口。调用约定仍可逐参数传递，先避免 C++ 和 C# 的结构体对齐差异。
+
+```rust
+struct ViewOperand {
+    allocation: ValueId,      // 分配的基地址，而非切片后的首元素
+    allocation_bytes: ValueId,
+    offset_elements: ValueId,
+    sizes: Vec<ValueId>,
+    strides: Vec<ValueId>,     // 每轴跨过多少元素
+    element: ElementType,
+    access: Access,            // Read, Write, ReadWrite
+    space: AddressSpace,       // Global, Shared, Local, UnifiedBuffer
+    guaranteed_alignment: u32,
+}
+```
+
+- 在 `src/gpu/tile.rs` 完成内建识别以后、目标分派之前构造 ViewOperand。对每个轴
+  拒绝负长度。有空轴立即标记无访存。否则用 `checked_mul(size-1,stride)` 求跨度，
+  负跨度加到最低地址、正跨度加到最高地址。所有加法都做溢出检查。要求最低元素非负，
+  `(highest+1)*element_bytes <= allocation_bytes`。不能用 `numel` 代替视图覆盖区间。
+- 原始地址按 `allocation+(offset+Σ index_i*stride_i)*element_bytes` 计算。
+  广播只读轴允许零步长。写入轴长度大于 1 且步长为零应拒绝。对其他写视图先按绝对
+  步长从小到大排序，逐轴证明步长大于已覆盖的地址跨度。证明失败时打包或明确报错。
+  同一分配内的两段视图只有在证明不交叠时才可加 LLVM `noalias`。
+- 识别 `stride[-1]=1` 的连续行、`stride[-2]=1` 的转置矩阵以及 batch/head 的零步长。
+  先让 SIMT 从投影后的地址加载，再为 UB 实现按行 `DataCopyPad`。若设备描述符的
+  跨度字段过小就拆行。加载向量宽度由基地址对齐、offset 字节和非末轴字节步长的
+  公因子决定。尾部使用掩码或标量处理，不能读取下一行。
+- `src/gpu/tile/mlir.rs` 建议改用 `memref.reinterpret_cast` 表达动态 offset/strides，
+  保留基础 memref 的容量断言。在 `Resident.csxx` 单独提供可借用非稠密视图的方法，
+  返回同一 `StorageVersion` 的 owner、分配基址、原始元素数量与布局。保留原有
+  `BorrowDevice` 的稠密约束以免其他旧调用点读错数据。缓存键包含布局类别、数据类型、
+  编译选项和目标能力。动态数值如实际 token 数通常不需要进入代码缓存键。
+- 验收至少要包含 `transpose(1,2)`、`narrow(-2,5,257)`、步长为 2 的切片、
+  `expand` 的零步长、多批次容量大于有效长度的 KV、靠近边界的 offset、不同视图互相别名、
+  非法写广播和空轴。先与显式 `contiguous()` 做数值对照，再要求跨设备往返次数不增加。

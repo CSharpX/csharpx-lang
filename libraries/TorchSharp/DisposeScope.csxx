@@ -24,6 +24,8 @@ internal struct ScopeFrame
     public ulong LeftBytes;
     public nint Right;
     public ulong RightBytes;
+    public nint Third;
+    public ulong ThirdBytes;
     public long Uploads;
     public long Downloads;
     public long UploadBytes;
@@ -143,25 +145,27 @@ public sealed unsafe class DisposeScope : IDisposable
         return frame->Staging;
     }
 
-    private static nint Scratch(ScopeFrame* frame, bool left, ulong bytes)
+    private static nint Scratch(ScopeFrame* frame, int slot, ulong bytes)
     {
-        nint ptr = left ? frame->Left : frame->Right;
-        ulong capacity = left ? frame->LeftBytes : frame->RightBytes;
+        nint ptr = slot == 0 ? frame->Left : (slot == 1 ? frame->Right : frame->Third);
+        ulong capacity = slot == 0 ? frame->LeftBytes : (slot == 1 ? frame->RightBytes : frame->ThirdBytes);
         // An earlier launch may still read this input. No fence is needed
         // when borrowing a prior output on the same stream.
         if (ptr != IntPtr.Zero) Synchronize();
         if (capacity >= bytes) return ptr;
         if (ptr != IntPtr.Zero) Cuda.Check(Cuda.cudaFree(ptr));
-        if (left) { frame->Left = IntPtr.Zero; frame->LeftBytes = 0UL; }
-        else { frame->Right = IntPtr.Zero; frame->RightBytes = 0UL; }
+        if (slot == 0) { frame->Left = IntPtr.Zero; frame->LeftBytes = 0UL; }
+        else if (slot == 1) { frame->Right = IntPtr.Zero; frame->RightBytes = 0UL; }
+        else { frame->Third = IntPtr.Zero; frame->ThirdBytes = 0UL; }
         Cuda.Check(Cuda.cudaMalloc(out ptr, bytes));
         frame->Allocations++;
-        if (left) { frame->Left = ptr; frame->LeftBytes = bytes; }
-        else { frame->Right = ptr; frame->RightBytes = bytes; }
+        if (slot == 0) { frame->Left = ptr; frame->LeftBytes = bytes; }
+        else if (slot == 1) { frame->Right = ptr; frame->RightBytes = bytes; }
+        else { frame->Third = ptr; frame->ThirdBytes = bytes; }
         return ptr;
     }
 
-    internal static nint Input(Tensor tensor, bool left)
+    internal static nint Input(Tensor tensor, int slot)
     {
         ScopeFrame* frame = (ScopeFrame*)top;
         nint device = tensor.BorrowDevice();
@@ -172,7 +176,7 @@ public sealed unsafe class DisposeScope : IDisposable
         }
         ulong bytes = (ulong)tensor.nbytes;
         nint host = Host(frame, bytes);
-        device = Scratch(frame, left, bytes);
+        device = Scratch(frame, slot, bytes);
         tensor.PackHost(host);
         Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
         frame->Uploads++;
@@ -285,6 +289,7 @@ public sealed unsafe class DisposeScope : IDisposable
         }
         if (frame->Left != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(frame->Left));
         if (frame->Right != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(frame->Right));
+        if (frame->Third != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(frame->Third));
         if (frame->Staging != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFreeHost(frame->Staging));
         if (top == IntPtr.Zero)
         {

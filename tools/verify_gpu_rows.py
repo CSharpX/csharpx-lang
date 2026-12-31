@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ROOT, verify_matrices, verify_matrix, verify_rows
+from verify_gpu_mlir import ROOT, verify_attention, verify_matrices, verify_matrix, verify_rows
 
 SIMT = """
 #include <cassert>
@@ -57,12 +57,50 @@ def emulate_mma(body, name):
     return "#define __CUDA_ARCH__ 800\n" + body.replace("gpu_" + name, "gpu_Mma" + name) + "\n#undef __CUDA_ARCH__"
 
 
+def attention_model(text, vector):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_Attention(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    if not vector:
+        for param in ("q", "k", "v"):
+            body = body.replace(f"float* {param},", f"CheckedRow {param},", 1)
+    wrapper = """
+extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int groups,
+                          int rows, int keys, int depth, int width, int causal, float scale) {
+    int64_t reads = int64_t(heads) * rows * depth;
+    for (int i = 0; i < rows; ++i)
+        reads += int64_t(heads) * (causal && i < keys ? i+1 : keys) * (depth + width);
+"""
+    if vector:
+        wrapper += """
+    AscendC::read_bytes = 0;
+    AscendC::blocks = 3;
+    for (AscendC::block = 0; AscendC::block < AscendC::blocks; ++AscendC::block)
+        gpu_Attention(q,k,v,y,heads,groups,rows,keys,depth,width,causal,scale);
+    assert(AscendC::read_bytes == uint64_t(reads) * 4);
+"""
+    else:
+        wrapper += """
+    std::atomic<int64_t> count{0};
+    CheckedRow Q{q, int64_t(heads)*rows*depth, &count};
+    CheckedRow K{k, int64_t(heads/groups)*keys*depth, &count};
+    CheckedRow V{v, int64_t(heads/groups)*keys*width, &count};
+    int status = gpu_launch(dim3(1), dim3(128), true, [=] {
+        gpu_Attention(Q,K,V,y,heads,groups,rows,keys,depth,width,causal,scale);
+    });
+    assert(!status && count.load() == reads);
+"""
+    return body + wrapper + "}\n"
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT]
+    parts.append(attention_model(text, vector))
     for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
@@ -140,6 +178,7 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            verify_attention(library.Attention, mlir=False)
             verify_rows(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)

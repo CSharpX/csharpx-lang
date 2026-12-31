@@ -268,6 +268,34 @@ into the original heads. The training path stores the score matrix. FP16 and
 BF16 inputs use FP32 intermediates and round the final result to the input
 dtype. Additive masks can be FP32 or match the query dtype.
 
+### Online inference and GQA decode
+
+Run [TorchDecode](../examples/TorchDecode/Program.csxx) on the CPU executor
+with `csxx gpu run examples/TorchDecode --backend cpu --release`. Replace
+`cpu` with the target backend on a machine with its toolkit and device.
+This [tile-rs decode](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+workload uses 12 query heads, two KV heads and 128 channels. The fixture
+supplies a complete 257-token cache and checks every output element.
+For a single query at the end of an existing cache, pass all visible keys
+without `is_causal`. The causal option implements the upper-left triangle.
+
+With `p=0`, no mask and no need to record gradients, the [dispatcher](../libraries/TorchSharp/OnlineAttention.csxx)
+uses `TileAttention` for equal leading batch shapes, matching K/V head
+counts, and key/value widths from 1 to 256. Inputs with reduced precision
+are converted to FP32. Other shapes retain the composed implementation.
+Use `gpu plan examples/TorchDecode --backend ascend-a2` to inspect the
+device algorithm. The tile signature takes contiguous FP32 Q, K, V and
+output pointers, followed by total query heads including batch, query
+heads per KV head, L, S, E, Ev, a 0/1 causal flag and FP32 scale.
+Q is [heads,L,E], K and V are [heads/groups,S,E or Ev] and output is
+[heads,L,Ev]. Each tensor must fit signed 32-bit element indexing. The
+output must be disjoint from inputs. Empty KV returns zeros. A row keeps
+its running maximum, denominator and value accumulator. No L×S buffer is
+allocated. Warp shuffles reduce the dot product on NVIDIA and Ascend 950.
+The [A2/A3 implementation](../src/gpu/tile/attention/vector.rs) reserves
+5,184 bytes in UB and reuses its K staging region for V. The code models
+the attention operation. KV cache management belongs to the caller.
+
 ## Write a kernel
 
 A module is one `Kernels.csxx` file. Place it beside `Program.csxx` in a

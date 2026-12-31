@@ -1,0 +1,145 @@
+//! Sequential streaming reference. A single private accumulator is reused
+//! across rows, independent of both sequence lengths.
+use super::{AttentionPlan, MAX, Result, Write};
+
+impl AttentionPlan {
+    pub(in crate::gpu::tile) fn mlir(&self, out: &mut String) -> Result<()> {
+        out.push_str(
+            r#"    %lo = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %max = arith.constant 2147483647 : index
+    %zero = arith.constant 0.0 : f32
+    %floor = arith.constant 0xFF7FFFFF : f32
+    %z = arith.constant 0 : i32
+"#,
+        );
+        for (i, name) in self.shape_args[..7].iter().enumerate() {
+            let cmp = match *name {
+                "groups" | "depth" | "width" => "sgt",
+                _ => "sge",
+            };
+            let arg = i + 4;
+            writeln!(
+                out,
+                "    %{name}_ok = arith.cmpi {cmp}, %arg{arg}, %z : i32"
+            )?;
+            writeln!(out, "    cf.assert %{name}_ok, \"invalid {name}\"")?;
+            writeln!(
+                out,
+                "    %{name} = arith.index_castui %arg{arg} : i32 to index"
+            )?;
+        }
+        writeln!(
+            out,
+            r#"    %capacity = arith.constant {MAX} : index
+    %d_ok = arith.cmpi ule, %depth, %capacity : index
+    cf.assert %d_ok, "attention key depth too large"
+    %v_ok = arith.cmpi ule, %width, %capacity : index
+    cf.assert %v_ok, "attention value width too large"
+    %mode_ok = arith.cmpi ule, %causal, %one : index
+    cf.assert %mode_ok, "invalid causal flag"
+    %is_causal = arith.cmpi eq, %causal, %one : index
+    %rem = arith.remui %heads, %groups : index
+    %divides = arith.cmpi eq, %rem, %lo : index
+    cf.assert %divides, "incomplete attention group"
+    %nq = arith.muli %heads, %rows : index
+    %work = arith.cmpi ne, %nq, %lo : index
+    scf.if %work {{
+      %kv = arith.divui %heads, %groups : index
+      %nk = arith.muli %kv, %keys : index
+      %d = arith.maxui %depth, %width : index
+      %limit = arith.divui %max, %d : index
+      %q_ok = arith.cmpi ule, %nq, %limit : index
+      cf.assert %q_ok, "attention query extent overflow"
+      %k_ok = arith.cmpi ule, %nk, %limit : index
+      cf.assert %k_ok, "attention key extent overflow""#
+        )?;
+        for (arg, (rows, cols)) in [
+            ("nq", "depth"),
+            ("nk", "depth"),
+            ("nk", "width"),
+            ("nq", "width"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            writeln!(
+                out,
+                "      %need{arg} = arith.muli %{rows}, %{cols} : index"
+            )?;
+            writeln!(
+                out,
+                "      %len{arg} = memref.dim %arg{arg}, %lo : memref<?xf32>"
+            )?;
+            writeln!(
+                out,
+                "      %fits{arg} = arith.cmpi ule, %need{arg}, %len{arg} : index"
+            )?;
+            writeln!(
+                out,
+                "      cf.assert %fits{arg}, \"attention buffer {arg} too small\""
+            )?;
+        }
+        writeln!(
+            out,
+            r#"      %acc = memref.alloca() : memref<{MAX}xf32>
+      scf.for %row = %lo to %nq step %one {{
+        %h = arith.divui %row, %rows : index
+        %kh = arith.divui %h, %groups : index
+        %base = arith.muli %kh, %keys : index
+        %pos = arith.remui %row, %rows : index
+        %end = arith.addi %pos, %one : index
+        %upper = arith.minui %end, %keys : index
+        %count = arith.select %is_causal, %upper, %keys : index
+        %q = arith.muli %row, %depth : index
+        %y = arith.muli %row, %width : index
+        scf.for %c = %lo to %width step %one {{
+          memref.store %zero, %acc[%c] : memref<{MAX}xf32>
+        }}
+        %last:2 = scf.for %j = %lo to %count step %one iter_args(%peak = %floor, %sum = %zero) -> (f32, f32) {{
+          %idx = arith.addi %base, %j : index
+          %k = arith.muli %idx, %depth : index
+          %v = arith.muli %idx, %width : index
+          %dot = scf.for %d0 = %lo to %depth step %one iter_args(%partial = %zero) -> (f32) {{
+            %qi = arith.addi %q, %d0 : index
+            %ki = arith.addi %k, %d0 : index
+            %a = memref.load %arg0[%qi] : memref<?xf32>
+            %b = memref.load %arg1[%ki] : memref<?xf32>
+            %prod = arith.mulf %a, %b : f32
+            %next = arith.addf %partial, %prod : f32
+            scf.yield %next : f32
+          }}
+          %score = arith.mulf %dot, %arg11 : f32
+          %bigger = arith.cmpf ogt, %score, %peak : f32
+          %hi = arith.select %bigger, %score, %peak : f32
+          %before = arith.subf %peak, %hi : f32
+          %delta = arith.subf %score, %hi : f32
+          %alpha = math.exp %before : f32
+          %w = math.exp %delta : f32
+          %prior = arith.mulf %sum, %alpha : f32
+          %total = arith.addf %prior, %w : f32
+          scf.for %c = %lo to %width step %one {{
+            %vi = arith.addi %v, %c : index
+            %val = memref.load %arg2[%vi] : memref<?xf32>
+            %old = memref.load %acc[%c] : memref<{MAX}xf32>
+            %scaled = arith.mulf %old, %alpha : f32
+            %inc = arith.mulf %val, %w : f32
+            %new = arith.addf %scaled, %inc : f32
+            memref.store %new, %acc[%c] : memref<{MAX}xf32>
+          }}
+          scf.yield %hi, %total : f32, f32
+        }}
+        %empty = arith.cmpf oeq, %last#1, %zero : f32
+        scf.for %c = %lo to %width step %one {{
+          %yi = arith.addi %y, %c : index
+          %numerator = memref.load %acc[%c] : memref<{MAX}xf32>
+          %normal = arith.divf %numerator, %last#1 : f32
+          %output = arith.select %empty, %zero, %normal : f32
+          memref.store %output, %arg3[%yi] : memref<?xf32>
+        }}
+      }}
+    }}"#
+        )?;
+        Ok(())
+    }
+}

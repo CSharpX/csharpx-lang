@@ -114,6 +114,60 @@ def verify_rows(library, mlir=True):
     print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
+def verify_attention(kernel, mlir=True):
+    f32, index = ctypes.c_float, ctypes.c_int64
+    pointer = ctypes.POINTER(f32)
+    kernel.restype = None
+    memref = [pointer, pointer, index, index, index]
+    kernel.argtypes = (memref * 4 if mlir else [pointer] * 4) + [ctypes.c_int32] * 7 + [f32]
+    shapes = [
+        # H, group, L, S, key width, value width, causal
+        (1, 1, 1, 0, 1, 1, 0), (1, 1, 3, 1, 33, 31, 1),
+        (6, 3, 2, 5, 7, 9, 0), (6, 3, 3, 5, 7, 9, 1),
+        (4, 2, 7, 3, 32, 64, 1), (2, 1, 2, 9, 255, 256, 0),
+        (12, 6, 1, 7, 128, 128, 0), (1, 1, 1, 33, 256, 1, 0),
+    ]
+    if mlir:
+        shapes.append((2, 2, 1, 1031, 33, 65, 0))
+    for shape in shapes:
+        heads, groups, rows, keys, depth, width, causal = shape
+        def data(size, step, modulus, denom):
+            return (f32 * size)(*((i * step % modulus - modulus // 2) / denom for i in range(size)))
+        q = data(heads * rows * depth, 13, 31, 8)
+        k = data(heads // groups * keys * depth, 3, 37, 8)
+        v = data(heads // groups * keys * width, 11, 41, 16)
+        # A common shift that would overflow a naive implementation.
+        if keys == 33:
+            for i in range(len(q)):
+                q[i] = 1
+            for i in range(len(k)):
+                k[i] += 128
+        size = heads * rows * width
+        guard = [-1987.0] * 17
+        out = (f32 * (size + len(guard)))(*([-999.0] * size + guard))
+        args = [q, k, v, out]
+        if mlir:
+            args = [x for buf in args for x in (buf, buf, 0, size if buf is out else len(buf), 1)]
+        scale = f32(1 / math.sqrt(depth)).value
+        kernel(*args, *shape, scale)
+        for row in range(heads * rows):
+            base = row // rows // groups * keys
+            count = min(keys, row % rows + 1) if causal else keys
+            logits = [scale * sum(q[row * depth + d] * k[(base + j) * depth + d] for d in range(depth))
+                      for j in range(count)]
+            peak = max(logits, default=0)
+            weights = [math.exp(x - peak) for x in logits]
+            denom = sum(weights) or 1
+            for c in range(width):
+                expected = sum(w * v[(base + j) * width + c] for j, w in enumerate(weights)) / denom
+                actual = out[row * width + c]
+                if not math.isclose(actual, expected, rel_tol=2e-5, abs_tol=6e-6):
+                    raise SystemExit(f"Attention {shape} [{row},{c}] expected {expected}, got {actual}")
+        if out[size:] != guard:
+            raise SystemExit(f"Attention {shape} overwrote a guard")
+    print(f"Online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
+
+
 def matrix_bits(value, dtype):
     if dtype == "f32":
         return value
@@ -176,6 +230,7 @@ def main():
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_rows(library)
         verify_matrices(library)
+        verify_attention(library.Attention)
 
 
 if __name__ == "__main__":

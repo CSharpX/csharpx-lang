@@ -215,6 +215,10 @@ def verify(root):
     run("run", "examples/TorchAttention", "--release",
         expected="Causal attention, 2 heads, forward and backward\n")
     run("run", "examples/TorchResident", "--release", expected="Transfers: 0 bytes up, 0 bytes down\n")
+    run("run", "examples/TorchDecode", "--release",
+        expected="GQA decode 12/2 heads, 257 tokens, 0 bytes up, 0 bytes down\n")
+    run("gpu", "run", "examples/TorchDecode", "--backend", "cpu", "--release",
+        expected="GQA decode 12/2 heads, 257 tokens, 532480 bytes up, 6144 bytes down\n")
     precision = "Float16 forward and backward passed\nBFloat16 forward and backward passed\n"
     run("run", "examples/TorchPrecision", "--release", expected=precision)
     run("gpu", "run", "examples/TorchPrecision", "--backend", "cpu", "--release", expected=precision)
@@ -227,6 +231,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchMatmul", "--backend", backend)
         run("gpu", "check", "examples/TorchTrain", "--backend", backend)
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
+        run("gpu", "check", "examples/TorchDecode", "--backend", backend)
         run("gpu", "check", "examples/TorchResident", "--backend", backend)
         run("gpu", "check", "examples/TorchDevice", "--backend", backend)
         run("gpu", "check", "examples/TorchPrecision", "--backend", backend)

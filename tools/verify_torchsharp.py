@@ -398,6 +398,30 @@ def grouped_attention(s):
                    "throw new Exception(\"Degenerate mask\");")
 
 
+def online_attention(s):
+    # No gradient graph means the common unmasked cases must also work
+    # without allocating the entire [B,H,L,S] matrix of scores.
+    for i, kind in enumerate((torch.float32, torch.float16, torch.bfloat16)):
+        tag = f"decode{i}"
+        q = s.tensor(tag+"Q", torch.randn(2, 6, 3, 16) * 0.5, dtype=kind)
+        k = s.tensor(tag+"K", torch.randn(2, 2, 11, 16) * 0.5, dtype=kind)
+        v = s.tensor(tag+"V", torch.randn(2, 2, 11, 7) * 0.5, dtype=kind)
+        for causal in (False, True):
+            flag = str(causal).lower()
+            with torch.no_grad(), torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+                y = F.scaled_dot_product_attention(q, k, v, is_causal=causal, enable_gqa=True)
+            s.line(f"using (no_grad()) {{ var {tag}Y = nn.functional.scaled_dot_product_attention("
+                   f"{tag}Q, {tag}K, {tag}V, is_causal:{flag}, enable_gqa:true);")
+            s.line(f"if ({tag}Y.requires_grad) throw new Exception(\"No-grad inference\");")
+            s.check(tag + " causal " + flag, tag + "Y", y)
+            s.line("}")
+    x = s.tensor("sameQkv", torch.randn(2, 3, 13), grad=False)
+    s.check("shared qkv", "nn.functional.scaled_dot_product_attention(sameQkv, sameQkv, sameQkv)",
+            F.scaled_dot_product_attention(x, x, x))
+    s.check("no heads axis", "nn.functional.scaled_dot_product_attention(sameQkv[0], sameQkv[0], sameQkv[1])",
+            F.scaled_dot_product_attention(x[0], x[0], x[1]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -421,6 +445,7 @@ def main():
     attention(suite)
     precision(suite)
     grouped_attention(suite)
+    online_attention(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

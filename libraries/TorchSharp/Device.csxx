@@ -8,13 +8,25 @@ namespace TorchSharp;
 // the result. Scoped kernels retain results and borrow dense device inputs.
 internal static class TorchDevice
 {
+    internal static void Attention(Tensor q, Tensor k, Tensor v, Tensor y, int heads, int groups,
+                                   int rows, int keys, int depth, int width, bool causal, float scale)
+    {
+        nint query = DisposeScope.Input(q, 0);
+        nint key = q == k ? query : DisposeScope.Input(k, 1);
+        nint value = v == k ? key : (v == q ? query : DisposeScope.Input(v, 2));
+        nint output = DisposeScope.Output((ulong)y.nbytes, out long owner);
+        Cuda.Check(Kernels.Attention(query, key, value, output, heads, groups,
+                                    rows, keys, depth, width, causal ? 1 : 0, scale, DisposeScope.BeginDispatch()));
+        y.AttachDevice(output, owner);
+    }
+
     internal static Tensor Cast(Tensor input, Tensor result)
     {
         if (input.dtype != ScalarType.Float32 && result.dtype != ScalarType.Float32)
             input = input.CastData(ScalarType.Float32);
         int count = (int)result.numel();
         int blocks = 1 + (count - 1) / 256;
-        nint x = DisposeScope.Input(input, true);
+        nint x = DisposeScope.Input(input, 0);
         nint y = DisposeScope.Output((ulong)result.nbytes, out long owner);
         nint stream = DisposeScope.BeginDispatch();
         int rc;
@@ -132,8 +144,8 @@ internal static class TorchDevice
             throw new ArgumentException("Tile input storage is too small.");
         if (DisposeScope.Active)
         {
-            nint x = DisposeScope.Input(input, true);
-            nint y = other == null || input == other ? x : DisposeScope.Input(other, false);
+            nint x = DisposeScope.Input(input, 0);
+            nint y = other == null || input == other ? x : DisposeScope.Input(other, 1);
             nint z = DisposeScope.Output(resultBytes, out long owner);
             bool complete = false;
             try

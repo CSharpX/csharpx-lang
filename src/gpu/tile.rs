@@ -1,6 +1,7 @@
 //! Dense maps, row operations and matrix contractions. Build a typed plan before
 //! selecting lanes, vector buffers or MLIR. Only source-proven pure operations
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
+mod attention;
 mod codegen;
 mod matrix;
 mod mlir;
@@ -62,6 +63,7 @@ pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
     Matrix(matrix::MatrixPlan),
+    Attention(attention::AttentionPlan),
 }
 
 impl Plan {
@@ -86,6 +88,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
         Plan::Matrix(product) => product.emit(out, backend),
+        Plan::Attention(plan) => plan.emit(out, backend),
     }
 }
 
@@ -168,6 +171,12 @@ pub(super) fn collect(
                 entries.contains(name(f)?),
                 "{loc}: tile operations require a public kernel entry"
             );
+            if let Some(plan) = attention::AttentionPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid attention tile"))?
+            {
+                tiles.insert(id, Plan::Attention(plan));
+                continue;
+            }
             if let Some(matrix) = matrix::MatrixPlan::recognize(f, &program.functions)
                 .with_context(|| format!("{loc}: invalid matrix tile"))?
             {
@@ -399,6 +408,7 @@ pub(super) fn describe(
     let mut dispatch = BTreeMap::new();
     for (&id, plan) in &module.tiles {
         let engine = match plan {
+            Plan::Attention(_) => attention::lowering(backend),
             Plan::Matrix(matrix) => {
                 if backend == Backend::Nvidia && matrix.reduced() {
                     match cuda_arch {

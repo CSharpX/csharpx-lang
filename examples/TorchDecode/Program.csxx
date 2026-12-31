@@ -1,0 +1,39 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// A one-token query sees the entire supplied cache. No upper-left causal
+// mask is needed here. Six consecutive queries share each K/V head.
+const int tokens = 257;
+const int width = 128;
+var query = zeros(1, 12, 1, width);
+var keys = zeros(1, 2, tokens, width);
+var values = zeros(1, 2, tokens, width);
+var data = values.values;
+for (int i = 0; i < data.Length; i++) data[i] = i / width + (i % width) * 0.25f;
+
+var scope = NewDisposeScope();
+using (scope)
+{
+    var result = scaled_dot_product_attention(query, keys, values, enable_gqa: true);
+#if CSXX_GPU_HOST
+    if (!result.is_device_resident || scope.Downloads != 0 || scope.Uploads != 3 ||
+        scope.UploadBytes != query.nbytes + keys.nbytes + values.nbytes ||
+        scope.DeviceAllocations != 4 || scope.StreamSynchronizations != 0)
+        throw new Exception("Expected exactly Q, K, V and output allocations.");
+#endif
+    var output = result.values;
+    for (int h = 0; h < 12; h++)
+        for (int d = 0; d < width; d++)
+        {
+            float expected = (tokens - 1) / 2 + h / 6 * tokens + d * 0.25f;
+            if (!(Math.Abs(output[h * width + d] - expected) < 0.001f))
+                throw new Exception("Unexpected mean over the KV cache.");
+        }
+#if CSXX_GPU_HOST
+    if (scope.Downloads != 1 || scope.DownloadBytes != result.nbytes || scope.StreamSynchronizations != 1)
+        throw new Exception("Expected one download on host access.");
+#endif
+}
+Console.WriteLine($"GQA decode 12/2 heads, {tokens} tokens, {scope.UploadBytes} bytes up, {scope.DownloadBytes} bytes down");

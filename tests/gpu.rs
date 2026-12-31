@@ -1283,3 +1283,106 @@ fn cuda_arch_selects_mma_only_for_supported_matrix_elements() {
         );
     }
 }
+
+#[test]
+fn online_attention_is_one_portable_plan_and_bounds_the_kv_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("Kernels.csxx");
+    let source = r#"static unsafe class Kernels {
+    public static void Run(float* q, float* k, float* v, float* y,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale)
+        => TileAttention(q,k,v,y,heads,groups,rows,keys,depth,width,causal,scale);
+}"#;
+    fs::write(&file, source).unwrap();
+    let reference = success(&mut gpu("mlir", &file, "cpu"));
+    assert!(reference.contains("attention buffer 3 too small"));
+    assert!(reference.contains("memref.alloca() : memref<256xf32>"));
+    for (backend, engine, operation) in [
+        ("nvidia", "cuda-warp-attention", "__shfl_xor_sync"),
+        ("ascend", "ascend-warp-attention", "asc_shfl"),
+        ("ascend-a2", "ascend-vector-attention", "AscendC::ReduceSum"),
+        (
+            "ascend-a3",
+            "ascend-vector-attention",
+            "AscendC::DataCopyPad",
+        ),
+        ("cpu", "host-online-attention", "float acc[256]"),
+    ] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        assert_eq!(plan["dispatch"]["Run"], engine);
+        assert_eq!(plan["tiles"][0]["scratch_bytes"], 5184);
+        assert_eq!(plan["tiles"][0]["score_storage_bytes"], 0);
+        assert!(success(&mut gpu("emit", &file, backend)).contains(operation));
+        assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);
+    }
+    for bad in ["groups,heads", "heads,heads", "heads,groups+1"] {
+        fs::write(&file, source.replace("heads,groups", bad)).unwrap();
+        let err = gpu("check", &file, "nvidia").output().unwrap();
+        assert!(!err.status.success());
+        assert!(String::from_utf8_lossy(&err.stderr).contains("invalid attention tile"));
+    }
+    fs::write(file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+nint z = IntPtr.Zero;
+nint x = new IntPtr(1024);
+nint y = new IntPtr(1028);
+nint u = new IntPtr(-8);
+if (Kernels.Run(z,z,z,z,0,1,1,1,1,1,0,1.0f) != 0 ||
+    Kernels.Run(z,z,z,z,1,1,0,1,1,1,0,1.0f) != 0)
+    throw new Exception("Empty output.");
+if (Kernels.Run(x,x,x,y,2,1,1,1,1,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,u,1,1,1,1,1,2,0,1.0f) == 0 ||
+    Kernels.Run(u,x,x,y,1,1,1,1,2,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,3,2,1,1,1,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,0,1,1,1,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,1,1,1,1,2,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,1,1,257,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,1,1,1,257,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,1,-1,1,1,0,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,int.MaxValue,1,int.MaxValue,int.MaxValue,256,256,0,1.0f) == 0)
+    throw new Exception("Invalid arguments.");
+nint result = z;
+nint host = z;
+try
+{
+    Check(cudaMalloc(out result, 8UL));
+    Check(cudaMallocHost(out host, 8UL));
+    Check(cudaMemset(result,255,8UL));
+    Check(Kernels.Run(result,z,z,new IntPtr(result.ToInt64()+4),1,1,1,0,1,1,0,1.0f));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host,result,8UL,cudaMemcpyDeviceToHost));
+    float[] outData = new float[2];
+    System.Runtime.InteropServices.Marshal.Copy(host,outData,0,2);
+    if (!float.IsNaN(outData[0]) || outData[1] != 0) throw new Exception("Empty keys.");
+}
+finally
+{
+    if (host != z) cudaFreeHost(host);
+    if (result != z) cudaFree(result);
+}
+Console.WriteLine("Attention guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Attention guards\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn grouped_decode_keeps_only_qkv_and_output_on_the_device() {
+    let prog = Path::new("examples/TorchDecode");
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", prog, &backend).arg("--release")),
+        "GQA decode 12/2 heads, 257 tokens, 532480 bytes up, 6144 bytes down\n"
+    );
+}

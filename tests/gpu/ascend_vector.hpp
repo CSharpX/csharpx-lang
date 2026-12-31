@@ -73,6 +73,15 @@ template<class T> void ReduceSum(View<T> dst, View<T> src, View<T> scratch, int 
 inline void Adds(View<float> dst, View<float> src, float value, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, src.GetValue(j) + value);
 }
+template<class T> void Duplicate(View<T> dst, T value, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, value);
+}
+inline void Mul(View<float> dst, View<float> a, View<float> b, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, a.GetValue(j) * b.GetValue(j));
+}
+inline void Add(View<float> dst, View<float> a, View<float> b, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, a.GetValue(j) + b.GetValue(j));
+}
 inline void Muls(View<float> dst, View<float> src, float value, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, src.GetValue(j) * value);
 }

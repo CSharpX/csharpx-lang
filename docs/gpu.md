@@ -40,7 +40,7 @@ library load or kernel launch is an error.
 | `cpu` | Executes generated kernels. Small products use the shared tile. Outputs above 1024 elements or contraction widths above 256 use the independent-lane kernel to limit host threads. | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
 | `nvidia` | 16 × 16 SIMT tile in shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
 | `ascend` | Same 16 × 16 SIMT tile in unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
-| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../libraries/TorchSharp/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Other independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng, `libnnopbase.so` and `libopapi_nn.so` |
+| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../libraries/TorchSharp/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tile expressions use AIV vector instructions. Ordinary independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng, `libnnopbase.so` and `libopapi_nn.so` |
 
 Use the installed toolkit's environment setup so that compiler executables,
 headers and dynamic libraries are discoverable. Both Huawei paths require
@@ -168,3 +168,55 @@ Use `ascend`, `ascend-a2` or `ascend-a3` for Huawei devices. Run vector
 addition on the same backend. For NVIDIA and Ascend 950, also run the reduction.
 The [15-project review](gpu-references.md) records design choices and
 the distinction between source portability and driver compatibility.
+
+## Portable elementwise tiles
+
+The [fused affine and ReLU example](../examples/GpuTile/Kernels.csxx) has a single source
+for all four targets. Its [host](../examples/GpuTile/Program.csxx) runs 2051 elements
+and checks 13 guard elements after the logical end.
+
+```csharp
+public static void AffineRelu(float* x, float* bias, float* y, float scale, int count)
+{
+    float scaled = TileLoad(x) * scale;
+    TileStore(y, TileRelu(scaled + TileLoad(bias)), count);
+}
+```
+
+Use `Kernels.AffineRelu(a, b, c, 2.0f, count, stream)` with device pointers. The
+stream is optional. Tile entries choose their own launch dimensions. Each buffer
+must contain at least `count` contiguous float32 elements. Exact in-place use is
+allowed. Overlap at shifted offsets is unsafe. Each entry ends in one `TileStore`
+and may use float locals, scalar float parameters, constants, `+ - * /`, unary
+minus, `sqrtf`, `expf`, `logf`, `fabsf` and `TileRelu`. Keep pointer arithmetic,
+thread coordinates, side effects and divergent control flow in ordinary kernels.
+
+```sh
+csxx gpu plan examples/GpuTile --backend ascend-a2
+csxx gpu mlir examples/GpuTile --backend nvidia
+csxx gpu emit examples/GpuTile --backend ascend-a2
+csxx gpu run examples/GpuTile --backend cpu --release
+```
+
+The compiler builds a graph from typed device HIR and deduplicates identical
+pure operations. `plan` shows node IDs by array index, zero-based argument
+numbers, the inclusive last use and the assigned vector buffer slot.
+`scratch_bytes` describes the Ascend vector schedule. The same graph drives
+three code generators.
+
+- CPU uses a contiguous scalar loop.
+- NVIDIA and Ascend 950 use grid-stride SIMT launches.
+- A2/A3 use up to eight vector cores, a [TBuf](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/operator_practice/simd_operator_impl/vector_programming/tbuf_usage.md)
+  in unified buffer, vector arithmetic, conservative pipeline barriers and
+  [DataCopyPad](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/programming_guide/programming_model/ai_core_simd_programming/cpp_tensor_programming/memory_vector_computation.md)
+  for the exact tail byte count. A scratch slot becomes reusable after its
+  final use. The planner shrinks the tile from 1024 to at least 64 elements
+  to fit a 64 KiB scratch budget, rejecting programs that still exceed it.
+
+`gpu mlir` exports only tile entries as standard MLIR with ranked memrefs and
+explicit extent checks. Vendor builds use the graph directly. MLIR is optional.
+To compile and execute the exported example independently, run
+`python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin`
+from the checkout with MLIR and Clang 22 installed.
+The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
+front-end changes and proposed longer-term work.

@@ -1,6 +1,7 @@
 //! An opt-in CSharpX device compilation pipeline, independent of the host RID.
 mod check;
 mod emit;
+mod tile;
 
 use crate::{Project, Snapshot, cache, sema, tools};
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,10 @@ enum Action {
     Check,
     /// Print the generated device source and C launch wrappers.
     Emit,
+    /// Inspect typed tile operations, live ranges and planned scratch buffers.
+    Plan,
+    /// Print portable standard-dialect MLIR for the module's tile entries.
+    Mlir,
     /// Compile the device library and CSharpX host, then print the executable path.
     Build,
     /// Build and run on the selected backend.
@@ -146,7 +151,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         );
         input.parent().context("missing project directory")?
     };
-    let project = if single || (action == Action::Emit && root.join("Kernels.csxx").is_file()) {
+    let project = if single
+        || (matches!(action, Action::Emit | Action::Plan | Action::Mlir)
+            && root.join("Kernels.csxx").is_file())
+    {
         None
     } else {
         let host = if input.is_dir()
@@ -183,6 +191,18 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     let source =
         fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
     let module = check::check(&kernels, &source, backend != Backend::AscendA2)?;
+    if matches!(action, Action::Plan | Action::Mlir) {
+        ensure!(
+            !module.tiles.is_empty(),
+            "no TileStore entries in the module"
+        );
+        if action == Action::Plan {
+            println!("{}", tile::describe(&module, backend)?);
+        } else {
+            print!("{}", tile::mlir(&module)?);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let device = emit::device(&module, backend)?;
     if action == Action::Emit {
         print!("{device}");

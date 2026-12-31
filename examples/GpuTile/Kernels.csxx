@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void AffineRelu(float* x, float* bias, float* y, float scale, int count)
+    {
+        float scaled = TileLoad(x) * scale;
+        TileStore(y, TileRelu(scaled + TileLoad(bias)), count);
+    }
+}

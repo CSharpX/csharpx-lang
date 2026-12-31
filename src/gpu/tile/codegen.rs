@@ -1,0 +1,208 @@
+//! The same checked plan is read by the CUDA/950 SIMT, Atlas AIV and
+//! reference loop emitters. Counts are element counts except at DMA calls.
+use super::{Op, Plan};
+use crate::{
+    gpu::{
+        Backend,
+        emit::{arguments, params},
+    },
+    hir::Function,
+};
+use anyhow::Result;
+use std::fmt::Write;
+
+pub(in crate::gpu) fn emit(
+    out: &mut String,
+    plan: &Plan,
+    f: &Function,
+    backend: Backend,
+) -> Result<()> {
+    let name = &plan.name;
+    let count = plan.extent_arg;
+    let params = params(f, Backend::Cpu)?;
+    let signature = params.join(", ");
+    let args = arguments(f).join(", ");
+    if backend == Backend::AscendA2 {
+        let gm = params
+            .iter()
+            .map(|p| {
+                if p.contains('*') {
+                    format!("__gm__ {p}")
+                } else {
+                    p.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "\n__global__ __vector__ void gpu_{name}({gm}) {{")?;
+        vector(out, plan)?;
+        writeln!(out, "}}")?;
+    } else if backend != Backend::Cpu {
+        writeln!(out, "\n__global__ void gpu_{name}({signature}) {{")?;
+        writeln!(
+            out,
+            "    for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < v{count}; i += int64_t(gridDim.x) * blockDim.x) {{"
+        )?;
+        scalar(out, plan)?;
+        writeln!(out, "    }}\n}}")?;
+    }
+    writeln!(
+        out,
+        "extern \"C\" int gpu_launch_{name}({signature}, void* stream) {{"
+    )?;
+    writeln!(
+        out,
+        "    if (v{count} < 0) return 1;\n    if (v{count} == 0) return 0;"
+    )?;
+    writeln!(out, "    if (!v{}) return 1;", plan.output_arg)?;
+    for node in &plan.nodes {
+        if let Op::Load(arg) = node.op
+            && arg != plan.output_arg
+        {
+            writeln!(out, "    if (!v{arg}) return 1;")?;
+        }
+    }
+    match backend {
+        Backend::Cpu => {
+            writeln!(
+                out,
+                "    (void)stream;\n    for (int64_t i = 0; i < v{count}; ++i) {{"
+            )?;
+            scalar(out, plan)?;
+            writeln!(out, "    }}\n    return 0;")?;
+        }
+        Backend::AscendA2 => {
+            writeln!(
+                out,
+                "    int blocks = (v{count} - 1) / {} + 1;",
+                plan.elements_per_tile
+            )?;
+            writeln!(
+                out,
+                "    gpu_{name}<<<blocks > 8 ? 8 : blocks, 0, stream>>>({args});"
+            )?;
+            writeln!(out, "    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);")?;
+        }
+        Backend::Nvidia | Backend::Ascend => {
+            let (stream, status) = if backend == Backend::Nvidia {
+                (
+                    "static_cast<cudaStream_t>(stream)",
+                    "static_cast<int>(cudaGetLastError())",
+                )
+            } else {
+                ("stream", "aclrtGetLastError(ACL_RT_THREAD_LEVEL)")
+            };
+            writeln!(out, "    int blocks = (v{count} - 1) / 256 + 1;")?;
+            writeln!(
+                out,
+                "    gpu_{name}<<<dim3(blocks > 65535 ? 65535 : blocks), dim3(256), 0, {stream}>>>({args});\n    return {status};"
+            )?;
+        }
+    }
+    writeln!(out, "}}\n")?;
+    Ok(())
+}
+
+fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
+    use Op::*;
+    for (id, node) in plan.nodes.iter().enumerate() {
+        let v = match node.op {
+            Load(arg) => format!("v{arg}[i]"),
+            Splat(arg) => format!("v{arg}"),
+            Constant(bits) => format!("{:?}f", f32::from_bits(bits)),
+            Neg(a) => format!("-t{a}"),
+            Relu(a) => format!("t{a} < 0.0f ? 0.0f : t{a}"),
+            Abs(a) => format!("fabsf(t{a})"),
+            Sqrt(a) => format!("sqrtf(t{a})"),
+            Exp(a) => format!("expf(t{a})"),
+            Log(a) => format!("logf(t{a})"),
+            Add(a, b) => format!("t{a} + t{b}"),
+            Sub(a, b) => format!("t{a} - t{b}"),
+            Mul(a, b) => format!("t{a} * t{b}"),
+            Div(a, b) => format!("t{a} / t{b}"),
+        };
+        writeln!(out, "        const float t{id} = {v};")?;
+    }
+    writeln!(out, "        v{}[i] = t{};", plan.output_arg, plan.result)?;
+    Ok(())
+}
+
+fn vector(out: &mut String, plan: &Plan) -> Result<()> {
+    use Op::*;
+    let width = plan.elements_per_tile;
+    let count = plan.extent_arg;
+    let output = plan.output_arg;
+    let slot = |id: usize| plan.nodes[id].slot;
+    // Every instruction writes a separate, 32-byte aligned UB region.
+    // PIPE_ALL protects both cross-pipeline dependencies and slot reuse.
+    writeln!(
+        out,
+        "    AscendC::TPipe pipe;\n    AscendC::TBuf<AscendC::TPosition::VECCALC> tmp;"
+    )?;
+    writeln!(
+        out,
+        "    pipe.InitBuffer(tmp, {});\n    auto arena = tmp.Get<float>();",
+        plan.scratch_bytes
+    )?;
+    for i in 0..plan.scratch_bytes / (width * 4) {
+        writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
+    }
+    let mut buffers = std::collections::BTreeSet::from([output]);
+    for node in &plan.nodes {
+        if let Load(arg) = node.op {
+            buffers.insert(arg);
+        }
+    }
+    for id in buffers {
+        writeln!(
+            out,
+            "    AscendC::GlobalTensor<float> g{id};\n    g{id}.SetGlobalBuffer(v{id}, v{count});"
+        )?;
+    }
+    writeln!(
+        out,
+        "    for (int64_t base = int64_t(AscendC::GetBlockIdx()) * {width}; base < v{count}; base += int64_t(AscendC::GetBlockNum()) * {width}) {{"
+    )?;
+    writeln!(
+        out,
+        "        const int valid = v{count} - base < {width} ? int(v{count} - base) : {width};"
+    )?;
+    writeln!(
+        out,
+        "        const AscendC::DataCopyExtParams bytes{{1, uint32_t(valid) * 4u, 0, 0, 0}};"
+    )?;
+    for node in &plan.nodes {
+        let dst = node.slot;
+        let unary = |op: &str, a: usize| format!("{op}(s{dst}, s{}, valid)", slot(a));
+        let binary = |op: &str, a: usize, b: usize| {
+            format!("{op}(s{dst}, s{}, s{}, valid)", slot(a), slot(b))
+        };
+        let instr = match node.op {
+            Load(i) => format!(
+                "DataCopyPad(s{dst}, g{i}[base], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})"
+            ),
+            Splat(i) => format!("Duplicate(s{dst}, v{i}, valid)"),
+            Constant(bits) => format!("Duplicate(s{dst}, {:?}f, valid)", f32::from_bits(bits)),
+            Neg(a) => format!("Muls(s{dst}, s{}, -1.0f, valid)", slot(a)),
+            Relu(a) => unary("Relu", a),
+            Abs(a) => unary("Abs", a),
+            Sqrt(a) => unary("Sqrt", a),
+            Exp(a) => unary("Exp", a),
+            Log(a) => unary("Ln", a),
+            Add(a, b) => binary("Add", a, b),
+            Sub(a, b) => binary("Sub", a, b),
+            Mul(a, b) => binary("Mul", a, b),
+            Div(a, b) => binary("Div", a, b),
+        };
+        writeln!(
+            out,
+            "        AscendC::{instr};\n        AscendC::PipeBarrier<PIPE_ALL>();"
+        )?;
+    }
+    writeln!(
+        out,
+        "        AscendC::DataCopyPad(g{output}[base], s{}, bytes);\n        AscendC::PipeBarrier<PIPE_ALL>();\n    }}",
+        slot(plan.result)
+    )?;
+    Ok(())
+}

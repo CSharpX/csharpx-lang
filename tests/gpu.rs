@@ -237,3 +237,87 @@ Console.WriteLine("ok");
         "matmul: 1024 x 1024\n"
     );
 }
+
+#[test]
+fn tile_plan_is_shared_across_backends_and_reuses_dead_slots() {
+    let root = Path::new("examples/GpuTile");
+    let nvidia = success(&mut gpu("mlir", root, "nvidia"));
+    let mut baseline = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let entry = &plan["tiles"][0];
+        assert_eq!(entry["name"], "AffineRelu");
+        assert_eq!(entry["scratch_bytes"], 12288);
+        assert_eq!(entry["elements_per_tile"], 1024);
+        let nodes = entry["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 6);
+        for (i, node) in nodes.iter().enumerate() {
+            for prev in &nodes[..i] {
+                if prev["slot"] == node["slot"] {
+                    assert!(prev["last_use"].as_u64().unwrap() < i as u64);
+                }
+            }
+        }
+        assert_eq!(baseline.get_or_insert_with(|| entry.clone()), entry);
+        assert_eq!(success(&mut gpu("mlir", root, backend)), nvidia);
+    }
+    assert!(nvidia.contains("cf.assert %fits2"));
+    assert!(nvidia.contains("arith.minui %next, %n"));
+    assert!(nvidia.contains("memref.store %v5"));
+    let a2 = success(&mut gpu("emit", root, "ascend-a2"));
+    assert!(a2.contains("pipe.InitBuffer(tmp, 12288)"));
+    assert!(a2.contains("AscendC::DataCopyPad(g2[base]"));
+    assert!(a2.contains("uint32_t(valid) * 4u"));
+    assert!(a2.contains("AscendC::Relu("));
+    assert!(!a2.contains("serial_AffineRelu"));
+    assert_eq!(a2.matches("PipeBarrier<PIPE_ALL>").count(), 7);
+}
+
+#[test]
+fn tile_rejects_effects_and_aliasing_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Invalid.csxx");
+    for (stmt, expected) in [
+        ("if (n > 0) TileStore(a, 1.0f, n);", "straight-line"),
+        ("TileStore(a + 1, 1.0f, n);", "direct entry"),
+        ("TileStore(a, TileLoad(a), n - 1);", "direct entry"),
+        ("TileStore(a, atomicAdd(a, 1.0f), n);", "pure tile"),
+        ("TileStore(a, a[threadIdx.x], n);", "TileLoad"),
+        (
+            "TileStore(a, 1.0f, n); TileStore(a, 2.0f, n);",
+            "final operation",
+        ),
+        ("float x = TileLoad(a);", "one final TileStore"),
+    ] {
+        fs::write(&file, format!("static unsafe class Kernels {{ public static void Bad(float* a, int n) {{\n{stmt}\n}} }}")).unwrap();
+        let out = gpu("check", &file, "nvidia").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(expected) && err.contains("Invalid.csxx:"),
+            "{stmt} => {err}"
+        );
+    }
+    fs::write(&file, "static unsafe class Kernels { public static void Square(float* a, int n) { TileStore(a, TileLoad(a) * TileLoad(a), n); } }").unwrap();
+    let mlir = success(&mut gpu("mlir", &file, "ascend-a2"));
+    assert_eq!(mlir.matches("memref.load ").count(), 1);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn tiled_tail_does_not_overwrite_guard_region() {
+    let temp = tempfile::tempdir().unwrap();
+    for file in ["Kernels.csxx", "Program.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuTile").join(file),
+            temp.path().join(file),
+        )
+        .unwrap();
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".to_string());
+    assert_eq!(
+        success(gpu("run", temp.path(), &backend).arg("--release")),
+        "Tile: 2051 values, 13 guards\n"
+    );
+}

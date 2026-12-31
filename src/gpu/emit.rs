@@ -7,7 +7,7 @@ use crate::hir::{Function, Type};
 use anyhow::{Context, Result, bail};
 use std::fmt::Write;
 
-fn name(f: &Function) -> Result<&str> {
+pub(super) fn name(f: &Function) -> Result<&str> {
     f.source
         .as_ref()
         .and_then(|(n, _)| n.strip_prefix("Kernels."))
@@ -40,7 +40,7 @@ fn ty(t: &Type, backend: Backend) -> Result<String> {
     .into())
 }
 
-fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
+pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
     f.locals[..f.param_count]
         .iter()
         .enumerate()
@@ -96,7 +96,7 @@ fn serial_grid(out: &mut String, f: &Function) -> Result<()> {
     Ok(())
 }
 
-fn arguments(f: &Function) -> Vec<String> {
+pub(super) fn arguments(f: &Function) -> Vec<String> {
     (0..f.param_count).map(|i| format!("v{i}")).collect()
 }
 
@@ -161,6 +161,9 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         Backend::Ascend => out.push_str("#include \"acl/acl.h\"\n#include \"simt_api/asc_simt.h\"\n"),
         Backend::AscendA2 => out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\nstruct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim; };\n"),
     }
+    if backend == Backend::AscendA2 && !module.tiles.is_empty() {
+        out.push_str("#include \"kernel_operator.h\"\n");
+    }
     let funcs = module
         .program
         .functions
@@ -173,6 +176,10 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         }
     }
     for (id, f) in funcs {
+        if let Some(plan) = module.tiles.get(&id) {
+            super::tile::emit(&mut out, plan, f, backend)?;
+            continue;
+        }
         let entry = module.entries.contains(name(f)?);
         writeln!(out, "\n{} {{", signature(f, entry, backend)?)?;
         body::emit(&mut out, module, f, backend, entry)?;
@@ -207,6 +214,15 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
             };
             write!(decl, ", {host} v{i}")?;
             write!(args, ", v{i}")?;
+        }
+        if module.tiles.contains_key(&id) {
+            let decl = decl.trim_start_matches(", ");
+            let args = args.trim_start_matches(", ");
+            writeln!(
+                out,
+                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({decl}, nint stream);\n    public static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    public static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
+            )?;
+            continue;
         }
         writeln!(
             out,

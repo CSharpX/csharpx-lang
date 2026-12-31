@@ -11,6 +11,7 @@ pub(super) struct Module {
     pub entries: HashSet<String>,
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
     pub barriers: HashSet<usize>,
+    pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
 }
 
 // Parse declarations separately so source locations are unchanged and user code
@@ -19,6 +20,12 @@ pub(super) struct Module {
 const PRELUDE: &str = r#"
 using System.Runtime.InteropServices;
 static unsafe class Kernels {
+    [DllImport("__Internal", EntryPoint = "gpu_tile_load")]
+    static extern float TileLoad(float* source);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_store")]
+    static extern void TileStore(float* target, float value, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_relu")]
+    static extern float TileRelu(float value);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
     [DllImport("__Internal", EntryPoint = "gpu_atomic_add_int")]
@@ -215,10 +222,12 @@ pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let barriers = check_calls(&mut program, &entries)?;
+    let tiles = super::tile::collect(&mut program, &entries)?;
     Ok(Module {
         program,
         entries,
         barriers,
+        tiles,
     })
 }
 

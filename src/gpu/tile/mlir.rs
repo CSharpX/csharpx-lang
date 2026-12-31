@@ -1,0 +1,109 @@
+//! Standard-dialect, executable reference IR for external MLIR tooling.
+//! The signed extent is checked before conversion to an index.
+use super::{Module, Op, Plan};
+use crate::hir::Type;
+use anyhow::Result;
+use std::fmt::Write;
+
+pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
+    let mut out = String::from("module {\n");
+    for (&id, plan) in &module.tiles {
+        let function = &module.program.functions[id];
+        let params = function.locals[..function.param_count]
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let ty = match ty {
+                    Type::Float => "f32",
+                    Type::Int => "i32",
+                    Type::Pointer(_) => "memref<?xf32>",
+                    _ => unreachable!("checked tile argument"),
+                };
+                format!("%arg{i}: {ty}")
+            })
+            .collect::<Vec<_>>();
+        writeln!(out, "  func.func @{}({}) {{", plan.name, params.join(", "))?;
+        body(&mut out, plan)?;
+        writeln!(out, "    return\n  }}")?;
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+fn body(out: &mut String, p: &Plan) -> Result<()> {
+    use Op::*;
+    let n = p.extent_arg;
+    writeln!(out, "    %zero = arith.constant 0 : i32")?;
+    writeln!(out, "    %ok = arith.cmpi sge, %arg{n}, %zero : i32")?;
+    writeln!(out, "    cf.assert %ok, \"negative tile count\"")?;
+    writeln!(out, "    %n = arith.index_castui %arg{n} : i32 to index")?;
+    writeln!(
+        out,
+        "    %lo = arith.constant 0 : index\n    %step = arith.constant 1 : index"
+    )?;
+    let mut buffers = std::collections::BTreeSet::from([p.output_arg]);
+    for node in &p.nodes {
+        if let Load(i) = node.op {
+            buffers.insert(i);
+        }
+    }
+    for i in buffers {
+        writeln!(out, "    %len{i} = memref.dim %arg{i}, %lo : memref<?xf32>")?;
+        writeln!(out, "    %fits{i} = arith.cmpi ule, %n, %len{i} : index")?;
+        writeln!(
+            out,
+            "    cf.assert %fits{i}, \"tile extent exceeds argument {i}\""
+        )?;
+    }
+    writeln!(
+        out,
+        "    %width = arith.constant {} : index",
+        p.elements_per_tile
+    )?;
+    writeln!(out, "    scf.for %base = %lo to %n step %width {{")?;
+    writeln!(out, "      %next = arith.addi %base, %width : index")?;
+    writeln!(out, "      %end = arith.minui %next, %n : index")?;
+    writeln!(out, "      scf.for %i = %base to %end step %step {{")?;
+    let value = |id: usize| {
+        if let Splat(arg) = p.nodes[id].op {
+            format!("%arg{arg}")
+        } else {
+            format!("%v{id}")
+        }
+    };
+    for (id, node) in p.nodes.iter().enumerate() {
+        let unary = |op: &str, x| format!("{op} {} : f32", value(x));
+        let binary = |op: &str, x, y| format!("arith.{op} {}, {} : f32", value(x), value(y));
+        let rhs = match node.op {
+            Load(i) => format!("memref.load %arg{i}[%i] : memref<?xf32>"),
+            Splat(_) => continue,
+            Constant(bits) => format!("arith.constant 0x{bits:08X} : f32"),
+            Neg(x) => unary("arith.negf", x),
+            Relu(x) => {
+                writeln!(out, "        %zero{id} = arith.constant 0.0 : f32")?;
+                writeln!(
+                    out,
+                    "        %neg{id} = arith.cmpf olt, {}, %zero{id} : f32",
+                    value(x)
+                )?;
+                format!("arith.select %neg{id}, %zero{id}, {} : f32", value(x))
+            }
+            Abs(x) => unary("math.absf", x),
+            Sqrt(x) => unary("math.sqrt", x),
+            Exp(x) => unary("math.exp", x),
+            Log(x) => unary("math.log", x),
+            Add(x, y) => binary("addf", x, y),
+            Sub(x, y) => binary("subf", x, y),
+            Mul(x, y) => binary("mulf", x, y),
+            Div(x, y) => binary("divf", x, y),
+        };
+        writeln!(out, "        %v{id} = {rhs}")?;
+    }
+    writeln!(
+        out,
+        "        memref.store {}, %arg{}[%i] : memref<?xf32>\n      }}\n    }}",
+        value(p.result),
+        p.output_arg
+    )?;
+    Ok(())
+}

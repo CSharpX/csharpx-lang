@@ -8,6 +8,7 @@ See the [language guide](../docs/language.md), [memory profiles](../docs/memory.
 
 - [TorchMatmul](TorchMatmul/Program.csxx) uses `randn` and `matmul` on two 1024 × 1024 operands.
 - [GpuVectorAdd](GpuVectorAdd/Kernels.csxx) runs an independent-lane kernel.
+- [GpuTile](GpuTile/Kernels.csxx) fuses scaling, addition and ReLU on a partial tile.
 - [GpuReduction](GpuReduction/Kernels.csxx) combines shared memory, a barrier and an atomic add.
 
 Use [the GPU driver](../docs/gpu.md) for the device examples.

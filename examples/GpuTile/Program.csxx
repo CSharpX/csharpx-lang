@@ -1,0 +1,58 @@
+using System;
+using System.Runtime.InteropServices;
+
+// Three tiles with a three-element tail. A sentinel detects a padded store.
+const int count = 2051;
+const int capacity = 2064;
+ulong bytes = (ulong)capacity * 4UL;
+float[] x = new float[capacity];
+float[] bias = new float[capacity];
+float[] actual = new float[capacity];
+for (int i = 0; i < capacity; i++)
+{
+    x[i] = i % 31 - 16;
+    bias[i] = i % 7;
+    actual[i] = -123.0f;
+}
+nint host = IntPtr.Zero;
+nint a = IntPtr.Zero;
+nint b = IntPtr.Zero;
+nint c = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMallocHost(out host, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out a, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out b, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out c, bytes));
+    Cuda.Check(Cuda.cudaStreamCreate(out stream));
+    Marshal.Copy(x, 0, host, capacity);
+    Cuda.Check(Cuda.cudaMemcpy(a, host, bytes, Cuda.cudaMemcpyHostToDevice));
+    Marshal.Copy(bias, 0, host, capacity);
+    Cuda.Check(Cuda.cudaMemcpy(b, host, bytes, Cuda.cudaMemcpyHostToDevice));
+    Marshal.Copy(actual, 0, host, capacity);
+    Cuda.Check(Cuda.cudaMemcpy(c, host, bytes, Cuda.cudaMemcpyHostToDevice));
+    Cuda.Check(Kernels.AffineRelu(a, b, c, 2.0f, 0));
+    if (Kernels.AffineRelu(a, b, c, 2.0f, -1) == 0)
+        throw new Exception("A negative count must fail.");
+    Cuda.Check(Kernels.AffineRelu(a, b, c, 2.0f, count, stream));
+    Cuda.Check(Cuda.cudaStreamSynchronize(stream));
+    Cuda.Check(Cuda.cudaMemcpy(host, c, bytes, Cuda.cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, actual, 0, capacity);
+    for (int i = 0; i < capacity; i++)
+    {
+        float expected = i < count ? Math.Max(0.0f, x[i] * 2.0f + bias[i]) : -123.0f;
+        if (actual[i] != expected) throw new Exception($"Tile mismatch at {i}.");
+    }
+    Console.WriteLine($"Tile: {count} values, {capacity - count} guards");
+}
+finally
+{
+    if (stream != IntPtr.Zero) Cuda.cudaStreamDestroy(stream);
+    if (c != IntPtr.Zero) Cuda.cudaFree(c);
+    if (b != IntPtr.Zero) Cuda.cudaFree(b);
+    if (a != IntPtr.Zero) Cuda.cudaFree(a);
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    Cuda.cudaShutdown(0);
+}

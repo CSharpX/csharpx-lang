@@ -1,0 +1,329 @@
+//! Contiguous elementwise tile expressions. Build one typed SSA graph before
+//! selecting lanes, vector buffers or MLIR. Only source-proven pure operations
+//! enter this graph, so deduplicating repeated reads cannot reorder writes.
+mod codegen;
+mod mlir;
+pub(super) use codegen::emit;
+pub(super) use mlir::mlir;
+
+use super::{Backend, check::Module, emit::name};
+use crate::hir::{self, Expr, ExprKind as E, Function, Program, Stmt as S, Type};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+type Value = usize;
+const BUDGET: usize = 64 * 1024;
+const MAX_NODES: usize = 512;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Op {
+    Load(usize),
+    Splat(usize),
+    Constant(u32),
+    Neg(Value),
+    Relu(Value),
+    Abs(Value),
+    Sqrt(Value),
+    Exp(Value),
+    Log(Value),
+    Add(Value, Value),
+    Sub(Value, Value),
+    Mul(Value, Value),
+    Div(Value, Value),
+}
+
+impl Op {
+    fn operands(self) -> impl Iterator<Item = Value> {
+        use Op::*;
+        match self {
+            Load(_) | Splat(_) | Constant(_) => [None, None],
+            Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) => [Some(x), None],
+            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y)],
+        }
+        .into_iter()
+        .flatten()
+    }
+}
+
+#[derive(Serialize)]
+struct Node {
+    op: Op,
+    line: usize,
+    last_use: usize,
+    slot: usize,
+}
+
+#[derive(Serialize)]
+pub(super) struct Plan {
+    name: String,
+    dtype: &'static str,
+    extent_arg: usize,
+    output_arg: usize,
+    result: Value,
+    elements_per_tile: usize,
+    scratch_bytes: usize,
+    nodes: Vec<Node>,
+}
+
+impl Plan {
+    fn allocate(&mut self) -> Result<()> {
+        // A destination never overlaps a live input to the same instruction.
+        // Every slot starts at a multiple of 32 bytes even in a short last tile.
+        let mut ends: Vec<usize> = Vec::new();
+        for i in 0..self.nodes.len() {
+            for src in self.nodes[i].op.operands() {
+                self.nodes[src].last_use = i;
+            }
+        }
+        self.nodes[self.result].last_use = self.nodes.len();
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            node.slot = match ends.iter().position(|&last| last < i) {
+                Some(slot) => {
+                    ends[slot] = node.last_use;
+                    slot
+                }
+                None => {
+                    ends.push(node.last_use);
+                    ends.len() - 1
+                }
+            };
+        }
+        let mut width = 1024;
+        while width > 64 && width * 4 * ends.len() > BUDGET {
+            width /= 2;
+        }
+        self.scratch_bytes = width * 4 * ends.len();
+        ensure!(
+            self.scratch_bytes <= BUDGET,
+            "tile expression exceeds 64 KiB of planned buffer space"
+        );
+        self.elements_per_tile = width;
+        Ok(())
+    }
+}
+
+pub(super) fn collect(
+    program: &mut Program,
+    entries: &HashSet<String>,
+) -> Result<BTreeMap<usize, Plan>> {
+    let intrinsics: HashSet<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.external
+                .as_deref()
+                .is_some_and(|s| s.starts_with("gpu_tile_"))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let mut tiles = BTreeMap::new();
+    for id in 0..program.functions.len() {
+        let mut used = false;
+        hir::walk::walk(&mut program.functions[id].body, &mut |e, _| {
+            if let E::Call(callee, _) = e.kind {
+                used |= intrinsics.contains(&callee);
+            }
+        });
+        if used {
+            let f = &program.functions[id];
+            let (_, loc) = f.source.as_ref().context("missing tile source")?;
+            ensure!(
+                entries.contains(name(f)?),
+                "{loc}: tile operations require a public kernel entry"
+            );
+            let mut builder = Builder {
+                functions: &program.functions,
+                function: f,
+                values: HashMap::new(),
+                locals: HashMap::new(),
+                nodes: vec![],
+                store: None,
+                line: loc.line,
+            };
+            let plan = builder.build().with_context(|| {
+                format!(
+                    "{}:{}: invalid tile entry",
+                    loc.file.display(),
+                    builder.line
+                )
+            })?;
+            tiles.insert(id, plan);
+        }
+    }
+    Ok(tiles)
+}
+
+struct Builder<'a> {
+    functions: &'a [Function],
+    function: &'a Function,
+    values: HashMap<Op, Value>,
+    locals: HashMap<usize, Value>,
+    nodes: Vec<Node>,
+    store: Option<(usize, Value, usize)>,
+    line: usize,
+}
+
+impl Builder<'_> {
+    fn build(&mut self) -> Result<Plan> {
+        self.statement(&self.function.body)?;
+        let (output_arg, result, extent_arg) = self
+            .store
+            .context("expected one final TileStore(output, value, count)")?;
+        for (i, t) in self.function.locals[..self.function.param_count]
+            .iter()
+            .enumerate()
+        {
+            ensure!(
+                i == extent_arg
+                    || *t == Type::Float
+                    || matches!(t, Type::Pointer(elem) if **elem == Type::Float),
+                "tile parameters must be float*, float, or the int count passed to TileStore"
+            );
+        }
+        let mut plan = Plan {
+            name: name(self.function)?.to_owned(),
+            dtype: "f32",
+            extent_arg,
+            output_arg,
+            result,
+            elements_per_tile: 0,
+            scratch_bytes: 0,
+            nodes: std::mem::take(&mut self.nodes),
+        };
+        plan.allocate()?;
+        Ok(plan)
+    }
+
+    fn parameter(&self, e: &Expr) -> Result<usize> {
+        let E::Load(i) = e.kind else {
+            bail!("tile buffer and count arguments must be direct entry parameters")
+        };
+        ensure!(
+            i < self.function.param_count,
+            "tile buffer and count arguments must be direct entry parameters"
+        );
+        Ok(i)
+    }
+
+    fn statement(&mut self, s: &S) -> Result<()> {
+        match s {
+            S::Located(line, inner) => {
+                self.line = *line;
+                self.statement(inner)?;
+            }
+            S::Block(stmts) => {
+                for stmt in stmts {
+                    self.statement(stmt)?;
+                }
+            }
+            S::Expr(e) => {
+                ensure!(
+                    self.store.is_none(),
+                    "TileStore must be the final operation"
+                );
+                match &e.kind {
+                    E::Assign {
+                        target,
+                        op: None,
+                        value,
+                        postfix: false,
+                    } if target.ty == Type::Float => {
+                        let E::Load(local) = target.kind else {
+                            bail!("only local tile values may be assigned")
+                        };
+                        ensure!(
+                            local >= self.function.param_count,
+                            "cannot modify a tile parameter"
+                        );
+                        let id = self.value(value)?;
+                        self.locals.insert(local, id);
+                    }
+                    E::Call(id, args)
+                        if self.functions[*id].external.as_deref() == Some("gpu_tile_store") =>
+                    {
+                        let output = self.parameter(&args[0])?;
+                        let result = self.value(&args[1])?;
+                        let extent = self.parameter(&args[2])?;
+                        self.store = Some((output, result, extent));
+                    }
+                    _ => bail!("expected a float temporary or TileStore"),
+                }
+            }
+            _ => bail!("tile entries require straight-line code with one final TileStore"),
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, e: &Expr) -> Result<Value> {
+        ensure!(
+            e.ty == Type::Float,
+            "tile arithmetic requires float32 operands"
+        );
+        let op = match &e.kind {
+            E::Float(n) if (*n as f32).is_finite() => Op::Constant((*n as f32).to_bits()),
+            E::Load(i) if *i < self.function.param_count => Op::Splat(*i),
+            E::Load(i) => {
+                return self
+                    .locals
+                    .get(i)
+                    .copied()
+                    .context("uninitialized tile temporary");
+            }
+            E::Unary(op, arg) if op == "-" => Op::Neg(self.value(arg)?),
+            E::Binary(op, a, b) => {
+                let lhs = self.value(a)?;
+                let rhs = self.value(b)?;
+                match op.as_str() {
+                    "+" => Op::Add(lhs, rhs),
+                    "-" => Op::Sub(lhs, rhs),
+                    "*" => Op::Mul(lhs, rhs),
+                    "/" => Op::Div(lhs, rhs),
+                    _ => bail!("unsupported tile operator '{op}'"),
+                }
+            }
+            E::Call(id, args) => match self.functions[*id].external.as_deref() {
+                Some("gpu_tile_load") => Op::Load(self.parameter(&args[0])?),
+                Some("gpu_tile_relu") => Op::Relu(self.value(&args[0])?),
+                Some("gpu_fabsf") => Op::Abs(self.value(&args[0])?),
+                Some("gpu_sqrtf") => Op::Sqrt(self.value(&args[0])?),
+                Some("gpu_expf") => Op::Exp(self.value(&args[0])?),
+                Some("gpu_logf") => Op::Log(self.value(&args[0])?),
+                _ => bail!("only pure tile intrinsics are allowed in a tile expression"),
+            },
+            _ => bail!("expected TileLoad, a float scalar or pure tile arithmetic"),
+        };
+        if let Some(&id) = self.values.get(&op) {
+            return Ok(id);
+        }
+        let id = self.nodes.len();
+        ensure!(
+            id < MAX_NODES,
+            "tile expression exceeds {MAX_NODES} operations"
+        );
+        self.nodes.push(Node {
+            op,
+            line: self.line,
+            slot: 0,
+            last_use: id,
+        });
+        self.values.insert(op, id);
+        Ok(id)
+    }
+}
+
+pub(super) fn describe(module: &Module, backend: Backend) -> Result<String> {
+    let lowering = match backend {
+        Backend::Cpu => "host-loop",
+        Backend::Nvidia => "cuda-simt",
+        Backend::Ascend => "ascend-simt",
+        Backend::AscendA2 => "ascend-vector",
+    };
+    let tiles = module.tiles.values().collect::<Vec<_>>();
+    Ok(serde_json::to_string_pretty(&serde_json::json!({
+        "version": 1, "backend":backend.name(), "lowering":lowering,
+        "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
+    }))?)
+}

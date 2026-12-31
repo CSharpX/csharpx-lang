@@ -36,11 +36,14 @@ internal static class AscendMm
     }
 
     internal static void Run(nint left, nint right, nint output, int rows, int depth, int cols)
+        => Run(left, right, output, rows, depth, cols, IntPtr.Zero);
+
+    internal static void Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream)
     {
         nint a = IntPtr.Zero;
         nint b = IntPtr.Zero;
         nint c = IntPtr.Zero;
-        nint stream = IntPtr.Zero;
+        nint stream = orderedStream;
         nint workspace = IntPtr.Zero;
         nint layouts = Marshal.AllocHGlobal(3 * LayoutBytes);
         try
@@ -48,7 +51,7 @@ internal static class AscendMm
             a = Matrix(layouts, left, rows, depth);
             b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols);
             c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols);
-            Cuda.Check(Cuda.cudaStreamCreate(out stream));
+            if (stream == IntPtr.Zero) Cuda.Check(Cuda.cudaStreamCreate(out stream));
             // The default one-shot executor is managed by ACLNN.
             Cuda.Check(aclnnMmGetWorkspaceSize(a, b, c, KEEP_DTYPE, out ulong bytes, out nint executor));
             if (bytes > 0UL) Cuda.Check(Cuda.cudaMalloc(out workspace, bytes));
@@ -59,7 +62,7 @@ internal static class AscendMm
         }
         finally
         {
-            if (stream != IntPtr.Zero) Cuda.cudaStreamDestroy(stream);
+            if (orderedStream == IntPtr.Zero && stream != IntPtr.Zero) Cuda.cudaStreamDestroy(stream);
             if (workspace != IntPtr.Zero) Cuda.cudaFree(workspace);
             if (c != IntPtr.Zero) aclDestroyTensor(c);
             if (b != IntPtr.Zero) aclDestroyTensor(b);

@@ -886,3 +886,79 @@ try {
         "ok\n"
     );
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn scoped_tensors_borrow_dense_views_and_cannot_read_freed_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Lib")).unwrap();
+    for entry in fs::read_dir("libraries/TorchSharp").unwrap() {
+        let path = entry.unwrap().path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("csxx" | "csxxproj")
+        ) {
+            fs::copy(&path, root.join("Lib").join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    fs::write(root.join("Test.csxxproj"),r#"<Project Sdk="CSharpX.Sdk"><ItemGroup><ProjectReference Include="Lib/TorchSharp.csxxproj"/></ItemGroup></Project>"#).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("../examples/TorchResident/Program.csxx"),
+    )
+    .unwrap();
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Transfers: 3844 bytes up, 4 bytes down\n"
+    );
+    fs::write(root.join("Program.csxx"),r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+int errors = 0;
+Tensor escaped;
+Tensor stale;
+var main = NewDisposeScope();
+using (main) {
+    var x = arange(12).reshape(3,4).square();
+    if (!x.is_device_resident || main.Uploads != 1 || main.Downloads != 0) throw new Exception("initial state");
+    var last = x[2].relu();
+    if (main.Downloads != 0 || main.Uploads != 1 || last[0].item() != 64 ||
+        main.DownloadBytes != 16 || last[1].item() != 81 || main.Downloads != 1)
+        throw new Exception("offset or repeated download");
+    var inner = NewDisposeScope();
+    using (inner) {
+        try { main.Dispose(); } catch (InvalidOperationException) { errors++; }
+        var held = x[1].relu();
+        stale = x[2].square();
+        escaped = held.MoveToOuterDisposeScope();
+        if (inner.Uploads != 0 || inner.Downloads != 0 || inner.ReusedInputs != 2)
+            throw new Exception("promote");
+    }
+    using (NewDisposeScope()) {
+        try { stale[0].item(); } catch (InvalidOperationException) { errors++; }
+        try { stale.square(); } catch (InvalidOperationException) { errors++; }
+    }
+    if (escaped[0].item() != 16) throw new Exception("escaped value");
+    x[1].fill_(3.0f);
+    if (x.is_device_resident || x[1].sum().item() != 12 || x[2,0].item() != 64)
+        throw new Exception("invalidated alias");
+    var data = last.values;
+    data[1] = 7;
+    if (last.relu()[1].item() != 7) throw new Exception("array alias");
+    escaped.DetachFromDisposeScope();
+}
+main.Dispose();
+if (escaped[1].item() != 25 || main.DeviceAllocations < 2) throw new Exception("lifetime");
+try {
+    using var fail = NewDisposeScope();
+    var temporary = ones(4).relu();
+    throw new ArgumentException("exit");
+} catch (ArgumentException) {}
+if (ones(4).square().is_device_resident) throw new Exception("leaked scope");
+Console.WriteLine(errors);
+"#).unwrap();
+    assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
+}

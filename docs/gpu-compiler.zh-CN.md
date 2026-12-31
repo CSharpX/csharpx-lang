@@ -402,3 +402,40 @@ CPU 使用屏障代数区分上一轮结果和本轮累加值。验证用 `tests
 CPU 参考实现按请求集合发布并快照各线程的值，区分尾部 warp 和交错子集。
 CPU 的 `__activemask()` 当前假定物理 warp 内全部有效线程汇合，无法反映任意动态分支。
 `tests/gpu.rs` 覆盖 37 线程、奇偶掩码、未参与源线程、宽度 3 和同步类型错配。
+
+## P0 实际设备张量的所有权与异步提交
+
+已实现的路径见 [DisposeScope.csxx](../libraries/TorchSharp/DisposeScope.csxx)、
+[Resident.csxx](../libraries/TorchSharp/Resident.csxx) 和 [Device.csxx](../libraries/TorchSharp/Device.csxx)。
+先用 `csxx gpu run examples/TorchResident --backend cpu --release` 复现。
+31×31 FP32 的 `matmul(x,x) → relu → softmax(-1) → sum → cpu()` 应只上传 3844 字节，
+下载 4 字节。中间借用 3 次，作用域显式等待流 1 次。数字来自运行时计数器，
+不包含驱动隐式等待、A2/A3 释放 ACLNN 工作区前的同步或 profiler 报告的实际总线流量。
+
+1. `StorageVersion` 记录一组视图共用的设备首地址、所有者令牌和待下载位。
+   连续视图按 `base + origin * 4` 计算地址。获得可写 host 数组会使整组别名失效。
+   局部拷贝切片、`item` 和导出到 CPU 需要区分读取与可写暴露。反向图保存的输入也占有
+   生命周期，提升结果时不能推断整张图都已经提升。
+2. `[ThreadStatic] nint top` 只保存原生链表。`runtime/tasks.c::restore_heap` 会切换堆，
+   因而不能把托管张量或对象地址转成整数放进 TLS。`Find` 必须先在当前线程的活跃链中查找
+   不重复的令牌，再解引用设备地址。回收器复用同一原生地址时，旧张量必须继续报错。
+3. `BeginDispatch` 在发起第一批工作前设置待完成位。借用同流输出可直接提交。
+   原地改写输入暂存区、下载、异常退出和退出作用域均需等待读取者完成。多个对象释放失败
+   时继续释放其余对象，保留首个非零状态。与其他运行库共用 AscendCL 时配对自己的初始化引用。
+4. 建议在 `src/hir.rs` 之后添加独立的设备资源分析。每个分配产生 `AllocId`，
+   视图引用 `(AllocId, offset, shape, stride)`。为提交记录 `(stream, sequence)`，
+   为缓冲区记录最后写者和各流最后读者。读等最后写，写等全部读写。同流按序，
+   异流由事件和 `cudaStreamWaitEvent` 建立先后关系。循环回边和异常边也要保留活跃集。
+5. 建议第一版只池化无逃逸、无可写导出、无反向图引用且最后一次使用已知的缓冲。
+   复用键至少含后端、设备号、空间、对齐、容量和数据类型。同一条流复用不用等待 CPU，
+   跨流复用先插事件。保护未知外部调用，缺少效果摘要时保守地标记为逃逸。
+   将 `AscendMm.Run` 的工作区缓存到同一流之前，先分别确认执行器、描述符、元数据和
+   工作区的保活要求。单次执行器不能直接缓存复用。
+6. 建议将固定内存的借用类型设计为 `ref struct`，持有由 GC 注册的 pin handle 以及
+   `offset/length`。挂起、捕获、装箱、跨线程和返回超出生存期均须报错。若要支持异步
+   H2D，runtime 必须把 pin 保留到完成事件。先用可复用的 pinned staging 保留可验证基线。
+
+回归入口为 `cargo test --test gpu scoped_tensors` 及
+`python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --scoped`。
+补硬件测试时，增加同一地址被重新分配、两条流交错、批次中间失败、销毁时同步失败、
+GC 压力下复制、负步幅和越界偏移。当前作用域内输出保留至退出，大循环按步嵌套短作用域。

@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 
 namespace TorchSharp;
 
-// Tensors stay host-resident. The transfer frame owns all device buffers until
-// every submitted launch has completed, including on an intermediate failure.
+// Without an explicit scope each call stages its own inputs and downloads
+// the result. Scoped kernels retain results and borrow dense device inputs.
 internal static class TorchDevice
 {
     private static void Upload(float[] data, nint host, nint device)
@@ -17,7 +17,7 @@ internal static class TorchDevice
     private static nint Element(nint p, int offset) => new IntPtr(p.ToInt64() + 4L * offset);
 
     private static void Product(nint left, nint right, nint output, int rows, int depth, int cols,
-                                int[] offsets)
+                                int[] offsets, nint stream)
     {
         int batches = offsets == null ? 1 : offsets.Length / 2;
         for (int i = 0; i < batches; i++)
@@ -26,7 +26,7 @@ internal static class TorchDevice
             nint b = offsets == null ? right : Element(right, offsets[2 * i + 1]);
             nint c = Element(output, i * rows * cols);
 #if CSXX_ASCEND_A2
-            AscendMm.Run(a, b, c, rows, depth, cols);
+            AscendMm.Run(a, b, c, rows, depth, cols, stream);
 #else
             int gx = Math.Min((cols - 1) / 16 + 1, 255);
             int gy = Math.Min((rows - 1) / 16 + 1, 255);
@@ -35,28 +35,28 @@ internal static class TorchDevice
 #if CSXX_CPU
             // A CPU barrier costs one OS thread per lane.
             if (batches > 1 || rows * cols < 256 || rows * cols > 1024 || depth > 256)
-                Cuda.Check(Kernels.Matmul(grid, block, a, b, c, rows, depth, cols));
+                Cuda.Check(Kernels.Matmul(grid, block, a, b, c, rows, depth, cols, stream));
             else
 #endif
-                Cuda.Check(Kernels.MatmulTiled(grid, block, a, b, c, rows, depth, cols));
+                Cuda.Check(Kernels.MatmulTiled(grid, block, a, b, c, rows, depth, cols, stream));
 #endif
         }
     }
 
-    private static int Map(Op op, nint x, nint y, nint z, int n, float alpha)
+    private static int Map(Op op, nint x, nint y, nint z, int n, float alpha, nint stream)
     {
-        if (op == Op.Add) return Kernels.Add(x, y, z, alpha, n);
-        if (op == Op.Sub) return Kernels.Sub(x, y, z, alpha, n);
-        if (op == Op.Mul) return Kernels.Mul(x, y, z, n);
-        if (op == Op.Div) return Kernels.Div(x, y, z, n);
-        if (op == Op.Neg) return Kernels.Neg(x, z, n);
-        if (op == Op.Abs) return Kernels.Abs(x, z, n);
-        if (op == Op.Exp) return Kernels.Exp(x, z, n);
-        if (op == Op.Log) return Kernels.Log(x, z, n);
-        if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n);
-        if (op == Op.Square) return Kernels.Square(x, z, n);
-        if (op == Op.Sigmoid) return Kernels.Sigmoid(x, z, n);
-        if (op == Op.Relu) return Kernels.Relu(x, z, n);
+        if (op == Op.Add) return Kernels.Add(x, y, z, alpha, n, stream);
+        if (op == Op.Sub) return Kernels.Sub(x, y, z, alpha, n, stream);
+        if (op == Op.Mul) return Kernels.Mul(x, y, z, n, stream);
+        if (op == Op.Div) return Kernels.Div(x, y, z, n, stream);
+        if (op == Op.Neg) return Kernels.Neg(x, z, n, stream);
+        if (op == Op.Abs) return Kernels.Abs(x, z, n, stream);
+        if (op == Op.Exp) return Kernels.Exp(x, z, n, stream);
+        if (op == Op.Log) return Kernels.Log(x, z, n, stream);
+        if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n, stream);
+        if (op == Op.Square) return Kernels.Square(x, z, n, stream);
+        if (op == Op.Sigmoid) return Kernels.Sigmoid(x, z, n, stream);
+        if (op == Op.Relu) return Kernels.Relu(x, z, n, stream);
         throw new ArgumentException("Unsupported tile operation.");
     }
 
@@ -88,6 +88,17 @@ internal static class TorchDevice
         }
     }
 
+    private static void Dispatch(Op op, nint left, nint rhs, nint output, float alpha,
+                                 int rows, int depth, int cols, int[] offsets, int length, nint stream)
+    {
+        if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, stream);
+        else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
+        else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
+        else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols, stream));
+        else if (op == Op.LogSoftmax) Cuda.Check(Kernels.RowLogSoftmax(left, output, rows, cols, stream));
+        else Cuda.Check(Map(op, left, rhs, output, length, alpha, stream));
+    }
+
     internal static Tensor Run(Op op, Tensor input, Tensor other, Tensor result,
                                float alpha = 1.0f, int rows = 0, int depth = 0,
                                int cols = 0, int[] offsets = null)
@@ -99,6 +110,24 @@ internal static class TorchDevice
         if (op != Op.Matmul && op != Op.Sum && op != Op.Mean &&
             (leftBytes != resultBytes || (other != null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");
+        if (DisposeScope.Active)
+        {
+            nint x = DisposeScope.Input(input, true);
+            nint y = other == null || input == other ? x : DisposeScope.Input(other, false);
+            nint z = DisposeScope.Output(resultBytes, out long owner);
+            bool complete = false;
+            try
+            {
+                Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), DisposeScope.BeginDispatch());
+                complete = true;
+                result.AttachDevice(z, owner);
+                return result;
+            }
+            finally
+            {
+                if (!complete) DisposeScope.Synchronize();
+            }
+        }
         ulong capacity = Math.Max(resultBytes, Math.Max(leftBytes, rightBytes));
         nint host = IntPtr.Zero;
         nint left = IntPtr.Zero;
@@ -121,12 +150,7 @@ internal static class TorchDevice
             if (!shared) Upload(b, host, right);
             nint rhs = shared ? left : right;
             pending = true;
-            if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets);
-            else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols));
-            else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols));
-            else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols));
-            else if (op == Op.LogSoftmax) Cuda.Check(Kernels.RowLogSoftmax(left, output, rows, cols));
-            else Cuda.Check(Map(op, left, rhs, output, result.values.Length, alpha));
+            Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), IntPtr.Zero);
             Cuda.Check(Cuda.cudaDeviceSynchronize());
             pending = false;
             Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));

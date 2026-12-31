@@ -214,10 +214,14 @@ def verify(root):
     run("run", "examples/TorchTrain", "--release", expected="SGD: 24 steps, y = 2x - 1\n")
     run("run", "examples/TorchAttention", "--release",
         expected="Causal attention, 2 heads, forward and backward\n")
+    run("run", "examples/TorchResident", "--release", expected="Transfers: 0 bytes up, 0 bytes down\n")
+    run("gpu", "run", "examples/TorchResident", "--backend", "cpu", "--release",
+        expected="Transfers: 3844 bytes up, 4 bytes down\n")
     for backend in ("nvidia", "ascend", "ascend-a2"):
         run("gpu", "check", "examples/TorchMatmul", "--backend", backend)
         run("gpu", "check", "examples/TorchTrain", "--backend", backend)
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
+        run("gpu", "check", "examples/TorchResident", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)

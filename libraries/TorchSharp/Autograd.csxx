@@ -8,6 +8,12 @@ namespace TorchSharp;
 internal sealed class StorageVersion
 {
     internal long Value;
+#if CSXX_GPU_HOST
+    // Shared with every view, including detach. No view owns an allocation.
+    internal long Owner;
+    internal nint Device;
+    internal bool Pending;
+#endif
 }
 
 internal sealed class GradNode
@@ -98,7 +104,14 @@ public sealed partial class Tensor
         return true;
     }
 
-    internal void Changed() { version.Value++; }
+    internal void Changed()
+    {
+        version.Value++;
+#if CSXX_GPU_HOST
+        version.Device = IntPtr.Zero;
+        version.Pending = false;
+#endif
+    }
 
     public Tensor detach() => new Tensor(this, dimensions, steps, origin);
 

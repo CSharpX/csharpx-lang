@@ -332,11 +332,14 @@ def attention(s):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
+    parser.add_argument("--scoped", action="store_true", help="Keep intermediate results in a device scope")
     parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(123)
     suite = Suite()
+    if args.scoped:
+        suite.line("using var testScope = NewDisposeScope();")
     matmul(suite)
     calculus(suite)
     losses(suite)

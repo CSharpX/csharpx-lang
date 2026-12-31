@@ -1,0 +1,290 @@
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static DisposeScope NewDisposeScope() => new DisposeScope();
+}
+
+// Never put a managed object in TLS. The stack and lists contain only native
+// handles and counters. A token, rather than the address of a reusable frame,
+// identifies which storage can be borrowed by this thread.
+internal struct ScopeFrame
+{
+    public nint Previous;
+    public long Token;
+    public nint Head;
+    public nint Staging;
+    public ulong Capacity;
+    public nint Left;
+    public ulong LeftBytes;
+    public nint Right;
+    public ulong RightBytes;
+    public long Uploads;
+    public long Downloads;
+    public long UploadBytes;
+    public long DownloadBytes;
+    public long Allocations;
+    public long ReusedInputs;
+    public long Synchronizations;
+}
+
+internal struct DeviceBlock
+{
+    public nint Next;
+    public nint Address;
+}
+
+public sealed unsafe class DisposeScope : IDisposable
+{
+    [ThreadStatic] private static nint top;
+#if CSXX_GPU_HOST
+    [ThreadStatic] private static nint stream;
+    [ThreadStatic] private static bool pendingWork;
+#endif
+    private static long sequence;
+    private readonly long token;
+    private bool disposed;
+    private ScopeFrame closed;
+
+    internal DisposeScope()
+    {
+        token = Interlocked.Increment(ref sequence);
+        ScopeFrame* frame = (ScopeFrame*)NativeMemory.AllocZeroed((nuint)sizeof(ScopeFrame));
+        frame->Previous = top;
+        frame->Token = token;
+#if CSXX_ASCEND
+        if (top == IntPtr.Zero)
+        {
+            int status = Cuda.cudaInit(0);
+            if (status != 0)
+            {
+                NativeMemory.Free(frame);
+                Cuda.Check(status);
+            }
+        }
+#endif
+#if CSXX_GPU_HOST
+        if (top == IntPtr.Zero)
+        {
+            int rc = Cuda.cudaStreamCreate(out nint created);
+            if (rc != 0)
+            {
+#if CSXX_ASCEND
+                Cuda.cudaShutdown(0);
+#endif
+                NativeMemory.Free(frame);
+                Cuda.Check(rc);
+            }
+            stream = created;
+            pendingWork = false;
+        }
+#endif
+        top = (nint)frame;
+    }
+
+    internal static bool Active => top != IntPtr.Zero;
+
+    private static ScopeFrame* Find(long id)
+    {
+        nint cursor = top;
+        while (cursor != IntPtr.Zero)
+        {
+            ScopeFrame* frame = (ScopeFrame*)cursor;
+            if (frame->Token == id) return frame;
+            cursor = frame->Previous;
+        }
+        throw new InvalidOperationException("The device scope expired or belongs to another thread. Copy to cpu() before leaving it.");
+    }
+
+    private ScopeFrame Snapshot() => disposed ? closed : Find(token)[0];
+
+    public long Uploads => Snapshot().Uploads;
+    public long Downloads => Snapshot().Downloads;
+    public long UploadBytes => Snapshot().UploadBytes;
+    public long DownloadBytes => Snapshot().DownloadBytes;
+    public long DeviceAllocations => Snapshot().Allocations;
+    public long ReusedInputs => Snapshot().ReusedInputs;
+    public long StreamSynchronizations => Snapshot().Synchronizations;
+
+#if CSXX_GPU_HOST
+    // Nested scopes share one ordered stream. Mark pending *before* dispatch,
+    // since a batch can fail after submitting only part of its work.
+    internal static nint BeginDispatch()
+    {
+        pendingWork = true;
+        return stream;
+    }
+
+    internal static void Synchronize()
+    {
+        if (!pendingWork) return;
+        ScopeFrame* frame = (ScopeFrame*)top;
+        frame->Synchronizations++;
+        Cuda.Check(Cuda.cudaStreamSynchronize(stream));
+        pendingWork = false;
+    }
+
+    private static nint Host(ScopeFrame* frame, ulong bytes)
+    {
+        if (bytes > frame->Capacity)
+        {
+            if (frame->Staging != IntPtr.Zero) Cuda.Check(Cuda.cudaFreeHost(frame->Staging));
+            frame->Staging = IntPtr.Zero;
+            frame->Capacity = 0UL;
+            Cuda.Check(Cuda.cudaMallocHost(out nint host, bytes));
+            frame->Staging = host;
+            frame->Capacity = bytes;
+        }
+        return frame->Staging;
+    }
+
+    private static nint Scratch(ScopeFrame* frame, bool left, ulong bytes)
+    {
+        nint ptr = left ? frame->Left : frame->Right;
+        ulong capacity = left ? frame->LeftBytes : frame->RightBytes;
+        // An earlier launch may still read this input. No fence is needed
+        // when borrowing a prior output on the same stream.
+        if (ptr != IntPtr.Zero) Synchronize();
+        if (capacity >= bytes) return ptr;
+        if (ptr != IntPtr.Zero) Cuda.Check(Cuda.cudaFree(ptr));
+        if (left) { frame->Left = IntPtr.Zero; frame->LeftBytes = 0UL; }
+        else { frame->Right = IntPtr.Zero; frame->RightBytes = 0UL; }
+        Cuda.Check(Cuda.cudaMalloc(out ptr, bytes));
+        frame->Allocations++;
+        if (left) { frame->Left = ptr; frame->LeftBytes = bytes; }
+        else { frame->Right = ptr; frame->RightBytes = bytes; }
+        return ptr;
+    }
+
+    internal static nint Input(Tensor tensor, bool left)
+    {
+        ScopeFrame* frame = (ScopeFrame*)top;
+        nint device = tensor.BorrowDevice();
+        if (device != IntPtr.Zero)
+        {
+            frame->ReusedInputs++;
+            return device;
+        }
+        float[] values = tensor.values;
+        ulong bytes = (ulong)values.Length * 4UL;
+        nint host = Host(frame, bytes);
+        device = Scratch(frame, left, bytes);
+        Marshal.Copy(values, 0, host, values.Length);
+        Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
+        frame->Uploads++;
+        frame->UploadBytes += (long)bytes;
+        return device;
+    }
+
+    internal static nint Output(ulong bytes, out long owner)
+    {
+        ScopeFrame* frame = (ScopeFrame*)top;
+        owner = frame->Token;
+        DeviceBlock* block = (DeviceBlock*)NativeMemory.AllocZeroed((nuint)sizeof(DeviceBlock));
+        int status = Cuda.cudaMalloc(out nint ptr, bytes);
+        if (status != 0)
+        {
+            NativeMemory.Free(block);
+            Cuda.Check(status);
+        }
+        block->Address = ptr;
+        block->Next = frame->Head;
+        frame->Head = (nint)block;
+        frame->Allocations++;
+        return ptr;
+    }
+
+    internal static void CheckOwner(long owner) { Find(owner); }
+
+    internal static void Download(long owner, nint device, float[] data)
+    {
+        Find(owner);
+        Synchronize();
+        ScopeFrame* frame = (ScopeFrame*)top;
+        ulong bytes = (ulong)data.Length * 4UL;
+        nint host = Host(frame, bytes);
+        Cuda.Check(Cuda.cudaMemcpy(host, device, bytes, Cuda.cudaMemcpyDeviceToHost));
+        Marshal.Copy(host, data, 0, data.Length);
+        frame->Downloads++;
+        frame->DownloadBytes += (long)bytes;
+    }
+
+    internal static long Promote(long owner, nint device)
+    {
+        ScopeFrame* frame = Find(owner);
+        if (frame->Previous == IntPtr.Zero) return 0;
+        ScopeFrame* outer = (ScopeFrame*)frame->Previous;
+        nint cursor = frame->Head;
+        nint previous = IntPtr.Zero;
+        while (cursor != IntPtr.Zero)
+        {
+            DeviceBlock* block = (DeviceBlock*)cursor;
+            if (block->Address == device)
+            {
+                if (previous == IntPtr.Zero) frame->Head = block->Next;
+                else
+                {
+                    DeviceBlock* prior = (DeviceBlock*)previous;
+                    prior->Next = block->Next;
+                }
+                block->Next = outer->Head;
+                outer->Head = cursor;
+                return outer->Token;
+            }
+            previous = cursor;
+            cursor = block->Next;
+        }
+        throw new InvalidOperationException("Unregistered device buffer.");
+    }
+
+    private static int FirstFailure(int status, int next) => status != 0 ? status : next;
+#endif
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        ScopeFrame* frame = Find(token);
+        if ((nint)frame != top) throw new InvalidOperationException("Dispose innermost scope first.");
+#if CSXX_GPU_HOST
+        int status = 0;
+        if (pendingWork)
+        {
+            frame->Synchronizations++;
+            status = Cuda.cudaStreamSynchronize(stream);
+            pendingWork = false;
+        }
+#endif
+        closed = frame[0];
+        top = frame->Previous;
+        disposed = true;
+#if CSXX_GPU_HOST
+        nint cursor = frame->Head;
+        while (cursor != IntPtr.Zero)
+        {
+            DeviceBlock* block = (DeviceBlock*)cursor;
+            cursor = block->Next;
+            status = FirstFailure(status, Cuda.cudaFree(block->Address));
+            NativeMemory.Free(block);
+        }
+        if (frame->Left != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(frame->Left));
+        if (frame->Right != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(frame->Right));
+        if (frame->Staging != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFreeHost(frame->Staging));
+        if (top == IntPtr.Zero)
+        {
+            status = FirstFailure(status, Cuda.cudaStreamDestroy(stream));
+            stream = IntPtr.Zero;
+        }
+#if CSXX_ASCEND
+        if (top == IntPtr.Zero) status = FirstFailure(status, Cuda.cudaShutdown(0));
+#endif
+#endif
+        NativeMemory.Free(frame);
+#if CSXX_GPU_HOST
+        Cuda.Check(status);
+#endif
+    }
+}

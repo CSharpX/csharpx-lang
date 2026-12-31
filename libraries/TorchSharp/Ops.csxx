@@ -70,7 +70,7 @@ public static partial class torch
         int leftSize = rows * depth;
         int rightSize = depth * cols;
         int area = rows * cols;
-        int batches = result.values.Length / area;
+        int batches = (int)result.numel() / area;
 #if CSXX_GPU_HOST
         if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
         int[] offsets = new int[batches * 2];
@@ -246,7 +246,7 @@ public static partial class torch
         if (input.numel() > 0)
         {
             var result = tensor(0.0f);
-            TorchDevice.Rows(op, input, result, input.values.Length, 1);
+            TorchDevice.Rows(op, input, result, (int)input.numel(), 1);
             return Tensor.Track(result, op, input);
         }
 #endif
@@ -276,10 +276,9 @@ public static partial class torch
             else if (keepdim) shape[dst++] = 1;
         }
 
-        float[] data = input.values;
         float[] output = new float[Tensor.Count(shape)];
 #if CSXX_GPU_HOST
-        if (data.Length > 0)
+        if (input.numel() > 0)
         {
             Tensor result = new Tensor(output, shape);
             Op op = average ? Op.Mean : Op.Sum;
@@ -287,6 +286,7 @@ public static partial class torch
             return Tensor.Track(result, op, input, null, 1.0f, axis);
         }
 #endif
+        float[] data = input.values;
         for (int i = 0; i < output.Length; i++)
         {
             int start = i / stride * width * stride + i % stride;

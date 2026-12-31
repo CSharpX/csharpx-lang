@@ -102,12 +102,36 @@ detaching it first.
   Noncontiguous axes are packed on the host. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.
-  A call uploads each distinct input array once and downloads the output.
-  The Ascend path pairs initialization and shutdown on device 0 per call.
-  Tensors do not hold persistent device allocations.
+  By default each call uploads distinct inputs once and downloads the output.
+  Ascend initialization and shutdown on device 0 span a call or the outermost
+  [device scope](#device-lifetime).
 - The library omits higher-order derivatives, generic dtype selection,
   advanced tensor indexing and model serialization. `item()` and `item<float>()`
   return a scalar. Other `item<T>()` element types fail the exact type check.
+
+## Device lifetime
+
+Run `csxx gpu run examples/TorchResident --backend cpu --release` or choose a
+vendor backend. The [example](../examples/TorchResident/Program.csxx) uses
+`using (var scope = NewDisposeScope()) { ... }`. The GPU path uploads one 31×31
+matrix, passes device addresses along `matmul → relu → softmax → sum`, and
+copies just four bytes to the host. A regular `csxx run` stays on the CPU.
+
+- [Scopes](../libraries/TorchSharp/DisposeScope.csxx) maintain an ordered stream,
+  pinned host staging and reusable input buffers. Nested scopes share the stream.
+  Their counters are separate. `StreamSynchronizations` counts explicit waits in
+  the scope allocator, excluding driver-internal waits and the A2/A3 ACLNN wait
+  required before releasing the matrix workspace.
+- [Dense views](../libraries/TorchSharp/Resident.csxx) borrow storage at a byte
+  offset. A host read of a view may download the entire backing tensor once.
+  Exposing a mutable backing array invalidates the device mirror for all aliases.
+  `is_device_resident` describes a mirror, not a proof of a valid lifetime.
+- Keep backward inside the owning scopes. Return a CPU value with `x.cpu()`,
+  use `x.MoveToOuterDisposeScope()` to move its shared buffer to the parent,
+  or `x.DetachFromDisposeScope()` to materialize all aliases on the host.
+  Promotion does not move other tensors saved for backward. Access to an expired
+  buffer fails before dereferencing it. Scopes only manage native resources.
+  Close in reverse order on the same physical thread and avoid spanning `await`.
 
 ## Train a model
 

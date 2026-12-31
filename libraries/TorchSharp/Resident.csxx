@@ -1,0 +1,72 @@
+using System;
+
+namespace TorchSharp;
+
+public sealed partial class Tensor
+{
+#if CSXX_GPU_HOST
+    public bool is_device_resident => version.Device != IntPtr.Zero;
+
+    internal void AttachDevice(nint address, long owner)
+    {
+        if (!dense || origin != 0 || storage.Length != count || address == IntPtr.Zero)
+            throw new InvalidOperationException("A complete output allocation is required.");
+        version.Device = address;
+        version.Owner = owner;
+        version.Pending = true;
+    }
+
+    internal nint BorrowDevice()
+    {
+        if (!is_device_resident || !dense) return IntPtr.Zero;
+        DisposeScope.CheckOwner(version.Owner);
+        return new IntPtr(version.Device.ToInt64() + 4L * origin);
+    }
+#else
+    public bool is_device_resident => false;
+#endif
+
+    // The public values array is mutable. Once exposed it is authoritative.
+    // A scalar read or the packed copy of a strided view can retain the mirror.
+    private void EnsureHost(bool expose)
+    {
+#if CSXX_GPU_HOST
+        if (!is_device_resident) return;
+        DisposeScope.CheckOwner(version.Owner);
+        if (version.Pending)
+        {
+            DisposeScope.Download(version.Owner, version.Device, storage);
+            version.Pending = false;
+        }
+        if (expose) version.Device = IntPtr.Zero;
+#endif
+    }
+
+    public Tensor cpu()
+    {
+        if (!is_device_resident) return this;
+        EnsureHost(false);
+        var result = torch.zeros(dimensions);
+        for (int i = 0; i < count; i++) result.storage[i] = storage[Address(i)];
+        return Track(result, Op.View, this);
+    }
+
+    public Tensor DetachFromDisposeScope()
+    {
+        EnsureHost(true);
+        return this;
+    }
+
+    public Tensor MoveToOuterDisposeScope()
+    {
+#if CSXX_GPU_HOST
+        if (is_device_resident)
+        {
+            long owner = DisposeScope.Promote(version.Owner, version.Device);
+            if (owner == 0) return DetachFromDisposeScope();
+            version.Owner = owner;
+        }
+#endif
+        return this;
+    }
+}

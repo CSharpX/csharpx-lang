@@ -13,6 +13,7 @@ public static partial class torch
 {
     private static Tensor Materialize(Tensor x, long[] shape)
     {
+        if (Tensor.SameShape(x.shape, shape)) return x;
         int count = Tensor.Count(shape);
         float[] data = x.values;
         if (count == data.Length) return new Tensor(data, shape);

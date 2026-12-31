@@ -242,6 +242,7 @@ pub(super) fn bindings(out: &mut String, module: &Module) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" ");
         let mut layout = None;
+        let mut access = "public";
         let mut decl = vec![];
         for (_, variant) in &entry.variants {
             let (id, f) = module
@@ -258,6 +259,7 @@ pub(super) fn bindings(out: &mut String, module: &Module) -> Result<()> {
             );
             layout = Some(tile);
             if decl.is_empty() {
+                access = module.records.host_access(f);
                 for (i, ty) in f.locals[..f.param_count].iter().enumerate() {
                     let host = if let Some(index) = entry.scalars[i] {
                         type_names[index].clone()
@@ -285,7 +287,7 @@ pub(super) fn bindings(out: &mut String, module: &Module) -> Result<()> {
                 }
                 writeln!(
                     out,
-                    "    public static int @{name}<{}>({}) {constraints}\n    {{",
+                    "    {access} static int @{name}<{}>({}) {constraints}\n    {{",
                     type_names.join(", "),
                     params.join(", ")
                 )?;

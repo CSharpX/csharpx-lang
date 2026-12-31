@@ -3407,3 +3407,68 @@ Console.WriteLine("INT8 guards");
         "INT8 guards\n"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn device_private_structs_stay_out_of_the_host_abi() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let src = r#"
+static unsafe class Kernels {
+    private struct Cursor { public int index; }
+    struct Scratch { public int value; }
+    internal struct Config { public int baseValue; }
+    public struct Frame { public Config config; }
+    public static void Copy<T>(T* values, Config config) where T : unmanaged {
+        Cursor c = default;
+        c.index = threadIdx.x;
+        Scratch tmp = default;
+        tmp.value = config.baseValue + c.index;
+        values[c.index] = (T)tmp.value;
+    }
+    public static void Assign(int* values, Frame frame) { values[0] = frame.config.baseValue; }
+    public static void Unrelated(int* values) { values[1] = 23; }
+}"#;
+    fs::write(&file, src).unwrap();
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        let host = success(&mut gpu("bindings", &file, backend));
+        assert!(!host.contains("Cursor") && !host.contains("Scratch"));
+        assert!(host.contains("internal struct @Config"));
+        assert!(host.contains("internal struct @Frame"));
+        assert!(host.contains("internal static int @Copy<T>"));
+        assert!(host.contains("internal static int @Assign("));
+        assert!(host.contains("public static int @Unrelated("));
+    }
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+var config = new Kernels.Config { baseValue = 40 };
+var frame = new Kernels.Frame { config = config };
+Check(cudaMallocHost(out nint p, 12UL));
+try {
+    Check(Kernels.Copy<int>(1,3,p,config));
+    Check(Kernels.Assign(1,1,p,frame));
+    Check(Kernels.Unrelated(1,1,p));
+    int[] got = new int[3];
+    System.Runtime.InteropServices.Marshal.Copy(p,got,0,3);
+    if (got[0] != 40 || got[1] != 23 || got[2] != 42) throw new Exception("Bad binding");
+} finally { cudaFreeHost(p); }
+Console.WriteLine("Private GPU records");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Private GPU records\n"
+    );
+    fs::write(
+        &file,
+        src.replace("internal struct Config", "private struct Config"),
+    )
+    .unwrap();
+    let bad = gpu("bindings", &file, "nvidia").output().unwrap();
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("CSXX2017"));
+}

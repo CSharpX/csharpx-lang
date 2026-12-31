@@ -424,7 +424,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         let access = if super::specialize::is_closed(&module.generic, name) {
             "private"
         } else {
-            "public"
+            module.records.host_access(f)
         };
         let mut decl = String::new();
         let mut abi = Vec::new();

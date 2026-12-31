@@ -1,0 +1,103 @@
+using System;
+using static Store;
+using static Open;
+using Alias = Bag<int>;
+
+Console.WriteLine(Store.Add(11));
+Console.WriteLine(Store.Sibling.Test());
+Console.WriteLine(Store.Other());
+Console.WriteLine(new Token().Id());
+Console.WriteLine(new HostOnly().Id());
+Console.WriteLine(new Alias().Read(28));
+Console.WriteLine(new Bag<string>().Read("FP16"));
+Console.WriteLine(Outer.ChildRead());
+Console.WriteLine(Other.Public());
+Console.WriteLine(Descriptor.Width());
+Console.WriteLine((int)Descriptor.Marker.Ready);
+Console.WriteLine(new Descriptor.Visible().Value);
+Console.WriteLine(Buffer<int>.Read(37));
+
+public partial class Store
+{
+    private sealed class Token
+    {
+        internal readonly int Value;
+        public Token(int value) { Value = value; }
+    }
+    internal class HostOnly { internal int Id() => 91; }
+    static class Impl { internal static int Seed() => 3; }
+    private static Token Make(int value) => new Token(value + Impl.Seed());
+    public static int Add(int value) => Make(value).Value;
+    public class Sibling { public static int Test() => new Token(42).Value; }
+}
+
+public partial class Store
+{
+    public static int Other() => Make(2).Value;
+}
+
+public static class Open
+{
+    public class Token { public int Id() => 17; }
+}
+
+public class Bag<T>
+{
+    private class Slot<U>
+    {
+        public T Value;
+        internal U Sequence;
+    }
+    public T Read(T value)
+    {
+        Slot<long> slot = new Slot<long>();
+        slot.Value = value;
+        slot.Sequence = 1;
+        return slot.Value;
+    }
+}
+
+public class Outer
+{
+    private partial class Cell { internal static int A() => 5; }
+    partial class Cell { internal static int B() => A()+1; }
+    public static int ChildRead() => Cell.B();
+}
+
+public static class Other
+{
+    private static class Path { public static int Get() => 31; }
+    public static int Public() => Path.Get();
+}
+
+public static class Descriptor
+{
+    private enum Format : byte { Packed = 4 }
+    internal enum Marker { Ready = 15 }
+    private struct Metadata
+    {
+        internal int Elements;
+        internal Format Kind;
+        public int Bytes() => Elements * (int)Kind;
+    }
+    internal struct Visible { public int Value; }
+    private static Metadata Allocate()
+    {
+        Metadata item = new Metadata();
+        item.Elements = 64;
+        item.Kind = Format.Packed;
+        return item;
+    }
+    public static int Width() => Allocate().Bytes();
+}
+
+public class Buffer<T>
+{
+    private struct Cell { internal T Value; }
+    public static T Read(T value)
+    {
+        Cell c = new Cell();
+        c.Value = value;
+        return c.Value;
+    }
+}

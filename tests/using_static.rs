@@ -200,10 +200,10 @@ class C<T> { public static class D<U> { public static U Right(T left, U right) =
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"17\n42\n");
     for invalid in [
-        "class A { static class B {} }",
-        "class A { private class B {} }",
-        "class A<T> { private class B {} }",
-        "class A<T> { private static class B<U> {} }",
+        "A.B.F(); class A { static class B { public static void F() {} } }",
+        "var x = new A.B(); class A { private class B {} }",
+        "var x = new A<int>.B(); class A<T> { private class B {} }",
+        "A<int>.B<int>.F(); class A<T> { private static class B<U> { public static void F() {} } }",
         "class A { public static class A {} }",
         "class A { public static int B() => 1; public static class B {} }",
     ] {

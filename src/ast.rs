@@ -181,6 +181,8 @@ impl EnumType {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EnumDecl {
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub loc: Loc,
     pub name: String,
     pub repr: EnumRepr,
@@ -230,6 +232,8 @@ pub struct StructLayoutAttr {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Struct {
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub loc: Loc,
     pub name: String,
     #[serde(default)]
@@ -479,6 +483,10 @@ pub fn parse_guid_bytes(input: &str) -> Option<[u8; 16]> {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Class {
+    // A missing access modifier on one partial declaration inherits the
+    // explicit modifier (if any) on the remaining declarations.
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub delegate: bool,
     pub record: bool,
     #[serde(default)]

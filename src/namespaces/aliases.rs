@@ -199,6 +199,9 @@ pub(super) fn prepare(
                 }
             }
             resolve_import(u, types, values, namespaces, required)?;
+            if u.is_static {
+                symbols.check_type_access(&u.loc, None, &u.path)?;
+            }
             imported += 1;
         }
         if i == file.aliases.len() {

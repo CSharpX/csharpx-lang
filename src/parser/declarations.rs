@@ -64,6 +64,7 @@ pub(super) struct ParsedTypeAttrs {
 }
 
 pub(super) struct TypeHeader<'t> {
+    pub(super) declared_access: Option<Access>,
     pub(super) name: String,
     pub(super) type_params: Vec<String>,
     pub(super) body: Node<'t>,
@@ -250,6 +251,16 @@ impl Reader<'_> {
                 }
                 "internal" if access.is_none() && kind != "local_function_statement" => {
                     access = Some(Access::Internal)
+                }
+                "private"
+                    if access.is_none()
+                        && matches!(kind, "class_declaration" | "struct_declaration")
+                        && node
+                            .parent()
+                            .and_then(|p| p.parent())
+                            .is_some_and(|parent| parent.kind() == "class_declaration") =>
+                {
+                    access = Some(Access::Private)
                 }
                 "private" | "protected"
                     if access.is_none()
@@ -870,6 +881,7 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(TypeHeader {
+            declared_access: flags.explicit_access.then_some(flags.access),
             name: self.type_name(*id)?,
             type_params,
             body: *body,
@@ -912,6 +924,7 @@ impl Reader<'_> {
         file: &mut File,
     ) -> Result<Class> {
         let TypeHeader {
+            declared_access,
             name,
             mut type_params,
             readonly: _,
@@ -935,10 +948,6 @@ impl Reader<'_> {
         let declared_name = if owner.path.is_empty() {
             name.clone()
         } else {
-            ensure!(
-                named(node).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
-                "{loc}: error CSXX1002: nested classes must be public"
-            );
             format!("{}.{name}", owner.path)
         };
         let mut rules = self.parameter_rules(node, &type_params)?;
@@ -982,11 +991,6 @@ impl Reader<'_> {
                 }
                 "struct_declaration" if com_import.is_none() => {
                     ensure!(
-                        named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
-                        "{}: error CSXX1002: nested structs must be public",
-                        self.loc(member)
-                    );
-                    ensure!(
                         self.text(self.field(member, "name")?) != name,
                         "{}: error CSXX2002: a nested struct cannot have its enclosing type's name",
                         self.loc(member)
@@ -998,11 +1002,6 @@ impl Reader<'_> {
                     self.struct_decl(member, file, using_interop, services, enclosing)?;
                 }
                 "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
-                    ensure!(
-                        named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
-                        "{}: error CSXX1002: nested enums must be public",
-                        self.loc(member)
-                    );
                     let mut decl = self.enum_decl(member)?;
                     ensure!(
                         decl.name != name,
@@ -1101,6 +1100,7 @@ impl Reader<'_> {
             methods.push(Self::static_init_method(&loc, static_inits, static_ctor));
         }
         Ok(Class {
+            declared_access,
             delegate: false,
             record: false,
             is_partial,

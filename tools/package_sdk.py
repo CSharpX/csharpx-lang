@@ -399,6 +399,7 @@ GPU_FILES = (
     "tests/gpu/TorchConv.csxx",
     "tests/gpu/TorchPacked.csxx",
     "tests/gpu/TorchQuantized.csxx",
+    "tests/compatibility/match/nested_access.csxx",
     "src/gpu/tile/quantized.rs", "src/gpu/tile/quantized/round.hpp",
     "src/gpu/tile/quantized/pack.mlir", "src/gpu/tile/quantized/linear.mlir",
     "src/gpu/tile/quantized/pack_cpu.hpp", "src/gpu/tile/quantized/linear_cpu.hpp",

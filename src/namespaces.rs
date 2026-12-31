@@ -1,5 +1,6 @@
 //! Bind source spellings before generic expansion. A using directive belongs
 //! to its lexical scope, so sibling namespace blocks cannot leak imports.
+mod access;
 mod aliases;
 mod nested;
 use crate::ast::{
@@ -135,6 +136,9 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "Microsoft".to_owned(),
         "Microsoft.Win32".to_owned(),
     ]);
+    if !nested_owners.is_empty() {
+        static_members.collect_access(units)?;
+    }
     for file in units.iter_mut() {
         ensure!(
             file.namespace != "System"
@@ -397,6 +401,9 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &static_members,
             !nested_owners.is_empty(),
         )?;
+    }
+    if !static_members.private_types.is_empty() || !static_members.internal_types.is_empty() {
+        static_members.check_signatures(units)?;
     }
     merge_partials(units)?;
     synthesize_json_contexts(units, &mut required)?;
@@ -931,6 +938,9 @@ impl ValueScope {
 
 #[derive(Default)]
 struct SourceSymbols {
+    private_types: HashSet<String>,
+    internal_types: HashSet<String>,
+    internal_roots: HashSet<String>,
     generic_owners: HashSet<String>,
     arities: HashMap<String, Vec<usize>>,
     extensions: HashMap<String, Vec<String>>,
@@ -1096,6 +1106,15 @@ impl Resolver<'_> {
     }
 
     fn lookup_arity(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
+        let found = self.lookup_unchecked(loc, name, arity)?;
+        if let Some(symbol) = &found {
+            self.static_members
+                .check_type_access(loc, self.enclosing, symbol)?;
+        }
+        Ok(found)
+    }
+
+    fn lookup_unchecked(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
         if let Some(binding) = self.alias_use(loc, name)? {
             return Ok(match binding {
                 AliasUse::Type(t) => aliases::owner(t),
@@ -1169,6 +1188,17 @@ impl Resolver<'_> {
                 }
                 let candidate = qualify(&import.path, name);
                 if accepts(&candidate) {
+                    // A using static does not import inaccessible types. Skip
+                    // these before considering ambiguity with another import.
+                    if import.is_static
+                        && !self.static_members.private_types.is_empty()
+                        && !self.static_members.type_visible(
+                            self.enclosing,
+                            &self.static_members.symbol(candidate.clone(), arity),
+                        )
+                    {
+                        continue;
+                    }
                     let slot = if import.implicit {
                         &mut implicit_found
                     } else {
@@ -2003,7 +2033,7 @@ impl Resolver<'_> {
                     }
                     self.expr(owner)?;
                     if let E::TypeName(Type::Generic(name, args)) = &owner.kind
-                        && let Some(child) = self.child_symbol(name, args.len(), member, 0)
+                        && let Some(child) = self.child_symbol(loc, name, args.len(), member, 0)?
                     {
                         e.kind = E::TypeName(Type::Generic(child, args.clone()));
                     } else if member == "Empty"

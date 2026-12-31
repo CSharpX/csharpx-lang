@@ -3,7 +3,7 @@
 //! Only device-local data uses the layout asserted in the generated C++.
 use super::{Backend, emit};
 use crate::{
-    ast::{Struct, StructLayoutAttr, StructLayoutKind, Type},
+    ast::{Access, Struct, StructLayoutAttr, StructLayoutKind, Type},
     hir::{self, Function},
     llvm::ffi::{TargetArch, compute_struct_layout},
     native_abi,
@@ -19,6 +19,8 @@ const MAX_LEAVES: usize = 256;
 
 #[derive(Serialize)]
 pub(super) struct Layout {
+    #[serde(skip)]
+    access: Access,
     size: usize,
     align: usize,
     leaves: usize,
@@ -160,6 +162,17 @@ impl Records {
                 if !ready {
                     continue;
                 }
+                // Host bindings use a public Kernels container. Its visibility
+                // may be wider than the original device-only declaration.
+                let mut access = s.declared_access.unwrap_or(if s.name.contains('.') {
+                    Access::Private
+                } else {
+                    Access::Internal
+                });
+                if access == Access::Public && s.fields.iter().any(|(_,ty,_)|
+                    matches!(ty, Type::Struct(child) if records.layouts[child].access == Access::Internal)) {
+                    access = Access::Internal;
+                }
                 let info = compute_struct_layout(s, &decls, TargetArch::X86_64SysV);
                 let fields = s
                     .fields
@@ -176,6 +189,7 @@ impl Records {
                 records.layouts.insert(
                     s.name.clone(),
                     Layout {
+                        access,
                         size: info.size,
                         align: info.align,
                         leaves,
@@ -242,6 +256,17 @@ impl Records {
         Ok(())
     }
 
+    pub fn host_access(&self, f: &Function) -> &'static str {
+        if f.locals[..f.param_count].iter().any(|ty| {
+            matches!(ty,
+            Type::Struct(name) if self.layouts[name].access == Access::Internal)
+        }) {
+            "internal"
+        } else {
+            "public"
+        }
+    }
+
     pub fn bindings(&self, out: &mut String, nested: bool) -> Result<()> {
         let pad = if nested { "    " } else { "" };
         for name in &self.order {
@@ -249,9 +274,14 @@ impl Records {
             if nested != simple.is_some() {
                 continue;
             }
+            let access = match self.layouts[name].access {
+                Access::Public => "public",
+                Access::Internal => "internal",
+                _ => continue,
+            };
             writeln!(
                 out,
-                "{pad}public struct @{}\n{pad}{{",
+                "{pad}{access} struct @{}\n{pad}{{",
                 simple.unwrap_or(name)
             )?;
             for f in &self.layouts[name].fields {

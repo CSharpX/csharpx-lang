@@ -1,89 +1,94 @@
 using System;
-using static TorchSharp.torch;
 
 namespace TorchSharp;
 
-// Parameters are immutable snapshots, independent of the source tensors
-// and of the lifetime of their dispose scope. Each view carries its own
-// logical channel axis. Scalar addressing also needs the original map.
-internal sealed class AffineParameters
+public static partial class torch
 {
-    internal readonly ScalarType Kind;
-    internal readonly double[] Scales;
-    internal readonly double[] Zeros;
-    internal readonly bool FloatingZero;
-    internal readonly int Axis;
-    internal readonly int Stride;
-    internal readonly int Low;
-    internal readonly int High;
-    internal readonly float NanCode;
-
-    internal AffineParameters(ScalarType kind, double[] scales, double[] zeros, bool floating,
-                    int axis, long[] shape, long low, long high)
+    public partial class Tensor
     {
-        if (kind == qint8) { low = -128; high = 127; }
-        else if (kind == quint8) { low = 0; high = 255; }
-        else if (kind == qint32) { low = int.MinValue; high = int.MaxValue; }
-        else if (kind != float32 || low < int.MinValue || high > int.MaxValue || low > high)
-            throw new ArgumentException("Invalid quantization range.");
-        if (scales.Length != zeros.Length || scales.Length != (axis < 0 ? 1L : shape[axis]))
-            throw new ArgumentException("Expected one scale and zero point per channel.");
-        for (int i = 0; i < scales.Length; i++)
+        // Parameters are immutable snapshots, independent of the source tensors
+        // and of the lifetime of their dispose scope. Each view carries its own
+        // logical channel axis. Scalar addressing also needs the original map.
+        private sealed class AffineParameters
         {
-            float s = (float)scales[i];
-            if (!(s > 0.0f) || float.IsInfinity(s) || float.IsInfinity(1.0f / s))
-                throw new ArgumentException("Scale and its reciprocal must be positive and finite in FP32.");
-            float z = (float)zeros[i];
-            if (float.IsNaN(z) || float.IsInfinity(z) ||
-                (!floating && (zeros[i] < low || zeros[i] > high || zeros[i] != Math.Truncate(zeros[i]))))
-                throw new ArgumentException("Invalid zero point.");
+            internal readonly ScalarType Kind;
+            internal readonly double[] Scales;
+            internal readonly double[] Zeros;
+            internal readonly bool FloatingZero;
+            internal readonly int Axis;
+            internal readonly int Stride;
+            internal readonly int Low;
+            internal readonly int High;
+            internal readonly float NanCode;
+
+            internal AffineParameters(ScalarType kind, double[] scales, double[] zeros, bool floating,
+                            int axis, long[] shape, long low, long high)
+            {
+                if (kind == qint8) { low = -128; high = 127; }
+                else if (kind == quint8) { low = 0; high = 255; }
+                else if (kind == qint32) { low = int.MinValue; high = int.MaxValue; }
+                else if (kind != float32 || low < int.MinValue || high > int.MaxValue || low > high)
+                    throw new ArgumentException("Invalid quantization range.");
+                if (scales.Length != zeros.Length || scales.Length != (axis < 0 ? 1L : shape[axis]))
+                    throw new ArgumentException("Expected one scale and zero point per channel.");
+                for (int i = 0; i < scales.Length; i++)
+                {
+                    float s = (float)scales[i];
+                    if (!(s > 0.0f) || float.IsInfinity(s) || float.IsInfinity(1.0f / s))
+                        throw new ArgumentException("Scale and its reciprocal must be positive and finite in FP32.");
+                    float z = (float)zeros[i];
+                    if (float.IsNaN(z) || float.IsInfinity(z) ||
+                        (!floating && (zeros[i] < low || zeros[i] > high || zeros[i] != Math.Truncate(zeros[i]))))
+                        throw new ArgumentException("Invalid zero point.");
+                }
+                Kind = kind;
+                Scales = scales;
+                Zeros = zeros;
+                FloatingZero = floating;
+                Axis = axis;
+                Stride = ChannelStride(shape, axis);
+                Low = (int)low;
+                High = (int)high;
+                // Match the CPU reference's nonfinite conversion for this dtype.
+                NanCode = axis < 0 && kind == float32 ? float.NegativeInfinity :
+                    (kind == quint8 || (kind == qint8 && axis < 0) ? (float)High : 0.0f);
+            }
+
+            internal static int ChannelStride(long[] size, int axis)
+            {
+                if (axis < 0 || Tensor.Count(size) == 0) return 1;
+                int stride = 1;
+                for (int i = axis + 1; i < size.Length; i++) stride *= (int)size[i];
+                return stride;
+            }
+
+            internal int Channel(int i) => Axis < 0 ? 0 : (i / Stride) % Scales.Length;
+            internal ScalarType Storage => Kind == qint8 ? int8 : (Kind == quint8 ? uint8 : int32);
+            internal float Encoded(float x, int c)
+            {
+                // Multiplication by a rounded reciprocal is observable on ties.
+                float scaled = x * (1.0f / (float)Scales[c]);
+                float zero = (float)Zeros[c];
+                if (float.IsNaN(scaled)) return NanCode;
+                if (FloatingZero) return (float)Math.Round(scaled + zero);
+                return (float)Math.Round(scaled) + zero;
+            }
+
+            internal int Clip(float x)
+            {
+                if (x <= (float)Low) return Low;
+                if (x >= (float)High) return High;
+                return (int)x;
+            }
+
+            internal float Decode(int code, int c)
+            {
+                // Per-tensor QInt32 subtracts in the storage width. Channel
+                // quantization applies the offset in floating-point arithmetic.
+                if (Kind == qint32 && Axis < 0)
+                    return (float)unchecked(code - (int)Zeros[0]) * (float)Scales[0];
+                return ((float)code - (float)Zeros[c]) * (float)Scales[c];
+            }
         }
-        Kind = kind;
-        Scales = scales;
-        Zeros = zeros;
-        FloatingZero = floating;
-        Axis = axis;
-        Stride = ChannelStride(shape, axis);
-        Low = (int)low;
-        High = (int)high;
-        // Match the CPU reference's nonfinite conversion for this dtype.
-        NanCode = axis < 0 && kind == float32 ? float.NegativeInfinity :
-            (kind == quint8 || (kind == qint8 && axis < 0) ? (float)High : 0.0f);
-    }
-
-    internal static int ChannelStride(long[] size, int axis)
-    {
-        if (axis < 0 || Tensor.Count(size) == 0) return 1;
-        int stride = 1;
-        for (int i = axis + 1; i < size.Length; i++) stride *= (int)size[i];
-        return stride;
-    }
-
-    internal int Channel(int i) => Axis < 0 ? 0 : (i / Stride) % Scales.Length;
-    internal ScalarType Storage => Kind == qint8 ? int8 : (Kind == quint8 ? uint8 : int32);
-    internal float Encoded(float x, int c)
-    {
-        // Multiplication by a rounded reciprocal is observable on ties.
-        float scaled = x * (1.0f / (float)Scales[c]);
-        float zero = (float)Zeros[c];
-        if (float.IsNaN(scaled)) return NanCode;
-        if (FloatingZero) return (float)Math.Round(scaled + zero);
-        return (float)Math.Round(scaled) + zero;
-    }
-
-    internal int Clip(float x)
-    {
-        if (x <= (float)Low) return Low;
-        if (x >= (float)High) return High;
-        return (int)x;
-    }
-
-    internal float Decode(int code, int c)
-    {
-        // Per-tensor QInt32 subtracts in the storage width. Channel
-        // quantization applies the offset in floating-point arithmetic.
-        if (Kind == qint32 && Axis < 0)
-            return (float)unchecked(code - (int)Zeros[0]) * (float)Scales[0];
-        return ((float)code - (float)Zeros[c]) * (float)Scales[c];
     }
 }

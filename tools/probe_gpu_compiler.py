@@ -11,6 +11,15 @@ import tempfile
 
 
 CASES = {
+    "nested_access": (
+        "var x = new Tensor<int>(); System.Console.WriteLine(x.Read(17)); "
+        "class Tensor<T> { private class Storage { public T Item; } "
+        "public T Read(T value) { var cell = new Storage(); cell.Item = value; return cell.Item; } }"
+    ),
+    "gpu_private_record": (
+        "private struct Cursor { public int offset; } "
+        "public static void Read(int* x) { Cursor c = default; c.offset = threadIdx.x; x[c.offset] = c.offset; }"
+    ),
     "nullable_tuple": (
         "(int,int)? p = (1,2); (long H,long W)? q = p; "
         "System.Console.WriteLine(Conv.Area((3,4), stride: (1,2)) + (q ?? (0,0)).Item1); "
@@ -183,7 +192,7 @@ def probe(compiler, directory, name, body, backend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", help="Path to the csxx executable")
-    parser.add_argument("--backend", default="nvidia", choices=("cpu", "nvidia", "ascend", "ascend-a2"))
+    parser.add_argument("--backend", default="nvidia", choices=("cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--require", action="append", choices=CASES, default=[])
     args = parser.parse_args()

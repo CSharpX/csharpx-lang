@@ -475,6 +475,7 @@ impl Reader<'_> {
             .collect();
         if !methods.is_empty() || !static_fields.is_empty() || !header.interfaces.is_empty() {
             file.classes.push(Class {
+                declared_access: None,
                 delegate: false,
                 record: false,
                 is_partial: header.is_partial,
@@ -496,6 +497,7 @@ impl Reader<'_> {
         file.structs.push(Struct {
             loc,
             name: header.name,
+            declared_access: header.declared_access,
             readonly: header.readonly,
             is_ref: header.is_ref,
             is_partial: header.is_partial,

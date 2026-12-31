@@ -36,11 +36,21 @@ impl Resolver<'_> {
     /// arities on the captured prefix (e.g. Alias.B<U>.C with Alias=A<int>).
     pub(super) fn child_symbol(
         &self,
+        loc: &Loc,
         scope: &str,
         captured: usize,
         path: &str,
         own: usize,
-    ) -> Option<String> {
+    ) -> Result<Option<String>> {
+        let child = self.find_child(scope, captured, path, own);
+        if let Some(symbol) = &child {
+            self.static_members
+                .check_type_access(loc, self.enclosing, symbol)?;
+        }
+        Ok(child)
+    }
+
+    fn find_child(&self, scope: &str, captured: usize, path: &str, own: usize) -> Option<String> {
         if !self.static_members.generic_owners.contains(scope) {
             return None;
         }
@@ -69,7 +79,7 @@ impl Resolver<'_> {
         if !self.aliases.is_empty()
             && let Some((first, tail)) = name.split_once('.')
             && let Some(AliasUse::Type(Type::Generic(owner, args))) = self.alias_use(loc, first)?
-            && let Some(child) = self.child_symbol(owner, args.len(), tail, own)
+            && let Some(child) = self.child_symbol(loc, owner, args.len(), tail, own)?
         {
             return Ok(Some(Type::Generic(child, args.clone())));
         }
@@ -78,7 +88,7 @@ impl Resolver<'_> {
         {
             for scope in ancestors(owner).take_while(|s| *s != self.namespace) {
                 if let Some((_, n)) = split_arity(scope)
-                    && let Some(child) = self.child_symbol(scope, n, name, own)
+                    && let Some(child) = self.child_symbol(loc, scope, n, name, own)?
                     && let Some(args) = self.captured(scope)
                 {
                     return Ok(Some(Type::Generic(child, args)));

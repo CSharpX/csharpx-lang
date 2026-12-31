@@ -1,7 +1,7 @@
 //! Enum declarations preserve member locations and constant expressions.
 //! Evaluation happens after all type names are known.
 use super::{Reader, named, parts};
-use crate::ast::{EnumDecl, EnumRepr};
+use crate::ast::{Access, EnumDecl, EnumRepr};
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
@@ -9,13 +9,25 @@ impl Reader<'_> {
     pub(super) fn enum_decl(&self, node: Node) -> Result<EnumDecl> {
         let id = self.field(node, "name")?;
         let name = self.ident(id)?;
-        let mut access = false;
+        let mut access = None;
         let mut repr = EnumRepr::Int;
         let mut flags = false;
         for child in named(node) {
             match child.kind() {
-                "modifier" if !access && matches!(self.text(child), "public" | "internal") => {
-                    access = true
+                "modifier" if access.is_none() => {
+                    access = Some(match self.text(child) {
+                        "public" => Access::Public,
+                        "internal" => Access::Internal,
+                        "private"
+                            if node
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .is_some_and(|parent| parent.kind() == "class_declaration") =>
+                        {
+                            Access::Private
+                        }
+                        _ => return Err(self.unsupported(child)),
+                    });
                 }
                 "attribute_list" if !flags => {
                     let [_, attr, _] = parts(child)[..] else {
@@ -69,6 +81,7 @@ impl Reader<'_> {
             members.push((self.loc(member), self.ident(member)?, initializer));
         }
         Ok(EnumDecl {
+            declared_access: access,
             loc: self.loc(id),
             name,
             repr,

@@ -41,7 +41,7 @@ read only
 
 ## Declaration and values
 
-- Declare an enum at file or namespace scope. Optional modifiers are `public` or `internal`. Non-generic classes can also declare `public` nested enums. The supported bases are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long` and `ulong`. A `using static` directive on the class exposes its public nested types. A directive on the enum exposes its members.
+- Declare an enum at file or namespace scope. Optional modifiers are `public` or `internal`. A non-generic class can declare a `public`, `internal` or `private` nested enum. Omitted access on a nested enum defaults to private. The supported bases are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long` and `ulong`. A `using static` directive on the class exposes accessible nested types. A directive on an accessible enum exposes its members.
 - The first implicit value is zero. Subsequent implicit values increment the previous member. `default(Access)` and zero-initialized storage always contain zero, even when the declaration has no zero member.
 - Initializers accept integral constants, explicit integral casts, arithmetic, shifts, bitwise operators and references to the same enum's members. Members may reference later declarations. Cycles, duplicate names, constant overflow and expressions that need runtime evaluation produce diagnostics. Constant evaluation has a nesting limit of 128.
 - Use `Access.Read` or a namespace-qualified spelling at a call site. Members may share a value. An alias compares equal to the original.

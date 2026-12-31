@@ -439,6 +439,45 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
    跨线程结束、失效后清空、多实例、64 位 ABI、销毁源图后再运行、等待失败和释放重试。
    实机验收还要对照未捕获路径的每步 logits，分别记录首次实例化与后续重放耗时。
 
+## P1 嵌套类型的可见性
+
+实验分支已支持类中的 `private`、`internal`、`public` 和默认私有声明。
+最小例子是 `class A<T> { private class Cell { public T x; } }`。原解析器在
+`modifiers` 拒绝 private，`class` 又要求显式 public。主编译器移植时按以下顺序实现。
+
+1. `src/ast.rs` 中 `Class`、`Struct`、`EnumDecl` 增加
+   `declared_access: Option<Access>`。`None` 必须一直保留到合并 partial 的阶段。
+   同名分部类型有一处显式声明就采用该声明，不一致时给 CSXX2002。
+   `src/parser/declarations.rs` 只对类体内的子声明放开 private。
+2. `src/namespaces/access.rs::collect_access` 在命名空间加前缀之前识别嵌套关系，
+   用 `SourceSymbols::symbol` 归一化各层捕获的类型参数数量。在 `boundary` 中从
+   子类型向上检查全部祖先。可见域是最内层 private 类型的声明者及其嵌套类型。
+   比较完整路径段。`A` 和 `AB` 没有从属关系。
+3. `lookup_arity` 用于普通类型。泛型别名和 `A<int>.B.F()` 的静态接收者还会经过
+   `nested.rs::child_symbol`，两者都要调用 `check_type_access`。
+   `using static` 在候选去重和歧义判断之前跳过不可见类型。
+   `using static A.B` 则必须在解析导入时检查 B 是否可见。
+4. `check_signatures` 递归检查字段、基类、实参、泛型约束、数组、元组和返回值。
+   `public B[] Export()` 不能从公开类型泄漏私有 B。`internal` 当前按一次源码编译
+   可访问处理。若日后改用分程序集引用，要在 `Audience::Assembly` 保存项目身份。
+5. `src/gpu/records.rs` 保留完整设备布局，主机 `bindings` 排除局部私有结构体。
+   包含内部描述符的外层记录、普通启动方法和泛型启动方法同步收窄到 `internal`。
+   实际消费者是 `libraries/TorchSharp/AffineParameters.csxx` 的私有量化参数类。
+
+```sh
+python3 tools/verify_compat.py --compiler target/debug/csxx --prefix nested_access
+python3 tools/probe_gpu_compiler.py target/debug/csxx --backend ascend-a3 --require nested_access --require gpu_private_record
+cargo test --test objects -- private_nested nested_private
+cargo test --test gpu -- device_private_structs gpu_generic_structs
+```
+
+仍需单独实现 `protected` 类型的派生类访问、泛型类中的嵌套枚举和结构体作为父类型的嵌套声明。
+例如 `class Pack<T> { private enum Mode { Read, Write } }` 需要让枚举和其余子类型共享
+外层参数前缀。当前 `EnumDecl` 在泛型实例化前就计算成员值。可复用枚举常量表，
+把每个 `Pack<T>.Mode` 的类型身份放在对应的闭合类型里。增加
+`typeof(Pack<int>.Mode) != typeof(Pack<long>.Mode)` 的可见域内回归，
+再检查两个闭合枚举间的隐式赋值被拒绝。
+
 ## P1 语言与运行时
 
 ### P1.1 别名已在实验分支实现

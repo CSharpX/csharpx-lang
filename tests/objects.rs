@@ -1009,7 +1009,7 @@ fn nested_public_structs_preserve_owners_and_member_bindings() {
 #[test]
 fn nested_structs_reject_inaccessible_duplicate_and_recursive_declarations() {
     reject(&[
-        ("class X { struct A {} }", "CSXX1002"),
+        ("var a = new X.A(); class X { struct A {} }", "CSXX2017"),
         ("class X { public struct X {} }", "CSXX2002"),
         ("class X { public struct A {} public int A; }", "CSXX2002"),
         (
@@ -1216,4 +1216,104 @@ fn nullable_tuples_preserve_aliases_evaluation_and_numeric_lifts() {
         include_str!("compatibility/match/nullable_tuples.csxx"),
         "6\n12\n6\n4\n3\nTrue\nTrue\nTrue\nTrue\n3\n4\nTrue\n4\nFalse\nTrue\n6\n13\nTrue\nFalse\nFalse\nFalse\n2\nitem-3\n3\nTrue\nTrue\nTrue\n",
     );
+}
+
+#[test]
+fn nested_private_types_bind_through_partials_generics_and_imports() {
+    run_both(
+        include_str!("compatibility/match/nested_access.csxx"),
+        "14\n42\n5\n17\n91\n28\nFP16\n6\n31\n256\n15\n0\n37\n",
+    );
+}
+
+#[test]
+fn private_nested_types_do_not_escape_their_declaring_scope() {
+    reject(&[
+        ("var a = new A.B(); class A { class B{} }", "CSXX2017"),
+        (
+            "var x = new A<int>.B<long>(); class A<T> { private class B<U>{} }",
+            "CSXX2017",
+        ),
+        (
+            "using V = A.B; System.Console.WriteLine(0); class A { class B{} }",
+            "CSXX2017",
+        ),
+        (
+            "using V = A<int>; var x = new V.B(); class A<T> { private class B{} }",
+            "CSXX2017",
+        ),
+        (
+            "using static A.B; F(); class A { static class B{ public static void F(){} } }",
+            "CSXX2017",
+        ),
+        (
+            "using static A; var x = new B(); class A { private class B{} }",
+            "CSXX2003",
+        ),
+        (
+            "A<int>.B.F(); class A<T> { static class B { public static void F(){} } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new A.B.C(); class A { class B { public class C{} } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = nameof(A.B); class A { private class B{} }",
+            "CSXX2017",
+        ),
+        (
+            "var x = typeof(A.B) == typeof(A); class A { class B{} }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new A(); class A { class B{} public B Get() => new B(); }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); class A { class B{} public B[] Leak; }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); public class A { internal class B{} public B Get()=>null; }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); public class A { internal struct B{} public B Get()=>new B(); }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); public class A { internal enum B { V } public B Get()=>B.V; }",
+            "inconsistent accessibility",
+        ),
+        (
+            "using static A.S; var x=Get(); class A { private struct S { public static int Get()=>42; } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new A<int>.B<string>.C<int>(); class A<T> { class B<U> { public class C<V> {} } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = A<int>.B.F(); class A<T> { private static class B { public static int F()=>7; } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new A(); class A { class B{} internal void Set(B item){} }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); class A { class B{} public class C : B{} }",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); class A { class B{} public Box<B[]> Get() => null; } class Box<T>{}",
+            "inconsistent accessibility",
+        ),
+        (
+            "var x = new A(); class A { private partial class B{} public partial class B{} }",
+            "CSXX2002",
+        ),
+        ("var x = new A(); private class A{}", "CSXX1003"),
+    ]);
 }

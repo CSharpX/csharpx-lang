@@ -154,8 +154,8 @@ fn malformed_members_and_unsafe_conversions_are_rejected() {
             "overflows ulong",
         ),
         (
-            "class C { enum Hidden { X } }",
-            "nested enums must be public",
+            "var x = C.Hidden.X; class C { enum Hidden { X } }",
+            "CSXX2017",
         ),
         (
             "class C { public enum D { X } public int D; }",

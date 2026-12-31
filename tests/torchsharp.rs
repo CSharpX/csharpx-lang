@@ -734,3 +734,11 @@ fn torchsharp_using_aliases() {
         "TorchSharp aliases passed\n"
     );
 }
+
+#[test]
+fn torchsharp_order_statistics() {
+    assert_eq!(
+        run(include_str!("gpu/TorchRanking.csxx"), true),
+        "Tensor ranking passed\n"
+    );
+}

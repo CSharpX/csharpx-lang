@@ -121,6 +121,16 @@ detaching it first.
   Global and multi-axis value reductions share the gradient across ties.
   `aminmax` runs two value reductions. An `out` argument must already have
   the exact shape and dtype. Integral and Float64 extrema use host storage.
+- [Ranking](../libraries/TorchSharp/Ranking.csxx) includes `topk`, `kthvalue`,
+  `sort`, `argsort` and `msort`. The original column breaks ties, including
+  signed zeros and NaNs. An unspecified top-k order still returns sorted
+  results. `torch.topk` uses `values/indices`, `Tensor.topk` uses
+  `values/indexes`, and `Tensor.sort` uses `Values/Indices`.
+  On the device, prefixes of up to 32 use a bounded list per lane.
+  Longer prefixes merge two buffers of Int32 columns and gather the
+  selected values and Int64 indices. Only the selected positions receive
+  the gradient. Int64 and Float64 comparisons preserve precision on the host.
+  See [ranking and backward tests](../tests/gpu/TorchRanking.csxx).
 - [Scans and logical reductions](../libraries/TorchSharp/Scans.csxx) include
   `prod`, `cumsum`, `cumprod`, `logcumsumexp`, `any`, `all` and `count_nonzero`.
   A single warp scans a row in chunks of 32 and carries the final lane to the

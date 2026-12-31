@@ -268,6 +268,146 @@ static unsafe class Kernels
     public static void RowProd(float* x, float* y, int rows, int columns)
         => TileRowProd(x, y, rows, columns);
 
+    // Strict total order for stable ranking. NaNs follow all finite values
+    // in ascending order. -1 denotes a lane with no candidate.
+    private static bool Earlier(float x, int i, float y, int j, bool descending)
+    {
+        if (i < 0) return false;
+        if (j < 0) return true;
+        bool a = x != x;
+        bool b = y != y;
+        if (a != b) return descending ? a : b;
+        if (!a && x != y) return descending ? x > y : x < y;
+        return i < j;
+    }
+
+    // A warp retains eight candidates per lane. Emit up to eight winners
+    // before scanning the row again, excluding the previous prefix by its
+    // last (value, column) pair. AIV runs the same selection on one lane.
+    public static void RowTop(float* x, float* values, long* indices, int width,
+                               int take, int skip, bool descending, int offset)
+    {
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        float* localValues = stackalloc float[8];
+        int* localIds = stackalloc int[8];
+        float threshold = 0.0f;
+        int last = -1;
+        int end = skip + take;
+        for (int first = 0; first < end; first += 8)
+        {
+            int capacity = end - first < 8 ? end - first : 8;
+            int used = 0;
+            for (long j = lane; j < width; j += step)
+            {
+                int index = (int)j;
+                float v = x[start + index];
+                if (last >= 0 && !Earlier(threshold, last, v, index, descending)) continue;
+                int pos = used;
+                if (used == capacity)
+                {
+                    pos--;
+                    if (!Earlier(v, index, localValues[pos], localIds[pos], descending)) continue;
+                }
+                else used++;
+                while (pos > 0 && Earlier(v, index, localValues[pos - 1], localIds[pos - 1], descending))
+                {
+                    localValues[pos] = localValues[pos - 1];
+                    localIds[pos] = localIds[pos - 1];
+                    pos--;
+                }
+                localValues[pos] = v;
+                localIds[pos] = index;
+            }
+            int cursor = 0;
+            for (int j = 0; j < capacity; j++)
+            {
+                int best = cursor < used ? localIds[cursor] : -1;
+                float value = cursor < used ? localValues[cursor] : 0.0f;
+#if CSXX_SIMT
+                for (int delta = 16; delta > 0; delta /= 2)
+                {
+                    int other = __shfl_xor_sync(0xffffffffu, best, delta);
+                    float candidate = __shfl_xor_sync(0xffffffffu, value, delta);
+                    if (Earlier(candidate, other, value, best, descending))
+                    {
+                        best = other;
+                        value = candidate;
+                    }
+                }
+#endif
+                if (cursor < used && localIds[cursor] == best) cursor++;
+                threshold = value;
+                last = best;
+                if (lane == 0 && first + j >= skip)
+                {
+                    int dst = row * take + (first + j - skip);
+                    values[dst] = value;
+                    indices[dst] = best;
+                }
+            }
+        }
+    }
+
+    // Merge adjacent sorted runs of column IDs. Each thread binary searches
+    // in the opposite run. A distinct source index breaks every tie, so each
+    // element owns a unique output location and needs no atomic operation.
+    public static void RankMerge(float* x, int* source, int* target, int count,
+                                 int width, int run, bool descending, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        int column = i % width;
+        int start = i - column;
+        int index = run == 1 ? column : source[i];
+        float value = x[start + index];
+        int part = column / run;
+        int begin = part * run;
+        bool right = (part & 1) != 0;
+        int left = right ? begin - run : begin;
+        int peer = right ? left : (run > width - begin ? width : begin + run);
+        int low = 0;
+        int high = width - peer < run ? width - peer : run;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            int other = run == 1 ? peer + mid : source[start + peer + mid];
+            if (Earlier(x[start + other], other, value, index, descending)) low = mid + 1;
+            else high = mid;
+        }
+        target[start + left + (column - begin) + low] = index;
+    }
+
+    public static void RankPick(float* x, int* order, float* values, long* indices,
+                                int count, int width, int take, int skip, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        int start = i / take * width;
+        int index = order[start + skip + i % take];
+        values[i] = x[start + index];
+        indices[i] = index;
+    }
+
+    public static void RankScatter(float* gradient, long* indices, float* delta,
+                                   int count, int width, int take, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        long index = indices[i];
+        if (index >= 0 && index < width) delta[i / take * width + index] = gradient[i];
+    }
+
     // RowTruth and RowScan launch one warp per row. The AIV fallback
     // uses the same host signature and a single lane per row.
     public static void RowTruth(byte* x, long* counts, byte* flags, int width, int mode, int offset)

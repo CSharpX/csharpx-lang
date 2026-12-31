@@ -1,0 +1,61 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+float[] raw = new float[74];
+for (int i = 0; i < 37; i++)
+{
+    raw[i] = (i * 17) % 37;
+    raw[37 + i] = i % 3;
+}
+var x = tensor(raw, new long[] { 2, 37 }, device: target, requires_grad: true);
+var best = topk(x, 13);
+var ordered = x.sort(stable: true);
+var (v, i37) = x.kthvalue(37, -1, keepdim: true);
+#if CSXX_GPU_HOST
+if (!best.indices.is_device_resident || !ordered.Values.is_device_resident ||
+    !i37.is_device_resident || scope.Downloads != 0)
+    throw new Exception("Unexpected device transfer during ranking");
+#endif
+if (v.size(1) != 1 || v[0,0].item<float>() != 36 || i37[0,0].item<long>() != 13)
+    throw new Exception("kthvalue");
+for (int j = 0; j < 13; j++)
+{
+    if (best.values[0,j].item<float>() != 36 - j ||
+        ordered.Indices[1,j].item<long>() != j * 3 || ordered.Values[1,j].item<float>() != 0)
+        throw new Exception("Stable order");
+}
+if (best.indices[1,12].item<long>() != 1) throw new Exception("Top-k tail");
+best.values.sum().backward();
+float[] g = x.grad.values;
+for (int j = 0; j < 37; j++)
+{
+    if (g[j] != (raw[j] >= 24 ? 1.0f : 0.0f) ||
+        g[37+j] != (j % 3 == 2 || j == 1 ? 1.0f : 0.0f))
+        throw new Exception("Top-k scatter");
+}
+var nan = tensor(new float[] { float.NaN, -0.0f, float.PositiveInfinity, float.NaN, 0.0f, -1.0f }, device: target);
+var sortnan = sort(nan, stable: true);
+var hi = nan.topk(2);
+if (hi.indexes[0].item<long>() != 0 || hi.indexes[1].item<long>() != 3 ||
+    sortnan.indices[0].item<long>() != 5 || sortnan.indices[1].item<long>() != 1 ||
+    sortnan.indices[2].item<long>() != 4 || !float.IsNaN(sortnan.values[5].item<float>()))
+    throw new Exception("Non-finite order");
+var exact = tensor(new long[] { 9007199254740992L, 9007199254740993L, -3L });
+if (exact.topk(1).values.item<long>() != 9007199254740993L ||
+    exact.argsort(descending: true)[0].item<long>() != 1L)
+    throw new Exception("Integer precision");
+var empty = x.topk(0);
+if (empty.values.size(1) != 0 || empty.indexes.dtype != int64) throw new Exception("Empty prefix");
+var saved = x.sort();
+saved.Indices.zero_();
+bool rejected = false;
+try { saved.Values.sum().backward(); }
+catch (InvalidOperationException) { rejected = true; }
+if (!rejected) throw new Exception("Modified indices");
+Console.WriteLine("Tensor ranking passed");

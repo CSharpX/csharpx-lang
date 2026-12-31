@@ -1591,6 +1591,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchRanking.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Tensor ranking passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -2595,4 +2604,48 @@ fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() 
             "Graph state passed\n"
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let code = success(&mut gpu(
+        "emit",
+        Path::new("libraries/TorchSharp/Kernels.csxx"),
+        "ascend-a2",
+    ));
+    let mut header = String::new();
+    for line in code
+        .lines()
+        .filter(|s| s.starts_with("struct GpuDim ") || s.starts_with("struct GpuLane "))
+    {
+        header.push_str(line);
+        header.push('\n');
+    }
+    let begin = code.find("__aicore__ inline bool gpu_Earlier(").unwrap();
+    let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
+    header.push_str(&code[begin..end]);
+    for name in ["RowTop", "RankMerge", "RankPick", "RankScatter"] {
+        let begin = code
+            .find(&format!("__aicore__ inline void gpu_{name}("))
+            .unwrap();
+        let end = code
+            .find(&format!("extern \"C\" int gpu_launch_{name}("))
+            .unwrap();
+        header.push_str(&code[begin..end]);
+    }
+    fs::write(root.join("ranking.hpp"), header).unwrap();
+    let model = root.join("model");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+    success(
+        Command::new(clang)
+            .args(["--driver-mode=g++", "-std=c++17", "-O2", "-Werror", "-I"])
+            .arg(root)
+            .arg("tests/gpu/ranking_model.cpp")
+            .arg("-o")
+            .arg(&model),
+    );
+    success(&mut Command::new(model));
 }

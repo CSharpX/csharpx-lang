@@ -989,6 +989,48 @@ def silu_projections(s):
             reference(torch.zeros(2, 0), torch.zeros(6, 0)))
 
 
+def ranking(s):
+    x = s.tensor("rkX", ((torch.arange(3 * 67) * 37) % 211 - 100).reshape(3, 67))
+    for k in (0, 1, 8, 9, 32, 33, 67):
+        pair = x.topk(k, largest=k % 2 == 0)
+        s.line(f"var rkP{k} = topk(rkX, {k}, largest: {str(k % 2 == 0).lower()});")
+        s.check(f"prefix{k}", f"rkP{k}.values", pair.values)
+        s.check(f"prefix-id{k}", f"rkP{k}.indices", pair.indices)
+    t = x.t()
+    s.line("var rkView = rkX.t();")
+    third = t.kthvalue(3, dim=0, keepdim=True)
+    last = t.kthvalue(65, dim=0, keepdim=False)
+    order = t.sort(dim=0, descending=True, stable=True)
+    s.line("var rkHead = kthvalue(rkView, 3, 0, keepdim: true);")
+    s.line("var rkTail = rkView.kthvalue(65, 0);")
+    s.line("var rkOrder = rkView.sort(0, descending: true, stable: true);")
+    s.check("third", "rkHead.values", third.values)
+    s.check("third-ids", "rkHead.indices", third.indices)
+    s.check("last3", "rkTail.values", last.values)
+    s.check("last3-ids", "rkTail.indices", last.indices)
+    s.check("sort-stride", "rkOrder.Values", order.values)
+    s.check("sort-stride-ids", "rkOrder.Indices", order.indices)
+    loss = (x.topk(9, largest=False).values.square().sum() + third.values.sum() * 7
+            + order.values[9].sum() + last.values.sum())
+    s.line("(rkP9.values.square().sum() + rkHead.values.sum() * 7.0f + rkOrder.Values[9].sum() + rkTail.values.sum()).backward();")
+    loss.backward()
+    s.check("rank-gradient", "rkX.grad", x.grad)
+    z = s.tensor("rkTies", [[i % 7 for i in range(63)], [5] * 63], False, torch.bfloat16)
+    s.check("sort-stable-bf16", "sort(rkTies, stable: true).indices", z.argsort(stable=True))
+    s.check("sort-reverse", "argsort(rkTies, 1, true, true)", z.argsort(dim=1, descending=True, stable=True))
+    s.check("sort-nonlast", "msort(rkTies)", torch.msort(z))
+    q = s.tensor("rkLong", [[2**55 + 9, 2**55, 2**55 - 1], [-1, 8, 3]], False, torch.int64)
+    s.check("topk-int64", "rkLong.topk(2).indexes", q.topk(2).indices)
+    s.check("kth-int64", "Tensor.kthvalue(rkLong, 2, null).values", q.kthvalue(2).values)
+    d = s.tensor("rkDouble", [[5.0, 5.000000001, 4.0, -2.0]], False, torch.float64)
+    s.check("sort-f64", "rkDouble.argsort()", d.argsort())
+    b = s.tensor("rkBool", [[True, False, True], [False, False, True]], False, torch.bool)
+    s.check("sort-bool", "rkBool.sort().Values", b.sort().values)
+    scalar = s.tensor("rkZero", -2.0, False)
+    s.check("topk-scalar", "rkZero.topk(0).values", scalar.topk(0).values)
+    s.check("sort-empty-rank", "zeros(0,3,2).sort(0).Indices", torch.zeros(0, 3, 2).sort(0).indices)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1018,6 +1060,7 @@ GROUPS = (
     extreme_values,
     cumulative_scans,
     silu_projections,
+    ranking,
 )
 
 

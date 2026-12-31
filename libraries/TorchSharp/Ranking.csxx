@@ -1,0 +1,185 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static (Tensor values, Tensor indices) topk(Tensor tensor, int k, int dim = -1,
+                                                       bool largest = true, bool sorted = true)
+        => tensor.topk(k, dim, largest, sorted);
+    public static (Tensor values, Tensor indices) sort(Tensor input, long dim = -1,
+                                                       bool descending = false, bool stable = false)
+        => input.sort(dim, descending, stable);
+    public static Tensor argsort(Tensor input, long dim = -1, bool descending = false)
+        => input.argsort(dim, descending);
+    public static Tensor argsort(Tensor input, long dim, bool descending, bool stable)
+        => input.sort(dim, descending, stable).Indices;
+    public static Tensor msort(Tensor tensor) => tensor.msort();
+    public static (Tensor values, Tensor indices) kthvalue(Tensor input, long k, bool keepdim = false)
+        => input.kthvalue(k, null, keepdim);
+    public static (Tensor values, Tensor indices) kthvalue(Tensor input, long k, long? dim, bool keepdim = false)
+        => input.kthvalue(k, dim, keepdim);
+
+    public partial class Tensor
+    {
+        // Preserve the different field spellings of torch.*, Tensor.sort
+        // and Tensor.topk. Stable order is also a valid unspecified order.
+        public (Tensor values, Tensor indexes) topk(int k, int dim = -1, bool largest = true, bool sorted = true)
+            => RankAlong(dim, k, largest, false, false, false);
+        public (Tensor Values, Tensor Indices) sort(long dim = -1, bool descending = false, bool stable = false)
+            => RankAlong(dim, 0, descending, true, false, false);
+        public Tensor argsort(long dim = -1, bool descending = false) => sort(dim, descending).Indices;
+        public Tensor argsort(long dim, bool descending, bool stable) => sort(dim, descending, stable).Indices;
+        public Tensor msort() => sort(0).Values;
+        public static (Tensor values, Tensor indices) kthvalue(Tensor input, long k, bool keepdim = false)
+            => input.kthvalue(k, null, keepdim);
+        public static (Tensor values, Tensor indices) kthvalue(Tensor input, long k, long? dim, bool keepdim = false)
+            => input.kthvalue(k, dim, keepdim);
+        public (Tensor values, Tensor indices) kthvalue(long k, bool keepdim = false)
+            => kthvalue(k, null, keepdim);
+        public (Tensor values, Tensor indices) kthvalue(long k, long? dim, bool keepdim = false)
+            => RankAlong(dim ?? -1L, k, false, false, true, keepdim);
+
+        private (Tensor values, Tensor indices) RankAlong(long dim, long k, bool descending,
+                                                         bool full, bool kth, bool keepdim)
+        {
+            if (!full && dtype == ScalarType.Bool) throw new ArgumentException("Selection requires a numeric dtype.");
+            int axis = Axis(dim, Math.Max(dimensions.Length, 1));
+            var plan = new ReductionPlan(dimensions, new long[] { axis }, kth && keepdim);
+            if (full) k = plan.Width;
+            if (k < (kth ? 1 : 0) || k > plan.Width) throw new ArgumentOutOfRangeException("k");
+            // A scalar has no axis to resize. PyTorch keeps it scalar for k=0.
+            int take = kth || dimensions.Length == 0 ? 1 : (int)k;
+            int skip = kth ? (int)k - 1 : 0;
+            long[] size = shape;
+            if (size.Length != 0) size[axis] = take;
+            Tensor matrix = plan.Matrix(this);
+            Tensor data = matrix.RankRows(plan.Rows, plan.Width, take, skip, descending, out Tensor indices);
+            if (kth) return (data.reshape(plan.Output), indices.reshape(plan.Output));
+            Tensor ordered = plan.Restore(data, size);
+            Tensor positions = plan.Restore(indices, size);
+#if CSXX_GPU_HOST
+            if (positions.is_device_resident) positions.version.IndexLimit = plan.Width;
+#endif
+            return (ordered, positions);
+        }
+
+        private Tensor RankRows(int rows, int width, int take, int skip, bool descending, out Tensor indices)
+        {
+            long[] output = new long[] { rows, take };
+            indices = new Tensor(output, int64);
+            indices.version.Placement = version.Placement;
+            Tensor data;
+#if CSXX_GPU_HOST
+            if (rows != 0 && take != 0 && HasFloatTile(dtype) && Accelerate(this))
+            {
+                data = new Tensor(output, float32);
+                data.version.Placement = version.Placement;
+                TorchDevice.Rank(CastData(float32), indices, data, rows, width, take, skip, descending);
+                if (indices.is_device_resident) indices.version.IndexLimit = width;
+            }
+            else
+#endif
+            {
+                data = new Tensor(output, dtype);
+                if (rows != 0 && take != 0)
+                {
+                    EnsureHost(false);
+                    // A heap with the least preferred entry at its root keeps
+                    // only the requested prefix. Reuse the same storage per row.
+                    int[] heap = new int[skip + take];
+                    for (int row = 0; row < rows; row++)
+                    {
+                        int start = row * width;
+                        OrderedPrefix(heap, start, width, descending);
+                        for (int j = 0; j < take; j++)
+                        {
+                            int column = heap[skip + j];
+                            int target = row * take + j;
+                            indices.version.Longs[target] = column;
+                            data.CopyElement(this, Address(start + column), target);
+                        }
+                    }
+                }
+            }
+            Tensor result = Track(data, Op.Ranked, this);
+            result.SaveAuxiliary(indices);
+            return result;
+        }
+
+        private bool BeforeColumn(int start, int i, int j, bool descending)
+        {
+            int a = Address(start + i);
+            int b = Address(start + j);
+            if (is_integral())
+            {
+                long x = ReadInteger(a);
+                long y = ReadInteger(b);
+                if (x != y) return descending ? x > y : x < y;
+            }
+            else
+            {
+                double x = ReadDouble(a);
+                double y = ReadDouble(b);
+                bool xn = double.IsNaN(x);
+                bool yn = double.IsNaN(y);
+                if (xn != yn) return descending ? xn : yn;
+                if (!xn && x != y) return descending ? x > y : x < y;
+            }
+            return i < j;
+        }
+
+        private void SiftColumn(int[] heap, int length, int parent, int start, bool descending)
+        {
+            int saved = heap[parent];
+            while (parent < length / 2)
+            {
+                int child = parent * 2 + 1;
+                if (child + 1 < length && BeforeColumn(start, heap[child], heap[child + 1], descending)) child++;
+                if (!BeforeColumn(start, saved, heap[child], descending)) break;
+                heap[parent] = heap[child];
+                parent = child;
+            }
+            heap[parent] = saved;
+        }
+
+        private void OrderedPrefix(int[] heap, int start, int width, bool descending)
+        {
+            int n = heap.Length;
+            for (int i = 0; i < n; i++) heap[i] = i;
+            for (int i = n / 2 - 1; i >= 0; i--) SiftColumn(heap, n, i, start, descending);
+            for (int i = n; i < width; i++)
+            {
+                if (!BeforeColumn(start, i, heap[0], descending)) continue;
+                heap[0] = i;
+                SiftColumn(heap, n, 0, start, descending);
+            }
+            for (int i = n - 1; i > 0; i--)
+            {
+                int worst = heap[0];
+                heap[0] = heap[i];
+                heap[i] = worst;
+                SiftColumn(heap, i, 0, start, descending);
+            }
+        }
+
+        private static Tensor RankGradient(Tensor g, Tensor input, Tensor positions)
+        {
+            int width = (int)input.size(1);
+            int take = (int)positions.size(1);
+#if CSXX_GPU_HOST
+            if (!GradMode.Enabled && positions.count != 0 && HasFloatTile(input.dtype) && Accelerate(input))
+            {
+                Tensor delta = new Tensor(input.dimensions, float32);
+                delta.version.Placement = input.version.Placement;
+                return TorchDevice.RankGradient(g.CastData(float32), positions, delta, width, take);
+            }
+#endif
+            positions.EnsureHost(false);
+            int[] starts = new int[positions.count];
+            for (int i = 0; i < starts.Length; i++)
+                starts[i] = i / take * width + (int)positions.version.Longs[positions.Address(i)];
+            return GatherGradient(g, input, starts, 1, null);
+        }
+    }
+}

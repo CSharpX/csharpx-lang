@@ -222,6 +222,7 @@ public static partial class torch
             Op op = node.Kind;
             if (op == Op.Take || op == Op.Embedding)
                 return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
+            if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
             if (op == Op.Scatter) return ScatterGradient(node, g, x);
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Where)

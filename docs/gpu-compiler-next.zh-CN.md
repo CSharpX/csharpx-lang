@@ -220,6 +220,26 @@ Match {
    `heads*parts*align_up(width+2,8)*4` 字节的同流工作区并启动第二个归并内核。
    不能假设不同 AIV 的局部屏障会同步。预算不足时继续用单核配对。
 
+### 词表 top-k 和稳定排序
+
+`libraries/TorchSharp/Kernels.csxx` 已有纯 CSharpX 设备实现。可先复用它验证前端，
+再决定是否给编译器添加融合算子。
+
+1. `Earlier(x,i,y,j,descending)` 按值和原列号建立全序。NaN 在升序末尾、降序开头，
+   ±0 视为相等，所有平局取较小列号，-1 表示无候选。不能给这个函数添加 `nnan` 快速数学标记。
+2. `RowTop` 在一个 warp 内每 lane 维护 8 对候选，XOR 交换两种类型时使用相同掩码。
+   每轮输出 8 项，下一轮按最后一个胜者的完整二元组过滤，不能只比较值。A2/A3 走单 lane。
+   仅需贪心解码时保留 `argmax` 的专用路径。在 NVIDIA 上应检查局部数组是否因动态下标
+   溢出到 local memory。可按 k=1/2/4/8/16/32 实例化，用固定比较交换网络代替动态插入，
+   比较寄存器个数、local load/store 和延迟后再保留特化。
+3. `RankMerge` 按 1、2、4 等长度归并相邻有序段。每个元素二分查找另一段中排在它
+   前面的个数，输出位置为左段起点 + 段内下标 + 该个数。每个位置只有一个写者。
+   `DisposeScope.Workspace` 借用同流的 1、2 号槽，临时空间为 `8 * 输入元素数` 字节，
+   槽 0 留给可能需要打包的输入。翻倍循环使用 long 避免接近 int.MaxValue 时溢出。
+4. `cargo test --test gpu aiv_ranking` 对照独立稳定排序，覆盖 1 到 151936 列、
+   NaN、无穷、零符号、尾块和散射梯度。`verify_torchsharp.py --group ranking`
+   对照 PyTorch，另测 32/33 的切换、转置、Int64 大整数和空张量。
+
 ## P0.5 捕获推理工作负载时要区分三种生命周期
 
 [GpuGraph](../examples/GpuGraph/Program.csxx) 已验证跨流重放的 CSharpX 调用方式。

@@ -926,3 +926,11 @@ fn triangular_mask_and_diagonal_views() {
         "Triangular masks, diagonal views and gradients passed\n"
     );
 }
+
+#[test]
+fn indexed_cross_entropy_and_log_reductions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchClassification.csxx"), true),
+        "Sparse cross entropy, NLL and logsumexp passed\n"
+    );
+}

@@ -1511,6 +1511,39 @@ static unsafe class Kernels
         TileLogSoftmax(x, y, rows, columns);
     }
 
+    public static void RowLogSumExp(float* x, float* y, int rows, int columns)
+        => TileLogSumExp(x, y, rows, columns);
+
+    public static void RowCrossEntropy(float* x, float* y, int rows, int columns, int* targets)
+        => TileCrossEntropy(x, y, rows, columns, targets);
+
+    public static void NarrowClassIndices(long* ids, int* labels, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) labels[i] = (int)ids[i];
+    }
+
+    // probabilities is a fresh softmax result, reused as the gradient.
+    public static void ClassGradient(float* probabilities, int* labels, float* grad, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        int r = i / width;
+        int label = labels[r];
+        float hit = i - r*width == label ? 1.0f : 0.0f;
+        probabilities[i] = label >= 0 ? (probabilities[i] - hit) * grad[r] : 0.0f;
+    }
+
+    public static void LogSumGradient(float* x, float* values, float* grad, float* output, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            output[i] = grad[row] * expf(x[i] - values[row]);
+        }
+    }
+
     public static void Add(float* x, float* y, float* z, float alpha, int n)
     {
         TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);

@@ -41,7 +41,8 @@ template<TPosition> struct TBuf {
             assert(values.size() == 8);
             return {indices, 4};
         } else if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> ||
-                             std::is_same_v<T, half> || std::is_same_v<T, uint32_t>) {
+                             std::is_same_v<T, half> || std::is_same_v<T, uint32_t> ||
+                             std::is_same_v<T, int32_t>) {
             return {reinterpret_cast<T*>(values.data()), int(values.size()*4/sizeof(T))};
         } else {
             static_assert(std::is_same_v<T, float>);
@@ -72,6 +73,11 @@ template<class D, class S> void Cast(View<D> dst, View<S> src, RoundMode mode, i
                   (std::is_same_v<S,half> && std::is_same_v<D,float>));
     assert(mode == RoundMode::CAST_NONE);
     for (int j = 0; j < n; ++j) dst.SetValue(j, D(src.GetValue(j)));
+}
+inline void DataCopyPad(View<int32_t> dst, View<int32_t> src, DataCopyExtParams p, DataCopyPadExtParams<int32_t> pad) {
+    assert(!pad.pad && p.count == 1 && p.bytes == 4 && !p.src && !p.dst && !p.reserved);
+    read_bytes += 4;
+    dst.SetValue(0, src.GetValue(0));
 }
 inline void DataCopyPad(View<int8_t> dst, View<int8_t> src, DataCopyExtParams p) {
     assert(p.count == 1 && !p.src && !p.dst && !p.reserved);

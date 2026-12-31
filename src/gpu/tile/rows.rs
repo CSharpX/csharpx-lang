@@ -31,6 +31,21 @@ enum Kind {
     ArgMin,
     Softmax,
     LogSoftmax,
+    LogSumExp,
+    CrossEntropy,
+}
+
+impl Kind {
+    fn normalize(self) -> bool {
+        matches!(
+            self,
+            Self::Softmax | Self::LogSoftmax | Self::LogSumExp | Self::CrossEntropy
+        )
+    }
+
+    fn full_output(self) -> bool {
+        matches!(self, Self::Softmax | Self::LogSoftmax)
+    }
 }
 
 #[derive(Serialize)]
@@ -70,13 +85,22 @@ impl RowPlan {
             "gpu_tile_row_argmin" => Kind::ArgMin,
             "gpu_tile_row_softmax" => Kind::Softmax,
             "gpu_tile_row_log_softmax" => Kind::LogSoftmax,
+            "gpu_tile_row_log_sum_exp" => Kind::LogSumExp,
+            "gpu_tile_row_cross_entropy" => Kind::CrossEntropy,
             _ => return Ok(None),
         };
         let pair = matches!(operation, Kind::MaxWithIndex | Kind::MinWithIndex);
         let indices = pair || matches!(operation, Kind::ArgMax | Kind::ArgMin);
         let extreme = indices || matches!(operation, Kind::Max | Kind::Min);
-        let count = if pair { 5 } else { 4 };
-        let extra = if pair { ", float* values" } else { "" };
+        let labels = operation == Kind::CrossEntropy;
+        let count = if pair || labels { 5 } else { 4 };
+        let extra = if pair {
+            ", float* values"
+        } else if labels {
+            ", int* targets"
+        } else {
+            ""
+        };
         let dest = if indices { "long" } else { "float" };
         ensure!(
             f.param_count == count
@@ -89,7 +113,7 @@ impl RowPlan {
         );
         // Reserve aligned regions for input, reduction workspace and result.
         // Normalization also needs shifted and exponentiated values.
-        let normalize = matches!(operation, Kind::Softmax | Kind::LogSoftmax);
+        let normalize = operation.normalize();
         let slots = if normalize {
             4
         } else if extreme || operation == Kind::Prod {
@@ -97,7 +121,7 @@ impl RowPlan {
         } else {
             2
         };
-        let scratch_bytes = (slots * WIDTH + if pair { 16 } else { 8 }) * 4;
+        let scratch_bytes = (slots * WIDTH + if pair || labels { 16 } else { 8 }) * 4;
         ensure!(
             scratch_bytes <= super::BUDGET,
             "row scratch budget exceeded"
@@ -120,10 +144,16 @@ impl RowPlan {
                 Kind::ArgMin => &["row_min_index", "first_nan_or_first_tie"],
                 Kind::Softmax => &["row_max", "shift_exp_sum", "shift_exp_div"],
                 Kind::LogSoftmax => &["row_max", "shift_exp_sum", "shift_sub_log_sum"],
+                Kind::LogSumExp => &["row_max", "shift_exp_sum", "max_add_log_sum"],
+                Kind::CrossEntropy => &["row_max", "shift_exp_sum", "log_sum_sub_shifted_target"],
             },
             elements_per_tile: WIDTH,
             scratch_bytes,
-            normalization_input_scans: normalize.then_some([1, 2]),
+            normalization_input_scans: normalize.then_some(if operation.full_output() {
+                [1, 2]
+            } else {
+                [1, 1]
+            }),
             simt_lanes: LANES,
             simt_lane_choices: LAUNCH_WIDTHS,
             simt_warp_width: WARP,
@@ -134,7 +164,7 @@ impl RowPlan {
     }
 
     fn normalize(&self) -> bool {
-        matches!(self.operation, Kind::Softmax | Kind::LogSoftmax)
+        self.operation.normalize()
     }
 
     fn extreme(&self) -> bool {
@@ -154,9 +184,12 @@ impl RowPlan {
 
     pub(super) fn emit(&self, out: &mut String, backend: Backend) -> Result<()> {
         let name = &self.name;
-        let extra = if self.pair() { ", v4" } else { "" };
+        let labels = self.operation == Kind::CrossEntropy;
+        let extra = if self.pair() || labels { ", v4" } else { "" };
         let params = if self.pair() {
             "float* v0, int64_t* v1, int32_t v2, int32_t v3, float* v4"
+        } else if labels {
+            "float* v0, float* v1, int32_t v2, int32_t v3, int32_t* v4"
         } else if self.index_dtype.is_some() {
             "float* v0, int64_t* v1, int32_t v2, int32_t v3"
         } else {
@@ -180,9 +213,26 @@ impl RowPlan {
             out,
             "\nextern \"C\" int gpu_launch_{name}({params}, void* stream) {{"
         )?;
-        out.push_str("    if (v2 < 0 || v3 < 0) return 1;\n    if (!v2) return 0;\n    if (!v3 || v2 > 2147483647 / v3 || !v0 || !v1 || static_cast<void*>(v0) == v1) return 1;\n");
-        if self.pair() {
-            out.push_str("    if (!v4 || v4 == v0 || static_cast<void*>(v4) == v1) return 1;\n");
+        let len = if self.operation.full_output() {
+            "(v2*v3)"
+        } else {
+            "v2"
+        };
+        writeln!(
+            out,
+            r#"    if (v2 < 0 || v3 < 0) return 1;
+    if (!v2) return 0;
+    if (!v3 || v2 > 2147483647 / v3 || !v0 || !v1) return 1;
+    const uintptr_t x = reinterpret_cast<uintptr_t>(v0), y = reinterpret_cast<uintptr_t>(v1);
+    const uintptr_t ex = x + sizeof(*v0)*(v2*v3), ey = y + sizeof(*v1)*{len};
+    if (ex < x || ey < y || (x < ey && y < ex)) return 1;"#
+        )?;
+        if self.pair() || labels {
+            out.push_str("    const uintptr_t t = reinterpret_cast<uintptr_t>(v4), et = t + sizeof(*v4)*v2;\n    if (!t || et < t || (t < ey && y < et)) return 1;\n");
+            // A second output must also be disjoint from the input.
+            if self.pair() {
+                out.push_str("    if (t < ex && x < et) return 1;\n");
+            }
         }
         match backend {
             Backend::Cpu if self.extreme() => self.index_cpu(out)?,
@@ -220,7 +270,13 @@ impl RowPlan {
     fn cpu(&self, out: &mut String) {
         out.push_str("    (void)stream;\n    for (int64_t row = 0; row < v2; ++row) {\n        const int64_t base = row * v3;\n");
         if self.normalize() {
-            out.push_str("        float peak = v0[base];\n        for (int j = 1; j < v3; ++j) peak = fmaxf(peak, v0[base+j]);\n        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) sum += expf(v0[base+j] - peak);\n");
+            out.push_str("        float peak = v0[base];\n        for (int j = 1; j < v3; ++j) peak = fmaxf(peak, v0[base+j]);\n");
+            if self.operation == Kind::LogSumExp {
+                out.push_str(
+                    "        peak = fmaxf(-3.402823466e38f, fminf(peak, 3.402823466e38f));\n",
+                );
+            }
+            out.push_str("        double accum = 0.0;\n        for (int j = 0; j < v3; ++j) accum += expf(v0[base+j] - peak);\n        const float sum = float(accum);\n");
         } else if self.operation == Kind::SumSquares {
             out.push_str("        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) { const float x = v0[base+j]; sum += x * x; }\n");
         } else if self.operation == Kind::Prod {
@@ -238,6 +294,12 @@ impl RowPlan {
             Kind::Max | Kind::Min | Kind::MaxWithIndex | Kind::MinWithIndex | Kind::ArgMax | Kind::ArgMin => unreachable!("extrema handled separately"),
             Kind::Sum | Kind::SumSquares | Kind::Prod => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
             Kind::Mean => out.push_str(&format!("        {guard}v1[row] = sum / float(v3);\n")),
+            Kind::LogSumExp => out.push_str(&format!("        {guard}v1[row] = peak + logf(sum);\n")),
+            Kind::CrossEntropy => out.push_str(&format!(r#"        {guard}{{
+            const int target = v4[row];
+            v1[row] = target >= 0 && target < v3 ? (peak - v0[base+target]) + logf(sum) : 0.0f;
+        }}
+"#)),
             Kind::Softmax => out.push_str(&format!("        for ({iteration}) v1[base+j] = expf(v0[base+j] - peak) / sum;\n")),
             Kind::LogSoftmax => out.push_str(&format!("        const float logSum = logf(sum);\n        for ({iteration}) v1[base+j] = (v0[base+j] - peak) - logSum;\n")),
         }
@@ -267,7 +329,17 @@ impl RowPlan {
             )?;
             // For long rows each lane keeps a running max and normalized
             // sum. Rescale that sum to the global peak once after reduction.
-            out.push_str("                const float value = v0[base+j];\n                if (value > hi) {\n                    partial = partial * expf(hi - value) + 1.0f;\n                    hi = value;\n                } else {\n                    partial += expf(value - hi);\n                }\n            }\n        }\n        const float localPeak = hi;\n");
+            out.push_str("                const float value = v0[base+j];\n");
+            if self.operation == Kind::LogSumExp {
+                // Keep the shift finite. exp(+inf) stays infinite, and an
+                // all -inf row reduces to log(0). Never hide an earlier NaN.
+                out.push_str("                if (value > 3.402823466e38f) { partial += value; hi = 3.402823466e38f; continue; }\n");
+            }
+            out.push_str("                if (value > hi) {\n                    partial = partial * expf(hi - value) + 1.0f;\n                    hi = value;\n                } else {\n                    partial += expf(value - hi);\n                }\n            }\n        }\n");
+            if self.operation == Kind::LogSumExp {
+                out.push_str("        hi = fmaxf(-3.402823466e38f, fminf(hi, 3.402823466e38f));\n");
+            }
+            out.push_str("        const float localPeak = hi;\n");
             Self::reduce(out, backend, true)?;
             out.push_str("        const float peak = hi;\n        if (resident) {\n            if (lane < v3) {\n                held -= peak;\n                partial = expf(held);\n");
             if self.operation == Kind::Softmax {
@@ -292,7 +364,7 @@ impl RowPlan {
         }
         Self::fold(out, backend, false, self.operation == Kind::Prod)?;
         out.push_str("        const float sum = partial;\n");
-        if self.normalize() {
+        if self.operation.full_output() {
             let cached = if self.operation == Kind::Softmax {
                 "held / sum"
             } else {

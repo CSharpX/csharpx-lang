@@ -14,15 +14,15 @@
 | `ScalarExtensionMethods` | 14 | 13 | 1 | 13 |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 |
-| `torch` | 539 | 254 | 285 | 211 |
-| `torch.Tensor` | 561 | 299 | 262 | 266 |
+| `torch` | 539 | 255 | 284 | 212 |
+| `torch.Tensor` | 561 | 300 | 261 | 267 |
 | `torch.autograd` | 4 | 4 | 0 | 2 |
 | `torch.cuda` | 6 | 6 | 0 | 5 |
 | `torch.fft` | 22 | 0 | 22 | 0 |
 | `torch.linalg` | 38 | 2 | 36 | 1 |
-| `torch.nn` | 135 | 47 | 88 | 46 |
+| `torch.nn` | 135 | 48 | 87 | 47 |
 | `torch.nn.Module` | 31 | 31 | 0 | 16 |
-| `torch.nn.functional` | 131 | 40 | 91 | 33 |
+| `torch.nn.functional` | 131 | 41 | 90 | 35 |
 | `torch.nn.init` | 18 | 18 | 0 | 18 |
 | `torch.optim` | 12 | 3 | 9 | 0 |
 | `torch.random` | 5 | 5 | 0 | 5 |
@@ -137,7 +137,7 @@
 
 ## `torch`
 
-### 已同名（254）
+### 已同名（255）
 
 - `NewDisposeScope`、`WrappedTensorDisposeScope`、`abs`、`abs_`、`absolute`、`absolute_`、`add`、`addbmm`
 - `addmm`、`addmv`、`addr`、`all`、`allclose`、`amax`、`amin`、`aminmax`
@@ -156,23 +156,23 @@
 - `initial_seed`、`inner`、`is_complex`、`is_floating_point`、`is_grad_enabled`、`is_integral`、`is_nonzero`、`is_quantized`
 - `isclose`、`isfinite`、`isinf`、`isnan`、`isneginf`、`isposinf`、`isreal`、`kthvalue`
 - `le`、`less`、`less_equal`、`linspace`、`log`、`log_`、`logcumsumexp`、`logical_and`
-- `logical_and_`、`logical_not`、`logical_or`、`logical_or_`、`logical_xor`、`logical_xor_`、`logspace`、`lt`
-- `manual_seed`、`masked_select`、`matmul`、`max`、`max_int_value`、`maximum`、`mean`、`median`
-- `meshgrid`、`min`、`minimum`、`mm`、`mode`、`msort`、`mul`、`multinomial`
-- `mv`、`nanmedian`、`nanquantile`、`narrow`、`ne`、`neg`、`neg_`、`negative`
-- `negative_`、`no_grad`、`nonzero`、`norm`、`normal`、`not_equal`、`numel`、`ones`
-- `ones_like`、`outer`、`permute`、`poisson`、`pow`、`prod`、`promote_types`、`quantile`
-- `quantize_per_channel`、`quantize_per_tensor`、`rand`、`rand_like`、`randint`、`randint_like`、`randn`、`randn_like`
-- `randperm`、`reciprocal`、`reshape`、`result_type`、`round`、`round_`、`row_stack`、`rsqrt`
-- `scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`seed`、`select`、`set_grad_enabled`、`set_rng_state`
-- `sigmoid`、`sigmoid_`、`sin`、`sin_`、`softmax`、`sort`、`split`、`sqrt`
-- `sqrt_`、`square`、`squeeze`、`stack`、`std`、`std_mean`、`sub`、`sum`
-- `swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`、`tanh_`、`tensor`
-- `tensor_split`、`topk`、`trace`、`transpose`、`tril`、`tril_`、`tril_indices`、`triu`
-- `triu_`、`triu_indices`、`trunc`、`trunc_`、`unbind`、`unflatten`、`unsqueeze`、`var`
-- `var_mean`、`vsplit`、`vstack`、`where`、`zeros`、`zeros_like`
+- `logical_and_`、`logical_not`、`logical_or`、`logical_or_`、`logical_xor`、`logical_xor_`、`logspace`、`logsumexp`
+- `lt`、`manual_seed`、`masked_select`、`matmul`、`max`、`max_int_value`、`maximum`、`mean`
+- `median`、`meshgrid`、`min`、`minimum`、`mm`、`mode`、`msort`、`mul`
+- `multinomial`、`mv`、`nanmedian`、`nanquantile`、`narrow`、`ne`、`neg`、`neg_`
+- `negative`、`negative_`、`no_grad`、`nonzero`、`norm`、`normal`、`not_equal`、`numel`
+- `ones`、`ones_like`、`outer`、`permute`、`poisson`、`pow`、`prod`、`promote_types`
+- `quantile`、`quantize_per_channel`、`quantize_per_tensor`、`rand`、`rand_like`、`randint`、`randint_like`、`randn`
+- `randn_like`、`randperm`、`reciprocal`、`reshape`、`result_type`、`round`、`round_`、`row_stack`
+- `rsqrt`、`scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`seed`、`select`、`set_grad_enabled`
+- `set_rng_state`、`sigmoid`、`sigmoid_`、`sin`、`sin_`、`softmax`、`sort`、`split`
+- `sqrt`、`sqrt_`、`square`、`squeeze`、`stack`、`std`、`std_mean`、`sub`
+- `sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`、`tanh_`
+- `tensor`、`tensor_split`、`topk`、`trace`、`transpose`、`tril`、`tril_`、`tril_indices`
+- `triu`、`triu_`、`triu_indices`、`trunc`、`trunc_`、`unbind`、`unflatten`、`unsqueeze`
+- `var`、`var_mean`、`vsplit`、`vstack`、`where`、`zeros`、`zeros_like`
 
-### 缺少（285）
+### 缺少（284）
 
 - `BoolTensor`、`ByteTensor`、`CheckForErrors`、`DoubleTensor`、`FloatTensor`、`InitializeDevice`、`InitializeDeviceType`、`IntTensor`
 - `LongTensor`、`NormalizeNuGetVersion`、`ShortTensor`、`TryInitializeDeviceType`、`_assert`、`_sample_dirichlet`、`_standard_gamma`、`acos`
@@ -196,24 +196,24 @@
 - `is_tensor`、`is_warn_always_enabled`、`isin`、`istft`、`kaiser_window`、`kron`、`lcm`、`lcm_`
 - `ldexp`、`ldexp_`、`lerp`、`lgamma`、`lgamma_`、`load`、`log10`、`log10_`
 - `log1p`、`log1p_`、`log2`、`log2_`、`logaddexp`、`logaddexp2`、`logdet`、`logit`
-- `logit_`、`logsumexp`、`lstsq`、`lu`、`lu_solve`、`lu_unpack`、`matrix_exp`、`matrix_power`
-- `matrix_rank`、`moveaxis`、`movedim`、`mps_is_available`、`mul_`、`multiply`、`multiply_`、`mvlgamma`
-- `mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`nextafter`、`nextafter_`、`orgqr`
-- `ormqr`、`pca_lowrank`、`pinverse`、`polar`、`polygamma`、`polygamma_`、`positive`、`pow_`
-- `qr`、`quantized_batch_norm`、`quantized_max_pool1d`、`quantized_max_pool2d`、`rad2deg`、`rad2deg_`、`rand_float`、`rand_out`
-- `randint_bool`、`randint_int`、`randint_long`、`randint_out`、`randn_float`、`randperm_out`、`ravel`、`real`
-- `reciprocal_`、`remainder`、`remainder_`、`renorm`、`repeat_interleave`、`resolve_conj`、`resolve_neg`、`roll`
-- `rot90`、`rsqrt_`、`save`、`searchsorted`、`select_scatter`、`set_default_device`、`set_default_dtype`、`set_default_tensor_type`
-- `set_deterministic_debug_mode`、`set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`、`set_printoptions`、`set_warn_always`、`sgn`、`sgn_`
-- `sign`、`sign_`、`signbit`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`
-- `slogdet`、`sparse`、`sparse_coo_tensor`、`squeeze_`、`stft`、`sub_`、`subtract`、`subtract_`
-- `svd`、`svd_lowrank`、`symeig`、`tan`、`tan_`、`tensordot`、`tile`、`trapezoid`
-- `trapz`、`true_divide`、`true_divide_`、`unique`、`unique_consecutive`、`unsqueeze_`、`use_deterministic_algorithms`、`vander`
-- `vdot`、`view_as_complex`、`view_as_real`、`xlogy`、`xlogy_`
+- `logit_`、`lstsq`、`lu`、`lu_solve`、`lu_unpack`、`matrix_exp`、`matrix_power`、`matrix_rank`
+- `moveaxis`、`movedim`、`mps_is_available`、`mul_`、`multiply`、`multiply_`、`mvlgamma`、`mvlgamma_`
+- `nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`nextafter`、`nextafter_`、`orgqr`、`ormqr`
+- `pca_lowrank`、`pinverse`、`polar`、`polygamma`、`polygamma_`、`positive`、`pow_`、`qr`
+- `quantized_batch_norm`、`quantized_max_pool1d`、`quantized_max_pool2d`、`rad2deg`、`rad2deg_`、`rand_float`、`rand_out`、`randint_bool`
+- `randint_int`、`randint_long`、`randint_out`、`randn_float`、`randperm_out`、`ravel`、`real`、`reciprocal_`
+- `remainder`、`remainder_`、`renorm`、`repeat_interleave`、`resolve_conj`、`resolve_neg`、`roll`、`rot90`
+- `rsqrt_`、`save`、`searchsorted`、`select_scatter`、`set_default_device`、`set_default_dtype`、`set_default_tensor_type`、`set_deterministic_debug_mode`
+- `set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`、`set_printoptions`、`set_warn_always`、`sgn`、`sgn_`、`sign`
+- `sign_`、`signbit`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`slogdet`
+- `sparse`、`sparse_coo_tensor`、`squeeze_`、`stft`、`sub_`、`subtract`、`subtract_`、`svd`
+- `svd_lowrank`、`symeig`、`tan`、`tan_`、`tensordot`、`tile`、`trapezoid`、`trapz`
+- `true_divide`、`true_divide_`、`unique`、`unique_consecutive`、`unsqueeze_`、`use_deterministic_algorithms`、`vander`、`vdot`
+- `view_as_complex`、`view_as_real`、`xlogy`、`xlogy_`
 
 ## `torch.Tensor`
 
-### 已同名（299）
+### 已同名（300）
 
 - `DetachFromDisposeScope`、`DetatchFromDisposeScope`、`Dispose`、`Load`、`MoveToOtherDisposeScope`、`MoveToOuterDisposeScope`、`ReadBytesFromStream`、`ReadCpuBFloat16`
 - `ReadCpuBool`、`ReadCpuByte`、`ReadCpuDouble`、`ReadCpuFloat16`、`ReadCpuInt16`、`ReadCpuInt32`、`ReadCpuInt64`、`ReadCpuSByte`
@@ -237,24 +237,24 @@
 - `isfinite`、`isinf`、`isnan`、`isneginf`、`isposinf`、`isreal`、`item`、`kthvalue`
 - `le`、`le_`、`less`、`less_equal`、`log`、`log_`、`log_normal_`、`log_sigmoid`
 - `log_softmax`、`logcumsumexp`、`logical_and`、`logical_and_`、`logical_not`、`logical_not_`、`logical_or`、`logical_or_`
-- `logical_xor`、`logical_xor_`、`long`、`lt`、`lt_`、`masked_fill`、`masked_fill_`、`masked_select`
-- `matmul`、`max`、`maximum`、`mean`、`median`、`min`、`minimum`、`mm`
-- `mode`、`msort`、`mul`、`multinomial`、`mv`、`nanmedian`、`nanquantile`、`narrow`
-- `ne`、`ne_`、`neg`、`neg_`、`negative`、`nonzero`、`norm`、`normal_`
-- `not_equal`、`numel`、`outer`、`permute`、`poisson`、`pow`、`prod`、`q_per_channel_axis`
-- `q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`、`quantile`、`rand_like`、`randint_like`、`randn_like`
-- `random_`、`reciprocal`、`refine_names`、`relu`、`relu_`、`rename`、`rename_`、`repeat`
-- `requires_grad_`、`reshape`、`retain_grad`、`round`、`round_`、`rsqrt`、`scatter`、`scatter_`
-- `scatter_add`、`scatter_add_`、`select`、`short`、`sigmoid`、`sigmoid_`、`silu`、`silu_`
-- `sin`、`sin_`、`size`、`slice`、`softmax`、`softplus`、`sort`、`split`
-- `sqrt`、`sqrt_`、`square`、`squeeze`、`std`、`std_mean`、`storage_offset`、`stride`
-- `sub`、`sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`
-- `tanh_`、`tensor_split`、`to`、`to_type`、`topk`、`trace`、`transpose`、`tril`
-- `tril_`、`triu`、`triu_`、`trunc`、`trunc_`、`type`、`type_as`、`unbind`
-- `unflatten`、`uniform_`、`unsqueeze`、`var`、`var_mean`、`view`、`view_as`、`vsplit`
-- `where`、`with_requires_grad`、`zero_`
+- `logical_xor`、`logical_xor_`、`logsumexp`、`long`、`lt`、`lt_`、`masked_fill`、`masked_fill_`
+- `masked_select`、`matmul`、`max`、`maximum`、`mean`、`median`、`min`、`minimum`
+- `mm`、`mode`、`msort`、`mul`、`multinomial`、`mv`、`nanmedian`、`nanquantile`
+- `narrow`、`ne`、`ne_`、`neg`、`neg_`、`negative`、`nonzero`、`norm`
+- `normal_`、`not_equal`、`numel`、`outer`、`permute`、`poisson`、`pow`、`prod`
+- `q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`、`quantile`、`rand_like`、`randint_like`
+- `randn_like`、`random_`、`reciprocal`、`refine_names`、`relu`、`relu_`、`rename`、`rename_`
+- `repeat`、`requires_grad_`、`reshape`、`retain_grad`、`round`、`round_`、`rsqrt`、`scatter`
+- `scatter_`、`scatter_add`、`scatter_add_`、`select`、`short`、`sigmoid`、`sigmoid_`、`silu`
+- `silu_`、`sin`、`sin_`、`size`、`slice`、`softmax`、`softplus`、`sort`
+- `split`、`sqrt`、`sqrt_`、`square`、`squeeze`、`std`、`std_mean`、`storage_offset`
+- `stride`、`sub`、`sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`
+- `tanh`、`tanh_`、`tensor_split`、`to`、`to_type`、`topk`、`trace`、`transpose`
+- `tril`、`tril_`、`triu`、`triu_`、`trunc`、`trunc_`、`type`、`type_as`
+- `unbind`、`unflatten`、`uniform_`、`unsqueeze`、`var`、`var_mean`、`view`、`view_as`
+- `vsplit`、`where`、`with_requires_grad`、`zero_`
 
-### 缺少（262）
+### 缺少（261）
 
 - `DecoupleFromNativeHandle`、`Equals`、`GetHashCode`、`ToString`、`UnsafeCreateTensor`、`acos`、`acos_`、`acosh`
 - `acosh_`、`add_`、`addbmm_`、`addcdiv`、`addcdiv_`、`addcmul`、`addcmul_`、`addmm_`
@@ -276,19 +276,19 @@
 - `kron`、`lcm`、`lcm_`、`ldexp`、`ldexp_`、`leaky_relu`、`leaky_relu_`、`lerp`
 - `lerp_`、`less_equal_`、`lgamma`、`lgamma_`、`load`、`log10`、`log10_`、`log1p`
 - `log1p_`、`log2`、`log2_`、`logaddexp`、`logaddexp2`、`logdet`、`logit`、`logit_`
-- `logsumexp`、`masked_scatter`、`masked_scatter_`、`matrix_exp`、`matrix_power`、`moveaxis`、`movedim`、`mps`
-- `mul_`、`multiply`、`mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`
-- `new_empty`、`new_full`、`new_ones`、`new_zeros`、`nextafter`、`nextafter_`、`nonzero_as_list`、`not_equal_`
-- `ones`、`ones_like`、`op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`、`polygamma`、`polygamma_`
-- `positive`、`pow_`、`prelu`、`rad2deg`、`rad2deg_`、`rand_out`、`randint_out`、`randn_out`
-- `randperm_out`、`ravel`、`reciprocal_`、`relu6`、`relu6_`、`remainder`、`remainder_`、`renorm`
-- `repeat_interleave`、`resolve_conj`、`resolve_neg`、`roll`、`rot90`、`rrelu`、`rrelu_`、`rsqrt_`
-- `save`、`select_scatter`、`selu`、`selu_`、`set_`、`sgn`、`sgn_`、`sign`
-- `sign_`、`signbit`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`squeeze_`
-- `stft`、`storage`、`sub_`、`subtract`、`subtract_`、`tan`、`tan_`、`tensordot`
-- `threshold`、`threshold_`、`tile`、`to_dense`、`to_sparse`、`tolist`、`transpose_`、`trapezoid`
-- `true_divide`、`true_divide_`、`unfold`、`unique`、`unique_consecutive`、`unsqueeze_`、`vander`、`vdot`
-- `view_as_complex`、`view_as_real`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
+- `masked_scatter`、`masked_scatter_`、`matrix_exp`、`matrix_power`、`moveaxis`、`movedim`、`mps`、`mul_`
+- `multiply`、`mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`new_empty`
+- `new_full`、`new_ones`、`new_zeros`、`nextafter`、`nextafter_`、`nonzero_as_list`、`not_equal_`、`ones`
+- `ones_like`、`op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`、`polygamma`、`polygamma_`、`positive`
+- `pow_`、`prelu`、`rad2deg`、`rad2deg_`、`rand_out`、`randint_out`、`randn_out`、`randperm_out`
+- `ravel`、`reciprocal_`、`relu6`、`relu6_`、`remainder`、`remainder_`、`renorm`、`repeat_interleave`
+- `resolve_conj`、`resolve_neg`、`roll`、`rot90`、`rrelu`、`rrelu_`、`rsqrt_`、`save`
+- `select_scatter`、`selu`、`selu_`、`set_`、`sgn`、`sgn_`、`sign`、`sign_`
+- `signbit`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`squeeze_`、`stft`
+- `storage`、`sub_`、`subtract`、`subtract_`、`tan`、`tan_`、`tensordot`、`threshold`
+- `threshold_`、`tile`、`to_dense`、`to_sparse`、`tolist`、`transpose_`、`trapezoid`、`true_divide`
+- `true_divide_`、`unfold`、`unique`、`unique_consecutive`、`unsqueeze_`、`vander`、`vdot`、`view_as_complex`
+- `view_as_real`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
 
 ## `torch.autograd`
 
@@ -332,16 +332,16 @@
 
 ## `torch.nn`
 
-### 已同名（47）
+### 已同名（48）
 
 - `AlphaDropout`、`ConstantPad1d`、`ConstantPad2d`、`ConstantPad3d`、`Conv1d`、`Conv2d`、`Conv3d`、`ConvTranspose1d`
 - `ConvTranspose2d`、`ConvTranspose3d`、`CosineSimilarity`、`CrossEntropyLoss`、`Dropout`、`Dropout1d`、`Dropout2d`、`Dropout3d`
 - `Embedding`、`Embedding_from_pretrained`、`FeatureAlphaDropout`、`Flatten`、`Fold`、`GELU`、`GLU`、`L1Loss`
-- `LayerNorm`、`Linear`、`LogSigmoid`、`LogSoftmax`、`MSELoss`、`Mish`、`PairwiseDistance`、`Parameter`
-- `ReLU`、`ReflectionPad1d`、`ReflectionPad2d`、`ReflectionPad3d`、`ReplicationPad1d`、`ReplicationPad2d`、`ReplicationPad3d`、`Sequential`
-- `SiLU`、`Sigmoid`、`Softmax`、`Tanh`、`Unflatten`、`Unfold`、`ZeroPad2d`
+- `LayerNorm`、`Linear`、`LogSigmoid`、`LogSoftmax`、`MSELoss`、`Mish`、`NLLLoss`、`PairwiseDistance`
+- `Parameter`、`ReLU`、`ReflectionPad1d`、`ReflectionPad2d`、`ReflectionPad3d`、`ReplicationPad1d`、`ReplicationPad2d`、`ReplicationPad3d`
+- `Sequential`、`SiLU`、`Sigmoid`、`Softmax`、`Tanh`、`Unflatten`、`Unfold`、`ZeroPad2d`
 
-### 缺少（88）
+### 缺少（87）
 
 - `AdaptiveAvgPool1d`、`AdaptiveAvgPool2d`、`AdaptiveAvgPool3d`、`AdaptiveMaxPool1d`、`AdaptiveMaxPool2d`、`AdaptiveMaxPool3d`、`AvgPool1d`、`AvgPool2d`
 - `AvgPool3d`、`BCELoss`、`BCEWithLogitsLoss`、`BatchNorm1d`、`BatchNorm2d`、`BatchNorm3d`、`Bilinear`、`CELU`
@@ -350,10 +350,10 @@
 - `HingeEmbeddingLoss`、`HuberLoss`、`Identity`、`InstanceNorm1d`、`InstanceNorm2d`、`InstanceNorm3d`、`KLDivLoss`、`LPPool1d`
 - `LPPool2d`、`LSTM`、`LSTMCell`、`LeakyReLU`、`LocalResponseNorm`、`MarginRankingLoss`、`MaxPool1d`、`MaxPool2d`
 - `MaxPool3d`、`MaxUnpool1d`、`MaxUnpool2d`、`MaxUnpool3d`、`ModuleDict`、`ModuleList`、`MultiLabelMarginLoss`、`MultiLabelSoftMarginLoss`
-- `MultiMarginLoss`、`MultiheadAttention`、`NLLLoss`、`PReLU`、`ParameterDict`、`ParameterList`、`PixelShuffle`、`PixelUnshuffle`
-- `PoissonNLLLoss`、`RNN`、`RNNCell`、`RReLU`、`ReLU6`、`SELU`、`SmoothL1Loss`、`SoftMarginLoss`
-- `Softmax2d`、`Softmin`、`Softplus`、`Softshrink`、`Softsign`、`Tanhshrink`、`Threshold`、`Transformer`
-- `TransformerDecoder`、`TransformerDecoderLayer`、`TransformerEncoder`、`TransformerEncoderLayer`、`TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Upsample`、`call`
+- `MultiMarginLoss`、`MultiheadAttention`、`PReLU`、`ParameterDict`、`ParameterList`、`PixelShuffle`、`PixelUnshuffle`、`PoissonNLLLoss`
+- `RNN`、`RNNCell`、`RReLU`、`ReLU6`、`SELU`、`SmoothL1Loss`、`SoftMarginLoss`、`Softmax2d`
+- `Softmin`、`Softplus`、`Softshrink`、`Softsign`、`Tanhshrink`、`Threshold`、`Transformer`、`TransformerDecoder`
+- `TransformerDecoderLayer`、`TransformerEncoder`、`TransformerEncoderLayer`、`TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Upsample`、`call`
 
 ## `torch.nn.Module`
 
@@ -368,15 +368,16 @@
 
 ## `torch.nn.functional`
 
-### 已同名（40）
+### 已同名（41）
 
 - `Mish`、`SiLU`、`alpha_dropout`、`binary_cross_entropy_with_logits`、`conv1d`、`conv1d_padding`、`conv2d`、`conv2d_padding`
 - `conv3d`、`conv3d_padding`、`conv_transpose1d`、`conv_transpose2d`、`conv_transpose3d`、`cosine_similarity`、`cross_entropy`、`dropout`
 - `dropout1d`、`dropout2d`、`dropout3d`、`feature_alpha_dropout`、`fold`、`gelu`、`glu`、`l1_loss`
-- `layer_norm`、`linear`、`log_softmax`、`logsigmoid`、`mish`、`mse_loss`、`normalize`、`pad`
-- `pairwise_distance`、`relu`、`scaled_dot_product_attention`、`sigmoid`、`silu`、`softmax`、`tanh`、`unfold`
+- `layer_norm`、`linear`、`log_softmax`、`logsigmoid`、`mish`、`mse_loss`、`nll_loss`、`normalize`
+- `pad`、`pairwise_distance`、`relu`、`scaled_dot_product_attention`、`sigmoid`、`silu`、`softmax`、`tanh`
+- `unfold`
 
-### 缺少（91）
+### 缺少（90）
 
 - `Hardshrink`、`Hardtanh`、`Softshrink`、`Softsign`、`Tanhshrink`、`Threshold`、`adaptive_avg_pool1d`、`adaptive_avg_pool2d`
 - `adaptive_avg_pool3d`、`adaptive_avg_pool3d_backward`、`adaptive_max_pool1d`、`adaptive_max_pool1d_with_indices`、`adaptive_max_pool2d`、`adaptive_max_pool2d_with_indices`、`adaptive_max_pool3d`、`adaptive_max_pool3d_with_indices`
@@ -385,11 +386,11 @@
 - `fractional_max_pool3d_with_indices`、`gaussian_nll_loss`、`grid_sample`、`group_norm`、`hardshrink`、`hardsigmoid`、`hardswish`、`hardtanh`
 - `hinge_embedding_loss`、`huber_loss`、`instance_norm`、`interpolate`、`kl_div`、`leaky_relu`、`local_response_norm`、`lp_pool1d`
 - `lp_pool2d`、`margin_ranking_loss`、`max_pool1d`、`max_pool1d_with_indices`、`max_pool2d`、`max_pool2d_with_indices`、`max_pool3d`、`max_pool3d_with_indices`
-- `max_unpool1d`、`max_unpool2d`、`max_unpool3d`、`multi_label_margin_loss`、`multi_margin_loss`、`multilabel_soft_margin_loss`、`nll_loss`、`one_hot`
-- `pixel_shuffle`、`pixel_unshuffle`、`poisson_nll_loss`、`prelu`、`relu6`、`rrelu`、`selu`、`smooth_l1_loss`
-- `soft_margin_loss`、`softmax2d`、`softmin`、`softplus`、`softshrink`、`softsign`、`tanhshrink`、`threshold`
-- `triplet_margin_loss`、`triplet_margin_with_distance_loss`、`upsample`、`upsample_bilinear`、`upsample_nearest`、`upsample_nearest1d`、`upsample_nearest1d_backward`、`upsample_nearest2d`
-- `upsample_nearest2d_backward`、`upsample_nearest3d`、`upsample_nearest3d_backward`
+- `max_unpool1d`、`max_unpool2d`、`max_unpool3d`、`multi_label_margin_loss`、`multi_margin_loss`、`multilabel_soft_margin_loss`、`one_hot`、`pixel_shuffle`
+- `pixel_unshuffle`、`poisson_nll_loss`、`prelu`、`relu6`、`rrelu`、`selu`、`smooth_l1_loss`、`soft_margin_loss`
+- `softmax2d`、`softmin`、`softplus`、`softshrink`、`softsign`、`tanhshrink`、`threshold`、`triplet_margin_loss`
+- `triplet_margin_with_distance_loss`、`upsample`、`upsample_bilinear`、`upsample_nearest`、`upsample_nearest1d`、`upsample_nearest1d_backward`、`upsample_nearest2d`、`upsample_nearest2d_backward`
+- `upsample_nearest3d`、`upsample_nearest3d_backward`
 
 ## `torch.nn.init`
 

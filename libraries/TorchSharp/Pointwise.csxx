@@ -11,7 +11,7 @@ internal enum Op
     Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take, Embedding,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
-    Diagonal, DiagonalScatter, DiagonalEmbed, Triangle
+    Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy
 }
 
 public static partial class torch
@@ -139,6 +139,21 @@ public static partial class torch
         if (!input.is_floating_point()) throw new ArgumentException("Softmax requires a floating dtype.");
         int axis = Tensor.Axis(dim, Math.Max((int)input.dim(), 1));
         if (input.dtype == float64) return input.NormalizeDouble(axis, logarithm, attention);
+        if (logarithm && axis == input.dim()-1 && input.numel() > 0 &&
+            (input.dtype == float16 || input.dtype == bfloat16))
+        {
+            // ATen's last-axis log-softmax stores both the sum and its
+            // logarithm in the input dtype between FP32 arithmetic steps.
+            Tensor reduced;
+            using (no_grad())
+            {
+                Tensor wide = input.to_type(float32);
+                Tensor shift = wide.sub(wide.amax(new long[] {axis},true));
+                Tensor total = shift.exp().sum(axis,true).to_type(input.dtype);
+                reduced = shift.sub(total.log().to_type(float32)).to_type(input.dtype);
+            }
+            return Tensor.Track(reduced,Op.LogSoftmax,input,null,1.0f,axis);
+        }
         var output = zeros(input.shape);
         if (input.numel() > 0)
         {

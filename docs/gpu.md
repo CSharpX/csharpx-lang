@@ -261,6 +261,22 @@ detaching it first.
   default to Int64. For an integral mean, request a floating output type.
   An exact `int dim` overload keeps `sum(0)` on axis zero even though
   the integer literal zero can also convert to `ScalarType?`.
+  [Log reductions](../libraries/TorchSharp/LogReductions.csxx) provide
+  `logsumexp` on a single axis or an array of axes. Empty reductions
+  return negative infinity. The loss operators `nn.functional.cross_entropy`
+  and `nn.functional.nll_loss` accept class indices with optional weights.
+  Unsmoothed FP32 cross entropy uses one row tile with a single output
+  per label. For unweighted loss, bounded int64 results such as
+  `argmax` with ignore_index outside their range stay on device.
+  Other labels are checked on the host, including 64-bit ignored IDs.
+  This can synchronize device-generated targets. The first derivative
+  reuses a fresh softmax allocation. Higher-order derivatives retain a
+  differentiable expression. Probability targets, label smoothing and
+  reduced-precision cross entropy use tensor operations. FP16 and BF16
+  last-axis log-softmax round the sum and log as in the
+  [ATen CPU implementation](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/LogSoftmaxKernelImpl.h).
+  FP64 follows the host path. Check `classification` in the numerical
+  oracle and `--loss-only` in `tools/verify_gpu_rows.py`.
   [Variance and standard deviation](../libraries/TorchSharp/Moments.csxx)
   accept the same dimension arrays plus pairs and triples. For example,
   `var (variance, avg) = var_mean(x, (0, 2), unbiased: false, keepdim: true);`

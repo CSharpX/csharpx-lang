@@ -422,6 +422,7 @@ GPU_FILES = (
     "tests/gpu/TorchDistributions.csxx", "tests/gpu/TorchInit.csxx",
     "tests/gpu/TorchDropout.csxx",
     "tests/gpu/TorchTriangle.csxx",
+    "tests/gpu/TorchClassification.csxx",
     "tools/benchmark_gpu_frontend.py", "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_launch.c", "tests/gpu/CudaLaunch.csxx",

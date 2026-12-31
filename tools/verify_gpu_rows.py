@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
+from verify_gpu_mlir import verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla, verify_log_reductions
 
 SIMT = """
 #include <cassert>
@@ -350,7 +350,7 @@ def model(compiler, clang, temp, backend):
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
     for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
-                 "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex"):
+                 "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex", "RowLogSumExp", "RowCrossEntropy"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
         end = text.index("\n}\n", start) + 3
@@ -362,6 +362,9 @@ def model(compiler, clang, temp, backend):
         result_type = "int64_t" if name.startswith("RowArg") or pair else "float"
         extra = ", float* values" if pair else ""
         tail = ", values" if pair else ""
+        ce = name == "RowCrossEntropy"
+        if ce:
+            extra,tail = ", int32_t* targets",", targets"
         parts.append(f'extern "C" void {name}(float* x, {result_type}* y, int rows, int cols{extra}) {{')
         if vector:
             parts.append("  AscendC::read_bytes = 0;")
@@ -369,7 +372,7 @@ def model(compiler, clang, temp, backend):
             parts.append("  for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)")
             parts.append(f"    gpu_{name}(x, y, rows, cols{tail});")
             scans = "(cols <= 1024 ? 1 : 2)" if "Softmax" in name else "1"
-            parts.append(f"  assert(AscendC::read_bytes == uint64_t(rows) * cols * 4 * {scans});")
+            parts.append(f"  assert(AscendC::read_bytes == uint64_t(rows) * (cols * {scans} + {int(ce)}) * 4);")
         else:
             # Force one block to process multiple rows and reuse shared memory.
             launcher = text.index("extern \"C\" int gpu_launch_" + name, end)
@@ -383,7 +386,11 @@ def model(compiler, clang, temp, backend):
             parts.append(f"    gpu_{name}(data, y, rows, cols{tail});")
             parts.append("  }); assert(status == 0);")
             scans = "(cols <= lanes ? 1 : 2)" if "Softmax" in name else "1"
-            parts.append(f"  assert(reads.load() == int64_t(rows) * cols * {scans});")
+            if ce:
+                parts.append("  int extra = 0; for (int i=0; i<rows; ++i) extra += targets[i]>=0 && targets[i]<cols;")
+                parts.append("  assert(reads.load() == int64_t(rows) * cols + extra);")
+            else:
+                parts.append(f"  assert(reads.load() == int64_t(rows) * cols * {scans});")
         parts.append("}")
     if not vector:
         # Run a single block even for multi-tile outputs to exercise the
@@ -434,12 +441,16 @@ def main():
     parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
+    parser.add_argument("--loss-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-rows-") as tmp:
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.loss_only:
+                verify_log_reductions(library, mlir=False)
+                continue
             if args.quantized_only:
                 verify_quantized(library, mlir=False)
                 continue
@@ -465,6 +476,7 @@ def main():
             verify_quantized(library, mlir=False)
             verify_distance(library, mlir=False)
             verify_projection(library, mlir=False)
+            verify_log_reductions(library, mlir=False)
             verify_rotary(library, mlir=False)
             verify_mla(library, mlir=False)
             verify_rows(library, mlir=False)

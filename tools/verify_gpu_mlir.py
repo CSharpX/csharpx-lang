@@ -377,6 +377,60 @@ def verify_indices(library, mlir=True):
         print(f"{name} passed {len(sizes)} widths, ties, NaNs, infinities and guards.", flush=True)
 
 
+def verify_log_reductions(library, mlir=True):
+    f32, i32, i64 = ctypes.c_float, ctypes.c_int32, ctypes.c_int64
+    fp, ip = ctypes.POINTER(f32), ctypes.POINTER(i32)
+    sizes = (1, 7, 32, 63, 129, 256, 257, 1024, 1025, 2051, 32000)
+    for ce in (False, True):
+        name = "RowCrossEntropy" if ce else "RowLogSumExp"
+        kernel = getattr(library,name)
+        kernel.restype = None
+        kernel.argtypes = ([fp,fp,i64,i64,i64]*2 if mlir else [fp,fp]) + [i32,i32]
+        if ce:
+            kernel.argtypes += [ip,ip,i64,i64,i64] if mlir else [ip]
+        for width in sizes:
+            targets = (0,width-1,width//2,-1,width,width-1,0,0,width//2)
+            rows = len(targets)
+            indices = (i32*rows)(*targets)
+            expected = []
+            x = (f32*(width*rows))()
+            for i,t in enumerate(targets):
+                baseline = (1e6 if i == 1 else (i-4)*50) if ce else i-4
+                row = [baseline + ((j*7)%23-11)*.125 for j in range(width)]
+                if i == 2:
+                    row[-1] += 14
+                if i == 5 and width > 1024:
+                    row[:1024] = [-math.inf]*1024
+                if i == 6:
+                    row = [-math.inf]*width
+                if i == 7:
+                    row[-1] = math.inf
+                if i == 8:
+                    row[t] = math.nan
+                x[i*width:(i+1)*width] = row
+                peak = max(row)
+                if ce and not 0 <= t < width:
+                    expected.append(0.)
+                elif not math.isfinite(peak):
+                    expected.append(math.nan if ce else peak)
+                else:
+                    log_sum = math.log(math.fsum(math.exp(a-peak) for a in row))
+                    expected.append((peak - row[t] if ce else peak)+log_sum)
+            output = (f32*(rows+2))(*([-707]*(rows+2)))
+            args = [x,x,0,rows*width,1,output,output,0,rows,1] if mlir else [x,output]
+            args.extend((rows,width))
+            if ce:
+                args.extend([indices,indices,0,rows,1] if mlir else [indices])
+            kernel(*args)
+            for i,want in enumerate(expected):
+                if math.isnan(want) and math.isnan(output[i]):
+                    continue
+                if not math.isclose(want,output[i],rel_tol=3e-6,abs_tol=4e-6):
+                    raise SystemExit(f"{name} width {width} row {i}: expected {want}, got {output[i]}")
+            assert output[rows] == output[rows+1] == -707
+        print(f"{name} passed {len(sizes)} widths, ignored labels, extreme logits and guards.",flush=True)
+
+
 def verify_rows(library, mlir=True):
     f32 = ctypes.c_float
     index = ctypes.c_int64
@@ -733,6 +787,7 @@ def main():
         verify_rotary(library)
         verify_mla(library)
         verify_rows(library)
+        verify_log_reductions(library)
         verify_indices(library)
         verify_norms(library)
         verify_moments(library)

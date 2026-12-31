@@ -339,7 +339,17 @@ public static partial class torch
             if (op == Op.Sigmoid) return g.mul(z).mul(torch.sub(torch.tensor(1.0f), z));
             if (op == Op.Tanh) return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
             if (op == Op.Softmax) return z.mul(g.sub(g.mul(z).sum(node.Axis, true)));
-            if (op == Op.LogSoftmax) return g.sub(z.exp().mul(g.sum(node.Axis, true)));
+            if (op == Op.LogSoftmax)
+            {
+                if (z.dtype == float16 || z.dtype == bfloat16)
+                {
+                    Tensor full = g.to_type(float32);
+                    return full.sub(z.to_type(float32).exp().mul(full.sum(node.Axis,true))).to_type(z.dtype);
+                }
+                return g.sub(z.exp().mul(g.sum(node.Axis,true)));
+            }
+            if (op == Op.LogSumExp) return LogSumGradient(x,z,g);
+            if (op == Op.CrossEntropy) return CrossEntropyGradient(x,node.Auxiliary,g);
             if (op == Op.Relu || op == Op.Abs)
             {
                 var zero = torch.zeros_like(g);

@@ -524,6 +524,8 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         for (name, reads, writes) in [
             ("Gelu", vec![0], vec![1]),
             ("RowMaxWithIndex", vec![0], vec![1, 4]),
+            ("RowCrossEntropy", vec![0, 4], vec![1]),
+            ("RowLogSumExp", vec![0], vec![1]),
             ("AddRmsNorm", vec![0, 1, 2], vec![3, 4]),
             ("QuantizeWeights", vec![0], vec![1, 2]),
             ("L2Finish", vec![0, 1, 2], vec![2]),
@@ -2030,6 +2032,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchClassification.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Sparse cross entropy, NLL and logsumexp passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -2648,6 +2659,56 @@ fn cuda_arch_selects_mma_only_for_supported_matrix_elements() {
                 .success()
         );
     }
+}
+
+#[test]
+fn row_losses_guard_partial_aliases_and_ignored_labels() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    public static void Loss(float* x,float* y,int r,int c,int* t) => TileCrossEntropy(x,y,r,c,t);
+    public static void Lse(float* x,float* y,int r,int c) => TileLogSumExp(x,y,r,c);
+    public static void Max(float* x,long* y,int r,int c,float* v) => TileRowMaxWithIndex(x,y,r,c,v);
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+var x = Marshal.AllocHGlobal(128);
+try
+{
+    var next = new IntPtr(x.ToInt64()+4);
+    var y = new IntPtr(x.ToInt64()+24);
+    var t = new IntPtr(x.ToInt64()+40);
+    var inside = new IntPtr(x.ToInt64()+44);
+    Check(cudaMemset(x,255,128UL));
+    if (Kernels.Lse(x,next,2,3) != 1 || Kernels.Loss(x,next,2,3,t) != 1 ||
+        Kernels.Loss(x,inside,2,3,t) != 1 || Kernels.Loss(x,y,2,3,IntPtr.Zero) != 1 ||
+        Kernels.Max(x,t,2,3,inside) != 1 || Kernels.Max(x,t,2,3,next) != 1 ||
+        Kernels.Loss(x,y,int.MaxValue,2,t) != 1 || Marshal.ReadInt32(y,0) != -1)
+        throw new Exception("Invalid row arguments");
+    Check(Kernels.Loss(IntPtr.Zero,IntPtr.Zero,0,3,IntPtr.Zero));
+    Marshal.Copy(new float[] {1000000,1000000,1000000,2,3,4},0,x,6);
+    Marshal.WriteInt32(t,0,2);
+    Marshal.WriteInt32(t,4,-1);
+    Check(Kernels.Loss(x,y,2,3,t));
+    var values = new float[3];
+    Marshal.Copy(y,values,0,3);
+    if (MathF.Abs(values[0]-MathF.Log(3)) > 0.00001f || values[1] != 0 || !float.IsNaN(values[2]))
+        throw new Exception("Cross entropy row guard");
+}
+finally { Marshal.FreeHGlobal(x); }
+"#,
+    )
+    .unwrap();
+    success(gpu("run", root, "cpu").arg("--release"));
 }
 
 #[test]

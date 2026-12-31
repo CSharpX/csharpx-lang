@@ -1025,3 +1025,53 @@ unsafe {
    覆盖 R=2、14、128、2048、2050、4110，C=1、7、19、32、65、256，检查尾部哨兵、
    原地别名、非整块、多头以及读字节数。`paired_rotary` 对照 PyTorch 验证前向和三路梯度。
    在真机测量时单独记录初始化偏移表、每块三次 Gather 及屏障开销。不要用主机模型的时间代替。
+
+## P0.17 给交叉熵生成单值输出，避免构造整张标签矩阵
+
+[tile-rs 第 13 项](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+用 32 个样本、32,000 类期望 32 个独立 loss。FP32 logits 占 4,096,000 字节，
+同样大小的 one-hot、log_softmax、逐元素乘积各再占一份。实验分支的 `RowCrossEntropy`
+在输入已连续时只传 32 个 int32 标签并输出 32 个 FP32。内存总量另算输入、对齐、临时区和运行时。
+`tests/gpu/TorchClassification.csxx` 的小批量验收对 3 行断言设备常驻字节增量为 12，
+只提交一次，不下载 logits。CPU 模拟后端的计数不能代表真机峰值。
+
+**实现路径**
+
+1. `src/gpu/check.rs` 增加 `TileCrossEntropy(float* x,float* y,int rows,int cols,int* labels)`
+   和 `TileLogSumExp(float* x,float* y,int rows,int cols)`。`src/gpu/tile/mlir.rs`
+   要显式把 `int*` 映到 `memref<?xi32>`。`src/gpu/effects.rs` 里交叉熵第 4 号参数
+   是输入，行最大值和索引的第 4 号参数是输出。两个 ABI 有相同参数个数，禁止按个数推断读写。
+2. `src/gpu/tile/rows.rs` 的 `Kind::normalize` 控制是否计算行峰值与指数和，
+   `Kind::full_output` 控制写 rows 还是 rows*cols。行规约入口先验证两个维度，
+   再用 `rows > INT_MAX/cols` 拦截乘法溢出。每个缓冲用 `sizeof(*ptr)` 计算字节区间。
+   检查地址绕回、x 与 y、labels 与 y 的部分重叠。原始入口对越界标签写 0 避免非法读取。
+   `LogReductions.csxx::ClassIndices` 先用整数读 64 位类别，在宿主报错，只将 ignore_index 转为 -1。
+3. 工作线程保留局部峰值 m 和归一化和 s。遇到更高值 a 时执行
+   `s = s*exp(m-a)+1, m = a`，否则 `s += exp(a-m)`。合并后
+   `M=max(m), S=sum(s*exp(m-M))`。交叉熵写 `(M-x[t])+log(S)`，
+   不能先算 `M+log(S)`。用三个相同的 1e6 复现 FP32 消减。SIMT 的 lane 0 为有效类别
+   多读一个分数。AIV 从当前块 `x.GetValue(t-pos)` 留下该值，精确一次读完 logits。
+   每核 16,448 字节，1024 元素的四段向量区、32 字节标签区和 32 字节规约结果。
+4. `LogSumExp` 写 `M+log(S)`，峰值移位要有限。全负无穷得到负无穷，含正无穷且无 NaN
+   时得到正无穷。不能让前面遇到的 NaN 被后续更高值覆盖。CPU/MLIR 参考按顺序累加时使用
+   double，设备按块 FP32 累加。对照允许舍入误差。
+5. `LogReductions.csxx::CrossEntropyGradient` 用新分配的 softmax 结果做原地
+   `(p - (j==label))*dy`。被忽略的行直接置零。`create_graph:true` 走可微表达式。
+   保存原始标签的版本，前向之后改动标签要在 backward 前报错。平滑、概率目标、半精度使用
+   组合路径。FP16/BF16 最后一维 log_softmax 的 sum 及 log(sum) 都要经过存储精度，
+   详见 [ATen 实现](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/LogSoftmaxKernelImpl.h)。
+
+**已有设备索引优化和编译器后续工作**
+
+- 在图中匹配 `log_softmax(x,dim) → gather(label) → neg`。要求中间张量无其他使用者，
+  不对外暴露别名，允许的 dtype、标签轴、忽略值和梯度规则都已证明。用 P0.15 的 effects
+  检查中间没有可见写入。类别权重与平滑先留在图外。优先保留源码位置给异常定位。
+- `LogReductions.csxx::ClassIndices` 已接入带上界证明的标签。当标签来自同一版本的
+  `argmax`，且 `0 < IndexLimit <= classes`、整型未截断、ignore_index 不在取值范围时，
+  无权重 FP32 路径直接用 `NarrowClassIndices` 在设备把 int64 转 int32。测试通过别名改写
+  一个标签后应重新走范围检查。下一步可直接生成 int64 标签入口，省去一次转换提交。
+  对不可信的显存标签，用设备端范围检查给出首个无效位置，在同步点回传。不能吞掉非法输入。
+- 先跑 `cargo test --test gpu -- row_losses_guard row_tiles_share`，
+  再执行 `tools/verify_gpu_rows.py <csxx> --loss-only` 和
+  `tools/verify_torchsharp.py <csxx> --backend cpu --device CUDA --scoped --group classification`。
+  保留 1、7、32、63、129、256、257、1024、1025、2051、32000 列覆盖尾块和不同线程数。

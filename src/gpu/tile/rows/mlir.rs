@@ -32,13 +32,16 @@ impl RowPlan {
         } else {
             "    %ny = memref.dim %arg1, %lo : memref<?xf32>\n"
         });
-        out.push_str(if self.normalize() {
+        out.push_str(if self.operation.full_output() {
             "    %dst_ok = arith.cmpi ule, %n, %ny : index\n"
         } else {
             "    %dst_ok = arith.cmpi ule, %rows, %ny : index\n"
         });
         if self.pair() {
             out.push_str("    %nv = memref.dim %arg4, %lo : memref<?xf32>\n    %values_ok = arith.cmpi ule, %rows, %nv : index\n    cf.assert %values_ok, \"row values too small\"\n");
+        }
+        if self.operation == Kind::CrossEntropy {
+            out.push_str("    %nt = memref.dim %arg4, %lo : memref<?xi32>\n    %targets_ok = arith.cmpi ule, %rows, %nt : index\n    cf.assert %targets_ok, \"row targets too small\"\n");
         }
         out.push_str(
             r#"    cf.assert %dst_ok, "row output too small"
@@ -98,7 +101,7 @@ impl RowPlan {
         if self.normalize() {
             out.push_str(
                 r#"      %initial = memref.load %arg0[%base] : memref<?xf32>
-      %peak = scf.for %j = %base to %end step %step iter_args(%m = %initial) -> (f32) {
+      %top = scf.for %j = %base to %end step %step iter_args(%m = %initial) -> (f32) {
         %v = memref.load %arg0[%j] : memref<?xf32>
         %cmp = arith.cmpf ogt, %v, %m : f32
         %next_m = arith.select %cmp, %v, %m : f32
@@ -106,6 +109,21 @@ impl RowPlan {
       }
 "#,
             );
+            if self.operation == Kind::LogSumExp {
+                out.push_str(
+                    r#"      %largest = arith.constant 0x7F7FFFFF : f32
+      %mag = math.absf %top : f32
+      %finite = arith.cmpf ole, %mag, %largest : f32
+      %peak = arith.select %finite, %top, %zero_f : f32
+"#,
+                );
+            } else {
+                out.push_str("      %peak = arith.addf %top, %zero_f : f32\n");
+            }
+        }
+        if self.normalize() && !self.operation.full_output() {
+            self.log_reduction_mlir(out);
+            return;
         }
         out.push_str(
             r#"      %sum = scf.for %j = %base to %end step %step iter_args(%s = %zero_f) -> (f32) {
@@ -156,5 +174,44 @@ impl RowPlan {
             }
         }
         out.push_str("    }\n");
+    }
+
+    fn log_reduction_mlir(&self, out: &mut String) {
+        // The reference is sequential. Accumulate in f64 to avoid an O(cols)
+        // rounding drift at language-model vocabulary widths.
+        out.push_str(
+            r#"      %z = arith.constant 0.0 : f64
+      %total = scf.for %j = %base to %end step %step iter_args(%s = %z) -> (f64) {
+        %x = memref.load %arg0[%j] : memref<?xf32>
+        %shift = arith.subf %x, %peak : f32
+        %term = math.exp %shift : f32
+        %wide = arith.extf %term : f32 to f64
+        %added = arith.addf %s, %wide : f64
+        scf.yield %added : f64
+      }
+      %sum = arith.truncf %total : f64 to f32
+      %logsum = math.log %sum : f32
+"#,
+        );
+        if self.operation == Kind::CrossEntropy {
+            out.push_str(
+                r#"      %target = memref.load %arg4[%r] : memref<?xi32>
+      %valid = arith.cmpi ult, %target, %arg3 : i32
+      %result = scf.if %valid -> (f32) {
+        %col = arith.index_castui %target : i32 to index
+        %at = arith.addi %base, %col : index
+        %picked = memref.load %arg0[%at] : memref<?xf32>
+        %delta = arith.subf %peak, %picked : f32
+        %loss = arith.addf %delta, %logsum : f32
+        scf.yield %loss : f32
+      } else {
+        scf.yield %zero_f : f32
+      }
+"#,
+            );
+        } else {
+            out.push_str("      %result = arith.addf %peak, %logsum : f32\n");
+        }
+        out.push_str("      memref.store %result, %arg1[%r] : memref<?xf32>\n    }\n");
     }
 }

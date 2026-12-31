@@ -2170,6 +2170,81 @@ def paired_rotary(s):
         s.line("}")
 
 
+def classification(s):
+    for i,(shape,kind,weighted,smooth) in enumerate((
+        ((7,),torch.float32,False,0.0), ((5,11),torch.float32,False,0.0),
+        ((6,4),torch.float64,True,0.0), ((2,5,3,2),torch.float32,False,0.0),
+        ((3,4,3),torch.float64,True,0.2), ((1,5),torch.float32,False,1.0),
+        ((0,5),torch.float32,False,0.0), ((3,7),torch.float16,False,0.0),
+        ((3,7),torch.bfloat16,False,0.0),
+    )):
+        z = f"classes{i}"
+        axis = int(len(shape)>1)
+        c = shape[axis]
+        data = torch.arange(math.prod(shape)).remainder(13).reshape(shape)/4
+        if i == 1:
+            data += 1e6
+        x = s.tensor(z+"X",data,True,kind)
+        k = shape[:axis]+shape[axis+1:]
+        labels = torch.arange(math.prod(k)).reshape(k).long()%c
+        if labels.numel() > 1:
+            labels.flatten()[1] = -100
+        t = s.tensor(z+"T",labels,False,torch.int64)
+        w = s.tensor(z+"W",torch.arange(1,c+1)/4,False,kind) if weighted else None
+        weight = z+"W" if weighted else "null"
+        args = f"{z}X,{z}T,{weight}"
+        for reduce in (("none","sum","mean") if i<7 else ("none",)):
+            y = F.cross_entropy(x,t,w,reduction=reduce,label_smoothing=smooth)
+            s.line(f"var {z}{reduce} = nn.functional.cross_entropy({args},reduction:Reduction.{reduce.title()},"
+                   f"label_smoothing:{smooth});")
+            s.check(z+reduce,z+reduce,y)
+            if reduce == "none":
+                y.sum().backward()
+                s.line(f"{z}none.sum().backward();")
+                s.check(z+"dx",z+"X.grad",x.grad)
+        if i < 7:
+            score = s.tensor(z+"Score",data.neg(),True,kind)
+            nll = F.nll_loss(score,t,w,reduction="none")
+            nll.sum().backward()
+            s.line(f"var {z}NLL = nn.NLLLoss({weight},Reduction.None).forward({z}Score,{z}T);")
+            s.check(z+"nll",z+"NLL",nll)
+            s.line(f"{z}NLL.sum().backward();")
+            s.check(z+"nllDx",z+"Score.grad",score.grad)
+    for i,(shape,dims,keep) in enumerate((((7,5),(1,),False), ((2,3,4),(0,2),True),
+                                        ((2,0,3),(1,),True), ((2,3,5,7),(-3,-1),False))):
+        z = f"lse{i}"
+        x = s.tensor(z+"X",torch.linspace(-4,3,math.prod(shape)).reshape(shape))
+        y = torch.logsumexp(x,dims,keep)
+        d = str(dims[0]) if len(dims)==1 else "new long[] {"+",".join(map(str,dims))+"}"
+        s.line(f"var {z}Y = logsumexp({z}X,{d},{str(keep).lower()});")
+        s.check(z+"y",z+"Y",y)
+        y.sum().backward()
+        s.line(f"{z}Y.sum().backward();")
+        s.check(z+"g",z+"X.grad",x.grad)
+    x = s.tensor("lseInteger",[[1,3,-4],[26,27,28]],False,torch.int64)
+    s.check("lseInt","lseInteger.logsumexp(-1)",x.logsumexp(-1))
+    x = s.tensor("lseExtreme",[[math.inf,0.],[-math.inf,-math.inf],[math.nan,1]],False)
+    s.check("lseExt","lseExtreme.logsumexp(1)",x.logsumexp(1))
+    x = s.tensor("ceCurve",torch.linspace(-2,2,21).reshape(3,7))
+    labels = s.tensor("ceClasses",[4,-100,1],False,torch.int64)
+    f = F.cross_entropy(x,labels) + x.logsumexp(1).mean()
+    dx = torch.autograd.grad(f,x,retain_graph=True,create_graph=True)[0]
+    hvp = torch.autograd.grad(dx.square().sum(),x)[0]
+    s.line("var ceObj = nn.functional.cross_entropy(ceCurve,ceClasses) + ceCurve.logsumexp(1).mean();")
+    s.line("var ceD = autograd.grad(new Tensor[] {ceObj},new Tensor[] {ceCurve},retain_graph:true,create_graph:true)[0];")
+    s.line("var ceH = autograd.grad(new Tensor[] {ceD.square().sum()},new Tensor[] {ceCurve})[0];")
+    s.check("ceDx","ceD",dx)
+    s.check("ceHvp","ceH",hvp)
+    x = s.tensor("ceProbX",torch.arange(15).reshape(3,5)*.2)
+    t = s.tensor("ceProbT",torch.arange(15).reshape(3,5).flip(0).float().softmax(1))
+    y = F.cross_entropy(x,t,label_smoothing=.15)
+    y.backward()
+    s.line("var ceProbY = nn.functional.cross_entropy(ceProbX,ceProbT,label_smoothing:0.15); ceProbY.backward();")
+    s.check("ceProb","ceProbY",y)
+    s.check("ceProbX","ceProbX.grad",x.grad)
+    s.check("ceProbT","ceProbT.grad",t.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2226,6 +2301,7 @@ GROUPS = (
     dropout_masks,
     diagonal_ops,
     paired_rotary,
+    classification,
 )
 
 

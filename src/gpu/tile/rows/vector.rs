@@ -35,9 +35,11 @@ fn vector_op(out: &mut String, op: &str) -> Result<()> {
 
 impl RowPlan {
     pub(super) fn vector(&self, out: &mut String) -> Result<()> {
+        let labels = self.operation == Kind::CrossEntropy;
+        let extra = if labels { ", __gm__ int32_t* v4" } else { "" };
         writeln!(
             out,
-            "\n__global__ __vector__ void gpu_{}(__gm__ float* v0, __gm__ float* v1, int32_t v2, int32_t v3) {{",
+            "\n__global__ __vector__ void gpu_{}(__gm__ float* v0, __gm__ float* v1, int32_t v2, int32_t v3{extra}) {{",
             self.name
         )?;
         out.push_str(
@@ -61,9 +63,31 @@ impl RowPlan {
         writeln!(
             out,
             "    output.SetGlobalBuffer(v1, {});",
-            if self.normalize() { "v2 * v3" } else { "v2" }
+            if self.operation.full_output() {
+                "v2 * v3"
+            } else {
+                "v2"
+            }
         )?;
+        if labels {
+            writeln!(
+                out,
+                "    AscendC::GlobalTensor<int32_t> targets;\n    targets.SetGlobalBuffer(v4, v2);\n    auto target = tmp.Get<int32_t>()[{}];",
+                WIDTH * 4
+            )?;
+        }
         out.push_str("    for (int64_t row = AscendC::GetBlockIdx(); row < v2; row += AscendC::GetBlockNum()) {\n        const int64_t base = row * v3;\n");
+        if labels {
+            writeln!(
+                out,
+                r#"        const AscendC::DataCopyExtParams one{{1, 4, 0, 0, 0}};
+        AscendC::DataCopyPad(target, targets[row], one, AscendC::DataCopyPadExtParams<int32_t>{{false,0,0,0}});
+        {SYNC}
+        const int label = target.GetValue(0);
+        float picked = 0.0f;
+        {SYNC}"#
+            )?;
+        }
         if self.normalize() {
             out.push_str("        float peak = -3.402823466e38f;\n");
         }
@@ -74,14 +98,23 @@ impl RowPlan {
         });
         chunk(out)?;
         load(out)?;
+        if labels {
+            writeln!(
+                out,
+                "            if (label >= pos && label < pos + valid) picked = x.GetValue(int(label - pos));\n            {SYNC}"
+            )?;
+        }
         if self.normalize() {
             // Maintain a shared scale across chunks. A higher maximum only
             // rescales the accumulated prefix, never the stored input.
             vector_op(out, "ReduceMax<float>(result, x, scratch, valid, false)")?;
             writeln!(
                 out,
-                "            const float hi = result.GetValue(0);\n            {SYNC}"
+                "            float hi = result.GetValue(0);\n            {SYNC}"
             )?;
+            if self.operation == Kind::LogSumExp {
+                out.push_str("            if (hi > 3.402823466e38f) hi = 3.402823466e38f;\n");
+            }
             out.push_str("            if (hi > peak) {\n                if (pos != 0) {\n");
             writeln!(
                 out,
@@ -121,13 +154,13 @@ impl RowPlan {
                 "            sum += result.GetValue(0);\n            {SYNC}\n        }}"
             )?;
         }
-        if self.normalize() {
-            if self.operation == Kind::LogSoftmax {
-                writeln!(
-                    out,
-                    "        result.SetValue(0, sum);\n        {SYNC}\n        AscendC::Ln(scratch, result, 1);\n        {SYNC}\n        const float logSum = scratch.GetValue(0);\n        {SYNC}"
-                )?;
-            }
+        if self.normalize() && self.operation != Kind::Softmax {
+            writeln!(
+                out,
+                "        result.SetValue(0, sum);\n        {SYNC}\n        AscendC::Ln(scratch, result, 1);\n        {SYNC}\n        const float logSum = scratch.GetValue(0);\n        {SYNC}"
+            )?;
+        }
+        if self.operation.full_output() {
             chunk(out)?;
             // A single tile retains shifted and exps across the sum.
             writeln!(out, "            if (v3 > {WIDTH}) {{")?;
@@ -145,10 +178,11 @@ impl RowPlan {
             vector_op(out, "DataCopyPad(output[base+pos], x, bytes)")?;
             out.push_str("        }\n");
         } else {
-            let value = if self.operation == Kind::Mean {
-                "sum / float(v3)"
-            } else {
-                "sum"
+            let value = match self.operation {
+                Kind::Mean => "sum / float(v3)",
+                Kind::CrossEntropy => "label >= 0 && label < v3 ? (peak - picked) + logSum : 0.0f",
+                Kind::LogSumExp => "peak + logSum",
+                _ => "sum",
             };
             writeln!(out, "        result.SetValue(0, {value});\n        {SYNC}")?;
             out.push_str("        const AscendC::DataCopyExtParams scalar{1, 4, 0, 0, 0};\n        AscendC::DataCopyPad(output[row], result, scalar);\n");

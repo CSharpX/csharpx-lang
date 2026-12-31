@@ -1,0 +1,214 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor logsumexp(Tensor input, long dim, bool keepdim = false)
+        => input.logsumexp(dim,keepdim);
+    public static Tensor logsumexp(Tensor input, long[] dims, bool keepdim = false)
+        => input.logsumexp(dims,keepdim);
+
+    public partial class Tensor
+    {
+        public Tensor logsumexp(long dim, bool keepdim = false)
+            => logsumexp(new long[] {dim},keepdim);
+
+        public Tensor logsumexp(long[] dims, bool keepdim = false)
+        {
+            if (dims == null || dims.Length == 0) throw new ArgumentException("Expected a dimension to reduce.");
+            var plan = new ReductionPlan(shape,dims,keepdim);
+            var source = is_integral() ? to_type(float32) : this;
+            return plan.Matrix(source).LogRows(null,null).reshape(plan.Output);
+        }
+
+        // Matrix rows are independent. Negative labels are the internal
+        // ignored-class sentinel. All user indices have already been checked.
+        internal Tensor LogRows(Tensor indices, Tensor original)
+        {
+            if (dim() != 2 || !is_floating_point()) throw new ArgumentException("Expected a floating matrix.");
+            int rows = (int)size(0), width = (int)size(1);
+            bool loss = indices is not null;
+            if (loss && (indices.count != rows || indices.dtype != int32 || width == 0))
+                throw new ArgumentException("Expected one int32 label per nonempty row.");
+            Tensor result;
+#if CSXX_GPU_HOST
+            if (count > 0 && dtype != float64 && Accelerate(this,indices))
+                result = DeviceLogRows(indices,rows,width);
+            else
+#endif
+            {
+                result = new Tensor(new long[] {rows},dtype);
+                EnsureHost(false);
+                if (loss) indices.EnsureHost(false);
+                for (int r = 0; r < rows; r++)
+                {
+                    int label = loss ? (int)indices.ReadInteger(indices.Address(r)) : 0;
+                    if (loss && (label < 0 || label >= width)) continue;
+                    double peak = double.NegativeInfinity;
+                    int at = r * width;
+                    for (int j = 0; j < width; j++)
+                    {
+                        double v = ReadDouble(Address(at+j));
+                        if (v > peak) peak = v;
+                    }
+                    if (!loss && !double.IsFinite(peak)) peak = 0.0;
+                    double sum = 0.0;
+                    for (int j = 0; j < width; j++) sum += Math.Exp(ReadDouble(Address(at+j))-peak);
+                    double bias = loss ? peak - ReadDouble(Address(at+label)) : peak;
+                    result.WriteDouble(r, bias + Math.Log(sum));
+                }
+            }
+            Track(result,loss ? Op.CrossEntropy : Op.LogSumExp,this);
+            if (loss && result.history != null)
+            {
+                result.SaveAuxiliary(indices);
+                original.SaveForBackward();
+                result.history.SavedIndices = new Tensor[] {original};
+                result.history.IndexVersions = new long[] {original.version.Value};
+            }
+            return result;
+        }
+
+#if CSXX_GPU_HOST
+        private Tensor DeviceLogRows(Tensor indices, int rows, int width)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? NewDisposeScope() : null;
+            try
+            {
+                Tensor output = new Tensor(new long[] {rows},float32);
+                output.version.Placement = version.Placement;
+                nint x = DisposeScope.Input(CastData(float32),0);
+                nint labels = indices is null ? IntPtr.Zero : DisposeScope.Input(indices,1);
+                nint y = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                Cuda.Check(indices is null ? Kernels.RowLogSumExp(x,y,rows,width,stream)
+                                           : Kernels.RowCrossEntropy(x,y,rows,width,labels,stream));
+                output.AttachDevice(y,owner);
+                Tensor result = output.CastData(dtype);
+                return own ? result.DetachFromDisposeScope() : result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private static Tensor LogSumGradient(Tensor x, Tensor z, Tensor g)
+        {
+#if CSXX_GPU_HOST
+            if (!GradMode.Enabled && x.count > 0 && x.dtype == float32 && g.dtype == float32 &&
+                DisposeScope.Active && Accelerate(x,g))
+            {
+                Tensor result = new Tensor(x.dimensions,float32);
+                result.version.Placement = x.version.Placement;
+                nint source = DisposeScope.Input(x,0);
+                nint value = DisposeScope.Input(z,1);
+                nint incoming = DisposeScope.Input(g,2);
+                nint dst = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                Cuda.Check(Kernels.LogSumGradient(1+(x.count-1)/256,256,source,value,incoming,dst,
+                                                  (int)x.size(1),x.count,DisposeScope.BeginDispatch()));
+                result.AttachDevice(dst,owner);
+                return result;
+            }
+#endif
+            return x.sub(z.unsqueeze(1)).exp().mul(g.unsqueeze(1));
+        }
+
+        private static Tensor CrossEntropyGradient(Tensor x, Tensor labels, Tensor g)
+        {
+            Tensor probabilities = x.softmax(1);
+            if (!GradMode.Enabled)
+            {
+                int width = (int)x.size(1);
+#if CSXX_GPU_HOST
+                if (x.count != 0 && x.dtype == float32 && g.dtype == float32 && DisposeScope.Active &&
+                    probabilities.is_device_resident)
+                {
+                    nint index = DisposeScope.Input(labels,0);
+                    nint incoming = DisposeScope.Input(g,1);
+                    Cuda.Check(Kernels.ClassGradient(1+(x.count-1)/256,256,probabilities.BorrowDevice(),index,
+                                                      incoming,width,x.count,DisposeScope.BeginDispatch()));
+                    probabilities.MarkDeviceWrite();
+                    return probabilities;
+                }
+#endif
+                probabilities.EnsureHost(false);
+                labels.EnsureHost(false);
+                g.EnsureHost(false);
+                for (int r = 0; r < labels.count; r++)
+                {
+                    int label = (int)labels.ReadInteger(labels.Address(r));
+                    double scale = g.ReadDouble(g.Address(r));
+                    for (int c = 0; c < width; c++)
+                    {
+                        int at = r*width+c;
+                        double p = probabilities.ReadDouble(at);
+                        probabilities.WriteDouble(at,label < 0 ? 0.0 : (p-(c == label ? 1.0 : 0.0))*scale);
+                    }
+                }
+                probabilities.Changed();
+                return probabilities;
+            }
+            // Keep the full expression differentiable for create_graph.
+            Tensor ignored = labels.lt(0L);
+            Tensor safe = labels.masked_fill(ignored,0L).to_type(int64).unsqueeze(1);
+            Tensor hits = torch.zeros_like(x).scatter(1,safe,1L);
+            Tensor dx = probabilities.sub(hits).mul(g.unsqueeze(1));
+            return dx.masked_fill(ignored.unsqueeze(1),0L);
+        }
+
+        // Use integer reads for long class IDs, including ignore_index values
+        // outside the exact range of float and double. Older CSharpX callers
+        // can still supply floating labels if every value is integral.
+        internal Tensor ClassIndices(int classes, long ignore, Tensor weights, bool allowDevice,
+                                     out int valid, out double divisor)
+        {
+            if (tracking || is_quantized()) throw new ArgumentException("Expected fixed class labels.");
+            Tensor result = new Tensor(new long[] {count},int32);
+#if CSXX_GPU_HOST
+            // Only producers with a versioned, nonnegative class bound may
+            // bypass host validation. Any write through an alias clears it.
+            int bound = version.IndexLimit;
+            if (allowDevice && count != 0 && weights is null && dtype == int64 && is_device_resident &&
+                bound > 0 && bound <= classes && (ignore < 0 || ignore >= bound) && DisposeScope.Active)
+            {
+                nint src = DisposeScope.Input(this,0);
+                nint dst = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                Cuda.Check(Kernels.NarrowClassIndices(1+(count-1)/256,256,src,dst,count,DisposeScope.BeginDispatch()));
+                result.version.Placement = version.Placement;
+                result.AttachDevice(dst,owner);
+                valid = count;
+                divisor = count;
+                return result;
+            }
+#endif
+            valid = 0;
+            divisor = 0.0;
+            EnsureHost(false);
+            if (weights is not null) weights.EnsureHost(false);
+            for (int i = 0; i < count; i++)
+            {
+                int p = Address(i);
+                long value;
+                if (is_integral()) value = ReadInteger(p);
+                else
+                {
+                    double raw = ReadDouble(p);
+                    if (!double.IsFinite(raw) || raw < -9223372036854775808.0 || raw >= 9223372036854775808.0 ||
+                        raw != (double)(long)raw) throw new ArgumentException("Invalid class index.");
+                    value = (long)raw;
+                }
+                if (value == ignore)
+                {
+                    result.WriteInteger(i,-1);
+                    continue;
+                }
+                if (value < 0 || value >= classes) throw new ArgumentException("Invalid class index.");
+                result.WriteInteger(i,value);
+                valid++;
+                divisor += weights is null ? 1.0 : weights.ReadDouble(weights.Address((int)value));
+            }
+            return result;
+        }
+    }
+}

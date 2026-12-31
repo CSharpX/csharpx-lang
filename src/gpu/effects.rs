@@ -47,6 +47,7 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
         | "gpu_tile_std_mean"
         | "gpu_tile_rms_norm"
         | "gpu_tile_layer_norm" => 1,
+        "gpu_tile_row_cross_entropy" if index == 4 => return READ,
         name if name.starts_with("gpu_tile_row_") => 1,
         "gpu_tile_l2_distance"
         | "gpu_tile_l2_finish"

@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 internal enum Op
 {
-    View, Permute, Slice, Matmul, Sum, Mean, Add, Sub, Mul, Div,
+    View, Transfer, Permute, Slice, Matmul, Sum, Mean, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     Tanh, Pow, Sin, Cos, Softmax, LogSoftmax, Expand, Softplus, Ignored
 }
@@ -36,13 +36,14 @@ public static partial class torch
         long[] shape = Broadcast(left.shape, right.shape);
         Tensor result = zeros(shape);
 #if CSXX_GPU_HOST
-        if (result.numel() > 0)
+        if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
             var a = Materialize(left, shape);
             var b = Materialize(right, shape);
             TorchDevice.Run(op, a, b, result, alpha);
+            return Tensor.Track(result, op, left, right, alpha);
         }
-#else
+#endif
         float[] output = result.values;
         float[] lhs = left.values;
         float[] rhs = right.values;
@@ -57,7 +58,6 @@ public static partial class torch
             else if (op == Op.Mul) output[i] = x * y;
             else output[i] = x / y;
         }
-#endif
         return Tensor.Track(result, op, left, right, alpha);
     }
 
@@ -65,8 +65,8 @@ public static partial class torch
     {
         Tensor result = zeros(input.shape);
 #if CSXX_GPU_HOST
-        if (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
-            op == Op.Square || op == Op.Sigmoid || op == Op.Relu)
+        if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
+            op == Op.Square || op == Op.Sigmoid || op == Op.Relu))
         {
             TorchDevice.Run(op, input, null, result);
             return Tensor.Track(result, op, input);
@@ -124,37 +124,40 @@ public static partial class torch
     private static Tensor Normalize(Tensor input, long dim, bool logarithm, bool attention = false)
     {
         int axis = Tensor.Axis(dim, Math.Max((int)input.dim(), 1));
-        var output = zeros_like(input);
+        var output = zeros(input.shape);
         if (input.numel() > 0)
         {
             int width = input.dim() == 0 ? 1 : (int)input.size(axis);
             int stride = 1;
             for (int d = axis + 1; d < input.dim(); d++) stride *= (int)input.size(d);
 #if CSXX_GPU_HOST
-            TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride);
-#else
-            float[] x = input.values;
-            float[] y = output.values;
-            for (int i = 0; i < x.Length / width; i++)
+            if (Tensor.Accelerate(input))
+                TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride);
+            else
+#endif
             {
-                int start = i / stride * width * stride + i % stride;
-                float peak = x[start];
-                for (int k = 1; k < width; k++) peak = MathF.Max(peak, x[start + k * stride]);
-                double total = 0.0;
-                for (int k = 0; k < width; k++)
+                float[] x = input.values;
+                float[] y = output.values;
+                for (int i = 0; i < x.Length / width; i++)
                 {
-                    int at = start + k * stride;
-                    y[at] = MathF.Exp(x[at] - peak);
-                    total += y[at];
-                }
-                double normalizer = logarithm ? Math.Log(total) : total;
-                for (int k = 0; k < width; k++)
-                {
-                    int at = start + k * stride;
-                    y[at] = logarithm ? (float)(x[at] - peak - normalizer) : (float)(y[at] / normalizer);
+                    int start = i / stride * width * stride + i % stride;
+                    float peak = x[start];
+                    for (int k = 1; k < width; k++) peak = MathF.Max(peak, x[start + k * stride]);
+                    double total = 0.0;
+                    for (int k = 0; k < width; k++)
+                    {
+                        int at = start + k * stride;
+                        y[at] = MathF.Exp(x[at] - peak);
+                        total += y[at];
+                    }
+                    double normalizer = logarithm ? Math.Log(total) : total;
+                    for (int k = 0; k < width; k++)
+                    {
+                        int at = start + k * stride;
+                        y[at] = logarithm ? (float)(x[at] - peak - normalizer) : (float)(y[at] / normalizer);
+                    }
                 }
             }
-#endif
             if (attention)
             {
                 // SDPA gives fully masked rows zero probability. Leave other

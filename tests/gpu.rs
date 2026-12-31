@@ -965,6 +965,40 @@ try {
     throw new ArgumentException("exit");
 } catch (ArgumentException) {}
 if (ones(4).square().is_device_resident) throw new Exception("leaked scope");
+using (var metrics = NewDisposeScope()) {
+    var a = ones(2,3,device: CPU,requires_grad:true);
+    var b = ones(3,2,device: CPU);
+    var native = a.matmul(b).relu().softmax(-1).sum();
+    if (!native.is_cpu() || native.item() != 2.0f || metrics.DeviceAllocations != 0)
+        throw new Exception("Forced CPU dispatched a kernel");
+    var gpu = a.cuda(non_blocking:true);
+    if (metrics.Uploads != 1 || !gpu.is_cuda || gpu.device_index != 0 ||
+        gpu.device_type != DeviceType.CUDA || !gpu.is_device_resident || gpu.cuda() != gpu)
+        throw new Exception("Device attachment");
+    var copied = gpu.to("cuda:0",copy:true);
+    var view = copied[1].clone();
+    if (copied == gpu || metrics.Downloads != 0 || metrics.Uploads != 1 ||
+        !view.is_device_resident || view[0].item() != 1.0f)
+        throw new Exception("Nonlocal clone");
+    var y = copied.square().to(DeviceType.CPU);
+    if (!y.is_cpu() || y.to(CPU) != y || y.to(gpu).device_index != 0)
+        throw new Exception("Placement change");
+    y.sum().backward();
+    if (a.grad == null || !a.grad.is_cpu() || a.grad.sum().item() != 12)
+        throw new Exception("Copy gradient");
+    int rejected = 0;
+    try { a.matmul(gpu.t()); } catch (ArgumentException) { rejected++; }
+    try { torch.cuda.set_device(1); } catch (InvalidOperationException) { rejected++; }
+    try { a.cuda(CPU); } catch (ArgumentException) { rejected++; }
+    if (rejected != 3) throw new Exception("Invalid device request");
+#if CSXX_CPU
+    if (torch.cuda.is_available() || torch.cuda.device_count() != 0 || cuda_is_available())
+        throw new Exception("Simulation advertised a physical accelerator");
+#else
+    if (!torch.cuda.is_available() || torch.cuda.device_count() < 1) throw new Exception("Device not found");
+#endif
+    torch.cuda.synchronize();
+}
 Console.WriteLine(errors);
 "#).unwrap();
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");

@@ -21,6 +21,7 @@ int aclFinalizeReference(void *remaining) {
 }
 
 int aclrtSetDevice(int device) { return device == 1 ? 0 : 397; }
+int aclrtGetDeviceCount(uint32_t *count) { assert(references > 0); *count = 2; return 0; }
 int aclrtResetDevice(int device) { assert(device == 1); ++finished; return 0; }
 int aclrtPeekAtLastError(int level) { assert(level == 0); return pending; }
 int aclrtGetLastError(int level) {

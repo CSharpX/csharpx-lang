@@ -35,11 +35,11 @@ public static partial class torch
         Tensor result = zeros(shape);
         if (result.numel() == 0 || depth == 0) return result;
 #if CSXX_GPU_HOST
-        return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols);
-#else
+        if (Tensor.Accelerate(input, other))
+            return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols);
+#endif
         Multiply(input.values, other.values, result.values, rows, depth, cols);
         return result;
-#endif
     }
 
     private static long[] BatchShape(Tensor input)
@@ -72,30 +72,28 @@ public static partial class torch
         int area = rows * cols;
         int batches = (int)result.numel() / area;
 #if CSXX_GPU_HOST
-        if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
-        int[] offsets = new int[batches * 2];
-#else
+        if (Tensor.Accelerate(input, other))
+        {
+            if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
+            int[] offsets = new int[batches * 2];
+            for (int i = 0; i < batches; i++)
+            {
+                offsets[2 * i] = Offset(i, batch, lhs) * leftSize;
+                offsets[2 * i + 1] = Offset(i, batch, rhs) * rightSize;
+            }
+            return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, offsets);
+        }
+#endif
         float[] leftValues = input.values;
         float[] rightValues = other.values;
-#endif
+        float[] dest = result.values;
         for (int i = 0; i < batches; i++)
         {
-            int a = Offset(i, batch, lhs);
-            int b = Offset(i, batch, rhs);
-#if CSXX_GPU_HOST
-            offsets[2 * i] = a * leftSize;
-            offsets[2 * i + 1] = b * rightSize;
-#else
-            Multiply(leftValues.AsSpan(a * leftSize, leftSize),
-                     rightValues.AsSpan(b * rightSize, rightSize),
-                     result.values.AsSpan(i * area, area), rows, depth, cols);
-#endif
+            Multiply(leftValues.AsSpan(Offset(i, batch, lhs) * leftSize, leftSize),
+                     rightValues.AsSpan(Offset(i, batch, rhs) * rightSize, rightSize),
+                     dest.AsSpan(i * area, area), rows, depth, cols);
         }
-#if CSXX_GPU_HOST
-        return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, offsets);
-#else
         return result;
-#endif
     }
 
     public static Tensor bmm(Tensor input, Tensor mat2)
@@ -243,7 +241,7 @@ public static partial class torch
     private static Tensor ReduceAll(Tensor input, Op op)
     {
 #if CSXX_GPU_HOST
-        if (input.numel() > 0)
+        if (input.numel() > 0 && Tensor.Accelerate(input))
         {
             var result = tensor(0.0f);
             TorchDevice.Rows(op, input, result, (int)input.numel(), 1);
@@ -278,7 +276,7 @@ public static partial class torch
 
         float[] output = new float[Tensor.Count(shape)];
 #if CSXX_GPU_HOST
-        if (input.numel() > 0)
+        if (input.numel() > 0 && Tensor.Accelerate(input))
         {
             Tensor result = new Tensor(output, shape);
             Op op = average ? Op.Mean : Op.Sum;

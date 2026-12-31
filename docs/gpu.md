@@ -106,11 +106,49 @@ detaching it first.
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.
   By default each call uploads distinct inputs once and downloads the output.
-  Ascend initialization and shutdown on device 0 span a call or the outermost
+  Ascend initialization and shutdown on the selected device span a call or the outermost
   [device scope](#device-lifetime).
 - The library omits higher-order derivatives, generic dtype selection,
   advanced tensor indexing and model serialization. `item()` and `item<float>()`
   return a scalar. Other `item<T>()` element types fail the exact type check.
+
+## Device selection
+
+The [placement example](../examples/TorchDevice/Program.csxx) runs on each backend.
+In a `csxx gpu` application, a common idiom is
+
+```csharp
+using var scope = NewDisposeScope();
+torch.Device selected = torch.cuda.is_available() ? CUDA : CPU;
+var x = randn(7, 5, device: selected);
+var w = ones(5, 2, device: selected, requires_grad: true);
+var loss = matmul(x, w).relu().cpu().sum();
+loss.backward();
+```
+
+- `device("cuda:0")`, `device(DeviceType.CUDA, 0)` and `device(0)` target the
+  selected accelerator API. NVIDIA and Ascend both use logical CUDA ordinals.
+  `torch.cuda.backend` reports the compiled target. Ascend builds also accept
+  `npu` and `ascend` strings. Use `torch.cuda.set_device(i)` on the calling thread
+  before opening a scope for a nondefault ordinal. Cross-device peer transfers
+  are unavailable. Close scopes before switching devices.
+- `torch.cuda.device_count()` and `torch.cuda.is_available()` probe the
+  selected hardware runtime. Both ordinary native execution and the CPU
+  simulator report zero physical accelerators. The explicit simulator
+  permits logical CUDA placement for testing. A regular host program rejects it.
+  `torch.cuda.is_cudnn_available()` is false. The seed helpers share the host RNG.
+- `tensor.cuda()`, `cpu()`, `to(device)`, `to(other)`, `to("cuda")` and
+  `to(DeviceType.CPU)` retain first-order gradient edges when copying.
+  An explicit CPU operand keeps supported computations on the host. Mixing
+  explicit CPU and accelerator tensors requires a transfer except for CPU
+  scalars. Without a device argument, eligible operations follow the compiled
+  target. `is_cuda`, `device_type` and `device_index` report logical placement.
+  Physical residency is separate. Outside a scope, results are host staged.
+  `non_blocking` is a hint. Current host transfers are synchronous. The
+  `disposeAfter` option is rejected when true.
+- Validate both paths with
+  `python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --scoped --device CUDA`
+  and repeat with `--device CPU`. Use real vendor backends for performance testing.
 
 ## Device lifetime
 

@@ -60,7 +60,7 @@ public sealed unsafe class DisposeScope : IDisposable
 #if CSXX_ASCEND
         if (top == IntPtr.Zero)
         {
-            int status = Cuda.cudaInit(0);
+            int status = Cuda.cudaInit(torch.cuda.current_device());
             if (status != 0)
             {
                 NativeMemory.Free(frame);
@@ -75,7 +75,7 @@ public sealed unsafe class DisposeScope : IDisposable
             if (rc != 0)
             {
 #if CSXX_ASCEND
-                Cuda.cudaShutdown(0);
+                Cuda.cudaShutdown(torch.cuda.current_device());
 #endif
                 NativeMemory.Free(frame);
                 Cuda.Check(rc);
@@ -174,6 +174,19 @@ public sealed unsafe class DisposeScope : IDisposable
         ulong bytes = (ulong)values.Length * 4UL;
         nint host = Host(frame, bytes);
         device = Scratch(frame, left, bytes);
+        Marshal.Copy(values, 0, host, values.Length);
+        Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
+        frame->Uploads++;
+        frame->UploadBytes += (long)bytes;
+        return device;
+    }
+
+    internal static nint Persist(float[] values, out long owner)
+    {
+        ScopeFrame* frame = (ScopeFrame*)top;
+        ulong bytes = (ulong)values.Length * 4UL;
+        nint host = Host(frame, bytes);
+        nint device = Output(bytes, out owner);
         Marshal.Copy(values, 0, host, values.Length);
         Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
         frame->Uploads++;
@@ -280,7 +293,7 @@ public sealed unsafe class DisposeScope : IDisposable
             stream = IntPtr.Zero;
         }
 #if CSXX_ASCEND
-        if (top == IntPtr.Zero) status = FirstFailure(status, Cuda.cudaShutdown(0));
+        if (top == IntPtr.Zero) status = FirstFailure(status, Cuda.cudaShutdown(torch.cuda.current_device()));
 #endif
 #endif
         NativeMemory.Free(frame);

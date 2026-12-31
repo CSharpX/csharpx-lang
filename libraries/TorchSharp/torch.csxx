@@ -83,9 +83,9 @@ public static partial class torch
 
     public static Tensor full(long n, float value) => full(new long[] { n }, value);
     public static Tensor full(long rows, long cols, float value) => full(new long[] { rows, cols }, value);
-    public static Tensor zeros_like(Tensor input) => zeros(input.shape);
-    public static Tensor ones_like(Tensor input) => ones(input.shape);
-    public static Tensor full_like(Tensor input, float value) => full(input.shape, value);
+    public static Tensor zeros_like(Tensor input) => zeros(input.shape).Place(input.PreferredDevice);
+    public static Tensor ones_like(Tensor input) => ones(input.shape).Place(input.PreferredDevice);
+    public static Tensor full_like(Tensor input, float value) => full(input.shape, value).Place(input.PreferredDevice);
 
     public static Tensor eye(long n) => eye(n, n);
 
@@ -147,8 +147,8 @@ public static partial class torch
         return result;
     }
 
-    public static Tensor rand_like(Tensor input) => rand(input.shape);
-    public static Tensor randn_like(Tensor input) => randn(input.shape);
+    public static Tensor rand_like(Tensor input) => rand(input.shape).Place(input.PreferredDevice);
+    public static Tensor randn_like(Tensor input) => randn(input.shape).Place(input.PreferredDevice);
     public static Tensor reshape(Tensor input, params long[] shape) => input.reshape(shape);
     public static Tensor flatten(Tensor input, long start_dim = 0, long end_dim = -1)
         => input.flatten(start_dim, end_dim);

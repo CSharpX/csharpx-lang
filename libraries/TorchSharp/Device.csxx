@@ -122,7 +122,7 @@ internal static class TorchDevice
         nint output = IntPtr.Zero;
         bool pending = false;
 #if CSXX_ASCEND
-        Cuda.Check(Cuda.cudaInit(0));
+        Cuda.Check(Cuda.cudaInit(torch.cuda.current_device()));
 #endif
         try
         {
@@ -152,7 +152,7 @@ internal static class TorchDevice
             if (left != IntPtr.Zero) Cuda.cudaFree(left);
             if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
 #if CSXX_ASCEND
-            Cuda.cudaShutdown(0);
+            Cuda.cudaShutdown(torch.cuda.current_device());
 #endif
         }
     }

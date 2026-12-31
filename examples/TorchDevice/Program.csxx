@@ -1,0 +1,29 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+// The same source runs on a host, an explicit simulator, CUDA or AscendCL.
+using var scope = NewDisposeScope();
+#if CSXX_GPU_HOST
+torch.Device target = device("cuda:0");
+#else
+torch.Device target = CPU;
+#endif
+manual_seed(7);
+var x = randn(7, 5, device: target);
+var w = ones(5, 2, requires_grad: true, device: target);
+var output = matmul(x, w).relu();
+var loss = output.cpu().sum();
+loss.backward();
+if (output.device.type != target.type || !loss.is_cpu() || !w.is_leaf || w.grad == null)
+    throw new Exception("Unexpected device or gradient.");
+float expected = 0.0f;
+var cpu = x.cpu();
+for (int i = 0; i < 7; i++)
+{
+    float row = 0.0f;
+    for (int k = 0; k < 5; k++) row += cpu[i,k].item<float>();
+    expected += 2.0f * MathF.Max(row, 0.0f);
+}
+if (!(MathF.Abs(expected - loss.item()) < 1e-5f)) throw new Exception("Invalid result.");
+Console.WriteLine($"Backend {torch.cuda.backend}, device {target.ToString()}, forward and backward passed");

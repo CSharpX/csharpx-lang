@@ -9,6 +9,9 @@ namespace TorchSharp;
 internal sealed class StorageVersion
 {
     internal long Value;
+    // 0 follows the compiled program, -1 forces the host and a positive
+    // value denotes an explicit accelerator ordinal plus one.
+    internal int Placement;
 #if CSXX_GPU_HOST
     // Shared with every view, including detach. No view owns an allocation.
     internal long Owner;
@@ -121,6 +124,8 @@ public static partial class torch
         internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
                                      float scale = 1.0f, int axis = -1, int second = -1)
         {
+            if (operation != Op.Transfer && output.version != left.version)
+                output.version.Placement = ResolvePlacement(left, right);
             bool a = left.tracking;
             bool b = right != null && right.tracking;
             if (!a && !b) return output;
@@ -210,7 +215,7 @@ public static partial class torch
             }
 
             var gradients = new Dictionary<long, Tensor>();
-            gradients.Add(id, gradient == null ? torch.ones(dimensions) : gradient.detach());
+            gradients.Add(id, gradient == null ? torch.ones(dimensions).Place(PreferredDevice) : gradient.detach());
             stack.Push(this);
             while (stack.Count != 0)
             {
@@ -220,7 +225,10 @@ public static partial class torch
                 if (item.tracking && (item.is_leaf || item.retain))
                 {
                     Tensor current = item.gradientValue;
-                    item.gradientValue = current == null ? upstream.clone() : current.detach().add(upstream);
+                    Tensor next = current == null ? upstream.clone() : current.detach().add(upstream);
+                    if (item.version.Placement != 0 && next.version.Placement != item.version.Placement)
+                        next = next.to(item.device);
+                    item.gradientValue = next;
                 }
                 GradNode node = item.history;
                 if (node == null) continue;
@@ -281,6 +289,7 @@ public static partial class torch
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
             if (op == Op.View) return g.reshape(x.shape);
+            if (op == Op.Transfer) return g.to(x.device);
             if (op == Op.Permute) return g.permute(node.Permutation);
             if (op == Op.Slice) return SliceGradient(node, g, x);
             if (op == Op.Expand) return SumTo(g, x);

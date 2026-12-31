@@ -54,6 +54,42 @@ System.Console.WriteLine(z.sum().item<float>());
 }
 
 #[test]
+fn device_descriptors_and_host_factory_placement() {
+    assert_eq!(
+        run(
+            r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+Device d = new torch.Device("CUDA:3");
+if (d.type != DeviceType.CUDA || d.index != 3 || d.ToString() != "cuda:3" ||
+    device(4).index != 4 || device(DeviceType.CPU).index != -1 ||
+    device("cuda",2).index != 2 || CPU.ToString() != "cpu" || CUDA.ToString() != "cuda")
+    throw new Exception("Descriptor");
+if (torch.cuda.is_available() || torch.cuda.device_count() != 0 || torch.cuda.is_cudnn_available())
+    throw new Exception("Native host device availability");
+var data = tensor(new float[] { 1, 2, 4 }, device:CPU, requires_grad:true);
+var moved = data.to("cpu", copy:true);
+if (data.cpu() != data || moved == data || moved.device_index != -1 || moved.is_cuda ||
+    moved.device.type != DeviceType.CPU || !data.is_leaf || moved.is_leaf)
+    throw new Exception("CPU copy");
+moved.square().sum().backward();
+if (data.grad.sum().item() != 14.0f) throw new Exception("Transfer gradient");
+int errors = 0;
+try { device("cuda:-2"); } catch (ArgumentException) { errors++; }
+try { device("cuda:1:3"); } catch (ArgumentException) { errors++; }
+try { device("bad"); } catch (ArgumentException) { errors++; }
+try { data.cuda(); } catch (InvalidOperationException) { errors++; }
+try { randn(4, 5, device:CUDA); } catch (InvalidOperationException) { errors++; }
+Console.WriteLine(errors);
+"#,
+            false
+        ),
+        "5\n"
+    );
+}
+
+#[test]
 fn item_checks_count_and_type_without_reinterpreting_storage() {
     let source = r#"
 using System;

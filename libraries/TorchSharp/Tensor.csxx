@@ -79,7 +79,7 @@ public static partial class torch
         public long element_size() => ElementSize;
         public bool is_contiguous() => dense;
         public bool is_floating_point() => true;
-        public bool is_cpu() => !is_device_resident;
+        public bool is_cpu() => !is_cuda;
 
         private int Offset(long[] indices)
         {
@@ -172,6 +172,9 @@ public static partial class torch
 
         public Tensor clone()
         {
+#if CSXX_GPU_HOST
+            if (is_device_resident && dense) return to(device, copy: true);
+#endif
             float[] data = values;
             float[] copy = new float[data.Length];
             for (int i = 0; i < data.Length; i++) copy[i] = data[i];

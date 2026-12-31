@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Suite:
-    def __init__(self):
+    def __init__(self, device=None):
         self.statements = ["using System;", "using TorchSharp;", "using static TorchSharp.torch;"]
+        self.device = "" if device is None else f"device: {device}, "
         self.expected = []
         self.names = set()
 
@@ -30,10 +31,10 @@ class Suite:
         shape = ", ".join(str(n) for n in t.shape)
         values = ", ".join(f"{v:.9e}f" for v in t.detach().flatten().tolist())
         if t.ndim == 0:
-            self.line(f"var {name} = tensor({values}, requires_grad: {str(grad).lower()});")
+            self.line(f"var {name} = tensor({values}, {self.device}requires_grad: {str(grad).lower()});")
             return t
         self.line(f"var {name} = tensor(new float[] {{ {values} }}, new long[] {{ {shape} }}, "
-                  f"requires_grad: {str(grad).lower()});")
+                  f"{self.device}requires_grad: {str(grad).lower()});")
         return t
 
     def check(self, name, expression, expected):
@@ -333,11 +334,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--scoped", action="store_true", help="Keep intermediate results in a device scope")
+    parser.add_argument("--device", choices=("CPU", "CUDA"), help="Set the device of all input fixtures")
     parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(123)
-    suite = Suite()
+    suite = Suite(args.device)
     if args.scoped:
         suite.line("using var testScope = NewDisposeScope();")
     matmul(suite)

@@ -1,0 +1,62 @@
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Attach placement to fresh storage before enabling gradients. A factory
+    // with requires_grad must stay a leaf even when an upload is needed.
+    public static Tensor zeros(long size, Device device, bool requires_grad = false)
+        => zeros(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor zeros(long rows, long columns, Device device, bool requires_grad = false)
+        => zeros(rows, columns).Place(device).requires_grad_(requires_grad);
+    public static Tensor zeros(long dim0, long dim1, long dim2, Device device, bool requires_grad = false)
+        => zeros(dim0, dim1, dim2).Place(device).requires_grad_(requires_grad);
+    public static Tensor zeros(long dim0, long dim1, long dim2, long dim3, Device device, bool requires_grad = false)
+        => zeros(dim0, dim1, dim2, dim3).Place(device).requires_grad_(requires_grad);
+    public static Tensor zeros(long[] size, Device device, bool requires_grad = false)
+        => zeros(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor ones(long size, Device device, bool requires_grad = false)
+        => ones(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor ones(long rows, long columns, Device device, bool requires_grad = false)
+        => ones(rows, columns).Place(device).requires_grad_(requires_grad);
+    public static Tensor ones(long dim0, long dim1, long dim2, Device device, bool requires_grad = false)
+        => ones(dim0, dim1, dim2).Place(device).requires_grad_(requires_grad);
+    public static Tensor ones(long dim0, long dim1, long dim2, long dim3, Device device, bool requires_grad = false)
+        => ones(dim0, dim1, dim2, dim3).Place(device).requires_grad_(requires_grad);
+    public static Tensor ones(long[] size, Device device, bool requires_grad = false)
+        => ones(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor rand(long size, Device device, bool requires_grad = false)
+        => rand(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor rand(long rows, long columns, Device device, bool requires_grad = false)
+        => rand(rows, columns).Place(device).requires_grad_(requires_grad);
+    public static Tensor rand(long dim0, long dim1, long dim2, Device device, bool requires_grad = false)
+        => rand(dim0, dim1, dim2).Place(device).requires_grad_(requires_grad);
+    public static Tensor rand(long dim0, long dim1, long dim2, long dim3, Device device, bool requires_grad = false)
+        => rand(dim0, dim1, dim2, dim3).Place(device).requires_grad_(requires_grad);
+    public static Tensor rand(long[] size, Device device, bool requires_grad = false)
+        => rand(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor randn(long size, Device device, bool requires_grad = false)
+        => randn(size).Place(device).requires_grad_(requires_grad);
+    public static Tensor randn(long rows, long columns, Device device, bool requires_grad = false)
+        => randn(rows, columns).Place(device).requires_grad_(requires_grad);
+    public static Tensor randn(long dim0, long dim1, long dim2, Device device, bool requires_grad = false)
+        => randn(dim0, dim1, dim2).Place(device).requires_grad_(requires_grad);
+    public static Tensor randn(long dim0, long dim1, long dim2, long dim3, Device device, bool requires_grad = false)
+        => randn(dim0, dim1, dim2, dim3).Place(device).requires_grad_(requires_grad);
+    public static Tensor randn(long[] size, Device device, bool requires_grad = false)
+        => randn(size).Place(device).requires_grad_(requires_grad);
+
+    public static Tensor tensor(float value, Device device, bool requires_grad = false)
+        => tensor(value).Place(device).requires_grad_(requires_grad);
+    public static Tensor tensor(float[] data, Device device, bool requires_grad = false)
+        => tensor(data).Place(device).requires_grad_(requires_grad);
+    public static Tensor tensor(float[,] data, Device device, bool requires_grad = false)
+        => tensor(data).Place(device).requires_grad_(requires_grad);
+    public static Tensor tensor(float[] data, long[] dimensions, Device device, bool requires_grad = false)
+        => tensor(data, dimensions).Place(device).requires_grad_(requires_grad);
+    public static Tensor full(long[] size, float value, Device device, bool requires_grad = false)
+        => full(size, value).Place(device).requires_grad_(requires_grad);
+    public static Tensor eye(long n, Device device, bool requires_grad = false)
+        => eye(n).Place(device).requires_grad_(requires_grad);
+    public static Tensor eye(long n, long m, Device device, bool requires_grad = false)
+        => eye(n,m).Place(device).requires_grad_(requires_grad);
+}

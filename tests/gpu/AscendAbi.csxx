@@ -1,7 +1,11 @@
 using System;
 using System.Runtime.InteropServices;
 
+Cuda.Check(Cuda.cudaProbeDeviceCount(out int before));
+if (before != 2) throw new Exception("Uninitialized device probe");
 Cuda.Check(Cuda.cudaInit(1));
+Cuda.Check(Cuda.cudaProbeDeviceCount(out int during));
+if (during != 2) throw new Exception("Nested device probe");
 Cuda.Check(Cuda.cudaInit(1));
 if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
 nint one = new IntPtr(1);

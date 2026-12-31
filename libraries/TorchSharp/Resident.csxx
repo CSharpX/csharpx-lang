@@ -6,6 +6,46 @@ public static partial class torch
 {
     public sealed partial class Tensor
     {
+        public bool is_cuda => version.Placement > 0 || is_device_resident;
+        public DeviceType device_type => is_cuda ? DeviceType.CUDA : DeviceType.CPU;
+        public int device_index => version.Placement > 0 ? version.Placement - 1 :
+            (is_device_resident ? torch.cuda.current_device() : -1);
+        public Device device => new Device(device_type, device_index);
+        internal Device PreferredDevice => version.Placement == 0 ? null : device;
+
+        internal static int ResolvePlacement(Tensor left, Tensor right = null)
+        {
+            int a = left.version.Placement;
+            int b = right == null ? 0 : right.version.Placement;
+            if (a < 0 && b > 0 && left.dim() == 0) a = 0;
+            if (b < 0 && a > 0 && right.dim() == 0) b = 0;
+            if (a != 0 && b != 0 && a != b)
+                throw new ArgumentException("Tensor devices differ. Use to() to move an operand.");
+            int target = a != 0 ? a : b;
+            if (target > 0 && target - 1 != torch.cuda.current_device())
+                throw new InvalidOperationException("Select the tensor's device before using it.");
+            return target;
+        }
+
+        internal static bool Accelerate(Tensor left, Tensor right = null) => ResolvePlacement(left, right) >= 0;
+
+        // Only a fresh factory or copy may attach a new device mirror. An
+        // externally supplied from_array() must remain mutable by its owner.
+        internal Tensor Place(Device requested)
+        {
+            if (requested == null) return this;
+            version.Placement = torch.cuda.Resolve(requested);
+#if CSXX_GPU_HOST
+            if (version.Placement > 0 && DisposeScope.Active && count != 0)
+            {
+                nint address = DisposeScope.Persist(storage, out long owner);
+                AttachDevice(address, owner);
+                version.Pending = false;
+            }
+#endif
+            return this;
+        }
+
 #if CSXX_GPU_HOST
         public bool is_device_resident => version.Device != IntPtr.Zero;
 
@@ -44,13 +84,58 @@ public static partial class torch
 #endif
         }
 
-        public Tensor cpu()
+        public Tensor cpu() => to(torch.CPU);
+
+        public Tensor cuda(Device device = null, bool non_blocking = false)
         {
-            if (!is_device_resident) return this;
-            EnsureHost(false);
+            if (device != null && device.type != DeviceType.CUDA)
+                throw new ArgumentException("Expected an accelerator device.");
+            return to(device == null ? torch.CUDA : device, non_blocking: non_blocking);
+        }
+
+        public Tensor to(DeviceType deviceType, int deviceIndex = -1, bool copy = false,
+                         bool disposeAfter = false, bool non_blocking = false)
+            => to(new Device(deviceType, deviceIndex), copy, disposeAfter, non_blocking);
+
+        public Tensor to(string device, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+            => to(new Device(device), copy, disposeAfter, non_blocking);
+
+        public Tensor to(Tensor other, bool non_blocking = false)
+            => to(other.device, non_blocking: non_blocking);
+
+        public Tensor to(torch.Device device, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+        {
+            if (disposeAfter) throw new InvalidOperationException("Use a disposal scope for native storage.");
+            int target = torch.cuda.Resolve(device);
+            if (!copy && (version.Placement == target || (target > 0 && is_device_resident)))
+            {
+#if CSXX_GPU_HOST
+                if (is_device_resident) DisposeScope.CheckOwner(version.Owner);
+                if (target < 0 || !DisposeScope.Active || is_device_resident || count == 0) return this;
+#else
+                return this;
+#endif
+            }
+#if !CSXX_GPU_HOST
+            if (!copy && target < 0) return this;
+#endif
             var result = torch.zeros(dimensions);
+#if CSXX_GPU_HOST
+            if (target > 0 && is_device_resident && dense && count > 0)
+            {
+                nint src = BorrowDevice();
+                ulong bytes = (ulong)count * 4UL;
+                nint dst = DisposeScope.Output(bytes, out long owner);
+                Cuda.Check(Cuda.cudaMemcpyAsync(dst, src, bytes, Cuda.cudaMemcpyDeviceToDevice,
+                                               DisposeScope.BeginDispatch()));
+                result.AttachDevice(dst, owner);
+                result.version.Placement = target;
+                return Track(result, Op.Transfer, this);
+            }
+#endif
+            EnsureHost(false);
             for (int i = 0; i < count; i++) result.storage[i] = storage[Address(i)];
-            return Track(result, Op.View, this);
+            return Track(result.Place(device), Op.Transfer, this);
         }
 
         public Tensor DetachFromDisposeScope()

@@ -69,6 +69,14 @@ public static partial class torch
                 shape[axis] += x.size(axis);
             }
             Tensor result = torch.zeros(shape);
+            foreach (Tensor input in inputs)
+            {
+                int placement = input.version.Placement;
+                if (placement == 0) continue;
+                if (result.version.Placement != 0 && result.version.Placement != placement)
+                    throw new ArgumentException("cat requires tensors on one device.");
+                result.version.Placement = placement;
+            }
             int inner = 1;
             if (result.count > 0)
                 for (int d = axis + 1; d < shape.Length; d++) inner *= (int)shape[d];

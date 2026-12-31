@@ -17,6 +17,9 @@ CSharpX is a native systems programming language with C# 14 syntax (currently in
 
 This branch adds a [CSharpX TorchSharp subset and CUDA-style kernels](docs/gpu.md).
 After a local build, run `target/debug/csxx run examples/TorchMatmul --release`.
+Train a small linear model with `target/debug/csxx run examples/TorchTrain --release`.
+Use `target/debug/csxx gpu plan examples/GpuTile --backend ascend-a2` to inspect
+the compiler's vector buffer assignments for a fused elementwise expression.
 The same host program can select `csxx gpu run examples/TorchMatmul --backend nvidia --release`
 or `--backend ascend` for Ascend 950. See the guide for Atlas A2/A3 and
 CPU reference execution, hardware requirements and compatibility limits.

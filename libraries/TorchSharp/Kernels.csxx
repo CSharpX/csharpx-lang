@@ -1,6 +1,35 @@
 #if CSXX_GPU
 static unsafe class Kernels
 {
+    public static void Add(float* x, float* y, float* z, float alpha, int n)
+    {
+        TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);
+    }
+
+    public static void Sub(float* x, float* y, float* z, float alpha, int n)
+    {
+        TileStore(z, TileLoad(x) - alpha * TileLoad(y), n);
+    }
+
+    public static void Mul(float* x, float* y, float* z, int n)
+    {
+        TileStore(z, TileLoad(x) * TileLoad(y), n);
+    }
+
+    public static void Div(float* x, float* y, float* z, int n)
+    {
+        TileStore(z, TileLoad(x) / TileLoad(y), n);
+    }
+
+    public static void Neg(float* x, float* y, int n) => TileStore(y, -TileLoad(x), n);
+    public static void Relu(float* x, float* y, int n) => TileStore(y, TileRelu(TileLoad(x)), n);
+    public static void Abs(float* x, float* y, int n) => TileStore(y, fabsf(TileLoad(x)), n);
+    public static void Exp(float* x, float* y, int n) => TileStore(y, expf(TileLoad(x)), n);
+    public static void Log(float* x, float* y, int n) => TileStore(y, logf(TileLoad(x)), n);
+    public static void Sqrt(float* x, float* y, int n) => TileStore(y, sqrtf(TileLoad(x)), n);
+    public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
+    public static void Sigmoid(float* x, float* y, int n) => TileStore(y, 1.0f / (1.0f + expf(-TileLoad(x))), n);
+
 #if CSXX_SIMT
     // A 16 x 16 block cooperatively loads 512 values for 4096 multiply-adds.
     // The tile loops are block-uniform, including for partially filled edges.

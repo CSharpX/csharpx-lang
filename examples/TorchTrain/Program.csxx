@@ -1,0 +1,25 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+// Fit y = 2x - 1. Start from fixed weights to compare devices and toolchains.
+var x = tensor(new float[] { -2, -1, 0, 1, 2 }, 5, 1);
+var target = tensor(new float[] { -5, -3, -1, 1, 3 }, 5, 1);
+var model = nn.Linear(nn.Parameter(zeros(1, 1)), nn.Parameter(zeros(1)));
+var optimizer = optim.SGD(model.parameters(), learningRate: 0.2);
+var criterion = nn.MSELoss();
+
+for (int step = 0; step < 24; step++)
+{
+    optimizer.zero_grad();
+    var prediction = model.forward(x);
+    var loss = criterion.forward(prediction, target);
+    loss.backward();
+    optimizer.step();
+}
+
+var finalLoss = criterion.forward(model.forward(x), target).item<float>();
+if (!(finalLoss < 0.000001f && Math.Abs(model.weight.item<float>() - 2.0f) < 0.001f &&
+      Math.Abs(model.bias.item<float>() + 1.0f) < 0.001f))
+    throw new Exception("Linear regression did not converge.");
+Console.WriteLine("SGD: 24 steps, y = 2x - 1");

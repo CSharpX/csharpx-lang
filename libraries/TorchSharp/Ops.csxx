@@ -8,6 +8,9 @@ public static partial class torch
     // Promote a left vector to one row and a right vector to one column.
     // Remove those axes again when constructing the result, including a scalar dot.
     public static Tensor matmul(Tensor input, Tensor other)
+        => Tensor.Track(Product(input, other), Op.Matmul, input, other);
+
+    private static Tensor Product(Tensor input, Tensor other)
     {
         long leftRank = input.dim();
         long rightRank = other.dim();
@@ -24,18 +27,19 @@ public static partial class torch
 
         if ((long)rows * cols > int.MaxValue)
             throw new ArgumentException("matmul output exceeds the contiguous storage limit.");
+        long[] shape;
+        if (leftRank == 1 && rightRank == 1) shape = new long[0];
+        else if (leftRank == 1) shape = new long[] { cols };
+        else if (rightRank == 1) shape = new long[] { rows };
+        else shape = new long[] { rows, cols };
+        Tensor result = zeros(shape);
+        if (result.numel() == 0 || depth == 0) return result;
 #if CSXX_GPU_HOST
-        if (leftRank == 2 && rightRank == 2 && rows > 0 && cols > 0 && depth > 0)
-            return TorchDevice.Matmul(input, other);
+        return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols);
+#else
+        Multiply(input.values, other.values, result.values, rows, depth, cols);
+        return result;
 #endif
-        float[] output = new float[rows * cols];
-        if (output.Length > 0 && depth > 0)
-            Multiply(input.values, other.values, output, rows, depth, cols);
-
-        if (leftRank == 1 && rightRank == 1) return new Tensor(output, new long[0]);
-        if (leftRank == 1) return new Tensor(output, new long[] { cols });
-        if (rightRank == 1) return new Tensor(output, new long[] { rows });
-        return new Tensor(output, new long[] { rows, cols });
     }
 
     private static long[] BatchShape(Tensor input)
@@ -66,15 +70,29 @@ public static partial class torch
         int leftSize = rows * depth;
         int rightSize = depth * cols;
         int area = rows * cols;
-        for (int i = 0; i < result.values.Length / area; i++)
+        int batches = result.values.Length / area;
+#if CSXX_GPU_HOST
+        if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
+        int[] offsets = new int[batches * 2];
+#endif
+        for (int i = 0; i < batches; i++)
         {
             int a = Offset(i, batch, lhs);
             int b = Offset(i, batch, rhs);
+#if CSXX_GPU_HOST
+            offsets[2 * i] = a * leftSize;
+            offsets[2 * i + 1] = b * rightSize;
+#else
             Multiply(input.values.AsSpan(a * leftSize, leftSize),
                      other.values.AsSpan(b * rightSize, rightSize),
                      result.values.AsSpan(i * area, area), rows, depth, cols);
+#endif
         }
+#if CSXX_GPU_HOST
+        return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, offsets);
+#else
         return result;
+#endif
     }
 
     public static Tensor bmm(Tensor input, Tensor mat2)
@@ -176,7 +194,7 @@ public static partial class torch
         shape[b] = length;
         for (int i = 0; i < output.Length; i++)
             output[i] = source[Offset(i, shape, strides)];
-        return new Tensor(output, shape);
+        return Tensor.Track(new Tensor(output, shape), Op.Transpose, input, null, 1.0f, a, b);
     }
 
     // Left-pad shapes to the result rank. A zero stride repeats the only
@@ -220,47 +238,6 @@ public static partial class torch
         return shape;
     }
 
-    private static Tensor Binary(Tensor left, Tensor right, char op, float alpha)
-    {
-        long[] a = left.shape;
-        long[] b = right.shape;
-        long[] shape = Broadcast(a, b);
-        int rank = shape.Length;
-        float[] output = new float[Tensor.Count(shape)];
-        float[] lhs = left.values;
-        float[] rhs = right.values;
-        int[] leftStrides = Strides(a, rank);
-        int[] rightStrides = Strides(b, rank);
-        for (int i = 0; i < output.Length; i++)
-        {
-            float x = lhs[lhs.Length == output.Length ? i : Offset(i, shape, leftStrides)];
-            float y = rhs[rhs.Length == output.Length ? i : Offset(i, shape, rightStrides)];
-            if (op == '+') output[i] = x + alpha * y;
-            else if (op == '-') output[i] = x - y;
-            else if (op == '*') output[i] = x * y;
-            else output[i] = x / y;
-        }
-        return new Tensor(output, shape);
-    }
-
-    public static Tensor add(Tensor left, Tensor right, float alpha = 1.0f) => Binary(left, right, '+', alpha);
-    public static Tensor add(Tensor left, float right, float alpha = 1.0f) => add(left, tensor(right), alpha);
-    public static Tensor sub(Tensor left, Tensor right) => Binary(left, right, '-', 1.0f);
-    public static Tensor sub(Tensor left, float right) => sub(left, tensor(right));
-    public static Tensor mul(Tensor left, Tensor right) => Binary(left, right, '*', 1.0f);
-    public static Tensor mul(Tensor left, float right) => mul(left, tensor(right));
-    public static Tensor div(Tensor dividend, Tensor divisor) => Binary(dividend, divisor, '/', 1.0f);
-    public static Tensor div(Tensor dividend, float divisor) => div(dividend, tensor(divisor));
-
-    public static Tensor relu(Tensor input)
-    {
-        float[] data = input.values;
-        float[] output = new float[data.Length];
-        for (int i = 0; i < data.Length; i++)
-            output[i] = data[i] < 0.0f ? 0.0f : data[i];
-        return new Tensor(output, input.shape);
-    }
-
     private static double Total(float[] data)
     {
         double total = 0.0;
@@ -268,8 +245,8 @@ public static partial class torch
         return total;
     }
 
-    public static Tensor sum(Tensor input) => tensor((float)Total(input.values));
-    public static Tensor mean(Tensor input) => tensor((float)(Total(input.values) / input.numel()));
+    public static Tensor sum(Tensor input) => Tensor.Track(tensor((float)Total(input.values)), Op.Sum, input);
+    public static Tensor mean(Tensor input) => Tensor.Track(tensor((float)(Total(input.values) / input.numel())), Op.Mean, input);
     public static Tensor sum(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, false);
     public static Tensor mean(Tensor input, long dim, bool keepdim = false) => Reduce(input, dim, keepdim, true);
 
@@ -277,7 +254,7 @@ public static partial class torch
     {
         long[] source = input.shape;
         int axis = Tensor.Axis(dim, Math.Max(1, source.Length));
-        if (source.Length == 0) return tensor(input.values[0]);
+        if (source.Length == 0) return input.clone();
 
         int width = (int)source[axis];
         int stride = 1;
@@ -299,6 +276,6 @@ public static partial class torch
             for (int k = 0; k < width; k++) total += data[start + k * stride];
             output[i] = average ? (float)(total / width) : (float)total;
         }
-        return new Tensor(output, shape);
+        return Tensor.Track(new Tensor(output, shape), average ? Op.Mean : Op.Sum, input, null, 1.0f, axis);
     }
 }

@@ -1,0 +1,56 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static Tensor Parameter(Tensor data, bool requires_grad = true)
+            => data.detach().requires_grad_(requires_grad);
+
+        public static Linear Linear(long inputSize, long outputSize, bool hasBias = true)
+            => new Linear(inputSize, outputSize, hasBias);
+        public static Linear Linear(Tensor weight, Tensor bias = null) => new Linear(weight, bias);
+        public static Sequential Sequential(params Module[] modules) => new Sequential(modules);
+        public static ReLU ReLU() => new ReLU();
+        public static Tanh Tanh() => new Tanh();
+        public static Sigmoid Sigmoid() => new Sigmoid();
+        public static Softmax Softmax(long dim) => new Softmax(dim);
+        public static LogSoftmax LogSoftmax(long dim) => new LogSoftmax(dim);
+        public static Flatten Flatten(long start_dim = 1, long end_dim = -1) => new Flatten(start_dim, end_dim);
+        public static Dropout Dropout(double p = 0.5) => new Dropout(p);
+
+        public static partial class functional
+        {
+            public static Tensor linear(Tensor input, Tensor weight, Tensor bias = null)
+            {
+                if (input.dim() == 0 || weight.dim() != 2 || input.size(-1) != weight.size(1))
+                    throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");
+                if (bias != null && (bias.dim() != 1 || bias.size(0) != weight.size(0)))
+                    throw new ArgumentException("Linear bias must have one value per output feature.");
+                Tensor result = input.matmul(weight.t());
+                return bias == null ? result : result.add(bias);
+            }
+
+            public static Tensor relu(Tensor input) => input.relu();
+            public static Tensor sigmoid(Tensor input) => input.sigmoid();
+            public static Tensor tanh(Tensor input) => input.tanh();
+            public static Tensor softmax(Tensor input, long dim) => input.softmax(dim);
+            public static Tensor log_softmax(Tensor input, long dim) => input.log_softmax(dim);
+            public static Tensor silu(Tensor input) => input.mul(input.sigmoid());
+
+            public static Tensor dropout(Tensor input, double p = 0.5, bool training = true)
+            {
+                if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+                if (!training || p == 0.0) return input;
+                if (p == 1.0) return input.mul(0.0f);
+                Tensor mask = torch.rand_like(input);
+                float scale = (float)(1.0 / (1.0 - p));
+                for (int i = 0; i < mask.values.Length; i++) mask.values[i] = mask.values[i] < p ? 0.0f : scale;
+                return input.mul(mask);
+            }
+        }
+    }
+}

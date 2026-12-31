@@ -5,6 +5,26 @@ namespace TorchSharp;
 
 public static partial class torch
 {
+    // Keep params shapes for arbitrary rank. Explicit overloads allow the
+    // common named requires_grad argument without a params array after it.
+    public static Tensor tensor(float value, bool requires_grad) => tensor(value).requires_grad_(requires_grad);
+    public static Tensor tensor(float[] data, bool requires_grad) => tensor(data).requires_grad_(requires_grad);
+    public static Tensor tensor(float[,] data, bool requires_grad) => tensor(data).requires_grad_(requires_grad);
+    public static Tensor tensor(float[] data, long[] dimensions, bool requires_grad)
+        => tensor(data, dimensions).requires_grad_(requires_grad);
+    public static Tensor zeros(long length, bool requires_grad) => zeros(length).requires_grad_(requires_grad);
+    public static Tensor zeros(long rows, long cols, bool requires_grad) => zeros(rows, cols).requires_grad_(requires_grad);
+    public static Tensor zeros(long[] size, bool requires_grad) => zeros(size).requires_grad_(requires_grad);
+    public static Tensor ones(long length, bool requires_grad) => ones(length).requires_grad_(requires_grad);
+    public static Tensor ones(long rows, long cols, bool requires_grad) => ones(rows, cols).requires_grad_(requires_grad);
+    public static Tensor ones(long[] size, bool requires_grad) => ones(size).requires_grad_(requires_grad);
+    public static Tensor randn(long length, bool requires_grad) => randn(length).requires_grad_(requires_grad);
+    public static Tensor randn(long rows, long cols, bool requires_grad) => randn(rows, cols).requires_grad_(requires_grad);
+    public static Tensor randn(long[] size, bool requires_grad) => randn(size).requires_grad_(requires_grad);
+    public static Tensor rand(long length, bool requires_grad) => rand(length).requires_grad_(requires_grad);
+    public static Tensor rand(long rows, long cols, bool requires_grad) => rand(rows, cols).requires_grad_(requires_grad);
+    public static Tensor rand(long[] size, bool requires_grad) => rand(size).requires_grad_(requires_grad);
+    public static Tensor detach(Tensor input) => input.detach();
     public static Tensor tensor(float value) => new Tensor(new float[] { value }, new long[0]);
 
     // tensor copies the input. from_array exposes its storage directly.

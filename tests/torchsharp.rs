@@ -187,3 +187,100 @@ Console.WriteLine(errors);
 "#;
     assert_eq!(run(source, true), "4\n");
 }
+
+#[test]
+fn backward_counts_repeated_edges_and_rejects_invalid_graphs() {
+    let source = r#"
+using TorchSharp;
+using static TorchSharp.torch;
+using System;
+var x = tensor(new float[] {1,2,3,4}, 2, 2).requires_grad_();
+var bias = tensor(new float[] {0.5f,-2.0f}, requires_grad:true);
+var a = matmul(x,x).add(bias);
+var loss = a.square().mean();
+if (a.is_leaf || !x.is_leaf || loss.item<float>() != 190.125f) throw new Exception("forward");
+a.retain_grad();
+loss.backward(retain_graph:true);
+if (x.grad.GetValue(0,0) != 38.75f || x.grad.GetValue(0,1) != 61.25f ||
+    x.grad.GetValue(1,0) != 66.25f || x.grad.GetValue(1,1) != 111.25f ||
+    bias.grad.GetValue(0) != 11.5f || bias.grad.GetValue(1) != 14.0f ||
+    a.grad.GetValue(0,0) != 3.75f) throw new Exception("graph");
+loss.backward();
+if (x.grad.GetValue(0,0) != 77.5f || x.grad.requires_grad) throw new Exception("accumulate");
+int errors = 0;
+try { loss.backward(); } catch (InvalidOperationException) { errors++; }
+try { x.backward(); } catch (ArgumentException) { errors++; }
+try { x.backward(ones(1)); } catch (ArgumentException) { errors++; }
+try { x.detach().sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { x.sum().backward(create_graph:true); } catch (ArgumentException) { errors++; }
+x.zero_grad(false);
+if (x.grad.sum().item() != 0.0f) throw new Exception("zero_grad");
+var stale = x.square().sum();
+x.detach().view(4).SetValue(3.0f, 0);
+try { stale.backward(); } catch (InvalidOperationException) { errors++; }
+x.zero_grad();
+if (x.grad != null) throw new Exception("zero_grad null");
+var g = tensor(new float[] {1,2,3,4}, 2, 2);
+x.backward(g);
+g.SetValue(42.0f, 0, 0);
+if (x.grad.GetValue(0,0) != 1.0f) throw new Exception("aliased upstream");
+Console.WriteLine(errors);
+"#;
+    assert_eq!(run(source, true), "6\n");
+}
+
+#[test]
+fn modules_losses_optimizers_and_shared_parameters() {
+    let source = r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn;
+
+manual_seed(42);
+var layer = Linear(2, 2);
+var model = nn.Sequential(layer, torch.nn.ReLU(), layer, Dropout(1.0));
+if (model.parameters().Length != 2) throw new Exception("parameter sharing");
+var input = randn(3,2,requires_grad:true);
+if (model.call(input).sum().item() != 0.0f) throw new Exception("dropout");
+model.eval();
+if (model.training || layer.training) throw new Exception("eval");
+var mse = MSELoss().forward(model.forward(input), zeros(3,2));
+mse.backward();
+if (input.grad == null || layer.weight.grad == null) throw new Exception("module grad");
+model.zero_grad();
+if (layer.weight.grad != null) throw new Exception("reset");
+var logits = tensor(new float[] {1,-2,3,5,0,-10},2,3).requires_grad_();
+var labels = tensor(new float[] {2,0});
+var ce = nn.CrossEntropyLoss(label_smoothing:0.1).forward(logits,labels);
+ce.backward();
+if (Math.Abs(ce.item() - 0.51978052) > 0.000001 ||
+    Math.Abs(logits.grad.GetValue(1,0) - 0.02998674) > 0.000001)
+    throw new Exception("cross_entropy");
+var p = tensor(1.0f, requires_grad:true);
+var q = tensor(1.0f, requires_grad:true);
+var adam = optim.AdamW(new Tensor[] {p,q},lr:0.1, weight_decay:0.2);
+p.grad = tensor(2.0f);
+adam.step();
+if (Math.Abs(p.item() - 0.88f) > 0.000001 || q.item() != 1.0f) throw new Exception("AdamW");
+adam.zero_grad();
+q.grad = tensor(2.0f);
+adam.step();
+if (Math.Abs(q.item() - 0.88f) > 0.000001) throw new Exception("per-parameter step");
+int errors = 0;
+try { optim.SGD(new Tensor[] {q},0.1,nesterov:true); } catch (ArgumentException) { errors++; }
+try { optim.Adam(new Tensor[] {q,q}); } catch (ArgumentException) { errors++; }
+try { optim.Adam(new Tensor[] {q.mul(2.0f)}); } catch (ArgumentException) { errors++; }
+try { nn.functional.cross_entropy(logits, tensor(new float[] {0,-2})); } catch (ArgumentException) { errors++; }
+Console.WriteLine(errors);
+"#;
+    assert_eq!(run(source, true), "4\n");
+}
+
+#[test]
+fn linear_regression_converges() {
+    assert_eq!(
+        run(include_str!("../examples/TorchTrain/Program.csxx"), true),
+        "SGD: 24 steps, y = 2x - 1\n"
+    );
+}

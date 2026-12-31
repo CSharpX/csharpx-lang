@@ -37,7 +37,7 @@ library load or kernel launch is an error.
 | Command or backend | Implementation for nonempty 2D float32 products | Requirements |
 | --- | --- | --- |
 | Ordinary `csxx run` | 4 × 8 CPU tiles with `Vector256` and scalar edges | Native CSharpX host toolchain |
-| `cpu` | Executes generated kernels. Small products use the shared tile. Outputs above 1024 elements or contraction widths above 256 use the independent-lane kernel to limit host threads. | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
+| `cpu` | Executes generated kernels. Single products with 256 to 1024 outputs and contraction widths up to 256 use the shared tile. Others use the independent-lane kernel to limit host threads. | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
 | `nvidia` | 16 × 16 SIMT tile in shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
 | `ascend` | Same 16 × 16 SIMT tile in unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
 | `ascend-a2` or `ascend-a3` | [ACLNN Mm](../libraries/TorchSharp/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tile expressions use AIV vector instructions. Ordinary independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng, `libnnopbase.so` and `libopapi_nn.so` |
@@ -68,15 +68,52 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   and `mean`. Batched matrix multiplication broadcasts leading axes. `bmm`
   requires two rank-three tensors with equal batch counts. Transposing two
   different axes materializes a contiguous result.
-- The GPU driver selects a [device implementation](../libraries/TorchSharp/Device.csxx)
-  for nonempty 2D matrix pairs only. Other operations, vector inputs, empty
-  contractions, random generation and batched products run on the host.
+- The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
+  for nonempty matrix products, including vectors and broadcast batches.
+  Each batch matrix uses a separate launch with offsets into shared input buffers.
+  [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
+  abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
+  expansion is performed on the host before upload. Other operations, random
+  generation, empty contractions and optimizer updates run on the host.
+  Backward uses the same dispatch for its tensor operations.
   A call uploads each distinct input array once and downloads the output.
   The Ascend path pairs initialization and shutdown on device 0 per call.
   Tensors do not hold persistent device allocations.
-- The library omits autograd, optimizers, `nn`, generic dtype selection,
+- The library omits higher-order derivatives, generic dtype selection,
   noncontiguous views and model serialization. `item()` and `item<float>()`
   return a scalar. Other `item<T>()` element types fail the exact type check.
+
+## Train a model
+
+Run `csxx run examples/TorchTrain --release` or select a device using
+`csxx gpu run examples/TorchTrain --backend nvidia --release`. The
+[training example](../examples/TorchTrain/Program.csxx) fits a line from zero
+weights in 24 steps. It checks both parameters and the mean square error.
+
+- [Autograd](../libraries/TorchSharp/Autograd.csxx) supports first-order
+  reverse mode, explicit upstream gradients, `retain_grad()`, `retain_graph`,
+  accumulation at leaves, `detach()` and `zero_grad()`. All paths sharing
+  a tensor contribute before its derivative is applied. Saved inputs have
+  version checks for `SetValue` and optimizer writes. Direct writes through
+  `values` or an external array bypass these checks. Avoid them while a graph
+  is live. Release happens on backward unless `retain_graph: true` is passed.
+- [Modules](../libraries/TorchSharp/Modules.csxx) include Linear, Sequential,
+  ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
+  `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
+  are returned once by Sequential. Training mode controls dropout.
+- [Losses](../libraries/TorchSharp/Losses.csxx) include MSE, L1, cross entropy
+  and binary cross entropy with logits. Class indices use integer-valued
+  float32 tensors in this subset. Dense targets use the logits' shape.
+- [Optimizers](../libraries/TorchSharp/Optimizers.csxx) support SGD with
+  momentum and Nesterov, Adam and AdamW with optional AMSGrad. Their state
+  advances only on parameters with a gradient. Parameter groups, optimizer
+  serialization and closures are outside this implementation.
+
+An optional comparison tool uses CPU PyTorch on matching input values.
+From a source checkout with PyTorch installed, run
+`python3 tools/verify_torchsharp.py target/debug/csxx`. It compares the host
+and reference executor by default. Use `--backend nvidia`, `--backend ascend`
+or `--backend ascend-a2` to qualify one device against the same cases.
 
 ## Write a kernel
 

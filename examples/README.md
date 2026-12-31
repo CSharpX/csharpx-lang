@@ -7,6 +7,7 @@ See the [language guide](../docs/language.md), [memory profiles](../docs/memory.
 ## Accelerator experiment
 
 - [TorchMatmul](TorchMatmul/Program.csxx) uses `randn` and `matmul` on two 1024 × 1024 operands.
+- [TorchTrain](TorchTrain/Program.csxx) learns a linear function with autograd and SGD.
 - [GpuVectorAdd](GpuVectorAdd/Kernels.csxx) runs an independent-lane kernel.
 - [GpuTile](GpuTile/Kernels.csxx) fuses scaling, addition and ReLU on a partial tile.
 - [GpuReduction](GpuReduction/Kernels.csxx) combines shared memory, a barrier and an atomic add.

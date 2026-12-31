@@ -1,0 +1,183 @@
+"""Compare the CSharpX source library against CPU PyTorch on identical inputs.
+
+Only this optional comparison tool imports torch. It builds one temporary
+consumer project per backend without changing the source library.
+"""
+import argparse
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import torch
+from torch.nn import functional as F
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Suite:
+    def __init__(self):
+        self.statements = ["using System;", "using TorchSharp;", "using static TorchSharp.torch;"]
+        self.expected = []
+        self.names = set()
+
+    def line(self, source):
+        self.statements.append(source)
+
+    def tensor(self, name, data, grad=True):
+        t = torch.as_tensor(data, dtype=torch.float32).detach().clone().requires_grad_(grad)
+        shape = ", ".join(str(n) for n in t.shape)
+        values = ", ".join(f"{v:.9e}f" for v in t.detach().flatten().tolist())
+        if t.ndim == 0:
+            self.line(f"var {name} = tensor({values}, requires_grad: {str(grad).lower()});")
+            return t
+        self.line(f"var {name} = tensor(new float[] {{ {values} }}, new long[] {{ {shape} }}, "
+                  f"requires_grad: {str(grad).lower()});")
+        return t
+
+    def check(self, name, expression, expected):
+        assert name not in self.names
+        self.names.add(name)
+        var = "actual" + str(len(self.names))
+        self.line(f"var {var} = {expression};")
+        tests = [f"{var}.dim() != {expected.ndim}"]
+        tests.extend(f"{var}.size({d}) != {n}" for d, n in enumerate(expected.shape))
+        self.line(f"if ({' || '.join(tests)}) throw new Exception(\"{name} shape\");")
+        self.line(f"for (int k = 0; k < {var}.values.Length; k++) Console.WriteLine({var}.values[k]);")
+        for i, value in enumerate(expected.detach().flatten().tolist()):
+            self.expected.append((name, i, value))
+
+    def run(self, compiler, backend):
+        with tempfile.TemporaryDirectory(prefix="csxx-torch-") as tmp:
+            root = Path(tmp)
+            library = root / "Lib"
+            library.mkdir()
+            for src in (ROOT / "libraries/TorchSharp").glob("*.csxx*"):
+                if src.suffix in (".csxx", ".csxxproj"):
+                    shutil.copy2(src, library)
+            (root / "Probe.csxxproj").write_text(
+                '<Project Sdk="CSharpX.Sdk"><ItemGroup><ProjectReference Include="Lib/TorchSharp.csxxproj"/>'
+                '</ItemGroup></Project>', encoding="utf-8")
+            (root / "Program.csxx").write_text("\n".join(self.statements), encoding="utf-8")
+            cmd = ["run", root] if backend == "native" else ["gpu", "run", root, "--backend", backend]
+            result = subprocess.run([compiler, *cmd, "--release"], capture_output=True, text=True, timeout=300)
+            if result.returncode != 0:
+                raise SystemExit(result.stderr or f"compiler returned {result.returncode}")
+            actual = [float(value) for value in result.stdout.splitlines()]
+        if len(actual) != len(self.expected):
+            raise SystemExit(f"{backend}: got {len(actual)} scalars, expected {len(self.expected)}")
+        worst = 0.0
+        for a, (name, i, expected) in zip(actual, self.expected):
+            if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
+                raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {a}")
+            worst = max(worst, abs(a - expected))
+        print(f"{backend}: {len(self.names)} tensors, {len(actual)} values, max absolute error {worst:.3g}")
+
+
+def matmul(s):
+    for i, (left, right) in enumerate([
+        ((3,), (3,)), ((3,), (2, 3, 4)), ((2, 3, 4), (4,)), ((2, 1, 3, 4), (3, 4, 5)),
+        ((17, 19), (19, 23)), ((2, 0), (0, 4)), ((0, 2, 3), (1, 3, 4)),
+    ]):
+        x = s.tensor(f"x{i}", torch.randn(*left))
+        y = s.tensor(f"y{i}", torch.randn(*right))
+        z = x @ y
+        g = s.tensor(f"g{i}", torch.randn_like(z), False)
+        s.line(f"var z{i} = matmul(x{i},y{i}); z{i}.backward(g{i});")
+        z.backward(g)
+        s.check(f"matmul{i}", f"z{i}", z)
+        s.check(f"dx{i}", f"x{i}.grad", x.grad)
+        s.check(f"dy{i}", f"y{i}.grad", y.grad)
+
+
+def calculus(s):
+    a = s.tensor("a", torch.linspace(-1.4, 1.4, 30).reshape(2, 3, 5))
+    b = s.tensor("b", [[0.1], [0.9], [1.6]])
+    y = (a + 1.2 * b).sigmoid()
+    t = y.square().sqrt().log().exp().neg().abs() + (a.sin() - a.cos()).tanh()
+    loss = ((t.relu() * y / (b + 2)).sum(dim=1).mean() + y.pow(3).mean() + F.softplus(a).sum())
+    s.line("var h = a.add(b, 1.2f).sigmoid();")
+    s.line("var t = h.square().sqrt().log().exp().neg().abs().add(a.sin().sub(a.cos()).tanh());")
+    s.line("var cost = t.relu().mul(h).div(b.add(2.0f)).sum(1).mean().add(h.pow(3.0f).mean()).add(a.softplus().sum());")
+    s.line("cost.backward();")
+    loss.backward()
+    s.check("chain", "cost", loss)
+    s.check("broadcast_a", "a.grad", a.grad)
+    s.check("broadcast_b", "b.grad", b.grad)
+    x = s.tensor("shared", [[1, 2], [3, 4]])
+    q = (x @ x).softmax(0)
+    r = q.square().sum() + q.log_softmax(1).mean()
+    r.backward(retain_graph=True)
+    r.backward()
+    s.line("var q = matmul(shared, shared).softmax(0);")
+    s.line("var r = q.square().sum().add(q.log_softmax(1).mean()); r.backward(retain_graph: true); r.backward();")
+    s.check("shared", "shared.grad", x.grad)
+
+
+def losses(s):
+    scores = s.tensor("scores", [[1, -2, 3], [5, 0, -10], [0, 1, 2], [-2, 0, -1]])
+    targets = s.tensor("labels", [2, 0, -100, 1], False)
+    w = s.tensor("weights", [0.5, 1, 3], False)
+    ce = F.cross_entropy(scores, targets.long(), weight=w, label_smoothing=0.1)
+    ce.backward()
+    s.line("var ce = nn.CrossEntropyLoss(weights, label_smoothing: 0.1).forward(scores, labels); ce.backward();")
+    s.check("ce", "ce", ce)
+    s.check("ce_grad", "scores.grad", scores.grad)
+    x = s.tensor("logits", [-80, -3, 0, 1, 100])
+    y = s.tensor("target", [1, 0, 1, 1, 0], False)
+    bce = F.binary_cross_entropy_with_logits(x, y)
+    bce.backward()
+    s.line("var bce = nn.functional.binary_cross_entropy_with_logits(logits, target); bce.backward();")
+    s.check("bce", "bce", bce)
+    s.check("bce_grad", "logits.grad", x.grad)
+
+
+def training(s):
+    inputs = s.tensor("features", [[-1, 2], [2, 1], [3, -1], [0.1, -0.5]], False)
+    targets = s.tensor("answers", [[1], [0.5], [2], [-1]], False)
+    for name, optimizer, options in [
+        ("SGD", torch.optim.SGD, dict(momentum=0.8, weight_decay=0.1, nesterov=True)),
+        ("Adam", torch.optim.Adam, dict(weight_decay=0.1, amsgrad=True)),
+        ("AdamW", torch.optim.AdamW, dict(weight_decay=0.1)),
+    ]:
+        w = s.tensor(f"w{name}", [[0.5, -0.2]])
+        b = s.tensor(f"b{name}", [0.3])
+        opt = optimizer([w, b], lr=0.025, **options)
+        args = ", ".join(f"{k}: {str(v).lower()}" for k, v in options.items())
+        s.line(f"var m{name} = nn.Linear(w{name}, b{name});")
+        s.line(f"var opt{name} = optim.{name}(m{name}.parameters(), 0.025, {args});")
+        for step in range(5):
+            opt.zero_grad()
+            y = F.linear(inputs, w, b)
+            loss = F.mse_loss(y, targets)
+            loss.backward()
+            opt.step()
+            v = f"loss{name}{step}"
+            s.line(f"opt{name}.zero_grad(); var {v} = nn.functional.mse_loss(m{name}.forward(features), answers);")
+            s.line(f"{v}.backward(); opt{name}.step();")
+            s.check(v, v, loss)
+            s.check(f"{v}_w", f"w{name}", w)
+            s.check(f"{v}_b", f"b{name}", b)
+            s.check(f"{v}_grad", f"w{name}.grad", w.grad)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
+    args = parser.parse_args()
+    torch.set_num_threads(1)
+    torch.manual_seed(123)
+    suite = Suite()
+    matmul(suite)
+    calculus(suite)
+    losses(suite)
+    training(suite)
+    print(f"CPU PyTorch reference {torch.__version__}", flush=True)
+    for backend in args.backend or ["native", "cpu"]:
+        suite.run(args.compiler, backend)
+
+
+if __name__ == "__main__":
+    main()

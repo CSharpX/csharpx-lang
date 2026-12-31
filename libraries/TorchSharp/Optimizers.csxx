@@ -1,0 +1,205 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static class optim
+        {
+            public static SGD SGD(Tensor[] parameters, double learningRate, double momentum = 0,
+                double dampening = 0, double weight_decay = 0, bool nesterov = false, bool maximize = false)
+                => new SGD(parameters, learningRate, momentum, dampening, weight_decay, nesterov, maximize);
+
+            public static Adam Adam(Tensor[] parameters, double lr = 0.001, double beta1 = 0.9, double beta2 = 0.999,
+                double eps = 1e-8, double weight_decay = 0, bool amsgrad = false, bool maximize = false)
+                => new Adam(parameters, lr, beta1, beta2, eps, weight_decay, amsgrad, maximize, false);
+
+            public static AdamW AdamW(Tensor[] parameters, double lr = 0.001, double beta1 = 0.9, double beta2 = 0.999,
+                double eps = 1e-8, double weight_decay = 0.01, bool amsgrad = false, bool maximize = false)
+                => new AdamW(parameters, lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    public abstract class Optimizer
+    {
+        private readonly Tensor[] items;
+        private double rate;
+        public double LearningRate
+        {
+            get => rate;
+            set => SetRate(value);
+        }
+
+        private void SetRate(double value)
+        {
+            if (!double.IsFinite(value) || value < 0.0) throw new ArgumentOutOfRangeException("learning rate");
+            rate = value;
+        }
+
+        protected Optimizer(Tensor[] parameters, double learningRate)
+        {
+            if (parameters == null || parameters.Length == 0) throw new ArgumentException("Expected parameters.");
+            SetRate(learningRate);
+            items = new Tensor[parameters.Length];
+            for (int i = 0; i < items.Length; i++)
+            {
+                var p = parameters[i];
+                if (p == null || !p.is_leaf) throw new ArgumentException("Optimizers require leaf tensors.");
+                for (int j = 0; j < i; j++)
+                    if (items[j] == p) throw new ArgumentException("Duplicate optimizer parameter.");
+                items[i] = p;
+            }
+        }
+
+        public Tensor[] parameters()
+        {
+            var copy = new Tensor[items.Length];
+            for (int i = 0; i < items.Length; i++) copy[i] = items[i];
+            return copy;
+        }
+
+        public void zero_grad(bool set_to_none = true)
+        {
+            foreach (var item in items) item.zero_grad(set_to_none);
+        }
+
+        protected abstract void Update(int index, Tensor parameter, Tensor gradient, double lr);
+
+        public Tensor step()
+        {
+            for (int i = 0; i < items.Length; i++)
+            {
+                Tensor p = items[i];
+                Tensor g = p.grad;
+                if (g == null) continue;
+                Update(i, p, g, rate);
+                p.Changed();
+            }
+            return null;
+        }
+    }
+
+    public sealed class SGD : Optimizer
+    {
+        private readonly double momentum;
+        private readonly double dampening;
+        private readonly double decay;
+        private readonly bool nesterov;
+        private readonly bool maximize;
+        private readonly Tensor[] buffers;
+
+        public SGD(Tensor[] parameters, double lr, double momentum, double dampening,
+                   double weight_decay, bool nesterov, bool maximize) : base(parameters, lr)
+        {
+            if (!(momentum >= 0.0 && weight_decay >= 0.0) || !double.IsFinite(momentum) ||
+                !double.IsFinite(weight_decay) || !double.IsFinite(dampening))
+                throw new ArgumentException("Invalid SGD settings.");
+            if (nesterov && (momentum <= 0.0 || dampening != 0.0))
+                throw new ArgumentException("Nesterov requires positive momentum and zero dampening.");
+            this.momentum = momentum;
+            this.dampening = dampening;
+            decay = weight_decay;
+            this.nesterov = nesterov;
+            this.maximize = maximize;
+            buffers = new Tensor[parameters.Length];
+        }
+
+        protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
+        {
+            bool first = buffers[index] == null;
+            if (momentum != 0.0 && first) buffers[index] = torch.zeros_like(parameter);
+            float[] p = parameter.values;
+            float[] g = gradient.values;
+            for (int i = 0; i < p.Length; i++)
+            {
+                double d = (maximize ? -g[i] : g[i]) + decay * p[i];
+                if (momentum != 0.0)
+                {
+                    float[] buffer = buffers[index].values;
+                    buffer[i] = first ? (float)d : (float)(momentum * buffer[i] + (1.0 - dampening) * d);
+                    d = nesterov ? d + momentum * buffer[i] : buffer[i];
+                }
+                p[i] = (float)(p[i] - lr * d);
+            }
+        }
+    }
+
+    public class Adam : Optimizer
+    {
+        private readonly double b1;
+        private readonly double b2;
+        private readonly double epsilon;
+        private readonly double decay;
+        private readonly bool decoupled;
+        private readonly bool maximize;
+        private readonly Tensor[] first;
+        private readonly Tensor[] second;
+        private readonly Tensor[] maximum;
+        private readonly long[] steps;
+
+        public Adam(Tensor[] parameters, double lr, double beta1, double beta2, double eps,
+                    double weight_decay, bool amsgrad, bool maximize, bool decoupled) : base(parameters, lr)
+        {
+            if (!(beta1 >= 0.0 && beta1 < 1.0 && beta2 >= 0.0 && beta2 < 1.0 &&
+                eps >= 0.0 && weight_decay >= 0.0) || !double.IsFinite(eps) || !double.IsFinite(weight_decay))
+                throw new ArgumentException("Invalid Adam settings.");
+            b1 = beta1;
+            b2 = beta2;
+            epsilon = eps;
+            decay = weight_decay;
+            this.decoupled = decoupled;
+            this.maximize = maximize;
+            first = new Tensor[parameters.Length];
+            second = new Tensor[parameters.Length];
+            maximum = amsgrad ? new Tensor[parameters.Length] : null;
+            steps = new long[parameters.Length];
+        }
+
+        protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
+        {
+            if (steps[index] == 0)
+            {
+                first[index] = torch.zeros_like(parameter);
+                second[index] = torch.zeros_like(parameter);
+                if (maximum != null) maximum[index] = torch.zeros_like(parameter);
+            }
+            // Each parameter advances its own counter only when its grad exists.
+            steps[index]++;
+            double scale = lr / (1.0 - Math.Pow(b1, steps[index]));
+            double correction = 1.0 - Math.Pow(b2, steps[index]);
+            float[] p = parameter.values;
+            float[] g = gradient.values;
+            float[] m = first[index].values;
+            float[] v = second[index].values;
+            for (int i = 0; i < p.Length; i++)
+            {
+                double d = maximize ? -g[i] : g[i];
+                if (decoupled) p[i] = (float)(p[i] * (1.0 - lr * decay));
+                else d += decay * p[i];
+                m[i] = (float)(b1 * m[i] + (1.0 - b1) * d);
+                v[i] = (float)(b2 * v[i] + (1.0 - b2) * d * d);
+                float variance = v[i];
+                if (maximum != null)
+                {
+                    float[] peak = maximum[index].values;
+                    peak[i] = MathF.Max(peak[i], variance);
+                    variance = peak[i];
+                }
+                p[i] = (float)(p[i] - scale * m[i] / (Math.Sqrt(variance / correction) + epsilon));
+            }
+        }
+    }
+
+    public sealed class AdamW : Adam
+    {
+        public AdamW(Tensor[] parameters, double lr, double beta1, double beta2, double eps,
+            double weight_decay, bool amsgrad, bool maximize)
+            : base(parameters, lr, beta1, beta2, eps, weight_decay, amsgrad, maximize, true)
+        {
+        }
+    }
+}

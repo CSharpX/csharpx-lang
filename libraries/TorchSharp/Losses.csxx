@@ -1,0 +1,156 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp
+{
+    public enum Reduction : long { None = 0, Mean = 1, Sum = 2 }
+
+    public static partial class torch
+    {
+        public static partial class nn
+        {
+            public static MSELoss MSELoss(Reduction reduction = Reduction.Mean) => new MSELoss(reduction);
+            public static L1Loss L1Loss(Reduction reduction = Reduction.Mean) => new L1Loss(reduction);
+            public static CrossEntropyLoss CrossEntropyLoss(Tensor weight = null, long ignore_index = -100,
+                Reduction reduction = Reduction.Mean, double label_smoothing = 0.0)
+                => new CrossEntropyLoss(weight, ignore_index, reduction, label_smoothing);
+
+            public static partial class functional
+            {
+                private static Tensor Finish(Tensor losses, Reduction reduction)
+                {
+                    if (reduction == Reduction.None) return losses;
+                    if (reduction == Reduction.Sum) return losses.sum();
+                    if (reduction == Reduction.Mean) return losses.mean();
+                    throw new ArgumentException("Invalid loss reduction.");
+                }
+
+                public static Tensor mse_loss(Tensor input, Tensor target, Reduction reduction = Reduction.Mean)
+                    => Finish(input.sub(target).square(), reduction);
+
+                public static Tensor l1_loss(Tensor input, Tensor target, Reduction reduction = Reduction.Mean)
+                    => Finish(input.sub(target).abs(), reduction);
+
+                public static Tensor binary_cross_entropy_with_logits(Tensor input, Tensor target,
+                    Tensor weight = null, Reduction reduction = Reduction.Mean, Tensor pos_weights = null)
+                {
+                    if (!Tensor.SameShape(input.shape, target.shape))
+                        throw new ArgumentException("Binary targets must have the logits' shape.");
+                    Tensor positive = input.neg().softplus().mul(target);
+                    if (pos_weights != null) positive = positive.mul(pos_weights);
+                    Tensor loss = positive.add(input.softplus().mul(torch.sub(torch.tensor(1.0f), target)));
+                    if (weight != null) loss = loss.mul(weight);
+                    if (!Tensor.SameShape(loss.shape, input.shape))
+                        throw new ArgumentException("Weights must broadcast to the logits' shape.");
+                    return Finish(loss, reduction);
+                }
+
+                // Class dimension is 0 for a vector and 1 for [N,C,...].
+                // Hard labels must be exactly integral float32 values. Dense
+                // probability targets have the same dimensions as the logits.
+                public static Tensor cross_entropy(Tensor input, Tensor target, Tensor weight = null,
+                    long ignore_index = -100, Reduction reduction = Reduction.Mean, double label_smoothing = 0.0)
+                {
+                    if (input.dim() == 0 || !(label_smoothing >= 0.0 && label_smoothing <= 1.0))
+                        throw new ArgumentException("Invalid cross entropy shape or label smoothing.");
+                    int axis = input.dim() == 1 ? 0 : 1;
+                    int classes = (int)input.size(axis);
+                    if (classes == 0 || (weight != null && (weight.dim() != 1 ||
+                        weight.numel() != classes || weight.requires_grad)))
+                        throw new ArgumentException("Expected a fixed weight per class.");
+                    float smoothing = (float)label_smoothing;
+                    bool dense = Tensor.SameShape(input.shape, target.shape);
+                    Tensor labels;
+                    double denominator = 0.0;
+                    int valid = 0;
+                    if (dense)
+                    {
+                        if (ignore_index >= 0) throw new ArgumentException("ignore_index needs class indices.");
+                        labels = target.mul(1.0f - smoothing).add(smoothing / classes);
+                    }
+                    else
+                    {
+                        if (target.requires_grad || target.dim() + 1 != input.dim())
+                            throw new ArgumentException("Expected fixed class indices with no class dimension.");
+                        int stride = 1;
+                        for (int d = 0; d < input.dim(); d++)
+                        {
+                            if (d == axis) continue;
+                            if (target.size(d < axis ? d : d - 1) != input.size(d))
+                                throw new ArgumentException("Target dimensions do not match logits.");
+                            if (d > axis) stride *= (int)input.size(d);
+                        }
+                        labels = torch.zeros_like(input);
+                        for (int i = 0; i < target.numel(); i++)
+                        {
+                            float label = target.values[i];
+                            if (label == ignore_index) continue;
+                            if (!(label >= 0.0f && label < classes) || label != (int)label)
+                                throw new ArgumentException("Invalid class index.");
+                            int index = (int)label;
+                            valid++;
+                            denominator += weight == null ? 1.0f : weight.values[index];
+                            int start = i / stride * classes * stride + i % stride;
+                            if (smoothing != 0.0f)
+                                for (int c = 0; c < classes; c++) labels.values[start + c * stride] = smoothing / classes;
+                            labels.values[start + index * stride] += 1.0f - smoothing;
+                        }
+                    }
+                    if (weight != null)
+                    {
+                        long[] shape = input.shape;
+                        for (int d = 0; d < shape.Length; d++) if (d != axis) shape[d] = 1;
+                        labels = labels.mul(weight.reshape(shape));
+                    }
+                    Tensor losses = input.log_softmax(axis).mul(labels).sum(axis).neg();
+                    if (dense || reduction != Reduction.Mean) return Finish(losses, reduction);
+                    if (valid == 0) return losses.sum().add(float.NaN);
+                    return losses.sum().div((float)denominator);
+                }
+            }
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    public abstract class Loss
+    {
+        public abstract Tensor forward(Tensor input, Tensor target);
+        public Tensor call(Tensor input, Tensor target) => forward(input, target);
+    }
+
+    public sealed class MSELoss : Loss
+    {
+        private readonly Reduction reduction;
+        public MSELoss(Reduction reduction) { this.reduction = reduction; }
+        public override Tensor forward(Tensor input, Tensor target)
+            => torch.nn.functional.mse_loss(input, target, reduction);
+    }
+
+    public sealed class L1Loss : Loss
+    {
+        private readonly Reduction reduction;
+        public L1Loss(Reduction reduction) { this.reduction = reduction; }
+        public override Tensor forward(Tensor input, Tensor target)
+            => torch.nn.functional.l1_loss(input, target, reduction);
+    }
+
+    public sealed class CrossEntropyLoss : Loss
+    {
+        private readonly Tensor weight;
+        private readonly long ignore;
+        private readonly Reduction reduction;
+        private readonly double smoothing;
+
+        public CrossEntropyLoss(Tensor weight, long ignore_index, Reduction reduction, double label_smoothing)
+        {
+            this.weight = weight;
+            ignore = ignore_index;
+            this.reduction = reduction;
+            smoothing = label_smoothing;
+        }
+        public override Tensor forward(Tensor input, Tensor target)
+            => torch.nn.functional.cross_entropy(input, target, weight, ignore, reduction, smoothing);
+    }
+}

@@ -236,6 +236,15 @@ Console.WriteLine("ok");
         success(gpu("run", root, &backend).arg("--release")),
         "matmul: 1024 x 1024\n"
     );
+    fs::copy(
+        "examples/TorchTrain/Program.csxx",
+        root.join("Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "SGD: 24 steps, y = 2x - 1\n"
+    );
 }
 
 #[test]

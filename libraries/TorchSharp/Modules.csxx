@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp.Modules;
+
+public abstract class Module
+{
+    public bool training { get; private set; } = true;
+    public abstract Tensor forward(Tensor input);
+    public Tensor call(Tensor input) => forward(input);
+    public virtual Tensor[] parameters() => new Tensor[0];
+    public virtual void train(bool train = true) { training = train; }
+    public void eval() { train(false); }
+
+    public void zero_grad(bool set_to_none = true)
+    {
+        foreach (Tensor parameter in parameters()) parameter.zero_grad(set_to_none);
+    }
+}
+
+public sealed class Linear : Module
+{
+    public Tensor weight { get; }
+    public Tensor bias { get; }
+    public long in_features => weight.size(1);
+    public long out_features => weight.size(0);
+
+    public Linear(long inputSize, long outputSize, bool hasBias = true)
+    {
+        if (inputSize < 1 || outputSize < 1)
+            throw new ArgumentException("Linear requires positive feature counts.");
+        float limit = 1.0f / MathF.Sqrt((float)inputSize);
+        weight = Initialize(torch.rand(outputSize, inputSize), limit);
+        bias = hasBias ? Initialize(torch.rand(outputSize), limit) : null;
+    }
+
+    public Linear(Tensor weight, Tensor bias = null)
+    {
+        if (weight.dim() != 2 || (bias != null && (bias.dim() != 1 || bias.size(0) != weight.size(0))))
+            throw new ArgumentException("Expected a weight matrix [out, in] and optional bias [out].");
+        if (!weight.is_leaf || (bias != null && !bias.is_leaf))
+            throw new ArgumentException("Linear parameters must be leaf tensors.");
+        this.weight = weight;
+        this.bias = bias;
+    }
+
+    private static Tensor Initialize(Tensor t, float limit)
+    {
+        for (int i = 0; i < t.values.Length; i++)
+            t.values[i] = (2.0f * t.values[i] - 1.0f) * limit;
+        return t.requires_grad_();
+    }
+
+    public override Tensor[] parameters()
+    {
+        if (bias == null) return new Tensor[] { weight };
+        return new Tensor[] { weight, bias };
+    }
+
+    public override Tensor forward(Tensor input) => torch.nn.functional.linear(input, weight, bias);
+}
+
+public sealed class Sequential : Module
+{
+    private readonly Module[] layers;
+    public int Count => layers.Length;
+
+    public Sequential(params Module[] modules)
+    {
+        layers = new Module[modules.Length];
+        for (int i = 0; i < modules.Length; i++)
+        {
+            if (modules[i] == null) throw new ArgumentException("Missing layer.");
+            layers[i] = modules[i];
+        }
+    }
+
+    public override Tensor forward(Tensor input)
+    {
+        Tensor result = input;
+        for (int i = 0; i < layers.Length; i++) result = layers[i].forward(result);
+        return result;
+    }
+
+    public override void train(bool train = true)
+    {
+        base.train(train);
+        foreach (Module layer in layers) layer.train(train);
+    }
+
+    public override Tensor[] parameters()
+    {
+        var result = new List<Tensor>();
+        foreach (Module layer in layers)
+        {
+            foreach (Tensor p in layer.parameters())
+            {
+                bool found = false;
+                for (int i = 0; i < result.Count; i++) if (p == result[i]) found = true;
+                if (!found) result.Add(p);
+            }
+        }
+        return result.ToArray();
+    }
+}
+
+public sealed class ReLU : Module
+{
+    public override Tensor forward(Tensor input) => input.relu();
+}
+
+public sealed class Tanh : Module
+{
+    public override Tensor forward(Tensor input) => input.tanh();
+}
+
+public sealed class Sigmoid : Module
+{
+    public override Tensor forward(Tensor input) => input.sigmoid();
+}
+
+public sealed class Softmax : Module
+{
+    private readonly long axis;
+    public Softmax(long dim) { axis = dim; }
+    public override Tensor forward(Tensor input) => input.softmax(axis);
+}
+
+public sealed class LogSoftmax : Module
+{
+    private readonly long axis;
+    public LogSoftmax(long dim) { axis = dim; }
+    public override Tensor forward(Tensor input) => input.log_softmax(axis);
+}
+
+public sealed class Flatten : Module
+{
+    private readonly long first;
+    private readonly long last;
+    public Flatten(long start_dim, long end_dim) { first = start_dim; last = end_dim; }
+    public override Tensor forward(Tensor input) => input.flatten(first, last);
+}
+
+public sealed class Dropout : Module
+{
+    private readonly double probability;
+    public Dropout(double p)
+    {
+        if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+        probability = p;
+    }
+
+    public override Tensor forward(Tensor input) => torch.nn.functional.dropout(input, probability, training);
+}

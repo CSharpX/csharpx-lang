@@ -248,6 +248,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
+        run("gpu", "check", "examples/GpuScratch", "--backend", backend)
         run("gpu", "check", "examples/GpuManaged", "--backend", backend)
         run("gpu", "check", "examples/GpuMemory", "--backend", backend)
         run("gpu", "check", "examples/GpuVolume", "--backend", backend)
@@ -256,6 +257,8 @@ def verify(root):
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
             run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
+    run("gpu", "run", "examples/GpuScratch", "--backend", "cpu", "--release",
+        expected="Private arrays and helper aliases passed\n")
     run("gpu", "run", "examples/GpuManaged", "--backend", "cpu", "--release",
         expected="Managed prefetch and 524288 results passed\n")
     run("gpu", "run", "examples/GpuMemory", "--backend", "cpu", "--release",

@@ -780,6 +780,14 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   indexing. Pointers are unsafe. Callers own size, aliasing, valid shifts,
   divisors, conversion ranges and race-free access. Avoid division by zero
   and signed minimum divided by negative one. Device exceptions are unavailable.
+- `int* p = stackalloc int[4];` creates private storage per logical thread.
+  [GpuScratch](../examples/GpuScratch/Kernels.csxx) calls the same helper
+  with a private array and a global pointer. Generic `T*` works after
+  specialization. The count must be constant and the element must be a
+  supported scalar. The [stack limits](byte-views.md) are compiler ceilings.
+  Use small buffers and inspect device reports for spills and hardware limits.
+  Keep a pointer in one address space throughout its lifetime. Do not
+  issue device atomics against thread-private addresses.
 - Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)`, `SharedUInt(n)` and
   `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
   per block. All lanes must reach every `__syncthreads()` in the same order.

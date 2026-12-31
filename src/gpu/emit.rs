@@ -58,7 +58,13 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
         .collect()
 }
 
-fn signature(f: &Function, entry: bool, backend: Backend, vote: bool) -> Result<String> {
+fn signature(
+    f: &Function,
+    entry: bool,
+    backend: Backend,
+    vote: bool,
+    infer_pointers: bool,
+) -> Result<String> {
     let qualifier = match (backend, entry) {
         (Backend::Cpu, _) => "static",
         (Backend::AscendA2, _) => "__aicore__ inline",
@@ -67,6 +73,26 @@ fn signature(f: &Function, entry: bool, backend: Backend, vote: bool) -> Result<
         (Backend::Nvidia, _) => "__device__ inline",
     };
     let mut parameters = params(f, backend)?;
+    let mut prefix = String::new();
+    let mut result = ty(&f.ret, backend)?;
+    if infer_pointers && !entry {
+        // AIV distinguishes __gm__ pointers from local pointers. Deduce
+        // each argument independently for device helpers, even if the same
+        // helper is instantiated with both kinds in a single kernel.
+        let mut generics = Vec::new();
+        for (i, param) in parameters.iter_mut().enumerate() {
+            if matches!(f.locals[i], Type::Pointer(_)) {
+                generics.push(format!("class P{i}"));
+                *param = format!("P{i} v{i}");
+            }
+        }
+        if !generics.is_empty() {
+            prefix = format!("template<{}>\n", generics.join(", "));
+        }
+        if matches!(f.ret, Type::Pointer(_)) {
+            result = "auto".into();
+        }
+    }
     if !entry && vote && backend == Backend::Ascend {
         parameters.push("__ubuf__ int32_t* csxx_votes".into());
     }
@@ -74,8 +100,7 @@ fn signature(f: &Function, entry: bool, backend: Backend, vote: bool) -> Result<
         parameters.push("const GpuLane& lane".into());
     }
     Ok(format!(
-        "{qualifier} {} gpu_{}({})",
-        ty(&f.ret, backend)?,
+        "{prefix}{qualifier} {result} gpu_{}({})",
         name(f)?,
         parameters.join(", ")
     ))
@@ -214,16 +239,24 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     let header_end = out.len();
     let mut uses_reduced = false;
+    let infer_pointers = backend == Backend::AscendA2 && module.private_order.is_some();
     for (id, f) in funcs.clone() {
-        if !module.entries.contains(name(f)?) {
+        if !infer_pointers && !module.entries.contains(name(f)?) {
             writeln!(
                 out,
                 "{};",
-                signature(f, false, backend, module.sync[id].vote)?
+                signature(f, false, backend, module.sync[id].vote, false)?
             )?;
         }
     }
-    for (id, f) in funcs {
+    // A helper with a deduced return must precede every call.
+    let order = if infer_pointers {
+        module.private_order.as_ref().unwrap().clone()
+    } else {
+        funcs.map(|(id, _)| id).collect()
+    };
+    for id in order {
+        let f = &module.program.functions[id];
         if let Some(plan) = module.tiles.get(&id) {
             uses_reduced |= plan.uses_reduced(backend);
             super::tile::emit(&mut out, plan, f, backend)?;
@@ -233,7 +266,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         writeln!(
             out,
             "\n{} {{",
-            signature(f, entry, backend, module.sync[id].vote)?
+            signature(f, entry, backend, module.sync[id].vote, infer_pointers)?
         )?;
         uses_reduced |= body::emit(&mut out, module, id, backend, entry)?;
         out.push_str("}\n");

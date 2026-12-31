@@ -14,6 +14,44 @@ fn success(cmd: &mut Command) -> String {
     String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn private_arrays_preserve_aiv_address_spaces_through_helpers_and_temporaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuScratch").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let cpp = success(&mut gpu("emit", root, backend));
+        assert!(cpp.contains("private_0[4] = {};"));
+        assert!(!cpp.contains("__shared__") && !cpp.contains("__ubuf__"));
+        if backend != "ascend-a2" {
+            continue;
+        }
+        let start = cpp.find("struct GpuDim").unwrap();
+        let end = cpp.find("extern \"C\" int gpu_launch_").unwrap();
+        fs::write(root.join("aiv_body.hpp"), &cpp[start..end]).unwrap();
+        let model = root.join("reference");
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+        success(
+            Command::new(clang)
+                .args(["-std=c++17", "-Werror", "-O2", "-I"])
+                .arg(root)
+                .arg("tests/gpu/aiv_scratch.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(model));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Private arrays and helper aliases passed\n"
+    );
+}
+
 #[test]
 fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
     let sum = Path::new("examples/GpuReduction/Kernels.csxx");

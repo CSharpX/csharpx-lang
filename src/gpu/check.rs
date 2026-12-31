@@ -13,6 +13,8 @@ pub(super) struct Module {
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
     pub barriers: HashSet<usize>,
     pub sync: Vec<Sync>,
+    /// Leaf-first order when private storage can reach a pointer helper.
+    pub private_order: Option<Vec<usize>>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
 }
 
@@ -297,17 +299,22 @@ pub(super) struct Sync {
     pub warp: bool,
 }
 
+struct CallSummary {
+    barriers: HashSet<usize>,
+    sync: Vec<Sync>,
+    private_order: Option<Vec<usize>>,
+}
+
 // Visit leaves first. A helper may reach a barrier through any number of
 // intervening calls. Counting edges also detects cycles without recursive DFS.
-fn check_calls(
-    program: &mut hir::Program,
-    entries: &HashSet<String>,
-) -> Result<(HashSet<usize>, Vec<Sync>)> {
+fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<CallSummary> {
     let count = program.functions.len();
     let mut callers = vec![vec![]; count];
     let mut pending = vec![0usize; count];
     let mut sync = vec![Sync::default(); count];
     let mut ready = vec![];
+    let mut private = false;
+    let mut order = vec![];
     let mut kernels = HashSet::new();
     for (id, function) in program.functions.iter_mut().enumerate() {
         if let Some((name, _)) = &function.source
@@ -321,6 +328,10 @@ fn check_calls(
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
         hir::walk::walk(&mut function.body, &mut |expr, _| {
+            private |= matches!(
+                expr.kind,
+                hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _)
+            );
             if let hir::ExprKind::Call(callee, _) = expr.kind {
                 callers[callee].push(id);
                 pending[id] += 1;
@@ -337,6 +348,9 @@ fn check_calls(
         }
     }
     while let Some(id) = ready.pop() {
+        if private && program.functions[id].external.is_none() {
+            order.push(id);
+        }
         for &caller in &callers[id] {
             sync[caller].block |= sync[id].block;
             sync[caller].vote |= sync[id].vote;
@@ -352,7 +366,11 @@ fn check_calls(
         bail!("{loc}: '{name}' reaches a recursive device call");
     }
     kernels.retain(|&id| sync[id].block || sync[id].warp);
-    Ok((kernels, sync))
+    Ok(CallSummary {
+        barriers: kernels,
+        sync,
+        private_order: private.then_some(order),
+    })
 }
 
 pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String]) -> Result<Module> {
@@ -391,14 +409,15 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     );
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
-    let (barriers, sync) = check_calls(&mut program, &entries)?;
+    let summary = check_calls(&mut program, &entries)?;
     let tiles = super::tile::collect(&mut program, &entries)?;
     Ok(Module {
         program,
         generic,
         entries,
-        barriers,
-        sync,
+        barriers: summary.barriers,
+        sync: summary.sync,
+        private_order: summary.private_order,
         tiles,
     })
 }

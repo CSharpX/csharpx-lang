@@ -1464,3 +1464,24 @@ cargo test --test frontend_cache -- specialization_probes
   独立断言位置结构、流指针、属性顺序。测试入口为 `cargo test --test gpu -- managed_ memory_ ascend_ffi`。
   CPU 逻辑页大小是测试模型参数。CANN 的[预取接口](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2192.html)
   要求长度为 2 MiB 的整数倍，库保留原始范围，绝不扩到相邻分配。
+
+### GPU 私有数组与地址空间
+
+`gpu_stack` 探针让每个逻辑线程声明 `int* p = stackalloc int[2];`。
+`src/gpu/emit/body.rs::expr` 为 `StackBytes(N)` 分配独立的标量数组，0 长度降为带类型的
+空指针。该内存只属于一个线程，绝不能计入 block 共享池或在 AIV 的外层循环共享。
+
+- `src/gpu/check.rs::check_calls` 检查递归的同时保留从叶子到调用者的次序，
+  只有模块存在私有分配时才记录。`src/gpu/emit.rs::signature` 在 A2、A3 为设备辅助
+  函数的每个指针参数单独生成一个模板参数，返回指针由函数体推导，故定义必须先于调用。
+  入口依旧是 `volatile __gm__ T*`。CPU、NVIDIA 和原生 SIMT 不需要这次模板展开。
+- `pointer_type` 在别名、`p + i`、辅助函数返回和复合赋值的临时地址上保留来源。
+  例如 `p[i++] += Read(q,2)` 要先捕获地址，再读旧值和右值。
+  `decltype` 只使用类型和占位实参，不能再次拼入自增和其他有副作用的表达式。
+- `cargo test --test gpu private_arrays_` 编译 `tests/gpu/aiv_scratch.cpp`，
+  利用 Clang `address_space(1)` 把私有指针误传给全局参数变成编译错误。
+  模型执行生成的串行循环并核对 1027 个结果及保护值。另用 `tools/verify_gpu_ptx.py`
+  核对 NVIDIA 设备编译。该模型不会测得昇腾的栈溢出、指令数和真实访存开销。
+- 下一步在 HIR 显式保存 `Global / Shared / Private`。为参数记录调用点的地址空间约束，
+  合流时要求同类。诊断应指向来源和合流表达式，同时在对原子和异步复制做内联前校验合法空间。
+  当前没有完整的跨过程混合地址空间诊断，也没有跨设备共用的局部内存占用报告。

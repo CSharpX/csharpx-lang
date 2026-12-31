@@ -16,6 +16,7 @@ struct Body<'a> {
     temps: usize,
     effects: usize,
     uses_reduced: bool,
+    infer_pointers: bool,
 }
 
 pub(super) fn emit(
@@ -38,12 +39,18 @@ pub(super) fn emit(
         temps: 0,
         effects: 0,
         uses_reduced: false,
+        infer_pointers: backend == Backend::AscendA2 && module.private_order.is_some(),
     };
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
     }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
+        // Pointer locals have exactly one initializer and cannot be
+        // rebound. Defer AIV declarations until its origin is known.
+        if body.infer_pointers && matches!(t, Type::Pointer(_)) {
+            continue;
+        }
         writeln!(
             out,
             "    {} v{i};",
@@ -146,10 +153,57 @@ impl Body<'_> {
         }
     }
 
-    fn temp(&mut self, t: &Type) -> Result<String> {
+    // Rebuild only type information. Decltype over a lowered expression
+    // containing i++ would duplicate effects in the text and trigger Clang
+    // diagnostics. Never use the value of a side-effecting index here.
+    fn pointer_type(&self, e: &Expr) -> Result<String> {
+        let Type::Pointer(inner) = &e.ty else {
+            return ty(&e.ty, self.backend);
+        };
+        if !self.infer_pointers {
+            return ty(&e.ty, self.backend);
+        }
+        Ok(match &e.kind {
+            E::Load(i) => format!("decltype(v{i})"),
+            E::Builtin(B::StackBytes(_), _) => format!("{}*", ty(inner, self.backend)?),
+            E::Sequence(_, value) => self.pointer_type(value)?,
+            E::Binary(op, a, b) if matches!(op.as_str(), "ptr+" | "ptr-") => {
+                self.pointer_type(if matches!(a.ty, Type::Pointer(_)) {
+                    a
+                } else {
+                    b
+                })?
+            }
+            E::Choice(_, a, Some(b)) => format!(
+                "decltype(true ? static_cast<{}>(nullptr) : static_cast<{}>(nullptr))",
+                self.pointer_type(a)?,
+                self.pointer_type(b)?
+            ),
+            E::Call(id, args) if self.module.program.functions[*id].external.is_none() => {
+                let mut inputs = vec![];
+                for arg in args {
+                    inputs.push(if matches!(arg.ty, Type::Pointer(_)) {
+                        format!("static_cast<{}>(nullptr)", self.pointer_type(arg)?)
+                    } else {
+                        format!("{}{{}}", ty(&arg.ty, self.backend)?)
+                    });
+                }
+                inputs.push("lane".into());
+                format!(
+                    "decltype(gpu_{}({}))",
+                    name(&self.module.program.functions[*id])?,
+                    inputs.join(", ")
+                )
+            }
+            _ => bail!("cannot infer AIV address space for '{}'", e.ty),
+        })
+    }
+
+    fn temp(&mut self, expr: &Expr) -> Result<String> {
         let tmp = format!("t{}", self.temps);
         self.temps += 1;
-        writeln!(self.declarations, "    {} {tmp};", ty(t, self.backend)?)?;
+        let t = self.pointer_type(expr)?;
+        writeln!(self.declarations, "    {t} {tmp};")?;
         Ok(tmp)
     }
 
@@ -171,6 +225,19 @@ impl Body<'_> {
                 format!("{:?}f", *x as f32)
             }
             E::Load(i) => format!("v{i}"),
+            E::Builtin(B::StackBytes(count), args) if args.is_empty() => {
+                let Type::Pointer(inner) = &e.ty else {
+                    bail!("device stackalloc requires an explicit unmanaged pointer");
+                };
+                let element = ty(inner, self.backend)?;
+                if *count == 0 {
+                    return Ok(format!("static_cast<{element}*>(nullptr)"));
+                }
+                let array = format!("private_{}", self.temps);
+                self.temps += 1;
+                writeln!(self.declarations, "    {element} {array}[{count}] = {{}};")?;
+                array
+            }
             E::Static(i) if *i < 12 => {
                 let prefix = if self.backend == Backend::AscendA2 {
                     "lane."
@@ -221,7 +288,7 @@ impl Body<'_> {
                 // CSharpX evaluates the left operand first. In C++ only the
                 // short-circuit operators already guarantee this ordering.
                 if self.effects != before && !matches!(op.as_str(), "&&" | "||") {
-                    let tmp = self.temp(&a.ty)?;
+                    let tmp = self.temp(a)?;
                     format!(
                         "({tmp} = {left}, {})",
                         binary(op, &tmp, &right, &e.ty, self.backend)?
@@ -261,8 +328,17 @@ impl Body<'_> {
         let rhs = self.expr(value)?;
         let mut sequence = vec![];
         // Capture the address once, before evaluating a potentially mutating RHS.
-        if matches!(target.kind, E::Deref(_)) && (op.is_some() || self.effects != before) {
-            let tmp = self.temp(&Type::Pointer(Box::new(target.ty.clone())))?;
+        if self.infer_pointers
+            && let E::Load(i) = target.kind
+            && matches!(target.ty, Type::Pointer(_))
+        {
+            let pointer = self.pointer_type(value)?;
+            writeln!(self.declarations, "    {pointer} v{i};")?;
+        }
+        if let E::Deref(pointer) = &target.kind
+            && (op.is_some() || self.effects != before)
+        {
+            let tmp = self.temp(pointer)?;
             sequence.push(format!("{tmp} = &{lhs}"));
             lhs = format!("(*{tmp})");
         }
@@ -270,7 +346,7 @@ impl Body<'_> {
         let rhs = if let Some(op) = op {
             let mut previous = lhs.clone();
             if postfix || self.effects != before {
-                let tmp = self.temp(&target.ty)?;
+                let tmp = self.temp(target)?;
                 sequence.push(format!("{tmp} = {lhs}"));
                 previous = tmp.clone();
                 if postfix {
@@ -312,7 +388,7 @@ impl Body<'_> {
         let mut sequence = vec![];
         if values.len() > 1 && self.effects != before {
             for (v, arg) in values.iter_mut().zip(args) {
-                let tmp = self.temp(&arg.ty)?;
+                let tmp = self.temp(arg)?;
                 sequence.push(format!("{tmp} = {v}"));
                 *v = tmp;
             }

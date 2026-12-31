@@ -1,0 +1,31 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 1027;
+const ulong bytes = 4108UL;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out data, bytes));
+    int[] values = new int[count];
+    for (int i = 0; i < count; i++) values[i] = i * 3 - 5;
+    Marshal.Copy(values, 0, host, count);
+    Check(cudaMemcpy(data, host, bytes, cudaMemcpyHostToDevice));
+    Check(Kernels.Filter(5, 256, data, count));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, data, bytes, cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, values, 0, count);
+    for (int i = 0; i < count; i++)
+        if (values[i] != i * 4 + 8) throw new Exception("Private memory or index evaluation");
+}
+finally
+{
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}
+Console.WriteLine("Private arrays and helper aliases passed");

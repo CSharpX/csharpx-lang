@@ -98,6 +98,11 @@ CASES = {
         "static class API { public static Device CPU => new Device(); } "
         "class Device { public int Read() => 1; }"
     ),
+    "gpu_stack": (
+        "public static void Scratch(int* p) { int* local = stackalloc int[2]; "
+        "local[0] = threadIdx.x; p[threadIdx.x] = Read(local); } "
+        "static int Read(int* p) => p[0];"
+    ),
     "gpu_address": "public static void Increment(int* p,int i) { atomicAdd(&p[i],1); }",
     "gpu_bool": "public static void Select(int* p,bool b) { p[0] = b ? 1 : 0; }",
     "gpu_double": "public static void Scale(double* x, double a) { x[0] *= a; }",

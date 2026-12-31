@@ -221,13 +221,27 @@ impl std::ops::Deref for SourceBounds {
 #[derive(Default)]
 pub(super) struct Catalog {
     classes: HashMap<String, Shape>,
+    linq_sites: HashMap<std::path::PathBuf, HashSet<(usize, usize)>>,
 }
 
 impl Catalog {
+    pub(super) fn imports_linq(&self, loc: &Loc) -> bool {
+        self.linq_sites
+            .get(&loc.file)
+            .is_some_and(|sites| sites.contains(&(loc.line, loc.column)))
+    }
+
     pub fn new(files: &[File]) -> Self {
         let mut catalog = Self::default();
         let required = crate::ast::Class::required_types(files);
         for f in files {
+            if !f.linq_sites.is_empty() {
+                catalog
+                    .linq_sites
+                    .entry(f.loc.file.clone())
+                    .or_default()
+                    .extend(f.linq_sites.iter().copied());
+            }
             for s in &f.structs {
                 let mut methods: HashMap<_, Vec<_>> = HashMap::new();
                 for member in s.record_members() {

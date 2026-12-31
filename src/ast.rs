@@ -130,6 +130,10 @@ pub struct File {
     pub aliases: Vec<UsingAlias>,
     pub using_system: bool,
     pub using_io: bool,
+    // Filled at namespace resolution before partial classes (including
+    // instance and static initializers) move between source units.
+    #[serde(skip)]
+    pub linq_sites: Vec<(usize, usize)>,
     pub top_level: Vec<Stmt>,
     pub classes: Vec<Class>,
     pub structs: Vec<Struct>,

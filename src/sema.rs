@@ -50,15 +50,14 @@ use overloads::Receiver;
 // private members of its children, nor can a sibling or a string-prefix match.
 fn inside_declaration(current: &str, owner: &str) -> bool {
     let current = current.split('<').next().unwrap();
-    let current = current
-        .split_once("#lambda")
-        .map_or(current, |(context, _)| context);
     let owner = owner.split('<').next().unwrap();
-    current == owner
-        || (!owner.is_empty()
-            && current
-                .strip_prefix(owner)
-                .is_some_and(|tail| tail.starts_with('.')))
+    // A generated iterator or closure is a declaration in its own right.
+    // It can access both its private helpers and its lexical ancestors.
+    current.strip_prefix(owner).is_some_and(|tail| {
+        tail.is_empty()
+            || tail.starts_with("#lambda")
+            || (!owner.is_empty() && tail.starts_with('.'))
+    })
 }
 
 impl Type {

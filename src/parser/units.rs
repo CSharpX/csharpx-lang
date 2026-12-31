@@ -59,6 +59,7 @@ impl Reader<'_> {
             aliases,
             using_system: false,
             using_io: false,
+            linq_sites: vec![],
             top_level: vec![],
             classes: vec![],
             structs: vec![],

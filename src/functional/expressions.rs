@@ -1063,7 +1063,7 @@ impl Context<'_> {
         if !matches!(e.qualifier, Some(Qualifier::Extension(_))) {
             return false;
         }
-        if !self.linq {
+        if !self.catalog.imports_linq(&e.loc) {
             return true;
         }
         self.probe_budget > 0
@@ -1272,7 +1272,7 @@ impl Context<'_> {
             && !self.source_query(e, &owner, &method, &args, &explicit)
         {
             ensure!(
-                self.linq,
+                self.catalog.imports_linq(&at),
                 "{at}: error CSXX2026: import System.Linq to use {method}"
             );
             let (value, ty) =

@@ -279,7 +279,6 @@ impl Context<'_> {
             serial: self.serial,
             owner: self.owner,
             type_params: self.type_params,
-            linq: self.linq,
             in_lambda: true,
             in_iterator: false,
             iterator_item: None,

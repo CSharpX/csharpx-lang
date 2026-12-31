@@ -221,7 +221,6 @@ struct Context<'a> {
     serial: &'a mut usize,
     owner: &'a str,
     type_params: &'a [String],
-    linq: bool,
     in_lambda: bool,
     in_iterator: bool,
     iterator_item: Option<Type>,
@@ -246,7 +245,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
         {
             continue;
         }
-        let linq = file.imports.iter().any(|i| i.path == "System.Linq");
         let mut generated = vec![];
         if !file.top_level.is_empty() {
             let top_owner = if file.classes.iter().any(|c| c.name == TOP_LEVEL_CLASS) {
@@ -264,7 +262,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 serial: &mut serial,
                 owner: top_owner,
                 type_params: &[],
-                linq,
                 in_lambda: false,
                 in_iterator: false,
                 iterator_item: None,
@@ -319,7 +316,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     serial: &mut serial,
                     owner: &class.name,
                     type_params: &params,
-                    linq,
                     in_lambda: false,
                     in_iterator: is_iter,
                     iterator_item: iter_elem,

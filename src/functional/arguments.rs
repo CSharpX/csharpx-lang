@@ -141,7 +141,6 @@ impl Context<'_> {
             serial: &mut serial,
             owner: self.owner,
             type_params: self.type_params,
-            linq: self.linq,
             in_lambda: self.in_lambda,
             in_iterator: self.in_iterator,
             iterator_item: self.iterator_item.clone(),

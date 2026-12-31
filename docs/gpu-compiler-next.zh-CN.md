@@ -362,7 +362,28 @@ Match {
    很大，可把 `IsInstance` 的多次短路比较合并为一次标签读取和小型位表。位表按
    最终模块中的类型标签编号生成，不能把某次增量编译的整数编号存进跨模块缓存。
 
-### P1.4 待补的三项
+### P1.4 合并多个源文件时保留调用环境
+
+从 TorchSharp 的 `DisposeScope` 迁移中找到了三个小型复现。建议先把这些测试移入主编译器。
+
+1. `tests/compatibility/match/partial_linq.csxx` 中同名命名空间的第二段有
+   `using System.Linq;`，第一段没有。先合并 partial 会让 `ToArray` 和 `Sum` 丢失导入。
+   实验分支在 `src/namespaces.rs::Resolver::expr` 按调用点记录行列，
+   `src/functional/types.rs::Catalog` 再按源文件路径分组。合并后的方法、实例初始化器、
+   静态初始化器和 lambda 都用调用点查表。不能取所有 partial 导入的并集。
+   `tests/linq_semantics.rs` 在同一缓存中切换合法和非法声明，后者须报 CSXX2026。
+2. `tests/compatibility/match/builtin_arity.csxx` 在同一文件里写 `Buffer.ByteLength`、
+   `new Buffer<int>()`、`List` 和 `List<int>`。`Resolver::lookup_arity` 在判断二义性
+   前先用 `SourceSymbols.arities` 和 `aliases::builtin_arities` 排除错误元数。
+   `Setter::Internal` 保留自动属性的访问等级。当前多个源码项目合并为单一编译单元。
+   将来若支持独立程序集，应在 `accessible` 对照声明程序集和调用程序集，
+   同时检查反序列化构造器、required 成员和 ref 暴露。
+3. 编译器合成 `SequenceSource#lambda4#iter` 仍然拥有自己的私有成员。
+   `src/sema.rs::inside_declaration` 用完整所有者判断相等，区分 `.`、
+   `#lambda` 边界与普通字符串前缀。先剥离合成后缀会让异步迭代器无法调用自己的
+   `#ProduceAsync`。回归入口为 `cargo test --test phase3_async_generators yield_iterators`。
+
+### P1.5 待补的三项
 
 | 项 | 第一处改动 | 下一步与回归 |
 |---|---|---|

@@ -627,6 +627,10 @@ fn file_resolver<'a>(
         imports,
         aliases: &[],
         alias_rhs: false,
+        linq_sites: Vec::new(),
+        linq: imports
+            .iter()
+            .any(|i| !i.is_static && i.path == "System.Linq"),
         static_members,
         parameters: &[],
         method_params: &[],
@@ -877,6 +881,7 @@ fn resolve_file(
         resolver.struct_params.clear();
         resolver.values.pop();
     }
+    file.linq_sites = resolver.linq_sites;
     Ok(())
 }
 
@@ -929,6 +934,8 @@ struct Resolver<'a> {
     imports: &'a [Import],
     aliases: &'a [ast::UsingAlias],
     alias_rhs: bool,
+    linq_sites: Vec<(usize, usize)>,
+    linq: bool,
     static_members: &'a SourceSymbols,
     parameters: &'a [String],
     method_params: &'a [String],
@@ -1649,6 +1656,17 @@ impl Resolver<'_> {
 
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         self.resolve_expr(e)?;
+        if self.linq {
+            let method = match &e.kind {
+                E::Invoke(_, method, _) | E::GenericInvoke(_, method, ..) => Some(method.as_str()),
+                E::Call(name, _) | E::GenericCall(name, ..) => name.rsplit('.').next(),
+                _ => None,
+            };
+            if method.is_some_and(crate::functional::is_linq_method) {
+                self.linq_sites.push((e.loc.line, e.loc.column));
+                self.required.insert(stdlib::LINQ.into());
+            }
+        }
         if self.static_members.extensions.is_empty()
             || !matches!(e.qualifier, None | Some(Qualifier::Value))
         {
@@ -1981,12 +1999,7 @@ impl Resolver<'_> {
                 }
             }
             E::NameOf(target, _) => self.resolve_nameof(target)?,
-            E::GenericInvoke(base, method, parameters, args) => {
-                if self.imports.iter().any(|i| i.path == "System.Linq")
-                    && crate::functional::is_linq_method(method)
-                {
-                    self.required.insert(stdlib::LINQ.into());
-                }
+            E::GenericInvoke(base, _, parameters, args) => {
                 self.expr(base)?;
                 for ty in parameters {
                     self.ty(loc, ty)?;
@@ -1996,11 +2009,6 @@ impl Resolver<'_> {
                 }
             }
             E::Invoke(receiver, method, args) => {
-                if self.imports.iter().any(|i| i.path == "System.Linq")
-                    && crate::functional::is_linq_method(method)
-                {
-                    self.required.insert(stdlib::LINQ.into());
-                }
                 if let Some(q) = self.span_extension(method) {
                     e.qualifier = Some(q);
                 }

@@ -24,6 +24,11 @@ CASES = {
         "static unsafe class X { public static T Read<T>(T* p) where T : unmanaged => p[0]; }"
     ),
     "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
+    "nested_enum": (
+        "using static torch; using static torch.ScalarType; "
+        "ScalarType dtype = Float16; unsafe { System.Console.WriteLine(sizeof(torch.ScalarType)); } "
+        "static class torch { public enum ScalarType : sbyte { Float16 = 5, Float32, BFloat16 = 15 } }"
+    ),
     "nested_instance": (
         "using static torch; torch.Tensor x = new Tensor(); System.Console.WriteLine(x.length); "
         "static partial class torch { public sealed partial class Tensor { public int length = 1; } }"

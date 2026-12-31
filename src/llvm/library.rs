@@ -691,7 +691,7 @@ declare i64 @llvm.ctpop.i64(i64) nounwind willreturn
 
 // Retain the original C ABI for byte, int and long. A negative code
 // selects the unsigned range at that width for parsing and formatting.
-fn integer_code(kind: &Type) -> i32 {
+pub(super) fn integer_code(kind: &Type) -> i32 {
     match kind {
         Type::Byte => 8,
         Type::SByte => 108,

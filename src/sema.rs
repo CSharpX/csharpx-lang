@@ -2759,7 +2759,7 @@ impl<'a> Checker<'a> {
             });
         }
         if let Type::Enum(def) = ty {
-            return Ok(constant(Int, if def.wide { 8 } else { 4 }));
+            return Ok(constant(Int, i64::from(def.repr.bytes())));
         }
         let sample = Expr {
             ty: ty.clone(),

@@ -807,13 +807,7 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Int | Type::UInt => "i32",
         Type::Long | Type::ULong => "i64",
         Type::Decimal => "i128",
-        Type::Enum(def) => {
-            if def.wide {
-                "i64"
-            } else {
-                "i32"
-            }
-        }
+        Type::Enum(def) => return ty(&def.underlying()),
         Type::Float => "float",
         Type::Double => "double",
         Type::Annotated(_) | Type::Generic(..) => {

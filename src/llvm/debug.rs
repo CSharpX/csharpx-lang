@@ -65,13 +65,7 @@ impl DebugInfo {
             Type::Double => "double",
             Type::Decimal => "decimal",
             Type::String => "string*",
-            Type::Enum(e) => {
-                if e.wide {
-                    "long"
-                } else {
-                    "int"
-                }
-            }
+            Type::Enum(def) => return self.di_type(&def.underlying()),
             Type::Struct(name) => {
                 let tag = format!("struct:{name}");
                 if let Some(&id) = self.types.get(&tag) {

@@ -58,7 +58,7 @@ pub fn print(project: &Project) -> Result<()> {
             };
             for decl in unit.enums {
                 let mut item = symbol(&decl.name, "enum", "", &decl.loc);
-                item["type"] = json!(if decl.wide { "long" } else { "int" });
+                item["type"] = json!(decl.repr.ty().to_string());
                 entries.push(item);
                 for (loc, name, _) in decl.members {
                     let mut field = symbol(&name, "field", &decl.name, &loc);

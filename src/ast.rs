@@ -122,11 +122,50 @@ pub struct File {
     pub enums: Vec<EnumDecl>,
 }
 
+/// An enum has the exact storage, ABI and ordering of its integral base.
+/// Keep this closed set separate from Type to avoid invalid or recursive bases.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EnumRepr {
+    SByte,
+    Byte,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    Long,
+    ULong,
+}
+
+impl EnumRepr {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::SByte => Type::SByte,
+            Self::Byte => Type::Byte,
+            Self::Short => Type::Short,
+            Self::UShort => Type::UShort,
+            Self::Int => Type::Int,
+            Self::UInt => Type::UInt,
+            Self::Long => Type::Long,
+            Self::ULong => Type::ULong,
+        }
+    }
+
+    pub fn bytes(self) -> u32 {
+        self.ty().integer_width() / 8
+    }
+}
+
+impl EnumType {
+    pub(crate) fn underlying(&self) -> Type {
+        self.repr.ty()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EnumDecl {
     pub loc: Loc,
     pub name: String,
-    pub wide: bool,
+    pub repr: EnumRepr,
     pub flags: bool,
     pub members: Vec<(Loc, String, Option<Expr>)>,
 }
@@ -134,7 +173,7 @@ pub struct EnumDecl {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnumType {
     pub name: String,
-    pub wide: bool,
+    pub repr: EnumRepr,
     pub flags: bool,
     pub members: Vec<(String, i64)>,
 }
@@ -930,18 +969,15 @@ impl Type {
             Type::Short | Type::UShort | Type::Char => 16,
             Type::Int | Type::UInt => 32,
             Type::Long | Type::ULong => 64,
-            Type::Enum(def) => {
-                if def.wide {
-                    64
-                } else {
-                    32
-                }
-            }
+            Type::Enum(def) => def.underlying().integer_width(),
             _ => unreachable!("expected an integer, found {self}"),
         }
     }
 
     pub fn unsigned(&self) -> bool {
+        if let Type::Enum(def) = self {
+            return def.underlying().unsigned();
+        }
         matches!(
             self,
             Type::Byte | Type::UShort | Type::Char | Type::UInt | Type::ULong

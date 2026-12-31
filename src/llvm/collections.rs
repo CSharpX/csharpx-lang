@@ -291,13 +291,7 @@ impl Emitter {
                 let d = self.numeric_cast(&Type::Decimal, &Type::Double, v.to_owned(), false);
                 self.hash_code(&Type::Double, &d, nested)
             }
-            Type::Enum(def) => {
-                if def.wide {
-                    self.fold_word(v)
-                } else {
-                    v.to_owned()
-                }
-            }
+            Type::Enum(def) => self.hash_code(&def.underlying(), v, nested),
             Type::Half | Type::BFloat16 => {
                 let value = self.numeric_cast(t, &Type::Float, v.to_string(), false);
                 self.hash_code(&Type::Float, &value, nested)

@@ -182,7 +182,7 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
-                    let outer = self.class(node, interop, "", &mut file.classes)?;
+                    let outer = self.class(node, interop, "", &mut file)?;
                     file.classes.push(outer);
                     declarations = true;
                 }

@@ -872,7 +872,7 @@ impl Reader<'_> {
         node: Node,
         using_interop: bool,
         owner: &str,
-        nested: &mut Vec<Class>,
+        file: &mut File,
     ) -> Result<Class> {
         let TypeHeader {
             name,
@@ -928,13 +928,28 @@ impl Reader<'_> {
                 }
                 _ if interface => return Err(self.unsupported(member)),
                 "class_declaration" if type_params.is_empty() && com_import.is_none() => {
-                    let child = self.class(member, using_interop, &declared_name, nested)?;
+                    let child = self.class(member, using_interop, &declared_name, file)?;
                     ensure!(
                         self.text(self.field(member, "name")?) != name,
                         "{}: error CSXX2002: a nested class cannot have its enclosing type's name",
                         child.loc
                     );
-                    nested.push(child);
+                    file.classes.push(child);
+                }
+                "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
+                    ensure!(
+                        named(member).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
+                        "{}: error CSXX1002: nested enums must be public",
+                        self.loc(member)
+                    );
+                    let mut decl = self.enum_decl(member)?;
+                    ensure!(
+                        decl.name != name,
+                        "{}: error CSXX2002: a nested enum cannot have its enclosing type's name",
+                        decl.loc
+                    );
+                    decl.name = format!("{declared_name}.{}", decl.name);
+                    file.enums.push(decl);
                 }
                 "constructor_declaration" if com_import.is_some() => {
                     let c_parts = parts(member);

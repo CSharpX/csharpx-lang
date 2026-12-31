@@ -34,16 +34,18 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
-    // Before namespace qualification, only nested classes have dotted names.
+    // Before namespace qualification, only nested types have dotted names.
     let nested_owners: HashSet<String> = units
         .iter()
         .flat_map(|file| {
-            file.classes.iter().filter_map(|class| {
-                class
-                    .name
-                    .rsplit_once('.')
-                    .map(|(owner, _)| qualify(&file.namespace, owner))
-            })
+            file.classes
+                .iter()
+                .map(|c| &c.name)
+                .chain(file.enums.iter().map(|e| &e.name))
+                .filter_map(|name| {
+                    name.rsplit_once('.')
+                        .map(|(owner, _)| qualify(&file.namespace, owner))
+                })
         })
         .collect();
     let mut required = HashSet::new();
@@ -114,12 +116,37 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
         }
     }
+    let mut enums = HashMap::new();
+    for file in units.iter_mut() {
+        for decl in &mut file.enums {
+            decl.name = qualify(&file.namespace, &decl.name);
+            ensure!(
+                !matches!(decl.name.as_str(), "System" | "Console" | "var")
+                    && !namespaces.contains(&decl.name)
+                    && types.insert(decl.name.clone()),
+                "{}: error CSXX2002: conflicting type '{}'",
+                decl.loc,
+                decl.name
+            );
+            enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
+        }
+    }
     // Imported members are collected from source declarations before resolving
     // any calls, including partial declarations and referenced projects.
     let has_static_imports = units
         .iter()
         .any(|file| file.imports.iter().any(|i| i.is_static));
     let mut static_members = StaticMembers::default();
+    if has_static_imports {
+        for (name, ty) in &enums {
+            if let Type::Enum(def) = ty {
+                static_members.values.insert(
+                    name.clone(),
+                    def.members.iter().map(|(key, _)| key.clone()).collect(),
+                );
+            }
+        }
+    }
     let mut partial_members: HashMap<String, Vec<String>> = HashMap::new();
     for file in units.iter() {
         for s in &file.structs {
@@ -184,21 +211,6 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                     }
                 }
             }
-        }
-    }
-    let mut enums = HashMap::new();
-    for file in units.iter_mut() {
-        for decl in &mut file.enums {
-            decl.name = qualify(&file.namespace, &decl.name);
-            ensure!(
-                !matches!(decl.name.as_str(), "System" | "Console" | "var")
-                    && !namespaces.contains(&decl.name)
-                    && types.insert(decl.name.clone()),
-                "{}: error CSXX2002: conflicting type '{}'",
-                decl.loc,
-                decl.name
-            );
-            enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
         }
     }
     for file in units.iter_mut() {
@@ -859,6 +871,9 @@ impl Resolver<'_> {
         let Some(declaring) = self.static_value_owner(loc, name)? else {
             return Ok(None);
         };
+        if self.enums.contains_key(&declaring) {
+            return self.enum_constant(loc, &declaring, name);
+        }
         // Keep the normal qualified field access. The same assignment,
         // accessibility and constant-folding rules apply to both spellings.
         let owner = Expr {
@@ -903,7 +918,7 @@ impl Resolver<'_> {
                 .filter(|i| i.scope == scope && (!i.is_static || self.has_nested))
             {
                 // A namespace import exposes its types, not its child namespaces.
-                // A static import can expose a directly nested public class.
+                // A static import can expose a directly nested public type.
                 if let Some((first, _)) = name.split_once('.')
                     && !self.types.contains(&qualify(&import.path, first))
                 {
@@ -1311,7 +1326,11 @@ impl Resolver<'_> {
         if let Some(ty) = Type::integer_alias(&name) {
             return Ok(E::integer_bound(ty, member));
         }
-        let Some(ty @ Type::Enum(def)) = self.enum_type(&name)? else {
+        self.enum_constant(loc, &name, member)
+    }
+
+    fn enum_constant(&self, loc: &Loc, name: &str, member: &str) -> Result<Option<E>> {
+        let Some(ty @ Type::Enum(def)) = self.enum_type(name)? else {
             return Ok(None);
         };
         let Some((_, value)) = def.members.iter().find(|(name, _)| name == member) else {
@@ -1843,13 +1862,20 @@ impl Resolver<'_> {
                         }
                         hit
                     } {
+                        let mut path = rest.split('.');
+                        let kind = if self.enums.contains_key(&resolved) {
+                            self.enum_constant(loc, &resolved, path.next().unwrap())?
+                                .expect("resolved enum")
+                        } else {
+                            E::TypeName(Type::Struct(resolved))
+                        };
                         let mut receiver = Expr {
                             loc: loc.clone(),
                             label: None,
                             qualifier: None,
-                            kind: E::TypeName(Type::Struct(resolved)),
+                            kind,
                         };
-                        for prop in rest.split('.') {
+                        for prop in path {
                             receiver = Expr {
                                 loc: loc.clone(),
                                 label: None,

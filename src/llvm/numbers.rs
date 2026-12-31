@@ -229,22 +229,9 @@ impl Emitter {
                 };
             }
             let code = match to {
-                Type::Byte => 8,
-                Type::SByte => 108,
-                Type::Short => 16,
-                Type::UShort | Type::Char => -16,
-                Type::Int => 32,
-                Type::UInt => -32,
-                Type::Long => 64,
-                Type::ULong => -64,
-                Type::Enum(def) => {
-                    if def.wide {
-                        64
-                    } else {
-                        32
-                    }
-                }
-                _ => unreachable!("invalid decimal cast target {to}"),
+                Type::Char => -16,
+                Type::Enum(def) => super::library::integer_code(&def.underlying()),
+                _ => super::library::integer_code(to),
             };
             // C# decimal-to-integer casts always throw OverflowException on out-of-range values
             // unless explicitly inside unchecked, which truncates modulo 2^width or throws in .NET

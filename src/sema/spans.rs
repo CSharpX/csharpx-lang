@@ -221,13 +221,7 @@ fn estimate_element_bytes(
         Int | UInt | Float => 4,
         Long | ULong | Double | Type::Pointer(_) => 8,
         Decimal => 16,
-        Type::Enum(def) => {
-            if def.wide {
-                8
-            } else {
-                4
-            }
-        }
+        Type::Enum(def) => def.repr.bytes(),
         Type::Struct(name) => {
             if stdlib::is_vector128(name) {
                 return 16;

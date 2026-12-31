@@ -75,7 +75,7 @@ pub(crate) fn literal(loc: &Loc, text: &str, negative: bool) -> Result<Expr> {
 }
 
 pub(super) fn decode(ty: &Type, bits: i64) -> i128 {
-    if ty == &ULong {
+    if ty.unsigned() && ty.integer_width() == 64 {
         i128::from(bits as u64)
     } else {
         i128::from(bits)

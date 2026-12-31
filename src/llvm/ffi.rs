@@ -288,18 +288,7 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 kind: LeafKind::Int,
             }],
         },
-        Type::Enum(def) => {
-            let w = if def.wide { 8 } else { 4 };
-            CLayout {
-                size: w,
-                align: w,
-                leaves: vec![LeafField {
-                    offset: 0,
-                    size: w,
-                    kind: LeafKind::Int,
-                }],
-            }
-        }
+        Type::Enum(def) => compute_layout(&def.underlying(), structs, arch),
         Type::Float => CLayout {
             size: 4,
             align: 4,
@@ -412,10 +401,7 @@ pub(super) fn classify_type(
             ir_ty: "i64".into(),
             attr: "",
         },
-        Type::Enum(def) => AbiLowering::Direct {
-            ir_ty: if def.wide { "i64" } else { "i32" }.into(),
-            attr: "",
-        },
+        Type::Enum(def) => classify_type(&def.underlying(), structs, arch),
         Type::Float => AbiLowering::Direct {
             ir_ty: "float".into(),
             attr: "",

@@ -1,6 +1,6 @@
 # Native enums
 
-CSharpX gives every namespace-level `enum` a distinct value type. An enum uses an LLVM `i32` by default. A `long` base uses `i64`. Arrays, struct fields, generic methods, collections and task results retain that representation and the enum's identity.
+CSharpX gives each `enum` a distinct value type. The default is `int`. The integral base determines LLVM storage width (`i8` through `i64`), signedness, C ABI and field alignment. Arrays, struct fields, generic methods, collections and task results retain that representation and the enum's identity.
 
 Save the following program as `Permissions.csxx` and run `csxx run Permissions.csxx --release`.
 
@@ -41,9 +41,9 @@ read only
 
 ## Declaration and values
 
-- Declare an enum at file or namespace scope. Optional modifiers are `public` or `internal`. Use `int` or `long` for an explicit underlying type.
+- Declare an enum at file or namespace scope. Optional modifiers are `public` or `internal`. Non-generic classes can also declare `public` nested enums. The supported bases are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long` and `ulong`. A `using static` directive on the class exposes its public nested types. A directive on the enum exposes its members.
 - The first implicit value is zero. Subsequent implicit values increment the previous member. `default(Access)` and zero-initialized storage always contain zero, even when the declaration has no zero member.
-- Initializers accept signed integral constants, casts to `int` or `long`, arithmetic, shifts, bitwise operators and references to the same enum's members. Members may reference later declarations. Cycles, duplicate names, constant overflow and expressions that need runtime evaluation produce diagnostics. Constant evaluation has a nesting limit of 128.
+- Initializers accept integral constants, explicit integral casts, arithmetic, shifts, bitwise operators and references to the same enum's members. Members may reference later declarations. Cycles, duplicate names, constant overflow and expressions that need runtime evaluation produce diagnostics. Constant evaluation has a nesting limit of 128.
 - Use `Access.Read` or a namespace-qualified spelling at a call site. Members may share a value. An alias compares equal to the original.
 
 ## Expressions and conversions
@@ -56,7 +56,7 @@ read only
 
 ## Formatting and limits
 
-`ToString()`, interpolation and console output use the first declared name for an exact match. For an unnamed value with `[Flags]`, the formatter tries larger unsigned masks first and prints the selected names in ascending order, separated by `, `. If any bits remain, it prints the entire signed value in decimal. Zero without a declared name prints as `0`. Code shared with other C# implementations should avoid depending on a specific alias name.
+`ToString()`, interpolation and console output use the first declared name for an exact match. For an unnamed value with `[Flags]`, the formatter tries larger unsigned masks first and prints the selected names in ascending order, separated by `, `. If any bits remain, it prints the full value in decimal according to the declared signedness. Zero without a declared name prints as `0`. Code shared with other C# implementations should avoid depending on a specific alias name.
 
 The compiler emits a private formatter only for enum types used as text. The `Flags` marker also accepts the `System.Flags`, `FlagsAttribute` and `System.FlagsAttribute` spellings. The compiler recognizes these spellings directly.
 

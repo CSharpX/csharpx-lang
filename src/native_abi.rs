@@ -31,6 +31,7 @@ pub fn valid_symbol(name: &str) -> bool {
 
 fn scalar(ty: &Type) -> Option<&'static str> {
     Some(match ty {
+        Type::Enum(def) => return scalar(&def.underlying()),
         Type::SByte => "int8_t",
         Type::Byte => "uint8_t",
         Type::Short => "int16_t",
@@ -131,13 +132,6 @@ fn c_header_type(ty: &Type, uses_bool: &mut bool) -> Option<String> {
         Type::Bool => {
             *uses_bool = true;
             "bool".to_owned()
-        }
-        Type::Enum(def) => {
-            if def.wide {
-                "int64_t".to_owned()
-            } else {
-                "int32_t".to_owned()
-            }
         }
         Type::Struct(n) if n == crate::stdlib::INT_PTR => "intptr_t".to_owned(),
         Type::Struct(n) if n == crate::stdlib::UINT_PTR => "uintptr_t".to_owned(),

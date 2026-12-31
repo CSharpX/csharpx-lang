@@ -1,7 +1,7 @@
 //! Enum declarations preserve member locations and constant expressions.
 //! Evaluation happens after all type names are known.
 use super::{Reader, named, parts};
-use crate::ast::EnumDecl;
+use crate::ast::{EnumDecl, EnumRepr};
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
@@ -10,7 +10,7 @@ impl Reader<'_> {
         let id = self.field(node, "name")?;
         let name = self.ident(id)?;
         let mut access = false;
-        let mut wide = false;
+        let mut repr = EnumRepr::Int;
         let mut flags = false;
         for child in named(node) {
             match child.kind() {
@@ -39,11 +39,17 @@ impl Reader<'_> {
                     let [_, base] = parts(child)[..] else {
                         return Err(self.unsupported(child));
                     };
-                    wide = match self.text(base) {
-                        "int" => false,
-                        "long" => true,
+                    repr = match self.text(base) {
+                        "sbyte" | "System.SByte" => EnumRepr::SByte,
+                        "byte" | "System.Byte" => EnumRepr::Byte,
+                        "short" | "System.Int16" => EnumRepr::Short,
+                        "ushort" | "System.UInt16" => EnumRepr::UShort,
+                        "int" | "System.Int32" => EnumRepr::Int,
+                        "uint" | "System.UInt32" => EnumRepr::UInt,
+                        "long" | "System.Int64" => EnumRepr::Long,
+                        "ulong" | "System.UInt64" => EnumRepr::ULong,
                         _ => bail!(
-                            "{}: error CSXX1002: only int and long enum underlying types are supported",
+                            "{}: error CSXX1002: supported enum underlying types are sbyte, byte, short, ushort, int, uint, long and ulong",
                             self.loc(base)
                         ),
                     };
@@ -65,7 +71,7 @@ impl Reader<'_> {
         Ok(EnumDecl {
             loc: self.loc(id),
             name,
-            wide,
+            repr,
             flags,
             members,
         })

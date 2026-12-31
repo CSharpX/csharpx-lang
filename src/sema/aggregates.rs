@@ -134,13 +134,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
-            Type::Enum(def) => {
-                if def.wide {
-                    8
-                } else {
-                    4
-                }
-            }
+            Type::Enum(def) => def.repr.bytes() as usize,
             Type::Pointer(_)
             | Type::ByRef(..)
             | Type::Class(_)

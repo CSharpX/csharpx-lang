@@ -228,7 +228,7 @@ impl Emitter {
             match element {
                 Type::Int | Type::UInt | Type::Float => Some(4u32),
                 Type::Long | Type::ULong | Type::Double => Some(8u32),
-                Type::Enum(ref def) => Some(if def.wide { 8 } else { 4 }),
+                Type::Enum(ref def) => Some(def.repr.bytes()),
                 _ => None,
             }
         } else {
@@ -264,7 +264,7 @@ impl Emitter {
         } else if let Some(width) = shared_word_width {
             // Copy whole words atomically, including floating-point bit
             // patterns. Direction matters only when the ranges overlap.
-            let word = if width == 4 { "i32" } else { "i64" };
+            let word = format!("i{}", width * 8);
             let reverse = self.value(format_args!("icmp ugt ptr {to}, {from}"));
             let last = self.value(format_args!("sub i32 {count}, 1"));
             self.span_loop(&count, |ir, i| {

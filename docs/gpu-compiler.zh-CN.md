@@ -23,7 +23,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束、布局判定和单类型参数的设备特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
-| P0 | `nested`、`nested_instance`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 已补公开非泛型嵌套类，含实例和静态类 |
+| P0 | `nested`、`nested_instance`、`nested_enum`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 已补公开非泛型嵌套类和嵌套枚举，支持 8 种整数底层类型 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换和 GPU ABI。Tensor 存储与矩阵指令另需实现 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
@@ -128,6 +128,23 @@ Tensor 的声明已迁到 torch 内部。测试见 `tests/using_static.rs` 和 `
 4. `src/frontend.rs`、`src/sema/incremental.rs` 记录所有者和签名变化。
    修改嵌套类可见性后重新检查引用者。测试覆盖两层嵌套、同名局部变量、
    跨文件 partial、重复导入、歧义、`global using static` 和不可见成员。
+
+### 已验证的枚举 ABI
+
+`torch.ScalarType : sbyte` 的 `Float16`、`Float32` 和 `BFloat16` 分别取 5、6 和 15。
+`src/ast.rs::EnumRepr` 记录八种整数基类型，`src/parser/declarations.rs` 在收集成员时把
+`public enum` 记入当前文件并携带外层类限定名。先收集所有枚举，再检查 partial 片段的
+字段冲突，最后绑定 `using static`，否则跨文件的 `ScalarType.Float16` 可能被视作字段。
+
+* `src/sema/enums.rs::Constants::member` 对隐式递增先按底层类型解码成 i128，再加一和
+  检查目标范围。`ulong` 的最高位与有符号溢出分开处理。保留枚举名义类型。
+* `src/llvm/ffi.rs::classify_type` 和 `compute_layout` 复用底层整数规则。C# 调用
+  `ScalarType Convert(ScalarType k, Tag t)`，当 `Tag : byte` 时，头文件应为
+  `int8_t Convert(int8_t, uint8_t)`。实参分别走 signext 和 zeroext。数组、Span、
+  共享原子拷贝和 `sizeof` 使用同一宽度，避免把两个 16 位字段当作两个 32 位字移动。
+* 回归用 `cargo test --test enums --test native_abi --test using_static`。C 探针同时测
+  负数、无符号顶位、字段偏移和返回值。开发下一步若支持 GPU 内核枚举参数，应将
+  `EnumRepr` 映射到设备有符号或无符号定宽标量，并保留宿主形参的完整限定枚举名。
 
 ## P0.4 运算符与索引器
 

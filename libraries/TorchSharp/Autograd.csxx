@@ -15,6 +15,13 @@ internal sealed class StorageVersion
     internal float[] Full;
     internal Half[] Halves;
     internal BFloat16[] BFloatValues;
+    internal long[] Longs;
+    internal int[] Ints;
+    internal short[] Shorts;
+    internal byte[] Bytes;
+    internal sbyte[] Signed;
+    internal bool[] Bools;
+    internal double[] Doubles;
     // 0 follows the compiled program, -1 forces the host and a positive
     // value denotes an explicit accelerator ordinal plus one.
     internal int Placement;
@@ -83,6 +90,8 @@ public static partial class torch
 
         private void SetTracking(bool enabled)
         {
+            if (enabled && !is_floating_point())
+                throw new ArgumentException("Only floating point tensors can require gradients.");
             if (enabled != tracking && !is_leaf)
                 throw new InvalidOperationException("Use detach() to stop tracking a non-leaf tensor.");
             tracking = enabled;
@@ -138,6 +147,7 @@ public static partial class torch
                 output = output.CastData(target);
                 output.version.Placement = ResolvePlacement(left, right);
             }
+            if (!output.is_floating_point()) return output;
             bool a = left.tracking;
             bool b = right != null && right.tracking;
             if (!a && !b) return output;

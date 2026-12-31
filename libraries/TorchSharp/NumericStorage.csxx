@@ -1,0 +1,95 @@
+using System;
+using CSharpX;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    internal static bool HasFloatTile(ScalarType type)
+        => type == float32 || type == float16 || type == bfloat16;
+
+    public sealed partial class Tensor
+    {
+        // Integer payloads, indices and comparisons must never round through
+        // a float or double. A conversion occurs only on writing a new dtype.
+        private long ReadInteger(int i)
+        {
+            if (version.Longs != null) return version.Longs[i];
+            if (version.Ints != null) return version.Ints[i];
+            if (version.Shorts != null) return version.Shorts[i];
+            if (version.Bytes != null) return version.Bytes[i];
+            if (version.Signed != null) return version.Signed[i];
+            if (version.Bools != null) return version.Bools[i] ? 1L : 0L;
+            throw new ArgumentException("Expected integral storage.");
+        }
+
+        private void WriteInteger(int i, long value)
+        {
+            if (version.Longs != null) version.Longs[i] = value;
+            else if (version.Ints != null) version.Ints[i] = unchecked((int)value);
+            else if (version.Shorts != null) version.Shorts[i] = unchecked((short)value);
+            else if (version.Bytes != null) version.Bytes[i] = unchecked((byte)value);
+            else if (version.Signed != null) version.Signed[i] = unchecked((sbyte)value);
+            else if (version.Bools != null) version.Bools[i] = value != 0;
+            else if (version.Doubles != null) version.Doubles[i] = (double)value;
+            else Write(i, (float)value);
+        }
+
+        private double ReadDouble(int i)
+        {
+            if (version.Doubles != null) return version.Doubles[i];
+            if (is_integral()) return (double)ReadInteger(i);
+            return (double)Read(i);
+        }
+
+        private void WriteDouble(int i, double value)
+        {
+            if (version.Doubles != null) version.Doubles[i] = value;
+            else if (version.Bools != null) version.Bools[i] = value != 0.0;
+            else if (is_integral()) WriteInteger(i, (long)value);
+            else if (version.Halves != null) version.Halves[i] = (Half)value;
+            else Write(i, (float)value);
+        }
+
+        public Tensor fill_(long value)
+        {
+            if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) WriteInteger(Address(i), value);
+            Changed();
+            return this;
+        }
+
+        public Tensor fill_(bool value) => fill_(value ? 1L : 0L);
+        public Tensor fill_(double value)
+        {
+            if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) WriteDouble(Address(i), value);
+            Changed();
+            return this;
+        }
+
+#if CSXX_GPU_HOST
+        // Marshal.Copy exposes byte[], but not bool[] or sbyte[]. Canonicalize
+        // bool on both sides instead of reinterpreting nonzero bytes as i1.
+        private unsafe void PackBytes(nint host)
+        {
+            byte* p = (byte*)host;
+            for (int i = 0; i < count; i++)
+                p[i] = version.Bools != null ? (byte)(version.Bools[origin + i] ? 1 : 0) :
+                    unchecked((byte)version.Signed[origin + i]);
+        }
+
+        private unsafe void UnpackBytes(nint host)
+        {
+            byte* p = (byte*)host;
+            for (int i = 0; i < StorageLength; i++)
+            {
+                if (version.Bools != null) version.Bools[i] = p[i] != 0;
+                else version.Signed[i] = unchecked((sbyte)p[i]);
+            }
+        }
+#endif
+    }
+}

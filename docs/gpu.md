@@ -127,17 +127,29 @@ loss.backward();
 ```
 
 - [ScalarType](../libraries/TorchSharp/DType.csxx) uses the TorchSharp numeric
-  identifiers. Tensor storage supports `Float32`, `Float16` and `BFloat16`.
-  Unsupported formats throw at creation or conversion. The default is float32.
-  `tensor` copies low-precision arrays, `from_array` shares them. FP16/BF16
+  identifiers. Tensor storage supports `Float32`, `Float16`, `BFloat16`,
+  `Float64`, `Int64`, `Int32`, `Int16`, `Int8`, `Byte` and `Bool`.
+  Unsupported formats throw at creation or conversion. The default for
+  random floating tensors is float32. [Typed factories](../libraries/TorchSharp/NumericFactories.csxx)
+  infer the storage type from CSharpX scalars and arrays.
+  `tensor` copies arrays, `from_array` shares them. FP16/BF16
   transfers and offsets count two bytes per element. Scoped dense conversions
   use device kernels. The host `values` projection of a reduced type is a copy.
 - `to_type`, `type_as`, `to`, `half`, `bfloat16` and `@float` propagate
-  gradients back in the input type. `item<T>()` requires the exact storage type
-  (`float`, `System.Half` or `CSharpX.BFloat16`). `item()` returns an expanded
-  float. Matrix operands must have matching dtypes. Pointwise arithmetic uses
+  gradients back in the input type for floating results. Integer and boolean
+  tensors cannot require gradients. `item<T>()` and `ReadCpuValue<T>(index)`
+  require the exact storage type. `item()`, `values` and `GetValue` return
+  FP32 projections that can lose precision. Use `item<long>()` for Int64.
+  Matrix operands must have matching dtypes. FP16/BF16 arithmetic uses
   FP32 working values and rounds results to the promoted type. Optimizer updates
   and some composite operators perform additional intermediate rounding.
+- [Integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx) currently
+  runs on the host. Integer arithmetic preserves 64-bit values, integer sums
+  default to Int64 and true division defaults to Float32. Double storage and
+  basic arithmetic, matmul and row reductions retain FP64. Device copies and
+  gathers support these formats on all targets. Composite operators using
+  `values` may still round to FP32. The [tests](../tests/gpu/TorchNumeric.csxx)
+  include overlapping aliases, signed boundaries and integers above 2^53.
 - The example checks two 6-element uploads (24 bytes total) and a single
   4-byte loss download before backward. The Python oracle checks shape, type
   and every scalar, including broadcasted shared-weight gradients.
@@ -274,7 +286,8 @@ GQA splits the query head axis into KV heads and groups. Broadcast batch
 offsets reuse each K and V matrix. The backward pass folds grouped gradients
 into the original heads. The training path stores the score matrix. FP16 and
 BF16 inputs use FP32 intermediates and round the final result to the input
-dtype. Additive masks can be FP32 or match the query dtype.
+dtype. Additive masks can be FP32 or match the query dtype. Boolean masks
+select the allowed positions. All-false rows yield zero in attention.
 
 ### Online inference and GQA decode
 

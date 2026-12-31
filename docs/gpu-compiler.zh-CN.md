@@ -814,3 +814,34 @@ D2H 调用返回不能直接使目标可读，首次主机使用和释放固定�
 对照 [CUDA 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__STREAM.html)、
 [CANN 流](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)、
 [CANN 事件](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md)。
+
+## P0 区分存储类型、计算类型与输出类型
+
+[NumericStorage](../libraries/TorchSharp/NumericStorage.csxx) 和
+[DType](../libraries/TorchSharp/DType.csxx) 现已支持 10 个基本类型。主机路径
+[NumericOps](../libraries/TorchSharp/NumericOps.csxx) 保留 Int64 与 Float64，
+设备按原始 1、2、4、8 字节载荷搬运。整数与 FP64 的完整算术下沉仍待做。
+建议按以下顺序加到编译器里。
+
+1. 在 `src/gpu/tile.rs` 给每个 SSA 值带 `storage_ty, compute_ty, result_ty`。
+   存储类型只决定寻址和读写位数。算子选择累加类型。最终转换只放在语义要求的节点上。
+   例如 `sum(Bool)` 为 i8 载入、与 0 比较、按无符号扩展至 i64 再累加。普通
+   `sum(Int32)` 需先符号扩展到 i64。`sum(Int64)` 禁止经 float 或 double。
+   整数真除法在除之前转浮点。不要用一个全局 `promoted_type` 替代这三步。
+2. 保留零维与正秩信息直到类型决议。相同类别优先有维张量；类别按浮点、整数、布尔排列。
+   Byte 与 Int8 的普通提升是 Int16。Half 和 BFloat16 是 Float32。这里用
+   [PyTorch 类型规则](https://docs.pytorch.org/docs/2.14/tensor_attributes.html) 并在
+   `tools/verify_torchsharp.py` 对全部 100 对类型逐项检查 `promote_types`、`result_type`、`can_cast`。
+3. 在 `src/gpu/emit.rs` 和 `src/gpu/emit/body.rs` 的整数计算中区分 CUDA C++ 的有符号溢出
+   和 CSharpX 未检查运算的模运算。建议先转同位宽无符号执行加、减、乘，再按位还原。
+   LLVM 不要自动加 `nsw/nuw`。单独处理除数为 0、最小负数除以 -1 和移位计数掩码。
+   将溢出诊断指向原运算符，禁止为通过编译而缩至 FP32。
+4. 主机 ABI 的布尔存储是每元素一字节。载入统一执行 `icmp ne i8 %value, 0`，
+   写回 `zext i1 %predicate to i8`。`trunc i8 to i1` 会把 2 当成 false。
+   对 `sbyte[]/bool[]`，当前 `PackBytes/UnpackBytes` 做逐元素转换。可参照
+   `src/sema/library.rs` 的 `Intrinsic.CopyShortsToPtr` 及对应 FromPtr 分支，
+   为有符号字节增加直接拷贝，并对 bool 保留规范化。
+5. MLIR 入口的 `memref<?xf32>` 需由指针元素生成。布尔存储用 i8，比较用 i1。
+   对 Ascend 不支持的设备 FP64 数学明确选择主机路径或报错。二进制载荷复制仍可走
+   `Gather64`。验收 `tests/gpu/TorchNumeric.csxx`，含 `9007199254740993L`、
+   Int32 溢出、Float64 相邻值、重叠副本与设备的实际字节数。

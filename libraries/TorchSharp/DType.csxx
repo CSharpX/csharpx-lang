@@ -60,7 +60,7 @@ public static partial class torch
 
     internal static ScalarType Supported(ScalarType type)
     {
-        if (type != float32 && type != float16 && type != bfloat16)
+        if (!is_floating_point(type) && !is_integral(type))
             throw new ArgumentException($"Unsupported tensor dtype {type}.");
         return type;
     }
@@ -69,14 +69,27 @@ public static partial class torch
     {
         Supported(type1);
         Supported(type2);
-        return type1 == type2 ? type1 : float32;
+        if (type1 == type2 || type2 == ScalarType.Bool) return type1;
+        if (type1 == ScalarType.Bool) return type2;
+        if (is_floating_point(type1) && is_floating_point(type2))
+            return type1 == float64 || type2 == float64 ? float64 : float32;
+        if (is_floating_point(type1)) return type1;
+        if (is_floating_point(type2)) return type2;
+        if ((type1 == uint8 && type2 == int8) || (type1 == int8 && type2 == uint8)) return int16;
+        return type1 > type2 ? type1 : type2;
     }
 
     public static ScalarType result_type(Tensor tensor1, Tensor tensor2)
     {
-        // A dimensioned floating operand takes precedence over a 0-D peer.
-        if (tensor1.dim() == 0 && tensor2.dim() != 0) return tensor2.dtype;
-        if (tensor2.dim() == 0 && tensor1.dim() != 0) return tensor1.dtype;
+        // A dimensioned tensor wins within its category. A scalar with
+        // higher category (floating > integer > bool) can still promote it.
+        if ((tensor1.dim() == 0) != (tensor2.dim() == 0))
+        {
+            ScalarType scalar = tensor1.dim() == 0 ? tensor1.dtype : tensor2.dtype;
+            ScalarType array = tensor1.dim() == 0 ? tensor2.dtype : tensor1.dtype;
+            if (array == ScalarType.Bool || (is_floating_point(scalar) && !is_floating_point(array))) return scalar;
+            return array;
+        }
         return promote_types(tensor1.dtype, tensor2.dtype);
     }
 
@@ -84,7 +97,8 @@ public static partial class torch
     {
         Supported(from);
         Supported(to);
-        return true;
+        if (to == ScalarType.Bool) return from == ScalarType.Bool;
+        return !is_floating_point(from) || is_floating_point(to);
     }
 
     public static Tensor tensor(Half scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
@@ -134,7 +148,9 @@ public static partial class torch
         }
 
         public ScalarType dtype => version.Kind;
-        public long ElementSize => dtype == ScalarType.Float32 ? 4L : 2L;
+        public long ElementSize => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
+            (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 ? 4L :
+            (dtype == ScalarType.Float16 || dtype == ScalarType.BFloat16 || dtype == ScalarType.Int16 ? 2L : 1L));
         public long nbytes => ElementSize * count;
         public bool is_floating_point() => torch.is_floating_point(dtype);
         public bool is_integral() => torch.is_integral(dtype);
@@ -145,7 +161,7 @@ public static partial class torch
 
         // Every alias shares one typed array, one version and one mirror.
         // Only explicitly requested packed values expand lower-precision data.
-        internal Tensor(long[] shape, ScalarType kind)
+        internal Tensor(long[] shape, ScalarType kind, bool allocate = true)
         {
             count = Count(shape);
             dimensions = CopyShape(shape);
@@ -154,28 +170,43 @@ public static partial class torch
             origin = 0;
             version.Kind = Supported(kind);
             version.Length = count;
+            if (!allocate) return;
             if (kind == ScalarType.Float32) version.Full = new float[count];
             else if (kind == ScalarType.Float16) version.Halves = new Half[count];
-            else version.BFloatValues = new BFloat16[count];
+            else if (kind == ScalarType.BFloat16) version.BFloatValues = new BFloat16[count];
+            else if (kind == ScalarType.Int64) version.Longs = new long[count];
+            else if (kind == ScalarType.Int32) version.Ints = new int[count];
+            else if (kind == ScalarType.Int16) version.Shorts = new short[count];
+            else if (kind == ScalarType.Byte) version.Bytes = new byte[count];
+            else if (kind == ScalarType.Int8) version.Signed = new sbyte[count];
+            else if (kind == ScalarType.Bool) version.Bools = new bool[count];
+            else if (kind == ScalarType.Float64) version.Doubles = new double[count];
         }
 
         private float Read(int i)
         {
             if (version.Full != null) return version.Full[i];
             if (version.Halves != null) return (float)version.Halves[i];
-            return (float)version.BFloatValues[i];
+            if (version.BFloatValues != null) return (float)version.BFloatValues[i];
+            if (version.Doubles != null) return (float)version.Doubles[i];
+            return (float)ReadInteger(i);
         }
 
         private void Write(int i, float value)
         {
             if (version.Full != null) version.Full[i] = value;
             else if (version.Halves != null) version.Halves[i] = (Half)value;
-            else version.BFloatValues[i] = (BFloat16)value;
+            else if (version.BFloatValues != null) version.BFloatValues[i] = (BFloat16)value;
+            else if (version.Doubles != null) version.Doubles[i] = value;
+            else if (version.Bools != null) version.Bools[i] = value != 0.0f;
+            else WriteInteger(i, (long)value);
         }
 
         private void CopyElement(Tensor source, int src, int dst)
         {
-            if (dtype != source.dtype) Write(dst, source.Read(src));
+            if (source.is_integral()) WriteInteger(dst, source.ReadInteger(src));
+            else if (source.version.Doubles != null) WriteDouble(dst, source.version.Doubles[src]);
+            else if (dtype != source.dtype) Write(dst, source.Read(src));
             else if (version.Full != null) version.Full[dst] = source.version.Full[src];
             else if (version.Halves != null) version.Halves[dst] = source.version.Halves[src];
             else version.BFloatValues[dst] = source.version.BFloatValues[src];
@@ -189,12 +220,26 @@ public static partial class torch
             if (version.Full != null && version.Full[pos] is T fullValue) return fullValue;
             if (version.Halves != null && version.Halves[pos] is T halfValue) return halfValue;
             if (version.BFloatValues != null && version.BFloatValues[pos] is T bfValue) return bfValue;
+            if (version.Longs != null && version.Longs[pos] is T LongsValue) return LongsValue;
+            if (version.Ints != null && version.Ints[pos] is T IntsValue) return IntsValue;
+            if (version.Shorts != null && version.Shorts[pos] is T ShortsValue) return ShortsValue;
+            if (version.Bytes != null && version.Bytes[pos] is T BytesValue) return BytesValue;
+            if (version.Signed != null && version.Signed[pos] is T SignedValue) return SignedValue;
+            if (version.Bools != null && version.Bools[pos] is T BoolsValue) return BoolsValue;
+            if (version.Doubles != null && version.Doubles[pos] is T DoublesValue) return DoublesValue;
             throw new ArgumentException($"Element type does not match tensor dtype {dtype}.");
         }
 
         public float ReadCpuSingle(long i) => this.ReadCpuValue<float>(i);
         public float ReadCpuFloat16(long i) => (float)this.ReadCpuValue<Half>(i);
         public float ReadCpuBFloat16(long i) => (float)this.ReadCpuValue<BFloat16>(i);
+        public long ReadCpuInt64(long i) => this.ReadCpuValue<long>(i);
+        public int ReadCpuInt32(long i) => this.ReadCpuValue<int>(i);
+        public short ReadCpuInt16(long i) => this.ReadCpuValue<short>(i);
+        public byte ReadCpuByte(long i) => this.ReadCpuValue<byte>(i);
+        public sbyte ReadCpuSByte(long i) => this.ReadCpuValue<sbyte>(i);
+        public bool ReadCpuBool(long i) => this.ReadCpuValue<bool>(i);
+        public double ReadCpuDouble(long i) => this.ReadCpuValue<double>(i);
 
         public T item<T>() where T : unmanaged
         {
@@ -209,14 +254,17 @@ public static partial class torch
             Tensor result = new Tensor(dimensions, type);
             result.version.Placement = version.Placement;
 #if CSXX_GPU_HOST
-            if (count > 0 && is_device_resident)
+            if (count > 0 && is_device_resident && HasFloatTile(dtype) && HasFloatTile(type))
             {
                 CheckDeviceOwner();
                 return TorchDevice.Cast(this, result);
             }
 #endif
             EnsureHost(false);
-            for (int i = 0; i < count; i++) result.Write(i, Read(Address(i)));
+            for (int i = 0; i < count; i++) result.CopyElement(this, Address(i), i);
+#if CSXX_GPU_HOST
+            if (is_device_resident) result.Place(device);
+#endif
             return result;
         }
 
@@ -242,6 +290,13 @@ public static partial class torch
         public Tensor half() => to_type(ScalarType.Float16);
         public Tensor bfloat16() => to_type(ScalarType.BFloat16);
         public Tensor @float() => to_type(ScalarType.Float32);
+        public Tensor @long() => to_type(ScalarType.Int64);
+        public Tensor @int() => to_type(ScalarType.Int32);
+        public Tensor @short() => to_type(ScalarType.Int16);
+        public Tensor @byte() => to_type(ScalarType.Byte);
+        public Tensor @char() => to_type(ScalarType.Int8);
+        public Tensor @bool() => to_type(ScalarType.Bool);
+        public Tensor @double() => to_type(ScalarType.Float64);
 
 #if CSXX_GPU_HOST
         // Marshal.Copy counts elements. Device pointers and extent checks use bytes.
@@ -258,14 +313,26 @@ public static partial class torch
             }
             else if (version.Full != null) Marshal.Copy(version.Full, origin, host, count);
             else if (version.Halves != null) Marshal.Copy(version.Halves, origin, host, count);
-            else Marshal.Copy(version.BFloatValues, origin, host, count);
+            else if (version.BFloatValues != null) Marshal.Copy(version.BFloatValues, origin, host, count);
+            else if (version.Longs != null) Marshal.Copy(version.Longs, origin, host, count);
+            else if (version.Ints != null) Marshal.Copy(version.Ints, origin, host, count);
+            else if (version.Shorts != null) Marshal.Copy(version.Shorts, origin, host, count);
+            else if (version.Bytes != null) Marshal.Copy(version.Bytes, origin, host, count);
+            else if (version.Doubles != null) Marshal.Copy(version.Doubles, origin, host, count);
+            else PackBytes(host);
         }
 
         internal void UnpackStorage(nint host)
         {
             if (version.Full != null) Marshal.Copy(host, version.Full, 0, StorageLength);
             else if (version.Halves != null) Marshal.Copy(host, version.Halves, 0, StorageLength);
-            else Marshal.Copy(host, version.BFloatValues, 0, StorageLength);
+            else if (version.BFloatValues != null) Marshal.Copy(host, version.BFloatValues, 0, StorageLength);
+            else if (version.Longs != null) Marshal.Copy(host, version.Longs, 0, StorageLength);
+            else if (version.Ints != null) Marshal.Copy(host, version.Ints, 0, StorageLength);
+            else if (version.Shorts != null) Marshal.Copy(host, version.Shorts, 0, StorageLength);
+            else if (version.Bytes != null) Marshal.Copy(host, version.Bytes, 0, StorageLength);
+            else if (version.Doubles != null) Marshal.Copy(host, version.Doubles, 0, StorageLength);
+            else UnpackBytes(host);
         }
 #endif
     }

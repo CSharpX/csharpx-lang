@@ -151,9 +151,14 @@ public static partial class torch
             if (GradMode.Enabled && (tracking || source.tracking))
                 throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
             Tensor expanded = source.broadcast_to(dimensions);
-            float[] data = expanded.values;
-            if (data == version.Full && (!dense || origin != 0)) data = expanded.clone().values;
-            Commit(data);
+            ValidateWrite();
+            // Snapshot an overlapping source before the first write. Preserve
+            // integer precision and NaN payloads when no cast is requested.
+            if (expanded.version == version) expanded = expanded.detach().clone();
+            expanded.EnsureHost(false);
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) CopyElement(expanded, expanded.Address(i), Address(i));
+            Changed();
             return this;
         }
 

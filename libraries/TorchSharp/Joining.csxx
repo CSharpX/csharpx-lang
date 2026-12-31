@@ -68,7 +68,9 @@ public static partial class torch
                         throw new ArgumentException("Incompatible sizes outside the cat dimension.");
                 shape[axis] += x.size(axis);
             }
-            Tensor result = torch.zeros(shape);
+            var kind = inputs[0].dtype;
+            for (int i = 1; i < inputs.Length; i++) kind = torch.promote_types(kind, inputs[i].dtype);
+            Tensor result = new Tensor(shape, kind);
             foreach (Tensor input in inputs)
             {
                 int placement = input.version.Placement;
@@ -105,24 +107,18 @@ public static partial class torch
                 if (x.dim() == 1 && x.count == 0) continue;
                 if (x.count > 0)
                 {
-                    float[] src = x.values;
+                    x.EnsureHost(false);
                     int width = (int)x.size(axis) * inner;
                     int stride = (int)shape[axis] * inner;
-                    for (int start = 0; start < src.Length; start += width)
+                    for (int start = 0; start < x.count; start += width)
                     {
                         int dest = start / width * stride + offset * inner;
-                        for (int j = 0; j < width; j++) result.version.Full[dest + j] = src[start + j];
+                        for (int j = 0; j < width; j++) result.CopyElement(x, x.Address(start + j), dest + j);
                     }
                 }
                 offset += (int)x.size(axis);
             }
-            var kind = inputs[0].dtype;
-            for (int i = 1; i < inputs.Length; i++) kind = torch.promote_types(kind, inputs[i].dtype);
-            if (kind == result.dtype) return result;
-            var typed = result.CastData(kind);
-            typed.history = result.history;
-            typed.tracking = result.tracking;
-            return typed;
+            return result;
         }
 
         public Tensor[] split(long size, long dim = 0)

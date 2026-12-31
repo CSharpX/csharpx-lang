@@ -14,6 +14,15 @@ import torch
 from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
+PRIMITIVES = {
+    torch.bool: ("bool", "Bool"), torch.uint8: ("byte", "Byte"), torch.int8: ("sbyte", "SByte"),
+    torch.int16: ("short", "Int16"), torch.int32: ("int", "Int32"), torch.int64: ("long", "Int64"),
+    torch.float64: ("double", "Double"),
+}
+
+
+def dtype_name(dtype):
+    return "@bool" if dtype == torch.bool else str(dtype).split(".")[-1]
 
 
 class Suite:
@@ -27,16 +36,26 @@ class Suite:
         self.statements.append(source)
 
     def tensor(self, name, data, grad=True, dtype=torch.float32):
-        t = torch.as_tensor(data, dtype=torch.float32).detach().clone().requires_grad_(grad)
+        storage = dtype if dtype in PRIMITIVES else torch.float32
+        t = torch.as_tensor(data, dtype=storage).detach().clone().requires_grad_(grad)
         options = self.device
         if dtype != torch.float32:
-            options += f"dtype: {str(dtype).split('.')[-1]}, "
+            options += f"dtype: {dtype_name(dtype)}, "
         shape = ", ".join(str(n) for n in t.shape)
-        values = ", ".join(f"{v:.9e}f" for v in t.detach().flatten().tolist())
+        scalar = PRIMITIVES[dtype][0] if dtype in PRIMITIVES else "float"
+        def literal(v):
+            if dtype == torch.bool:
+                return str(v).lower()
+            if dtype == torch.float64:
+                return f"{v:.17e}"
+            if dtype in PRIMITIVES:
+                return str(v) + ("L" if dtype == torch.int64 else "")
+            return f"{v:.9e}f"
+        values = ", ".join(literal(v) for v in t.detach().flatten().tolist())
         if t.ndim == 0:
             self.line(f"var {name} = tensor({values}, {options}requires_grad: {str(grad).lower()});")
             return t.detach().to(dtype).requires_grad_(grad)
-        self.line(f"var {name} = tensor(new float[] {{ {values} }}, new long[] {{ {shape} }}, "
+        self.line(f"var {name} = tensor(new {scalar}[] {{ {values} }}, new long[] {{ {shape} }}, "
                   f"{options}requires_grad: {str(grad).lower()});")
         return t.detach().to(dtype).requires_grad_(grad)
 
@@ -46,12 +65,17 @@ class Suite:
         var = "actual" + str(len(self.names))
         self.line(f"var {var} = {expression};")
         tests = [f"{var}.dim() != {expected.ndim}"]
-        if expected.dtype in (torch.float16, torch.bfloat16, torch.float32):
-            tests.append(f"{var}.dtype != {str(expected.dtype).split('.')[-1]}")
+        tests.append(f"{var}.dtype != {dtype_name(expected.dtype)}")
         tests.extend(f"{var}.size({d}) != {n}" for d, n in enumerate(expected.shape))
         self.line(f"if ({' || '.join(tests)}) throw new Exception(\"{name} shape\");")
-        self.line(f"var {var}Values = {var}.values;")
-        self.line(f"for (int k = 0; k < {var}Values.Length; k++) Console.WriteLine({var}Values[k]);")
+        if expected.dtype in PRIMITIVES:
+            read = f"{var}.ReadCpu{PRIMITIVES[expected.dtype][1]}(k)"
+            if expected.dtype == torch.bool:
+                read += " ? 1 : 0"
+            self.line(f"for (int k = 0; k < {var}.numel(); k++) Console.WriteLine({read});")
+        else:
+            self.line(f"var {var}Values = {var}.values;")
+            self.line(f"for (int k = 0; k < {var}Values.Length; k++) Console.WriteLine({var}Values[k]);")
         for i, value in enumerate(expected.detach().flatten().tolist()):
             self.expected.append((name, i, value))
 
@@ -71,11 +95,16 @@ class Suite:
             result = subprocess.run([compiler, *cmd, "--release"], capture_output=True, text=True, timeout=300)
             if result.returncode != 0:
                 raise SystemExit(result.stderr or f"compiler returned {result.returncode}")
-            actual = [float(value) for value in result.stdout.splitlines()]
+            actual = result.stdout.splitlines()
         if len(actual) != len(self.expected):
             raise SystemExit(f"{backend}: got {len(actual)} scalars, expected {len(self.expected)}")
         worst = 0.0
-        for a, (name, i, expected) in zip(actual, self.expected):
+        for raw, (name, i, expected) in zip(actual, self.expected):
+            if isinstance(expected, int):
+                if int(raw) != expected:
+                    raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {raw}")
+                continue
+            a = float(raw)
             if math.isnan(a) and math.isnan(expected):
                 continue
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
@@ -466,6 +495,56 @@ def strided_attention(s):
             expected)
 
 
+def typed_numbers(s):
+    kinds = [torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64,
+             torch.float16, torch.bfloat16, torch.float32, torch.float64]
+    names = ", ".join(map(dtype_name, kinds))
+    s.line(f"var kinds = new ScalarType[] {{ {names} }};")
+    promoted = [kinds.index(torch.promote_types(a, b)) for a in kinds for b in kinds]
+    scalar = [kinds.index(torch.result_type(torch.ones(1, dtype=a), torch.ones((), dtype=b)))
+              for a in kinds for b in kinds]
+    casts = [int(torch.can_cast(a, b)) for a in kinds for b in kinds]
+    for label, data in (("promoted", promoted), ("scalarTypes", scalar), ("casts", casts)):
+        s.line(f"int[] {label} = new int[] {{ " + ",".join(map(str, data)) + " };")
+    s.line("""
+for (int i = 0; i < 100; i++) {
+    var promoteA = kinds[i / 10];
+    var promoteB = kinds[i % 10];
+    if (promote_types(promoteA,promoteB) != kinds[promoted[i]] || can_cast(promoteA,promoteB) != (casts[i] == 1) ||
+        result_type(zeros(1,dtype:promoteA),zeros(new long[0],dtype:promoteB)) != kinds[scalarTypes[i]])
+        throw new Exception($"Promotion mismatch at {i}");
+}""")
+    x = s.tensor("typedLong", [[2**53 + 1, -4], [5, 2**60 + 3]], False, torch.int64)
+    y = s.tensor("typedInt", [7, 3], False, torch.int32)
+    s.check("typed-long-add", "typedLong + typedInt", x + y)
+    s.check("typed-long-product", "typedLong.matmul(typedLong.t())", x @ x.t())
+    s.check("typed-long-sum", "typedLong.t().sum(1)", x.t().sum(1))
+    s.check("typed-long-cast", "typedLong.@int()", x.int())
+    s.check("typed-int-div", "typedInt / 2", y / 2)
+    s.check("typed-int-cat", "cat(new Tensor[] {typedLong,typedInt.unsqueeze(0)},0)",
+            torch.cat((x, y.unsqueeze(0))))
+    d = s.tensor("typedDouble", [[0.317892961154591, -0.5, 2.125], [3, 5, -7]], True, torch.float64)
+    z = (d @ d.t()).log_softmax(0)
+    z.square().sum().backward()
+    s.line("var typedZ = typedDouble.matmul(typedDouble.t()).log_softmax(0);")
+    s.line("typedZ.square().sum().backward();")
+    s.check("typed-f64", "typedZ", z)
+    s.check("typed-f64-grad", "typedDouble.grad", d.grad)
+    mask = s.tensor("typedMask", [[True, False, False], [False, False, False]], False, torch.bool)
+    q = s.tensor("maskedQ", torch.randn(1, 2, 2, 7))
+    k = s.tensor("maskedK", torch.randn(1, 2, 3, 7))
+    v = s.tensor("maskedV", torch.randn(1, 2, 3, 5))
+    with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+        out = F.scaled_dot_product_attention(q, k, v, mask)
+        out.sum().backward()
+    s.line("var typedMasked = nn.functional.scaled_dot_product_attention(maskedQ, maskedK, maskedV, typedMask);")
+    s.line("typedMasked.sum().backward();")
+    s.check("typed-mask", "typedMasked", out)
+    s.check("typed-mask-grad", "maskedV.grad", v.grad)
+    s.check("typed-mask-cast", "typedMask.@byte()", mask.byte())
+    s.check("typed-bool-sum", "typedMask.sum(1)", mask.sum(1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -492,6 +571,7 @@ def main():
     online_attention(suite)
     strided_device(suite)
     strided_attention(suite)
+    typed_numbers(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

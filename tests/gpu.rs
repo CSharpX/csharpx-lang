@@ -1062,6 +1062,15 @@ using (var bits = NewDisposeScope()) {
 Console.WriteLine(errors);
 "#).unwrap();
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchNumeric.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Typed tensors passed\n"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

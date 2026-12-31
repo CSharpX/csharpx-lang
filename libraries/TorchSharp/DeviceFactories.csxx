@@ -75,7 +75,8 @@ public static partial class torch
 
     public static Tensor rand(long[] size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
     {
-        Supported(dtype ?? ScalarType.Float32);
+        if (!is_floating_point(dtype ?? ScalarType.Float32))
+            throw new ArgumentException("rand requires a floating point dtype.");
         return Finish(rand(size), dtype, device, requires_grad);
     }
     public static Tensor rand(long size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
@@ -99,7 +100,8 @@ public static partial class torch
 
     public static Tensor randn(long[] size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
     {
-        Supported(dtype ?? ScalarType.Float32);
+        if (!is_floating_point(dtype ?? ScalarType.Float32))
+            throw new ArgumentException("randn requires a floating point dtype.");
         return Finish(randn(size), dtype, device, requires_grad);
     }
     public static Tensor randn(long size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)

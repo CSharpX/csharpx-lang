@@ -142,7 +142,7 @@ internal static class TorchDevice
         if (result.numel() == 0) return result;
         if (op == Op.Matmul)
         {
-            if (input.dtype != other.dtype || result.dtype != input.dtype)
+            if (!torch.HasFloatTile(input.dtype) || input.dtype != other.dtype || result.dtype != input.dtype)
                 throw new ArgumentException("Matrix storage types must agree.");
         }
         else

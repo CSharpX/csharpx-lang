@@ -12,6 +12,7 @@ public static partial class torch
 
     private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
     {
+        if (!HasFloatTile(input.dtype)) return new Tensor(shape, input.dtype);
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input, other)) return new Tensor(shape, input.dtype);
 #endif
@@ -22,6 +23,7 @@ public static partial class torch
     {
         if (input.dtype != other.dtype)
             throw new ArgumentException("matmul requires matching dtypes.");
+        if (input.dtype == ScalarType.Bool) throw new ArgumentException("matmul does not support bool.");
         long leftRank = input.dim();
         long rightRank = other.dim();
         if (leftRank == 0 || rightRank == 0)
@@ -44,6 +46,8 @@ public static partial class torch
         else shape = new long[] { rows, cols };
         Tensor result = ProductStorage(shape, input, other);
         if (result.numel() == 0 || depth == 0) return result;
+        if (!HasFloatTile(input.dtype))
+            return Tensor.NumericProduct(input, other, result, rows, depth, cols, new long[0]);
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input, other))
             return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols);
@@ -72,6 +76,7 @@ public static partial class torch
         if (other.dim() != 1) shape[shape.Length - 1] = cols;
         Tensor result = ProductStorage(shape, input, other);
         if (result.numel() == 0 || depth == 0) return result;
+        if (!HasFloatTile(input.dtype)) return Tensor.NumericProduct(input, other, result, rows, depth, cols, batch);
 
         // A shared RHS is a single taller GEMM. This removes a dispatch per
         // batch and keeps the same order of accumulation for each result.
@@ -263,6 +268,8 @@ public static partial class torch
 
     private static Tensor ReduceAll(Tensor input, Op op)
     {
+        if (!HasFloatTile(input.dtype))
+            return input.NumericReduction(new long[0], -1, (int)input.numel(), 1, op);
 #if CSXX_GPU_HOST
         if (input.numel() > 0 && Tensor.Accelerate(input))
         {
@@ -284,7 +291,7 @@ public static partial class torch
     {
         long[] source = input.shape;
         int axis = Tensor.Axis(dim, Math.Max(1, source.Length));
-        if (source.Length == 0) return input.clone();
+        if (source.Length == 0) return ReduceAll(input, average ? Op.Mean : Op.Sum);
 
         int width = (int)source[axis];
         int stride = 1;
@@ -297,6 +304,8 @@ public static partial class torch
             else if (keepdim) shape[dst++] = 1;
         }
 
+        if (!HasFloatTile(input.dtype))
+            return input.NumericReduction(shape, axis, width, stride, average ? Op.Mean : Op.Sum);
         float[] output = new float[Tensor.Count(shape)];
 #if CSXX_GPU_HOST
         if (input.numel() > 0 && Tensor.Accelerate(input))

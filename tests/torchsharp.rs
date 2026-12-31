@@ -571,12 +571,22 @@ if (zeros(2,0).dim() != 2 || ones(2,1,0).dim() != 3 || randn(2,1,1,0).dim() != 4
 int errors = 0;
 try { x[0,0].item<float>(); } catch (ArgumentException) { errors++; }
 try { x.matmul(bf); } catch (ArgumentException) { errors++; }
-try { zeros(2, dtype: int32); } catch (ArgumentException) { errors++; }
+try { zeros(2, dtype: complex64); } catch (ArgumentException) { errors++; }
 try { bf.ReadCpuBFloat16(-1); } catch (ArgumentOutOfRangeException) { errors++; }
 try { z.grad = zeros(z.shape); } catch (ArgumentException) { errors++; }
 Console.WriteLine(errors);
 "#;
     for release in [false, true] {
         assert_eq!(run(source, release), "5\n");
+    }
+}
+
+#[test]
+fn integer_boolean_and_double_tensors_preserve_exact_values() {
+    for release in [false, true] {
+        assert_eq!(
+            run(include_str!("gpu/TorchNumeric.csxx"), release),
+            "Typed tensors passed\n"
+        );
     }
 }

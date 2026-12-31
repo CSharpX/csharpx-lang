@@ -22,6 +22,15 @@ public static partial class torch
     private static Tensor Binary(Tensor left, Tensor right, Op op, float alpha)
     {
         long[] shape = Broadcast(left.shape, right.shape);
+        ScalarType type = result_type(left, right);
+        if (!HasFloatTile(type))
+        {
+            if (op == Op.Div && is_integral(type))
+                return Binary(left.CastData(float32), right.CastData(float32), op, alpha);
+            return Tensor.NumericBinary(left, right, shape, op, alpha, type);
+        }
+        if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
+            throw new ArgumentException("Subtraction with a bool tensor is not supported.");
         Tensor result = zeros(shape);
 #if CSXX_GPU_HOST
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
@@ -51,6 +60,13 @@ public static partial class torch
 
     private static Tensor Unary(Tensor input, Op op, float parameter = 1.0f)
     {
+        if (input.dtype == float64) return input.NumericUnary(op, parameter);
+        if (input.is_integral())
+        {
+            if (op == Op.Neg || op == Op.Abs || op == Op.Square || op == Op.Relu)
+                return input.NumericUnary(op, parameter);
+            return Unary(input.CastData(float32), op, parameter);
+        }
         Tensor result = zeros(input.shape);
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
@@ -111,7 +127,9 @@ public static partial class torch
 
     private static Tensor Normalize(Tensor input, long dim, bool logarithm, bool attention = false)
     {
+        if (!input.is_floating_point()) throw new ArgumentException("Softmax requires a floating dtype.");
         int axis = Tensor.Axis(dim, Math.Max((int)input.dim(), 1));
+        if (input.dtype == float64) return input.NormalizeDouble(axis, logarithm, attention);
         var output = zeros(input.shape);
         if (input.numel() > 0)
         {

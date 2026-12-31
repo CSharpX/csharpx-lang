@@ -90,7 +90,13 @@ public static partial class torch
             {
                 int start = Address(first);
                 int status;
-                if (ElementSize == 4)
+                if (ElementSize == 8)
+                    status = Kernels.Gather64(blocks, 256, version.Device, dst, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                else if (ElementSize == 1)
+                    status = Kernels.Gather8(blocks, 256, version.Device, dst, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                else if (ElementSize == 4)
                     status = Kernels.Gather32(blocks, 256, version.Device, dst, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
                 else

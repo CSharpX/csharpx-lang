@@ -1,0 +1,82 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var a0 = new long[] { 9007199254740993L, -9007199254740995L, 9007199254740993L, -9007199254740995L };
+var v0 = tensor(a0, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v0.dtype != ScalarType.Int64 || v0.nbytes != 32 ||
+    v0.ReadCpuValue<long>(1) != a0[2] || v0[1,0].item<long>() != a0[1])
+    throw new Exception("Int64 strided copy");
+var a1 = new int[] { 2147483647, -2147483648, 2147483647, -2147483648 };
+var v1 = tensor(a1, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v1.dtype != ScalarType.Int32 || v1.nbytes != 16 ||
+    v1.ReadCpuValue<int>(1) != a1[2] || v1[1,0].item<int>() != a1[1])
+    throw new Exception("Int32 strided copy");
+var a2 = new short[] { (short)(-32768), (short)32767, (short)(-32768), (short)32767 };
+var v2 = tensor(a2, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v2.dtype != ScalarType.Int16 || v2.nbytes != 8 ||
+    v2.ReadCpuValue<short>(1) != a2[2] || v2[1,0].item<short>() != a2[1])
+    throw new Exception("Int16 strided copy");
+var a3 = new byte[] { (byte)255, (byte)253, (byte)255, (byte)253 };
+var v3 = tensor(a3, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v3.dtype != ScalarType.Byte || v3.nbytes != 4 ||
+    v3.ReadCpuValue<byte>(1) != a3[2] || v3[1,0].item<byte>() != a3[1])
+    throw new Exception("Byte strided copy");
+var a4 = new sbyte[] { (sbyte)(-128), (sbyte)123, (sbyte)(-128), (sbyte)123 };
+var v4 = tensor(a4, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v4.dtype != ScalarType.Int8 || v4.nbytes != 4 ||
+    v4.ReadCpuValue<sbyte>(1) != a4[2] || v4[1,0].item<sbyte>() != a4[1])
+    throw new Exception("Int8 strided copy");
+var a5 = new bool[] { true, false, true, false };
+var v5 = tensor(a5, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v5.dtype != ScalarType.Bool || v5.nbytes != 4 ||
+    v5.ReadCpuValue<bool>(1) != a5[2] || v5[1,0].item<bool>() != a5[1])
+    throw new Exception("Bool strided copy");
+var a6 = new double[] { 1.0000000000000002, -1.0000000000000002, 1.0000000000000002, -1.0000000000000002 };
+var v6 = tensor(a6, new long[] { 2, 2 }, device: target).t().contiguous();
+if (v6.dtype != ScalarType.Float64 || v6.nbytes != 32 ||
+    v6.ReadCpuValue<double>(1) != a6[2] || v6[1,0].item<double>() != a6[1])
+    throw new Exception("Float64 strided copy");
+#if CSXX_GPU_HOST
+if (scope.DevicePacks != 7 || scope.Uploads != 7 || scope.Downloads != 7 ||
+    scope.UploadBytes != 100 || scope.DownloadBytes != 100) throw new Exception("Byte widths");
+#endif
+if (tensor(1).dtype != int32 || tensor(1L).dtype != int64 || tensor(1.0).dtype != float64 ||
+    tensor(1.0f).dtype != float32 || tensor(true).dtype != @bool) throw new Exception("Scalar overloads");
+var source = new long[] { 9007199254740993L, -1, 2, 3 };
+var x = tensor(source, new long[] {2,2}, device: target);
+var y = from_array(source).view(2,2);
+y[0,0].fill_(long.MaxValue);
+if (source[0] != long.MaxValue || x[0,0].item<long>() != 9007199254740993L)
+    throw new Exception("Array ownership");
+y.copy_(y.t());
+if (source[2] != -1 || source[1] != 2 || source[0] != long.MaxValue) throw new Exception("Overlapping copy");
+var mixed = cat(new Tensor[] { x, x.@int() },0);
+if (mixed.dtype != int64 || mixed[0,0].item<long>() != 9007199254740993L || mixed[2,0].item<long>() != 1)
+    throw new Exception("Mixed cat");
+if ((x + 1)[0,0].item<long>() != 9007199254740994L || x.mul(2)[0,0].item<long>() != 18014398509481986L ||
+    x.t().sum().item<long>() != 9007199254740997L || x.sum(1).ReadCpuInt64(0) != 9007199254740992L ||
+    (x / 2).dtype != float32 || x.matmul(ones(2,1,dtype:int64,device:target))[0].item<long>() != 9007199254740992L ||
+    (tensor(new int[] { int.MaxValue }) + 1).item<int>() != int.MinValue ||
+    v5.sum().item<long>() != 2 || v4.@byte().ReadCpuByte(0) != 128)
+    throw new Exception("Integer arithmetic");
+if ((v6 + 0.0).ReadCpuDouble(0) != a6[0] || v6.t().matmul(v6).dtype != float64 ||
+    v6.log_softmax(0).dtype != float64) throw new Exception("Double precision");
+var w = tensor(new double[] {1.0000000000000002, 2.0}, device:target, requires_grad:true);
+w.square().sum().backward();
+if (w.grad.ReadCpuDouble(0) != 2.0000000000000004 || w.@long().requires_grad)
+    throw new Exception("Floating gradient");
+int errors = 0;
+try { x.requires_grad_(); } catch (ArgumentException) { errors++; }
+try { x.mean(); } catch (ArgumentException) { errors++; }
+try { x.softmax(-1); } catch (ArgumentException) { errors++; }
+try { v5.neg(); } catch (ArgumentException) { errors++; }
+try { x.ReadCpuDouble(0); } catch (ArgumentException) { errors++; }
+try { randn(4,dtype:int64); } catch (ArgumentException) { errors++; }
+if (errors != 6) throw new Exception("Invalid type accepted");
+Console.WriteLine("Typed tensors passed");

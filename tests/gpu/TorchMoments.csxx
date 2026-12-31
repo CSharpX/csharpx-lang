@@ -1,0 +1,58 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { 1, 5, 3, 3 }, new long[] { 2, 2 }, device:target, requires_grad:true);
+#if CSXX_GPU_HOST
+long before = scope.Dispatches;
+#endif
+var pair = var_mean(x, -1, keepdim:true);
+#if CSXX_GPU_HOST
+if (!pair.@var.is_device_resident || !pair.mean.is_device_resident ||
+    scope.Dispatches != before + 1 || scope.Downloads != 0)
+    throw new Exception("Joint moments require a single dispatch.");
+#endif
+var (sigma, mu) = x.std_mean(-1, unbiased:false);
+if (pair.var.dim() != 2 || pair.mean.size(1) != 1 ||
+    pair.var[0,0].item() != 8 || pair.mean[0,0].item() != 3 ||
+    sigma[0].item() != 2 || sigma[1].item() != 0 || mu[1].item() != 3)
+    throw new Exception("Moment tuple or correction");
+(pair.var.sum() + pair.mean.sum() + sigma.sum()).backward();
+float[] dx = x.grad.values;
+if (dx[0] != -4 || dx[1] != 5 || dx[2] != 0.5f || dx[3] != 0.5f)
+    throw new Exception("Moment derivatives");
+var high = tensor(new float[] { 65536, 65540 }, device:target);
+if (var_mean(high).var.item() != 8 || torch.var(high, false).item() != 4 ||
+    high.std(false).item() != 2 || std_mean(high, false).mean.item() != 65538)
+    throw new Exception("Centered variance");
+var singleton = tensor(5.0f, device:target);
+var sample = singleton.var_mean();
+if (!float.IsNaN(sample.var.item()) || sample.mean.item() != 5 || singleton.var(false).item() != 0)
+    throw new Exception("Singleton correction");
+var empty = zeros(2,0,3,device:target).std_mean(1);
+if (empty.mean.numel() != 6 || !float.IsNaN(empty.std[0,0].item()) ||
+    !float.IsNaN(empty.mean[0,0].item()))
+    throw new Exception("Empty row");
+var row = x.detach().reshape(1,2,2);
+var a = row.var_mean(new long[] { 0,2 }, false);
+if (a.std[0].item() != 4 || std(row, (0,2), false)[0].item() != 2 ||
+    row.var((0,1,2), false).item() != 2 || row.std_mean(new long[] { -1 }.AsSpan(), false).mean.size(1) != 2 ||
+    var_mean(row, new long[] { 1,2 }.AsSpan(), false).var.item() != 2)
+    throw new Exception("Moment dimensions");
+bool invalid = false;
+try { row.var((0,-3)); } catch (ArgumentException) { invalid = true; }
+if (!invalid) throw new Exception("Duplicate dimension");
+invalid = false;
+try { tensor(1L).std(false); } catch (ArgumentException) { invalid = true; }
+if (!invalid) throw new Exception("Integer variance");
+var p = tensor(new float[] { 1, 5 }, device:target, requires_grad:true);
+var first = autograd.grad(new Tensor[] {p.var(false)}, new Tensor[] {p}, create_graph:true, retain_graph:true)[0];
+var second = autograd.grad(new Tensor[] {first[0]}, new Tensor[] {p})[0];
+if (second[0].item() != 0.5f || second[1].item() != -0.5f)
+    throw new Exception("Higher moment derivative");
+Console.WriteLine("TorchSharp moments passed");

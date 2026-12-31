@@ -1119,6 +1119,46 @@ def expert_routing(s):
     s.check("route-low-grad", "rtReduced.grad", low.grad)
 
 
+def central_moments(s):
+    x = s.tensor("cmX", (((torch.arange(120) * 7) % 31 - 13) / 8).reshape(2, 3, 4, 5))
+    t = x.transpose(0, 2)
+    s.line("var cmT = cmX.transpose(0, 2);")
+    v, m = torch.var_mean(t, dim=(0, -2), keepdim=True)
+    d, a = torch.std_mean(x, dim=(0, 1, -1), correction=0)
+    s.line("var cmVM = var_mean(cmT, (0, -2), keepdim:true);")
+    s.line("var (cmStd, cmMean) = cmX.std_mean((0, 1, -1), unbiased:false);")
+    s.check("var-two", "cmVM.@var", v)
+    s.check("var-mean-two", "cmVM.mean", m)
+    s.check("std-three", "cmStd", d)
+    s.check("std-mean-three", "cmMean", a)
+    s.check("variance-all", "var_mean(cmX).var", torch.var(x))
+    s.check("std-all", "cmT.std()", t.std())
+    s.check("var-global-pop", "torch.var(cmT, false)", t.var(correction=0))
+    s.check("var-span", "cmT.var_mean(new long[] { -2, 0 }.AsSpan()).std", t.var((-2, 0)))
+    s.check("std-span", "std(cmX, new long[] { 0, 2 }.AsSpan(), type: float64)",
+            x.double().std((0, 2)))
+    s.check("var-half", "cmT.half().var(-1, false)", t.half().var(-1, correction=0))
+    s.check("mean-bfloat", "cmT.bfloat16().std_mean(1).mean", t.bfloat16().mean(1))
+    s.check("std-single-axis", "cmX.std(dim: 1, keepdim:true)", x.std(1, keepdim=True))
+    s.line("(cmVM.var.square().sum() + cmVM.mean.sum() - cmStd.sum() + cmMean.sum()).backward();")
+    (v.square().sum() + m.sum() - d.sum() + a.sum()).backward()
+    s.check("moments-backward", "cmX.grad", x.grad)
+    y = s.tensor("cmX2", [[65536., 65536.125, 65536.25], [5., 5., 5.]])
+    sigma, mu = torch.std_mean(y, -1, correction=0)
+    s.line("var cmP = std_mean(cmX2, -1, false);")
+    s.check("shifted-std", "cmP.std", sigma)
+    s.check("shifted-mean", "cmP.mean", mu)
+    s.line("cmP.std.sum().backward();")
+    sigma.sum().backward()
+    s.check("constant-std-grad", "cmX2.grad", y.grad)
+    f = s.tensor("cmF", [[1e10, 1e10 + 1., 1e10 + 2.], [1., 2., 3.]], dtype=torch.float64)
+    s.check("var-double", "cmF.var(-1)", f.var(-1))
+    s.check("std-double", "cmF.std(0)", f.std(0))
+    r = s.tensor("cmR", torch.randn(2, 2051), grad=False)
+    s.check("long-var", "cmR.var_mean(-1).var", r.var(-1))
+    s.check("long-std", "cmR.std(-1)", r.std(-1))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1151,6 +1191,7 @@ GROUPS = (
     ranking,
     order_statistics,
     expert_routing,
+    central_moments,
 )
 
 

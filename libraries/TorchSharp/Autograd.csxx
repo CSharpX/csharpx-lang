@@ -231,6 +231,7 @@ public static partial class torch
             Op op = node.Kind;
             if (op == Op.Take || op == Op.Embedding)
                 return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
+            if (op == Op.Variance || op == Op.Std) return MomentGradient(node, g, x, z);
             if (op == Op.Quantile) return QuantileGradient(g, x, y, node.Axis == 1, right);
             if (op == Op.Route)
             {

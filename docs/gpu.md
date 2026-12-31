@@ -214,6 +214,16 @@ detaching it first.
   default to Int64. For an integral mean, request a floating output type.
   An exact `int dim` overload keeps `sum(0)` on axis zero even though
   the integer literal zero can also convert to `ScalarType?`.
+  [Variance and standard deviation](../libraries/TorchSharp/Moments.csxx)
+  accept the same dimension arrays plus pairs and triples. For example,
+  `var (variance, avg) = var_mean(x, (0, 2), unbiased: false, keepdim: true);`
+  reduces the two axes in one joint launch after packing. `std_mean`, `std`
+  and `var` default to sample statistics. FP16 and BF16 use FP32 internally,
+  FP64 runs on the host. For compatibility the instance `var_mean` array
+  and span overloads name their first field `std`. It always contains
+  variance, including in the global static overload. Tuple deconstruction
+  avoids that spelling difference. Backward reuses the saved mean and takes
+  zero standard deviation to have zero subgradient on constant rows.
   Noncontiguous axes are packed on device for resident inputs. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
   Backward uses the same dispatch for its tensor operations.

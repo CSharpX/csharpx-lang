@@ -758,3 +758,11 @@ fn dispose_scopes_track_identities_promotion_faults_and_workers() {
         "TorchSharp dispose scopes passed\n"
     );
 }
+
+#[test]
+fn joint_variance_standard_deviation_and_higher_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMoments.csxx"), true),
+        "TorchSharp moments passed\n"
+    );
+}

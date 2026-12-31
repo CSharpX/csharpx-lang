@@ -1,0 +1,209 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor var(Tensor input, bool unbiased = true)
+        => input.var(unbiased);
+    public static Tensor var(Tensor input, long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var(dimensions, unbiased, keepdim, type);
+    public static Tensor var(Tensor input, ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var(dimensions, unbiased, keepdim, type);
+    public static Tensor var(Tensor input, long dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var(dimensions, unbiased, keepdim, type);
+    public static Tensor var(Tensor input, (long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var(dimensions, unbiased, keepdim, type);
+    public static Tensor var(Tensor input, (long, long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var(dimensions, unbiased, keepdim, type);
+
+    public static Tensor std(Tensor input, bool unbiased = true)
+        => input.std(unbiased);
+    public static Tensor std(Tensor input, long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std(dimensions, unbiased, keepdim, type);
+    public static Tensor std(Tensor input, ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std(dimensions, unbiased, keepdim, type);
+    public static Tensor std(Tensor input, long dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std(dimensions, unbiased, keepdim, type);
+    public static Tensor std(Tensor input, (long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std(dimensions, unbiased, keepdim, type);
+    public static Tensor std(Tensor input, (long, long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std(dimensions, unbiased, keepdim, type);
+
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, bool unbiased = true)
+        => input.var_mean(unbiased);
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, long dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, (long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor @var, Tensor mean) var_mean(Tensor input, (long, long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.var_mean(dimensions, unbiased, keepdim, type);
+
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, bool unbiased = true)
+        => input.std_mean(unbiased);
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, long dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, (long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std_mean(dimensions, unbiased, keepdim, type);
+    public static (Tensor std, Tensor mean) std_mean(Tensor input, (long, long, long) dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+        => input.std_mean(dimensions, unbiased, keepdim, type);
+
+    public partial class Tensor
+    {
+        // Preserve the upstream return labels, including the historical
+        // "std" field on the two var_mean array/span overloads.
+        public Tensor var(bool unbiased = true)
+            => Moments(null, unbiased, false, null, false).Item1;
+        public Tensor var(long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(dimensions, unbiased, keepdim, type, false).Item1;
+        public Tensor var(ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(DimensionList(dimensions), unbiased, keepdim, type, false).Item1;
+        public Tensor var(long dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim }, unbiased, keepdim, type, false).Item1;
+        public Tensor var((long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2 }, unbiased, keepdim, type, false).Item1;
+        public Tensor var((long, long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2, dim.Item3 }, unbiased, keepdim, type, false).Item1;
+
+        public Tensor std(bool unbiased = true)
+            => Moments(null, unbiased, false, null, true).Item1;
+        public Tensor std(long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(dimensions, unbiased, keepdim, type, true).Item1;
+        public Tensor std(ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(DimensionList(dimensions), unbiased, keepdim, type, true).Item1;
+        public Tensor std(long dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim }, unbiased, keepdim, type, true).Item1;
+        public Tensor std((long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2 }, unbiased, keepdim, type, true).Item1;
+        public Tensor std((long, long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2, dim.Item3 }, unbiased, keepdim, type, true).Item1;
+
+        public (Tensor @var, Tensor mean) var_mean(bool unbiased = true)
+            => Moments(null, unbiased, false, null, false);
+        public (Tensor std, Tensor mean) var_mean(long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(dimensions, unbiased, keepdim, type, false);
+        public (Tensor std, Tensor mean) var_mean(ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(DimensionList(dimensions), unbiased, keepdim, type, false);
+        public (Tensor @var, Tensor mean) var_mean(long dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim }, unbiased, keepdim, type, false);
+        public (Tensor @var, Tensor mean) var_mean((long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2 }, unbiased, keepdim, type, false);
+        public (Tensor @var, Tensor mean) var_mean((long, long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2, dim.Item3 }, unbiased, keepdim, type, false);
+
+        public (Tensor std, Tensor mean) std_mean(bool unbiased = true)
+            => Moments(null, unbiased, false, null, true);
+        public (Tensor std, Tensor mean) std_mean(long[] dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(dimensions, unbiased, keepdim, type, true);
+        public (Tensor std, Tensor mean) std_mean(ReadOnlySpan<long> dimensions, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(DimensionList(dimensions), unbiased, keepdim, type, true);
+        public (Tensor std, Tensor mean) std_mean(long dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim }, unbiased, keepdim, type, true);
+        public (Tensor std, Tensor mean) std_mean((long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2 }, unbiased, keepdim, type, true);
+        public (Tensor std, Tensor mean) std_mean((long, long, long) dim, bool unbiased = true, bool keepdim = false, ScalarType? type = null)
+            => Moments(new long[] { dim.Item1, dim.Item2, dim.Item3 }, unbiased, keepdim, type, true);
+
+        private (Tensor stat, Tensor avg) Moments(long[] dims, bool unbiased, bool keepdim,
+                                                  ScalarType? type, bool standard)
+        {
+            ScalarType kind = type ?? dtype;
+            if (!torch.is_floating_point(kind))
+                throw new ArgumentException("Variance and standard deviation require floating data.");
+            var plan = new ReductionPlan(dimensions, dims, keepdim);
+            Tensor source = kind == dtype ? this : to_type(kind);
+            if (kind == float16 || kind == bfloat16) source = source.to_type(float32);
+            Tensor x = plan.Matrix(source);
+            Tensor stat = new Tensor(new long[] { plan.Rows }, x.dtype);
+            Tensor avg = new Tensor(new long[] { plan.Rows }, x.dtype);
+            stat.version.Placement = x.version.Placement;
+            avg.version.Placement = x.version.Placement;
+            int width = plan.Width;
+            int correction = unbiased ? 1 : 0;
+#if CSXX_GPU_HOST
+            if (x.dtype == float32 && Accelerate(x) && plan.Rows != 0 && width != 0)
+                TorchDevice.Moments(x, stat, avg, plan.Rows, width, correction, standard);
+            else
+#endif
+            {
+                x.EnsureHost(false);
+                for (int row = 0; row < plan.Rows; row++)
+                {
+                    double mean = width == 0 ? double.NaN : 0.0;
+                    double m2 = 0.0;
+                    for (int j = 0; j < width; j++)
+                    {
+                        double v = x.ReadDouble(x.Address(row * width + j));
+                        double delta = v - mean;
+                        mean += delta / (j + 1);
+                        m2 += delta * (v - mean);
+                    }
+                    double variance = width <= correction ? double.NaN : m2 / (width - correction);
+                    stat.WriteDouble(row, standard ? Math.Sqrt(variance) : variance);
+                    avg.WriteDouble(row, mean);
+                }
+            }
+            avg = Track(avg, Op.Mean, x, null, 1.0f, 1);
+            stat = Track(stat, standard ? Op.Std : Op.Variance, x, null, 1.0f, 1, correction);
+            stat.SaveAuxiliary(avg);
+            return (stat.reshape(plan.Output).to_type(kind), avg.reshape(plan.Output).to_type(kind));
+        }
+
+        private static Tensor MomentGradient(GradNode node, Tensor g, Tensor x, Tensor result)
+        {
+            long rows = x.size(0);
+            long width = x.size(1);
+            if (rows == 0 || width == 0) return torch.zeros_like(x);
+            Tensor delta = x.sub(node.Auxiliary.reshape(rows, 1));
+            Tensor scale = g.reshape(rows, 1);
+            if (node.Kind == Op.Std)
+            {
+                Tensor std = result.reshape(rows, 1);
+                Tensor zero = std.eq(0);
+                // Constant rows have zero subgradient. Avoid generating an
+                // infinity in the graph even when create_graph is enabled.
+                scale = scale.div(std.masked_fill(zero, 1L)).masked_fill(zero, 0L);
+            }
+            else scale = scale.mul(2L);
+            return delta.mul(scale.div(width - node.Second));
+        }
+    }
+}
+
+#if CSXX_GPU_HOST
+internal static partial class TorchDevice
+{
+    internal static void Moments(torch.Tensor input, torch.Tensor stat, torch.Tensor avg,
+                                 int rows, int width, int correction, bool standard)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(input, 0);
+            nint s = DisposeScope.Output((ulong)stat.nbytes, out long ownerS);
+            nint m = DisposeScope.Output((ulong)avg.nbytes, out long ownerM);
+            nint stream = DisposeScope.BeginDispatch();
+            int rc = standard ? Kernels.RowStdMean(x, s, m, rows, width, correction, stream)
+                              : Kernels.RowVarMean(x, s, m, rows, width, correction, stream);
+            Cuda.Check(rc);
+            stat.AttachDevice(s, ownerS);
+            avg.AttachDevice(m, ownerM);
+            if (own)
+            {
+                stat.DetachFromDisposeScope();
+                avg.DetachFromDisposeScope();
+            }
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

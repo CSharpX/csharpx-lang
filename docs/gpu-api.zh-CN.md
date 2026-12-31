@@ -13,8 +13,8 @@
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 |
-| `torch` | 539 | 161 | 378 | 121 |
-| `torch.Tensor` | 561 | 203 | 358 | 173 |
+| `torch` | 539 | 165 | 374 | 125 |
+| `torch.Tensor` | 561 | 207 | 354 | 177 |
 | `torch.autograd` | 4 | 4 | 0 | 2 |
 | `torch.cuda` | 6 | 6 | 0 | 5 |
 | `torch.fft` | 22 | 0 | 22 | 0 |
@@ -123,7 +123,7 @@
 
 ## `torch`
 
-### 已同名（161）
+### 已同名（165）
 
 - `NewDisposeScope`、`WrappedTensorDisposeScope`、`abs`、`add`、`addbmm`、`addmm`、`addmv`、`addr`
 - `all`、`allclose`、`amax`、`amin`、`aminmax`、`any`、`arange`、`argmax`
@@ -143,11 +143,11 @@
 - `permute`、`pow`、`prod`、`promote_types`、`quantile`、`rand`、`rand_like`、`randn`
 - `randn_like`、`reciprocal`、`reshape`、`result_type`、`rsqrt`、`select`、`set_grad_enabled`、`sigmoid`
 - `sin`、`softmax`、`sort`、`split`、`sqrt`、`square`、`squeeze`、`stack`
-- `sub`、`sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`
-- `tensor`、`tensor_split`、`topk`、`transpose`、`unbind`、`unsqueeze`、`where`、`zeros`
-- `zeros_like`
+- `std`、`std_mean`、`sub`、`sum`、`swapaxes`、`swapdims`、`t`、`take`
+- `take_along_dim`、`tanh`、`tensor`、`tensor_split`、`topk`、`transpose`、`unbind`、`unsqueeze`
+- `var`、`var_mean`、`where`、`zeros`、`zeros_like`
 
-### 缺少（378）
+### 缺少（374）
 
 - `BoolTensor`、`ByteTensor`、`CheckForErrors`、`DoubleTensor`、`FloatTensor`、`InitializeDevice`、`InitializeDeviceType`、`IntTensor`
 - `LongTensor`、`NormalizeNuGetVersion`、`ShortTensor`、`TryInitializeDeviceType`、`_assert`、`_sample_dirichlet`、`_standard_gamma`、`abs_`
@@ -191,16 +191,15 @@
 - `set_deterministic_debug_mode`、`set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`、`set_printoptions`、`set_rng_state`、`set_warn_always`、`sgn`
 - `sgn_`、`sigmoid_`、`sign`、`sign_`、`signbit`、`sin_`、`sinc`、`sinc_`
 - `sinh`、`sinh_`、`slice_scatter`、`slogdet`、`sparse`、`sparse_coo_tensor`、`sqrt_`、`squeeze_`
-- `std`、`std_mean`、`stft`、`sub_`、`subtract`、`subtract_`、`svd`、`svd_lowrank`
-- `symeig`、`tan`、`tan_`、`tanh_`、`tensordot`、`tile`、`trace`、`trapezoid`
-- `trapz`、`tril`、`tril_`、`tril_indices`、`triu`、`triu_`、`triu_indices`、`true_divide`
-- `true_divide_`、`trunc`、`trunc_`、`unflatten`、`unique`、`unique_consecutive`、`unsqueeze_`、`use_deterministic_algorithms`
-- `vander`、`var`、`var_mean`、`vdot`、`view_as_complex`、`view_as_real`、`vsplit`、`vstack`
-- `xlogy`、`xlogy_`
+- `stft`、`sub_`、`subtract`、`subtract_`、`svd`、`svd_lowrank`、`symeig`、`tan`
+- `tan_`、`tanh_`、`tensordot`、`tile`、`trace`、`trapezoid`、`trapz`、`tril`
+- `tril_`、`tril_indices`、`triu`、`triu_`、`triu_indices`、`true_divide`、`true_divide_`、`trunc`
+- `trunc_`、`unflatten`、`unique`、`unique_consecutive`、`unsqueeze_`、`use_deterministic_algorithms`、`vander`、`vdot`
+- `view_as_complex`、`view_as_real`、`vsplit`、`vstack`、`xlogy`、`xlogy_`
 
 ## `torch.Tensor`
 
-### 已同名（203）
+### 已同名（207）
 
 - `DetachFromDisposeScope`、`DetatchFromDisposeScope`、`Dispose`、`Load`、`MoveToOtherDisposeScope`、`MoveToOuterDisposeScope`、`ReadBytesFromStream`、`ReadCpuBFloat16`
 - `ReadCpuBool`、`ReadCpuByte`、`ReadCpuDouble`、`ReadCpuFloat16`、`ReadCpuInt16`、`ReadCpuInt32`、`ReadCpuInt64`、`ReadCpuSByte`
@@ -224,12 +223,12 @@
 - `outer`、`permute`、`pow`、`prod`、`quantile`、`reciprocal`、`relu`、`repeat`
 - `requires_grad_`、`reshape`、`retain_grad`、`rsqrt`、`select`、`short`、`sigmoid`、`silu`
 - `silu_`、`sin`、`size`、`slice`、`softmax`、`softplus`、`sort`、`split`
-- `sqrt`、`square`、`squeeze`、`storage_offset`、`stride`、`sub`、`sum`、`swapaxes`
-- `swapdims`、`t`、`take`、`take_along_dim`、`tanh`、`tensor_split`、`to`、`to_type`
-- `topk`、`transpose`、`type`、`type_as`、`unbind`、`unsqueeze`、`view`、`view_as`
-- `where`、`with_requires_grad`、`zero_`
+- `sqrt`、`square`、`squeeze`、`std`、`std_mean`、`storage_offset`、`stride`、`sub`
+- `sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`、`tensor_split`
+- `to`、`to_type`、`topk`、`transpose`、`type`、`type_as`、`unbind`、`unsqueeze`
+- `var`、`var_mean`、`view`、`view_as`、`where`、`with_requires_grad`、`zero_`
 
-### 缺少（358）
+### 缺少（354）
 
 - `DecoupleFromNativeHandle`、`Equals`、`GetHashCode`、`ToScalar`、`ToString`、`UnsafeCreateTensor`、`abs_`、`absolute`
 - `absolute_`、`acos`、`acos_`、`acosh`、`acosh_`、`add_`、`addbmm_`、`addcdiv`
@@ -270,12 +269,12 @@
 - `rrelu_`、`rsqrt_`、`save`、`scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`select_scatter`
 - `selu`、`selu_`、`set_`、`sgn`、`sgn_`、`sigmoid_`、`sign`、`sign_`
 - `signbit`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`sqrt_`
-- `squeeze_`、`std`、`std_mean`、`stft`、`storage`、`sub_`、`subtract`、`subtract_`
-- `tan`、`tan_`、`tanh_`、`tensordot`、`threshold`、`threshold_`、`tile`、`to_dense`
-- `to_sparse`、`tolist`、`trace`、`transpose_`、`trapezoid`、`tril`、`tril_`、`triu`
-- `triu_`、`true_divide`、`true_divide_`、`trunc`、`trunc_`、`unflatten`、`unfold`、`uniform_`
-- `unique`、`unique_consecutive`、`unsqueeze_`、`vander`、`var`、`var_mean`、`vdot`、`view_as_complex`
-- `view_as_real`、`vsplit`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
+- `squeeze_`、`stft`、`storage`、`sub_`、`subtract`、`subtract_`、`tan`、`tan_`
+- `tanh_`、`tensordot`、`threshold`、`threshold_`、`tile`、`to_dense`、`to_sparse`、`tolist`
+- `trace`、`transpose_`、`trapezoid`、`tril`、`tril_`、`triu`、`triu_`、`true_divide`
+- `true_divide_`、`trunc`、`trunc_`、`unflatten`、`unfold`、`uniform_`、`unique`、`unique_consecutive`
+- `unsqueeze_`、`vander`、`vdot`、`view_as_complex`、`view_as_real`、`vsplit`、`xlogy`、`xlogy_`
+- `zeros`、`zeros_like`
 
 ## `torch.autograd`
 

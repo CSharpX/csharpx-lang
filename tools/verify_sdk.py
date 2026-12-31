@@ -225,6 +225,9 @@ def verify(root):
     run("gpu", "run", "examples/TorchTransformer", "--backend", "cpu", "--release", expected=decode)
     mla = "MLA passed, 32 tokens, 3 chunks, 6400 cache bytes\n"
     experts = "MoE experts passed, 256 assignments, 32 experts, 64x128x64\n"
+    vq = "VQ passed, 32 points, 32 codes, 64 features\n"
+    run("run", "examples/TorchVq", "--release", expected=vq)
+    run("gpu", "run", "examples/TorchVq", "--backend", "cpu", "--release", expected=vq)
     run("run", "examples/TorchMla", "--release", expected=mla)
     run("run", "examples/TorchExperts", "--release", expected=experts)
     run("gpu", "run", "examples/TorchMla", "--backend", "cpu", "--release", expected=mla)
@@ -248,6 +251,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
         run("gpu", "check", "examples/TorchDecode", "--backend", backend)
         run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
+        run("gpu", "check", "examples/TorchVq", "--backend", backend)
         run("gpu", "check", "examples/TorchMla", "--backend", backend)
         run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)

@@ -1635,3 +1635,29 @@ CANN 函数末尾两个引用的顺序是 max、min，JSON 的 `ops.Erf[valid-1]
 SIMT 的发射体，检查 9 个表达式的别名、读取次数与 12 种长度。
 `tools/verify_gpu_mlir.py` 先做 `convert-math-to-llvm`，然后用
 `convert-math-to-libm` 处理 erf/erfc 等剩余操作，最后链接 `-lm`。
+
+## VQ 距离与行平方和
+
+[参考 tile-rs 第 7 个样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)。
+[TorchVq](../examples/TorchVq/Program.csxx) 使用 N=32、K=32、D=64。
+[距离计划](../src/gpu/tile/distance.rs) 把平方距离分成 `X @ C.T`、两次
+`TileRowSumSquares`、一次 `TileL2Finish`。最后一步覆盖乘积存储并钳制小于零的舍入误差，
+复用设备 argmin 的 `IndexLimit`，随后直接 gather。总计六次提交。样例断言输入放置后
+直到取回向量之前不下载、不打包、不同步。实卡仍需分别测 ACLNN、SIMT 和向量流水。
+
+`TileL2Distance` 直接遍历每对向量，解决高动态范围下两个大数相减的精度损失。
+SIMT 每个 warp 处理一对，AIV 以 1024 个 FP32 元素分块，预留 12,320 字节。
+两种调用均限制每个张量的元素数不超过 `int.MaxValue`。按因子顺序先相除再判断，
+禁止先算三维乘积再检查回绕。右侧和左侧允许共享输入，输出地址区间须和两个输入分离。
+MLIR 同时验证 memref 容量。`K=0` 时直接内核返回零，空批次无需有效地址。
+
+`cdist(p=2)` 记录单个反向边。先取 `W = where(D == 0, 0, G / D)`，再计算
+`dX = X * rowsum(W) - W @ C`，对称交换并转置得到 `dC`。按原始批维做 `SumTo`。
+平方距离使用 `W = 2 * G`。该形式省掉四维差值矩阵，但在特征很大且相近时，
+反向的减法仍可能损失精度。其他阶数的反向当前显式构造差值，下一步可按中心分块。
+`vector_norm(ord=inf)` 平分并列梯度，`cdist(p=inf)` 对每个并列坐标给完整梯度。
+前者零阶不产生梯度，后者零阶返回零张量。
+
+验收使用 `cargo test --test gpu -- distance_tiles_check`、
+`python3 tools/verify_gpu_rows.py target/debug/csxx --distance-only` 及
+`python3 tools/verify_torchsharp.py target/debug/csxx --group distances --group vector_norms`。

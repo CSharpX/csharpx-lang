@@ -1430,6 +1430,96 @@ def gaussian(s):
     s.check("gaRareP", "special.ndtri(gaRare)", torch.special.ndtri(t))
 
 
+def distances(s):
+    modes = ("use_mm_for_euclid_dist_if_necessary", "use_mm_for_euclid_dist", "donot_use_mm_for_euclid_dist")
+    for i, (shape, other, p, which) in enumerate([
+        ((3,4), (7,4), 2., 2), ((2,1,3,5), (1,4,6,5), 2., 1),
+        ((1,4,3,5), (2,1,6,5), 2., 2), ((32,64), (32,64), 2., 0),
+        ((2,3,4), (2,4), .7, 0), ((2,3,4), (2,4), 3., 0), ((3,2), (4,2), math.inf, 0),
+        ((4,5), (2,5), 0., 1), ((3,5), (1,2,5), 1., 2), ((0,3), (4,3), 2., 2),
+        ((3,0), (4,0), 2., 1), ((2,3,4), (2,2,4), 2., 1),
+    ]):
+        prefix = f"dst{i}"
+        dtype = torch.float64 if i == 11 else torch.float32
+        a = torch.randn(*shape) * .3
+        b = torch.randn(*other) * .3
+        if i in (0,6,7):
+            a[0], b[0] = 0, 0
+            a[1] = 1
+        x = s.tensor(prefix+"A", a, dtype=dtype)
+        y = s.tensor(prefix+"B", b, dtype=dtype)
+        mode = modes[which]
+        expected = torch.cdist(x, y, p=p, compute_mode=mode)
+        weight = s.tensor(prefix+"W", torch.randn_like(expected)*.25, False, dtype)
+        dx, dy = torch.autograd.grad(expected, (x,y), weight)
+        order = "double.PositiveInfinity" if math.isinf(p) else str(p)
+        s.line(f"var {prefix}Z = cdist({prefix}A, {prefix}B, {order}, compute_mode.{mode});")
+        s.line(f"{prefix}Z.backward({prefix}W);")
+        s.check(prefix+"Z", prefix+"Z", expected)
+        s.check(prefix+"A", prefix+"A.grad", dx)
+        s.check(prefix+"B", prefix+"B.grad", dy)
+    x = s.tensor("vqInput", [[0.,0.],[.3,.6],[1.,1.],[1.1,1.1]])
+    w = s.tensor("vqWeight", [[0.,0.],[1.,1.],[1.,1.],[-1.,-1.]])
+    scores = (x[:,None]-w[None,:]).square().sum(-1)
+    ids = scores.argmin(-1)
+    y = F.embedding(ids,w)
+    s.line("var vq = nn.functional.vector_quantize(vqInput, vqWeight);")
+    s.check("vqIds", "vq.indices", ids)
+    s.check("vqY", "vq.quantized", y)
+    s.check("vqDist", "nn.functional.vq_distance(vqInput, vqWeight)", scores)
+    (y.sum()+scores.sum()).backward()
+    s.line("(vq.quantized.sum()+nn.functional.vq_distance(vqInput,vqWeight).sum()).backward();")
+    s.check("vqDX", "vqInput.grad", x.grad)
+    s.check("vqDW", "vqWeight.grad", w.grad)
+
+
+def vector_norms(s):
+    for i, (p, dims, keep) in enumerate([
+        (2., [0,2], True), (2., [-2], False), (0., None, False), (1., [0], False),
+        (.5, [1], False), (3., [1,0], True), (math.inf, [2], True),
+        (-math.inf, [0,1], False), (-1.0, [2], False), (2., None, True),
+    ]):
+        a = f"vn{i}"
+        data = torch.arange(-12,12).remainder(7).reshape(2,3,4).float()*.25 - .5
+        x = s.tensor(a, data, dtype=torch.float64 if i in (0,9) else torch.float32)
+        order = {math.inf:"double.PositiveInfinity",-math.inf:"double.NegativeInfinity"}.get(p,str(p))
+        axes = "null" if dims is None else "new long[] {" + ",".join(map(str,dims))+"}"
+        y = torch.linalg.vector_norm(x, p, dim=dims, keepdim=keep)
+        s.line(f"var {a}Y = linalg.vector_norm({a}, {order}, {axes}, {str(keep).lower()});")
+        s.check(a+"Y", a+"Y", y)
+        if p != 0.:
+            y.sum().backward()
+            s.line(f"{a}Y.sum().backward();")
+            s.check(a+"G", a+".grad", x.grad)
+    a = s.tensor("vdA", [[.001,0.],[0.,0.],[-1.,.7],[.13,-2.]])
+    b = s.tensor("vdB", [[.4,.5]])
+    c = F.cosine_similarity(a,b,dim=-1,eps=.01)
+    n = F.normalize(a,dim=1,eps=.01)
+    d = F.pairwise_distance(a,b,p=1.5,eps=.01,keepdim=True)
+    t = a.dist(b,p=2)
+    s.line("var vdC = nn.CosineSimilarity(-1, 0.01).forward(vdA,vdB);")
+    s.line("var vdN = nn.functional.normalize(vdA, eps:0.01);")
+    s.line("var vdD = nn.PairwiseDistance(1.5,0.01,true).call(vdA,vdB);")
+    s.line("var vdT = dist(vdA,vdB);")
+    for name, value in [("vdC",c),("vdN",n),("vdD",d),("vdT",t)]:
+        s.check(name,name,value)
+    (c.sum()+n.sum()+d.sum()+t).backward()
+    s.line("(vdC.sum()+vdN.sum()+vdD.sum()+vdT).backward();")
+    s.check("vdAG", "vdA.grad", a.grad)
+    s.check("vdBG", "vdB.grad", b.grad)
+    h = s.tensor("vnH", [[3.,4.,5.],[0.,0.,0.]],False,torch.float16)
+    s.check("vnHalf", "norm(vnH,1)", h.norm(dim=1))
+    s.check("vnGlobal", "norm(vnH)", h.norm())
+    s.check("vnEmpty", "norm(zeros(2,0,3),1,true)", torch.zeros(2,1,3))
+    a = s.tensor("vnD", [[1.,3.,4.],[-2.,3.,.5]])
+    y = torch.linalg.vector_norm(a,dim=1).sum()
+    g, = torch.autograd.grad(y,a,create_graph=True)
+    dd, = torch.autograd.grad(g.sum(),a)
+    s.line("var vnDG = autograd.grad(new Tensor[] { vnD.norm(1).sum() }, "
+           "new Tensor[] {vnD}, retain_graph:true, create_graph:true)[0];")
+    s.check("vnDD","autograd.grad(new Tensor[] { vnDG.sum() }, new Tensor[] {vnD})[0]",dd)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1469,6 +1559,8 @@ GROUPS = (
     attention_scale,
     latent_attention,
     gaussian,
+    distances,
+    vector_norms,
 )
 
 

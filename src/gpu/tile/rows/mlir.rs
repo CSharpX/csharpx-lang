@@ -119,12 +119,16 @@ impl RowPlan {
         %added = arith.addf %s, %term : f32
 "#,
             );
+        } else if self.operation == Kind::SumSquares {
+            out.push_str("        %square = arith.mulf %x, %x : f32\n        %added = arith.addf %s, %square : f32\n");
         } else {
             out.push_str("        %added = arith.addf %s, %x : f32\n");
         }
         out.push_str("        scf.yield %added : f32\n      }\n");
         match self.operation {
-            Kind::Sum => out.push_str("      memref.store %sum, %arg1[%r] : memref<?xf32>\n"),
+            Kind::Sum | Kind::SumSquares => {
+                out.push_str("      memref.store %sum, %arg1[%r] : memref<?xf32>\n")
+            }
             Kind::Mean => out.push_str(
                 r#"      %width = arith.sitofp %arg3 : i32 to f32
       %mean = arith.divf %sum, %width : f32

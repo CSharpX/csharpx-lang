@@ -89,6 +89,56 @@ def verify_activations(library, mlir=True):
     print(f"Passed {len(ACTIVATIONS)} activations at {len(lengths)} lengths with in-place and tail guards.")
 
 
+def verify_distance(library, mlir=True):
+    f32, i64 = ctypes.c_float, ctypes.c_int64
+    fp = ctypes.POINTER(f32)
+    direct, finish = library.L2Distance, library.L2Finish
+    for fn in (direct, finish):
+        fn.argtypes = ([fp, fp, i64, i64, i64]*3 if mlir else [fp]*3) + [ctypes.c_int32]*4
+        fn.restype = None
+
+    def invoke(fn, x, y, z, mode):
+        args = [v for a in (x, y, z) for v in (a, a, 0, len(a)-1, 1)] if mlir else [x, y, z]
+        fn(*args, batches, rows, cols, mode)
+        assert x[-1] == y[-1] == z[-1] == -193
+
+    def data(values):
+        values = list(values)
+        return (f32*(len(values)+1))(*values, -193)
+
+    def check(output, expected):
+        for i, v in enumerate(expected):
+            if not math.isclose(output[i], v, rel_tol=3e-6, abs_tol=1e-6):
+                raise ValueError(f"distance {batches}x{rows}x{cols}x{depth} index {i}: {output[i]} vs {v}")
+
+    cases = ((0,3,4,3), (1,0,3,4), (2,3,0,5), (2,3,4,0), (1,1,1,1),
+             (2,3,7,31), (1,32,32,64), (3,2,5,65), (1,3,2,1025), (1,2,1025,3))
+    for batches, rows, cols, depth in cases:
+        x = data(((i*9+5)%23-11)/16 for i in range(batches*rows*depth))
+        y = data(((i*7+3)%19-9)/8 for i in range(batches*cols*depth))
+        nx = data(sum(v*v for v in x[i*depth:(i+1)*depth]) for i in range(batches*rows))
+        ny = data(sum(v*v for v in y[i*depth:(i+1)*depth]) for i in range(batches*cols))
+        values = []
+        products = []
+        for i in range(batches*rows*cols):
+            a = i // cols * depth
+            b = (i // (rows*cols) * cols + i % cols) * depth
+            values.append(sum((x[a+j]-y[b+j])**2 for j in range(depth)))
+            products.append(sum(x[a+j]*y[b+j] for j in range(depth)))
+        out = data([math.nan]*len(values))
+        invoke(direct, x, y, out, depth)
+        check(out, map(math.sqrt, values))
+        for squared in (0, 1):
+            z = data(products)
+            invoke(finish, nx, ny, z, squared)
+            check(z, values if squared else map(math.sqrt, values))
+    batches = rows = cols = 1
+    z = data([1.000001])
+    invoke(finish, data([1]), data([1]), z, 0)
+    assert z[0] == 0
+    print(f"L2 distance and Gram epilogue passed {len(cases)} shapes and negative-roundoff clamp.")
+
+
 def verify_projection(library, mlir=True):
     f32 = ctypes.c_float
     fp = ctypes.POINTER(f32)
@@ -256,7 +306,7 @@ def verify_rows(library, mlir=True):
     pointer = ctypes.POINTER(f32)
     memref = [pointer, pointer, index, index, index]
     sizes = (1, 7, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 2051)
-    for name in ("RowSum", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax"):
+    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax"):
         kernel = getattr(library, name)
         kernel.restype = None
         kernel.argtypes = (memref * 2 if mlir else [pointer, pointer]) + [ctypes.c_int32] * 2
@@ -269,6 +319,12 @@ def verify_rows(library, mlir=True):
                 base = (i - 4) * 500
                 row = [base + (j % 13) - 6 for j in range(width)]
                 row[-1 if i % 2 else 0] += 10
+                if name == "RowSumSquares":
+                    row = [((3*j + 23*i) % 41 - 20)/16 for j in range(width)]
+                    if i == 3:
+                        row[width//2] = math.nan
+                    if i == 7:
+                        row[-1] = -math.inf
                 if name == "RowProd":
                     # Exact powers of two keep the result finite regardless
                     # of folding order. A few markers catch skipped tails.
@@ -295,6 +351,8 @@ def verify_rows(library, mlir=True):
                 x[i * width:(i + 1) * width] = row
                 if name == "RowSum":
                     expected.append(sum(row))
+                elif name == "RowSumSquares":
+                    expected.append(sum(v*v for v in row))
                 elif name == "RowMean":
                     expected.append(sum(row) / width)
                 elif name == "RowProd":
@@ -321,7 +379,7 @@ def verify_rows(library, mlir=True):
                     raise SystemExit(f"{name}[{i}] width {width} expected {value}, got {y[i]}")
             if list(y[count:]) != guard:
                 raise SystemExit(f"{name} overwrote a guard at width {width}")
-    print(f"Five row operations passed {len(sizes)} widths with shifted logits and row guards.")
+    print(f"Six row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
 def project_attention(source, batches, heads, length, width, broadcast=False):
@@ -591,6 +649,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_distance(library)
         verify_activations(library)
         verify_projection(library)
         verify_rotary(library)

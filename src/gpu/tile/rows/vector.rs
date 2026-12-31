@@ -110,6 +110,9 @@ impl RowPlan {
                 WIDTH / 2
             )?;
         } else {
+            if self.operation == Kind::SumSquares {
+                vector_op(out, "Mul(x, x, x, valid)")?;
+            }
             vector_op(out, "ReduceSum<float>(result, x, scratch, valid)")?;
         }
         if self.operation != Kind::Prod {

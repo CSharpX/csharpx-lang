@@ -1,0 +1,319 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public enum compute_mode
+{
+    use_mm_for_euclid_dist_if_necessary = 0,
+    use_mm_for_euclid_dist = 1,
+    donot_use_mm_for_euclid_dist = 2
+}
+
+public static partial class torch
+{
+    public static Tensor dist(Tensor input, Tensor other, float p = 2.0f) => input.dist(other, p);
+    public static Tensor norm(Tensor input) => input.norm();
+    public static Tensor norm(Tensor input, float p = 2.0f) => input.norm(p);
+    public static Tensor norm(Tensor input, int dimension, bool keepdim = false, float p = 2.0f)
+        => input.norm(dimension, keepdim, p);
+
+    public static Tensor cdist(Tensor x1, Tensor x2, double p = 2.0,
+        compute_mode compute_mode = TorchSharp.compute_mode.use_mm_for_euclid_dist_if_necessary)
+        => Tensor.Distance(x1, x2, p, compute_mode, false);
+
+    public static partial class linalg
+    {
+        public static Tensor vector_norm(Tensor input, double ord = 2.0, long[]? dims = null, bool keepdim = false)
+            => input.VectorNorm(ord, dims, keepdim);
+    }
+
+    public static partial class nn
+    {
+        public static PairwiseDistance PairwiseDistance(double p = 2.0, double eps = 1e-6, bool keepdim = false)
+            => new PairwiseDistance(p, eps, keepdim);
+        public static CosineSimilarity CosineSimilarity(long dim = 1, double eps = 1e-8)
+            => new CosineSimilarity(dim, eps);
+
+        public static partial class functional
+        {
+            public static Tensor pairwise_distance(Tensor input1, Tensor input2, double p = 2.0,
+                                                   double eps = 1e-6, bool keepdim = false)
+            {
+                Tensor diff = input1.sub(input2);
+                if (diff.is_integral()) diff = diff.to_type(float32);
+                if (eps != 0.0) diff = diff.add(torch.tensor(eps, dtype:diff.dtype));
+                return diff.VectorNorm(p, new long[] { -1 }, keepdim);
+            }
+
+            public static Tensor normalize(Tensor input, double p = 2.0, long dim = 1, double eps = 1e-12)
+            {
+                Tensor norm = input.VectorNorm(p, new long[] { dim }, true);
+                return input.div(norm.masked_fill(norm.lt(eps), eps));
+            }
+
+            private static Tensor Unit(Tensor x, long dim, double eps)
+            {
+                Tensor norm = x.VectorNorm(2.0, new long[] { dim }, true);
+                // PyTorch clamps a clone under no_grad, retaining the original
+                // norm's derivative even for a small nonzero input.
+                Tensor clipped = norm.masked_fill(norm.lt(eps), eps);
+                Tensor denominator = norm.requires_grad ? norm.add(clipped.sub(norm).detach()) : clipped;
+                return x.div(denominator);
+            }
+
+            public static Tensor cosine_similarity(Tensor x1, Tensor x2, long dim = 1, double eps = 1e-8)
+            {
+                long[] shape = Broadcast(x1.shape, x2.shape);
+                ScalarType type = result_type(x1, x2);
+                if (!is_floating_point(type)) throw new ArgumentException("cosine_similarity requires floating input.");
+                Tensor a = x1.to_type(type).broadcast_to(shape);
+                Tensor b = x2.to_type(type).broadcast_to(shape);
+                return Unit(a, dim, eps).mul(Unit(b, dim, eps)).sum(dim);
+            }
+
+            // tile-rs VQ uses [N,D] points and [K,D] dictionary entries.
+            public static Tensor vq_distance(Tensor input, Tensor codebook)
+                => Tensor.Distance(input, codebook, 2.0, compute_mode.use_mm_for_euclid_dist, true);
+
+            public static (Tensor quantized, Tensor indices) vector_quantize(Tensor input, Tensor codebook)
+            {
+                if (input.dim() < 2 || codebook.dim() != 2 || codebook.size(0) == 0)
+                    throw new ArgumentException("Expected [...,N,D] inputs and a nonempty [K,D] codebook.");
+                Tensor ids;
+                using (no_grad()) { ids = vq_distance(input, codebook).argmin(-1); }
+                return (embedding(ids, codebook), ids);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        public Tensor dist(Tensor other, float p = 2.0f) => sub(other).norm(p);
+        public Tensor norm(float p = 2.0f) => VectorNorm(p, null, false);
+        public Tensor norm(int dim, bool keepdim = false, float p = 2.0f)
+            => VectorNorm(p, new long[] { dim }, keepdim);
+
+        private static int PowerMode(double p)
+        {
+            if (p == 0.0) return 0;
+            if (p == 1.0) return 1;
+            if (p == 2.0) return 2;
+            if (p == double.PositiveInfinity) return 3;
+            if (p == double.NegativeInfinity) return 4;
+            return 5;
+        }
+
+        private static Tensor Accumulator(Tensor x)
+            => x.dtype == float16 || x.dtype == bfloat16 ? x.to_type(float32) : x;
+
+        private static Tensor RowSquares(Tensor input, int rows, int width)
+        {
+            Tensor result = new Tensor(new long[] { rows }, input.dtype);
+            result.version.Placement = input.version.Placement;
+            if (rows == 0 || width == 0) return result;
+#if CSXX_GPU_HOST
+            if (input.dtype == float32 && Accelerate(input))
+                return TorchDevice.Run(Op.SumSquares, input, null, result, 1.0f, rows, 0, width);
+#endif
+            input.EnsureHost(false);
+            for (int row = 0; row < rows; row++)
+            {
+                double sum = 0.0;
+                for (int j = 0; j < width; j++)
+                {
+                    double x = input.ReadDouble(input.Address(row * width + j));
+                    sum += x * x;
+                }
+                result.WriteDouble(row, sum);
+            }
+            return result;
+        }
+
+        internal Tensor VectorNorm(double p, long[] dims, bool keep)
+        {
+            if (!is_floating_point() || double.IsNaN(p)) throw new ArgumentException("Invalid norm dtype or order.");
+            var plan = new ReductionPlan(shape, dims, keep);
+            if (plan.Width == 0 && (p < 0.0 || double.IsInfinity(p)))
+                throw new ArgumentException("This norm has no identity for an empty reduction dimension.");
+            Tensor matrix = plan.Matrix(Accumulator(this));
+            Tensor value;
+            if (p == 2.0) value = RowSquares(matrix, plan.Rows, plan.Width).sqrt();
+            else
+            {
+                value = new Tensor(new long[] { plan.Rows }, matrix.dtype);
+                value.version.Placement = matrix.version.Placement;
+                if (plan.Rows != 0 && plan.Width != 0)
+                    matrix.DirectMeasure(null, value, 1, plan.Rows, 1, plan.Width, p);
+            }
+            value = Track(value, Op.PNorm, matrix);
+            if (value.history != null)
+            {
+                value.history.Order = p;
+                // linalg.vector_norm with ord=0 has no derivative edge.
+                // cdist(p=0) instead contributes a tensor of zeros.
+                if (p == 0.0) value.history.NeedLeft = false;
+            }
+            return value.reshape(plan.Output).to_type(dtype);
+        }
+
+        private static Tensor NormGradient(Tensor x, Tensor norm, Tensor g, double p, bool splitTies)
+        {
+            if (p == 0.0) return torch.zeros_like(x);
+            if (p == 2.0)
+            {
+                Tensor zeroNorm = norm.eq(0);
+                return x.div(norm.masked_fill(zeroNorm, 1L)).mul(g).masked_fill(zeroNorm, 0L);
+            }
+            Tensor absolute = x.abs();
+            Tensor sign = torch.where(x.gt(0), torch.ones_like(x),
+                torch.where(x.lt(0), torch.ones_like(x).neg(), torch.zeros_like(x)));
+            if (p == 1.0) return sign.mul(g);
+            if (double.IsInfinity(p))
+            {
+                Tensor mask = absolute.eq(norm);
+                if (splitTies) g = g.div(mask.to_type(x.dtype).sum(-1, true));
+                return torch.where(mask, sign.mul(g), torch.zeros_like(x));
+            }
+            Tensor zero = absolute.eq(0);
+            Tensor unit = absolute.masked_fill(zero, 1L).div(norm.masked_fill(norm.eq(0), 1L));
+            Tensor local = unit.pow((float)(p - 1.0)).mul(sign).masked_fill(zero, 0L);
+            return local.mul(g).masked_fill(norm.eq(0), 0L);
+        }
+
+        private static long[] PointShape(long[] batch, int n, int d)
+        {
+            long[] result = new long[batch.Length + (d < 0 ? 1 : 2)];
+            for (int i = 0; i < batch.Length; i++) result[i] = batch[i];
+            result[batch.Length] = n;
+            if (d >= 0) result[batch.Length + 1] = d;
+            return result;
+        }
+
+        internal static Tensor Distance(Tensor x, Tensor y, double p, compute_mode mode, bool squared)
+        {
+            if (x.dim() < 2 || y.dim() < 2 || !x.is_floating_point() || x.dtype != y.dtype ||
+                x.size(-1) != y.size(-1) || p < 0.0 || double.IsNaN(p) || (int)mode < 0 || (int)mode > 2)
+                throw new ArgumentException("cdist requires [...,P,D] and [...,R,D] with matching floating dtype and p >= 0.");
+            int placement = ResolvePlacement(x,y);
+            long[] batch = torch.Broadcast(BatchShape(x), BatchShape(y));
+            int rows = (int)x.size(-2);
+            int cols = (int)y.size(-2);
+            int depth = (int)x.size(-1);
+            int batches = Count(batch);
+            long[] shape = PointShape(batch, rows, cols);
+            bool mm = p == 2.0 && ((int)mode == 1 || ((int)mode == 0 && (rows > 25 || cols > 25)));
+            Tensor a = Accumulator(x);
+            Tensor b = Accumulator(y);
+            Tensor result;
+            if (Count(shape) != 0 && depth != 0 && mm)
+            {
+                // Never mutate an autograd-visible product. Record just one
+                // distance edge and keep the saved inputs in their original shape.
+                using (no_grad()) { result = GramDistance(a, b, batch, batches, rows, cols, depth, squared); }
+            }
+            else
+            {
+                result = new Tensor(shape, a.dtype);
+                result.version.Placement = placement;
+                if (result.count != 0 && depth != 0)
+                    a.DirectMeasure(b, result, batches, rows, cols, depth, p);
+            }
+            result = Track(result, squared ? Op.SquaredDistance : Op.CDist, a, b);
+            if (result.history != null) result.history.Order = p;
+            return result.to_type(x.dtype);
+        }
+
+        private static Tensor GramDistance(Tensor a, Tensor b, long[] batch, int batches, int rows,
+                                           int cols, int depth, bool squared)
+        {
+            var product = torch.matmul(a,b.transpose(-1,-2));
+            Tensor left = RowSquares(a,a.count/depth,depth).reshape(PointShape(BatchShape(a),rows,-1))
+                .broadcast_to(PointShape(batch,rows,-1));
+            Tensor right = RowSquares(b,b.count/depth,depth).reshape(PointShape(BatchShape(b),cols,-1))
+                .broadcast_to(PointShape(batch,cols,-1));
+#if CSXX_GPU_HOST
+            if (product.is_device_resident && product.dtype == float32)
+            {
+                nint nx = DisposeScope.Input(left, 0);
+                nint ny = DisposeScope.Input(right, 1);
+                Cuda.Check(Kernels.L2Finish(nx,ny,product.BorrowDevice(),batches,rows,cols,
+                                           squared ? 1 : 0, DisposeScope.BeginDispatch()));
+                product.MarkDeviceWrite();
+                return product;
+            }
+#endif
+            for (int i = 0; i < product.count; i++)
+            {
+                int l = i / cols;
+                int r = l / rows * cols + i % cols;
+                double d = (left.ReadDouble(left.Address(l)) - 2.0 * product.ReadDouble(i)) +
+                    right.ReadDouble(right.Address(r));
+                if (d < 0.0) d = 0.0;
+                product.WriteDouble(i, squared ? d : Math.Sqrt(d));
+            }
+            return product;
+        }
+
+        // A missing RHS denotes one norm per input row. Direct distance
+        // scans the feature dimension without forming a pairwise delta array.
+        private void DirectMeasure(Tensor rhs, Tensor output, int batches, int rows, int cols, int depth, double p)
+        {
+            int mode = PowerMode(p);
+#if CSXX_GPU_HOST
+            if (dtype == float32 && Accelerate(this,rhs) && (long)batches*rows*depth <= int.MaxValue &&
+                (long)batches*cols*depth <= int.MaxValue && (mode != 5 || ((float)p != 0.0f && !float.IsInfinity((float)p))))
+            {
+                MeasureDevice(rhs,output,batches,rows,cols,depth,p,mode);
+                return;
+            }
+#endif
+            EnsureHost(false);
+            if (rhs is not null) rhs.EnsureHost(false);
+            long[] batch = rhs is null ? new long[0] : BatchShape(output);
+            int[] leftStrides = Strides(BatchShape(this), batch.Length);
+            int[] rightStrides = rhs is null ? null : Strides(BatchShape(rhs),batch.Length);
+            for (int n = 0; n < batches; n++)
+            {
+                int a = torch.Offset(n,batch,leftStrides)*rows;
+                int b = rhs is null ? 0 : torch.Offset(n,batch,rightStrides)*cols;
+                for (int i = 0; i < rows; i++)
+                    for (int j = 0; j < cols; j++)
+                    {
+                        double sum = mode == 4 ? double.PositiveInfinity : 0.0;
+                        for (int k = 0; k < depth; k++)
+                        {
+                            double value = ReadDouble(Address((a+i)*depth + k));
+                            if (rhs is not null) value -= rhs.ReadDouble(rhs.Address((b+j)*depth + k));
+                            double v = Math.Abs(value);
+                            if (mode == 0) sum += v != 0.0 ? 1.0 : 0.0;
+                            else if (mode == 1) sum += v;
+                            else if (mode == 2) sum += v*v;
+                            else if (mode == 3) sum = Math.Max(sum,v);
+                            else if (mode == 4) sum = Math.Min(sum,v);
+                            else sum += Math.Pow(v,p);
+                        }
+                        if (mode == 2) sum = Math.Sqrt(sum);
+                        if (mode == 5) sum = Math.Pow(sum, 1.0/p);
+                        output.WriteDouble((n*rows+i)*cols+j, sum);
+                    }
+            }
+        }
+
+        private static Tensor DistanceGradient(Tensor x, Tensor y, Tensor z, Tensor g, double p, bool squared, bool right)
+        {
+            Tensor a = right ? y : x;
+            Tensor b = right ? x : y;
+            if (z.numel() == 0 || a.size(-1) == 0 || p == 0.0) return torch.zeros_like(a);
+            if (right) { z = z.transpose(-1,-2); g = g.transpose(-1,-2); }
+            if (p == 2.0)
+            {
+                Tensor w = squared ? g.mul(2.0f) : g.div(z.masked_fill(z.eq(0),1L)).masked_fill(z.eq(0),0L);
+                return SumTo(a.mul(w.sum(-1,true)).sub(w.matmul(b)),a);
+            }
+            Tensor delta = a.unsqueeze(-2).sub(b.unsqueeze(-3));
+            Tensor scaled = NormGradient(delta,z.unsqueeze(-1),g.unsqueeze(-1),p,false);
+            return SumTo(scaled.sum(-2),a);
+        }
+    }
+}

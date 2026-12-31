@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
+from verify_gpu_mlir import verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
 
 SIMT = """
 #include <cassert>
@@ -228,6 +228,36 @@ def activation_model(text, vector, name):
     return body + "\n" + wrapper.replace("gpu_NAME", "gpu_" + name)
 
 
+def distance_model(text, vector, name):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    body = text[start:text.index("\n}\n", start)+3]
+    direct = name == "L2Distance"
+    wrapper = f'extern "C" void {name}(float* x, float* y, float* z, int b, int m, int n, int k) {{\n'
+    wrapper += '    if (!b || !m || !n) return;\n'
+    if vector:
+        reads = "2*b*m*n*k" if direct else "b*m*(2*n+1)"
+        wrapper += f"""
+    AscendC::read_bytes = 0;
+    AscendC::blocks = 2;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_{name}(x,y,z,b,m,n,k);
+    assert(AscendC::read_bytes == uint64_t({reads}) * 4);
+}}"""
+    else:
+        body = body.replace("float* x, float* y,", "CheckedRow x, CheckedRow y,")
+        width = "k" if direct else "1"
+        wrapper += f"""
+    std::atomic<int64_t> loads{{0}};
+    CheckedRow a{{x, b*m*{width}, &loads}}, d{{y, b*n*{width}, &loads}};
+    int status = gpu_launch(dim3(1), dim3(128), {'true' if direct else 'false'}, [=] {{
+        gpu_{name}(a,d,z,b,m,n,k);
+    }});
+    assert(status == 0 && loads.load() == 2*b*m*n*{width});
+}}"""
+    return body + "\n" + wrapper
+
+
 def mla_model(text, vector):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_MlaPrepare(")
@@ -267,6 +297,7 @@ def model(compiler, clang, temp, backend):
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, rotary_model(text, vector), mla_model(text, vector), projection_model(text, vector)]
+    parts.extend(distance_model(text, vector, name) for name in ("L2Distance","L2Finish"))
     parts.extend(activation_model(text, vector, name) for name in ACTIVATIONS)
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
@@ -274,7 +305,7 @@ def model(compiler, clang, temp, backend):
         parts.append(norm_model(text, vector, name, ("x", "stat", "avg")))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
-    for name in ("RowSum", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
+    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
                  "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
@@ -354,6 +385,7 @@ def main():
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
     parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--distance-only", action="store_true")
     parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
@@ -363,6 +395,10 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.distance_only:
+                verify_distance(library, mlir=False)
+                verify_rows(library, mlir=False)
+                continue
             if args.activation_only:
                 verify_activations(library, mlir=False)
                 continue
@@ -377,6 +413,7 @@ def main():
             if args.attention_only or args.decode:
                 continue
             verify_activations(library, mlir=False)
+            verify_distance(library, mlir=False)
             verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)
             verify_mla(library, mlir=False)

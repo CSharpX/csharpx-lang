@@ -265,3 +265,31 @@ public sealed class Mish : Module
     internal Mish(bool inplace) : base("Mish") { this.inplace = inplace; }
     public override Tensor forward(Tensor input) => torch.nn.functional.mish(input, inplace);
 }
+
+public sealed class PairwiseDistance : torch.nn.Module<Tensor, Tensor, Tensor>
+{
+    public double norm { get; set; }
+    public double eps { get; set; }
+    public bool keepdim { get; set; }
+    internal PairwiseDistance(double p, double eps, bool keepdim) : base("PairwiseDistance")
+    {
+        norm = p;
+        this.eps = eps;
+        this.keepdim = keepdim;
+    }
+    public override Tensor forward(Tensor input1, Tensor input2)
+        => torch.nn.functional.pairwise_distance(input1, input2, norm, eps, keepdim);
+}
+
+public sealed class CosineSimilarity : torch.nn.Module<Tensor, Tensor, Tensor>
+{
+    public long dim { get; set; }
+    public double eps { get; set; }
+    internal CosineSimilarity(long dim, double eps) : base("CosineSimilarity")
+    {
+        this.dim = dim;
+        this.eps = eps;
+    }
+    public override Tensor forward(Tensor input1, Tensor input2)
+        => torch.nn.functional.cosine_similarity(input1, input2, dim, eps);
+}

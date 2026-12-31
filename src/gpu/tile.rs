@@ -3,6 +3,7 @@
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
 mod attention;
 mod codegen;
+mod distance;
 mod matrix;
 mod mlir;
 mod norm;
@@ -71,6 +72,7 @@ struct Node {
 pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
+    Distance(distance::DistancePlan),
     Matrix(matrix::MatrixPlan),
     Norm(norm::NormPlan),
     Rotary(rotary::RotaryPlan),
@@ -101,6 +103,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
     match plan {
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
+        Plan::Distance(plan) => plan.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
         Plan::Rotary(rotary) => rotary.emit(out, backend),
         Plan::Projection(projection) => projection.emit(out, backend),
@@ -199,6 +202,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid attention tile"))?
             {
                 tiles.insert(id, Plan::Attention(plan));
+                continue;
+            }
+            if let Some(plan) = distance::DistancePlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid distance tile"))?
+            {
+                tiles.insert(id, Plan::Distance(plan));
                 continue;
             }
             if let Some(matrix) = matrix::MatrixPlan::recognize(f, &program.functions)

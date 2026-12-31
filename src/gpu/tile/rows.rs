@@ -20,6 +20,7 @@ const _: () = assert!(LANES.is_power_of_two() && WARPS <= WARP);
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Sum,
+    SumSquares,
     Mean,
     Prod,
     Max,
@@ -57,6 +58,7 @@ impl RowPlan {
             return Ok(None);
         };
         let operation = match op {
+            "gpu_tile_row_sum_squares" => Kind::SumSquares,
             "gpu_tile_row_sum" => Kind::Sum,
             "gpu_tile_row_mean" => Kind::Mean,
             "gpu_tile_row_prod" => Kind::Prod,
@@ -106,6 +108,7 @@ impl RowPlan {
             index_dtype: indices.then_some("i64"),
             operation,
             passes: match operation {
+                Kind::SumSquares => &["square", "row_sum"],
                 Kind::Sum => &["row_sum"],
                 Kind::Mean => &["row_sum", "scale_by_width"],
                 Kind::Prod => &["row_prod"],
@@ -218,6 +221,8 @@ impl RowPlan {
         out.push_str("    (void)stream;\n    for (int64_t row = 0; row < v2; ++row) {\n        const int64_t base = row * v3;\n");
         if self.normalize() {
             out.push_str("        float peak = v0[base];\n        for (int j = 1; j < v3; ++j) peak = fmaxf(peak, v0[base+j]);\n        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) sum += expf(v0[base+j] - peak);\n");
+        } else if self.operation == Kind::SumSquares {
+            out.push_str("        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) { const float x = v0[base+j]; sum += x * x; }\n");
         } else if self.operation == Kind::Prod {
             out.push_str("        float sum = 1.0f;\n        for (int j = 0; j < v3; ++j) sum *= v0[base+j];\n");
         } else {
@@ -231,7 +236,7 @@ impl RowPlan {
         let guard = if simt { "if (lane == 0) " } else { "" };
         match self.operation {
             Kind::Max | Kind::Min | Kind::MaxWithIndex | Kind::MinWithIndex | Kind::ArgMax | Kind::ArgMin => unreachable!("extrema handled separately"),
-            Kind::Sum | Kind::Prod => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
+            Kind::Sum | Kind::SumSquares | Kind::Prod => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
             Kind::Mean => out.push_str(&format!("        {guard}v1[row] = sum / float(v3);\n")),
             Kind::Softmax => out.push_str(&format!("        for ({iteration}) v1[base+j] = expf(v0[base+j] - peak) / sum;\n")),
             Kind::LogSoftmax => out.push_str(&format!("        const float logSum = logf(sum);\n        for ({iteration}) v1[base+j] = (v0[base+j] - peak) - logSum;\n")),
@@ -269,6 +274,11 @@ impl RowPlan {
                 out.push_str("                held = partial;\n");
             }
             out.push_str("            }\n        } else {\n            partial *= expf(localPeak - peak);\n        }\n");
+        } else if self.operation == Kind::SumSquares {
+            writeln!(
+                out,
+                "        float partial = 0.0f;\n        for ({iteration}) {{ const float x = v0[base+j]; partial += x * x; }}"
+            )?;
         } else if self.operation == Kind::Prod {
             writeln!(
                 out,

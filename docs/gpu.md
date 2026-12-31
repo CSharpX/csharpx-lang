@@ -477,6 +477,19 @@ weights in 24 steps. It checks both parameters and the mean square error.
   SwiGLU layer. One map evaluates the sigmoid and both products before
   rounding back to the storage dtype. The two input gradients reduce over
   broadcast dimensions separately. See [TorchGates](../tests/gpu/TorchGates.csxx).
+- [Distances and norms](../libraries/TorchSharp/Distances.csxx) include
+  `cdist` with all three `compute_mode` options, `dist`, `norm`,
+  `linalg.vector_norm`, `nn.CosineSimilarity`, `nn.PairwiseDistance` and
+  `nn.functional.normalize`. For Euclidean distance the default switches to
+  matrix multiplication above 25 points on either side. Choose
+  `compute_mode.donot_use_mm_for_euclid_dist` to avoid cancellation for
+  nearly identical vectors. Half and BF16 inputs accumulate in FP32.
+  [TorchVq](../examples/TorchVq/Program.csxx) implements the
+  [tile-rs vector quantization example](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  `nn.functional.vq_distance(x,book)` returns squared distances.
+  `nn.functional.vector_quantize(x,book)` returns the chosen vectors and Int64
+  indices. Argmin breaks ties by first occurrence. Gradients for selected codes
+  accumulate into the codebook. There is no straight-through gradient for x.
 - [Decode projections](../libraries/TorchSharp/Projection.csxx) use
   `nn.functional.silu_projection(x, gate, up)` or `silu_projection(x, gate_up)`
   with two [N,K] weights or one stacked [2N,K] weight. This CSharpX extension

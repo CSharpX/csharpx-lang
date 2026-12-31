@@ -123,6 +123,12 @@ inline void Sin(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
 inline void Cos(View<float> dst, View<float> src, View<uint8_t> temp, int n) {
     Advanced(dst, src, temp, n, [](float x) { return std::cos(x); });
 }
+inline void Relu(View<float> dst, View<float> src, int n) {
+    for (int j = 0; j < n; ++j) {
+        float x = src.GetValue(j);
+        dst.SetValue(j, x < 0 ? 0 : x);
+    }
+}
 inline void Exp(View<float> dst, View<float> src, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, std::exp(src.GetValue(j)));
 }

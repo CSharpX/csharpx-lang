@@ -806,3 +806,11 @@ fn gaussian_functions_in_place_views_and_saved_versions() {
         "GELU and resident updates passed\n"
     );
 }
+
+#[test]
+fn distance_norm_gradient_ties_empty_domains_and_modes() {
+    assert_eq!(
+        run(include_str!("gpu/TorchDistance.csxx"), true),
+        "Distance gradients and validation passed\n"
+    );
+}

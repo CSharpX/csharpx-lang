@@ -1,0 +1,50 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// tile-rs kernel 7. The first 32 coordinates identify the unique nearest
+// code. The remaining coordinates ensure the distances are not all zero.
+const int n = 32;
+const int k = 32;
+const int d = 64;
+float[] points = new float[n*d];
+float[] dictionary = new float[k*d];
+for (int i = 0; i < k; i++) dictionary[i*d+i] = 2.0f;
+for (int i = 0; i < n; i++)
+{
+    points[i*d+(i*7+3)%k] = 2.0f;
+    points[i*d+32+i] = (i+1) / 64.0f;
+}
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(points, new long[] {n,d}, device:target);
+var book = tensor(dictionary, new long[] {k,d}, device:target);
+#if CSXX_GPU_HOST
+long start = scope.Dispatches;
+long barriers = scope.StreamSynchronizations;
+#endif
+var result = vector_quantize(x, book);
+#if CSXX_GPU_HOST
+if (scope.Dispatches - start != 6 || scope.Downloads != 0 || scope.Uploads != 2 ||
+    scope.DevicePacks != 0 || scope.StreamSynchronizations != barriers ||
+    !result.indices.is_device_resident || !result.quantized.is_device_resident)
+    throw new Exception("Expected GEMM, two row sums, distance finish, argmin and gather on one stream");
+#endif
+var direct = cdist(x, book, compute_mode:compute_mode.donot_use_mm_for_euclid_dist);
+var fast = cdist(x, book);
+if (!fast.allclose(direct, 1e-6, 1e-6)) throw new Exception("Direct and matrix distances differ");
+for (int i = 0; i < n; i++)
+{
+    int expected = (i*7+3)%k;
+    if (result.indices.ReadCpuInt64(i) != expected ||
+        MathF.Abs(fast[i,expected].item() - (i+1)/64.0f) > 1e-6f)
+        throw new Exception("Incorrect closest code");
+    for (int col = 0; col < d; col++)
+        if (result.quantized[i,col].item() != dictionary[expected*d+col])
+            throw new Exception("Incorrect vector lookup");
+}
+Console.WriteLine("VQ passed, 32 points, 32 codes, 64 features");

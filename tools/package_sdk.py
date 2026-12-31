@@ -395,6 +395,10 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 
 # Keep accelerator examples and conformance tools runnable from a clean SDK.
 GPU_FILES = (
+    "tests/gpu/TorchDistance.csxx",
+    "src/gpu/tile/distance.rs", "src/gpu/tile/distance/shape.mlir",
+    "src/gpu/tile/distance/direct.mlir", "src/gpu/tile/distance/finish.mlir",
+    "src/gpu/tile/distance/direct.hpp", "src/gpu/tile/distance/finish.hpp",
     "src/gpu/tiling.rs", "tools/probe_ascend_math.cpp",
     "src/gpu/records.rs", "src/gpu/tile/projection.rs", "src/gpu/tile/projection.mlir",
     "src/gpu/tile/attention/layout.rs", "src/gpu/tile/attention/split.rs",

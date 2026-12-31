@@ -1,0 +1,46 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void MeasureDevice(Tensor other, Tensor output, int batches, int rows, int cols,
+                                   int width, double p, int mode)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor left = this;
+                Tensor right = other;
+                if (other is not null)
+                {
+                    long[] batch = BatchShape(output);
+                    if (count != batches * rows * width)
+                        left = Expanded(PointShape(batch,rows,width));
+                    if (other.count != batches * cols * width)
+                        right = other.Expanded(PointShape(batch,cols,width));
+                }
+                nint a = DisposeScope.Input(left, 0);
+                nint b = right is null ? a : DisposeScope.Input(right, 1);
+                nint z = DisposeScope.Output((ulong)output.nbytes, out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                int status = mode == 2
+                    ? Kernels.L2Distance(a,b,z,batches,rows,cols,width,stream)
+                    : Kernels.Minkowski(1 + (output.count - 1) / 256, 256, a,b,z,rows,cols,width,
+                                        output.count,(float)p,mode,other is null,stream);
+                Cuda.Check(status);
+                output.AttachDevice(z, owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

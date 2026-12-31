@@ -933,6 +933,43 @@ static unsafe class Kernels
     public static void RowMinWithIndex(float* x, long* indices, int rows, int columns, float* values)
         => TileRowMinWithIndex(x, indices, rows, columns, values);
 
+    public static void Minkowski(float* left, float* right, float* output, int rows, int cols, int width,
+                                int count, float p, int mode, bool norm)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int a = i / cols;
+        int b = a / rows * cols + i % cols;
+        float sum = 0.0f;
+        for (int j = 0; j < width; j++)
+        {
+            float v = left[a*width+j];
+            if (!norm) v -= right[b*width+j];
+            v = fabsf(v);
+            if (mode == 0) sum += v != 0.0f ? 1.0f : 0.0f;
+            else if (mode == 1) sum += v;
+            else if (mode == 3)
+            {
+                if (v > sum || v != v) sum = v;
+            }
+            else if (mode == 4)
+            {
+                if (j == 0 || v < sum || v != v) sum = v;
+            }
+            else sum += expf(logf(v) * p);
+        }
+        output[i] = mode == 5 ? expf(logf(sum) / p) : sum;
+    }
+
+    public static void L2Distance(float* x, float* y, float* z, int batches, int rows, int cols, int depth)
+        => TileL2Distance(x, y, z, batches, rows, cols, depth);
+
+    public static void L2Finish(float* nx, float* ny, float* product, int batches, int rows, int cols, int squared)
+        => TileL2Finish(nx, ny, product, batches, rows, cols, squared);
+
+    public static void RowSumSquares(float* x, float* y, int rows, int columns)
+        => TileRowSumSquares(x, y, rows, columns);
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

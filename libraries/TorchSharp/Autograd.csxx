@@ -50,6 +50,7 @@ internal sealed class GradNode
     internal bool NeedLeft;
     internal bool NeedRight;
     internal float Scale;
+    internal double Order;
     internal int Axis;
     internal int Second;
     internal long Step;
@@ -229,6 +230,10 @@ public static partial class torch
         private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
         {
             Op op = node.Kind;
+            if (op == Op.PNorm)
+                return NormGradient(x, z.unsqueeze(-1), g.unsqueeze(-1), node.Order, true);
+            if (op == Op.CDist || op == Op.SquaredDistance)
+                return DistanceGradient(x, y, z, g, node.Order, op == Op.SquaredDistance, right);
             if (op == Op.Take || op == Op.Embedding)
                 return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
             if (op == Op.Variance || op == Op.Std) return MomentGradient(node, g, x, z);

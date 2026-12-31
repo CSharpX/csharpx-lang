@@ -1579,6 +1579,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchVq/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "VQ passed, 32 points, 32 codes, 64 features\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchMla/Program.csxx"),
     )
     .unwrap();
@@ -1763,6 +1772,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "GELU and resident updates passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchDistance.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Distance gradients and validation passed\n"
     );
     fs::write(
         root.join("Program.csxx"),
@@ -3110,4 +3128,96 @@ fn cann_math_profile_tracks_all_tails_and_selects_a_feasible_tile() {
             "{key} {err}"
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn distance_tiles_check_in_place_products_and_batched_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void L2Distance(").unwrap();
+    let end = module[start..].find("public static void RowSum(").unwrap();
+    let source = format!(
+        "static unsafe class Kernels {{ {} }}",
+        &module[start..start + end]
+    );
+    fs::write(&file, &source).unwrap();
+    let reference = success(&mut gpu("mlir", &file, "cpu"));
+    assert_eq!(
+        reference
+            .matches("distance input and output overlap")
+            .count(),
+        4
+    );
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let tiles = plan["tiles"].as_array().unwrap();
+        for (name, finish) in [("L2Distance", false), ("L2Finish", true)] {
+            let t = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(t["in_place_product"], finish);
+            assert_eq!(t["scratch_bytes"], 12320);
+        }
+        let norm = tiles.iter().find(|t| t["name"] == "RowSumSquares").unwrap();
+        assert_eq!(norm["passes"][0], "square");
+        assert_eq!(norm["scratch_bytes"], 8224);
+        success(&mut gpu("check", &file, backend));
+    }
+    fs::write(
+        &file,
+        source.replace("TileL2Finish(nx, ny,", "TileL2Finish(ny, nx,"),
+    )
+    .unwrap();
+    assert!(
+        !gpu("plan", &file, "ascend-a2")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::write(&file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+nint nil = IntPtr.Zero;
+nint a = new IntPtr(4096);
+nint b = new IntPtr(4100);
+nint c = new IntPtr(8192);
+nint bad = new IntPtr(-4);
+if (Kernels.L2Distance(nil,nil,nil,0,1,2,1) != 0 ||
+    Kernels.L2Finish(nil,nil,nil,2,0,1,0) != 0 ||
+    Kernels.L2Distance(a,c,b,1,3,2,4) == 0 ||
+    Kernels.L2Distance(c,a,b,1,3,2,4) == 0 ||
+    Kernels.L2Finish(c,a,b,1,3,2,1) == 0 ||
+    Kernels.L2Finish(a,c,b,2,1,1,0) == 0 ||
+    Kernels.L2Distance(a,b,c,1,2,1,-1) == 0 ||
+    Kernels.L2Distance(a,b,bad,1,3,1,0) == 0 ||
+    Kernels.L2Finish(a,b,c,1,2,1,2) == 0 ||
+    Kernels.L2Distance(a,b,c,int.MaxValue,2,3,64) == 0 ||
+    Kernels.L2Distance(a,b,c,2,2,3,int.MaxValue) == 0 ||
+    Kernels.L2Finish(a,b,c,2,32768,32768,0) == 0)
+    throw new Exception("Distance guards");
+Check(cudaMallocHost(out nint host, 12UL));
+try
+{
+    Check(cudaMemset(host,255,12UL));
+    Check(Kernels.L2Distance(nil,nil,host,1,1,3,0));
+    float[] output = new float[3];
+    System.Runtime.InteropServices.Marshal.Copy(host,output,0,3);
+    if (output[0] != 0 || output[1] != 0 || output[2] != 0) throw new Exception("Empty distance");
+}
+finally { cudaFreeHost(host); }
+Console.WriteLine("Distance guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Distance guards\n"
+    );
 }

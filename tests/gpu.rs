@@ -484,6 +484,11 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         assert_eq!(rotary["layout"], "split_half");
         assert_eq!(rotary["scratch_bytes"], 28672);
         assert_eq!(rotary["pairs_per_tile"], 1024);
+        let mla = tiles.iter().find(|t| t["name"] == "MlaPrepare").unwrap();
+        assert_eq!(mla["operation"], "mla_prepare");
+        assert_eq!(mla["layout"], "content_then_split_half");
+        assert_eq!(mla["scratch_bytes"], rotary["scratch_bytes"]);
+        assert!(ir.contains("MLA content must be in 1..256"));
         assert!(ir.contains("rotary dimensions overflow") && ir.contains("partial sequence"));
         assert_eq!(arg["index_dtype"], "i64");
         assert_eq!(arg["operation"], "arg_max");
@@ -524,6 +529,12 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* c, float* s, float* y, int r, int n, int d, int w, int mode, float eps) { TileMlaPrepare(x, c, s, y, r, n, w, d, mode, eps); } }").unwrap();
+    let result = gpu("emit", &input, "ascend-a2").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("invalid rotary tile")
+    );
     fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* c, float* s, float* y, int r, int n, int d) { TileRotary(x, c, s, y, n, r, d); } }").unwrap();
     let result = gpu("emit", &input, "ascend").output().unwrap();
     assert!(
@@ -1551,6 +1562,16 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchMla/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "MLA passed, 32 tokens, 3 chunks, 6400 cache bytes\n"
+    );
+
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchExperts/Program.csxx"),
     )
     .unwrap();
@@ -2192,6 +2213,62 @@ fn cuda_arch_selects_mma_only_for_supported_matrix_elements() {
 }
 
 #[test]
+fn mla_prepare_checks_table_aliases_and_preserves_in_place_pairs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    public static void Prepare(float* x, float* c, float* s, float* y, int rows, int seq,
+        int width, int content, int normalize, float eps)
+        => TileMlaPrepare(x,c,s,y,rows,seq,width,content,normalize,eps);
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+var x = Marshal.AllocHGlobal(96);
+try
+{
+    var next = new IntPtr(x.ToInt64()+4);
+    var c = new IntPtr(x.ToInt64()+48);
+    var s = new IntPtr(x.ToInt64()+64);
+    var y = new IntPtr(x.ToInt64()+80);
+    Check(cudaMemset(x,255,96UL));
+    if (Kernels.Prepare(x,c,s,next,1,1,2,2,0,0) != 1 ||
+        Kernels.Prepare(x,c,s,c,1,1,2,2,1,0) != 1 ||
+        Kernels.Prepare(x,c,s,s,1,1,2,2,0,0) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,2,0,0,0) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,2,257,0,0) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,2,2,2,0) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,2,2,1,float.NaN) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,2,2,1,-0.5f) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,1,int.MaxValue-1,2,0,0) != 1 ||
+        Kernels.Prepare(x,c,s,y,1,2,2,2,0,0) != 1 ||
+        Marshal.ReadInt32(y,0) != -1) throw new Exception("Invalid MLA arguments");
+    Marshal.Copy(new float[] {2,2,7,8,3,3,-5,1},0,x,8);
+    Marshal.Copy(new float[] {0},0,c,1);
+    Marshal.Copy(new float[] {1},0,s,1);
+    Check(Kernels.Prepare(x,c,s,x,2,1,2,2,1,0));
+    var data = new float[9];
+    Marshal.Copy(x,data,0,9);
+    if (data[0] != 1 || data[1] != 1 || data[2] != -8 || data[3] != 7 ||
+        data[4] != 1 || data[5] != 1 || data[6] != -1 || data[7] != -5 || !float.IsNaN(data[8]))
+        throw new Exception("In-place MLA");
+}
+finally { Marshal.FreeHGlobal(x); }
+"#,
+    )
+    .unwrap();
+    success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[test]
 fn online_attention_is_one_portable_plan_and_bounds_the_kv_cache() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -2251,7 +2328,8 @@ if (Kernels.Run(x,x,x,y,2,1,1,1,1,1,0,1.0f) == 0 ||
     Kernels.Run(u,x,x,y,1,1,1,1,2,1,0,1.0f) == 0 ||
     Kernels.Run(x,x,x,y,3,2,1,1,1,1,0,1.0f) == 0 ||
     Kernels.Run(x,x,x,y,1,0,1,1,1,1,0,1.0f) == 0 ||
-    Kernels.Run(x,x,x,y,1,1,1,1,1,1,2,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,1,1,1,1,3,1.0f) == 0 ||
+    Kernels.Run(x,x,x,y,1,1,2,1,1,1,2,1.0f) == 0 ||
     Kernels.Run(x,x,x,y,1,1,1,1,257,1,0,1.0f) == 0 ||
     Kernels.Run(x,x,x,y,1,1,1,1,1,257,0,1.0f) == 0 ||
     Kernels.Run(x,x,x,y,1,1,1,-1,1,1,0,1.0f) == 0 ||

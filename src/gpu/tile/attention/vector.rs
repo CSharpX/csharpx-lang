@@ -42,7 +42,8 @@ __global__ __vector__ void gpu_{}(__gm__ float* q, __gm__ float* k, __gm__ float
         const int64_t row = decode ? (job / pairs) * groups + within : job;
         const int active = decode && within + 1 < groups ? 2 : 1;
 {project}
-        const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
+        const int count = causal == 2 ? keys - rows + int(row % rows) + 1
+                        : causal && row % rows < keys ? int(row % rows) + 1 : keys;
         float peak[2] = {{-3.402823466e38f, -3.402823466e38f}};
         float total[2] = {{}};
         for (int a = 0; a < active; ++a) {{

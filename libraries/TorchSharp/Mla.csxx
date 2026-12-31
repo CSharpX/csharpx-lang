@@ -1,0 +1,129 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // tile-rs examples 19-22 use right-hand projection matrices.
+            // Axes before [sequence, channels] follow matmul broadcasting.
+            private static Tensor MlaProject(Tensor input, Tensor matrix)
+            {
+                if (input.dim() < 2 || matrix.dim() < 2 || input.size(-1) <= 0 ||
+                    input.size(-1) != matrix.size(-2) || matrix.size(-1) <= 0 ||
+                    !input.is_floating_point() || input.dtype != matrix.dtype)
+                    throw new ArgumentException("MLA expects matching floating [...,S,I] and [...,I,O].");
+                return input.matmul(matrix);
+            }
+
+            public static Tensor mla_compress_q(Tensor input, Tensor w_dq)
+                => MlaProject(input, w_dq);
+
+            public static Tensor mla_decompress_q(Tensor compressed, Tensor w_uq, Tensor cos, Tensor sin,
+                                                  long offset = 0, double eps = 1e-6, Tensor weight = null)
+            {
+                if (compressed.dim() < 2 || compressed.size(-1) <= 0 || !double.IsFinite(eps) || eps < 0)
+                    throw new ArgumentException("Invalid compressed query or RMS epsilon.");
+                var normalized = rms_norm(compressed, new long[] {compressed.size(-1)}, weight, eps);
+                return mla_prepare(MlaProject(normalized, w_uq), cos, sin, false, offset, eps);
+            }
+
+            public static Tensor mla_compress_kv(Tensor input, Tensor w_dkv, Tensor cos, Tensor sin,
+                                                 long offset = 0, double eps = 1e-6)
+                => mla_prepare(MlaProject(input, w_dkv), cos, sin, true, offset, eps);
+
+            // Query content passes through. Key content is normalized on its
+            // own. The final 2*cos.size(1) channels are always rotated as pairs.
+            public static Tensor mla_prepare(Tensor projection, Tensor cos, Tensor sin, bool normalize,
+                                             long offset = 0, double eps = 1e-6)
+            {
+                if (projection.dim() < 2 || cos.dim() != 2 || !Tensor.SameShape(cos.shape, sin.shape) ||
+                    cos.size(1) < 1 || cos.size(1) > (projection.size(-1) - 1) / 2 ||
+                    !projection.is_floating_point() || !cos.is_floating_point() || cos.dtype != sin.dtype ||
+                    (cos.dtype != projection.dtype && cos.dtype != float32))
+                    throw new ArgumentException("Expected packed MLA content and an even rotary suffix with matching tables.");
+                if (!double.IsFinite(eps) || eps < 0) throw new ArgumentOutOfRangeException("eps");
+                long seq = projection.size(-2);
+                if (offset < 0 || offset > cos.size(0) - seq) throw new ArgumentOutOfRangeException("offset");
+                long width = cos.size(1) * 2;
+                long depth = projection.size(-1) - width;
+                var cosine = cos.narrow(0, offset, seq);
+                var sine = sin.narrow(0, offset, seq);
+                int placement = Tensor.ResolvePlacement(projection, cosine);
+                int other = Tensor.ResolvePlacement(projection, sine);
+                Tensor.ResolvePlacement(cosine, sine);
+                if (placement == 0) placement = other;
+#if CSXX_GPU_HOST
+                if (placement >= 0 && projection.numel() > 0 && depth <= 256 && projection.dtype != float64 &&
+                    eps <= float.MaxValue && (!GradMode.Enabled ||
+                    (!projection.requires_grad && !cos.requires_grad && !sin.requires_grad)))
+                    return Tensor.PrepareMla(projection, cosine, sine, placement, (int)depth, normalize, (float)eps);
+#endif
+                // Compose ordinary graph operations for trainable projections
+                // and tables. In particular, the suffix bypasses RMSNorm.
+                Tensor content = projection.narrow(-1, 0, depth);
+                if (normalize) content = rms_norm(content, new long[] {depth}, eps:eps);
+                var rotated = Tensor.Rotate(projection.narrow(-1, depth, width), cosine, sine);
+                return cat(new Tensor[] {content,rotated}, -1);
+            }
+
+            public static Tensor mla_attention(Tensor qc, Tensor qr, Tensor ckv, Tensor kr, Tensor v,
+                                               bool is_causal = true, bool enable_gqa = false, double? scale = null)
+            {
+                if (qc.dim() < 2 || qr.dim() < 2 || ckv.dim() < 2 || kr.dim() < 2 ||
+                    qc.size(-1) != ckv.size(-1) || qr.size(-1) != kr.size(-1) ||
+                    qc.dtype != qr.dtype || ckv.dtype != kr.dtype)
+                    throw new ArgumentException("MLA content and rotary widths must match between query and key.");
+                var q = cat(new Tensor[] {qc,qr}, -1);
+                var k = cat(new Tensor[] {ckv,kr}, -1);
+                return mla_attention_packed(q,k,qr.size(-1),v,is_causal,enable_gqa,scale);
+            }
+
+            // The dot product covers both segments. tile-rs scales by the
+            // content width, which can differ from the concatenated width.
+            public static Tensor mla_attention_packed(Tensor query, Tensor key, long rotary_dim, Tensor value = null,
+                                                      bool is_causal = true, bool enable_gqa = false, double? scale = null)
+            {
+                if (query.dim() < 2 || key.dim() < 2 || query.size(-1) != key.size(-1) ||
+                    rotary_dim < 2 || rotary_dim % 2 != 0 || rotary_dim >= query.size(-1))
+                    throw new ArgumentException("Invalid MLA query/key width or rotary dimension.");
+                long depth = key.size(-1) - rotary_dim;
+                var values = value is null ? key.narrow(-1,0,depth) : value;
+                double factor = scale ?? (1.0 / Math.Sqrt(depth));
+                return scaled_dot_product_attention(query, key, values, is_causal:is_causal,
+                                                     enable_gqa:enable_gqa, scale:factor);
+            }
+        }
+    }
+
+#if CSXX_GPU_HOST
+    public partial class Tensor
+    {
+        internal static Tensor PrepareMla(Tensor input, Tensor cos, Tensor sin, int placement,
+                                          int content, bool normalize, float eps)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? NewDisposeScope() : null;
+            try
+            {
+                int pitch = (int)input.size(-1);
+                var output = new Tensor(input.dimensions, float32);
+                output.version.Placement = placement;
+                nint x = DisposeScope.Input(input.CastData(float32), 0);
+                nint c = DisposeScope.Input(cos.CastData(float32), 1);
+                nint s = DisposeScope.Input(sin.CastData(float32), 2);
+                nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
+                Cuda.Check(Kernels.MlaPrepare(x,c,s,y,input.count / pitch,(int)input.size(-2),
+                                               pitch-content,content,normalize ? 1 : 0,eps,DisposeScope.BeginDispatch()));
+                output.AttachDevice(y, owner);
+                Tensor result = output.CastData(input.dtype);
+                return own ? result.DetachFromDisposeScope() : result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+#endif
+}

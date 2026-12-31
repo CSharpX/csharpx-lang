@@ -1,5 +1,7 @@
 //! Split-half rotary position embedding. Tables contain one row per token
 //! and are shared across heads and batches. A pair is always owned together.
+mod mla;
+
 use super::{Backend, E, Function, name, single_call};
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -20,57 +22,105 @@ pub(in crate::gpu) struct RotaryPlan {
     layout: &'static str,
     pairs_per_tile: usize,
     scratch_bytes: usize,
+    packed: bool,
     line: usize,
 }
 
 impl RotaryPlan {
     pub(super) fn recognize(f: &Function, functions: &[Function]) -> Result<Option<Self>> {
-        let Some((line, "gpu_tile_rotary", args)) = single_call(f, functions) else {
+        let Some((line, symbol, args)) = single_call(f, functions) else {
             return Ok(None);
         };
+        let packed = match symbol {
+            "gpu_tile_rotary" => false,
+            "gpu_tile_mla_prepare" => true,
+            _ => return Ok(None),
+        };
+        let extra = if packed { mla::EXTRA } else { "" };
         ensure!(
-            f.param_count == 7
+            f.param_count == (if packed { 10 } else { 7 })
                 && args.len() == f.param_count
                 && args
                     .iter()
                     .enumerate()
                     .all(|(i, arg)| matches!(arg.kind, E::Load(j) if i == j)),
-            "expected ({PARAMS}) in declaration order"
+            "expected ({PARAMS}{extra}) in declaration order"
         );
         Ok(Some(Self {
             name: name(f)?.to_owned(),
-            operation: "rotary",
+            operation: if packed { "mla_prepare" } else { "rotary" },
             dtype: "f32",
-            layout: "split_half",
+            layout: if packed {
+                "content_then_split_half"
+            } else {
+                "split_half"
+            },
+            packed,
             pairs_per_tile: WIDTH,
             scratch_bytes: SCRATCH,
             line,
         }))
     }
 
+    pub(super) fn mlir(&self, out: &mut String) {
+        if self.packed {
+            out.push_str(include_str!("rotary/packed.mlir"));
+        } else {
+            out.push_str("    %content = arith.constant 0 : index\n    %normalize = arith.constant false\n    %eps = arith.constant 0.0 : f32\n");
+        }
+        out.push_str(include_str!("rotary.mlir"));
+    }
+
     pub(super) fn emit(&self, out: &mut String, backend: Backend) -> Result<()> {
         let name = &self.name;
+        let extra = if self.packed { mla::EXTRA } else { "" };
+        let tail = if self.packed {
+            ", content, normalize, eps"
+        } else {
+            ""
+        };
+        let count = if self.packed {
+            "rows * (content + width)"
+        } else {
+            "rows * width"
+        };
         match backend {
             Backend::Cpu => {}
-            Backend::AscendA2 => self.vector(out)?,
+            Backend::AscendA2 => self.vector(out, extra, count)?,
             _ => {
-                writeln!(out, "\n__global__ void gpu_{name}({PARAMS}) {{")?;
-                Self::pairs(
-                    out,
-                    "int64_t(blockIdx.x)*blockDim.x + threadIdx.x",
-                    "int64_t(blockDim.x)*gridDim.x",
-                )?;
+                writeln!(out, "\n__global__ void gpu_{name}({PARAMS}{extra}) {{")?;
+                if self.packed {
+                    mla::simt(out, backend)?;
+                } else {
+                    Self::pairs(
+                        out,
+                        "int64_t(blockIdx.x)*blockDim.x + threadIdx.x",
+                        "int64_t(blockDim.x)*gridDim.x",
+                    )?;
+                }
                 writeln!(out, "}}")?;
             }
         }
         writeln!(
             out,
-            "\nextern \"C\" int gpu_launch_{name}({PARAMS}, void* stream) {{"
+            "\nextern \"C\" int gpu_launch_{name}({PARAMS}{extra}, void* stream) {{"
         )?;
-        out.push_str("    if (rows < 0 || seq < 0 || width < 0 || (width & 1)) return 1;\n    if (!rows) return 0;\n    if (!seq || rows % seq || !width || rows > 2147483647 / width) return 1;\n");
+        out.push_str("    if (rows < 0 || seq < 0 || width < 0 || (width & 1)) return 1;\n");
+        if self.packed {
+            out.push_str(mla::CHECK);
+        }
+        let pitch = if self.packed {
+            "(content + width)"
+        } else {
+            "width"
+        };
+        writeln!(
+            out,
+            "    if (!rows) return 0;\n    if (!seq || rows % seq || !width || rows > 2147483647 / {pitch}) return 1;"
+        )?;
         for (i, buffer) in ["x", "cs", "sn", "y"].iter().enumerate() {
             let length = if i == 0 || i == 3 {
-                "rows * width"
+                count
             } else {
                 "seq * (width / 2)"
             };
@@ -84,12 +134,16 @@ impl RotaryPlan {
         match backend {
             Backend::Cpu => {
                 out.push_str("    (void)stream;\n");
-                Self::pairs(out, "0", "1")?;
+                if self.packed {
+                    mla::cpu(out);
+                } else {
+                    Self::pairs(out, "0", "1")?;
+                }
                 out.push_str("    return 0;\n");
             }
             Backend::AscendA2 => writeln!(
                 out,
-                "    gpu_{name}<<<rows > 8 ? 8 : rows, 0, stream>>>({ARGS});\n    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);"
+                "    gpu_{name}<<<rows > 8 ? 8 : rows, 0, stream>>>({ARGS}{tail});\n    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);"
             )?,
             _ => {
                 let (stream, status) = if backend == Backend::Nvidia {
@@ -100,9 +154,14 @@ impl RotaryPlan {
                 } else {
                     ("stream", "aclrtGetLastError(ACL_RT_THREAD_LEVEL)")
                 };
+                let blocks = if self.packed {
+                    "(rows - 1) / 8 + 1"
+                } else {
+                    "(rows * (width / 2) - 1) / 256 + 1"
+                };
                 writeln!(
                     out,
-                    "    const int blocks = (rows * (width / 2) - 1) / 256 + 1;\n    gpu_{name}<<<dim3(blocks > 65535 ? 65535 : blocks), dim3(256), 0, {stream}>>>({ARGS});\n    return {status};"
+                    "    const int blocks = {blocks};\n    gpu_{name}<<<dim3(blocks > 65535 ? 65535 : blocks), dim3(256), 0, {stream}>>>({ARGS}{tail});\n    return {status};"
                 )?;
             }
         }
@@ -127,8 +186,14 @@ impl RotaryPlan {
         Ok(())
     }
 
-    fn vector(&self, out: &mut String) -> Result<()> {
-        let params = PARAMS.replace("float*", "__gm__ float*");
+    fn vector(&self, out: &mut String, extra: &str, count: &str) -> Result<()> {
+        let params = PARAMS.replace("float*", "__gm__ float*") + extra;
+        let prepare = if self.packed { mla::VECTOR } else { "" };
+        let start = if self.packed {
+            "row * (content + width) + content"
+        } else {
+            "row * width"
+        };
         writeln!(
             out,
             "\n__global__ __vector__ void gpu_{}({params}) {{",
@@ -139,10 +204,10 @@ impl RotaryPlan {
             "    AscendC::TPipe pipe;\n    AscendC::TBuf<AscendC::TPosition::VECCALC> tmp;\n    pipe.InitBuffer(tmp, {SCRATCH});\n    const int span = width / 2;"
         )?;
         for (var, param, count) in [
-            ("input", "x", "rows * width"),
+            ("input", "x", count),
             ("cosine", "cs", "seq * span"),
             ("sine", "sn", "seq * span"),
-            ("output", "y", "rows * width"),
+            ("output", "y", count),
         ] {
             writeln!(
                 out,
@@ -156,9 +221,9 @@ impl RotaryPlan {
         writeln!(
             out,
             r#"    for (int64_t row = AscendC::GetBlockIdx(); row < rows; row += AscendC::GetBlockNum()) {{
-        for (int64_t pos = 0; pos < span; pos += {WIDTH}) {{
+{prepare}        for (int64_t pos = 0; pos < span; pos += {WIDTH}) {{
             const int valid = span - pos < {WIDTH} ? int(span - pos) : {WIDTH};
-            const int at = int(row * width + pos), coeff = int(row % seq * span + pos);
+            const int at = int({start} + pos), coeff = int(row % seq * span + pos);
             const AscendC::DataCopyExtParams bytes{{1, uint32_t(valid) * 4u, 0, 0, 0}};
             const AscendC::DataCopyPadExtParams<float> pad{{false, 0, 0, 0.0f}};"#
         )?;

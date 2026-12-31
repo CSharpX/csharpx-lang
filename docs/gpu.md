@@ -592,8 +592,35 @@ the cache is resident. The storage belongs to the first append's scope.
 Use `MoveToOuterDisposeScope()` before exiting a nested creation scope.
 `clear()` resets length and retains storage. Exposed prefixes are views.
 Use `clone()` for an independent snapshot. The cache is inference-only.
-With multiple new queries and a prior prefix, provide a mask with the
-correct position offset. The standard causal flag starts at position zero.
+After appending one or more tokens, call `cache.attend(query, enable_gqa:true)`
+to align the queries with the **last** L keys. This makes one attention
+dispatch on the supported inference path even when a prefix already exists.
+The standard SDPA causal flag continues to start at position zero.
+
+[TorchMla](../examples/TorchMla/Program.csxx) follows the four MLA stages
+in the [tile-rs examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+These are extensions under `torch.nn.functional`. The projection weights
+are right-hand matrices `[in,out]`. Given rotary tables of width R/2,
+`mla_decompress_q` normalizes a compressed query before projecting it and
+rotates the last R channels. `mla_compress_kv` projects first, normalizes
+only the first C channels and rotates the last R. For the packed `[C|R]`
+layout call `mla_attention_packed(q,k,R)`. Its default scale is `1/sqrt(C)`.
+Supply `value` to override the default view of key content. The separate
+input variant `mla_attention(qc,qr,ckv,kr,v)` concatenates the score inputs.
+
+```csharp
+using var cache = new nn.MLACache(capacity, R);
+// Inside the loop, with no_grad() and an active device scope
+var q = mla_decompress_q(mla_compress_q(x, downQ), upQ, cos, sin, cache.length);
+var kv = mla_compress_kv(x, downKV, cos, sin, cache.length);
+cache.append(kv);
+var context = cache.attend(q);
+```
+
+`nn.MLACache` keeps one allocation. Values are a prefix view of each key
+row with a row stride of C+R. Each resident append copies one pitched block.
+Read `storage_bytes` for its capacity in bytes. Dispose the cache after the
+last use of its views. Training uses the composed operations without a cache.
 
 `nn.functional.scaled_dot_product_attention` accepts an optional `scale`
 following [PyTorch](https://docs.pytorch.org/docs/2.14/generated/torch.nn.functional.scaled_dot_product_attention.html).
@@ -655,7 +682,9 @@ are converted to FP32. Other shapes retain the composed implementation.
 Use `gpu plan examples/TorchDecode --backend ascend-a2` to inspect the
 device algorithm. The tile signature takes contiguous FP32 Q, K, V and
 output pointers, followed by total query heads including batch, query
-heads per KV head, L, S, E, Ev, a 0/1 causal flag and FP32 scale.
+heads per KV head, L, S, E, Ev, a causal mode and FP32 scale.
+Mode 0 uses all keys. Mode 1 uses `min(S,i+1)` and mode 2 uses
+`S-L+i+1` for zero-based query i. Mode 2 requires S≥L.
 Q is [heads,L,E], K and V are [heads/groups,S,E or Ev] and output is
 [heads,L,Ev]. Each tensor must fit signed 32-bit element indexing. The
 output must be disjoint from inputs. Empty KV returns zeros. A row keeps

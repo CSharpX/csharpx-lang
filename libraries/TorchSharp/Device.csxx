@@ -9,7 +9,7 @@ namespace TorchSharp;
 internal static partial class TorchDevice
 {
     internal static void Attention(Tensor q, Tensor k, Tensor v, Tensor y, int heads, int groups,
-                                   int rows, int keys, int depth, int width, bool causal, float scale)
+                                   int rows, int keys, int depth, int width, int mode, float scale)
     {
         bool strided = (q.is_device_resident && !q.is_contiguous()) ||
                        (k.is_device_resident && !k.is_contiguous()) ||
@@ -26,12 +26,12 @@ internal static partial class TorchDevice
         {
             int kvHeads = k.dim() > 2 ? (int)k.size(-3) : 1;
             Cuda.Check(Kernels.AttentionStrided(query, key, value, output, heads, groups,
-                rows, keys, depth, width, causal ? 1 : 0, scale, kvHeads,
+                rows, keys, depth, width, mode, scale, kvHeads,
                 a[0], a[1], a[2], a[3], a[4], b[0], b[1], b[2], b[3], b[4],
                 c[0], c[1], c[2], c[3], c[4], stream));
         }
         else Cuda.Check(Kernels.Attention(query, key, value, output, heads, groups,
-                                        rows, keys, depth, width, causal ? 1 : 0, scale, stream));
+                                        rows, keys, depth, width, mode, scale, stream));
         y.AttachDevice(output, owner);
     }
 

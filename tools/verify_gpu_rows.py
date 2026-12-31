@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection
+from verify_gpu_mlir import MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
 
 SIMT = """
 #include <cassert>
@@ -72,7 +72,7 @@ extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int
     int64_t reads = int64_t(heads) * rows * depth;
     const int jobs = rows == 1 && !causal && keys >= 128 ? (heads/groups) * ((groups+1)/2) : heads;
     for (int i = 0; i < rows; ++i)
-        reads += int64_t(jobs) * (causal && i < keys ? i+1 : keys) * (depth + width);
+        reads += int64_t(jobs) * (causal == 2 ? keys - rows + i + 1 : causal && i < keys ? i+1 : keys) * (depth + width);
 """
     if vector:
         wrapper += """
@@ -202,12 +202,45 @@ def rotary_model(text, vector):
     return body + "\n" + wrapper
 
 
+def mla_model(text, vector):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_MlaPrepare(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    wrapper = """
+extern "C" void MlaPrepare(float* x, float* cs, float* sn, float* y, int rows,
+                           int seq, int width, int content, int normalize, float eps) {
+    const int64_t reads = int64_t(rows) * (content + 2 * width);
+"""
+    if vector:
+        wrapper += """
+    AscendC::read_bytes = 0;
+    AscendC::blocks = rows < 8 ? rows : 8;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_MlaPrepare(x, cs, sn, y, rows, seq, width, content, normalize, eps);
+    assert(AscendC::read_bytes == reads * 4);
+}"""
+    else:
+        body = body.replace("float* x, float* cs, float* sn,", "CheckedRow x, CheckedRow cs, CheckedRow sn,")
+        wrapper += """
+    std::atomic<int64_t> loads{0};
+    CheckedRow data{x, int64_t(rows) * (width+content), &loads};
+    CheckedRow cosine{cs, seq * width / 2, &loads};
+    CheckedRow sine{sn, seq * width / 2, &loads};
+    int status = gpu_launch(dim3(1), dim3(64), true, [=] {
+        gpu_MlaPrepare(data, cosine, sine, y, rows, seq, width, content, normalize, eps);
+    });
+    assert(status == 0 && loads.load() == reads);
+}"""
+    return body + "\n" + wrapper
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
-    parts = [VECTOR if vector else SIMT, rotary_model(text, vector), projection_model(text, vector)]
+    parts = [VECTOR if vector else SIMT, rotary_model(text, vector), mla_model(text, vector), projection_model(text, vector)]
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
     for name in MOMENTS:
@@ -294,6 +327,7 @@ def main():
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
     parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
@@ -301,6 +335,9 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.mla_only:
+                verify_mla(library, mlir=False)
+                continue
             if args.moments_only:
                 verify_moments(library, mlir=False)
                 continue
@@ -310,6 +347,7 @@ def main():
                 continue
             verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)
+            verify_mla(library, mlir=False)
             verify_rows(library, mlir=False)
             verify_indices(library, mlir=False)
             verify_norms(library, mlir=False)

@@ -1,0 +1,94 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        // The value is a view of the content prefix of each packed key. This
+        // holds one [batch,...,heads,capacity,content+rotary] allocation.
+        public sealed class MLACache : IDisposable
+        {
+            private Tensor storage;
+            private bool disposed;
+            public long capacity { get; }
+            public long rotary_dim { get; }
+            public long length { get; private set; }
+            public long storage_bytes => storage is null ? 0 : storage.nbytes;
+            public Tensor keys => Prefix();
+            public Tensor values => Prefix().narrow(-1,0,storage.size(-1) - rotary_dim);
+
+            public MLACache(long capacity, long rotary_dim)
+            {
+                if (capacity < 1 || capacity > int.MaxValue) throw new ArgumentOutOfRangeException("capacity");
+                if (rotary_dim < 2 || rotary_dim % 2 != 0 || rotary_dim >= int.MaxValue)
+                    throw new ArgumentOutOfRangeException("rotary_dim");
+                this.capacity = capacity;
+                this.rotary_dim = rotary_dim;
+            }
+
+            private void CheckOpen()
+            {
+                if (disposed) throw new ObjectDisposedException("MLACache");
+            }
+
+            private Tensor Prefix()
+            {
+                CheckOpen();
+                if (storage is null) throw new InvalidOperationException("The cache has not been initialized.");
+                return storage.narrow(-2,0,length);
+            }
+
+            public void append(Tensor packed)
+            {
+                CheckOpen();
+                if (packed.dim() < 2 || packed.numel() == 0 || !packed.is_floating_point() ||
+                    packed.size(-1) <= rotary_dim)
+                    throw new ArgumentException("MLACache expects floating [...,tokens,content+rotary] keys.");
+                if (GradMode.Enabled && packed.requires_grad)
+                    throw new InvalidOperationException("Append inference keys inside no_grad().");
+                long tokens = packed.size(-2);
+                if (tokens > capacity - length) throw new ArgumentOutOfRangeException("capacity");
+                int placement = Tensor.ResolvePlacement(packed);
+                if (storage is null) storage = Tensor.CacheStorage(packed, capacity, placement);
+                storage.CheckCacheInput(packed, storage);
+                storage.AppendCache(packed, length);
+                length += tokens;
+            }
+
+            // Query rows correspond to the last L appended positions. A
+            // prefill uses the triangular tile. A one-token decode sees the
+            // whole prefix. A later chunk uses the lower-right causal tile.
+            public Tensor attend(Tensor query, bool enable_gqa = false, double? scale = null)
+            {
+                Tensor key = Prefix();
+                long depth = key.size(-1) - rotary_dim;
+                return CacheAttention(query, key, key.narrow(-1,0,depth),
+                                      enable_gqa, scale ?? (1.0 / Math.Sqrt(depth)));
+            }
+
+            public void clear()
+            {
+                CheckOpen();
+                length = 0;
+            }
+
+            public MLACache MoveToOuterDisposeScope()
+            {
+                CheckOpen();
+                if (storage is not null) storage.MoveToOuterDisposeScope();
+                return this;
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                if (storage is not null) storage.Dispose();
+                storage = null;
+                length = 0;
+                disposed = true;
+            }
+        }
+    }
+}

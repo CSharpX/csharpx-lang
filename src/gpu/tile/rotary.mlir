@@ -24,7 +24,8 @@
       %whole = arith.cmpi eq, %tail, %lo : index
       cf.assert %whole, "partial sequence"
       %span = arith.divui %width, %two : index
-      %n = arith.muli %rows, %width : index
+      %pitch = arith.addi %content, %width : index
+      %n = arith.muli %rows, %pitch : index
       %fits = arith.cmpi ule, %n, %limit : index
       cf.assert %fits, "rotary dimensions overflow"
       %coeffs = arith.muli %seq, %span : index
@@ -41,7 +42,32 @@
       %out = arith.cmpi ule, %n, %ny : index
       cf.assert %out, "rotary output too small"
       scf.for %r = %lo to %rows step %step {
-        %base = arith.muli %r, %width : index
+        %start = arith.muli %r, %pitch : index
+        %base = arith.addi %start, %content : index
+        %unit = arith.constant 1.0 : f32
+        %scale = scf.if %normalize -> (f32) {
+          %zero = arith.constant 0.0 : f32
+          %ss = scf.for %i = %start to %base step %step iter_args(%total = %zero) -> (f32) {
+            %v = memref.load %arg0[%i] : memref<?xf32>
+            %squared = arith.mulf %v, %v : f32
+            %next = arith.addf %total, %squared : f32
+            scf.yield %next : f32
+          }
+          %integer = arith.index_cast %content : index to i32
+          %divisor = arith.uitofp %integer : i32 to f32
+          %mean = arith.divf %ss, %divisor : f32
+          %regular = arith.addf %mean, %eps : f32
+          %rms = math.sqrt %regular : f32
+          %inv = arith.divf %unit, %rms : f32
+          scf.yield %inv : f32
+        } else {
+          scf.yield %unit : f32
+        }
+        scf.for %j = %start to %base step %step {
+          %item = memref.load %arg0[%j] : memref<?xf32>
+          %normalized = arith.mulf %item, %scale : f32
+          memref.store %normalized, %arg3[%j] : memref<?xf32>
+        }
         %pos = arith.remui %r, %seq : index
         %table = arith.muli %pos, %span : index
         scf.for %j = %lo to %span step %step {

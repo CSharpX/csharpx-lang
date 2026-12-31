@@ -86,6 +86,46 @@ def verify_projection(library, mlir=True):
     print(f"SiluProjection passed {len(cases)} shapes, K tails and both guards.", flush=True)
 
 
+def verify_mla(library, mlir=True):
+    f32 = ctypes.c_float
+    fp = ctypes.POINTER(f32)
+    i64 = ctypes.c_int64
+    kernel = library.MlaPrepare
+    kernel.argtypes = ([fp, fp, i64, i64, i64]*4 if mlir else [fp]*4) + [ctypes.c_int32]*5 + [f32]
+    kernel.restype = None
+    cases = ((1,1,1,2), (2,3,19,14), (1,32,32,8), (3,1,65,32), (2,5,256,128), (1,2,7,2050))
+    for heads, seq, content, rotary in cases:
+        rows, width, span = heads*seq, content + rotary, rotary//2
+        n, size = rows*width, seq*span
+        values = [0 if i // width == 0 and i % width < content else (i % 43 - 21) * .125 for i in range(n)]
+        cs = (f32*size)(*(math.cos(i*.25) for i in range(size)))
+        sn = (f32*size)(*(math.sin(i*.25) for i in range(size)))
+        for normalize in (0,1):
+            expected = []
+            for row in range(rows):
+                base = row * width
+                prefix = values[base:base+content]
+                scale = 1 / math.sqrt(sum(x*x for x in prefix) / content + 1e-6) if normalize else 1
+                expected.extend(x * scale for x in prefix)
+                for j in range(rotary):
+                    at = row % seq * span + j % span
+                    pos = base + content + j
+                    other = -values[pos+span] if j < span else values[pos-span]
+                    expected.append(values[pos]*cs[at] + other*sn[at])
+            for inplace in (False, True):
+                x = (f32*(n+2))(*values, -707, -707)
+                output = x if inplace else (f32*(n+2))(*([-707]*(n+2)))
+                args = [x, cs, sn, output]
+                if mlir:
+                    args = [p for buf, count in zip(args, (n,size,size,n)) for p in (buf,buf,0,count,1)]
+                kernel(*args, rows, seq, rotary, content, normalize, 1e-6)
+                for i, want in enumerate(expected):
+                    if not math.isclose(output[i], want, rel_tol=1.5e-6, abs_tol=7e-7):
+                        raise SystemExit(f"MLA {(rows,seq,content,rotary)} index {i}: got {output[i]}, expected {want}")
+                assert output[n] == output[n+1] == -707
+    print(f"MlaPrepare passed {len(cases)} shapes, query/key, in-place and guards.", flush=True)
+
+
 def verify_rotary(library, mlir=True):
     f32 = ctypes.c_float
     fp = ctypes.POINTER(f32)
@@ -277,6 +317,7 @@ def verify_attention(kernel, mlir=True, strided=False, decode=False):
         kernel.argtypes += [ctypes.c_int32] * 16
     shapes = [
         # H, group, L, S, key width, value width, causal
+        (2, 1, 3, 9, 40, 32, 2), (6, 3, 4, 17, 11, 7, 2),
         (1, 1, 1, 0, 1, 1, 0), (1, 1, 3, 1, 33, 31, 1),
         (6, 3, 2, 5, 7, 9, 0), (6, 3, 3, 5, 7, 9, 1),
         (4, 2, 7, 3, 32, 64, 1), (2, 1, 2, 9, 255, 256, 0),
@@ -327,7 +368,7 @@ def verify_attention(kernel, mlir=True, strided=False, decode=False):
         kernel(*args, *shape, scale, *layout)
         for row in range(heads * rows):
             base = row // rows // groups * keys
-            count = min(keys, row % rows + 1) if causal else keys
+            count = keys - rows + row % rows + 1 if causal == 2 else min(keys, row % rows + 1) if causal else keys
             logits = [scale * sum(q[row * depth + d] * k[(base + j) * depth + d] for d in range(depth))
                       for j in range(count)]
             peak = max(logits, default=0)
@@ -515,6 +556,7 @@ def main():
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_projection(library)
         verify_rotary(library)
+        verify_mla(library)
         verify_rows(library)
         verify_indices(library)
         verify_norms(library)

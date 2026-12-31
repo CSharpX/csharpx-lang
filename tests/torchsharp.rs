@@ -35,6 +35,14 @@ fn run(program: &str, release: bool) -> String {
 }
 
 #[test]
+fn torchsharp_packed_mla_and_chunked_suffix() {
+    assert_eq!(
+        run(include_str!("../examples/TorchMla/Program.csxx"), true),
+        "MLA passed, 32 tokens, 3 chunks, 6400 cache bytes\n"
+    );
+}
+
+#[test]
 fn torchsharp_expert_packing_and_fused_output() {
     assert_eq!(
         run(include_str!("../examples/TorchExperts/Program.csxx"), true),

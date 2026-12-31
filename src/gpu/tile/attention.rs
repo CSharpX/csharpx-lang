@@ -125,7 +125,8 @@ impl AttentionPlan {
         writeln!(
             out,
             r#"    if (heads < 0 || groups < 1 || heads % groups || rows < 0 || keys < 0 ||
-        depth < 1 || depth > {MAX} || width < 1 || width > {MAX} || causal < 0 || causal > 1) return 1;
+        depth < 1 || depth > {MAX} || width < 1 || width > {MAX} || causal < 0 || causal > 2 ||
+        (causal == 2 && rows > keys)) return 1;
     if (!heads || !rows) return 0;
     const int64_t nq = int64_t(heads) * rows, nk = int64_t(heads / groups) * keys;
     const int maxRows = 2147483647 / (depth > width ? depth : width);
@@ -180,7 +181,8 @@ fn cpu(out: &mut String, project: &str) -> Result<()> {
         out,
         r#"    for (int64_t row = 0; row < nq; ++row) {{
 {project}
-        const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
+        const int count = causal == 2 ? keys - rows + int(row % rows) + 1
+                        : causal && row % rows < keys ? int(row % rows) + 1 : keys;
         const int shards = rows == 1 && !causal && keys >= {MIN_SPLIT} ? {WARPS} : 1;
         float acc[{MAX}] = {{}};
         float peak = -3.402823466e38f, total = 0.0f;
@@ -235,7 +237,8 @@ fn simt(out: &mut String, backend: Backend, project: &str) -> Result<()> {
     const int64_t begin = int64_t(blockIdx.x) * {WARPS} + threadIdx.x / W;
     for (int64_t row = begin; row < int64_t(heads)*rows; row += int64_t(gridDim.x)*{WARPS}) {{
 {project}
-        const int count = causal && row % rows < keys ? int(row % rows) + 1 : keys;
+        const int count = causal == 2 ? keys - rows + int(row % rows) + 1
+                        : causal && row % rows < keys ? int(row % rows) + 1 : keys;
         float query[N], acc[N];
         #pragma unroll
         for (int t = 0; t < N; ++t) {{

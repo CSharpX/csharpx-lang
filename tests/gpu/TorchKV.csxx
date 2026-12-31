@@ -41,4 +41,26 @@ cache.append(r,v);
 cache.append(k,v);
 if (scope.DeviceAllocations != old || cache.values[1,1,1,1].item() != 1 ||
     cache.keys[1,1,1,1].item() != 1) throw new Exception("Cache reuse");
+var packed = ones(2,2,2,9,device:target);
+using var mla = new nn.MLACache(4,4);
+mla.append(packed);
+errors = 0;
+try { mla.append(mla.keys); } catch (ArgumentException) { errors++; }
+try { mla.append(packed.to_type(float16)); } catch (ArgumentException) { errors++; }
+try { mla.append(ones(2,2,3,9,device:target)); } catch (ArgumentOutOfRangeException) { errors++; }
+try { mla.append(packed.detach().requires_grad_()); } catch (InvalidOperationException) { errors++; }
+try { mla.attend(ones(2,2,3,9,device:target)); } catch (ArgumentException) { errors++; }
+try { mla.attend(packed.detach().requires_grad_()); } catch (InvalidOperationException) { errors++; }
+try { nn.functional.mla_prepare(packed,cos,sin,true,8); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.mla_prepare(k,cos,sin,true); } catch (ArgumentException) { errors++; }
+try { nn.functional.mla_prepare(packed,cos,sin,true,eps:double.NaN); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 9 || mla.length != 2 || mla.storage_bytes != 576) throw new Exception("MLA validation");
+mla.clear();
+old = scope.DeviceAllocations;
+mla.append(packed);
+if (scope.DeviceAllocations != old || mla.values.size(-1) != 5 || mla.values.stride(-2) != 9)
+    throw new Exception("MLA cache reuse");
+mla.Dispose();
+try { mla.clear(); } catch (ObjectDisposedException) { errors++; }
+if (errors != 10) throw new Exception("Disposed MLA cache");
 Console.WriteLine("Rotary and KV cache passed");

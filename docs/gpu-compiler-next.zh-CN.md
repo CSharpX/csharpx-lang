@@ -281,6 +281,19 @@ Match {
    `heads*parts*align_up(width+2,8)*4` 字节的同流工作区并启动第二个归并内核。
    不能假设不同 AIV 的局部屏障会同步。预算不足时继续用单核配对。
 
+### MLA 的投影、缓存与因果位置
+
+[tile-rs 公开教材](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 的第 19–22 个示例分别压缩 Q、解压 Q、压缩 KV、合并两段分数。
+[TorchMla](../examples/TorchMla/Program.csxx) 复用它的 32 个位置、128 个输入通道、64 个查询潜在通道、32 个内容通道和 8 个旋转通道。旋转表由调用端生成。
+分支的 [Mla.csxx](../libraries/TorchSharp/Mla.csxx) 保持右乘权重布局，并允许显式传入 scale 和独立 V。默认缩放使用精确的 `1/sqrt(C)`，教材的 `1/5.657` 是 C=32 时的近似。
+
+1. 在 [rotary.rs](../src/gpu/tile/rotary.rs) 查 `RotaryPlan`。`TileMlaPrepare(x,cos,sin,y,rows,seq,R,C,normalize,eps)` 的元数据必须独立于 `TileRotary`。先判断 `1≤C≤256`、R 为正偶数、`R≤INT_MAX-C`、`rows≤INT_MAX/(C+R)`、非空时 `rows%seq==0`、有限非负 eps，然后再构造字节范围。允许 x 与 y 完全相同，拒绝部分重叠和输出覆盖表。每个线程读完同一旋转对才写回。
+2. Q 路径的 RMSNorm 在上投影前，投影后的前 C 个元素原样保留。KV 路径在投影后只对内容区计算 `x / sqrt(sum(x²)/C + eps)`。两条路径把旋转对的地址写成 `base+C+j` 和 `base+C+R/2+j`，查表索引为 `(row%seq)*(R/2)+j`。传入表的起始地址已含位置偏移。SIMT 用一个 warp 处理一行并在寄存器保留最多 8 个内容元素，A2/A3 在 28,672 字节 UB 内复用规约和旋转缓冲区。见 [mla.rs](../src/gpu/tile/rotary/mla.rs)。
+3. 缓存 `[B,H,capacity,C+R]`。一次追加 n 个 token 时，D2D 的 `dstPitch=capacity*(C+R)*sizeof(T)`、`srcPitch=width=n*(C+R)*sizeof(T)`、`height=B*H`。追加成功后才增大长度。V 的起点和 K 相同，行步幅仍为 C+R。`TileAttentionStrided` 只要求输出与三项输入互斥，不能假定 K/V 互斥。
+4. 令 L 为本次查询行数，S 为追加后的长度，i 为当前行。`causal=0` 看 S 项，`1` 看 `min(i+1,S)`，`2` 看 `(S-L)+i+1`。主机和 [MLIR](../src/gpu/tile/attention/mlir.rs) 都在 2 模式减法前检查 `S≥L`。下一次加分页寻址时，也要在逻辑序列上先做可见性判断，再把有效 j 映射为物理块。单 token 仍选 0，以复用长序列的 GQA 分片。
+
+验收时用 `cargo test --test gpu -- mla_prepare online_attention_is strided_attention_checks` 检查地址和非法参数。`python3 tools/verify_gpu_rows.py target/debug/csxx --mla-only` 检查每个设备模型的读取次数和原地写入。`python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --device CUDA --scoped --group latent_attention` 按分离的内容、旋转公式比对前向和七组梯度。示例要求 19+1+12 三块与一次完整预填充一致，常驻路径每块注意力一次提交、无下载或同步，容量 40 的 FP32 缓存恰为 6,400 字节。真机另需用厂商工具确认 DMA 和规约管线。
+
 ### 词表 top-k 和稳定排序
 
 `libraries/TorchSharp/Kernels.csxx` 已有纯 CSharpX 设备实现。可先复用它验证前端，

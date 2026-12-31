@@ -8,7 +8,7 @@ public static partial class torch
     {
         // The streaming plan expects equal leading batch extents. More general
         // broadcasting, masks, dropout and differentiable calls use the graph.
-        internal static Tensor TryOnlineAttention(Tensor q, Tensor k, Tensor v, bool causal, bool grouped, float scale)
+        internal static Tensor TryOnlineAttention(Tensor q, Tensor k, Tensor v, int mode, bool grouped, float scale)
         {
             int rank = (int)q.dim();
             if (k.dim() != rank || v.dim() != rank) return null;
@@ -50,7 +50,7 @@ public static partial class torch
                     Tensor key = object.ReferenceEquals(q, k) ? query : k.CastData(ScalarType.Float32);
                     Tensor value = object.ReferenceEquals(v, k) ? key : (object.ReferenceEquals(v, q) ? query : v.CastData(ScalarType.Float32));
                     TorchDevice.Attention(query, key, value, output, heads, groups,
-                                          rows, keys, depth, width, causal, scale);
+                                          rows, keys, depth, width, mode, scale);
                     Tensor result = output.CastData(q.dtype);
                     return own ? result.DetachFromDisposeScope() : result;
                 }
@@ -61,17 +61,18 @@ public static partial class torch
             }
 #endif
             OnlineRows(q.values, k.values, v.values, output.values, heads, groups,
-                       rows, keys, depth, width, causal, scale);
+                       rows, keys, depth, width, mode, scale);
             return output.CastData(q.dtype);
         }
 
         private static void OnlineRows(float[] q, float[] k, float[] v, float[] y, int heads, int groups,
-                                       int rows, int keys, int depth, int width, bool causal, float scale)
+                                       int rows, int keys, int depth, int width, int mode, float scale)
         {
             for (int row = 0; row < heads * rows; row++)
             {
                 int start = row / rows / groups * keys;
-                int count = causal ? Math.Min(row % rows + 1, keys) : keys;
+                int count = mode == 2 ? keys - rows + row % rows + 1 :
+                            (mode == 1 ? Math.Min(row % rows + 1, keys) : keys);
                 float peak = float.MinValue;
                 float total = 0;
                 for (int j = 0; j < count; j++)

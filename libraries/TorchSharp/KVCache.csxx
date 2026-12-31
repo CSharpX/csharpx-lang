@@ -6,6 +6,18 @@ public static partial class torch
 {
     public static partial class nn
     {
+        // Choose one launch for prefill, suffix chunks or single-token decode.
+        internal static Tensor CacheAttention(Tensor query, Tensor key, Tensor value, bool grouped, double? scale)
+        {
+            if (query.dim() < 2 || query.size(-2) < 1 || query.size(-2) > key.size(-2))
+                throw new ArgumentException("The query must cover a nonempty suffix of the cached sequence.");
+            if (GradMode.Enabled && query.requires_grad)
+                throw new InvalidOperationException("Cache attention is for inference only.");
+            bool causal = query.size(-2) > 1;
+            bool suffix = causal && query.size(-2) < key.size(-2);
+            return torch.Attention(query, key, value, null, 0.0, causal, grouped, scale, suffix);
+        }
+
         // An inference cache grows along the penultimate axis only. All
         // leading axes are preserved, so SDPA can borrow the strided prefix.
         public sealed class KVCache
@@ -57,6 +69,9 @@ public static partial class torch
                 // An error while queueing a copy leaves the old prefix valid.
                 length += tokens;
             }
+
+            public Tensor attend(Tensor query, bool enable_gqa = false, double? scale = null)
+                => CacheAttention(query, keys, values, enable_gqa, scale);
 
             // Prior prefix views alias the reused memory. Clone them if a
             // request needs a snapshot that outlives the next append.

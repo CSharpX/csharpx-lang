@@ -19,7 +19,7 @@ public static partial class torch
     }
 
     internal static Tensor Attention(Tensor query, Tensor key, Tensor value, Tensor mask, double p,
-                                     bool causal, bool grouped, double? scale)
+                                     bool causal, bool grouped, double? scale, bool suffix = false)
     {
         if (query.dim() < 2 || key.dim() < 2 || value.dim() < 2 ||
             query.size(-1) != key.size(-1) || key.size(-2) != value.size(-2))
@@ -27,6 +27,9 @@ public static partial class torch
         if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
         long depth = query.size(-1);
         double multiplier = scale ?? (depth == 0 ? 1.0 : 1.0 / Math.Sqrt(depth));
+        if (suffix && (!causal || query.size(-2) > key.size(-2)))
+            throw new ArgumentException("Causal suffix queries must fit the key sequence.");
+        int mode = suffix ? 2 : (causal ? 1 : 0);
         if (causal && mask is not null) throw new ArgumentException("Use either a causal or an explicit mask.");
         ScalarType kind = query.dtype;
         if (!is_floating_point(kind) || key.dtype != kind || value.dtype != kind)
@@ -54,7 +57,7 @@ public static partial class torch
         if (p == 0 && kind != float64 && mask is null &&
             (!GradMode.Enabled || (!query.requires_grad && !key.requires_grad && !value.requires_grad)))
         {
-            Tensor fast = Tensor.TryOnlineAttention(query, key, value, causal, grouped, (float)multiplier);
+            Tensor fast = Tensor.TryOnlineAttention(query, key, value, mode, grouped, (float)multiplier);
             if (fast is not null) return fast;
         }
         // Accumulate reduced storage and FP32 in FP32, FP64 in FP64.
@@ -77,10 +80,11 @@ public static partial class torch
         {
             int rows = (int)query.size(-2);
             int cols = (int)key.size(-2);
+            int prefix = suffix ? cols - rows : 0;
             mask = zeros(rows, cols);
             float[] data = mask.values;
             for (int i = 0; i < rows; i++)
-                for (int j = i + 1; j < cols; j++) data[i * cols + j] = float.NegativeInfinity;
+                for (int j = prefix + i + 1; j < cols; j++) data[i * cols + j] = float.NegativeInfinity;
         }
         if (mask is not null)
         {

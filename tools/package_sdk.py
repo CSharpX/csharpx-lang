@@ -423,6 +423,7 @@ GPU_FILES = (
     "tests/gpu/TorchModule.csxx", "tests/gpu/TorchGates.csxx", "tests/gpu/TorchExtrema.csxx",
     "tests/gpu/TorchKV.csxx", "src/gpu/tile/rows/indices.rs", "src/gpu/tile/rotary.rs",
     "src/gpu/tile/rotary.mlir",
+    "src/gpu/tile/rotary/mla.rs", "src/gpu/tile/rotary/packed.mlir", "src/gpu/spaces.rs",
 )
 
 

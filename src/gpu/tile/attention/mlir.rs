@@ -46,9 +46,16 @@ impl AttentionPlan {
     cf.assert %d_ok, "attention key depth too large"
     %v_ok = arith.cmpi ule, %width, %capacity : index
     cf.assert %v_ok, "attention value width too large"
-    %mode_ok = arith.cmpi ule, %causal, %one : index
+    %suffix_mode = arith.constant 2 : index
+    %mode_ok = arith.cmpi ule, %causal, %suffix_mode : index
     cf.assert %mode_ok, "invalid causal flag"
-    %is_causal = arith.cmpi eq, %causal, %one : index
+    %is_causal = arith.cmpi ne, %causal, %lo : index
+    %suffix = arith.cmpi eq, %causal, %suffix_mode : index
+    %required = arith.select %suffix, %rows, %lo : index
+    %fits_suffix = arith.cmpi ule, %required, %keys : index
+    cf.assert %fits_suffix, "causal suffix exceeds key length"
+    %suffix_start = arith.subi %keys, %required : index
+    %prefix_length = arith.select %suffix, %suffix_start, %lo : index
     %rem = arith.remui %heads, %groups : index
     %divides = arith.cmpi eq, %rem, %lo : index
     cf.assert %divides, "incomplete attention group"
@@ -125,7 +132,8 @@ impl AttentionPlan {
       scf.for %row = %lo to %nq step %one {{
         %h = arith.divui %row, %rows : index
         %pos = arith.remui %row, %rows : index
-        %end = arith.addi %pos, %one : index
+        %absolute = arith.addi %pos, %prefix_length : index
+        %end = arith.addi %absolute, %one : index
         %upper = arith.minui %end, %keys : index
         %count = arith.select %is_causal, %upper, %keys : index
 {row_address}

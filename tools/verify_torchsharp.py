@@ -1320,6 +1320,74 @@ def attention_scale(s):
         s.check("scale-grad-"+tag, f"scale{tag}.grad", value.grad)
 
 
+def latent_attention(s):
+    # Independent split-score oracle for tile-rs examples 19-22. The rotary
+    # suffix contributes to scores, never to the default sqrt denominator.
+    b, h, seq, model, latent, content, rotary, offset = 2, 3, 5, 13, 9, 7, 4, 2
+    x = s.tensor("mlX", torch.randn(b,1,seq,model) * .3)
+    dq = s.tensor("mlDQ", torch.randn(h,model,latent) * .3)
+    uq = s.tensor("mlUQ", torch.randn(h,latent,content+rotary) * .3)
+    dkv = s.tensor("mlDKV", torch.randn(model,content+rotary) * .3)
+    value = s.tensor("mlV", torch.randn(b,1,seq,9))
+    angles = torch.arange(seq+offset)[:,None] / torch.tensor([1.,100.])
+    c = s.tensor("mlCos", angles.cos())
+    sn = s.tensor("mlSin", angles.sin())
+
+    def rotate(t):
+        left, right = t.chunk(2,-1)
+        return torch.cat([left*c[offset:] - right*sn[offset:], right*c[offset:] + left*sn[offset:]], -1)
+
+    def rms(t):
+        return t * torch.rsqrt(t.square().mean(-1,keepdim=True)+1e-6)
+
+    compressed = x @ dq
+    qc, qr = (rms(compressed) @ uq).split([content, rotary], -1)
+    kc, kr = (x @ dkv).split([content, rotary], -1)
+    kc, qr, kr = rms(kc), rotate(qr), rotate(kr)
+    q, k = torch.cat([qc,qr],-1), torch.cat([kc,kr],-1)
+    logits = (qc @ kc.transpose(-1,-2) + qr @ kr.transpose(-1,-2)) / math.sqrt(content)
+    weights = logits.masked_fill(torch.ones(seq,seq,dtype=torch.bool).triu(1), -torch.inf).softmax(-1)
+    output = weights @ value
+    s.line("var mlCompressed = nn.functional.mla_compress_q(mlX,mlDQ);")
+    s.line(f"var mlQ = nn.functional.mla_decompress_q(mlCompressed,mlUQ,mlCos,mlSin,offset:{offset});")
+    s.line(f"var mlK = nn.functional.mla_compress_kv(mlX,mlDKV,mlCos,mlSin,offset:{offset});")
+    s.line(f"var mlOut = nn.functional.mla_attention_packed(mlQ,mlK,{rotary},mlV,enable_gqa:true);")
+    s.check("mla-compressed", "mlCompressed", compressed)
+    s.check("mla-query", "mlQ", q)
+    s.check("mla-key", "mlK", k)
+    s.check("mla-train", "mlOut", output)
+    output.square().mean().backward()
+    s.line("mlOut.square().mean().backward();")
+    for name, tensor in zip(("X","DQ","UQ","DKV","Cos","Sin","V"), (x,dq,uq,dkv,c,sn,value)):
+        s.check("mla-grad-"+name, f"ml{name}.grad", tensor.grad)
+    s.line("using (no_grad()) {")
+    s.line(f"var mq = nn.functional.mla_decompress_q(mlCompressed,mlUQ,mlCos,mlSin,offset:{offset});")
+    s.line(f"var mk = nn.functional.mla_compress_kv(mlX,mlDKV,mlCos,mlSin,offset:{offset});")
+    s.line(f"var mqParts = mq.split(new long[] {{{content},{rotary}}},-1);")
+    s.line(f"var mkParts = mk.split(new long[] {{{content},{rotary}}},-1);")
+    s.check("mla-split", "nn.functional.mla_attention(mqParts[0],mqParts[1],mkParts[0],mkParts[1],mlV,enable_gqa:true)", output)
+    s.check("mla-latent", f"nn.functional.mla_attention_packed(mq,mk,{rotary},enable_gqa:true)", weights @ kc)
+    s.check("mla-override", f"nn.functional.mla_attention_packed(mq,mk,{rotary},mlV,false,true,0.0)", value.mean(-2,keepdim=True).expand_as(output))
+    s.line(f"using var cacheM = new nn.MLACache(11,{rotary});")
+    start = 0
+    for n in (2,1,2):
+        s.line(f"cacheM.append(mk.narrow(-2,{start},{n}));")
+        s.check(f"mla-chunk-{start}", f"cacheM.attend(mq.narrow(-2,{start},{n}),enable_gqa:true)", (weights @ kc)[:,:,start:start+n])
+        start += n
+    s.check("mla-cache-keys", "cacheM.keys", k)
+    s.check("mla-cache-values", "cacheM.values", kc)
+    s.line("cacheM.clear(); cacheM.append(mk);")
+    s.check("mla-prefill", "cacheM.attend(mq,enable_gqa:true)", weights @ kc)
+    s.line("}")
+    for i, dtype in enumerate((torch.float16, torch.bfloat16, torch.float32)):
+        raw = s.tensor(f"mlaRaw{i}", torch.randn(3,seq,content+rotary), False, dtype)
+        prefix, rotation = raw.float().split([content,rotary],-1)
+        expected = torch.cat([rms(prefix),rotate(rotation)],-1).to(dtype)
+        s.line("using (no_grad()) {")
+        s.check("mla-dtype-"+str(i), f"nn.functional.mla_prepare(mlaRaw{i},mlCos,mlSin,true,{offset})", expected)
+        s.line("}")
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1357,6 +1425,7 @@ GROUPS = (
     mixture_of_experts,
     axis_joins,
     attention_scale,
+    latent_attention,
 )
 
 

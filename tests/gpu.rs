@@ -443,6 +443,73 @@ Console.WriteLine("ok");
 }
 
 #[test]
+fn launch_effects_follow_pointer_origins_through_loops_calls_and_atomics() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+        static int* Select(bool pick,int* a,int* b) => pick ? a : b + 1;
+        static int* Advance(int* source) { source++; return source; }
+        static void Write(int* target,int value) { target[0] = value; }
+        static int Fetch(int* source) => source[0];
+        public static void Chain(int* first,int* second,int* third,int* dest,int* ignored,int n) {
+            int* p = first;
+            int* q = second;
+            for (int i = 0; i < n; i++) {
+                Write(Advance(dest),Fetch(p));
+                p = q;
+                q = Advance(third);
+            }
+            int* scratch = stackalloc int[3];
+            Write(Select(n>0,scratch,scratch+1),1);
+            if (ignored == null) Write(dest,Fetch(scratch));
+        }
+        public static void Conditional(int* x,int* y,int* index,bool pick) {
+            *Select(pick,x,y) += index[0];
+        }
+        public static void Reverse(int* x,int* index,int value) {
+            *(index[0] + x) = value;
+        }
+    }"#,
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let abi = &plan["launch_abi"];
+        assert_eq!(
+            abi["Chain"]["effects"]["reads"],
+            serde_json::json!([0, 1, 2])
+        );
+        assert_eq!(abi["Chain"]["effects"]["writes"], serde_json::json!([3]));
+        assert_eq!(
+            abi["Conditional"]["effects"]["reads"],
+            serde_json::json!([0, 1, 2])
+        );
+        assert_eq!(
+            abi["Conditional"]["effects"]["writes"],
+            serde_json::json!([0, 1])
+        );
+        assert_eq!(abi["Reverse"]["effects"]["reads"], serde_json::json!([1]));
+        assert_eq!(abi["Reverse"]["effects"]["writes"], serde_json::json!([0]));
+    }
+    for backend in ["cpu", "nvidia", "ascend"] {
+        let plan: serde_json::Value = serde_json::from_str(&success(&mut gpu(
+            "plan",
+            Path::new("examples/GpuReduction"),
+            backend,
+        )))
+        .unwrap();
+        let sum = &plan["launch_abi"]["Sum"]["effects"];
+        assert_eq!(sum["reads"], serde_json::json!([0, 1]));
+        assert_eq!(sum["writes"], serde_json::json!([1]));
+        assert_eq!(sum["atomics"], serde_json::json!([1]));
+        assert_eq!(sum["block_sync"], true);
+    }
+}
+
+#[test]
 fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     let root = Path::new("libraries/TorchSharp/Kernels.csxx");
     let ir = success(&mut gpu("mlir", root, "nvidia"));
@@ -453,6 +520,27 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tiles = plan["tiles"].as_array().unwrap();
+        let abi = &plan["launch_abi"];
+        for (name, reads, writes) in [
+            ("Gelu", vec![0], vec![1]),
+            ("RowMaxWithIndex", vec![0], vec![1, 4]),
+            ("AddRmsNorm", vec![0, 1, 2], vec![3, 4]),
+            ("QuantizeWeights", vec![0], vec![1, 2]),
+            ("L2Finish", vec![0, 1, 2], vec![2]),
+            ("Matmul", vec![0, 1], vec![2]),
+            ("Attention", vec![0, 1, 2], vec![3]),
+        ] {
+            assert_eq!(
+                abi[name]["effects"]["reads"],
+                serde_json::json!(reads),
+                "{name}"
+            );
+            assert_eq!(
+                abi[name]["effects"]["writes"],
+                serde_json::json!(writes),
+                "{name}"
+            );
+        }
         let gelu = tiles.iter().find(|t| t["name"] == "Gelu").unwrap();
         assert_eq!(gelu["elements_per_tile"], 512);
         assert_eq!(gelu["math_scratch_bytes"], 32768);

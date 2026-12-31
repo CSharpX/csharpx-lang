@@ -955,3 +955,43 @@ unsafe {
   `rhs = Rhs()`、`store(addr, old + rhs)`。即使右侧把 x 改为 900，返回 2，
   结果仍应为 12。GPU 生成器见 `src/gpu/emit/body.rs::assign`。仅用纯右值测试
   无法发现重复调用或先读右侧的问题。
+
+## P0.15 从参数读写集生成依赖边
+
+`gpu plan` 已报告 `launch_abi[入口名].effects`。这是全缓冲区级的保守集合。
+索引按源形参编号，与展开后的叶子下标分开。读指针变量的值或判断是否为空不算解引用。
+分支路径取并集，实际调用中两个不同的参数仍可能是同一缓冲区的别名。
+
+| 入口 | reads | writes | atomics | 原因 |
+|---|---|---|---|---|
+| `Matmul` | 0,1 | 2 | 空 | 读左右矩阵，写输出 |
+| `AddRmsNorm` | 0,1,2 | 3,4 | 空 | 残差和与归一化结果都是输出 |
+| `RowMaxWithIndex` | 0 | 1,4 | 空 | 中间有两个尺寸参数 |
+| `L2Finish` | 0,1,2 | 2 | 空 | 第三个指针原地更新点积 |
+| `GpuReduction.Sum` | 0,1 | 1 | 1 | 最终 atomicAdd 读改写 total，共享数组不进入参数集 |
+
+**已经实现的算法**
+
+1. `src/gpu/check.rs::check_calls` 在检查递归时保留所有用户函数的叶子优先拓扑序。
+   `src/gpu/effects.rs::infer` 按顺序生成函数摘要，内建 tile 按固定签名区分输入输出。
+   GPU 原子操作同时设 READ、WRITE、ATOMIC。未知指针形参保守标成读写和可能返回。
+2. `Flow::visit` 返回一个表达式可能来源的指针局部变量集合。`p=q+offset`
+   给 `sources[p]` 加入 q。写 `*p=x` 仅设 WRITE，`*p+=x` 同时设 READ。
+   `return flag?p:q` 给两者标 RETURNED。调用时把返回来源映射回对应实参，
+   保留读写位并按调用现场的结果用途继续传播。不能把 helper 内部的形参号当成入口形参号。
+3. `Flow::solve` 以非空位集为工作队列。每次把使用者的位并入其来源，只有位集增加
+   才重新排队。四个位单调增长，循环携带别名会收敛。私有数组和 shared 不指向外部形参。
+   `block_sync` 和 `warp_collective` 反映源码中的显式同步，不含 tile 生成器内部引入的屏障。
+4. 用 `cargo test --test gpu -- launch_effects row_tiles_share private_arrays_preserve`
+   验证条件返回、循环跨轮传递、反向指针加法、共享内存、原子更新及多输出 tile。
+
+**还要接到宿主图构造器的部分**
+
+- 为每个已解析的存储区间维护 `last_writer` 和 `pending_readers`，键用
+  `(device, allocation_generation, begin_byte, end_byte)`。先以 64 位 checked 乘加计算范围。
+  对跨步视图先取保守包围区间。未知外部地址与所有可能重叠区间冲突。
+- 先把一次调用内的别名折叠成读、写或读改写，再与此前的状态比较，禁止生成自环。
+  读依赖上次写，写依赖上次写和全部未完成读。更新部分区间时分割剩余区间，
+  不能用一次小范围写清空整块缓冲区的读者。
+- 同流通过入队顺序满足依赖。跨流添加事件或 DAG 边。执行失败后已提交的前缀必须保留
+  完成标记，释放沿用 P0.11。没有物理地址、代际或流信息时，这份摘要只能用于诊断。

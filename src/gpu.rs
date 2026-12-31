@@ -1,6 +1,7 @@
 //! An opt-in CSharpX device compilation pipeline, independent of the host RID.
 mod artifact;
 mod check;
+mod effects;
 mod emit;
 mod records;
 mod spaces;
@@ -278,7 +279,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
     let source =
         fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
-    let module = check::check(
+    let mut module = check::check(
         &kernels,
         &source,
         backend != Backend::AscendA2,
@@ -289,7 +290,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         if action == Action::Plan {
             // Validate target-specific field types and actual launch signatures.
             emit::device(&module, backend)?;
-            println!("{}", tile::describe(&module, backend, cuda_arch.as_ref())?);
+            println!(
+                "{}",
+                tile::describe(&mut module, backend, cuda_arch.as_ref())?
+            );
         } else {
             ensure!(
                 !module.tiles.is_empty(),

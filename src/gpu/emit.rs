@@ -326,7 +326,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     let header_end = out.len();
     let mut uses_reduced = false;
-    let infer_pointers = backend == Backend::AscendA2 && module.private_order.is_some();
+    let infer_pointers = backend == Backend::AscendA2 && !module.spaces.is_empty();
     for (id, f) in funcs.clone() {
         if !infer_pointers && !module.entries.contains(name(f)?) {
             writeln!(
@@ -345,7 +345,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     // A helper with a deduced return must precede every call.
     let order = if infer_pointers {
-        module.private_order.as_ref().unwrap().clone()
+        module.order.clone()
     } else {
         funcs.map(|(id, _)| id).collect()
     };

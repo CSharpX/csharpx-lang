@@ -32,10 +32,11 @@ pub(super) fn access(module: &Module, name: &str, f: &Function) -> &'static str 
     }
 }
 
-pub(in crate::gpu) fn launch_abi(
-    module: &Module,
+pub(in crate::gpu) fn launch_abi<'a>(
+    module: &'a Module,
     backend: Backend,
-) -> Result<BTreeMap<&str, Value>> {
+    effects: &[super::super::effects::Summary],
+) -> Result<BTreeMap<&'a str, Value>> {
     let mut entries = BTreeMap::new();
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
@@ -85,6 +86,7 @@ pub(in crate::gpu) fn launch_abi(
                 "launcher":(!aclnn).then(||format!("gpu_launch_{entry}")),
                 "stream_index":(!aclnn).then_some(if tile.is_some() {params.len()} else {6}),
                 "cpu_capture_bytes":(backend == Backend::Cpu).then_some(8*(slots+params.len())),
+                "effects":effects[id].describe(module.sync[id]),
                 "parameters":params
             }),
         );

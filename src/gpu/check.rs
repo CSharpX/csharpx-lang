@@ -17,8 +17,8 @@ pub(super) struct Module {
     pub barriers: HashSet<usize>,
     pub sync: Vec<Sync>,
     pub math_profile: Option<String>,
-    /// Leaf-first order when private storage can reach a pointer helper.
-    pub private_order: Option<Vec<usize>>,
+    /// Leaf-first order for pointer effects and AIV helper code generation.
+    pub order: Vec<usize>,
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
 }
@@ -330,7 +330,8 @@ pub(super) struct Sync {
 struct CallSummary {
     barriers: HashSet<usize>,
     sync: Vec<Sync>,
-    private_order: Option<Vec<usize>>,
+    order: Vec<usize>,
+    private: bool,
 }
 
 // Visit leaves first. A helper may reach a barrier through any number of
@@ -378,7 +379,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         }
     }
     while let Some(id) = ready.pop() {
-        if private && program.functions[id].external.is_none() {
+        if program.functions[id].external.is_none() {
             order.push(id);
         }
         for &caller in &callers[id] {
@@ -401,7 +402,8 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
     Ok(CallSummary {
         barriers: kernels,
         sync,
-        private_order: private.then_some(order),
+        order,
+        private,
     })
 }
 
@@ -457,9 +459,10 @@ pub(super) fn check(
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let mut summary = check_calls(&mut program, &entries)?;
-    let spaces = match (&summary.private_order, simt) {
-        (Some(order), false) => super::spaces::infer(&mut program, &entries, order)?,
-        _ => Vec::new(),
+    let spaces = if summary.private && !simt {
+        super::spaces::infer(&mut program, &entries, &summary.order)?
+    } else {
+        Vec::new()
     };
     let tiles = super::tile::collect(&mut program, &entries, profile)?;
     let mut used = HashSet::new();
@@ -498,7 +501,7 @@ pub(super) fn check(
         barriers: summary.barriers,
         sync: summary.sync,
         math_profile: profile.label.clone(),
-        private_order: summary.private_order,
+        order: summary.order,
         spaces,
         tiles,
     })

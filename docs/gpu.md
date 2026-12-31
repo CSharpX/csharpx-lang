@@ -942,6 +942,17 @@ and an `aclnn` entry has no C launch symbol. Null fields mark layouts that
 do not apply. [The PTX checker](../tools/verify_gpu_ptx.py) compares the
 ordered scalar widths to Clang output for every generated CUDA entry.
 
+`launch_abi[name].effects` reports conservative `reads`, `writes` and
+`atomics` as zero-based **source parameter indices**. An atomic update
+appears in all three lists. Reads of the pointer value alone, private arrays
+and block-local shared memory do not count as global buffer accesses.
+`block_sync` and `warp_collective` report explicit source intrinsics,
+including those inside helpers. Check tile plans separately for scratch
+requirements and synchronization added by lowering. The
+[analysis](../src/gpu/effects.rs) does not prove that distinct arguments
+point to disjoint storage. Resolve aliases before using these sets to
+schedule work or recycle temporary allocations.
+
 [Launch.csxx](../runtime/gpu/Launch.csxx) passes `dim3` by value to CUDART.
 For 950, A2/A3 and the CPU model, the compiler emits a dispatch table to route
 the same argument list through the existing checked launcher. Those targets

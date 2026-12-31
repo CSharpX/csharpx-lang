@@ -1,0 +1,235 @@
+//! Conservative whole-buffer effects for kernel planning. Only entry pointer
+//! arguments denote caller storage. Slot assignments carry effects backwards,
+//! including across loops. A returned pointer carries its origins to the caller
+//! without implying a load of the pointed-to value.
+use super::check::Sync;
+use crate::hir::{self, Expr, ExprKind as E, Function, Type, walk};
+use serde_json::{Value, json};
+
+const READ: u8 = 1;
+const WRITE: u8 = 2;
+const BOTH: u8 = READ | WRITE;
+const ATOMIC: u8 = 4;
+const RETURNED: u8 = 8;
+
+#[derive(Default)]
+pub(super) struct Summary(Vec<u8>);
+
+impl Summary {
+    pub(super) fn describe(&self, sync: Sync) -> Value {
+        let inputs = |mask| {
+            self.0
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &v)| (v & mask != 0).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        json!({
+            "reads": inputs(READ), "writes": inputs(WRITE), "atomics": inputs(ATOMIC),
+            "block_sync": sync.block, "warp_collective": sync.warp,
+            "aiv_workspace_bytes":sync.aiv_workspace_bytes,
+        })
+    }
+}
+
+// Effects correspond to the intrinsic signatures in check::prelude. Never
+// infer input/output from the names chosen by the kernel author.
+fn intrinsic(symbol: &str, index: usize) -> u8 {
+    if symbol.starts_with("gpu_atomic_") {
+        return BOTH | ATOMIC;
+    }
+    let inputs = match symbol {
+        "gpu_tile_load" => return READ,
+        "gpu_tile_store" => return WRITE,
+        "gpu_tile_l2_finish" if index == 2 => return BOTH,
+        "gpu_tile_quantize_weights"
+        | "gpu_tile_var_mean"
+        | "gpu_tile_std_mean"
+        | "gpu_tile_rms_norm"
+        | "gpu_tile_layer_norm" => 1,
+        name if name.starts_with("gpu_tile_row_") => 1,
+        "gpu_tile_l2_distance"
+        | "gpu_tile_l2_finish"
+        | "gpu_tile_rms_norm_w"
+        | "gpu_tile_layer_norm_w" => 2,
+        name if name.starts_with("gpu_tile_matmul") => 2,
+        "gpu_tile_rotary"
+        | "gpu_tile_mla_prepare"
+        | "gpu_tile_silu_projection"
+        | "gpu_tile_dequant_linear"
+        | "gpu_tile_attention"
+        | "gpu_tile_attention_strided"
+        | "gpu_tile_add_rms_norm"
+        | "gpu_tile_layer_norm_wb" => 3,
+        _ => return BOTH | RETURNED,
+    };
+    if index < inputs { READ } else { WRITE }
+}
+
+struct Flow<'a> {
+    calls: &'a [Summary],
+    sources: Vec<Vec<usize>>,
+    uses: Vec<u8>,
+    unknown: bool,
+}
+
+impl Flow<'_> {
+    fn mark(&mut self, slots: &[usize], bits: u8) {
+        for &slot in slots {
+            self.uses[slot] |= bits;
+        }
+    }
+
+    // Return the pointer slots that can produce the expression's result.
+    // Visit every operand for side effects even if its value is discarded.
+    fn visit(&mut self, e: &Expr) -> Vec<usize> {
+        let pointer = matches!(e.ty, Type::Pointer(_));
+        match &e.kind {
+            E::Load(i) if pointer => return vec![*i],
+            E::Load(_) | E::Const(_) | E::Static(_) | E::Float(_) | E::Null => {}
+            E::Deref(base) => {
+                let slots = self.visit(base);
+                self.mark(&slots, READ);
+            }
+            E::Assign {
+                target, op, value, ..
+            } => {
+                if let E::Deref(base) = &target.kind {
+                    let slots = self.visit(base);
+                    self.mark(&slots, if op.is_some() { BOTH } else { WRITE });
+                    self.visit(value);
+                } else {
+                    let dst = self.visit(target);
+                    let src = self.visit(value);
+                    if pointer {
+                        for &local in &dst {
+                            self.sources[local].extend_from_slice(&src);
+                        }
+                        return dst;
+                    }
+                }
+            }
+            E::Choice(cond, yes, no) => {
+                self.visit(cond);
+                let mut origins = self.visit(yes);
+                if let Some(no) = no {
+                    origins.extend(self.visit(no));
+                }
+                return origins;
+            }
+            E::Binary(_, a, b) => {
+                let mut origins = self.visit(a);
+                origins.extend(self.visit(b));
+                if pointer {
+                    return origins;
+                }
+            }
+            E::Sequence(a, b) => {
+                self.visit(a);
+                return self.visit(b);
+            }
+            E::Call(id, args) => {
+                let mut result = Vec::new();
+                for (i, arg) in args.iter().enumerate() {
+                    let actual = self.visit(arg);
+                    let bits = self.calls[*id].0[i];
+                    self.mark(&actual, bits & !RETURNED);
+                    if pointer && bits & RETURNED != 0 {
+                        result.extend(actual);
+                    }
+                }
+                return result;
+            }
+            E::Struct(base, fields) => {
+                if let Some(base) = base {
+                    self.visit(base);
+                }
+                for (_, field) in fields {
+                    self.visit(field);
+                }
+            }
+            E::Widen(arg) | E::Unary(_, arg) | E::Field(arg, _) => {
+                self.visit(arg);
+            }
+            E::Builtin(hir::Builtin::SizeOf, _) => {}
+            E::Builtin(_, args) => {
+                let mut origins = Vec::new();
+                for arg in args {
+                    origins.extend(self.visit(arg));
+                }
+                if pointer {
+                    return origins;
+                }
+            }
+            // Newly accepted HIR must never silently lose a dependence.
+            _ => self.unknown = true,
+        }
+        Vec::new()
+    }
+
+    fn solve(mut self, f: &mut Function) -> Summary {
+        walk::roots(&mut f.body, 0, &mut |expr, _, kind| {
+            let slots = self.visit(expr);
+            if kind == walk::Root::Return {
+                self.mark(&slots, RETURNED);
+            }
+        });
+        if self.unknown {
+            for (i, ty) in f.locals[..f.param_count].iter().enumerate() {
+                if matches!(ty, Type::Pointer(_)) {
+                    self.uses[i] |= BOTH | RETURNED;
+                }
+            }
+        }
+        let mut work: Vec<_> = (0..self.uses.len())
+            .filter(|&i| self.uses[i] != 0)
+            .collect();
+        while let Some(i) = work.pop() {
+            for &source in &self.sources[i] {
+                if self.uses[source] & self.uses[i] != self.uses[i] {
+                    self.uses[source] |= self.uses[i];
+                    work.push(source);
+                }
+            }
+        }
+        self.uses.truncate(f.param_count);
+        Summary(self.uses)
+    }
+}
+
+pub(super) fn infer(program: &mut hir::Program, order: &[usize]) -> Vec<Summary> {
+    let mut calls: Vec<_> = program
+        .functions
+        .iter()
+        .map(|f| {
+            let Some(symbol) = &f.external else {
+                return Summary::default();
+            };
+            Summary(
+                f.locals[..f.param_count]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        if matches!(t, Type::Pointer(_)) {
+                            intrinsic(symbol, i)
+                        } else {
+                            0
+                        }
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    for &id in order {
+        let f = &mut program.functions[id];
+        let n = f.locals.len();
+        calls[id] = Flow {
+            calls: &calls,
+            sources: vec![Vec::new(); n],
+            uses: vec![0; n],
+            unknown: false,
+        }
+        .solve(f);
+    }
+    calls
+}

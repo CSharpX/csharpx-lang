@@ -139,6 +139,11 @@ CASES = {
     ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
+    "struct_foreach": (
+        "foreach (var i in new Items()) System.Console.WriteLine(i); "
+        "struct Items { public Items GetEnumerator() => this; int n; "
+        "public bool MoveNext() => ++n <= 3; public int Current => n; }"
+    ),
     "shape_conversion": (
         "Size x=(2,3); System.Console.WriteLine(x[1]); "
         "public struct Size { private long[] a; public Size(long[] data){a=data;} "

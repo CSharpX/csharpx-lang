@@ -707,3 +707,25 @@ python3 tools/verify_torchsharp.py target/debug/csxx --scoped --backend cpu --de
 生成 PTX 证明 NVIDIA 前端接受代码，C++ 模型和 CPU 模拟器验证数值路径。
 分别在 NVIDIA、昇腾 950 和 A2/A3 上运行同一项目、核验错误码、事件计时及设备内存峰值后，
 才能说明对应芯片的正确性和性能。设备不存在时保留未验收状态。
+
+## P0.8 让 Size 支持 foreach 和 LINQ 同时导入
+
+`foreach (long d in new Size((2,3)))` 需要查找值类型的枚举模式。移植这部分时可以按
+[foreach 规范](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/statements#1395-the-foreach-statement)
+对照 `tests/compatibility/match/struct_foreach.csxx`。本分支已实现以下路径。
+
+1. `src/sema/aggregates.rs` 在数组和 Span 的索引循环之后查找 `GetEnumerator`。
+   类型 `Type::Struct(S)` 的实例成员放在 `ast::struct_members(S)`。
+   对象表达式只求值一次。保存枚举器的可变局部槽位，在该槽位上调用返回 bool 的
+   `MoveNext`，然后在同一个槽位读取 `Current`。若每轮复制枚举器，游标无法前进。
+2. 值类型枚举器声明了 `IDisposable` 时，直接在 `finally` 用上述槽位调用
+   `Dispose()`。建立枚举器的表达式在 try 外。验证耗尽、break、return、throw 四条路径
+   都释放一次，且 Dispose 观察的是最后一次移动后的游标。类枚举器仍用原有接口分派。
+3. `using System.Linq; using static TorchSharp.torch; var g = new Generator(42);`
+   原来会误报同名类型。`src/namespaces/aliases.rs::builtin_arities` 为标准库迭代器声明
+   泛型元数。解析 `Generator` 时在判断名字歧义前排除 `Generator<T>`。长期可从
+   `stdlib/Linq.csxx` 的声明生成这个表，防止以后新增内部类型忘了登记。
+4. 分别执行 `cargo test --test objects -- struct_enumerators` 和
+   `cargo test --test using_static -- linq_iterator`。`tests/gpu/TorchSize.csxx`
+   再覆盖真实源库的 tuple 转换、切片、拼接、索引、枚举、随机张量和视图梯度。
+   尚未实现任意结构体到接口变量的装箱，直接枚举值类型无需分配装箱对象。

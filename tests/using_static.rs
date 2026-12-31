@@ -5,6 +5,32 @@ fn command() -> Command {
 }
 
 #[test]
+fn linq_iterator_names_do_not_hide_static_imports_of_other_arities() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Iterators.csxx");
+    fs::write(
+        &src,
+        r#"
+using System;
+using System.Linq;
+using static Api;
+var g = new Generator(42);
+Console.WriteLine(Enumerable.Repeat(g.Seed, 2).Sum());
+public static class Api {
+    public class Generator {
+        public int Seed;
+        public Generator(int seed) { Seed = seed; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"84\n");
+}
+
+#[test]
 fn static_imports_share_overload_resolution_and_generic_inference() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("Calls.csxx");

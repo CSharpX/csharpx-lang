@@ -34,7 +34,34 @@ pub(super) fn builtin_arities(name: &str) -> Option<&'static [usize]> {
         }
         "System.Func" => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         "System.Action" => Some(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
-        // Generated LINQ iterator types have private, varying arities.
+        // LINQ implementation types are registered before loading the
+        // library. A missing arity here lets Generator<T> shadow an
+        // unrelated Generator brought in by a using static directive.
+        "System.Linq.RangeIterator" | "System.Linq.IndexOrder" | "System.Linq.Enumerable" => {
+            Some(&[0])
+        }
+        "System.Linq.Source"
+        | "System.Linq.Generator"
+        | "System.Linq.Filter"
+        | "System.Linq.Window"
+        | "System.Linq.Tail"
+        | "System.Linq.Chunks"
+        | "System.Linq.Defaulted"
+        | "System.Linq.Combined"
+        | "System.Linq.LookupKey"
+        | "System.Linq.OrderPlan"
+        | "System.Linq.PreparedOrder"
+        | "System.Linq.Reversed" => Some(&[1]),
+        "System.Linq.Projection"
+        | "System.Linq.OrderLevel"
+        | "System.Linq.Unique"
+        | "System.Linq.QueryPair" => Some(&[2]),
+        "System.Linq.Flatten"
+        | "System.Linq.Zipped"
+        | "System.Linq.Grouped"
+        | "System.Linq.KeyedFold"
+        | "System.Linq.GroupResults" => Some(&[3]),
+        "System.Linq.Joined" => Some(&[4]),
         _ if is_builtin_type_prefix(name) && !name.starts_with("System.Linq.") => Some(&[0]),
         _ => None,
     }

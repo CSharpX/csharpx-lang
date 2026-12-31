@@ -1325,3 +1325,11 @@ fn value_type_indexers_capture_writable_receivers_before_arguments() {
         "4\n15\n17\n11\n5\n4\n1\n3\n12\n1234\n10\n12\n13\n12\n15\n15\n23\n23\nready\nready\n",
     );
 }
+
+#[test]
+fn struct_enumerators_have_one_cursor_and_cleanup_on_every_exit() {
+    run_both(
+        include_str!("compatibility/match/struct_foreach.csxx"),
+        "10\n1\n5\n1\n2\n7\n10\n1\n11\n",
+    );
+}

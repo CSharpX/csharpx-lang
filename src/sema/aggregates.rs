@@ -1337,11 +1337,16 @@ impl Checker<'_> {
                 };
                 indexed(item, length)?
             }
-            Type::Class(name)
+            Type::Class(name) | Type::Struct(name)
                 if matches!(
                     name.split('<').next(),
                     Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
-                ) || self.symbols.contains_key(&(name.as_str(), "GetEnumerator")) =>
+                ) || self.symbols.contains_key(&(name.as_str(), "GetEnumerator"))
+                    || matches!(ty_source, Type::Struct(_))
+                        && self.symbols.contains_key(&(
+                            ast::struct_members(name).as_str(),
+                            "GetEnumerator",
+                        )) =>
             {
                 let iter = self.invoke(loc, receiver(), "GetEnumerator", &[], false, None)?;
                 let slot = self.locals.len();
@@ -1351,16 +1356,25 @@ impl Checker<'_> {
                 iter_disposable_slot = Some((slot, iter_type.clone()));
                 let iter = || local(slot, iter_type.clone());
                 let cond = self.invoke(loc, iter(), "MoveNext", &[], false, None)?;
-                let item = if self.symbols.contains_key(&(
-                    match &iter_type {
-                        Type::Class(c) => c.as_str(),
-                        _ => "",
-                    },
-                    "#get_Current",
-                )) {
-                    self.invoke(loc, iter(), "#get_Current", &[], false, None)?
-                } else {
+                ensure!(
+                    cond.ty == Bool,
+                    "{loc}: error CSXX2010: MoveNext must return bool"
+                );
+                let table;
+                let owner = match &iter_type {
+                    Type::Class(c) => c.as_str(),
+                    Type::Struct(c) => {
+                        table = ast::struct_members(c);
+                        table.as_str()
+                    }
+                    _ => bail!("{loc}: error CSXX2010: invalid enumerator '{iter_type}'"),
+                };
+                let item = if self.symbols.contains_key(&(owner, "Current"))
+                    && !self.symbols.contains_key(&(owner, "#get_Current"))
+                {
                     self.invoke(loc, iter(), "Current", &[], false, None)?
+                } else {
+                    self.member(loc, iter(), "Current")?
                 };
                 (item, 0, cond, None)
             }
@@ -1396,7 +1410,23 @@ impl Checker<'_> {
             step,
             Box::new(block),
         );
-        if let Some((iter_slot, Type::Class(src_cls))) = iter_disposable_slot
+        // A value-type enumerator occupies one mutable slot. MoveNext,
+        // Current and Dispose must all see that slot rather than copies.
+        if let Some((slot, Type::Struct(name))) = &iter_disposable_slot
+            && self
+                .contracts
+                .struct_interfaces
+                .get(name)
+                .is_some_and(|set| set.contains(stdlib::DISPOSABLE))
+        {
+            let iterator = local(*slot, Type::Struct(name.clone()));
+            let cleanup = self.invoke(loc, iterator, "Dispose", &[], false, None)?;
+            statements.push(Stmt::Try {
+                body: Box::new(for_stmt),
+                catches: vec![],
+                finally: Some(Box::new(Stmt::Expr(cleanup))),
+            });
+        } else if let Some((iter_slot, Type::Class(src_cls))) = iter_disposable_slot
             && let Some(&[(disp_idx, _)]) = self
                 .symbols
                 .get(&(stdlib::DISPOSABLE, "Dispose"))

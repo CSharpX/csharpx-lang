@@ -1,0 +1,39 @@
+using System;
+int total = 0;
+foreach (var item in Items.Create()) total += item;
+Console.WriteLine(total);
+Console.WriteLine(Items.calls);
+Console.WriteLine(Cursor.freed);
+foreach (int v in new Items())
+{
+    Console.WriteLine(v);
+    if (v == 2) break;
+}
+Console.WriteLine(Cursor.freed);
+try
+{
+    foreach (var v in new Items()) if (v == 3) throw new InvalidOperationException();
+}
+catch (InvalidOperationException) {}
+Console.WriteLine(Cursor.freed);
+Console.WriteLine(Items.First());
+Console.WriteLine(Cursor.freed);
+public readonly struct Items
+{
+    public static int calls;
+    public static Items Create() { calls++; return new Items(); }
+    public Cursor GetEnumerator() => new Cursor();
+    public static int First()
+    {
+        foreach (var n in new Items()) return n;
+        return 0;
+    }
+}
+public struct Cursor : IDisposable
+{
+    private int index;
+    public static int freed;
+    public bool MoveNext() => ++index < 5;
+    public int Current => index;
+    public void Dispose() { freed += index; }
+}

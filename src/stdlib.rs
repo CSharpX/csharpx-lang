@@ -1245,8 +1245,9 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || mmf
             || fs_ext
             || required.contains(BINARY_PRIMITIVES)
-            || required.contains(BIT_CONVERTER)
-            || required.contains(CONVERT)
+            // Math.csxx always includes the span-based BitConverter overloads,
+            // even when only MathF or a rounding enum triggered the import.
+            || math_ext
             || required.contains(RANDOM)
             || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)

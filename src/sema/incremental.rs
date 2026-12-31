@@ -263,6 +263,9 @@ fn canonicalize_file_for_graph(file: &mut ast::File) {
     for imp in &mut file.imports {
         zero_loc(&mut imp.loc);
     }
+    for alias in &mut file.aliases {
+        zero_loc(&mut alias.loc);
+    }
     for en in &mut file.enums {
         zero_loc(&mut en.loc);
         for (loc, _, expr) in &mut en.members {

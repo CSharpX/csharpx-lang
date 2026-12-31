@@ -6,7 +6,12 @@ use tree_sitter::Node;
 
 impl Reader<'_> {
     pub(super) fn named_type(&self, node: Node) -> Result<Type> {
-        let (prefix, name) = if node.kind() == "qualified_name" {
+        let (prefix, name) = if node.kind() == "alias_qualified_name" {
+            let [alias, _, name] = parts(node)[..] else {
+                return Err(self.unsupported(node));
+            };
+            (format!("{}::", self.ident(alias)?), name)
+        } else if node.kind() == "qualified_name" {
             let owner = self.callee(self.field(node, "qualifier")?)?;
             (format!("{owner}."), self.field(node, "name")?)
         } else if node.kind() == "member_access_expression" {
@@ -35,7 +40,7 @@ impl Reader<'_> {
 
     pub(super) fn units(&self, root: Node) -> Result<Vec<File>> {
         let mut units = vec![];
-        self.scope(root, String::new(), vec![], &mut units)?;
+        self.scope(root, String::new(), vec![], vec![], &mut units)?;
         Ok(units)
     }
 
@@ -44,12 +49,14 @@ impl Reader<'_> {
         root: Node,
         namespace: String,
         imports: Vec<Import>,
+        aliases: Vec<crate::ast::UsingAlias>,
         units: &mut Vec<File>,
     ) -> Result<()> {
         let mut file = File {
             loc: self.loc(root),
             namespace,
             imports,
+            aliases,
             using_system: false,
             using_io: false,
             top_level: vec![],
@@ -89,6 +96,28 @@ impl Reader<'_> {
                             (false, rest)
                         }
                     };
+                    if let [kw, rest @ .., id, eq, target, semi] = rest
+                        && kw.kind() == "using"
+                        && eq.kind() == "="
+                        && semi.kind() == ";"
+                        && (rest.is_empty() || matches!(rest, [u] if u.kind() == "unsafe"))
+                    {
+                        ensure!(
+                            target.kind() != "pointer_type",
+                            "{}: error CSXX1003: pointer aliases require unsafe checks at each use and are not supported",
+                            self.loc(node)
+                        );
+                        let ty = self.ty(*target, false)?;
+                        file.aliases.push(crate::ast::UsingAlias {
+                            loc: self.loc(node),
+                            scope: file.namespace.clone(),
+                            name: self.ident(*id)?,
+                            target: ty,
+                            global,
+                            namespace: false,
+                        });
+                        continue;
+                    }
                     let (is_static, path) = match rest {
                         [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
                             (false, self.callee(*id)?)
@@ -144,6 +173,7 @@ impl Reader<'_> {
                         self.field(node, "body")?,
                         namespace,
                         file.imports.clone(),
+                        file.aliases.clone(),
                         units,
                     )?;
                     declarations = true;

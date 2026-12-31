@@ -550,3 +550,109 @@ class Twice : Layer<int> {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"10\n12\n7\n2\n0\n");
 }
+
+#[test]
+fn global_aliases_are_project_local_and_invalidate_cached_resolutions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Lib")).unwrap();
+    fs::write(root.join("App.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><ItemGroup><ProjectReference Include="Lib/Lib.csxxproj"/></ItemGroup></Project>"#).unwrap();
+    fs::write(root.join("Lib/Lib.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>"#).unwrap();
+    fs::write(
+        root.join("Lib/Api.csxx"),
+        r#"
+        global using N = System.Int64;
+        namespace Lib {
+            public static class Api { public static int Width() => sizeof(N); }
+        }
+        namespace Other {
+            public static class OtherApi { public static int Width() => sizeof(N); }
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("App.csxx"),
+        "System.Console.WriteLine(Api.Width() + Other.OtherApi.Width() + sizeof(N));",
+    )
+    .unwrap();
+    let imports = root.join("Imports.csxx");
+    for (ty, expected) in [("int", "20\n"), ("short", "18\n"), ("int", "20\n")] {
+        fs::write(
+            &imports,
+            format!("global using N = {ty}; global using Api = Lib.Api;"),
+        )
+        .unwrap();
+        let out = command()
+            .env("CSXX_CACHE_DIR", root.join("cache"))
+            .arg("run")
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, expected.as_bytes());
+    }
+    fs::write(&imports, "using N = int; using Api = Lib.Api;").unwrap();
+    let out = command()
+        .env("CSXX_CACHE_DIR", root.join("cache"))
+        .arg("check")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn rejects_alias_cycles_unbound_generics_and_scope_leaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Alias.csxx");
+    for (src, diagnostic) in [
+        (
+            "using A=B; using B=A; System.Console.WriteLine(1);",
+            "CSXX2016",
+        ),
+        (
+            "using A=int; using B=A; System.Console.WriteLine(1);",
+            "CSXX2016",
+        ),
+        (
+            "using A=int; using A=int; System.Console.WriteLine(1);",
+            "CSXX2016",
+        ),
+        ("using A=int; A a=1; class A{}", "CSXX2016"),
+        ("using A=System; A a=default;", "CSXX2016"),
+        ("using A=string?; System.Console.WriteLine(1);", "CSXX2016"),
+        (
+            "using A=System.Collections.Generic.List; System.Console.WriteLine(1);",
+            "CSXX2014",
+        ),
+        (
+            "using A=System.Collections.Generic.Dictionary<int>; System.Console.WriteLine(1);",
+            "CSXX2014",
+        ),
+        (
+            "using A=G; System.Console.WriteLine(1); class G<T>{}",
+            "CSXX2014",
+        ),
+        ("using A=G; A<int> x=default; class G{}", "CSXX2014"),
+        (
+            "using NS=System.IO; using var s=new MemoryStream();",
+            "CSXX2003",
+        ),
+        ("using A=int; A::X a=default;", "CSXX2016"),
+        (
+            "using unsafe Pointer=int*; System.Console.WriteLine(1);",
+            "CSXX1003",
+        ),
+    ] {
+        fs::write(&path, src).unwrap();
+        let out = command().arg("check").arg(&path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src} {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "{src} {out:?}"
+        );
+    }
+}

@@ -222,9 +222,33 @@ Match {
 
 ## P1 语言与运行时
 
+### P1.1 别名已在实验分支实现
+
+`using T = TorchSharp.torch.Tensor;`、`using F = TorchSharp.torch.nn.functional;`
+和 `using Scalar = float;` 可分别用于张量、函数调用和 GPU 的 `Scalar*` 形参。
+同一组 38 项探针目前 NVIDIA 通过 34 项，昇腾通过 33 项。两边共同剩下以下四项，
+昇腾还会按目标能力拒绝 FP64。
+
+1. `src/ast.rs::UsingAlias` 保存 `loc/scope/name/target/global/namespace`，
+   `target` 是完整 `Type`，包含闭合泛型实参、数组和元组字段名。
+   `src/frontend.rs::Snapshot::resolve` 按项目 owner 收集 global，按源位置去掉命名空间
+   继承产生的重复项。增量缓存必须在绑定之后计算依赖，否则只改 Imports.csxx 会沿用旧 ABI。
+2. `src/namespaces/aliases.rs::prepare` 先处理外层作用域，同一层的 using 右侧互不可见。
+   `alias_use` 区分完整类型、命名空间和限定路径。`global::` 从根查找，`N::` 只找命名空间别名。
+   局部变量和泛型形参遮蔽同名别名。静态泛型调用保留 `E::TypeName`，否则会丢掉
+   `using GI = Lib.Generic<int>` 中的 int。
+3. `src/gpu/check.rs::declarations` 在添加内建方法前拒绝外部声明。`signature` 在
+   `namespaces::resolve` 后检查真实类型，防止用别名绕过设备参数限制。
+   尚未开放 `using unsafe P = int*;`。要支持它，需在解析每个类型使用点时携带
+   `in_unsafe_context`，绑定别名后递归检查指针，不能只检查 using 所在行。
+4. 用 `tests/compatibility/match/using_alias.csxx` 和 Roslyn 对照，`tests/using_static.rs`
+   覆盖循环、冲突、跨项目隔离和同一缓存内 int → short → int。另见
+   [TorchSharp 别名和反向传播](../tests/gpu/TorchAliases.csxx)。
+
+### P1.2 待补的四项
+
 | 项 | 第一处改动 | 下一步与回归 |
 |---|---|---|
-| using 别名 | `src/parser/units.rs` 解析别名和右侧完整限定名，附到当前文件及命名空间 | `src/namespaces.rs::lookup_arity` 按词法层查找，不做文本替换。测试文件间别名隔离、局部遮蔽、global、别名循环和冲突 |
 | 泛型外层 | `src/parser.rs::ty` 保留每个限定段的实参 | `SourceSymbols` 和泛型重写合并外层捕获与内层参数，键含全部实参，`Outer<int>.Inner` 和 `Outer<long>.Inner` 不能共享静态字段 |
 | ref 扩展 | `src/parser/declarations.rs::method_parameters_inner` 保留 this + byref | `src/sema/extensions.rs::invoke_with_extensions` 仅允许可写、精确匹配的值类型接收器，按普通 ref 路径传地址。验证 `array[i++].Increment()`、临时值拒绝、只读字段拒绝 |
 | TLS 引用 | `src/sema.rs::is_gc_free_static_type` 旁增加单独的托管 TLS 路径 | `src/llvm.rs` 为每线程注册带布局的根，`runtime/csxx.c::mark_fields` 在本线程 GC 扫描，退出线程时先清除根再销毁堆。验证双线程同时 GC、退出重入和异常。普通静态字段仍拒绝跨堆引用 |

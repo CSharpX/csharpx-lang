@@ -215,25 +215,16 @@ fn prelude() -> Result<String> {
 
 fn parameter(ty: &Type) -> bool {
     use Type::*;
-    // Signatures are screened before namespace resolution. Only allow the
-    // built-in reduced-float spellings here. The resolver still checks the
-    // actual import, and emission requires the resolved scalar identity.
-    let reduced = |t: &Type| {
-        t.reduced_float()
-            || matches!(t, Struct(name) if matches!(
-                name.as_str(), "Half" | "System.Half" | "BFloat16" | "CSharpX.BFloat16"
-            ))
-    };
     match ty {
         Bool | Byte | SByte | Short | UShort | Int | UInt | Float | Double | Long | ULong => true,
         Pointer(inner) => {
-            reduced(inner)
+            inner.reduced_float()
                 || matches!(
                     **inner,
                     Int | UInt | Float | Double | Long | ULong | Byte | SByte | Short | UShort
                 )
         }
-        other => reduced(other),
+        other => other.reduced_float(),
     }
 }
 
@@ -246,25 +237,6 @@ fn signature(m: &Method, records: &HashSet<String>) -> Result<()> {
                 Type::Struct(p) if m.type_params.contains(p)
             )
     };
-    ensure!(
-        !m.instance
-            && !m.external
-            && !m.is_partial
-            && !m.is_async
-            && !m.is_params
-            && !m.is_panic_handler
-            && !m.is_fuzz_target
-            && m.visit_fields.is_none()
-            && (m.type_params.is_empty()
-                || (m.access == Access::Private && super::specialize::unmanaged_params(m)))
-            && m.ffi.is_none()
-            && m.linker_section.is_none()
-            && m.contracts.is_empty()
-            && m.param_defaults.iter().all(Option::is_none)
-            && !m.param_scoped.iter().any(|&s| s),
-        "{}: GPU methods require ordinary static declarations, unmanaged type parameters and no attributes or optional arguments",
-        m.loc
-    );
     ensure!(
         match m.access {
             Access::Public => m.ret == Type::Void,
@@ -283,7 +255,7 @@ fn signature(m: &Method, records: &HashSet<String>) -> Result<()> {
     Ok(())
 }
 
-fn declarations(class: &Class, records: &HashSet<String>) -> Result<HashSet<String>> {
+fn declarations(class: &Class) -> Result<HashSet<String>> {
     ensure!(
         class.name == "Kernels"
             && class.static_class
@@ -296,7 +268,25 @@ fn declarations(class: &Class, records: &HashSet<String>) -> Result<HashSet<Stri
     );
     let mut entries = HashSet::new();
     for m in &class.methods {
-        signature(m, records)?;
+        ensure!(
+            !m.instance
+                && !m.external
+                && !m.is_partial
+                && !m.is_async
+                && !m.is_params
+                && !m.is_panic_handler
+                && !m.is_fuzz_target
+                && m.visit_fields.is_none()
+                && (m.type_params.is_empty()
+                    || (m.access == Access::Private && super::specialize::unmanaged_params(m)))
+                && m.ffi.is_none()
+                && m.linker_section.is_none()
+                && m.contracts.is_empty()
+                && m.param_defaults.iter().all(Option::is_none)
+                && !m.param_scoped.iter().any(|&s| s),
+            "{}: GPU methods require ordinary static declarations, unmanaged type parameters and no attributes or optional arguments",
+            m.loc
+        );
         if m.access == Access::Public {
             entries.insert(m.name.clone());
         }
@@ -414,7 +404,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     let intrinsics = builtins.methods;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let record_names = super::records::names(&files[0].structs)?;
-    let entries = declarations(&files[0].classes[0], &record_names)?;
+    let entries = declarations(&files[0].classes[0])?;
     if simt {
         files[0].classes[0].fields.extend(builtins.fields);
     }
@@ -427,6 +417,14 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
         "{}: GPU kernels cannot depend on host libraries",
         path.display()
     );
+    // Imports and aliases must be resolved before the device ABI whitelist.
+    // User externs were rejected by declarations. Only the compiler-provided
+    // intrinsic stubs bypass the public/private device signature rules.
+    for method in &files[0].classes[0].methods {
+        if !method.external {
+            signature(method, &record_names)?;
+        }
+    }
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
     let records = super::records::Records::bind(&mut program, &record_names)?;
@@ -542,6 +540,28 @@ mod tests {
                 f[0] = fmaf(sinf(x), cosf(x), logf(expf(fabsf(x))));
             }",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn aliases_resolve_before_validating_device_signatures() -> Result<()> {
+        let path = Path::new("aliases.csxx");
+        let src = r#"
+            using Scalar = float;
+            using Reduced = global::System.Half;
+            using D = Descriptor;
+            public struct Descriptor { public Scalar scale; }
+            static unsafe class Kernels {
+                private static Scalar Promote(Reduced x) => (float)x;
+                public static void Cast(Reduced* x, Scalar* y, D d) { y[0] = Promote(x[0]) * d.scale; }
+            }"#;
+        for simt in [true, false] {
+            check(path, src, simt, &[])?;
+            for invalid in ["decimal", "int[]", "string", "bool", "Descriptor"] {
+                let src = src.replace("Scalar = float", &format!("Scalar = {invalid}"));
+                assert!(check(path, &src, simt, &[]).is_err(), "{invalid}");
+            }
+        }
         Ok(())
     }
 

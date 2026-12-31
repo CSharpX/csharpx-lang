@@ -334,7 +334,7 @@ impl<'a> Reader<'a> {
             "string" => Ok(Type::String),
             _ if matches!(
                 node.kind(),
-                "identifier" | "qualified_name" | "generic_name"
+                "identifier" | "qualified_name" | "alias_qualified_name" | "generic_name"
             ) =>
             {
                 self.named_type(node)
@@ -1073,6 +1073,10 @@ impl<'a> Reader<'a> {
                 Ok(self.text(node).to_owned())
             }
             "identifier" => self.ident(node),
+            "alias_qualified_name" => match parts(node).as_slice() {
+                [alias, _, name] => Ok(format!("{}::{}", self.ident(*alias)?, self.ident(*name)?)),
+                _ => Err(self.unsupported(node)),
+            },
             "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
                 [base, dot, id] if dot.kind() == "." => {
                     Ok(format!("{}.{}", self.callee(*base)?, self.ident(*id)?))
@@ -1259,7 +1263,7 @@ impl<'a> Reader<'a> {
         }
         matches!(
             node.kind(),
-            "identifier" | "predefined_type" | "qualified_name"
+            "identifier" | "predefined_type" | "qualified_name" | "alias_qualified_name"
         )
     }
 
@@ -1453,6 +1457,7 @@ impl<'a> Reader<'a> {
                 [_, inner, _] => E::Group(Box::new(self.expr(*inner)?)),
                 _ => return Err(self.unsupported(node)),
             },
+            "alias_qualified_name" => E::Name(self.callee(node)?),
             "member_access_expression" | "pointer_member_access_expression" | "qualified_name" => {
                 match parts(node).as_slice() {
                     [base, dot, id]

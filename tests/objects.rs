@@ -1011,3 +1011,11 @@ fn nested_structs_reject_inaccessible_duplicate_and_recursive_declarations() {
         ),
     ]);
 }
+
+#[test]
+fn using_aliases_qualify_types_and_namespaces_in_lexical_order() {
+    run_both(
+        include_str!("compatibility/match/using_alias.csxx"),
+        "8\n999\n999\nT\nTypes\nMake\nValue\n10\n4294967297\n9223372036854775807\n1\n4\nzero\n5\n16\n999\n9\n123\n31\n333\nclosed\n17\nPrint\n0\n88\n",
+    );
+}

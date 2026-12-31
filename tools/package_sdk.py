@@ -398,6 +398,7 @@ GPU_FILES = (
     "src/gpu/records.rs", "src/gpu/tile/projection.rs", "src/gpu/tile/projection.mlir",
     "src/gpu/tile/attention/layout.rs", "src/gpu/tile/attention/split.rs",
     "tests/gpu/TorchProjection.csxx", "tests/gpu/TorchMinMax.csxx", "tests/gpu/TorchScans.csxx",
+    "tests/gpu/TorchAliases.csxx",
     "tests/gpu/TorchExtensions.csxx",
     "tools/benchmark_gpu_frontend.py", "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",

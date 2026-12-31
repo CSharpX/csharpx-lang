@@ -1,9 +1,11 @@
 //! Bind source spellings before generic expansion. A using directive belongs
 //! to its lexical scope, so sibling namespace blocks cannot leak imports.
+mod aliases;
 use crate::ast::{
     self, Expr, ExprKind as E, File, Import, Loc, Qualifier, Stmt, StmtKind as S, Type,
 };
 use crate::stdlib;
+use aliases::Use as AliasUse;
 use anyhow::{Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
@@ -285,58 +287,17 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 "{loc}: error CSXX2016: '{name}' is both a namespace and a type"
             );
         }
-        for import in &mut file.imports {
-            if import.is_static {
-                let owner = ancestors(&import.scope)
-                    .map(|scope| qualify(scope, &import.path))
-                    .find(|candidate| types.contains(candidate));
-                let Some(owner) = owner else {
-                    bail!(
-                        "{}: error CSXX2016: unknown type '{}' in using static",
-                        import.loc,
-                        import.path
-                    );
-                };
-                ensure!(
-                    !is_builtin_type_prefix(&owner),
-                    "{}: error CSXX2016: using static requires a source-defined type, found '{owner}'",
-                    import.loc
-                );
-                import.path = if value_types.contains(&owner) {
-                    ast::struct_members(&owner)
-                } else {
-                    owner
-                };
-                continue;
-            }
-            if matches!(
-                import.path.as_str(),
-                "System"
-                    | "System.IO"
-                    | "System.Buffers"
-                    | "System.Runtime.CompilerServices"
-                    | "System.Runtime.InteropServices"
-                    | "System.Runtime.Intrinsics"
-                    | "System.Runtime.Intrinsics.X86"
-                    | "System.Runtime.Intrinsics.Arm"
-            ) {
-                continue;
-            }
-            let Some(path) = ancestors(&import.scope)
-                .map(|scope| qualify(scope, &import.path))
-                .find(|candidate| namespaces.contains(candidate))
-            else {
-                bail!(
-                    "{}: error CSXX2016: unknown namespace '{}'",
-                    import.loc,
-                    import.path
-                );
-            };
-            if path == "System.Linq" && !import.implicit {
-                required.insert(stdlib::LINQ.into());
-            }
-            import.path = path;
-        }
+        aliases::prepare(
+            file,
+            &mut required,
+            &types,
+            &value_types,
+            &ref_structs,
+            &enums,
+            &namespaces,
+            &static_members,
+            !nested_owners.is_empty(),
+        )?;
     }
     if !nested_owners.is_empty() {
         // Build only a shadowing index here. The actual inheritance checks
@@ -358,6 +319,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 &static_members,
                 true,
             );
+            resolver.aliases = &file.aliases;
             for c in &file.classes {
                 resolver.enclosing = Some(&c.name);
                 resolver.parameters = &c.type_params;
@@ -663,6 +625,8 @@ fn file_resolver<'a>(
         enclosing: None,
         has_nested,
         imports,
+        aliases: &[],
+        alias_rhs: false,
         static_members,
         parameters: &[],
         method_params: &[],
@@ -735,6 +699,7 @@ fn resolve_file(
         static_members,
         has_nested,
     );
+    resolver.aliases = &file.aliases;
     resolver.values.push(ValueScope::new(["args".to_owned()]));
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
@@ -962,6 +927,8 @@ struct Resolver<'a> {
     enclosing: Option<&'a str>,
     has_nested: bool,
     imports: &'a [Import],
+    aliases: &'a [ast::UsingAlias],
+    alias_rhs: bool,
     static_members: &'a SourceSymbols,
     parameters: &'a [String],
     method_params: &'a [String],
@@ -1089,6 +1056,16 @@ impl Resolver<'_> {
     }
 
     fn lookup_arity(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
+        if let Some(binding) = self.alias_use(loc, name)? {
+            return Ok(match binding {
+                AliasUse::Type(t) => aliases::owner(t),
+                AliasUse::Namespace => None,
+                AliasUse::Qualified(full) => self
+                    .types
+                    .contains(&full)
+                    .then(|| self.static_members.symbol(full, arity)),
+            });
+        }
         // Keep one wrong-arity candidate only to explain a missing type
         // argument. It must not shadow a later import of the right arity.
         let mut mismatch = None;
@@ -1170,6 +1147,27 @@ impl Resolver<'_> {
     }
 
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        if let Type::Struct(name) | Type::Generic(name, _) = ty
+            && let Some(binding) = self.alias_use(loc, name)?
+        {
+            match binding {
+                AliasUse::Type(t) => {
+                    ensure!(
+                        !matches!(ty, Type::Generic(..)),
+                        "{loc}: error CSXX2014: a using alias takes no type arguments"
+                    );
+                    *ty = t.clone();
+                    return Ok(());
+                }
+                AliasUse::Namespace => {
+                    bail!("{loc}: error CSXX2016: '{name}' is a namespace alias, not a type")
+                }
+                AliasUse::Qualified(full) => ensure!(
+                    self.types.contains(&full) || aliases::intrinsic(&full),
+                    "{loc}: error CSXX2016: unknown qualified type '{full}'"
+                ),
+            }
+        }
         if let Type::Generic(name, args) = ty
             && crate::tuples::is_tuple(name)
         {
@@ -1190,6 +1188,18 @@ impl Resolver<'_> {
                     self.required.insert(name.clone());
                 }
                 if let Some(resolved) = self.lookup_arity(loc, name, arity)? {
+                    if self.alias_rhs {
+                        let arities = self
+                            .static_members
+                            .arities
+                            .get(&resolved)
+                            .map(Vec::as_slice)
+                            .or_else(|| aliases::builtin_arities(&resolved));
+                        ensure!(
+                            arities.is_none_or(|allowed| allowed.contains(&arity)),
+                            "{loc}: error CSXX2014: wrong number of type arguments for '{name}' in using alias"
+                        );
+                    }
                     if let Some(scalar) = Type::scalar_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
@@ -1210,6 +1220,10 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     *name = resolved;
+                } else if self.alias_rhs {
+                    bail!(
+                        "{loc}: error CSXX2016: unknown type or namespace '{name}' in using alias"
+                    );
                 }
                 if matches!(name.as_str(), stdlib::SPAN | stdlib::READONLY_SPAN) {
                     let Type::Generic(_, args) = ty else {
@@ -1531,6 +1545,8 @@ impl Resolver<'_> {
             return Ok(None);
         }
         if (owner == "System.Math"
+            || matches!(self.alias_use(loc, owner)?, Some(AliasUse::Type(Type::Struct(n))) if n == "System.Math")
+            || matches!(self.alias_use(loc, owner)?, Some(AliasUse::Qualified(n)) if n == "System.Math")
             || (owner == "Math"
                 && (self.namespace == "System"
                     || self.namespace.starts_with("System.")
@@ -1883,7 +1899,12 @@ impl Resolver<'_> {
                                 | "string"
                         ) && !self.values.iter().any(|scope| scope.names.contains(first))
                         {
-                            if !cand.contains('.') && self.is_type_param(&cand) {
+                            if let Some(AliasUse::Type(ty @ (Type::Generic(..) | Type::Task(_)))) =
+                                self.alias_use(loc, &cand)?
+                            {
+                                owner.kind = E::TypeName(ty.clone());
+                                return Ok(());
+                            } else if !cand.contains('.') && self.is_type_param(&cand) {
                                 owner.kind = E::TypeName(Type::Struct(cand));
                             } else if let Some(resolved) = self.lookup(&owner.loc, &cand)? {
                                 if is_builtin_type_prefix(&resolved) {
@@ -2021,6 +2042,44 @@ impl Resolver<'_> {
                 }
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
+                if let Some((owner, method)) = ast::call_parts(name)
+                    && !self
+                        .values
+                        .iter()
+                        .any(|v| v.names.contains(owner.split('.').next().unwrap()))
+                    && let Some(alias) = self.alias_use(loc, owner)?
+                {
+                    if let AliasUse::Type(ty @ (Type::Generic(..) | Type::Task(_))) = alias {
+                        let base = Box::new(Expr {
+                            kind: E::TypeName(ty.clone()),
+                            loc: loc.clone(),
+                            label: None,
+                            qualifier: None,
+                        });
+                        let method = method.to_owned();
+                        for a in args.iter_mut() {
+                            self.expr(a)?;
+                        }
+                        let arguments = std::mem::take(args);
+                        e.kind = if let E::GenericCall(_, types, _) = &mut e.kind {
+                            for t in types.iter_mut() {
+                                self.ty(loc, t)?;
+                            }
+                            E::GenericInvoke(base, method, std::mem::take(types), arguments)
+                        } else {
+                            E::Invoke(base, method, arguments)
+                        };
+                        return Ok(());
+                    }
+                    let canonical = match alias {
+                        AliasUse::Type(Type::Struct(n)) => Some(n.clone()),
+                        AliasUse::Qualified(n) => Some(n),
+                        _ => None,
+                    };
+                    if let Some(canonical) = canonical.filter(|n| aliases::intrinsic(n)) {
+                        *name = format!("{canonical}.{method}");
+                    }
+                }
                 if !generic
                     && matches!(
                         name.as_str(),
@@ -2365,7 +2424,9 @@ impl Resolver<'_> {
     }
 
     fn known_namespace(&self, cand: &str) -> bool {
-        if cand == "System" || self.namespaces.contains(cand) {
+        if self.known_namespace_exact(cand)
+            || self.aliases.iter().any(|a| a.name == cand && a.namespace)
+        {
             return true;
         }
         ancestors(self.namespace)
@@ -2399,7 +2460,14 @@ impl Resolver<'_> {
                         .chain(self.method_params)
                         .any(|p| p == id)
                 {
-                    if let Some(resolved) = self.lookup(&loc, id)? {
+                    if let Some(AliasUse::Type(t)) = self.alias_use(&loc, id)? {
+                        if matches!(t, Type::Struct(n) if aliases::intrinsic(n) && !self.types.contains(n))
+                        {
+                            target.qualifier = Some(Qualifier::Predefined);
+                        } else {
+                            target.kind = E::TypeName(t.clone());
+                        }
+                    } else if let Some(resolved) = self.lookup(&loc, id)? {
                         if is_builtin_type_prefix(&resolved) {
                             self.required.insert(resolved.clone());
                         }

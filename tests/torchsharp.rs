@@ -726,3 +726,11 @@ fn single_dispatch_gate_up_and_silu() {
         "Fused gate and up projection passed\n"
     );
 }
+
+#[test]
+fn torchsharp_using_aliases() {
+    assert_eq!(
+        run(include_str!("gpu/TorchAliases.csxx"), true),
+        "TorchSharp aliases passed\n"
+    );
+}

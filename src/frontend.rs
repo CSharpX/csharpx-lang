@@ -289,6 +289,7 @@ impl<'a> Snapshot<'a> {
     pub fn resolve(&self) -> Result<Vec<ast::File>> {
         let mut parsed = Vec::with_capacity(self.sources.len());
         let mut globals_by_owner: HashMap<usize, Vec<ast::Import>> = HashMap::new();
+        let mut aliases_by_owner: HashMap<usize, Vec<ast::UsingAlias>> = HashMap::new();
         for (source, units) in self.sources.iter().zip(self.trees()) {
             let units = units?;
             for file in &units {
@@ -303,6 +304,18 @@ impl<'a> Snapshot<'a> {
                         "{}: error CSXX2012: referenced libraries cannot define an entry point",
                         file.loc
                     );
+                }
+                for alias in file.aliases.iter().filter(|a| a.global) {
+                    let entry = aliases_by_owner.entry(source.owner_id).or_default();
+                    // A namespace scope inherits its compilation-unit aliases.
+                    // Repeated declarations at different locations must be diagnosed.
+                    if !entry.iter().any(|a| {
+                        a.loc.file == alias.loc.file
+                            && a.loc.line == alias.loc.line
+                            && a.loc.column == alias.loc.column
+                    }) {
+                        entry.push(alias.clone());
+                    }
                 }
                 for import in file.imports.iter().filter(|i| i.global) {
                     let entry = globals_by_owner.entry(source.owner_id).or_default();
@@ -319,6 +332,10 @@ impl<'a> Snapshot<'a> {
         for (source, units) in parsed {
             let shared_globals = globals_by_owner.get(&source.owner_id);
             for mut file in units {
+                if let Some(aliases) = aliases_by_owner.get(&source.owner_id) {
+                    file.aliases.retain(|a| !a.global);
+                    file.aliases.extend(aliases.iter().cloned());
+                }
                 if let Some(globals) = shared_globals {
                     for g in globals {
                         if !file.imports.iter().any(|i| {

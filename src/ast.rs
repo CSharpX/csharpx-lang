@@ -108,12 +108,26 @@ pub struct Import {
     pub implicit: bool,
 }
 
+/// An alias is local to this declaration space. Its right-hand side is
+/// resolved without the other using directives at the same lexical level.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct UsingAlias {
+    pub loc: Loc,
+    pub scope: String,
+    pub name: String,
+    pub target: Type,
+    pub global: bool,
+    pub namespace: bool,
+}
+
 /// A source unit represents one lexical namespace scope within a file.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct File {
     pub loc: Loc,
     pub namespace: String,
     pub imports: Vec<Import>,
+    #[serde(default)]
+    pub aliases: Vec<UsingAlias>,
     pub using_system: bool,
     pub using_io: bool,
     pub top_level: Vec<Stmt>,

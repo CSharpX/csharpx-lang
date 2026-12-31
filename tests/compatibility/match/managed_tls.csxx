@@ -1,0 +1,76 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+Slots.Fill(101);
+Console.WriteLine(Slots.Read());
+var task = Task.Run(() => Slots.RoundTrip());
+Slots.Churn();
+Console.WriteLine(task.Result);
+Slots.Churn();
+Console.WriteLine(Slots.Read());
+Slots.Reset();
+Slots.Churn();
+Console.WriteLine(Slots.Empty());
+
+class Node {
+    public int Value;
+    public Node Next;
+}
+struct Pair {
+    public int Number;
+    public Node Ref;
+    public int[,] Cells;
+}
+struct Frame {
+    public string Label;
+    public Pair Data;
+}
+static class Slots {
+    [ThreadStatic] static Frame frame;
+    [ThreadStatic] static string[] text;
+    [ThreadStatic] static Node root;
+    [ThreadStatic] static string initial = "boot" + 3;
+    [ThreadStatic] static Task<int> pending;
+
+    static void Set(ref Node slot, int value) {
+        slot = new Node();
+        slot.Value = value;
+        slot.Next = slot;
+    }
+
+    public static void Fill(int i) {
+        Set(ref root, i);
+        text = new string[] { "node" + i };
+        frame.Data.Number = i + 1;
+        frame.Label = "key" + i;
+        Set(ref frame.Data.Ref, i + 2);
+        frame.Data.Cells = new int[2, 2];
+        frame.Data.Cells[1, 0] = i + 3;
+        pending = Task.Run(() => 19);
+        Churn();
+    }
+    public static void Churn() {
+        for (int i = 0; i < 200; i++) {
+            string line = "line" + i;
+            if (line.Length < 5) throw new Exception(line);
+        }
+    }
+    public static string Read() {
+        int sum = root.Next.Value + frame.Data.Ref.Next.Value + frame.Data.Cells[1, 0] + frame.Data.Number;
+        return initial + "/" + text[0] + "/" + frame.Label + "/" + sum + "/" + pending.Result;
+    }
+    public static void Reset() {
+        frame = default;
+        text = null;
+        root = null;
+        initial = null;
+        pending = null;
+    }
+    public static bool Empty() => root is null && text is null && frame.Data.Ref is null && initial is null && pending is null;
+    public static string RoundTrip() {
+        if (!Empty()) throw new Exception("stale");
+        Fill(5);
+        return Read();
+    }
+}

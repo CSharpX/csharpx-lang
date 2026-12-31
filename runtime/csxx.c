@@ -177,6 +177,40 @@ _Static_assert(offsetof(Frame, roots) == 8, "LLVM 32-bit root frame ABI mismatch
 #endif
 
 static _Thread_local Object *heap, *pending;
+// Managed thread statics belong to the active heap. The TLS key distinguishes
+// two workers on which the same coroutine might execute. A cell never moves,
+// so a byref to its data stays valid even when another field is initialized.
+typedef struct ThreadSlot {
+    struct ThreadSlot *next;
+    const void *key;
+    const int64_t *layout;
+    _Alignas(max_align_t) unsigned char data[];
+} ThreadSlot;
+static _Thread_local ThreadSlot *thread_slots;
+
+// This is an address computation in the IR. It must not run a GC safepoint.
+void *csxx_gc_thread_slot(const void *key, int64_t size, const int64_t *layout) {
+    for (ThreadSlot *slot = thread_slots; slot; slot = slot->next) {
+        if (slot->key == key) return slot->data;
+    }
+    if (size <= 0 || (uint64_t)size > SIZE_MAX - sizeof(ThreadSlot)) FAIL("invalid TLS size");
+    ThreadSlot *slot = calloc(1, sizeof(ThreadSlot) + (size_t)size);
+    if (!slot) FAIL("out of memory");
+    slot->key = key;
+    slot->layout = layout;
+    slot->next = thread_slots;
+    thread_slots = slot;
+    return slot->data;
+}
+
+static void clear_thread_slots(void) {
+    while (thread_slots) {
+        ThreadSlot *slot = thread_slots;
+        thread_slots = slot->next;
+        free(slot);
+    }
+}
+
 static const size_t min_interval = 1024 * 1024;
 // Pause feedback belongs to a logical heap, even if it changes workers.
 // Zero target preserves the original allocation policy and clock-free path.
@@ -836,6 +870,7 @@ static void reclaim(Object *object) {
 }
 
 static void release_heap(void) {
+    clear_thread_slots();
     if (stats) {
         fprintf(stderr, "CSharpX GC: collections=%zu reclaimed_bytes=%zu peak_bytes=%zu heap_bytes=%zu\n",
                 collections, reclaimed, peak, bytes);
@@ -1007,6 +1042,10 @@ static Object *collect_heap(const Frame *frame) {
     seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
 #endif
     mark(csxx_pending);
+    for (ThreadSlot *slot = thread_slots; slot; slot = slot->next) {
+        slots += (size_t)slot->layout[0];
+        mark_fields(slot->data, slot->layout);
+    }
     for (; frame; frame = frame->parent) {
         slots += frame->count;
         for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);

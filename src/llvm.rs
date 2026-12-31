@@ -365,10 +365,23 @@ fn lower(
             } else {
                 ""
             };
+            // A worker can switch between isolated heaps. Its TLS address
+            // identifies the field, but only the owning heap holds GC roots.
+            let mut field_ty = ty(&item.ty);
+            if item.thread_local {
+                let layout = ir.reference_layout(&item.ty);
+                if layout != "null" {
+                    if ir.managed_statics.is_empty() {
+                        ir.globals
+                            .push_str("declare ptr @csxx_gc_thread_slot(ptr, i64, ptr) nounwind\n");
+                    }
+                    ir.managed_statics.insert(id, layout);
+                    field_ty = "i8".into();
+                }
+            }
             writeln!(
                 ir.globals,
-                "@csxx.static.{id} = internal {storage}global {} zeroinitializer, align 16",
-                ty(&item.ty)
+                "@csxx.static.{id} = internal {storage}global {field_ty} zeroinitializer, align 16"
             )
             .unwrap();
         }
@@ -885,6 +898,7 @@ struct Emitter {
     cctors: std::collections::HashSet<usize>,
     static_cctors: Vec<Option<usize>>,
     thread_statics: Vec<bool>,
+    managed_statics: HashMap<usize, String>,
     current_method: Option<(String, String)>,
     current_line: usize,
     frames: HashMap<String, usize>,
@@ -1831,12 +1845,20 @@ impl Emitter {
                     self.start(ready);
                     self.location = saved;
                 }
-                if self.thread_statics.get(*id) == Some(&true) {
+                let key = if self.thread_statics.get(*id) == Some(&true) {
                     self.value(format_args!(
                         "call ptr @llvm.threadlocal.address.p0(ptr @csxx.static.{id})"
                     ))
                 } else {
                     format!("@csxx.static.{id}")
+                };
+                if let Some(layout) = self.managed_statics.get(id).cloned() {
+                    self.value(format_args!(
+                        "call ptr @csxx_gc_thread_slot(ptr {key}, i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64), ptr {layout})",
+                        ty(&target.ty)
+                    ))
+                } else {
+                    key
                 }
             }
             ExprKind::Deref(ptr) => self.expr(ptr),

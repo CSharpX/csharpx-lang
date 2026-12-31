@@ -317,6 +317,7 @@ struct Job {
     // These fields hold the private input heap before launch, and the live
     // result graph after the worker's final collection.
     Object *objects, *tail;
+    ThreadSlot *thread_slots;
     size_t bytes;
     uint64_t result;
     void *error;
@@ -541,6 +542,8 @@ static void restore_heap(Job *job) {
     reuse.array_limit = task_array_limit;
     reuse.enabled = reuse.limit != 0 || reuse.array_limit != 0;
     heap = job->objects;
+    thread_slots = job->thread_slots;
+    job->thread_slots = NULL;
     bytes = job->bytes;
     peak = job->peak;
     collections = job->collections;
@@ -562,6 +565,8 @@ static void detach_heap(Job *job) {
     reuse.enabled = 0;
     reuse.array_limit = 0;
     job->objects = heap;
+    job->thread_slots = thread_slots;
+    thread_slots = NULL;
     job->bytes = bytes;
     job->peak = peak;
     job->collections = collections;
@@ -598,6 +603,8 @@ static void run_task(Job *job) {
     if (!state->resume) {
         if (state->complete) job->result = state->result;
         if (csxx_pending) job->result = 0;
+        // Only the result and pending exception cross the heap boundary.
+        clear_thread_slots();
         if (job->result_ref) mark((Object *)(uintptr_t)job->result);
         reuse.enabled = 0; // No further allocations in this job.
         job->tail = collect_heap(NULL); // Also roots the pending exception.

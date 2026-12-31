@@ -71,8 +71,8 @@ fn invalid_thread_attributes_and_gc_roots_are_rejected() {
             "cannot be repeated",
         ),
         ("[ThreadStatic] static int n;", "requires 'using System;'"),
-        ("[System.ThreadStatic] static Slot n;", "CSXX2027"),
-        ("[System.ThreadStatic] static int[] n;", "CSXX2027"),
+        ("static Slot n;", "CSXX2027"),
+        ("static int[] n;", "CSXX2027"),
         (
             "[System.ThreadStatic, System.Runtime.InteropServices.LinkerSection(\"data\")] static int n;",
             "without [LinkerSection]",
@@ -91,4 +91,100 @@ fn invalid_thread_attributes_and_gc_roots_are_rejected() {
             "{field} {result:?}"
         );
     }
+}
+
+#[test]
+fn managed_roots_cover_reference_fields_cycles_and_tasks() {
+    managed_both(
+        include_str!("compatibility/match/managed_tls.csxx"),
+        "boot3/node101/key101/410/19\n/node5/key5/26/19\nboot3/node101/key101/410/19\nTrue\n",
+        "2",
+    );
+}
+
+fn managed_both(source: &str, expected: &str, workers: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Test.csxx"), source).unwrap();
+    for release in [false, true] {
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Test.csxx"])
+            .args(release.then_some("--release"))
+            .env("CSXX_GC_STRESS", "1")
+            .env("CSXX_GC_STATS", "1")
+            .env("CSXX_WORKERS", workers)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let actual = String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n");
+        assert_eq!(actual, expected);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let collections: usize = stderr
+            .split("collections=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(collections > 100, "{stderr}");
+    }
+}
+
+#[test]
+fn borrowed_workers_restore_managed_slots_and_release_them_before_result_transfer() {
+    managed_both(
+        r#"using System;
+using System.Threading.Tasks;
+
+Worker.Data = new int[] { 91 };
+var failed = Task.Run(() => Worker.Fail());
+try { await failed; }
+catch (Exception ex) { Console.WriteLine(ex.Message); }
+int total = 0;
+for (int i = 0; i < 24; i++) {
+    var result = await Worker.Step(i);
+    Worker.Churn();
+    total += result[0] + result[1];
+}
+Console.WriteLine(total);
+Console.WriteLine(Worker.Data[0]);
+
+class Worker {
+    [ThreadStatic] public static int[] Data;
+    [ThreadStatic] static string marker;
+    static void Begin(int n) {
+        if (Data != null || marker != null) throw new Exception("foreign heap");
+        Data = new int[] { n, n + 1 };
+        marker = "value" + n;
+    }
+    public static void Fail() {
+        Begin(73);
+        throw new Exception(marker);
+    }
+    public static void Churn() {
+        for (int j = 0; j < 60; j++) {
+            int[] a = new int[16];
+            a[15] = j;
+            if (a[15] < 0) throw new Exception("bad");
+        }
+    }
+    static int Nested() {
+        Begin(42);
+        return Data[0];
+    }
+    public static async Task<int[]> Step(int i) {
+        Begin(i);
+        int a = Task.Run(Nested).Result;
+        await Task.Delay(1);
+        Churn();
+        if (a != 42 || marker != "value" + i) throw new Exception("lost");
+        return Data;
+    }
+}"#,
+        "value73\n576\n91\n",
+        // A resumed task can be on a different physical thread with two workers.
+        "1",
+    );
 }

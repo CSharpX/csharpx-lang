@@ -337,7 +337,7 @@ pub(crate) fn check_round(
         );
         aggregates::validate_field_type(&entry.loc, &entry.ty, &layouts)?;
         ensure!(
-            is_gc_free_static_type(&entry.ty, &layouts, &mut HashSet::new()),
+            valid_static_type(&entry.ty, &layouts, &mut HashSet::new(), entry.thread_local),
             "{}: error CSXX2027: static field '{}.{}' of type '{}' cannot store managed heap references across thread-isolated heaps",
             entry.loc,
             ast::struct_owner(&entry.owner)
@@ -661,10 +661,11 @@ pub(crate) fn check_round(
     })
 }
 
-fn is_gc_free_static_type(
+fn valid_static_type(
     ty: &Type,
     layouts: &aggregates::Layouts,
     visited: &mut HashSet<String>,
+    rooted: bool,
 ) -> bool {
     match ty {
         Bool
@@ -683,7 +684,10 @@ fn is_gc_free_static_type(
         | Double
         | Decimal
         | Type::Enum(_) => true,
-        Type::Pointer(inner) => **inner == Void || is_gc_free_static_type(inner, layouts, visited),
+        Type::Pointer(inner) => {
+            **inner == Void || valid_static_type(inner, layouts, visited, false)
+        }
+        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_) | Type::Task(_) => rooted,
         Type::Struct(name) => {
             if Type::span_layout(name)
                 || ty.byte_memory()
@@ -703,7 +707,7 @@ fn is_gc_free_static_type(
             let ok = s
                 .fields
                 .iter()
-                .all(|(_, ft, _)| is_gc_free_static_type(ft, layouts, visited));
+                .all(|(_, ft, _)| valid_static_type(ft, layouts, visited, rooted));
             visited.remove(name);
             ok
         }

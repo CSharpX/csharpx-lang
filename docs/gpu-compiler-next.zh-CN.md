@@ -295,7 +295,7 @@ Match {
 
 `using T = TorchSharp.torch.Tensor;`、`using F = TorchSharp.torch.nn.functional;`
 和 `using Scalar = float;` 可分别用于张量、函数调用和 GPU 的 `Scalar*` 形参。
-同一组 38 项探针目前 NVIDIA 通过 34 项，昇腾通过 33 项。两边共同剩下以下四项，
+同一组 38 项探针目前 NVIDIA 通过 35 项，昇腾通过 34 项。两边共同剩下以下三项，
 昇腾还会按目标能力拒绝 FP64。
 
 1. `src/ast.rs::UsingAlias` 保存 `loc/scope/name/target/global/namespace`，
@@ -314,13 +314,42 @@ Match {
    覆盖循环、冲突、跨项目隔离和同一缓存内 int → short → int。另见
    [TorchSharp 别名和反向传播](../tests/gpu/TorchAliases.csxx)。
 
-### P1.2 待补的四项
+### P1.2 托管线程字段已在实验分支实现
+
+适用于 `[ThreadStatic] static DisposeScope current;`。运行时每个任务拥有独立堆。
+工作线程等待嵌套任务时会借出同一条线程。直接把托管地址写进原生 TLS 会在工作线程
+复用时读到另一个堆的对象。仅向 GC 加一份进程级根表还会让多个回收器访问同一对象头。
+
+1. `src/sema.rs::valid_static_type` 递归传递 `rooted = entry.thread_local`。
+   验证字段后只给这种存储开放类、数组、矩阵、字符串、Task 和含它们的结构。
+   普通 static 仍报 CSXX2027，ref struct、Span、byref 和无 GC 的 profile 保留原限制。
+2. `src/llvm.rs::lower` 调用 `src/llvm/gc.rs::reference_layout`。返回 null 的标量沿用
+   原生 TLS。含引用字段只生成一个有唯一地址的 `thread_local global i8` 作键，
+   用 `managed_statics[id]` 保存扫描布局。结构嵌套偏移通过 LLVM GEP 计算。
+3. `Emitter::address` 在现有类型初始化检查后取 `llvm.threadlocal.address`，再发出
+   `csxx_gc_thread_slot(key, sizeof(T), layout)`。大小来自 `GEP(T, null, 1)`，
+   动态分配使用 `calloc`，不能在这个函数里触发 GC，编译器把取地址当成无安全点操作。
+   每个槽独立分配，保证 `ref` 借出后首次访问其他槽也不会移动旧地址。
+4. `runtime/csxx.c::collect_heap` 在遍历工作列表前对每个槽的 payload 调用
+   `mark_fields`，并把 `layout[0]` 加入根计数。普通引用的布局为 `[1, 0]`，
+   其余值类型共用数组元素的布局生成逻辑。清零字段后，下一轮即可回收不可达对象。
+5. `runtime/tasks.c::detach_heap/restore_heap` 连同任务的堆切换槽链表。`run_task`
+   在最终标记结果和异常前销毁槽，避免把仅由 TLS 保活的图拼进调用方。
+   `release_heap` 清理主堆的槽。多次进入同一个任务堆并在同一工作线程执行才复用值。
+   与 CLR 不同，同一线程执行两个独立任务时托管槽相互隔离。切换物理线程会换键，
+   不具备 `AsyncLocal<T>` 的流动语义。外部线程直接进入动态库仍需配套退出钩子。
+6. `cargo test --test thread_static` 在 Debug、Release 强制 GC。两线程例子对照
+   Roslyn，覆盖自环、结构内引用、矩阵、数组、任务、ref 借出地址和清零。
+   单线程例子让嵌套任务借用线程，异常后复用，再挂起恢复 24 次并交回数组。
+   若大量 managed TLS 字段进入热循环，下一步按模块分组打包，生成相对偏移，
+   以 `(heap, module TLS key)` 查一次并在无挂起区间复用基址。不能跨 await 提升。
+
+### P1.3 待补的三项
 
 | 项 | 第一处改动 | 下一步与回归 |
 |---|---|---|
 | 泛型外层 | `src/parser.rs::ty` 保留每个限定段的实参 | `SourceSymbols` 和泛型重写合并外层捕获与内层参数，键含全部实参，`Outer<int>.Inner` 和 `Outer<long>.Inner` 不能共享静态字段 |
 | ref 扩展 | `src/parser/declarations.rs::method_parameters_inner` 保留 this + byref | `src/sema/extensions.rs::invoke_with_extensions` 仅允许可写、精确匹配的值类型接收器，按普通 ref 路径传地址。验证 `array[i++].Increment()`、临时值拒绝、只读字段拒绝 |
-| TLS 引用 | `src/sema.rs::is_gc_free_static_type` 旁增加单独的托管 TLS 路径 | `src/llvm.rs` 为每线程注册带布局的根，`runtime/csxx.c::mark_fields` 在本线程 GC 扫描，退出线程时先清除根再销毁堆。验证双线程同时 GC、退出重入和异常。普通静态字段仍拒绝跨堆引用 |
 | 流回调 | 先使用 `[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 的静态 ABI | `src/llvm/ffi.rs` 与运行时建立任务 ID 和存活表。外部线程只投递完成状态，闭包在所属托管线程取回。保证成功、提交失败、取消、关闭和回调异常每条路径只释放一次。需要强同步语义时必须验证回调完成前后继工作不会启动 |
 
 ### 最低验收集

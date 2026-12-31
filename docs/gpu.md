@@ -364,9 +364,13 @@ disjoint. Zero rows are a no-op. Otherwise columns must be positive and
 The [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
 illustrates rowwise maximum, shifted exponential sum and normalization.
 Here the peak and denominator span the entire row, including tails beyond 1024
-columns. CUDA and 950 use one 256-lane reduction tree per active block.
-When a row fits in a single AIV tile, input, shifted values and exponentials
-stay in UB, reducing global input reads from three to one.
+columns. CUDA and 950 choose 32, 64, 128 or 256 lanes. Warp shuffles
+reduce each group of 32. Larger blocks use two barriers per reduction and up
+to 32 bytes of shared memory for warp results. Up to 256 columns fit in
+registers. A2/A3 keep up to 1024 columns in UB. These short rows read the
+input once. Both GPU paths use online normalization for longer rows, updating
+a running maximum and rescaling the partial sum before a second pass writes
+output. The CPU and MLIR references keep separate maximum and sum passes.
 A2/A3 stream 1024-element chunks on each AIV, using
 [ReduceMax](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0076.html)
 and [ReduceSum](https://www.hiascend.com/en-sg/document/detail/en/canncommercial/850/API/ascendcopapi/atlasascendc_api_07_0078.html)
@@ -376,7 +380,7 @@ Floating-point sums may differ by reduction order. Device accumulators are f32.
 Inspect `csxx gpu plan examples/TorchMatmul --backend ascend-a2`. Run
 `python3 tools/verify_gpu_rows.py target/debug/csxx` to execute generated
 row bodies on CPU models of SIMT and Ascend vector operations. The models
-exercise 12 widths and guard values. They omit SDK headers, driver calls and
+exercise 18 widths, guard values, input read counts and non-finite logits. They omit SDK headers, driver calls and
 pipeline timing. Run `tools/verify_torchsharp.py` with each real backend for
 on-device comparisons including gradients and reductions across inner axes.
 

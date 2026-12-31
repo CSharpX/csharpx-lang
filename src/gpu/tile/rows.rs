@@ -9,7 +9,11 @@ use serde::Serialize;
 use std::fmt::Write;
 
 const WIDTH: usize = 1024;
-const LANES: usize = 256;
+const WARP: usize = 32;
+const LAUNCH_WIDTHS: &[usize] = &[32, 64, 128, 256];
+const LANES: usize = LAUNCH_WIDTHS[LAUNCH_WIDTHS.len() - 1];
+const WARPS: usize = LANES / WARP;
+const _: () = assert!(LANES.is_power_of_two() && WARPS <= WARP);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,7 +32,11 @@ pub(in crate::gpu) struct RowPlan {
     passes: &'static [&'static str],
     elements_per_tile: usize,
     scratch_bytes: usize,
+    normalization_input_scans: Option<[usize; 2]>,
     simt_lanes: usize,
+    simt_lane_choices: &'static [usize],
+    simt_warp_width: usize,
+    simt_block_barriers_per_reduction: [usize; 2],
     simt_shared_bytes: usize,
     line: usize,
 }
@@ -87,8 +95,12 @@ impl RowPlan {
             },
             elements_per_tile: WIDTH,
             scratch_bytes,
+            normalization_input_scans: normalize.then_some([1, 2]),
             simt_lanes: LANES,
-            simt_shared_bytes: LANES * 4,
+            simt_lane_choices: LAUNCH_WIDTHS,
+            simt_warp_width: WARP,
+            simt_block_barriers_per_reduction: [0, 2],
+            simt_shared_bytes: WARPS * 4,
             line,
         }))
     }
@@ -132,9 +144,13 @@ impl RowPlan {
                 } else {
                     ("stream", "aclrtGetLastError(ACL_RT_THREAD_LEVEL)")
                 };
+                let mut width = LANES.to_string();
+                for &n in LAUNCH_WIDTHS.iter().rev().skip(1) {
+                    width = format!("v3 <= {n} ? {n} : {width}");
+                }
                 writeln!(
                     out,
-                    "    gpu_{name}<<<dim3(v2 > 65535 ? 65535 : v2), dim3({LANES}), 0, {stream}>>>(v0, v1, v2, v3);\n    return {status};"
+                    "    const int lanes = {width};\n    gpu_{name}<<<dim3(v2 > 65535 ? 65535 : v2), dim3(lanes), 0, {stream}>>>(v0, v1, v2, v3);\n    return {status};"
                 )?;
             }
         }
@@ -164,57 +180,92 @@ impl RowPlan {
     }
 
     fn simt(&self, out: &mut String, backend: Backend) -> Result<()> {
-        let (shared, sync) = if backend == Backend::Nvidia {
-            ("__shared__", "__syncthreads()")
+        let shared = if backend == Backend::Nvidia {
+            "__shared__"
         } else {
-            ("__ubuf__", "asc_syncthreads()")
+            "__ubuf__"
         };
         let iteration = "int64_t j = lane; j < v3; j += blockDim.x";
+        writeln!(out, "    {shared} float work[{WARPS}];")?;
         writeln!(
             out,
-            "    {shared} float work[{LANES}];\n    const int lane = int(threadIdx.x);"
+            "    const int lane = int(threadIdx.x);\n    const int warpLane = lane & {};\n    const int warps = int(blockDim.x) / {WARP};",
+            WARP - 1
         )?;
         out.push_str("    for (int64_t row = blockIdx.x; row < v2; row += gridDim.x) {\n        const int64_t base = row * v3;\n");
         if self.normalize() {
+            // Rows that fit in registers only read input once. Use a finite
+            // identity for inactive lanes so they never load a tail address.
+            out.push_str("        const bool resident = v3 <= int(blockDim.x);\n        float held = 0.0f;\n        float hi = -3.402823466e38f;\n        float partial = 0.0f;\n");
             writeln!(
                 out,
-                "        float hi = v0[base];\n        for ({iteration}) hi = fmaxf(hi, v0[base+j]);"
+                "        if (resident) {{\n            if (lane < v3) hi = held = v0[base+lane];\n        }} else {{\n            for ({iteration}) {{"
             )?;
-            self.tree(out, sync, true)?;
-            writeln!(out, "        const float peak = work[0];\n        {sync};")?;
-        }
-        let term = if self.normalize() {
-            "expf(v0[base+j] - peak)"
+            // For long rows each lane keeps a running max and normalized
+            // sum. Rescale that sum to the global peak once after reduction.
+            out.push_str("                const float value = v0[base+j];\n                if (value > hi) {\n                    partial = partial * expf(hi - value) + 1.0f;\n                    hi = value;\n                } else {\n                    partial += expf(value - hi);\n                }\n            }\n        }\n        const float localPeak = hi;\n");
+            self.reduce(out, backend, true)?;
+            out.push_str("        const float peak = hi;\n        if (resident) {\n            if (lane < v3) {\n                held -= peak;\n                partial = expf(held);\n");
+            if self.operation == Kind::Softmax {
+                out.push_str("                held = partial;\n");
+            }
+            out.push_str("            }\n        } else {\n            partial *= expf(localPeak - peak);\n        }\n");
         } else {
-            "v0[base+j]"
-        };
-        writeln!(
-            out,
-            "        float partial = 0.0f;\n        for ({iteration}) partial += {term};"
-        )?;
-        self.tree(out, sync, false)?;
-        out.push_str("        const float sum = work[0];\n");
-        self.store(out, iteration, true);
-        // A later row must not overwrite work[0] before peers have read it.
-        writeln!(out, "        {sync};\n    }}")?;
+            writeln!(
+                out,
+                "        float partial = 0.0f;\n        for ({iteration}) partial += v0[base+j];"
+            )?;
+        }
+        self.reduce(out, backend, false)?;
+        out.push_str("        const float sum = partial;\n");
+        if self.normalize() {
+            let cached = if self.operation == Kind::Softmax {
+                "held / sum"
+            } else {
+                "held - logf(sum)"
+            };
+            writeln!(
+                out,
+                "        if (resident) {{\n            if (lane < v3) v1[base+lane] = {cached};\n        }} else {{"
+            )?;
+            self.store(out, iteration, true);
+            out.push_str("        }\n");
+        } else {
+            self.store(out, iteration, true);
+        }
+        out.push_str("    }\n");
         Ok(())
     }
 
-    fn tree(&self, out: &mut String, sync: &str, maximum: bool) -> Result<()> {
-        let (input, update) = if maximum {
-            ("hi", "fmaxf(work[lane], work[lane+stride])")
+    // A butterfly leaves the result in every lane. For larger blocks each
+    // warp publishes one value; each subgroup of 'warps' lanes folds the same
+    // list. A second barrier protects all readers before work[] is reused.
+    fn reduce(&self, out: &mut String, backend: Backend, maximum: bool) -> Result<()> {
+        let v = if maximum { "hi" } else { "partial" };
+        let (sync, exchange) = if backend == Backend::Nvidia {
+            (
+                "__syncthreads()",
+                format!("__shfl_xor_sync(0xffffffffu, {v}, stride)"),
+            )
         } else {
-            ("partial", "work[lane] + work[lane+stride]")
+            (
+                "asc_syncthreads()",
+                format!("asc_shfl({v}, warpLane ^ stride, {WARP})"),
+            )
         };
-        writeln!(out, "        work[lane] = {input};\n        {sync};")?;
+        let update = if maximum {
+            format!("fmaxf({v}, {exchange})")
+        } else {
+            format!("{v} + {exchange}")
+        };
         writeln!(
             out,
-            "        for (int stride = {}; stride; stride >>= 1) {{",
-            LANES / 2
+            "        for (int stride = {}; stride; stride >>= 1) {v} = {update};",
+            WARP / 2
         )?;
         writeln!(
             out,
-            "            if (lane < stride) work[lane] = {update};\n            {sync};\n        }}"
+            "        if (warps > 1) {{\n            if (warpLane == 0) work[lane / {WARP}] = {v};\n            {sync};\n            {v} = work[warpLane & (warps - 1)];\n            {sync};\n            for (int stride = warps / 2; stride; stride >>= 1) {v} = {update};\n        }}"
         )?;
         Ok(())
     }

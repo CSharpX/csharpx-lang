@@ -339,8 +339,25 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             serde_json::json!(["row_max", "shift_exp_sum", "shift_exp_div"])
         );
         assert_eq!(row["scratch_bytes"], 16416);
+        assert_eq!(row["simt_shared_bytes"], 32);
+        assert_eq!(
+            row["simt_lane_choices"],
+            serde_json::json!([32, 64, 128, 256])
+        );
+        assert_eq!(
+            row["simt_block_barriers_per_reduction"],
+            serde_json::json!([0, 2])
+        );
         let code = success(&mut gpu("emit", root, backend));
         assert!(code.contains("v2 > 2147483647 / v3"));
+        if matches!(backend, "nvidia" | "ascend") {
+            assert!(code.contains("float work[8]") && code.contains("dim3(lanes)"));
+            assert!(code.contains(if backend == "ascend" {
+                "asc_shfl("
+            } else {
+                "__shfl_xor_sync("
+            }));
+        }
         if backend.starts_with("ascend-a") {
             assert!(code.contains("ReduceMax<float>") && code.contains("ReduceSum<float>"));
             assert!(code.contains("sum += result.GetValue(0)"));

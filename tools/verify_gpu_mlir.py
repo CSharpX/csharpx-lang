@@ -56,7 +56,7 @@ def verify_rows(library, mlir=True):
     index = ctypes.c_int64
     pointer = ctypes.POINTER(f32)
     memref = [pointer, pointer, index, index, index]
-    sizes = (1, 7, 63, 64, 65, 255, 256, 257, 1023, 1024, 1025, 2051)
+    sizes = (1, 7, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 2051)
     for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
         kernel = getattr(library, name)
         kernel.restype = None
@@ -70,6 +70,19 @@ def verify_rows(library, mlir=True):
                 base = (i - 4) * 500
                 row = [base + (j % 13) - 6 for j in range(width)]
                 row[-1 if i % 2 else 0] += 10
+                if "Softmax" in name and width > 1024:
+                    if i == 1:
+                        row[:1024] = [-math.inf] * 1024
+                    if i == 2:
+                        row[1024:] = [-math.inf] * (width - 1024)
+                    if i == 3:
+                        row[1024] = base + 20
+                    if i == 4:
+                        row = [-math.inf] * width
+                    if i == 5:
+                        row[-1] = math.inf
+                    if i == 6:
+                        row[0] = math.nan
                 x[i * width:(i + 1) * width] = row
                 if name == "RowSum":
                     expected.append(sum(row))
@@ -91,6 +104,8 @@ def verify_rows(library, mlir=True):
             else:
                 kernel(x, y, rows, width)
             for i, value in enumerate(expected):
+                if math.isnan(y[i]) and math.isnan(value):
+                    continue
                 if not math.isclose(y[i], value, rel_tol=3e-6, abs_tol=2e-5):
                     raise SystemExit(f"{name}[{i}] width {width} expected {value}, got {y[i]}")
             if list(y[count:]) != guard:

@@ -16,10 +16,21 @@ SIMT = """
 #include <cassert>
 #include <math.h>
 #include "runtime/gpu/cpu.hpp"
+struct CheckedRow {
+    const float* input;
+    int64_t count;
+    std::atomic<int64_t>* loads;
+    float operator[](int64_t i) const {
+        assert(i >= 0 && i < count);
+        loads->fetch_add(1, std::memory_order_relaxed);
+        return input[i];
+    }
+};
 #define __global__
 #define __shared__ static
 #define __ubuf__ static
 #define asc_syncthreads __syncthreads
+#define asc_shfl(value, src, width) __shfl_sync(0xffffffffu, (value), (src), (width))
 """
 VECTOR = '#include "tests/gpu/ascend_vector.hpp"\n'
 
@@ -34,20 +45,32 @@ def model(compiler, clang, temp, backend):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")
         end = text.index("\n}\n", start) + 3
-        parts.append(text[start:end])
+        body = text[start:end]
+        if not vector:
+            body = body.replace("float* v0,", "CheckedRow v0,", 1)
+        parts.append(body)
         parts.append(f'extern "C" void {name}(float* x, float* y, int rows, int cols) {{')
         if vector:
             parts.append("  AscendC::read_bytes = 0;")
             parts.append("  AscendC::blocks = rows < 8 ? rows : 8;")
             parts.append("  for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)")
             parts.append(f"    gpu_{name}(x, y, rows, cols);")
-            scans = "(cols <= 1024 ? 1 : 3)" if "Softmax" in name else "1"
+            scans = "(cols <= 1024 ? 1 : 2)" if "Softmax" in name else "1"
             parts.append(f"  assert(AscendC::read_bytes == uint64_t(rows) * cols * 4 * {scans});")
         else:
             # Force one block to process multiple rows and reuse shared memory.
-            parts.append("  int status = gpu_launch(dim3(1), dim3(256), true, [=] {")
-            parts.append(f"    gpu_{name}(x, y, rows, cols);")
+            launcher = text.index("extern \"C\" int gpu_launch_" + name, end)
+            decl = text.index("const int lanes = ", launcher)
+            parts.append("  int v3 = cols; " + text[decl:text.index(";", decl) + 1])
+            parts.append("  assert(lanes >= 32 && lanes <= 256 && (lanes & (lanes-1)) == 0);")
+            parts.append("  assert(lanes == 256 || lanes >= cols);")
+            parts.append("  assert(lanes == 32 || cols > lanes / 2);")
+            parts.append("  std::atomic<int64_t> reads{0}; CheckedRow data{x, int64_t(rows) * cols, &reads};")
+            parts.append("  int status = gpu_launch(dim3(1), dim3(lanes), true, [=] {")
+            parts.append(f"    gpu_{name}(data, y, rows, cols);")
             parts.append("  }); assert(status == 0);")
+            scans = "(cols <= lanes ? 1 : 2)" if "Softmax" in name else "1"
+            parts.append(f"  assert(reads.load() == int64_t(rows) * cols * {scans});")
         parts.append("}")
     source = temp / f"{backend}.cpp"
     source.write_text("\n".join(parts), encoding="utf-8")

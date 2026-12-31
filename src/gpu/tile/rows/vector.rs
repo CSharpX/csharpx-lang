@@ -66,26 +66,29 @@ impl RowPlan {
         )?;
         out.push_str("    for (int64_t row = AscendC::GetBlockIdx(); row < v2; row += AscendC::GetBlockNum()) {\n        const int64_t base = row * v3;\n");
         if self.normalize() {
-            out.push_str("        float peak = 0.0f;\n");
-            chunk(out)?;
-            load(out)?;
-            vector_op(out, "ReduceMax<float>(result, x, scratch, valid, false)")?;
-            out.push_str("            const float hi = result.GetValue(0);\n            if (pos == 0 || hi > peak) peak = hi;\n");
-            writeln!(out, "            {SYNC}\n        }}")?;
+            out.push_str("        float peak = -3.402823466e38f;\n");
         }
         out.push_str("        float sum = 0.0f;\n");
         chunk(out)?;
+        load(out)?;
         if self.normalize() {
-            // With one tile x still holds the entire row. ReduceMax and
-            // ReduceSum have independent destination and scratch regions.
-            writeln!(out, "            if (v3 > {WIDTH}) {{")?;
-            load(out)?;
-            out.push_str("            }\n");
+            // Maintain a shared scale across chunks. A higher maximum only
+            // rescales the accumulated prefix, never the stored input.
+            vector_op(out, "ReduceMax<float>(result, x, scratch, valid, false)")?;
+            writeln!(
+                out,
+                "            const float hi = result.GetValue(0);\n            {SYNC}"
+            )?;
+            out.push_str("            if (hi > peak) {\n                if (pos != 0) {\n");
+            writeln!(
+                out,
+                "                    result.SetValue(0, peak - hi);\n                    {SYNC}\n                    AscendC::Exp(scratch, result, 1);\n                    {SYNC}\n                    sum *= scratch.GetValue(0);\n                    {SYNC}"
+            )?;
+            out.push_str("                }\n                peak = hi;\n            }\n");
             vector_op(out, "Adds(shifted, x, -peak, valid)")?;
             vector_op(out, "Exp(exps, shifted, valid)")?;
             vector_op(out, "ReduceSum<float>(result, exps, scratch, valid)")?;
         } else {
-            load(out)?;
             vector_op(out, "ReduceSum<float>(result, x, scratch, valid)")?;
         }
         writeln!(

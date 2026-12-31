@@ -156,7 +156,7 @@ public static partial class torch
             return this;
         }
 
-        private double InitRound(double x)
+        private double RoundStorage(double x)
         {
             if (dtype == float64) return x;
             if (dtype == float16) return (double)(Half)x;
@@ -184,8 +184,8 @@ public static partial class torch
             CheckRandomWrite();
             if (!is_floating_point()) throw new ArgumentException("Expected floating storage.");
             Generator g = StreamFor(generator,PreferredDevice);
-            double low = InitRound(lo);
-            double high = InitRound(hi);
+            double low = RoundStorage(lo);
+            double high = RoundStorage(hi);
             double scale = Math.Sqrt(2.0)*std;
             double mass = 0.5*(ErrorIntegral((hi-mean)/scale)-ErrorIntegral((lo-mean)/scale));
             bool normal = mass > 0.3;
@@ -223,9 +223,9 @@ public static partial class torch
                     }
                     else
                     {
-                        double z = InitRound(InitRound(candidate - mean)/std);
-                        double target = InitRound(InitRound(-0.5 * InitRound(z*z)) - logPeak);
-                        double test = InitRound(Math.Log(uniforms.ReadDouble(uniforms.Address(i))));
+                        double z = RoundStorage(RoundStorage(candidate - mean)/std);
+                        double target = RoundStorage(RoundStorage(-0.5 * RoundStorage(z*z)) - logPeak);
+                        double test = RoundStorage(Math.Log(uniforms.ReadDouble(uniforms.Address(i))));
                         if (test > target) continue;
                     }
                     if (!first) WriteDouble(Address(i),candidate);

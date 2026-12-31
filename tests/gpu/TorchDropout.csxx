@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var seed = manual_seed(42);
+var input = ones(2,3,4,5,device:target,requires_grad:true);
+var layer = nn.Dropout2d(0.5);
+var start = seed.get_state();
+var y = layer.forward(input);
+var end = seed.get_state();
+if (end.allclose(start)) throw new Exception("Did not consume random numbers");
+seed.set_state(start);
+if (!y.allclose(nn.functional.dropout2d(input)) || !end.allclose(seed.get_state()))
+    throw new Exception("Did not replay channel draws");
+for (int i = 0; i < 6; i++)
+{
+    float scale = y.values[20*i];
+    if (scale != 0 && scale != 2) throw new Exception("Rescaling");
+    for (int j = 1; j < 20; j++)
+        if (y.values[20*i+j] != scale) throw new Exception("Mask varies inside channel");
+}
+y.sum().backward();
+if (!y.allclose(input.grad)) throw new Exception("Backward mask");
+layer.eval();
+if (!input.allclose(layer.forward(input)) || !input.allclose(nn.functional.dropout(input,0.0)) ||
+    !input.allclose(nn.functional.feature_alpha_dropout(input)) ||
+    nn.functional.dropout(input,1.0).sum().values[0] != 0.0f)
+    throw new Exception("Identity or all-zero mask");
+var buffer = ones(6,8,device:target);
+var view = buffer.slice(1,1,8,2);
+nn.functional.dropout(view,1.0,inplace:true);
+for (int i = 0; i < 48; i++)
+    if (buffer.values[i] != (i % 2 == 0 ? 1.0f : 0.0f)) throw new Exception("Strided write");
+int rejected = 0;
+try { nn.Dropout(1.01); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { nn.functional.dropout(input,double.NaN); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { nn.Dropout1d().forward(input); } catch (ArgumentException) { rejected++; }
+try { nn.functional.dropout(input,inplace:true); } catch (InvalidOperationException) { rejected++; }
+if (rejected != 4 || !end.allclose(seed.get_state())) throw new Exception("Validation or generator state");
+Console.WriteLine("Dropout modes and replay passed");

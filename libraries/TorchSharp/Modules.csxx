@@ -154,18 +154,6 @@ public sealed class Flatten : Module
     public override Tensor forward(Tensor input) => input.flatten(first, last);
 }
 
-public sealed class Dropout : Module
-{
-    private readonly double probability;
-    public Dropout(double p) : base("Dropout")
-    {
-        if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
-        probability = p;
-    }
-
-    public override Tensor forward(Tensor input) => torch.nn.functional.dropout(input, probability, training);
-}
-
 public sealed class LayerNorm : Module
 {
     public Tensor weight { get; }

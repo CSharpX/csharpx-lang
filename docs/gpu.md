@@ -496,6 +496,14 @@ weights in 24 steps. It checks both parameters and the mean square error.
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
   are returned once by Sequential. Training mode controls dropout.
+- [Dropout](../libraries/TorchSharp/Dropout.csxx) includes elementwise,
+  1D, 2D, 3D, alpha and feature alpha forms. The host generator draws
+  once per element or channel. The input can stay on device for the
+  multiply and optional shift. Evaluation, zero probability, unit
+  probability and empty tensors consume no draws. The functional alpha
+  variants default to evaluation. As with `copy_`, use `no_grad()` to
+  modify a tracked tensor in place. The `dropout_masks` comparison checks
+  outputs, gradients, a transposed view and the final generator state.
 - [GELU](../libraries/TorchSharp/Gaussian.csxx) uses the Gaussian integral by
   default. `nn.GELU(TorchSharp.Modules.GELU.Approximate.tanh)` selects the
   cubic tanh approximation. `nn.functional.quick_gelu(x)` uses the separate

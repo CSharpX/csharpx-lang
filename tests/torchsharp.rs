@@ -910,3 +910,11 @@ fn torchsharp_initializers_scalars_and_gradients() {
         "Initialization, scalar precision and gradients passed\n"
     );
 }
+
+#[test]
+fn dropout_channel_masks_and_modes() {
+    assert_eq!(
+        run(include_str!("gpu/TorchDropout.csxx"), true),
+        "Dropout modes and replay passed\n"
+    );
+}

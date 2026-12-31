@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import warnings
 
 import torch
 from torch.nn import functional as F
@@ -2041,6 +2042,47 @@ def initializers(s):
     s.check("initLocalState","initGen.get_state()",g.get_state())
 
 
+def dropout_masks(s):
+    g = torch.manual_seed(431)
+    s.line("using var dropGenerator = manual_seed(431);")
+    for i,(name,shape,kind) in enumerate((
+        ("Dropout",(5,7),torch.float32),
+        ("Dropout",(3,5),torch.float64),
+        ("Dropout1d",(3,7,5),torch.float32),
+        ("Dropout2d",(3,5,2,7),torch.float16),
+        ("Dropout2d",(3,4,5),torch.bfloat16),
+        ("Dropout3d",(2,4,3,5,2),torch.float32),
+        ("Dropout3d",(3,5,2,4),torch.float64),
+        ("AlphaDropout",(4,9),torch.float32),
+        ("AlphaDropout",(5,3),torch.float64),
+        ("FeatureAlphaDropout",(3,4,2,5),torch.float32),
+        ("AlphaDropout",(3,4),torch.float16),
+        ("FeatureAlphaDropout",(2,3,4),torch.bfloat16),
+    )):
+        z = f"dmask{i}"
+        data = torch.linspace(-1,1,math.prod(shape)).reshape(shape)
+        x = s.tensor(z+"X",data,True,kind)
+        model = getattr(torch.nn,name)(0.375)
+        s.line(f"var {z}Layer = nn.{name}(0.375);")
+        with warnings.catch_warnings():
+            # 2.14 still treats a rank-three Dropout2d input as N,C,L.
+            warnings.filterwarnings("ignore", message=r"dropout2d: Received a 3D input")
+            y = model(x)
+        s.line(f"var {z}Y = {z}Layer.forward({z}X);")
+        s.check(z+"Y",z+"Y",y)
+        y.sum().backward()
+        s.line(f"{z}Y.sum().backward();")
+        s.check(z+"GX",z+"X.grad",x.grad)
+        s.line(f"{z}Layer.eval();")
+        s.check(z+"Eval",z+"Layer.forward("+z+"X)",x)
+    x = s.tensor("dmaskView",torch.arange(49).float().reshape(7,7),False)
+    s.check("dmaskInplace","nn.functional.dropout(dmaskView.t(),0.2,inplace:true)",
+            torch.nn.functional.dropout(x.t(),0.2,inplace=True))
+    s.check("dmaskBase","dmaskView",x)
+    s.check("dmaskZero","nn.functional.alpha_dropout(dmaskView,1.0,true)",torch.zeros_like(x))
+    s.check("dmaskState","dropGenerator.get_state()",g.get_state())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2094,6 +2136,7 @@ GROUPS = (
     shapes_and_grids,
     random_distributions,
     initializers,
+    dropout_masks,
 )
 
 

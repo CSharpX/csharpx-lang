@@ -25,7 +25,6 @@ public static partial class torch
         public static LogSoftmax LogSoftmax(long dim) => new LogSoftmax(dim);
         public static Unflatten Unflatten(long dim, long[] unflattened_size) => new Unflatten(dim, unflattened_size);
         public static Flatten Flatten(long start_dim = 1, long end_dim = -1) => new Flatten(start_dim, end_dim);
-        public static Dropout Dropout(double p = 0.5) => new Dropout(p);
 
         public static partial class functional
         {
@@ -46,18 +45,6 @@ public static partial class torch
             public static Tensor tanh(Tensor x, bool inplace = false) => inplace ? x.tanh_().alias() : x.tanh();
             public static Tensor softmax(Tensor input, long dim) => input.softmax(dim);
             public static Tensor log_softmax(Tensor input, long dim) => input.log_softmax(dim);
-
-            public static Tensor dropout(Tensor input, double p = 0.5, bool training = true)
-            {
-                if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
-                if (!training || p == 0.0) return input;
-                if (p == 1.0) return input.mul(0.0f);
-                Tensor mask = torch.rand(input.shape);
-                float[] samples = mask.values;
-                float scale = (float)(1.0 / (1.0 - p));
-                for (int i = 0; i < samples.Length; i++) samples[i] = samples[i] < p ? 0.0f : scale;
-                return input.mul(mask.to_type(input.dtype));
-            }
         }
     }
 }

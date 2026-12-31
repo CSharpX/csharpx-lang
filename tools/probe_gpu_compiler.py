@@ -11,6 +11,45 @@ import tempfile
 
 
 CASES = {
+    "named_tuple": (
+        "var pair = Top.Select(42); var (x, i) = pair; System.Console.WriteLine(pair.values + i); "
+        "static class Top { public static (int values, long indexes) Select(int x) => (x, 0L); }"
+    ),
+    "generic_owner": (
+        "var x = new Outer<int>.Inner(2); System.Console.WriteLine(x.Value); "
+        "class Outer<T> { public class Inner { public T Value; public Inner(T value) { Value = value; } } }"
+    ),
+    "ref_extension": (
+        "int x = 1; x.Increment(); System.Console.WriteLine(x); "
+        "static class E { public static void Increment(this ref int value) { value += 1; } }"
+    ),
+    "managed_tls": (
+        "static class Scope { [System.ThreadStatic] static Frame current; } class Frame {}"
+    ),
+    "using_alias": (
+        "using T = torch.Tensor; T x = new T(); static class torch { public class Tensor {} }"
+    ),
+    "delegate_callback": (
+        "using System; using System.Runtime.InteropServices; "
+        "Action<nint> done = Done; nint ptr = Marshal.GetFunctionPointerForDelegate(done); "
+        "static void Done(nint p) {}"
+    ),
+    "gpu_mixed": (
+        "public static void Convert<T,U>(T* x, U* y) where T : unmanaged where U : unmanaged "
+        "{ int i = threadIdx.x; y[i] = (U)x[i]; }"
+    ),
+    "gpu_helper": (
+        "public static void Store(float* x) { Fill<float>(x, 1.0f); } "
+        "private static void Fill<T>(T* x, T value) where T : unmanaged { x[threadIdx.x] = value; }"
+    ),
+    "gpu_overload": (
+        "public static void Store(int* x) { x[threadIdx.x] = Id(1); } "
+        "private static int Id(int a) => a; private static float Id(float a) => a;"
+    ),
+    "gpu_struct": (
+        "public struct Tile { public int offset; public int stride; } "
+        "public static void Visit(int* x, Tile info) { x[info.offset + info.stride * threadIdx.x] = 1; }"
+    ),
     "stack_pointer": (
         "unsafe { nint* outputs = stackalloc nint[3]; ulong* sizes = stackalloc ulong[3]; "
         "int value = 4; outputs[0] = (nint)(&value); sizes[0] = 4UL; }"

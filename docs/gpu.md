@@ -917,6 +917,7 @@ explicit extent checks. Vendor builds use the graph directly. MLIR is optional.
 To compile and execute the exported example independently, run
 `python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin`
 from the checkout with MLIR and Clang 22 installed.
+Start with the [compiler priorities and reproducers in Chinese](gpu-compiler-next.zh-CN.md).
 The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
 front-end changes and proposed longer-term work.
 

@@ -462,6 +462,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/GraphData.csxx"),
         ),
         (
+            generated.join("GraphUpdate.csxx"),
+            include_str!("../runtime/gpu/GraphUpdate.csxx"),
+        ),
+        (
             generated.join("DeviceControl.csxx"),
             include_str!("../runtime/gpu/DeviceControl.csxx"),
         ),

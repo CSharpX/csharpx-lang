@@ -1259,3 +1259,59 @@ CANN 高级函数工作区，超过 64 KiB 必须在代码生成前报错。
    每个 block 用 `i/innerCount` 和 `i%innerCount` 计算两侧偏移。连续的前提是相邻
    两个维度的步长满足 `stride[d] == extent[d+1]*stride[d+1]`，或两者步长均为零。
    不能对单侧零步长和另一侧非零步长直接做连续折叠。
+
+## P0.22 让解码循环复用一张图，先保证更新失败可恢复
+
+[GraphUpdate.csxx](../runtime/gpu/GraphUpdate.csxx) 已实现显式图的两阶段更新。
+[GpuDag](../examples/GpuDag/Program.csxx) 复现同一个 executable 在两组 kernel 参数之间切换。
+下一步可把 P0.15 的访存分析接到 `src/gpu/emit/abi.rs` 与主机循环优化之间。
+以 MTP 的四头矩阵乘为例，区分以下三类数据。
+
+| 数据 | 保留位置 | 变化时的行为 |
+|---|---|---|
+| 后端、SoC、编译选项、kernel 标识、参数类型和地址空间、设备和上下文、边的端口和顺序 | 图缓存键 | 重新生成图或选择另一个已有实例 |
+| KV 数据、权重、持久工作区 | 资源表中的分配 ID、代次、基址、偏移、可用长度 | 校验代次和读写范围。换设备、内存种类变化或工作区不够时重建 |
+| step、有效序列长度、地址的本次值 | 每次提交单独拥有的参数槽 | 检查值域，复制参数值，然后调用单节点更新或整图更新 |
+
+建议在 `src/gpu/graph_plan.rs` 增加下列数据结构，单测只接收已解析的启动记录。
+不要把 `gridDim`、`blockDim` 或动态共享字节数当作不影响合法性的普通标量。
+它们控制线程约束、scratch 大小和协作方式，首版纳入缓存键。
+
+```rust
+struct InputEdge { source: u32, from_port: u8, to_port: u8, kind: u8 }
+struct Slot { node: u32, param: u16, width: u8, offset: usize }
+struct ResourceSpan { allocation: u64, generation: u64, first: u64, bytes: u64 }
+struct FrozenNode {
+    kernel_id: u64,
+    inputs: Vec<InputEdge>, // append order
+    slots: Vec<Slot>,
+    reads: Vec<ResourceSpan>,
+    writes: Vec<ResourceSpan>,
+}
+```
+
+1. 在控制流图找单入口、一次迭代仅走一条固定提交序列的循环。收集已解析的
+   `cudaLaunchKernel`、显式 tile 和 memcpy。第一次遇到未知副作用、主机读回、
+   动态分配、回调、流切换、别名不能证明或可能抛出前的可见动作时切断区域。
+   对尚无可重放工作区契约的 ACLNN 调用先保留原调用。
+2. 每个地址区间按 `first.checked_add(bytes)` 算右开端点。使用目前 `effects` 产生
+   RAW、WAR、WAW 依赖，初版同时保留流内顺序。按源程序首次出现顺序去重并追加边。
+   禁止从 `HashSet` 直接枚举，也不要对输入节点号重新排序。两个消费者共享一个
+   上游时，需要同时记录 old→new 和 new→old 的映射，防止把两个生产者并成一个。
+3. 提交前构造完整的候选参数表。`field_path` 定位原值，`raw_offset` 定位扁平化槽，
+   以 `width` 拷贝 1、2、4 或 8 字节。异步图自己持有值和 argv 指针数组。
+   用 `cudaGraphExecUpdate` 提交多点变化。逐个 SetParams 到一半失败会留下混合参数，
+   可改用备用实例，全部成功后才发布。更新失败时不能继续提交上一版本的 step。
+4. 可恢复的结构变化先创建新 executable，成功后交换缓存指针，旧实例挂入按事件回收的
+   队列。失败则保留旧实例供其他调用复用，当前步回到未优化代码。提交已经开始后失败
+   不能重跑已提交的前缀。昇腾需要等原事件，不能提前释放 KV、参数表、workspace。
+5. `cudaGraphInstantiateWithParams` 对环返回原图里环上的节点。将 `errNode_out`、
+   `errorNode`、`errorFromNode` 反查到源码位置、逻辑算子、输入序号和张量名，
+   不把图句柄地址写入稳定缓存键。建议 `gpu plan` 输出 `graph_regions` 和具体切断原因。
+
+验收用 [GraphDagState](../tests/gpu/GraphDagState.csxx) 的 8192 节点链、入边重排、
+共享前驱、环、不同节点类型、二维填充尺寸变化和失败后再启动。
+为循环优化另加 `step=0,1,2` 三轮，第二轮注入一次更新失败，检查每轮输出只写一次，
+第三轮仍取 2。用同地址的两代 KV 分配检验 ABA，比较优化开关下的输出和 ABI 记录。
+[CUDA 12.6 图接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
+规定了错误结果和边的配对规则。当前显式图在 CPU 和昇腾按拓扑顺序向单流提交。

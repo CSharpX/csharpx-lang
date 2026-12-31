@@ -54,6 +54,11 @@ unsafe
     Check(cudaGraphAddDependencies(g,(nint)(&d),(nint)(&a),1UL));
     if (cudaGraphInstantiate(out bad,g) != cudaErrorInvalidValue || bad != none)
         throw new Exception("Cycle");
+    cudaGraphInstantiateParams diagnostic = default;
+    if (cudaGraphInstantiateWithParams(out bad,g,ref diagnostic) != cudaErrorInvalidValue || bad != none ||
+        diagnostic.result_out != cudaGraphInstantiateInvalidStructure ||
+        (diagnostic.errNode_out != a && diagnostic.errNode_out != b && diagnostic.errNode_out != c && diagnostic.errNode_out != d))
+        throw new Exception("Cycle diagnostic");
     Check(cudaGraphRemoveDependencies_v2(g,(nint)(&d),(nint)(&a),(nint)tags,1UL));
     if (cudaGraphRemoveDependencies(g,(nint)(&d),(nint)(&a),1UL) != cudaErrorInvalidValue)
         throw new Exception("Missing edge");
@@ -66,7 +71,15 @@ unsafe
     if (count != 2UL) throw new Exception("Incident edge cleanup");
     Check(cudaGraphGetEdges(copy,none,none,ref count));
     if (count != 4UL) throw new Exception("Clone isolation");
-    Check(cudaGraphInstantiate(out nint runnable,g));
+    diagnostic.flags = cudaGraphInstantiateFlagUpload;
+    Check(cudaGraphInstantiateWithParams(out nint runnable,g,ref diagnostic));
+    Check(cudaGraphExecGetFlags(runnable,out ulong installedFlags));
+    if (diagnostic.errNode_out != none || diagnostic.result_out != cudaGraphInstantiateSuccess || installedFlags != 0UL)
+        throw new Exception("Upload doesn't change executable flags");
+    if (cudaGraphExecUpdate(runnable,copy,out var info) != cudaErrorGraphExecUpdateFailure ||
+        info.result != cudaGraphExecUpdateErrorTopologyChanged || info.errorNode != none || info.errorFromNode != none)
+        throw new Exception("Changed node count");
+    Check(cudaGraphExecUpdate(runnable,g,out info));
     if (cudaGraphNodeSetEnabled(runnable,d,0U) == 0) throw new Exception("Cannot disable empty nodes");
     Check(cudaGraphLaunch(runnable));
     Check(cudaGraphExecDestroy(runnable));
@@ -115,12 +128,50 @@ unsafe
     Check(cudaGraphExecMemsetNodeSetParams(launch,init,ref p));
     p.width = 4UL;
     if (cudaGraphExecMemsetNodeSetParams(launch,init,ref p) == 0) throw new Exception("2D resize");
+    Check(cudaGraphMemsetNodeSetParams(init,ref p));
+    if (cudaGraphExecUpdate(launch,g,out var why) != cudaErrorGraphExecUpdateFailure ||
+        why.result != cudaGraphExecUpdateErrorParametersChanged || why.errorNode != init || why.errorFromNode != none)
+        throw new Exception("Executable update changed 2D shape");
     Check(cudaGraphExecMemcpyNodeSetParams1D(launch,read,host,IntPtr.Add(buf,2),6UL,cudaMemcpyDeviceToHost));
     Check(cudaGraphDestroy(g));
     Check(cudaGraphLaunch(launch));
     if (Marshal.ReadByte(host,0) != 0xcd || Marshal.ReadByte(host,1) != 0xab ||
         cudaGraphNodeGetEnabled(launch,init,out enabled) == 0) throw new Exception("Executable snapshot");
     Check(cudaGraphExecDestroy(launch));
+}
+// Two exits share the first predecessor. Pair dependencies in edge
+// insertion order even if two nodes were created in reverse order.
+unsafe
+{
+    Check(cudaGraphCreate(out nint left));
+    Check(cudaGraphAddEmptyNode(out nint x,left,none,0UL));
+    Check(cudaGraphAddEmptyNode(out nint y,left,none,0UL));
+    nint* peers = stackalloc nint[2];
+    peers[0]=y; peers[1]=x;
+    Check(cudaGraphAddEmptyNode(out nint xy,left,(nint)peers,2UL));
+    Check(cudaGraphAddEmptyNode(out nint xx,left,(nint)(&x),1UL));
+    Check(cudaGraphInstantiate(out nint paired,left));
+    Check(cudaGraphCreate(out nint right));
+    Check(cudaGraphAddEmptyNode(out nint v,right,none,0UL));
+    Check(cudaGraphAddEmptyNode(out nint u,right,none,0UL));
+    peers[0]=v; peers[1]=u;
+    Check(cudaGraphAddEmptyNode(out nint uv,right,(nint)peers,2UL));
+    Check(cudaGraphAddEmptyNode(out nint uu,right,(nint)(&u),1UL));
+    Check(cudaGraphExecUpdate(paired,right,out var info));
+    Check(cudaGraphRemoveDependencies(right,(nint)(&v),(nint)(&uv),1UL));
+    Check(cudaGraphAddDependencies(right,(nint)(&v),(nint)(&uv),1UL));
+    if (cudaGraphExecUpdate(paired,right,out info) != cudaErrorGraphExecUpdateFailure ||
+        info.result != cudaGraphExecUpdateErrorTopologyChanged || info.errorNode != uv || info.errorFromNode != u)
+        throw new Exception("Shared dependency mismatch");
+    Check(cudaGraphDestroyNode(uu));
+    Check(cudaGraphAddEventRecordNode(out nint record,right,(nint)(&v),1UL,firstEvent));
+    if (cudaGraphExecUpdate(paired,right,out info) != cudaErrorGraphExecUpdateFailure ||
+        info.result != cudaGraphExecUpdateErrorNodeTypeChanged || info.errorNode != record || info.errorFromNode != none)
+        throw new Exception("Changed node kind");
+    Check(cudaGraphExecUpdate(paired,left,out info));
+    Check(cudaGraphDestroy(left));
+    Check(cudaGraphDestroy(right));
+    Check(cudaGraphExecDestroy(paired));
 }
 Check(cudaEventDestroy(firstEvent));
 Check(cudaEventDestroy(secondEvent));
@@ -141,6 +192,7 @@ ulong total = 0;
 Check(cudaGraphGetNodes(chain,none,ref total));
 if (total != 8192UL) throw new Exception("Long chain");
 Check(cudaGraphInstantiate(out nint series,chain));
+Check(cudaGraphExecUpdate(series,chain,out var seriesInfo));
 Check(cudaGraphDestroy(chain));
 Check(cudaGraphLaunch(series));
 Check(cudaGraphExecDestroy(series));

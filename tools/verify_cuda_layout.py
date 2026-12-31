@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
+         "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
@@ -44,7 +45,8 @@ def generate(work):
 
     count = 0
     for i, name in enumerate(TYPES):
-        ty = name if name in ("cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData") else f"struct {name}"
+        ty = name if name in ("cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData",
+                              "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo") else f"struct {name}"
         match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)
         if not match:
             raise SystemExit(f"missing declaration of {name}")

@@ -8,6 +8,8 @@
 #else
 typedef int cudaError_t;
 typedef void *cudaGraph_t, *cudaGraphExec_t, *cudaGraphNode_t, *cudaEvent_t;
+typedef struct { unsigned long long flags; void *uploadStream; cudaGraphNode_t errNode_out; int result_out; } cudaGraphInstantiateParams;
+typedef struct { int result; cudaGraphNode_t errorNode, errorFromNode; } cudaGraphExecUpdateResultInfo;
 typedef struct { unsigned char from_port, to_port, type, reserved[5]; } cudaGraphEdgeData;
 typedef struct { unsigned x,y,z; } dim3;
 enum cudaGraphNodeType { cudaGraphNodeTypeKernel, cudaGraphNodeTypeMemcpy };
@@ -42,6 +44,14 @@ struct cudaMemcpy3DParms {
 
 cudaError_t cudaGraphCreate(cudaGraph_t *out, unsigned flags) {
     assert(!flags); *out=G; return 0;
+}
+cudaError_t cudaGraphInstantiateWithParams(cudaGraphExec_t *out, cudaGraph_t g, cudaGraphInstantiateParams *p) {
+    assert(g==G && p->flags==W && (void *)p->uploadStream==SRC);
+    p->errNode_out=B; p->result_out=2; *out=E; return 0;
+}
+cudaError_t cudaGraphExecUpdate(cudaGraphExec_t e, cudaGraph_t g, cudaGraphExecUpdateResultInfo *info) {
+    assert(e==E && g==C);
+    info->result=2; info->errorNode=B; info->errorFromNode=A; return 910;
 }
 cudaError_t cudaGraphClone(cudaGraph_t *out, cudaGraph_t g) {
     assert(g==G); *out=C; return 0;

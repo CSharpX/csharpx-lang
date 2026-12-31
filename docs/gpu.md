@@ -1203,7 +1203,9 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   stream-ordered allocation and launching another graph during capture
   also invalidate it. Use `cudaStreamEndCapture` to discard an invalidated graph.
   Legacy implicit synchronization with stream zero is outside this model.
-* On CPU and Ascend use zero instantiation flags. Upload checks the handles
+* On CPU and Ascend use zero instantiation flags or pass
+  `cudaGraphInstantiateFlagUpload` to `cudaGraphInstantiateWithParams`.
+  Upload checks the handles
   because the capture is already ready to submit. Use capture queries with
   status, ID and graph outputs. Requesting raw CUDA dependency arrays for an
   active capture returns `cudaErrorNotSupported`. Allocate outside capture.
@@ -1216,7 +1218,7 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
 kernel and connects them by dependencies. It clones the graph, updates a
 kernel, disables and enables it, then launches both executables after dropping
 the source graphs. Run `csxx gpu run examples/GpuDag --backend cpu --release`
-or select the target device. Check all five results against 259 integers.
+or select the target device. Check all seven results against 259 integers.
 
 * NVIDIA uses the [CUDA 12.6 graph API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html).
   The CPU and Ascend implementations provide empty, kernel, copy, fill, native
@@ -1225,8 +1227,16 @@ or select the target device. Check all five results against 259 integers.
   dependencies, takes a snapshot at instantiation and rejects cycles.
   Independent nodes share a single submission stream in topological order.
   Editing or cloning opaque stream captures, extended dependency annotations,
-  nonzero instantiation features and packed kernel `extra` parameters are
+  device launch, priority scheduling and packed kernel `extra` parameters are
   outside this portable subset.
+* [GraphUpdate.csxx](../runtime/gpu/GraphUpdate.csxx) pairs exits by creation
+  order and predecessors by edge insertion order. A full update snapshots
+  parameters and checks every pair before committing. The original node
+  handles, enable state and any outstanding Ascend fence stay with the
+  executable. Failed updates report a result code, node and offending
+  dependency when applicable. Portable updates require 1D pointer copies
+  in the same direction and preserve 2D fill geometry. Keep memory kinds
+  and device contexts unchanged. Opaque captures cannot be updated this way.
 * Use `Kernel("Name")` and the same `void**` table as `cudaLaunchKernel`.
   The table and scalar payload are copied when adding or replacing the node.
   Returned argument tables are borrowed. Keep device buffers, pinned host

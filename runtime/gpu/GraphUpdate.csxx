@@ -1,0 +1,239 @@
+using System;
+using System.Runtime.InteropServices;
+
+public struct cudaGraphInstantiateParams
+{
+    public ulong flags;
+    public nint uploadStream;
+    public nint errNode_out;
+    public int result_out;
+}
+
+public struct cudaGraphExecUpdateResultInfo
+{
+    public int result;
+    public nint errorNode;
+    public nint errorFromNode;
+}
+
+public static partial class Cuda
+{
+    public const int cudaErrorGraphExecUpdateFailure = 910;
+    public const int cudaGraphInstantiateSuccess = 0;
+    public const int cudaGraphInstantiateError = 1;
+    public const int cudaGraphInstantiateInvalidStructure = 2;
+    public const int cudaGraphInstantiateNodeOperationNotSupported = 3;
+    public const int cudaGraphInstantiateMultipleDevicesNotSupported = 4;
+
+    public const int cudaGraphExecUpdateSuccess = 0;
+    public const int cudaGraphExecUpdateError = 1;
+    public const int cudaGraphExecUpdateErrorTopologyChanged = 2;
+    public const int cudaGraphExecUpdateErrorNodeTypeChanged = 3;
+    public const int cudaGraphExecUpdateErrorFunctionChanged = 4;
+    public const int cudaGraphExecUpdateErrorParametersChanged = 5;
+    public const int cudaGraphExecUpdateErrorNotSupported = 6;
+    public const int cudaGraphExecUpdateErrorUnsupportedFunctionChange = 7;
+    public const int cudaGraphExecUpdateErrorAttributesChanged = 8;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphInstantiateWithParams(out nint exec, nint graph, ref cudaGraphInstantiateParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecUpdate(nint exec, nint graph, out cudaGraphExecUpdateResultInfo resultInfo);
+#else
+    public static int cudaGraphInstantiateWithParams(out nint exec, nint graph, ref cudaGraphInstantiateParams p)
+        => GpuGraphs.InstantiateParams(out exec,graph,ref p);
+    public static int cudaGraphExecUpdate(nint exec, nint graph, out cudaGraphExecUpdateResultInfo resultInfo)
+        => GpuGraphs.Update(exec,graph,out resultInfo);
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+internal static unsafe partial class GpuGraphs
+{
+    internal static int InstantiateParams(out nint exec, nint graph, ref cudaGraphInstantiateParams p)
+    {
+        exec = IntPtr.Zero;
+        p.errNode_out = IntPtr.Zero;
+        p.result_out = Cuda.cudaGraphInstantiateError;
+        int rc = Instantiate(out nint created,graph,p.flags & ~Cuda.cudaGraphInstantiateFlagUpload,out nint problem);
+        if (rc != 0)
+        {
+            if (problem != IntPtr.Zero)
+            {
+                p.errNode_out = problem;
+                p.result_out = Cuda.cudaGraphInstantiateInvalidStructure;
+            }
+            return rc;
+        }
+        if ((p.flags & Cuda.cudaGraphInstantiateFlagUpload) != 0UL)
+        {
+            rc = Submit(created,p.uploadStream,true);
+            if (rc != 0)
+            {
+                Destroy(created,true);
+                return rc;
+            }
+        }
+        p.result_out = Cuda.cudaGraphInstantiateSuccess;
+        exec = created;
+        return Cuda.cudaSuccess;
+    }
+
+    private static GraphVertex* NextExit(nint cursor)
+    {
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            if (v->Outgoing == IntPtr.Zero) return v;
+            cursor = v->Next;
+        }
+        return (GraphVertex*)IntPtr.Zero;
+    }
+
+    private static void Pair(GraphVertex* old, GraphVertex* next, ref nint queue)
+    {
+        old->Mapped = (nint)next;
+        next->Mapped = (nint)old;
+        old->PairNext = queue;
+        queue = (nint)old;
+    }
+
+    // Work backwards from exits in creation order. Each predecessor can
+    // have multiple consumers, so test the bijection in both directions.
+    // No recursion even when a graph is a very long linear chain.
+    private static int PairGraph(GpuGraphStorage* old, GpuGraphStorage* next, ref cudaGraphExecUpdateResultInfo info)
+    {
+        info.result = Cuda.cudaGraphExecUpdateErrorTopologyChanged;
+        if (old->VertexCount != next->VertexCount) return Cuda.cudaErrorGraphExecUpdateFailure;
+        GraphVertex* a = NextExit(old->Vertices);
+        GraphVertex* b = NextExit(next->Vertices);
+        nint queue = IntPtr.Zero;
+        while ((nint)a != IntPtr.Zero && (nint)b != IntPtr.Zero)
+        {
+            Pair(a,b,ref queue);
+            a = NextExit(a->Next);
+            b = NextExit(b->Next);
+        }
+        if ((nint)a != IntPtr.Zero || (nint)b != IntPtr.Zero)
+        {
+            if ((nint)b != IntPtr.Zero) info.errorNode = b->Original;
+            return Cuda.cudaErrorGraphExecUpdateFailure;
+        }
+        while (queue != IntPtr.Zero)
+        {
+            a = (GraphVertex*)queue;
+            b = (GraphVertex*)a->Mapped;
+            queue = a->PairNext;
+            info.errorNode = b->Original;
+            if (a->Inputs != b->Inputs) return Cuda.cudaErrorGraphExecUpdateFailure;
+            nint left = a->Incoming;
+            nint right = b->Incoming;
+            while (left != IntPtr.Zero)
+            {
+                GraphEdge* e = (GraphEdge*)left;
+                GraphEdge* f = (GraphEdge*)right;
+                GraphVertex* x = (GraphVertex*)e->Source;
+                GraphVertex* y = (GraphVertex*)f->Source;
+                if (x->Mapped == IntPtr.Zero && y->Mapped == IntPtr.Zero) Pair(x,y,ref queue);
+                else if (x->Mapped != (nint)y || y->Mapped != (nint)x)
+                {
+                    info.errorFromNode = y->Original;
+                    return Cuda.cudaErrorGraphExecUpdateFailure;
+                }
+                left = e->NextInput;
+                right = f->NextInput;
+            }
+        }
+        nint cursor = old->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            a = (GraphVertex*)cursor;
+            b = (GraphVertex*)a->Mapped;
+            info.errorNode = b->Original;
+            if (a->Data.Kind != b->Data.Kind)
+            {
+                info.result = Cuda.cudaGraphExecUpdateErrorNodeTypeChanged;
+                return Cuda.cudaErrorGraphExecUpdateFailure;
+            }
+            if (!Updatable(a->Data,b->Data))
+            {
+                info.result = Cuda.cudaGraphExecUpdateErrorParametersChanged;
+                return Cuda.cudaErrorGraphExecUpdateFailure;
+            }
+            cursor = a->Next;
+        }
+        info.errorNode = IntPtr.Zero;
+        info.result = Cuda.cudaGraphExecUpdateSuccess;
+        return Cuda.cudaSuccess;
+    }
+
+    private static void ResetMapping(GpuGraphStorage* body)
+    {
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            v->Mapped = IntPtr.Zero;
+            v->PairNext = IntPtr.Zero;
+            cursor = v->Next;
+        }
+    }
+
+    private static int UpdateDag(GpuGraphStorage* current, GpuGraphStorage* graph, ref cudaGraphExecUpdateResultInfo info)
+    {
+        // Snapshot and validate every new argument before modifying any old
+        // one. Keep original handles, disabled bits and the Ascend fence.
+        int rc = Duplicate(graph,true,out nint storage,out nint problem);
+        if (rc != 0)
+        {
+            info.result = Cuda.cudaGraphExecUpdateErrorTopologyChanged;
+            info.errorNode = problem;
+            return Cuda.cudaErrorGraphExecUpdateFailure;
+        }
+        GpuGraphStorage* candidate = (GpuGraphStorage*)storage;
+        try
+        {
+            rc = PairGraph(current,candidate,ref info);
+            if (rc != 0) return rc;
+            nint cursor = current->Vertices;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphVertex* dst = (GraphVertex*)cursor;
+                GraphVertex* src = (GraphVertex*)dst->Mapped;
+                GraphParams previous = dst->Data;
+                dst->Data = src->Data;
+                src->Data = previous;
+                cursor = dst->Next;
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally
+        {
+            ResetMapping(current);
+            DropDag(candidate);
+            NativeMemory.Free((void*)candidate);
+        }
+    }
+
+    internal static int Update(nint exec, nint graph, out cudaGraphExecUpdateResultInfo info)
+    {
+        info = default;
+        info.result = Cuda.cudaGraphExecUpdateError;
+        Enter();
+        try
+        {
+            int rc = Dag(exec,true,out nint dst);
+            if (rc == 0)
+            {
+                rc = Dag(graph,false,out nint src);
+                if (rc == 0) return UpdateDag((GpuGraphStorage*)dst,(GpuGraphStorage*)src,ref info);
+            }
+            if (rc != Cuda.cudaErrorNotSupported) return rc;
+            info.result = Cuda.cudaGraphExecUpdateErrorNotSupported;
+            return Cuda.cudaErrorGraphExecUpdateFailure;
+        }
+        finally { Exit(); }
+    }
+}
+#endif

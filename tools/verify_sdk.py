@@ -316,7 +316,7 @@ def verify(root):
     run("gpu", "run", "examples/GpuBlocks", "--backend", "cpu", "--release",
         expected="42 independent blocks and 84 padding elements passed\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
-        expected="Explicit graph, clone and five replays passed\n")
+        expected="Explicit graph, clone, updates and seven replays passed\n")
     run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",
         expected="Seven kernel parameters and 259 results passed\n")
     run("gpu", "run", "examples/GpuArrays", "--backend", "cpu", "--release",

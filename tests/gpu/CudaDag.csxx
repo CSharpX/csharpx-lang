@@ -11,6 +11,12 @@ unsafe
     Check(cudaGraphAddEmptyNode(out nint a,graph,IntPtr.Zero,0UL));
     Check(cudaGraphClone(out nint clone,graph));
     Check(cudaGraphNodeFindInClone(out nint b,a,clone));
+    var instantiate = new cudaGraphInstantiateParams { flags=width, uploadStream=src };
+    Check(cudaGraphInstantiateWithParams(out nint exec,graph,ref instantiate));
+    if (exec != e || instantiate.errNode_out != b || instantiate.result_out != cudaGraphInstantiateInvalidStructure ||
+        cudaGraphExecUpdate(exec,clone,out var problem) != cudaErrorGraphExecUpdateFailure ||
+        problem.result != cudaGraphExecUpdateErrorTopologyChanged || problem.errorNode != b || problem.errorFromNode != a)
+        throw new Exception("Graph instantiation and update results");
     Check(cudaGraphNodeGetType(a,out int type));
     Check(cudaGraphNodeSetEnabled(e,b,0U));
     Check(cudaGraphNodeGetEnabled(e,b,out uint enabled));

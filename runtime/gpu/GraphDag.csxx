@@ -11,10 +11,13 @@ internal struct GraphVertex
     internal nint Original;
     internal nint Next;
     internal nint Outgoing;
+    internal nint Incoming;
+    internal nint LastInput;
     internal int Inputs;
     internal GraphParams Data;
     internal bool Disabled;
     internal nint Mapped;
+    internal nint PairNext;
     internal int Remaining;
     internal nint Ready;
 }
@@ -22,7 +25,10 @@ internal struct GraphVertex
 internal struct GraphEdge
 {
     internal nint Next;
+    internal nint Source;
     internal nint Target;
+    internal nint PrevInput;
+    internal nint NextInput;
 }
 
 internal static unsafe partial class GpuGraphs
@@ -137,10 +143,39 @@ internal static unsafe partial class GpuGraphs
     private static void Connect(GraphVertex* source, GraphVertex* target)
     {
         GraphEdge* link = (GraphEdge*)NativeMemory.AllocZeroed((nuint)sizeof(GraphEdge));
+        link->Source = (nint)source;
         link->Target = (nint)target;
         link->Next = source->Outgoing;
         source->Outgoing = (nint)link;
+        // Dependency order, not source creation order, determines pairing
+        // when cudaGraphExecUpdate visits this node from a graph exit.
+        link->PrevInput = target->LastInput;
+        if (target->Incoming == IntPtr.Zero) target->Incoming = (nint)link;
+        else
+        {
+            GraphEdge* prior = (GraphEdge*)target->LastInput;
+            prior->NextInput = (nint)link;
+        }
+        target->LastInput = (nint)link;
         target->Inputs++;
+    }
+
+    private static void DetachInput(GraphEdge* link)
+    {
+        GraphVertex* target = (GraphVertex*)link->Target;
+        if (link->PrevInput == IntPtr.Zero) target->Incoming = link->NextInput;
+        else
+        {
+            GraphEdge* previous = (GraphEdge*)link->PrevInput;
+            previous->NextInput = link->NextInput;
+        }
+        if (link->NextInput == IntPtr.Zero) target->LastInput = link->PrevInput;
+        else
+        {
+            GraphEdge* next = (GraphEdge*)link->NextInput;
+            next->PrevInput = link->PrevInput;
+        }
+        target->Inputs--;
     }
 
     private static void Disconnect(GraphVertex* source, GraphVertex* target)
@@ -158,7 +193,7 @@ internal static unsafe partial class GpuGraphs
                     GraphEdge* prior = (GraphEdge*)previous;
                     prior->Next = link->Next;
                 }
-                target->Inputs--;
+                DetachInput(link);
                 NativeMemory.Free((void*)link);
                 return;
             }
@@ -223,8 +258,7 @@ internal static unsafe partial class GpuGraphs
             while (cursor != IntPtr.Zero)
             {
                 GraphEdge* link = (GraphEdge*)cursor;
-                GraphVertex* child = (GraphVertex*)link->Target;
-                child->Inputs--;
+                DetachInput(link);
                 cursor = link->Next;
             }
             body->VertexCount--;
@@ -337,9 +371,11 @@ internal static unsafe partial class GpuGraphs
         try
         {
             nint storage;
+            nint selected = IntPtr.Zero;
             if (query >= 3)
             {
-                if ((nint)Locate(key,out storage) == IntPtr.Zero) return BadNode;
+                selected = (nint)Locate(key,out storage);
+                if (selected == IntPtr.Zero) return BadNode;
             }
             else
             {
@@ -348,11 +384,11 @@ internal static unsafe partial class GpuGraphs
             }
             GpuGraphStorage* body = (GpuGraphStorage*)storage;
             ulong total = 0;
-            nint cursor = body->Vertices;
+            nint cursor = query >= 3 ? selected : body->Vertices;
             while (cursor != IntPtr.Zero)
             {
                 GraphVertex* v = (GraphVertex*)cursor;
-                cursor = v->Next;
+                cursor = query >= 3 ? IntPtr.Zero : v->Next;
                 if (query <= 1)
                 {
                     if (query == 1 && v->Inputs != 0) continue;
@@ -361,16 +397,15 @@ internal static unsafe partial class GpuGraphs
                     total++;
                     continue;
                 }
-                if (query == 4 && v->Id != key) continue;
-                nint edge = v->Outgoing;
+                nint edge = query == 3 ? v->Incoming : v->Outgoing;
                 while (edge != IntPtr.Zero)
                 {
                     GraphEdge* link = (GraphEdge*)edge;
-                    edge = link->Next;
+                    edge = query == 3 ? link->NextInput : link->Next;
+                    GraphVertex* source = (GraphVertex*)link->Source;
                     GraphVertex* target = (GraphVertex*)link->Target;
-                    if (query == 3 && target->Id != key) continue;
                     if (!measure && total < count)
-                        WriteResult(result,other,annotations,(int)total,query == 4 ? target->Id : v->Id,target->Id);
+                        WriteResult(result,other,annotations,(int)total,query == 4 ? target->Id : source->Id,target->Id);
                     total++;
                 }
             }
@@ -388,8 +423,9 @@ internal static unsafe partial class GpuGraphs
 
     // Build an execution list in O(vertices + edges). Ready links are
     // private to this executable. A cycle leaves some vertices unvisited.
-    private static int Schedule(GpuGraphStorage* body)
+    private static int Schedule(GpuGraphStorage* body, out nint problem)
     {
+        problem = IntPtr.Zero;
         nint tail = IntPtr.Zero;
         nint cursor = body->Vertices;
         body->Order = IntPtr.Zero;
@@ -432,14 +468,37 @@ internal static unsafe partial class GpuGraphs
             }
             cursor = v->Ready;
         }
-        return visited == body->VertexCount ? Cuda.cudaSuccess : BadNode;
+        if (visited == body->VertexCount) return Cuda.cudaSuccess;
+        // Kahn also leaves nodes *after* a cycle unresolved. Follow live
+        // predecessors until we are guaranteed to be on a cycle.
+        GraphVertex* cycle = (GraphVertex*)IntPtr.Zero;
+        cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* blocked = (GraphVertex*)cursor;
+            cursor = blocked->Next;
+            if (blocked->Remaining == 0) continue;
+            GraphEdge* edge = (GraphEdge*)blocked->Incoming;
+            GraphVertex* previous = (GraphVertex*)edge->Source;
+            while (previous->Remaining == 0)
+            {
+                edge = (GraphEdge*)edge->NextInput;
+                previous = (GraphVertex*)edge->Source;
+            }
+            blocked->Ready = (nint)previous;
+            cycle = blocked;
+        }
+        for (int i = visited; i < body->VertexCount; i++) cycle = (GraphVertex*)cycle->Ready;
+        problem = cycle->Original;
+        return BadNode;
     }
 
     // Both cudaGraphClone and cudaGraphInstantiate take a deep snapshot.
     // Device pointers stay addresses. Kernel argument *values* are copied.
-    private static int Duplicate(GpuGraphStorage* body, bool executable, out nint storage)
+    private static int Duplicate(GpuGraphStorage* body, bool executable, out nint storage, out nint problem)
     {
         storage = IntPtr.Zero;
+        problem = IntPtr.Zero;
         GpuGraphStorage* copy = NewDag();
         bool success = false;
         try
@@ -456,20 +515,20 @@ internal static unsafe partial class GpuGraphs
             cursor = body->Vertices;
             while (cursor != IntPtr.Zero)
             {
-                GraphVertex* src = (GraphVertex*)cursor;
-                nint edge = src->Outgoing;
+                GraphVertex* target = (GraphVertex*)cursor;
+                nint edge = target->Incoming;
                 while (edge != IntPtr.Zero)
                 {
                     GraphEdge* link = (GraphEdge*)edge;
-                    GraphVertex* target = (GraphVertex*)link->Target;
+                    GraphVertex* src = (GraphVertex*)link->Source;
                     Connect((GraphVertex*)src->Mapped,(GraphVertex*)target->Mapped);
-                    edge = link->Next;
+                    edge = link->NextInput;
                 }
-                cursor = src->Next;
+                cursor = target->Next;
             }
             if (executable)
             {
-                int rc = Schedule(copy);
+                int rc = Schedule(copy,out problem);
                 if (rc != 0) return rc;
             }
             storage = (nint)copy;
@@ -502,7 +561,7 @@ internal static unsafe partial class GpuGraphs
         {
             int rc = Dag(original,false,out nint source);
             if (rc != 0) return rc;
-            rc = Duplicate((GpuGraphStorage*)source,false,out nint storage);
+            rc = Duplicate((GpuGraphStorage*)source,false,out nint storage,out nint problem);
             if (rc != 0) return rc;
             GpuGraphHandle* h = Make(storage,false);
             Link(h);

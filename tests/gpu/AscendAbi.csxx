@@ -274,7 +274,10 @@ try
     unsafe {
         Check(cudaGraphAddMemsetNode(out nint lastNode,explicitGraph,(nint)(&prefix),1UL,ref failNode));
     }
-    Check(cudaGraphInstantiate(out nint failing,explicitGraph));
+    var paramsGraph = new cudaGraphInstantiateParams { flags = cudaGraphInstantiateFlagUpload, uploadStream = ordered };
+    Check(cudaGraphInstantiateWithParams(out nint failing,explicitGraph,ref paramsGraph));
+    Check(cudaGraphExecUpdate(failing,explicitGraph,out var updateInfo));
+    if (paramsGraph.result_out != 0 || updateInfo.result != 0) throw new Exception("Explicit graph update");
     Check(cudaGraphDestroy(explicitGraph));
     if (cudaGraphLaunch(failing,ordered) != 775 || cudaGraphExecDestroy(failing) != 774)
         throw new Exception("Lost failed submission or fence");

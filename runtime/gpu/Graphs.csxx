@@ -258,8 +258,12 @@ internal static unsafe partial class GpuGraphs
     }
 
     internal static int Instantiate(out nint exec, nint graph, ulong flags)
+        => Instantiate(out exec,graph,flags,out nint problem);
+
+    private static int Instantiate(out nint exec, nint graph, ulong flags, out nint problem)
     {
         exec = IntPtr.Zero;
+        problem = IntPtr.Zero;
         if ((flags & ~15UL) != 0UL || (flags & Cuda.cudaGraphInstantiateFlagUpload) != 0UL)
             return Cuda.cudaErrorInvalidValue;
         if (flags != 0UL) return Cuda.cudaErrorNotSupported;
@@ -277,7 +281,7 @@ internal static unsafe partial class GpuGraphs
                 {
                     if (body->Explicit)
                     {
-                        rc = Duplicate(body, true, out nint snapshot);
+                        rc = Duplicate(body, true, out nint snapshot, out problem);
                         item->Storage = snapshot;
                     }
                     else

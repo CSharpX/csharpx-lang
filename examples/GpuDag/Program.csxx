@@ -45,7 +45,8 @@ try
         Check(cudaGraphClone(out clone,graph));
         Check(cudaGraphNodeFindInClone(out nint other,ramp,clone));
         Check(cudaGraphKernelNodeSetParams(other,ref launch));
-        Check(cudaGraphInstantiate(out original,graph));
+        var configuration = new cudaGraphInstantiateParams { flags = cudaGraphInstantiateFlagUpload, uploadStream = stream };
+        Check(cudaGraphInstantiateWithParams(out original,graph,ref configuration));
         Check(cudaGraphInstantiate(out updated,clone));
         // Neither editing the source nor modifying caller storage changes
         // the first executable. The second can be updated independently.
@@ -59,6 +60,13 @@ try
         offset = 4;
         Check(cudaGraphExecKernelNodeSetParams(updated,other,ref launch));
         offset = 100;
+        Run(original,stream,host,2,20);
+        Check(cudaGraphExecUpdate(original,clone,out var info));
+        if (info.result != cudaGraphExecUpdateSuccess) throw new Exception("Graph update failed");
+        Run(original,stream,host,5,-5);
+        init.value = 3U;
+        Check(cudaGraphMemsetNodeSetParams(fill,ref init));
+        Check(cudaGraphExecUpdate(original,graph,out info));
     }
     Check(cudaGraphDestroy(graph));
     graph = IntPtr.Zero;
@@ -67,7 +75,7 @@ try
     Run(original,stream,host,2,20);
     Run(updated,stream,host,-2,7);
     Run(original,stream,host,2,20);
-    Console.WriteLine("Explicit graph, clone and five replays passed");
+    Console.WriteLine("Explicit graph, clone, updates and seven replays passed");
 }
 finally
 {

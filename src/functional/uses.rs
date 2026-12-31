@@ -334,7 +334,7 @@ impl Uses {
                     self.expr(e);
                 }
             }
-            E::NameOf(..) | E::SizeOf(..) => {}
+            E::NameOf(..) | E::TypeEqual(..) | E::SizeOf(..) => {}
             E::Call(n, args)
                 if matches!(
                     n.as_str(),

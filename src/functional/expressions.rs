@@ -123,6 +123,7 @@ impl Context<'_> {
             E::Default(t) => t.clone().or_else(|| expected.cloned()),
             E::TypeName(t) | E::ScalarConstant(t, _) => Some(t.clone()),
             E::NameOf(..) => Some(Type::String),
+            E::TypeEqual(..) => Some(Bool),
             E::SizeOf(_) => Some(Int),
             E::Sequence(items) => {
                 for item in items {

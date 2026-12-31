@@ -181,6 +181,7 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
         | E::Base
         | E::OutVar(_, _)
         | E::TypeName(_)
+        | E::TypeEqual(..)
         | E::SizeOf(_) => {}
     }
 }

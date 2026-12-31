@@ -1270,6 +1270,19 @@ impl<'a> Reader<'a> {
         Ok(Box::new(self.expr(node)?))
     }
 
+    fn compared_type(&self, mut node: Node) -> Result<Option<Type>> {
+        while node.kind() == "parenthesized_expression" {
+            let [_, inner, _] = parts(node)[..] else {
+                return Err(self.unsupported(node));
+            };
+            node = inner;
+        }
+        if node.kind() != "typeof_expression" {
+            return Ok(None);
+        }
+        Ok(Some(self.ty_or_ptr(self.field(node, "type")?, true)?))
+    }
+
     fn expr(&self, node: Node) -> Result<Expr> {
         use ExprKind as E;
         let loc = self.loc(node);
@@ -1302,6 +1315,9 @@ impl<'a> Reader<'a> {
                     .transpose()?,
             ),
             "sizeof_expression" => E::SizeOf(self.ty_or_ptr(self.field(node, "type")?, false)?),
+            "typeof_expression" => bail!(
+                "{loc}: error CSXX1002: typeof is supported only in typeof(A) == typeof(B) or != comparisons"
+            ),
             "checked_expression" => match parts(node).as_slice() {
                 [mode, _, inner, _] => {
                     E::Unary(mode.kind().to_owned(), Box::new(self.expr(*inner)?))
@@ -1547,6 +1563,11 @@ impl<'a> Reader<'a> {
                         self.target(left)?
                     };
                     E::Assign(target, op, Box::new(self.expr(right)?))
+                } else if matches!(op.as_str(), "==" | "!=")
+                    && let Some(a) = self.compared_type(left)?
+                    && let Some(b) = self.compared_type(right)?
+                {
+                    E::TypeEqual(a, b, op == "==")
                 } else {
                     choices::binary(op, self.operand(left)?, self.operand(right)?)
                 }

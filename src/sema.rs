@@ -1963,6 +1963,14 @@ impl<'a> Checker<'a> {
             }
             A::NameOf(target, simple) => self.check_nameof(loc, target, simple),
             A::SizeOf(ty) => self.check_sizeof(loc, ty),
+            A::TypeEqual(a, b, equal) => {
+                for ty in [a, b] {
+                    if *ty != Void {
+                        self.validate_type(loc, ty)?;
+                    }
+                }
+                Ok(constant(Bool, i64::from((a == b) == *equal)))
+            }
             A::Invoke(base, name, args) | A::GenericInvoke(base, name, _, args) => {
                 let explicit = if let A::GenericInvoke(_, _, types, _) = &node.kind {
                     Some(types.as_slice())

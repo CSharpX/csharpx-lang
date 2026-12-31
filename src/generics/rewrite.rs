@@ -345,6 +345,10 @@ impl<'a> Rewrite<'a> {
                 self.expr(a)?;
                 self.expr(b)?;
             }
+            E::TypeEqual(a, b, _) => {
+                self.ty(loc, a)?;
+                self.ty(loc, b)?;
+            }
             E::StackAlloc(element, count) => {
                 self.ty(loc, element)?;
                 self.expr(count)?;

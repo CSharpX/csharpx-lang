@@ -767,6 +767,8 @@ pub enum ExprKind {
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified
     GenericCall(String, Vec<Type>, Vec<Expr>),
+    // Identity after name resolution and specialization. The flag selects == vs !=.
+    TypeEqual(Type, Type, bool),
 }
 
 // A source identifier cannot collide with this per-match readiness flag.

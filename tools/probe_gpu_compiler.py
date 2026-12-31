@@ -11,7 +11,10 @@ import tempfile
 
 
 CASES = {
-    "type_equality": "static class X { public static bool IsFloat<T>() => typeof(T) == typeof(float); }",
+    "type_equality": (
+        "System.Console.WriteLine(X.IsFloat<float>() && !X.IsFloat<int>()); "
+        "static class X { public static bool IsFloat<T>() => typeof(T) == typeof(float); }"
+    ),
     "value_pattern": (
         "static class X { public static T Read<T>(float x) where T : struct { "
         'if (x is T value) return value; throw new System.Exception("wrong type"); } }'

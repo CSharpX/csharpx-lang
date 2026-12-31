@@ -22,7 +22,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `value_pattern`，CSXX2007 | `Tensor.item<float>()` | 实验分支已补标量到 `T : struct` 的精确匹配 |
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
-| P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 编译器增加类型恒等比较 |
+| P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
@@ -76,18 +76,19 @@ static class Kind {
 }
 ```
 
-建议第一步只接受 `typeof(A) == typeof(B)` 和 `!=`。这样不用先实现反射、装箱和类型句柄。
+实验分支只接受 `typeof(A) == typeof(B)` 和 `!=`。这样不用先实现反射、装箱和类型句柄。
 
 - `src/parser.rs::Reader::expr` 在 `binary_expression` 识别左右的 `typeof_expression`，
-  使用 `ty_or_ptr` 读取类型。新增 AST `TypeEqual(Type, Type)`，不把类型名拼成字符串。
+  使用 `ty_or_ptr` 读取类型。新增 AST `TypeEqual(Type, Type, bool)`，最后一位区分相等和不等，不把类型名拼成字符串。
   单独返回 `typeof(T)`、作为普通实参传入等用例继续给出针对性诊断。
 - `src/namespaces.rs` 的 `Resolver::expr` 对两边都调用 `ty`。在
-  `src/generics/rewrite.rs` 中按现有 `SizeOf` 的处理方式替换两边。需兼顾数组、别名、
+  `src/generics/rewrite.rs` 中按现有 `SizeOf` 的处理方式替换两边。支持数组、内置别名、
   闭合泛型和同名跨命名空间类型。`functional`、`sema/incremental.rs` 的依赖遍历也需覆盖。
 - `src/sema.rs` 验证类型后折叠为 `constant(Bool, ...)`。不能用 `sizeof` 或 LLVM 位宽替代
   类型恒等。开放 witness 只供类型检查，不能将该轮布尔值缓存给真实实例。
-- 正例检查 `float` 和 `System.Single` 的别名，负例比较 `int` 与 `float`、
+- `tests/type_identity.rs` 正例检查 `float` 和 `System.Single` 的别名，负例比较 `int` 与 `float`、
   `List<int>` 与 `List<uint>`。编译同一方法的两个不同实例并检查 LLVM 中没有运行时查询。
+  不支持用户定义的 using 类型别名、开放泛型定义和单独的 Type 值。
   `(T)x` 的通用数字转换需要独立的泛型数学设计。类型比较的成功不赋予这种强转合法性。
 
 ## P0.3 嵌套类型决定源码能否照搬

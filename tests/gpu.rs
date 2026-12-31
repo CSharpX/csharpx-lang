@@ -593,6 +593,19 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         assert_eq!(mla["operation"], "mla_prepare");
         assert_eq!(mla["layout"], "content_then_split_half");
         assert_eq!(mla["scratch_bytes"], rotary["scratch_bytes"]);
+        for (name, layout) in [
+            ("RotaryInterleaved", "interleaved"),
+            ("MlaPrepareInterleaved", "content_then_interleaved"),
+        ] {
+            let tile = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(tile["layout"], layout);
+            assert_eq!(tile["scratch_bytes"], 45056);
+            assert_eq!(tile["pairs_per_tile"], 1024);
+            let effects = &plan["launch_abi"][name]["effects"];
+            assert_eq!(effects["reads"], serde_json::json!([0, 1, 2]));
+            assert_eq!(effects["writes"], serde_json::json!([3]));
+        }
+        assert!(ir.contains("%interleaved = arith.constant true"));
         assert!(ir.contains("MLA content must be in 1..256"));
         assert!(ir.contains("rotary dimensions overflow") && ir.contains("partial sequence"));
         assert_eq!(arg["index_dtype"], "i64");

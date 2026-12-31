@@ -41,7 +41,7 @@ template<TPosition> struct TBuf {
             assert(values.size() == 8);
             return {indices, 4};
         } else if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> ||
-                             std::is_same_v<T, half>) {
+                             std::is_same_v<T, half> || std::is_same_v<T, uint32_t>) {
             return {reinterpret_cast<T*>(values.data()), int(values.size()*4/sizeof(T))};
         } else {
             static_assert(std::is_same_v<T, float>);
@@ -57,6 +57,14 @@ struct TPipe {
 };
 struct DataCopyExtParams { uint32_t count, bytes, src, dst, reserved; };
 template<class T> struct DataCopyPadExtParams { bool pad; int left, right; T value; };
+
+inline void Gather(View<float> dst, View<float> src, View<uint32_t> offset, uint32_t base, uint32_t n) {
+    for (uint32_t j = 0; j < n; ++j) {
+        uint64_t address = uint64_t(offset.GetValue(j)) + base;
+        assert(address % 4 == 0 && address / 4 < uint32_t(src.count));
+        dst.SetValue(j, src.GetValue(int(address / 4)));
+    }
+}
 
 enum class RoundMode { CAST_NONE };
 template<class D, class S> void Cast(View<D> dst, View<S> src, RoundMode mode, int n) {

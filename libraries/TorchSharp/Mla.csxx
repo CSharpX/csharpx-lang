@@ -23,22 +23,23 @@ public static partial class torch
                 => MlaProject(input, w_dq);
 
             public static Tensor mla_decompress_q(Tensor compressed, Tensor w_uq, Tensor cos, Tensor sin,
-                                                  long offset = 0, double eps = 1e-6, Tensor weight = null)
+                                                  long offset = 0, double eps = 1e-6, Tensor weight = null,
+                                                  bool interleaved = false)
             {
                 if (compressed.dim() < 2 || compressed.size(-1) <= 0 || !double.IsFinite(eps) || eps < 0)
                     throw new ArgumentException("Invalid compressed query or RMS epsilon.");
                 var normalized = rms_norm(compressed, new long[] {compressed.size(-1)}, weight, eps);
-                return mla_prepare(MlaProject(normalized, w_uq), cos, sin, false, offset, eps);
+                return mla_prepare(MlaProject(normalized, w_uq), cos, sin, false, offset, eps, interleaved);
             }
 
             public static Tensor mla_compress_kv(Tensor input, Tensor w_dkv, Tensor cos, Tensor sin,
-                                                 long offset = 0, double eps = 1e-6)
-                => mla_prepare(MlaProject(input, w_dkv), cos, sin, true, offset, eps);
+                                                 long offset = 0, double eps = 1e-6, bool interleaved = false)
+                => mla_prepare(MlaProject(input, w_dkv), cos, sin, true, offset, eps, interleaved);
 
             // Query content passes through. Key content is normalized on its
             // own. The final 2*cos.size(1) channels are always rotated as pairs.
             public static Tensor mla_prepare(Tensor projection, Tensor cos, Tensor sin, bool normalize,
-                                             long offset = 0, double eps = 1e-6)
+                                             long offset = 0, double eps = 1e-6, bool interleaved = false)
             {
                 if (projection.dim() < 2 || cos.dim() != 2 || !Tensor.SameShape(cos.shape, sin.shape) ||
                     cos.size(1) < 1 || cos.size(1) > (projection.size(-1) - 1) / 2 ||
@@ -60,13 +61,13 @@ public static partial class torch
                 if (placement >= 0 && projection.numel() > 0 && depth <= 256 && projection.dtype != float64 &&
                     eps <= float.MaxValue && (!GradMode.Enabled ||
                     (!projection.requires_grad && !cos.requires_grad && !sin.requires_grad)))
-                    return Tensor.PrepareMla(projection, cosine, sine, placement, (int)depth, normalize, (float)eps);
+                    return Tensor.PrepareMla(projection, cosine, sine, placement, (int)depth, normalize, (float)eps, interleaved);
 #endif
                 // Compose ordinary graph operations for trainable projections
                 // and tables. In particular, the suffix bypasses RMSNorm.
                 Tensor content = projection.narrow(-1, 0, depth);
                 if (normalize) content = rms_norm(content, new long[] {depth}, eps:eps);
-                var rotated = Tensor.Rotate(projection.narrow(-1, depth, width), cosine, sine);
+                var rotated = Tensor.Rotate(projection.narrow(-1, depth, width), cosine, sine, interleaved);
                 return cat(new Tensor[] {content,rotated}, -1);
             }
 
@@ -103,7 +104,7 @@ public static partial class torch
     public partial class Tensor
     {
         internal static Tensor PrepareMla(Tensor input, Tensor cos, Tensor sin, int placement,
-                                          int content, bool normalize, float eps)
+                                          int content, bool normalize, float eps, bool interleaved)
         {
             bool own = !DisposeScope.Active;
             DisposeScope scope = own ? NewDisposeScope() : null;
@@ -116,8 +117,13 @@ public static partial class torch
                 nint c = DisposeScope.Input(cos.CastData(float32), 1);
                 nint s = DisposeScope.Input(sin.CastData(float32), 2);
                 nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
-                Cuda.Check(Kernels.MlaPrepare(x,c,s,y,input.count / pitch,(int)input.size(-2),
-                                               pitch-content,content,normalize ? 1 : 0,eps,DisposeScope.BeginDispatch()));
+                nint stream = DisposeScope.BeginDispatch();
+                int rows = input.count / pitch;
+                int length = (int)input.size(-2);
+                int mode = normalize ? 1 : 0;
+                Cuda.Check(interleaved
+                    ? Kernels.MlaPrepareInterleaved(x,c,s,y,rows,length,pitch-content,content,mode,eps,stream)
+                    : Kernels.MlaPrepare(x,c,s,y,rows,length,pitch-content,content,mode,eps,stream));
                 output.AttachDevice(y, owner);
                 Tensor result = output.CastData(input.dtype);
                 return own ? result.DetachFromDisposeScope() : result;

@@ -632,9 +632,16 @@ static unsafe class Kernels
     public static void Rotary(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width)
         => TileRotary(x, cos, sin, y, rows, sequence, width);
 
+    public static void RotaryInterleaved(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width)
+        => TileRotaryInterleaved(x, cos, sin, y, rows, sequence, width);
+
     public static void MlaPrepare(float* x, float* cos, float* sin, float* y,
                                   int rows, int sequence, int rotaryWidth, int content, int normalize, float eps)
         => TileMlaPrepare(x, cos, sin, y, rows, sequence, rotaryWidth, content, normalize, eps);
+
+    public static void MlaPrepareInterleaved(float* x, float* cos, float* sin, float* y,
+                                            int rows, int sequence, int rotaryWidth, int content, int normalize, float eps)
+        => TileMlaPrepareInterleaved(x, cos, sin, y, rows, sequence, rotaryWidth, content, normalize, eps);
 
     public static void RowArgMax(float* x, long* y, int rows, int columns)
         => TileRowArgMax(x, y, rows, columns);

@@ -173,9 +173,9 @@ def projection_model(text, vector):
     return body + "\n" + wrapper
 
 
-def rotary_model(text, vector):
+def rotary_model(text, vector, name):
     prefix = "__global__ __vector__" if vector else "__global__"
-    start = text.index(f"{prefix} void gpu_Rotary(")
+    start = text.index(f"{prefix} void gpu_{name}(")
     end = text.index("\n}\n", start) + 3
     body = text[start:end]
     wrapper = 'extern "C" void Rotary(float* x, float* cs, float* sn, float* y, int rows, int seq, int width) {'
@@ -199,7 +199,7 @@ def rotary_model(text, vector):
     });
     assert(status == 0 && loads.load() == int64_t(rows) * width * 2);
 }"""
-    return body + "\n" + wrapper
+    return body + "\n" + wrapper.replace("Rotary", name)
 
 
 def activation_model(text, vector, name):
@@ -298,9 +298,9 @@ def distance_model(text, vector, name):
     return body + "\n" + wrapper
 
 
-def mla_model(text, vector):
+def mla_model(text, vector, name):
     prefix = "__global__ __vector__" if vector else "__global__"
-    start = text.index(f"{prefix} void gpu_MlaPrepare(")
+    start = text.index(f"{prefix} void gpu_{name}(")
     end = text.index("\n}\n", start) + 3
     body = text[start:end]
     wrapper = """
@@ -328,7 +328,7 @@ extern "C" void MlaPrepare(float* x, float* cs, float* sn, float* y, int rows,
     });
     assert(status == 0 && loads.load() == reads);
 }"""
-    return body + "\n" + wrapper
+    return body + "\n" + wrapper.replace("MlaPrepare", name)
 
 
 def model(compiler, clang, temp, backend):
@@ -336,7 +336,10 @@ def model(compiler, clang, temp, backend):
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
-    parts = [VECTOR if vector else SIMT, rotary_model(text, vector), mla_model(text, vector), projection_model(text, vector)]
+    parts = [VECTOR if vector else SIMT, projection_model(text, vector)]
+    for suffix in ("", "Interleaved"):
+        parts.append(rotary_model(text, vector, "Rotary"+suffix))
+        parts.append(mla_model(text, vector, "MlaPrepare"+suffix))
     parts.extend(quantized_model(text, vector, pack) for pack in (True,False))
     parts.extend(distance_model(text, vector, name) for name in ("L2Distance","L2Finish"))
     parts.extend(activation_model(text, vector, name) for name in ACTIVATIONS)
@@ -448,6 +451,7 @@ def main():
                 verify_activations(library, mlir=False)
                 continue
             if args.mla_only:
+                verify_rotary(library, mlir=False)
                 verify_mla(library, mlir=False)
                 continue
             if args.moments_only:

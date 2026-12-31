@@ -727,6 +727,16 @@ of a pair. Exact in-place use is allowed, partial overlap is rejected.
 The library uses a separate output, converts FP16 and BF16 for computation,
 and switches to a differentiable graph when any operand requires gradients.
 
+For adjacent channels, pass `interleaved:true` to `rotary_embedding`,
+`mla_prepare`, `mla_decompress_q` or `mla_compress_kv`. This matches
+example 10 of [tile-rs](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+`TileRotaryInterleaved` and `TileMlaPrepareInterleaved` use the same
+arguments as their split-half variants. On A2/A3 each core reuses
+byte offsets across rows and performs the permutation locally with
+[Ascend C Gather](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0092.html).
+The interleaved tile uses 45,056 bytes of scratch for up to 1,024 pairs.
+Use one layout consistently when constructing a cache and its queries.
+
 `KVCache` allocates on the first append. It preserves all leading axes and
 allows a separate value width. Each append issues two pitched D2D copies if
 the cache is resident. The storage belongs to the first append's scope.

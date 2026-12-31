@@ -24,6 +24,8 @@
       %whole = arith.cmpi eq, %tail, %lo : index
       cf.assert %whole, "partial sequence"
       %span = arith.divui %width, %two : index
+      %pair_stride = arith.select %interleaved, %two, %step : index
+      %partner = arith.select %interleaved, %step, %span : index
       %pitch = arith.addi %content, %width : index
       %n = arith.muli %rows, %pitch : index
       %fits = arith.cmpi ule, %n, %limit : index
@@ -71,8 +73,9 @@
         %pos = arith.remui %r, %seq : index
         %table = arith.muli %pos, %span : index
         scf.for %j = %lo to %span step %step {
-          %left = arith.addi %base, %j : index
-          %right = arith.addi %left, %span : index
+          %pair_index = arith.muli %j, %pair_stride : index
+          %left = arith.addi %base, %pair_index : index
+          %right = arith.addi %left, %partner : index
           %at = arith.addi %table, %j : index
           %a = memref.load %arg0[%left] : memref<?xf32>
           %b = memref.load %arg0[%right] : memref<?xf32>

@@ -995,3 +995,33 @@ unsafe {
   不能用一次小范围写清空整块缓冲区的读者。
 - 同流通过入队顺序满足依赖。跨流添加事件或 DAG 边。执行失败后已提交的前缀必须保留
   完成标记，释放沿用 P0.11。没有物理地址、代际或流信息时，这份摘要只能用于诊断。
+
+## P0.16 从 tile-rs 第 10 项区分两种 RoPE 的地址公式
+
+[公开样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)是相邻通道，已有的模型用前后半区。
+在 `src/gpu/check.rs` 注册 `TileRotaryInterleaved` 和 `TileMlaPrepareInterleaved`，
+`src/gpu/effects.rs` 保持前三个指针只读，第四个指针只写。与默认布局的参数顺序、类型、
+启动检查完全相同。在 `RotaryPlan::recognize` 的 `(packed, interleaved)` 匹配里
+对四个入口分别固定布局，避免每个线程判断运行时标志。`gpu plan` 可核对 `layout`。
+
+**已实现的地址与校验**
+
+1. `span = R/2`，`base = row*(C+R)+C`，普通旋转 C 为 0。相邻布局读写
+   `base+2*j` 和 `base+2*j+1`，原布局读写 `base+j` 和 `base+j+span`。
+   两种布局都读 `(row%seq)*span+j` 的 cos 和 sin。即使 C 是奇数，配对也从后缀起点算。
+   同一线程要先读两端，再写两端。`src/gpu/tile/rotary.mlir` 用常量条件选择步幅及间隔，
+   经过 canonicalize 后循环中不需要分支。
+2. A2/A3 的 `src/gpu/tile/rotary.rs::vector` 固定 W=1024，每段 W 个四字节数。
+   第 0 到 3 段为 a、b、cos、sin。第 4、5 段先连续读入 2v 个元素，再用作乘积，
+   最后装交错输出。第 6、7 段分别存实部和虚部。第 8 段为 even，第 9、10 段为 zip。
+   一共 `11*1024*4 = 45056` 字节。按核初始化 `min(span,W)` 对偏移，跨行复用。
+   单个尾块 v 对只搬运 8v 字节，表各 4v 字节。
+3. [Gather](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0092.html)
+   的表和基址都用字节。`even[j] = 8*j`，用 base=0、4 各取 v 个 FP32。
+   `zip[2*j]=4*j`，`zip[2*j+1]=4*(W+j)`。尾块第二个式子仍用 W，误用 v
+   会读未写位置。重用乘积缓冲前要完成对它的所有读取。只在输出重排后写回 GM。
+4. 验收用 `python3 tools/verify_gpu_rows.py target/debug/csxx --mla-only` 和
+   `python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin <LLVM目录>`。
+   覆盖 R=2、14、128、2048、2050、4110，C=1、7、19、32、65、256，检查尾部哨兵、
+   原地别名、非整块、多头以及读字节数。`paired_rotary` 对照 PyTorch 验证前向和三路梯度。
+   在真机测量时单独记录初始化偏移表、每块三次 Gather 及屏障开销。不要用主机模型的时间代替。

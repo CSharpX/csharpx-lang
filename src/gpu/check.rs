@@ -70,8 +70,12 @@ static unsafe class Kernels {
     static extern void TileRowArgMin(float* input, long* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_rotary")]
     static extern void TileRotary(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_rotary_interleaved")]
+    static extern void TileRotaryInterleaved(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width);
     [DllImport("__Internal", EntryPoint = "gpu_tile_mla_prepare")]
     static extern void TileMlaPrepare(float* x, float* cos, float* sin, float* y, int rows, int sequence, int rotaryWidth, int content, int normalize, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_mla_prepare_interleaved")]
+    static extern void TileMlaPrepareInterleaved(float* x, float* cos, float* sin, float* y, int rows, int sequence, int rotaryWidth, int content, int normalize, float eps);
     [DllImport("__Internal", EntryPoint = "gpu_tile_silu_projection")]
     static extern void TileSiluProjection(float* input, float* gate, float* up, float* output, int rows, int inner, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_softmax")]

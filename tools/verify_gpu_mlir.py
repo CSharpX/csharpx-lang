@@ -233,10 +233,16 @@ def verify_projection(library, mlir=True):
 
 
 def verify_mla(library, mlir=True):
+    for interleaved in (False, True):
+        verify_mla_layout(library, mlir, interleaved)
+
+
+def verify_mla_layout(library, mlir, interleaved):
     f32 = ctypes.c_float
     fp = ctypes.POINTER(f32)
     i64 = ctypes.c_int64
-    kernel = library.MlaPrepare
+    name = "MlaPrepareInterleaved" if interleaved else "MlaPrepare"
+    kernel = getattr(library,name)
     kernel.argtypes = ([fp, fp, i64, i64, i64]*4 if mlir else [fp]*4) + [ctypes.c_int32]*5 + [f32]
     kernel.restype = None
     cases = ((1,1,1,2), (2,3,19,14), (1,32,32,8), (3,1,65,32), (2,5,256,128), (1,2,7,2050))
@@ -254,9 +260,12 @@ def verify_mla(library, mlir=True):
                 scale = 1 / math.sqrt(sum(x*x for x in prefix) / content + 1e-6) if normalize else 1
                 expected.extend(x * scale for x in prefix)
                 for j in range(rotary):
-                    at = row % seq * span + j % span
+                    at = row % seq * span + (j//2 if interleaved else j%span)
                     pos = base + content + j
-                    other = -values[pos+span] if j < span else values[pos-span]
+                    if interleaved:
+                        other = values[pos-1] if j%2 else -values[pos+1]
+                    else:
+                        other = -values[pos+span] if j < span else values[pos-span]
                     expected.append(values[pos]*cs[at] + other*sn[at])
             for inplace in (False, True):
                 x = (f32*(n+2))(*values, -707, -707)
@@ -267,16 +276,22 @@ def verify_mla(library, mlir=True):
                 kernel(*args, rows, seq, rotary, content, normalize, 1e-6)
                 for i, want in enumerate(expected):
                     if not math.isclose(output[i], want, rel_tol=1.5e-6, abs_tol=7e-7):
-                        raise SystemExit(f"MLA {(rows,seq,content,rotary)} index {i}: got {output[i]}, expected {want}")
+                        raise SystemExit(f"{name} {(rows,seq,content,rotary)} index {i}: got {output[i]}, expected {want}")
                 assert output[n] == output[n+1] == -707
-    print(f"MlaPrepare passed {len(cases)} shapes, query/key, in-place and guards.", flush=True)
+    print(f"{name} passed {len(cases)} shapes, query/key, in-place and guards.", flush=True)
 
 
 def verify_rotary(library, mlir=True):
+    for interleaved in (False, True):
+        verify_rotary_layout(library, mlir, interleaved)
+
+
+def verify_rotary_layout(library, mlir, interleaved):
     f32 = ctypes.c_float
     fp = ctypes.POINTER(f32)
     i64 = ctypes.c_int64
-    kernel = library.Rotary
+    name = "RotaryInterleaved" if interleaved else "Rotary"
+    kernel = getattr(library,name)
     kernel.argtypes = ([fp, fp, i64, i64, i64]*4 if mlir else [fp]*4) + [ctypes.c_int32]*3
     kernel.restype = None
     cases = ((1,1,2), (2,3,14), (12,1,128), (12,5,128), (2,1,2048), (3,7,2050), (1,2,4110))
@@ -296,13 +311,16 @@ def verify_rotary(library, mlir=True):
             kernel(*args, rows, seq, width)
             for i in range(n):
                 row, j = divmod(i, width)
-                at = (row%seq)*span + j%span
-                partner = values[i+span if j < span else i-span]
-                expected = values[i]*cs[at] + (-partner if j < span else partner)*sn[at]
+                at = (row%seq)*span + (j//2 if interleaved else j%span)
+                if interleaved:
+                    partner = values[i-1] if j%2 else -values[i+1]
+                else:
+                    partner = -values[i+span] if j < span else values[i-span]
+                expected = values[i]*cs[at] + partner*sn[at]
                 if not math.isclose(output[i], expected, rel_tol=1e-6, abs_tol=5e-7):
-                    raise SystemExit(f"Rotary {(rows,seq,width)} index {i}: got {output[i]}, expected {expected}")
+                    raise SystemExit(f"{name} {(rows,seq,width)} index {i}: got {output[i]}, expected {expected}")
             assert output[n] == output[n+1] == -707
-    print(f"Rotary passed {len(cases)} shapes, shared tables, in-place and guards.", flush=True)
+    print(f"{name} passed {len(cases)} shapes, shared tables, in-place and guards.", flush=True)
 
 
 def verify_indices(library, mlir=True):

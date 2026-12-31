@@ -8,16 +8,24 @@ pub(super) const CHECK: &str = r#"    if (content < 1 || content > 256 || width 
         (normalize != 0 && normalize != 1) || !(eps >= 0.0f && eps <= 0x1.fffffep127f)) return 1;
 "#;
 
-const ROTATE: &str = r#"            const int left = base + content + j;
-            const float a = x[left], b = x[left + span];
+fn rotate(out: &mut String, interleaved: bool) {
+    out.push_str(if interleaved {
+        "            const int left = base + content + 2*j, right = left + 1;\n"
+    } else {
+        "            const int left = base + content + j, right = left + span;\n"
+    });
+    out.push_str(
+        r#"            const float a = x[left], b = x[right];
             const float c = cs[table + j], s = sn[table + j];
             y[left] = a*c - b*s;
-            y[left + span] = a*s + b*c;
+            y[right] = a*s + b*c;
         }
     }
-"#;
+"#,
+    );
+}
 
-pub(super) fn cpu(out: &mut String) {
+pub(super) fn cpu(out: &mut String, interleaved: bool) {
     out.push_str(
         r#"    const int span = width / 2;
     for (int row = 0; row < rows; ++row) {
@@ -32,10 +40,10 @@ pub(super) fn cpu(out: &mut String) {
         for (int j = 0; j < span; ++j) {
 "#,
     );
-    out.push_str(ROTATE);
+    rotate(out, interleaved);
 }
 
-pub(super) fn simt(out: &mut String, backend: Backend) -> std::fmt::Result {
+pub(super) fn simt(out: &mut String, backend: Backend, interleaved: bool) -> std::fmt::Result {
     let exchange = if backend == Backend::Nvidia {
         "__shfl_xor_sync(0xffffffffu, squares, step)"
     } else {
@@ -69,7 +77,7 @@ pub(super) fn simt(out: &mut String, backend: Backend) -> std::fmt::Result {
         }}
         for (int j = lane; j < span; j += 32) {{"#
     )?;
-    out.push_str(ROTATE);
+    rotate(out, interleaved);
     Ok(())
 }
 

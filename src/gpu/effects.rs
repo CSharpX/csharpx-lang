@@ -54,6 +54,8 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
         | "gpu_tile_layer_norm_w" => 2,
         name if name.starts_with("gpu_tile_matmul") => 2,
         "gpu_tile_rotary"
+        | "gpu_tile_rotary_interleaved"
+        | "gpu_tile_mla_prepare_interleaved"
         | "gpu_tile_mla_prepare"
         | "gpu_tile_silu_projection"
         | "gpu_tile_dequant_linear"

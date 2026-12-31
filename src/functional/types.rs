@@ -579,10 +579,14 @@ impl Catalog {
             return false;
         }
         if let Some((stdlib::NULLABLE, [inner])) = parts(to) {
-            if let Some((stdlib::NULLABLE, [from_inner])) = parts(from) {
-                return from_inner == inner || crate::sema::widens(from_inner, inner);
-            }
-            return from == inner || crate::sema::widens(from, inner);
+            let src = match parts(from) {
+                Some((stdlib::NULLABLE, [from_inner])) => from_inner,
+                _ => from,
+            };
+            return src == inner
+                || crate::sema::widens(src, inner)
+                || matches!(parts(inner), Some((name,_)) if crate::tuples::is_tuple(name))
+                    && self.implicit(src, inner, depth + 1);
         }
         if let Some((stdlib::SEQUENCE, [item])) = parts(to)
             && let Some(source) = arguments::adapted_item(from)
@@ -598,6 +602,13 @@ impl Catalog {
         let Some((target, args)) = parts(to) else {
             return false;
         };
+        if crate::tuples::is_tuple(source) && crate::tuples::is_tuple(target) {
+            return original.len() == args.len()
+                && original
+                    .iter()
+                    .zip(args)
+                    .all(|(a, b)| self.implicit(a, b, depth + 1));
+        }
         if source != target {
             return self
                 .projection(from, target)

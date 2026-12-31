@@ -11,6 +11,12 @@ import tempfile
 
 
 CASES = {
+    "nullable_tuple": (
+        "(int,int)? p = (1,2); (long H,long W)? q = p; "
+        "System.Console.WriteLine(Conv.Area((3,4), stride: (1,2)) + (q ?? (0,0)).Item1); "
+        "static class Conv { public static long Area((long H,long W) k, (long,long)? stride = null) "
+        "=> stride == (1,2) ? k.W * k.H : -1L; }"
+    ),
     "named_tuple": (
         "var pair = Top.Select(42); var (x, i) = pair; System.Console.WriteLine(pair.values + i); "
         "static class Top { public static (int values, long indexes) Select(int x) => (x, 0L); }"

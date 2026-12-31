@@ -1402,7 +1402,7 @@ impl Resolver<'_> {
                     || matches!(item.as_ref(), Type::Bool | Type::Char | Type::Enum(_))
                     || matches!(
                         item.as_ref(),
-                        Type::Struct(n) | Type::Generic(n, _) if self.value_types.contains(n)
+                        Type::Struct(n) | Type::Generic(n, _) if self.value_types.contains(n) || crate::tuples::is_tuple(n)
                     );
                 if is_value {
                     self.required.insert(stdlib::NULLABLE.into());

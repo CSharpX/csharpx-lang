@@ -1118,6 +1118,8 @@ impl<'a> Checker<'a> {
                     Some(ty)
                         if matches!(value.kind, A::Default(None) | A::TargetNew(..))
                             || matches!(value.qualifier, Some(ast::Qualifier::Collection))
+                            || (matches!(value.kind, A::Choice(..) | A::Group(_))
+                                && self.tuple_operand(ty))
                             || matches!(&value.kind, A::Choice(_, y, n) if matches!(y.kind, A::Throw(_)) && matches!(n.kind, A::Throw(_)))
                             || matches!(&value.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))
                             || matches!(&value.kind, A::Bind(_, _, b, _) if matches!(&b.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))) =>
@@ -2311,8 +2313,8 @@ impl<'a> Checker<'a> {
                     self.expr(rhs)?
                 };
                 if matches!(op.as_str(), "==" | "!=")
-                    && crate::tuples::value(&lhs.ty)
-                    && crate::tuples::value(&rhs.ty)
+                    && self.tuple_operand(&lhs.ty)
+                    && self.tuple_operand(&rhs.ty)
                 {
                     return self.compare_tuples(loc, op, lhs, rhs);
                 }

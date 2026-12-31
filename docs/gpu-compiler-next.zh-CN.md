@@ -65,6 +65,41 @@ System.Console.WriteLine(r.values + r.Item1 + v + i); // 126
    `(Tensor, Tensor)` 解构和嵌套泛型。反例包括仅名称不同的重复签名、重复字段名和不存在的别名。
    对照 Roslyn 的 stdout 和拒绝情况，在优化与非优化模式都启用 GC 压力测试。
 
+### 可空形状参数和卷积重载
+
+新增 `nullable_tuple` 探针。最小复现要**删掉其他 `?.` 表达式**，否则它们会
+预先加载 `System.Nullable`，掩盖命名空间扫描阶段的缺陷。
+
+```csharp
+static long D((long H,long W)? v = null) => v.HasValue ? v.Value.W : -1L;
+Console.WriteLine(D((2, 3)));
+Console.WriteLine(D());
+```
+
+实验分支已打通以下入口。往主编译器移植时建议按顺序验证。
+
+1. `src/namespaces.rs` 处理 `Type::Annotated` 时，把 `tuples::is_tuple(n)`
+   计入值类型。模板实例化前就要收集 `System.Nullable`，否则上面的签名会丢失包装类型。
+2. `src/functional/types.rs::Catalog::implicit` 和 `src/sema/overloads.rs::Checker::implicit`
+   使用相同规则。目标是 `Nullable<T>` 时允许 `S` 或 `Nullable<S>`，
+   递归比较 `S` 和 `T` 的元素数与每个元素的隐式转换，忽略元素名称。
+   禁止从可空源隐式去掉包装，也不能按整个结构的字节数判断等价。
+3. `src/sema/interfaces.rs::convert` 在标量转换前处理可空元组。对 `Pair()`
+   生成 `tmp = Pair()`，依据 `tmp.HasValue` 选择
+   `Some((long)tmp.Value.Item1, (long)tmp.Value.Item2)` 或零初始化的 `None`。
+   用 `E::Sequence`、`E::Choice` 和 `E::Struct` 表达。`value` 在字段 0，
+   `HasValue` 在字段 1。临时值用普通局部槽，便于 GC 追踪包含字符串的元组。
+4. `src/sema/choices.rs` 中 `??` 优先尝试把右值转换到左侧的底层元组类型。
+   `?:` 先判定两个分支的自然公共类型，失败再尝试赋值目标。局部声明和
+   `references.rs::value_as` 都要传入目标，避免 `(int,int)?` 与 `(long,long)`
+   在赋给 `(long,long)?` 时被提前拒绝。已有自然类型的分支要保留中间舍入。
+5. 把 `==`、`!=` 的左右操作数先依次求值一次。两个空值相等，单边空值不相等。
+   都有值时再逐字段短路，禁止读取空值载荷或调用其自定义比较运算符。
+
+验收用 `tests/compatibility/match/nullable_tuples.csxx`。与 Roslyn 对照 27 行输出，
+再用 `CSXX_GC_STRESS=1` 跑一遍。负例覆盖元组长度、窄化、可空转非空和重载歧义。
+下一步可把带 `null` 字面量的元素按候选参数延迟绑定，在胜出后才生成最终结构。
+
 ## P0.2 设备模板和私有方法共享闭合类型身份
 
 **实验分支已实现以下四步。** 参见 [GpuMixed](../examples/GpuMixed/Kernels.csxx)。

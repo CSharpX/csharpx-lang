@@ -151,6 +151,44 @@ impl Checker<'_> {
                 },
             ));
         }
+        if value.ty != ty
+            && value.ty != Null
+            && let Some(inner) = self.nullable_inner(&ty)
+            && crate::tuples::value(&inner)
+        {
+            // Nullable tuple conversions are fieldwise conversions, not a
+            // numeric widen of the aggregate. Evaluate the source once and
+            // never project its payload when HasValue is false.
+            let wrap = |v: Expr| Expr {
+                ty: ty.clone(),
+                kind: E::Struct(None, vec![(0, v), (1, constant(Bool, 1))]),
+            };
+            if let Some(src) = self.nullable_inner(&value.ty) {
+                let input = value.ty.clone();
+                let slot = self.locals.len();
+                self.locals.push(input.clone());
+                let field = |index, kind| Expr {
+                    ty: kind,
+                    kind: E::Field(Box::new(local(slot, input.clone())), index),
+                };
+                let present = field(1, Bool);
+                let converted = self.convert(loc, field(0, src), inner)?;
+                let empty = Expr {
+                    ty: ty.clone(),
+                    kind: E::Struct(None, vec![]),
+                };
+                let choice = Expr {
+                    ty: ty.clone(),
+                    kind: E::Choice(
+                        Box::new(present),
+                        Box::new(wrap(converted)),
+                        Some(Box::new(empty)),
+                    ),
+                };
+                return Ok(choices::sequence(slot, value, choice));
+            }
+            return Ok(wrap(self.convert(loc, value, inner)?));
+        }
         self.convert_scalar(loc, value, ty)
     }
 

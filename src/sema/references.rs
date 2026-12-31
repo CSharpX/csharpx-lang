@@ -10,6 +10,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn value_as(&mut self, node: &ast::Expr, ty: Type) -> Result<Expr> {
+        if let A::Group(value) = &node.kind
+            && self.tuple_operand(&ty)
+        {
+            return self.value_as(value, ty);
+        }
         if let A::Choice(test, yes, no) = &node.kind
             && (matches!(yes.kind, A::Throw(_)) && matches!(no.kind, A::Throw(_)))
         {
@@ -31,6 +36,30 @@ impl Checker<'_> {
             return Ok(Expr {
                 ty,
                 kind: E::Choice(Box::new(test), Box::new(yes_expr), Some(Box::new(no_expr))),
+            });
+        }
+        // A pair such as (int,int)? and (long,long) lacks a natural
+        // common type, even when both convert to the requested (long,long)?.
+        // Preserve the normal common type first, including intermediate rounding.
+        let contextual =
+            |arm: &ast::Expr| matches!(arm.kind, A::Throw(_) | A::Default(None) | A::TargetNew(..));
+        if let A::Choice(test, yes, no) = &node.kind
+            && self.tuple_operand(&ty)
+            && !contextual(yes)
+            && !contextual(no)
+        {
+            let test = self.condition(test)?;
+            let yes = self.expr(yes)?;
+            let no = self.expr(no)?;
+            if self.branch_type(&node.loc, &yes.ty, &no.ty).is_ok() {
+                let choice = self.choice(&node.loc, test, yes, no)?;
+                return self.convert(&node.loc, choice, ty);
+            }
+            let yes = self.convert(&node.loc, yes, ty.clone())?;
+            let no = self.convert(&node.loc, no, ty.clone())?;
+            return Ok(Expr {
+                ty,
+                kind: E::Choice(Box::new(test), Box::new(yes), Some(Box::new(no))),
             });
         }
         let all_contextual_switch = |arms: &[(ast::Expr, ast::Expr)], other: Option<&ast::Expr>| {

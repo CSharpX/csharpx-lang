@@ -954,6 +954,17 @@ fn tuple_names_follow_static_type_and_storage_is_positional() {
 #[test]
 fn tuple_names_do_not_escape_or_change_overload_identity() {
     reject(&[
+        ("(long,long)? p=(1,2,3);", "CSXX2003"),
+        ("(int,int)? p=(1L,2L);", "CSXX2003"),
+        ("(int,int)? a=(1,2);(long,long) b=a;", "CSXX2003"),
+        (
+            "(long,long)? a=(1,2);System.Console.WriteLine(a==(1,2,3));",
+            "CSXX2007",
+        ),
+        (
+            "C.F((1,2));static class C {public static void F((long,int)? x) {}public static void F((int,long)? x) {}}",
+            "CSXX2008",
+        ),
         ("var t = (a:1, a:2);", "CSXX1003"),
         ("var t = (Item2:1, b:2);", "CSXX1003"),
         ("var t = (Rest:1, b:2);", "CSXX1003"),
@@ -1197,4 +1208,12 @@ System.Console.WriteLine(entry.Read());
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+}
+
+#[test]
+fn nullable_tuples_preserve_aliases_evaluation_and_numeric_lifts() {
+    run_both(
+        include_str!("compatibility/match/nullable_tuples.csxx"),
+        "6\n12\n6\n4\n3\nTrue\nTrue\nTrue\nTrue\n3\n4\nTrue\n4\nFalse\nTrue\n6\n13\nTrue\nFalse\nFalse\nFalse\n2\nitem-3\n3\nTrue\nTrue\nTrue\n",
+    );
 }

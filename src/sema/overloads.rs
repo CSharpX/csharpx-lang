@@ -287,11 +287,13 @@ impl<'a> Checker<'a> {
                         && matches!(target, Type::Pointer(inner) if **inner == Void))))
             || (*source == Null && (target.reference() || self.nullable_inner(target).is_some()))
             || self.nullable_inner(target).is_some_and(|inner| {
-                if let Some(src_inner) = self.nullable_inner(source) {
-                    widens(&src_inner, &inner)
-                } else {
-                    *source == inner || widens(source, &inner)
-                }
+                let input = self.nullable_inner(source);
+                let src = input.as_ref().unwrap_or(source);
+                src == &inner
+                    || widens(src, &inner)
+                    || (crate::tuples::value(src)
+                        && crate::tuples::value(&inner)
+                        && self.implicit(src, &inner))
             })
             || self.contracts.accepts(target, source)
     }

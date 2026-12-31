@@ -24,9 +24,53 @@ fn balanced(mut steps: Vec<Expr>, combine: fn(Expr, Expr) -> Expr) -> Expr {
 }
 
 impl Checker<'_> {
+    pub(super) fn tuple_operand(&self, ty: &Type) -> bool {
+        crate::tuples::value(ty)
+            || self
+                .nullable_inner(ty)
+                .as_ref()
+                .is_some_and(crate::tuples::value)
+    }
+
+    // Lift tuple equality over each operand independently. Do not read a
+    // missing payload or invoke its element operators, even for nested tuples.
+    fn compare_lifted_tuples(&mut self, loc: &Loc, op: &str, a: Expr, b: Expr) -> Result<Expr> {
+        let slot = self.locals.len();
+        self.locals.extend([a.ty.clone(), b.ty.clone()]);
+        let split = |id, ty: &Type| {
+            let value = || local(id, ty.clone());
+            if let Some(inner) = self.nullable_inner(ty) {
+                let field = |i, ty| Expr {
+                    ty,
+                    kind: E::Field(Box::new(value()), i),
+                };
+                (field(1, Bool), field(0, inner))
+            } else {
+                (constant(Bool, 1), value())
+            }
+        };
+        let (left, x) = split(slot, &a.ty);
+        let (right, y) = split(slot + 1, &b.ty);
+        let same = self.binary(loc, "==", left.clone(), right)?;
+        let test = self.compare_tuples(loc, op, x, y)?;
+        let select = |condition, yes, fallback| Expr {
+            ty: Bool,
+            kind: E::Choice(
+                Box::new(condition),
+                Box::new(yes),
+                Some(Box::new(constant(Bool, i64::from(fallback)))),
+            ),
+        };
+        let result = select(same, select(left, test, op == "=="), op == "!=");
+        Ok(sequence(slot, a, sequence(slot + 1, b, result)))
+    }
+
     // Evaluate both operands in full before comparing any element. Only
     // the comparisons short-circuit, including overloaded element operators.
     pub(super) fn compare_tuples(&mut self, loc: &Loc, op: &str, a: Expr, b: Expr) -> Result<Expr> {
+        if self.nullable_inner(&a.ty).is_some() || self.nullable_inner(&b.ty).is_some() {
+            return self.compare_lifted_tuples(loc, op, a, b);
+        }
         let (Type::Struct(left), Type::Struct(right)) = (&a.ty, &b.ty) else {
             unreachable!()
         };
@@ -46,7 +90,7 @@ impl Checker<'_> {
             };
             let x = field(slot, &a.ty, l);
             let y = field(slot + 1, &b.ty, r);
-            let test = if crate::tuples::value(l) && crate::tuples::value(r) {
+            let test = if self.tuple_operand(l) && self.tuple_operand(r) {
                 self.compare_tuples(loc, op, x, y)?
             } else if let Some(method) = self.operator_candidate(loc, op, &[&x, &y])? {
                 self.operator_call(loc, method, vec![x, y])?
@@ -271,6 +315,11 @@ impl Checker<'_> {
         if self.contracts.accepts(b, a) {
             return Ok(b.clone());
         }
+        for (target, source) in [(a, b), (b, a)] {
+            if self.tuple_operand(target) && self.implicit(source, target) {
+                return Ok(target.clone());
+            }
+        }
         if *a == Null && self.nullable_inner(b).is_some() {
             return Ok(b.clone());
         }
@@ -299,7 +348,7 @@ impl Checker<'_> {
     }
 
     // Unlike ??, a conditional can convert its selected array to a view.
-    fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+    pub(super) fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
         if self.unsafe_depth > 0 {
             for (target, source) in [(a, b), (b, a)] {
                 if let Type::Pointer(inner) = target

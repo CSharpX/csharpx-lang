@@ -1,5 +1,6 @@
 {
   "match": {
+    "nullable_tuples": { "stdout": "6\n12\n6\n4\n3\nTrue\nTrue\nTrue\nTrue\n3\n4\nTrue\n4\nFalse\nTrue\n6\n13\nTrue\nFalse\nFalse\nFalse\n2\nitem-3\n3\nTrue\nTrue\nTrue\n" },
     "generic_enclosing_types": { "stdout": "21\n43\n1\n1\n42\n4\n2\n21\n17\n2.5\n33\ntag\n91\n17\nnested\n19\n4\n11\n7\n300\n4\n" },
     "pointer_cursor": { "unsafe": true, "stdout": "True\n8\n-8\n88\n88\n77\n44\n66\n77\n22\n33\n33\n66\n55\n33\n101\n707\nTrue\nTrue\nTrue\n1\n16\n123\n7\n8\n12\n11\n25\n44\n33\n4\n2\n" },
     "ref_extension": { "stdout": "2\n5\n12\n1\n24\n24\n12\n9\n27\n27\n12\n10\n10\n1\n18\n18\n3\n6\n6\n0\n42\n5\n" },

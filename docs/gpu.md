@@ -516,3 +516,29 @@ driver, flags, dependency manifest and library digest. Missing dependency
 support disables reuse. Use `--no-cache` after changing untracked toolchain
 inputs or include search order. Measure in an isolated directory with
 `python3 tools/benchmark_gpu_build.py target/debug/csxx --backend cpu`.
+
+## API inventory
+
+The [gap table](gpu-api.zh-CN.md) compares public method names in selected
+owners against [TorchSharp at 8f4def0](https://github.com/dotnet/TorchSharp/tree/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp)
+and the [CUDA Runtime 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/index.html)
+header (`CUDART_VERSION 12060`). From a full CSharpX checkout, set
+`TORCHSHARP` to the upstream repository and `CUDA_HOME` to the toolkit.
+The report reads source text without compiling or loading either dependency.
+
+```sh
+cargo run --locked --example gpu_api -- \
+    --torchsharp "$TORCHSHARP/src/TorchSharp" \
+    --cuda-runtime "$CUDA_HOME/include/cuda_runtime_api.h"
+```
+
+Add `--find torch.randn` to print declarations with paths and line numbers,
+`--json` for machine-readable lists including overloads or `--markdown` to
+regenerate the table. The parser inspects C# syntax trees, combining conditional
+branches, and reads public `extern` declarations before the CUDA header's
+private version section. It compares whitespace-normalized return types,
+method names, type parameters, static modifiers and parameter lists, including
+names and defaults. The header column counts a method name once when at least
+one C# overload matches. Type aliases, constraints, inheritance, implicit
+conversions and overload resolution require separate compiler tests. A match
+does not establish support for a particular backend, precision or input shape.

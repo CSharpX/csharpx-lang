@@ -1,0 +1,440 @@
+//! Compare local declarations with caller-supplied CUDA and TorchSharp sources.
+//! This deliberately measures source spellings, never behavioral equivalence.
+use anyhow::{Context, Result, ensure};
+use clap::Parser;
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use tree_sitter::Node;
+
+#[derive(Parser)]
+struct Options {
+    /// Upstream src/TorchSharp directory containing Torch.cs.
+    #[arg(long)]
+    torchsharp: PathBuf,
+    /// Upstream CUDA include/cuda_runtime_api.h file.
+    #[arg(long)]
+    cuda_runtime: PathBuf,
+    /// Include all missing names, overloads and declaration locations in JSON.
+    #[arg(long)]
+    json: bool,
+    /// Generate the Chinese method gap table. Counts source names only.
+    #[arg(long, conflicts_with_all = ["json", "find"])]
+    markdown: bool,
+    /// Show matching source declarations, e.g. torch.randn or Cuda.cudaMalloc.
+    #[arg(long)]
+    find: Option<String>,
+}
+
+#[derive(Serialize, Ord, PartialOrd, Eq, PartialEq)]
+struct Declaration {
+    signature: String,
+    file: String,
+    line: usize,
+}
+
+type Methods = BTreeMap<String, BTreeSet<Declaration>>;
+type Surfaces = BTreeMap<String, Methods>;
+
+const OWNERS: &[&str] = &[
+    "torch",
+    "torch.Tensor",
+    "torch.nn",
+    "torch.nn.functional",
+    "torch.optim",
+    "torch.cuda",
+    "torch.linalg",
+    "torch.fft",
+    "torch.special",
+    "torch.autograd",
+];
+
+fn tokens(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn visit(node: Node<'_>, prefix: &str, text: &str, file: &str, out: &mut Surfaces) {
+    let spelling = |child: Node<'_>| &text[child.byte_range()];
+    let mut owner = prefix.to_owned();
+    if node.kind() == "compilation_unit" {
+        // File-scoped namespaces apply to the subsequent sibling declarations.
+        let mut cursor = node.walk();
+        if let Some(name) = node
+            .named_children(&mut cursor)
+            .find(|n| n.kind() == "file_scoped_namespace_declaration")
+            .and_then(|n| n.child_by_field_name("name"))
+        {
+            owner = spelling(name).to_owned();
+        }
+    }
+    if matches!(
+        node.kind(),
+        "namespace_declaration" | "class_declaration" | "struct_declaration"
+    ) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        if !owner.is_empty() {
+            owner.push('.');
+        }
+        owner.push_str(spelling(name));
+    }
+    if node.kind() == "method_declaration" {
+        let scope = owner.strip_prefix("TorchSharp.").unwrap_or(&owner);
+        if !(OWNERS.contains(&scope) || scope == "Cuda") {
+            return;
+        }
+        let mut cursor = node.walk();
+        let modifiers: Vec<_> = node
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == "modifier")
+            .map(spelling)
+            .collect();
+        if !modifiers.contains(&"public") {
+            return;
+        }
+        let field = |k| node.child_by_field_name(k).map(spelling).unwrap_or("");
+        let name = field("name").trim_start_matches('@');
+        if name.is_empty() {
+            return;
+        }
+        let shape = format!(
+            "{}{} {}{}{}",
+            if modifiers.contains(&"static") {
+                "static "
+            } else {
+                ""
+            },
+            field("returns"),
+            name,
+            field("type_parameters"),
+            field("parameters")
+        );
+        out.entry(scope.to_owned())
+            .or_default()
+            .entry(name.to_owned())
+            .or_default()
+            .insert(Declaration {
+                signature: tokens(&shape),
+                file: file.to_owned(),
+                line: node.start_position().row + 1,
+            });
+        return;
+    }
+    if node.kind() == "block" {
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        visit(child, &owner, text, file, out);
+    }
+}
+
+fn source(
+    parser: &mut tree_sitter::Parser,
+    path: &Path,
+    base: &Path,
+    out: &mut Surfaces,
+) -> Result<()> {
+    if path.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_symlink()
+                || matches!(entry.file_name().to_str(), Some("obj" | "bin" | ".git"))
+            {
+                continue;
+            }
+            source(parser, &entry.path(), base, out)?;
+        }
+    } else if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("cs" | "csxx")
+    ) {
+        let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let tree = parser
+            .parse(&text, None)
+            .context("C# syntax tree unavailable")?;
+        visit(
+            tree.root_node(),
+            "",
+            &text,
+            &path
+                .strip_prefix(base)?
+                .to_string_lossy()
+                .replace('\\', "/"),
+            out,
+        );
+    }
+    Ok(())
+}
+
+fn cuda(header: &str) -> Methods {
+    let mut names = Methods::new();
+    // Public host exports only. Exclude e.g. internal PTDS macro aliases,
+    // documentation, overload wrappers, cuBLAS and driver entry points.
+    // cuda_runtime_api.h appends private versioned and per-stream exports.
+    let public = header
+        .split_once("\n#if defined(__CUDA_API_VERSION_INTERNAL)")
+        .map_or(header, |(api, _)| api);
+    let mut offset = 0;
+    for (i, raw) in public.split_inclusive('\n').enumerate() {
+        let line = raw.trim();
+        let rest_of_file = &public[offset..];
+        offset += raw.len();
+        if !line.starts_with("extern ") {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once("CUDARTAPI ") else {
+            continue;
+        };
+        let Some((name, _)) = rest.trim_start().split_once('(') else {
+            continue;
+        };
+        let name = name.trim_end();
+        if !name.starts_with("cuda")
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            continue;
+        }
+        names
+            .entry(name.to_owned())
+            .or_default()
+            .insert(Declaration {
+                file: "cuda_runtime_api.h".into(),
+                line: i + 1,
+                signature: tokens(
+                    rest_of_file
+                        .split_once(';')
+                        .map_or(line, |(signature, _)| signature),
+                ),
+            });
+    }
+    names
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    owner: &'a str,
+    upstream_names: usize,
+    common_names: usize,
+    matching_headers: Option<usize>,
+    missing: Vec<&'a str>,
+    common: Vec<&'a str>,
+    additional: Vec<&'a str>,
+    upstream: &'a Methods,
+    csharpx: &'a Methods,
+}
+
+fn compare<'a>(owner: &'a str, upstream: &'a Methods, local: &'a Methods) -> Report<'a> {
+    let (common, missing): (Vec<_>, Vec<_>) = upstream
+        .keys()
+        .map(String::as_str)
+        .partition(|k| local.contains_key(*k));
+    let exact = common
+        .iter()
+        .filter(|key| {
+            upstream[**key]
+                .iter()
+                .any(|r| local[**key].iter().any(|l| l.signature == r.signature))
+        })
+        .count();
+    Report {
+        owner,
+        upstream_names: upstream.len(),
+        common_names: common.len(),
+        matching_headers: (owner != "Cuda").then_some(exact),
+        missing,
+        common,
+        additional: local
+            .keys()
+            .filter(|k| !upstream.contains_key(*k))
+            .map(String::as_str)
+            .collect(),
+        upstream,
+        csharpx: local,
+    }
+}
+
+fn markdown(report: &[Report<'_>]) {
+    println!("# CUDA Runtime 与 TorchSharp 方法差距表\n");
+    println!(
+        "由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。"
+    );
+    println!("每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、");
+    println!("静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。");
+    println!(
+        "统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。\n"
+    );
+    println!(
+        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |\n|---|---:|---:|---:|---:|"
+    );
+    for r in report {
+        println!(
+            "| `{}` | {} | {} | {} | {} |",
+            r.owner,
+            r.upstream_names,
+            r.common_names,
+            r.missing.len(),
+            r.matching_headers
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "—".into())
+        );
+    }
+    for r in report {
+        println!("\n## `{}`\n", r.owner);
+        for (heading, names) in [("已同名", &r.common), ("缺少", &r.missing)] {
+            println!("### {heading}（{}）", names.len());
+            if !names.is_empty() {
+                println!();
+            }
+            for chunk in names.chunks(8) {
+                println!("- `{}`", chunk.join("`、`"));
+            }
+            if heading == "已同名" {
+                println!();
+            }
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let options = Options::parse();
+    ensure!(
+        options.torchsharp.join("Torch.cs").is_file(),
+        "--torchsharp must point to src/TorchSharp"
+    );
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
+    let mut upstream = Surfaces::new();
+    let mut local = Surfaces::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    source(
+        &mut parser,
+        &options.torchsharp,
+        &options.torchsharp,
+        &mut upstream,
+    )?;
+    source(
+        &mut parser,
+        &root.join("libraries/TorchSharp"),
+        root,
+        &mut local,
+    )?;
+    source(
+        &mut parser,
+        &root.join("runtime/gpu/Cuda.csxx"),
+        root,
+        &mut local,
+    )?;
+    let header = fs::read_to_string(&options.cuda_runtime)?;
+    let runtime = cuda(&header);
+    ensure!(
+        runtime.contains_key("cudaMalloc"),
+        "expected cuda_runtime_api.h"
+    );
+    ensure!(
+        upstream
+            .get("torch")
+            .is_some_and(|t| t.contains_key("matmul")),
+        "missing upstream torch.matmul"
+    );
+    ensure!(
+        local
+            .get("torch.Tensor")
+            .is_some_and(|t| t.contains_key("item")),
+        "missing local torch.Tensor.item"
+    );
+    upstream.insert("Cuda".into(), runtime);
+    let empty = Methods::new();
+    let report = upstream
+        .iter()
+        .map(|(k, v)| compare(k, v, local.get(k).unwrap_or(&empty)))
+        .collect::<Vec<_>>();
+    if let Some(what) = options.find {
+        let (owner, method) = what.rsplit_once('.').context("expected OWNER.METHOD")?;
+        let surface = report
+            .iter()
+            .find(|r| r.owner == owner)
+            .context("unknown API owner")?;
+        for (label, methods) in [("Upstream", surface.upstream), ("CSharpX", surface.csharpx)] {
+            if let Some(overloads) = methods.get(method) {
+                for d in overloads {
+                    println!("{label} {}:{}  {}", d.file, d.line, d.signature);
+                }
+            } else {
+                println!("{label}  (absent)");
+            }
+        }
+    } else if options.markdown {
+        markdown(&report);
+    } else if options.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("Owner                     Upstream    Common   Missing   Matched header");
+        for r in report {
+            println!(
+                "{:<25} {:>8} {:>9} {:>9} {:>9}",
+                r.owner,
+                r.upstream_names,
+                r.common_names,
+                r.missing.len(),
+                r.matching_headers
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into())
+            );
+        }
+        println!(
+            "Counts distinct method names in source, combining conditional branches. No behavioral checks."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cuda_signatures_can_span_lines_and_exclude_internal_exports() {
+        let methods = cuda(
+            "extern CUDARTAPI cudaCopy(int a,\n int b);\n#if defined(__CUDA_API_VERSION_INTERNAL)\nextern CUDARTAPI cudaCopy_ptsz();",
+        );
+        assert_eq!(methods.len(), 1);
+        assert_eq!(
+            methods["cudaCopy"].first().unwrap().signature,
+            "extern CUDARTAPI cudaCopy(int a, int b)"
+        );
+    }
+
+    #[test]
+    fn declarations_preserve_owners_overloads_and_exclude_private_code() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let mut table = Surfaces::new();
+        for src in [
+            "namespace TorchSharp; public partial class torch { public static int op(int x) => x; private void secret() {} }",
+            "namespace TorchSharp {public partial class torch { public void op() {} public class Tensor {public T op<T>() => default;}}}",
+        ] {
+            let tree = parser.parse(src, None).unwrap();
+            visit(tree.root_node(), "", src, "api.cs", &mut table);
+        }
+        assert_eq!(table["torch"].len(), 1);
+        assert_eq!(table["torch"]["op"].len(), 2);
+        assert!(
+            table["torch"]["op"]
+                .iter()
+                .any(|d| d.signature == "static int op(int x)")
+        );
+        assert_eq!(
+            table["torch.Tensor"]["op"].first().unwrap().signature,
+            "T op<T>()"
+        );
+        assert_eq!(cuda("// CUDARTAPI cudaFake()\nextern __host__ cudaError_t CUDARTAPI cudaMalloc(void**,size_t);\nextern x CUDARTAPI cudaMalloc();").len(),1);
+    }
+}

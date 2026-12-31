@@ -1,0 +1,335 @@
+# CUDA Runtime 与 TorchSharp 方法差距表
+
+由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。
+每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、
+静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。
+统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。
+
+| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |
+|---|---:|---:|---:|---:|
+| `Cuda` | 302 | 32 | 270 | — |
+| `torch` | 539 | 80 | 459 | 39 |
+| `torch.Tensor` | 561 | 81 | 480 | 56 |
+| `torch.autograd` | 4 | 0 | 4 | 0 |
+| `torch.cuda` | 6 | 0 | 6 | 0 |
+| `torch.fft` | 22 | 0 | 22 | 0 |
+| `torch.linalg` | 38 | 0 | 38 | 0 |
+| `torch.nn` | 135 | 14 | 121 | 7 |
+| `torch.nn.functional` | 131 | 14 | 117 | 2 |
+| `torch.optim` | 12 | 3 | 9 | 0 |
+| `torch.special` | 53 | 0 | 53 | 0 |
+
+## `Cuda`
+
+### 已同名（32）
+
+- `cudaDeviceReset`、`cudaDeviceSynchronize`、`cudaEventCreate`、`cudaEventDestroy`、`cudaEventElapsedTime`、`cudaEventQuery`、`cudaEventRecord`、`cudaEventSynchronize`
+- `cudaFree`、`cudaFreeHost`、`cudaGetDevice`、`cudaGetDeviceCount`、`cudaGetLastError`、`cudaMalloc`、`cudaMallocHost`、`cudaMallocPitch`
+- `cudaMemGetInfo`、`cudaMemcpy`、`cudaMemcpy2D`、`cudaMemcpy2DAsync`、`cudaMemcpyAsync`、`cudaMemset`、`cudaMemset2D`、`cudaMemset2DAsync`
+- `cudaMemsetAsync`、`cudaPeekAtLastError`、`cudaSetDevice`、`cudaStreamCreate`、`cudaStreamDestroy`、`cudaStreamQuery`、`cudaStreamSynchronize`、`cudaStreamWaitEvent`
+
+### 缺少（270）
+
+- `cudaArrayGetInfo`、`cudaArrayGetMemoryRequirements`、`cudaArrayGetPlane`、`cudaArrayGetSparseProperties`、`cudaChooseDevice`、`cudaCreateChannelDesc`、`cudaCreateSurfaceObject`、`cudaCreateTextureObject`
+- `cudaCtxResetPersistingL2Cache`、`cudaDestroyExternalMemory`、`cudaDestroyExternalSemaphore`、`cudaDestroySurfaceObject`、`cudaDestroyTextureObject`、`cudaDeviceCanAccessPeer`、`cudaDeviceDisablePeerAccess`、`cudaDeviceEnablePeerAccess`
+- `cudaDeviceFlushGPUDirectRDMAWrites`、`cudaDeviceGetAttribute`、`cudaDeviceGetByPCIBusId`、`cudaDeviceGetCacheConfig`、`cudaDeviceGetDefaultMemPool`、`cudaDeviceGetGraphMemAttribute`、`cudaDeviceGetLimit`、`cudaDeviceGetMemPool`
+- `cudaDeviceGetNvSciSyncAttributes`、`cudaDeviceGetP2PAttribute`、`cudaDeviceGetPCIBusId`、`cudaDeviceGetSharedMemConfig`、`cudaDeviceGetStreamPriorityRange`、`cudaDeviceGetTexture1DLinearMaxWidth`、`cudaDeviceGraphMemTrim`、`cudaDeviceRegisterAsyncNotification`
+- `cudaDeviceSetCacheConfig`、`cudaDeviceSetGraphMemAttribute`、`cudaDeviceSetLimit`、`cudaDeviceSetMemPool`、`cudaDeviceSetSharedMemConfig`、`cudaDeviceUnregisterAsyncNotification`、`cudaDriverGetVersion`、`cudaEventCreateWithFlags`
+- `cudaEventRecordWithFlags`、`cudaExternalMemoryGetMappedBuffer`、`cudaExternalMemoryGetMappedMipmappedArray`、`cudaFreeArray`、`cudaFreeAsync`、`cudaFreeMipmappedArray`、`cudaFuncGetAttributes`、`cudaFuncGetName`
+- `cudaFuncGetParamInfo`、`cudaFuncSetAttribute`、`cudaFuncSetCacheConfig`、`cudaFuncSetSharedMemConfig`、`cudaGetChannelDesc`、`cudaGetDeviceFlags`、`cudaGetDeviceProperties`、`cudaGetDriverEntryPoint`
+- `cudaGetDriverEntryPointByVersion`、`cudaGetErrorName`、`cudaGetErrorString`、`cudaGetExportTable`、`cudaGetKernel`、`cudaGetMipmappedArrayLevel`、`cudaGetSurfaceObjectResourceDesc`、`cudaGetSymbolAddress`
+- `cudaGetSymbolSize`、`cudaGetTextureObjectResourceDesc`、`cudaGetTextureObjectResourceViewDesc`、`cudaGetTextureObjectTextureDesc`、`cudaGraphAddChildGraphNode`、`cudaGraphAddDependencies`、`cudaGraphAddDependencies_v2`、`cudaGraphAddEmptyNode`
+- `cudaGraphAddEventRecordNode`、`cudaGraphAddEventWaitNode`、`cudaGraphAddExternalSemaphoresSignalNode`、`cudaGraphAddExternalSemaphoresWaitNode`、`cudaGraphAddHostNode`、`cudaGraphAddKernelNode`、`cudaGraphAddMemAllocNode`、`cudaGraphAddMemFreeNode`
+- `cudaGraphAddMemcpyNode`、`cudaGraphAddMemcpyNode1D`、`cudaGraphAddMemcpyNodeFromSymbol`、`cudaGraphAddMemcpyNodeToSymbol`、`cudaGraphAddMemsetNode`、`cudaGraphAddNode`、`cudaGraphAddNode_v2`、`cudaGraphChildGraphNodeGetGraph`
+- `cudaGraphClone`、`cudaGraphConditionalHandleCreate`、`cudaGraphCreate`、`cudaGraphDebugDotPrint`、`cudaGraphDestroy`、`cudaGraphDestroyNode`、`cudaGraphEventRecordNodeGetEvent`、`cudaGraphEventRecordNodeSetEvent`
+- `cudaGraphEventWaitNodeGetEvent`、`cudaGraphEventWaitNodeSetEvent`、`cudaGraphExecChildGraphNodeSetParams`、`cudaGraphExecDestroy`、`cudaGraphExecEventRecordNodeSetEvent`、`cudaGraphExecEventWaitNodeSetEvent`、`cudaGraphExecExternalSemaphoresSignalNodeSetParams`、`cudaGraphExecExternalSemaphoresWaitNodeSetParams`
+- `cudaGraphExecGetFlags`、`cudaGraphExecHostNodeSetParams`、`cudaGraphExecKernelNodeSetParams`、`cudaGraphExecMemcpyNodeSetParams`、`cudaGraphExecMemcpyNodeSetParams1D`、`cudaGraphExecMemcpyNodeSetParamsFromSymbol`、`cudaGraphExecMemcpyNodeSetParamsToSymbol`、`cudaGraphExecMemsetNodeSetParams`
+- `cudaGraphExecNodeSetParams`、`cudaGraphExecUpdate`、`cudaGraphExternalSemaphoresSignalNodeGetParams`、`cudaGraphExternalSemaphoresSignalNodeSetParams`、`cudaGraphExternalSemaphoresWaitNodeGetParams`、`cudaGraphExternalSemaphoresWaitNodeSetParams`、`cudaGraphGetEdges`、`cudaGraphGetEdges_v2`
+- `cudaGraphGetNodes`、`cudaGraphGetRootNodes`、`cudaGraphHostNodeGetParams`、`cudaGraphHostNodeSetParams`、`cudaGraphInstantiate`、`cudaGraphInstantiateWithFlags`、`cudaGraphInstantiateWithParams`、`cudaGraphKernelNodeCopyAttributes`
+- `cudaGraphKernelNodeGetAttribute`、`cudaGraphKernelNodeGetParams`、`cudaGraphKernelNodeSetAttribute`、`cudaGraphKernelNodeSetParams`、`cudaGraphLaunch`、`cudaGraphMemAllocNodeGetParams`、`cudaGraphMemFreeNodeGetParams`、`cudaGraphMemcpyNodeGetParams`
+- `cudaGraphMemcpyNodeSetParams`、`cudaGraphMemcpyNodeSetParams1D`、`cudaGraphMemcpyNodeSetParamsFromSymbol`、`cudaGraphMemcpyNodeSetParamsToSymbol`、`cudaGraphMemsetNodeGetParams`、`cudaGraphMemsetNodeSetParams`、`cudaGraphNodeFindInClone`、`cudaGraphNodeGetDependencies`
+- `cudaGraphNodeGetDependencies_v2`、`cudaGraphNodeGetDependentNodes`、`cudaGraphNodeGetDependentNodes_v2`、`cudaGraphNodeGetEnabled`、`cudaGraphNodeGetType`、`cudaGraphNodeSetEnabled`、`cudaGraphNodeSetParams`、`cudaGraphReleaseUserObject`
+- `cudaGraphRemoveDependencies`、`cudaGraphRemoveDependencies_v2`、`cudaGraphRetainUserObject`、`cudaGraphUpload`、`cudaGraphicsMapResources`、`cudaGraphicsResourceGetMappedMipmappedArray`、`cudaGraphicsResourceGetMappedPointer`、`cudaGraphicsResourceSetMapFlags`
+- `cudaGraphicsSubResourceGetMappedArray`、`cudaGraphicsUnmapResources`、`cudaGraphicsUnregisterResource`、`cudaHostAlloc`、`cudaHostGetDevicePointer`、`cudaHostGetFlags`、`cudaHostRegister`、`cudaHostUnregister`
+- `cudaImportExternalMemory`、`cudaImportExternalSemaphore`、`cudaInitDevice`、`cudaIpcCloseMemHandle`、`cudaIpcGetEventHandle`、`cudaIpcGetMemHandle`、`cudaIpcOpenEventHandle`、`cudaIpcOpenMemHandle`
+- `cudaLaunchCooperativeKernel`、`cudaLaunchCooperativeKernelMultiDevice`、`cudaLaunchHostFunc`、`cudaLaunchKernel`、`cudaLaunchKernelExC`、`cudaMalloc3D`、`cudaMalloc3DArray`、`cudaMallocArray`
+- `cudaMallocAsync`、`cudaMallocFromPoolAsync`、`cudaMallocManaged`、`cudaMallocMipmappedArray`、`cudaMemAdvise`、`cudaMemAdvise_v2`、`cudaMemPoolCreate`、`cudaMemPoolDestroy`
+- `cudaMemPoolExportPointer`、`cudaMemPoolExportToShareableHandle`、`cudaMemPoolGetAccess`、`cudaMemPoolGetAttribute`、`cudaMemPoolImportFromShareableHandle`、`cudaMemPoolImportPointer`、`cudaMemPoolSetAccess`、`cudaMemPoolSetAttribute`
+- `cudaMemPoolTrimTo`、`cudaMemPrefetchAsync`、`cudaMemPrefetchAsync_v2`、`cudaMemRangeGetAttribute`、`cudaMemRangeGetAttributes`、`cudaMemcpy2DArrayToArray`、`cudaMemcpy2DFromArray`、`cudaMemcpy2DFromArrayAsync`
+- `cudaMemcpy2DToArray`、`cudaMemcpy2DToArrayAsync`、`cudaMemcpy3D`、`cudaMemcpy3DAsync`、`cudaMemcpy3DPeer`、`cudaMemcpy3DPeerAsync`、`cudaMemcpyArrayToArray`、`cudaMemcpyFromArray`
+- `cudaMemcpyFromArrayAsync`、`cudaMemcpyFromSymbol`、`cudaMemcpyFromSymbolAsync`、`cudaMemcpyPeer`、`cudaMemcpyPeerAsync`、`cudaMemcpyToArray`、`cudaMemcpyToArrayAsync`、`cudaMemcpyToSymbol`
+- `cudaMemcpyToSymbolAsync`、`cudaMemset3D`、`cudaMemset3DAsync`、`cudaMipmappedArrayGetMemoryRequirements`、`cudaMipmappedArrayGetSparseProperties`、`cudaOccupancyAvailableDynamicSMemPerBlock`、`cudaOccupancyMaxActiveBlocksPerMultiprocessor`、`cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags`
+- `cudaOccupancyMaxActiveClusters`、`cudaOccupancyMaxPotentialClusterSize`、`cudaPointerGetAttributes`、`cudaRuntimeGetVersion`、`cudaSetDeviceFlags`、`cudaSetDoubleForDevice`、`cudaSetDoubleForHost`、`cudaSetValidDevices`
+- `cudaSignalExternalSemaphoresAsync`、`cudaStreamAddCallback`、`cudaStreamAttachMemAsync`、`cudaStreamBeginCapture`、`cudaStreamBeginCaptureToGraph`、`cudaStreamCopyAttributes`、`cudaStreamCreateWithFlags`、`cudaStreamCreateWithPriority`
+- `cudaStreamEndCapture`、`cudaStreamGetAttribute`、`cudaStreamGetCaptureInfo`、`cudaStreamGetCaptureInfo_v3`、`cudaStreamGetFlags`、`cudaStreamGetId`、`cudaStreamGetPriority`、`cudaStreamIsCapturing`
+- `cudaStreamSetAttribute`、`cudaStreamUpdateCaptureDependencies`、`cudaStreamUpdateCaptureDependencies_v2`、`cudaThreadExchangeStreamCaptureMode`、`cudaThreadExit`、`cudaThreadGetCacheConfig`、`cudaThreadGetLimit`、`cudaThreadSetCacheConfig`
+- `cudaThreadSetLimit`、`cudaThreadSynchronize`、`cudaUserObjectCreate`、`cudaUserObjectRelease`、`cudaUserObjectRetain`、`cudaWaitExternalSemaphoresAsync`
+
+## `torch`
+
+### 已同名（80）
+
+- `NewDisposeScope`、`abs`、`add`、`addbmm`、`addmm`、`addmv`、`addr`、`arange`
+- `as_tensor`、`baddbmm`、`bmm`、`broadcast_to`、`cat`、`chunk`、`clone`、`concat`
+- `concatenate`、`cos`、`div`、`dot`、`empty`、`empty_like`、`enable_grad`、`exp`
+- `eye`、`flatten`、`from_array`、`full`、`full_like`、`ger`、`inner`、`is_grad_enabled`
+- `linspace`、`log`、`logspace`、`manual_seed`、`matmul`、`mean`、`mm`、`mul`
+- `mv`、`narrow`、`neg`、`no_grad`、`numel`、`ones`、`ones_like`、`outer`
+- `permute`、`pow`、`rand`、`rand_like`、`randn`、`randn_like`、`reciprocal`、`reshape`
+- `rsqrt`、`select`、`set_grad_enabled`、`sigmoid`、`sin`、`softmax`、`split`、`sqrt`
+- `square`、`squeeze`、`stack`、`sub`、`sum`、`swapaxes`、`swapdims`、`t`
+- `tanh`、`tensor`、`tensor_split`、`transpose`、`unbind`、`unsqueeze`、`zeros`、`zeros_like`
+
+### 缺少（459）
+
+- `BoolTensor`、`ByteTensor`、`CheckForErrors`、`DoubleTensor`、`FloatTensor`、`InitializeDevice`、`InitializeDeviceType`、`IntTensor`
+- `LongTensor`、`NormalizeNuGetVersion`、`ShortTensor`、`TryInitializeDeviceType`、`WrappedTensorDisposeScope`、`_assert`、`_sample_dirichlet`、`_standard_gamma`
+- `abs_`、`absolute`、`absolute_`、`acos`、`acos_`、`acosh`、`acosh_`、`add_`
+- `addbmm_`、`addcdiv`、`addcdiv_`、`addcmul`、`addcmul_`、`addmm_`、`addmv_`、`addr_`
+- `adjoint`、`all`、`allclose`、`amax`、`amin`、`aminmax`、`angle`、`any`
+- `arccos`、`arccos_`、`arccosh`、`arccosh_`、`arcsin`、`arcsin_`、`arcsinh`、`arcsinh_`
+- `arctan`、`arctan2`、`arctan2_`、`arctan_`、`arctanh`、`arctanh_`、`are_deterministic_algorithms_enabled`、`argmax`
+- `argmin`、`argsort`、`argwhere`、`asin`、`asin_`、`asinh`、`asinh_`、`atan`
+- `atan2`、`atan2_`、`atan_`、`atanh`、`atanh_`、`atleast_1d`、`atleast_2d`、`atleast_3d`
+- `bartlett_window`、`bernoulli`、`bincount`、`binomial`、`bitwise_and`、`bitwise_and_`、`bitwise_left_shift`、`bitwise_left_shift_`
+- `bitwise_not`、`bitwise_not_`、`bitwise_or`、`bitwise_or_`、`bitwise_right_shift`、`bitwise_right_shift_`、`bitwise_xor`、`bitwise_xor_`
+- `blackman_window`、`block_diag`、`broadcast_shapes`、`broadcast_tensors`、`bucketize`、`can_cast`、`cartesian_prod`、`cdist`
+- `ceil`、`ceil_`、`chain_matmul`、`cholesky`、`cholesky_inverse`、`cholesky_solve`、`clamp`、`clamp_`
+- `clamp_max`、`clamp_max_`、`clamp_min`、`clamp_min_`、`clip`、`column_stack`、`combinations`、`compiled_with_cxx11_abi`
+- `complex`、`conj`、`conj_physical`、`conj_physical_`、`copysign`、`copysign_`、`corrcoef`、`cos_`
+- `cosh`、`cosh_`、`count_nonzero`、`cov`、`cross`、`cuda_is_available`、`cummax`、`cummin`
+- `cumprod`、`cumsum`、`cumulative_trapezoid`、`deg2rad`、`deg2rad_`、`dequantize`、`det`、`device`
+- `diag`、`diag_embed`、`diagflat`、`diagonal`、`diagonal_scatter`、`diff`、`digamma`、`digamma_`
+- `dist`、`div_`、`divide`、`divide_`、`dsplit`、`dstack`、`eig`、`einsum`
+- `empty_strided`、`eq`、`equal`、`erf`、`erf_`、`erfc`、`erfc_`、`erfinv`
+- `erfinv_`、`exp2`、`exp2_`、`exp_`、`expm1`、`expm1_`、`fake_quantize_per_channel_affine`、`fake_quantize_per_tensor_affine`
+- `finfo`、`fix`、`fix_`、`flip`、`fliplr`、`flipud`、`float_power`、`float_power_`
+- `floor`、`floor_`、`floor_divide`、`floor_divide_`、`fmax`、`fmin`、`fmod`、`fmod_`
+- `frac`、`frac_`、`frexp`、`from_file`、`frombuffer`、`gather`、`gcd`、`gcd_`
+- `ge`、`geqrf`、`get_default_device`、`get_default_dtype`、`get_deterministic_debug_mode`、`get_float32_matmul_precision`、`get_num_interop_threads`、`get_num_threads`
+- `get_rng_state`、`gradient`、`greater`、`greater_equal`、`gt`、`hamming_window`、`hann_window`、`heaviside`
+- `heaviside_`、`histc`、`histogram`、`hsplit`、`hstack`、`hypot`、`i0`、`i0_`
+- `igamma`、`igammac`、`imag`、`index_add`、`index_add_`、`index_copy`、`index_copy_`、`index_fill`
+- `index_fill_`、`index_reduce`、`index_select`、`inference_mode`、`initial_seed`、`inverse`、`is_complex`、`is_conj`
+- `is_deterministic_algorithms_warn_only_enabled`、`is_floating_point`、`is_inference_mode_enabled`、`is_integral`、`is_neg`、`is_nonzero`、`is_quantized`、`is_storage`
+- `is_tensor`、`is_warn_always_enabled`、`isclose`、`isfinite`、`isin`、`isinf`、`isnan`、`isneginf`
+- `isposinf`、`isreal`、`istft`、`kaiser_window`、`kron`、`kthvalue`、`lcm`、`lcm_`
+- `ldexp`、`ldexp_`、`le`、`lerp`、`less`、`less_equal`、`lgamma`、`lgamma_`
+- `load`、`log10`、`log10_`、`log1p`、`log1p_`、`log2`、`log2_`、`log_`
+- `logaddexp`、`logaddexp2`、`logcumsumexp`、`logdet`、`logical_and`、`logical_and_`、`logical_not`、`logical_or`
+- `logical_or_`、`logical_xor`、`logical_xor_`、`logit`、`logit_`、`logsumexp`、`lstsq`、`lt`
+- `lu`、`lu_solve`、`lu_unpack`、`masked_select`、`matrix_exp`、`matrix_power`、`matrix_rank`、`max`
+- `max_int_value`、`maximum`、`median`、`meshgrid`、`min`、`minimum`、`mode`、`moveaxis`
+- `movedim`、`mps_is_available`、`msort`、`mul_`、`multinomial`、`multiply`、`multiply_`、`mvlgamma`
+- `mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nanmedian`、`nanquantile`、`nansum`、`ne`
+- `neg_`、`negative`、`negative_`、`nextafter`、`nextafter_`、`nonzero`、`norm`、`normal`
+- `not_equal`、`orgqr`、`ormqr`、`pca_lowrank`、`pinverse`、`poisson`、`polar`、`polygamma`
+- `polygamma_`、`positive`、`pow_`、`prod`、`promote_types`、`qr`、`quantile`、`quantize_per_channel`
+- `quantize_per_tensor`、`quantized_batch_norm`、`quantized_max_pool1d`、`quantized_max_pool2d`、`rad2deg`、`rad2deg_`、`rand_float`、`rand_out`
+- `randint`、`randint_bool`、`randint_int`、`randint_like`、`randint_long`、`randint_out`、`randn_float`、`randperm`
+- `randperm_out`、`ravel`、`real`、`reciprocal_`、`remainder`、`remainder_`、`renorm`、`repeat_interleave`
+- `resolve_conj`、`resolve_neg`、`result_type`、`roll`、`rot90`、`round`、`round_`、`row_stack`
+- `rsqrt_`、`save`、`scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`searchsorted`、`seed`
+- `select_scatter`、`set_default_device`、`set_default_dtype`、`set_default_tensor_type`、`set_deterministic_debug_mode`、`set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`
+- `set_printoptions`、`set_rng_state`、`set_warn_always`、`sgn`、`sgn_`、`sigmoid_`、`sign`、`sign_`
+- `signbit`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`slogdet`
+- `sort`、`sparse`、`sparse_coo_tensor`、`sqrt_`、`squeeze_`、`std`、`std_mean`、`stft`
+- `sub_`、`subtract`、`subtract_`、`svd`、`svd_lowrank`、`symeig`、`take`、`take_along_dim`
+- `tan`、`tan_`、`tanh_`、`tensordot`、`tile`、`topk`、`trace`、`trapezoid`
+- `trapz`、`tril`、`tril_`、`tril_indices`、`triu`、`triu_`、`triu_indices`、`true_divide`
+- `true_divide_`、`trunc`、`trunc_`、`unflatten`、`unique`、`unique_consecutive`、`unsqueeze_`、`use_deterministic_algorithms`
+- `vander`、`var`、`var_mean`、`vdot`、`view_as_complex`、`view_as_real`、`vsplit`、`vstack`
+- `where`、`xlogy`、`xlogy_`
+
+## `torch.Tensor`
+
+### 已同名（81）
+
+- `DetachFromDisposeScope`、`MoveToOuterDisposeScope`、`abs`、`add`、`addbmm`、`addmm`、`addmv`、`addr`
+- `backward`、`baddbmm`、`bmm`、`broadcast_to`、`chunk`、`clone`、`contiguous`、`copy_`
+- `cos`、`cpu`、`detach`、`dim`、`div`、`dot`、`element_size`、`exp`
+- `expand`、`expand_as`、`fill_`、`flatten`、`ger`、`inner`、`is_contiguous`、`is_cpu`
+- `is_floating_point`、`item`、`log`、`log_softmax`、`matmul`、`mean`、`mm`、`mul`
+- `mv`、`narrow`、`neg`、`numel`、`outer`、`permute`、`pow`、`reciprocal`
+- `relu`、`repeat`、`requires_grad_`、`reshape`、`retain_grad`、`rsqrt`、`select`、`sigmoid`
+- `sin`、`size`、`slice`、`softmax`、`softplus`、`split`、`sqrt`、`square`
+- `squeeze`、`storage_offset`、`stride`、`sub`、`sum`、`swapaxes`、`swapdims`、`t`
+- `tanh`、`tensor_split`、`transpose`、`unbind`、`unsqueeze`、`view`、`view_as`、`with_requires_grad`
+- `zero_`
+
+### 缺少（480）
+
+- `DecoupleFromNativeHandle`、`DetatchFromDisposeScope`、`Dispose`、`Equals`、`GetHashCode`、`Load`、`MoveToOtherDisposeScope`、`ReadBytesFromStream`
+- `ReadCpuBFloat16`、`ReadCpuBool`、`ReadCpuByte`、`ReadCpuDouble`、`ReadCpuFloat16`、`ReadCpuInt16`、`ReadCpuInt32`、`ReadCpuInt64`
+- `ReadCpuSByte`、`ReadCpuSingle`、`ReadCpuValue`、`ToScalar`、`ToString`、`UnsafeCreateTensor`、`WriteBytesToStream`、`abs_`
+- `absolute`、`absolute_`、`acos`、`acos_`、`acosh`、`acosh_`、`add_`、`addbmm_`
+- `addcdiv`、`addcdiv_`、`addcmul`、`addcmul_`、`addmm_`、`addmv_`、`addr_`、`adjoint`
+- `alias`、`align_as`、`align_to`、`all`、`allclose`、`amax`、`amin`、`aminmax`
+- `angle`、`any`、`arange_out`、`arccos`、`arccos_`、`arccosh`、`arccosh_`、`arcsin`
+- `arcsin_`、`arcsinh`、`arcsinh_`、`arctan`、`arctan2`、`arctan2_`、`arctan_`、`arctanh`
+- `arctanh_`、`argmax`、`argmin`、`argsort`、`argwhere`、`as_strided`、`asin`、`asin_`
+- `asinh`、`asinh_`、`atan`、`atan2`、`atan2_`、`atan_`、`atanh`、`atanh_`
+- `atleast_1d`、`atleast_2d`、`atleast_3d`、`bernoulli`、`bernoulli_`、`bfloat16`、`bincount`、`binomial`
+- `bitwise_and`、`bitwise_and_`、`bitwise_left_shift`、`bitwise_left_shift_`、`bitwise_not`、`bitwise_not_`、`bitwise_or`、`bitwise_or_`
+- `bitwise_right_shift`、`bitwise_right_shift_`、`bitwise_xor`、`bitwise_xor_`、`block_diag`、`bool`、`bucketize`、`byte`
+- `cauchy_`、`cdouble`、`ceil`、`ceil_`、`celu`、`celu_`、`cfloat`、`channel_shuffle`
+- `char`、`cholesky`、`cholesky_inverse`、`cholesky_solve`、`clamp`、`clamp_`、`clamp_max`、`clamp_max_`
+- `clamp_min`、`clamp_min_`、`clip`、`conj`、`conj_physical`、`conj_physical_`、`copysign`、`copysign_`
+- `corrcoef`、`cos_`、`cosh`、`cosh_`、`count_nonzero`、`cov`、`cross`、`cuda`
+- `cummax`、`cummin`、`cumprod`、`cumsum`、`cumulative_trapezoid`、`data`、`deg2rad`、`deg2rad_`
+- `dequantize`、`det`、`detach_`、`diag`、`diag_embed`、`diagflat`、`diagonal`、`diagonal_scatter`
+- `diff`、`digamma`、`digamma_`、`dist`、`div_`、`divide`、`divide_`、`double`
+- `dsplit`、`elu`、`elu_`、`empty`、`empty_like`、`eq`、`eq_`、`equal`
+- `erf`、`erf_`、`erfc`、`erfc_`、`erfinv`、`erfinv_`、`exp2`、`exp2_`
+- `exp_`、`expm1`、`expm1_`、`exponential_`、`eye`、`fix`、`fix_`、`flip`
+- `fliplr`、`flipud`、`float`、`float_power`、`float_power_`、`floor`、`floor_`、`floor_divide`
+- `floor_divide_`、`fmax`、`fmin`、`fmod`、`fmod_`、`frac`、`frac_`、`frexp`
+- `full`、`full_like`、`gather`、`gcd`、`gcd_`、`ge`、`ge_`、`gelu`
+- `gelu_`、`geometric_`、`geqrf`、`glu`、`greater`、`greater_equal`、`gt`、`gt_`
+- `half`、`hardsigmoid`、`hardsigmoid_`、`hardswish`、`hardswish_`、`hardtanh`、`hardtanh_`、`has_names`
+- `heaviside`、`heaviside_`、`histc`、`hsplit`、`hypot`、`i0`、`i0_`、`igamma`
+- `igammac`、`index`、`index_add`、`index_add_`、`index_copy`、`index_copy_`、`index_fill`、`index_fill_`
+- `index_put_`、`index_select`、`int`、`int_repr`、`inverse`、`is_complex`、`is_conj`、`is_integral`
+- `is_neg`、`is_nonzero`、`is_pinned`、`is_quantized`、`isclose`、`isfinite`、`isin`、`isinf`
+- `isnan`、`isneginf`、`isposinf`、`isreal`、`istft`、`kron`、`kthvalue`、`lcm`
+- `lcm_`、`ldexp`、`ldexp_`、`le`、`le_`、`leaky_relu`、`leaky_relu_`、`lerp`
+- `lerp_`、`less`、`less_equal`、`less_equal_`、`lgamma`、`lgamma_`、`load`、`log10`
+- `log10_`、`log1p`、`log1p_`、`log2`、`log2_`、`log_`、`log_normal_`、`log_sigmoid`
+- `logaddexp`、`logaddexp2`、`logcumsumexp`、`logdet`、`logical_and`、`logical_and_`、`logical_not`、`logical_not_`
+- `logical_or`、`logical_or_`、`logical_xor`、`logical_xor_`、`logit`、`logit_`、`logsumexp`、`long`
+- `lt`、`lt_`、`masked_fill`、`masked_fill_`、`masked_scatter`、`masked_scatter_`、`masked_select`、`matrix_exp`
+- `matrix_power`、`max`、`maximum`、`median`、`min`、`minimum`、`mode`、`moveaxis`
+- `movedim`、`mps`、`msort`、`mul_`、`multinomial`、`multiply`、`mvlgamma`、`mvlgamma_`
+- `nan_to_num`、`nan_to_num_`、`nanmean`、`nanmedian`、`nanquantile`、`nansum`、`ne`、`ne_`
+- `neg_`、`negative`、`new_empty`、`new_full`、`new_ones`、`new_zeros`、`nextafter`、`nextafter_`
+- `nonzero`、`nonzero_as_list`、`norm`、`normal_`、`not_equal`、`not_equal_`、`ones`、`ones_like`
+- `op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`、`poisson`、`polygamma`、`polygamma_`、`positive`
+- `pow_`、`prelu`、`prod`、`q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`
+- `quantile`、`rad2deg`、`rad2deg_`、`rand_like`、`rand_out`、`randint_like`、`randint_out`、`randn_like`
+- `randn_out`、`random_`、`randperm_out`、`ravel`、`reciprocal_`、`refine_names`、`relu6`、`relu6_`
+- `relu_`、`remainder`、`remainder_`、`rename`、`rename_`、`renorm`、`repeat_interleave`、`resolve_conj`
+- `resolve_neg`、`roll`、`rot90`、`round`、`round_`、`rrelu`、`rrelu_`、`rsqrt_`
+- `save`、`scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`select_scatter`、`selu`、`selu_`
+- `set_`、`sgn`、`sgn_`、`short`、`sigmoid_`、`sign`、`sign_`、`signbit`
+- `silu`、`silu_`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`
+- `sort`、`sqrt_`、`squeeze_`、`std`、`std_mean`、`stft`、`storage`、`sub_`
+- `subtract`、`subtract_`、`take`、`take_along_dim`、`tan`、`tan_`、`tanh_`、`tensordot`
+- `threshold`、`threshold_`、`tile`、`to`、`to_dense`、`to_sparse`、`to_type`、`tolist`
+- `topk`、`trace`、`transpose_`、`trapezoid`、`tril`、`tril_`、`triu`、`triu_`
+- `true_divide`、`true_divide_`、`trunc`、`trunc_`、`type`、`type_as`、`unflatten`、`unfold`
+- `uniform_`、`unique`、`unique_consecutive`、`unsqueeze_`、`vander`、`var`、`var_mean`、`vdot`
+- `view_as_complex`、`view_as_real`、`vsplit`、`where`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
+
+## `torch.autograd`
+
+### 已同名（0）
+
+### 缺少（4）
+
+- `backward`、`detect_anomaly`、`grad`、`set_detect_anomaly`
+
+## `torch.cuda`
+
+### 已同名（0）
+
+### 缺少（6）
+
+- `device_count`、`is_available`、`is_cudnn_available`、`manual_seed`、`manual_seed_all`、`synchronize`
+
+## `torch.fft`
+
+### 已同名（0）
+
+### 缺少（22）
+
+- `fft2`、`fft_`、`fftfreq`、`fftn`、`fftshift`、`hfft`、`hfft2`、`hfftn`
+- `ifft`、`ifft2`、`ifftn`、`ifftshift`、`ihfft`、`ihfft2`、`ihfftn`、`irfft`
+- `irfft2`、`irfftn`、`rfft`、`rfft2`、`rfftfreq`、`rfftn`
+
+## `torch.linalg`
+
+### 已同名（0）
+
+### 缺少（38）
+
+- `cholesky`、`cholesky_ex`、`cond`、`cross`、`det`、`diagonal`、`eig`、`eigh`
+- `eigvals`、`eigvalsh`、`householder_product`、`inv`、`inv_ex`、`ldl_factor`、`ldl_factor_ex`、`ldl_solve`
+- `lstsq`、`lu`、`lu_factor`、`lu_solve`、`matrix_exp`、`matrix_norm`、`matrix_rank`、`multi_dot`
+- `norm`、`pinv`、`qr`、`slogdet`、`solve`、`solve_ex`、`solve_triangular`、`svd`
+- `svdvals`、`tensorinv`、`tensorsolve`、`vander`、`vecdot`、`vector_norm`
+
+## `torch.nn`
+
+### 已同名（14）
+
+- `CrossEntropyLoss`、`Dropout`、`Flatten`、`L1Loss`、`LayerNorm`、`Linear`、`LogSoftmax`、`MSELoss`
+- `Parameter`、`ReLU`、`Sequential`、`Sigmoid`、`Softmax`、`Tanh`
+
+### 缺少（121）
+
+- `AdaptiveAvgPool1d`、`AdaptiveAvgPool2d`、`AdaptiveAvgPool3d`、`AdaptiveMaxPool1d`、`AdaptiveMaxPool2d`、`AdaptiveMaxPool3d`、`AlphaDropout`、`AvgPool1d`
+- `AvgPool2d`、`AvgPool3d`、`BCELoss`、`BCEWithLogitsLoss`、`BatchNorm1d`、`BatchNorm2d`、`BatchNorm3d`、`Bilinear`
+- `CELU`、`CTCLoss`、`ChannelShuffle`、`ConstantPad1d`、`ConstantPad2d`、`ConstantPad3d`、`Conv1d`、`Conv2d`
+- `Conv3d`、`ConvTranspose1d`、`ConvTranspose2d`、`ConvTranspose3d`、`CosineEmbeddingLoss`、`CosineSimilarity`、`Dropout1d`、`Dropout2d`
+- `Dropout3d`、`ELU`、`Embedding`、`EmbeddingBag`、`EmbeddingBag_from_pretrained`、`Embedding_from_pretrained`、`FeatureAlphaDropout`、`Fold`
+- `FractionalMaxPool2d`、`FractionalMaxPool3d`、`GELU`、`GLU`、`GRU`、`GRUCell`、`GaussianNLLLoss`、`GroupNorm`
+- `Hardshrink`、`Hardsigmoid`、`Hardswish`、`Hardtanh`、`HingeEmbeddingLoss`、`HuberLoss`、`Identity`、`InstanceNorm1d`
+- `InstanceNorm2d`、`InstanceNorm3d`、`KLDivLoss`、`LPPool1d`、`LPPool2d`、`LSTM`、`LSTMCell`、`LeakyReLU`
+- `LocalResponseNorm`、`LogSigmoid`、`MarginRankingLoss`、`MaxPool1d`、`MaxPool2d`、`MaxPool3d`、`MaxUnpool1d`、`MaxUnpool2d`
+- `MaxUnpool3d`、`Mish`、`ModuleDict`、`ModuleList`、`MultiLabelMarginLoss`、`MultiLabelSoftMarginLoss`、`MultiMarginLoss`、`MultiheadAttention`
+- `NLLLoss`、`PReLU`、`PairwiseDistance`、`ParameterDict`、`ParameterList`、`PixelShuffle`、`PixelUnshuffle`、`PoissonNLLLoss`
+- `RNN`、`RNNCell`、`RReLU`、`ReLU6`、`ReflectionPad1d`、`ReflectionPad2d`、`ReflectionPad3d`、`ReplicationPad1d`
+- `ReplicationPad2d`、`ReplicationPad3d`、`SELU`、`SiLU`、`SmoothL1Loss`、`SoftMarginLoss`、`Softmax2d`、`Softmin`
+- `Softplus`、`Softshrink`、`Softsign`、`Tanhshrink`、`Threshold`、`Transformer`、`TransformerDecoder`、`TransformerDecoderLayer`
+- `TransformerEncoder`、`TransformerEncoderLayer`、`TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Unflatten`、`Unfold`、`Upsample`、`ZeroPad2d`
+- `call`
+
+## `torch.nn.functional`
+
+### 已同名（14）
+
+- `binary_cross_entropy_with_logits`、`cross_entropy`、`dropout`、`l1_loss`、`layer_norm`、`linear`、`log_softmax`、`mse_loss`
+- `relu`、`scaled_dot_product_attention`、`sigmoid`、`silu`、`softmax`、`tanh`
+
+### 缺少（117）
+
+- `Hardshrink`、`Hardtanh`、`Mish`、`SiLU`、`Softshrink`、`Softsign`、`Tanhshrink`、`Threshold`
+- `adaptive_avg_pool1d`、`adaptive_avg_pool2d`、`adaptive_avg_pool3d`、`adaptive_avg_pool3d_backward`、`adaptive_max_pool1d`、`adaptive_max_pool1d_with_indices`、`adaptive_max_pool2d`、`adaptive_max_pool2d_with_indices`
+- `adaptive_max_pool3d`、`adaptive_max_pool3d_with_indices`、`affine_grid`、`alpha_dropout`、`avg_pool1d`、`avg_pool2d`、`avg_pool2d_backward`、`avg_pool3d`
+- `avg_pool3d_backward`、`batch_norm`、`bilinear`、`binary_cross_entropy`、`celu`、`conv1d`、`conv1d_padding`、`conv2d`
+- `conv2d_padding`、`conv3d`、`conv3d_padding`、`conv_transpose1d`、`conv_transpose2d`、`conv_transpose3d`、`cosine_embedding_loss`、`cosine_similarity`
+- `ctc_loss`、`dropout1d`、`dropout2d`、`dropout3d`、`elu`、`feature_alpha_dropout`、`fold`、`fractional_max_pool2d`
+- `fractional_max_pool2d_with_indices`、`fractional_max_pool3d`、`fractional_max_pool3d_with_indices`、`gaussian_nll_loss`、`gelu`、`glu`、`grid_sample`、`group_norm`
+- `hardshrink`、`hardsigmoid`、`hardswish`、`hardtanh`、`hinge_embedding_loss`、`huber_loss`、`instance_norm`、`interpolate`
+- `kl_div`、`leaky_relu`、`local_response_norm`、`logsigmoid`、`lp_pool1d`、`lp_pool2d`、`margin_ranking_loss`、`max_pool1d`
+- `max_pool1d_with_indices`、`max_pool2d`、`max_pool2d_with_indices`、`max_pool3d`、`max_pool3d_with_indices`、`max_unpool1d`、`max_unpool2d`、`max_unpool3d`
+- `mish`、`multi_label_margin_loss`、`multi_margin_loss`、`multilabel_soft_margin_loss`、`nll_loss`、`normalize`、`one_hot`、`pad`
+- `pairwise_distance`、`pixel_shuffle`、`pixel_unshuffle`、`poisson_nll_loss`、`prelu`、`relu6`、`rrelu`、`selu`
+- `smooth_l1_loss`、`soft_margin_loss`、`softmax2d`、`softmin`、`softplus`、`softshrink`、`softsign`、`tanhshrink`
+- `threshold`、`triplet_margin_loss`、`triplet_margin_with_distance_loss`、`unfold`、`upsample`、`upsample_bilinear`、`upsample_nearest`、`upsample_nearest1d`
+- `upsample_nearest1d_backward`、`upsample_nearest2d`、`upsample_nearest2d_backward`、`upsample_nearest3d`、`upsample_nearest3d_backward`
+
+## `torch.optim`
+
+### 已同名（3）
+
+- `Adam`、`AdamW`、`SGD`
+
+### 缺少（9）
+
+- `ASGD`、`Adadelta`、`Adagrad`、`Adamax`、`LBFGS`、`NAdam`、`RAdam`、`RMSProp`
+- `Rprop`
+
+## `torch.special`
+
+### 已同名（0）
+
+### 缺少（53）
+
+- `airy_ai`、`bessel_j0`、`bessel_j1`、`bessel_y0`、`bessel_y1`、`chebyshev_polynomial_t`、`chebyshev_polynomial_u`、`chebyshev_polynomial_v`
+- `chebyshev_polynomial_w`、`digamma`、`entr`、`erf`、`erfc`、`erfcx`、`erfinv`、`exp2`
+- `expit`、`expm1`、`gammainc`、`gammaincc`、`gammaln`、`hermite_polynomial_h`、`hermite_polynomial_he`、`i0`
+- `i0e`、`i1`、`i1e`、`laguerre_polynomial_l`、`legendre_polynomial_p`、`log_softmax`、`logit`、`modified_bessel_i0`
+- `modified_bessel_i1`、`modified_bessel_k0`、`modified_bessel_k1`、`multigammaln`、`ndtr`、`ndtri`、`polygamma`、`psi`
+- `scaled_modified_bessel_k0`、`scaled_modified_bessel_k1`、`shifted_chebyshev_polynomial_t`、`shifted_chebyshev_polynomial_u`、`shifted_chebyshev_polynomial_v`、`shifted_chebyshev_polynomial_w`、`sigmoid`、`sigmoid_`
+- `sinc`、`softmax`、`spherical_bessel_j0`、`xlog1py`、`zeta`

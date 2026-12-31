@@ -561,8 +561,14 @@ impl<'a> Rewrite<'a> {
         match &mut target.kind {
             E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
                 ensure!(
-                    self.expansion.type_templates.contains_key(name),
-                    "{loc}: error CSXX2014: unknown generic type '{name}' in nameof"
+                    self.expansion
+                        .type_templates
+                        .get(name)
+                        .is_some_and(
+                            |&id| self.expansion.templates[id].signature().2.len() == args.len()
+                        ),
+                    "{loc}: error CSXX2014: unknown generic type '{name}' with arity {} in nameof",
+                    args.len()
                 );
             }
             E::TypeName(ty) => self.resolve_type(&loc, ty, true)?,

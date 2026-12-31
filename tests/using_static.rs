@@ -189,8 +189,8 @@ namespace TorchSharp {
     for invalid in [
         "class A { static class B {} }",
         "class A { private class B {} }",
-        "class A { public class B<T> {} }",
-        "class A { public static class B<T> {} }",
+        "class A<T> { public class B {} }",
+        "class A<T> { public static class B<U> {} }",
         "class A { public static class A {} }",
         "class A { public static int B() => 1; public static class B {} }",
     ] {
@@ -490,4 +490,63 @@ namespace Lib {
             "{body} {out:?}"
         );
     }
+}
+
+#[test]
+fn nested_generic_types_distinguish_arity_and_merge_across_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Demo.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"/>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Core.csxx"),
+        r#"
+namespace Lib;
+public static partial class Model {
+    public abstract class Layer { public int Tag => 7; }
+    public abstract partial class Layer<T,R> : Layer {
+        public abstract R forward(T x);
+    }
+    public static class Cache<T> { public static int hits; }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("More.csxx"),
+        r#"
+namespace Lib;
+public static partial class Model {
+    public abstract partial class Layer<T,R> {
+        public R call(T x) { Cache<T>.hits++; return forward(x); }
+    }
+    public abstract class Layer<T> : Layer<T,T> { }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using static Lib.Model;
+Layer<int> first = new Twice();
+Layer<int,int> second = first;
+Layer last = second;
+System.Console.WriteLine(first.call(5));
+System.Console.WriteLine(second.call(6));
+System.Console.WriteLine(last.Tag);
+System.Console.WriteLine(Cache<int>.hits);
+System.Console.WriteLine(Cache<string>.hits);
+class Twice : Layer<int> {
+    public override int forward(int x) => 2*x;
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(root).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"10\n12\n7\n2\n0\n");
 }

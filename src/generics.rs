@@ -171,7 +171,9 @@ fn expand(files: &mut [File]) -> Result<Expansion> {
 }
 
 fn simple_name(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(_, last)| last)
+    let last = name.rsplit_once('.').map_or(name, |(_, last)| last);
+    last.split_once("#arity")
+        .map_or(last, |(original, _)| original)
 }
 
 impl Expansion {

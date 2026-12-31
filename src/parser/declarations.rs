@@ -899,9 +899,8 @@ impl Reader<'_> {
             name.clone()
         } else {
             ensure!(
-                type_params.is_empty()
-                    && named(node).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
-                "{loc}: error CSXX1002: nested types require a public non-generic class"
+                named(node).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
+                "{loc}: error CSXX1002: nested classes must be public"
             );
             format!("{owner}.{name}")
         };

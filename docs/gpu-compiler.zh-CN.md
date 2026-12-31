@@ -23,7 +23,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束、布局判定和单类型参数的设备特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
-| P0 | `nested`、`nested_instance`、`nested_enum`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 已补公开非泛型嵌套类和嵌套枚举，支持 8 种整数底层类型 |
+| P0 | `nested`、`nested_instance`、`nested_enum`、`nested_module`，CSXX1002/2002 | `torch.nn.Module<Tensor,Tensor>`、`torch.optim`、`torch.Tensor` | 已补非泛型外层的公开嵌套类、按泛型参数个数区分类型和 8 种枚举底层类型 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换、GPU ABI、张量存储和作用域内设备转换。SM80 以上提供 MMA，昇腾矩阵后端仍需真机验收 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
@@ -31,6 +31,28 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
 ## 已实现，可独立审查
+
+### 公开嵌套泛型与同名基类
+
+用 `tests/compatibility/match/nested_arity.csxx` 可以复现。`nn.Module` 是基类，
+`nn.Module<T,R>`、`nn.Module<A,B,R>` 分别接收一个和两个输入。原先去掉解析器限制
+之后，`generics::Expansion::collect` 仍把三个模板写入同一个全名，导致 CSXX2002。
+
+1. `src/parser/declarations.rs::class` 保留内部类自己的形参，仍要求公开，仍拒绝依赖
+   泛型外层的嵌套声明。后者需要捕获外层参数，不能光拼名字。
+2. `src/namespaces.rs` 在收集成员之前建立 `SourceSymbols.arities`。按完整声明路径
+   记录所有形参个数，重复 partial 声明只记一次。只对同路径有多种参数个数的泛型类
+   生成内部 `#arityN` 后缀。零参数的 `Module`、枚举、无冲突的旧类型保留原符号。
+   结构体的 `#members` 方法表要跟着实际 owner。该后缀不应出现在 `nameof` 的结果。
+3. `Resolver::lookup_arity` 在词法外层、当前命名空间、显式和隐式导入中先按个数筛选，
+   再判歧义。错误个数的候选只能用于最终诊断。成员遮蔽索引、基类列表和未绑定的
+   `nameof(Module<,>)` 都要传入实际个数。`generics/rewrite.rs` 再校验模板形参个数。
+4. `merge_partials` 要求同一个 partial 类型的形参名和顺序一致。只替换字段而漏掉方法
+   签名和函数体会留下悬空形参。`nested_arity_partial` 与 Roslyn CS0264 对照，
+   `nested_arity_duplicate` 单测重复声明。`cargo test --test using_static nested_generic_types`
+   通过三份源码验证继承、虚派发、按具体类型区分的静态字段和跨文件 partial。
+   `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix nested_arity`
+   分别验证 Debug、Release 和三个拒绝用例。
 
 ### 强转后跟泛型方法调用
 

@@ -34,6 +34,13 @@ CASES = {
         "ScalarType dtype = Float16; unsafe { System.Console.WriteLine(sizeof(torch.ScalarType)); } "
         "static class torch { public enum ScalarType : sbyte { Float16 = 5, Float32, BFloat16 = 15 } }"
     ),
+    "nested_module": (
+        "using static torch; nn.Module<int,int> m = new Layer(); System.Console.WriteLine(m.call(20)); "
+        "class Layer : nn.Module<int,int> { public override int forward(int x) => x + 1; } "
+        "static class torch { public static class nn { public abstract class Module {} "
+        "public abstract class Module<A,B> : Module { public abstract B forward(A x); "
+        "public B call(A x) => forward(x); } } }"
+    ),
     "nested_instance": (
         "using static torch; torch.Tensor x = new Tensor(); System.Console.WriteLine(x.length); "
         "static partial class torch { public sealed partial class Tensor { public int length = 1; } }"
@@ -50,7 +57,7 @@ CASES = {
         "public class Inner { public int Read() => Add(Flag); } }"
     ),
     "generic_cast": (
-        "using System; class Reader { public T Get<T>(T x) => x; "
+        "using System; Console.WriteLine(new Reader().Value((Half)3.0f)); class Reader { public T Get<T>(T x) => x; "
         "public float Value(Half x) => (float)this.Get<Half>(x); }"
     ),
     "static_constant": (

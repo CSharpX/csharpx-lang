@@ -48,6 +48,40 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 })
         })
         .collect();
+    let mut static_members = SourceSymbols::default();
+    // Namespace binding still works with source spellings. Give overloaded
+    // generic types distinct internal owners before collecting their fields,
+    // inherited members or partial declarations.
+    for file in units.iter() {
+        let definitions = file
+            .classes
+            .iter()
+            .filter(|c| !c.name.is_empty() && ast::struct_owner(&c.name).is_none())
+            .map(|c| (&c.name, c.type_params.len()))
+            .chain(file.structs.iter().map(|s| (&s.name, s.type_params.len())));
+        for (name, arity) in definitions {
+            let set = static_members
+                .arities
+                .entry(qualify(&file.namespace, name))
+                .or_default();
+            if !set.contains(&arity) {
+                set.push(arity);
+            }
+        }
+    }
+    // An enum occupies arity zero and cannot have multiple declarations.
+    for file in units.iter() {
+        for e in &file.enums {
+            let name = qualify(&file.namespace, &e.name);
+            let set = static_members.arities.entry(name.clone()).or_default();
+            ensure!(
+                !set.contains(&0),
+                "{}: error CSXX2002: conflicting type '{name}'",
+                e.loc
+            );
+            set.push(0);
+        }
+    }
     let mut required = HashSet::new();
     let builtin_types = stdlib::types();
     let builtin_values = stdlib::value_types();
@@ -103,13 +137,19 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         namespaces.extend(ancestors(&file.namespace).map(str::to_owned));
         for c in &mut file.classes {
             if !c.name.is_empty() {
-                c.name = qualify(&file.namespace, &c.name);
-                types.insert(c.name.clone());
+                let full = qualify(&file.namespace, &c.name);
+                c.name = if let Some(owner) = ast::struct_owner(&full) {
+                    ast::struct_members(&static_members.symbol(owner, c.type_params.len()))
+                } else {
+                    static_members.symbol(full.clone(), c.type_params.len())
+                };
+                types.insert(full);
             }
         }
         for s in &mut file.structs {
-            s.name = qualify(&file.namespace, &s.name);
-            types.insert(s.name.clone());
+            let full = qualify(&file.namespace, &s.name);
+            s.name = static_members.symbol(full.clone(), s.type_params.len());
+            types.insert(full);
             value_types.insert(s.name.clone());
             if s.is_ref {
                 ref_structs.insert(s.name.clone());
@@ -123,11 +163,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             ensure!(
                 !matches!(decl.name.as_str(), "System" | "Console" | "var")
                     && !namespaces.contains(&decl.name)
-                    && types.insert(decl.name.clone()),
+                    && !builtin_types.contains(&decl.name),
                 "{}: error CSXX2002: conflicting type '{}'",
                 decl.loc,
                 decl.name
             );
+            types.insert(decl.name.clone());
             enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
         }
     }
@@ -136,7 +177,6 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let has_static_imports = units
         .iter()
         .any(|file| file.imports.iter().any(|i| i.is_static));
-    let mut static_members = StaticMembers::default();
     if has_static_imports {
         for (name, ty) in &enums {
             if let Type::Enum(def) = ty {
@@ -329,7 +369,14 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 );
                 for (loc, base) in &c.interfaces {
                     if let Type::Struct(name) | Type::Generic(name, _) = base
-                        && let Some(parent) = resolver.lookup(loc, name)?
+                        && let Some(parent) = resolver.lookup_arity(
+                            loc,
+                            name,
+                            match base {
+                                Type::Generic(_, args) => args.len(),
+                                _ => 0,
+                            },
+                        )?
                     {
                         bases.entry(c.name.clone()).or_default().push(parent);
                     }
@@ -393,7 +440,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &HashMap::new(),
             &namespaces,
             &empty_partials,
-            &StaticMembers::default(),
+            &SourceSymbols::default(),
             false,
         )?;
     }
@@ -595,7 +642,7 @@ fn file_resolver<'a>(
     namespaces: &'a HashSet<String>,
     namespace: &'a str,
     imports: &'a [Import],
-    static_members: &'a StaticMembers,
+    static_members: &'a SourceSymbols,
     has_nested: bool,
 ) -> Resolver<'a> {
     Resolver {
@@ -628,7 +675,7 @@ fn resolve_file(
     enums: &HashMap<String, Type>,
     namespaces: &HashSet<String>,
     partial_members: &HashMap<String, Vec<String>>,
-    static_members: &StaticMembers,
+    static_members: &SourceSymbols,
     has_nested: bool,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
@@ -877,10 +924,22 @@ impl ValueScope {
 }
 
 #[derive(Default)]
-struct StaticMembers {
+struct SourceSymbols {
+    arities: HashMap<String, Vec<usize>>,
     methods: HashMap<String, HashSet<String>>,
     values: HashMap<String, HashSet<String>>,
     outer_values: HashMap<String, HashSet<String>>,
+}
+
+impl SourceSymbols {
+    fn symbol(&self, mut name: String, arity: usize) -> String {
+        // '#' cannot be typed as part of a source identifier. Preserve all
+        // existing identities where no disambiguation is needed.
+        if arity != 0 && self.arities.get(&name).is_some_and(|set| set.len() > 1) {
+            name.push_str(&format!("#arity{arity}"));
+        }
+        name
+    }
 }
 
 struct Resolver<'a> {
@@ -894,7 +953,7 @@ struct Resolver<'a> {
     enclosing: Option<&'a str>,
     has_nested: bool,
     imports: &'a [Import],
-    static_members: &'a StaticMembers,
+    static_members: &'a SourceSymbols,
     parameters: &'a [String],
     method_params: &'a [String],
     struct_params: HashSet<String>,
@@ -1017,6 +1076,28 @@ impl Resolver<'_> {
     }
 
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
+        self.lookup_arity(loc, name, 0)
+    }
+
+    fn lookup_arity(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
+        // Keep one wrong-arity candidate only to explain a missing type
+        // argument. It must not shadow a later import of the right arity.
+        let mut mismatch = None;
+        let mut accepts = |candidate: &str| {
+            if !self.types.contains(candidate) {
+                return false;
+            }
+            if self
+                .static_members
+                .arities
+                .get(candidate)
+                .is_some_and(|set| !set.contains(&arity))
+            {
+                mismatch.get_or_insert_with(|| candidate.to_owned());
+                return false;
+            }
+            true
+        };
         if self
             .parameters
             .iter()
@@ -1028,15 +1109,15 @@ impl Resolver<'_> {
         if let Some(owner) = self.enclosing {
             for scope in ancestors(owner).take_while(|s| *s != self.namespace) {
                 let nested = qualify(scope, name);
-                if self.types.contains(&nested) {
-                    return Ok(Some(nested));
+                if accepts(&nested) {
+                    return Ok(Some(self.static_members.symbol(nested, arity)));
                 }
             }
         }
         for scope in ancestors(self.namespace) {
             let local = qualify(scope, name);
-            if self.types.contains(&local) {
-                return Ok(Some(local));
+            if accepts(&local) {
+                return Ok(Some(self.static_members.symbol(local, arity)));
             }
             if !self.has_nested && name.contains('.') {
                 continue;
@@ -1056,7 +1137,7 @@ impl Resolver<'_> {
                     continue;
                 }
                 let candidate = qualify(&import.path, name);
-                if self.types.contains(&candidate) {
+                if accepts(&candidate) {
                     let slot = if import.implicit {
                         &mut implicit_found
                     } else {
@@ -1073,19 +1154,23 @@ impl Resolver<'_> {
                 }
             }
             if let Some(found) = explicit_found.or(implicit_found) {
-                return Ok(Some(found));
+                return Ok(Some(self.static_members.symbol(found, arity)));
             }
         }
-        Ok(None)
+        Ok(mismatch)
     }
 
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        let arity = match ty {
+            Type::Generic(_, args) => args.len(),
+            _ => 0,
+        };
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if is_builtin_type_prefix(name) && self.types.contains(name) {
                     self.required.insert(name.clone());
                 }
-                if let Some(resolved) = self.lookup(loc, name)? {
+                if let Some(resolved) = self.lookup_arity(loc, name, arity)? {
                     if let Some(scalar) = Type::scalar_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
@@ -2189,7 +2274,7 @@ impl Resolver<'_> {
         let cand = path(target);
         match &mut target.kind {
             E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
-                if let Some(resolved) = self.lookup(&loc, name)? {
+                if let Some(resolved) = self.lookup_arity(&loc, name, args.len())? {
                     if is_builtin_type_prefix(&resolved) {
                         self.required.insert(resolved.clone());
                     }
@@ -2258,31 +2343,6 @@ impl Resolver<'_> {
             _ => {}
         }
         Ok(())
-    }
-}
-
-fn rename_type_params_in_type(ty: &mut Type, map: &HashMap<String, String>) {
-    match ty {
-        Type::Struct(n) | Type::Class(n) => {
-            if let Some(new_name) = map.get(n) {
-                *n = new_name.clone();
-            }
-        }
-        Type::Generic(n, args) => {
-            if let Some(new_name) = map.get(n) {
-                *n = new_name.clone();
-            }
-            for a in args {
-                rename_type_params_in_type(a, map);
-            }
-        }
-        Type::Task(inner)
-        | Type::Annotated(inner)
-        | Type::Matrix(inner)
-        | Type::Array(inner)
-        | Type::Pointer(inner)
-        | Type::ByRef(inner, _) => rename_type_params_in_type(inner, map),
-        _ => {}
     }
 }
 
@@ -2376,6 +2436,12 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                     other.loc,
                     other.name
                 );
+                ensure!(
+                    primary.type_params == other.type_params,
+                    "{}: error CSXX2002: partial declarations of '{}' must agree on type parameter names and order",
+                    other.loc,
+                    other.name
+                );
                 primary.readonly |= other.readonly;
                 primary.must_dispose |= other.must_dispose;
                 if primary.layout.is_none() {
@@ -2428,7 +2494,7 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
             let is_struct_table = ast::struct_owner(&name).is_some();
             let key = (name.clone(), units[fi].classes[ci].type_params.len());
             if let Some(&(p_fi, p_ci)) = primary_classes.get(&key) {
-                let mut other = units[fi].classes.remove(ci);
+                let other = units[fi].classes.remove(ci);
                 let primary = &mut units[p_fi].classes[p_ci];
                 ensure!(
                     is_struct_table || (primary.is_partial && other.is_partial),
@@ -2442,20 +2508,12 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                     other.loc,
                     other.name
                 );
-                if primary.type_params != other.type_params {
-                    let map: HashMap<String, String> = other
-                        .type_params
-                        .iter()
-                        .cloned()
-                        .zip(primary.type_params.iter().cloned())
-                        .collect();
-                    for (_, ty) in &mut other.interfaces {
-                        rename_type_params_in_type(ty, &map);
-                    }
-                    for f in &mut other.fields {
-                        rename_type_params_in_type(&mut f.ty, &map);
-                    }
-                }
+                ensure!(
+                    primary.type_params == other.type_params,
+                    "{}: error CSXX2002: partial declarations of '{}' must agree on type parameter names and order",
+                    other.loc,
+                    other.name
+                );
                 primary.static_class |= other.static_class;
                 primary.abstract_class |= other.abstract_class;
                 primary.sealed |= other.sealed;

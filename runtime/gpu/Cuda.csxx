@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 #error Select only one GPU backend.
 #endif
 
-public static class Cuda
+public static partial class Cuda
 {
     public const int cudaSuccess = 0;
     public const int cudaErrorInvalidValue = 1;
@@ -20,6 +20,7 @@ public static class Cuda
     public const int cudaMemcpyHostToDevice = 1;
     public const int cudaMemcpyDeviceToHost = 2;
     public const int cudaMemcpyDeviceToDevice = 3;
+    public const int cudaMemcpyDefault = 4;
 
     public static void Check(int status)
     {

@@ -1,0 +1,71 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int rows = 5;
+const int layers = 4;
+const int hostPitch = 192;
+const int cols = 32;
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+var volume = new cudaPitchedPtr();
+var size = make_cudaExtent(128UL, 5UL, 4UL);
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, 3840UL));
+    Check(cudaMalloc3D(out volume, size));
+    if (volume.xsize != size.width || volume.ysize != size.height ||
+        volume.pitch < size.width || volume.pitch % 4UL != 0UL || volume.pitch > (ulong)int.MaxValue)
+        throw new Exception("Incorrect pitched allocation");
+
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMemset3D(volume, 0, size));
+    Check(cudaMemset3DAsync(volume, 0x5a, size, stream));
+    for (int i = 0; i < rows * layers * hostPitch / 4; i++)
+        Marshal.WriteInt32(host, 4 * i, i + 1);
+
+    var source = make_cudaPitchedPtr(host, 192UL, 128UL, 5UL);
+    var copy = new cudaMemcpy3DParms {
+        srcPtr = source,
+        srcPos = make_cudaPos(0UL, 2UL, 0UL),
+        dstPtr = volume,
+        dstPos = make_cudaPos(64UL, 1UL, 1UL),
+        extent = make_cudaExtent(32UL, 3UL, 2UL),
+        kind = cudaMemcpyHostToDevice
+    };
+    Check(cudaMemcpy3DAsync(ref copy, stream));
+    Check(Kernels.AddDepth(new Dim3(1, rows, layers), new Dim3(cols, 1, 1),
+        volume.ptr, (int)(volume.pitch / 4UL), rows, stream));
+    Check(cudaStreamSynchronize(stream));
+    var read = new cudaMemcpy3DParms {
+        srcPtr = volume,
+        dstPtr = source,
+        extent = size,
+        kind = cudaMemcpyDeviceToHost
+    };
+    Check(cudaMemcpy3D(read));
+    for (int z = 0; z < layers; z++)
+    {
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < hostPitch / 4; x++)
+            {
+                int i = (z * rows + y) * (hostPitch / 4) + x;
+                int expected = x < cols ? 0x5a5a5a5a + z : i + 1;
+                if (z >= 1 && z < 3 && y >= 1 && y < 4 && x >= 16 && x < 24)
+                    expected = ((z - 1) * rows + y + 1) * (hostPitch / 4) + x - 16 + 1 + z;
+                if (Marshal.ReadInt32(host, 4 * i) != expected)
+                    throw new Exception($"Volume mismatch at {x},{y},{z}");
+            }
+        }
+    }
+    Console.WriteLine("3D offsets, slice strides and row guards passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    if (volume.ptr != IntPtr.Zero) cudaFree(volume.ptr);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

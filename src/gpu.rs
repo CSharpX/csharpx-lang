@@ -311,9 +311,18 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
 
     let obj = root.join("obj").join(tools::profile(release)).join("gpu");
     let generated = obj.join(backend.name());
-    let runtime = generated.join("Cuda.csxx");
-    let wrappers = generated.join("Bindings.csxx");
-    for path in [&runtime, &wrappers] {
+    let files = [
+        (
+            generated.join("Cuda.csxx"),
+            include_str!("../runtime/gpu/Cuda.csxx"),
+        ),
+        (
+            generated.join("Volume.csxx"),
+            include_str!("../runtime/gpu/Volume.csxx"),
+        ),
+        (generated.join("Bindings.csxx"), bindings.as_str()),
+    ];
+    for (path, _) in &files {
         ensure!(
             !project.files.contains(path),
             "GPU source path collision at {}",
@@ -322,14 +331,11 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         project.files.push(path.clone());
         project.own_files.push(path.clone());
     }
-    let snapshot = Snapshot::load_with_generated(
-        &project,
-        None,
-        &[
-            (&runtime, include_str!("../runtime/gpu/Cuda.csxx")),
-            (&wrappers, bindings.as_str()),
-        ],
-    )?;
+    let generated_sources = files
+        .iter()
+        .map(|(path, source)| (path.as_path(), *source))
+        .collect::<Vec<_>>();
+    let snapshot = Snapshot::load_with_generated(&project, None, &generated_sources)?;
     if !module.generic.is_empty() {
         specialize::validate_host(&snapshot, &module.generic)?;
     } else if action == Action::Check {

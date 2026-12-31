@@ -1,0 +1,20 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+if (Marshal.SizeOf<cudaMemcpy3DParms>() != 160) throw new Exception("Volume ABI layout");
+const ulong width = 4294967299UL;
+var extent = make_cudaExtent(width, 7UL, 9UL);
+Check(cudaMalloc3D(out cudaPitchedPtr volume, extent));
+var copy = new cudaMemcpy3DParms {
+    srcPtr = volume, srcPos = make_cudaPos(width - 1UL, 3UL, 4UL),
+    dstPtr = make_cudaPitchedPtr(new IntPtr(19), 21UL, 20UL, 10UL),
+    dstPos = make_cudaPos(18UL, 2UL, 0UL), kind = cudaMemcpyDeviceToHost,
+    extent = make_cudaExtent(1UL, 3UL, 4UL)
+};
+Check(cudaMemcpy3D(ref copy));
+Check(cudaMemcpy3DAsync(copy, new IntPtr(77)));
+Check(cudaMemset3D(volume, 0x4567, extent));
+if (cudaMemset3DAsync(volume, 0x4567, extent, new IntPtr(77)) != 17)
+    throw new Exception("Memset status");
+Console.WriteLine("CUDA volume ABI passed");

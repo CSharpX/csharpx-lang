@@ -7,7 +7,7 @@
 
 | 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |
 |---|---:|---:|---:|---:|
-| `Cuda` | 302 | 32 | 270 | — |
+| `Cuda` | 302 | 37 | 265 | — |
 | `torch` | 539 | 80 | 459 | 39 |
 | `torch.Tensor` | 561 | 81 | 480 | 56 |
 | `torch.autograd` | 4 | 0 | 4 | 0 |
@@ -21,14 +21,15 @@
 
 ## `Cuda`
 
-### 已同名（32）
+### 已同名（37）
 
 - `cudaDeviceReset`、`cudaDeviceSynchronize`、`cudaEventCreate`、`cudaEventDestroy`、`cudaEventElapsedTime`、`cudaEventQuery`、`cudaEventRecord`、`cudaEventSynchronize`
-- `cudaFree`、`cudaFreeHost`、`cudaGetDevice`、`cudaGetDeviceCount`、`cudaGetLastError`、`cudaMalloc`、`cudaMallocHost`、`cudaMallocPitch`
-- `cudaMemGetInfo`、`cudaMemcpy`、`cudaMemcpy2D`、`cudaMemcpy2DAsync`、`cudaMemcpyAsync`、`cudaMemset`、`cudaMemset2D`、`cudaMemset2DAsync`
-- `cudaMemsetAsync`、`cudaPeekAtLastError`、`cudaSetDevice`、`cudaStreamCreate`、`cudaStreamDestroy`、`cudaStreamQuery`、`cudaStreamSynchronize`、`cudaStreamWaitEvent`
+- `cudaFree`、`cudaFreeHost`、`cudaGetDevice`、`cudaGetDeviceCount`、`cudaGetLastError`、`cudaMalloc`、`cudaMalloc3D`、`cudaMallocHost`
+- `cudaMallocPitch`、`cudaMemGetInfo`、`cudaMemcpy`、`cudaMemcpy2D`、`cudaMemcpy2DAsync`、`cudaMemcpy3D`、`cudaMemcpy3DAsync`、`cudaMemcpyAsync`
+- `cudaMemset`、`cudaMemset2D`、`cudaMemset2DAsync`、`cudaMemset3D`、`cudaMemset3DAsync`、`cudaMemsetAsync`、`cudaPeekAtLastError`、`cudaSetDevice`
+- `cudaStreamCreate`、`cudaStreamDestroy`、`cudaStreamQuery`、`cudaStreamSynchronize`、`cudaStreamWaitEvent`
 
-### 缺少（270）
+### 缺少（265）
 
 - `cudaArrayGetInfo`、`cudaArrayGetMemoryRequirements`、`cudaArrayGetPlane`、`cudaArrayGetSparseProperties`、`cudaChooseDevice`、`cudaCreateChannelDesc`、`cudaCreateSurfaceObject`、`cudaCreateTextureObject`
 - `cudaCtxResetPersistingL2Cache`、`cudaDestroyExternalMemory`、`cudaDestroyExternalSemaphore`、`cudaDestroySurfaceObject`、`cudaDestroyTextureObject`、`cudaDeviceCanAccessPeer`、`cudaDeviceDisablePeerAccess`、`cudaDeviceEnablePeerAccess`
@@ -52,18 +53,18 @@
 - `cudaGraphRemoveDependencies`、`cudaGraphRemoveDependencies_v2`、`cudaGraphRetainUserObject`、`cudaGraphUpload`、`cudaGraphicsMapResources`、`cudaGraphicsResourceGetMappedMipmappedArray`、`cudaGraphicsResourceGetMappedPointer`、`cudaGraphicsResourceSetMapFlags`
 - `cudaGraphicsSubResourceGetMappedArray`、`cudaGraphicsUnmapResources`、`cudaGraphicsUnregisterResource`、`cudaHostAlloc`、`cudaHostGetDevicePointer`、`cudaHostGetFlags`、`cudaHostRegister`、`cudaHostUnregister`
 - `cudaImportExternalMemory`、`cudaImportExternalSemaphore`、`cudaInitDevice`、`cudaIpcCloseMemHandle`、`cudaIpcGetEventHandle`、`cudaIpcGetMemHandle`、`cudaIpcOpenEventHandle`、`cudaIpcOpenMemHandle`
-- `cudaLaunchCooperativeKernel`、`cudaLaunchCooperativeKernelMultiDevice`、`cudaLaunchHostFunc`、`cudaLaunchKernel`、`cudaLaunchKernelExC`、`cudaMalloc3D`、`cudaMalloc3DArray`、`cudaMallocArray`
-- `cudaMallocAsync`、`cudaMallocFromPoolAsync`、`cudaMallocManaged`、`cudaMallocMipmappedArray`、`cudaMemAdvise`、`cudaMemAdvise_v2`、`cudaMemPoolCreate`、`cudaMemPoolDestroy`
-- `cudaMemPoolExportPointer`、`cudaMemPoolExportToShareableHandle`、`cudaMemPoolGetAccess`、`cudaMemPoolGetAttribute`、`cudaMemPoolImportFromShareableHandle`、`cudaMemPoolImportPointer`、`cudaMemPoolSetAccess`、`cudaMemPoolSetAttribute`
-- `cudaMemPoolTrimTo`、`cudaMemPrefetchAsync`、`cudaMemPrefetchAsync_v2`、`cudaMemRangeGetAttribute`、`cudaMemRangeGetAttributes`、`cudaMemcpy2DArrayToArray`、`cudaMemcpy2DFromArray`、`cudaMemcpy2DFromArrayAsync`
-- `cudaMemcpy2DToArray`、`cudaMemcpy2DToArrayAsync`、`cudaMemcpy3D`、`cudaMemcpy3DAsync`、`cudaMemcpy3DPeer`、`cudaMemcpy3DPeerAsync`、`cudaMemcpyArrayToArray`、`cudaMemcpyFromArray`
-- `cudaMemcpyFromArrayAsync`、`cudaMemcpyFromSymbol`、`cudaMemcpyFromSymbolAsync`、`cudaMemcpyPeer`、`cudaMemcpyPeerAsync`、`cudaMemcpyToArray`、`cudaMemcpyToArrayAsync`、`cudaMemcpyToSymbol`
-- `cudaMemcpyToSymbolAsync`、`cudaMemset3D`、`cudaMemset3DAsync`、`cudaMipmappedArrayGetMemoryRequirements`、`cudaMipmappedArrayGetSparseProperties`、`cudaOccupancyAvailableDynamicSMemPerBlock`、`cudaOccupancyMaxActiveBlocksPerMultiprocessor`、`cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags`
-- `cudaOccupancyMaxActiveClusters`、`cudaOccupancyMaxPotentialClusterSize`、`cudaPointerGetAttributes`、`cudaRuntimeGetVersion`、`cudaSetDeviceFlags`、`cudaSetDoubleForDevice`、`cudaSetDoubleForHost`、`cudaSetValidDevices`
-- `cudaSignalExternalSemaphoresAsync`、`cudaStreamAddCallback`、`cudaStreamAttachMemAsync`、`cudaStreamBeginCapture`、`cudaStreamBeginCaptureToGraph`、`cudaStreamCopyAttributes`、`cudaStreamCreateWithFlags`、`cudaStreamCreateWithPriority`
-- `cudaStreamEndCapture`、`cudaStreamGetAttribute`、`cudaStreamGetCaptureInfo`、`cudaStreamGetCaptureInfo_v3`、`cudaStreamGetFlags`、`cudaStreamGetId`、`cudaStreamGetPriority`、`cudaStreamIsCapturing`
-- `cudaStreamSetAttribute`、`cudaStreamUpdateCaptureDependencies`、`cudaStreamUpdateCaptureDependencies_v2`、`cudaThreadExchangeStreamCaptureMode`、`cudaThreadExit`、`cudaThreadGetCacheConfig`、`cudaThreadGetLimit`、`cudaThreadSetCacheConfig`
-- `cudaThreadSetLimit`、`cudaThreadSynchronize`、`cudaUserObjectCreate`、`cudaUserObjectRelease`、`cudaUserObjectRetain`、`cudaWaitExternalSemaphoresAsync`
+- `cudaLaunchCooperativeKernel`、`cudaLaunchCooperativeKernelMultiDevice`、`cudaLaunchHostFunc`、`cudaLaunchKernel`、`cudaLaunchKernelExC`、`cudaMalloc3DArray`、`cudaMallocArray`、`cudaMallocAsync`
+- `cudaMallocFromPoolAsync`、`cudaMallocManaged`、`cudaMallocMipmappedArray`、`cudaMemAdvise`、`cudaMemAdvise_v2`、`cudaMemPoolCreate`、`cudaMemPoolDestroy`、`cudaMemPoolExportPointer`
+- `cudaMemPoolExportToShareableHandle`、`cudaMemPoolGetAccess`、`cudaMemPoolGetAttribute`、`cudaMemPoolImportFromShareableHandle`、`cudaMemPoolImportPointer`、`cudaMemPoolSetAccess`、`cudaMemPoolSetAttribute`、`cudaMemPoolTrimTo`
+- `cudaMemPrefetchAsync`、`cudaMemPrefetchAsync_v2`、`cudaMemRangeGetAttribute`、`cudaMemRangeGetAttributes`、`cudaMemcpy2DArrayToArray`、`cudaMemcpy2DFromArray`、`cudaMemcpy2DFromArrayAsync`、`cudaMemcpy2DToArray`
+- `cudaMemcpy2DToArrayAsync`、`cudaMemcpy3DPeer`、`cudaMemcpy3DPeerAsync`、`cudaMemcpyArrayToArray`、`cudaMemcpyFromArray`、`cudaMemcpyFromArrayAsync`、`cudaMemcpyFromSymbol`、`cudaMemcpyFromSymbolAsync`
+- `cudaMemcpyPeer`、`cudaMemcpyPeerAsync`、`cudaMemcpyToArray`、`cudaMemcpyToArrayAsync`、`cudaMemcpyToSymbol`、`cudaMemcpyToSymbolAsync`、`cudaMipmappedArrayGetMemoryRequirements`、`cudaMipmappedArrayGetSparseProperties`
+- `cudaOccupancyAvailableDynamicSMemPerBlock`、`cudaOccupancyMaxActiveBlocksPerMultiprocessor`、`cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags`、`cudaOccupancyMaxActiveClusters`、`cudaOccupancyMaxPotentialClusterSize`、`cudaPointerGetAttributes`、`cudaRuntimeGetVersion`、`cudaSetDeviceFlags`
+- `cudaSetDoubleForDevice`、`cudaSetDoubleForHost`、`cudaSetValidDevices`、`cudaSignalExternalSemaphoresAsync`、`cudaStreamAddCallback`、`cudaStreamAttachMemAsync`、`cudaStreamBeginCapture`、`cudaStreamBeginCaptureToGraph`
+- `cudaStreamCopyAttributes`、`cudaStreamCreateWithFlags`、`cudaStreamCreateWithPriority`、`cudaStreamEndCapture`、`cudaStreamGetAttribute`、`cudaStreamGetCaptureInfo`、`cudaStreamGetCaptureInfo_v3`、`cudaStreamGetFlags`
+- `cudaStreamGetId`、`cudaStreamGetPriority`、`cudaStreamIsCapturing`、`cudaStreamSetAttribute`、`cudaStreamUpdateCaptureDependencies`、`cudaStreamUpdateCaptureDependencies_v2`、`cudaThreadExchangeStreamCaptureMode`、`cudaThreadExit`
+- `cudaThreadGetCacheConfig`、`cudaThreadGetLimit`、`cudaThreadSetCacheConfig`、`cudaThreadSetLimit`、`cudaThreadSynchronize`、`cudaUserObjectCreate`、`cudaUserObjectRelease`、`cudaUserObjectRetain`
+- `cudaWaitExternalSemaphoresAsync`
 
 ## `torch`
 

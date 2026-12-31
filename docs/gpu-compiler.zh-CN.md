@@ -497,3 +497,22 @@ csxx gpu run examples/GpuMatmul --backend cpu --release
    在独立 CUDA Event 或 ACL Event 区间内重复提交，首轮预热另计。记录峰值暂存、寄存器、
    occupancy 和设备名。每个候选都对照双精度 CPU 参考及尾部 guard，任何差异都需给出
    行列位置、K 及误差阈值，失败的候选不能写回调优缓存。
+
+## P1 三维搬运和聚合参数 ABI
+
+`runtime/gpu/Volume.csxx` 对齐 [CUDA 12.6 参数结构](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/structcudaMemcpy3DParms.html)。
+64 位平台的 `cudaExtent` 和 `cudaPos` 各 24 字节，`cudaPitchedPtr` 32 字节，
+`cudaMemcpy3DParms` 160 字节。`srcPos/srcPtr/dstArray/dstPos/dstPtr/extent/kind` 的起始字节
+依次为 8、32、64、72、96、128、152。最后一个字段是 32 位整数，结构对齐后还有 4 字节。
+调用 malloc3D 用 out 指针和按值 extent，memset3D 同时按值传两个大结构，memcpy3D 用 ref。
+改 FFI 时需要在 Linux x86_64、Linux AArch64 和 macOS AArch64 分别测试参数降级。
+
+- `src/native_abi.rs::is_ffi_type` 判定可传递性。继续复用平台 ABI 分类逻辑，不能将
+  LLVM 结构值直接假定为 C 实参的机器布局。`tests/gpu/cuda_volume.c` 同时验证大于
+  32 位的尺寸、嵌套字段偏移、最后一个流参数和非零状态返回。
+- `VolumeRegion` 要先检验 X 与宽度、Y 与高度、pitch 和逻辑行高，按减法或除法预检，
+  避免乘加已溢出后再比较。每层跨度取分配的 `pitch * ysize`。先检查最后一层最后一个
+  字节能否寻址，再提交第一层。原始描述符没有真实深度，编译期可用 `AllocId` 旁表补足。
+- 验收用 `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu volume_`。
+  未指定头文件时使用独立 C 结构。运行 `csxx gpu run examples/GpuVolume --backend cpu --release`
+  核对不同 pitch、部分拷贝、层偏移和每一行 padding，再在两个厂商的设备上复测。

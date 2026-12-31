@@ -253,6 +253,21 @@ successful synchronization. `cudaStreamQuery` and `cudaEventQuery` return
 Launchers already read and clear the vendor's last error when returning their
 status. Check that return value directly.
 
+[GpuVolume](../examples/GpuVolume/Program.csxx) exercises
+[`cudaMalloc3D`, `cudaMemcpy3D`, `cudaMemset3D` and their copy and fill async variants](../runtime/gpu/Volume.csxx).
+For linear buffers, X and width are measured in bytes. The slice stride is
+`pitch * ysize`, independent of the copied height. Initiate a copy with either
+`cudaMemcpy3D(ref copy)` or `cudaMemcpy3D(copy)`. NVIDIA calls the CUDA
+[Runtime API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html)
+using the native 64-bit [parameter structure](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/structcudaMemcpy3DParms.html).
+Ascend and the CPU executor preflight both regions before submitting slices.
+They accept pitched linear storage and explicit directions 0–3, and reject
+opaque CUDA arrays and `cudaMemcpyDefault` for 3D copies. A pitched pointer
+does not encode depth. Callers must supply disjoint, sufficiently deep buffers,
+obey device-specific alignment limits and preserve them until stream completion.
+Run `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu volume_`
+to compile the ABI test double against installed headers.
+
 ### Generic kernels
 
 The [generic example](../examples/GpuGeneric/Kernels.csxx) uses a single

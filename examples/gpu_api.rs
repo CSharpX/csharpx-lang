@@ -325,12 +325,7 @@ fn main() -> Result<()> {
         root,
         &mut local,
     )?;
-    source(
-        &mut parser,
-        &root.join("runtime/gpu/Cuda.csxx"),
-        root,
-        &mut local,
-    )?;
+    source(&mut parser, &root.join("runtime/gpu"), root, &mut local)?;
     let header = fs::read_to_string(&options.cuda_runtime)?;
     let runtime = cuda(&header);
     ensure!(

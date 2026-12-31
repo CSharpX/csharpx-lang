@@ -1033,3 +1033,109 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("tile"));
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn volume_cuda_abi_preserves_nested_structs_and_size_t_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join(format!("libvolume{}", std::env::consts::DLL_SUFFIX));
+    let mut cc = Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()));
+    cc.args(["-std=c11", "-fPIC", "-shared"]);
+    if let Some(path) = std::env::var_os("CSXX_TEST_CUDA_INCLUDE") {
+        cc.args(["-DCSXX_TEST_CUDA_HEADERS", "-isystem"]).arg(path);
+    }
+    success(cc.arg("tests/gpu/cuda_volume.c").arg("-o").arg(&library));
+    fs::write(
+        root.join("Volume.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+      <DefineConstants>CSXX_NVIDIA</DefineConstants></PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    for file in ["Cuda.csxx", "Volume.csxx"] {
+        let source = fs::read_to_string(Path::new("runtime/gpu").join(file))
+            .unwrap()
+            .replace("\"cudart\"", &format!("{library:?}"));
+        fs::write(root.join(file), source).unwrap();
+    }
+    fs::copy("tests/gpu/CudaVolume.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(
+                Command::new(env!("CARGO_BIN_EXE_csxx"))
+                    .arg("run")
+                    .arg(root)
+                    .args(profile)
+            ),
+            "CUDA volume ABI passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn volume_positions_strides_and_guards_reject_overflow_before_copying() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuVolume").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "3D offsets, slice strides and row guards passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+var huge = make_cudaExtent(1UL,2UL,ulong.MaxValue);
+if (cudaMalloc3D(out cudaPitchedPtr fail,huge) != 1 || fail.ptr != IntPtr.Zero)
+    throw new Exception("Allocation overflow");
+var e = make_cudaExtent(8UL,2UL,2UL);
+Check(cudaMalloc3D(out cudaPitchedPtr p,e));
+Check(cudaMalloc3D(out cudaPitchedPtr q,e));
+try {
+    Check(cudaMemset3D(p,12,e));
+    Check(cudaMemset3D(q,23,e));
+    var args3 = new cudaMemcpy3DParms { srcPtr=p,dstPtr=q,kind=3,extent=huge };
+    if (cudaMemcpy3D(args3) != 1) throw new Exception("Depth overflow");
+    args3.extent = e;
+    args3.srcPos = make_cudaPos(0UL,0UL,ulong.MaxValue);
+    if (cudaMemcpy3DAsync(ref args3) != 1) throw new Exception("Position overflow");
+    args3.srcPos = make_cudaPos(1UL,0UL,0UL);
+    if (cudaMemcpy3D(ref args3) != 1) throw new Exception("Width overflow");
+    args3.srcPos = make_cudaPos(0UL,1UL,0UL);
+    if (cudaMemcpy3D(ref args3) != 1) throw new Exception("Height overflow");
+    args3.srcPos = new cudaPos();
+    args3.dstPtr = make_cudaPitchedPtr(q.ptr,ulong.MaxValue,8UL,2UL);
+    if (cudaMemcpy3D(args3) != 1) throw new Exception("Stride overflow");
+    args3.dstPtr = make_cudaPitchedPtr(q.ptr,7UL,8UL,2UL);
+    if (cudaMemcpy3D(args3) != 12) throw new Exception("Bad pitch");
+    args3.dstPtr = make_cudaPitchedPtr(new IntPtr(-4L),8UL,8UL,2UL);
+    if (cudaMemcpy3D(args3) != 1) throw new Exception("Address overflow");
+    args3.dstPtr = q;
+    args3.srcArray = new IntPtr(1);
+    if (cudaMemcpy3D(args3) != 1) throw new Exception("Two sources");
+    args3.srcPtr = new cudaPitchedPtr();
+    if (cudaMemcpy3D(args3) != cudaErrorNotSupported) throw new Exception("Opaque array");
+    if (Marshal.ReadInt32(q.ptr) != 0x17171717) throw new Exception("Partial copy");
+    args3.srcArray = IntPtr.Zero;
+    args3.srcPtr = p;
+    Check(cudaMemcpy3DAsync(args3));
+    if (Marshal.ReadInt32(q.ptr) != 0x0c0c0c0c) throw new Exception("No copy");
+    Console.WriteLine("Checked");
+} finally { cudaFree(p.ptr); cudaFree(q.ptr); }
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Checked\n"
+    );
+}

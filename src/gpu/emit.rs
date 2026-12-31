@@ -1,0 +1,229 @@
+//! Emit from checked HIR only. All C++ identifiers except the checked method
+//! suffix are compiler-owned, including the names of locals and parameters.
+mod body;
+
+use super::{Backend, check::Module};
+use crate::hir::{Function, Type};
+use anyhow::{Context, Result, bail};
+use std::fmt::Write;
+
+fn name(f: &Function) -> Result<&str> {
+    f.source
+        .as_ref()
+        .and_then(|(n, _)| n.strip_prefix("Kernels."))
+        .context("unexpected synthetic method in GPU module")
+}
+
+fn ty(t: &Type, backend: Backend) -> Result<String> {
+    Ok(match t {
+        Type::Void => "void",
+        Type::Bool => "bool",
+        Type::Byte => "uint8_t",
+        Type::SByte => "int8_t",
+        Type::UShort => "uint16_t",
+        Type::Short => "int16_t",
+        Type::Int => "int32_t",
+        Type::UInt => "uint32_t",
+        Type::Long => "int64_t",
+        Type::ULong => "uint64_t",
+        Type::Float => "float",
+        Type::Pointer(inner) => {
+            let prefix = if backend == Backend::AscendA2 {
+                "volatile __gm__ "
+            } else {
+                ""
+            };
+            return Ok(format!("{prefix}{}*", ty(inner, backend)?));
+        }
+        _ => bail!("unsupported device type '{t}'"),
+    }
+    .into())
+}
+
+fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
+    f.locals[..f.param_count]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| Ok(format!("{} v{i}", ty(t, backend)?)))
+        .collect()
+}
+
+fn signature(f: &Function, entry: bool, backend: Backend) -> Result<String> {
+    let qualifier = match (backend, entry) {
+        (Backend::Cpu, _) => "static",
+        (Backend::AscendA2, _) => "__aicore__ inline",
+        (_, true) => "__global__",
+        (Backend::Ascend, _) => "__aicore__ inline",
+        (Backend::Nvidia, _) => "__device__ inline",
+    };
+    let mut parameters = params(f, backend)?;
+    if backend == Backend::AscendA2 {
+        parameters.push("const GpuLane& lane".into());
+    }
+    Ok(format!(
+        "{qualifier} {} gpu_{}({})",
+        ty(&f.ret, backend)?,
+        name(f)?,
+        parameters.join(", ")
+    ))
+}
+
+const DIMS: &str = "int gx, int gy, int gz, int bx, int by, int bz";
+const AXES: &str = "gx, gy, gz, bx, by, bz";
+
+// One AIV owns all writes. Multiple scalar workers updating distinct words of
+// the same GM cache line would lose updates. A lane return exits only gpu_NAME.
+fn serial_grid(out: &mut String, f: &Function) -> Result<()> {
+    let mut args = params(f, Backend::AscendA2)?;
+    args.push(DIMS.into());
+    writeln!(
+        out,
+        "__global__ __vector__ void serial_{}({}) {{",
+        name(f)?,
+        args.join(", ")
+    )?;
+    out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
+    for (group, prefix) in [("blockIdx", "g"), ("threadIdx", "b")] {
+        for axis in ["z", "y", "x"] {
+            let i = format!("lane.{group}.{axis}");
+            writeln!(out, "    for ({i} = 0; {i} < {prefix}{axis}; ++{i})")?;
+        }
+    }
+    let mut args = arguments(f);
+    args.push("lane".into());
+    writeln!(out, "        gpu_{}({});", name(f)?, args.join(", "))?;
+    out.push_str("    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n}\n");
+    Ok(())
+}
+
+fn arguments(f: &Function) -> Vec<String> {
+    (0..f.param_count).map(|i| format!("v{i}")).collect()
+}
+
+fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) -> Result<()> {
+    let name = name(f)?;
+    let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
+    inputs.extend(params(f, Backend::Cpu)?);
+    writeln!(
+        out,
+        "extern \"C\" int gpu_launch_{name}({}) {{",
+        inputs.join(", ")
+    )?;
+    // Division avoids overflowing a product of untrusted launch dimensions.
+    out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
+    let mut args = arguments(f);
+    match backend {
+        Backend::Cpu => {
+            writeln!(
+                out,
+                "    (void)stream;\n    return gpu_launch(dim3(gx, gy, gz), dim3(bx, by, bz), {barriers}, [=] {{ gpu_{name}({}); }});",
+                args.join(", ")
+            )?;
+        }
+        Backend::AscendA2 => {
+            args.push(AXES.into());
+            writeln!(
+                out,
+                "    serial_{name}<<<1, 0, stream>>>({});",
+                args.join(", ")
+            )?;
+        }
+        Backend::Nvidia | Backend::Ascend => {
+            let stream = if backend == Backend::Nvidia {
+                "static_cast<cudaStream_t>(stream)"
+            } else {
+                "stream"
+            };
+            writeln!(
+                out,
+                "    gpu_{name}<<<dim3(gx, gy, gz), dim3(bx, by, bz), 0, {stream}>>>({});",
+                args.join(", ")
+            )?;
+        }
+    }
+    match backend {
+        Backend::Cpu => {}
+        Backend::Nvidia => out.push_str("    return static_cast<int>(cudaGetLastError());\n"),
+        _ => out.push_str("    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);\n"),
+    }
+    out.push_str("}\n\n");
+    Ok(())
+}
+
+pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
+    let mut out = String::from("// Generated from CSharpX device HIR.\n#include <stdint.h>\n");
+    match backend {
+        Backend::Cpu => {
+            out.push_str("#include <math.h>\n");
+            out.push_str(include_str!("../../runtime/gpu/cpu.hpp"));
+        }
+        Backend::Nvidia => out.push_str("#include <cuda_runtime.h>\n"),
+        Backend::Ascend => out.push_str("#include \"acl/acl.h\"\n#include \"simt_api/asc_simt.h\"\n"),
+        Backend::AscendA2 => out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\nstruct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim; };\n"),
+    }
+    let funcs = module
+        .program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.external.is_none());
+    for (_, f) in funcs.clone() {
+        if !module.entries.contains(name(f)?) {
+            writeln!(out, "{};", signature(f, false, backend)?)?;
+        }
+    }
+    for (id, f) in funcs {
+        let entry = module.entries.contains(name(f)?);
+        writeln!(out, "\n{} {{", signature(f, entry, backend)?)?;
+        body::emit(&mut out, module, f, backend, entry)?;
+        out.push_str("}\n");
+        if entry {
+            if backend == Backend::AscendA2 {
+                serial_grid(&mut out, f)?;
+            }
+            launcher(&mut out, f, backend, module.barriers.contains(&id))?;
+        }
+    }
+    Ok(out)
+}
+
+// Marshal dimensions as scalars. Never depend on a vendor dim3 struct ABI.
+pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
+    let mut out = String::from(
+        "using System;\nusing System.Runtime.InteropServices;\npublic readonly record struct Dim3(int x, int y, int z);\npublic static class Kernels\n{\n",
+    );
+    for (id, f) in module.program.functions.iter().enumerate() {
+        if f.external.is_some() || !module.entries.contains(name(f)?) {
+            continue;
+        }
+        let name = name(f)?;
+        let mut decl = String::new();
+        let mut args = String::new();
+        for (i, t) in f.locals[..f.param_count].iter().enumerate() {
+            let host = if matches!(t, Type::Pointer(_)) {
+                "nint".into()
+            } else {
+                t.to_string()
+            };
+            write!(decl, ", {host} v{i}")?;
+            write!(args, ", v{i}")?;
+        }
+        writeln!(
+            out,
+            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({DIMS}, nint stream{decl});"
+        )?;
+        for (dim, axes) in [
+            ("int", "grid, 1, 1, block, 1, 1"),
+            ("Dim3", "grid.x, grid.y, grid.z, block.x, block.y, block.z"),
+        ] {
+            for (parameter, stream) in [("", "IntPtr.Zero"), (", nint stream", "stream")] {
+                writeln!(
+                    out,
+                    "    public static int @{name}({dim} grid, {dim} block{decl}{parameter})\n        => csxx_invoke_{id}({axes}, {stream}{args});"
+                )?;
+            }
+        }
+    }
+    out.push_str("}\n");
+    Ok(out)
+}

@@ -1,0 +1,296 @@
+using System;
+using System.Runtime.InteropServices;
+
+// The host driver selects exactly one 64-bit runtime at compile time.
+// Handle and buffer lifetimes belong to the caller. Only zero means success.
+// Nonzero device statuses are preserved so vendor diagnostics remain useful.
+#if (CSXX_NVIDIA && CSXX_ASCEND) || (CSXX_NVIDIA && CSXX_CPU) || (CSXX_ASCEND && CSXX_CPU)
+#error Select only one GPU backend.
+#endif
+
+public static class Cuda
+{
+    public const int cudaSuccess = 0;
+    public const int cudaMemcpyHostToHost = 0;
+    public const int cudaMemcpyHostToDevice = 1;
+    public const int cudaMemcpyDeviceToHost = 2;
+    public const int cudaMemcpyDeviceToDevice = 3;
+
+    public static void Check(int status)
+    {
+        if (status != cudaSuccess)
+            throw new Exception($"{Backend} failed with status {status}.");
+    }
+
+#if CSXX_NVIDIA
+    public const string Backend = "NVIDIA CUDA";
+
+    public static int cudaInit(int device) => cudaSetDevice(device);
+
+    public static int cudaShutdown(int device)
+    {
+        int status = cudaSetDevice(device);
+        if (status != cudaSuccess) return status;
+        return cudaDeviceReset();
+    }
+
+    [DllImport("cudart")]
+    public static extern int cudaGetDeviceCount(out int count);
+    [DllImport("cudart")]
+    public static extern int cudaGetDevice(out int device);
+    [DllImport("cudart")]
+    public static extern int cudaSetDevice(int device);
+    [DllImport("cudart")]
+    private static extern int cudaDeviceReset();
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSynchronize();
+
+    [DllImport("cudart")]
+    public static extern int cudaMalloc(out nint ptr, ulong bytes);
+    [DllImport("cudart")]
+    public static extern int cudaFree(nint ptr);
+    [DllImport("cudart")]
+    public static extern int cudaMallocHost(out nint ptr, ulong bytes);
+    [DllImport("cudart")]
+    public static extern int cudaFreeHost(nint ptr);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy(nint dst, nint src, ulong bytes, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemset(nint dst, int value, ulong bytes);
+    [DllImport("cudart")]
+    public static extern int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream);
+
+    [DllImport("cudart")]
+    public static extern int cudaStreamCreate(out nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaStreamSynchronize(nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaStreamDestroy(nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaStreamWaitEvent(nint stream, nint evt, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaEventCreate(out nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaEventRecord(nint evt, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaEventSynchronize(nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaEventElapsedTime(out float ms, nint start, nint end);
+    [DllImport("cudart")]
+    public static extern int cudaEventDestroy(nint evt);
+
+#elif CSXX_ASCEND
+    public const string Backend = "Huawei AscendCL";
+    private const int ACL_MEM_MALLOC_NORMAL_ONLY = 2;
+
+    private const int ACL_ERROR_REPEAT_INITIALIZE = 100002;
+
+    // CANN 9.2 increments its reference count even on repeat initialization.
+    // Release only our own reference, including when device selection fails.
+    public static int cudaInit(int device)
+    {
+        int status = aclInit(IntPtr.Zero);
+        if (status != cudaSuccess && status != ACL_ERROR_REPEAT_INITIALIZE) return status;
+        status = cudaSetDevice(device);
+        if (status != cudaSuccess) aclFinalizeReference(IntPtr.Zero);
+        return status;
+    }
+
+    public static int cudaShutdown(int device)
+    {
+        int status = aclrtResetDevice(device);
+        int finalStatus = aclFinalizeReference(IntPtr.Zero);
+        return status != cudaSuccess ? status : finalStatus;
+    }
+
+    public static int cudaGetDeviceCount(out int count)
+    {
+        int status = aclrtGetDeviceCount(out uint devices);
+        count = status == cudaSuccess ? (int)devices : 0;
+        return status;
+    }
+
+    [DllImport("ascendcl")]
+    private static extern int aclInit(nint configPath);
+    [DllImport("ascendcl")]
+    private static extern int aclFinalizeReference(nint remaining);
+    [DllImport("ascendcl")]
+    private static extern int aclrtResetDevice(int device);
+    [DllImport("ascendcl")]
+    private static extern int aclrtGetDeviceCount(out uint count);
+    [DllImport("ascendcl", EntryPoint = "aclrtGetDevice")]
+    public static extern int cudaGetDevice(out int device);
+    [DllImport("ascendcl", EntryPoint = "aclrtSetDevice")]
+    public static extern int cudaSetDevice(int device);
+    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeDevice")]
+    public static extern int cudaDeviceSynchronize();
+
+    public static int cudaMalloc(out nint ptr, ulong bytes)
+        => aclrtMalloc(out ptr, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
+
+    public static int cudaFree(nint ptr)
+        => ptr == IntPtr.Zero ? cudaSuccess : aclrtFree(ptr);
+
+    // Both ABIs use copy directions 0..3. ACL takes a separate destination
+    // capacity. A valid CUDA copy already requires at least 'bytes' there.
+    public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
+        => aclrtMemcpy(dst, bytes, src, bytes, kind);
+
+    public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
+        => aclrtMemcpyAsync(dst, bytes, src, bytes, kind, stream);
+
+    public static int cudaMemset(nint dst, int value, ulong bytes)
+        => aclrtMemset(dst, bytes, value & 255, bytes);
+
+    public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
+        => aclrtMemsetAsync(dst, bytes, value & 255, bytes, stream);
+
+    [DllImport("ascendcl")]
+    private static extern int aclrtMalloc(out nint ptr, ulong bytes, int policy);
+    [DllImport("ascendcl")]
+    private static extern int aclrtFree(nint ptr);
+    [DllImport("ascendcl", EntryPoint = "aclrtMallocHost")]
+    public static extern int cudaMallocHost(out nint ptr, ulong bytes);
+    [DllImport("ascendcl", EntryPoint = "aclrtFreeHost")]
+    public static extern int cudaFreeHost(nint ptr);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemcpy(nint dst, ulong capacity, nint src, ulong bytes, int kind);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemcpyAsync(nint dst, ulong capacity, nint src, ulong bytes, int kind, nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemset(nint dst, ulong capacity, int value, ulong bytes);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemsetAsync(nint dst, ulong capacity, int value, ulong bytes, nint stream);
+
+    public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
+        => flags == 0U ? aclrtStreamWaitEvent(stream, evt) : 1;
+
+    [DllImport("ascendcl", EntryPoint = "aclrtCreateStream")]
+    public static extern int cudaStreamCreate(out nint stream);
+    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeStream")]
+    public static extern int cudaStreamSynchronize(nint stream);
+    [DllImport("ascendcl", EntryPoint = "aclrtDestroyStream")]
+    public static extern int cudaStreamDestroy(nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclrtStreamWaitEvent(nint stream, nint evt);
+    [DllImport("ascendcl", EntryPoint = "aclrtCreateEvent")]
+    public static extern int cudaEventCreate(out nint evt);
+    [DllImport("ascendcl", EntryPoint = "aclrtRecordEvent")]
+    public static extern int cudaEventRecord(nint evt, nint stream);
+    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeEvent")]
+    public static extern int cudaEventSynchronize(nint evt);
+    [DllImport("ascendcl", EntryPoint = "aclrtEventElapsedTime")]
+    public static extern int cudaEventElapsedTime(out float ms, nint start, nint end);
+    [DllImport("ascendcl", EntryPoint = "aclrtDestroyEvent")]
+    public static extern int cudaEventDestroy(nint evt);
+
+#elif CSXX_CPU
+    public const string Backend = "CPU reference";
+    private const int InvalidValue = 1;
+    private const int InvalidDirection = 21;
+    private const int InvalidDevice = 101;
+    private const int InvalidHandle = 400;
+
+    // Single synchronous device. Streams have distinct opaque handles but
+    // every operation finishes before returning. Events measure host time.
+    public static int cudaInit(int device) => cudaSetDevice(device);
+    public static int cudaShutdown(int device) => cudaSetDevice(device);
+    public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
+    public static int cudaDeviceSynchronize() => cudaSuccess;
+
+    public static int cudaGetDeviceCount(out int count)
+    {
+        count = 1;
+        return cudaSuccess;
+    }
+
+    public static int cudaGetDevice(out int device)
+    {
+        device = 0;
+        return cudaSuccess;
+    }
+
+    public static int cudaMalloc(out nint ptr, ulong bytes)
+    {
+        ptr = IntPtr.Zero;
+        if (bytes == 0UL || bytes > (ulong)long.MaxValue) return InvalidValue;
+        ptr = Marshal.AllocHGlobal(new IntPtr((long)bytes));
+        return cudaSuccess;
+    }
+
+    public static int cudaFree(nint ptr)
+    {
+        Marshal.FreeHGlobal(ptr);
+        return cudaSuccess;
+    }
+
+    public static int cudaMallocHost(out nint ptr, ulong bytes) => cudaMalloc(out ptr, bytes);
+    public static int cudaFreeHost(nint ptr) => cudaFree(ptr);
+
+    public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
+    {
+        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDeviceToDevice) return InvalidDirection;
+        if (bytes == 0UL) return cudaSuccess;
+        if (src == IntPtr.Zero || dst == IntPtr.Zero) return InvalidValue;
+        unsafe { NativeMemory.Copy((void*)src, (void*)dst, (nuint)bytes); }
+        return cudaSuccess;
+    }
+
+    public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
+        => cudaMemcpy(dst, src, bytes, kind);
+
+    public static int cudaMemset(nint dst, int value, ulong bytes)
+    {
+        if (bytes == 0UL) return cudaSuccess;
+        if (dst == IntPtr.Zero) return InvalidValue;
+        unsafe { NativeMemory.Fill((void*)dst, (nuint)bytes, (byte)(value & 255)); }
+        return cudaSuccess;
+    }
+
+    public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
+        => cudaMemset(dst, value, bytes);
+
+    public static int cudaStreamCreate(out nint stream) => cudaMalloc(out stream, 1UL);
+    public static int cudaStreamSynchronize(nint stream) => cudaSuccess;
+    public static int cudaStreamDestroy(nint stream)
+        => stream == IntPtr.Zero ? InvalidHandle : cudaFree(stream);
+
+    public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
+        => flags == 0U ? cudaEventSynchronize(evt) : InvalidValue;
+
+    public static int cudaEventCreate(out nint evt)
+    {
+        int status = cudaMalloc(out evt, 8UL);
+        if (status == cudaSuccess) Marshal.WriteInt64(evt, -1L);
+        return status;
+    }
+
+    public static int cudaEventRecord(nint evt, nint stream)
+    {
+        if (evt == IntPtr.Zero) return InvalidHandle;
+        Marshal.WriteInt64(evt, System.Diagnostics.Stopwatch.GetTimestamp());
+        return cudaSuccess;
+    }
+
+    public static int cudaEventSynchronize(nint evt)
+        => evt == IntPtr.Zero ? InvalidHandle : cudaSuccess;
+
+    public static int cudaEventElapsedTime(out float ms, nint start, nint end)
+    {
+        ms = 0.0f;
+        if (start == IntPtr.Zero || end == IntPtr.Zero) return InvalidHandle;
+        long a = Marshal.ReadInt64(start);
+        long b = Marshal.ReadInt64(end);
+        if (a < 0L || b < 0L) return InvalidHandle;
+        ms = (float)(b - a) / 1000000.0f;
+        return cudaSuccess;
+    }
+
+    public static int cudaEventDestroy(nint evt)
+        => evt == IntPtr.Zero ? InvalidHandle : cudaFree(evt);
+#else
+#error Define CSXX_NVIDIA, CSXX_ASCEND, or CSXX_CPU to select a GPU backend.
+#endif
+}

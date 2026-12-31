@@ -1,0 +1,377 @@
+//! Lower the freestanding scalar and pointer subset. Reject other HIR before
+//! invoking a toolchain, including in check mode and in unused helpers.
+use super::{Backend, Module, name, ty};
+use crate::hir::{Builtin as B, Expr, ExprKind as E, Function, Stmt as S, Type};
+use anyhow::{Context, Result, bail, ensure};
+use std::fmt::Write;
+
+struct Body<'a> {
+    module: &'a Module,
+    backend: Backend,
+    entry: bool,
+    line: usize,
+    code: String,
+    declarations: String,
+    shared_bytes: i64,
+    temps: usize,
+    effects: usize,
+}
+
+pub(super) fn emit(
+    out: &mut String,
+    module: &Module,
+    f: &Function,
+    backend: Backend,
+    entry: bool,
+) -> Result<()> {
+    let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
+    let mut body = Body {
+        module,
+        backend,
+        entry,
+        line: loc.line,
+        code: String::new(),
+        declarations: String::new(),
+        shared_bytes: 0,
+        temps: 0,
+        effects: 0,
+    };
+    for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
+        writeln!(
+            out,
+            "    {} v{i};",
+            ty(t, backend).with_context(|| format!("{loc}"))?
+        )?;
+    }
+    body.stmt(&f.body, 1)
+        .with_context(|| format!("{}:{}: GPU code generation", loc.file.display(), body.line))?;
+    out.push_str(&body.declarations);
+    out.push_str(&body.code);
+    Ok(())
+}
+
+impl Body<'_> {
+    fn stmt(&mut self, s: &S, depth: usize) -> Result<()> {
+        let pad = "    ".repeat(depth);
+        match s {
+            S::Located(line, inner) => {
+                self.line = *line;
+                self.stmt(inner, depth)?;
+            }
+            S::Block(items) => {
+                for item in items {
+                    self.stmt(item, depth)?;
+                }
+            }
+            S::Expr(e) => {
+                let text = self.discard(e)?;
+                writeln!(self.code, "{pad}{text};")?;
+            }
+            S::If(test, yes, no) => {
+                let test = self.condition(test)?;
+                writeln!(self.code, "{pad}if {test} {{")?;
+                self.stmt(yes, depth + 1)?;
+                if let Some(no) = no {
+                    writeln!(self.code, "{pad}}} else {{")?;
+                    self.stmt(no, depth + 1)?;
+                }
+                writeln!(self.code, "{pad}}}")?;
+            }
+            S::While(test, body) | S::Do(test, body) => {
+                let test = self.condition(test)?;
+                if matches!(s, S::Do(..)) {
+                    writeln!(self.code, "{pad}do {{")?;
+                    self.stmt(body, depth + 1)?;
+                    writeln!(self.code, "{pad}}} while {test};")?;
+                } else {
+                    writeln!(self.code, "{pad}while {test} {{")?;
+                    self.stmt(body, depth + 1)?;
+                    writeln!(self.code, "{pad}}}")?;
+                }
+            }
+            S::For(init, test, update, body) => {
+                if let Some(init) = init {
+                    self.stmt(init, depth)?;
+                }
+                let test = test
+                    .as_ref()
+                    .map(|e| self.expr(e))
+                    .transpose()?
+                    .unwrap_or_default();
+                let update = update
+                    .as_ref()
+                    .map(|e| self.discard(e))
+                    .transpose()?
+                    .unwrap_or_default();
+                writeln!(self.code, "{pad}for (; {test}; {update}) {{")?;
+                self.stmt(body, depth + 1)?;
+                writeln!(self.code, "{pad}}}")?;
+            }
+            S::Return(None) => writeln!(self.code, "{pad}return;")?,
+            S::Return(Some(value)) => {
+                let text = self.expr(value)?;
+                writeln!(self.code, "{pad}return {text};")?;
+            }
+            S::Break => writeln!(self.code, "{pad}break;")?,
+            S::Continue => writeln!(self.code, "{pad}continue;")?,
+            _ => bail!("unsupported device control flow"),
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self, test: &Expr) -> Result<String> {
+        let value = self.expr(test)?;
+        if matches!(test.kind, E::Binary(..) | E::Choice(..) | E::Unary(..)) {
+            Ok(value)
+        } else {
+            Ok(format!("({value})"))
+        }
+    }
+
+    // Do not materialize unused postfix results in statements and loop steps.
+    fn discard(&mut self, e: &Expr) -> Result<String> {
+        match &e.kind {
+            E::Assign {
+                target, op, value, ..
+            } => self.assign(target, op.as_deref(), value, false),
+            E::Sequence(a, b) => Ok(format!("({}, {})", self.discard(a)?, self.discard(b)?)),
+            _ => self.expr(e),
+        }
+    }
+
+    fn temp(&mut self, t: &Type) -> Result<String> {
+        let tmp = format!("t{}", self.temps);
+        self.temps += 1;
+        writeln!(self.declarations, "    {} {tmp};", ty(t, self.backend)?)?;
+        Ok(tmp)
+    }
+
+    fn expr(&mut self, e: &Expr) -> Result<String> {
+        let t = ty(&e.ty, self.backend)?;
+        Ok(match &e.kind {
+            E::Const(n) => match e.ty {
+                Type::Bool => (*n != 0).to_string(),
+                Type::UInt => format!("{}u", *n as u32),
+                Type::ULong => format!("{}ull", *n as u64),
+                Type::Long if *n == i64::MIN => "(-9223372036854775807ll - 1)".into(),
+                Type::Long => format!("{n}ll"),
+                Type::Int if *n == i64::from(i32::MIN) => "(-2147483647 - 1)".into(),
+                Type::Int => n.to_string(),
+                _ => format!("static_cast<{t}>({n})"),
+            },
+            E::Float(x) if (*x as f32).is_finite() => format!("{:?}f", *x as f32),
+            E::Load(i) => format!("v{i}"),
+            E::Static(i) if *i < 12 => {
+                let prefix = if self.backend == Backend::AscendA2 {
+                    "lane."
+                } else {
+                    ""
+                };
+                let object = ["threadIdx", "blockIdx", "blockDim", "gridDim"][i / 3];
+                let axis = ["x", "y", "z"][i % 3];
+                format!("static_cast<int32_t>({prefix}{object}.{axis})")
+            }
+            E::Deref(p) => format!("(*{})", self.expr(p)?),
+            E::Widen(x) => format!("static_cast<{t}>({})", self.expr(x)?),
+            E::Builtin(B::NumericCast, args) if args.len() == 1 => {
+                format!("static_cast<{t}>({})", self.expr(&args[0])?)
+            }
+            E::Unary(op, x) if matches!(op.as_str(), "-" | "!" | "~") => {
+                let arg = self.expr(x)?;
+                if op == "-" && matches!(e.ty, Type::Int | Type::Long) {
+                    format!("static_cast<{t}>(-static_cast<u{t}>({arg}))")
+                } else {
+                    format!("({op}({arg}))")
+                }
+            }
+            E::Binary(op, a, b) => {
+                let before = self.effects;
+                let left = self.expr(a)?;
+                let right = self.expr(b)?;
+                // CSharpX evaluates the left operand first. In C++ only the
+                // short-circuit operators already guarantee this ordering.
+                if self.effects != before && !matches!(op.as_str(), "&&" | "||") {
+                    let tmp = self.temp(&a.ty)?;
+                    format!(
+                        "({tmp} = {left}, {})",
+                        binary(op, &tmp, &right, &e.ty, self.backend)?
+                    )
+                } else {
+                    binary(op, &left, &right, &e.ty, self.backend)?
+                }
+            }
+            E::Sequence(a, b) => format!("({}, {})", self.expr(a)?, self.expr(b)?),
+            E::Choice(test, yes, Some(no)) => format!(
+                "({} ? {} : {})",
+                self.expr(test)?,
+                self.expr(yes)?,
+                self.expr(no)?
+            ),
+            E::Assign {
+                target,
+                op,
+                value,
+                postfix,
+            } => self.assign(target, op.as_deref(), value, *postfix)?,
+            E::Call(id, args) => self.call(*id, args)?,
+            E::Builtin(op, _) => bail!("device kernels do not support {op:?}"),
+            _ => bail!("unsupported device expression of type '{}'", e.ty),
+        })
+    }
+
+    fn assign(
+        &mut self,
+        target: &Expr,
+        op: Option<&str>,
+        value: &Expr,
+        postfix: bool,
+    ) -> Result<String> {
+        let before = self.effects;
+        let mut lhs = self.expr(target)?;
+        let rhs = self.expr(value)?;
+        let mut sequence = vec![];
+        // Capture the address once, before evaluating a potentially mutating RHS.
+        if matches!(target.kind, E::Deref(_)) && (op.is_some() || self.effects != before) {
+            let tmp = self.temp(&Type::Pointer(Box::new(target.ty.clone())))?;
+            sequence.push(format!("{tmp} = &{lhs}"));
+            lhs = format!("(*{tmp})");
+        }
+        let mut old = None;
+        let rhs = if let Some(op) = op {
+            let mut previous = lhs.clone();
+            if postfix || self.effects != before {
+                let tmp = self.temp(&target.ty)?;
+                sequence.push(format!("{tmp} = {lhs}"));
+                previous = tmp.clone();
+                if postfix {
+                    old = Some(tmp);
+                }
+            }
+            binary(op, &previous, &rhs, &target.ty, self.backend)?
+        } else {
+            rhs
+        };
+        self.effects += 1;
+        sequence.push(format!("{lhs} = {rhs}"));
+        sequence.extend(old);
+        Ok(format!("({})", sequence.join(", ")))
+    }
+
+    fn call(&mut self, id: usize, args: &[Expr]) -> Result<String> {
+        let f = &self.module.program.functions[id];
+        let symbol = f.external.as_deref();
+        let serial = self.backend == Backend::AscendA2;
+        let ascend = self.backend == Backend::Ascend;
+        let before = self.effects;
+        let mut values = args
+            .iter()
+            .map(|arg| self.expr(arg))
+            .collect::<Result<Vec<_>>>()?;
+        let mut sequence = vec![];
+        if values.len() > 1 && self.effects != before {
+            for (v, arg) in values.iter_mut().zip(args) {
+                let tmp = self.temp(&arg.ty)?;
+                sequence.push(format!("{tmp} = {v}"));
+                *v = tmp;
+            }
+        }
+        let callee = match symbol {
+            None => {
+                self.effects += 1;
+                if serial {
+                    values.push("lane".into());
+                }
+                format!("gpu_{}", name(f)?)
+            }
+            Some(s) if serial => bail!(
+                "{} is unavailable on serial Atlas A2/A3",
+                s.trim_start_matches("gpu_")
+            ),
+            Some("gpu_syncthreads") => if ascend {
+                "asc_syncthreads"
+            } else {
+                "__syncthreads"
+            }
+            .into(),
+            Some("gpu_atomic_add_int" | "gpu_atomic_add_uint" | "gpu_atomic_add_float") => {
+                self.effects += 1;
+                if ascend {
+                    "asc_atomic_add"
+                } else {
+                    "atomicAdd"
+                }
+                .into()
+            }
+            Some(s @ ("gpu_shared_int" | "gpu_shared_float")) => {
+                ensure!(self.entry, "declare shared memory in the kernel entry");
+                let E::Const(count) = args[0].kind else {
+                    bail!("shared memory requires a positive constant length");
+                };
+                ensure!(
+                    count > 0 && count <= (49152 - self.shared_bytes) / 4,
+                    "static shared memory must have a positive length and fit in 48 KiB per block"
+                );
+                let storage = if ascend {
+                    "__ubuf__"
+                } else if self.backend == Backend::Nvidia {
+                    "__shared__"
+                } else {
+                    "static"
+                };
+                let elem = if s == "gpu_shared_int" {
+                    "int32_t"
+                } else {
+                    "float"
+                };
+                let array = format!("shared_{}", self.shared_bytes);
+                self.shared_bytes += count * 4;
+                writeln!(self.declarations, "    {storage} {elem} {array}[{count}];")?;
+                return Ok(array);
+            }
+            Some(s) => s
+                .strip_prefix("gpu_")
+                .context("unexpected device intrinsic")?
+                .to_owned(),
+        };
+        sequence.push(format!("{callee}({})", values.join(", ")));
+        if sequence.len() == 1 {
+            Ok(sequence.remove(0))
+        } else {
+            Ok(format!("({})", sequence.join(", ")))
+        }
+    }
+}
+
+fn binary(op: &str, a: &str, b: &str, result: &Type, backend: Backend) -> Result<String> {
+    let t = ty(result, backend)?;
+    let op = match op {
+        "ptr+" => "+",
+        "ptr-" => "-",
+        "+" | "-" | "*" if matches!(result, Type::Int | Type::Long) => {
+            return Ok(format!(
+                "static_cast<{t}>(static_cast<u{t}>({a}) {op} static_cast<u{t}>({b}))"
+            ));
+        }
+        "<<" | ">>" | ">>>" => {
+            let mask = if result.integer_width() == 64 { 63 } else { 31 };
+            let lhs = if op != ">>" && matches!(result, Type::Int | Type::Long) {
+                format!("static_cast<u{t}>({a})")
+            } else {
+                a.to_owned()
+            };
+            let shift = if op == "<<" { "<<" } else { ">>" };
+            return Ok(format!("static_cast<{t}>({lhs} {shift} ({b} & {mask}))"));
+        }
+        "%" if *result == Type::Float => {
+            ensure!(
+                backend != Backend::AscendA2,
+                "float remainder is unavailable on serial Atlas A2/A3"
+            );
+            return Ok(format!("fmodf({a}, {b})"));
+        }
+        "+" | "-" | "*" | "/" | "%" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "||" | "&&" | "|"
+        | "&" | "^" => op,
+        _ => bail!("unsupported device operator '{op}'"),
+    };
+    Ok(format!("({a} {op} {b})"))
+}

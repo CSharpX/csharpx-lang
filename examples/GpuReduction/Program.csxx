@@ -1,0 +1,56 @@
+using System;
+using System.Runtime.InteropServices;
+
+const int count = 1003;
+const int lanes = 32;
+int blocks = (count + lanes - 1) / lanes;
+ulong bytes = (ulong)count * 4UL;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+nint total = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint done = IntPtr.Zero;
+
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMallocHost(out host, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out data, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out total, 4UL));
+    Cuda.Check(Cuda.cudaStreamCreate(out stream));
+    Cuda.Check(Cuda.cudaEventCreate(out done));
+
+    int expected = 0;
+    unsafe
+    {
+        int* values = (int*)host;
+        for (int i = 0; i < count; i++)
+        {
+            values[i] = i + 1;
+            expected += values[i];
+        }
+    }
+
+    // One stream orders the upload, reduction and reuse of the pinned buffer.
+    Cuda.Check(Cuda.cudaMemcpyAsync(data, host, bytes, Cuda.cudaMemcpyHostToDevice, stream));
+    Cuda.Check(Cuda.cudaMemsetAsync(total, 0, 4UL, stream));
+    Cuda.Check(Kernels.Sum(blocks, lanes, data, total, count, stream));
+    Cuda.Check(Cuda.cudaMemcpyAsync(host, total, 4UL, Cuda.cudaMemcpyDeviceToHost, stream));
+    Cuda.Check(Cuda.cudaEventRecord(done, stream));
+    Cuda.Check(Cuda.cudaEventSynchronize(done));
+
+    int actual = Marshal.ReadInt32(host);
+    if (actual != expected) throw new Exception($"Expected {expected}, got {actual}.");
+    Console.WriteLine($"Sum: {actual}");
+}
+finally
+{
+    // An error may leave work queued before the completion event was recorded.
+    if (stream != IntPtr.Zero) Cuda.cudaStreamSynchronize(stream);
+    if (done != IntPtr.Zero) Cuda.cudaEventDestroy(done);
+    if (stream != IntPtr.Zero) Cuda.cudaStreamDestroy(stream);
+    if (total != IntPtr.Zero) Cuda.cudaFree(total);
+    if (data != IntPtr.Zero) Cuda.cudaFree(data);
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    Cuda.cudaShutdown(0);
+}

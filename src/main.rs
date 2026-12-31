@@ -6,6 +6,7 @@ mod functional;
 mod fuzz;
 mod generators;
 mod generics;
+mod gpu;
 mod hir;
 mod llvm;
 mod namespaces;
@@ -44,6 +45,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Compile portable CSharpX kernels for CUDA, Ascend or a CPU reference (experimental).
+    Gpu(gpu::Options),
     /// Create a CSharpX project from a template (console, classlib, list).
     New {
         /// Template short name (console, classlib, list) or project directory.
@@ -1026,6 +1029,7 @@ fn execute() -> Result<ExitCode> {
         cache::disable();
     }
     match cli.command {
+        Action::Gpu(options) => return gpu::execute(options),
         Action::New {
             first,
             second,

@@ -1,0 +1,48 @@
+using System;
+using System.Runtime.InteropServices;
+
+const int count = 1003;
+const int lanes = 128;
+ulong bytes = (ulong)count * 4UL;
+float[] a = new float[count];
+float[] b = new float[count];
+float[] result = new float[count];
+for (int i = 0; i < count; i++)
+{
+    a[i] = i;
+    b[i] = i * 0.5f;
+}
+
+nint host = IntPtr.Zero;
+nint left = IntPtr.Zero;
+nint right = IntPtr.Zero;
+nint output = IntPtr.Zero;
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMallocHost(out host, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out left, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out right, bytes));
+    Cuda.Check(Cuda.cudaMalloc(out output, bytes));
+    Marshal.Copy(a, 0, host, count);
+    Cuda.Check(Cuda.cudaMemcpy(left, host, bytes, Cuda.cudaMemcpyHostToDevice));
+    Marshal.Copy(b, 0, host, count);
+    Cuda.Check(Cuda.cudaMemcpy(right, host, bytes, Cuda.cudaMemcpyHostToDevice));
+
+    int blocks = (count + lanes - 1) / lanes;
+    Cuda.Check(Kernels.Add(blocks, lanes, left, right, output, count));
+    Cuda.Check(Cuda.cudaDeviceSynchronize());
+    Cuda.Check(Cuda.cudaMemcpy(host, output, bytes, Cuda.cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, result, 0, count);
+    for (int i = 0; i < count; i++)
+        if (result[i] != a[i] + b[i]) throw new Exception($"Mismatch at index {i}.");
+    Console.WriteLine($"{Cuda.Backend}: verified {count} elements");
+}
+finally
+{
+    if (output != IntPtr.Zero) Cuda.cudaFree(output);
+    if (right != IntPtr.Zero) Cuda.cudaFree(right);
+    if (left != IntPtr.Zero) Cuda.cudaFree(left);
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    Cuda.cudaShutdown(0);
+}

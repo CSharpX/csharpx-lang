@@ -1,0 +1,309 @@
+//! An opt-in CSharpX device compilation pipeline, independent of the host RID.
+mod check;
+mod emit;
+
+use crate::{Project, Snapshot, cache, sema, tools};
+use anyhow::{Context, Result, ensure};
+use clap::{Args, ValueEnum};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Backend {
+    /// CUDA Toolkit and NVIDIA GPU.
+    #[value(alias = "cuda")]
+    Nvidia,
+    /// Ascend 950PR/950DT SIMT, CANN 9.2.
+    #[value(alias = "huawei")]
+    Ascend,
+    /// Atlas A2/A3 (dav-2201), serial compatibility mode for independent lanes.
+    #[value(alias = "ascend-a3")]
+    AscendA2,
+    /// Synchronous host reference executor.
+    Cpu,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Action {
+    /// Type-check the kernels and host without a vendor SDK.
+    Check,
+    /// Print the generated device source and C launch wrappers.
+    Emit,
+    /// Compile the device library and CSharpX host, then print the executable path.
+    Build,
+    /// Build and run on the selected backend.
+    Run,
+}
+
+#[derive(Args)]
+pub(crate) struct Options {
+    #[arg(value_enum)]
+    action: Action,
+    /// Directory with Kernels.csxx and Program.csxx, or a .csxxproj.
+    /// A single kernel file is also accepted for emit and check.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Explicit target. Hardware requests never fall back to the CPU.
+    #[arg(long, value_enum)]
+    backend: Backend,
+    /// Optimize both the host and the device library.
+    #[arg(long)]
+    release: bool,
+    /// Arguments forwarded to the host by run.
+    #[arg(last = true)]
+    args: Vec<std::ffi::OsString>,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nvidia => "nvidia",
+            Self::Ascend => "ascend",
+            Self::AscendA2 => "ascend-a2",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    fn compile(self, source: &Path, library: &Path, release: bool) -> Result<()> {
+        let (variable, compiler, flags): (_, _, &[&str]) = match self {
+            Self::Nvidia => (
+                "CSXX_NVCC",
+                "nvcc",
+                &["--shared", "--cudart", "shared", "-Xcompiler", "-fPIC"],
+            ),
+            Self::Ascend => (
+                "CSXX_BISHENG",
+                "bisheng",
+                &[
+                    "-shared",
+                    "-fPIC",
+                    "--npu-arch=dav-3510",
+                    "--enable-simt",
+                    "-lascendcl",
+                ],
+            ),
+            Self::AscendA2 => (
+                "CSXX_BISHENG",
+                "bisheng",
+                &["-shared", "-fPIC", "--npu-arch=dav-2201", "-lascendcl"],
+            ),
+            Self::Cpu => (
+                "CSXX_CXX",
+                "clang++",
+                &["-shared", "-fPIC", "-std=c++17", "-pthread", "-fwrapv"],
+            ),
+        };
+        let mut cmd = Command::new(env::var_os(variable).unwrap_or_else(|| compiler.into()));
+        let status = cmd
+            .arg(source)
+            .args(flags)
+            .arg(if release { "-O2" } else { "-O0" })
+            .arg("-o")
+            .arg(library)
+            .status()
+            .with_context(|| {
+                format!(
+                    "starting {compiler} for {} (set {variable} to the compiler path)",
+                    self.name()
+                )
+            })?;
+        ensure!(
+            status.success(),
+            "{compiler} failed for {} with {status}",
+            self.name()
+        );
+        ensure!(
+            library.is_file(),
+            "{compiler} did not produce a shared library"
+        );
+        Ok(())
+    }
+}
+
+pub(crate) fn execute(options: Options) -> Result<ExitCode> {
+    let Options {
+        action,
+        path,
+        backend,
+        release,
+        args,
+    } = options;
+    ensure!(
+        args.is_empty() || action == Action::Run,
+        "only gpu run accepts host arguments"
+    );
+    let input = std::path::absolute(path)?;
+    let single = input.extension().is_some_and(|ext| ext == "csxx") && !input.is_dir();
+    let root = if input.is_dir() {
+        input.as_path()
+    } else {
+        ensure!(
+            single || input.extension().is_some_and(|ext| ext == "csxxproj"),
+            "expected a directory, .csxxproj or .csxx kernel file"
+        );
+        input.parent().context("missing project directory")?
+    };
+    let project = if single || (action == Action::Emit && root.join("Kernels.csxx").is_file()) {
+        None
+    } else {
+        let host = if input.is_dir()
+            && !fs::read_dir(root)?.any(|entry| {
+                entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "csxxproj"))
+            }) {
+            root.join("Program.csxx")
+        } else {
+            input.clone()
+        };
+        Some(Project::load(Some(&host))?)
+    };
+    let mut kernels = if single {
+        input.clone()
+    } else {
+        root.join("Kernels.csxx")
+    };
+    if let Some(host) = &project {
+        // A source library can own the device module. Preserve the usual
+        // project boundary for defines in unrelated references.
+        let candidates: Vec<_> = host
+            .files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == "Kernels.csxx"))
+            .collect();
+        ensure!(
+            candidates.len() <= 1,
+            "gpu requires a single Kernels.csxx across the project and its references"
+        );
+        if let Some(path) = candidates.first() {
+            kernels = (*path).clone();
+        }
+    }
+    let source =
+        fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
+    let module = check::check(&kernels, &source, backend != Backend::AscendA2)?;
+    let device = emit::device(&module, backend)?;
+    if action == Action::Emit {
+        print!("{device}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if single {
+        ensure!(
+            action == Action::Check,
+            "gpu build/run expects a directory or .csxxproj with a CSharpX host"
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut project = project.context("missing GPU host project")?;
+    project.files.retain(|file| file != &kernels);
+    project.own_files.retain(|file| file != &kernels);
+    project.name.push_str(&format!(".{}", backend.name()));
+    let define = match backend {
+        Backend::Nvidia => "CSXX_NVIDIA",
+        Backend::Ascend | Backend::AscendA2 => "CSXX_ASCEND",
+        Backend::Cpu => "CSXX_CPU",
+    };
+    ensure!(
+        !project.defines.iter().any(|name| matches!(
+            name.as_str(),
+            "CSXX_NVIDIA"
+                | "CSXX_ASCEND"
+                | "CSXX_CPU"
+                | "CSXX_ASCEND_A2"
+                | "CSXX_GPU_HOST"
+                | "CSXX_SIMT"
+                | "CSXX_GPU"
+        )),
+        "gpu selects CSXX_NVIDIA, CSXX_ASCEND or CSXX_CPU automatically"
+    );
+    let mut defines = vec![define.to_owned(), "CSXX_GPU_HOST".into()];
+    if backend == Backend::AscendA2 {
+        defines.push("CSXX_ASCEND_A2".into());
+    }
+    project.defines.extend_from_slice(&defines);
+    if let Some(owner) = project.file_owners.get(&kernels)
+        && *owner != 0
+    {
+        let config = project
+            .reference_options
+            .get_mut(owner)
+            .filter(|opts| opts.bundle.is_none())
+            .context("device libraries require a source ProjectReference")?;
+        config.defines.extend(defines);
+    }
+
+    // An executable and its device library must agree on the argument ABI.
+    // Keep a previous build runnable if compiling the replacement fails.
+    let key = cache::key(&[device.as_bytes(), backend.name().as_bytes()]);
+    let library = format!(
+        "{}gpu_{}_{}{}",
+        env::consts::DLL_PREFIX,
+        backend.name(),
+        &key[..16],
+        env::consts::DLL_SUFFIX
+    );
+    let import = if cfg!(target_os = "macos") {
+        format!("@executable_path/{library}")
+    } else {
+        format!("$ORIGIN/{library}")
+    };
+    let obj = root.join("obj").join(tools::profile(release)).join("gpu");
+    fs::create_dir_all(&obj)?;
+    let work = tempfile::tempdir_in(&obj)?;
+    let bindings = emit::bindings(&module, &import)?;
+    for (name, text) in [
+        ("Cuda.csxx", include_str!("../runtime/gpu/Cuda.csxx")),
+        ("Bindings.csxx", bindings.as_str()),
+    ] {
+        let path = work.path().join(name);
+        fs::write(&path, text)?;
+        project.files.push(path.clone());
+        project.own_files.push(path);
+    }
+    let snapshot = Snapshot::load(&project)?;
+    if action == Action::Check {
+        snapshot.analyze(sema::Mode::Application)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    ensure!(
+        cfg!(any(target_os = "macos", target_os = "linux")),
+        "gpu build/run currently supports Linux and macOS hosts"
+    );
+    let native = !project.native_sources.is_empty();
+    let product = snapshot.product(sema::Mode::Application, release, native)?;
+    let ext = match backend {
+        Backend::Cpu => "cpp",
+        Backend::Nvidia => "cu",
+        Backend::Ascend | Backend::AscendA2 => "asc",
+    };
+    let device_file = work.path().join(format!("kernels.{ext}"));
+    fs::write(&device_file, device)?;
+    let staged = work.path().join(&library);
+    backend.compile(&device_file, &staged, release)?;
+    let bin = root.join("bin").join(tools::profile(release));
+    fs::create_dir_all(&bin)?;
+    fs::rename(&staged, bin.join(&library))?;
+    let executable = tools::build(
+        &project,
+        &product.ir,
+        tools::BuildOptions {
+            release,
+            reserve_stdout: true,
+            target_cpu: project.target_cpu.clone(),
+            ..Default::default()
+        },
+        product.features,
+        product.header.as_deref(),
+    )?;
+    if action == Action::Build {
+        println!("{}", executable.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let status = Command::new(executable)
+        .args(args)
+        .status()
+        .context("starting GPU host")?;
+    Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}

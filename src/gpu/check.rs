@@ -1,0 +1,325 @@
+//! Bind a standalone GPU module using the same parser and type checker as host code.
+use crate::{
+    ast::{Access, Class, MemoryProfile, Method, Type},
+    generics, hir, namespaces, native_abi, parser, sema,
+};
+use anyhow::{Result, bail, ensure};
+use std::{collections::HashSet, path::Path};
+
+pub(super) struct Module {
+    pub program: hir::Program,
+    pub entries: HashSet<String>,
+    /// Entry function IDs for which the CPU backend must execute a block concurrently.
+    pub barriers: HashSet<usize>,
+}
+
+// Parse declarations separately so source locations are unchanged and user code
+// cannot introduce additional imports. The four classes supply Static(0..12)
+// in declaration order. Intrinsics are identified by symbol, never by call text.
+const PRELUDE: &str = r#"
+using System.Runtime.InteropServices;
+static unsafe class Kernels {
+    [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
+    static extern void __syncthreads();
+    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_int")]
+    static extern int atomicAdd(int* address, int value);
+    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_uint")]
+    static extern uint atomicAdd(uint* address, uint value);
+    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_float")]
+    static extern float atomicAdd(float* address, float value);
+    [DllImport("__Internal", EntryPoint = "gpu_shared_float")]
+    static extern float* SharedFloat(int count);
+    [DllImport("__Internal", EntryPoint = "gpu_shared_int")]
+    static extern int* SharedInt(int count);
+    [DllImport("__Internal", EntryPoint = "gpu_sqrtf")]
+    static extern float sqrtf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_expf")]
+    static extern float expf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_logf")]
+    static extern float logf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_fabsf")]
+    static extern float fabsf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_sinf")]
+    static extern float sinf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_cosf")]
+    static extern float cosf(float x);
+    [DllImport("__Internal", EntryPoint = "gpu_fmaf")]
+    static extern float fmaf(float x, float y, float z);
+}
+static class threadIdx { public static readonly int x, y, z; }
+static class blockIdx  { public static readonly int x, y, z; }
+static class blockDim  { public static readonly int x, y, z; }
+static class gridDim   { public static readonly int x, y, z; }
+"#;
+
+fn parameter(ty: &Type) -> bool {
+    use Type::*;
+    match ty {
+        Int | UInt | Float | Long | ULong => true,
+        Pointer(inner) => matches!(
+            **inner,
+            Int | UInt | Float | Long | ULong | Byte | SByte | Short | UShort
+        ),
+        _ => false,
+    }
+}
+
+fn signature(m: &Method) -> Result<()> {
+    ensure!(
+        !m.instance
+            && !m.external
+            && !m.is_partial
+            && !m.is_async
+            && !m.is_params
+            && !m.is_panic_handler
+            && !m.is_fuzz_target
+            && m.type_params.is_empty()
+            && m.ffi.is_none()
+            && m.linker_section.is_none()
+            && m.contracts.is_empty()
+            && m.param_defaults.iter().all(Option::is_none)
+            && !m.param_scoped.iter().any(|&s| s),
+        "{}: GPU methods must be ordinary static methods without attributes, type parameters or optional arguments",
+        m.loc
+    );
+    ensure!(
+        match m.access {
+            Access::Public => m.ret == Type::Void,
+            Access::Private => m.ret == Type::Void || m.ret == Type::Bool || parameter(&m.ret),
+            _ => false,
+        },
+        "{}: expected a public static void kernel or a private static device helper with a supported return type",
+        m.loc
+    );
+    for (loc, ty, name) in &m.params {
+        ensure!(
+            parameter(ty) || (m.access == Access::Private && *ty == Type::Bool),
+            "{loc}: unsupported GPU parameter type '{ty}' for '{name}'"
+        );
+    }
+    Ok(())
+}
+
+fn declarations(class: &Class, intrinsics: &[Method]) -> Result<HashSet<String>> {
+    ensure!(
+        class.name == "Kernels"
+            && class.static_class
+            && !class.is_partial
+            && class.type_params.is_empty()
+            && class.fields.is_empty()
+            && class.json_serializable.is_empty(),
+        "{}: expected a non-generic static class Kernels with methods only",
+        class.loc
+    );
+    let mut names: HashSet<_> = intrinsics.iter().map(|m| m.name.as_str()).collect();
+    let mut entries = HashSet::new();
+    for m in &class.methods {
+        ensure!(
+            native_abi::valid_symbol(&m.name) && names.insert(&m.name),
+            "{}: GPU method '{}' must have a unique, non-reserved ASCII name",
+            m.loc,
+            m.name
+        );
+        signature(m)?;
+        if m.access == Access::Public {
+            entries.insert(m.name.clone());
+        }
+    }
+    ensure!(
+        !entries.is_empty(),
+        "{}: expected at least one public static void kernel",
+        class.loc
+    );
+    Ok(entries)
+}
+
+// Visit leaves first. A helper may reach a barrier through any number of
+// intervening calls. Counting edges also detects cycles without recursive DFS.
+fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<HashSet<usize>> {
+    let count = program.functions.len();
+    let mut callers = vec![vec![]; count];
+    let mut pending = vec![0usize; count];
+    let mut barrier = vec![false; count];
+    let mut ready = vec![];
+    let mut kernels = HashSet::new();
+    for (id, function) in program.functions.iter_mut().enumerate() {
+        if let Some((name, _)) = &function.source
+            && let Some(method) = name.strip_prefix("Kernels.")
+            && entries.contains(method)
+        {
+            kernels.insert(id);
+        }
+        barrier[id] = function.external.as_deref() == Some("gpu_syncthreads");
+        hir::walk::walk(&mut function.body, &mut |expr, _| {
+            if let hir::ExprKind::Call(callee, _) = expr.kind {
+                callers[callee].push(id);
+                pending[id] += 1;
+            }
+        });
+        if pending[id] == 0 {
+            ready.push(id);
+        }
+    }
+    for &id in &kernels {
+        if let Some(&caller) = callers[id].first() {
+            let (name, loc) = program.functions[caller].source.as_ref().unwrap();
+            bail!("{loc}: '{name}' cannot call a public kernel from device code");
+        }
+    }
+    while let Some(id) = ready.pop() {
+        for &caller in &callers[id] {
+            barrier[caller] |= barrier[id];
+            pending[caller] -= 1;
+            if pending[caller] == 0 {
+                ready.push(caller);
+            }
+        }
+    }
+    if let Some(id) = pending.iter().position(|&n| n > 0) {
+        let (name, loc) = program.functions[id].source.as_ref().unwrap();
+        bail!("{loc}: '{name}' reaches a recursive device call");
+    }
+    kernels.retain(|&id| barrier[id]);
+    Ok(kernels)
+}
+
+pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
+    let mut defines = vec!["CSXX_GPU".to_owned()];
+    if simt {
+        defines.push("CSXX_SIMT".into());
+    }
+    let mut files = parser::parse_uncached_with_defines(path, source, &defines)?;
+    ensure!(
+        files.len() == 1
+            && files[0].namespace.is_empty()
+            && files[0].top_level.is_empty()
+            && files[0].structs.is_empty()
+            && files[0].enums.is_empty()
+            && files[0].classes.len() == 1,
+        "{}: expected a single static class Kernels in the global namespace",
+        path.display()
+    );
+    let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), PRELUDE, &[])?;
+    let mut classes = builtins.remove(0).classes;
+    let intrinsics = classes.remove(0).methods;
+    let entries = declarations(&files[0].classes[0], &intrinsics)?;
+    files[0].classes[0].methods.extend(intrinsics);
+    files[0].classes.extend(classes);
+    let class_count = files[0].classes.len();
+    namespaces::resolve(&mut files)?;
+    ensure!(
+        files.len() == 1 && files[0].classes.len() == class_count,
+        "{}: GPU kernels cannot depend on host libraries",
+        path.display()
+    );
+    let mut program =
+        generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
+    let barriers = check_calls(&mut program, &entries)?;
+    Ok(Module {
+        program,
+        entries,
+        barriers,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compile(methods: &str) -> Result<Module> {
+        check(
+            Path::new("test.csxx"),
+            &format!("static unsafe class Kernels {{ {methods} }}"),
+            true,
+        )
+    }
+
+    #[test]
+    fn binds_dimensions_intrinsics_and_indirect_barriers() -> Result<()> {
+        let mut module = compile(
+            "
+            public static void Add(float* a, int* b, uint* c) {
+                int i = threadIdx.x + threadIdx.y + threadIdx.z +
+                    blockIdx.x + blockIdx.y + blockIdx.z +
+                    blockDim.x + blockDim.y + blockDim.z +
+                    gridDim.x + gridDim.y + gridDim.z;
+                float* tmp = SharedFloat(64);
+                tmp[i] = sqrtf(a[i]);
+                Wait();
+                atomicAdd(a + i, tmp[i]);
+                atomicAdd(b, 1);
+                atomicAdd(c, 1u);
+            }
+            static void Wait() { Sync(); }
+            private static void Sync() { __syncthreads(); }
+            public static void NoWait(int* a) { a[0] = 42; }
+            ",
+        )?;
+        assert_eq!(
+            module.entries,
+            HashSet::from(["Add".into(), "NoWait".into()])
+        );
+        assert_eq!(module.barriers, HashSet::from([0]));
+        assert_eq!(module.program.statics.len(), 12);
+        let mut ids = vec![];
+        let mut calls = vec![];
+        let functions = &mut module.program.functions;
+        assert_eq!(functions[0].source.as_ref().unwrap().0, "Kernels.Add");
+        hir::walk::walk(&mut functions[0].body, &mut |e, _| match e.kind {
+            hir::ExprKind::Static(id) => ids.push(id),
+            hir::ExprKind::Call(id, _) => calls.push(id),
+            _ => {}
+        });
+        assert_eq!(ids, (0..12).collect::<Vec<_>>());
+        assert_eq!(
+            calls
+                .into_iter()
+                .filter_map(|id| functions[id].external.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                "gpu_shared_float",
+                "gpu_sqrtf",
+                "gpu_atomic_add_float",
+                "gpu_atomic_add_int",
+                "gpu_atomic_add_uint"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn checks_math_and_kernel_abi() -> Result<()> {
+        compile(
+            "public static void Transform(int n, uint u, float x, long l, ulong v,
+                byte* b, sbyte* s, short* t, ushort* r, long* p, ulong* q, float* f) {
+                int* tmp = SharedInt(32);
+                tmp[threadIdx.x] = n;
+                f[0] = fmaf(sinf(x), cosf(x), logf(expf(fabsf(x))));
+            }",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_declarations_and_calls() {
+        for methods in [
+            "static void Hidden() {}",
+            "public static int Wrong() => 0;",
+            "public static void Wrong(float[] a) {}",
+            "public static void Wrong(float* a) { atomicAdd(a, true); }",
+            "public static void Wrong(int* a) { a[0] = missing; }",
+            "public static void Wrong(byte b) {}",
+            "public static void Wrong(ref int a) {}",
+            "public static void Wrong<T>() {}",
+            "public static void Wrong() {} static int Helper() => 1; static int Helper(int x) => x;",
+            "public static void Wrong(int n = 3) {}",
+            "public static void Wrong() { threadIdx.x = 1; }",
+            "public static void Wrong() { Other(); } public static void Other() {}",
+            "public static void Wrong() { A(); } static void A() { B(); } static void B() { A(); }",
+            "public static void Wrong() {} static float sinf(float x) => x;",
+            "public static void Wrong() {} static int x;",
+        ] {
+            assert!(compile(methods).is_err(), "{methods}");
+        }
+    }
+}

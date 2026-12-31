@@ -2093,7 +2093,7 @@ mod tests {
             "var a = new int[];",
             "int[2] x = {1,2};",
             "int[,,] x = new int[1,2,3];",
-            "var x = new int[2][];",
+            "var x = new int[][2];",
             "var x = new int[2][1];",
             "var a = new int[2] {1,2};",
             "var a = new[] {};",
@@ -2116,6 +2116,7 @@ mod tests {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
+        read("var x = new int[2][]; int[][][] y = new int[3][][];").unwrap();
         // The binder distinguishes user indexers from arrays and matrices.
         read("a[i,j,k] = 0;").unwrap();
         read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();

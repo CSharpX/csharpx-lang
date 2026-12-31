@@ -1,0 +1,46 @@
+using System;
+using System.Threading;
+
+namespace TorchSharp;
+
+// A guard belongs to one physical thread. Zero-initialized TLS means that
+// recording is enabled by default, including on newly created workers.
+internal sealed class GradMode : IDisposable
+{
+    [ThreadStatic] private static bool disabled;
+    [ThreadStatic] private static long top;
+    private static long sequence;
+    private readonly bool previous;
+    private readonly long parent;
+    private readonly long token;
+    private bool disposed;
+
+    internal static bool Enabled => !disabled;
+
+    internal GradMode(bool enabled)
+    {
+        previous = disabled;
+        parent = top;
+        token = Interlocked.Increment(ref sequence);
+        top = token;
+        disabled = !enabled;
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        if (top != token)
+            throw new InvalidOperationException("Dispose gradient scopes on their original thread in reverse order.");
+        disabled = previous;
+        top = parent;
+        disposed = true;
+    }
+}
+
+public static partial class torch
+{
+    public static IDisposable no_grad() => new GradMode(false);
+    public static IDisposable enable_grad(bool enabled = true) => new GradMode(enabled);
+    public static IDisposable set_grad_enabled(bool mode = true) => new GradMode(mode);
+    public static bool is_grad_enabled() => GradMode.Enabled;
+}

@@ -72,7 +72,7 @@ public sealed partial class Tensor
             for (int d = axis + 1; d < shape.Length; d++) inner *= (int)shape[d];
 
         GradNode node = null;
-        if (edges > 0)
+        if (edges > 0 && GradMode.Enabled)
         {
             node = new GradNode();
             node.Axis = axis;

@@ -108,6 +108,13 @@ public sealed partial class Tensor
         bool a = left.tracking;
         bool b = right != null && right.tracking;
         if (!a && !b) return output;
+        if (!GradMode.Enabled)
+        {
+            // A shared-storage view retains the source flag without a new
+            // backward edge. Fresh storage is untracked under no_grad.
+            if (a && output.version == left.version) output.tracking = true;
+            return output;
+        }
         var node = new GradNode();
         node.Kind = operation;
         node.Left = left;

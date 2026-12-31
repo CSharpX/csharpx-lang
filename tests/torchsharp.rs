@@ -395,3 +395,55 @@ Console.WriteLine(errors);
 "#;
     assert_eq!(run(source, true), "7\n");
 }
+
+#[test]
+fn gradient_mode_preserves_views_restores_exceptions_and_isolates_workers() {
+    let source = r#"
+using System;
+using System.Threading.Tasks;
+using TorchSharp;
+using static TorchSharp.torch;
+var x = ones(2,3,true);
+var old = x.square().sum();
+if (!is_grad_enabled()) throw new Exception("initial");
+try {
+    using (no_grad()) {
+        if (is_grad_enabled() || (x + x).requires_grad || x.clone().requires_grad ||
+            cat(new Tensor[] {x,x}).requires_grad || !ones(2,true).requires_grad)
+            throw new Exception("disabled");
+        var v = x.t();
+        if (!v.requires_grad || !v.is_leaf) throw new Exception("view");
+        v[1].fill_(4);
+        x[0].copy_(zeros(3));
+        using (enable_grad()) {
+            if (!is_grad_enabled() || !x.square().requires_grad) throw new Exception("inner");
+            using (set_grad_enabled(false)) {
+                if (is_grad_enabled()) throw new Exception("inner disabled");
+            }
+        }
+        if (is_grad_enabled()) throw new Exception("inner cleanup");
+        if (await Task.Run(() => Worker.Check()) != 6) throw new Exception("thread isolation");
+        throw new ArgumentException("unwind");
+    }
+} catch (ArgumentException) {}
+if (!is_grad_enabled() || x.sum().item() != 6) throw new Exception("restore");
+int errors = 0;
+try { old.backward(); } catch (InvalidOperationException) { errors++; }
+var outerScope = no_grad();
+var innerScope = enable_grad();
+try { outerScope.Dispose(); } catch (InvalidOperationException) { errors++; }
+innerScope.Dispose();
+outerScope.Dispose();
+outerScope.Dispose();
+if (!is_grad_enabled()) throw new Exception("dispose");
+Console.WriteLine(errors);
+static class Worker {
+    public static int Check() {
+        var a = ones(3,true);
+        a.square().sum().backward();
+        return (int)a.grad.sum().item();
+    }
+}
+"#;
+    assert_eq!(run(source, true), "2\n");
+}

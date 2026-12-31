@@ -125,7 +125,7 @@ public sealed partial class Tensor
 
     public Tensor copy_(Tensor source, bool nonBlocking = false)
     {
-        if (tracking || source.tracking)
+        if (GradMode.Enabled && (tracking || source.tracking))
             throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
         Tensor expanded = source.broadcast_to(dimensions);
         float[] data = expanded.values;
@@ -136,7 +136,7 @@ public sealed partial class Tensor
 
     public Tensor fill_(float value)
     {
-        if (tracking) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
+        if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
         for (int i = 0; i < count; i++) storage[Address(i)] = value;
         Changed();
         return this;

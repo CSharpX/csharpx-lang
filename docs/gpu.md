@@ -58,7 +58,8 @@ storage offset and a shared version counter over host `float[]` storage.
 bounded by `int.MaxValue`. `values` returns the backing array only when the
 tensor covers the whole storage in contiguous order. Otherwise it returns a
 packed snapshot. Use indexing, `SetValue`, `copy_`, `fill_` or `zero_` to write
-through views. In-place copy currently requires untracked tensors.
+through views. In-place copy on a tracked tensor requires `no_grad()` or
+detaching it first.
 
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
@@ -122,6 +123,12 @@ weights in 24 steps. It checks both parameters and the mean square error.
   version checks for view, `SetValue` and optimizer writes. Direct writes through
   `values` or an external array bypass these checks. Avoid them while a graph
   is live. Release happens on backward unless `retain_graph: true` is passed.
+- [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
+  a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
+  `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.
+  Explicit factory flags still apply. A shared-storage view keeps its flag
+  without adding an edge. Dispose guards in reverse order on their original
+  thread. A guard is not a task context, so avoid spanning suspension points.
 - [Modules](../libraries/TorchSharp/Modules.csxx) include Linear, Sequential,
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters

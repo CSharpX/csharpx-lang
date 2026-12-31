@@ -235,6 +235,10 @@ def verify(root):
     sampling = "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
     run("run", "examples/TorchSampling", "--release", expected=sampling)
     run("gpu", "run", "examples/TorchSampling", "--backend", "cpu", "--release", expected=sampling)
+    tiles = run("run", "examples/TorchTiles", "--release")
+    if len(tiles.splitlines()) != 34 or not tiles.endswith("Verified 33 tile examples across 49 outputs\n"):
+        raise SystemExit("Incomplete TorchTiles run")
+    run("gpu", "run", "examples/TorchTiles", "--backend", "cpu", "--release", expected=tiles)
     run("run", "examples/TorchInt8", "--release", expected=packed)
     run("gpu", "run", "examples/TorchInt8", "--backend", "cpu", "--release", expected=packed)
     run("run", "examples/TorchMla", "--release", expected=mla)
@@ -264,6 +268,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchConv", "--backend", backend)
         run("gpu", "check", "examples/TorchInt8", "--backend", backend)
         run("gpu", "check", "examples/TorchSampling", "--backend", backend)
+        run("gpu", "check", "examples/TorchTiles", "--backend", backend, "--trace-launches")
         run("gpu", "check", "examples/TorchMla", "--backend", backend)
         run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)

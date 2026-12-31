@@ -6,6 +6,20 @@ CUDA programming model and a subset of the TorchSharp API. It does
 not load existing CUDA binaries, PTX, .NET assemblies or PyTorch models.
 There is no dependency on .NET, Python, LibTorch or the upstream TorchSharp package.
 
+The [33 tile-rs cases](gpu-tile-rs.zh-CN.md) run from
+[one CSharpX project](../examples/TorchTiles/Program.csxx). Compare the
+[observed calls and target mappings](gpu-tile-dispatch.zh-CN.md) using
+`python3 tools/verify_gpu_dispatch.py target/debug/csxx`. The independent
+numerical oracle `tools/verify_gpu_tiles.py` also needs CPU PyTorch and NumPy.
+
+`csxx gpu run examples/TorchTiles --backend cpu --trace-launches --release`
+writes `CSXX_GPU_LAUNCH|name|status` to stderr at each generated host
+invocation. Tracing defines `CSXX_GPU_TRACE` and selects a separate host
+output name. The status comes from the launcher. No pointers, tensor contents
+or completion times are emitted. CPU graph recording defers the record until
+the replay actually calls the binding. Driver-internal work and graph
+replays inside vendor libraries cannot be seen at this level.
+
 ## Run the matrix example
 
 Use the `bin/csxx` from this experimental SDK, or run `cargo build --locked`

@@ -3393,6 +3393,43 @@ fn stream_host_functions_order_copies_and_replay_native_arguments() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn trace_launches_reports_cpu_replay_and_return_codes_only_when_requested() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::copy("examples/GpuGraph/Kernels.csxx", root.join("Kernels.csxx")).unwrap();
+    let mut source = fs::read_to_string("examples/GpuGraph/Program.csxx").unwrap();
+    source.push_str("\nif (Kernels.Activate(IntPtr.Zero, IntPtr.Zero, 7) != 1) throw new Exception(\"status\");\n");
+    fs::write(root.join("Program.csxx"), source).unwrap();
+    let normal = success(&mut gpu("bindings", root, "cpu"));
+    assert!(!normal.contains("CSXX_GPU_LAUNCH"));
+    let traced = success(gpu("bindings", root, "nvidia").arg("--trace-launches"));
+    assert!(
+        traced.contains("__csxxTraceLaunch(\"Affine\",")
+            && traced.contains("__csxxTraceLaunch(\"Activate\",")
+    );
+    let status = gpu("run", root, "cpu")
+        .args(["--release", "--trace-launches"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "Graph replay passed, 4 x 1032 values\n"
+    );
+    let mut expected = "CSXX_GPU_LAUNCH|Affine|0\nCSXX_GPU_LAUNCH|Activate|0\n".repeat(4);
+    expected.push_str("CSXX_GPU_LAUNCH|Activate|1\n");
+    assert_eq!(String::from_utf8_lossy(&status.stderr), expected);
+    assert!(
+        !gpu("plan", root, "cpu")
+            .arg("--trace-launches")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

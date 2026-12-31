@@ -408,12 +408,27 @@ pub(super) fn host_type(t: &Type) -> String {
     }
 }
 
-pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Result<String> {
+pub(super) fn bindings(
+    module: &Module,
+    library: &str,
+    backend: Backend,
+    trace: bool,
+) -> Result<String> {
     let mut out = String::from(
         "using System;\nusing System.Runtime.InteropServices;\npublic readonly record struct Dim3(int x, int y, int z);\n",
     );
     module.records.bindings(&mut out, false)?;
     out.push_str("public static class Kernels\n{\n");
+    if trace {
+        out.push_str(
+            r#"    private static int __csxxTraceLaunch(string kernel, int status)
+    {
+        System.Console.Error.WriteLine("CSXX_GPU_LAUNCH|" + kernel + "|" + status.ToString());
+        return status;
+    }
+"#,
+        );
+    }
     if backend == Backend::Cpu {
         writeln!(
             out,
@@ -424,7 +439,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         )?;
     }
     module.records.bindings(&mut out, true)?;
-    let mut replay = capture::Replay::default();
+    let mut replay = capture::Replay::new(trace);
     let mut dynamic = dynamic::Table::default();
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
@@ -456,9 +471,13 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             let decl = decl.trim_start_matches(", ");
             let args = args.trim_start_matches(", ");
             if let Some((dtype, transposed)) = plan.acl_type(backend) {
+                let run = format!(
+                    "CSharpX.Gpu.AscendMm.Run({args}, stream, CSharpX.Gpu.AscendMm.{dtype}, {transposed})"
+                );
+                let call = replay.call(name, run);
                 writeln!(
                     out,
-                    "    {access} static int @{name}({decl}, nint stream) => CSharpX.Gpu.AscendMm.Run({args}, stream, CSharpX.Gpu.AscendMm.{dtype}, {transposed});\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
+                    "    {access} static int @{name}({decl}, nint stream) => {call};\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
                 )?;
                 continue;
             }

@@ -448,6 +448,7 @@ GPU_FILES = (
     "tools/probe_gpu_compiler.py", "tools/verify_torchsharp.py", "tools/benchmark_gpu_build.py",
     "tools/verify_gpu_precision.py", "tools/verify_gpu_collectives.py", "tools/verify_gpu_rows.py",
     "tools/verify_gpu_ptx.py", "tools/verify_gpu_mlir.py", "tools/verify_gpu_decode.py",
+    "tools/verify_gpu_tiles.py", "tools/verify_gpu_dispatch.py",
     "tests/gpu/TorchGelu.csxx", "src/gpu/tile.rs", "src/gpu/tile/codegen.rs", "src/gpu/tile/mlir.rs",
     "tests/gpu/TorchModule.csxx", "tests/gpu/TorchGates.csxx", "tests/gpu/TorchExtrema.csxx",
     "tests/gpu/TorchKV.csxx", "src/gpu/tile/rows/indices.rs", "src/gpu/tile/rotary.rs",
@@ -544,7 +545,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

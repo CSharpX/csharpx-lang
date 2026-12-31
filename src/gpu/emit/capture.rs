@@ -5,12 +5,27 @@ use super::{Backend, Type, host_type};
 use anyhow::{Result, ensure};
 use std::fmt::Write;
 
-#[derive(Default)]
 pub(super) struct Replay {
     cases: String,
+    trace: bool,
 }
 
 impl Replay {
+    pub fn new(trace: bool) -> Self {
+        Self {
+            cases: String::new(),
+            trace,
+        }
+    }
+
+    pub fn call(&self, name: &str, invocation: String) -> String {
+        if self.trace {
+            format!("__csxxTraceLaunch(\"{name}\", {invocation})")
+        } else {
+            invocation
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn binding(
         &mut self,
@@ -45,10 +60,23 @@ impl Replay {
         } else {
             invoke.clone()
         };
+        let mut original = fields.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
+        original.insert(stream_index, "stream");
+        let native = if self.trace {
+            format!("csxx_ffi_{id}")
+        } else {
+            entry.clone()
+        };
         writeln!(
             out,
-            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {entry}({decl});"
+            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {native}({decl});"
         )?;
+        if self.trace {
+            // Instrument the invocation, not CPU packet capture. A replay
+            // emits one record per executed node, using the same wrapper.
+            let call = self.call(name, format!("{native}({})", original.join(", ")));
+            writeln!(out, "    private static int {entry}({decl}) => {call};")?;
+        }
         if backend != Backend::Cpu {
             return Ok(());
         }
@@ -57,8 +85,6 @@ impl Replay {
             slots <= 2048,
             "CPU launch packet for '{name}' exceeds 16 KiB"
         );
-        let mut original = fields.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
-        original.insert(stream_index, "stream");
         writeln!(
             out,
             "    private static unsafe int {invoke}({decl})\n    {{\n        if (!GpuGraphs.Capturing(stream)) return {entry}({});",

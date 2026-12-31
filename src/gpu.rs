@@ -70,6 +70,9 @@ pub(crate) struct Options {
     /// CANN workspace query results for Atlas A2/A3. See tools/probe_ascend_math.cpp.
     #[arg(long, value_name = "JSON")]
     ascend_math_profile: Option<PathBuf>,
+    /// Log generated host launch names and return codes to stderr, without synchronizing.
+    #[arg(long)]
+    trace_launches: bool,
     /// Close an entry, e.g. --specialize 'Fill<float>' or 'Convert<System.Half,float>'. Repeat for more variants.
     #[arg(long, value_name = "KERNEL<T>")]
     specialize: Vec<String>,
@@ -206,6 +209,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         backend,
         cuda_arch,
         ascend_math_profile,
+        trace_launches,
         specialize,
         release,
         args,
@@ -213,6 +217,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     ensure!(
         args.is_empty() || action == Action::Run,
         "only gpu run accepts host arguments"
+    );
+    ensure!(
+        !trace_launches
+            || matches!(
+                action,
+                Action::Check | Action::Bindings | Action::Build | Action::Run
+            ),
+        "--trace-launches requires a host action (check, bindings, build or run)"
     );
     ensure!(
         cuda_arch.is_none() || backend == Backend::Nvidia,
@@ -327,7 +339,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     } else {
         format!("$ORIGIN/{library}")
     };
-    let bindings = emit::bindings(&module, &import, backend)?;
+    let bindings = emit::bindings(&module, &import, backend, trace_launches)?;
     if action == Action::Bindings {
         print!("{bindings}");
         return Ok(ExitCode::SUCCESS);
@@ -344,6 +356,9 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     project.files.retain(|file| file != &kernels);
     project.own_files.retain(|file| file != &kernels);
     project.name.push_str(&format!(".{}", backend.name()));
+    if trace_launches {
+        project.name.push_str(".trace");
+    }
     let define = match backend {
         Backend::Nvidia => "CSXX_NVIDIA",
         Backend::Ascend | Backend::AscendA2 => "CSXX_ASCEND",
@@ -357,12 +372,16 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
                 | "CSXX_CPU"
                 | "CSXX_ASCEND_A2"
                 | "CSXX_GPU_HOST"
+                | "CSXX_GPU_TRACE"
                 | "CSXX_SIMT"
                 | "CSXX_GPU"
         )),
         "gpu selects CSXX_NVIDIA, CSXX_ASCEND or CSXX_CPU automatically"
     );
     let mut defines = vec![define.to_owned(), "CSXX_GPU_HOST".into()];
+    if trace_launches {
+        defines.push("CSXX_GPU_TRACE".into());
+    }
     if backend == Backend::AscendA2 {
         defines.push("CSXX_ASCEND_A2".into());
     }

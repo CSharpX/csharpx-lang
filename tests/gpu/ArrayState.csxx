@@ -1,0 +1,110 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+var red = cudaCreateChannelDesc(16,0,0,0,cudaChannelFormatKindFloat);
+var pair = cudaCreateChannelDesc(16,16,0,0,cudaChannelFormatKindSigned);
+var triple = cudaCreateChannelDesc(8,8,8,0,cudaChannelFormatKindUnsigned);
+if (cudaMallocArray(out nint bad,triple,8UL) != cudaErrorInvalidChannelDescriptor || bad != IntPtr.Zero ||
+    cudaMallocArray(out bad,red,0UL) != cudaErrorInvalidValue ||
+    cudaMallocArray(out bad,pair,ulong.MaxValue) != cudaErrorInvalidValue ||
+    cudaMallocArray(out bad,pair,16UL,ulong.MaxValue) != cudaErrorInvalidValue ||
+    cudaMallocArray(out bad,pair,16UL,1UL,cudaArraySparse) != cudaErrorNotSupported ||
+    cudaMalloc3DArray(out bad,pair,make_cudaExtent(2UL,0UL,3UL)) != cudaErrorInvalidValue ||
+    cudaMalloc3DArray(out bad,red,make_cudaExtent(2UL,2UL,7UL),cudaArrayCubemap) != cudaErrorInvalidValue ||
+    cudaMalloc3DArray(out bad,red,make_cudaExtent(2UL,2UL,0UL),cudaArrayLayered) != cudaErrorInvalidValue ||
+    cudaMallocArray(out bad,red,4UL,4UL,0x10U) != cudaErrorInvalidValue || bad != IntPtr.Zero)
+    throw new Exception("Array format, size or flag validation");
+Check(cudaMallocArray(out nint line,ref red,12UL));
+Check(cudaMallocArray(out nint image,pair,4UL,3UL));
+Check(cudaMallocArray(out nint other,pair,4UL,3UL));
+Check(cudaMallocHost(out nint host,64UL));
+Check(cudaMallocMipmappedArray(out nint chain,pair,make_cudaExtent(9UL,5UL,3UL),100U));
+Check(cudaMallocMipmappedArray(out nint cube,pair,make_cudaExtent(8UL,8UL,12UL),100U,
+    cudaArrayLayered | cudaArrayCubemap));
+try
+{
+    Check(cudaGetChannelDesc(out cudaChannelFormatDesc format,line));
+    if (format.x != 16 || format.y != 0 || format.f != cudaChannelFormatKindFloat) throw new Exception("Format");
+    for (int i = 0; i < 16; i++) Marshal.WriteInt32(host,4*i,100+i);
+    Check(cudaMemcpyToArrayAsync(line,0UL,0UL,host,24UL,cudaMemcpyDefault));
+    Check(cudaMemcpyFromArrayAsync(new IntPtr(host.ToInt64()+24L),line,0UL,0UL,24UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host,44) != 105) throw new Exception("Linear copy");
+    for (int i = 0; i < 16; i++) Marshal.WriteInt32(host,4*i,100+i);
+    Check(cudaMemcpyToArray(image,0UL,0UL,host,48UL,cudaMemcpyHostToDevice));
+    Check(cudaMemcpyArrayToArray(other,0UL,0UL,image,0UL,0UL,48UL));
+    Check(cudaMemcpy2DToArray(other,8UL,1UL,host,16UL,8UL,2UL,cudaMemcpyDefault));
+    if (cudaMemcpy2DToArray(other,12UL,0UL,host,12UL,8UL,3UL,1) != cudaErrorInvalidValue ||
+        cudaMemcpy2DToArray(other,0UL,0UL,host,4UL,8UL,3UL,1) != cudaErrorInvalidPitchValue ||
+        cudaMemcpy2DToArray(other,0UL,0UL,host,16UL,16UL,4UL,1) != cudaErrorInvalidValue ||
+        cudaMemcpy2DFromArray(host,16UL,other,2UL,0UL,4UL,3UL,2) != cudaErrorInvalidValue ||
+        cudaMemcpyFromArray(host,other,0UL,1UL,36UL,2) != cudaErrorInvalidValue ||
+        cudaMemcpyFromArray(host,line,0UL,0UL,4UL,1) != cudaErrorInvalidMemcpyDirection ||
+        cudaMemcpy2DArrayToArray(image,0UL,0UL,line,0UL,0UL,4UL,1UL) != cudaErrorInvalidValue)
+        throw new Exception("Array rectangle validation");
+    Check(cudaMemcpy2DFromArray(host,16UL,other,0UL,0UL,16UL,3UL,cudaMemcpyDefault));
+    if (Marshal.ReadInt32(host,24) != 100 || Marshal.ReadInt32(host,40) != 104 ||
+        Marshal.ReadInt32(host,12) != 103 || Marshal.ReadInt32(host,16) != 104)
+        throw new Exception("Partial write from failed copy");
+
+    Check(cudaGetMipmappedArrayLevel(out nint level,chain,0U));
+    var p = new cudaMemcpy3DParms { srcArray = image, dstArray = level,
+        dstPos = make_cudaPos(1UL,1UL,2UL), extent = make_cudaExtent(4UL,3UL,1UL),
+        kind = cudaMemcpyHostToHost };
+    Check(cudaMemcpy3D(p));
+    p.dstPos.z = 3UL;
+    if (cudaMemcpy3D(p) != cudaErrorInvalidValue) throw new Exception("Depth guard");
+    p.dstPos.z = 2UL;
+    p.srcArray = other;
+    p.extent.depth = 2UL;
+    if (cudaMemcpy3DAsync(p) != cudaErrorInvalidValue) throw new Exception("Missing layer");
+    p.srcArray = line;
+    p.extent = make_cudaExtent(1UL,1UL,1UL);
+    if (cudaMemcpy3D(p) != cudaErrorInvalidValue) throw new Exception("Element sizes");
+    p.srcArray = level;
+    p.srcPos = make_cudaPos(1UL,1UL,2UL);
+    p.dstPos = new cudaPos();
+    p.dstArray = IntPtr.Zero;
+    p.dstPtr = make_cudaPitchedPtr(host,16UL,16UL,3UL);
+    p.extent = make_cudaExtent(4UL,3UL,1UL);
+    Check(cudaMemcpy3D(p));
+    if (Marshal.ReadInt32(host,24) != 106 || Marshal.ReadInt32(host,40) != 110 ||
+        Marshal.ReadInt32(host,8) != 102) throw new Exception("Layered read");
+    Check(cudaGetMipmappedArrayLevel(out nint small,chain,2U));
+    Check(cudaArrayGetInfo(out format,out cudaExtent shape,out uint flags,small));
+    if (shape.width != 2UL || shape.height != 1UL || shape.depth != 1UL ||
+        cudaGetMipmappedArrayLevel(out bad,chain,4U) != cudaErrorInvalidValue || bad != IntPtr.Zero ||
+        cudaFreeArray(small) != cudaErrorInvalidResourceHandle ||
+        cudaFreeArray(chain) != cudaErrorInvalidResourceHandle ||
+        cudaFreeMipmappedArray(other) != cudaErrorInvalidResourceHandle)
+        throw new Exception("Mipmap lifetime");
+    Check(cudaGetMipmappedArrayLevel(out small,cube,3U));
+    Check(cudaArrayGetInfo(out format,out shape,out flags,small));
+    if (shape.width != 1UL || shape.height != 1UL || shape.depth != 12UL ||
+        flags != (cudaArrayLayered | cudaArrayCubemap)) throw new Exception("Cubemap layers changed");
+    Check(cudaFreeMipmappedArray(cube));
+    if (cudaGetChannelDesc(out format,small) != cudaErrorInvalidResourceHandle ||
+        cudaFreeMipmappedArray(cube) != cudaErrorInvalidResourceHandle)
+        throw new Exception("Stale mip level");
+    Check(cudaFreeArray(image));
+    Check(cudaMallocArray(out nint fresh,pair,4UL,3UL));
+    if (image == fresh || cudaMemcpyFromArray(host,image,0UL,0UL,4UL,2) != cudaErrorInvalidResourceHandle)
+        throw new Exception("Stale array");
+    image = fresh;
+    Console.WriteLine("Array state passed");
+}
+finally
+{
+    cudaFreeArray(image);
+    cudaFreeArray(other);
+    cudaFreeArray(line);
+    cudaFreeMipmappedArray(chain);
+    cudaFreeHost(host);
+}
+Check(cudaMallocMipmappedArray(out nint released,red,make_cudaExtent(3UL,0UL,0UL),0U));
+Check(cudaGetMipmappedArrayLevel(out nint first,released,0U));
+if (cudaGetMipmappedArrayLevel(out bad,released,1U) != cudaErrorInvalidValue)
+    throw new Exception("Level count below one");
+Check(cudaShutdown(0));
+if (cudaGetChannelDesc(out cudaChannelFormatDesc invalid,first) != cudaErrorInvalidResourceHandle)
+    throw new Exception("Array outlived device shutdown");

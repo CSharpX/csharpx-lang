@@ -235,6 +235,25 @@ try
     Marshal.WriteInt32(left, 12, 0);
     Cuda.Check(Cuda.cudaMemcpy2DAsync(left, 12UL, output, 16UL, 8UL, 2UL, Cuda.cudaMemcpyDeviceToHost, one));
     if (Marshal.ReadInt32(left, 12) != 7301) throw new Exception("2D copy arguments");
+    var rgba = cudaCreateChannelDesc(8,8,8,8,cudaChannelFormatKindUnsigned);
+    Check(cudaMalloc3DArray(out nint image,rgba,make_cudaExtent(4UL,4UL,4UL),cudaArrayLayered));
+    var arrayCopy = new cudaMemcpy3DParms {
+        srcPtr = make_cudaPitchedPtr(left,12UL,8UL,2UL), dstArray = image,
+        dstPos = make_cudaPos(2UL,1UL,3UL), extent = make_cudaExtent(2UL,2UL,1UL), kind = 1
+    };
+    Check(cudaMemcpy3D(arrayCopy));
+    Marshal.WriteInt32(left,12,0);
+    arrayCopy.srcArray = image;
+    arrayCopy.srcPos = arrayCopy.dstPos;
+    arrayCopy.dstPtr = arrayCopy.srcPtr;
+    arrayCopy.dstArray = IntPtr.Zero;
+    arrayCopy.dstPos = default;
+    arrayCopy.srcPtr = default;
+    arrayCopy.kind = 2;
+    Check(cudaMemcpy3DAsync(arrayCopy, one));
+    if (Marshal.ReadInt32(left,12) != 7301 || cudaFreeArray(image) != 977 ||
+        cudaFreeArray(image) != 978) throw new Exception("Array copy or cleanup retry");
+    Check(cudaFreeArray(image));
     Marshal.Copy(new float[] { 1, 2, 3, 4, 5, 6 }, 0, left, 6);
     Marshal.Copy(new float[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, 0, right, 12);
     float[] actual = new float[8];

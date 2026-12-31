@@ -712,6 +712,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
         ),
         (
+            "Arrays.csxx",
+            fs::read_to_string("runtime/gpu/Arrays.csxx").unwrap(),
+        ),
+        (
+            "PortableArrays.csxx",
+            fs::read_to_string("runtime/gpu/PortableArrays.csxx").unwrap(),
+        ),
+        (
             "DeviceProperties.csxx",
             fs::read_to_string("runtime/gpu/DeviceProperties.csxx").unwrap(),
         ),
@@ -1924,6 +1932,41 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn array_cuda_abi_keeps_extents_alignment_and_stack_arguments() {
+    mock_cuda_abi(
+        "cuda_arrays.c",
+        "CudaArrays.csxx",
+        "CUDA array ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn array_regions_mip_handles_and_element_widths_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuArrays").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "RGBA arrays, mip levels, layered copies and row guards passed\n"
+    );
+    fs::copy("tests/gpu/ArrayState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Array state passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn volume_cuda_abi_preserves_nested_structs_and_size_t_arguments() {
     mock_cuda_abi(
         "cuda_volume.c",
@@ -2098,6 +2141,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Managed.csxx",
         "Pools.csxx",
         "Volume.csxx",
+        "Arrays.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
     ] {
@@ -2175,7 +2219,7 @@ try {
     args3.srcArray = new IntPtr(1);
     if (cudaMemcpy3D(args3) != 1) throw new Exception("Two sources");
     args3.srcPtr = new cudaPitchedPtr();
-    if (cudaMemcpy3D(args3) != cudaErrorNotSupported) throw new Exception("Opaque array");
+    if (cudaMemcpy3D(args3) != cudaErrorInvalidResourceHandle) throw new Exception("Unknown array handle");
     if (Marshal.ReadInt32(q.ptr) != 0x17171717) throw new Exception("Partial copy");
     args3.srcArray = IntPtr.Zero;
     args3.srcPtr = p;

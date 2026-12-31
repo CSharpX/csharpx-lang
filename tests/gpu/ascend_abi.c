@@ -7,6 +7,8 @@
 static int references, finished, active, synced, runs, live, async_copies, copies;
 static char stream;
 static void *workspace;
+static void *array_storage;
+static int array_fences, array_frees;
 static int pending = 12345;
 static unsigned selected, event_flags;
 static int fail_wait, configured, pool_allocations, pool_failed;
@@ -356,18 +358,33 @@ int aclrtDestroyEvent(void *e) {
     return 0;
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
+    if (size == 256) {
+        assert(!array_storage && policy == 2);
+        array_storage = *ptr = malloc(size);
+        return 0;
+    }
     assert(policy == 2 && size == 192 && !workspace);
     if (!runs) ++pool_allocations;
     workspace = *ptr = malloc(size);
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (array_storage && ptr == array_storage) {
+        if (!array_frees++) return 978;
+        free(ptr);
+        array_storage = NULL;
+        return 0;
+    }
     if (ptr == MANAGED_BASE) return 0;
     assert(ptr == workspace && synced);
     if (!runs && pool_allocations == 2 && !pool_failed++) return 782;
     free(ptr);
     workspace = NULL;
     return 0;
+}
+int aclrtSynchronizeDevice(void) {
+    assert(array_storage);
+    return array_fences++ ? 0 : 977;
 }
 int aclrtLaunchHostFunc(void *s, void (*fn)(void *), void *args) {
     assert(s == &stream && active && fn);
@@ -429,6 +446,7 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
     assert(!live && runs == 6 && !workspace && !active && synced);
-    assert(!references && finished == 2 && copies == 1 && async_copies == 1);
+    assert(!references && finished == 2 && copies == 2 && async_copies == 2);
+    assert(!array_storage && array_fences == 3 && array_frees == 2);
     assert(pool_allocations == 2 && pool_failed == 2);
 }

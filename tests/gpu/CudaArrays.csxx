@@ -1,0 +1,24 @@
+using System;
+using static Cuda;
+
+const ulong w = 4294967303UL;
+var signed = cudaCreateChannelDesc(16,16,0,0,cudaChannelFormatKindSigned);
+Check(cudaMallocArray(out nint array,signed,w,17UL,cudaArraySurfaceLoadStore));
+Check(cudaMallocMipmappedArray(out nint mip,ref signed,make_cudaExtent(w,23UL,6UL),12U,
+                              cudaArrayLayered | cudaArrayCubemap));
+Check(cudaGetMipmappedArrayLevel(out nint level,mip,3U));
+Check(cudaArrayGetInfo(out cudaChannelFormatDesc fmt,out cudaExtent e,out uint flags,array));
+if (fmt.x != 16 || fmt.y != 16 || e.width != w || e.height != 17UL || flags != 2U)
+    throw new Exception("Array ABI");
+Check(cudaMemcpy2DArrayToArray(level,w,3UL,array,4UL,5UL,w+4UL,7UL));
+if (cudaMemcpy2DFromArrayAsync(new IntPtr(23),w+8UL,level,w,6UL,w,3UL,2,new IntPtr(0x500000044L)) != 923)
+    throw new Exception("Copy ABI");
+Check(cudaArrayGetMemoryRequirements(out cudaArrayMemoryRequirements req,array,7));
+Check(cudaMipmappedArrayGetSparseProperties(out cudaArraySparseProperties sparse,mip));
+if (req.size != w || req.alignment != 128UL || sparse.tileExtent.width != 32U ||
+    sparse.tileExtent.height != 16U || sparse.miptailFirstLevel != 5U ||
+    sparse.miptailSize != w || sparse.flags != 1U)
+    throw new Exception("Sparse ABI");
+Check(cudaFreeMipmappedArray(mip));
+Check(cudaFreeArray(array));
+Console.WriteLine("CUDA array ABI passed");

@@ -1,0 +1,71 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+var rgba = cudaCreateChannelDesc(8, 8, 8, 8, cudaChannelFormatKindUnsigned);
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint image = IntPtr.Zero;
+nint mip = IntPtr.Zero;
+nint layers = IntPtr.Zero;
+nint work = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, 1536UL));
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMallocArray(out image, rgba, 48UL, 8UL));
+    Check(cudaMallocMipmappedArray(out mip, ref rgba, make_cudaExtent(64UL, 8UL, 0UL), 4U));
+    Check(cudaGetMipmappedArrayLevel(out nint level, mip, 1U));
+    Check(cudaArrayGetInfo(out cudaChannelFormatDesc format, out cudaExtent size, out uint flags, level));
+    if (size.width != 32UL || size.height != 4UL || format.w != 8 ||
+        format.f != cudaChannelFormatKindUnsigned || flags != cudaArrayDefault)
+        throw new Exception("Mip level metadata");
+    for (int i = 0; i < 384; i++) Marshal.WriteInt32(host, i*4, i + 17);
+    // X offsets and widths are byte counts in the 2D API.
+    Check(cudaMemcpy2DToArrayAsync(image, 64UL, 2UL, host, 192UL, 64UL, 4UL, cudaMemcpyHostToDevice, stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemcpy2DArrayToArray(level, 64UL, 0UL, image, 64UL, 2UL, 64UL, 4UL));
+
+    // In a 3D transfer the width and array X coordinate count RGBA elements.
+    // The linear pointer still uses bytes, even in the same transfer.
+    Check(cudaMalloc3DArray(out layers, rgba, make_cudaExtent(32UL, 4UL, 3UL), cudaArrayLayered));
+    var scatter = new cudaMemcpy3DParms {
+        srcArray = level, srcPos = make_cudaPos(16UL, 0UL, 0UL),
+        dstArray = layers, dstPos = make_cudaPos(16UL, 0UL, 2UL),
+        extent = make_cudaExtent(16UL, 4UL, 1UL), kind = cudaMemcpyDeviceToDevice
+    };
+    Check(cudaMemcpy3DAsync(scatter, stream));
+    Check(cudaMalloc(out work, 512UL));
+    var gather = new cudaMemcpy3DParms {
+        srcArray = layers, srcPos = make_cudaPos(16UL, 0UL, 2UL),
+        dstPtr = make_cudaPitchedPtr(work, 128UL, 128UL, 4UL),
+        dstPos = make_cudaPos(64UL, 0UL, 0UL),
+        extent = make_cudaExtent(16UL, 4UL, 1UL), kind = cudaMemcpyDeviceToDevice
+    };
+    Check(cudaMemcpy3DAsync(ref gather, stream));
+    nint second = new IntPtr(work.ToInt64() + 64L);
+    Check(Kernels.AddRow(new Dim3(1,4,1), new Dim3(16,1,1), second, 32, stream));
+    Check(cudaMemcpy2DToArrayAsync(level, 0UL, 0UL, second, 128UL, 64UL, 4UL, cudaMemcpyDeviceToDevice, stream));
+    Check(cudaMemcpy2DFromArrayAsync(host, 192UL, level, 0UL, 0UL, 128UL, 4UL, cudaMemcpyDeviceToHost, stream));
+    Check(cudaStreamSynchronize(stream));
+    for (int i = 0; i < 384; i++)
+    {
+        int expected = i + 17;
+        if (i < 192 && i % 48 < 16) expected += i / 48;
+        if (i < 192 && i % 48 >= 16 && i % 48 < 32) expected -= 16;
+        if (Marshal.ReadInt32(host, i*4) != expected) throw new Exception($"Array copy mismatch at {i}");
+    }
+    Console.WriteLine("RGBA arrays, mip levels, layered copies and row guards passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamSynchronize(stream);
+    if (work != IntPtr.Zero) cudaFree(work);
+    if (layers != IntPtr.Zero) cudaFreeArray(layers);
+    if (mip != IntPtr.Zero) cudaFreeMipmappedArray(mip);
+    if (image != IntPtr.Zero) cudaFreeArray(image);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    cudaShutdown(0);
+}

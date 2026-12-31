@@ -1708,3 +1708,29 @@ MLIR 同时验证 memref 容量。`D=0` 时直接内核返回零，空批次无�
    `convolutions`、`convolution_layers` 作回归。`tests/gpu/TorchConv.csxx` 检查
    14 个拒绝用例和两次窗口操作间的上传、下载、同步计数。设备检查和模拟执行均不能
    证明真机吞吐，也不能验证 CANN 版本兼容性。
+
+## CUDA 数组参数和元数据
+
+[数组接口](../runtime/gpu/Arrays.csxx) 与 [便携实现](../runtime/gpu/PortableArrays.csxx)
+以 [CUDA 12.6 Memory Management](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html)
+为参照。`cudaChannelFormatDesc` 是 20 字节，`cudaExtent` 是 24 字节，均不能假设
+与一个机器字等宽。`tests/gpu/cuda_arrays.c` 特意把宽度设为 `0x100000007`，
+用第九个栈参数验证复制方向和流句柄。对照 SDK 的命令如下。
+
+```sh
+python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
+CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu -- array_ volume_ ascend_ffi
+```
+
+1. 一维、二维接口接收字节宽度。三维接口遇到数组时只把数组端的 X 和公共宽度
+   乘元素字节数。先用 `count <= limit - origin` 校验完整区域再乘，避免溢出。
+   线性端仍以字节计 X。两个数组端的元素字节数必须相同。
+2. `ArrayAllocation` 保存设备号、存储首址、层数和用户计数。对外的 nint 是不重复的编号。
+   `Acquire` 在锁内增加用户计数，锁外访问稳定的设备地址，`finally` 配对释放。
+   释放时先置 `Closing`，同步和回收成功后摘链。失败时清掉 `Closing` 以便重试。
+   `tests/gpu/ascend_abi.c` 先返回 977 再返回 978，第三次才允许释放成功。
+3. 如果继续添加纹理指令，建议在 `src/gpu/check.rs` 保留纹理对象参数的资源种类与
+   结果元素类型。不要把当前 nint 句柄当成全局内存指针发送给昇腾。主机绑定先根据
+   句柄取得层级视图，再按值传入基址、行距、切片距、通道宽度、寻址模式和归一化选项。
+   未覆盖的过滤模式必须在绑定阶段拒绝。首条验收可用 RGBA8 点采样，分别测试
+   负坐标、恰好越过右边界、非零 mip 层和回放图持有的生命周期。

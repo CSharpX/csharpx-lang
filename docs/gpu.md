@@ -1021,11 +1021,37 @@ For linear buffers, X and width are measured in bytes. The slice stride is
 using the native 64-bit [parameter structure](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/structcudaMemcpy3DParms.html).
 Ascend and the CPU executor preflight both regions before submitting slices.
 They accept pitched linear storage, explicit directions 0–3 and
-`cudaMemcpyDefault`. Opaque CUDA arrays require NVIDIA. A pitched pointer
+`cudaMemcpyDefault`. A pitched pointer
 does not encode depth. Callers must supply disjoint, sufficiently deep buffers,
 obey device-specific alignment limits and preserve them until stream completion.
 Run `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu volume_`
 to compile the ABI test double against installed headers.
+
+### Arrays and mip levels
+
+[GpuArrays](../examples/GpuArrays/Program.csxx) moves RGBA pixels through an
+image, a mip level, a layered array and a pitched kernel input. Use
+`cudaCreateChannelDesc(8, 8, 8, 8, cudaChannelFormatKindUnsigned)` for RGBA8.
+As specified by the [CUDA memory API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html),
+`cudaMemcpy2DToArray` and `cudaMemcpy2DFromArray` take X and width in bytes.
+For `cudaMemcpy3D` involving an array, the width and each array X coordinate
+count elements. A pointer X coordinate always counts bytes.
+
+NVIDIA uses [cudart bindings](../runtime/gpu/Arrays.csxx). The
+[portable implementation](../runtime/gpu/PortableArrays.csxx) supports dense
+one-, two- and four-component interleaved arrays with signed or unsigned
+8/16/32-bit components and 16/32-bit floating components. A mip chain owns
+one allocation. Level handles may be copied and queried until the parent
+is freed. Layer counts stay fixed across levels. Synchronize outstanding
+users and free the parent on its owning device. On Ascend, freeing an array
+waits for device work before returning its memory to CANN. Failed frees can
+be retried. Shutdown drains remaining descriptors on this device.
+
+Texture and surface access instructions are separate from storage and copy.
+Sparse, deferred, compressed, normalized and NV12 storage are unavailable
+on the portable path. The corresponding special allocations return 801.
+`cargo test --test gpu array_` checks the C ABI and invalid handles, region
+bounds, format errors, level clamping, guard values and cleanup.
 
 ### Generic kernels
 

@@ -137,6 +137,7 @@ public static partial class Cuda
     public static int cudaDeviceReset()
     {
         int status = cudaGetDevice(out int device);
+        if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         return status == cudaSuccess ? aclrtResetDevice(device) : status;
     }
@@ -188,7 +189,8 @@ public static partial class Cuda
 
     public static int cudaShutdown(int device)
     {
-        int status = GpuPools.Reclaim(device, true);
+        int status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         if (status != cudaSuccess) return status;
         status = aclrtResetDevice(device);
         int finalStatus = aclFinalizeReference(IntPtr.Zero);
@@ -304,7 +306,11 @@ public static partial class Cuda
     // every operation finishes before returning. Events measure host time.
     public static int cudaInit(int device) => cudaSetDevice(device);
     public static int cudaShutdown(int device)
-        => device == 0 ? GpuPools.Reclaim(device, true) : InvalidDevice;
+    {
+        if (device != 0) return InvalidDevice;
+        int status = GpuArrays.Reclaim(device);
+        return status == cudaSuccess ? GpuPools.Reclaim(device, true) : status;
+    }
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
     public static int cudaDeviceSynchronize() => GpuPools.Synchronized(GpuGraphs.Conflict(true));
     public static int cudaStreamQuery(nint stream) => ValidateStream(stream);

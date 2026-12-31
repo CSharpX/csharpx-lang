@@ -1,0 +1,381 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// Each mip chain has one physical allocation. Handles are distinct from
+// pointers and never dereferenced. All levels borrow the parent's lifetime.
+internal struct ArrayAllocation
+{
+    internal nint Next;
+    internal long Handle;
+    internal nint Address;
+    internal cudaChannelFormatDesc Format;
+    internal cudaExtent Extent;
+    internal ulong Bytes;
+    internal uint Flags;
+    internal uint Levels;
+    internal int Device;
+    internal int Users;
+    internal bool Mipmapped;
+    internal bool Closing;
+}
+
+internal struct ArraySlice
+{
+    internal nint Owner;
+    internal cudaChannelFormatDesc Format;
+    internal cudaExtent Extent;
+    internal cudaPitchedPtr Linear;
+    internal uint Flags;
+    internal ulong Element;
+    internal ulong Depth;
+}
+
+internal static unsafe class GpuArrays
+{
+    private static int gate;
+    private static long sequence = 0x50000000L;
+    private static nint first;
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+    private static void Leave() => Interlocked.Exchange(ref gate, 0);
+
+    private static int ElementBytes(cudaChannelFormatDesc d, out ulong bytes)
+    {
+        bytes = 0UL;
+        if (d.f < 0 || d.f == cudaChannelFormatKindNone || d.f > cudaChannelFormatKindUnsignedBlockCompressed7SRGB)
+            return cudaErrorInvalidChannelDescriptor;
+        if (d.f >= cudaChannelFormatKindNV12) return cudaErrorNotSupported;
+        if ((d.x != 8 && d.x != 16 && d.x != 32) || (d.x == 8 && d.f == cudaChannelFormatKindFloat) ||
+            (d.y != 0 && d.y != d.x) || (d.z != 0 && (d.z != d.x || d.y == 0)) || d.w != d.z)
+            return cudaErrorInvalidChannelDescriptor;
+        bytes = (ulong)(d.x + d.y + d.z + d.w) / 8UL;
+        return cudaSuccess;
+    }
+
+    private static ulong Rows(ulong count) => count == 0UL ? 1UL : count;
+    private static ulong HalfSize(ulong n) => n > 1UL ? n / 2UL : n;
+    private static bool Layers(uint flags) => (flags & (cudaArrayCubemap | cudaArrayLayered)) != 0U;
+
+    private static cudaExtent Smaller(cudaExtent e, uint flags)
+        => make_cudaExtent(HalfSize(e.width), HalfSize(e.height), Layers(flags) ? e.depth : HalfSize(e.depth));
+
+    private static ulong Footprint(cudaExtent e, ulong bytes)
+    {
+        ulong limit = (ulong)long.MaxValue - 127UL;
+        if (e.width > limit / bytes) return 0UL;
+        ulong pitch = e.width * bytes;
+        if (Rows(e.height) > limit / pitch) return 0UL;
+        ulong plane = pitch * Rows(e.height);
+        if (Rows(e.depth) > limit / plane) return 0UL;
+        return ((plane * Rows(e.depth) + 127UL) / 128UL) * 128UL;
+    }
+
+    internal static int Allocate(out nint handle, cudaChannelFormatDesc format, cudaExtent extent,
+                                 uint flags, bool mipmapped, uint requested)
+    {
+        handle = IntPtr.Zero;
+        const uint supported = cudaArrayLayered | cudaArrayCubemap | cudaArraySurfaceLoadStore |
+                               cudaArrayTextureGather | cudaArraySparse | cudaArrayDeferredMapping |
+                               cudaArrayColorAttachment;
+        if ((flags & ~supported) != 0U || extent.width == 0UL) return cudaErrorInvalidValue;
+        if ((flags & (cudaArraySparse | cudaArrayDeferredMapping | cudaArrayColorAttachment)) != 0U)
+            return cudaErrorNotSupported;
+        bool layered = (flags & cudaArrayLayered) != 0U;
+        bool cube = (flags & cudaArrayCubemap) != 0U;
+        if ((Layers(flags) && extent.depth == 0UL) ||
+            (!layered && extent.height == 0UL && extent.depth != 0UL) ||
+            (cube && (extent.width != extent.height || extent.depth % 6UL != 0UL ||
+                      (!layered && extent.depth != 6UL))) ||
+            ((flags & cudaArrayTextureGather) != 0U && (extent.height == 0UL || extent.depth != 0UL)))
+            return cudaErrorInvalidValue;
+        int rc = ElementBytes(format, out ulong bytes);
+        if (rc != cudaSuccess) return rc;
+        uint levels = 0U;
+        ulong total = 0UL;
+        cudaExtent e = extent;
+        while (true)
+        {
+            ulong size = Footprint(e, bytes);
+            if (size == 0UL || total > (ulong)long.MaxValue - size) return cudaErrorInvalidValue;
+            total += size;
+            levels++;
+            if (levels >= requested || (e.width == 1UL && e.height <= 1UL && (Layers(flags) || e.depth <= 1UL)))
+                break;
+            e = Smaller(e, flags);
+        }
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        ArrayAllocation* p = (ArrayAllocation*)NativeMemory.AllocZeroed((nuint)sizeof(ArrayAllocation));
+        if ((nint)p == IntPtr.Zero) return cudaErrorMemoryAllocation;
+        rc = cudaMalloc(out nint storage, total);
+        if (rc != 0) { NativeMemory.Free(p); return rc; }
+        p->Address = storage;
+        p->Device = device;
+        p->Format = format;
+        p->Extent = extent;
+        p->Bytes = bytes;
+        p->Flags = flags;
+        p->Levels = levels;
+        p->Mipmapped = mipmapped;
+        Enter();
+        p->Handle = sequence;
+        sequence += (long)levels + 1L;
+        handle = new IntPtr(p->Handle);
+        p->Next = first;
+        first = (nint)p;
+        Leave();
+        return cudaSuccess;
+    }
+
+    private static ArrayAllocation* Find(nint handle, bool chain)
+    {
+        nint cursor = first;
+        long key = handle.ToInt64();
+        while (cursor != IntPtr.Zero)
+        {
+            ArrayAllocation* p = (ArrayAllocation*)cursor;
+            if (!p->Closing)
+            {
+                if (key == p->Handle && p->Mipmapped == chain) return p;
+                if (!chain && p->Mipmapped && key > p->Handle && key - p->Handle <= (long)p->Levels)
+                    return p;
+            }
+            cursor = p->Next;
+        }
+        return (ArrayAllocation*)IntPtr.Zero;
+    }
+
+    internal static int Level(out nint levelArray, nint handle, uint level)
+    {
+        levelArray = IntPtr.Zero;
+        Enter();
+        ArrayAllocation* p = Find(handle, true);
+        if ((nint)p == IntPtr.Zero) { Leave(); return cudaErrorInvalidResourceHandle; }
+        if (level >= p->Levels) { Leave(); return cudaErrorInvalidValue; }
+        levelArray = new IntPtr(p->Handle + 1L + (long)level);
+        Leave();
+        return cudaSuccess;
+    }
+
+    internal static int Acquire(nint handle, out ArraySlice view)
+    {
+        view = default;
+        Enter();
+        ArrayAllocation* p = Find(handle, false);
+        if ((nint)p == IntPtr.Zero) { Leave(); return cudaErrorInvalidResourceHandle; }
+        p->Users++;
+        Leave();
+        view.Owner = (nint)p;
+        view.Format = p->Format;
+        view.Flags = p->Flags;
+        view.Element = p->Bytes;
+        cudaExtent e = p->Extent;
+        ulong offset = 0UL;
+        if (p->Mipmapped)
+        {
+            long level = handle.ToInt64() - p->Handle - 1L;
+            for (long i = 0L; i < level; i++)
+            {
+                offset += Footprint(e, p->Bytes);
+                e = Smaller(e, p->Flags);
+            }
+        }
+        view.Extent = e;
+        view.Depth = Rows(e.depth);
+        ulong width = e.width * p->Bytes;
+        view.Linear = make_cudaPitchedPtr(new IntPtr(p->Address.ToInt64() + (long)offset), width, width, Rows(e.height));
+        return cudaSuccess;
+    }
+
+    internal static void Release(ArraySlice view)
+    {
+        if (view.Owner == IntPtr.Zero) return;
+        ArrayAllocation* p = (ArrayAllocation*)view.Owner;
+        Enter();
+        p->Users--;
+        Leave();
+    }
+
+    internal static int Info(out cudaChannelFormatDesc format, out cudaExtent size, out uint flags, nint handle)
+    {
+        int status = Acquire(handle, out ArraySlice view);
+        format = view.Format;
+        size = view.Extent;
+        flags = view.Flags;
+        Release(view);
+        return status;
+    }
+
+    internal static int Special(nint handle, bool chain, bool mapping)
+    {
+        Enter();
+        bool exists = (nint)Find(handle, chain) != IntPtr.Zero;
+        Leave();
+        if (!exists) return cudaErrorInvalidResourceHandle;
+        // Dense interleaved images have no additional plane. Sparse/deferred
+        // allocations cannot be represented by the portable storage model.
+        return mapping ? cudaErrorNotSupported : cudaErrorInvalidValue;
+    }
+
+    internal static int Free(nint handle, bool chain)
+    {
+        Enter();
+        ArrayAllocation* p = Find(handle, chain);
+        if ((nint)p == IntPtr.Zero || p->Handle != handle.ToInt64())
+        {
+            Leave();
+            return cudaErrorInvalidResourceHandle;
+        }
+        if (p->Users != 0) { Leave(); return cudaErrorNotReady; }
+        p->Closing = true;
+        Leave();
+        int status = cudaGetDevice(out int current);
+        if (status == 0 && current != p->Device) status = cudaErrorInvalidDevice;
+#if CSXX_ASCEND
+        if (status == 0) status = cudaDeviceSynchronize();
+#endif
+        if (status == 0) status = cudaFree(p->Address);
+        Enter();
+        if (status == 0)
+        {
+            if (first == (nint)p) first = p->Next;
+            else
+            {
+                ArrayAllocation* prev = (ArrayAllocation*)first;
+                while (prev->Next != (nint)p) prev = (ArrayAllocation*)prev->Next;
+                prev->Next = p->Next;
+            }
+        }
+        else p->Closing = false;
+        Leave();
+        if (status == 0) NativeMemory.Free(p);
+        return status;
+    }
+
+    // Reset cannot leave a host descriptor referring to stale device memory.
+    // Take only the ID under the registry lock. Free revalidates the ID and
+    // performs all CANN calls outside the lock.
+    internal static int Reclaim(int device)
+    {
+        while (true)
+        {
+            Enter();
+            nint cursor = first;
+            while (cursor != IntPtr.Zero && ((ArrayAllocation*)cursor)->Device != device)
+                cursor = ((ArrayAllocation*)cursor)->Next;
+            if (cursor == IntPtr.Zero) { Leave(); return cudaSuccess; }
+            ArrayAllocation* p = (ArrayAllocation*)cursor;
+            if (p->Closing || p->Users != 0) { Leave(); return cudaErrorNotReady; }
+            nint handle = new IntPtr(p->Handle);
+            bool chain = p->Mipmapped;
+            Leave();
+            int status = Free(handle, chain);
+            if (status != 0) return status;
+        }
+    }
+
+    private static bool Region(ArraySlice view, ulong x, ulong y, ulong width, ulong height,
+                               bool flat, out nint address)
+    {
+        address = IntPtr.Zero;
+        ulong pitch = view.Linear.pitch;
+        ulong rows = view.Linear.ysize;
+        if (x >= pitch || y >= rows || x % view.Element != 0UL || width % view.Element != 0UL)
+            return false;
+        if (height > rows - y || width > (flat ? (rows - y) * pitch : pitch) - x) return false;
+        address = new IntPtr(view.Linear.ptr.ToInt64() + (long)(y * pitch + x));
+        return true;
+    }
+
+    internal static int Copy(nint dst, bool toArray, ulong dx, ulong dy, ulong dpitch,
+                             nint src, bool fromArray, ulong sx, ulong sy, ulong spitch,
+                             ulong width, ulong height, int kind, bool queued, nint stream, bool flat)
+    {
+        if (kind < 0 || kind > cudaMemcpyDefault || kind == cudaMemcpyHostToHost ||
+            (toArray && kind == cudaMemcpyDeviceToHost) || (fromArray && kind == cudaMemcpyHostToDevice))
+            return cudaErrorInvalidMemcpyDirection;
+        if (width == 0UL || height == 0UL) return cudaSuccess;
+        ArraySlice a = default;
+        ArraySlice b = default;
+        int rc;
+        try
+        {
+            if (toArray)
+            {
+                rc = Acquire(dst, out a);
+                if (rc != 0) return rc;
+                if (!Region(a, dx, dy, width, height, flat, out dst)) return cudaErrorInvalidValue;
+                dpitch = a.Linear.pitch;
+            }
+            if (fromArray)
+            {
+                rc = Acquire(src, out b);
+                if (rc != 0) return rc;
+                if (!Region(b, sx, sy, width, height, flat, out src)) return cudaErrorInvalidValue;
+                spitch = b.Linear.pitch;
+            }
+            if (toArray && fromArray && a.Element != b.Element) return cudaErrorInvalidValue;
+            if (flat)
+                return queued ? cudaMemcpyAsync(dst, src, width, kind, stream) : cudaMemcpy(dst, src, width, kind);
+            return queued ? cudaMemcpy2DAsync(dst, dpitch, src, spitch, width, height, kind, stream)
+                          : cudaMemcpy2D(dst, dpitch, src, spitch, width, height, kind);
+        }
+        finally
+        {
+            Release(b);
+            Release(a);
+        }
+    }
+
+    private static bool ValidBox(ArraySlice a, cudaPos pos, cudaExtent e)
+        => pos.x <= a.Extent.width && e.width <= a.Extent.width - pos.x &&
+           pos.y <= a.Linear.ysize && e.height <= a.Linear.ysize - pos.y &&
+           pos.z <= a.Depth && e.depth <= a.Depth - pos.z;
+
+    internal static int Volume(cudaMemcpy3DParms p, bool queued, nint stream)
+    {
+        // The extent is in array elements when either endpoint is an
+        // array. A linear endpoint's X offset is still measured in bytes.
+        ArraySlice src = default;
+        ArraySlice dst = default;
+        int rc;
+        ulong bytes = 0UL;
+        try
+        {
+            if (p.srcArray != IntPtr.Zero)
+            {
+                rc = Acquire(p.srcArray, out src);
+                if (rc != 0) return rc;
+                if (!ValidBox(src, p.srcPos, p.extent)) return cudaErrorInvalidValue;
+                bytes = src.Element;
+                p.srcPtr = src.Linear;
+                p.srcPos.x *= bytes;
+                if (p.kind < cudaMemcpyDefault) p.kind |= 2;
+            }
+            if (p.dstArray != IntPtr.Zero)
+            {
+                rc = Acquire(p.dstArray, out dst);
+                if (rc != 0) return rc;
+                if (bytes != 0UL && bytes != dst.Element) return cudaErrorInvalidValue;
+                if (!ValidBox(dst, p.dstPos, p.extent)) return cudaErrorInvalidValue;
+                bytes = dst.Element;
+                p.dstPtr = dst.Linear;
+                p.dstPos.x *= bytes;
+                if (p.kind < cudaMemcpyDefault) p.kind |= 1;
+            }
+            p.extent.width *= bytes;
+            return Cuda.CopyLinearVolume(p, queued, stream);
+        }
+        finally
+        {
+            Release(dst);
+            Release(src);
+        }
+    }
+}
+#endif

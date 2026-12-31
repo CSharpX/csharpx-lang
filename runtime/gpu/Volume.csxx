@@ -118,10 +118,15 @@ public static partial class Cuda
     {
         if ((p.srcArray != IntPtr.Zero && p.srcPtr.ptr != IntPtr.Zero) ||
             (p.dstArray != IntPtr.Zero && p.dstPtr.ptr != IntPtr.Zero)) return cudaErrorInvalidValue;
-        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero)
-            return cudaErrorNotSupported;
         if (p.kind < cudaMemcpyHostToHost || p.kind > cudaMemcpyDefault)
             return cudaErrorInvalidMemcpyDirection;
+        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero)
+            return GpuArrays.Volume(p, queued, stream);
+        return CopyLinearVolume(p, queued, stream);
+    }
+
+    internal static int CopyLinearVolume(cudaMemcpy3DParms p, bool queued, nint stream)
+    {
         cudaExtent e = p.extent;
         if (EmptyVolume(e)) return cudaSuccess;
         int status = VolumeRegion(p.srcPtr, p.srcPos, e, out nint src, out ulong sstride);

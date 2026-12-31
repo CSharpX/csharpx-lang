@@ -246,6 +246,12 @@ impl Reader<'_> {
                         header.is_unsafe,
                     )?;
                 }
+                "indexer_declaration" => {
+                    // A readonly struct can expose a setter that mutates an
+                    // object referenced by a field. The body is still checked
+                    // against the ordinary readonly storage rules.
+                    self.computed_property(member, &mut methods, true)?;
+                }
                 "property_declaration" => {
                     if self.is_computed_property(member) {
                         self.computed_property(member, &mut methods, !header.readonly)?;

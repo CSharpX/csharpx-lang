@@ -147,3 +147,48 @@ fn array_rank_diagnostics_happen_after_resolving_the_receiver() {
         );
     }
 }
+
+#[test]
+fn value_type_indexer_writes_need_an_accessible_setter_and_real_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Index.csxx");
+    let indexer = "public int this[int i] { get => i; set {} }";
+    for (body, statement, needle) in [
+        (
+            "public int this[int i] => i;",
+            "var x = new A(); x[0] = 7;",
+            "read-only",
+        ),
+        (
+            "public int this[int i] { get => i; private set {} }",
+            "var x = new A(); x[0]++;",
+            "inaccessible",
+        ),
+        (indexer, "new A()[0] = 1;", "CSXX2010"),
+        (
+            indexer,
+            "var a = new A[1]; foreach(var x in a) x[0] = 3;",
+            "CSXX2010",
+        ),
+        (indexer, "var x = new A(); A.ByRef(ref x[0]);", "CSXX2010"),
+        ("public static int this[int i] => i;", "", "CSXX1003"),
+    ] {
+        fs::write(
+            &src,
+            format!(
+                "{statement}\npublic struct A {{ {body} public static void ByRef(ref int v) {{}} }}"
+            ),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("check")
+            .arg(&src)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(needle) && !err.contains("#members"),
+            "{statement} {body}: {err}"
+        );
+    }
+}

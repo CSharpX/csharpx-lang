@@ -439,6 +439,28 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
    跨线程结束、失效后清空、多实例、64 位 ABI、销毁源图后再运行、等待失败和释放重试。
    实机验收还要对照未捕获路径的每步 logits，分别记录首次实例化与后续重放耗时。
 
+## P0.6 值类型索引器已在实验分支实现
+
+上游 [torch.Size](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Size.cs)
+需要 `long this[int i]` 和 `long this[long i]`。最小复现是
+`struct D { public long this[int i] => i; }`，原来在 `struct_decl` 报 CSXX1002。
+
+1. `src/parser/aggregates.rs::struct_decl` 将 `indexer_declaration` 交给
+   `computed_property`，和类共用 `#index_get/#index_set` 参数表。只读结构体可以
+   写字段引用的数组。不能一看到 readonly 就禁用所有 setter，字段本身的写入仍由
+   `checked_storage` 验证。
+2. `src/sema/indexers.rs::has_indexer` 对结构体查 `ast::struct_members(T)`。
+   类的 getter 是 `E::InstanceCall(id, receiver, keys)`，值类型是
+   `E::Call(id,[ref receiver, ...keys])`。找对应 setter 时只比较 keys 和 value，
+   真正生成调用时必须保留第一个引用。`store_accessor` 按源码顺序把地址和下标
+   存进临时变量，复合赋值依次执行 getter、右侧、setter，后缀自增返回旧值。
+3. `src/sema/aggregates.rs::checked_storage` 对借用的接收器再验证一次可写性。
+   `instance_call` 为临时副本生成的 `E::Sequence` 不能解包成可写左值。
+   拒绝 `new S()[0]=1`，私有 setter，从索引器结果取 ref，和写 foreach 只读项。
+4. `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix struct_indexer`
+   用 Roslyn、Debug、Release 对照 20 行输出。包括泛型、二维、重载、数组元素、
+   值拷贝和 `??=`。`cargo test --test indexers` 覆盖反例。
+
 ## P1 嵌套类型的可见性
 
 实验分支已支持类中的 `private`、`internal`、`public` 和默认私有声明。

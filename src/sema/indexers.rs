@@ -4,12 +4,23 @@ use super::*;
 
 impl Checker<'_> {
     pub(super) fn has_indexer(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Class(name) if self.contracts.chain(name)
-            .any(|owner| self.symbols.contains_key(&(owner, ast::INDEX_GET))))
+        match ty {
+            Type::Struct(name) => self
+                .symbols
+                .contains_key(&(ast::struct_members(name).as_str(), ast::INDEX_GET)),
+            Type::Class(name) => self
+                .contracts
+                .chain(name)
+                .any(|owner| self.symbols.contains_key(&(owner, ast::INDEX_GET))),
+            _ => false,
+        }
     }
 
     pub(super) fn is_index_read(&self, expr: &Expr) -> bool {
-        matches!(expr.kind, E::InstanceCall(id, _, _)
+        // Struct instance methods are static HIR calls with an explicit
+        // managed receiver address. A copied temporary has a Sequence
+        // wrapper and is deliberately excluded from assignment targets.
+        matches!(expr.kind, E::InstanceCall(id, _, _) | E::Call(id, _)
             if self.definitions.get(id).is_some_and(|d| d.method.name == ast::INDEX_GET))
     }
 
@@ -21,14 +32,29 @@ impl Checker<'_> {
         rhs: Option<&ast::Expr>,
         postfix: bool,
     ) -> Result<Expr> {
-        let E::InstanceCall(get, object, indices) = &target.kind else {
-            unreachable!("checked indexer getter")
+        let (get, through, indices) = match &target.kind {
+            E::InstanceCall(get, object, args) => {
+                let Type::Class(name) = &object.ty else {
+                    bail!("{loc}: error CSXX2017: invalid indexer receiver")
+                };
+                (get, name.as_str(), args.as_slice())
+            }
+            E::Call(get, args) => {
+                let Some((receiver, indices)) = args.split_first() else {
+                    bail!("{loc}: error CSXX2017: indexer requires a receiver")
+                };
+                ensure!(
+                    matches!(receiver.ty, Type::ByRef(_, false)),
+                    "{loc}: error CSXX2017: indexer requires a writable receiver"
+                );
+                (get, self.definitions[*get].class.as_str(), indices)
+            }
+            _ => unreachable!("checked indexer getter"),
         };
         let decl = &self.definitions[*get];
         let owner = decl.class.as_str();
-        let Type::Class(through) = &object.ty else {
-            unreachable!("user indexers are class members")
-        };
+        let receiver = ast::struct_owner(owner);
+        let display = receiver.as_deref().unwrap_or(owner);
         // The setter must match the chosen getter's complete index list.
         // There may be multiple overloads with identical result types.
         let Some(&(set, method)) = self
@@ -42,11 +68,11 @@ impl Checker<'_> {
                 })
             })
         else {
-            bail!("{loc}: error CSXX2017: indexer on '{owner}' is read-only")
+            bail!("{loc}: error CSXX2017: indexer on '{display}' is read-only")
         };
         ensure!(
             self.accessible(method.access, owner, through, false),
-            "{loc}: error CSXX2017: indexer setter on '{owner}' is inaccessible"
+            "{loc}: error CSXX2017: indexer setter on '{display}' is inaccessible"
         );
         self.store_accessor(loc, target, set, op, rhs, postfix)
     }

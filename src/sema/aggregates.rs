@@ -1075,6 +1075,14 @@ impl Checker<'_> {
         indexers: bool,
     ) -> Result<Expr> {
         if indexers && self.is_index_read(&target) {
+            if let E::Call(_, args) = &target.kind
+                && let Some(Expr {
+                    kind: E::Borrow(place),
+                    ..
+                }) = args.first()
+            {
+                self.checked_storage(expr, (**place).clone(), false)?;
+            }
             return Ok(target);
         }
         if let E::Deref(reference) = &target.kind

@@ -1317,3 +1317,11 @@ fn private_nested_types_do_not_escape_their_declaring_scope() {
         ("var x = new A(); private class A{}", "CSXX1003"),
     ]);
 }
+
+#[test]
+fn value_type_indexers_capture_writable_receivers_before_arguments() {
+    run_both(
+        include_str!("compatibility/match/struct_indexer.csxx"),
+        "4\n15\n17\n11\n5\n4\n1\n3\n12\n1234\n10\n12\n13\n12\n15\n15\n23\n23\nready\nready\n",
+    );
+}

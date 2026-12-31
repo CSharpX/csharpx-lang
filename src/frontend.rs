@@ -39,12 +39,18 @@ fn read<'a>(
     implicit: &HashSet<PathBuf>,
     owners: &HashMap<PathBuf, usize>,
     configs: &Symbols,
+    generated: &[(&Path, &str)],
 ) -> Result<Vec<Source<'a>>> {
     paths
         .iter()
         .map(|path| {
-            let text =
-                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            // Generated bindings are compiler-owned. Their stable diagnostic
+            // paths are cache identities, never files to trust on disk.
+            let text = match generated.iter().find(|(p, _)| *p == path) {
+                Some((_, text)) => (*text).to_owned(),
+                None => fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            };
             let owner_id = owners.get(path).copied().unwrap_or(0);
             // Source packages use only the platform symbols. Project-defined
             // constants never flow into an imported compilation unit.
@@ -134,6 +140,14 @@ impl<'a> Snapshot<'a> {
         project: &'a Project,
         target: Option<crate::target::TargetSpec>,
     ) -> Result<Self> {
+        Self::load_with_generated(project, target, &[])
+    }
+
+    pub fn load_with_generated(
+        project: &'a Project,
+        target: Option<crate::target::TargetSpec>,
+        generated: &[(&Path, &str)],
+    ) -> Result<Self> {
         cache::measured("sources", || {
             let effective_target = target.unwrap_or_else(crate::target::TargetSpec::host);
             let platform: Vec<String> = effective_target
@@ -177,14 +191,17 @@ impl<'a> Snapshot<'a> {
             let owners = &project.file_owners;
             let paths = &project.files;
             let sources = if paths.len() < 128 {
-                read(paths, &owned, implicit, owners, &configs)?
+                read(paths, &owned, implicit, owners, &configs, generated)?
             } else {
                 // Bound parallel I/O. Join in discovery order so scheduling
                 // never determines source positions or diagnostic priority.
                 thread::scope(|scope| -> Result<Vec<_>> {
                     let workers: Vec<_> = paths
                         .chunks(paths.len().div_ceil(4))
-                        .map(|part| scope.spawn(|| read(part, &owned, implicit, owners, &configs)))
+                        .map(|part| {
+                            scope
+                                .spawn(|| read(part, &owned, implicit, owners, &configs, generated))
+                        })
                         .collect();
                     let mut sources = Vec::with_capacity(paths.len());
                     for worker in workers {

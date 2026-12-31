@@ -247,3 +247,35 @@ enum Effect { Read(Region), Write(Region), Barrier(Scope), Wait(EventId) }
   批量广播、非整块形状、非法形状、极端值和反向梯度。记录最大绝对误差与相对误差。
 - 性能分开计量编译、上下文初始化、上传、设备执行和下载。先预热，再使用同一流上的事件计时，
   给出样本数量、中位数和高分位。CPU 参考执行只验证语义，不能据此预测加速比。
+
+## 已验证的增量编译优化
+
+用同一个调试版 `csxx` 构建 `GpuPitch` 的 Release 程序，Apple Silicon、CPU 参考后端。
+每个阶段使用独立缓存，先冷构建一次，再测连续三次热构建。以下是本机观察值，包含进程启动，
+不能用于估算训练或设备内核的执行时间。
+
+| 实现阶段 | 三次耗时（毫秒） | 中位数 | 命中情况 |
+| --- | --- | ---: | --- |
+| 原版每次创建带随机目录名的绑定 | 632 / 653 / 607 | 632 | 前端、对象和链接均未命中 |
+| 稳定的内存源码路径 | 417 / 415 / 413 | 415 | 三层均命中，设备编译器仍执行 |
+| 加设备依赖和输出校验 | 161 / 156 / 165 | 161 | 四层命中，设备校验约 21–22 毫秒 |
+
+```sh
+python3 tools/benchmark_gpu_build.py target/debug/csxx --repeat 10
+python3 tools/benchmark_gpu_build.py target/release/csxx --backend nvidia --repeat 10 --json
+cargo test --locked --test native_cache gpu_manifests
+```
+
+- `src/frontend.rs::Snapshot::load_with_generated` 为合成文件提供稳定的逻辑路径。路径、正文、
+  defines、项目所有者仍然参与现有图缓存。绑定从内存读取，拒绝与用户声明的输入文件冲突。
+  生成的 C++ 和编译产物在独立临时目录中构建，已有产物在成功后才替换。
+- `src/gpu/artifact.rs::Manifest::probe` 以设备源码、后端、编译器路径与版本、选项、
+  关键环境变量及输出路径为查找键。`-MD -MF` 收集真实头文件。解析依赖时保留带空格路径，
+  不能假定源文件排在首位，Apple clang 会先写 `SDKSettings.json`。没有可用的依赖图就重新编译。
+- `src/cache.rs::file_signature` 记录文件系统身份、长度、纳秒级修改和状态变更时间。
+  命中时再读已安装设备库并核对内容摘要。只从缓存读取清单。编译器更换、头文件变化、
+  截断产物、改内核及 `--no-cache` 都必须重新编译设备代码。只改主机文本应复用设备库。
+  自定义驱动读取未声明的配置、改变搜索目录的优先级或原位修改 SDK 后，用 `--no-cache` 复测。
+- 建议进一步给 `gpu check`、`gpu plan` 和设备 HIR 构建分段计时。先单独计量 prelude 解析、
+  约束展开、tile 规划和 C++ 发射，再决定是否缓存。若缓存设备 HIR，键必须包括内核正文、
+  源路径、预处理符号、内建函数表、设备能力版本和编译器 ABI。带源码位置的诊断不能跨文件回放。

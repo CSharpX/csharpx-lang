@@ -486,7 +486,7 @@ fn install_symbols(source: &Path, destination: &Path) -> Result<()> {
 
 // Preserve the selected executable's name. Canonicalizing a symlink can
 // change which driver the LLVM tool dispatches to.
-fn selected_path(command: &Command) -> PathBuf {
+pub(crate) fn selected_path(command: &Command) -> PathBuf {
     let program = Path::new(command.get_program());
     let executable = |mut path: PathBuf| {
         if cfg!(windows) && path.extension().is_none() {

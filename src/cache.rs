@@ -22,7 +22,16 @@ static WRITTEN_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
 const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const ABI_MARKER: &str = ".abi";
 const STAGES: &[&str] = &[
-    "bodies", "checked", "frontend", "link", "object", "runtime", "symbols", "syntax", "trees",
+    "bodies",
+    "checked",
+    "frontend",
+    "gpu-device",
+    "link",
+    "object",
+    "runtime",
+    "symbols",
+    "syntax",
+    "trees",
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -224,6 +233,35 @@ pub fn clean() -> std::io::Result<CleanStats> {
     }
     let _ = fs::remove_dir(&base);
     Ok(stats)
+}
+
+// Host libraries can be very large. Include replacement identity, status
+// change time and nanosecond precision, including negative search probes.
+#[cfg(unix)]
+pub(crate) fn file_signature(paths: &[PathBuf]) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut snapshot = Vec::new();
+    for path in paths {
+        match fs::metadata(path) {
+            Ok(m) => snapshot.push(Some((
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            ))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => snapshot.push(None),
+            Err(_) => return None,
+        }
+    }
+    Some(key(&[&postcard::to_allocvec(&snapshot).ok()?]))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn file_signature(_: &[PathBuf]) -> Option<String> {
+    None
 }
 
 pub fn digest(parts: &[&[u8]]) -> [u8; 32] {

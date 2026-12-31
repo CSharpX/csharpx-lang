@@ -1,4 +1,5 @@
 //! An opt-in CSharpX device compilation pipeline, independent of the host RID.
+mod artifact;
 mod check;
 mod emit;
 mod tile;
@@ -72,7 +73,14 @@ impl Backend {
         }
     }
 
-    fn compile(self, source: &Path, library: &Path, release: bool) -> Result<()> {
+    fn compile(
+        self,
+        source: &Path,
+        library: &Path,
+        output: &Path,
+        device_key: &str,
+        release: bool,
+    ) -> Result<()> {
         let (variable, compiler, flags): (_, _, &[&str]) = match self {
             Self::Nvidia => (
                 "CSXX_NVCC",
@@ -82,18 +90,12 @@ impl Backend {
             Self::Ascend => (
                 "CSXX_BISHENG",
                 "bisheng",
-                &[
-                    "-shared",
-                    "-fPIC",
-                    "--npu-arch=dav-3510",
-                    "--enable-simt",
-                    "-lascendcl",
-                ],
+                &["-shared", "-fPIC", "--npu-arch=dav-3510", "--enable-simt"],
             ),
             Self::AscendA2 => (
                 "CSXX_BISHENG",
                 "bisheng",
-                &["-shared", "-fPIC", "--npu-arch=dav-2201", "-lascendcl"],
+                &["-shared", "-fPIC", "--npu-arch=dav-2201"],
             ),
             Self::Cpu => (
                 "CSXX_CXX",
@@ -102,19 +104,26 @@ impl Backend {
             ),
         };
         let mut cmd = Command::new(env::var_os(variable).unwrap_or_else(|| compiler.into()));
-        let status = cmd
-            .arg(source)
-            .args(flags)
-            .arg(if release { "-O2" } else { "-O0" })
-            .arg("-o")
-            .arg(library)
-            .status()
-            .with_context(|| {
-                format!(
-                    "starting {compiler} for {} (set {variable} to the compiler path)",
-                    self.name()
-                )
-            })?;
+        cmd.args(flags).arg(if release { "-O2" } else { "-O0" });
+        let start = std::time::Instant::now();
+        let manifest = artifact::Manifest::probe(self, &cmd, device_key, source, output);
+        if manifest.as_ref().is_some_and(|m| m.matches(output)) {
+            cache::trace("gpu-device", "hit", start);
+            return Ok(());
+        }
+        if let Some(m) = &manifest {
+            m.record_dependencies(&mut cmd);
+        }
+        cmd.arg(source);
+        if matches!(self, Self::Ascend | Self::AscendA2) {
+            cmd.arg("-lascendcl");
+        }
+        let status = cmd.arg("-o").arg(library).status().with_context(|| {
+            format!(
+                "starting {compiler} for {} (set {variable} to the compiler path)",
+                self.name()
+            )
+        })?;
         ensure!(
             status.success(),
             "{compiler} failed for {} with {status}",
@@ -123,6 +132,22 @@ impl Backend {
         ensure!(
             library.is_file(),
             "{compiler} did not produce a shared library"
+        );
+        // Publish a complete replacement. Cache only the manifest of this
+        // exact compilation, never executable bytes supplied by a cache.
+        let record = manifest.as_ref().and_then(|m| m.capture(source, library));
+        fs::rename(library, output)?;
+        if let (Some(manifest), Some(record)) = (&manifest, record) {
+            manifest.publish(&record);
+        }
+        cache::trace(
+            "gpu-device",
+            if manifest.is_some() {
+                "miss"
+            } else {
+                "disabled"
+            },
+            start,
         );
         Ok(())
     }
@@ -270,19 +295,27 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         format!("$ORIGIN/{library}")
     };
     let obj = root.join("obj").join(tools::profile(release)).join("gpu");
-    fs::create_dir_all(&obj)?;
-    let work = tempfile::tempdir_in(&obj)?;
     let bindings = emit::bindings(&module, &import)?;
-    for (name, text) in [
-        ("Cuda.csxx", include_str!("../runtime/gpu/Cuda.csxx")),
-        ("Bindings.csxx", bindings.as_str()),
-    ] {
-        let path = work.path().join(name);
-        fs::write(&path, text)?;
+    let generated = obj.join(backend.name());
+    let runtime = generated.join("Cuda.csxx");
+    let wrappers = generated.join("Bindings.csxx");
+    for path in [&runtime, &wrappers] {
+        ensure!(
+            !project.files.contains(path),
+            "GPU source path collision at {}",
+            path.display()
+        );
         project.files.push(path.clone());
-        project.own_files.push(path);
+        project.own_files.push(path.clone());
     }
-    let snapshot = Snapshot::load(&project)?;
+    let snapshot = Snapshot::load_with_generated(
+        &project,
+        None,
+        &[
+            (&runtime, include_str!("../runtime/gpu/Cuda.csxx")),
+            (&wrappers, bindings.as_str()),
+        ],
+    )?;
     if action == Action::Check {
         snapshot.analyze(sema::Mode::Application)?;
         return Ok(ExitCode::SUCCESS);
@@ -293,6 +326,8 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     );
     let native = !project.native_sources.is_empty();
     let product = snapshot.product(sema::Mode::Application, release, native)?;
+    fs::create_dir_all(&obj)?;
+    let work = tempfile::tempdir_in(&obj)?;
     let ext = match backend {
         Backend::Cpu => "cpp",
         Backend::Nvidia => "cu",
@@ -301,10 +336,9 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     let device_file = work.path().join(format!("kernels.{ext}"));
     fs::write(&device_file, device)?;
     let staged = work.path().join(&library);
-    backend.compile(&device_file, &staged, release)?;
     let bin = root.join("bin").join(tools::profile(release));
     fs::create_dir_all(&bin)?;
-    fs::rename(&staged, bin.join(&library))?;
+    backend.compile(&device_file, &staged, &bin.join(&library), &key, release)?;
     let executable = tools::build(
         &project,
         &product.ir,

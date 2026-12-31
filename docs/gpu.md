@@ -286,3 +286,11 @@ To compile and execute the exported example independently, run
 from the checkout with MLIR and Clang 22 installed.
 The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
 front-end changes and proposed longer-term work.
+
+## Incremental builds
+
+`CSXX_BUILD_TRACE=1` reports the `gpu-device` stage. Reuse requires a matching
+driver, flags, dependency manifest and library digest. Missing dependency
+support disables reuse. Use `--no-cache` after changing untracked toolchain
+inputs or include search order. Measure in an isolated directory with
+`python3 tools/benchmark_gpu_build.py target/debug/csxx --backend cpu`.

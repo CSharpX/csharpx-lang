@@ -180,3 +180,80 @@ fn concurrent_projects_publish_shared_objects_atomically() {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gpu_manifests_track_headers_driver_artifacts_and_source_separately() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("source dir");
+    fs::create_dir(&dir).unwrap();
+    app(&dir, 1);
+    let kernels = dir.join("Kernels.csxx");
+    fs::write(
+        &kernels,
+        "static class Kernels { public static void Once() {} }",
+    )
+    .unwrap();
+    let header = dir.join("probe header.h");
+    fs::write(&header, "// revision 1").unwrap();
+    let wrapper = dir.join("my compiler");
+    let script = "#!/bin/sh\nexec clang++ -include 'probe header.h' \"$@\"\n";
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let build = |disabled, text: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_csxx"));
+        cmd.current_dir(&dir)
+            .args(["gpu", "run", ".", "--backend", "cpu", "--release"])
+            .env("CSXX_CACHE_DIR", dir.join("cache"))
+            .env("CSXX_CXX", &wrapper)
+            .env_remove("CSXX_NO_CACHE")
+            .env("CSXX_BUILD_TRACE", "1");
+        if disabled {
+            cmd.arg("--no-cache");
+        }
+        success(&mut cmd, text)
+    };
+    let cold = build(false, "1\n");
+    assert!(traced(&cold, "gpu-device", "miss"), "{cold:?}");
+    let warm = build(false, "1\n");
+    for stage in ["gpu-device", "frontend", "object"] {
+        assert!(traced(&warm, stage, "hit"), "{stage}: {warm:?}");
+    }
+    let generated = dir.join("obj/Release/gpu/cpu");
+    // Do not read or overwrite a file planted at the virtual binding path.
+    fs::create_dir_all(&generated).unwrap();
+    fs::write(generated.join("Bindings.csxx"), "broken").unwrap();
+    app(&dir, 2);
+    let host = build(false, "2\n");
+    assert!(traced(&host, "gpu-device", "hit") && traced(&host, "frontend", "miss"));
+    assert_eq!(
+        fs::read_to_string(generated.join("Bindings.csxx")).unwrap(),
+        "broken"
+    );
+    fs::write(&header, "// revision two").unwrap();
+    assert!(traced(&build(false, "2\n"), "gpu-device", "miss"));
+    fs::write(&wrapper, format!("{script}# updated driver\n")).unwrap();
+    assert!(traced(&build(false, "2\n"), "gpu-device", "miss"));
+    let lib = fs::read_dir(dir.join("bin/Release"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("libgpu_cpu_")
+        })
+        .unwrap();
+    fs::write(&lib, "truncated").unwrap();
+    assert!(traced(&build(false, "2\n"), "gpu-device", "miss"));
+    assert!(fs::metadata(lib).unwrap().len() > 9);
+    fs::write(
+        &kernels,
+        "static class Kernels { public static void Twice() {} }",
+    )
+    .unwrap();
+    assert!(traced(&build(false, "2\n"), "gpu-device", "miss"));
+    assert!(traced(&build(true, "2\n"), "gpu-device", "disabled"));
+}

@@ -275,6 +275,19 @@ public sealed unsafe partial class DisposeScope : IDisposable
         return device;
     }
 
+    internal static nint PitchedInput(Tensor source, int axis, ulong width, out ulong pitch)
+    {
+        nint address = source.BorrowRows(axis, width, out pitch);
+        if (address == IntPtr.Zero)
+        {
+            pitch = width;
+            return Input(source, 0);
+        }
+        ScopeFrame* frame = (ScopeFrame*)top;
+        frame->ReusedInputs++;
+        return address;
+    }
+
     internal static void RecordPack(long bytes)
     {
         ScopeFrame* frame = (ScopeFrame*)top;

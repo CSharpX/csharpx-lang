@@ -19,12 +19,14 @@ public static partial class torch
     }
 
     internal static Tensor Attention(Tensor query, Tensor key, Tensor value, Tensor mask, double p,
-                                     bool causal, bool grouped)
+                                     bool causal, bool grouped, double? scale)
     {
         if (query.dim() < 2 || key.dim() < 2 || value.dim() < 2 ||
             query.size(-1) != key.size(-1) || key.size(-2) != value.size(-2))
             throw new ArgumentException("Attention expects [...,L,E], [...,S,E] and [...,S,Ev].");
         if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+        long depth = query.size(-1);
+        double multiplier = scale ?? (depth == 0 ? 1.0 : 1.0 / Math.Sqrt(depth));
         if (causal && mask is not null) throw new ArgumentException("Use either a causal or an explicit mask.");
         ScalarType kind = query.dtype;
         if (!is_floating_point(kind) || key.dtype != kind || value.dtype != kind)
@@ -52,7 +54,7 @@ public static partial class torch
         if (p == 0 && kind != float64 && mask is null &&
             (!GradMode.Enabled || (!query.requires_grad && !key.requires_grad && !value.requires_grad)))
         {
-            Tensor fast = Tensor.TryOnlineAttention(query, key, value, causal, grouped);
+            Tensor fast = Tensor.TryOnlineAttention(query, key, value, causal, grouped, (float)multiplier);
             if (fast is not null) return fast;
         }
         // Accumulate reduced storage and FP32 in FP32, FP64 in FP64.
@@ -69,9 +71,7 @@ public static partial class torch
             key = key.unsqueeze(-3);
             value = value.unsqueeze(-3);
         }
-        long depth = query.size(-1);
-        float scale = depth == 0 ? 1.0f : (float)(1.0 / Math.Sqrt(depth));
-        Tensor scores = query.matmul(key.transpose(-1,-2)).mul(scale);
+        Tensor scores = query.matmul(key.transpose(-1,-2)) * multiplier;
         if (kv != 0) scores = scores.flatten(-4, -3);
         if (causal)
         {
@@ -104,8 +104,8 @@ public static partial class torch
             // Accept is_causal as a named alias for PyTorch callers too.
             public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
                 Tensor attn_mask = null, double p = 0.0, bool is_casual = false,
-                bool is_causal = false, bool enable_gqa = false)
-                => torch.Attention(query, key, value, attn_mask, p, is_casual || is_causal, enable_gqa);
+                bool is_causal = false, bool enable_gqa = false, double? scale = null)
+                => torch.Attention(query, key, value, attn_mask, p, is_casual || is_causal, enable_gqa, scale);
         }
     }
 }

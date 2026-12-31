@@ -386,6 +386,22 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
   thread and avoid spanning `await`. Tasks with independent heaps use
   separate managed scopes even if they run on the same worker.
 
+### Splitting and joining views
+
+[AxisJoining](../libraries/TorchSharp/AxisJoining.csxx) provides `hstack`,
+`vstack`, `dstack`, `column_stack`, `row_stack`, `block_diag`, `atleast_1d`,
+`atleast_2d` and `atleast_3d`. The three `atleast_*` functions on `torch`
+return a sequence as in TorchSharp. The instance methods return one tensor.
+Integer section counts in `hsplit`, `vsplit` and `dsplit` require equal
+sections. Use `tensor_split` for uneven sections or a vector of cut points.
+
+Inside a disposal scope, `cat` and `stack` on resident tensors of one dtype
+copy complete contiguous suffixes directly on the stream. Leading dimensions
+must form a constant row stride for a pitched copy. Transposed or expanded
+inputs can instead use a stream-ordered scratch allocation. The operation
+preserves each input's autograd edge even for repeated aliases. Mixed types
+and host-backed inputs use the general promotion path.
+
 ## Train a model
 
 `nn.Linear`, `nn.LayerNorm`, `nn.RMSNorm` and `nn.Embedding` accept
@@ -578,6 +594,12 @@ Use `MoveToOuterDisposeScope()` before exiting a nested creation scope.
 Use `clone()` for an independent snapshot. The cache is inference-only.
 With multiple new queries and a prior prefix, provide a mask with the
 correct position offset. The standard causal flag starts at position zero.
+
+`nn.functional.scaled_dot_product_attention` accepts an optional `scale`
+following [PyTorch](https://docs.pytorch.org/docs/2.14/generated/torch.nn.functional.scaled_dot_product_attention.html).
+Omitting it selects `1/sqrt(query.size(-1))`. Explicit values, including
+zero and negative scales, apply before masking in both the differentiable
+path and the streaming inference kernel.
 
 [TorchAttention](../examples/TorchAttention/Program.csxx) projects Q, K and V
 in one linear operation and splits the result into two heads using views.

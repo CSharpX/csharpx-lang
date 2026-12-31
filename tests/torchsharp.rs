@@ -782,3 +782,11 @@ fn scatter_index_updates_and_repeated_gradients() {
         "TorchSharp scatter passed\n"
     );
 }
+
+#[test]
+fn axis_joins_preserve_strided_integer_values() {
+    assert_eq!(
+        run(include_str!("gpu/TorchJoins.csxx"), true),
+        "Axis joins and pitched copies passed\n"
+    );
+}

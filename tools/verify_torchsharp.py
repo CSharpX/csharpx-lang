@@ -1262,6 +1262,64 @@ def mixture_of_experts(s):
             torch.empty(0, h))
 
 
+def axis_joins(s):
+    x = s.tensor("axisX", torch.randn(4,6,8))
+    y = s.tensor("axisY", torch.randn(4,6,8))
+    a = s.tensor("axisA", torch.randn(6))
+    b = s.tensor("axisB", torch.randn(6))
+    c = s.tensor("axisC", torch.tensor(-1.25))
+    idx = s.tensor("axisIds", [2, -1, 3], False, torch.int64)
+    for name, fun in (("hstack", torch.hstack), ("vstack", torch.vstack),
+                      ("row_stack", torch.vstack), ("column_stack", torch.column_stack),
+                      ("dstack", torch.dstack)):
+        s.check(name+"-1d", f"{name}(axisA,axisB)", fun((a,b)))
+        s.check(name+"-3d", f"{name}(axisX,axisY)", fun((x,y)))
+    for rank, fun in [(1,torch.atleast_1d),(2,torch.atleast_2d),(3,torch.atleast_3d)]:
+        s.check("scalar-rank-"+str(rank), f"axisC.atleast_{rank}d()", fun(c))
+        s.check("matrix-rank-"+str(rank), f"axisX[0].atleast_{rank}d()", fun(x[0]))
+    block = torch.block_diag(a,b,c,x[0])
+    s.line("var axisBlock = block_diag(axisA,axisB,axisC,axisX[0]);")
+    s.check("block-diagonal", "axisBlock", block)
+    s.check("empty-diagonal", "block_diag()", torch.block_diag())
+    s.check("split-vector", "hsplit(axisA,2)[1]", torch.hsplit(a,2)[1])
+    for name, axis, size in (("vsplit",0,2), ("hsplit",1,3), ("dsplit",2,4)):
+        s.check(name, f"{name}(axisX,{size})[1]", torch.tensor_split(x,size,axis)[1])
+        s.check(name+"-index", f"axisY.{name}(axisIds)[1]", torch.tensor_split(y,idx,axis)[1])
+        s.check(name+"-reverse", f"axisY.{name}(new long[] {{2,-1,3}})[2]", torch.tensor_split(y,idx,axis)[2])
+    s.check("depth-tuple", "dsplit(axisY,(1L,2L,4L))[2]", torch.dsplit(y,(1,2,4))[2])
+    s.check("horizontal-tuple", "hsplit(axisY,(1L,3L))[1]", torch.hsplit(y,(1,3))[1])
+    s.check("split-scalar", "tensor_split(axisX,tensor(3L),0)[1]", torch.tensor_split(x,3,0)[1])
+    s.check("split-rejoin", "cat(axisX.split(2,-1),-1)", x)
+    s.check("join-reversed", "cat(new Tensor[] {axisX.transpose(0,1),axisY.transpose(0,1)},-1)",
+            torch.cat((x.transpose(0,1), y.transpose(0,1)), -1))
+    s.check("join-broadcast", "cat(new Tensor[] {axisX,axisY[0].expand(4,6,8)},1)",
+            torch.cat((x,y[0].expand_as(x)),1))
+    loss = block.square().sum() + torch.column_stack((a,b,a)).mean() + torch.dstack((x,y)).mean()
+    loss.backward()
+    s.line("(axisBlock.square().sum()+column_stack(axisA,axisB,axisA).mean()+dstack(axisX,axisY).mean()).backward();")
+    for tag, value in zip("XYABC", [x,y,a,b,c]):
+        s.check("axis-grad-"+tag, f"axis{tag}.grad", value.grad)
+
+
+def attention_scale(s):
+    q = s.tensor("scaleQ", torch.randn(2,4,3,11) * .5)
+    k = s.tensor("scaleK", torch.randn(2,2,7,11) * .5)
+    v = s.tensor("scaleV", torch.randn(2,2,7,5) * .5)
+    for i, scale in enumerate((0.0, -0.25, .375)):
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+            result = F.scaled_dot_product_attention(q,k,v,is_causal=True,enable_gqa=True,scale=scale)
+        expr = f"nn.functional.scaled_dot_product_attention(scaleQ,scaleK,scaleV,is_causal:true,enable_gqa:true,scale:{scale})"
+        s.line("using (no_grad()) {")
+        s.check("custom-inference-"+str(i), expr, result)
+        s.line("}")
+    s.line(f"var scaleOut = {expr};")
+    s.check("custom-graph", "scaleOut", result)
+    result.square().sum().backward()
+    s.line("scaleOut.square().sum().backward();")
+    for tag, value in zip("QKV", [q,k,v]):
+        s.check("scale-grad-"+tag, f"scale{tag}.grad", value.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1297,6 +1355,8 @@ GROUPS = (
     central_moments,
     scatter_updates,
     mixture_of_experts,
+    axis_joins,
+    attention_scale,
 )
 
 

@@ -8,7 +8,7 @@ public static partial class torch
     {
         // The streaming plan expects equal leading batch extents. More general
         // broadcasting, masks, dropout and differentiable calls use the graph.
-        internal static Tensor TryOnlineAttention(Tensor q, Tensor k, Tensor v, bool causal, bool grouped)
+        internal static Tensor TryOnlineAttention(Tensor q, Tensor k, Tensor v, bool causal, bool grouped, float scale)
         {
             int rank = (int)q.dim();
             if (k.dim() != rank || v.dim() != rank) return null;
@@ -37,7 +37,6 @@ public static partial class torch
             output.version.Placement = placement;
             if (output.count == 0 || keys == 0) return output.CastData(q.dtype);
             int heads = q.count / rows / depth;
-            float scale = (float)(1.0 / Math.Sqrt(depth));
 #if CSXX_GPU_HOST
             if (placement >= 0)
             {

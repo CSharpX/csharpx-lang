@@ -52,6 +52,7 @@ public static partial class torch
             {
                 Tensor x = inputs[i];
                 if (x is null || x.dim() == 0) throw new ArgumentException("cat does not accept scalars.");
+                x.RequireValid();
                 if (x.dim() != 1 || x.count != 0) reference = i;
                 if (x.tracking) edges++;
             }
@@ -95,6 +96,10 @@ public static partial class torch
                 result.history = node;
                 result.SaveForBackward();
             }
+            bool joined = false;
+#if CSXX_GPU_HOST
+            joined = result.JoinDevice(inputs, axis, inner);
+#endif
             int offset = 0;
             int edge = 0;
             for (int i = 0; i < inputs.Length; i++)
@@ -107,7 +112,7 @@ public static partial class torch
                     node.Starts[edge++] = offset;
                 }
                 if (x.dim() == 1 && x.count == 0) continue;
-                if (x.count > 0)
+                if (x.count > 0 && !joined)
                 {
                     x.EnsureHost(false);
                     int width = (int)x.size(axis) * inner;

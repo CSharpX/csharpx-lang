@@ -1,0 +1,65 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Collapse a view to [rows, contiguous suffix]. Sliced projection
+        // outputs have a gap between rows but need no temporary allocation.
+        internal nint BorrowRows(int axis, ulong width, out ulong pitch)
+        {
+            pitch = width;
+            if (!is_device_resident) return IntPtr.Zero;
+            CheckDeviceOwner();
+            long step = 1;
+            for (int d = dimensions.Length - 1; d >= axis; d--)
+            {
+                if (dimensions[d] > 1 && steps[d] != step) return IntPtr.Zero;
+                step *= dimensions[d];
+            }
+            long rows = 1;
+            long stride = step;
+            for (int d = axis - 1; d >= 0; d--)
+            {
+                if (dimensions[d] == 1) continue;
+                if (rows == 1) stride = steps[d];
+                else if (steps[d] != stride * rows) return IntPtr.Zero;
+                rows *= dimensions[d];
+            }
+            if (stride < step) return IntPtr.Zero;
+            pitch = (ulong)(stride * ElementSize);
+            return new IntPtr(version.Device.ToInt64() + origin * ElementSize);
+        }
+
+        private bool JoinDevice(Tensor[] inputs, int axis, int inner)
+        {
+            if (!DisposeScope.Active || count == 0 || version.Placement < 0) return false;
+            foreach (Tensor x in inputs)
+            {
+                if (x.count == 0) continue;
+                if (x.dtype != dtype || !x.is_device_resident) return false;
+                x.CheckDeviceOwner();
+            }
+            ulong pitch = (ulong)(dimensions[axis] * inner * ElementSize);
+            ulong rows = (ulong)nbytes / pitch;
+            nint address = DisposeScope.Output((ulong)nbytes, out long owner);
+            long offset = 0;
+            foreach (Tensor x in inputs)
+            {
+                if (x.count == 0) continue;
+                ulong width = (ulong)x.nbytes / rows;
+                nint src = DisposeScope.PitchedInput(x, axis, width, out ulong sourcePitch);
+                nint dest = new IntPtr(address.ToInt64() + offset);
+                Cuda.Check(Cuda.cudaMemcpy2DAsync(dest, pitch, src, sourcePitch, width, rows,
+                    Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+                offset += (long)width;
+            }
+            AttachDevice(address, owner);
+            return true;
+        }
+    }
+}
+#endif

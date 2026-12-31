@@ -99,6 +99,8 @@ pub struct Import {
     pub scope: String,
     pub path: String,
     #[serde(default)]
+    pub is_static: bool,
+    #[serde(default)]
     pub global: bool,
     #[serde(default)]
     pub implicit: bool,
@@ -663,7 +665,8 @@ pub enum Qualifier {
     SharedPool,
     SpanExtension, // The receiver is a value and System is in scope here.
     Predefined,
-    Type(Box<str>), // Original spelling before namespace expansion.
+    Type(Box<str>),              // Original spelling before namespace expansion.
+    StaticImport(Box<[String]>), // Declaring types in the nearest using-static scope.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

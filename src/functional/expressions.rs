@@ -1101,6 +1101,18 @@ impl Context<'_> {
             }
         }
         let mut methods = self.catalog.overloads(&owner, &method, Some(self.owner));
+        if methods.is_empty()
+            && let Some(Qualifier::StaticImport(owners)) = &e.qualifier
+        {
+            for ty in owners {
+                methods.extend(
+                    self.catalog
+                        .overloads(&Type::Struct(ty.clone()), &method, Some(self.owner))
+                        .into_iter()
+                        .filter(|m| !m.instance && m.depth == 0),
+                );
+            }
+        }
         if (obj.is_some() || receiver.is_some())
             && matches!(method.as_str(), "AddRange" | "InsertRange")
             && let Some((stdlib::LIST, [elem])) = parts(&owner)

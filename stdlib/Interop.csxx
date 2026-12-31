@@ -377,6 +377,9 @@ namespace System.Runtime.InteropServices
         public static void Copy(long[] source, int startIndex, System.IntPtr destination, int length)
             => Intrinsic.CopyLongsToPtr(source, startIndex, destination.ToInt64(), length);
 
+        public static void Copy(float[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyFloatsToPtr(source, startIndex, destination.ToInt64(), length);
+
         public static void Copy(double[] source, int startIndex, System.IntPtr destination, int length)
             => Intrinsic.CopyDoublesToPtr(source, startIndex, destination.ToInt64(), length);
 
@@ -388,6 +391,9 @@ namespace System.Runtime.InteropServices
 
         public static void Copy(System.IntPtr source, long[] destination, int startIndex, int length)
             => Intrinsic.CopyLongsFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, float[] destination, int startIndex, int length)
+            => Intrinsic.CopyFloatsFromPtr(source.ToInt64(), destination, startIndex, length);
 
         public static void Copy(System.IntPtr source, double[] destination, int startIndex, int length)
             => Intrinsic.CopyDoublesFromPtr(source.ToInt64(), destination, startIndex, length);

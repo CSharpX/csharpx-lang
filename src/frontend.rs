@@ -289,7 +289,9 @@ impl<'a> Snapshot<'a> {
                 }
                 for import in file.imports.iter().filter(|i| i.global) {
                     let entry = globals_by_owner.entry(source.owner_id).or_default();
-                    if !entry.iter().any(|existing| existing.path == import.path) {
+                    if !entry.iter().any(|existing| {
+                        existing.path == import.path && existing.is_static == import.is_static
+                    }) {
                         entry.push(import.clone());
                     }
                 }
@@ -302,15 +304,14 @@ impl<'a> Snapshot<'a> {
             for mut file in units {
                 if let Some(globals) = shared_globals {
                     for g in globals {
-                        if !file
-                            .imports
-                            .iter()
-                            .any(|i| i.scope.is_empty() && i.path == g.path)
-                        {
+                        if !file.imports.iter().any(|i| {
+                            i.scope.is_empty() && i.path == g.path && i.is_static == g.is_static
+                        }) {
                             file.imports.push(ast::Import {
                                 loc: g.loc.clone(),
                                 scope: String::new(),
                                 path: g.path.clone(),
+                                is_static: g.is_static,
                                 global: true,
                                 implicit: false,
                             });
@@ -322,12 +323,13 @@ impl<'a> Snapshot<'a> {
                         if !file
                             .imports
                             .iter()
-                            .any(|i| i.scope.is_empty() && i.path == ns)
+                            .any(|i| i.scope.is_empty() && !i.is_static && i.path == ns)
                         {
                             file.imports.push(ast::Import {
                                 loc: file.loc.clone(),
                                 scope: String::new(),
                                 path: ns.to_owned(),
+                                is_static: false,
                                 global: true,
                                 implicit: true,
                             });

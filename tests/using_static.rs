@@ -1,0 +1,152 @@
+use std::{fs, process::Command};
+
+fn command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_csxx"))
+}
+
+#[test]
+fn static_imports_share_overload_resolution_and_generic_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Calls.csxx");
+    fs::write(
+        &src,
+        r#"
+using System;
+using static Lib.Numbers;
+using static Lib.Words;
+using static Lib.Ops;
+System.Console.WriteLine(Read(Id(7)));
+System.Console.WriteLine(Read(Id<string>("hello")));
+System.Console.WriteLine(Read(3.5));
+Console.WriteLine(Apply(x => Read(x)));
+namespace Lib {
+    public static class Numbers {
+        public static T Id<T>(T value) => value;
+        public static int Read(int value) => value;
+        public static int Read(double value) => 100;
+    }
+    public static class Words {
+        public static int Read(string value) => value.Length;
+    }
+    public struct Ops {
+        public static int Apply(Func<int, int> f, int value = 4) => f(value);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"7\n5\n100\n4\n");
+}
+
+#[test]
+fn nearest_scope_and_enclosing_members_take_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Scopes.csxx");
+    fs::write(
+        &src,
+        r#"
+using static Lib.Outer;
+System.Console.WriteLine(Get());
+System.Console.WriteLine(Nested.Test.Run());
+System.Console.WriteLine(Nested.Other.Run());
+System.Console.WriteLine(Shadow.Run());
+namespace Lib {
+    public static class Outer { public static int Get() => 1; }
+    public static class Inner { public static int Get() => 2; }
+}
+namespace Nested {
+    using static Lib.Inner;
+    public static class Test { public static int Run() => Get(); }
+}
+namespace Nested {
+    public static class Other { public static int Run() => Get(); }
+}
+static class Shadow {
+    static int Get() => 3;
+    public static int Run() => Get();
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"1\n2\n1\n3\n");
+}
+
+#[test]
+fn reject_invalid_static_imports_and_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Bad.csxx");
+    for (source, message) in [
+        ("using static Missing.Type; return;", "CSXX2016"),
+        ("using static System; return;", "CSXX2016"),
+        (
+            "using static A; using static B; F(1); class A { public static void F(int n) {} } class B { public static void F(int n) {} }",
+            "ambiguous",
+        ),
+        (
+            "using static A; int F = 1; F(); class A { public static void F() {} }",
+            "local variable",
+        ),
+        (
+            "using static A; F(); class A { private static void F() {} }",
+            "",
+        ),
+        ("using static A; F(); class A { public void F() {} }", ""),
+    ] {
+        fs::write(&src, source).unwrap();
+        let out = command().arg("check").arg(&src).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
+        if !message.is_empty() {
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(message),
+                "{source}: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn global_static_imports_use_referenced_sources_and_stay_in_their_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Lib")).unwrap();
+    fs::write(
+        root.join("App.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><ItemGroup><ProjectReference Include="Lib/Lib.csxxproj"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Lib/Lib.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Lib/Api.csxx"),
+        "namespace Toolkit; public static class Api { public static int Value() => 42; }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Imports.csxx"),
+        "global using static Toolkit.Api;",
+    )
+    .unwrap();
+    fs::write(root.join("App.csxx"), "System.Console.WriteLine(Value());").unwrap();
+    let out = command().arg("run").arg(root).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+
+    fs::write(
+        root.join("Lib/Other.csxx"),
+        "namespace Toolkit; public static class Other { public static int Read() => Value(); }",
+    )
+    .unwrap();
+    let out = command().arg("check").arg(root).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Value"),
+        "{out:?}"
+    );
+}

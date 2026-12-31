@@ -326,6 +326,22 @@ class Program
         Marshal.FreeHGlobal(rawNums);
         Console.WriteLine($"marshal:{{greeted}}:{{szMetric}}:{{roundTrip.Id}}:{{roundTrip.Score}}:{{ptrSum}}");
 
+        // Float offsets and lengths count elements. Preserve the exact bits of -0.0.
+        float[] samples = new float[] {{ 7.0f, -0.0f, 1.25f, 8.0f }};
+        float[] copied = new float[] {{ 9.0f, 0.0f, 0.0f, 10.0f }};
+        nint rawFloats = Marshal.AllocHGlobal(8);
+        Marshal.Copy(samples, 1, rawFloats, 2);
+        int sign = Marshal.ReadInt32(rawFloats);
+        Marshal.Copy(rawFloats, copied, 1, 2);
+        Marshal.Copy(rawFloats, copied, copied.Length, 0);
+        int rejected = 0;
+        try {{ Marshal.Copy(samples, 3, rawFloats, 2); }}
+        catch (ArgumentOutOfRangeException) {{ rejected++; }}
+        try {{ Marshal.Copy(rawFloats, copied, -1, 1); }}
+        catch (ArgumentOutOfRangeException) {{ rejected++; }}
+        Marshal.FreeHGlobal(rawFloats);
+        Console.WriteLine($"floats:{{sign}}:{{copied[0]}}:{{BitConverter.SingleToInt32Bits(copied[1])}}:{{copied[2]}}:{{copied[3]}}:{{rejected}}");
+
         // 4. [UnmanagedCallersOnly] callbacks (via Marshal.GetFunctionPointer & unsafe &Method)
         IntPtr cbItems = Marshal.AllocHGlobal(12);
         Marshal.Copy(new int[] {{ 2, 3, 4 }}, 0, cbItems, 3);
@@ -384,6 +400,7 @@ class Program
             "box:35:42:2:True\n\
              structs:5:7:142:25:4:4:10:8:8:3:16:6\n\
              marshal:Hello, CSharpX!:16:777:99.5:73\n\
+             floats:-2147483648:9:-2147483648:1.25:10:2\n\
              cb:96:6:20:GC-ROOT-SURVIVED\n\
              dl:False:True:True:False:DllNotFound:EntryPointNotFound\n"
         );

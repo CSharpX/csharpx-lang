@@ -2536,6 +2536,16 @@ impl<'a> Checker<'a> {
         {
             return self.invoke(loc, self.this(loc)?, name, args, false, type_args);
         }
+        if let Some(ast::Qualifier::StaticImport(owners)) = qualifier
+            && !self.has_method(name)
+            && !self.has_field(name)
+            && !self
+                .contracts
+                .chain(class)
+                .any(|owner| self.expansion.methods(owner, name).next().is_some())
+        {
+            return self.method_call(loc, ("", name), Receiver::Imported(owners), args, type_args);
+        }
         let mut key = explicit.unwrap_or((class, name));
         let table;
         if explicit.is_some()
@@ -2566,10 +2576,11 @@ impl<'a> Checker<'a> {
         &mut self,
         loc: &Loc,
         key: (&str, &str),
-        receiver: Receiver,
+        receiver: Receiver<'_>,
         args: &[ast::Expr],
         type_args: Option<&[Type]>,
     ) -> Result<Expr> {
+        let imported = matches!(receiver, Receiver::Imported(_));
         let (index, method, mut args, prefix) =
             self.resolve_generic_call_ordered(loc, key, receiver, args, type_args)?;
         if method.is_async {
@@ -2583,7 +2594,14 @@ impl<'a> Checker<'a> {
                 method.instance,
                 method.result().clone(),
                 args,
-                (key.0, &method.name),
+                (
+                    if imported {
+                        &self.definitions[index].class
+                    } else {
+                        key.0
+                    },
+                    &method.name,
+                ),
             )?;
             return Ok(Self::with_prefix(prefix, call));
         }

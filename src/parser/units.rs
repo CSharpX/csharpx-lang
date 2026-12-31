@@ -69,16 +69,9 @@ impl Reader<'_> {
                         "{}: error CSXX1003: using directives must come first",
                         self.loc(node)
                     );
-                    let (global, path) = match parts(node).as_slice() {
-                        [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
-                            saw_local_using = true;
-                            (false, self.callee(*id)?)
-                        }
-                        [g, kw, id, semi]
-                            if self.text(*g) == "global"
-                                && kw.kind() == "using"
-                                && semi.kind() == ";" =>
-                        {
+                    let tokens = parts(node);
+                    let (global, rest) = match tokens.as_slice() {
+                        [g, rest @ ..] if self.text(*g) == "global" => {
                             ensure!(
                                 file.namespace.is_empty(),
                                 "{}: error CSXX1003: global using directives cannot appear inside a namespace",
@@ -89,14 +82,36 @@ impl Reader<'_> {
                                 "{}: error CSXX1003: global using directives must precede non-global using directives",
                                 self.loc(node)
                             );
+                            (true, rest)
+                        }
+                        rest => {
+                            saw_local_using = true;
+                            (false, rest)
+                        }
+                    };
+                    let (is_static, path) = match rest {
+                        [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
+                            (false, self.callee(*id)?)
+                        }
+                        [kw, modifier, id, semi]
+                            if kw.kind() == "using"
+                                && modifier.kind() == "static"
+                                && semi.kind() == ";" =>
+                        {
                             (true, self.callee(*id)?)
                         }
                         _ => return Err(self.unsupported(node)),
                     };
+                    ensure!(
+                        !path.is_empty(),
+                        "{}: error CSXX1001: expected a name in using directive",
+                        self.loc(node)
+                    );
                     file.imports.push(Import {
                         loc: self.loc(node),
                         scope: file.namespace.clone(),
                         path,
+                        is_static,
                         global,
                         implicit: false,
                     });

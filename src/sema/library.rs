@@ -1628,11 +1628,13 @@ impl Checker<'_> {
                 "Intrinsic.CopyToPtr"
                 | "Intrinsic.CopyIntsToPtr"
                 | "Intrinsic.CopyLongsToPtr"
+                | "Intrinsic.CopyFloatsToPtr"
                 | "Intrinsic.CopyDoublesToPtr",
             ) => {
                 let elem = match name {
                     "Intrinsic.CopyIntsToPtr" => Int,
                     "Intrinsic.CopyLongsToPtr" => Long,
+                    "Intrinsic.CopyFloatsToPtr" => Float,
                     "Intrinsic.CopyDoublesToPtr" => Double,
                     _ => Byte,
                 };
@@ -1647,11 +1649,13 @@ impl Checker<'_> {
                 "Intrinsic.CopyFromPtr"
                 | "Intrinsic.CopyIntsFromPtr"
                 | "Intrinsic.CopyLongsFromPtr"
+                | "Intrinsic.CopyFloatsFromPtr"
                 | "Intrinsic.CopyDoublesFromPtr",
             ) => {
                 let elem = match name {
                     "Intrinsic.CopyIntsFromPtr" => Int,
                     "Intrinsic.CopyLongsFromPtr" => Long,
+                    "Intrinsic.CopyFloatsFromPtr" => Float,
                     "Intrinsic.CopyDoublesFromPtr" => Double,
                     _ => Byte,
                 };

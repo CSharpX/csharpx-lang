@@ -2,18 +2,19 @@
 use super::*;
 use crate::generics::Evidence;
 
-pub(super) enum Receiver {
+pub(super) enum Receiver<'a> {
     Static,
+    Imported(&'a [String]),
     Base,
     Instance,
     // An unqualified call inside an instance method can also select a static method.
     Either,
 }
 
-impl Receiver {
+impl Receiver<'_> {
     fn accepts(&self, method: &Method) -> bool {
         match self {
-            Self::Static => !method.instance,
+            Self::Static | Self::Imported(_) => !method.instance,
             Self::Base | Self::Instance => method.instance,
             Self::Either => true,
         }
@@ -864,7 +865,7 @@ impl<'a> Checker<'a> {
         &mut self,
         loc: &Loc,
         (class, name): (&str, &str),
-        receiver: Receiver,
+        receiver: Receiver<'_>,
         args: &[ast::Expr],
     ) -> Result<(usize, &'a Method, Vec<Expr>, Option<Expr>)> {
         self.resolve_generic_call_ordered(loc, (class, name), receiver, args, None)
@@ -874,7 +875,7 @@ impl<'a> Checker<'a> {
         &mut self,
         loc: &Loc,
         (class, name): (&str, &str),
-        receiver: Receiver,
+        receiver: Receiver<'_>,
         args: &[ast::Expr],
         explicit: Option<&[Type]>,
     ) -> Result<(usize, &'a Method, Vec<Expr>, Option<Expr>)> {
@@ -894,7 +895,20 @@ impl<'a> Checker<'a> {
         let mut raw_candidates = vec![];
         let mut raw_templates = vec![];
         let mut found = false;
-        for (depth, owner) in self.contracts.chain(class).enumerate() {
+        // A using-static method group spans unrelated types at equal priority.
+        // Only declared static members participate, never inherited methods.
+        let imports: &[String] = match receiver {
+            Receiver::Imported(owners) => owners,
+            _ => &[],
+        };
+        let hierarchy = self
+            .contracts
+            .chain(class)
+            .enumerate()
+            .take_while(|_| imports.is_empty());
+        let imported = imports.iter().map(|owner| (0, owner.as_str()));
+        for (depth, owner) in hierarchy.chain(imported) {
+            let class = if imports.is_empty() { class } else { owner };
             if owner != class && name == "<ctor>" {
                 break;
             }
@@ -903,6 +917,9 @@ impl<'a> Checker<'a> {
             {
                 found = true;
                 for &(index, method) in group {
+                    if !imports.is_empty() && (method.instance || !method.access.visible()) {
+                        continue;
+                    }
                     ensure!(
                         !self.contracts.is_interface(class)
                             || method.instance
@@ -925,6 +942,9 @@ impl<'a> Checker<'a> {
                 }
             }
             for (id, open) in self.expansion.methods(owner, name) {
+                if !imports.is_empty() && (open.instance || !open.access.visible()) {
+                    continue;
+                }
                 if matches!(
                     open.dispatch,
                     ast::Dispatch::Override | ast::Dispatch::SealedOverride
@@ -1254,13 +1274,20 @@ impl<'a> Checker<'a> {
                 best = other;
             }
         }
+        let declaring_type = |index: usize| {
+            if imports.is_empty() {
+                class
+            } else {
+                self.definitions[index].class.as_str()
+            }
+        };
         for other in std::iter::once(first).chain(rest) {
             let same_entry = other.index == best.index && other.expanded == best.expanded;
             ensure!(
                 same_entry || self.better(best, other, args, &values),
                 "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
-                signature(class, best.method),
-                signature(class, other.method)
+                signature(declaring_type(best.index), best.method),
+                signature(declaring_type(other.index), other.method)
             );
         }
         let index = best.index;
@@ -1285,6 +1312,7 @@ impl<'a> Checker<'a> {
                 .copied()
                 .unwrap_or(index)
         };
+        let class = declaring_type(index);
         if matches!(method.ret, Type::Pointer(_))
             || method
                 .params

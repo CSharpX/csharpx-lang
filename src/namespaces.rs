@@ -101,6 +101,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
         }
     }
+    // Imported methods are collected from source declarations before resolving
+    // any calls, including partial declarations and referenced projects.
+    let has_static_imports = units
+        .iter()
+        .any(|file| file.imports.iter().any(|i| i.is_static));
+    let mut static_methods: HashMap<String, HashSet<String>> = HashMap::new();
     let mut partial_members: HashMap<String, Vec<String>> = HashMap::new();
     for file in units.iter() {
         for s in &file.structs {
@@ -114,6 +120,15 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         for c in &file.classes {
             if c.name.is_empty() {
                 continue;
+            }
+            if has_static_imports && c.type_params.is_empty() {
+                let names = static_methods.entry(c.name.clone()).or_default();
+                names.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| !m.instance && m.access.visible())
+                        .map(|m| m.name.clone()),
+                );
             }
             let entry = partial_members.entry(c.name.clone()).or_default();
             for f in &c.fields {
@@ -160,6 +175,29 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             );
         }
         for import in &mut file.imports {
+            if import.is_static {
+                let owner = ancestors(&import.scope)
+                    .map(|scope| qualify(scope, &import.path))
+                    .find(|candidate| types.contains(candidate));
+                let Some(owner) = owner else {
+                    bail!(
+                        "{}: error CSXX2016: unknown type '{}' in using static",
+                        import.loc,
+                        import.path
+                    );
+                };
+                ensure!(
+                    !is_builtin_type_prefix(&owner),
+                    "{}: error CSXX2016: using static requires a source-defined type, found '{owner}'",
+                    import.loc
+                );
+                import.path = if value_types.contains(&owner) {
+                    ast::struct_members(&owner)
+                } else {
+                    owner
+                };
+                continue;
+            }
             if matches!(
                 import.path.as_str(),
                 "System"
@@ -197,6 +235,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &enums,
             &namespaces,
             &partial_members,
+            &static_methods,
         )?;
     }
     merge_partials(units)?;
@@ -217,6 +256,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &HashMap::new(),
             &namespaces,
             &empty_partials,
+            &HashMap::new(),
         )?;
     }
     crate::functional::builtin_types(units, &required);
@@ -417,6 +457,7 @@ fn resolve_file(
     enums: &HashMap<String, Type>,
     namespaces: &HashSet<String>,
     partial_members: &HashMap<String, Vec<String>>,
+    static_methods: &HashMap<String, HashSet<String>>,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
     if !file.top_level.is_empty() {
@@ -465,6 +506,7 @@ fn resolve_file(
         namespaces,
         namespace: &file.namespace,
         imports: &file.imports,
+        static_methods,
         parameters: &[],
         method_params: &[],
         struct_params: HashSet::new(),
@@ -635,6 +677,7 @@ struct Resolver<'a> {
     namespaces: &'a HashSet<String>,
     namespace: &'a str,
     imports: &'a [Import],
+    static_methods: &'a HashMap<String, HashSet<String>>,
     parameters: &'a [String],
     method_params: &'a [String],
     struct_params: HashSet<String>,
@@ -673,6 +716,38 @@ impl Resolver<'_> {
         Ok(self.enums.get(name))
     }
 
+    // Keep all declaring types in the nearest scope. The ordinary overload
+    // binder chooses between them once the argument types are known.
+    fn static_import(&self, name: &str) -> Option<Qualifier> {
+        if self.static_methods.is_empty()
+            || self.values.iter().any(|s| s.names.contains(name))
+            || self.is_type_param(name)
+        {
+            return None;
+        }
+        for scope in ancestors(self.namespace) {
+            let mut owners = vec![];
+            for i in self
+                .imports
+                .iter()
+                .filter(|i| i.is_static && i.scope == scope)
+            {
+                if self
+                    .static_methods
+                    .get(&i.path)
+                    .is_some_and(|names| names.contains(name))
+                    && !owners.contains(&i.path)
+                {
+                    owners.push(i.path.clone());
+                }
+            }
+            if !owners.is_empty() {
+                return Some(Qualifier::StaticImport(owners.into_boxed_slice()));
+            }
+        }
+        None
+    }
+
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
         if self
             .parameters
@@ -692,7 +767,11 @@ impl Resolver<'_> {
             }
             let mut explicit_found = None;
             let mut implicit_found = None;
-            for import in self.imports.iter().filter(|i| i.scope == scope) {
+            for import in self
+                .imports
+                .iter()
+                .filter(|i| !i.is_static && i.scope == scope)
+            {
                 let candidate = qualify(&import.path, name);
                 if self.types.contains(&candidate) {
                     let slot = if import.implicit {
@@ -1651,6 +1730,8 @@ impl Resolver<'_> {
                     {
                         e.qualifier = Some(q);
                     }
+                } else if e.qualifier.is_none() {
+                    e.qualifier = self.static_import(name);
                 }
                 // Load the stream factories only for resolved System.IO calls.
                 // A user-defined File or a local receiver retains precedence.

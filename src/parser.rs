@@ -1999,7 +1999,7 @@ mod tests {
             "for (;; i + 1) ;",
             "for (;; i++, ) ;",
             "class C {} return;",
-            "using static System;",
+            "using static;",
             "return; using System;",
             "class while {}",
             "private class C {}",

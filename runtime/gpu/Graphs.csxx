@@ -168,6 +168,11 @@ internal struct GpuGraphStorage
 {
     internal int References;
     internal bool Busy;
+    internal bool Explicit;
+    internal int VertexCount;
+    internal nint Vertices;
+    internal nint Tail;
+    internal nint Order;
 #if CSXX_ASCEND
     internal nint Model;
     internal nint Done;
@@ -261,22 +266,39 @@ internal static unsafe partial class GpuGraphs
         GpuGraphHandle* item = Make(IntPtr.Zero, true);
         int rc = Cuda.cudaErrorInvalidResourceHandle;
         Enter();
-        GpuGraphHandle* source = Find(graph, false);
-        if ((nint)source != IntPtr.Zero)
+        try
         {
-            GpuGraphStorage* body = (GpuGraphStorage*)source->Storage;
-            if (body->Busy) rc = Cuda.cudaErrorNotReady;
-            else
+            GpuGraphHandle* source = Find(graph, false);
+            if ((nint)source != IntPtr.Zero)
             {
-                body->References++;
-                item->Storage = source->Storage;
-                exec = item->Handle;
-                Link(item);
-                rc = Cuda.cudaSuccess;
+                GpuGraphStorage* body = (GpuGraphStorage*)source->Storage;
+                if (body->Busy) rc = Cuda.cudaErrorNotReady;
+                else
+                {
+                    if (body->Explicit)
+                    {
+                        rc = Duplicate(body, true, out nint snapshot);
+                        item->Storage = snapshot;
+                    }
+                    else
+                    {
+                        body->References++;
+                        item->Storage = source->Storage;
+                        rc = Cuda.cudaSuccess;
+                    }
+                    if (rc == Cuda.cudaSuccess)
+                    {
+                        exec = item->Handle;
+                        Link(item);
+                    }
+                }
             }
         }
-        Exit();
-        if (rc != 0) NativeMemory.Free((void*)item);
+        finally
+        {
+            Exit();
+            if (rc != 0) NativeMemory.Free((void*)item);
+        }
         return rc;
     }
 
@@ -367,7 +389,11 @@ internal static unsafe partial class GpuGraphs
         body->References--;
         bool last = body->References == 0;
         Exit();
-        if (last) NativeMemory.Free((void*)body);
+        if (last)
+        {
+            if (body->Explicit) DropDag(body);
+            NativeMemory.Free((void*)body);
+        }
         NativeMemory.Free((void*)item);
         return Cuda.cudaSuccess;
     }
@@ -417,13 +443,15 @@ internal static unsafe partial class GpuGraphs
             if (rc != 0) return rc;
             body->Done = done;
         }
-        rc = aclmdlRIExecuteAsync(body->Model, stream);
-        if (rc != 0) return rc;
+        // An explicit graph can fail after submitting a prefix. Fence
+        // that prefix before allowing destruction or cross-stream reuse.
+        int submitted = body->Explicit ? RunDag(body,stream) : aclmdlRIExecuteAsync(body->Model, stream);
+        if (submitted != 0 && !body->Explicit) return submitted;
         body->LastStream = stream;
         body->Pending = true;
         rc = Cuda.cudaEventRecord(body->Done, stream);
         body->Unfenced = rc != 0;
-        return rc;
+        return submitted != 0 ? submitted : rc;
     }
 
     private static int Release(GpuGraphStorage* body)
@@ -436,7 +464,7 @@ internal static unsafe partial class GpuGraphs
             if (rc != 0) return rc;
             body->Done = IntPtr.Zero;
         }
-        return aclmdlRIDestroy(body->Model);
+        return body->Explicit ? Cuda.cudaSuccess : aclmdlRIDestroy(body->Model);
     }
 #endif
 }

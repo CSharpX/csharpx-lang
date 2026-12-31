@@ -1069,6 +1069,36 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   A2/A3 ACLNN matmul may require temporary storage and synchronization.
   Its capture and replay require a separate workspace lifetime plan.
 
+### Explicit graph nodes
+
+[GpuDag](../examples/GpuDag/Program.csxx) adds the download before the
+kernel and connects them by dependencies. It clones the graph, updates a
+kernel, disables and enables it, then launches both executables after dropping
+the source graphs. Run `csxx gpu run examples/GpuDag --backend cpu --release`
+or select the target device. Check all five results against 259 integers.
+
+* NVIDIA uses the [CUDA 12.6 graph API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html).
+  The CPU and Ascend implementations provide empty, kernel, copy, fill, native
+  host function, event record and event wait nodes in explicit graphs.
+  [GraphDag.csxx](../runtime/gpu/GraphDag.csxx) validates each batch of
+  dependencies, takes a snapshot at instantiation and rejects cycles.
+  Independent nodes share a single submission stream in topological order.
+  Editing or cloning opaque stream captures, extended dependency annotations,
+  nonzero instantiation features and packed kernel `extra` parameters are
+  outside this portable subset.
+* Use `Kernel("Name")` and the same `void**` table as `cudaLaunchKernel`.
+  The table and scalar payload are copied when adding or replacing the node.
+  Returned argument tables are borrowed. Keep device buffers, pinned host
+  buffers, events, function pointers and callback data valid through replay.
+  A managed delegate trampoline cannot be submitted as an asynchronous host
+  function. Retain the source node while using it to update an executable.
+* [GraphData.csxx](../runtime/gpu/GraphData.csxx) interprets memset width in
+  elements of 1, 2 or 4 bytes and pitch in bytes. Ascend uses
+  [CANN word fills](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-03_memory_copy_and_set.md) for aligned words and byte fills
+  for a partial word. If a submission fails partway through, already queued
+  operations may still run. Check the launch result and the final release.
+  A failed wait leaves the executable intact for retry.
+
 ### Pinned and mapped memory
 
 [GpuMemory](../examples/GpuMemory/Program.csxx) writes 1,024 host integers,

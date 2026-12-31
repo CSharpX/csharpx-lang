@@ -13,6 +13,7 @@ static int pending = 12345;
 static unsigned selected, event_flags;
 static int fail_wait, configured, pool_allocations, pool_failed;
 static int peer, peer_copies, peer_async, peer_planes;
+static int dag_event, dag_words, dag_bytes, dag_waits;
 static int capturing, graph_live, dispatches, fence, waits, releases;
 #define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
 
@@ -50,12 +51,21 @@ int aclmdlRIExecuteAsync(void *model, void *s) {
     return 0;
 }
 int aclrtRecordEvent(void *event, void *s) {
+    if (event == &dag_event) {
+        assert(s == &stream && active && dag_event == 1 && dag_words == 3 && dag_bytes == 4);
+        dag_event = 2;
+        return 0;
+    }
     assert(s == &stream && active && graph_live && event == &fence && !waits);
     assert(fence + 2 == dispatches);
     ++fence;
     return 0;
 }
 int aclrtSynchronizeEvent(void *event) {
+    if (event == &dag_event) {
+        assert(dag_event == 2);
+        return !dag_waits++ ? 774 : 0;
+    }
     assert(event == &fence && graph_live && fence == 2);
     return !waits++ ? 772 : 0;
 }
@@ -370,6 +380,12 @@ int aclrtStreamGetPriority(void *s, uint32_t *priority) {
     return 0;
 }
 int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
+    if (!graph_live && releases == 2 && !dag_event) {
+        assert(flags == 1);
+        dag_event = 1;
+        *e = &dag_event;
+        return 0;
+    }
     if (graph_live) {
         assert(flags == 1 && !fence);
         *e = &fence;
@@ -381,6 +397,11 @@ int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
     return 0;
 }
 int aclrtDestroyEvent(void *e) {
+    if (e == &dag_event) {
+        assert(dag_event == 2 && dag_waits == 2);
+        dag_event = 3;
+        return 0;
+    }
     if (e == &fence) {
         assert(graph_live && waits == 2 && fence == 2);
         fence = -1;
@@ -436,7 +457,22 @@ int aclrtDestroyStream(void *s) {
     active = 0;
     return 0;
 }
+int aclrtMemsetD32Async(void *dst, size_t cap, uint32_t value, size_t n, void *s) {
+    assert(dag_event == 1 && n == 1 && cap == 4 && s == &stream && active);
+    ++dag_words;
+    if (value == 0xdeadbeef) return 775;
+    assert(value == 0x12341234u);
+    *(uint32_t *)dst = value;
+    return 0;
+}
 int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
+    if (dag_event == 1) {
+        assert(bytes == 1 && cap == 1 && s == &stream && active);
+        assert(value == (dag_bytes % 2 ? 0x12 : 0x34));
+        ++dag_bytes;
+        memset(dst,value,bytes);
+        return 0;
+    }
     assert(cap == (runs == 4 ? 32 : 16) && value == 0 && bytes == cap && s == &stream && active && synced);
     memset(dst, value, bytes);
     return 0;

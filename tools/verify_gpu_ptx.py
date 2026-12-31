@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
-            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuPools", "GpuHost", "GpuArrays", "GpuLaunch", "TorchMatmul")
+            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuPools", "GpuHost", "GpuArrays", "GpuLaunch", "GpuDag", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.

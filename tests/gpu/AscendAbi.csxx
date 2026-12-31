@@ -259,6 +259,31 @@ Check(cudaGraphExecDestroy(secondExec));
 if (cudaGraphLaunch(firstExec, ordered) != cudaErrorInvalidResourceHandle ||
     cudaGraphExecDestroy(secondExec) != cudaErrorInvalidResourceHandle)
     throw new Exception("Released CANN graph");
+// Stop the second node after a successful prefix. Destruction must still
+// wait for that prefix and retain the handle when waiting fails.
+nint dagData = Marshal.AllocHGlobal(16);
+try
+{
+    for (int j = 0; j < 4; j++) Marshal.WriteInt32(dagData,j*4,0x77777777);
+    Check(cudaGraphCreate(out nint explicitGraph));
+    var rowFill = new cudaMemsetParams { dst = dagData, elementSize = 2U, width = 3UL,
+                                        height = 2UL, pitch = 8UL, value = 0x1234U };
+    Check(cudaGraphAddMemsetNode(out nint prefix,explicitGraph,IntPtr.Zero,0UL,ref rowFill));
+    var failNode = new cudaMemsetParams { dst = dagData, elementSize = 4U, width = 1UL,
+                                         height = 1UL, value = 0xdeadbeefU };
+    unsafe {
+        Check(cudaGraphAddMemsetNode(out nint lastNode,explicitGraph,(nint)(&prefix),1UL,ref failNode));
+    }
+    Check(cudaGraphInstantiate(out nint failing,explicitGraph));
+    Check(cudaGraphDestroy(explicitGraph));
+    if (cudaGraphLaunch(failing,ordered) != 775 || cudaGraphExecDestroy(failing) != 774)
+        throw new Exception("Lost failed submission or fence");
+    Check(cudaGraphExecDestroy(failing));
+    for (int row=0; row < 2; row++)
+        if (Marshal.ReadInt32(dagData,row*8) != 0x12341234 || Marshal.ReadInt32(dagData,row*8+4) != 0x77771234)
+            throw new Exception("Graph halfword fill");
+}
+finally { Marshal.FreeHGlobal(dagData); }
 Cuda.Check(Cuda.cudaStreamSynchronize(ordered));
 Cuda.Check(Cuda.cudaStreamDestroy(ordered));
 

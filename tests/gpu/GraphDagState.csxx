@@ -1,0 +1,147 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint none = IntPtr.Zero;
+if (cudaGraphCreate(out nint bad,1U) != cudaErrorInvalidValue || bad != none)
+    throw new Exception("Flags");
+Check(cudaGraphCreate(out nint g));
+Check(cudaGraphCreate(out nint foreign));
+Check(cudaGraphAddEmptyNode(out nint outside,foreign,none,0UL));
+Check(cudaGraphAddEmptyNode(out nint a,g,none,0UL));
+Check(cudaGraphAddEmptyNode(out nint b,g,none,0UL));
+Check(cudaGraphAddEmptyNode(out nint c,g,none,0UL));
+Check(cudaGraphNodeGetType(a,out int kind));
+if (kind != cudaGraphNodeTypeEmpty) throw new Exception("Type");
+unsafe
+{
+    nint* from = stackalloc nint[4];
+    nint* to = stackalloc nint[4];
+    ulong* tags = stackalloc ulong[4];
+    from[0]=a; from[1]=a; to[0]=b; to[1]=outside;
+    tags[0]=0UL; tags[1]=0UL;
+    if (cudaGraphAddEmptyNode(out bad,g,(nint)from,2UL) != cudaErrorInvalidValue || bad != none ||
+        cudaGraphAddDependencies(g,(nint)from,(nint)to,2UL) != cudaErrorInvalidValue)
+        throw new Exception("Duplicate or foreign dependency");
+    ulong count = 0;
+    Check(cudaGraphGetEdges(g,none,none,ref count));
+    if (count != 0UL) throw new Exception("Partial mutation");
+    to[1]=c;
+    tags[1]=1UL;
+    if (cudaGraphAddDependencies_v2(g,(nint)from,(nint)to,(nint)tags,2UL) != cudaErrorNotSupported)
+        throw new Exception("Nondefault edge");
+    Check(cudaGraphAddDependencies(g,(nint)from,(nint)to,2UL));
+    Check(cudaGraphAddEmptyNode(out nint d,g,(nint)to,2UL));
+    count=5UL;
+    Check(cudaGraphGetRootNodes(g,none,ref count));
+    if (count != 1UL) throw new Exception("Roots");
+    count=2UL;
+    Check(cudaGraphGetRootNodes(g,(nint)from,ref count));
+    if (count != 1UL || from[0] != a || from[1] != none) throw new Exception("Result padding");
+    count=1UL;
+    from[1]=outside;
+    Check(cudaGraphGetNodes(g,(nint)from,ref count));
+    if (count != 1UL || from[1] != outside) throw new Exception("Result overrun");
+    count=4UL;
+    Check(cudaGraphGetEdges_v2(g,(nint)from,(nint)to,(nint)tags,ref count));
+    if (count != 4UL || tags[1] != 0UL) throw new Exception("Edges");
+    count=4UL;
+    Check(cudaGraphNodeGetDependencies_v2(d,(nint)from,(nint)tags,ref count));
+    if (count != 2UL || from[0] == from[1] || from[2] != none) throw new Exception("Inputs");
+    count=2UL;
+    Check(cudaGraphNodeGetDependentNodes(a,(nint)to,ref count));
+    if (count != 2UL || to[0] == to[1]) throw new Exception("Outputs");
+    Check(cudaGraphAddDependencies(g,(nint)(&d),(nint)(&a),1UL));
+    if (cudaGraphInstantiate(out bad,g) != cudaErrorInvalidValue || bad != none)
+        throw new Exception("Cycle");
+    Check(cudaGraphRemoveDependencies_v2(g,(nint)(&d),(nint)(&a),(nint)tags,1UL));
+    if (cudaGraphRemoveDependencies(g,(nint)(&d),(nint)(&a),1UL) != cudaErrorInvalidValue)
+        throw new Exception("Missing edge");
+    Check(cudaGraphClone(out nint copy,g));
+    Check(cudaGraphNodeFindInClone(out nint twin,b,copy));
+    if (twin == b || cudaGraphNodeFindInClone(out bad,outside,copy) == 0) throw new Exception("Clone");
+    Check(cudaGraphDestroyNode(b));
+    if (cudaGraphDestroyNode(b) == 0 || cudaGraphNodeGetType(b,out kind) == 0) throw new Exception("Stale node");
+    Check(cudaGraphGetEdges(g,none,none,ref count));
+    if (count != 2UL) throw new Exception("Incident edge cleanup");
+    Check(cudaGraphGetEdges(copy,none,none,ref count));
+    if (count != 4UL) throw new Exception("Clone isolation");
+    Check(cudaGraphInstantiate(out nint runnable,g));
+    if (cudaGraphNodeSetEnabled(runnable,d,0U) == 0) throw new Exception("Cannot disable empty nodes");
+    Check(cudaGraphLaunch(runnable));
+    Check(cudaGraphExecDestroy(runnable));
+    Check(cudaGraphDestroy(copy));
+}
+Check(cudaGraphDestroy(g));
+Check(cudaGraphDestroy(foreign));
+
+Check(cudaMalloc(out nint buf,32UL));
+Check(cudaMallocHost(out nint host,32UL));
+Check(cudaMemset(buf,0x77,32UL));
+Check(cudaEventCreate(out nint firstEvent));
+Check(cudaEventCreate(out nint secondEvent));
+Check(cudaGraphCreate(out g));
+unsafe
+{
+    var p = new cudaMemsetParams { dst=IntPtr.Add(buf,2), pitch=10UL, width=3UL, height=2UL, elementSize=2U, value=0x4567U };
+    Check(cudaGraphAddMemsetNode(out nint init,g,none,0UL,ref p));
+    if (cudaGraphKernelNodeGetParams(init,out var wrong) == 0) throw new Exception("Wrong parameter kind");
+    Check(cudaGraphMemsetNodeGetParams(init,out var got));
+    if (got.value != p.value || got.pitch != p.pitch) throw new Exception("Memset query");
+    Check(cudaGraphAddEventRecordNode(out nint record,g,(nint)(&init),1UL,firstEvent));
+    Check(cudaGraphAddEventWaitNode(out nint wait,g,(nint)(&record),1UL,firstEvent));
+    Check(cudaGraphEventRecordNodeSetEvent(record,secondEvent));
+    Check(cudaGraphEventWaitNodeSetEvent(wait,secondEvent));
+    Check(cudaGraphEventWaitNodeGetEvent(wait,out nint ev));
+    if (ev != secondEvent) throw new Exception("Wait event");
+    Check(cudaGraphAddMemcpyNode1D(out nint read,g,(nint)(&wait),1UL,host,buf,32UL,cudaMemcpyDeviceToHost));
+    Check(cudaGraphMemcpyNodeGetParams(read,out var transfer));
+    if (transfer.srcPtr.ptr != buf || transfer.dstPtr.ptr != host || transfer.extent.width != 32UL)
+        throw new Exception("Copy parameters");
+    Check(cudaGraphInstantiate(out nint launch,g));
+    Check(cudaGraphExecEventRecordNodeSetEvent(launch,record,firstEvent));
+    Check(cudaGraphExecEventWaitNodeSetEvent(launch,wait,firstEvent));
+    Check(cudaGraphNodeSetEnabled(launch,init,42U));
+    Check(cudaGraphNodeGetEnabled(launch,init,out uint enabled));
+    if (enabled != 1U) throw new Exception("Nonzero enable");
+    Check(cudaGraphLaunch(launch));
+    for (int i=0; i<32; i++)
+    {
+        bool changed = (i>=2 && i<8) || (i>=12 && i<18);
+        int expected = changed ? ((i & 1) == 0 ? 0x67 : 0x45) : 0x77;
+        if (Marshal.ReadByte(host,i) != expected) throw new Exception("Row guard");
+    }
+    p.value = 0xabcdU;
+    Check(cudaGraphExecMemsetNodeSetParams(launch,init,ref p));
+    p.width = 4UL;
+    if (cudaGraphExecMemsetNodeSetParams(launch,init,ref p) == 0) throw new Exception("2D resize");
+    Check(cudaGraphExecMemcpyNodeSetParams1D(launch,read,host,IntPtr.Add(buf,2),6UL,cudaMemcpyDeviceToHost));
+    Check(cudaGraphDestroy(g));
+    Check(cudaGraphLaunch(launch));
+    if (Marshal.ReadByte(host,0) != 0xcd || Marshal.ReadByte(host,1) != 0xab ||
+        cudaGraphNodeGetEnabled(launch,init,out enabled) == 0) throw new Exception("Executable snapshot");
+    Check(cudaGraphExecDestroy(launch));
+}
+Check(cudaEventDestroy(firstEvent));
+Check(cudaEventDestroy(secondEvent));
+Check(cudaFree(buf));
+Check(cudaFreeHost(host));
+// Appending, cloning and traversing a chain must not recurse on the host.
+Check(cudaGraphCreate(out nint chain));
+Check(cudaGraphAddEmptyNode(out nint prev,chain,none,0UL));
+unsafe
+{
+    for (int i=1; i<8192; i++)
+    {
+        Check(cudaGraphAddEmptyNode(out nint next,chain,(nint)(&prev),1UL));
+        prev = next;
+    }
+}
+ulong total = 0;
+Check(cudaGraphGetNodes(chain,none,ref total));
+if (total != 8192UL) throw new Exception("Long chain");
+Check(cudaGraphInstantiate(out nint series,chain));
+Check(cudaGraphDestroy(chain));
+Check(cudaGraphLaunch(series));
+Check(cudaGraphExecDestroy(series));
+Console.WriteLine("Graph topology and node updates passed");

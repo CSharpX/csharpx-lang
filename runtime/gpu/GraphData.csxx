@@ -1,0 +1,219 @@
+using System;
+using System.Runtime.InteropServices;
+
+#if CSXX_CPU || CSXX_ASCEND
+// No managed references in graph storage. The kernel argv table, including
+// its scalar payload, is the only allocation owned by a node descriptor.
+internal struct GraphParams
+{
+    internal int Kind;
+    internal cudaKernelNodeParams Kernel;
+    internal cudaMemcpy3DParms Copy;
+    internal cudaMemsetParams Fill;
+    internal cudaHostNodeParams Host;
+    internal nint Event;
+}
+
+public static partial class Cuda
+{
+    internal static int CheckGraphCopy(cudaMemcpy3DParms p)
+    {
+        if (EmptyVolume(p.extent) ||
+            (p.srcArray == IntPtr.Zero) == (p.srcPtr.ptr == IntPtr.Zero) ||
+            (p.dstArray == IntPtr.Zero) == (p.dstPtr.ptr == IntPtr.Zero)) return cudaErrorInvalidValue;
+        if (p.kind < cudaMemcpyHostToHost || p.kind > cudaMemcpyDefault) return cudaErrorInvalidMemcpyDirection;
+        // Array widths are in elements. Their format, levels and regions
+        // are resolved by GpuArrays.Volume for the actual launch.
+        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero) return cudaSuccess;
+        int rc = VolumeRegion(p.srcPtr,p.srcPos,p.extent,out nint src,out ulong srcStride);
+        if (rc != 0) return rc;
+        return VolumeRegion(p.dstPtr,p.dstPos,p.extent,out nint dst,out ulong dstStride);
+    }
+
+    internal static int CheckGraphFill(cudaMemsetParams p)
+    {
+        uint unit = p.elementSize;
+        if ((unit != 1U && unit != 2U && unit != 4U) || p.width == 0UL || p.height == 0UL ||
+            p.width > (ulong)long.MaxValue / unit) return cudaErrorInvalidValue;
+        ulong bytes = p.width * unit;
+        ulong pitch = p.height == 1UL ? bytes : p.pitch;
+        if (pitch < bytes) return cudaErrorInvalidPitchValue;
+        if (!ValidRectangle(p.dst,pitch,bytes,p.height) || (ulong)p.dst.ToInt64() % unit != 0UL ||
+            pitch % unit != 0UL) return cudaErrorInvalidValue;
+        return GpuRanges.CheckSpan(p.dst,(p.height-1UL)*pitch + bytes);
+    }
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    internal static GraphParams Linear(nint dst, nint src, ulong bytes, int kind)
+    {
+        cudaMemcpy3DParms p = default;
+        p.srcPtr = Cuda.make_cudaPitchedPtr(src,bytes,bytes,1UL);
+        p.dstPtr = Cuda.make_cudaPitchedPtr(dst,bytes,bytes,1UL);
+        p.extent = Cuda.make_cudaExtent(bytes,1UL,1UL);
+        p.kind = kind;
+        return new GraphParams { Kind = Cuda.cudaGraphNodeTypeMemcpy, Copy = p };
+    }
+
+    private static bool OneDimensional(cudaMemcpy3DParms p)
+        => p.srcArray == IntPtr.Zero && p.dstArray == IntPtr.Zero &&
+           p.extent.height == 1UL && p.extent.depth == 1UL;
+
+    private static bool Updatable(GraphParams old, GraphParams next)
+    {
+        if (old.Kind != next.Kind) return false;
+        if (old.Kind == Cuda.cudaGraphNodeTypeMemcpy)
+            return OneDimensional(old.Copy) && OneDimensional(next.Copy) && old.Copy.kind == next.Copy.kind;
+        if (old.Kind == Cuda.cudaGraphNodeTypeMemset)
+            return old.Fill.height == next.Fill.height &&
+                   (old.Fill.height == 1UL || (old.Fill.width == next.Fill.width &&
+                    old.Fill.elementSize == next.Fill.elementSize && old.Fill.pitch == next.Fill.pitch));
+        return true;
+    }
+
+    private static int ValidateParams(GraphParams p)
+    {
+        if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) return Cuda.cudaSuccess;
+        if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) return Cuda.CheckGraphCopy(p.Copy);
+        if (p.Kind == Cuda.cudaGraphNodeTypeMemset) return Cuda.CheckGraphFill(p.Fill);
+        if (p.Kind == Cuda.cudaGraphNodeTypeHost)
+        {
+            if (p.Host.fn == IntPtr.Zero) return BadNode;
+            return Marshal.IsLocalDelegatePointer(p.Host.fn) ? Cuda.cudaErrorNotSupported : Cuda.cudaSuccess;
+        }
+        if (p.Kind == Cuda.cudaGraphNodeTypeWaitEvent || p.Kind == Cuda.cudaGraphNodeTypeEventRecord)
+            return p.Event != IntPtr.Zero ? Cuda.cudaSuccess : BadNode;
+        if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
+        {
+            cudaKernelNodeParams k = p.Kernel;
+            if (k.extra != IntPtr.Zero) return Cuda.cudaErrorNotSupported;
+            return Cuda.ValidateLaunch(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,out string layout);
+        }
+        return Cuda.cudaErrorNotSupported;
+    }
+
+    private static GraphParams Snapshot(GraphParams p)
+    {
+        if (p.Kind != Cuda.cudaGraphNodeTypeKernel) return p;
+        cudaKernelNodeParams k = p.Kernel;
+        string layout = Cuda.KernelLayout(k.func,out string name);
+        int count = layout.Length;
+        nint* src = (nint*)k.kernelParams;
+        k.kernelParams = IntPtr.Zero;
+        if (count > 0)
+        {
+            // Each argument gets one aligned 8-byte slot. Read exactly
+            // its own width, especially for bool/byte and reduced floats.
+            nint* argv = (nint*)NativeMemory.AllocZeroed((nuint)(16*count));
+            for (int i = 0; i < count; i++)
+            {
+                byte* input = (byte*)(src[i]);
+                byte* dst = (byte*)(&argv[count+i]);
+                int width = layout[i] - '0';
+                for (int b = 0; b < width; b++) dst[b] = input[b];
+                argv[i] = (nint)dst;
+            }
+            k.kernelParams = (nint)argv;
+        }
+        p.Kernel = k;
+        return p;
+    }
+
+    private static void DropParams(GraphParams p)
+    {
+        if (p.Kind == Cuda.cudaGraphNodeTypeKernel && p.Kernel.kernelParams != IntPtr.Zero)
+            NativeMemory.Free((void*)p.Kernel.kernelParams);
+    }
+
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemsetD32Async(nint ptr, ulong memSize, uint value, ulong count, nint stream);
+
+    private static int FillHalf(nint dst, uint value, nint stream)
+    {
+        int rc = Cuda.cudaMemsetAsync(dst,(int)(value & 255U),1UL,stream);
+        if (rc != 0) return rc;
+        return Cuda.cudaMemsetAsync(IntPtr.Add(dst,1),(int)((value >> 8) & 255U),1UL,stream);
+    }
+#endif
+
+    private static int RunFill(cudaMemsetParams p, nint stream)
+    {
+        int rc = Cuda.CheckGraphFill(p);
+        if (rc != 0) return rc;
+        ulong bytes = p.width * p.elementSize;
+        ulong pitch = p.height == 1UL ? bytes : p.pitch;
+        if (p.elementSize == 1U)
+            return Cuda.cudaMemset2DAsync(p.dst,pitch,(int)(p.value & 255U),p.width,p.height,stream);
+        uint value = p.value;
+        if (p.elementSize == 2U) value = (value & 65535U) | (value << 16);
+        for (ulong y = 0UL; y < p.height; y++)
+        {
+            nint row = new IntPtr(p.dst.ToInt64() + (long)(y*pitch));
+#if CSXX_ASCEND
+            // Use aligned words for the bulk of a row, with independent
+            // two-byte heads and tails. Never overwrite pitch padding.
+            ulong remaining = bytes;
+            if ((row.ToInt64() & 2L) != 0L)
+            {
+                rc = FillHalf(row,value,stream);
+                if (rc != 0) return rc;
+                row = IntPtr.Add(row,2);
+                remaining -= 2UL;
+            }
+            ulong words = remaining / 4UL;
+            if (words != 0UL)
+            {
+                rc = aclrtMemsetD32Async(row,words*4UL,value,words,stream);
+                if (rc != 0) return rc;
+            }
+            if (remaining % 4UL != 0UL)
+            {
+                rc = FillHalf(new IntPtr(row.ToInt64() + (long)(words*4UL)),value,stream);
+                if (rc != 0) return rc;
+            }
+#else
+            if (p.elementSize == 2U)
+            {
+                ushort* halves = (ushort*)row;
+                for (ulong i = 0UL; i < p.width; i++) halves[i] = (ushort)value;
+            }
+            else
+            {
+                uint* words = (uint*)row;
+                for (ulong i = 0UL; i < p.width; i++) words[i] = value;
+            }
+#endif
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static int RunDag(GpuGraphStorage* body, nint stream)
+    {
+        nint cursor = body->Order;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            cursor = v->Ready;
+            if (v->Disabled) continue;
+            GraphParams p = v->Data;
+            if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) continue;
+            int rc;
+            if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
+            {
+                cudaKernelNodeParams k = p.Kernel;
+                rc = Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
+            }
+            else if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) rc = Cuda.cudaMemcpy3DAsync(p.Copy,stream);
+            else if (p.Kind == Cuda.cudaGraphNodeTypeMemset) rc = RunFill(p.Fill,stream);
+            else if (p.Kind == Cuda.cudaGraphNodeTypeHost) rc = Cuda.cudaLaunchHostFunc(stream,p.Host.fn,p.Host.userData);
+            else if (p.Kind == Cuda.cudaGraphNodeTypeEventRecord) rc = Cuda.cudaEventRecord(p.Event,stream);
+            else if (p.Kind == Cuda.cudaGraphNodeTypeWaitEvent) rc = Cuda.cudaStreamWaitEvent(stream,p.Event,0U);
+            else return Cuda.cudaErrorNotSupported;
+            if (rc != 0) return rc;
+        }
+        return Cuda.cudaSuccess;
+    }
+}
+#endif

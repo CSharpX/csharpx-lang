@@ -724,6 +724,18 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Launch.csxx").unwrap(),
         ),
         (
+            "GraphNodes.csxx",
+            fs::read_to_string("runtime/gpu/GraphNodes.csxx").unwrap(),
+        ),
+        (
+            "GraphDag.csxx",
+            fs::read_to_string("runtime/gpu/GraphDag.csxx").unwrap(),
+        ),
+        (
+            "GraphData.csxx",
+            fs::read_to_string("runtime/gpu/GraphData.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2273,6 +2285,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Volume.csxx",
         "Arrays.csxx",
         "Launch.csxx",
+        "GraphNodes.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
@@ -3079,6 +3092,16 @@ finally { cudaFreeHost(ptr); }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn explicit_graph_cuda_abi_preserves_nodes_edge_annotations_and_size_t() {
+    mock_cuda_abi(
+        "cuda_dag.c",
+        "CudaDag.csxx",
+        "CUDA explicit graph ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn graph_cuda_abi_preserves_capture_version_flags_and_dependencies() {
     mock_cuda_abi(
         "cuda_graphs.c",
@@ -3122,6 +3145,31 @@ fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() 
         assert_eq!(
             success(gpu("run", root, "cpu").args(profile)),
             "Graph state passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn explicit_graph_clones_schedule_dependencies_and_freeze_kernel_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuDag").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Explicit graph, clone and five replays passed\n"
+    );
+    fs::copy("tests/gpu/GraphDagState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Graph topology and node updates passed\n"
         );
     }
 }

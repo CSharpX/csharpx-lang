@@ -802,3 +802,47 @@ unsafe {
   `examples/GpuLaunch` 比对输出值，`tests/gpu/cuda_launch.c` 校验 12 字节 dim3、
   64 位 size_t、指针表及占用率查询。PTX 检查七个参数的位宽。
   GPU 类型的跨后端限制见 [运行说明](gpu.md)。
+
+## P0.11 显式计算图、参数快照与失败路径
+
+从 [GpuDag](../examples/GpuDag/Program.csxx) 开始调试。输入有 259 个 int，
+`fill(3) → Ramp(data,count,step,offset) → download`。先插入 download，依赖最后才补。
+原实例的结果应为 `20 + 2*i`，克隆实例先禁用 Ramp 得到 3，启用后得到 `-5 + 5*i`，
+更新参数、释放源图后得到 `7 - 2*i`。第 259 个及以后的线程不能写输出。
+
+**分支已有的运行时实现**
+
+- [GraphNodes.csxx](../runtime/gpu/GraphNodes.csxx) 保留 CUDA 12.6 同名函数和结构体。
+  [CUDA 图接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
+  在 NVIDIA 交给 cudart。CPU 和昇腾将显式图按拓扑序提交到同一条流，独立节点未做并发。
+  用 `cudaStreamBeginCapture` 获得的 CANN 模型没有可枚举的编辑表，查询图拓扑返回 801。
+- [GraphDag.csxx](../runtime/gpu/GraphDag.csxx) 先核对整批边，再修改入度和邻接表。
+  实例化时深拷贝节点及边，入度归零的节点进队列，每条边递减一次，访问数不符就报环。
+  克隆图的节点按源节点 ID 查找。提交只持有 Busy 标记，不在全局锁内调用用户代码。
+- [GraphData.csxx](../runtime/gpu/GraphData.csxx) 的 `Snapshot` 接受宽度 `8424`，
+  64 位平台分配 64 字节，前 32 字节是指针表，后 32 字节为四个 8 字节对齐槽。
+  第三个槽从 `&step` 仅读 2 字节。`data` 槽拷设备地址的值。读写该地址的缓冲区
+  由调用者持有到最后一次完成，禁止保存 `stackalloc` 出来的 argv 或 &step。
+- [Graphs.csxx](../runtime/gpu/Graphs.csxx) 的 `Execute` 即使在提交一半失败时也记录
+  完成事件。记录失败就置 `Unfenced`，下次跨流使用或释放时同步原流。优先返回最早
+  的提交错误。等待失败保留句柄和所有权，允许重试。不要把失败理解成没有工作入队。
+
+**给编译器的具体改动建议**
+
+1. 在 `src/gpu/emit/dynamic.rs` 生成布局的同一处输出每个叶子的
+   `(field_path, raw_bytes, host_bytes, align, is_pointer, address_space)`。
+   CPU 捕获、显式图、PTX 入口共用叶子顺序，按各自 ABI 选 raw 或 host 宽度。
+   对 `layout.len() * 16`、行距与行数的乘加做溢出检查。对 bool、short、Half、BF16
+   生成带前后哨兵的读取用例。不能直接以主机结构体的 `sizeof` 推导设备布局。
+2. 在 P0.5 的 `capture_safe` 分析后生成设备缓冲区读写集。已知别名的访问按范围判断，
+   未知地址先按整块保守处理。读后写、写后读和写后写都要有边。读后读可共用前驱。
+   如引入多流，计算每条边的最后一次使用点，跨流时从生产者记录事件并在消费者等待。
+   遇到主机回调、外部流、未知副作用，先封闭当前区域。不要把 `cudaGraphLaunch`
+   的返回点作为 arena 释放点。
+3. 将图参数区分成按值快照和按地址引用。循环内变化的 KV 长度、位置、采样随机数
+   可放进同一块设备控制区，每次重放先按流顺序更新它。若仍按值传入，保留源节点，
+   逐步调用 `cudaGraphExecKernelNodeSetParams`。更新失败应中止本次解码，不能误用旧步号。
+4. 验收命令 `cargo test --test gpu -- explicit_graph graph_replay ascend_ffi`。
+   [GraphDagState](../tests/gpu/GraphDagState.csxx) 验证 8192 节点链、环、失效 ID、
+   非法批量边、跨图引用及二维填充保护区。[ABI 故障注入](../tests/gpu/AscendAbi.csxx)
+   检查第二个节点失败和第一次等待失败。上述检查不证明实际设备能并发执行或零开销重放。

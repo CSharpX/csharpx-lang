@@ -277,6 +277,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
         run("gpu", "check", "examples/GpuPools", "--backend", backend)
         run("gpu", "check", "examples/GpuHost", "--backend", backend)
+        run("gpu", "check", "examples/GpuDag", "--backend", backend)
         run("gpu", "check", "examples/GpuGraph", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
         run("gpu", "check", "examples/GpuScratch", "--backend", backend)
@@ -306,6 +307,8 @@ def verify(root):
         expected="Mapped kernel and three inferred copies passed\n")
     run("gpu", "run", "examples/GpuVolume", "--backend", "cpu", "--release",
         expected="3D offsets, slice strides and row guards passed\n")
+    run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
+        expected="Explicit graph, clone and five replays passed\n")
     run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",
         expected="Seven kernel parameters and 259 results passed\n")
     run("gpu", "run", "examples/GpuArrays", "--backend", "cpu", "--release",

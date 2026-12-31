@@ -6,7 +6,7 @@
 此表没有统计 DMA、宿主循环、命令完成时间或厂商库内部调度。
 同一项的多组对照结果都计入列出的调用。参考[公式和复现步骤](gpu-tile-rs.zh-CN.md)。
 
-A2/A3 的计划中有 6 项涉及串行 AIV 入口，分别为 #16、#18、#23、#25、#31、#32。
+A2/A3 的计划中有 5 项涉及串行 AIV 入口，分别为 #16、#23、#25、#31、#32。
 
 | 项 | 源码入口及次数 | NVIDIA | 昇腾 950 | 昇腾 A2/A3 |
 |---:|---|---|---|---|
@@ -27,7 +27,7 @@ A2/A3 的计划中有 6 项涉及串行 AIV 入口，分别为 #16、#18、#23�
 | 15 | `RmsNorm` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 16 | `Route` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
 | 17 | `Write32`、`Index32` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
-| 18 | `PackHalf`、`UnpackHalf` | `cuda-simt` | `ascend-simt` | `ascend-serial` |
+| 18 | `PackHalf`、`UnpackHalf` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 19 | `Matmul` | `cuda-simt-matmul` | `ascend-simt-matmul` | `aclnnMm` |
 | 20 | `RmsNormPlain`、`Matmul`、`MlaPrepareInterleaved` | `cuda-simt`、`cuda-simt-matmul` | `ascend-simt`、`ascend-simt-matmul` | `ascend-vector`、`aclnnMm` |
 | 21 | `Matmul`、`MlaPrepareInterleaved` | `cuda-simt-matmul`、`cuda-simt` | `ascend-simt-matmul`、`ascend-simt` | `aclnnMm`、`ascend-vector` |

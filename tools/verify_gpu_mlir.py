@@ -148,6 +148,70 @@ def verify_quantized(library, mlir=True):
     print(f"INT8 row scales, codes and fused projection passed {len(cases)} shapes.")
 
 
+def verify_casts(library, mlir=True):
+    u16, u32, i64, i32 = ctypes.c_uint16, ctypes.c_uint32, ctypes.c_int64, ctypes.c_int32
+    fbits = lambda f: int.from_bytes(struct.pack("<f", f), "little")
+    cast_count = 0
+
+    def run(name, source, dest, values):
+        nonlocal cast_count
+        size = len(values)
+        src = (source*(size+1))(*values, 49)
+        out = (dest*(size+1))(*([0x5b]*size), 87)
+        ps, pd = ctypes.POINTER(source), ctypes.POINTER(dest)
+        fn = getattr(library, name)
+        if mlir:
+            fn.argtypes = [ps,ps,i64,i64,i64,pd,pd,i64,i64,i64,i32]
+            fn.restype = None
+            fn(src,src,0,size,1,out,out,0,size,1,size)
+        else:
+            fn.argtypes = [ps,pd,i32]
+            fn.restype = i32
+            assert fn(src,out,size) == 0
+            assert fn(src,out,-1) == 1
+            if size:
+                assert fn(src,ctypes.cast(src,pd),size) == 1
+        assert list(src) == list(values)+[49] and out[-1] == 87
+        cast_count += size
+        return out[:-1]
+
+    for name, exponent, max_power in (("Half", 0x7c00, 16), ("BFloat", 0x7f80, 128)):
+        def value(raw):
+            if name == "Half":
+                return struct.unpack("<e", raw.to_bytes(2, "little"))[0]
+            return struct.unpack("<f", (raw << 16).to_bytes(4, "little"))[0]
+
+        for size in (0,1,31,32,33,63,64,65,127,129,2047,2048,2049,65536):
+            codes = [(i*131+17) & 65535 for i in range(size)]
+            wide = run("Unpack"+name, u16, u32, codes)
+            for k, actual in zip(codes, wide):
+                if k & 0x7fff > exponent:
+                    assert actual & 0x7fffffff > 0x7f800000
+                else:
+                    assert actual == fbits(value(k)), (name, hex(k), hex(actual))
+            narrow = run("Pack"+name, u32, u16, wide)
+            for k, actual in zip(codes, narrow):
+                if k & 0x7fff > exponent:
+                    assert actual & 0x7fff > exponent
+                else:
+                    assert actual == k, (name, hex(k), hex(actual))
+        # Exhaust every adjacent finite pair and the overflow midpoint.
+        # The midpoint itself is exactly representable as a binary32 value.
+        cases, expected = [], []
+        for lo in range(exponent):
+            upper = value(lo+1) if lo+1 < exponent else 2.**max_power
+            mid = fbits((value(lo) + upper) / 2)
+            for sign in (0, 0x8000):
+                cases.extend((sign << 16) | (mid+d) for d in (-1,0,1))
+                expected.extend((sign | lo, sign | (lo+(lo&1)), sign | (lo+1)))
+        actual = run("Pack"+name, u32, u16, cases)
+        for v, a, b in zip(cases, actual, expected):
+            assert a == b, (name, hex(v), hex(a), hex(b))
+    values = list(range(-128,128))*9
+    assert run("UnpackInt8", ctypes.c_int8, u32, values) == [fbits(x) for x in values]
+    print(f"Casts passed {cast_count} elements, all 16-bit patterns and both sides of every rounding midpoint", flush=True)
+
+
 def verify_movement(library, mlir=True):
     i32, i64 = ctypes.c_int32, ctypes.c_int64
     checks = 0
@@ -879,6 +943,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_quantized(library)
+        verify_casts(library)
         verify_movement(library)
         verify_distance(library)
         verify_activations(library)

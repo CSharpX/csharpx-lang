@@ -375,16 +375,10 @@ static unsafe class Kernels
         => TileGatherTokens(src, map, dst, available, rows, width);
 
     public static void PackHalf(float* input, Half* output, int count)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[i] = (Half)input[i];
-    }
+        => TileCast(input, output, count);
 
     public static void PackBFloat(float* input, BFloat16* output, int count)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[i] = (BFloat16)input[i];
-    }
+        => TileCast(input, output, count);
 
     public struct AffineMap
     {
@@ -486,22 +480,13 @@ static unsafe class Kernels
     }
 
     public static void UnpackInt8(sbyte* input, float* output, int count)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[i] = (float)input[i];
-    }
+        => TileCast(input, output, count);
 
     public static void UnpackHalf(Half* input, float* output, int count)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[i] = (float)input[i];
-    }
+        => TileCast(input, output, count);
 
     public static void UnpackBFloat(BFloat16* input, float* output, int count)
-    {
-        int i = blockIdx.x * blockDim.x + threadIdx.x;
-        if (i < count) output[i] = (float)input[i];
-    }
+        => TileCast(input, output, count);
 
     public static void SiluProjection(float* input, float* gate, float* up, float* output,
                                       int rows, int inner, int columns)

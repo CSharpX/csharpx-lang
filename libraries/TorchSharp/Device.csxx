@@ -40,16 +40,15 @@ internal static partial class TorchDevice
         if (input.dtype != ScalarType.Float32 && result.dtype != ScalarType.Float32)
             input = input.CastData(ScalarType.Float32);
         int count = (int)result.numel();
-        int blocks = 1 + (count - 1) / 256;
         nint x = DisposeScope.Input(input, 0);
         nint y = DisposeScope.Output((ulong)result.nbytes, out long owner);
         nint stream = DisposeScope.BeginDispatch();
         int rc;
-        if (input.dtype == ScalarType.Int8) rc = Kernels.UnpackInt8(blocks, 256, x, y, count, stream);
-        else if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(blocks, 256, x, y, count, stream);
-        else if (input.dtype == ScalarType.BFloat16) rc = Kernels.UnpackBFloat(blocks, 256, x, y, count, stream);
-        else if (result.dtype == ScalarType.Float16) rc = Kernels.PackHalf(blocks, 256, x, y, count, stream);
-        else rc = Kernels.PackBFloat(blocks, 256, x, y, count, stream);
+        if (input.dtype == ScalarType.Int8) rc = Kernels.UnpackInt8(x, y, count, stream);
+        else if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(x, y, count, stream);
+        else if (input.dtype == ScalarType.BFloat16) rc = Kernels.UnpackBFloat(x, y, count, stream);
+        else if (result.dtype == ScalarType.Float16) rc = Kernels.PackHalf(x, y, count, stream);
+        else rc = Kernels.PackBFloat(x, y, count, stream);
         Cuda.Check(rc);
         result.AttachDevice(y, owner);
         return result;

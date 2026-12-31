@@ -36,6 +36,16 @@ static unsafe class Kernels {
     static extern void TileStore(float* target, float value, int count);
     [DllImport("__Internal", EntryPoint = "gpu_tile_relu")]
     static extern float TileRelu(float value);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_cast_f32_f16")]
+    static extern void TileCast(float* input, System.Half* output, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_cast_f32_bf16")]
+    static extern void TileCast(float* input, CSharpX.BFloat16* output, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_cast_f16_f32")]
+    static extern void TileCast(System.Half* input, float* output, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_cast_bf16_f32")]
+    static extern void TileCast(CSharpX.BFloat16* input, float* output, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_cast_i8_f32")]
+    static extern void TileCast(sbyte* input, float* output, int count);
     [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_8")]
     static extern void TileTriangle(byte* x, byte* dst, int rows, int width, int height, int edge, int upper, uint fill);
     [DllImport("__Internal", EntryPoint = "gpu_tile_triangle_16")]

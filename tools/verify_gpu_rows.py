@@ -11,7 +11,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import verify_movement, verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla, verify_log_reductions
+from verify_gpu_mlir import (
+    ACTIVATIONS, MOMENTS, NORM_ARGS, ROOT, verify_activations, verify_attention,
+    verify_casts, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
+    verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
+    verify_projection, verify_quantized, verify_rotary, verify_rows,
+)
 
 SIMT = """
 #include <cassert>
@@ -39,6 +44,7 @@ using CheckedRow = CheckedInput<float>;
 #define asc_shfl(value, src, width) __shfl_sync(0xffffffffu, (value), (src), (width))
 """
 VECTOR = '#include "tests/gpu/ascend_vector.hpp"\n'
+VECTOR += '#define CSXX_FP_INLINE inline\n#include "runtime/gpu/reduced.hpp"\n'
 VECTOR += 'extern "C" uint64_t dma_calls() { return AscendC::dma_calls; }\n'
 
 
@@ -363,6 +369,8 @@ def model(compiler, clang, temp, backend):
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, projection_model(text, vector)]
+    for name in ("PackHalf", "PackBFloat", "UnpackHalf", "UnpackBFloat", "UnpackInt8"):
+        parts.append(flat_model(text, vector, name))
     for bits in (8,16,32,64):
         for op in ("Triangle", "Index", "Write", "Token"):
             if op != "Token" or bits != 8:
@@ -472,6 +480,7 @@ def main():
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--movement-only", action="store_true")
+    parser.add_argument("--cast-only", action="store_true")
     parser.add_argument("--loss-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
@@ -479,6 +488,9 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.cast_only:
+                verify_casts(library, mlir=False)
+                continue
             if args.movement_only:
                 verify_movement(library, mlir=False)
                 continue
@@ -509,6 +521,7 @@ def main():
             verify_activations(library, mlir=False)
             verify_quantized(library, mlir=False)
             verify_movement(library, mlir=False)
+            verify_casts(library, mlir=False)
             verify_distance(library, mlir=False)
             verify_projection(library, mlir=False)
             verify_log_reductions(library, mlir=False)

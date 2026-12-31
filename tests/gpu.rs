@@ -526,6 +526,8 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             ("RowMaxWithIndex", vec![0], vec![1, 4]),
             ("RowCrossEntropy", vec![0, 4], vec![1]),
             ("Index8", vec![0, 1], vec![2]),
+            ("PackHalf", vec![0], vec![1]),
+            ("UnpackBFloat", vec![0], vec![1]),
             ("Token16", vec![0, 1], vec![2]),
             ("Write32", vec![0, 1, 2], vec![3]),
             ("Triangle64", vec![0], vec![1]),
@@ -559,6 +561,11 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             assert_eq!(movement["scratch_bytes"], bytes);
         }
         let gelu = tiles.iter().find(|t| t["name"] == "Gelu").unwrap();
+        let conversion = tiles.iter().find(|t| t["name"] == "PackHalf").unwrap();
+        assert_eq!(conversion["source"], "f32");
+        assert_eq!(conversion["destination"], "f16");
+        assert_eq!(conversion["rounding"], "nearest_even");
+        assert_eq!(conversion["scratch_bytes"], 20992);
         assert_eq!(gelu["elements_per_tile"], 512);
         assert_eq!(gelu["math_scratch_bytes"], 32768);
         assert_eq!(gelu["scratch_bytes"], 43008);
@@ -662,10 +669,23 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             assert!(!code.contains("serial_RowSoftmax"));
             assert!(!code.contains("serial_Triangle32") && !code.contains("serial_Token16"));
             assert!(code.contains("offsets.GetValue(r)") && code.contains("positions[first]"));
+            assert!(!code.contains("serial_PackHalf") && !code.contains("serial_UnpackBFloat"));
+            assert!(
+                code.contains("AscendC::Compares")
+                    && code.contains("AscendC::RoundMode::CAST_RINT")
+            );
         }
     }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Cast(float* x, System.Half* y, int n) { TileCast(x, y, n); } }").unwrap();
+    assert!(success(&mut gpu("emit", &input, "nvidia")).contains("csxx_f32_f16"));
+    fs::write(&input, "static unsafe class Kernels { public static void Cast(float* x, System.Half* y, int n) { TileCast(x, y, n - 1); } }").unwrap();
+    let result = gpu("emit", &input, "ascend-a2").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("invalid cast tile")
+    );
     fs::write(&input, "static unsafe class Kernels { public static void Bad(uint* x, int* m, uint* y, int n, int r, int w) { TileGatherRows(x, m, y, n, w, r); } }").unwrap();
     let result = gpu("emit", &input, "ascend-a3").output().unwrap();
     assert!(

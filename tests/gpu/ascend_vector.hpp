@@ -11,6 +11,7 @@
 #define __vector__
 #define __gm__
 using half = _Float16;
+struct bfloat16_t { uint16_t bits; };
 constexpr int PIPE_ALL = 0;
 
 namespace AscendC {
@@ -58,12 +59,59 @@ inline void Gather(View<float> dst, View<float> src, View<uint32_t> offset, uint
     }
 }
 
-enum class RoundMode { CAST_NONE };
+enum class CMPMODE { GE, LT };
+inline void Abs(View<float> dst, View<float> src, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, std::fabs(src.GetValue(j)));
+}
+inline void Compares(View<uint8_t> dst, View<float> src, float value, CMPMODE mode, int n) {
+    assert(n > 0 && n % 64 == 0);
+    for (int i = 0; i < n; i += 8) {
+        uint8_t result = 0;
+        for (int j = 0; j < 8; ++j) {
+            float x = src.GetValue(i+j);
+            if (mode == CMPMODE::GE ? x >= value : x < value) result |= 1 << j;
+        }
+        dst.SetValue(i/8, result);
+    }
+}
+
+enum class RoundMode { CAST_NONE, CAST_RINT };
 template<class D, class S> void Cast(View<D> dst, View<S> src, RoundMode mode, int n) {
-    static_assert((std::is_same_v<S,int8_t> && std::is_same_v<D,half>) ||
-                  (std::is_same_v<S,half> && std::is_same_v<D,float>));
-    assert(mode == RoundMode::CAST_NONE);
-    for (int j = 0; j < n; ++j) dst.SetValue(j, D(src.GetValue(j)));
+    // Deliberately saturate and flush. Boundary repair in the emitted code
+    // must be observable even on hosts that preserve IEEE subnormals.
+    if constexpr (std::is_same_v<S,float>) {
+        assert(mode == RoundMode::CAST_RINT);
+        for (int j = 0; j < n; ++j) {
+            float x = src.GetValue(j);
+            if constexpr (std::is_same_v<D,half>) {
+                if (std::fabs(x) < 0x1p-14f) x = 0;
+                dst.SetValue(j, half(std::fmax(-65504.f, std::fmin(x, 65504.f))));
+            } else {
+                static_assert(std::is_same_v<D,bfloat16_t>);
+                if (std::fabs(x) < 0x1p-126f) x = 0;
+                x = std::fmax(-0x1.fep+127f, std::fmin(x, 0x1.fep+127f));
+                uint32_t raw = __builtin_bit_cast(uint32_t,x);
+                uint16_t top = uint16_t(raw >> 16), tail = uint16_t(raw);
+                if (tail > 32768 || (tail == 32768 && (top & 1))) ++top;
+                dst.SetValue(j, {top});
+            }
+        }
+    } else {
+        assert(mode == RoundMode::CAST_NONE);
+        for (int j = 0; j < n; ++j) {
+            if constexpr (std::is_same_v<S,bfloat16_t>) {
+                uint32_t bits = uint32_t(src.GetValue(j).bits) << 16;
+                float x = __builtin_bit_cast(float,bits);
+                dst.SetValue(j, std::fabs(x) < 0x1p-126f ? 0.f : x);
+            } else if constexpr (std::is_same_v<S,half>) {
+                float x = float(src.GetValue(j));
+                dst.SetValue(j, std::fabs(x) < 0x1p-14f ? 0.f : x);
+            } else {
+                static_assert(std::is_same_v<S,int8_t> && std::is_same_v<D,half>);
+                dst.SetValue(j, D(src.GetValue(j)));
+            }
+        }
+    }
 }
 template<class T> void DataCopyPad(View<T> dst, View<T> src, DataCopyExtParams p) {
     ++dma_calls;

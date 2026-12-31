@@ -1114,3 +1114,37 @@ unsafe {
 6. 后续要让 `gpu plan` 暴露 `rowsPerCore` 和 `mapBatch` 的决策依据。实机分别统计 1、2、
    8、16、32 核的搬运量和耗时。对 `w=1` 且连续的输入，增大核心数会缩短每段 DMA，
    需要和启动开销一起计入代价模型。对 `w=4096` 以上且只有一行时，可以将列块分给多个核心。
+
+## P0.19 保留精度转换的舍入规则
+
+已实现 [CastPlan](../src/gpu/tile/cast.rs)。同一组 `TileCast(input, output, count)`
+重载覆盖 FP32 与 FP16/BF16 的双向转换，另有 INT8 到 FP32。CSharpX 使用
+`System.Half` 和 `CSharpX.BFloat16` 的全名声明内建函数。即使用户没有引入命名空间，
+独立 GPU 文件也应能编译。
+
+- 在绑定阶段记录 `source`、`destination` 和 `rounding`。不能从 ABI 上的 `uint16_t*`
+  反推类型。收窄使用最近偶数舍入，扩大精度与 INT8 解包均为精确操作。SIMT 和 CPU
+  调用 [reduced.hpp](../runtime/gpu/reduced.hpp)。MLIR 依次对应 `arith.truncf`、
+  `arith.extf`、`arith.sitofp`。目标区间与输入必须分离，长度检查按各自的元素宽度换算。
+- A2/A3 每块 2048 个元素。按字节安排 UB，`[0,8192)` 为 FP32，`[8192,12288)` 为
+  FP16 或 BF16 原始位，`[12288,20480)` 为幅值，后面两个 256 字节的位图，总计 20992 字节。
+  INT8 扩展由 INT8 到 FP16 再到 FP32，整数绝对值不超过 128，精确表示，总计 14336 字节。
+- 按 [Cast](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0073.html)
+  的舍入模式选择 `CAST_RINT` 或 `CAST_NONE`。CANN 的默认溢出饱和可能与 PyTorch 不同。
+  不要在 A2/A3 依赖 [SetCtrlSpr](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_00091.html)
+  调整 CTRL 寄存器。对 FP32 一侧取绝对值，通过
+  [Compares](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0068.html)
+  求两个位图，分别是 `abs(x) >= minNormal` 和 `abs(x) < maxFinite`。参数取
+  `(2^-14,65504)` 或 `(2^-126,(2-2^-7)*2^127)`。两个 uint32 位图的交集为全 1 时，
+  这 32 项无需标量修正。其余位置按原始输入位重新计算。NaN 检查类别，不要求载荷一致。
+- `Compares` 要求参与的源数据为 256 字节倍数。输入是 float，比较个数向上取整到 64。
+  最后 64 个幅值先用 1 预填，`Abs` 仅覆盖有效输入。DMA 长度仍是 `n*sizeof(T)`。
+  设备模型刻意模拟饱和和次正规数冲零，防止只在正常数上测试得到假阳性。
+- `tools/verify_gpu_rows.py <csxx> --cast-only` 与 `tools/verify_gpu_mlir.py` 分别验证 677508 个值。
+  每种 16 位编码都做扩大和回写。相邻两点的中点用 FP32 准确表示，分别测中点位模式减一、
+  不变、加一，含两个符号和最大有限值后的溢出边界。另用
+  `tools/verify_gpu_precision.py` 对照 PyTorch 的 FP32、FP64 输入。
+- 后续融合时让精度转换保留在表达式 DAG 中。`FP32 → FP16 → FP32` 存在可观察的舍入，
+  不能按恒等式删除。`Cast → Matmul` 可以取消中间 GM 写回，但寄存器或 UB 内依然需要
+  在乘法前完成该舍入。将 `1+2^-11` 和 `1+2^-11+2^-23` 分别与单位矩阵相乘，
+  第一个结果应为 1，第二个应为 `1+2^-10`。这个反例可以防止融合错误。

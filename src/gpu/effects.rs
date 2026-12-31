@@ -42,6 +42,7 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
         "gpu_tile_load" => return READ,
         "gpu_tile_store" => return WRITE,
         name if name.starts_with("gpu_tile_triangle_") => 1,
+        name if name.starts_with("gpu_tile_cast_") => 1,
         name if name.starts_with("gpu_tile_gather_") => 2,
         name if name.starts_with("gpu_tile_replace_rows_") => 3,
         "gpu_tile_l2_finish" if index == 2 => return BOTH,

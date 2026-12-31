@@ -2,6 +2,7 @@
 //! selecting lanes, vector buffers or MLIR. Only source-proven pure operations
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
 mod attention;
+mod cast;
 mod codegen;
 mod distance;
 mod matrix;
@@ -75,6 +76,7 @@ pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
     Movement(movement::MovementPlan),
+    Cast(cast::CastPlan),
     Distance(distance::DistancePlan),
     Quantized(quantized::QuantizedPlan),
     Matrix(matrix::MatrixPlan),
@@ -99,7 +101,8 @@ impl Plan {
     }
 
     pub(super) fn uses_reduced(&self, backend: Backend) -> bool {
-        matches!(self, Plan::Matrix(p) if p.reduced()) && !self.uses_aclnn(backend)
+        matches!(self, Plan::Cast(_))
+            || matches!(self, Plan::Matrix(p) if p.reduced()) && !self.uses_aclnn(backend)
     }
 }
 
@@ -108,6 +111,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
         Plan::Movement(plan) => plan.emit(out, backend),
+        Plan::Cast(plan) => plan.emit(out, backend),
         Plan::Distance(plan) => plan.emit(out, backend),
         Plan::Quantized(plan) => plan.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
@@ -208,6 +212,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid attention tile"))?
             {
                 tiles.insert(id, Plan::Attention(plan));
+                continue;
+            }
+            if let Some(plan) = cast::CastPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid cast tile"))?
+            {
+                tiles.insert(id, Plan::Cast(plan));
                 continue;
             }
             if let Some(plan) = movement::MovementPlan::recognize(f, &program.functions)

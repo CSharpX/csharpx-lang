@@ -97,6 +97,8 @@ internal static partial class TorchDevice
         if (op == Op.Log) return Kernels.Log(x, z, n, stream);
         if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n, stream);
         if (op == Op.Square) return Kernels.Square(x, z, n, stream);
+        if (op == Op.Silu) return Kernels.Silu(x, z, n, stream);
+        if (op == Op.SiluMul) return Kernels.SiluMul(x, y, z, n, stream);
         if (op == Op.Sigmoid) return Kernels.Sigmoid(x, z, n, stream);
         if (op == Op.Relu) return Kernels.Relu(x, z, n, stream);
         throw new ArgumentException("Unsupported tile operation.");

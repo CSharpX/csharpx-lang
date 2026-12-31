@@ -370,6 +370,13 @@ public static partial class torch
             }
             if (op == Op.Neg) return g.neg();
             if (op == Op.Exp) return g.mul(z);
+            if (op == Op.Silu || op == Op.SiluMul)
+            {
+                if (right) return SumTo(g.mul(x.silu()), y);
+                var sigmoid = x.sigmoid();
+                var local = sigmoid.mul(torch.sub(torch.tensor(1.0f), sigmoid).mul(x).add(1.0f));
+                return op == Op.Silu ? g.mul(local) : SumTo(g.mul(y).mul(local), x);
+            }
             if (op == Op.Softplus) return g.mul(x.sigmoid());
             if (op == Op.Log) return g.div(x);
             if (op == Op.Sqrt) return g.div(z.mul(2.0f));

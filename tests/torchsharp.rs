@@ -622,3 +622,11 @@ fn compiled_module_registration_and_shared_training() {
         "Custom module passed\n"
     );
 }
+
+#[test]
+fn fused_gate_updates_both_projection_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchGates.csxx"), true),
+        "SwiGLU passed\n"
+    );
+}

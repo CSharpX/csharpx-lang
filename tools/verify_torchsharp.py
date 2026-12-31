@@ -706,6 +706,31 @@ def embeddings(s):
         s.check(tag + " grad", tag + "Table.grad", w.grad)
 
 
+def gated_activations(s):
+    x = s.tensor("ax", torch.linspace(-4, 4, 48).reshape(2, 4, 6))
+    u = s.tensor("au", torch.linspace(-1, 1, 6))
+    f = F.silu(x) * u
+    g = F.glu(x, 1)
+    m = F.mish(x)
+    z = F.logsigmoid(x)
+    s.line("var agate = nn.functional.silu_mul(ax,au);")
+    s.line("var aglu = nn.GLU(1).call(ax);")
+    s.line("var amish = nn.Mish().call(ax);")
+    s.line("var alogsig = nn.LogSigmoid().call(ax);")
+    s.line("var ac = agate.square().mean() + aglu.sum() + amish.sum() + alogsig.sum() + nn.SiLU().call(ax).sum();")
+    s.line("ac.backward();")
+    (f.square().mean() + g.sum() + m.sum() + z.sum() + F.silu(x).sum()).backward()
+    for key, value in [("agate", f), ("aglu", g), ("amish", m), ("alogsig", z), ("ax.grad", x.grad), ("au.grad", u.grad)]:
+        s.check("gated_" + key, key, value)
+    s.check("silu_inplace", "nn.functional.SiLU(ax.detach().clone(),inplace:true)", F.silu(x))
+    s.check("silu_tied", "nn.functional.silu_mul(ax,ax)", F.silu(x) * x)
+    for i, dt in enumerate([torch.float64, torch.float16, torch.bfloat16]):
+        a = s.tensor(f"actft{i}", [[-11, -3.5, 0, 1.5, 6, 21]], False, dt)
+        s.check(f"fused_ft{i}", f"nn.functional.silu_mul(actft{i},actft{i})",
+                (F.silu(a if i == 0 else a.float()) * a).to(dt))
+        s.check(f"silu_ft{i}", f"actft{i}.silu()", F.silu(a))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -726,6 +751,7 @@ GROUPS = (
     indexed,
     feature_norms,
     embeddings,
+    gated_activations,
 )
 
 

@@ -262,6 +262,9 @@ static unsafe class Kernels
     public static void Log(float* x, float* y, int n) => TileStore(y, logf(TileLoad(x)), n);
     public static void Sqrt(float* x, float* y, int n) => TileStore(y, sqrtf(TileLoad(x)), n);
     public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
+    public static void Silu(float* x, float* y, int n) => TileStore(y, TileLoad(x) / (1.0f + expf(-TileLoad(x))), n);
+    public static void SiluMul(float* gate, float* up, float* output, int n)
+        => TileStore(output, TileLoad(gate) / (1.0f + expf(-TileLoad(gate))) * TileLoad(up), n);
     public static void Sigmoid(float* x, float* y, int n) => TileStore(y, 1.0f / (1.0f + expf(-TileLoad(x))), n);
 
     public static void RmsNormPlain(float* x, float* y, int rows, int columns, float eps)

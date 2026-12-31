@@ -219,3 +219,30 @@ public sealed class Embedding : Module
     public override Tensor forward(Tensor input)
         => weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
 }
+
+public sealed class SiLU : Module
+{
+    public bool inplace { get; set; }
+    internal SiLU(bool inplace) : base("SiLU") { this.inplace = inplace; }
+    public override Tensor forward(Tensor input) => torch.nn.functional.silu(input, inplace);
+}
+
+public sealed class GLU : Module
+{
+    public long dim { get; set; }
+    internal GLU(long dim) : base("GLU") { this.dim = dim; }
+    public override Tensor forward(Tensor input) => input.glu(dim);
+}
+
+public sealed class LogSigmoid : Module
+{
+    internal LogSigmoid() : base("LogSigmoid") { }
+    public override Tensor forward(Tensor input) => input.log_sigmoid();
+}
+
+public sealed class Mish : Module
+{
+    public bool inplace { get; set; }
+    internal Mish(bool inplace) : base("Mish") { this.inplace = inplace; }
+    public override Tensor forward(Tensor input) => torch.nn.functional.mish(input, inplace);
+}

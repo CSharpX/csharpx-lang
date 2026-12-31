@@ -1,0 +1,60 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Tensor silu()
+        {
+            if (!is_floating_point()) throw new ArgumentException("SiLU requires floating point input.");
+            return Unary(this, Op.Silu);
+        }
+        public Tensor silu_() => copy_(silu());
+        public Tensor log_sigmoid() => neg().softplus().neg();
+        public Tensor glu(long dim = -1)
+        {
+            if (this.dim() == 0 || size(dim) % 2 != 0 || !is_floating_point())
+                throw new ArgumentException("GLU expects an even split of a floating point tensor.");
+            long halfWidth = size(dim) / 2;
+            return narrow(dim, 0, halfWidth).mul(narrow(dim, halfWidth, halfWidth).sigmoid());
+        }
+    }
+
+    public static partial class nn
+    {
+        public static SiLU SiLU() => new SiLU(false);
+        public static SiLU SiLU(bool inplace) => new SiLU(inplace);
+        public static GLU GLU(long dim = -1) => new GLU(dim);
+        public static LogSigmoid LogSigmoid() => new LogSigmoid();
+        public static Mish Mish() => new Mish(false);
+        public static Mish Mish(bool inplace) => new Mish(inplace);
+
+        public static partial class functional
+        {
+            public static Tensor silu(Tensor x, bool inplace = false) => inplace ? x.silu_() : x.silu();
+            public static Tensor SiLU(Tensor x, bool inplace = false) => silu(x, inplace);
+            public static Tensor glu(Tensor input, long dim = -1) => input.glu(dim);
+            public static Tensor logsigmoid(Tensor x) => x.log_sigmoid();
+
+            // SwiGLU with separate gate and up projections. Keep the sigmoid,
+            // products and final rounding in one element program.
+            public static Tensor silu_mul(Tensor gate, Tensor up)
+            {
+                if (!gate.is_floating_point() || !up.is_floating_point())
+                    throw new ArgumentException("silu_mul requires floating point tensors.");
+                return Binary(gate, up, Op.SiluMul, 1.0f);
+            }
+
+            public static Tensor mish(Tensor x, bool inplace = false)
+            {
+                if (!x.is_floating_point()) throw new ArgumentException("Mish requires floating point input.");
+                Tensor y = x.mul(x.softplus().tanh());
+                return inplace ? x.copy_(y) : y;
+            }
+            public static Tensor Mish(Tensor x) => mish(x);
+        }
+    }
+}

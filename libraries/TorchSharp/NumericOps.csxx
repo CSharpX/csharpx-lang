@@ -25,6 +25,7 @@ public static partial class torch
                     if (op == Op.Add) output.version.Doubles[i] = x + alpha * y;
                     else if (op == Op.Sub) output.version.Doubles[i] = x - alpha * y;
                     else if (op == Op.Mul) output.version.Doubles[i] = x * y;
+                    else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
                     else output.version.Doubles[i] = x / y;
                 }
             }
@@ -70,6 +71,7 @@ public static partial class torch
                 else if (op == Op.Log) y = Math.Log(x);
                 else if (op == Op.Sqrt) y = Math.Sqrt(x);
                 else if (op == Op.Sigmoid) y = 1.0 / (1.0 + Math.Exp(-x));
+                else if (op == Op.Silu) y = x / (1.0 + Math.Exp(-x));
                 else if (op == Op.Tanh) y = Math.Tanh(x);
                 else if (op == Op.Softplus) y = Math.Max(0.0, x) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
                 else if (op == Op.Square) y = x * x;

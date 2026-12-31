@@ -1,0 +1,29 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var gate = ones(1, 8960, device:target, requires_grad:true);
+var up = ones(1, 8960, device:target, requires_grad:true);
+var output = nn.functional.silu_mul(gate,up);
+#if CSXX_GPU_HOST
+if (!output.is_device_resident || scope.Uploads != 2 || scope.DeviceAllocations != 3 || scope.Downloads != 0)
+    throw new Exception("Gate and up should share a single element program");
+#endif
+output.sum().backward();
+if (MathF.Abs(up.grad[0,8959].item() - 0.7310586f) > 1e-6f ||
+    MathF.Abs(gate.grad[0,0].item() - 0.9276705f) > 1e-6f)
+    throw new Exception("SwiGLU gradient");
+var negative = tensor(-1.0f, device:target);
+if (!object.ReferenceEquals(negative, nn.SiLU(true).call(negative)) ||
+    MathF.Abs(negative.item()+0.26894143f) > 1e-6f) throw new Exception("In-place SiLU");
+int errors = 0;
+try { gate.silu_(); } catch (InvalidOperationException) { errors++; }
+try { relu(gate).narrow(1,0,3).glu(); } catch (ArgumentException) { errors++; }
+try { tensor(1L).silu(); } catch (ArgumentException) { errors++; }
+if (errors != 3) throw new Exception("Activation validation");
+Console.WriteLine("SwiGLU passed");

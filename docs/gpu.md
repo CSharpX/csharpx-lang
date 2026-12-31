@@ -279,6 +279,12 @@ weights in 24 steps. It checks both parameters and the mean square error.
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
   are returned once by Sequential. Training mode controls dropout.
+- [Gated activations](../libraries/TorchSharp/Activations.csxx) include
+  `nn.SiLU`, `nn.GLU`, `nn.Mish` and `nn.LogSigmoid`. Use
+  `nn.functional.silu_mul(gate, up)` to combine the two projections of a
+  SwiGLU layer. One map evaluates the sigmoid and both products before
+  rounding back to the storage dtype. The two input gradients reduce over
+  broadcast dimensions separately. See [TorchGates](../tests/gpu/TorchGates.csxx).
 - [Custom modules](../libraries/TorchSharp/Module.csxx) derive from
   `nn.Module<Tensor,Tensor>` or its two- to six-input siblings. Call
   `RegisterComponents()` after initializing child module and `Parameter`

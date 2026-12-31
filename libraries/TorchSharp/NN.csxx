@@ -41,7 +41,6 @@ public static partial class torch
             public static Tensor tanh(Tensor input) => input.tanh();
             public static Tensor softmax(Tensor input, long dim) => input.softmax(dim);
             public static Tensor log_softmax(Tensor input, long dim) => input.log_softmax(dim);
-            public static Tensor silu(Tensor input) => input.mul(input.sigmoid());
 
             public static Tensor dropout(Tensor input, double p = 0.5, bool training = true)
             {

@@ -193,7 +193,13 @@ fn cuda(header: &str) -> Methods {
         if !line.starts_with("extern ") {
             continue;
         }
-        let Some((_, rest)) = line.split_once("CUDARTAPI ") else {
+        // cudaGetFuncBySymbol has a public host prototype without the
+        // CUDARTAPI calling convention macro in the CUDA 12.6 header.
+        let Some(rest) = line
+            .split_once("CUDARTAPI ")
+            .map(|(_, rest)| rest)
+            .or_else(|| line.strip_prefix("extern __host__ cudaError_t "))
+        else {
             continue;
         };
         let Some((name, _)) = rest.trim_start().split_once('(') else {
@@ -436,6 +442,10 @@ mod tests {
             table["torch.Tensor"]["op"].first().unwrap().signature,
             "T op<T>()"
         );
-        assert_eq!(cuda("// CUDARTAPI cudaFake()\nextern __host__ cudaError_t CUDARTAPI cudaMalloc(void**,size_t);\nextern x CUDARTAPI cudaMalloc();").len(),1);
+        let api = cuda(
+            "// CUDARTAPI cudaFake()\nextern __host__ cudaError_t CUDARTAPI cudaMalloc(void**,size_t);\nextern x CUDARTAPI cudaMalloc();\nextern __host__ cudaError_t cudaGetFuncBySymbol(cudaFunction_t*, const void*);",
+        );
+        assert_eq!(api.len(), 2);
+        assert!(api.contains_key("cudaGetFuncBySymbol"));
     }
 }

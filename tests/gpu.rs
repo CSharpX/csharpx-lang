@@ -720,6 +720,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/PortableArrays.csxx").unwrap(),
         ),
         (
+            "Launch.csxx",
+            fs::read_to_string("runtime/gpu/Launch.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2171,6 +2175,65 @@ fn stream_cuda_abi_keeps_flags_signed_priority_ids_and_size_t() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn raw_launch_cuda_abi_passes_dim3_by_value_and_untruncated_sizes() {
+    mock_cuda_abi(
+        "cuda_launch.c",
+        "CudaLaunch.csxx",
+        "CUDA launch ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn raw_launch_uses_device_widths_before_host_argument_widening() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuLaunch").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let bindings = success(&mut gpu("bindings", root, backend));
+        if backend == "nvidia" {
+            assert!(bindings.contains("gpu_symbol_Affine"));
+        } else {
+            assert!(bindings.contains("return \"8112482\";"));
+        }
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Seven kernel parameters and 259 results passed\n"
+    );
+    fs::write(root.join("Program.csxx"), r#"
+using System;
+using static Cuda;
+var f = Kernel("Affine");
+var g = new dim3(1);
+var b = new Dim3(16, 2, 1);
+Check(cudaGetKernel(out nint handle,f));
+if (handle != f || cudaLaunchKernel(IntPtr.Zero,g,b,IntPtr.Zero) != cudaErrorInvalidDeviceFunction ||
+    cudaFuncGetParamInfo(f,7UL,out ulong size,out ulong offset) != cudaErrorInvalidValue ||
+    cudaLaunchKernel(f,g,b,IntPtr.Zero) != cudaErrorInvalidValue ||
+    cudaLaunchKernel(f,g,b,IntPtr.Zero,1UL) != cudaErrorNotSupported ||
+    cudaLaunchKernel(f,new dim3(0),b,IntPtr.Zero) != cudaErrorInvalidConfiguration ||
+    cudaLaunchKernel(f,g,new dim3(1024,1,2),IntPtr.Zero) != cudaErrorInvalidConfiguration)
+    throw new Exception("Launch validation");
+unsafe {
+    nint* p = stackalloc nint[7];
+    p[0] = IntPtr.Zero;
+    if (cudaLaunchKernel(f,g,b,(nint)p) != cudaErrorInvalidValue) throw new Exception("Null parameter address");
+}
+Console.WriteLine("Launch validation passed");
+"#).unwrap();
+    assert_eq!(
+        success(&mut gpu("run", root, "cpu")),
+        "Launch validation passed\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -2209,6 +2272,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Pools.csxx",
         "Volume.csxx",
         "Arrays.csxx",
+        "Launch.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

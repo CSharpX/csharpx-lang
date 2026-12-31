@@ -307,6 +307,7 @@ public static partial class Cuda
         if (error == cudaErrorHostMemoryNotRegistered) return nameof(cudaErrorHostMemoryNotRegistered);
         if (error == cudaErrorPeerAccessAlreadyEnabled) return nameof(cudaErrorPeerAccessAlreadyEnabled);
         if (error == cudaErrorPeerAccessNotEnabled) return nameof(cudaErrorPeerAccessNotEnabled);
+        if (error == cudaErrorInvalidDeviceFunction) return nameof(cudaErrorInvalidDeviceFunction);
         if (error == cudaErrorUnsupportedLimit) return nameof(cudaErrorUnsupportedLimit);
         if (error == cudaErrorNotSupported) return nameof(cudaErrorNotSupported);
         if (error == cudaErrorUnknown) return nameof(cudaErrorUnknown);
@@ -326,6 +327,7 @@ public static partial class Cuda
         if (error == cudaErrorNotReady) return "device not ready";
         if (error == cudaErrorHostMemoryAlreadyRegistered) return "host memory already registered";
         if (error == cudaErrorHostMemoryNotRegistered) return "host memory not registered";
+        if (error == cudaErrorInvalidDeviceFunction) return "invalid device function";
         if (error == cudaErrorUnsupportedLimit) return "unsupported limit";
         if (error == cudaErrorNotSupported) return "operation not supported";
         return cudaGetErrorName(error);

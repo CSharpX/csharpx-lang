@@ -1,0 +1,245 @@
+using System;
+using System.Runtime.InteropServices;
+
+// The raw CUDART API uses unsigned, packed triples by value. The ordinary
+// strongly typed Kernels.* calls keep their scalar dimension convention.
+public struct dim3
+{
+    public uint x;
+    public uint y;
+    public uint z;
+    public dim3(uint x, uint y = 1U, uint z = 1U) { this.x = x; this.y = y; this.z = z; }
+    public dim3(int x, int y = 1, int z = 1) { this.x = (uint)x; this.y = (uint)y; this.z = (uint)z; }
+#if CSXX_GPU_HOST
+    public static implicit operator dim3(Dim3 v) => new dim3(v.x, v.y, v.z);
+#endif
+}
+
+public struct cudaLaunchParams
+{
+    public nint func;
+    public dim3 gridDim;
+    public dim3 blockDim;
+    public nint args;
+    public ulong sharedMem;
+    public nint stream;
+}
+
+public struct cudaLaunchConfig_t
+{
+    public dim3 gridDim;
+    public dim3 blockDim;
+    public ulong dynamicSmemBytes;
+    public nint stream;
+    public nint attrs;
+    public uint numAttrs;
+}
+
+public unsafe struct cudaFuncAttributes
+{
+    public ulong sharedSizeBytes;
+    public ulong constSizeBytes;
+    public ulong localSizeBytes;
+    public int maxThreadsPerBlock;
+    public int numRegs;
+    public int ptxVersion;
+    public int binaryVersion;
+    public int cacheModeCA;
+    public int maxDynamicSharedSizeBytes;
+    public int preferredShmemCarveout;
+    public int clusterDimMustBeSet;
+    public int requiredClusterWidth;
+    public int requiredClusterHeight;
+    public int requiredClusterDepth;
+    public int clusterSchedulingPolicyPreference;
+    public int nonPortableClusterSizeAllowed;
+    public fixed int reserved[16];
+}
+
+public static partial class Cuda
+{
+    public const int cudaErrorInvalidDeviceFunction = 98;
+    public const int cudaFuncAttributeMaxDynamicSharedMemorySize = 8;
+    public const int cudaFuncAttributePreferredSharedMemoryCarveout = 9;
+    public const int cudaFuncAttributeClusterDimMustBeSet = 10;
+    public const int cudaFuncAttributeRequiredClusterWidth = 11;
+    public const int cudaFuncAttributeRequiredClusterHeight = 12;
+    public const int cudaFuncAttributeRequiredClusterDepth = 13;
+    public const int cudaFuncAttributeNonPortableClusterSizeAllowed = 14;
+    public const int cudaFuncAttributeClusterSchedulingPolicyPreference = 15;
+    public const int cudaFuncAttributeMax = 16;
+    public const int cudaClusterSchedulingPolicyDefault = 0;
+    public const int cudaClusterSchedulingPolicySpread = 1;
+    public const int cudaClusterSchedulingPolicyLoadBalancing = 2;
+    public const int cudaSharedmemCarveoutDefault = -1;
+    public const int cudaSharedmemCarveoutMaxShared = 100;
+    public const int cudaSharedmemCarveoutMaxL1 = 0;
+    public const uint cudaOccupancyDefault = 0U;
+    public const uint cudaOccupancyDisableCachingOverride = 1U;
+    public const uint cudaCooperativeLaunchMultiDeviceNoPreSync = 1U;
+    public const uint cudaCooperativeLaunchMultiDeviceNoPostSync = 2U;
+
+    // Only public, explicitly dimensioned entries in the current module
+    // have raw handles. Tile plans own their launch shape and workspaces.
+    public static nint Kernel(string name)
+    {
+#if CSXX_GPU_HOST
+        return Kernels.__csxxKernel(name);
+#else
+        return IntPtr.Zero;
+#endif
+    }
+
+    public static int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args)
+        => cudaLaunchKernel(func,gridDim,blockDim,args,0UL,IntPtr.Zero);
+    public static int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem)
+        => cudaLaunchKernel(func,gridDim,blockDim,args,sharedMem,IntPtr.Zero);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaLaunchKernelExC(ref cudaLaunchConfig_t config, nint func, nint args);
+    [DllImport("cudart")]
+    public static extern int cudaLaunchCooperativeKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaLaunchCooperativeKernelMultiDevice(nint launchParamsList, uint numDevices, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaGetFuncBySymbol(out nint functionPtr, nint symbolPtr);
+    [DllImport("cudart")]
+    public static extern int cudaGetKernel(out nint kernelPtr, nint entryFuncAddr);
+    [DllImport("cudart")]
+    public static extern int cudaFuncGetAttributes(out cudaFuncAttributes attr, nint func);
+    [DllImport("cudart", EntryPoint = "cudaFuncGetName")]
+    private static extern int GetNativeFunctionName(out nint name, nint func);
+    public static int cudaFuncGetName(out string name, nint func)
+    {
+        int rc = GetNativeFunctionName(out nint value,func);
+        name = rc == cudaSuccess ? Marshal.PtrToStringUTF8(value) : null;
+        return rc;
+    }
+    [DllImport("cudart")]
+    public static extern int cudaFuncGetParamInfo(nint func, ulong paramIndex, out ulong paramOffset, out ulong paramSize);
+    [DllImport("cudart")]
+    public static extern int cudaFuncSetAttribute(nint func, int attr, int value);
+    [DllImport("cudart")]
+    public static extern int cudaFuncSetCacheConfig(nint func, int cacheConfig);
+    [DllImport("cudart")]
+    public static extern int cudaFuncSetSharedMemConfig(nint func, int config);
+    [DllImport("cudart")]
+    public static extern int cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int numBlocks, nint func, int blockSize, ulong dynamicSMemSize);
+    [DllImport("cudart")]
+    public static extern int cudaOccupancyAvailableDynamicSMemPerBlock(out ulong dynamicSmemSize, nint func, int numBlocks, int blockSize);
+    [DllImport("cudart")]
+    public static extern int cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(out int numBlocks, nint func, int blockSize, ulong dynamicSMemSize, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaOccupancyMaxPotentialClusterSize(out int clusterSize, nint func, ref cudaLaunchConfig_t launchConfig);
+    [DllImport("cudart")]
+    public static extern int cudaOccupancyMaxActiveClusters(out int numClusters, nint func, ref cudaLaunchConfig_t launchConfig);
+#else
+    internal static string KernelLayout(nint func, out string name)
+    {
+#if CSXX_GPU_HOST
+        return Kernels.__csxxLayout(func, out name);
+#else
+        name = null;
+        return null;
+#endif
+    }
+
+    public static int cudaFuncGetName(out string name, nint func)
+        => KernelLayout(func, out name) == null ? cudaErrorInvalidDeviceFunction : cudaSuccess;
+    public static int cudaGetKernel(out nint kernelPtr, nint entryFuncAddr)
+    {
+        int rc = cudaFuncGetName(out string name, entryFuncAddr);
+        kernelPtr = rc == cudaSuccess ? entryFuncAddr : IntPtr.Zero;
+        return rc;
+    }
+    public static int cudaGetFuncBySymbol(out nint functionPtr, nint symbolPtr)
+        => cudaGetKernel(out functionPtr,symbolPtr);
+
+    public static int cudaFuncGetParamInfo(nint func, ulong paramIndex, out ulong paramOffset, out ulong paramSize)
+    {
+        paramOffset = 0UL;
+        paramSize = 0UL;
+        string layout = KernelLayout(func, out string name);
+        if (layout == null) return cudaErrorInvalidDeviceFunction;
+        if (paramIndex >= (ulong)layout.Length) return cudaErrorInvalidValue;
+        // Scalarized kernel ABI. Align to the current element's natural
+        // alignment. Pointer arguments are always 8 bytes on these targets.
+        ulong end = 0UL;
+        for (int i = 0; i <= (int)paramIndex; i++)
+        {
+            paramSize = (ulong)(layout[i] - '0');
+            paramOffset = (end + paramSize - 1UL) & ~(paramSize - 1UL);
+            end = paramOffset + paramSize;
+        }
+        return cudaSuccess;
+    }
+
+    internal static unsafe int ValidateLaunch(nint func, dim3 grid, dim3 block, nint args, ulong sharedMem, out string layout)
+    {
+        layout = KernelLayout(func, out string name);
+        if (layout == null) return cudaErrorInvalidDeviceFunction;
+        if (sharedMem != 0UL) return cudaErrorNotSupported;
+        if (grid.x == 0 || grid.y == 0 || grid.z == 0 || block.x == 0 || block.y == 0 || block.z == 0 ||
+            grid.x > 65535U / grid.y / grid.z || block.z > 64 || block.x > 1024U / block.y / block.z)
+            return cudaErrorInvalidConfiguration;
+        if (layout.Length != 0 && args == IntPtr.Zero) return cudaErrorInvalidValue;
+        nint* argv = (nint*)args;
+        for (int i = 0; i < layout.Length; i++) if (argv[i] == IntPtr.Zero) return cudaErrorInvalidValue;
+        return cudaSuccess;
+    }
+
+    public static unsafe int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
+    {
+        int rc = ValidateLaunch(func, gridDim, blockDim, args, sharedMem, out string layout);
+        if (rc != cudaSuccess) return rc;
+#if CSXX_GPU_HOST
+        return Kernels.__csxxLaunch(func, gridDim, blockDim, (nint*)args, stream);
+#else
+        return cudaErrorInvalidDeviceFunction;
+#endif
+    }
+
+    public static int cudaLaunchKernelExC(ref cudaLaunchConfig_t config, nint func, nint args)
+    {
+        if (config.numAttrs != 0U) return cudaErrorNotSupported;
+        return cudaLaunchKernel(func, config.gridDim, config.blockDim, args, config.dynamicSmemBytes, config.stream);
+    }
+
+    // CANN and the CPU simulator cannot supply CUDA occupancy or register
+    // statistics. Do not return invented limits as successful queries.
+    public static int cudaFuncGetAttributes(out cudaFuncAttributes attr, nint func)
+    {
+        attr = default;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaFuncSetAttribute(nint func, int attr, int value) => cudaErrorNotSupported;
+    public static int cudaFuncSetCacheConfig(nint func, int cacheConfig) => cudaErrorNotSupported;
+    public static int cudaFuncSetSharedMemConfig(nint func, int config) => cudaErrorNotSupported;
+    public static int cudaLaunchCooperativeKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
+        => cudaErrorNotSupported;
+    public static int cudaLaunchCooperativeKernelMultiDevice(nint launchParamsList, uint numDevices, uint flags)
+        => cudaErrorNotSupported;
+    public static int cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int numBlocks, nint func, int blockSize, ulong dynamicSMemSize)
+    {
+        numBlocks = 0;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(out int numBlocks, nint func, int blockSize, ulong dynamicSMemSize, uint flags)
+        => cudaOccupancyMaxActiveBlocksPerMultiprocessor(out numBlocks, func, blockSize, dynamicSMemSize);
+    public static int cudaOccupancyAvailableDynamicSMemPerBlock(out ulong dynamicSmemSize, nint func, int numBlocks, int blockSize)
+    {
+        dynamicSmemSize = 0UL;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaOccupancyMaxPotentialClusterSize(out int clusterSize, nint func, ref cudaLaunchConfig_t launchConfig)
+    {
+        clusterSize = 0;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaOccupancyMaxActiveClusters(out int numClusters, nint func, ref cudaLaunchConfig_t launchConfig)
+        => cudaOccupancyMaxPotentialClusterSize(out numClusters, func, ref launchConfig);
+#endif
+}

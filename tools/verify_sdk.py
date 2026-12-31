@@ -285,6 +285,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuMemory", "--backend", backend)
         run("gpu", "check", "examples/GpuVolume", "--backend", backend)
         run("gpu", "check", "examples/GpuArrays", "--backend", backend)
+        run("gpu", "check", "examples/GpuLaunch", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
         run("gpu", "check", "examples/GpuMixed", "--backend", backend,
             "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>")
@@ -305,6 +306,8 @@ def verify(root):
         expected="Mapped kernel and three inferred copies passed\n")
     run("gpu", "run", "examples/GpuVolume", "--backend", "cpu", "--release",
         expected="3D offsets, slice strides and row guards passed\n")
+    run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",
+        expected="Seven kernel parameters and 259 results passed\n")
     run("gpu", "run", "examples/GpuArrays", "--backend", "cpu", "--release",
         expected="RGBA arrays, mip levels, layered copies and row guards passed\n")
     run("gpu", "run", "examples/GpuDevices", "--backend", "cpu", "--release",

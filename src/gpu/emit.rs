@@ -2,6 +2,7 @@
 //! suffix are compiler-owned, including the names of locals and parameters.
 mod body;
 mod capture;
+mod dynamic;
 
 use super::{Backend, check::Module, records::Entry};
 use crate::hir::{Function, Type};
@@ -266,6 +267,14 @@ fn launcher(
         _ => out.push_str("    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);\n"),
     }
     out.push_str("}\n\n");
+    if backend == Backend::Nvidia {
+        // CUDART expects the registered host stub, not gpu_launch_* (the
+        // typed C shim) and not a device address read from the module.
+        writeln!(
+            out,
+            "extern \"C\" const void* gpu_symbol_{name}() {{ return reinterpret_cast<const void*>(&gpu_{name}); }}"
+        )?;
+    }
     Ok(())
 }
 
@@ -416,6 +425,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
     }
     module.records.bindings(&mut out, true)?;
     let mut replay = capture::Replay::default();
+    let mut dynamic = dynamic::Table::default();
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
             continue;
@@ -433,7 +443,8 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             let host = host_type(t);
             write!(decl, ", {host} v{i}")?;
         }
-        for p in module.records.entry(f)?.params {
+        let entry = module.records.entry(f)?;
+        for p in &entry.params {
             let t = &p.ty;
             let arg = &p.value;
             let field = &p.name;
@@ -465,6 +476,9 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             )?;
             continue;
         }
+        if access == "public" {
+            dynamic.add(&mut out, backend, library, name, id, &entry)?;
+        }
         replay.binding(&mut out, backend, library, name, id, false, &abi)?;
         for (dim, axes) in [
             ("int", "grid, 1, 1, block, 1, 1"),
@@ -479,6 +493,7 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         }
     }
     replay.finish(&mut out)?;
+    dynamic.finish(&mut out, backend)?;
     super::specialize::bindings(&mut out, module)?;
     out.push_str("}\n");
     if module.tiles.values().any(|plan| plan.uses_aclnn(backend)) {

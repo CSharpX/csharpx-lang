@@ -894,6 +894,23 @@ Unmapped fields are zero. Use `cudaDeviceGetAttribute` when availability matters
 requirements on non-CUDA targets. CUDA versions, initialization flags and
 primary context flags return `cudaErrorNotSupported` there.
 
+[GpuLaunch](../examples/GpuLaunch/Program.csxx) calls a public, explicitly
+dimensioned kernel through `Cuda.Kernel("Affine")` and `cudaLaunchKernel`.
+Each entry of the `nint*` argument array points to **the argument's storage**.
+For a device pointer, pass the address of the local holding that pointer.
+Use the original scalar widths. A byte, bool and Half occupy 1, 1 and 2 bytes.
+Struct parameters follow the scalar field order in the emitted kernel signature.
+Use the ordinary typed launch when working with aggregate arguments.
+Kernel handles belong to the compiled module. Do not serialize them.
+
+[Launch.csxx](../runtime/gpu/Launch.csxx) passes `dim3` by value to CUDART.
+For 950, A2/A3 and the CPU model, the compiler emits a dispatch table to route
+the same argument list through the existing checked launcher. Those targets
+accept `cudaLaunchKernelExC` with zero attributes and zero dynamic shared
+memory. Cooperative launch, occupancy, function resource statistics and cache
+settings require NVIDIA. Unknown, private and tile entry names return a zero
+handle. Tile plans retain control of their own geometry and temporary storage.
+
 [DeviceControl.csxx](../runtime/gpu/DeviceControl.csxx) adds PCI bus IDs,
 resource limits, cache and shared bank configuration, graph memory statistics,
 RDMA visibility and the legacy thread entry points. On NVIDIA, these use

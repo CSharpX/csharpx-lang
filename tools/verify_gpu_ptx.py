@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
-            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuPools", "GpuHost", "GpuArrays", "TorchMatmul")
+            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuPools", "GpuHost", "GpuArrays", "GpuLaunch", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -58,6 +58,10 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     expected = cu.read_text(encoding="utf-8").count('extern "C" int gpu_launch_')
     if not entries or entries != expected:
         raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
+    if name == "GpuLaunch":
+        widths = re.findall(r"^\s*\.param\s+\.u(\d+)\b", text, re.MULTILINE)
+        if widths != ["64", "8", "8", "16", "32", "64", "16"]:
+            raise RuntimeError(f"Unexpected parameter widths: {widths}")
     checks = {
         "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
         "GpuPrecision": [r"cvt\.rn\.f16\.f32", r"cvt\.f32\.f16"],

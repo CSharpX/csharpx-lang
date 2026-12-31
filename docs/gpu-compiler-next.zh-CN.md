@@ -761,3 +761,44 @@ int Width(params long[][] shapes) => shapes[0].Length + shapes[1].Length;
    `CSXX_GC_STRESS=1 target/debug/csxx run tests/compatibility/match/jagged_arrays.csxx --release`
    验证浅拷贝、行别名、ref、三层数组、对象存活、越界和空行。Roslyn 与两种本机
    编译模式的 27 行结果一致。记录属性的序列化、跨工作线程和设备 ABI 仍有独立约束。
+
+## P0.10 原始 Kernel 参数和指针运算优先级
+
+`tests/compatibility/match/pointer_projection.csxx` 的最小复现如下。原来
+`*(int*)slots[0]` 被解析为 `(*(int*)slots)[0]`，诊断 int 不能索引。
+
+```csharp
+unsafe {
+    int n = 23;
+    nint* slots = stackalloc nint[1];
+    slots[0] = (nint)(&n);
+    *(int*)slots[0] += 5;
+    System.Console.WriteLine(n);
+}
+```
+
+- `src/parser.rs::projection` 让索引、成员和箭头优先于连续的前缀 `*`、`&` 和转换。
+  只沿未分组的前缀向内走，遇到 `ExprKind::Group` 停止。`invocation_target`
+  在处理实参前分离前缀，让 `*(int*)Get()` 只调用 Get 一次。
+  `src/parser/aggregates.rs::index` 让矩形下标和多参索引器也走同一条路径。
+  Roslyn 和两种本机配置对齐 17 行输出。保留 `*p++` 与 `(*p)++` 的独立测试。
+- [CUDA 参数布局](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EXECUTION.html)
+  以设备参数为准。`src/gpu/emit/dynamic.rs::Table::add` 的输入是
+  `records::Entry.params`，不能用已扩宽的 csxx_invoke 参数。一个指针、byte、
+  bool、short、int、long、Half 的宽度依次为 8、1、1、2、4、8、2，
+  起始偏移依次为 0、8、9、10、12、16、24。`cudaFuncGetParamInfo` 用
+  `offset = (end + width - 1) & ~(width - 1)`，然后 `end = offset + width`。
+  当前支持的叶子都是 1/2/4/8 字节自然对齐值。
+- `src/gpu/emit.rs::launcher` 在 NVIDIA 导出 `gpu_symbol_NAME`，返回 nvcc
+  注册的 host stub。把 `gpu_launch_NAME` 普通 C 包装函数传给 CUDA 会得到错误入口。
+  昇腾和 CPU 用模块内 ID，查出各槽宽度并检查空指针，再把参数装载为原类型，
+  最后按外部 C ABI 扩宽。CPU 捕获时继续进入 `csxx_invoke_ID`，不可绕过捕获层。
+- 后续优化可把尺寸字符串替换为只读 `{offset:u16,size:u8,align:u8,kind:u8}`
+  表。加入向量与按值结构体之前，必须分离 size 和 align，检查偏移溢出。
+  在 `gpu plan` 输出叶子路径、设备宽度和宿主桥接宽度，便于工具自动打包；
+  不要拿主机对象内存直接覆盖 PTX 参数区。为项目级多模块入口引入模块标识和代际，
+  禁止用旧程序的数值 ID 调用别的 kernel。
+- 验收用 `cargo test --test gpu -- raw_launch` 和 `tools/verify_gpu_ptx.py`。
+  `examples/GpuLaunch` 比对输出值，`tests/gpu/cuda_launch.c` 校验 12 字节 dim3、
+  64 位 size_t、指针表及占用率查询。PTX 检查七个参数的位宽。
+  GPU 类型的跨后端限制见 [运行说明](gpu.md)。

@@ -7,8 +7,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "DeviceControl", "DeviceProperties", "Peers")
-TYPES = ("cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "DeviceControl", "DeviceProperties", "Peers")
+TYPES = ("dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
          "cudaChannelFormatDesc", "cudaArrayMemoryRequirements", "cudaArraySparseProperties")
@@ -43,7 +43,7 @@ def generate(work):
 
     count = 0
     for i, name in enumerate(TYPES):
-        ty = name if name == "cudaUUID_t" else f"struct {name}"
+        ty = name if name in ("cudaUUID_t", "cudaLaunchConfig_t") else f"struct {name}"
         match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)
         if not match:
             raise SystemExit(f"missing declaration of {name}")

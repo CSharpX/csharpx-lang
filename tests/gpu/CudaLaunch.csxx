@@ -1,0 +1,42 @@
+using System;
+using static Cuda;
+unsafe
+{
+    nint f = new IntPtr(4294967303L);
+    nint stream = new IntPtr(8589934617L);
+    const ulong bytes = 12884901893UL;
+    var g = new dim3(33,5,7);
+    var b = new dim3(32,3,2);
+    byte a = 211;
+    long z = -4294967300L;
+    nint* argv = stackalloc nint[2];
+    argv[0] = (nint)(&a);
+    argv[1] = (nint)(&z);
+    Check(cudaLaunchKernel(f,g,b,(nint)argv,bytes,stream));
+    if (cudaLaunchCooperativeKernel(f,g,b,(nint)argv,bytes,stream) != 497)
+        throw new Exception("Lost native launch status.");
+    cudaLaunchParams request = new cudaLaunchParams { func=f, gridDim=g, blockDim=b, args=(nint)argv,
+                                                 sharedMem=bytes, stream=stream };
+    Check(cudaLaunchCooperativeKernelMultiDevice((nint)(&request),1U,
+        cudaCooperativeLaunchMultiDeviceNoPreSync | cudaCooperativeLaunchMultiDeviceNoPostSync));
+    var config = new cudaLaunchConfig_t { gridDim=g, blockDim=b, dynamicSmemBytes=bytes, stream=stream };
+    Check(cudaLaunchKernelExC(ref config,f,(nint)argv));
+    Check(cudaGetKernel(out nint k,f));
+    Check(cudaGetFuncBySymbol(out nint sym,f));
+    Check(cudaFuncGetName(out string label,f));
+    Check(cudaFuncGetAttributes(out cudaFuncAttributes attr,f));
+    Check(cudaFuncGetParamInfo(f,1UL,out ulong offset,out ulong size));
+    Check(cudaFuncSetCacheConfig(f,cudaFuncCachePreferL1));
+    Check(cudaFuncSetSharedMemConfig(f,cudaSharedMemBankSizeFourByte));
+    Check(cudaFuncSetAttribute(f,cudaFuncAttributePreferredSharedMemoryCarveout,cudaSharedmemCarveoutDefault));
+    Check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int blocks,f,192,bytes));
+    Check(cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(out int reduced,f,192,bytes,cudaOccupancyDisableCachingOverride));
+    Check(cudaOccupancyAvailableDynamicSMemPerBlock(out ulong mem,f,blocks,192));
+    Check(cudaOccupancyMaxPotentialClusterSize(out int cluster,f,ref config));
+    Check(cudaOccupancyMaxActiveClusters(out int active,f,ref config));
+    if (k != f || sym != f || label != "demo_kernel" || attr.sharedSizeBytes != bytes ||
+        attr.numRegs != 37 || attr.requiredClusterDepth != 41 || attr.reserved[15] != 12345 ||
+        offset != bytes || size != 8UL || blocks != 7 || reduced != 5 || mem != bytes ||
+        cluster != 4 || active != 11) throw new Exception("Kernel ABI");
+}
+Console.WriteLine("CUDA launch ABI passed");

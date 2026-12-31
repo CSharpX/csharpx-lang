@@ -1,0 +1,43 @@
+static unsafe class Kernels
+{
+    // One histogram per block. Out-of-range lanes still participate in
+    // both barriers. At most one global atomic per block and bin.
+    public static void Histogram(uint* bins, int count, bool reverse)
+    {
+        uint* shared = SharedUInt(8);
+        int lane = threadIdx.x;
+        for (int i = lane; i < 8; i += blockDim.x) shared[i] = 0u;
+        __syncthreads();
+        int index = blockIdx.x * blockDim.x + lane;
+        if (index < count)
+        {
+            int bin = index % 8;
+            atomicAdd(&shared[reverse ? 7 - bin : bin], 1u);
+        }
+        __syncthreads();
+        for (int j = lane; j < 8; j += blockDim.x) atomicAdd(&bins[j], shared[j]);
+    }
+
+    // Record old values so the caller can check the exact read-modify-write
+    // semantics, including a failed compare-and-swap and both kinds of wrap.
+    public static void Transitions(uint* state, int* signedState, float* result)
+    {
+        state[1] = atomicExch(state, 4u);
+        state[2] = atomicInc(state, 4u);
+        state[3] = atomicDec(state, 7u);
+        state[4] = atomicCAS(state, 5u, 1000u);
+        state[5] = atomicCAS(state, 7u, 13u);
+        state[6] = atomicAnd(state, 6u);
+        state[7] = atomicOr(state, 8u);
+        state[8] = atomicXor(state, 9u);
+        __threadfence_block();
+        signedState[1] = atomicMin(signedState, -5);
+        signedState[2] = atomicMax(signedState, 2);
+        signedState[3] = atomicSub(signedState, 7);
+        result[1] = atomicExch(result, 4.0f);
+        result[2] = atomicAdd(result, 0.5f);
+        result[3] = rsqrtf(4.0f) + atan2f(0.0f, 1.0f) + fmaxf(0.0f, tanhf(0.0f))
+            + powf(2.0f, 3.0f) + log1pf(0.0f) + expm1f(0.0f) + erff(0.0f);
+        __threadfence();
+    }
+}

@@ -163,18 +163,25 @@ preserves the numeric status. Native error numbers differ across vendors.
 - Public static void methods are entries. Private static methods are device
   helpers. Use distinct method names. Recursion and device-side launches
   are rejected. Parameters support `int`, `uint`, `long`, `ulong`, `float`,
-  pointers to those types, and `byte*`, `sbyte*`, `short*` and `ushort*`.
+  pointers to those types, `byte*`, `sbyte*`, `short*`, `ushort*` and scalar
+  `bool` (32-bit host ABI). CPU and NVIDIA also accept `double` and `double*`.
 - `threadIdx`, `blockIdx`, `blockDim` and `gridDim` have read-only `int` axes
   `x/y/z`. Use scalar arithmetic, casts, conditionals, loops and typed pointer
   indexing. Pointers are unsafe. Callers own size, aliasing, valid shifts,
   divisors, conversion ranges and race-free access. Avoid division by zero
   and signed minimum divided by negative one. Device exceptions are unavailable.
-- Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)` and
+- Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)`, `SharedUInt(n)` and
   `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
   per block. All lanes must reach every `__syncthreads()` in the same order.
-  `atomicAdd(pointer, value)` supports `int`, `uint` and `float` and returns
-  the prior value. Math intrinsics include `sqrtf`, `expf`, `logf`, `fabsf`,
-  `sinf`, `cosf` and `fmaf`.
+  `__threadfence()` and `__threadfence_block()` order memory operations.
+  See [GpuAtomics](../examples/GpuAtomics/Kernels.csxx) for a histogram and
+  read-modify-write checks. All atomic functions return the previous value.
+  `atomicAdd` and `atomicExch` support `int`, `uint` and `float`.
+  `atomicSub`, `atomicMin`, `atomicMax`, `atomicCAS`, `atomicAnd`, `atomicOr`
+  and `atomicXor` take `int` or `uint`. `atomicInc` and `atomicDec` take `uint`.
+  [The intrinsic table](../src/gpu/check.rs) lists 44 single-precision math
+  functions including `rsqrtf`, `fmaf`, `log1pf`, `expm1f`, `tanhf` and `erff`.
+  Results can vary in the last bits across vendor math libraries.
 - [Reduction](../examples/GpuReduction/Kernels.csxx) checks 1003 elements
   with a neutral value in inactive lanes. The expected sum is 503506.
   The CPU reference serializes blocks and creates OS threads for barriers.
@@ -189,7 +196,13 @@ preserves the numeric status. Native error numbers differ across vendors.
 
 ```sh
 cargo test --locked --bin csxx --test gpu --test torchsharp --test using_static --test ffi2
+python3 tools/verify_gpu_ptx.py target/debug/csxx --cuda-path "$CUDA_HOME" --arch sm_80
 ```
+
+The optional PTX check needs an LLVM clang++ with NVPTX support, CUDA headers
+and libdevice. Use `--clang` for a non-default compiler and `--sdk-version 12.6`
+if the host SDK version must be overridden. It cross-compiles the host launchers,
+checks device entries, shared arrays, barriers and atomics, and needs no GPU.
 
 The GPU tests check source generation, invalid input and failure propagation.
 Linux and macOS also exercise the C++ reference executor, including a

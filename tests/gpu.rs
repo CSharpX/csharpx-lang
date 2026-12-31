@@ -55,7 +55,6 @@ fn invalid_kernels_fail_before_emission() {
             "int* s = SharedInt(12000); float* t = SharedFloat(512);",
             "48 KiB",
         ),
-        ("double a = n;", "unsupported device type"),
         ("int i = checked(n + 1);", "checked+"),
     ] {
         fs::write(
@@ -74,6 +73,82 @@ fn invalid_kernels_fail_before_emission() {
             "{stmt}: {diagnostic}"
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn atomic_transitions_and_bool_arguments() {
+    let root = Path::new("examples/GpuAtomics");
+    for (backend, cas, fence) in [
+        ("nvidia", "atomicCAS(", "__threadfence_block()"),
+        ("ascend", "asc_atomic_cas(", "asc_threadfence_block()"),
+    ] {
+        let output = success(&mut gpu("emit", root, backend));
+        assert!(output.contains(cas));
+        assert!(output.contains(fence));
+        assert!(output.contains("int32_t v2)"));
+        assert!(output.contains("(v2 != 0)"));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    // This particular example requires a SIMT backend.
+    if matches!(backend.as_str(), "cpu" | "nvidia" | "ascend") {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Program.csxx", "Kernels.csxx"] {
+            fs::copy(root.join(name), dir.path().join(name)).unwrap();
+        }
+        assert_eq!(
+            success(gpu("run", dir.path(), &backend).arg("--release")),
+            "Histogram and atomics passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn double_precision_preserves_literals_and_reports_unsupported_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    public static void Precision(double* data, double factor, bool useFactor) {
+        double value = 16777217.0;
+        data[0] = (value % 2.0) + (useFactor ? factor : 0.0);
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+Cuda.Check(Cuda.cudaMalloc(out nint memory, 8UL));
+try {
+    Cuda.Check(Kernels.Precision(1, 1, memory, 0.25, true));
+    unsafe {
+        double* values = (double*)memory;
+        if (values[0] != 1.25) throw new Exception("Precision loss");
+    }
+    Console.WriteLine("ok");
+} finally { Cuda.cudaFree(memory); }
+"#,
+    )
+    .unwrap();
+    for backend in ["ascend", "ascend-a2"] {
+        let out = gpu("check", root, backend).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && err.contains("FP64")
+                && err.contains("parameter 1 of Kernels.Precision"),
+            "{err}"
+        );
+    }
+    let cuda = success(&mut gpu("emit", root, "nvidia"));
+    assert!(cuda.contains("16777217.0") && cuda.contains("fmod("));
+    assert_eq!(success(&mut gpu("run", root, "cpu")), "ok\n");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -28,7 +28,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 名称解析和可见性 |
-| P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 设备 ABI 和按目标诊断 |
+| P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
 
 ## 已实现，可独立审查
 
@@ -165,8 +165,11 @@ result = next
 | `src/gpu/emit.rs`、`src/gpu/emit/body.rs` | 分开存储、算术和累加类型。按架构启用向量化 | 禁止无提示地把 FP32 改成 TF32 或 FP16 |
 | TorchSharp | 保存 dtype、shape、stride、storage_offset 和共享存储版本 | `item<T>()` 验证精确类型，`to(dtype)` 才执行转换 |
 
-布尔参数建议跨 C ABI 传 `int32_t`，在设备入口转换到 bool。FP64 应按设备区分能力，
-不支持时在 `gpu check` 给出内核名、目标名和参数位置，不自动降为 float。
+实验分支已实现布尔参数的 C ABI。看 `src/gpu/emit.rs::bindings` 和 `launcher`，
+CSharpX 包装函数把 bool 转为 0 或 1，C 边界用 `int32_t`，传设备前再做 `v != 0`。
+FP64 的 CPU 和 NVIDIA 路径保留 64 位字面量、指针和 `fmod`。当前两个昇腾后端在
+`gpu check` 给出内核名、目标名和参数位置。回归用 `16777217.0 % 2.0` 抓住错误的
+FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和混合宽度的寄存器溢出传参。
 
 ## P1.2 线程上下文与资源释放
 

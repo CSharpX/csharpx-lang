@@ -4,7 +4,7 @@ use crate::{
     generics, hir, namespaces, native_abi, parser, sema,
 };
 use anyhow::{Result, bail, ensure};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, fmt::Write, path::Path};
 
 pub(super) struct Module {
     pub program: hir::Program,
@@ -28,30 +28,17 @@ static unsafe class Kernels {
     static extern float TileRelu(float value);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
-    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_int")]
-    static extern int atomicAdd(int* address, int value);
-    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_uint")]
-    static extern uint atomicAdd(uint* address, uint value);
-    [DllImport("__Internal", EntryPoint = "gpu_atomic_add_float")]
-    static extern float atomicAdd(float* address, float value);
+    [DllImport("__Internal", EntryPoint = "gpu_threadfence")]
+    static extern void __threadfence();
+    [DllImport("__Internal", EntryPoint = "gpu_threadfence_block")]
+    static extern void __threadfence_block();
     [DllImport("__Internal", EntryPoint = "gpu_shared_float")]
     static extern float* SharedFloat(int count);
     [DllImport("__Internal", EntryPoint = "gpu_shared_int")]
     static extern int* SharedInt(int count);
-    [DllImport("__Internal", EntryPoint = "gpu_sqrtf")]
-    static extern float sqrtf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_expf")]
-    static extern float expf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_logf")]
-    static extern float logf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_fabsf")]
-    static extern float fabsf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_sinf")]
-    static extern float sinf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_cosf")]
-    static extern float cosf(float x);
-    [DllImport("__Internal", EntryPoint = "gpu_fmaf")]
-    static extern float fmaf(float x, float y, float z);
+    [DllImport("__Internal", EntryPoint = "gpu_shared_uint")]
+    static extern uint* SharedUInt(int count);
+    // GENERATED_INTRINSICS
 }
 static class threadIdx { public static readonly int x, y, z; }
 static class blockIdx  { public static readonly int x, y, z; }
@@ -59,13 +46,70 @@ static class blockDim  { public static readonly int x, y, z; }
 static class gridDim   { public static readonly int x, y, z; }
 "#;
 
+// Keep overload shape and the CUDA spelling in one place. Atomic operations
+// return the previous value. Only CAS has both a comparand and a replacement.
+pub(super) const ATOMICS: &[(&str, &str, &[&str])] = &[
+    ("add", "atomicAdd", &["int", "uint", "float"]),
+    ("sub", "atomicSub", &["int", "uint"]),
+    ("exch", "atomicExch", &["int", "uint", "float"]),
+    ("min", "atomicMin", &["int", "uint"]),
+    ("max", "atomicMax", &["int", "uint"]),
+    ("inc", "atomicInc", &["uint"]),
+    ("dec", "atomicDec", &["uint"]),
+    ("cas", "atomicCAS", &["int", "uint"]),
+    ("and", "atomicAnd", &["int", "uint"]),
+    ("or", "atomicOr", &["int", "uint"]),
+    ("xor", "atomicXor", &["int", "uint"]),
+];
+
+const MATH: &[(&str, &str)] = &[
+    (
+        "float x",
+        "sqrtf rsqrtf cbrtf expf exp2f expm1f logf log2f log10f log1pf logbf fabsf sinf cosf tanf asinf acosf atanf sinhf coshf tanhf asinhf acoshf atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf",
+    ),
+    (
+        "float x, float y",
+        "atan2f hypotf powf fminf fmaxf fdimf fmodf remainderf copysignf nextafterf",
+    ),
+    ("float x, float y, float z", "fmaf"),
+    ("float x, int n", "ldexpf scalbnf"),
+];
+
+fn prelude() -> Result<String> {
+    let mut decls = String::new();
+    for &(op, name, types) in ATOMICS {
+        for ty in types {
+            let compare = if op == "cas" {
+                format!("{ty} compare, ")
+            } else {
+                String::new()
+            };
+            writeln!(
+                decls,
+                r#"[DllImport("__Internal", EntryPoint = "gpu_atomic_{op}_{ty}")]
+    static extern {ty} {name}({ty}* address, {compare}{ty} value);"#
+            )?;
+        }
+    }
+    for &(args, names) in MATH {
+        for name in names.split_whitespace() {
+            writeln!(
+                decls,
+                r#"[DllImport("__Internal", EntryPoint = "gpu_{name}")]
+    static extern float {name}({args});"#
+            )?;
+        }
+    }
+    Ok(PRELUDE.replace("// GENERATED_INTRINSICS", &decls))
+}
+
 fn parameter(ty: &Type) -> bool {
     use Type::*;
     match ty {
-        Int | UInt | Float | Long | ULong => true,
+        Bool | Int | UInt | Float | Double | Long | ULong => true,
         Pointer(inner) => matches!(
             **inner,
-            Int | UInt | Float | Long | ULong | Byte | SByte | Short | UShort
+            Int | UInt | Float | Double | Long | ULong | Byte | SByte | Short | UShort
         ),
         _ => false,
     }
@@ -92,7 +136,7 @@ fn signature(m: &Method) -> Result<()> {
     ensure!(
         match m.access {
             Access::Public => m.ret == Type::Void,
-            Access::Private => m.ret == Type::Void || m.ret == Type::Bool || parameter(&m.ret),
+            Access::Private => m.ret == Type::Void || parameter(&m.ret),
             _ => false,
         },
         "{}: expected a public static void kernel or a private static device helper with a supported return type",
@@ -100,7 +144,7 @@ fn signature(m: &Method) -> Result<()> {
     );
     for (loc, ty, name) in &m.params {
         ensure!(
-            parameter(ty) || (m.access == Access::Private && *ty == Type::Bool),
+            parameter(ty),
             "{loc}: unsupported GPU parameter type '{ty}' for '{name}'"
         );
     }
@@ -206,7 +250,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
         "{}: expected a single static class Kernels in the global namespace",
         path.display()
     );
-    let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), PRELUDE, &[])?;
+    let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
     let mut classes = builtins.remove(0).classes;
     let intrinsics = classes.remove(0).methods;
     let entries = declarations(&files[0].classes[0], &intrinsics)?;

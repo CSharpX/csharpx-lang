@@ -159,7 +159,10 @@ impl Body<'_> {
                 Type::Int => n.to_string(),
                 _ => format!("static_cast<{t}>({n})"),
             },
-            E::Float(x) if (*x as f32).is_finite() => format!("{:?}f", *x as f32),
+            E::Float(x) if e.ty == Type::Double && x.is_finite() => format!("{x:?}"),
+            E::Float(x) if e.ty == Type::Float && (*x as f32).is_finite() => {
+                format!("{:?}f", *x as f32)
+            }
             E::Load(i) => format!("v{i}"),
             E::Static(i) if *i < 12 => {
                 let prefix = if self.backend == Backend::AscendA2 {
@@ -287,22 +290,28 @@ impl Body<'_> {
                 "{} is unavailable on serial Atlas A2/A3",
                 s.trim_start_matches("gpu_")
             ),
-            Some("gpu_syncthreads") => if ascend {
-                "asc_syncthreads"
-            } else {
-                "__syncthreads"
-            }
-            .into(),
-            Some("gpu_atomic_add_int" | "gpu_atomic_add_uint" | "gpu_atomic_add_float") => {
+            Some(s @ ("gpu_syncthreads" | "gpu_threadfence" | "gpu_threadfence_block")) => {
                 self.effects += 1;
-                if ascend {
-                    "asc_atomic_add"
-                } else {
-                    "atomicAdd"
-                }
-                .into()
+                let prefix = if ascend { "asc_" } else { "__" };
+                format!("{prefix}{}", &s[4..])
             }
-            Some(s @ ("gpu_shared_int" | "gpu_shared_float")) => {
+            Some(s) if s.starts_with("gpu_atomic_") => {
+                self.effects += 1;
+                let (op, _) = s["gpu_atomic_".len()..]
+                    .rsplit_once('_')
+                    .context("missing atomic type")?;
+                if ascend {
+                    format!("asc_atomic_{op}")
+                } else {
+                    super::super::check::ATOMICS
+                        .iter()
+                        .find(|(key, _, _)| *key == op)
+                        .context("unexpected atomic operation")?
+                        .1
+                        .to_owned()
+                }
+            }
+            Some(s @ ("gpu_shared_int" | "gpu_shared_uint" | "gpu_shared_float")) => {
                 ensure!(self.entry, "declare shared memory in the kernel entry");
                 let E::Const(count) = args[0].kind else {
                     bail!("shared memory requires a positive constant length");
@@ -318,10 +327,10 @@ impl Body<'_> {
                 } else {
                     "static"
                 };
-                let elem = if s == "gpu_shared_int" {
-                    "int32_t"
-                } else {
-                    "float"
+                let elem = match s {
+                    "gpu_shared_int" => "int32_t",
+                    "gpu_shared_uint" => "uint32_t",
+                    _ => "float",
                 };
                 let array = format!("shared_{}", self.shared_bytes);
                 self.shared_bytes += count * 4;
@@ -369,6 +378,7 @@ fn binary(op: &str, a: &str, b: &str, result: &Type, backend: Backend) -> Result
             );
             return Ok(format!("fmodf({a}, {b})"));
         }
+        "%" if *result == Type::Double => return Ok(format!("fmod({a}, {b})")),
         "+" | "-" | "*" | "/" | "%" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "||" | "&&" | "|"
         | "&" | "^" => op,
         _ => bail!("unsupported device operator '{op}'"),

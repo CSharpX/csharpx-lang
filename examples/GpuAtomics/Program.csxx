@@ -1,0 +1,53 @@
+using System;
+using System.Runtime.InteropServices;
+
+nint bins = IntPtr.Zero;
+nint signedState = IntPtr.Zero;
+nint result = IntPtr.Zero;
+nint host = IntPtr.Zero;
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMalloc(out bins, 36UL));
+    Cuda.Check(Cuda.cudaMalloc(out signedState, 16UL));
+    Cuda.Check(Cuda.cudaMalloc(out result, 16UL));
+    Cuda.Check(Cuda.cudaMallocHost(out host, 36UL));
+    for (int pass = 0; pass < 2; pass++)
+    {
+        Cuda.Check(Cuda.cudaMemset(bins, 0, 36UL));
+        Cuda.Check(Kernels.Histogram(3, 32, bins, 83, pass == 1));
+        Cuda.Check(Cuda.cudaMemcpy(host, bins, 32UL, Cuda.cudaMemcpyDeviceToHost));
+        for (int i = 0; i < 8; i++)
+        {
+            int bin = pass == 1 ? 7 - i : i;
+            if (Marshal.ReadInt32(host, i * 4) != (bin < 3 ? 11 : 10))
+                throw new Exception("Histogram mismatch");
+        }
+    }
+    Cuda.Check(Cuda.cudaMemset(bins, 0, 36UL));
+    Cuda.Check(Cuda.cudaMemset(signedState, 0, 16UL));
+    Cuda.Check(Cuda.cudaMemset(result, 0, 16UL));
+    Cuda.Check(Kernels.Transitions(1, 1, bins, signedState, result));
+    Cuda.Check(Cuda.cudaMemcpy(host, bins, 36UL, Cuda.cudaMemcpyDeviceToHost));
+    int[] expected = new int[] { 5, 0, 4, 0, 7, 7, 13, 4, 12 };
+    for (int i = 0; i < expected.Length; i++)
+        if (Marshal.ReadInt32(host, i * 4) != expected[i]) throw new Exception("Unsigned transition");
+    Cuda.Check(Cuda.cudaMemcpy(host, signedState, 16UL, Cuda.cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host) != -5 || Marshal.ReadInt32(host, 4) != 0 ||
+        Marshal.ReadInt32(host, 8) != -5 || Marshal.ReadInt32(host, 12) != 2)
+        throw new Exception("Signed transition");
+    Cuda.Check(Cuda.cudaMemcpy(host, result, 16UL, Cuda.cudaMemcpyDeviceToHost));
+    var actual = new float[4];
+    Marshal.Copy(host, actual, 0, 4);
+    if (actual[0] != 4.5f || actual[1] != 0.0f || actual[2] != 4.0f ||
+        !(Math.Abs(actual[3] - 8.5f) < 0.0001f)) throw new Exception("Float transition");
+    Console.WriteLine("Histogram and atomics passed");
+}
+finally
+{
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    if (result != IntPtr.Zero) Cuda.cudaFree(result);
+    if (signedState != IntPtr.Zero) Cuda.cudaFree(signedState);
+    if (bins != IntPtr.Zero) Cuda.cudaFree(bins);
+    Cuda.cudaShutdown(0);
+}

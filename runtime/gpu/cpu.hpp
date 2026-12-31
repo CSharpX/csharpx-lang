@@ -1,4 +1,5 @@
 // C++17 reference executor embedded in each generated CPU translation unit.
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -93,16 +94,71 @@ inline void __syncthreads() {
     csxx_cpu::active->wait();
 }
 
+inline void __threadfence() { std::atomic_thread_fence(std::memory_order_seq_cst); }
+inline void __threadfence_block() { __threadfence(); }
+inline float rsqrtf(float value) { return 1.0f / sqrtf(value); }
+
+namespace csxx_cpu {
+template<class T, class F>
+T update(T* address, F replace) {
+    std::lock_guard lock(atomics);
+    T old = *address;
+    *address = replace(old);
+    return old;
+}
+} // namespace csxx_cpu
+
 template<class T>
 T atomicAdd(T* address, T value) {
-    std::lock_guard lock(csxx_cpu::atomics);
-    T old = *address;
-    if constexpr (std::is_same_v<T, int>) {
-        *address = static_cast<int>(static_cast<unsigned>(old) + static_cast<unsigned>(value));
-    } else {
-        *address = old + value;
-    }
-    return old;
+    return csxx_cpu::update(address, [=](T x) {
+        if constexpr (std::is_same_v<T, int32_t>) {
+            return static_cast<int32_t>(static_cast<uint32_t>(x) + static_cast<uint32_t>(value));
+        } else {
+            return x + value;
+        }
+    });
+}
+template<class T>
+T atomicSub(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) {
+        return static_cast<T>(static_cast<uint32_t>(x) - static_cast<uint32_t>(value));
+    });
+}
+template<class T>
+T atomicExch(T* address, T value) {
+    return csxx_cpu::update(address, [=](T) { return value; });
+}
+template<class T>
+T atomicCAS(T* address, T compare, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x == compare ? value : x; });
+}
+template<class T>
+T atomicMin(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x < value ? x : value; });
+}
+template<class T>
+T atomicMax(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x > value ? x : value; });
+}
+template<class T>
+T atomicAnd(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x & value; });
+}
+template<class T>
+T atomicOr(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x | value; });
+}
+template<class T>
+T atomicXor(T* address, T value) {
+    return csxx_cpu::update(address, [=](T x) { return x ^ value; });
+}
+inline uint32_t atomicInc(uint32_t* address, uint32_t limit) {
+    return csxx_cpu::update(address, [=](uint32_t x) { return x >= limit ? 0u : x + 1u; });
+}
+inline uint32_t atomicDec(uint32_t* address, uint32_t limit) {
+    return csxx_cpu::update(address, [=](uint32_t x) {
+        return x == 0 || x > limit ? limit : x - 1u;
+    });
 }
 
 template<class F>

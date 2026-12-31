@@ -27,6 +27,10 @@ fn ty(t: &Type, backend: Backend) -> Result<String> {
         Type::Long => "int64_t",
         Type::ULong => "uint64_t",
         Type::Float => "float",
+        Type::Double if matches!(backend, Backend::Cpu | Backend::Nvidia) => "double",
+        Type::Double => {
+            bail!("FP64 is unavailable on this Ascend target, use float or select an FP64 backend")
+        }
         Type::Pointer(inner) => {
             let prefix = if backend == Backend::AscendA2 {
                 "volatile __gm__ "
@@ -44,7 +48,13 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
     f.locals[..f.param_count]
         .iter()
         .enumerate()
-        .map(|(i, t)| Ok(format!("{} v{i}", ty(t, backend)?)))
+        .map(|(i, t)| {
+            let t = ty(t, backend).with_context(|| {
+                let (name, loc) = f.source.as_ref().expect("device source");
+                format!("{loc}: {} parameter {} of {name}", backend.name(), i + 1)
+            })?;
+            Ok(format!("{t} v{i}"))
+        })
         .collect()
 }
 
@@ -103,7 +113,16 @@ pub(super) fn arguments(f: &Function) -> Vec<String> {
 fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) -> Result<()> {
     let name = name(f)?;
     let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
-    inputs.extend(params(f, Backend::Cpu)?);
+    // Use i32 for a boolean at the C ABI boundary. C++, LLVM i1 and C#
+    // interop do not share a portable standalone bool representation.
+    for (i, t) in f.locals[..f.param_count].iter().enumerate() {
+        let host = if *t == Type::Bool {
+            Type::Int
+        } else {
+            t.clone()
+        };
+        inputs.push(format!("{} v{i}", ty(&host, Backend::Cpu)?));
+    }
     writeln!(
         out,
         "extern \"C\" int gpu_launch_{name}({}) {{",
@@ -112,6 +131,11 @@ fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) ->
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
     let mut args = arguments(f);
+    for (i, arg) in args.iter_mut().enumerate() {
+        if f.locals[i] == Type::Bool {
+            *arg = format!("(v{i} != 0)");
+        }
+    }
     match backend {
         Backend::Cpu => {
             writeln!(
@@ -205,6 +229,7 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
         }
         let name = name(f)?;
         let mut decl = String::new();
+        let mut abi = String::new();
         let mut args = String::new();
         for (i, t) in f.locals[..f.param_count].iter().enumerate() {
             let host = if matches!(t, Type::Pointer(_)) {
@@ -213,7 +238,13 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
                 t.to_string()
             };
             write!(decl, ", {host} v{i}")?;
-            write!(args, ", v{i}")?;
+            if *t == Type::Bool {
+                write!(abi, ", int v{i}")?;
+                write!(args, ", v{i} ? 1 : 0")?;
+            } else {
+                write!(abi, ", {host} v{i}")?;
+                write!(args, ", v{i}")?;
+            }
         }
         if module.tiles.contains_key(&id) {
             let decl = decl.trim_start_matches(", ");
@@ -226,7 +257,7 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
         }
         writeln!(
             out,
-            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({DIMS}, nint stream{decl});"
+            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({DIMS}, nint stream{abi});"
         )?;
         for (dim, axes) in [
             ("int", "grid, 1, 1, block, 1, 1"),

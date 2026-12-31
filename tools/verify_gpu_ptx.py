@@ -1,0 +1,89 @@
+"""Cross-compile emitted CUDA using an LLVM build with NVPTX and CUDA headers."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "TorchMatmul")
+
+# Cover intrinsics with runtime inputs to keep constant folding from dropping
+# the calls before device lowering. Also exercise pointer and bool arguments.
+MATH = {
+    "x": "sqrtf rsqrtf cbrtf expf exp2f expm1f logf log2f log10f log1pf logbf "
+         "fabsf sinf cosf tanf asinf acosf atanf sinhf coshf tanhf asinhf acoshf "
+         "atanhf erff erfcf tgammaf lgammaf nearbyintf rintf roundf",
+    "x, y": "atan2f hypotf powf fminf fmaxf fdimf fmodf remainderf copysignf nextafterf",
+    "x, y, x": "fmaf",
+    "x, 3": "ldexpf scalbnf",
+}
+
+
+def math_probe(directory):
+    calls = [f"{name}({args})" for args, names in MATH.items() for name in names.split()]
+    source = directory / "Math.csxx"
+    assignments = "\n".join(f"    data[{i}] = {call};" for i, call in enumerate(calls))
+    source.write_text(
+        "static unsafe class Kernels {\n"
+        "  public static void Functions(float* data, float x, float y) {\n"
+        + assignments + "\n  }\n"
+        "  public static void Precision(double* data, bool flag) {\n"
+        "    data[0] = flag ? data[0] % 16777217.0 : -data[0];\n"
+        "  }\n}\n", encoding="utf-8"
+    )
+    return source
+
+
+def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
+    cu = directory / f"{name}.cu"
+    with cu.open("wb") as output:
+        subprocess.run([compiler, "gpu", "emit", source, "--backend", "nvidia"],
+                       check=True, stdout=output)
+    common = [clang, "-std=c++17", f"--cuda-path={toolkit}", f"--cuda-gpu-arch={arch}",
+              "-O2", "-Werror", cu]
+    ptx = cu.with_suffix(".ptx")
+    subprocess.run([*common, "--cuda-device-only", "-S", "-o", ptx], check=True)
+    # On macOS the cross-compiler otherwise uses the host OS SDK version as
+    # the CUDA version. Pass the toolkit version explicitly in that case.
+    sdk_flags = ["-Xclang", f"-target-sdk-version={sdk}"] if sdk else []
+    subprocess.run([*common, "--cuda-host-only", *sdk_flags, "-c", "-o", cu.with_suffix(".o")],
+                   check=True)
+    text = ptx.read_text(encoding="utf-8")
+    entries = text.count(".visible .entry ")
+    expected = cu.read_text(encoding="utf-8").count('extern "C" int gpu_launch_')
+    if not entries or entries != expected:
+        raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
+    checks = {
+        "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
+        "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
+                       r"(membar|fence)\."],
+        "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
+        "Math": [r"\.f64\b"],
+    }
+    for pattern in checks.get(name, ()):
+        if not re.search(pattern, text):
+            raise RuntimeError(f"{name} is missing PTX pattern {pattern}")
+    print(f"{name}  {entries} entries, host launcher compiled")
+    return entries
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--cuda-path", type=Path, required=True)
+    parser.add_argument("--clang", default="clang++")
+    parser.add_argument("--arch", default="sm_80")
+    parser.add_argument("--sdk-version", help="Override CUDA SDK version for host-only compilation")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="csxx-ptx-") as tmp:
+        directory = Path(tmp)
+        inputs = [(name, ROOT / "examples" / name) for name in EXAMPLES]
+        inputs.append(("Math", math_probe(directory)))
+        count = sum(verify(args.compiler.resolve(), args.clang, args.cuda_path.resolve(), args.arch,
+                           args.sdk_version, directory, name, source) for name, source in inputs)
+        print(f"{count} PTX entries verified for {args.arch}. No hardware execution.")
+
+
+if __name__ == "__main__":
+    main()

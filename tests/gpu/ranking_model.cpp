@@ -67,7 +67,67 @@ static void routing(int depth, int experts) {
     }
 }
 
+static void experts() {
+    constexpr int n=11, d=7, f=13, h=5, k=3, e=37, m=n*k;
+    static __gm__ int64_t restore[m+1], offsets[e+2];
+    static __gm__ float packed[m*d+1], gate[e*d*f], up[e*d*f], down[e*f*h], hidden[m*f+1], mix[n*d+1];
+    for (int i=0;i<n*d;i++) input[i]=float((i*3)%11-5)*.125f;
+    for (int i=0;i<m;i++) {
+        ids[i]=1+2*((i*i+3*i)%15);
+        grad[i]=float(i%k+1)*.125f;
+    }
+    for (int i=0;i<e*d*f;i++) {
+        gate[i]=float((i*5)%17-8)*.125f;
+        up[i]=float((i*7)%15-7)*.125f;
+    }
+    for (int i=0;i<e*f*h;i++) down[i]=float((i*11)%23-11)*.0625f;
+    restore[m]=offsets[e+1]=-3;
+    packed[m*d]=hidden[m*f]=output[n*h]=mix[n*d]=-77;
+    serial_ExpertBins(ids,restore,offsets,e,m, 2,1,1,32,1,1);
+    serial_ExpertPack(input,restore,packed,k,d,m*d, 1,1,1,256,1,1);
+    serial_ExpertGateUp(packed,offsets,gate,up,hidden,e,d,f,m*f, 2,1,1,256,1,1);
+    serial_ExpertDownMix(hidden,ids,restore,grad,down,output,k,f,h,n*h, 1,1,1,256,1,1);
+    serial_ExpertMix(packed,restore,grad,mix,k,d,n*d, 1,1,1,256,1,1);
+    assert(restore[m]==-3 && offsets[e+1]==-3 && offsets[e]==m && packed[m*d]==-77);
+    assert(hidden[m*f]==-77 && output[n*h]==-77 && mix[n*d]==-77);
+    int pos=0;
+    for (int a=0;a<e;a++) {
+        assert(offsets[a]==pos);
+        for (int i=0;i<m;i++) if (ids[i]==a) assert(restore[i]==pos++);
+    }
+    for (int i=0;i<n*d;i++) assert(mix[i]==.75f*input[i]);
+    // Direct double precision reference, in the original token order.
+    for (int i=0;i<n;i++) for (int j=0;j<h;j++) {
+        double ref=0;
+        for (int r=i*k;r<(i+1)*k;r++) for (int a=0;a<f;a++) {
+            double g=0,u=0;
+            for (int col=0;col<d;col++) {
+                int p=(ids[r]*d+col)*f+a;
+                g+=input[i*d+col]*gate[p];
+                u+=input[i*d+col]*up[p];
+            }
+            ref+=grad[r]*g/(1+std::exp(-g))*u*down[(ids[r]*f+a)*h+j];
+        }
+        assert(std::abs(ref-output[i*h+j])<2e-6);
+    }
+}
+
+static void updates() {
+    // One empty block, one singleton, and a pair written in source order.
+    static __gm__ int32_t runs[]={4,4,5,7,2,0,4}, divisors[]={2,0,2};
+    for (int i=0;i<6;i++) {input[i]=float(i+5); grad[i]=float(i+1);}
+    serial_AddBlocks(input,grad,runs,output,2,6,.5f, 1,1,1,32,1,1);
+    assert(output[0]==5 && output[3]==10 && output[4]==12 && output[5]==14);
+    serial_BlockGradient(grad,runs,divisors,output,2,6,true, 1,1,1,32,1,1);
+    assert(output[0]==0 && output[3]==0 && output[4]==3 && output[5]==4);
+    static __gm__ uint32_t values[]={5,6,7,8,9,10}, source[]={1,2,3,4,5,0x7fc01123u}, copied[6];
+    serial_Write32(values,source,runs,copied,2,6, 1,1,1,32,1,1);
+    assert(copied[0]==5 && copied[3]==4 && copied[4]==5 && copied[5]==0x7fc01123u);
+}
+
 int main() {
+    updates();
+    experts();
     routing(0, 256);
     routing(64, 32);
     for (int width : {1, 3, 8, 9, 31, 32, 33, 63, 257, 1537, Capacity}) {

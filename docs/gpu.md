@@ -141,6 +141,18 @@ detaching it first.
   separate top-k values tensor. Small inference gates with both dimensions
   at most 256 fuse projection into the same kernel. Training keeps the
   matmul in the graph and scatters the softmax derivative to selected logits.
+- [Expert execution](../examples/TorchExperts/Program.csxx) follows tile-rs
+  examples 24 and 25. The additions below live in `torch.nn.functional`.
+  `moe_token_permute(x, ids, E)` returns packed `[N*K,D]` tokens, an
+  Int64 `[N,K]` inverse map and `E+1` exclusive boundaries. Repeated
+  assignments and empty experts are valid. `moe_token_unpermute(y, restore,
+  weights)` reduces back to `[N,H]`. Call `moe_expert_ffn` for one
+  expert or `moe_experts(x, weights, ids, gate, up, down)` for all selected
+  experts with gate/up `[E,D,F]` and down `[E,F,H]`. The device inference
+  path handles FP32, Int64 IDs and at most 256 experts. It fuses the down
+  projection and weighted sum. Training uses differentiable gathers,
+  matrix multiplications and concatenation. Arbitrary IDs are checked on
+  the host. Unmodified device routing results carry a checked upper bound.
 - [Median and mode](../libraries/TorchSharp/OrderStatistics.csxx) use the
   stable rank order. A global median splits its derivative across ties.
   `median(dim)`, `nanmedian(dim)` and `mode(dim)` return values and indices.

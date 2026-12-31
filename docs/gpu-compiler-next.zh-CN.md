@@ -260,6 +260,26 @@ Match {
   个 logits 和 32×8 个候选。实际 HBM 流量需用硬件分析器验证。
   试验门控形状时既要检查索引，也要检查权重。接近相等的分数可能因 FP32 累加次序换位。
 
+### MoE 分桶与加权合并
+
+参考同一份指南中第 24 和 25 个内核。`examples/TorchExperts` 取 N=32、D=64、
+K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序。两个
+专家收到同一个 token 时必须拥有不同的分配槽。输出布局如下。
+
+1. `ExpertBins` 让专家 e 统计 `ids[s]<e` 的个数，再按 s 递增分配
+   `restore[s]`。`offsets[e]` 为起点，`offsets[E]=N*K`。每个位置只有一个写者，
+   同一专家内稳定。空专家的两个边界相等。计算量为 O(E·N·K)，适合小路由表。
+2. `ExpertPack` 按 `restore[s]` 写 token 行，`ExpertMix` 按原 j 顺序读取加权。
+   `ExpertGateUp` 共用输入读，求 `SiLU(x·gate) * (x·up)`。`ExpertDownMix`
+   直接把各行的 `hidden·down` 乘路由权重后归并，省去 `N*K*H*4` 字节。
+   示例 H=64 时是 65,536 字节，避免的写入加读出合计 131,072 字节。
+3. `Experts.csxx::CheckRoutes` 只接受当前设备作用域内未修改且 `IndexLimit<=E`
+   的范围证明。任意外部索引先验证所有元素。跟踪梯度时按原样保留索引版本，
+   用可求导的分支处理每个专家，包括零行，确保未选中的权重梯度全零。
+4. 在 `tests/gpu/ranking_model.cpp` 运行 AIV 生成的地址空间指针和串行循环，
+   以 double 直接按 token 计算参考值。`tools/verify_torchsharp.py --group mixture_of_experts`
+   用 PyTorch 先算所有专家再选取，对照输入、路由权重、门、上投影和下投影的梯度。
+
 ## P0.5 捕获推理工作负载时要区分三种生命周期
 
 [GpuGraph](../examples/GpuGraph/Program.csxx) 已验证跨流重放的 CSharpX 调用方式。

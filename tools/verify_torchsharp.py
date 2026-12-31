@@ -1225,6 +1225,43 @@ def scatter_updates(s):
             ref.index_fill_(2, torch.tensor([-3, -1]), 4))
 
 
+def mixture_of_experts(s):
+    n, d, f, h, e, k = 5, 7, 11, 9, 6, 3
+    x = s.tensor("mx", torch.randn(n, d) * .3)
+    weight = s.tensor("mw", torch.randn(n, k).softmax(-1))
+    ids = s.tensor("mi", [[1, 2, 4], [2, 2, 4], [4, 2, 1], [1, 1, 4], [4, 1, 2]], False, torch.int64)
+    gate = s.tensor("mg", torch.randn(e, d, f) * .3)
+    up = s.tensor("mu", torch.randn(e, d, f) * .3)
+    down = s.tensor("md", torch.randn(e, f, h) * .3)
+    order = ids.flatten().argsort(stable=True)
+    inverse = order.argsort().view(n, k)
+    prefix = torch.cat([torch.zeros(1, dtype=torch.long), ids.flatten().bincount(minlength=e).cumsum(0)])
+    packed = x.index_select(0, order // k)
+    s.line("var mb = nn.functional.moe_token_permute(mx.detach(), mi, 6);")
+    s.check("packed-input", "mb.tokens", packed)
+    s.check("packed-position", "mb.restore", inverse)
+    s.check("packed-offsets", "mb.offsets", prefix)
+    s.check("packed-inverse", "nn.functional.moe_token_unpermute(mb.tokens, mb.restore, mw.detach())",
+            x * weight.sum(-1, keepdim=True))
+    # Independent dense formulation computes every expert output, including
+    # those with no assignments, then gathers slots in the given order.
+    dense = (F.silu(x @ gate) * (x @ up)) @ down
+    y = (dense[ids, torch.arange(n)[:, None]] * weight.unsqueeze(-1)).sum(1)
+    s.check("one-expert", "nn.functional.moe_expert_ffn(mx,mg[1],mu[1],md[1])", dense[1])
+    s.line("var my = nn.functional.moe_experts(mx, mw, mi, mg, mu, md);")
+    s.check("expert-output", "my", y)
+    s.line("my.square().sum().backward();")
+    y.square().sum().backward()
+    for name, t in zip("xwgud", [x, weight, gate, up, down]):
+        s.check("expert-grad-" + name, "m" + name + ".grad", t.grad)
+    s.check("expert-inference",
+            "nn.functional.moe_experts(mx.detach(),mw.detach(),mi,mg.detach(),mu.detach(),md.detach())", y)
+    s.check("expert-strided",
+            "nn.functional.moe_experts(mx.detach(),mw.detach(),mi,mg.detach(),mu.detach(),md.detach().transpose(1,2).contiguous().transpose(1,2))", y)
+    s.check("expert-empty", "nn.functional.moe_experts(mx.narrow(0,0,0),mw.narrow(0,0,0),mi.narrow(0,0,0),mg,mu,md)",
+            torch.empty(0, h))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1259,6 +1296,7 @@ GROUPS = (
     expert_routing,
     central_moments,
     scatter_updates,
+    mixture_of_experts,
 )
 
 

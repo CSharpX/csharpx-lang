@@ -223,6 +223,9 @@ def verify(root):
     decode = "GQA decoder, 4 steps, final token 39\n"
     run("run", "examples/TorchTransformer", "--release", expected=decode)
     run("gpu", "run", "examples/TorchTransformer", "--backend", "cpu", "--release", expected=decode)
+    experts = "MoE experts passed, 256 assignments, 32 experts, 64x128x64\n"
+    run("run", "examples/TorchExperts", "--release", expected=experts)
+    run("gpu", "run", "examples/TorchExperts", "--backend", "cpu", "--release", expected=experts)
     routing = "MoE routing passed, 32 rows, 32 and 256 experts, top 8\n"
     run("run", "examples/TorchRouting", "--release", expected=routing)
     run("gpu", "run", "examples/TorchRouting", "--backend", "cpu", "--release", expected=routing)
@@ -242,6 +245,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
         run("gpu", "check", "examples/TorchDecode", "--backend", backend)
         run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
+        run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)
         run("gpu", "check", "examples/TorchResident", "--backend", backend)
         run("gpu", "check", "examples/TorchViews", "--backend", backend)

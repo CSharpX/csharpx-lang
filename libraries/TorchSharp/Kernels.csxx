@@ -545,6 +545,121 @@ static unsafe class Kernels
 #endif
     }
 
+    // Stable expert-major ordering. Every assignment slot belongs to
+    // exactly one expert, so no global write races or atomics are needed.
+    public static void ExpertBins(long* ids, long* restore, long* offsets, int experts, int assignments)
+    {
+        int expert = blockIdx.x * blockDim.x + threadIdx.x;
+        if (expert < experts)
+        {
+            int start = 0;
+            for (int i = 0; i < assignments; i++)
+                if (ids[i] < (long)expert) start++;
+            offsets[expert] = (long)start;
+            if (expert == 0) offsets[experts] = (long)assignments;
+            for (int i = 0; i < assignments; i++)
+            {
+                if (ids[i] == (long)expert)
+                {
+                    restore[i] = (long)start;
+                    start++;
+                }
+            }
+        }
+    }
+
+    public static void ExpertPack(float* tokens, long* restore, float* packed, int k, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int route = i / width;
+            int column = i - route * width;
+            packed[(int)restore[route] * width + column] = tokens[route / k * width + column];
+        }
+    }
+
+    public static void ExpertMix(float* packed, long* restore, float* weights, float* dst, int k, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float sum = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                sum += weights[route] * packed[(int)restore[route] * width + column];
+            }
+            dst[i] = sum;
+        }
+    }
+
+    // Upper-bound search handles multiple empty experts at any boundary.
+    private static int ExpertAt(long* offsets, int experts, int row)
+    {
+        int lo = 0;
+        int hi = experts;
+        while (hi - lo > 1)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (offsets[mid] <= (long)row) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    // Gate and up use [experts, hidden, intermediate] layout. Neighbouring
+    // columns walk adjacent weights and reuse the same packed activation.
+    public static void ExpertGateUp(float* packed, long* offsets, float* gate, float* up, float* dst,
+                                    int experts, int hidden, int intermediate, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / intermediate;
+            int channel = i - row * intermediate;
+            int expert = ExpertAt(offsets, experts, row);
+            int start = expert * hidden;
+            float g = 0.0f;
+            float u = 0.0f;
+            for (int j = 0; j < hidden; j++)
+            {
+                float x = packed[row * hidden + j];
+                int w = (start + j) * intermediate + channel;
+                g += x * gate[w];
+                u += x * up[w];
+            }
+            dst[i] = (g / (1.0f + expf(-g))) * u;
+        }
+    }
+
+    // Fuse the down projection with inverse permutation and weighted
+    // mixing. There is no [assignments, output_width] device temporary.
+    public static void ExpertDownMix(float* input, long* ids, long* restore, float* weights, float* down,
+                                     float* dst, int k, int intermediate, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float total = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                int expert = (int)ids[route];
+                int source = (int)restore[route] * intermediate;
+                float dot = 0.0f;
+                for (int t = 0; t < intermediate; t++)
+                    dot += input[source + t] * down[(expert * intermediate + t) * width + column];
+                total += weights[route] * dot;
+            }
+            dst[i] = total;
+        }
+    }
+
     // Merge adjacent sorted runs of column IDs. Each thread binary searches
     // in the opposite run. A distinct source index breaks every tie, so each
     // element owns a unique output location and needs no atomic operation.

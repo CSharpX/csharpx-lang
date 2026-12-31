@@ -35,6 +35,14 @@ fn run(program: &str, release: bool) -> String {
 }
 
 #[test]
+fn torchsharp_expert_packing_and_fused_output() {
+    assert_eq!(
+        run(include_str!("../examples/TorchExperts/Program.csxx"), true),
+        "MoE experts passed, 256 assignments, 32 experts, 64x128x64\n"
+    );
+}
+
+#[test]
 fn torchsharp_fused_expert_routing() {
     assert_eq!(
         run(include_str!("../examples/TorchRouting/Program.csxx"), true),

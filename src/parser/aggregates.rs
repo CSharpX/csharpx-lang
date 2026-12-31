@@ -260,7 +260,7 @@ impl Reader<'_> {
                         )?);
                     }
                 }
-                "method_declaration" | "constructor_declaration" => {
+                "method_declaration" | "constructor_declaration" | "operator_declaration" => {
                     let parsed = self.method(member, &header.name, using_interop, false, true)?;
                     if parsed.name == "#cctor" {
                         if static_ctor.is_some() {

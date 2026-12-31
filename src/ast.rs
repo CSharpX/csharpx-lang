@@ -205,6 +205,21 @@ pub enum RecordStruct {
     ReadOnly,
 }
 
+// These names cannot be spelled by a source identifier. Sharing names with
+// ordinary methods named op_Addition would accidentally make them operators.
+pub fn arithmetic_operator(token: &str, arity: usize) -> Option<&'static str> {
+    Some(match (token, arity) {
+        ("+", 1) => "#op_UnaryPlus",
+        ("-", 1) => "#op_UnaryNegation",
+        ("+", 2) => "#op_Addition",
+        ("-", 2) => "#op_Subtraction",
+        ("*", 2) => "#op_Multiply",
+        ("/", 2) => "#op_Division",
+        ("%", 2) => "#op_Modulus",
+        _ => return None,
+    })
+}
+
 // Record structs use a private method table so they share method binding,
 // overload resolution and generic specialization with classes. Their value
 // representation remains the original inline struct, including in arrays.

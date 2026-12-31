@@ -670,6 +670,31 @@ fn resolve_file(
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
             }
+            if method.name.starts_with("#op_") {
+                let owner = ast::struct_owner(&class.name);
+                let owner = owner.as_deref().unwrap_or(&class.name);
+                ensure!(
+                    !class.static_class || ast::struct_owner(&class.name).is_some(),
+                    "{}: error CSXX1003: static classes cannot declare arithmetic operators",
+                    method.loc
+                );
+                ensure!(
+                    method.params.iter().any(|(_, ty, _)| match ty {
+                        Type::Struct(n) | Type::Class(n) =>
+                            n == owner && class.type_params.is_empty(),
+                        Type::Generic(n, args) =>
+                            n == owner
+                                && args.len() == class.type_params.len()
+                                && args
+                                    .iter()
+                                    .zip(&class.type_params)
+                                    .all(|(arg, p)| matches!(arg, Type::Struct(n) if n == p)),
+                        _ => false,
+                    }),
+                    "{}: error CSXX1003: an operand must be the declaring type '{owner}'",
+                    method.loc
+                );
+            }
             for e in method.param_defaults.iter_mut().flatten() {
                 resolver.expr(e)?;
             }

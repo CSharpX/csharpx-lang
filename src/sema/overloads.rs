@@ -293,6 +293,100 @@ impl<'a> Checker<'a> {
         self.argument(arg).map(Argument::Scalar)
     }
 
+    fn accepts_value(&self, v: &Expr, ty: &Type) -> bool {
+        self.implicit(&v.ty, ty)
+            || enums::zero(v, ty)
+            || numbers::implicit_constant(v, ty)
+            || self.nullable_inner(ty).is_some_and(|inner| {
+                enums::zero(v, &inner) || numbers::implicit_constant(v, &inner)
+            })
+    }
+
+    // Operands already have HIR. Preserve those nodes so selection cannot
+    // bind side effects twice, or expand an expression tree for every overload.
+    pub(super) fn arithmetic_candidate(
+        &self,
+        loc: &Loc,
+        op: &str,
+        values: &[&Expr],
+    ) -> Result<Option<Candidate<'a>>> {
+        let Some(name) = ast::arithmetic_operator(op, values.len()) else {
+            return Ok(None);
+        };
+        let mut candidates: Vec<Candidate<'a>> = Vec::new();
+        for value in values {
+            let table;
+            let owner = match &value.ty {
+                Type::Class(n) => n.as_str(),
+                Type::Struct(n) => {
+                    table = ast::struct_members(n);
+                    table.as_str()
+                }
+                _ => continue,
+            };
+            if let Some(group) = self.symbols.get(&(owner, name)) {
+                for &(id, method) in group {
+                    if method.params.len() == values.len()
+                        && !candidates.iter().any(|(i, _)| *i == id)
+                        && values
+                            .iter()
+                            .zip(&method.params)
+                            .all(|(arg, (_, ty, _))| self.accepts_value(arg, ty))
+                    {
+                        candidates.push((id, method));
+                    }
+                }
+            }
+        }
+        let Some(mut best) = candidates.first().copied() else {
+            return Ok(None);
+        };
+        let better = |a: &Method, b: &Method| {
+            let mut preferred = false;
+            for ((value, (_, x, _)), (_, y, _)) in values.iter().zip(&a.params).zip(&b.params) {
+                if x != y {
+                    if self.prefers(Some(value), y, x) {
+                        return false;
+                    }
+                    preferred |= self.prefers(Some(value), x, y);
+                }
+            }
+            preferred
+        };
+        for &candidate in &candidates[1..] {
+            if better(candidate.1, best.1) {
+                best = candidate;
+            }
+        }
+        for (id, method) in candidates {
+            ensure!(
+                id == best.0 || better(best.1, method),
+                "{loc}: error CSXX2007: ambiguous operator '{op}' on ({}) declared at {} and {}",
+                types(values.iter().map(|v| &v.ty)),
+                best.1.loc,
+                method.loc
+            );
+        }
+        Ok(Some(best))
+    }
+
+    pub(super) fn arithmetic_call(
+        &self,
+        loc: &Loc,
+        (id, method): Candidate,
+        operands: Vec<Expr>,
+    ) -> Result<Expr> {
+        let args = operands
+            .into_iter()
+            .zip(&method.params)
+            .map(|(arg, (_, ty, _))| self.convert(loc, arg, ty.clone()))
+            .collect::<Result<_>>()?;
+        Ok(Expr {
+            ty: method.ret.clone(),
+            kind: E::Call(id, args),
+        })
+    }
+
     fn accepts_argument(
         &self,
         value: &Argument,
@@ -300,14 +394,7 @@ impl<'a> Checker<'a> {
         target: &Type,
         is_in_param: bool,
     ) -> bool {
-        let accepts = |v: &Expr, ty: &Type| {
-            self.implicit(&v.ty, ty)
-                || enums::zero(v, ty)
-                || numbers::implicit_constant(v, ty)
-                || self.nullable_inner(ty).is_some_and(|inner| {
-                    enums::zero(v, &inner) || numbers::implicit_constant(v, &inner)
-                })
-        };
+        let accepts = |v: &Expr, ty: &Type| self.accepts_value(v, ty);
         if matches!(arg.kind, A::InRef(_)) {
             if !is_in_param {
                 return false;
@@ -639,6 +726,24 @@ impl<'a> Checker<'a> {
                 Expr {
                     ty,
                     kind: E::Index(Box::new(arr), Box::new(idx)),
+                }
+            }
+            E::Item {
+                receiver,
+                index,
+                get,
+                set,
+            } => {
+                let receiver = self.hoist_value(loc, *receiver, steps);
+                let index = self.hoist_value(loc, *index, steps);
+                Expr {
+                    ty,
+                    kind: E::Item {
+                        receiver: Box::new(receiver),
+                        index: Box::new(index),
+                        get,
+                        set,
+                    },
                 }
             }
             E::Cell(mat, r, c) => {

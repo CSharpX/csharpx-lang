@@ -1,0 +1,22 @@
+namespace TorchSharp;
+
+public sealed partial class Tensor
+{
+    public static Tensor operator +(Tensor value) => value;
+    public static Tensor operator -(Tensor value) => torch.neg(value);
+
+    public static Tensor operator +(Tensor left, Tensor right) => torch.add(left, right);
+    public static Tensor operator -(Tensor left, Tensor right) => torch.sub(left, right);
+    public static Tensor operator *(Tensor left, Tensor right) => torch.mul(left, right);
+    public static Tensor operator /(Tensor left, Tensor right) => torch.div(left, right);
+
+    // Scalar literals default to double. Convert once to the tensor dtype.
+    public static Tensor operator +(Tensor left, double right) => torch.add(left, (float)right);
+    public static Tensor operator -(Tensor left, double right) => torch.sub(left, (float)right);
+    public static Tensor operator *(Tensor left, double right) => torch.mul(left, (float)right);
+    public static Tensor operator /(Tensor left, double right) => torch.div(left, (float)right);
+    public static Tensor operator +(double left, Tensor right) => torch.add(right, (float)left);
+    public static Tensor operator -(double left, Tensor right) => torch.sub(torch.tensor((float)left), right);
+    public static Tensor operator *(double left, Tensor right) => torch.mul(right, (float)left);
+    public static Tensor operator /(double left, Tensor right) => torch.div(torch.tensor((float)left), right);
+}

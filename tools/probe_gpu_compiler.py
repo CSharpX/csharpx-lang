@@ -18,7 +18,8 @@ CASES = {
     ),
     "unmanaged": "static class X { public static T Id<T>(T x) where T : unmanaged => x; }",
     "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
-    "operator": "public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; }",
+    "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
+                 "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
     "indexer": "public class Tensor { public float this[int i] { get { return i; } } }",
     "half": "public class Tensor { public System.Half[] Values; }",
     "static_constant": (

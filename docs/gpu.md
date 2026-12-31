@@ -65,7 +65,9 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   Normal draws use Box–Muller. Bitwise agreement with PyTorch is outside scope.
 - [Operations](../libraries/TorchSharp/Ops.csxx) include `matmul`, `mm`, `mv`,
   `dot`, `bmm`, broadcast `add/sub/mul/div`, `relu`, `t`, `transpose`, `sum`
-  and `mean`. Batched matrix multiplication broadcasts leading axes. `bmm`
+  and `mean`. Tensor arithmetic accepts unary signs and binary `+ - * /` with
+  tensors or numeric scalars on either side. Operators share autograd with
+  the named functions. Batched matrix multiplication broadcasts leading axes. `bmm`
   requires two rank-three tensors with equal batch counts. Transposing two
   different axes materializes a contiguous result.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)

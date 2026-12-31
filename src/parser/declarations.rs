@@ -91,6 +91,7 @@ impl Reader<'_> {
                             kind,
                             "class_declaration"
                                 | "method_declaration"
+                                | "operator_declaration"
                                 | "constructor_declaration"
                                 | "property_declaration"
                                 | "field_declaration"
@@ -960,7 +961,7 @@ impl Reader<'_> {
                         self.loc(member)
                     );
                 }
-                "method_declaration" | "constructor_declaration" => {
+                "method_declaration" | "constructor_declaration" | "operator_declaration" => {
                     let parsed = self.method(member, &name, using_interop, false, false)?;
                     if parsed.name == "#cctor" {
                         ensure!(
@@ -1100,7 +1101,7 @@ impl Reader<'_> {
         if let Some(body) = body {
             for member in named(body) {
                 match member.kind() {
-                    "method_declaration" | "constructor_declaration" => {
+                    "method_declaration" | "constructor_declaration" | "operator_declaration" => {
                         let parsed = self.method(member, &name, false, true, false)?;
                         if parsed.name == "#cctor" {
                             ensure!(
@@ -2775,6 +2776,7 @@ impl Reader<'_> {
         in_struct: bool,
     ) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
+        let operator = node.kind() == "operator_declaration";
         let children = parts(node);
         let count = children.partition_point(|n| n.kind() == "attribute_list");
         let (attributes, declaration) = children.split_at(count);
@@ -2911,6 +2913,15 @@ impl Reader<'_> {
             );
         }
         let (ret, id, tail) = match (constructor, decl) {
+            (false, [ty, keyword, id, tail @ ..]) if operator && keyword.kind() == "operator" => {
+                ensure!(
+                    attributes.is_empty() && flags.is_static && flags.access == Access::Public,
+                    "{}: error CSXX1003: arithmetic operators must be public static without attributes",
+                    self.loc(node)
+                );
+                (self.ty_or_ptr(*ty, true)?, id, tail)
+            }
+            _ if operator => return Err(self.unsupported(node)),
             (true, [id, tail @ ..]) => (Type::Void, id, tail),
             (false, [ty, id, tail @ ..]) => (self.ty_or_ptr(*ty, true)?, id, tail),
             _ => return Err(self.unsupported(node)),
@@ -2929,9 +2940,32 @@ impl Reader<'_> {
         let [list, rest @ ..] = tail else {
             return Err(self.unsupported(node));
         };
-        let mut name = self.ident(*id)?;
         let (params, param_defaults, param_in, param_scoped, is_params) =
             self.method_parameters(*list)?;
+        let mut name = if operator {
+            ensure!(
+                ret != Type::Void
+                    && type_params.is_empty()
+                    && !is_params
+                    && param_defaults.iter().all(Option::is_none)
+                    && params
+                        .iter()
+                        .all(|(_, ty, _)| !matches!(ty, Type::ByRef(..))),
+                "{}: error CSXX1003: arithmetic operators require a return value and ordinary required value parameters",
+                self.loc(*id)
+            );
+            let token = self.text(*id);
+            let Some(name) = arithmetic_operator(token, params.len()) else {
+                bail!(
+                    "{}: error CSXX1003: unsupported operator '{token}' with arity {}",
+                    self.loc(*id),
+                    params.len()
+                );
+            };
+            name.to_owned()
+        } else {
+            self.ident(*id)?
+        };
         if external {
             ensure!(
                 !is_params,

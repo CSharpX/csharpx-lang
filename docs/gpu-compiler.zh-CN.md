@@ -24,7 +24,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 编译器增加类型恒等比较 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
-| P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 编译器复用重载和赋值求值顺序 |
+| P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载，索引器需保留赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
@@ -125,14 +125,16 @@ public class Tensor {
 }
 ```
 
-- 在 `src/parser/declarations.rs` 解析 `operator_declaration` 并规范化成静态
-  `op_Addition`、`op_Subtraction`、`op_Multiply`、`op_Division`、`op_UnaryNegation`。
-  要求 public static、正确元数、返回非 void、至少一个操作数是声明类型。
-  第一阶段不用同时引入隐式转换、布尔真值运算符和用户自定义短路。
-- 在 `src/sema.rs::Checker::expr` 的 `A::Binary` 和 `A::Unary` 分支，
-  保留现有数字、字符串、枚举、指针及 SIMD 规则。用户定义类型的候选从双方声明类型收集，
-  去重后接 `src/sema/overloads.rs::resolve_generic_call_ordered`。
-  匹配失败报包括两侧类型的诊断，歧义列出两个声明位置。用普通 `hir::ExprKind::Call` 表示。
+- 实验分支在 `src/parser/declarations.rs` 解析 `operator_declaration`。`src/ast.rs::arithmetic_operator`
+  把一元 + / - 与二元加、减、乘、除、取余 映射到不可用普通标识符伪造的内部名，例如
+  `#op_Addition`。`namespaces.rs` 在类型名解析后验证至少一个操作数是声明类型。
+  要求 public static、返回非 void、实参数量正确且无可选参数或 ref/out。
+- `src/sema/overloads.rs::arithmetic_candidate` 从两侧已经定型的 HIR 操作数查表、按方法 ID
+  去重，复用 `accepts_value` 和 `prefers` 做隐式转换与优先级比较。仅在确定胜者后用
+  `arithmetic_call` 构造普通 `hir::ExprKind::Call`，避免二次绑定含副作用的 AST。
+  两个同等可行声明会同时报告位置。标量与 SIMD 原有路径保留。复合赋值复用
+  `hoist_lvalue` 捕获目标。`tests/arithmetic_operators.rs` 验收类、record struct、歧义和求值顺序。
+  仍需主编译器处理受检重载、用户隐式转换、比较运算符配对与提升到可空类型的规则。
 - 索引器在声明处合成 `get_Item`、`set_Item`，复用访问控制、形参绑定和重载。
   `src/parser/aggregates.rs::index` 已区分一个和两个索引。一般化时把索引参数列表留在 AST，
   在 `src/sema/aggregates.rs::index` 和 `target` 先判定数组、Span、指针、用户类。

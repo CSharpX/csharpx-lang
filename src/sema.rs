@@ -2081,6 +2081,9 @@ impl<'a> Checker<'a> {
                     return numbers::decimal(loc, &format!("-{text}"));
                 }
                 let mut value = promote_narrow(loc, self.expr(arg)?)?;
+                if let Some(candidate) = self.arithmetic_candidate(loc, op, &[&value])? {
+                    return self.arithmetic_call(loc, candidate, vec![value]);
+                }
                 if let Some(simd_val) = self.simd_unary(loc, op, value.clone())? {
                     return Ok(simd_val);
                 }
@@ -2177,6 +2180,9 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(rhs)?
                 };
+                if let Some(candidate) = self.arithmetic_candidate(loc, op, &[&lhs, &rhs])? {
+                    return self.arithmetic_call(loc, candidate, vec![lhs, rhs]);
+                }
                 if let Some(simd_val) = self.simd_binary(loc, op, lhs.clone(), rhs.clone())? {
                     return Ok(simd_val);
                 }
@@ -2354,6 +2360,19 @@ impl<'a> Checker<'a> {
                 } else {
                     let value = self.expr(rhs)?;
                     let trimmed = op.trim_end_matches('=');
+                    if let Some(candidate) =
+                        self.arithmetic_candidate(loc, trimmed, &[&target, &value])?
+                    {
+                        let mut steps = vec![];
+                        let target = self.hoist_lvalue(loc, target, &mut steps);
+                        let computed =
+                            self.arithmetic_call(loc, candidate, vec![target.clone(), value])?;
+                        let stored = self.convert(loc, computed, target.ty.clone())?;
+                        return Ok(Self::with_prefix(
+                            Self::chain_steps(steps),
+                            assign(target, None, stored, false),
+                        ));
+                    }
                     if matches!(trimmed, "+" | "-")
                         && let E::Load(slot) = target.kind
                         && let (Type::Struct(left), Type::Struct(right)) = (&target.ty, &value.ty)

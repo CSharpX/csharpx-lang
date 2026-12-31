@@ -284,3 +284,23 @@ fn linear_regression_converges() {
         "SGD: 24 steps, y = 2x - 1\n"
     );
 }
+
+#[test]
+fn arithmetic_syntax_preserves_broadcast_and_autograd() {
+    let source = r#"
+using System;
+using static TorchSharp.torch;
+var x = tensor(new float[] { 1, 2, 3, 4 }, 2, 2).requires_grad_();
+var w = tensor(new float[] { 2, 3 }).requires_grad_();
+var z = 2 * x * w + 1.5;
+z -= x;
+var loss = (z / 2.0f).sum();
+loss.backward();
+if (x.grad.GetValue(0,0) != 1.5f || x.grad.GetValue(1,1) != 2.5f ||
+    w.grad.GetValue(0) != 4 || w.grad.GetValue(1) != 6) throw new Exception("Operator gradient");
+var y = -(2 - x) + 12.0 / w;
+if (y.GetValue(0,0) != 5.0f || y.GetValue(1,1) != 6.0f) throw new Exception("Reverse scalar");
+Console.WriteLine(loss.item<float>());
+"#;
+    assert_eq!(run(source, true), "24\n");
+}

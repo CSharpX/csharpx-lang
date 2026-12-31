@@ -397,6 +397,12 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 GPU_FILES = (
     "tests/gpu/TorchDistance.csxx",
     "tests/gpu/TorchConv.csxx",
+    "tests/gpu/TorchPacked.csxx",
+    "src/gpu/tile/quantized.rs", "src/gpu/tile/quantized/round.hpp",
+    "src/gpu/tile/quantized/pack.mlir", "src/gpu/tile/quantized/linear.mlir",
+    "src/gpu/tile/quantized/pack_cpu.hpp", "src/gpu/tile/quantized/linear_cpu.hpp",
+    "src/gpu/tile/quantized/pack_simt.hpp", "src/gpu/tile/quantized/linear_simt.hpp",
+    "src/gpu/tile/quantized/pack_aiv.hpp", "src/gpu/tile/quantized/linear_aiv.hpp",
     "src/gpu/tile/distance.rs", "src/gpu/tile/distance/shape.mlir",
     "src/gpu/tile/distance/direct.mlir", "src/gpu/tile/distance/finish.mlir",
     "src/gpu/tile/distance/direct.hpp", "src/gpu/tile/distance/finish.hpp",

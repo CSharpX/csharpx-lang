@@ -1,0 +1,151 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // tile-rs 28/29. Store real signed bytes, without changing the
+            // standard [out_features, in_features] order of a Linear weight.
+            public static (Tensor weights, Tensor scales) quantize_weights(Tensor weight)
+                => Tensor.QuantizeRows(weight);
+
+            public static Tensor dequant_linear(Tensor input, Tensor weights, Tensor scales, Tensor? bias = null)
+            {
+                if (!HasFloatTile(input.dtype) || input.dim() < 1 ||
+                    weights.dtype != int8 || weights.dim() != 2 || weights.size(1) != input.size(-1))
+                    throw new ArgumentException("Expected floating input [...,K] and signed Int8 weights [N,K].");
+                long n = weights.size(0);
+                if (scales.dtype != float32 || (scales.dim() != 1 && scales.dim() != 2) ||
+                    scales.size(0) != n || (scales.dim() == 2 && scales.size(1) != 1))
+                    throw new ArgumentException("Expected Float32 row scales [N] or [N,1].");
+                if (bias is not null && (bias.dim() != 1 || bias.size(0) != n ||
+                    (bias.dtype != input.dtype && bias.dtype != float32)))
+                    throw new ArgumentException("Expected bias [N] matching input or Float32.");
+                var data = input.to_type(float32);
+                var output = data.PackedProjection(weights, scales);
+                if (bias is not null) output = output.add(bias.to_type(float32));
+                return output.to_type(input.dtype);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        private static sbyte SymmetricCode(float value, float scale)
+        {
+            float x = value / scale;
+            if (float.IsNaN(x)) return 0;
+            if (x >= 127.0f) return 127;
+            if (x <= -127.0f) return -127;
+            float mag = MathF.Abs(x);
+            int floor = (int)mag;
+            float f = mag - floor;
+            if (f > 0.5f || (f == 0.5f && (floor & 1) != 0)) floor++;
+            return (sbyte)(x < 0.0f ? -floor : floor);
+        }
+
+        internal static (Tensor weights, Tensor scales) QuantizeRows(Tensor weight)
+        {
+            if (weight.dim() != 2 || !HasFloatTile(weight.dtype))
+                throw new ArgumentException("Weight packing requires an FP32, FP16 or BF16 matrix.");
+            int rows = (int)weight.size(0);
+            int width = (int)weight.size(1);
+            int place = ResolvePlacement(weight);
+            Tensor codes = new Tensor(weight.shape, ScalarType.Int8);
+            Tensor scales = new Tensor(new long[] { rows, 1 }, ScalarType.Float32);
+            codes.version.Placement = place;
+            scales.version.Placement = place;
+            if (rows == 0) return (codes, scales);
+            if (width == 0)
+            {
+                scales.fill_(1.0f);
+                return (codes, scales);
+            }
+#if CSXX_GPU_HOST
+            if (place >= 0)
+            {
+                weight.CastData(ScalarType.Float32).PackWeightsDevice(codes, scales, rows, width);
+                return (codes, scales);
+            }
+#endif
+            weight.EnsureHost(false);
+            for (int r = 0; r < rows; r++)
+            {
+                float peak = 0;
+                for (int j = 0; j < width; j++)
+                {
+                    float v = MathF.Abs(weight.Read(weight.Address(r * width + j)));
+                    if (v > peak && !float.IsInfinity(v)) peak = v;
+                }
+                float step = peak == 0.0f ? 1.0f : MathF.Max(1.17549435e-38f, peak / 127.0f);
+                scales.version.Full[r] = step;
+                for (int j = 0; j < width; j++)
+                {
+                    int i = r * width + j;
+                    codes.version.Signed[i] = SymmetricCode(weight.Read(weight.Address(i)), step);
+                }
+            }
+            return (codes, scales);
+        }
+
+        internal Tensor PackedProjection(Tensor weights, Tensor scales)
+        {
+            int placement = ResolvePlacement(this, weights);
+            int other = ResolvePlacement(this, scales);
+            ResolvePlacement(weights, scales);
+            int k = (int)weights.size(1);
+            int n = (int)weights.size(0);
+            long[] target = shape;
+            target[target.Length - 1] = 1;
+            int m = Count(target);
+            target[target.Length - 1] = n;
+            Tensor result = new Tensor(target, ScalarType.Float32);
+            if (result.count != 0 && k != 0)
+            {
+#if CSXX_GPU_HOST
+                if (placement >= 0 && other >= 0) ProjectionDevice(weights, scales, result, m, k, n);
+                else
+#endif
+                {
+                    EnsureHost(false);
+                    weights.EnsureHost(false);
+                    scales.EnsureHost(false);
+                    for (int row = 0; row < m; row++)
+                        for (int col = 0; col < n; col++)
+                        {
+                            float scale = scales.Read(scales.Address(col));
+                            float value = 0.0f;
+                            for (int i = 0; i < k; i++)
+                            {
+                                float w = weights.Read(weights.Address(col * k + i)) * scale;
+                                value += Read(Address(row * k + i)) * w;
+                            }
+                            result.version.Full[row * n + col] = value;
+                        }
+                }
+            }
+            result = Track(result, Op.DequantLinear, this, scales, 1.0f, m);
+            result.version.Placement = placement == 0 ? other : placement;
+            result.SaveAuxiliary(weights);
+            return result;
+        }
+
+        private static Tensor DequantGradient(Tensor grad, Tensor input, Tensor scales, Tensor weights, int rows, bool right)
+        {
+            long n = weights.size(0);
+            long k = weights.size(1);
+            Tensor codes = weights.to_type(ScalarType.Float32);
+            Tensor incoming = grad.reshape(rows, n);
+            if (right)
+            {
+                Tensor matrix = incoming.t().matmul(input.reshape(rows, k));
+                return matrix.mul(codes).sum(1).reshape(scales.shape);
+            }
+            return incoming.matmul(codes.mul(scales.reshape(n, 1))).reshape(input.shape);
+        }
+    }
+}

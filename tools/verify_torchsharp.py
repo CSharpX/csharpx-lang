@@ -1682,6 +1682,45 @@ def convolution_layers(s):
             s.check(z+suffix, z+suffix+".grad", g)
 
 
+def int8_projection(s):
+    for i,(shape,n,dtype) in enumerate([
+        ((7,9),5,torch.float32), ((2,3,19),4,torch.float32),
+        ((13,),3,torch.float32), ((2,5),4,torch.float16), ((2,5),4,torch.bfloat16),
+        ((0,3),4,torch.float32), ((2,0),4,torch.float32), ((2,5),0,torch.float32),
+    ]):
+        prefix = f"pack{i}"
+        k = shape[-1]
+        def sample(shape):
+            if dtype == torch.float32:
+                return torch.randn(*shape)*.25
+            return torch.randint(-3,4,shape)*.125
+        x = s.tensor(prefix+"X",sample(shape),dtype=dtype)
+        wdata = sample((n,k))
+        if k and n:
+            wdata[0].zero_()
+        if k > 8:
+            wdata[1,0:7] = torch.tensor([127.,-.5,.5,-1.5,1.5,-2.5,2.5]) / 32
+        if k and n and dtype != torch.float32:
+            wdata[1:,0] = 127./32
+        weight = s.tensor(prefix+"W",wdata,False,dtype).float()
+        peak = weight.abs().amax(1,True) if k else torch.zeros((n,1))
+        scales = torch.where(peak==0,1.,peak/127.).requires_grad_(True)
+        codes = torch.round(weight/scales.detach()).clamp(-127,127).to(torch.int8)
+        bias = s.tensor(prefix+"B",sample((n,)),dtype=dtype)
+        y = F.linear(x.float(),codes.float()*scales,bias.float()).to(dtype)
+        dy = s.tensor(prefix+"G",sample(y.shape),False,dtype)
+        grads = torch.autograd.grad(y,(x,scales,bias),dy)
+        s.line(f"var {prefix} = nn.functional.quantize_weights({prefix}W);")
+        s.line(f"{prefix}.scales.requires_grad_();")
+        s.line(f"var {prefix}Y = nn.functional.dequant_linear({prefix}X, {prefix}.weights, {prefix}.scales, {prefix}B);")
+        s.line(f"{prefix}Y.backward({prefix}G);")
+        s.check(prefix+"Q",prefix+".weights",codes)
+        s.check(prefix+"S",prefix+".scales",scales)
+        s.check(prefix+"Y",prefix+"Y",y)
+        for suffix,dx in zip(["X",".scales","B"],grads):
+            s.check(prefix+suffix,prefix+suffix+".grad",dx)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1727,6 +1766,7 @@ GROUPS = (
     border_padding,
     convolutions,
     convolution_layers,
+    int8_projection,
 )
 
 

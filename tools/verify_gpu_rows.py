@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
+from verify_gpu_mlir import verify_quantized, verify_distance, ACTIVATIONS, verify_activations, MOMENTS, NORM_ARGS, ROOT, verify_moments, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows, verify_indices, verify_rotary, verify_projection, verify_mla
 
 SIMT = """
 #include <cassert>
@@ -228,6 +228,46 @@ def activation_model(text, vector, name):
     return body + "\n" + wrapper.replace("gpu_NAME", "gpu_" + name)
 
 
+def quantized_model(text, vector, pack):
+    name = "QuantizeWeights" if pack else "DequantLinear"
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    body = text[start:text.index("\n}\n", start)+3]
+    params = "float* x, int8_t* q, float* scale, " + ("int m, int k" if pack else "float* y, int m, int k, int n")
+    args = "x,q,scale,m,k" if pack else "x,q,scale,y,m,k,n"
+    wrapper = f'extern "C" void {name}({params}) {{\n'
+    wrapper += '    if (!m) return;\n' if pack else '    if (!m || !n) return;\n'
+    if vector:
+        expected = 'm*k*4*(k>1024 ? 2 : 1)' if pack else 'm*n*k*4 + ((m+3)/4)*n*(k+4)'
+        assert re.search(r"InitBuffer\(tmp, (5152|15392)\)", body)
+        wrapper += f"""
+    AscendC::read_bytes = 0;
+    AscendC::blocks = 3;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        gpu_{name}({args});
+    assert(AscendC::read_bytes == uint64_t({expected}));
+}}"""
+    else:
+        body = body.replace("float* x,", "CheckedRow x,")
+        wrapper += """
+    std::atomic<int64_t> inputs{0};
+    CheckedRow a{x, m*k, &inputs};
+"""
+        if not pack:
+            body = body.replace("int8_t* q,", "CheckedInput<int8_t> q,")
+            wrapper += """
+    std::atomic<int64_t> weights{0};
+    CheckedInput<int8_t> b{q, n*k, &weights};
+"""
+        args = "a,q,scale,m,k" if pack else "a,b,scale,y,m,k,n"
+        checks = "inputs.load() == m*k*2" if pack else "inputs.load() == m*n*k && weights.load() == ((m+3)/4)*n*k"
+        wrapper += f"""
+    int status = gpu_launch(dim3(1), dim3(128), true, [=] {{ gpu_{name}({args}); }});
+    assert(status == 0 && {checks});
+}}"""
+    return body + "\n" + wrapper
+
+
 def distance_model(text, vector, name):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_{name}(")
@@ -297,6 +337,7 @@ def model(compiler, clang, temp, backend):
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, rotary_model(text, vector), mla_model(text, vector), projection_model(text, vector)]
+    parts.extend(quantized_model(text, vector, pack) for pack in (True,False))
     parts.extend(distance_model(text, vector, name) for name in ("L2Distance","L2Finish"))
     parts.extend(activation_model(text, vector, name) for name in ACTIVATIONS)
     for name, buffers in NORM_ARGS.items():
@@ -385,6 +426,7 @@ def main():
     parser.add_argument("--clang", default="clang++")
     parser.add_argument("--backend", choices=("nvidia", "ascend", "ascend-a2"), action="append")
     parser.add_argument("--attention-only", action="store_true")
+    parser.add_argument("--quantized-only", action="store_true")
     parser.add_argument("--distance-only", action="store_true")
     parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
@@ -395,6 +437,9 @@ def main():
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.quantized_only:
+                verify_quantized(library, mlir=False)
+                continue
             if args.distance_only:
                 verify_distance(library, mlir=False)
                 verify_rows(library, mlir=False)
@@ -413,6 +458,7 @@ def main():
             if args.attention_only or args.decode:
                 continue
             verify_activations(library, mlir=False)
+            verify_quantized(library, mlir=False)
             verify_distance(library, mlir=False)
             verify_projection(library, mlir=False)
             verify_rotary(library, mlir=False)

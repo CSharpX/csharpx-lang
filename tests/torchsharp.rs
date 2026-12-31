@@ -822,3 +822,11 @@ fn convolution_modules_transpose_and_folding() {
         "Convolution layers and window validation passed\n"
     );
 }
+
+#[test]
+fn packed_int8_gradients_rounding_and_storage() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPacked.csxx"), true),
+        "INT8 storage, rounding and versions passed\n"
+    );
+}

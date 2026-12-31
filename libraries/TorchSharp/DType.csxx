@@ -256,7 +256,7 @@ public static partial class torch
             Tensor result = new Tensor(dimensions, type);
             result.version.Placement = version.Placement;
 #if CSXX_GPU_HOST
-            if (count > 0 && is_device_resident && HasFloatTile(dtype) && HasFloatTile(type))
+            if (count > 0 && is_device_resident && (HasFloatTile(dtype) || dtype == ScalarType.Int8) && HasFloatTile(type))
             {
                 CheckDeviceOwner();
                 return TorchDevice.Cast(this, result);

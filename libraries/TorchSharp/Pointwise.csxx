@@ -6,7 +6,7 @@ internal enum Op
 {
     Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ArgMax, ArgMin, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
-    SumSquares, PNorm, CDist, SquaredDistance,
+    SumSquares, PNorm, CDist, SquaredDistance, DequantLinear,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
     Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take, Embedding,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,

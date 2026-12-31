@@ -1605,6 +1605,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchInt8/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchMla/Program.csxx"),
     )
     .unwrap();
@@ -1807,6 +1816,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Convolution layers and window validation passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchPacked.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "INT8 storage, rounding and versions passed\n"
     );
     fs::write(
         root.join("Program.csxx"),
@@ -3281,5 +3299,102 @@ Console.WriteLine("Distance guards");
     assert_eq!(
         success(gpu("run", root, "cpu").arg("--release")),
         "Distance guards\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn quantized_tiles_validate_mixed_buffers_and_keep_signed_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void QuantizeWeights(").unwrap();
+    let end = module.find("public static void L2Distance(").unwrap();
+    let source = format!("static unsafe class Kernels {{ {} }}", &module[start..end]);
+    fs::write(&file, &source).unwrap();
+    let reference = success(&mut gpu("mlir", &file, "cpu"));
+    assert!(reference.contains("memref<?xi8>"));
+    assert!(reference.contains("arith.sitofp"));
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        assert_eq!(success(&mut gpu("mlir", &file, backend)), reference);
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let tiles = plan["tiles"].as_array().unwrap();
+        for (name, rows, scratch) in [("QuantizeWeights", 1, 5152), ("DequantLinear", 4, 15392)] {
+            let t = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(t["weight_dtype"], "i8");
+            assert_eq!(t["rows_per_weight"], rows);
+            assert_eq!(t["scratch_bytes"], scratch);
+        }
+        success(&mut gpu("check", &file, backend));
+    }
+    for invalid in [
+        source.replace("TileDequantLinear(x, codes,", "TileDequantLinear(x, x,"),
+        source.replace(
+            "TileDequantLinear(x, codes, scales, output,",
+            "TileDequantLinear(x, codes, output, scales,",
+        ),
+        source.replace("sbyte* codes", "byte* codes"),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        assert!(
+            !gpu("plan", &file, "ascend-a2")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    fs::write(&file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+nint nil = IntPtr.Zero;
+nint a = new IntPtr(4096);
+nint b = new IntPtr(4100);
+nint c = new IntPtr(8192);
+nint d = new IntPtr(12288);
+nint bad = new IntPtr(-4);
+nint offset = new IntPtr(4097);
+if (Kernels.QuantizeWeights(nil,nil,nil,0,1) != 0 ||
+    Kernels.DequantLinear(nil,nil,nil,nil,2,1,0) != 0 ||
+    Kernels.QuantizeWeights(a,b,c,2,4) == 0 ||
+    Kernels.QuantizeWeights(c,offset,a,2,4) == 0 ||
+    Kernels.QuantizeWeights(a,c,b,2,4) == 0 ||
+    Kernels.QuantizeWeights(a,c,d,int.MaxValue,2) == 0 ||
+    Kernels.QuantizeWeights(a,c,d,-1,3) == 0 ||
+    Kernels.QuantizeWeights(nil,nil,nil,1,0) == 0 ||
+    Kernels.DequantLinear(a,c,d,b,2,4,2) == 0 ||
+    Kernels.DequantLinear(d,offset,c,b,2,4,2) == 0 ||
+    Kernels.DequantLinear(d,c,a,b,2,4,2) == 0 ||
+    Kernels.DequantLinear(a,c,d,offset,2,4,2) == 0 ||
+    Kernels.DequantLinear(d,c,a,bad,2,4,2) == 0 ||
+    Kernels.DequantLinear(a,c,d,b,2,4,-1) == 0 ||
+    Kernels.DequantLinear(a,c,d,b,2,int.MaxValue,1) == 0 ||
+    Kernels.DequantLinear(a,c,d,b,1,int.MaxValue,2) == 0 ||
+    Kernels.DequantLinear(a,c,d,b,2,0,int.MaxValue) == 0)
+    throw new Exception("INT8 guards");
+Check(cudaMallocHost(out nint host, 32UL));
+try
+{
+    Check(cudaMemset(host,255,32UL));
+    Check(Kernels.QuantizeWeights(nil,nil,host,2,0));
+    Check(Kernels.DequantLinear(nil,nil,host,host + 8,3,0,2));
+    float[] output = new float[8];
+    System.Runtime.InteropServices.Marshal.Copy(host,output,0,8);
+    for (int i = 0; i < output.Length; i++)
+        if (output[i] != (i < 2 ? 1 : 0)) throw new Exception("Empty INT8");
+}
+finally { cudaFreeHost(host); }
+Console.WriteLine("INT8 guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "INT8 guards\n"
     );
 }

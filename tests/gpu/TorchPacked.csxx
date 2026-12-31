@@ -1,0 +1,33 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+using var scope = NewDisposeScope();
+var values = tensor(new float[] { 127,-1.5f,-0.5f,0.5f,1.5f,2.5f,0,0,0,0,0,0,
+    float.NaN,float.PositiveInfinity,float.NegativeInfinity,0,0,0 },new long[] {3,6});
+var q = quantize_weights(values);
+int[] expected = new int[] {127,-2,0,0,2,2,0,0,0,0,0,0,0,127,-127,0,0,0};
+for (int i = 0; i < expected.Length; i++)
+    if (q.weights.ReadCpuSByte(i) != expected[i]) throw new Exception("INT8 rounding");
+if (q.scales.sum().item() != 3.0f || q.weights.requires_grad) throw new Exception("Scale");
+var x = ones(2,6,requires_grad:true);
+var y = dequant_linear(x, q.weights, q.scales.reshape(3));
+q.weights.zero_();
+bool invalid = false;
+try { y.sum().backward(); } catch (InvalidOperationException) { invalid = true; }
+if (!invalid) throw new Exception("Stale codes");
+var transposed = quantize_weights(values.t());
+if (transposed.weights.size(0) != 6 || transposed.weights.ReadCpuSByte(6) != -127)
+    throw new Exception("Packed view");
+var mixed = dequant_linear(ones(2,6), q.weights, q.scales);
+if (mixed.sum().item() != 0.0f) throw new Exception("Edited code");
+int rejected = 0;
+try { quantize_weights(x.reshape(12)); } catch (ArgumentException) { rejected++; }
+try { quantize_weights(q.weights); } catch (ArgumentException) { rejected++; }
+try { dequant_linear(x,values,q.scales); } catch (ArgumentException) { rejected++; }
+try { dequant_linear(x,q.weights,ones(3,2)); } catch (ArgumentException) { rejected++; }
+try { dequant_linear(x,q.weights,q.scales,ones(4)); } catch (ArgumentException) { rejected++; }
+try { dequant_linear(x.t(),q.weights,q.scales); } catch (ArgumentException) { rejected++; }
+if (rejected != 6) throw new Exception("INT8 validation");
+Console.WriteLine("INT8 storage, rounding and versions passed");

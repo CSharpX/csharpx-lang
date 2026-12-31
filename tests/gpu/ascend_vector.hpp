@@ -10,6 +10,7 @@
 #define __global__
 #define __vector__
 #define __gm__
+using half = _Float16;
 constexpr int PIPE_ALL = 0;
 
 namespace AscendC {
@@ -39,8 +40,9 @@ template<TPosition> struct TBuf {
         if constexpr (std::is_same_v<T, int64_t>) {
             assert(values.size() == 8);
             return {indices, 4};
-        } else if constexpr (std::is_same_v<T, uint8_t>) {
-            return {reinterpret_cast<uint8_t*>(values.data()), int(values.size()*4)};
+        } else if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> ||
+                             std::is_same_v<T, half>) {
+            return {reinterpret_cast<T*>(values.data()), int(values.size()*4/sizeof(T))};
         } else {
             static_assert(std::is_same_v<T, float>);
             return {values.data(), int(values.size())};
@@ -55,6 +57,24 @@ struct TPipe {
 };
 struct DataCopyExtParams { uint32_t count, bytes, src, dst, reserved; };
 template<class T> struct DataCopyPadExtParams { bool pad; int left, right; T value; };
+
+enum class RoundMode { CAST_NONE };
+template<class D, class S> void Cast(View<D> dst, View<S> src, RoundMode mode, int n) {
+    static_assert((std::is_same_v<S,int8_t> && std::is_same_v<D,half>) ||
+                  (std::is_same_v<S,half> && std::is_same_v<D,float>));
+    assert(mode == RoundMode::CAST_NONE);
+    for (int j = 0; j < n; ++j) dst.SetValue(j, D(src.GetValue(j)));
+}
+inline void DataCopyPad(View<int8_t> dst, View<int8_t> src, DataCopyExtParams p) {
+    assert(p.count == 1 && !p.src && !p.dst && !p.reserved);
+    assert(p.bytes && p.bytes <= unsigned(dst.count) && p.bytes <= unsigned(src.count));
+    std::memcpy(dst.ptr,src.ptr,p.bytes);
+}
+inline void DataCopyPad(View<int8_t> dst, View<int8_t> src, DataCopyExtParams p, DataCopyPadExtParams<int8_t> pad) {
+    assert(!pad.pad);
+    read_bytes += p.bytes;
+    DataCopyPad(dst,src,p);
+}
 
 inline void Sub(View<float> dst, View<float> a, View<float> b, int count) {
     for (int j = 0; j < count; ++j) dst.SetValue(j, a.GetValue(j) - b.GetValue(j));

@@ -505,6 +505,18 @@ weights in 24 steps. It checks both parameters and the mean square error.
   or `B * Cout * kernel_volume * input_volume` for transposed convolution.
   Half and BF16 windows preserve bits on extraction and sum overlaps in FP32.
   Float64 window operations run on the host.
+- [Weight-only INT8](../examples/TorchInt8/Program.csxx) adds the CSharpX
+  extensions `var (q, s) = nn.functional.quantize_weights(weight)` and
+  `nn.functional.dequant_linear(x, q, s, bias)`. Each row of `[N,K]` has
+  one FP32 scale, with 127 signed levels per side and round-to-nearest-even.
+  A zero or entirely nonfinite row uses scale 1. NaNs encode as 0 and
+  infinities saturate. The projection accumulates in FP32, reusing each
+  signed byte across up to four rows of `[...,K]`. It preserves FP32,
+  FP16 or BF16 input type after optional bias. Only the floating input,
+  scales and bias can receive gradients. Backward materializes float codes.
+  `tools/verify_gpu_rows.py --quantized-only` checks the emitted loop bodies
+  and memory traffic on host models. See the
+  [compiler notes](gpu-compiler.zh-CN.md#int8-权重与投影) for the tile ABI.
 - [Decode projections](../libraries/TorchSharp/Projection.csxx) use
   `nn.functional.silu_projection(x, gate, up)` or `silu_projection(x, gate_up)`
   with two [N,K] weights or one stacked [2N,K] weight. This CSharpX extension

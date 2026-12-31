@@ -8,6 +8,7 @@ mod matrix;
 mod mlir;
 mod norm;
 mod projection;
+mod quantized;
 mod rotary;
 mod rows;
 pub(super) use mlir::mlir;
@@ -73,6 +74,7 @@ pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
     Distance(distance::DistancePlan),
+    Quantized(quantized::QuantizedPlan),
     Matrix(matrix::MatrixPlan),
     Norm(norm::NormPlan),
     Rotary(rotary::RotaryPlan),
@@ -104,6 +106,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
         Plan::Distance(plan) => plan.emit(out, backend),
+        Plan::Quantized(plan) => plan.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
         Plan::Rotary(rotary) => rotary.emit(out, backend),
         Plan::Projection(projection) => projection.emit(out, backend),
@@ -202,6 +205,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid attention tile"))?
             {
                 tiles.insert(id, Plan::Attention(plan));
+                continue;
+            }
+            if let Some(plan) = quantized::QuantizedPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid quantized tile"))?
+            {
+                tiles.insert(id, Plan::Quantized(plan));
                 continue;
             }
             if let Some(plan) = distance::DistancePlan::recognize(f, &program.functions)

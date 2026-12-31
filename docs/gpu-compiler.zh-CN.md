@@ -1734,3 +1734,43 @@ CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu -- array_ volu
    句柄取得层级视图，再按值传入基址、行距、切片距、通道宽度、寻址模式和归一化选项。
    未覆盖的过滤模式必须在绑定阶段拒绝。首条验收可用 RGBA8 点采样，分别测试
    负坐标、恰好越过右边界、非零 mip 层和回放图持有的生命周期。
+
+## INT8 权重与投影
+
+参照 [tile-rs 教程的第 28 和 29 个内核](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)。
+用 `examples/TorchInt8` 的 `[32,128]` 与 `[32,64]` 复现。这里把权重实际写成
+`sbyte`，保持 TorchSharp 的 `[N,K]` 顺序。在 K=64、N=32 时权重占 2048 字节，
+每个输出通道一个 FP32 缩放值，共 2176 字节。前向无需构造完整的 FP32 权重副本。
+
+1. 查看 `src/gpu/check.rs` 的 `TileQuantizeWeights` 和 `TileDequantLinear`，
+   以及 `src/gpu/tile/quantized.rs::QuantizedPlan::recognize`。
+   IR 保留 `float*` 和 `sbyte*` 的区别。`memref<?xi8>` 没有符号位语义，
+   读回负数要用 `arith.sitofp`。写入前执行 `math.roundeven`。
+   注意 `max(abs(w))` 只统计有限值。没有正峰值的行用 1，
+   其余行的缩放下限为 FP32 最小正规数。调用端先验证所有维度，
+   再用除法检查乘积，输出与任意输入的半开字节区间不得相交。
+2. `src/gpu/tile/quantized/linear_simt.hpp` 每组 32 个线程处理
+   `(m/4,n)` 的一个任务，组内 4 个累加器共享一次解码。最末一组允许不满 4 行。
+   无缓存重复读取前提下，权重字节读取次数应为 `ceil(M/4)*N*K`。
+   A2/A3 的 `linear_aiv.hpp` 将 UB 划成三个 FP32 区、一个 FP16 区、
+   一个 INT8 区和 32 字节标量区，宽 1024 时共 15392 字节。
+   按 [Ascend C Cast 类型表](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0073.html)
+   先做 INT8 到 FP16 再到 FP32。整个有符号字节范围都能精确表示。先做权重缩放，
+   再乘输入，以免先累加大整数乘积产生不必要的溢出。
+3. 编译器下一步可以将 `pack_aiv.hpp` 的逐元素 `GetValue/SetValue` 改为向量操作。
+   现有实现用 5152 字节，K≤1024 时从 GM 只读一遍。建议先为每个 tile 建立有限值掩码，
+   非有限项清零后 `Abs` 和 `ReduceMax`。拿到行峰值后再做除法、最近偶数舍入和饱和。
+   直接先缩窄到 half 会让半整数两侧的 FP32 值变成同一个数。新增路径应以
+   `nextafter(0.5f,1)`、`nextafter(1.5f,1)`、负数对称点、NaN、正负无穷、
+   K=0/1023/1024/1025 和不满 4 行为验收条件。硬件实测前保留当前标量舍入路径。
+4. 反向在 `QuantizedLinear.csxx::DequantGradient`，`dX = G @ (codes * scale)`，
+   `dS = sum((G.T @ X) * codes, dim=1)`。可增加转置取数的 typed tile，
+   逐块计算 `dS` 以避免分配 `N*K` 的浮点中间矩阵。保留
+   `SaveAuxiliary(weights)` 的版本检查和高阶梯度的可微分路径。
+
+```sh
+cargo test --test gpu -- quantized_tiles
+cargo test --test torchsharp -- packed_int8
+python3 tools/verify_gpu_rows.py target/debug/csxx --quantized-only
+python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin "$LLVM_BIN"
+```

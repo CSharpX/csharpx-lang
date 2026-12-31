@@ -36,6 +36,10 @@ static unsafe class Kernels {
     static extern void TileStore(float* target, float value, int count);
     [DllImport("__Internal", EntryPoint = "gpu_tile_relu")]
     static extern float TileRelu(float value);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_quantize_weights")]
+    static extern void TileQuantizeWeights(float* input, sbyte* codes, float* scales, int rows, int depth);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_dequant_linear")]
+    static extern void TileDequantLinear(float* input, sbyte* codes, float* scales, float* output, int rows, int depth, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_l2_distance")]
     static extern void TileL2Distance(float* left, float* right, float* output, int batches, int rows, int columns, int depth);
     [DllImport("__Internal", EntryPoint = "gpu_tile_l2_finish")]

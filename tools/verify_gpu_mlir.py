@@ -89,6 +89,65 @@ def verify_activations(library, mlir=True):
     print(f"Passed {len(ACTIVATIONS)} activations at {len(lengths)} lengths with in-place and tail guards.")
 
 
+def verify_quantized(library, mlir=True):
+    f32, i8, index = ctypes.c_float, ctypes.c_int8, ctypes.c_int64
+    pack, project = library.QuantizeWeights, library.DequantLinear
+    for fn, types, dims in [(pack, (f32,i8,f32), 2), (project, (f32,i8,f32,f32), 3)]:
+        args = []
+        for t in types:
+            ptr = ctypes.POINTER(t)
+            args.extend([ptr,ptr,index,index,index] if mlir else [ptr])
+        fn.argtypes = args + [ctypes.c_int32]*dims
+        fn.restype = None
+
+    def invoke(fn, arrays, *dims):
+        args = [v for a in arrays for v in (a,a,0,len(a)-1,1)] if mlir else arrays
+        fn(*args, *dims)
+        assert all(a[-1] == -93 for a in arrays)
+
+    def data(t, values):
+        values = list(values)
+        return (t*(len(values)+1))(*values, -93)
+
+    cases = [(0,8,3),(1,0,0),(2,0,3),(4,1,4),(5,17,9),(7,31,3),
+             (9,33,8),(32,64,32),(1,128,32),(3,1024,2),(5,1031,5)]
+    for m, k, n in cases:
+        values = [((j*41+i*11)%255-127)*(.016 if i % 2 else .125) for i in range(n) for j in range(k)]
+        if n > 1:
+            values[:k] = [0.]*k
+        if k >= 9 and n > 1:
+            values[k:2*k] = ([127., -126.5, -1.5, -.5, .5, 2.5, math.nan, math.inf, -math.inf] +
+                             [0.]*(k-9))
+        if k > 5 and n > 2:
+            values[2*k:3*k] = [1e-38]*k
+        weight = data(f32, values)
+        codes = data(i8, [-92]*(k*n))
+        scales = data(f32, [-91]*n)
+        invoke(pack,[weight,codes,scales],n,k)
+        for i in range(n):
+            row = weight[i*k:i*k+k]
+            peak = max((abs(a) for a in row if math.isfinite(a)), default=0.)
+            scale = f32(max(2**-126, peak/127.) if peak else 1.).value
+            if scales[i] != scale:
+                raise ValueError(f"row {i} scale {scales[i]} vs {scale} for {m,k,n}")
+            for j,a in enumerate(row):
+                r = f32(a/scale).value
+                expected = round(max(-127,min(127,r))) if not math.isnan(r) else 0
+                if codes[i*k+j] != expected:
+                    raise ValueError(f"pack {m,k,n}, {i,j}: {codes[i*k+j]} vs {expected}")
+        if k and n:
+            codes[0] = -128  # A caller can supply the entire signed range.
+        x = data(f32, ((j*37%61-30)/128. for j in range(m*k)))
+        y = data(f32, [math.nan]*(m*n))
+        invoke(project,[x,codes,scales,y],m,k,n)
+        for i in range(m):
+            for c in range(n):
+                expected = sum(x[i*k+j]*f32(codes[c*k+j]*scales[c]).value for j in range(k))
+                if not math.isclose(y[i*n+c], expected, rel_tol=4e-5, abs_tol=3e-5):
+                    raise ValueError(f"linear {m,k,n} at {i,c}: {y[i*n+c]} vs {expected}")
+    print(f"INT8 row scales, codes and fused projection passed {len(cases)} shapes.")
+
+
 def verify_distance(library, mlir=True):
     f32, i64 = ctypes.c_float, ctypes.c_int64
     fp = ctypes.POINTER(f32)
@@ -649,6 +708,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_quantized(library)
         verify_distance(library)
         verify_activations(library)
         verify_projection(library)

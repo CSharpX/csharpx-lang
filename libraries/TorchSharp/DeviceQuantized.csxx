@@ -1,0 +1,57 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void PackWeightsDevice(Tensor codes, Tensor scales, int rows, int width)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x = DisposeScope.Input(this, 0);
+                nint q = DisposeScope.Output((ulong)codes.nbytes, out long qOwner);
+                nint s = DisposeScope.Output((ulong)scales.nbytes, out long sOwner);
+                nint stream = DisposeScope.BeginDispatch();
+                Cuda.Check(Kernels.QuantizeWeights(x, q, s, rows, width, stream));
+                codes.AttachDevice(q, qOwner);
+                scales.AttachDevice(s, sOwner);
+                if (own)
+                {
+                    codes.EnsureHost(true);
+                    scales.EnsureHost(true);
+                }
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+
+        private void ProjectionDevice(Tensor codes, Tensor scales, Tensor output, int m, int k, int n)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x = DisposeScope.Input(this, 0);
+                nint q = DisposeScope.Input(codes, 1);
+                nint s = DisposeScope.Input(scales, 2);
+                nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                Cuda.Check(Kernels.DequantLinear(x, q, s, y, m, k, n, stream));
+                output.AttachDevice(y, owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

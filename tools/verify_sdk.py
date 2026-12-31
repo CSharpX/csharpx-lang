@@ -231,6 +231,9 @@ def verify(root):
     conv = "Conv1d passed, 32 positions, 64 input and 64 output channels\n"
     run("run", "examples/TorchConv", "--release", expected=conv)
     run("gpu", "run", "examples/TorchConv", "--backend", "cpu", "--release", expected=conv)
+    packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
+    run("run", "examples/TorchInt8", "--release", expected=packed)
+    run("gpu", "run", "examples/TorchInt8", "--backend", "cpu", "--release", expected=packed)
     run("run", "examples/TorchMla", "--release", expected=mla)
     run("run", "examples/TorchExperts", "--release", expected=experts)
     run("gpu", "run", "examples/TorchMla", "--backend", "cpu", "--release", expected=mla)
@@ -256,6 +259,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
         run("gpu", "check", "examples/TorchVq", "--backend", backend)
         run("gpu", "check", "examples/TorchConv", "--backend", backend)
+        run("gpu", "check", "examples/TorchInt8", "--backend", backend)
         run("gpu", "check", "examples/TorchMla", "--backend", backend)
         run("gpu", "check", "examples/TorchExperts", "--backend", backend)
         run("gpu", "check", "examples/TorchRouting", "--backend", backend)

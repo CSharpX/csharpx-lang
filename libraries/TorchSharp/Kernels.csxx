@@ -461,6 +461,12 @@ static unsafe class Kernels
         if (i < count) output[i] = (BFloat16)input[i];
     }
 
+    public static void UnpackInt8(sbyte* input, float* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = (float)input[i];
+    }
+
     public static void UnpackHalf(Half* input, float* output, int count)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1076,6 +1082,12 @@ static unsafe class Kernels
         }
         output[i] = mode == 5 ? expf(logf(sum) / p) : sum;
     }
+
+    public static void QuantizeWeights(float* x, sbyte* codes, float* scales, int rows, int depth)
+        => TileQuantizeWeights(x, codes, scales, rows, depth);
+
+    public static void DequantLinear(float* x, sbyte* codes, float* scales, float* output, int rows, int depth, int columns)
+        => TileDequantLinear(x, codes, scales, output, rows, depth, columns);
 
     public static void L2Distance(float* x, float* y, float* z, int batches, int rows, int cols, int depth)
         => TileL2Distance(x, y, z, batches, rows, cols, depth);

@@ -45,7 +45,8 @@ internal static partial class TorchDevice
         nint y = DisposeScope.Output((ulong)result.nbytes, out long owner);
         nint stream = DisposeScope.BeginDispatch();
         int rc;
-        if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(blocks, 256, x, y, count, stream);
+        if (input.dtype == ScalarType.Int8) rc = Kernels.UnpackInt8(blocks, 256, x, y, count, stream);
+        else if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(blocks, 256, x, y, count, stream);
         else if (input.dtype == ScalarType.BFloat16) rc = Kernels.UnpackBFloat(blocks, 256, x, y, count, stream);
         else if (result.dtype == ScalarType.Float16) rc = Kernels.PackHalf(blocks, 256, x, y, count, stream);
         else rc = Kernels.PackBFloat(blocks, 256, x, y, count, stream);

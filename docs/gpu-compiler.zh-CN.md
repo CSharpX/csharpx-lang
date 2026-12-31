@@ -23,7 +23,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 编译器增加类型恒等比较 |
-| P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 编译器增加嵌套类型和名称解析 |
+| P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 编译器复用重载和赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
@@ -92,6 +92,8 @@ static class Kind {
 
 ## P0.3 嵌套类型决定源码能否照搬
 
+实验分支已支持多级公开静态类、partial 外层、直接限定及 using static 引入下一级类。
+目前按限定名记录非泛型公开静态类。以下是进一步支持普通嵌套类所需的设计。
 目标写法包含 `using static TorchSharp.torch;`、`using static TorchSharp.torch.nn;`、
 `torch.Tensor` 和 `torch.optim.Adam(...)`。把 `TorchSharp.torch` 同时声明成命名空间和类
 会报 CSXX2016。保留外层类作为类型，记录其子类型。

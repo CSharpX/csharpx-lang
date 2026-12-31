@@ -150,3 +150,52 @@ fn global_static_imports_use_referenced_sources_and_stay_in_their_project() {
         "{out:?}"
     );
 }
+
+#[test]
+fn nested_public_static_types_resolve_through_partials_and_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Nested.csxx");
+    fs::write(
+        &src,
+        r#"
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn;
+System.Console.WriteLine(torch.nn.Linear(2));
+System.Console.WriteLine(nn.Linear(3));
+System.Console.WriteLine(Linear(4));
+System.Console.WriteLine(torch.nn.functional.relu(5));
+System.Console.WriteLine(nn.functional.relu(6));
+System.Console.WriteLine(torch.Test());
+namespace TorchSharp {
+    public static partial class torch {
+        public static class nn {
+            public static int Linear(int i) => functional.relu(i);
+            public static class functional {
+                public static int relu(int i) => i;
+            }
+        }
+    }
+    public static partial class torch {
+        public static int Test() => nn.Linear(7);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(&src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"2\n3\n4\n5\n6\n7\n");
+    for invalid in [
+        "class A { static class B {} }",
+        "class A { public class B {} }",
+        "class A { public static class B<T> {} }",
+        "class A { public static class A {} }",
+        "class A { public static int B() => 1; public static class B {} }",
+    ] {
+        fs::write(&src, format!("System.Console.WriteLine(0); {invalid}")).unwrap();
+        let out = command().arg("check").arg(&src).output().unwrap();
+        assert!(!out.status.success(), "{invalid}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("CSXX"));
+    }
+}

@@ -182,7 +182,8 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
-                    file.classes.push(self.class(node, interop)?);
+                    let outer = self.class(node, interop, "", &mut file.classes)?;
+                    file.classes.push(outer);
                     declarations = true;
                 }
                 "enum_declaration" => {

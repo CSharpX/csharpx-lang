@@ -34,6 +34,18 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
+    // Before namespace qualification, only nested classes have dotted names.
+    let nested_owners: HashSet<String> = units
+        .iter()
+        .flat_map(|file| {
+            file.classes.iter().filter_map(|class| {
+                class
+                    .name
+                    .rsplit_once('.')
+                    .map(|(owner, _)| qualify(&file.namespace, owner))
+            })
+        })
+        .collect();
     let mut required = HashSet::new();
     let builtin_types = stdlib::types();
     let builtin_values = stdlib::value_types();
@@ -120,6 +132,20 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         for c in &file.classes {
             if c.name.is_empty() {
                 continue;
+            }
+            if nested_owners.contains(&c.name) {
+                for member in c.fields.iter().map(|f| f.name.as_str()).chain(
+                    c.methods
+                        .iter()
+                        .map(|m| m.computed_property().unwrap_or(&m.name)),
+                ) {
+                    ensure!(
+                        !types.contains(&qualify(&c.name, member)),
+                        "{}: error CSXX2002: '{}' conflicts with a nested type",
+                        c.loc,
+                        member
+                    );
+                }
             }
             if has_static_imports && c.type_params.is_empty() {
                 let names = static_methods.entry(c.name.clone()).or_default();
@@ -236,6 +262,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &namespaces,
             &partial_members,
             &static_methods,
+            !nested_owners.is_empty(),
         )?;
     }
     merge_partials(units)?;
@@ -257,6 +284,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &namespaces,
             &empty_partials,
             &HashMap::new(),
+            false,
         )?;
     }
     crate::functional::builtin_types(units, &required);
@@ -458,6 +486,7 @@ fn resolve_file(
     namespaces: &HashSet<String>,
     partial_members: &HashMap<String, Vec<String>>,
     static_methods: &HashMap<String, HashSet<String>>,
+    has_nested: bool,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
     if !file.top_level.is_empty() {
@@ -505,6 +534,8 @@ fn resolve_file(
         enums,
         namespaces,
         namespace: &file.namespace,
+        enclosing: None,
+        has_nested,
         imports: &file.imports,
         static_methods,
         parameters: &[],
@@ -542,6 +573,7 @@ fn resolve_file(
         resolver.struct_params.clear();
     }
     for class in &mut file.classes {
+        resolver.enclosing = has_nested.then_some(&class.name);
         resolver.parameters = &class.type_params;
         let class_struct_params: HashSet<String> = class
             .rules
@@ -676,6 +708,8 @@ struct Resolver<'a> {
     enums: &'a HashMap<String, Type>,
     namespaces: &'a HashSet<String>,
     namespace: &'a str,
+    enclosing: Option<&'a str>,
+    has_nested: bool,
     imports: &'a [Import],
     static_methods: &'a HashMap<String, HashSet<String>>,
     parameters: &'a [String],
@@ -757,12 +791,20 @@ impl Resolver<'_> {
         {
             return Ok(None);
         }
+        if let Some(owner) = self.enclosing {
+            for scope in ancestors(owner).take_while(|s| *s != self.namespace) {
+                let nested = qualify(scope, name);
+                if self.types.contains(&nested) {
+                    return Ok(Some(nested));
+                }
+            }
+        }
         for scope in ancestors(self.namespace) {
             let local = qualify(scope, name);
             if self.types.contains(&local) {
                 return Ok(Some(local));
             }
-            if name.contains('.') {
+            if !self.has_nested && name.contains('.') {
                 continue;
             }
             let mut explicit_found = None;
@@ -770,8 +812,15 @@ impl Resolver<'_> {
             for import in self
                 .imports
                 .iter()
-                .filter(|i| !i.is_static && i.scope == scope)
+                .filter(|i| i.scope == scope && (!i.is_static || self.has_nested))
             {
+                // A namespace import exposes its types, not its child namespaces.
+                // A static import can expose a directly nested public class.
+                if let Some((first, _)) = name.split_once('.')
+                    && !self.types.contains(&qualify(&import.path, first))
+                {
+                    continue;
+                }
                 let candidate = qualify(&import.path, name);
                 if self.types.contains(&candidate) {
                     let slot = if import.implicit {

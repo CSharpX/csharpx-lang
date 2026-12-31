@@ -933,8 +933,10 @@ The accelerator experiment supports `using static` and `global using static` for
 visible static methods on source-defined, non-generic classes and structs.
 For example, `using static TorchSharp.torch;` brings `randn` and `matmul` into
 scope. Overload resolution considers imported methods in the nearest matching
-scope. Locals and enclosing members take precedence. Static fields, nested types
-and compiler built-ins such as `System.Math` remain outside this subset.
+scope. Locals and enclosing members take precedence. A non-generic class can
+declare public non-generic static classes. Access them as `torch.nn` or import
+`torch` statically to use `nn` directly. Nested instance types, private types,
+static fields and compiler built-ins such as `System.Math` remain outside this subset.
 
 `csxx new classlib -o MathKit` (or `csxx new --lib MathKit`) creates a source library, while `csxx new console` creates a console application (`--use-program-main` generates an explicit `Program.Main` class instead of top-level statements). Projects created with `csxx new` enable `<ImplicitUsings>enable</ImplicitUsings>` and `<Nullable>enable</Nullable>`, and source files also support `global using` directives and top-level helper functions. Use `csxx add App reference MathKit/MathKit.csxxproj` (or `csxx add MathKit/MathKit.csxxproj --project App`) to insert a reference, `csxx publish` to stage a release binary, and `csxx watch` to rebuild on file changes. The CLI resolves arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 

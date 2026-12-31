@@ -865,7 +865,13 @@ impl Reader<'_> {
         Ok(name)
     }
 
-    pub(super) fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
+    pub(super) fn class(
+        &self,
+        node: Node,
+        using_interop: bool,
+        owner: &str,
+        nested: &mut Vec<Class>,
+    ) -> Result<Class> {
         let TypeHeader {
             name,
             type_params,
@@ -887,6 +893,17 @@ impl Reader<'_> {
         } = self.type_decl(node, using_interop)?;
         let interface = node.kind() == "interface_declaration";
         let loc = self.loc(self.field(node, "name")?);
+        let declared_name = if owner.is_empty() {
+            name.clone()
+        } else {
+            ensure!(
+                static_class
+                    && type_params.is_empty()
+                    && named(node).any(|m| m.kind() == "modifier" && self.text(m) == "public"),
+                "{loc}: error CSXX1002: nested types require a public static non-generic class"
+            );
+            format!("{owner}.{name}")
+        };
         if com_import.is_some() {
             ensure!(
                 type_params.is_empty() && !static_class && !abstract_class && interfaces.is_empty(),
@@ -909,6 +926,15 @@ impl Reader<'_> {
                     self.interface_property(member, &mut methods)?;
                 }
                 _ if interface => return Err(self.unsupported(member)),
+                "class_declaration" if type_params.is_empty() && com_import.is_none() => {
+                    let child = self.class(member, using_interop, &declared_name, nested)?;
+                    ensure!(
+                        self.text(self.field(member, "name")?) != name,
+                        "{}: error CSXX2002: a nested class cannot have its enclosing type's name",
+                        child.loc
+                    );
+                    nested.push(child);
+                }
                 "constructor_declaration" if com_import.is_some() => {
                     let c_parts = parts(member);
                     let (c_flags, c_decl) = self.modifiers(member, &c_parts)?;
@@ -992,7 +1018,7 @@ impl Reader<'_> {
             com_import,
             json_serializable,
             loc,
-            name,
+            name: declared_name,
             rules: self.parameter_rules(node, &type_params)?,
             type_params,
             static_class,

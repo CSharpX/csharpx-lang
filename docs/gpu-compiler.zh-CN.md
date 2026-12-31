@@ -170,7 +170,7 @@ result = next
 | `src/llvm.rs`、`src/llvm/numbers.rs` | 支持 `half`、`bfloat` 或等价的 16 位存储加显式转换 | 用位级测试对照目标架构，避免宿主先舍入两次 |
 | `src/native_abi.rs`、`src/llvm/ffi.rs` | 设备边界选稳定的定宽整数承载原始位，指针单独处理 | `sizeof`、`alignof`、数组步长、结构体 padding 和 FFI 回读一致 |
 | `src/gpu/emit.rs`、`src/gpu/emit/body.rs` | 分开存储、算术和累加类型。按架构启用向量化 | 禁止无提示地把 FP32 改成 TF32 或 FP16 |
-| TorchSharp | 保存 dtype、shape、stride、storage_offset 和共享存储版本 | `item<T>()` 验证精确类型，`to(dtype)` 才执行转换 |
+| TorchSharp | 已保存 shape、stride、storage_offset 和共享存储版本，仍需 dtype | `item<T>()` 验证精确类型，`to(dtype)` 才执行转换 |
 
 实验分支已实现布尔参数的 C ABI。看 `src/gpu/emit.rs::bindings` 和 `launcher`，
 CSharpX 包装函数把 bool 转为 0 或 1，C 边界用 `int32_t`，传设备前再做 `v != 0`。

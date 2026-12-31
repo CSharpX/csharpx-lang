@@ -20,6 +20,8 @@ internal sealed class GradNode
     internal float Scale;
     internal int Axis;
     internal int Second;
+    internal long Step;
+    internal long[] Permutation;
     internal long LeftVersion;
     internal long RightVersion;
     internal long OutputVersion;
@@ -83,8 +85,7 @@ public sealed partial class Tensor
         if (set_to_none) gradientValue = null;
         else if (gradientValue != null)
         {
-            for (int i = 0; i < gradientValue.values.Length; i++) gradientValue.values[i] = 0.0f;
-            gradientValue.Changed();
+            gradientValue.detach().zero_();
         }
     }
 
@@ -97,14 +98,7 @@ public sealed partial class Tensor
 
     internal void Changed() { version.Value++; }
 
-    internal Tensor Alias(long[] shape)
-    {
-        Tensor alias = new Tensor(values, shape);
-        alias.version = version;
-        return alias;
-    }
-
-    public Tensor detach() => Alias(dimensions);
+    public Tensor detach() => new Tensor(this, dimensions, steps, origin);
 
     internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
                                  float scale = 1.0f, int axis = -1, int second = -1)
@@ -239,7 +233,8 @@ public sealed partial class Tensor
         Op op = node.Kind;
         if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
         if (op == Op.View) return g.reshape(x.shape);
-        if (op == Op.Transpose) return g.transpose(node.Axis, node.Second);
+        if (op == Op.Permute) return g.permute(node.Permutation);
+        if (op == Op.Slice) return SliceGradient(node, g, x);
         if (op == Op.Expand) return SumTo(g, x);
         if (op == Op.Add || op == Op.Sub)
             return right ? SumTo(g.mul(op == Op.Add ? node.Scale : -node.Scale), y) : SumTo(g, x);
@@ -276,11 +271,13 @@ public sealed partial class Tensor
         if (op == Op.Relu || op == Op.Abs)
         {
             var result = torch.zeros_like(x);
-            for (int i = 0; i < result.values.Length; i++)
+            float[] data = x.values;
+            float[] incoming = g.values;
+            for (int i = 0; i < data.Length; i++)
             {
-                float v = x.values[i];
-                if (op == Op.Relu) result.values[i] = v <= 0.0f ? 0.0f : g.values[i];
-                else result.values[i] = g.values[i] * (v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f));
+                float v = data[i];
+                if (op == Op.Relu) result.values[i] = v <= 0.0f ? 0.0f : incoming[i];
+                else result.values[i] = incoming[i] * (v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f));
             }
             return result;
         }

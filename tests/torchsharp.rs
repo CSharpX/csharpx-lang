@@ -304,3 +304,53 @@ Console.WriteLine(loss.item<float>());
 "#;
     assert_eq!(run(source, true), "24\n");
 }
+
+#[test]
+fn strided_views_share_storage_and_scatter_overlapping_gradients() {
+    let source = r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+var x = tensor(new float[] {0,1,2,3,4,5,6,7,8,9,10,11}, 3,4);
+var y = x.t().slice(0,1,4,2);
+if (y.is_contiguous() || y.storage_offset() != 1 || y.stride(0) != 2 || y.stride(-1) != 4)
+    throw new Exception("layout");
+var copied = y.reshape(6);
+y[-1] = tensor(23.0f);
+y[0,1] += 4;
+if (x.GetValue(1,1) != 9 || x[2,-1].item<float>() != 23 || copied[3].item() != 3)
+    throw new Exception("shared storage");
+var packed = y.contiguous();
+if (!packed.is_contiguous() || packed[1,2].item<float>() != 23)
+    throw new Exception("packed");
+var z = x.reshape(3,2,2).permute(1,0,2).unsqueeze(1).squeeze(1);
+z[1,2,0] = tensor(-4.0f);
+if (x[2,2].item() != -4 || z[-1,-1].storage_offset() != 10)
+    throw new Exception("permutation");
+var a = ones(2,3,true);
+var loss = a[1].sum() + a[1,0] + a.slice(1,0,3,2).sum() + a[0].expand(2,-1).sum();
+loss.backward();
+if (a.grad[0,0].item() != 3 || a.grad[1,0].item() != 3 ||
+    a.grad[1,2].item() != 2 || a.grad[0,1].item() != 2) throw new Exception("scatter");
+var bad = a.t().square().sum();
+a.detach()[1].fill_(2);
+int errors = 0;
+try { bad.backward(); } catch (InvalidOperationException) { errors++; }
+try { y.view(6); } catch (ArgumentException) { errors++; }
+try { y.select(0,-3); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.permute(0,0); } catch (ArgumentException) { errors++; }
+try { x[0].expand(2,-1).copy_(ones(2,4)); } catch (InvalidOperationException) { errors++; }
+try { x[0] = ones(5); } catch (ArgumentException) { errors++; }
+try { x.slice(0,1,2,0); } catch (ArgumentOutOfRangeException) { errors++; }
+try { a[0] = ones(3); } catch (InvalidOperationException) { errors++; }
+var empty = zeros(2,0,3,true);
+empty[1].sum().backward();
+if (empty.grad.numel() != 0 || empty.grad.size(2) != 3) throw new Exception("empty grad");
+var w = ones(2,3).t().requires_grad_();
+w.sum().backward();
+optim.SGD(new Tensor[] { w }, 0.5).step();
+if (w[2,1].item() != 0.5f) throw new Exception("strided optimizer");
+Console.WriteLine(errors);
+"#;
+    assert_eq!(run(source, true), "8\n");
+}

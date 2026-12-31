@@ -74,6 +74,9 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
         int[] offsets = new int[batches * 2];
+#else
+        float[] leftValues = input.values;
+        float[] rightValues = other.values;
 #endif
         for (int i = 0; i < batches; i++)
         {
@@ -83,8 +86,8 @@ public static partial class torch
             offsets[2 * i] = a * leftSize;
             offsets[2 * i + 1] = b * rightSize;
 #else
-            Multiply(input.values.AsSpan(a * leftSize, leftSize),
-                     other.values.AsSpan(b * rightSize, rightSize),
+            Multiply(leftValues.AsSpan(a * leftSize, leftSize),
+                     rightValues.AsSpan(b * rightSize, rightSize),
                      result.values.AsSpan(i * area, area), rows, depth, cols);
 #endif
         }
@@ -182,19 +185,11 @@ public static partial class torch
         int b = Tensor.Axis(dim1, rank);
         if (a == b) return input;
 
-        // Swapping axes materializes a contiguous copy in the new order.
-        float[] source = input.values;
-        float[] output = new float[source.Length];
-        int[] strides = Strides(shape, shape.Length);
-        int stride = strides[a];
-        strides[a] = strides[b];
-        strides[b] = stride;
-        long length = shape[a];
-        shape[a] = shape[b];
-        shape[b] = length;
-        for (int i = 0; i < output.Length; i++)
-            output[i] = source[Offset(i, shape, strides)];
-        return Tensor.Track(new Tensor(output, shape), Op.Transpose, input, null, 1.0f, a, b);
+        long[] axes = new long[rank];
+        for (int i = 0; i < rank; i++) axes[i] = i;
+        axes[a] = b;
+        axes[b] = a;
+        return input.permute(axes);
     }
 
     // Left-pad shapes to the result rank. A zero stride repeats the only

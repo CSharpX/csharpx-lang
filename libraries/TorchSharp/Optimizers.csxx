@@ -76,8 +76,8 @@ namespace TorchSharp.Modules
                 Tensor p = items[i];
                 Tensor g = p.grad;
                 if (g == null) continue;
+                p.ValidateWrite();
                 Update(i, p, g, rate);
-                p.Changed();
             }
             return null;
         }
@@ -125,6 +125,7 @@ namespace TorchSharp.Modules
                 }
                 p[i] = (float)(p[i] - lr * d);
             }
+            parameter.Commit(p);
         }
     }
 
@@ -191,6 +192,7 @@ namespace TorchSharp.Modules
                 }
                 p[i] = (float)(p[i] - scale * m[i] / (Math.Sqrt(variance / correction) + epsilon));
             }
+            parameter.Commit(p);
         }
     }
 

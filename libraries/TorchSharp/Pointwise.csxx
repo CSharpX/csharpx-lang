@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 internal enum Op
 {
-    View, Transpose, Matmul, Sum, Mean, Add, Sub, Mul, Div,
+    View, Permute, Slice, Matmul, Sum, Mean, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     Tanh, Pow, Sin, Cos, Softmax, LogSoftmax, Expand, Softplus
 }
@@ -14,10 +14,11 @@ public static partial class torch
     private static Tensor Materialize(Tensor x, long[] shape)
     {
         int count = Tensor.Count(shape);
-        if (count == x.values.Length) return new Tensor(x.values, shape);
+        float[] data = x.values;
+        if (count == data.Length) return new Tensor(data, shape);
         int[] strides = Strides(x.shape, shape.Length);
         float[] output = new float[count];
-        for (int i = 0; i < count; i++) output[i] = x.values[Offset(i, shape, strides)];
+        for (int i = 0; i < count; i++) output[i] = data[Offset(i, shape, strides)];
         return new Tensor(output, shape);
     }
 
@@ -25,7 +26,7 @@ public static partial class torch
     {
         long[] actual = Broadcast(input.shape, shape);
         if (!Tensor.SameShape(actual, shape)) throw new ArgumentException("Target shape cannot contain the input.");
-        Tensor result = input.numel() == Tensor.Count(shape) ? input.Alias(shape) : Materialize(input, shape);
+        Tensor result = input.Expanded(shape);
         return Tensor.Track(result, Op.Expand, input);
     }
 

@@ -81,15 +81,17 @@ namespace TorchSharp
                             if (d > axis) stride *= (int)input.size(d);
                         }
                         labels = torch.zeros_like(input);
+                        float[] indices = target.values;
+                        float[] weights = weight == null ? null : weight.values;
                         for (int i = 0; i < target.numel(); i++)
                         {
-                            float label = target.values[i];
+                            float label = indices[i];
                             if (label == ignore_index) continue;
                             if (!(label >= 0.0f && label < classes) || label != (int)label)
                                 throw new ArgumentException("Invalid class index.");
                             int index = (int)label;
                             valid++;
-                            denominator += weight == null ? 1.0f : weight.values[index];
+                            denominator += weight == null ? 1.0f : weights[index];
                             int start = i / stride * classes * stride + i % stride;
                             if (smoothing != 0.0f)
                                 for (int c = 0; c < classes; c++) labels.values[start + c * stride] = smoothing / classes;

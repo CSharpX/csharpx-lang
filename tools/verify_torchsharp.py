@@ -44,7 +44,8 @@ class Suite:
         tests = [f"{var}.dim() != {expected.ndim}"]
         tests.extend(f"{var}.size({d}) != {n}" for d, n in enumerate(expected.shape))
         self.line(f"if ({' || '.join(tests)}) throw new Exception(\"{name} shape\");")
-        self.line(f"for (int k = 0; k < {var}.values.Length; k++) Console.WriteLine({var}.values[k]);")
+        self.line(f"var {var}Values = {var}.values;")
+        self.line(f"for (int k = 0; k < {var}Values.Length; k++) Console.WriteLine({var}Values[k]);")
         for i, value in enumerate(expected.detach().flatten().tolist()):
             self.expected.append((name, i, value))
 
@@ -190,6 +191,40 @@ def row_ops(s):
     s.check("empty-sum", "zeros(3,0).sum()", torch.zeros(3,0).sum())
 
 
+
+def views(s):
+    x = s.tensor("viewInput", torch.randn(3, 4, 5))
+    a = x.permute(1, 2, 0)[-2].narrow(0, -4, 3)
+    b = x[:, -4:-1:2, :].transpose(0, 2)
+    c = x[1, 2].unsqueeze(-2).expand(7, -1)
+    d = x[-1, 1, -2]
+    s.line("var viewA = viewInput.permute(1,2,0)[-2].narrow(0,-4,3);")
+    s.line("var viewB = viewInput.slice(1,-4,-1,2).transpose(0,2);")
+    s.line("var viewC = viewInput[1,2].unsqueeze(-2).expand(7,-1);")
+    s.line("var viewD = viewInput[-1,1,-2];")
+    for name, value in zip("ABCD", [a, b, c, d]):
+        s.check(f"view-{name}", f"view{name}", value)
+    s.check("view-reshape", "viewB.reshape(3,-1)", b.reshape(3, -1))
+    s.check("view-select", "viewB.select(1,-1).contiguous()", b.select(1, -1).contiguous())
+    s.check("view-empty", "viewInput.slice(-1,4,2)", x[..., 4:2])
+    s.check("view-stride", "viewInput.slice(2,-80,99,2)", x[:, :, -80:99:2])
+    s.check("view-squeeze", "viewB.unsqueeze(1).unsqueeze(-1).squeeze()", b)
+    s.check("view-scalar", "viewD.unsqueeze(-1).squeeze(0)", d)
+    s.check("view-matmul", "viewA.mm(viewA.t())", a @ a.t())
+    s.check("view-reduction", "viewB.softmax(1).sum(0)", b.softmax(1).sum(0))
+    (a.square().sum() + b.sin().mean() + c.sum() + d * 2).backward()
+    s.line("(viewA.square().sum() + viewB.sin().mean() + viewC.sum() + viewD * 2).backward();")
+    s.check("view-grad", "viewInput.grad", x.grad)
+    y = s.tensor("viewMutable", torch.randn(2, 3, 4), False)
+    y[0] = y[-1, 1]
+    y.permute(1, 2, 0)[2, 0] = -8.0
+    y[1, 1] += 3
+    s.line("viewMutable[0] = viewMutable[-1,1];")
+    s.line("viewMutable.permute(1,2,0)[2,0] = tensor(-8.0f);")
+    s.line("viewMutable[1,1] += 3;")
+    s.check("view-write", "viewMutable", y)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -203,6 +238,7 @@ def main():
     losses(suite)
     training(suite)
     row_ops(suite)
+    views(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

@@ -52,15 +52,26 @@ the installed software and chip. These are experimental targets.
 
 ## What runs where
 
-[Tensor](../libraries/TorchSharp/Tensor.csxx) owns shape metadata and uses a
-contiguous, row-major host `float[]`. Access elements with `GetValue`,
-`SetValue`, `values` or single-element `item()`. Shapes are `long[]` copies.
-Dimensions and the backing element count are bounded by `int.MaxValue`.
+[Tensor](../libraries/TorchSharp/Tensor.csxx) stores shape, element strides,
+storage offset and a shared version counter over host `float[]` storage.
+`shape` and `stride()` return copies. Dimensions and element count are
+bounded by `int.MaxValue`. `values` returns the backing array only when the
+tensor covers the whole storage in contiguous order. Otherwise it returns a
+packed snapshot. Use indexing, `SetValue`, `copy_`, `fill_` or `zero_` to write
+through views. In-place copy currently requires untracked tensors.
 
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
-  variants. `tensor` copies input arrays. `from_array`, `view`, `reshape` and
-  `flatten` share storage. `clone` makes a copy.
+  variants. `tensor` copies input arrays. `from_array` shares storage.
+- [Views](../libraries/TorchSharp/Layout.csxx) include `view`, `transpose`, `t`,
+  `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
+  `broadcast_to`. `view` rejects incompatible strides. `reshape` and `flatten`
+  copy only when needed. `clone` always copies. `contiguous()` packs a strided view.
+- [Integer indexing](../libraries/TorchSharp/Indexing.csxx) returns a shared
+  view, including rank-zero tensors for `x[i,j].item<float>()`. Negative
+  indices, prefix selection, broadcast assignment, `select`, `narrow` and
+  positive-step `slice` are supported. Gradients scatter to the input's
+  logical coordinates. Multi-element copies into an expanded axis are rejected.
 - `manual_seed(long)` returns void and resets the local SplitMix64 sequence.
   Normal draws use Box–Muller. Bitwise agreement with PyTorch is outside scope.
 - [Operations](../libraries/TorchSharp/Ops.csxx) include `matmul`, `mm`, `mv`,
@@ -68,8 +79,7 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   and `mean`. Tensor arithmetic accepts unary signs and binary `+ - * /` with
   tensors or numeric scalars on either side. Operators share autograd with
   the named functions. Batched matrix multiplication broadcasts leading axes. `bmm`
-  requires two rank-three tensors with equal batch counts. Transposing two
-  different axes materializes a contiguous result.
+  requires two rank-three tensors with equal batch counts.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
   Each batch matrix uses a separate launch with offsets into shared input buffers.
@@ -84,7 +94,7 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   The Ascend path pairs initialization and shutdown on device 0 per call.
   Tensors do not hold persistent device allocations.
 - The library omits higher-order derivatives, generic dtype selection,
-  noncontiguous views and model serialization. `item()` and `item<float>()`
+  advanced tensor indexing and model serialization. `item()` and `item<float>()`
   return a scalar. Other `item<T>()` element types fail the exact type check.
 
 ## Train a model
@@ -98,7 +108,7 @@ weights in 24 steps. It checks both parameters and the mean square error.
   reverse mode, explicit upstream gradients, `retain_grad()`, `retain_graph`,
   accumulation at leaves, `detach()` and `zero_grad()`. All paths sharing
   a tensor contribute before its derivative is applied. Saved inputs have
-  version checks for `SetValue` and optimizer writes. Direct writes through
+  version checks for view, `SetValue` and optimizer writes. Direct writes through
   `values` or an external array bypass these checks. Avoid them while a graph
   is live. Release happens on backward unless `retain_graph: true` is passed.
 - [Modules](../libraries/TorchSharp/Modules.csxx) include Linear, Sequential,

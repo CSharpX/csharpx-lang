@@ -62,7 +62,7 @@ internal static class TorchDevice
 
     internal static void Rows(Op op, Tensor input, Tensor result, int width, int stride)
     {
-        int rows = input.values.Length / width;
+        int rows = (int)input.numel() / width;
         if (stride == 1)
         {
             Run(op, input, null, result, 1.0f, rows, 0, width);
@@ -71,10 +71,11 @@ internal static class TorchDevice
         // Materialize noncontiguous input axes for the same row kernel.
         // The row order is already the order of a reduced output tensor.
         Tensor packed = torch.zeros(rows, width);
+        float[] data = input.values;
         for (int i = 0; i < rows; i++)
         {
             int start = i / stride * width * stride + i % stride;
-            for (int j = 0; j < width; j++) packed.values[i * width + j] = input.values[start + j * stride];
+            for (int j = 0; j < width; j++) packed.values[i * width + j] = data[start + j * stride];
         }
         bool normalize = op == Op.Softmax || op == Op.LogSoftmax;
         Tensor output = normalize ? torch.zeros(rows, width) : result;
@@ -111,11 +112,13 @@ internal static class TorchDevice
         {
             Cuda.Check(Cuda.cudaMallocHost(out host, capacity));
             Cuda.Check(Cuda.cudaMalloc(out left, leftBytes));
-            bool shared = other == null || input.values == other.values;
+            float[] a = input.values;
+            float[] b = other == null || input == other ? a : other.values;
+            bool shared = a == b;
             if (!shared) Cuda.Check(Cuda.cudaMalloc(out right, rightBytes));
             Cuda.Check(Cuda.cudaMalloc(out output, resultBytes));
-            Upload(input.values, host, left);
-            if (!shared) Upload(other.values, host, right);
+            Upload(a, host, left);
+            if (!shared) Upload(b, host, right);
             nint rhs = shared ? left : right;
             pending = true;
             if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets);

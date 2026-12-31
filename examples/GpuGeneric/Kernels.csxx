@@ -1,0 +1,18 @@
+static unsafe class Kernels
+{
+    public static void Fill<T>(T* output, T value, int count) where T : unmanaged
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = value;
+    }
+
+    public static void Copy<T>(T* input, T* output, int count) where T : unmanaged
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            T element = input[i];
+            output[i] = element;
+        }
+    }
+}

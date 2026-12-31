@@ -21,7 +21,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | --- | --- | --- | --- |
 | P0 | `value_pattern`，CSXX2007 | `Tensor.item<float>()` | 实验分支已补标量到 `T : struct` 的精确匹配 |
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
-| P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束检查和布局判定，设备入口需单独特化 |
+| P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束、布局判定和单类型参数的设备特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
@@ -64,12 +64,23 @@ static unsafe class CopyOps {
    不接受指针本身充当泛型实参。`tests/unmanaged.rs` 覆盖指针、转调、嵌套和否定用例。
    建议下一步把布局访问预算和重复字段类型的结果缓存按闭合类型共享，并为超预算错误
    区分递归、深度超限和字段数超限。
-4. `src/gpu/check.rs` 的 `signature` 当前拒绝泛型。先支持显式特化清单，例如
-   `Copy<float>` 和 `Copy<int>`。按完整签名和目标生成独立符号。未实例化的入口报错。
-   `src/gpu/emit.rs::bindings` 只接收已闭合签名。避免从 `nint` 的运行时值推断元素类型。
+4. `src/gpu/specialize.rs::close` 已支持一个 unmanaged 类型参数，按内核名独立选择
+   默认的 float、int、uint，或重复传入 `--specialize 'Copy<float>'`。每个实例通过
+   `generics::specialize_device` 和 `Rewrite::method` 替换整个 AST 的类型，包括局部变量、
+   指针和 typeof。随后走原有设备签名检查和 HIR，生成例如 `gpu_launch_Copy__float`。
+   不接受重复的别名、保留名、同名冲突和不支持的 ABI。硬件能力检查仍由各目标独立执行。
+5. 主机入口 `Kernels.Copy<float>(grid, block, a, b, n)` 保留泛型语法，生成的包装方法在
+   typeof 恒等比较后进入精确类型的 DllImport。指针在主机侧为 nint，标量通过受约束的
+   `is U` 检查，无装箱、按位重解释或地址猜测。`generics::check_instances` 在
+   `Expansion::bind` 后、创建验证占位类型前暴露已解析的类型实参。`validate_host` 通过
+   方法 ID 检查直接和转调的每个请求。只选 Copy<float> 却调用 Copy<int> 会在编译设备库前报错。
+   验收见 `examples/GpuGeneric`、`tests/gpu.rs` 和 `tests/unmanaged.rs`。
 
-验收至少包含 `int`、纯数值嵌套 struct、含 `string` 的嵌套 struct、泛型约束传递、
-只有 `struct` 的错例、重复特化和同名不同布局。检查错误在调用厂商编译器之前出现。
+后续优化建议将 `Expansion::request` 的实参元组和调用点 Loc 存到独立可缓存的旁表。
+现在含泛型内核的 build 会额外绑定一次主机程序。将旁表连同前端缓存一起返回后可以避免
+重复绑定，把错误精确定位到用户代码，并仅生成实际用到的特化。注意内核本身变更或
+命令行特化列表变更时必须重新检查。不要解析调试符号字符串。多类型参数建议使用显式
+类型元组列表并限制总实例数，避免按参数做笛卡尔积。
 
 ## P0.2 先做 typeof 的编译期恒等比较
 

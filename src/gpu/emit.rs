@@ -228,6 +228,11 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
             continue;
         }
         let name = name(f)?;
+        let access = if super::specialize::is_closed(&module.generic, name) {
+            "private"
+        } else {
+            "public"
+        };
         let mut decl = String::new();
         let mut abi = String::new();
         let mut args = String::new();
@@ -251,7 +256,7 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
             let args = args.trim_start_matches(", ");
             writeln!(
                 out,
-                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({decl}, nint stream);\n    public static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    public static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
+                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({decl}, nint stream);\n    {access} static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    {access} static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
             )?;
             continue;
         }
@@ -266,11 +271,12 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
             for (parameter, stream) in [("", "IntPtr.Zero"), (", nint stream", "stream")] {
                 writeln!(
                     out,
-                    "    public static int @{name}({dim} grid, {dim} block{decl}{parameter})\n        => csxx_invoke_{id}({axes}, {stream}{args});"
+                    "    {access} static int @{name}({dim} grid, {dim} block{decl}{parameter})\n        => csxx_invoke_{id}({axes}, {stream}{args});"
                 )?;
             }
         }
     }
+    super::specialize::bindings(&mut out, module)?;
     out.push_str("}\n");
     Ok(out)
 }

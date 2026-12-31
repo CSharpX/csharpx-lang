@@ -1545,10 +1545,12 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
                     if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
-                        && (value.ty.numeric() || matches!(value.ty, Bool | Char))
+                        && (value.ty.numeric()
+                            || matches!(value.ty, Bool | Char | Type::Enum(_) | Type::Struct(_)))
+                        && !spans::is_ref_like_type(&value.ty, self.layouts)
                     {
                         // The enclosing Bind evaluates the subject exactly once.
-                        // Scalar identity is known here, including a mismatch.
+                        // Value identity is known here, including a mismatch.
                         return Ok(constant(Bool, i64::from(*ty == value.ty)));
                     }
                     ensure!(
@@ -1571,7 +1573,9 @@ impl<'a> Checker<'a> {
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
                     if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
-                        && (value.ty.numeric() || matches!(value.ty, Bool | Char))
+                        && (value.ty.numeric()
+                            || matches!(value.ty, Bool | Char | Type::Enum(_) | Type::Struct(_)))
+                        && !spans::is_ref_like_type(&value.ty, self.layouts)
                         && value.ty != *expected
                     {
                         // The preceding Present guard is false. Type-check the

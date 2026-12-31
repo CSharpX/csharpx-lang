@@ -88,9 +88,20 @@ pub fn check(files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> 
 }
 
 pub fn check_with_profile(
+    files: Vec<File>,
+    mode: sema::Mode,
+    memory_profile: crate::ast::MemoryProfile,
+) -> Result<crate::hir::Program> {
+    check_instances(files, mode, memory_profile, &|_| Ok(()))
+}
+
+// Observe typed instantiations after ordinary overload resolution and before
+// the compiler creates witnesses for validating unused generic declarations.
+pub(crate) fn check_instances(
     mut files: Vec<File>,
     mode: sema::Mode,
     memory_profile: crate::ast::MemoryProfile,
+    observe: &dyn Fn(&Expansion) -> Result<()>,
 ) -> Result<crate::hir::Program> {
     let mut expansion = crate::cache::measured("generics", || expand(&mut files))?;
     if expansion.templates.is_empty() {
@@ -99,8 +110,30 @@ pub fn check_with_profile(
         });
     }
     let program = expansion.bind(&mut files, mode, memory_profile)?;
+    observe(&expansion)?;
     expansion.validate(files)?;
     Ok(program)
+}
+
+// Device entry points have no enclosing generic type or host dependencies.
+// Substitute the complete AST, including pointer targets, locals and typeof.
+pub(crate) fn specialize_device(method: &Method, ty: &Type) -> Result<Method> {
+    ensure!(
+        method.type_params.len() == 1,
+        "expected one device type parameter"
+    );
+    let mut result = method.clone();
+    Rewrite::new(
+        &mut Expansion::default(),
+        "Kernels",
+        &method.type_params,
+        std::slice::from_ref(ty),
+    )
+    .constraints(&method.rules)
+    .method(&mut result)?;
+    result.rules.clear();
+    result.type_params.clear();
+    Ok(result)
 }
 
 fn expand(files: &mut [File]) -> Result<Expansion> {

@@ -167,6 +167,15 @@ impl Expansion {
             })
     }
 
+    pub(crate) fn requested_types(&self, owner: &str, method: &str) -> Vec<&[Type]> {
+        let ids: Vec<_> = self.methods(owner, method).map(|(id, _)| id).collect();
+        self.instances
+            .keys()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(_, args)| args.as_slice())
+            .collect()
+    }
+
     pub(crate) fn method_name(&self, key: &(usize, Vec<Type>)) -> Option<&str> {
         self.instances.get(key).map(String::as_str)
     }

@@ -185,6 +185,28 @@ successful synchronization. `cudaStreamQuery` and `cudaEventQuery` return
 Launchers already read and clear the vendor's last error when returning their
 status. Check that return value directly.
 
+### Generic kernels
+
+The [generic example](../examples/GpuGeneric/Kernels.csxx) uses a single
+`where T : unmanaged` parameter. Both `T*` pointers and scalar `T` are
+supported. The host uses `Kernels.Fill<float>(grid, block, output, 1.5f, count)`.
+Specialization is fixed at build time. No type tag crosses the device ABI.
+
+```sh
+csxx gpu run examples/GpuGeneric --backend cpu --release
+csxx gpu check examples/GpuGeneric --backend ascend --specialize 'Copy<int>' --specialize 'Copy<float>'
+csxx gpu emit examples/GpuGeneric --backend nvidia --specialize 'Copy<ushort>'
+```
+
+Each entry defaults to float, int and uint. Specifying a type replaces that
+entry's default list. Repeat the flag to select multiple types. Other entries
+keep their defaults. Each selected instance must type-check independently and
+meet the backend's parameter restrictions below. The host binder checks every
+closed call against the device list, including calls inside generic helpers.
+`emit` on a kernel file only checks the device. Unknown entries, duplicates
+(including aliases) and unsupported device types are errors. Generic private
+device helpers and multiple type parameters per kernel are unsupported.
+
 ### Device subset
 
 - Public static void methods are entries. Private static methods are device

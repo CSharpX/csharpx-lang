@@ -2,6 +2,7 @@
 mod artifact;
 mod check;
 mod emit;
+mod specialize;
 mod tile;
 
 use crate::{Project, Snapshot, cache, sema, tools};
@@ -55,6 +56,9 @@ pub(crate) struct Options {
     /// Explicit target. Hardware requests never fall back to the CPU.
     #[arg(long, value_enum)]
     backend: Backend,
+    /// Close a generic entry, e.g. --specialize 'Fill<float>'. Repeat for more types.
+    #[arg(long, value_name = "KERNEL<T>")]
+    specialize: Vec<String>,
     /// Optimize both the host and the device library.
     #[arg(long)]
     release: bool,
@@ -158,6 +162,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         action,
         path,
         backend,
+        specialize,
         release,
         args,
     } = options;
@@ -215,7 +220,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
     let source =
         fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
-    let module = check::check(&kernels, &source, backend != Backend::AscendA2)?;
+    let module = check::check(&kernels, &source, backend != Backend::AscendA2, &specialize)?;
     if matches!(action, Action::Plan | Action::Mlir) {
         ensure!(
             !module.tiles.is_empty(),
@@ -316,8 +321,12 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             (&wrappers, bindings.as_str()),
         ],
     )?;
-    if action == Action::Check {
+    if !module.generic.is_empty() {
+        specialize::validate_host(&snapshot, &module.generic)?;
+    } else if action == Action::Check {
         snapshot.analyze(sema::Mode::Application)?;
+    }
+    if action == Action::Check {
         return Ok(ExitCode::SUCCESS);
     }
     ensure!(

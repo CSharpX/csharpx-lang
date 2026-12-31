@@ -532,3 +532,75 @@ try {
     .unwrap();
     assert_eq!(success(&mut gpu("run", root, "cpu")), "ok\n");
 }
+
+#[test]
+fn generic_entries_are_closed_before_device_lowering() {
+    let root = Path::new("examples/GpuGeneric");
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let text = success(gpu("emit", root, backend).args([
+            "--specialize",
+            "Copy<ushort>",
+            "--specialize",
+            "Fill<uint>",
+        ]));
+        assert!(text.contains("gpu_launch_Copy__ushort("));
+        assert!(text.contains("gpu_launch_Fill__uint("));
+        assert!(!text.contains("gpu_launch_Copy__float("));
+    }
+    for (args, needle) in [
+        (vec!["Copy<float>"], "Kernels.Copy<int>"),
+        (
+            vec!["Copy<int>", "Copy<System.Int32>"],
+            "duplicate GPU specialization",
+        ),
+        (vec!["Copy<double>"], "FP64 is unavailable"),
+        (vec!["Fill<byte>"], "unsupported GPU parameter"),
+        (vec!["Ghost<int>"], "no generic GPU entry"),
+        (vec!["Fill<decimal>"], "unsupported GPU type"),
+        (vec!["Copy"], "expected --specialize"),
+    ] {
+        let mut cmd = gpu("check", root, "ascend");
+        for arg in args {
+            cmd.args(["--specialize", arg]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(needle),
+            "{cmd:?}: {result:?}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn generic_host_uses_concrete_types_through_a_forwarding_method() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let example = Path::new("examples/GpuGeneric");
+    fs::copy(example.join("Kernels.csxx"), root.join("Kernels.csxx")).unwrap();
+    let source = fs::read_to_string(example.join("Program.csxx"))
+        .unwrap()
+        .replace(
+            "Kernels.Copy<float>(blocks, threads, a, b, count, stream)",
+            "Forward.Copy<float>(blocks, threads, a, b, count, stream)",
+        );
+    fs::write(root.join("Program.csxx"),format!("{source}\nstatic class Forward {{ public static int Copy<U>(int g, int d, nint a, nint b, int n, nint stream) where U : unmanaged => Kernels.Copy<U>(g,d,a,b,n,stream); }}")).unwrap();
+    let fail = gpu("check", root, "cpu")
+        .args(["--specialize", "Copy<int>"])
+        .output()
+        .unwrap();
+    assert!(
+        !fail.status.success() && String::from_utf8_lossy(&fail.stderr).contains("Copy<float>"),
+        "{fail:?}"
+    );
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    let text = success(gpu("run", root, &backend).args([
+        "--release",
+        "--specialize",
+        "Copy<float>",
+        "--specialize",
+        "Copy<int>",
+    ]));
+    assert!(text.contains("generic float and int verified"), "{text}");
+}

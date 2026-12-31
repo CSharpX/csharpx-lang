@@ -8,6 +8,7 @@ use std::{collections::HashSet, fmt::Write, path::Path};
 
 pub(super) struct Module {
     pub program: hir::Program,
+    pub generic: super::specialize::Entries,
     pub entries: HashSet<String>,
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
     pub barriers: HashSet<usize>,
@@ -242,7 +243,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
     Ok(kernels)
 }
 
-pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
+pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String]) -> Result<Module> {
     let mut defines = vec!["CSXX_GPU".to_owned()];
     if simt {
         defines.push("CSXX_SIMT".into());
@@ -261,6 +262,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
     let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
     let mut classes = builtins.remove(0).classes;
     let intrinsics = classes.remove(0).methods;
+    let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let entries = declarations(&files[0].classes[0], &intrinsics)?;
     files[0].classes[0].methods.extend(intrinsics);
     files[0].classes.extend(classes);
@@ -277,6 +279,7 @@ pub(super) fn check(path: &Path, source: &str, simt: bool) -> Result<Module> {
     let tiles = super::tile::collect(&mut program, &entries)?;
     Ok(Module {
         program,
+        generic,
         entries,
         barriers,
         tiles,
@@ -292,6 +295,7 @@ mod tests {
             Path::new("test.csxx"),
             &format!("static unsafe class Kernels {{ {methods} }}"),
             true,
+            &[],
         )
     }
 

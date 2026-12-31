@@ -17,6 +17,10 @@ use std::{
 
 const MAX_LEAVES: usize = 256;
 
+pub(super) fn field_label(parent: &str, index: usize) -> String {
+    format!("{parent}_{index}")
+}
+
 #[derive(Serialize)]
 pub(super) struct Layout {
     #[serde(skip)]
@@ -345,7 +349,7 @@ impl Records {
                     let leaf = self.expand(
                         params,
                         &f.ty,
-                        format!("{label}_{i}"),
+                        field_label(&label, i),
                         input,
                         path,
                         offset + f.offset,

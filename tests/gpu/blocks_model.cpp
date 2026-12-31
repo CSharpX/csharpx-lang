@@ -18,7 +18,9 @@ int main() {
     for (int i=0; i<n; ++i) src[i] = i * .25f;
     for (int cores : {1,2,3,7,32}) {
         for (int i=0; i<=n; ++i) dst[i] = -91;
-        distributed(cores, rows*width, partitioned_RotateAdd, src,src,dst,width,stride,
+        distributed(cores, 0, partitioned_RotateAdd, src,src,dst,width,-1,false,
+                    7,3,2,8,2,2);
+        distributed(cores, rows*width, partitioned_RotateAdd, src,src,dst,width,stride,true,
                     7,3,2,8,2,2);
         for (int i=0; i<n; ++i) {
             const int row=i/stride, j=i%stride;

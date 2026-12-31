@@ -1223,6 +1223,20 @@ CANN 高级函数工作区，超过 64 KiB 必须在代码生成前报错。
   记录每核的读命中、读字节、flush 次数、输出尾部保护区和最终耗时。
   `ascend-block-dma` 表示块间并行，核内仍按顺序执行，不能据此推断与 SIMT 的吞吐等价。
 
+### P0.20 补充，结构体字段也能参与范围检查
+
+[GpuBlocks](../examples/GpuBlocks/Kernels.csxx) 已将 `stride` 改成 `region.row.stride`，
+用 `region.enabled` 选择空范围。`records::field_label` 为 ABI 展开和 `blocks::parameter`
+生成相同名字，当前例子是 `v3_0_1`、`v3_1`。只沿 `E::Field` 回溯到直接入参 `E::Load`，
+每个中间类型必须是已验证的值结构。`Records::bind` 已拒绝嵌套指针。
+不要把 `field_path` 的字符串交给 C++ 解析。按 HIR 的字段序号访问，即使字段名是保留字也成立。
+
+`enabled=false` 时，主机和设备同样短路，未选择的负步长不触发错误。
+`enabled=true` 时拒绝负数、乘法溢出和输出与任一输入的部分重叠。
+`cargo test --test gpu -- independent_blocks staged_blocks` 覆盖 1/2/3/7/32 核倒序执行、
+42 个三维 block、84 个未写入的间隙和末尾哨兵。下一步把每个字段的已知范围传给
+P0.20 的仿射证明，优先处理池化 `plane * pixels + offset` 一类有界寻址。
+
 ## P0.21 用一次批量矩阵乘表示多个预测头
 
 [tile-rs 的第 33 项](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 把一份

@@ -23,13 +23,22 @@ try
     Marshal.Copy(data, 0, host, count);
     Check(cudaMemcpy(src, host, bytes, cudaMemcpyHostToDevice));
     Check(cudaMemset(dst, 0, bytes));
-    if (Kernels.RotateAdd(grid, block, src, src, src, width, stride) != cudaErrorInvalidValue ||
-        Kernels.RotateAdd(grid, block, src, src, new IntPtr(src.ToInt64()+4), width, stride) != cudaErrorInvalidValue ||
-        Kernels.RotateAdd(grid, block, src, src, dst, width, int.MaxValue) != cudaErrorInvalidValue ||
-        Kernels.RotateAdd(grid, block, src, src, dst, width, -1) != cudaErrorInvalidValue)
+    var region = new Kernels.CopyRegion {
+        row = new Kernels.RowShape { width = width, stride = stride }, enabled = true
+    };
+    var invalid = region;
+    invalid.row.stride = -1;
+    var overflow = region;
+    overflow.row.stride = int.MaxValue;
+    if (Kernels.RotateAdd(grid, block, src, src, src, region) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, new IntPtr(src.ToInt64()+4), region) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, dst, overflow) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, dst, invalid) != cudaErrorInvalidValue)
         throw new Exception("Block buffer guards failed.");
 
-    Check(Kernels.RotateAdd(grid, block, src, src, dst, width, stride));
+    invalid.enabled = false;
+    Check(Kernels.RotateAdd(grid, block, src, src, src, invalid));
+    Check(Kernels.RotateAdd(grid, block, src, src, dst, region));
     Check(cudaDeviceSynchronize());
     Check(cudaMemcpy(host, dst, bytes, cudaMemcpyDeviceToHost));
     var actual = new float[count];

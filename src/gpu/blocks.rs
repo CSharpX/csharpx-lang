@@ -80,6 +80,18 @@ pub(super) fn root(e: &Expr) -> Option<usize> {
     }
 }
 
+// Records::bind has already ruled out pointers in records. The host
+// launcher and the AIV prologue both see the same flattened leaf names.
+fn parameter(e: &Expr, params: usize) -> Option<String> {
+    match &e.kind {
+        E::Load(i) if *i < params => Some(format!("v{i}")),
+        E::Field(base, i) if matches!(base.ty, Type::Struct(_)) => {
+            Some(super::records::field_label(&parameter(base, params)?, *i))
+        }
+        _ => None,
+    }
+}
+
 // Extents are launch facts. Accept only a small, total, side-effect-free
 // expression language and emit a checked host expression before using the
 // same operands in the device prologue.
@@ -94,9 +106,10 @@ fn extent(e: &Expr, params: usize, checked: bool) -> Result<String> {
     };
     Ok(match &e.kind {
         E::Const(n) if e.ty == Type::Int && (0..=i32::MAX.into()).contains(n) => n.to_string(),
-        E::Load(i) if *i < params && matches!(e.ty, Type::Int | Type::Bool) => {
-            guard(format!("v{i}"))
-        }
+        E::Load(_) | E::Field(..) if matches!(e.ty, Type::Int | Type::Bool) => guard(
+            parameter(e, params)
+                .context("block extent requires a direct parameter or a field of one")?,
+        ),
         E::Static(i) if (6..12).contains(i) => {
             ["bx", "by", "bz", "gx", "gy", "gz"][i - 6].to_owned()
         }
@@ -115,11 +128,13 @@ fn extent(e: &Expr, params: usize, checked: bool) -> Result<String> {
         }
         E::Choice(test, yes, Some(no)) => {
             let cond = match &test.kind {
-                E::Load(i) if *i < params && test.ty == Type::Bool => format!("v{i}"),
+                E::Load(_) | E::Field(..) if test.ty == Type::Bool => {
+                    parameter(test, params).context("expected a boolean parameter or field")?
+                }
                 E::Binary(op, a, b)
                     if op == "=="
-                        && matches!(a.kind,E::Load(i) if i<params)
                         && a.ty == Type::Int
+                        && parameter(a, params).is_some()
                         && matches!(b.kind, E::Const(0)) =>
                 {
                     format!("{} == 0", extent(a, params, false)?)
@@ -205,10 +220,6 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         "BlockRead and BlockWrite must form an unconditional prefix of the entry"
     );
     for (i, t) in f.locals[..f.param_count].iter().enumerate() {
-        ensure!(
-            !matches!(t, Type::Struct(_)),
-            "block staging requires scalar and pointer parameters"
-        );
         ensure!(
             !matches!(t, Type::Pointer(_)) || spans.contains_key(&i),
             "missing BlockRead or BlockWrite for parameter {i}"

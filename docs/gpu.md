@@ -74,7 +74,9 @@ storage and unique output ownership. The compiler checks direct indexed
 access and rejects aliases through helper calls, pointer rebinding and
 read-modify-write. On each target the launcher checks count arithmetic,
 pointer alignment and overlap with outputs. Read-only ranges can overlap.
-The declarations use element counts. The generated code cannot infer the
+Element counts and conditions may use nested int and bool fields of
+by-value kernel records. Both the host guard and AIV prologue address
+the same flattened launch fields. The generated code cannot infer the
 allocated size of an arbitrary raw device pointer.
 
 On A2/A3 `gpu plan` reports `ascend-block-dma` and the buffer expressions in

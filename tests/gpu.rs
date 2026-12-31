@@ -29,6 +29,18 @@ fn independent_blocks_preserve_3d_geometry_and_check_buffers_before_launch() {
         assert_eq!(buffers["staging_bytes"], 9216);
         assert_eq!(buffers["spans"]["1"]["access"], "read");
         assert_eq!(buffers["spans"]["2"]["access"], "write");
+        assert!(
+            buffers["spans"]["2"]["elements"]
+                .as_str()
+                .unwrap()
+                .contains("v3_0_1")
+        );
+        assert!(
+            buffers["spans"]["2"]["elements"]
+                .as_str()
+                .unwrap()
+                .contains("v3_1 ?")
+        );
         assert_eq!(
             plan["launch_abi"]["RotateAdd"]["effects"]["reads"],
             serde_json::json!([0, 1])

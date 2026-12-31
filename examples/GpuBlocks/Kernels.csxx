@@ -1,12 +1,27 @@
 static unsafe class Kernels
 {
+    public struct RowShape
+    {
+        public int width;
+        public int stride;
+    }
+    public struct CopyRegion
+    {
+        public RowShape row;
+        public bool enabled;
+    }
+
     // The two inputs may be the same buffer. The output owns a separate
     // range, with exactly one writer for each non-padding element.
-    public static void RotateAdd(float* left, float* right, float* dst, int width, int stride)
+    public static void RotateAdd(float* left, float* right, float* dst, CopyRegion region)
     {
-        BlockRead(left, gridDim.x * gridDim.y * gridDim.z * stride);
-        BlockRead(right, gridDim.x * gridDim.y * gridDim.z * stride);
-        BlockWrite(dst, gridDim.x * gridDim.y * gridDim.z * stride);
+        BlockRead(left, region.enabled ? gridDim.x * gridDim.y * gridDim.z * region.row.stride : 0);
+        BlockRead(right, region.enabled ? gridDim.x * gridDim.y * gridDim.z * region.row.stride : 0);
+        BlockWrite(dst, region.enabled ? gridDim.x * gridDim.y * gridDim.z * region.row.stride : 0);
+        if (!region.enabled) return;
+        int stride = region.row.stride;
+        int width = region.row.width;
+        if (width <= 0 || width > stride) return;
 
         int row = blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
         int lane = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);

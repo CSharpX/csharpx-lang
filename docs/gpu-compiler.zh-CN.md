@@ -894,3 +894,35 @@ D2H 调用返回不能直接使目标可读，首次主机使用和释放固定�
 - `cargo test --test torchsharp index_selection` 检查索引原地修改、错误前无部分写入和
   大整数。`tools/verify_torchsharp.py` 的 `--group indexed` 比较非连续输入、标量布尔、
   重复索引、广播、空轴和所有已支持的存储类型，含 30 个张量、766 个数值。
+
+## P0 解码时直接读线性层权重
+
+[tile-rs 的解码分析](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 把单词元投影与
+大矩阵乘分开测。对应的复现用例是 `examples/GpuMatmul` 的 `MatmulT` 和
+`tests/gpu.rs` 中连续两次 `linear([1,1536],[33,1536])`。将权重提前放入 scope，
+CSharpX 层的验收条件是上传两次（输入、权重各一次），共四个设备分配，零次
+`DevicePacks`，得到输出后首次读取之前零下载。这些计数不含厂商内部的临时存储。
+
+1. `libraries/TorchSharp/Device.csxx::Run` 在 `DisposeScope.Input` 前判断
+   `B.stride(-2)==1 && B.stride(-1)==K`，且撤销最后两个轴的转置后整个物理视图
+   连续。仅传物理视图给设备，保留 Autograd 图中的逻辑 `B`。沿用原矩阵的
+   批次偏移和起始偏移。带行间空洞或广播的视图仍走显式打包。
+2. `src/gpu/check.rs` 增加 `TileMatmulT` 的三种重载，`src/gpu/tile/matrix.rs`
+   把方向写入 `MatrixPlan.right_transposed`。MLIR 的 B 地址改成 `j*K+p`。
+   单行时二维 CTA 仍是 16×16。先展平 `tid=y*16+x`，再算 `warp=tid/32`。
+   每个 warp 读一行权重，`p=lane+32*t`，末尾不足 32 的参与者以 0 参与归约。
+   只允许 lane 0 写回。此分支无需 CTA 级屏障，网格沿输出通道按每块 8 个步进。
+3. 多行时 `q%16` 对应 K，`q/16` 对应 N。SIMT 的右边共享区行距 34 个 float，
+   两个半 warp 的 16 个连续 K 分别写入奇、偶 bank。每块共享内存 4,224 字节。
+   SM80+ 的 16 位 MMA 直接写入 `[N,K]` 共享区，仍为 18 个 16 位元素一行。
+   分支数值验收用 `tools/verify_gpu_rows.py` 统计两边读取次数、检查尾部和哨兵，
+   再用 `tools/verify_gpu_mlir.py` 验证每种布局与类型各 14 组形状。
+4. `runtime/gpu/AscendMm.csxx::Matrix` 的 48 字节描述区依次写逻辑形状、步长、
+   存储形状，每组两个 int64。右矩阵参数依次为 `[K,N]`、`[1,K]`、`[N,K]`，
+   与 [CANN 的转置描述示例](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/API/aolapi/operatorlist_00019.html)
+   一致。mock 会用传入的两个步长执行乘法。还需真机记录 `aclnnMmGetWorkspaceSize`、
+   `aclnnMm` 和等待时间，确认具体算子、芯片与 dtype 的内部重排开销。
+5. 后续可以在 `MatrixPlan` 加 `single_row_strategy`，基于 K、N、设备型号和权重对齐
+   生成候选版本。对比每 warp 一个输出、同一 warp 计算多个输出复用 x、多个 warp
+   协作一个长 K。分别测 `K=128/1536/8960`，`N=1/128/1536/151936`，先对照 FP32
+   参考，再测预热后 p50、p95、读取带宽、寄存器与溢出。没有设备数据时保持当前策略。

@@ -1060,6 +1060,16 @@ using (var metrics = NewDisposeScope()) {
 #endif
     torch.cuda.synchronize();
 }
+using (var projection = NewDisposeScope()) {
+    var x = ones(1,1536,device:CUDA);
+    var w = ones(35,1536,device:CUDA).narrow(0,1,33);
+    var y = torch.nn.functional.linear(x,w);
+    var z = torch.nn.functional.linear(x,w);
+    if (!y.is_device_resident || !z.is_device_resident || projection.Uploads != 2 ||
+        projection.Downloads != 0 || projection.DevicePacks != 0 || projection.DeviceAllocations != 4)
+        throw new Exception("Transposed weight was packed");
+    if (y[0,0].item() != 1536 || z[0,32].item() != 1536) throw new Exception("Projection offset");
+}
 using (var views = NewDisposeScope()) {
     var source = arange(192).reshape(2,3,2,2,2,4).cuda();
     var reverse = source.T;
@@ -1199,6 +1209,16 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             };
             assert_eq!(plan["dispatch"][entry], dispatch);
         }
+        let weight = plan["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "MatmulT")
+            .unwrap();
+        assert_eq!(weight["right_transposed"], true);
+        assert_eq!(weight["simt_shared_bytes"], 4224);
+        assert_eq!(weight["simt_single_row_columns_per_block"], 8);
+        assert_eq!(tile["right_transposed"], false);
         assert_eq!(tile["simt_shared_bytes"], 4096);
         assert_eq!(tile["simt_tile_mkn"], serde_json::json!([32, 16, 32]));
         let device = success(&mut gpu("emit", root, backend));

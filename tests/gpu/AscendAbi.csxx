@@ -66,14 +66,16 @@ try
     Cuda.Check(Cuda.cudaStreamCreate(out nint borrowed));
     try
     {
-        Cuda.Check(Kernels.Matmul(left, right, output, 2, 3, 4, borrowed));
+        Cuda.Check(Kernels.MatmulT(left, right, output, 2, 3, 4, borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 14.0f || actual[7] != 167.0f) throw new Exception("ACLNN transposed weight strides");
         Cuda.Check(Kernels.Matmul(IntPtr.Zero, IntPtr.Zero, output, 2, 0, 4, borrowed));
         if (Marshal.ReadInt32(output, 0) != 0 || Marshal.ReadInt32(output, 28) != 0)
             throw new Exception("Empty matrix product");
         Marshal.WriteInt16(left, 10, 0x1234);
         Marshal.WriteInt16(right, 22, 0x5678);
         Marshal.WriteInt16(output, 16, 111);
-        Cuda.Check(Kernels.MatmulHalf(left, right, output, 2, 3, 4, borrowed));
+        Cuda.Check(Kernels.MatmulTHalf(left, right, output, 2, 3, 4, borrowed));
         if (Marshal.ReadInt16(output, 14) != 1) throw new Exception("ACL_FLOAT16 type id");
         Cuda.Check(Kernels.MatmulBFloat(left, right, output, 2, 3, 4, borrowed));
         if (Marshal.ReadInt16(output, 14) != 27) throw new Exception("ACL_BF16 type id");

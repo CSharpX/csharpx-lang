@@ -62,7 +62,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],
         "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
-        "GpuMatmul": [r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
+        "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
     if name in ("GpuMatmul", "TorchMatmul"):

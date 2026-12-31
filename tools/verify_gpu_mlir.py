@@ -211,14 +211,14 @@ def matrix_bits(value, dtype):
     return (u + 0x7fff + ((u >> 16) & 1)) >> 16
 
 
-def verify_matrix(kernel, mlir=True, dtype="f32"):
+def verify_matrix(kernel, mlir=True, dtype="f32", transposed=False):
     scalar = ctypes.c_float if dtype == "f32" else ctypes.c_uint16
     index = ctypes.c_int64
     pointer = ctypes.POINTER(scalar)
     memref = [pointer, pointer, index, index, index]
     kernel.argtypes = (memref * 3 if mlir else [pointer] * 3) + [ctypes.c_int32] * 3
     kernel.restype = None
-    shapes = ((0, 3, 9), (2, 0, 9), (2, 3, 0), (1, 1, 1), (1, 129, 63),
+    shapes = ((0, 3, 9), (2, 0, 9), (2, 3, 0), (1, 1, 1), (1, 129, 63), (1, 0, 19), (1, 1536, 33),
               (15, 16, 17), (31, 15, 31), (32, 32, 32), (33, 17, 35),
               (37, 34, 1), (65, 48, 63), (97, 5, 66))
     for m, k, n in shapes:
@@ -238,18 +238,21 @@ def verify_matrix(kernel, mlir=True, dtype="f32"):
                     for arg in (buf, buf, 0, size, 1)]
         kernel(*args, m, k, n)
         for i in range(m*n):
-            value = sum(left[i//n*k+p] * right[p*n+i%n] for p in range(k))
+            value = sum(left[i//n*k+p] * right[i%n*k+p if transposed else p*n+i%n] for p in range(k))
             expected = matrix_bits(value, dtype)
             if c[i] != expected:
                 raise SystemExit(f"Matmul {dtype} {m,k,n} [{i}] expected {expected}, got {c[i]}")
         if list(c[m*n:]) != guard:
             raise SystemExit(f"Matmul {dtype} {m,k,n} overwrote a guard")
-    print(f"Matrix {dtype} passed {len(shapes)} shapes including tails and shared reads.")
+    layout = "NT" if transposed else "NN"
+    print(f"Matrix {layout} {dtype} passed {len(shapes)} shapes including tails and shared reads.")
 
 
 def verify_matrices(library, mlir=True):
     for name, dtype in (("Matmul", "f32"), ("MatmulHalf", "f16"), ("MatmulBFloat", "bf16")):
         verify_matrix(getattr(library, name), mlir=mlir, dtype=dtype)
+        weight = name.replace("Matmul", "MatmulT")
+        verify_matrix(getattr(library, weight), mlir=mlir, dtype=dtype, transposed=True)
 
 
 def main():

@@ -71,9 +71,11 @@ impl Plan {
         self.acl_type(backend).is_some()
     }
 
-    pub(super) fn acl_type(&self, backend: Backend) -> Option<&'static str> {
+    pub(super) fn acl_type(&self, backend: Backend) -> Option<(&'static str, bool)> {
         match self {
-            Plan::Matrix(plan) if backend == Backend::AscendA2 => Some(plan.acl_type()),
+            Plan::Matrix(plan) if backend == Backend::AscendA2 => {
+                Some((plan.acl_type(), plan.right_transposed))
+            }
             _ => None,
         }
     }

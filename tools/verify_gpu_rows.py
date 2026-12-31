@@ -44,7 +44,7 @@ VECTOR = '#include "tests/gpu/ascend_vector.hpp"\n'
 def emulate_mma(body, name):
     # Replace just the warp instruction. Retain generated loads, packing,
     # both CTA barriers, grid stride, guards, rounding and scatter code.
-    kind = "f16" if name == "MatmulHalf" else "bf16"
+    kind = "f16" if name.endswith("Half") else "bf16"
     assert f"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32" in body
     def replace(match):
         regs = re.findall(r'"(?:\+f|r)"\((\w+)\)', match.group())
@@ -146,7 +146,8 @@ def model(compiler, clang, temp, backend):
         # Run a single block even for multi-tile outputs to exercise the
         # barrier at the end of every contraction, including the last chunk.
         for name, scalar in (("Matmul", "float"), ("MatmulHalf", "uint16_t"),
-                             ("MatmulBFloat", "uint16_t")):
+                             ("MatmulBFloat", "uint16_t"), ("MatmulT", "float"),
+                             ("MatmulTHalf", "uint16_t"), ("MatmulTBFloat", "uint16_t")):
             start = text.index(f"__global__ void gpu_{name}(")
             end = text.index("\n}\n", start) + 3
             checked = f"CheckedInput<{scalar}>"
@@ -162,7 +163,8 @@ extern "C" void {name}({scalar}* a, {scalar}* b, {scalar}* c, int m, int k, int 
         gpu_{name}(left, right, c, m, k, n);
     }});
     assert(status == 0);
-    assert(al.load() == int64_t(m)*k*((n+31)/32));
+    const bool decode = {"true" if name.startswith("MatmulT") else "false"} && m == 1;
+    assert(al.load() == int64_t(m)*k*(decode ? n : (n+31)/32));
     assert(bl.load() == int64_t(k)*n*((m+31)/32));
 }}
 """
@@ -197,6 +199,8 @@ def main():
                 print("CPU model of sm_80 fragment packing, instruction and stores", flush=True)
                 verify_matrix(library.MmaMatmulHalf, mlir=False, dtype="f16")
                 verify_matrix(library.MmaMatmulBFloat, mlir=False, dtype="bf16")
+                verify_matrix(library.MmaMatmulTHalf, mlir=False, dtype="f16", transposed=True)
+                verify_matrix(library.MmaMatmulTBFloat, mlir=False, dtype="bf16", transposed=True)
 
 
 if __name__ == "__main__":

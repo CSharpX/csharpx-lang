@@ -279,5 +279,21 @@ static unsafe class Kernels
     {
         TileMatmul(left, right, result, rows, depth, cols);
     }
+
+    public static void MatmulTHalf(Half* left, Half* right, Half* result, int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulTBFloat(BFloat16* left, BFloat16* right, BFloat16* result, int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulT(float* left, float* right, float* result,
+                              int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
 }
 #endif

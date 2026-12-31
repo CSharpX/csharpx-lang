@@ -54,6 +54,17 @@ try
         if (result[i] != expected) throw new Exception($"Matrix mismatch at {i}");
     }
 
+    // A single token and a [n,k] weight already in nn.Linear order.
+    Check(Kernels.MatmulT(a, b, c, 1, k, n, stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemcpy(host, c, bytes, cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, result, 0, size);
+    for (int i = 0; i < n; i++)
+    {
+        float expected = 0.0f;
+        for (int p = 0; p < k; p++) expected += left[p] * right[i * k + p];
+        if (result[i] != expected) throw new Exception($"Projection mismatch at {i}");
+    }
     Check(Kernels.Matmul(IntPtr.Zero, IntPtr.Zero, c, m, 0, n, stream));
     Check(cudaStreamSynchronize(stream));
     Check(cudaMemcpy(host, c, bytes, cudaMemcpyDeviceToHost));

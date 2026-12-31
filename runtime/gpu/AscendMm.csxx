@@ -12,7 +12,7 @@ namespace CSharpX.Gpu
         internal const int ACL_BF16 = 27;
         private const int ACL_FORMAT_ND = 2;
         private const sbyte KEEP_DTYPE = 0;
-        private const int LayoutBytes = 32; // Two int64 dimensions and two int64 strides.
+        private const int LayoutBytes = 48; // int64[2] view, strides and physical storage shape.
 
         [DllImport("nnopbase")]
         private static extern nint aclCreateTensor(nint shape, ulong rank, int dtype, nint strides,
@@ -25,20 +25,22 @@ namespace CSharpX.Gpu
         [DllImport("opapi_nn")]
         private static extern int aclnnMm(nint workspace, ulong bytes, nint executor, nint stream);
 
-        private static nint Matrix(nint layout, nint data, int rows, int cols, int dtype)
+        private static nint Matrix(nint layout, nint data, int rows, int cols, int dtype, bool transpose = false)
         {
             Marshal.WriteInt64(layout, 0, rows);
             Marshal.WriteInt64(layout, 8, cols);
-            Marshal.WriteInt64(layout, 16, cols);
-            Marshal.WriteInt64(layout, 24, 1L);
+            Marshal.WriteInt64(layout, 16, transpose ? 1L : cols);
+            Marshal.WriteInt64(layout, 24, transpose ? rows : 1L);
+            Marshal.WriteInt64(layout, 32, transpose ? cols : rows);
+            Marshal.WriteInt64(layout, 40, transpose ? rows : cols);
             nint tensor = aclCreateTensor(layout, 2UL, dtype, IntPtr.Add(layout, 16),
-                0L, ACL_FORMAT_ND, layout, 2UL, data);
+                0L, ACL_FORMAT_ND, IntPtr.Add(layout, 32), 2UL, data);
             return tensor;
         }
 
         private static int FirstFailure(int current, int next) => current == 0 ? next : current;
 
-        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype)
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype, bool transposeRight)
         {
             if (dtype != ACL_FLOAT && dtype != ACL_FLOAT16 && dtype != ACL_BF16)
                 return Cuda.cudaErrorInvalidValue;
@@ -71,7 +73,7 @@ namespace CSharpX.Gpu
             try
             {
                 a = Matrix(layouts, left, rows, depth, dtype);
-                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols, dtype);
+                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols, dtype, transposeRight);
                 c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols, dtype);
                 if (a == IntPtr.Zero || b == IntPtr.Zero || c == IntPtr.Zero)
                     status = Cuda.cudaErrorInvalidValue;

@@ -657,6 +657,14 @@ Each nonempty buffer is limited to 2,147,483,647 elements. The caller is
 responsible for actual capacity and alignment. The MLIR reference receives
 explicit lengths. Its caller must respect the same disjoint output contract.
 
+- `TileMatmulT(a, weight, c, m, k, n)` consumes a row-major N×K weight
+  directly. `linear` and `matmul` automatically select this form for a
+  transposed dense right operand. One input row uses a warp per output
+  channel on NVIDIA and Ascend SIMT. Multiple rows use the regular tiles
+  with K-contiguous weight loads. A2/A3 receive K×N logical shape, strides
+  `[1,K]` and N×K storage through [aclCreateTensor](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/API/aolapi/operatorlist_00019.html).
+  The CSharpX caller allocates no transposed copy. CANN's internal workspace
+  and timing still require a hardware measurement.
 - `csxx gpu plan examples/GpuMatmul --backend nvidia` shows the register
   and block shapes. The [SIMT emitter](../src/gpu/tile/matrix.rs) masks
   reduction tails, uses two barriers for each K tile and writes four guarded

@@ -70,16 +70,18 @@ int aclrtMemcpy2dAsync(void *dst, size_t dpitch, const void *src, size_t spitch,
     return 0;
 }
 
-typedef struct { int64_t *shape; float *data; int dtype; } tensor;
+typedef struct { int64_t *shape, *strides; float *data; int dtype; } tensor;
 static struct { tensor *a, *b, *c; } executor;
 
 void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides, int64_t offset,
                       int format, int64_t *storage, uint64_t storage_rank, void *data) {
     assert(rank == 2 && storage_rank == 2 && format == 2 && !offset);
     assert(type == (runs < 4 ? 0 : runs == 4 ? 1 : 27));
-    assert(storage == shape && strides[0] == shape[1] && strides[1] == 1);
+    int transposed = live == 1 && (runs == 3 || runs == 4);
+    assert(storage[0] == shape[transposed] && storage[1] == shape[1 - transposed]);
+    assert(strides[transposed] == storage[1] && strides[1 - transposed] == 1);
     tensor *t = malloc(sizeof(*t));
-    *t = (tensor){shape, data, type};
+    *t = (tensor){shape, strides, data, type};
     ++live;
     return t;
 }
@@ -180,7 +182,7 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
     for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) {
         float value = 0;
         for (int k = 0; k < 3; ++k)
-            value += executor.a->data[i * 3 + k] * executor.b->data[k * 4 + j];
+            value += executor.a->data[i * 3 + k] * executor.b->data[k * executor.b->strides[0] + j * executor.b->strides[1]];
         executor.c->data[i * 4 + j] = value;
     }
     return 0;

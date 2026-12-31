@@ -297,10 +297,10 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
         if let Some(plan) = module.tiles.get(&id) {
             let decl = decl.trim_start_matches(", ");
             let args = args.trim_start_matches(", ");
-            if let Some(dtype) = plan.acl_type(backend) {
+            if let Some((dtype, transposed)) = plan.acl_type(backend) {
                 writeln!(
                     out,
-                    "    {access} static int @{name}({decl}, nint stream) => CSharpX.Gpu.AscendMm.Run({args}, stream, CSharpX.Gpu.AscendMm.{dtype});\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
+                    "    {access} static int @{name}({decl}, nint stream) => CSharpX.Gpu.AscendMm.Run({args}, stream, CSharpX.Gpu.AscendMm.{dtype}, {transposed});\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
                 )?;
                 continue;
             }

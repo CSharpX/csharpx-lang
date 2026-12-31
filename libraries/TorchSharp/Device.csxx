@@ -64,7 +64,7 @@ internal static partial class TorchDevice
         => new IntPtr(p.ToInt64() + bytes * offset);
 
     private static void Product(nint left, nint right, nint output, int rows, int depth, int cols,
-                                int[] offsets, ScalarType dtype, nint stream)
+                                int[] offsets, ScalarType dtype, bool transposeRight, nint stream)
     {
         int batches = offsets == null ? 1 : offsets.Length / 2;
         long bytes = dtype == ScalarType.Float32 ? 4L : 2L;
@@ -73,7 +73,13 @@ internal static partial class TorchDevice
             nint a = offsets == null ? left : Element(left, offsets[2 * i], bytes);
             nint b = offsets == null ? right : Element(right, offsets[2 * i + 1], bytes);
             nint c = Element(output, i * rows * cols, bytes);
-            if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulHalf(a, b, c, rows, depth, cols, stream));
+            if (transposeRight)
+            {
+                if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulTHalf(a, b, c, rows, depth, cols, stream));
+                else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulTBFloat(a, b, c, rows, depth, cols, stream));
+                else Cuda.Check(Kernels.MatmulT(a, b, c, rows, depth, cols, stream));
+            }
+            else if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulHalf(a, b, c, rows, depth, cols, stream));
             else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulBFloat(a, b, c, rows, depth, cols, stream));
             else Cuda.Check(Kernels.Matmul(a, b, c, rows, depth, cols, stream));
         }
@@ -125,9 +131,9 @@ internal static partial class TorchDevice
     }
 
     private static void Dispatch(Op op, nint left, nint rhs, nint output, float alpha,
-                                 int rows, int depth, int cols, int[] offsets, int length, ScalarType dtype, nint stream)
+                                 int rows, int depth, int cols, int[] offsets, int length, ScalarType dtype, bool transposeRight, nint stream)
     {
-        if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, stream);
+        if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeRight, stream);
         else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
         else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
         else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols, stream));
@@ -140,10 +146,22 @@ internal static partial class TorchDevice
                                int cols = 0, int[] offsets = null)
     {
         if (result.numel() == 0) return result;
+        bool transposeRight = false;
         if (op == Op.Matmul)
         {
             if (!torch.HasFloatTile(input.dtype) || input.dtype != other.dtype || result.dtype != input.dtype)
                 throw new ArgumentException("Matrix storage types must agree.");
+            // Keep nn.Linear's [out,in] weight in its physical order. A
+            // contiguous transpose preserves all matrix batch offsets.
+            if (other.dim() >= 2 && other.stride(-2) == 1 && other.stride(-1) == depth)
+            {
+                Tensor physical = other.detach().transpose(-2, -1);
+                if (physical.is_contiguous())
+                {
+                    other = physical;
+                    transposeRight = true;
+                }
+            }
         }
         else
         {
@@ -165,7 +183,7 @@ internal static partial class TorchDevice
             bool complete = false;
             try
             {
-                Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, DisposeScope.BeginDispatch());
+                Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeRight, DisposeScope.BeginDispatch());
                 complete = true;
                 result.AttachDevice(z, owner);
                 return result;
@@ -195,7 +213,7 @@ internal static partial class TorchDevice
             if (!shared) Upload(other, host, right);
             nint rhs = shared ? left : right;
             pending = true;
-            Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, IntPtr.Zero);
+            Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeRight, IntPtr.Zero);
             Cuda.Check(Cuda.cudaDeviceSynchronize());
             pending = false;
             Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));

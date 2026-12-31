@@ -88,7 +88,7 @@ def launches(compiler, target):
         raise SystemExit(f"{target}: incomplete tile result markers")
     # Check critical fusions by observing actual host calls. Changing these
     # assertions requires reviewing the new graph and its numerical evidence.
-    for case,expected in {8:["Matmul"],13:["RowCrossEntropy"],14:[],26:["Attention"]}.items():
+    for case,expected in {8:["Matmul"],13:["RowCrossEntropy"],14:[],26:["Attention"],33:["BatchMatmul"]}.items():
         if cases[case]["calls"] != expected:
             raise SystemExit(f"{target}: unexpected calls in #{case} {cases[case]['calls']}")
     return cases

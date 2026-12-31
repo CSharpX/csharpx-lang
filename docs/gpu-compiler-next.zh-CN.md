@@ -1222,3 +1222,40 @@ CANN 高级函数工作区，超过 64 KiB 必须在代码生成前报错。
 - 实机分别比较 1、2、8、16、32 核，测短行、超过页长和随机行排列三种输入。
   记录每核的读命中、读字节、flush 次数、输出尾部保护区和最终耗时。
   `ascend-block-dma` 表示块间并行，核内仍按顺序执行，不能据此推断与 SIMT 的吞吐等价。
+
+## P0.21 用一次批量矩阵乘表示多个预测头
+
+[tile-rs 的第 33 项](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 把一份
+`[1,64]` 隐藏状态乘以连续的四组 `[64,256]` 权重。最初 `TorchDevice.Product`
+按每个头发一次 `Matmul`。当前 [Ops.csxx](../libraries/TorchSharp/Ops.csxx) 在生成
+偏移表前识别规则批次，保留原 `Op.Matmul` 反向边。调用记录是一次
+`BatchMatmul(hidden, projection, output, 1,64,256,1,4)`。
+
+1. 先按 PyTorch 规则从右到左广播前导维度。空输出不启动，K 为零时返回清零结果。
+   对非空批次求 `A = left.numel() / (M*K)`、`B = right.numel() / (K*N)`、
+   `S = output.numel() / (M*N)`。只有 `A∈{1,S}` 且 `B∈{1,S}` 才能线性化，
+   因为每个非平凡广播轴都会减小原批次数。`[2,1,M,K] @ [1,3,K,N]` 需要保留偏移表。
+   普通二维共享权重仍复用已有的 `[S*M,K] @ [K,N]`。
+2. [MatrixPlan](../src/gpu/tile/matrix.rs) 保留形参 3、4、5，新增 6、7 作为 A、B。
+   先检查非负且 `A==B || A==1 || B==1`，然后取 `S = A==1 ? B : A`。
+   用 `max(A,B)` 会把 `0×1` 的批维错误推成 1。检查 `M <= INT_MAX/N/S`、
+   `K <= INT_MAX/M/A`、`K <= INT_MAX/N/B` 后，再算三个完整区间并验证无输出重叠。
+3. 第 i 批的偏移分别是 `A==1 ? 0 : i*M*K`、`B==1 ? 0 : i*K*N`、`i*M*N`。
+   转置 RHS 的物理形状为 `[B,N,K]`，批距不变，`B[i,p,j]` 用 `base + j*K + p`。
+   NVIDIA 和 950 取 `gx=min(tiles,65535)`，`gy=min(S,65535/gx)`，
+   从 `blockIdx.y` 起按 `gridDim.y` 步进。在单行 NT 分支中完成一批要 `continue`，
+   不能 `return`。测试刻意令 gy 等于 1，避免只覆盖第一批。
+4. [AscendMm](../runtime/gpu/AscendMm.csxx) 用
+   [CANN 9.2 aclnnBatchMatMul](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnBatchMatMul.md)
+   的三维描述符表达广播。RHS 转置时逻辑形状和物理形状分别是 `[B,K,N]` 和
+   `[B,N,K]`，步长 `[K*N,1,K]`。广播只需保留长度 1，避免扩展权重。
+   每个描述符 3 组 int64[3] 共 72 字节，三个描述符在提交完成前都要存活。
+   接口只查询一次工作区，在清理前同步所用流，借用的流不销毁。
+5. 回归用 `cargo test --test gpu -- ascend_ffi matrix_tile_chooses`、
+   `tools/verify_gpu_rows.py <csxx> --batch-only`、`tools/verify_gpu_mlir.py`、
+   `tools/verify_torchsharp.py <csxx> --group matmul --group decoding_samples`。
+   检查普通 SIMT、sm_80 的 MMA 指令模型、MLIR、CANN 描述符模拟和广播后的梯度归并。
+6. 待做的优化是多维部分广播。可把前导维度折叠成最多两段常量步长，
+   每个 block 用 `i/innerCount` 和 `i%innerCount` 计算两侧偏移。连续的前提是相邻
+   两个维度的步长满足 `stride[d] == extent[d+1]*stride[d+1]`，或两者步长均为零。
+   不能对单侧零步长和另一侧非零步长直接做连续折叠。

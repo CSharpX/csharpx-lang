@@ -16,4 +16,9 @@ static unsafe class Kernels
         => TileMatmulT(a, b, c, m, k, n);
     public static void MatmulTBFloat(BFloat16* a, BFloat16* b, BFloat16* c, int m, int k, int n)
         => TileMatmulT(a, b, c, m, k, n);
+
+    public static void BatchMatmul(float* a, float* b, float* c, int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmul(a, b, c, m, k, n, leftBatches, rightBatches);
+    public static void BatchMatmulT(float* a, float* b, float* c, int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(a, b, c, m, k, n, leftBatches, rightBatches);
 }

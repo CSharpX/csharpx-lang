@@ -2238,7 +2238,26 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
         }
         assert_eq!(
             plan["lowering"],
-            if backend == "nvidia" { "mixed" } else { engine }
+            if backend == "nvidia" || engine == "aclnnMm" {
+                "mixed"
+            } else {
+                engine
+            }
+        );
+        let batch = plan["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "BatchMatmul")
+            .unwrap();
+        assert_eq!(batch["batch_count_args"], serde_json::json!([6, 7]));
+        assert_eq!(
+            plan["dispatch"]["BatchMatmulT"],
+            if engine == "aclnnMm" {
+                "aclnnBatchMatMul"
+            } else {
+                engine
+            }
         );
         assert_eq!(tile["operation"], "matmul");
         for (entry, dtype, bytes) in [

@@ -137,6 +137,20 @@ def matmul(s):
         s.check(f"dy{i}", f"y{i}.grad", y.grad)
 
 
+    for i, dtype in enumerate((torch.float32, torch.float16, torch.bfloat16)):
+        for a_count,b_count in ((1,3),(3,1),(3,3)):
+            prefix = f"batchContract{i}A{a_count}B{b_count}"
+            a = s.tensor(prefix+"X", (torch.arange(a_count*15).reshape(a_count,3,5)%9-4)/8, True, dtype)
+            b = s.tensor(prefix+"Y", (torch.arange(b_count*35).reshape(b_count,7,5)%11-5)/8, True, dtype)
+            out = a @ b.transpose(-1,-2)
+            s.line(f"var {prefix}Z = matmul({prefix}X, {prefix}Y.transpose(-1,-2));")
+            s.check(prefix+"Z",prefix+"Z",out)
+            out.sum().backward()
+            s.line(f"{prefix}Z.sum().backward();")
+            s.check(prefix+"dX",prefix+"X.grad",a.grad)
+            s.check(prefix+"dY",prefix+"Y.grad",b.grad)
+
+
 def calculus(s):
     a = s.tensor("a", torch.linspace(-1.4, 1.4, 30).reshape(2, 3, 5))
     b = s.tensor("b", [[0.1], [0.9], [1.6]])

@@ -139,6 +139,18 @@ static unsafe class Kernels {
     static extern void TileLayerNorm(float* x, float* weight, float* bias, float* y, int rows, int columns, float eps);
     [DllImport("__Internal", EntryPoint = "gpu_tile_add_rms_norm")]
     static extern void TileAddRmsNorm(float* x, float* residual, float* weight, float* sum, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch")]
+    static extern void TileBatchMatmul(float* left, float* right, float* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_f16")]
+    static extern void TileBatchMatmul(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_bf16")]
+    static extern void TileBatchMatmul(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_t")]
+    static extern void TileBatchMatmulT(float* left, float* right, float* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_t_f16")]
+    static extern void TileBatchMatmulT(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_t_bf16")]
+    static extern void TileBatchMatmulT(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul")]
     static extern void TileMatmul(float* left, float* right, float* output, int rows, int depth, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_f16")]

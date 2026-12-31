@@ -1604,6 +1604,30 @@ static unsafe class Kernels
     public static void AddRmsNorm(float* x, float* residual, float* weight, float* sum, float* y, int rows, int columns, float eps)
         => TileAddRmsNorm(x, residual, weight, sum, y, rows, columns, eps);
 
+    public static void BatchMatmul(float* left, float* right, float* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulHalf(Half* left, Half* right, Half* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulBFloat(BFloat16* left, BFloat16* right, BFloat16* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulT(float* left, float* right, float* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulTHalf(Half* left, Half* right, Half* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulTBFloat(BFloat16* left, BFloat16* right, BFloat16* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
     public static void MatmulHalf(Half* left, Half* right, Half* result, int rows, int depth, int cols)
     {
         TileMatmul(left, right, result, rows, depth, cols);

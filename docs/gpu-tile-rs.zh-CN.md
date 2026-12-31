@@ -75,7 +75,7 @@ python3 tools/verify_gpu_tiles.py target/release/csxx --backend ascend-a3
 | 30 | 8×256 贪心 | 每行 argmax，保留 [8,1]。 |
 | 31 | 8×256 top-p | 温度 0.7，p=0.9，种子 42，稳定排序并用截断分布逆 CDF 采样。 |
 | 32 | 4×256 验证草稿 | 每个位置单独计算目标概率，阈值 0.5，检查接受位和替代 token。不包含残差重采样或缓存提交。 |
-| 33 | 1×64，四个 64×256 预测头 | 用 `einsum` 独立验证四行 logits。 |
+| 33 | 1×64，四个 64×256 预测头 | 左侧广播到四个预测头，一次 `BatchMatmul` 提交。用 `einsum` 独立验证四行 logits。 |
 
 ## 允许误差和基线
 

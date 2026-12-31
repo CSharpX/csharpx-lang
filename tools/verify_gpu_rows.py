@@ -13,7 +13,7 @@ import tempfile
 
 from verify_gpu_mlir import (
     ACTIVATIONS, MOMENTS, NORM_ARGS, ROOT, verify_activations, verify_attention,
-    verify_casts, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
+    verify_batch_matrices, verify_casts, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
     verify_projection, verify_quantized, verify_rotary, verify_rows,
 )
@@ -363,6 +363,24 @@ def flat_model(text, vector, name):
     return code + wrapper
 
 
+def batch_model(text, name, mma):
+    start = text.index(f"__global__ void gpu_{name}(")
+    launch = text.index(f'extern "C" int gpu_launch_{name}(',start)
+    body = text[start:launch]
+    wrapper = text[launch:text.index("\n}\n",launch)+3]
+    wrapper = wrapper[:wrapper.index("    const int tiles")].replace("gpu_launch_"+name,name).replace(", void* stream)",")")
+    # Cap grid Y at one to force reuse of the same physical worker across
+    # batches. The matvec path must continue rather than return after row 0.
+    wrapper += f"""
+    return gpu_launch(dim3(1, 1), dim3(16, 16), true, [=] {{
+        gpu_{name}(a,b,c,m,k,n,leftBatches,rightBatches);
+    }});
+}}"""
+    if mma:
+        return emulate_mma(body,name) + "\n" + wrapper.replace(name,"Mma"+name)
+    return body + "\n" + wrapper
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
@@ -436,6 +454,9 @@ def model(compiler, clang, temp, backend):
         for name, scalar in (("Matmul", "float"), ("MatmulHalf", "uint16_t"),
                              ("MatmulBFloat", "uint16_t"), ("MatmulT", "float"),
                              ("MatmulTHalf", "uint16_t"), ("MatmulTBFloat", "uint16_t")):
+            parts.append(batch_model(text, "Batch"+name, False))
+            if backend == "nvidia" and scalar == "uint16_t":
+                parts.append(batch_model(text, "Batch"+name, True))
             start = text.index(f"__global__ void gpu_{name}(")
             end = text.index("\n}\n", start) + 3
             checked = f"CheckedInput<{scalar}>"
@@ -480,14 +501,24 @@ def main():
     parser.add_argument("--mla-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--movement-only", action="store_true")
+    parser.add_argument("--batch-only", action="store_true")
     parser.add_argument("--cast-only", action="store_true")
     parser.add_argument("--loss-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
+    if args.batch_only and args.backend and set(args.backend) == {"ascend-a2"}:
+        parser.error("Ascend A2 uses ACLNN for batch matmul. Run the ascend_ffi test instead.")
     with tempfile.TemporaryDirectory(prefix="csxx-rows-") as tmp:
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
+            if args.batch_only and backend == "ascend-a2":
+                continue
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.batch_only:
+                verify_batch_matrices(library, mlir=False)
+                if backend == "nvidia":
+                    verify_batch_matrices(library, mlir=False, mma=True)
+                continue
             if args.cast_only:
                 verify_casts(library, mlir=False)
                 continue
@@ -533,7 +564,9 @@ def main():
             verify_moments(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)
+                verify_batch_matrices(library, mlir=False)
             if backend == "nvidia":
+                verify_batch_matrices(library, mlir=False, mma=True)
                 print("CPU model of sm_80 fragment packing, instruction and stores", flush=True)
                 verify_matrix(library.MmaMatmulHalf, mlir=False, dtype="f16")
                 verify_matrix(library.MmaMatmulBFloat, mlir=False, dtype="bf16")

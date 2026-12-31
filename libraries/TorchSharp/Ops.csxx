@@ -102,6 +102,13 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input, other))
         {
+            // Flatten equal batch prefixes and singleton broadcasts directly.
+            // Partial broadcasts such as [2,1,M,K] @ [1,3,K,N] still need offsets.
+            int aCount = (int)(input.numel() / leftSize);
+            int bCount = (int)(other.numel() / rightSize);
+            if ((aCount == 1 || aCount == batches) && (bCount == 1 || bCount == batches))
+                return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f,
+                                       rows, depth, cols, null, aCount, bCount);
             if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
             int[] offsets = new int[batches * 2];
             for (int i = 0; i < batches; i++)

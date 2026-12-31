@@ -1,8 +1,8 @@
 # tile-rs 样例调用记录
 
 由 `tools/verify_gpu_dispatch.py` 生成。实际运行目标为 `cpu`。
-33 项样例共记录 55 次提交，涉及 31 个不同入口。
-其余后端为 `gpu plan` 静态映射。共核对 137 个公开入口的源参数布局及读写集。
+33 项样例共记录 52 次提交，涉及 32 个不同入口。
+其余后端为 `gpu plan` 静态映射。共核对 143 个公开入口的源参数布局及读写集。
 此表没有统计 DMA、宿主循环、命令完成时间或厂商库内部调度。
 同一项的多组对照结果都计入列出的调用。参考[公式和复现步骤](gpu-tile-rs.zh-CN.md)。
 
@@ -44,4 +44,4 @@
 | 30 | `RowArgMax` | `cuda-simt` | `ascend-simt` | `ascend-vector` |
 | 31 | `SampleTopP` | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
 | 32 | `VerifyDraft` × 2 | `cuda-simt` | `ascend-simt` | `ascend-block-dma` |
-| 33 | `Matmul` × 4 | `cuda-simt-matmul` | `ascend-simt-matmul` | `aclnnMm` |
+| 33 | `BatchMatmul` | `cuda-simt-matmul` | `ascend-simt-matmul` | `aclnnBatchMatMul` |

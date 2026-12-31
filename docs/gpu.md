@@ -284,7 +284,13 @@ detaching it first.
   Integer bitwise operations and special-value classification run on the host.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
-  Each batch matrix uses a separate launch with offsets into shared input buffers.
+  Matching batch prefixes or a singleton operand use one `TileBatchMatmul`
+  or `TileBatchMatmulT` call, with two batch counts after M, K, N.
+  NVIDIA and Ascend 950 stride the grid Y dimension across batches. A2/A3
+  use [aclnnBatchMatMul](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnBatchMatMul.md)
+  with rank-three ND descriptors. A shared 2D weight still uses one taller
+  product. Partial broadcasts with two different repeated batch axes use
+  individual launches with explicit offsets into shared input buffers.
   [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
   expansion uses host packing or a device gather. Nonempty sum, mean, softmax

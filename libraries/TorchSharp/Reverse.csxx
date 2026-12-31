@@ -113,7 +113,7 @@ public static partial class torch
 
         private void ValidateSaved(GradNode node)
         {
-            if (node.Parents != null)
+            if (node.Parents != null && node.Left is null)
             {
                 if (version.Value != node.OutputVersion)
                     throw new InvalidOperationException("The joined tensor was modified.");
@@ -285,7 +285,10 @@ public static partial class torch
                     {
                         Tensor input = node.Parents[i];
                         if (!Needed(input, route)) continue;
-                        Tensor delta = input.count == 0 ? torch.zeros_like(input) :
+                        Tensor delta;
+                        if (node.Kind == Op.Bounded)
+                            delta = BoundDerivative(node,upstream,node.Starts[i]);
+                        else delta = input.count == 0 ? torch.zeros_like(input) :
                             upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));
                         Contribute(input, delta, pending, gradients, stack, node);
                     }

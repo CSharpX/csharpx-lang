@@ -50,9 +50,8 @@ public static partial class torch
 
             public static Tensor mish(Tensor x, bool inplace = false)
             {
-                if (!x.is_floating_point()) throw new ArgumentException("Mish requires floating point input.");
-                Tensor y = x.mul(x.softplus().tanh());
-                return inplace ? x.copy_(y).alias() : y;
+                Tensor y = x.Activate(ActivationKind.Mish, inplace);
+                return inplace ? y.alias() : y;
             }
             public static Tensor Mish(Tensor x) => mish(x);
         }

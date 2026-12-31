@@ -2406,6 +2406,147 @@ def unpool_and_lp(s):
         s.check(z+"DX",z+"X.grad",x.grad)
 
 
+def activation_samples(x):
+    return [
+        ("nn.CELU(0.8)", F.celu(x, .8)),
+        ("nn.ELU(1.3)", F.elu(x, 1.3)),
+        ("nn.SELU()", F.selu(x)),
+        ("nn.Hardshrink()", F.hardshrink(x)),
+        ("nn.Hardsigmoid()", F.hardsigmoid(x)),
+        ("nn.Hardswish()", F.hardswish(x)),
+        ("nn.Hardtanh(-1,2)", F.hardtanh(x, -1, 2)),
+        ("nn.LeakyReLU(0.125)", F.leaky_relu(x, .125)),
+        ("nn.RReLU()", F.rrelu(x)),
+        ("nn.ReLU6()", F.relu6(x)),
+        ("nn.Softplus(1.25,2.5)", F.softplus(x, 1.25, 2.5)),
+        ("nn.Softshrink(1.0)", F.softshrink(x, 1.0)),
+        ("nn.Softsign()", F.softsign(x)),
+        ("nn.Tanhshrink()", F.tanhshrink(x)),
+        ("nn.Threshold(0.5,-0.25)", F.threshold(x, .5, -.25)),
+        ("nn.Mish()", F.mish(x)),
+    ]
+
+
+def piecewise_activations(s):
+    for i, dtype in enumerate([torch.float32, torch.float64]):
+        a = "pieces" + str(i)
+        data = [-math.inf, -30., -10., -6., -3., -1., -.5, -.1, -.00001, -0., 0.,
+                .000001, .5, 1., 1.25, 2., 3., 6., 30., math.inf, math.nan]
+        x = s.tensor(a, torch.tensor(data, dtype=dtype).view(3,7), True, dtype)
+        for j, (call, out) in enumerate(activation_samples(x)):
+            name = f"{a}M{j}"
+            s.line(f"var {name} = {call}.forward({a});")
+            s.check(name, name, out)
+            grad, = torch.autograd.grad(out.sum(), x)
+            s.check(name+"D", f"autograd.grad(new Tensor[] {{ {name}.sum() }}, new Tensor[] {{ {a} }})[0]", grad)
+
+
+def activation_derivatives(s):
+    x = s.tensor("act2", [-5., -3., -2., -1., -.6, -.5, -.1, 0., .1, 1., 2., 3., 4.])
+    for j, (call, out) in enumerate(activation_samples(x)):
+        name = f"act2F{j}"
+        d, = torch.autograd.grad(out.sum(), x, create_graph=True)
+        s.line(f"var {name} = {call}.forward(act2);")
+        s.line(f"var {name}D = autograd.grad(new Tensor[] {{ {name}.sum() }}, new Tensor[] {{ act2 }}, "
+               "retain_graph:true, create_graph:true)[0];")
+        s.check(name+"D", name+"D", d)
+        if call == "nn.Hardsigmoid()":
+            try:
+                torch.autograd.grad(d.sum(), x)
+            except RuntimeError as error:
+                assert "hardsigmoid_backward" in str(error)
+            else:
+                raise AssertionError("Update expected Hardsigmoid second derivative")
+            s.line("bool rejectedTwice = false;")
+            s.line(f"try {{ autograd.grad(new Tensor[] {{ {name}D.sum() }}, new Tensor[] {{ act2 }}); }}"
+                   " catch (InvalidOperationException) { rejectedTwice = true; }")
+            s.line('if (!rejectedTwice) throw new Exception("Hardsigmoid second derivative");')
+            continue
+        dd, = torch.autograd.grad(d.sum(), x)
+        s.check(name+"DD", f"autograd.grad(new Tensor[] {{ {name}D.sum() }}, new Tensor[] {{ act2 }})[0]", dd)
+    x = s.tensor("act4", torch.linspace(-2, 3, 60).reshape(2,3,2,5))
+    for j, (name, out) in enumerate([("nn.Softmax2d()", F.softmax(x,1)), ("nn.Softmin(-1)", F.softmin(x,-1))]):
+        key = "act4F" + str(j)
+        s.line(f"var {key} = {name}.forward(act4);")
+        s.check(key,key,out)
+        g, = torch.autograd.grad(out.square().sum(),x)
+        s.check(key+"D", f"autograd.grad(new Tensor[] {{ {key}.square().sum() }}, new Tensor[] {{ act4 }})[0]", g)
+    for j, (size, slopes) in enumerate([((2,3,2,5), [0.2, -0.5, 1.5]), ((7,), [.2]), ((), [.9]), ((2,3), [.7])]):
+        key = f"pact{j}"
+        x = s.tensor(key+"X", torch.arange(math.prod(size)).reshape(size).float()-2)
+        w = s.tensor(key+"W", slopes)
+        y = F.prelu(x,w)
+        if not j:
+            s.line(f"var {key}Module = nn.PReLU(3);")
+            s.line(f"{key}Module.weight = nn.Parameter({key}W);")
+            s.line(f"var {key}Y = {key}Module.forward({key}X);")
+            weight = key+"Module.weight"
+        else:
+            s.line(f"var {key}Y = nn.functional.prelu({key}X,{key}W);")
+            weight = key+"W"
+        s.check(key+"Y", key+"Y", y)
+        y.sum().backward()
+        s.line(f"{key}Y.sum().backward();")
+        s.check(key+"DX",key+"X.grad",x.grad)
+        s.check(key+"DW",weight+".grad",w.grad)
+
+
+def clamp_bounds(s):
+    data = [-math.inf,-2.,-1.,0.,1.,2.,math.inf,math.nan]
+    x = s.tensor("boundedX",data)
+    cases = [("boundedX.clamp(-1,1)", -1, 1), ("clamp_min(boundedX,-1.0)", -1., None),
+             ("clamp(boundedX,max:1)", None, 1), ("clip(boundedX,1,-1)", 1, -1),
+             ("boundedX.clamp_max(1)", None, 1), ("boundedX.clamp_min(double.NaN)", math.nan, None)]
+    for j, (call, a, b) in enumerate(cases):
+        y = x.clamp(a,b)
+        d, = torch.autograd.grad(y.sum(),x)
+        name = "boundedY" + str(j)
+        s.line(f"var {name} = {call};")
+        s.check(name,name,y)
+        s.check(name+"D",f"autograd.grad(new Tensor[] {{ {name}.sum() }},new Tensor[] {{ boundedX }})[0]",d)
+    for j, (lower,upper) in enumerate([([[-1.],[0.]],[[1.]]), ([[1.],[-1.]],[[1.],[-2.]]),
+                                        ([[math.nan],[0.]],[[0.],[math.nan]]), (None,[[1.],[0.]]),
+                                        ([[-1.],[1.]], None)]):
+        key = f"boundedT{j}"
+        x = s.tensor(key+"X",data)
+        a = None if lower is None else s.tensor(key+"A",lower)
+        b = None if upper is None else s.tensor(key+"B",upper)
+        args = ([f"min:{key}A"] if a is not None else []) + ([f"max:{key}B"] if b is not None else [])
+        y = torch.clamp(x,a,b)
+        s.line(f"var {key}Y = {key}X.clamp({','.join(args)});")
+        s.check(key,key+"Y",y)
+        y.sum().backward()
+        s.line(f"{key}Y.sum().backward();")
+        for suffix, tensor in [("X",x),("A",a),("B",b)]:
+            if tensor is not None:
+                s.check(key+suffix,key+suffix+".grad",tensor.grad)
+    large = 2**55
+    values = s.tensor("boundedLong",[-large,1,2,large,large+1,large+3],False,torch.int64)
+    s.check("boundedLongY",f"clamp(boundedLong,2L,{large+1}L)",values.clamp(2,large+1))
+    s.check("boundedFrac","boundedLong.clamp(0.25,2.0)",values.clamp(.25,2.))
+    s.check("boundedInt","boundedLong.relu6()",F.relu6(values))
+    s.check("boundedCut",f"boundedLong.threshold({large}L,-1L)",F.threshold(values,large,-1))
+    s.check("boundedInplace","clamp_(boundedLong,max:2)",values.clamp_max(2))
+
+
+def activation_reduced(s):
+    for i,dtype in enumerate([torch.float16,torch.bfloat16]):
+        key = "actLow" + str(i)
+        raw = torch.tensor([-7.5,-3.,-2.,-1.,-.7,-.5,-.02,0.,.001,.5,.7,1.,1.5,2.,3.,6.])
+        x = s.tensor(key,raw.view(4,4),True,dtype)
+        u = x.T
+        for j,(call,y) in enumerate(activation_samples(u)):
+            z = f"{key}F{j}"
+            s.line(f"var {z} = {call}.forward({key}.T);")
+            s.check(z,z,y)
+            d, = torch.autograd.grad(y.sum(),x)
+            s.check(z+"D",f"autograd.grad(new Tensor[] {{ {z}.sum() }},new Tensor[] {{ {key} }})[0]",d)
+        values = s.tensor(key+"In",raw,False,dtype)
+        s.line(f"var {key}Alias = nn.functional.hardswish({key}In,inplace:true);")
+        s.check(key+"Original",key+"In",F.hardswish(values))
+        s.check(key+"Alias",key+"Alias",F.hardswish(values))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2466,6 +2607,10 @@ GROUPS = (
     pooling,
     adaptive_pools,
     unpool_and_lp,
+    piecewise_activations,
+    activation_derivatives,
+    clamp_bounds,
+    activation_reduced,
 )
 
 

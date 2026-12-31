@@ -1714,6 +1714,170 @@ static unsafe class Kernels
         y[i] = p < 0.5f ? -z : z;
     }
 
+    // Each branch is a pure value select. Never guard an address or an
+    // effect with a tile condition. The two arms can run in every lane.
+    public static void LeakyRelu(float* x, float* y, float slope, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t > 0.0f ? t : slope * t, n);
+    }
+
+    public static void LeakyReluGrad(float* x, float* grad, float* y, float slope, int n)
+    {
+        float g = TileLoad(grad);
+        TileStore(y, TileLoad(x) > 0.0f ? g : slope * g, n);
+    }
+
+    public static void Elu(float* x, float* y, float alpha, float scale, float inputScale, int n)
+    {
+        float t = TileLoad(x);
+        float u = t <= 0.0f ? t * inputScale : 0.0f;
+        // expm1 around zero without losing the linear term.
+        float small = u * (1.0f + u * (0.5f + u * (0.166666667f + u * (0.041666667f + u * 0.008333333f))));
+        float v = fabsf(u) < 0.0625f ? small : expf(u) - 1.0f;
+        TileStore(y, t <= 0.0f ? v * (alpha * scale) : scale * t, n);
+    }
+
+    public static void EluGrad(float* x, float* grad, float* y, float alpha, float scale, float inputScale, int n)
+    {
+        float t = TileLoad(x);
+        float u = t <= 0.0f ? t * inputScale : 0.0f;
+        TileStore(y, TileLoad(grad) * (t <= 0.0f ? expf(u) * (alpha * scale * inputScale) : scale), n);
+    }
+
+    public static void HardSigmoid(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= -3.0f ? 0.0f : t >= 3.0f ? 1.0f : (t + 3.0f) / 6.0f, n);
+    }
+
+    public static void HardSigmoidGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y, fabsf(TileLoad(x)) < 3.0f ? TileLoad(grad) / 6.0f : 0.0f, n);
+
+    public static void HardSwish(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float clipped = t <= -3.0f ? 0.0f : t >= 3.0f ? 6.0f : t + 3.0f;
+        TileStore(y, t * clipped / 6.0f, n);
+    }
+
+    public static void HardSwishGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float g = TileLoad(grad);
+        TileStore(y, t <= -3.0f ? 0.0f : t < 3.0f ? g * (t / 3.0f + 0.5f) : g, n);
+    }
+
+    public static void HardTanh(float* x, float* y, float low, float high, int n)
+    {
+        float t = TileLoad(x);
+        float raised = t < low ? low : t;
+        float value = raised > high ? high : raised;
+        TileStore(y, low != low ? low : high != high ? high : value, n);
+    }
+
+    public static void HardTanhGrad(float* x, float* grad, float* y, float low, float high, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= low ? 0.0f : t >= high ? 0.0f : TileLoad(grad), n);
+    }
+
+    public static void ClampGrad(float* x, float* grad, float* y, float low, float high, float bounds, int n)
+    {
+        float t = TileLoad(x);
+        float g = TileLoad(grad);
+        float lower = bounds == 2.0f ? g : t > low ? g : 0.0f;
+        TileStore(y, bounds == 1.0f ? lower : t < high ? lower : 0.0f, n);
+    }
+
+    public static void Threshold(float* x, float* y, float threshold, float value, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= threshold ? value : t, n);
+    }
+
+    public static void ThresholdGrad(float* x, float* grad, float* y, float threshold, int n)
+        => TileStore(y, TileLoad(x) <= threshold ? 0.0f : TileLoad(grad), n);
+
+    public static void HardShrink(float* x, float* y, float lambda, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, fabsf(t) <= lambda ? 0.0f : t, n);
+    }
+
+    public static void SoftShrink(float* x, float* y, float lambda, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, fabsf(t) <= lambda ? 0.0f : t < 0.0f ? t + lambda : t - lambda, n);
+    }
+
+    public static void ShrinkGrad(float* x, float* grad, float* y, float lambda, int n)
+        => TileStore(y, fabsf(TileLoad(x)) <= lambda ? 0.0f : TileLoad(grad), n);
+
+    public static void SoftSign(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t / (1.0f + fabsf(t)), n);
+    }
+
+    public static void SoftSignGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float d = 1.0f + fabsf(t);
+        float g = TileLoad(grad) / d;
+        TileStore(y, g - (fabsf(t) / d) * g, n);
+    }
+
+    public static void TanhShrink(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t - tanhf(t), n);
+    }
+
+    public static void TanhShrinkGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = tanhf(TileLoad(x));
+        TileStore(y, TileLoad(grad) * t * t, n);
+    }
+
+    public static void SoftPlus(float* x, float* y, float beta, float threshold, int n)
+    {
+        float t = TileLoad(x);
+        float u = beta * t;
+        float e = expf(-fabsf(u));
+        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
+        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        TileStore(y, u > threshold ? t : ((u > 0.0f ? u : 0.0f) + tail) / beta, n);
+    }
+
+    public static void SoftPlusGrad(float* x, float* grad, float* y, float beta, float threshold, int n)
+    {
+        float u = beta * TileLoad(x);
+        float g = TileLoad(grad);
+        float e = expf(-fabsf(u));
+        TileStore(y, u > threshold ? g : g * (u < 0.0f ? e : 1.0f) / (1.0f + e), n);
+    }
+
+    public static void Mish(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float e = expf(-fabsf(t));
+        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
+        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        TileStore(y, t * tanhf((t > 0.0f ? t : 0.0f) + tail), n);
+    }
+
+    public static void MishGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float e = expf(-fabsf(t));
+        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
+        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        float z = tanhf((t > 0.0f ? t : 0.0f) + tail);
+        float s = (t < 0.0f ? e : 1.0f) / (1.0f + e);
+        TileStore(y, TileLoad(grad) * (z + t * s * (1.0f - z * z)), n);
+    }
+
     public static void Silu(float* x, float* y, int n) => TileStore(y, TileLoad(x) / (1.0f + expf(-TileLoad(x))), n);
     public static void SiluMul(float* gate, float* up, float* output, int n)
         => TileStore(output, TileLoad(gate) / (1.0f + expf(-TileLoad(gate))) * TileLoad(up), n);

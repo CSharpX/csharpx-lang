@@ -52,7 +52,7 @@ def verify(kernel):
     print("MLIR AffineRelu passed 10 lengths including all guard elements.")
 
 
-ACTIVATIONS = {
+UNARY_ACTIVATIONS = {
     "Erf": math.erf, "Erfc": math.erfc, "Tanh": math.tanh, "Sin": math.sin, "Cos": math.cos,
     "Gelu": lambda x: x*.5*(1 + math.erf(x/math.sqrt(2))),
     "GeluTanh": lambda x: x*.5*(1 + math.tanh(math.sqrt(2/math.pi)*(x+.044715*x**3))),
@@ -61,32 +61,73 @@ ACTIVATIONS = {
 }
 
 
+def positive(x):
+    return max(x, 0.) + math.log1p(math.exp(-abs(x)))
+
+
+# Each case supplies scalar kernel arguments and an independent scalar
+# reference. Gradient kernels take a second tensor of non-constant weights.
+ACTIVATIONS = {name: ((), f) for name, f in UNARY_ACTIVATIONS.items()}
+ACTIVATIONS.update({
+    "LeakyRelu": ((.125,), lambda x: x if x > 0 else .125*x),
+    "LeakyReluGrad": ((.125,), lambda x,g: g if x > 0 else .125*g),
+    "Elu": ((.75, 1.125, .5), lambda x: .84375*math.expm1(.5*x) if x <= 0 else 1.125*x),
+    "EluGrad": ((.75, 1.125, .5), lambda x,g: g*(.421875*math.exp(.5*x) if x <= 0 else 1.125)),
+    "HardSigmoid": ((), lambda x: min(max(x+3, 0.), 6.)/6),
+    "HardSigmoidGrad": ((), lambda x,g: g/6 if abs(x) < 3 else 0.),
+    "HardSwish": ((), lambda x: x*min(max(x+3, 0.), 6.)/6),
+    "HardSwishGrad": ((), lambda x,g: 0. if x <= -3 else g*(x/3+.5) if x < 3 else g),
+    "HardTanh": ((-1., 2.), lambda x: min(max(x, -1.), 2.)),
+    "HardTanhGrad": ((-1., 2.), lambda x,g: 0. if x <= -1 or x >= 2 else g),
+    "ClampGrad": ((-1., 2., 3.), lambda x,g: g if -1 < x < 2 else 0.),
+    "Threshold": ((.5, -.25), lambda x: -.25 if x <= .5 else x),
+    "ThresholdGrad": ((.5,), lambda x,g: 0. if x <= .5 else g),
+    "HardShrink": ((.5,), lambda x: 0. if abs(x) <= .5 else x),
+    "SoftShrink": ((.5,), lambda x: 0. if abs(x) <= .5 else x + (.5 if x < 0 else -.5)),
+    "ShrinkGrad": ((.5,), lambda x,g: 0. if abs(x) <= .5 else g),
+    "SoftSign": ((), lambda x: x / (1 + abs(x))),
+    "SoftSignGrad": ((), lambda x,g: g / (1 + abs(x))**2),
+    "TanhShrink": ((), lambda x: x - math.tanh(x)),
+    "TanhShrinkGrad": ((), lambda x,g: g * math.tanh(x)**2),
+    "SoftPlus": ((1.25, 2.5), lambda x: x if x > 2 else positive(1.25*x)/1.25),
+    "SoftPlusGrad": ((1.25, 2.5), lambda x,g: g if x > 2 else g/(1+math.exp(-1.25*x))),
+    "Mish": ((), lambda x: x * math.tanh(positive(x))),
+    "MishGrad": ((), lambda x,g: g*(math.tanh(positive(x)) + x/(1+math.exp(-x))/math.cosh(positive(x))**2)),
+})
+
+
 def verify_activations(library, mlir=True):
     f32, i64 = ctypes.c_float, ctypes.c_int64
     fp = ctypes.POINTER(f32)
-    lengths = (0, 1, 7, 63, 509, 511, 512, 513, 1025, 4096, 4103, 8271)
-    for name, operation in ACTIVATIONS.items():
+    lengths = (0, 1, 7, 63, 64, 65, 509, 511, 512, 513, 1025, 4096, 4103, 8271)
+    edges = [-3., -1., -.5, -.000001, -0., 0., .5, 1., 2., 3., math.nan]
+    for name, (scalars, operation) in ACTIVATIONS.items():
         kernel = getattr(library, name)
-        kernel.argtypes = ([fp, fp, i64, i64, i64]*2 if mlir else [fp]*2) + [ctypes.c_int32]
+        backward = name.endswith("Grad")
+        entry = [fp, fp, i64, i64, i64] if mlir else [fp]
+        kernel.argtypes = entry*(2+backward) + [f32]*len(scalars) + [ctypes.c_int32]
         kernel.restype = None
         for n in lengths:
             source = [((i*73+1) % 997 - 496)/37 for i in range(n)]
-            if n > 4:
-                source[-3:] = [-0., 0., math.nan]
+            if n >= len(edges):
+                source[-len(edges):] = edges
             x = (f32*(n+1))(*source, -99)
             y = (f32*(n+1))(*([91.]*(n+1)))
-            expected = [operation(x[i]) for i in range(n)]
+            g = (f32*(n+1))(*[((i*17)%33 - 16)/16 for i in range(n)], -97)
+            inputs = [x,g] if backward else [x]
+            expected = [operation(*(t[i] for t in inputs)) for i in range(n)]
             for dst in (y, x):
-                args = [v for a in (x, dst) for v in (a, a, 0, n, 1)] if mlir else [x, dst]
-                kernel(*args, n)
-                if y[n] != 91 or x[n] != -99:
+                tensors = inputs + [dst]
+                args = [v for a in tensors for v in (a,a,0,n,1)] if mlir else tensors
+                kernel(*args, *scalars, n)
+                if y[n] != 91 or x[n] != -99 or g[n] != -97:
                     raise AssertionError(f"{name} wrote beyond {n}")
                 for j, want in enumerate(expected):
                     if math.isnan(want) and math.isnan(dst[j]):
                         continue
                     if not math.isclose(dst[j], want, rel_tol=6e-7, abs_tol=7e-7):
                         raise AssertionError(f"{name} n={n} i={j}, expected {want} got {dst[j]}")
-    print(f"Passed {len(ACTIVATIONS)} activations at {len(lengths)} lengths with in-place and tail guards.")
+    print(f"Passed {len(ACTIVATIONS)} activation kernels at {len(lengths)} lengths with in-place and tail guards.")
 
 
 def verify_quantized(library, mlir=True):

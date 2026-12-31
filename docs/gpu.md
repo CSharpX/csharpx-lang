@@ -600,6 +600,25 @@ weights in 24 steps. It checks both parameters and the mean square error.
   SwiGLU layer. One map evaluates the sigmoid and both products before
   rounding back to the storage dtype. The two input gradients reduce over
   broadcast dimensions separately. See [TorchGates](../tests/gpu/TorchGates.csxx).
+- [Piecewise activations](../libraries/TorchSharp/ActivationFactories.csxx)
+  include ELU, CELU, SELU, ReLU6, LeakyReLU, RReLU, Hardtanh, Hardsigmoid,
+  Hardswish, Threshold, both shrink operators, Softsign, Tanhshrink,
+  Softplus, Softmin and Softmax2d. PReLU registers a learnable scalar or
+  channel weight. RReLU uses the midpoint slope in both modes, following
+  the three-argument [TorchSharp binding](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSTensor.cpp).
+  [TorchActivation](../examples/TorchActivation/Program.csxx) checks
+  three FP32 maps and their gradients without intermediate downloads.
+  With `create_graph:true` derivatives use tensor operations. Hardsigmoid
+  rejects second derivatives as in PyTorch 2.14. Reduced Softsign and
+  Tanhshrink round the intermediate denominator and tanh output.
+- [Clamp](../libraries/TorchSharp/Clamp.csxx) supports scalar and broadcast
+  tensor bounds, `clip`, `clamp_min`, `clamp_max` and in-place forms.
+  Following [PyTorch 2.14](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/csrc/autograd/FunctionsManual.cpp#L1345-L1428),
+  scalar bounds exclude ties in backward. Ordered tensor bounds split
+  ties equally. Equal bounds retain the input derivative at equality.
+  Reversed bounds send the gradient to the upper bound. Earlier PyTorch
+  builds can differ here. The library still requires `no_grad()` to
+  mutate a tracked non-leaf.
 - [Distances and norms](../libraries/TorchSharp/Distances.csxx) include
   `cdist` with all three `compute_mode` options, `dist`, `norm`,
   `linalg.vector_norm`, `nn.CosineSimilarity`, `nn.PairwiseDistance` and

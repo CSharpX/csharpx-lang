@@ -1,0 +1,53 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { -3, -1, 0, 3, 8 }, device: target);
+var alias = x.alias();
+#if CSXX_GPU_HOST
+long allocations = scope.DeviceAllocations;
+long calls = scope.Dispatches;
+#endif
+var a = nn.Hardsigmoid(inplace:true).call(x);
+var b = a.clamp_(0.25, 0.75);
+var c = nn.functional.Threshold(b,0.3,-2,inplace:true);
+if (object.ReferenceEquals(x,a) || !object.ReferenceEquals(a,b) || object.ReferenceEquals(b,c))
+    throw new Exception("Functional aliases and in-place returns.");
+#if CSXX_GPU_HOST
+if (!a.is_device_resident || scope.DeviceAllocations != allocations || scope.Dispatches != calls+3 ||
+    scope.Downloads != 0 || scope.StreamSynchronizations != 0)
+    throw new Exception("Expected three resident, in-place maps.");
+#endif
+if (alias[0].item() != -2 || alias[2].item() != 0.5f || c[4].item() != 0.75f)
+    throw new Exception("Aliased activation values.");
+var p = nn.PReLU(2, init:0.125, device:target, dtype:float64);
+if (p.weight.dtype != float64 || p.weight.size(0) != 2 || !p.weight.requires_grad ||
+    !object.ReferenceEquals(p.get_parameter("weight"),p.weight))
+    throw new Exception("Learnable slopes.");
+var t = tensor(new float[] { -1,0,1 }, device:target, requires_grad:true);
+var v = t.elu(1.5,2,0.5);
+v.sum().backward();
+if (t.grad[1].item() != 1.5f || t.grad[2].item() != 2.0f) throw new Exception("Scaled ELU.");
+var z = t.clamp(t,t);
+var g = autograd.grad(new Tensor[] { z.sum() },new Tensor[] { t })[0];
+if (g.sum().item() != 3) throw new Exception("Repeated clamp operand.");
+var min = tensor(new float[] { -1 },device:target);
+var max = tensor(new float[] { 1 },device:target);
+var saved = t.clamp(min,max);
+min.fill_(-2.0f);
+int errors = 0;
+try { saved.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { t.hardswish_(); } catch (InvalidOperationException) { errors++; }
+try { t.celu(0); } catch (ArgumentException) { errors++; }
+try { nn.functional.softshrink(t,-1); } catch (ArgumentException) { errors++; }
+try { t.rrelu(2,1); } catch (ArgumentException) { errors++; }
+try { t.prelu(t); } catch (ArgumentException) { errors++; }
+try { t.clamp((Tensor)null,(Tensor)null); } catch (ArgumentException) { errors++; }
+try { tensor(new long[] {1}).clamp_min_(0.5); } catch (ArgumentException) { errors++; }
+if (errors != 8) throw new Exception("Activation validation.");
+Console.WriteLine("Activation, clamp and alias checks passed");

@@ -213,26 +213,35 @@ def activation_model(text, vector, name):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_{name}(")
     body = text[start:text.index("\n}\n", start)+3]
-    wrapper = f'extern "C" void {name}(float* x, float* y, int n) {{\n'
+    backward = name.endswith("Grad")
+    scalars = [f"p{i}" for i in range(len(ACTIVATIONS[name][0]))]
+    args = (["x", "g"] if backward else ["x"]) + ["y"]
+    params = [f"float* {v}" for v in args] + [f"float {v}" for v in scalars] + ["int n"]
+    call = ",".join(args + scalars + ["n"])
+    wrapper = f'extern "C" void {name}({", ".join(params)}) {{\n'
     if vector:
         sizes = [int(v) for v in re.findall(r'InitBuffer\(\w+, (\d+)\)', body)]
-        assert 0 < sum(sizes) <= 65536 and len(sizes) == (1 if name == "QuickGelu" else 2)
-        wrapper += """
+        assert 0 < sum(sizes) <= 65536 and all(v % 32 == 0 for v in sizes)
+        assert len(sizes) == 1 + ("mathTmp" in body) + ("maskTmp" in body)
+        wrapper += f"""
     AscendC::read_bytes = 0;
     AscendC::blocks = 8;
     for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
-        gpu_NAME(x, y, n);
-    assert(AscendC::read_bytes == uint64_t(n)*4);
-}"""
+        gpu_{name}({call});
+    assert(AscendC::read_bytes == uint64_t(n)*{8 if backward else 4});
+}}"""
     else:
-        body = body.replace("float* v0,", "CheckedRow v0,")
-        wrapper += """
-    std::atomic<int64_t> loads{0};
-    CheckedRow data{x, n, &loads};
-    int status = gpu_launch(dim3(2), dim3(32), false, [=] { gpu_NAME(data, y, n); });
-    assert(status == 0 && loads.load() == n);
-}"""
-    return body + "\n" + wrapper.replace("gpu_NAME", "gpu_" + name)
+        wrapper += "    std::atomic<int64_t> loads{0};\n"
+        for i, key in enumerate(args[:-1]):
+            body = body.replace(f"float* v{i},", f"CheckedRow v{i},")
+            wrapper += f"    CheckedRow input{i}{{{key}, n, &loads}};\n"
+            args[i] = f"input{i}"
+        call = ",".join(args + scalars + ["n"])
+        wrapper += f"""
+    int status = gpu_launch(dim3(2), dim3(32), false, [=] {{ gpu_{name}({call}); }});
+    assert(status == 0 && loads.load() == int64_t(n)*{1+backward});
+}}"""
+    return body + "\n" + wrapper
 
 
 def quantized_model(text, vector, pack):

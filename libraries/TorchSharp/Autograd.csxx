@@ -47,6 +47,7 @@ internal sealed class GradNode
     internal Op Kind;
     internal WindowPlan Window;
     internal PoolPlan Pool;
+    internal ActivationRule Activation;
     internal Tensor Left;
     internal Tensor Right;
     internal bool NeedLeft;
@@ -331,7 +332,9 @@ public static partial class torch
                 return op == Op.Silu ? g.mul(local) : SumTo(g.mul(y).mul(local), x);
             }
             if (op >= Op.Erf && op <= Op.QuickGelu) return GaussianGradient(op, g, x, z);
-            if (op == Op.Softplus) return g.mul(x.sigmoid());
+            if (op == Op.Activation) return x.ActivationGradient(node.Activation, g);
+            if (op == Op.HardSigmoidBackward)
+                throw new InvalidOperationException("Derivative for hardsigmoid_backward is not implemented.");
             if (op == Op.Log) return g.div(x);
             if (op == Op.Sqrt) return g.div(z.mul(2.0f));
             if (op == Op.Square) return g.mul(x).mul(2.0f);
@@ -340,7 +343,17 @@ public static partial class torch
             if (op == Op.Sin) return g.mul(x.cos());
             if (op == Op.Cos) return g.mul(x.sin()).neg();
             if (op == Op.Sigmoid) return g.mul(z).mul(torch.sub(torch.tensor(1.0f), z));
-            if (op == Op.Tanh) return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
+            if (op == Op.Tanh)
+            {
+                if (z.dtype == float16 || z.dtype == bfloat16)
+                {
+                    // Tanh backward reads the rounded output, then computes
+                    // the full local derivative before the next store.
+                    Tensor full = z.to_type(float32);
+                    return g.to_type(float32).mul(full.square().neg().add(1.0f)).to_type(z.dtype);
+                }
+                return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
+            }
             if (op == Op.Softmax) return z.mul(g.sub(g.mul(z).sum(node.Axis, true)));
             if (op == Op.LogSoftmax)
             {

@@ -234,6 +234,9 @@ def verify(root):
     pool = "Pool, adaptive average and unpool passed for 210 pixels\n"
     run("run", "examples/TorchPool", "--release", expected=pool)
     run("gpu", "run", "examples/TorchPool", "--backend", "cpu", "--release", expected=pool)
+    activation = "ELU, Hardswish and Softplus passed for 1031 values and gradients\n"
+    run("run", "examples/TorchActivation", "--release", expected=activation)
+    run("gpu", "run", "examples/TorchActivation", "--backend", "cpu", "--release", expected=activation)
     packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
     sampling = "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
     run("run", "examples/TorchSampling", "--release", expected=sampling)
@@ -270,6 +273,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchVq", "--backend", backend)
         run("gpu", "check", "examples/TorchConv", "--backend", backend)
         run("gpu", "check", "examples/TorchPool", "--backend", backend)
+        run("gpu", "check", "examples/TorchActivation", "--backend", backend)
         run("gpu", "check", "examples/TorchInt8", "--backend", backend)
         run("gpu", "check", "examples/TorchSampling", "--backend", backend)
         run("gpu", "check", "examples/TorchTiles", "--backend", backend, "--trace-launches")

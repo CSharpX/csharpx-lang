@@ -1453,3 +1453,41 @@ public static void Leaky(float* input, float* output, float slope, int n)
 `tests/gpu/tile_select.cpp` 对抽出的 AIV 核函数验证六种比较、NaN、
 正负零、无穷、7 核交错、14 种长度、原地和独立输出，读取字节数必须等于 `4*n`。
 该主机模型不校验物理流水线时序。
+
+## P0.26 激活内核中的舍入边界和别名校验
+
+[示例](../examples/TorchActivation/Program.csxx)用 `ELU → Hardswish → Softplus`，
+在前向后修改 ELU 的 alpha，反向仍须使用旧值。1031 项的输入足以跨过 1024
+并触发尾块。`ActivationRule` 在记录时复制标量，普通反向发一条对应的 tile，
+`create_graph:true` 用可微的 Tensor 表达式。对照
+[ATen 激活核](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/Activation.cpp)、
+[clamp 的导数](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/csrc/autograd/FunctionsManual.cpp#L1345-L1428)
+和 [TorchSharp 绑定](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSTensor.cpp)。
+这里的导数约定按固定的 PyTorch 2.14.0 校验，其他版本要先核对。
+
+1. `src/gpu/tile.rs` 可在 `MapPlan` 增加显式 `RoundTo(F16|BF16,src)`，
+   再在 `tile/codegen.rs` 和 `tile/mlir.rs` 生成窄化和扩展。先处理
+   `softsign` 的分母 `round(1+abs(x))` 与 `tanhshrink` 的 `round(tanh(x))`。
+   CSE 键要包括舍入类型，禁止把 `sub(x,round(tanh(x)))`
+   优化成 `round(sub(x,tanh(x)))`。FP16 的输入 -3 是一个回归点。
+   直接求值后仅在最后舍入得到 -2.005859375，分步舍入得到 -2.00390625。
+   A2/A3 复用 `tile/cast.rs` 的溢出和次正规数修补，计入临时存储。
+   在该优化落地前，库保留各步张量转换。`Tanh` 反向先读已舍入的 z，
+   用 FP32 算完 `g*(1-z*z)` 再写回，不能在 `z*z` 后提前窄化。
+2. 导数生成器需保存边界比较本身。标量 clamp 的输入导数使用严格上下界，
+   缺失一侧要跳过比较，不能用正负无穷代替未提供的界。张量界需区分
+   有序、相等、反向和无序。`x.clamp(x,x)` 有三条边，不能按地址去重。
+   一阶 ELU 在零点走负支，二阶仅包含负数。Softplus 的一阶在阈值取
+   sigmoid，二阶在此取零。布尔选择不应替换成掩码乘法，避免 `NaN*0`。
+3. 允许复用设备地址的条件是相同元素类型、形状、偏移、步幅，以及未被
+   反向或其它未消费视图保留的旧值。`DeviceActivations.csxx` 现仅在
+   明确的原地 API、FP32 稠密布局且通过 `ValidateWrite` 后复用。若要自动
+   跨算子融合，需要在 `DisposeScope` 的下发边界携带 storage id、version、
+   byte offset 和长度，在跨流、外部指针、图捕获或可观察的原地更新前截断。
+   不要把公开 API 的 `alias()` 消去为同一个 Tensor 实例。
+
+验收用 `python3 tools/verify_gpu_rows.py target/release/csxx --activation-only`
+检查 33 个核、14 种长度、每输入读取次数、原地与独立输出。再跑
+`python3 tools/verify_torchsharp.py target/release/csxx --group piecewise_activations --group activation_derivatives --group clamp_bounds --group activation_reduced`，
+追加 `--backend cpu --device CUDA --scoped` 测设备模拟。四组合计 214 个张量、3490 个数值。
+[别名测试](../tests/gpu/TorchActivation.csxx)还覆盖边界被修改后的版本错误。

@@ -942,3 +942,18 @@ fn pooling_boundaries_gradient_indices_and_invalid_geometry() {
         "Pooling edge cases passed\n"
     );
 }
+
+#[test]
+fn piecewise_clamp_in_place_aliases_and_saved_bounds() {
+    assert_eq!(
+        run(
+            include_str!("../examples/TorchActivation/Program.csxx"),
+            true
+        ),
+        "ELU, Hardswish and Softplus passed for 1031 values and gradients\n"
+    );
+    assert_eq!(
+        run(include_str!("gpu/TorchActivation.csxx"), true),
+        "Activation, clamp and alias checks passed\n"
+    );
+}

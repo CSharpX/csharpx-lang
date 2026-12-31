@@ -1946,6 +1946,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchActivation/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "ELU, Hardswish and Softplus passed for 1031 values and gradients\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("../examples/TorchPool/Program.csxx"),
     )
     .unwrap();
@@ -2274,6 +2283,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Pooling edge cases passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchActivation.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Activation, clamp and alias checks passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

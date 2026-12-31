@@ -8,7 +8,8 @@ internal enum Op
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
-    Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Softplus, Ignored, Where, Take, Embedding,
+    Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
+    Ignored, Where, Bounded, Take, Embedding,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
     Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy, Pool, PoolBackward
@@ -96,7 +97,6 @@ public static partial class torch
             else if (op == Op.Sigmoid) output[i] = 1.0f / (1.0f + MathF.Exp(-x));
             else if (op == Op.Silu) output[i] = x / (1.0f + MathF.Exp(-x));
             else if (op == Op.Tanh) output[i] = MathF.Tanh(x);
-            else if (op == Op.Softplus) output[i] = (float)(Math.Max(0.0, x) + Math.Log(1.0 + Math.Exp(-Math.Abs((double)x))));
             else if (op == Op.Square) output[i] = x * x;
             else if (op == Op.Sin) output[i] = MathF.Sin(x);
             else if (op == Op.Cos) output[i] = MathF.Cos(x);
@@ -124,7 +124,7 @@ public static partial class torch
     public static Tensor square(Tensor input) => Unary(input, Op.Square);
     public static Tensor sigmoid(Tensor input) => Unary(input, Op.Sigmoid);
     public static Tensor tanh(Tensor input) => Unary(input, Op.Tanh);
-    public static Tensor softplus(Tensor input) => Unary(input, Op.Softplus);
+    public static Tensor softplus(Tensor input) => input.softplus();
     public static Tensor sin(Tensor input) => Unary(input, Op.Sin);
     public static Tensor cos(Tensor input) => Unary(input, Op.Cos);
     public static Tensor pow(Tensor input, float exponent) => Unary(input, Op.Pow, exponent);
@@ -220,7 +220,6 @@ public static partial class torch
         public Tensor square() => torch.square(this);
         public Tensor sigmoid() => torch.sigmoid(this);
         public Tensor tanh() => torch.tanh(this);
-        public Tensor softplus() => torch.softplus(this);
         public Tensor sin() => torch.sin(this);
         public Tensor cos() => torch.cos(this);
         public Tensor pow(float exponent) => torch.pow(this, exponent);

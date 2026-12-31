@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var data = new float[1031];
+for (int i = 0; i < data.Length; i++) data[i] = (i % 129 - 64) / 8.0f;
+var x = tensor(data, device: target, requires_grad: true);
+var seed = ones_like(x);
+using var elu = nn.ELU(alpha: 0.75);
+using var swish = nn.Hardswish();
+using var softplus = nn.Softplus(beta: 1.25, threshold: 2.5);
+
+#if CSXX_GPU_HOST
+long before = scope.Dispatches;
+long waits = scope.StreamSynchronizations;
+#endif
+var y = softplus.call(swish.call(elu.call(x)));
+elu.alpha = 1.0; // Saved derivatives must retain the original parameters.
+var dx = autograd.grad(new Tensor[] { y }, new Tensor[] { x }, new Tensor[] { seed })[0];
+#if CSXX_GPU_HOST
+if (scope.Dispatches != before + 6 || scope.Downloads != 0 || scope.StreamSynchronizations != waits ||
+    !y.is_device_resident || !dx.is_device_resident)
+    throw new Exception("Expected three forward and three backward kernels without a host transfer.");
+#endif
+
+float[] result = y.values;
+float[] gradient = dx.values;
+for (int i = 0; i < data.Length; i++)
+{
+    double v = data[i];
+    double a = v <= 0 ? 0.75 * (Math.Exp(v) - 1) : v;
+    double b = a <= -3 ? 0 : a >= 3 ? a : a * (a + 3) / 6;
+    double value = b * 1.25 > 2.5 ? b : Math.Log(1 + Math.Exp(b * 1.25)) / 1.25;
+    double da = v <= 0 ? 0.75 * Math.Exp(v) : 1;
+    double db = a <= -3 ? 0 : a >= 3 ? 1 : a / 3 + 0.5;
+    double slope = b * 1.25 > 2.5 ? 1 : 1 / (1 + Math.Exp(-b * 1.25));
+    if (!(Math.Abs(result[i] - value) < 0.00001 && Math.Abs(gradient[i] - da * db * slope) < 0.00001))
+        throw new Exception($"Unexpected activation or slope at {i}.");
+}
+Console.WriteLine("ELU, Hardswish and Softplus passed for 1031 values and gradients");

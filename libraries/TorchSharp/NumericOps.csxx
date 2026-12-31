@@ -73,7 +73,6 @@ public static partial class torch
                 else if (op == Op.Sigmoid) y = 1.0 / (1.0 + Math.Exp(-x));
                 else if (op == Op.Silu) y = x / (1.0 + Math.Exp(-x));
                 else if (op == Op.Tanh) y = Math.Tanh(x);
-                else if (op == Op.Softplus) y = Math.Max(0.0, x) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
                 else if (op == Op.Square) y = x * x;
                 else if (op == Op.Sin) y = Math.Sin(x);
                 else if (op == Op.Cos) y = Math.Cos(x);

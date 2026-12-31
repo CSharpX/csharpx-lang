@@ -1222,3 +1222,20 @@ sealed override。普通自动属性仍走原先的字段布局。索引器独�
 - 回归对照 `tests/compatibility/match/virtual_accessors.csxx` 中的三层继承、
   静态属性、结构体、受保护 setter 和调用顺序。`tests/objects.rs` 还验证
   抽象基类访问、缺少实现、重写返回类型不一致和封闭重写。
+
+## P0 二进制流与权重数据
+
+`src/stdlib.rs::append` 只在出现 `System.IO.BinaryReader` 或 `BinaryWriter` 时添加
+`stdlib/BinaryIO.csxx`，同时启用 Stream、Encoding、BitConverter 和 BinaryPrimitives。
+原生程序没有 .NET 运行时依赖。`Stream.ReadExactly` 必须处理一次读取只返回部分
+数据的情况。只有在还需要数据且 `Read` 返回 0 时才抛 `EndOfStreamException`。
+
+- `Read7BitEncodedInt` 单独限制第 5 字节为 0 到 15，`Int64` 的第 10 字节为
+  0 或 1，保留二进制补码中的负值。TorchSharp 的形状和计数另需拒绝负数。
+- 字符串前缀是实际 UTF-8 字节数。读取前对能 seek 的流核对剩余长度，不能 seek
+  的流按块增长，避免依据错误文件头直接申请巨额内存。现有 Encoding 只实现 UTF-8。
+  读写器的 `leaveOpen` 决定是否关闭底层流。复用固定宽度缓冲区，浮点值通过
+  `BitConverter` 直接转位型，避免改变 NaN payload 和负零。
+- `tests/compatibility/match/binary_io.csxx` 用 .NET 10 对照逐字节十六进制、
+  多字节字符串和截断输入。`tests/streams.rs` 另有一个每次只返回单字节的流，
+  并在 GC 压力模式下验证超大声明长度、提前 EOF 与文件句柄所有权。

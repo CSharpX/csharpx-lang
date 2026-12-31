@@ -77,6 +77,26 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     public abstract void Write(byte[] buffer, int offset, int count);
     public abstract void Flush();
 
+    public void ReadExactly(byte[] buffer, int offset, int count)
+    {
+        if (buffer == null) throw new System.ArgumentNullException("buffer");
+        if (offset < 0 || count < 0) throw new System.ArgumentOutOfRangeException("Negative offset or count.");
+        if (offset > buffer.Length - count) throw new System.ArgumentException("Invalid buffer range.");
+        while (count > 0)
+        {
+            int read = Read(buffer, offset, count);
+            if (read == 0) throw new EndOfStreamException();
+            count -= read;
+            offset += read;
+        }
+    }
+
+    public void ReadExactly(byte[] buffer)
+    {
+        if (buffer == null) throw new System.ArgumentNullException("buffer");
+        ReadExactly(buffer, 0, buffer.Length);
+    }
+
     protected void EnsureCapacity(int end)
     {
         if (end > data.Length)

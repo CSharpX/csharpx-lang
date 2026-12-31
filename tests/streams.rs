@@ -271,3 +271,65 @@ fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
         assert!(err.contains(expected), "{program}\n{err}");
     }
 }
+
+#[test]
+fn binary_io_matches_primitive_bits_utf8_length_prefixes_and_eof() {
+    run(
+        include_str!("compatibility/match/binary_io.csxx"),
+        "91\n8001FFFFFFFF0F80808080808080808001FFFFFFFFFFFFFFFF7F10E58F82E695B02EE284AACEB1F09F91A800F0FEFEFFFFFFE8030000FFFFFFFF52B8443BB0E03AF2FFFFFFFFFFFFFFFF0101FF000000801000E0CDAB91F87F0C0D\n128\n-1\n-9223372036854775808\n9223372036854775807\n参数.Kα👨\n0\n240\n-2\n-2\n65535\n1000\n4294967295\n-992233720368547758\n18446744073709551615\nTrue\n65281\n-2147483648\n9221280404120535056\n2\n13\nend\nTrue\noverflow\ntext\nFalse\nTrue\n258\nshort\noverflow64\n",
+    );
+}
+
+#[test]
+fn partial_binary_reads_resume_and_leave_open_is_explicit() {
+    run(
+        r#"
+using System;
+using System.IO;
+using System.Text;
+
+var shortReads = new Fragments();
+var reader = new BinaryReader(shortReads, Encoding.UTF8, true);
+Console.WriteLine(reader.ReadInt32());
+Console.WriteLine(reader.ReadString());
+Console.WriteLine(reader.ReadBytes(2100000000).Length);
+reader.Dispose();
+try { reader.ReadBytes(1); }
+catch (ObjectDisposedException error) { Console.WriteLine("disposed"); }
+Console.WriteLine(shortReads.CanRead);
+shortReads.Dispose();
+
+using (var f = File.Create("data.bin"))
+{
+    using (var w = new BinaryWriter(f, Encoding.UTF8, true))
+    {
+        w.Write(1.25);
+        w.Write("✓");
+    }
+    f.Position = 0;
+    using (var r = new BinaryReader(f))
+    {
+        Console.WriteLine(r.ReadDouble());
+        Console.WriteLine(r.ReadString());
+    }
+    Console.WriteLine(f.CanRead);
+}
+class Fragments : Stream
+{
+    private byte[] raw = new byte[] { 1,2,3,4,3,0xe2,0x9c,0x93,5,6,7 };
+    private int index;
+    public Fragments() { CanRead = true; }
+    public override int Read(byte[] buffer, int offset, int count) {
+        if (index == raw.Length || count == 0) return 0;
+        buffer[offset] = raw[index++];
+        return 1;
+    }
+    public override void Write(byte[] buffer, int offset, int count) {
+        throw new NotSupportedException();
+    }
+    public override void Flush() {}
+}
+"#,
+        "67305985\n✓\n3\ndisposed\nTrue\n1.25\n✓\nFalse\n",
+    );
+}

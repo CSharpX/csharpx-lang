@@ -183,6 +183,8 @@ pub const FILE_STREAM: &str = "System.IO.FileStream";
 pub const FILE_MODE: &str = "System.IO.FileMode";
 pub const STREAM_HANDLE: &str = "System.IO.StreamHandle";
 pub const MEMORY_STREAM: &str = "System.IO.MemoryStream";
+const BINARY_READER: &str = "System.IO.BinaryReader";
+const BINARY_WRITER: &str = "System.IO.BinaryWriter";
 const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREAM];
 
 pub const SQLITE: &str = "System.Data.Sqlite.SqliteConnection";
@@ -295,6 +297,8 @@ const FAULT_TYPES: &[&str] = &[
     "System.DllNotFoundException",
     "System.EntryPointNotFoundException",
     "System.IO.IOException",
+    "System.IO.EndOfStreamException",
+    "System.IO.InvalidDataException",
     "System.IO.FileNotFoundException",
     "System.Collections.Generic.KeyNotFoundException",
 ];
@@ -475,6 +479,8 @@ pub fn types() -> HashSet<String> {
         ENCODING,
         UTF8_PARSER,
         BINARY_PRIMITIVES,
+        BINARY_READER,
+        BINARY_WRITER,
         XXHASH32,
         STOPWATCH,
         TASK,
@@ -841,8 +847,12 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let pipes = PIPE_TYPES.iter().any(|name| required.contains(*name));
     let access = ACCESS_TYPES.iter().any(|name| required.contains(*name));
     let listener = access || LISTENER_TYPES.iter().any(|name| required.contains(*name));
-    let streams =
-        sockets || pipes || listener || STREAM_TYPES.iter().any(|name| required.contains(*name));
+    let binary_io = required.contains(BINARY_READER) || required.contains(BINARY_WRITER);
+    let streams = sockets
+        || pipes
+        || listener
+        || binary_io
+        || STREAM_TYPES.iter().any(|name| required.contains(*name));
     let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
         .iter()
         .any(|name| required.contains(*name));
@@ -897,6 +907,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|name| required.contains(*name));
     let math_ext = mmf
+        || binary_io
         || [
             MATHF,
             BIT_CONVERTER,
@@ -1106,6 +1117,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Stream.csxx"),
         ),
         (
+            BINARY_READER,
+            "stdlib/BinaryIO.csxx",
+            include_str!("../stdlib/BinaryIO.csxx"),
+        ),
+        (
             LINQ,
             "stdlib/Linq.csxx",
             include_str!("../stdlib/Linq.csxx"),
@@ -1269,6 +1285,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                     LINQ | LIST | HASH_SET | GENERIC_QUEUE | STACK | EXCEPTION | DICTIONARY | PAIR
                 )
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
+            || binary_io && matches!(name, BINARY_READER | BINARY_PRIMITIVES | ENCODING)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
             || postgres && matches!(name, POSTGRES | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || listener

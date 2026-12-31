@@ -956,9 +956,23 @@ D2H 调用返回不能直接使目标可读，首次主机使用和释放固定�
 - 按 `row=linear/inner` 和 `col=linear%inner` 分组。连续通道可由一个 warp 或一块
   AIV 搬运。只有基址、通道字节宽和源步长都整除 16 才能发出 128 位向量访问。
   多轴广播的零步长不能参与连续合并。空索引和空通道跳过 launch。
-- 反向现在按逻辑顺序累加，低精度先升 FP32。快速模式可用 `atomicAdd`，确定模式
-  按 `(start,original_position)` 稳定排序再按段规约。测试 `[2,1,2]` 的第一和第三项
-  都必须贡献给第 2 行。若不保序，`1e20,-1e20,1` 可以得到不同结果。
+- `Scatter.csxx::GroupWrites` 按目标块编号做稳定计数排序。以
+  `starts=[4,2,4]`、`width=2`、`elements=6` 为例，输出
+  `runs=[4,4,5,7,2,0,4]`。前四项是每段的始末位置，后三项是源元素偏移。
+  `Kernels.AddBlocks` 由一个线程负责一个目标元素，从 `runs[row]` 读到
+  `runs[row+1]`，只读源和原值，最终写一次。不需要用非原子的读改写竞争同一地址。
+  `Write8/16/32/64` 只读每段最后一个位置。`BlockGradient` 从零累加并按源块
+  的频次做除法，跳过除数为零的 padding。FP16/BF16 的反向累加先升到 FP32。
+  内存开销是 `4*(目标块数+1+源块数)` 字节。连续特征轴越宽，分组越划算。
+- `index_add` 正向参考 [PyTorch 2.14 的 CPU 分派](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/TensorAdvancedIndexing.cpp#L1092-L1165)。
+  在首尾轴且 rank>1、索引为 Int64、alpha=1 时走升精度的 `scatter_add`，其余路径
+  每次更新后舍入。用 `2048,1,-2048` 和 `256,1,-256` 检查 FP16 与 BF16。
+  非单位系数先转到存储类型相乘，部分 SIMD 实现使用融合乘加，不能承诺逐位一致。
+- 下一步把 host 计数排序替换成设备直方图、分块前缀和、稳定分配。不同块先按输入
+  顺序分配不重叠区间，再由块内 ballot 和 popcount 算局部排名。只对无重复证明的
+  `index_copy` 省去分组。测试 `[2,1,2]` 的第一和第三项都必须贡献给第 2 行，
+  用 `1e20,-1e20,1` 检测乱序。运行 `cargo test --test torchsharp scatter_index`
+  和 PyTorch 校验的 `--group scatter_updates --group embeddings`。
 - `cargo test --test torchsharp index_selection` 检查索引原地修改、错误前无部分写入和
   大整数。`tools/verify_torchsharp.py` 的 `--group indexed` 比较非连续输入、标量布尔、
   重复索引、广播、空轴和所有已支持的存储类型，含 30 个张量、766 个数值。

@@ -1159,6 +1159,72 @@ def central_moments(s):
     s.check("long-std", "cmR.std(-1)", r.std(-1))
 
 
+def scatter_updates(s):
+    x = s.tensor("scX", torch.randn(3, 4, 5))
+    u = s.tensor("scU", torch.randn(3, 6, 5))
+    ind = s.tensor("scI", [1, 1, 2, 3, 1, 2], False, torch.int64)
+    ids = s.tensor("scIds", torch.arange(90).view(3, 6, 5) % 4, False, torch.int32)
+    c = x.index_copy(1, ind, u)
+    a = torch.index_add(x, 1, ind, u, alpha=-0.75)
+    b = x.index_fill(1, ind, 9.5)
+    d = torch.scatter(x, -2, ids, u)
+    e = torch.scatter_add(x, 1, ids, u)
+    s.line("var scC = scX.index_copy(1,scI,scU);")
+    s.line("var scA = index_add(scX, 1,scI,scU,alpha:-0.75);")
+    s.line("var scB = index_fill(scX,1,scI,9.5);")
+    s.line("var scD = scatter(scX, -2,scIds,scU);")
+    s.line("var scE = scatter_add(scX, 1,scIds,scU);")
+    for name, value in zip("CABDE", [c, a, b, d, e]):
+        s.check("update-" + name, "sc" + name, value)
+    s.line("(scC.square() + scA.square() + scB + scD.square() + scE.square()).sum().backward();")
+    (c.square() + a.square() + b + d.square() + e.square()).sum().backward()
+    s.check("update-input-grad", "scX.grad", x.grad)
+    s.check("update-src-grad", "scU.grad", u.grad)
+    s.check("sc-prefix", "scX.scatter(1,scIds.narrow(2,1,3),scU)", x.scatter(1, ids[:, :, 1:4], u))
+    s.check("sc-fill", "scX.scatter(1,scIds,-1)", x.scatter(1, ids, -1))
+    s.check("sc-half", "scX.half().index_add(1,scI,scU.half())", x.half().index_add(1, ind, u.half()))
+    for dtype, val in [(torch.float16, 2048), (torch.bfloat16, 256)]:
+        key = "round" + str(val)
+        f = s.tensor(key, [[[val], [1], [-val]]], False, dtype)
+        i = s.tensor(key + "I", [0, 0, 0], False, torch.int64)
+        z = torch.zeros_like(f)
+        s.check(key + "-middle", f"zeros_like({key}).index_add(1,{key}I,{key})",
+                z.index_add(1, i, f))
+        s.check(key + "-edge", f"zeros_like({key}).transpose(0,1).index_add(0,{key}I,{key}.transpose(0,1))",
+                z.transpose(0, 1).index_add(0, i, f.transpose(0, 1)))
+        s.check(key + "-sc", f"zeros_like({key}).scatter_add(1,{key}I.reshape(1,3,1),{key})",
+                z.scatter_add(1, i.reshape(1, 3, 1), f))
+        s.check(key + "-ids32", f"zeros_like({key}).reshape(3).index_add(0,{key}I.to_type(int32),{key}.reshape(3))",
+                z.view(3).index_add(0, i.int(), f.view(3)))
+    s.check("sc-half-alpha", "scX.half().index_add(1,scI,scU.half(),alpha:-0.75)",
+            x.half().index_add(1, ind, u.half(), alpha=-0.75))
+    s.check("sc-bfloat-copy", "scX.bfloat16().index_copy(1,scI,scU.bfloat16())",
+            x.bfloat16().index_copy(1, ind, u.bfloat16()))
+    s.check("sc-double", "scX.to_type(float64).scatter_add(1,scIds,scU.to_type(float64))",
+            x.double().scatter_add(1, ids, u.double()))
+    for dtype in (torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+        name = "sc" + str(dtype).split(".")[-1]
+        data = torch.arange(9).view(3, 3)
+        if dtype == torch.int64:
+            data += 2 ** 54
+        if dtype == torch.bool:
+            data = data % 2
+        t = s.tensor(name, data, False, dtype)
+        s.check(name + "-copy", name + ".index_copy(0,tensor(new long[] { 2,1,0 })," + name + ".t())",
+                t.index_copy(0, torch.tensor([2, 1, 0]), t.T))
+        if dtype != torch.bool:
+            s.check(name + "-add", name + ".index_add(1,tensor(new int[] { 2,1,1 })," + name + ".t(),alpha:2)",
+                    t.index_add(1, torch.tensor([2, 1, 1], dtype=torch.int32), t.T, alpha=2))
+    s.check("empty-update", "scX.index_add(1, tensor(new long[0]), scU.narrow(1,0,0))", x)
+    s.line("var scMod = scX.detach().clone().transpose(1,2);")
+    s.line("scMod.index_add_(2,scI,scU.detach().transpose(1,2),alpha:2);")
+    ref = x.detach().clone().transpose(1, 2)
+    ref.index_add_(2, ind, u.detach().transpose(1, 2), alpha=2)
+    s.check("sc-alias", "scMod", ref)
+    s.check("sc-negative-fill", "scMod.index_fill_(2,tensor(new long[] { -3,-1 }),4)",
+            ref.index_fill_(2, torch.tensor([-3, -1]), 4))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1192,6 +1258,7 @@ GROUPS = (
     order_statistics,
     expert_routing,
     central_moments,
+    scatter_updates,
 )
 
 

@@ -57,17 +57,29 @@ public static partial class torch
             Tensor delta = new Tensor(input.dimensions,
                 input.dtype == ScalarType.Float64 ? ScalarType.Float64 : ScalarType.Float32);
             delta.version.Placement = input.version.Placement;
-            g.EnsureHost(false);
-            for (int i = 0; i < starts.Length; i++)
+#if CSXX_GPU_HOST
+            bool grouped = starts.Length != 0 && delta.dtype == float32 && Accelerate(input, g)
+                           && input.count % width == 0;
+            if (grouped && width > 1)
+                for (int i = 0; i < starts.Length; i++)
+                    if (starts[i] % width != 0) { grouped = false; break; }
+            if (grouped)
+                TorchDevice.BlockGradient(g, delta, GroupWrites(starts, width, input.count), divisors, width);
+            else
+#endif
             {
-                int divisor = divisors == null ? 1 : divisors[i];
-                if (divisor == 0) continue;
-                for (int j = 0; j < width; j++)
+                g.EnsureHost(false);
+                for (int i = 0; i < starts.Length; i++)
                 {
-                    int from = g.Address(i * width + j);
-                    int to = starts[i] + j;
-                    if (delta.version.Full != null) delta.version.Full[to] += g.Read(from) / divisor;
-                    else delta.version.Doubles[to] += g.ReadDouble(from) / divisor;
+                    int divisor = divisors == null ? 1 : divisors[i];
+                    if (divisor == 0) continue;
+                    for (int j = 0; j < width; j++)
+                    {
+                        int from = g.Address(i * width + j);
+                        int to = starts[i] + j;
+                        if (delta.version.Full != null) delta.version.Full[to] += g.Read(from) / divisor;
+                        else delta.version.Doubles[to] += g.ReadDouble(from) / divisor;
+                    }
                 }
             }
             delta = Track(delta, Op.Scatter, g, null, 1.0f, width);
@@ -143,12 +155,15 @@ public static partial class torch
         // Gather does not expand the non-indexed dimensions. The index
         // tensor can describe a smaller prefix along any of those axes.
         public Tensor gather(long dim, Tensor index)
+            => GatherBlocks(index, index.dimensions, GatherOffsets(dim, index), 1);
+
+        private int[] GatherOffsets(long dim, Tensor index)
         {
             int rank = Math.Max(1, dimensions.Length);
             int axis = Axis(dim, rank);
             long[] size = index.shape;
             int[] starts = new int[index.count];
-            if (starts.Length == 0) return GatherBlocks(index, size, starts, 1);
+            if (starts.Length == 0) return starts;
             index.RequireIndices(true);
             if (Math.Max(1, size.Length) != rank) throw new ArgumentException("gather rank mismatch.");
             long[] src = dimensions.Length == 0 ? new long[] { 1 } : dimensions;
@@ -167,7 +182,7 @@ public static partial class torch
                 }
                 starts[i] = (int)offset;
             }
-            return GatherBlocks(index, size, starts, 1);
+            return starts;
         }
 
         public Tensor take_along_dim(Tensor indices) => reshape(-1).gather(0, indices.reshape(-1));

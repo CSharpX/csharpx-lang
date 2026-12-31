@@ -766,3 +766,11 @@ fn joint_variance_standard_deviation_and_higher_gradients() {
         "TorchSharp moments passed\n"
     );
 }
+
+#[test]
+fn scatter_index_updates_and_repeated_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchScatter.csxx"), true),
+        "TorchSharp scatter passed\n"
+    );
+}

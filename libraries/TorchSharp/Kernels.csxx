@@ -134,6 +134,116 @@ static unsafe class Kernels
         if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
     }
 
+    // runs[0..rows] points to stable lists of source element offsets.
+    // One lane owns each output, even for heavily repeated destinations.
+    public static void Write8(byte* x, byte* src, int* runs, byte* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int end = runs[row + 1];
+            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
+        }
+    }
+
+    public static void Write16(ushort* x, ushort* src, int* runs, ushort* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int end = runs[row + 1];
+            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
+        }
+    }
+
+    public static void Write32(uint* x, uint* src, int* runs, uint* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int end = runs[row + 1];
+            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
+        }
+    }
+
+    public static void Write64(ulong* x, ulong* src, int* runs, ulong* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int end = runs[row + 1];
+            dst[i] = end == runs[row] ? x[i] : src[runs[end - 1] + (i - row * width)];
+        }
+    }
+
+    public static void AddBlocks(float* x, float* src, int* runs, float* dst, int width, int n, float scale)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++) value += scale * src[runs[j] + column];
+            dst[i] = value;
+        }
+    }
+
+    public static void AddBlocksHalf(Half* x, Half* src, int* runs, Half* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            Half value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+                value = (Half)((float)value + (float)src[runs[j] + column]);
+            dst[i] = value;
+        }
+    }
+
+    public static void AddBlocksBFloat(BFloat16* x, BFloat16* src, int* runs, BFloat16* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            BFloat16 value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+                value = (BFloat16)((float)value + (float)src[runs[j] + column]);
+            dst[i] = value;
+        }
+    }
+
+    public static void BlockGradient(float* src, int* runs, int* divisors, float* dst,
+                                     int width, int n, bool weighted)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float total = 0.0f;
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+            {
+                int start = runs[j];
+                int d = weighted ? divisors[start / width] : 1;
+                if (d != 0) total += src[start + column] / (float)d;
+            }
+            dst[i] = total;
+        }
+    }
+
     public static void Index8(byte* source, int* starts, byte* dst, int width, int n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

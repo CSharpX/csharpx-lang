@@ -239,6 +239,8 @@ public static partial class torch
                 return RankGradient(logits, x, node.Auxiliary);
             }
             if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
+            if (op == Op.IndexCopy || op == Op.IndexAdd)
+                return UpdateGradient(node, g, y, right);
             if (op == Op.Scatter) return ScatterGradient(node, g, x);
             if (op == Op.Ignored) return torch.zeros_like(x);
             if (op == Op.Where)

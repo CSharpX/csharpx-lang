@@ -171,8 +171,20 @@ detaching it first.
   includes `index_select`, `gather`, `take`, `take_along_dim`, `masked_select`,
   `nonzero`, `argwhere` and `where(condition)`. The host validates offsets
   (downloading pending indices when needed), then device kernels copy
-  entire blocks without converting payloads. Indexed updates and gradient
-  scatter run on the host. Repeated indices accumulate in output order.
+  entire blocks without converting payloads. [Indexed updates](../libraries/TorchSharp/Scatter.csxx)
+  include `scatter`, `scatter_add`, `index_add`, `index_copy`, `index_fill`
+  and their trailing-underscore forms. FP32 addition and all four storage
+  widths for copy run on device. Repeated updates are stable in source
+  order. Copy takes the last occurrence and sends its gradient to every
+  matching source, as in PyTorch. The in-place variants reject overlapping
+  source storage and tracked updates outside `no_grad()`. A dense resident
+  destination is updated on stream. Strided writeback and `index_put_` use
+  the host. Indices are validated before writing.
+  `scatter_add` widens FP16/BF16 to FP32 during reduction. `index_add`
+  also widens on the first and last axes of rank > 1 when given Int64
+  indices and unit alpha. Other low-precision cases round after each
+  update. A non-unit alpha is multiplied in the storage dtype, so an
+  architecture-specific fused multiply-add may round differently.
 - [Joining and splitting](../libraries/TorchSharp/Joining.csxx) supports
   `cat`, `concat`, `concatenate`, `stack` on tensor arrays, `repeat` and
   the view operations `split`, `chunk`, `tensor_split`, `unbind`. Concatenation
@@ -368,7 +380,8 @@ one retains its value. Both skip that row in backward. `max_norm` modifies
 each selected row at most once after validating every index. Optional
 `scale_grad_by_freq` divides each gradient contribution by that token's
 frequency in this invocation. Lookup reuses device block selection. The
-frequency table, renormalization and dense backward run on the host.
+frequency table and renormalization run on the host. The dense FP32
+gradient kernel handles padding and frequency divisors in the same pass.
 `sparse:true` raises `NotSupportedException`.
 
 Run `csxx run examples/TorchTrain --release` or select a device using

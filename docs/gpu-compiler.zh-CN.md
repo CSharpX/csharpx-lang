@@ -23,7 +23,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
 | P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 已补约束、布局判定和单类型参数的设备特化 |
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
-| P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
+| P0 | `nested`、`nested_instance`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 已补公开非泛型嵌套类，含实例和静态类 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换和 GPU ABI。Tensor 存储与矩阵指令另需实现 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
@@ -107,14 +107,16 @@ static class Kind {
 
 ## P0.3 嵌套类型决定源码能否照搬
 
-实验分支已支持多级公开静态类、partial 外层、直接限定及 using static 引入下一级类。
-目前按限定名记录非泛型公开静态类。以下是进一步支持普通嵌套类所需的设计。
+实验分支支持多级公开静态类和普通实例类、partial 内外层、直接限定及 using static 引入
+下一级类。与 [TorchSharp 的类型声明](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Tensor.cs) 对齐，
+Tensor 的声明已迁到 torch 内部。测试见 `tests/using_static.rs` 和 `tests/torchsharp.rs`。
+非泛型的 public 子类当前以限定名记录，下面给出进一步支持泛型和可见性的设计。
 目标写法包含 `using static TorchSharp.torch;`、`using static TorchSharp.torch.nn;`、
 `torch.Tensor` 和 `torch.optim.Adam(...)`。把 `TorchSharp.torch` 同时声明成命名空间和类
 会报 CSXX2016。保留外层类作为类型，记录其子类型。
 
 1. 在 `src/parser/declarations.rs::class` 和 `src/parser/units.rs::scope` 收集内部声明。
-   第一阶段支持非泛型外层的 `public static class` 和普通嵌套类。给每个类型保存
+   第一阶段支持非泛型外层的 `public static class` 和普通嵌套类。建议后续给每个类型保存
    `declaring_type`、源名、内部唯一名、可见性和位置。不要用普通命名空间来表示私有嵌套类型。
 2. 给 `src/namespaces.rs::resolve` 新建 `(owner, simple_name, arity) -> TypeId` 表。
    `lookup` 和 `Resolver::expr` 按局部值、当前类成员、嵌套类型、外层类型、

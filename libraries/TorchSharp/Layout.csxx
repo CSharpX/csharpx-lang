@@ -2,248 +2,251 @@ using System;
 
 namespace TorchSharp;
 
-public sealed partial class Tensor
+public static partial class torch
 {
-    // All layouts are constructed by validated transforms. Offsets and strides
-    // count elements. No view can introduce a negative stride or wrap an address.
-    private Tensor(Tensor source, long[] size, long[] layout, int start)
+    public sealed partial class Tensor
     {
-        count = Count(size);
-        if (layout.Length != size.Length || start < 0)
-            throw new ArgumentException("Invalid tensor layout.");
-        storage = source.storage;
-        dimensions = CopyShape(size);
-        steps = CopyShape(layout);
-        origin = start;
-        version = source.version;
-        long span = start;
-        long expected = 1;
-        bool contiguous = true;
-        for (int i = size.Length - 1; i >= 0; i--)
+        // All layouts are constructed by validated transforms. Offsets and strides
+        // count elements. No view can introduce a negative stride or wrap an address.
+        private Tensor(Tensor source, long[] size, long[] layout, int start)
         {
-            if (layout[i] < 0) throw new ArgumentException("Invalid stride.");
-            if (count == 0 || size[i] <= 1) continue;
-            if (layout[i] != expected) contiguous = false;
-            expected *= size[i];
-            if (layout[i] > (storage.Length - 1L - span) / (size[i] - 1))
-                throw new ArgumentException("View exceeds storage.");
-            span += layout[i] * (size[i] - 1);
-        }
-        if (count > 0 && span >= storage.Length) throw new ArgumentException("View exceeds storage.");
-        dense = contiguous;
-    }
-
-    private static long ProductStride(long step, long width)
-    {
-        if (width > 0 && step > long.MaxValue / width)
-            throw new ArgumentOutOfRangeException("Tensor stride overflows int64.");
-        return step * width;
-    }
-
-    private static long[] DenseStrides(long[] size)
-    {
-        long[] layout = new long[size.Length];
-        long step = 1;
-        for (int i = size.Length - 1; i >= 0; i--)
-        {
-            layout[i] = step;
-            if (i > 0 && size[i] > 1) step = ProductStride(step, size[i]);
-        }
-        return layout;
-    }
-
-    public long[] stride() => CopyShape(steps);
-    public long stride(int dim) => steps[Axis(dim, steps.Length)];
-    public long storage_offset() => origin;
-    public Tensor contiguous() => dense ? this : clone();
-
-    // Dense chunks may be split or merged within each chunk. A discontinuity
-    // (e.g. a transpose) must also be a boundary in the requested shape.
-    private long[] ReshapedStrides(long[] size)
-    {
-        if (SameShape(size, dimensions)) return steps;
-        if (count == 0 || dense) return DenseStrides(size);
-        long[] result = new long[size.Length];
-        int end = size.Length - 1;
-        long chunk = 1;
-        long baseStride = steps[steps.Length - 1];
-        for (int i = dimensions.Length - 1; i >= 0; i--)
-        {
-            chunk *= dimensions[i];
-            if (i > 0 && (dimensions[i - 1] == 1 || steps[i - 1] == ProductStride(baseStride, chunk)))
-                continue;
-            long consumed = 1;
-            while (end >= 0 && (consumed < chunk || size[end] == 1))
+            count = Count(size);
+            if (layout.Length != size.Length || start < 0)
+                throw new ArgumentException("Invalid tensor layout.");
+            storage = source.storage;
+            dimensions = CopyShape(size);
+            steps = CopyShape(layout);
+            origin = start;
+            version = source.version;
+            long span = start;
+            long expected = 1;
+            bool contiguous = true;
+            for (int i = size.Length - 1; i >= 0; i--)
             {
-                result[end] = ProductStride(baseStride, consumed);
-                consumed *= size[end--];
+                if (layout[i] < 0) throw new ArgumentException("Invalid stride.");
+                if (count == 0 || size[i] <= 1) continue;
+                if (layout[i] != expected) contiguous = false;
+                expected *= size[i];
+                if (layout[i] > (storage.Length - 1L - span) / (size[i] - 1))
+                    throw new ArgumentException("View exceeds storage.");
+                span += layout[i] * (size[i] - 1);
             }
-            if (consumed != chunk) return null;
-            if (i > 0) baseStride = steps[i - 1];
-            chunk = 1;
+            if (count > 0 && span >= storage.Length) throw new ArgumentException("View exceeds storage.");
+            dense = contiguous;
         }
-        return end < 0 ? result : null;
-    }
 
-    private int Address(int flat)
-    {
-        if (dense) return origin + flat;
-        long address = origin;
-        for (int i = dimensions.Length - 1; i >= 0; i--)
+        private static long ProductStride(long step, long width)
         {
-            int width = (int)dimensions[i];
-            address += flat % width * steps[i];
-            flat /= width;
+            if (width > 0 && step > long.MaxValue / width)
+                throw new ArgumentOutOfRangeException("Tensor stride overflows int64.");
+            return step * width;
         }
-        return (int)address;
-    }
 
-    private float[] Packed()
-    {
-        bool expose = dense && origin == 0 && count == storage.Length;
-        EnsureHost(expose);
-        if (expose) return storage;
-        float[] data = new float[count];
-        for (int i = 0; i < count; i++) data[i] = storage[Address(i)];
-        return data;
-    }
-
-    internal void ValidateWrite()
-    {
-        for (int i = 0; i < dimensions.Length; i++)
-            if (count > 0 && dimensions[i] > 1 && steps[i] == 0)
-                throw new InvalidOperationException("A write would target the same storage more than once.");
-    }
-
-    // A write through a packed temporary must reach the original strided storage.
-    internal void Commit(float[] data)
-    {
-        ValidateWrite();
-        if (count != data.Length) throw new ArgumentException("Incompatible copy size.");
-        EnsureHost(false);
-        if (data != storage)
-            for (int i = 0; i < count; i++) storage[Address(i)] = data[i];
-        Changed();
-    }
-
-    public Tensor copy_(Tensor source, bool nonBlocking = false)
-    {
-        if (GradMode.Enabled && (tracking || source.tracking))
-            throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
-        Tensor expanded = source.broadcast_to(dimensions);
-        float[] data = expanded.values;
-        if (data == storage && (!dense || origin != 0)) data = expanded.clone().values;
-        Commit(data);
-        return this;
-    }
-
-    public Tensor fill_(float value)
-    {
-        if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
-        EnsureHost(false);
-        for (int i = 0; i < count; i++) storage[Address(i)] = value;
-        Changed();
-        return this;
-    }
-
-    public Tensor zero_() => fill_(0.0f);
-
-    internal Tensor Expanded(long[] size)
-    {
-        long[] layout = new long[size.Length];
-        int pad = size.Length - dimensions.Length;
-        for (int i = size.Length - 1; i >= 0; i--)
+        private static long[] DenseStrides(long[] size)
         {
-            if (i >= pad && size[i] == dimensions[i - pad]) layout[i] = steps[i - pad];
-            else if (i < pad && size[i] == 1 && i + 1 < size.Length)
-                layout[i] = ProductStride(layout[i + 1], size[i + 1]);
-        }
-        return new Tensor(this, size, layout, origin);
-    }
-
-    public Tensor expand(params long[] sizes)
-    {
-        long[] result = CopyShape(sizes);
-        int pad = result.Length - dimensions.Length;
-        if (pad < 0) throw new ArgumentException("expand cannot remove dimensions.");
-        for (int i = pad; i < result.Length; i++)
-            if (result[i] == -1) result[i] = dimensions[i - pad];
-        return broadcast_to(result);
-    }
-
-    public Tensor expand_as(Tensor other) => expand(other.shape);
-    public Tensor view_as(Tensor other) => view(other.shape);
-    public Tensor reshape_as(Tensor other) => reshape(other.shape);
-
-    public Tensor permute(params long[] permutation)
-    {
-        int rank = dimensions.Length;
-        if (permutation == null || permutation.Length != rank)
-            throw new ArgumentException("Expected a permutation of all dimensions.");
-        long[] inverse = new long[rank];
-        bool[] used = new bool[rank];
-        long[] size = new long[rank];
-        long[] layout = new long[rank];
-        for (int i = 0; i < rank; i++)
-        {
-            int d = Axis(permutation[i], rank);
-            if (used[d]) throw new ArgumentException("Duplicate dimension in permutation.");
-            used[d] = true;
-            inverse[d] = i;
-            size[i] = dimensions[d];
-            layout[i] = steps[d];
-        }
-        Tensor result = Track(new Tensor(this, size, layout, origin), Op.Permute, this);
-        if (result.history != null) result.history.Permutation = inverse;
-        return result;
-    }
-
-    public Tensor swapaxes(long dim0, long dim1) => transpose(dim0, dim1);
-    public Tensor swapdims(long dim0, long dim1) => transpose(dim0, dim1);
-
-    public Tensor unsqueeze(long dim)
-    {
-        int rank = dimensions.Length + 1;
-        int axis = Axis(dim, rank);
-        long[] size = new long[rank];
-        long[] layout = new long[rank];
-        for (int i = 0; i < rank; i++)
-        {
-            if (i == axis)
+            long[] layout = new long[size.Length];
+            long step = 1;
+            for (int i = size.Length - 1; i >= 0; i--)
             {
-                size[i] = 1;
-                layout[i] = i == rank - 1 ? 1L : ProductStride(steps[i], dimensions[i]);
+                layout[i] = step;
+                if (i > 0 && size[i] > 1) step = ProductStride(step, size[i]);
             }
-            else
-            {
-                int k = i < axis ? i : i - 1;
-                size[i] = dimensions[k];
-                layout[i] = steps[k];
-            }
+            return layout;
         }
-        return Track(new Tensor(this, size, layout, origin), Op.View, this);
-    }
 
-    private Tensor Squeezed(int axis)
-    {
-        int rank = dimensions.Length;
-        int n = 0;
-        for (int i = 0; i < rank; i++)
-            if (dimensions[i] != 1 || (axis >= 0 && axis != i)) n++;
-        long[] size = new long[n];
-        long[] layout = new long[n];
-        int dst = 0;
-        for (int i = 0; i < rank; i++)
+        public long[] stride() => CopyShape(steps);
+        public long stride(int dim) => steps[Axis(dim, steps.Length)];
+        public long storage_offset() => origin;
+        public Tensor contiguous() => dense ? this : clone();
+
+        // Dense chunks may be split or merged within each chunk. A discontinuity
+        // (e.g. a transpose) must also be a boundary in the requested shape.
+        private long[] ReshapedStrides(long[] size)
         {
-            if (dimensions[i] == 1 && (axis == -1 || axis == i)) continue;
-            size[dst] = dimensions[i];
-            layout[dst++] = steps[i];
+            if (SameShape(size, dimensions)) return steps;
+            if (count == 0 || dense) return DenseStrides(size);
+            long[] result = new long[size.Length];
+            int end = size.Length - 1;
+            long chunk = 1;
+            long baseStride = steps[steps.Length - 1];
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                chunk *= dimensions[i];
+                if (i > 0 && (dimensions[i - 1] == 1 || steps[i - 1] == ProductStride(baseStride, chunk)))
+                    continue;
+                long consumed = 1;
+                while (end >= 0 && (consumed < chunk || size[end] == 1))
+                {
+                    result[end] = ProductStride(baseStride, consumed);
+                    consumed *= size[end--];
+                }
+                if (consumed != chunk) return null;
+                if (i > 0) baseStride = steps[i - 1];
+                chunk = 1;
+            }
+            return end < 0 ? result : null;
         }
-        return Track(new Tensor(this, size, layout, origin), Op.View, this);
-    }
 
-    public Tensor squeeze() => Squeezed(-1);
-    public Tensor squeeze(long dim) => Squeezed(Axis(dim, Math.Max(1, dimensions.Length)));
+        private int Address(int flat)
+        {
+            if (dense) return origin + flat;
+            long address = origin;
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                int width = (int)dimensions[i];
+                address += flat % width * steps[i];
+                flat /= width;
+            }
+            return (int)address;
+        }
+
+        private float[] Packed()
+        {
+            bool expose = dense && origin == 0 && count == storage.Length;
+            EnsureHost(expose);
+            if (expose) return storage;
+            float[] data = new float[count];
+            for (int i = 0; i < count; i++) data[i] = storage[Address(i)];
+            return data;
+        }
+
+        internal void ValidateWrite()
+        {
+            for (int i = 0; i < dimensions.Length; i++)
+                if (count > 0 && dimensions[i] > 1 && steps[i] == 0)
+                    throw new InvalidOperationException("A write would target the same storage more than once.");
+        }
+
+        // A write through a packed temporary must reach the original strided storage.
+        internal void Commit(float[] data)
+        {
+            ValidateWrite();
+            if (count != data.Length) throw new ArgumentException("Incompatible copy size.");
+            EnsureHost(false);
+            if (data != storage)
+                for (int i = 0; i < count; i++) storage[Address(i)] = data[i];
+            Changed();
+        }
+
+        public Tensor copy_(Tensor source, bool nonBlocking = false)
+        {
+            if (GradMode.Enabled && (tracking || source.tracking))
+                throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
+            Tensor expanded = source.broadcast_to(dimensions);
+            float[] data = expanded.values;
+            if (data == storage && (!dense || origin != 0)) data = expanded.clone().values;
+            Commit(data);
+            return this;
+        }
+
+        public Tensor fill_(float value)
+        {
+            if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) storage[Address(i)] = value;
+            Changed();
+            return this;
+        }
+
+        public Tensor zero_() => fill_(0.0f);
+
+        internal Tensor Expanded(long[] size)
+        {
+            long[] layout = new long[size.Length];
+            int pad = size.Length - dimensions.Length;
+            for (int i = size.Length - 1; i >= 0; i--)
+            {
+                if (i >= pad && size[i] == dimensions[i - pad]) layout[i] = steps[i - pad];
+                else if (i < pad && size[i] == 1 && i + 1 < size.Length)
+                    layout[i] = ProductStride(layout[i + 1], size[i + 1]);
+            }
+            return new Tensor(this, size, layout, origin);
+        }
+
+        public Tensor expand(params long[] sizes)
+        {
+            long[] result = CopyShape(sizes);
+            int pad = result.Length - dimensions.Length;
+            if (pad < 0) throw new ArgumentException("expand cannot remove dimensions.");
+            for (int i = pad; i < result.Length; i++)
+                if (result[i] == -1) result[i] = dimensions[i - pad];
+            return broadcast_to(result);
+        }
+
+        public Tensor expand_as(Tensor other) => expand(other.shape);
+        public Tensor view_as(Tensor other) => view(other.shape);
+        public Tensor reshape_as(Tensor other) => reshape(other.shape);
+
+        public Tensor permute(params long[] permutation)
+        {
+            int rank = dimensions.Length;
+            if (permutation == null || permutation.Length != rank)
+                throw new ArgumentException("Expected a permutation of all dimensions.");
+            long[] inverse = new long[rank];
+            bool[] used = new bool[rank];
+            long[] size = new long[rank];
+            long[] layout = new long[rank];
+            for (int i = 0; i < rank; i++)
+            {
+                int d = Axis(permutation[i], rank);
+                if (used[d]) throw new ArgumentException("Duplicate dimension in permutation.");
+                used[d] = true;
+                inverse[d] = i;
+                size[i] = dimensions[d];
+                layout[i] = steps[d];
+            }
+            Tensor result = Track(new Tensor(this, size, layout, origin), Op.Permute, this);
+            if (result.history != null) result.history.Permutation = inverse;
+            return result;
+        }
+
+        public Tensor swapaxes(long dim0, long dim1) => transpose(dim0, dim1);
+        public Tensor swapdims(long dim0, long dim1) => transpose(dim0, dim1);
+
+        public Tensor unsqueeze(long dim)
+        {
+            int rank = dimensions.Length + 1;
+            int axis = Axis(dim, rank);
+            long[] size = new long[rank];
+            long[] layout = new long[rank];
+            for (int i = 0; i < rank; i++)
+            {
+                if (i == axis)
+                {
+                    size[i] = 1;
+                    layout[i] = i == rank - 1 ? 1L : ProductStride(steps[i], dimensions[i]);
+                }
+                else
+                {
+                    int k = i < axis ? i : i - 1;
+                    size[i] = dimensions[k];
+                    layout[i] = steps[k];
+                }
+            }
+            return Track(new Tensor(this, size, layout, origin), Op.View, this);
+        }
+
+        private Tensor Squeezed(int axis)
+        {
+            int rank = dimensions.Length;
+            int n = 0;
+            for (int i = 0; i < rank; i++)
+                if (dimensions[i] != 1 || (axis >= 0 && axis != i)) n++;
+            long[] size = new long[n];
+            long[] layout = new long[n];
+            int dst = 0;
+            for (int i = 0; i < rank; i++)
+            {
+                if (dimensions[i] == 1 && (axis == -1 || axis == i)) continue;
+                size[dst] = dimensions[i];
+                layout[dst++] = steps[i];
+            }
+            return Track(new Tensor(this, size, layout, origin), Op.View, this);
+        }
+
+        public Tensor squeeze() => Squeezed(-1);
+        public Tensor squeeze(long dim) => Squeezed(Axis(dim, Math.Max(1, dimensions.Length)));
+    }
 }
 
 public static partial class torch

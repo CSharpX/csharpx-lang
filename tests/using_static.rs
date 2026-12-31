@@ -188,13 +188,88 @@ namespace TorchSharp {
     assert_eq!(out.stdout, b"2\n3\n4\n5\n6\n7\n");
     for invalid in [
         "class A { static class B {} }",
-        "class A { public class B {} }",
+        "class A { private class B {} }",
+        "class A { public class B<T> {} }",
         "class A { public static class B<T> {} }",
         "class A { public static class A {} }",
         "class A { public static int B() => 1; public static class B {} }",
     ] {
         fs::write(&src, format!("System.Console.WriteLine(0); {invalid}")).unwrap();
         let out = command().arg("check").arg(&src).output().unwrap();
+        assert!(!out.status.success(), "{invalid}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("CSXX"));
+    }
+}
+
+#[test]
+fn nested_instances_use_one_type_identity_across_partial_files_and_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Test.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"/>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Factory.csxx"),
+        r#"
+namespace Lib;
+public static partial class Factory {
+    public sealed partial class Value {
+        private int data;
+        public Value(int x) { data = x; }
+        public int First => data;
+        public static Value operator +(Value a, Value b) => new Value(a.data + b.data);
+    }
+    public static Value Make(int x) => new Value(x);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Extra.csxx"),
+        r#"
+namespace Lib;
+public static partial class Factory {
+    public sealed partial class Value {
+        public int this[int i] => data + i;
+        public class Box {
+            public Value Item;
+            public Box(Value item) { Item = item; }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let main = root.join("Program.csxx");
+    fs::write(
+        &main,
+        r#"
+using System;
+using Lib;
+using static Lib.Factory;
+Value a = Factory.Make(7);
+Factory.Value b = new Value(9);
+Lib.Factory.Value[] values = new Value[] { a + b, b };
+Value.Box box = new Factory.Value.Box(values[0]);
+Console.WriteLine(box.Item[3]);
+Console.WriteLine(typeof(Value) == typeof(Lib.Factory.Value));
+Console.WriteLine(b.First);
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(root).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"19\nTrue\n9\n");
+    for invalid in [
+        "using Lib; Value missing = null;",
+        "using static Lib.Factory; Box missing = null;",
+        "using Lib; var v = Factory.Make(2); System.Console.WriteLine(v.data);",
+        "using static Lib.Factory; using static Other; Value v = null; public class Other { public class Value {} }",
+    ] {
+        fs::write(&main, invalid).unwrap();
+        let out = command().arg("check").arg(root).output().unwrap();
         assert!(!out.status.success(), "{invalid}: {out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("CSXX"));
     }

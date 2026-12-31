@@ -52,7 +52,10 @@ the installed software and chip. These are experimental targets.
 
 ## What runs where
 
-[Tensor](../libraries/TorchSharp/Tensor.csxx) stores shape, element strides,
+[`torch.Tensor`](../libraries/TorchSharp/Tensor.csxx) is nested in `TorchSharp.torch`.
+Use `using static TorchSharp.torch;` for the short name `Tensor` in new code.
+Earlier experimental consumers using `TorchSharp.Tensor` should change that
+spelling to `TorchSharp.torch.Tensor`. Each tensor stores shape, element strides,
 storage offset and a shared version counter over host `float[]` storage.
 `shape` and `stride()` return copies. Dimensions and element count are
 bounded by `int.MaxValue`. `values` returns the backing array only when the

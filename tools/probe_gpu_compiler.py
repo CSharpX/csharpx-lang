@@ -24,6 +24,10 @@ CASES = {
         "static unsafe class X { public static T Read<T>(T* p) where T : unmanaged => p[0]; }"
     ),
     "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
+    "nested_instance": (
+        "using static torch; torch.Tensor x = new Tensor(); System.Console.WriteLine(x.length); "
+        "static partial class torch { public sealed partial class Tensor { public int length = 1; } }"
+    ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
     "indexer": (

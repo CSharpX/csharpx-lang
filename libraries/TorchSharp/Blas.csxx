@@ -49,19 +49,22 @@ public static partial class torch
     }
 }
 
-public sealed partial class Tensor
+public static partial class torch
 {
-    public Tensor addmm(Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
-        => torch.addmm(this, mat1, mat2, beta, alpha);
-    public Tensor addmv(Tensor mat, Tensor vec, float beta = 1, float alpha = 1)
-        => torch.addmv(this, mat, vec, beta, alpha);
-    public Tensor addr(Tensor vec1, Tensor vec2, float beta = 1, float alpha = 1)
-        => torch.addr(this, vec1, vec2, beta, alpha);
-    public Tensor baddbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
-        => torch.baddbmm(this, batch1, batch2, beta, alpha);
-    public Tensor addbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
-        => torch.addbmm(this, batch1, batch2, beta, alpha);
-    public Tensor inner(Tensor vec2) => torch.inner(this, vec2);
-    public Tensor outer(Tensor vec2) => torch.outer(this, vec2);
-    public Tensor ger(Tensor vec2) => torch.ger(this, vec2);
+    public sealed partial class Tensor
+    {
+        public Tensor addmm(Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
+            => torch.addmm(this, mat1, mat2, beta, alpha);
+        public Tensor addmv(Tensor mat, Tensor vec, float beta = 1, float alpha = 1)
+            => torch.addmv(this, mat, vec, beta, alpha);
+        public Tensor addr(Tensor vec1, Tensor vec2, float beta = 1, float alpha = 1)
+            => torch.addr(this, vec1, vec2, beta, alpha);
+        public Tensor baddbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => torch.baddbmm(this, batch1, batch2, beta, alpha);
+        public Tensor addbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => torch.addbmm(this, batch1, batch2, beta, alpha);
+        public Tensor inner(Tensor vec2) => torch.inner(this, vec2);
+        public Tensor outer(Tensor vec2) => torch.outer(this, vec2);
+        public Tensor ger(Tensor vec2) => torch.ger(this, vec2);
+    }
 }

@@ -1,4 +1,5 @@
 using System;
+using static TorchSharp.torch;
 using System.Collections.Generic;
 
 namespace TorchSharp.Modules;

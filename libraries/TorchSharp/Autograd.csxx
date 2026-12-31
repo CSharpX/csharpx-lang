@@ -1,4 +1,5 @@
 using System;
+using static TorchSharp.torch;
 using System.Collections.Generic;
 using System.Threading;
 
@@ -35,297 +36,300 @@ internal sealed class GradNode
     internal int[] Starts;
 }
 
-public sealed partial class Tensor
+public static partial class torch
 {
-    private static long nextId;
-    private readonly long id = Interlocked.Increment(ref nextId);
-    private StorageVersion version = new StorageVersion();
-    private GradNode history;
-    private bool released;
-    private bool retain;
-    private bool tracking;
-    private Tensor gradientValue;
-
-    public bool requires_grad
+    public sealed partial class Tensor
     {
-        get => tracking;
-        set => SetTracking(value);
-    }
+        private static long nextId;
+        private readonly long id = Interlocked.Increment(ref nextId);
+        private StorageVersion version = new StorageVersion();
+        private GradNode history;
+        private bool released;
+        private bool retain;
+        private bool tracking;
+        private Tensor gradientValue;
 
-    public bool is_leaf => history == null && !released;
-
-    public Tensor grad
-    {
-        get => gradientValue;
-        set => SetGradient(value);
-    }
-
-    private void SetGradient(Tensor gradient)
-    {
-        if (gradient != null && (!SameShape(dimensions, gradient.shape) || gradient == this))
-            throw new ArgumentException("Gradient must have the same shape and be distinct from the tensor.");
-        gradientValue = gradient;
-    }
-
-    private void SetTracking(bool enabled)
-    {
-        if (enabled != tracking && !is_leaf)
-            throw new InvalidOperationException("Use detach() to stop tracking a non-leaf tensor.");
-        tracking = enabled;
-    }
-
-    public Tensor requires_grad_(bool requires_grad = true)
-    {
-        SetTracking(requires_grad);
-        return this;
-    }
-
-    public Tensor with_requires_grad(bool requires_grad = true) => requires_grad_(requires_grad);
-
-    public void retain_grad()
-    {
-        if (!tracking) throw new InvalidOperationException("Cannot retain gradients on an untracked tensor.");
-        retain = true;
-    }
-
-    public void zero_grad(bool set_to_none = true)
-    {
-        if (set_to_none) gradientValue = null;
-        else if (gradientValue != null)
+        public bool requires_grad
         {
-            gradientValue.detach().zero_();
+            get => tracking;
+            set => SetTracking(value);
         }
-    }
 
-    internal static bool SameShape(long[] a, long[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
-        return true;
-    }
+        public bool is_leaf => history == null && !released;
 
-    internal void Changed()
-    {
-        version.Value++;
-#if CSXX_GPU_HOST
-        version.Device = IntPtr.Zero;
-        version.Pending = false;
-#endif
-    }
-
-    public Tensor detach() => new Tensor(this, dimensions, steps, origin);
-
-    internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
-                                 float scale = 1.0f, int axis = -1, int second = -1)
-    {
-        bool a = left.tracking;
-        bool b = right != null && right.tracking;
-        if (!a && !b) return output;
-        if (!GradMode.Enabled)
+        public Tensor grad
         {
-            // A shared-storage view retains the source flag without a new
-            // backward edge. Fresh storage is untracked under no_grad.
-            if (a && output.version == left.version) output.tracking = true;
+            get => gradientValue;
+            set => SetGradient(value);
+        }
+
+        private void SetGradient(Tensor gradient)
+        {
+            if (gradient != null && (!SameShape(dimensions, gradient.shape) || gradient == this))
+                throw new ArgumentException("Gradient must have the same shape and be distinct from the tensor.");
+            gradientValue = gradient;
+        }
+
+        private void SetTracking(bool enabled)
+        {
+            if (enabled != tracking && !is_leaf)
+                throw new InvalidOperationException("Use detach() to stop tracking a non-leaf tensor.");
+            tracking = enabled;
+        }
+
+        public Tensor requires_grad_(bool requires_grad = true)
+        {
+            SetTracking(requires_grad);
+            return this;
+        }
+
+        public Tensor with_requires_grad(bool requires_grad = true) => requires_grad_(requires_grad);
+
+        public void retain_grad()
+        {
+            if (!tracking) throw new InvalidOperationException("Cannot retain gradients on an untracked tensor.");
+            retain = true;
+        }
+
+        public void zero_grad(bool set_to_none = true)
+        {
+            if (set_to_none) gradientValue = null;
+            else if (gradientValue != null)
+            {
+                gradientValue.detach().zero_();
+            }
+        }
+
+        internal static bool SameShape(long[] a, long[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        internal void Changed()
+        {
+            version.Value++;
+#if CSXX_GPU_HOST
+            version.Device = IntPtr.Zero;
+            version.Pending = false;
+#endif
+        }
+
+        public Tensor detach() => new Tensor(this, dimensions, steps, origin);
+
+        internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
+                                     float scale = 1.0f, int axis = -1, int second = -1)
+        {
+            bool a = left.tracking;
+            bool b = right != null && right.tracking;
+            if (!a && !b) return output;
+            if (!GradMode.Enabled)
+            {
+                // A shared-storage view retains the source flag without a new
+                // backward edge. Fresh storage is untracked under no_grad.
+                if (a && output.version == left.version) output.tracking = true;
+                return output;
+            }
+            var node = new GradNode();
+            node.Kind = operation;
+            node.Left = left;
+            node.Right = right;
+            node.NeedLeft = a;
+            node.NeedRight = b;
+            node.LeftVersion = left.version.Value;
+            node.RightVersion = right == null ? 0L : right.version.Value;
+            node.OutputVersion = output.version.Value;
+            node.Scale = scale;
+            node.Axis = axis;
+            node.Second = second;
+            output.history = node;
+            output.tracking = true;
             return output;
         }
-        var node = new GradNode();
-        node.Kind = operation;
-        node.Left = left;
-        node.Right = right;
-        node.NeedLeft = a;
-        node.NeedRight = b;
-        node.LeftVersion = left.version.Value;
-        node.RightVersion = right == null ? 0L : right.version.Value;
-        node.OutputVersion = output.version.Value;
-        node.Scale = scale;
-        node.Axis = axis;
-        node.Second = second;
-        output.history = node;
-        output.tracking = true;
-        return output;
-    }
 
-    // Count every edge, even if two operands point to the same tensor. A node
-    // becomes ready exactly once, after all of its consumers have contributed.
-    private static void Discover(Tensor parent, Dictionary<long, int> pending, Stack<Tensor> stack)
-    {
-        if (pending.TryGetValue(parent.id, out int count)) pending[parent.id] = count + 1;
-        else
+        // Count every edge, even if two operands point to the same tensor. A node
+        // becomes ready exactly once, after all of its consumers have contributed.
+        private static void Discover(Tensor parent, Dictionary<long, int> pending, Stack<Tensor> stack)
         {
-            pending.Add(parent.id, 1);
-            stack.Push(parent);
-        }
-    }
-
-    private static void Contribute(Tensor parent, Tensor delta, Dictionary<long, int> pending,
-                                   Dictionary<long, Tensor> gradients, Stack<Tensor> ready)
-    {
-        if (!SameShape(delta.dimensions, parent.dimensions))
-            throw new InvalidOperationException("Internal gradient shape mismatch.");
-        if (gradients.TryGetValue(parent.id, out Tensor old)) gradients[parent.id] = old.add(delta);
-        else gradients.Add(parent.id, delta);
-        int remaining = pending[parent.id] - 1;
-        pending[parent.id] = remaining;
-        if (remaining == 0) ready.Push(parent);
-    }
-
-    public void backward(Tensor gradient = null, bool retain_graph = false, bool create_graph = false)
-    {
-        if (create_graph) throw new ArgumentException("Higher-order gradients are unavailable.");
-        if (!tracking) throw new InvalidOperationException("This tensor does not require gradients.");
-        if (gradient == null && numel() != 1)
-            throw new ArgumentException("A non-scalar output requires an explicit gradient.");
-        if (gradient != null && !SameShape(dimensions, gradient.dimensions))
-            throw new ArgumentException("The upstream gradient shape must match the output.");
-
-        var pending = new Dictionary<long, int>();
-        var stack = new Stack<Tensor>();
-        pending.Add(id, 0);
-        stack.Push(this);
-        while (stack.Count != 0)
-        {
-            Tensor item = stack.Pop();
-            if (item.released)
-                throw new InvalidOperationException("The graph has been released. Use retain_graph on the first backward call.");
-            GradNode node = item.history;
-            if (node == null) continue;
-            if (node.Parents != null)
-            {
-                // cat only needs input shapes. Unlike multiplication, it
-                // does not save or read any input values in backward.
-                if (item.version.Value != node.OutputVersion)
-                    throw new InvalidOperationException("The joined tensor was modified.");
-                foreach (Tensor input in node.Parents) Discover(input, pending, stack);
-                continue;
-            }
-            if (node.Left.version.Value != node.LeftVersion ||
-                (node.Right != null && node.Right.version.Value != node.RightVersion) ||
-                item.version.Value != node.OutputVersion)
-                throw new InvalidOperationException("A saved tensor changed after the forward pass.");
-            if (node.NeedLeft) Discover(node.Left, pending, stack);
-            if (node.NeedRight) Discover(node.Right, pending, stack);
-        }
-
-        var gradients = new Dictionary<long, Tensor>();
-        gradients.Add(id, gradient == null ? torch.ones(dimensions) : gradient.detach());
-        stack.Push(this);
-        while (stack.Count != 0)
-        {
-            Tensor item = stack.Pop();
-            Tensor upstream = gradients[item.id];
-            gradients.Remove(item.id);
-            if (item.tracking && (item.is_leaf || item.retain))
-            {
-                Tensor current = item.gradientValue;
-                item.gradientValue = current == null ? upstream.clone() : current.detach().add(upstream);
-            }
-            GradNode node = item.history;
-            if (node == null) continue;
-            if (node.Parents != null)
-            {
-                for (int i = 0; i < node.Parents.Length; i++)
-                {
-                    Tensor input = node.Parents[i];
-                    Tensor delta = input.count == 0 ? torch.zeros_like(input) :
-                        upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));
-                    Contribute(input, delta, pending, gradients, stack);
-                }
-            }
+            if (pending.TryGetValue(parent.id, out int count)) pending[parent.id] = count + 1;
             else
             {
-                Tensor x = node.Left.detach();
-                Tensor y = node.Right == null ? null : node.Right.detach();
-                Tensor z = item.detach();
-                if (node.NeedLeft)
-                    Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack);
-                if (node.NeedRight)
-                    Contribute(node.Right, Derivative(node, upstream, x, y, z, true), pending, gradients, stack);
-            }
-            if (!retain_graph)
-            {
-                item.history = null;
-                item.released = true;
+                pending.Add(parent.id, 1);
+                stack.Push(parent);
             }
         }
-    }
 
-    // Reverse the leading-axis expansion performed by broadcasting.
-    private static Tensor SumTo(Tensor g, Tensor source)
-    {
-        while (g.dim() > source.dim()) g = g.sum(0);
-        for (int i = 0; i < g.dim(); i++)
-            if (source.size(i) == 1 && g.size(i) != 1) g = g.sum(i, true);
-        return g;
-    }
-
-    private static Tensor MatrixGradient(Tensor g, Tensor x, Tensor y, bool right)
-    {
-        Tensor a = x.dim() == 1 ? x.reshape(1, -1) : x;
-        Tensor b = y.dim() == 1 ? y.reshape(-1, 1) : y;
-        int batch = (int)Math.Max(a.dim(), b.dim()) - 2;
-        long[] shape = new long[batch + 2];
-        for (int i = 0; i < batch; i++) shape[i] = g.size(i);
-        shape[batch] = a.size(-2);
-        shape[batch + 1] = b.size(-1);
-        Tensor matrix = g.reshape(shape);
-        if (right) return SumTo(a.transpose(-1, -2).matmul(matrix), b).reshape(y.shape);
-        return SumTo(matrix.matmul(b.transpose(-1, -2)), a).reshape(x.shape);
-    }
-
-    private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
-    {
-        Op op = node.Kind;
-        if (op == Op.Ignored) return torch.zeros_like(x);
-        if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
-        if (op == Op.View) return g.reshape(x.shape);
-        if (op == Op.Permute) return g.permute(node.Permutation);
-        if (op == Op.Slice) return SliceGradient(node, g, x);
-        if (op == Op.Expand) return SumTo(g, x);
-        if (op == Op.Add || op == Op.Sub)
-            return right ? SumTo(g.mul(op == Op.Add ? node.Scale : -node.Scale), y) : SumTo(g, x);
-        if (op == Op.Mul) return right ? SumTo(g.mul(x), y) : SumTo(g.mul(y), x);
-        if (op == Op.Div)
-            return right ? SumTo(g.mul(z).div(y).neg(), y) : SumTo(g.div(y), x);
-        if (op == Op.Sum || op == Op.Mean)
+        private static void Contribute(Tensor parent, Tensor delta, Dictionary<long, int> pending,
+                                       Dictionary<long, Tensor> gradients, Stack<Tensor> ready)
         {
-            long count = x.numel();
-            if (node.Axis >= 0)
-            {
-                long[] shape = x.shape;
-                count = shape[node.Axis];
-                shape[node.Axis] = 1;
-                g = g.reshape(shape);
-            }
-            Tensor expanded = g.broadcast_to(x.shape);
-            return op == Op.Mean && count != 0 ? expanded.div((float)count) : expanded;
+            if (!SameShape(delta.dimensions, parent.dimensions))
+                throw new InvalidOperationException("Internal gradient shape mismatch.");
+            if (gradients.TryGetValue(parent.id, out Tensor old)) gradients[parent.id] = old.add(delta);
+            else gradients.Add(parent.id, delta);
+            int remaining = pending[parent.id] - 1;
+            pending[parent.id] = remaining;
+            if (remaining == 0) ready.Push(parent);
         }
-        if (op == Op.Neg) return g.neg();
-        if (op == Op.Exp) return g.mul(z);
-        if (op == Op.Softplus) return g.mul(x.sigmoid());
-        if (op == Op.Log) return g.div(x);
-        if (op == Op.Sqrt) return g.div(z.mul(2.0f));
-        if (op == Op.Square) return g.mul(x).mul(2.0f);
-        if (op == Op.Pow)
-            return node.Scale == 0.0f ? torch.zeros_like(x) : g.mul(x.pow(node.Scale - 1.0f)).mul(node.Scale);
-        if (op == Op.Sin) return g.mul(x.cos());
-        if (op == Op.Cos) return g.mul(x.sin()).neg();
-        if (op == Op.Sigmoid) return g.mul(z).mul(torch.sub(torch.tensor(1.0f), z));
-        if (op == Op.Tanh) return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
-        if (op == Op.Softmax) return z.mul(g.sub(g.mul(z).sum(node.Axis, true)));
-        if (op == Op.LogSoftmax) return g.sub(z.exp().mul(g.sum(node.Axis, true)));
-        if (op == Op.Relu || op == Op.Abs)
+
+        public void backward(Tensor gradient = null, bool retain_graph = false, bool create_graph = false)
         {
-            var result = torch.zeros_like(x);
-            float[] data = x.values;
-            float[] incoming = g.values;
-            for (int i = 0; i < data.Length; i++)
+            if (create_graph) throw new ArgumentException("Higher-order gradients are unavailable.");
+            if (!tracking) throw new InvalidOperationException("This tensor does not require gradients.");
+            if (gradient == null && numel() != 1)
+                throw new ArgumentException("A non-scalar output requires an explicit gradient.");
+            if (gradient != null && !SameShape(dimensions, gradient.dimensions))
+                throw new ArgumentException("The upstream gradient shape must match the output.");
+
+            var pending = new Dictionary<long, int>();
+            var stack = new Stack<Tensor>();
+            pending.Add(id, 0);
+            stack.Push(this);
+            while (stack.Count != 0)
             {
-                float v = data[i];
-                if (op == Op.Relu) result.values[i] = v <= 0.0f ? 0.0f : incoming[i];
-                else result.values[i] = incoming[i] * (v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f));
+                Tensor item = stack.Pop();
+                if (item.released)
+                    throw new InvalidOperationException("The graph has been released. Use retain_graph on the first backward call.");
+                GradNode node = item.history;
+                if (node == null) continue;
+                if (node.Parents != null)
+                {
+                    // cat only needs input shapes. Unlike multiplication, it
+                    // does not save or read any input values in backward.
+                    if (item.version.Value != node.OutputVersion)
+                        throw new InvalidOperationException("The joined tensor was modified.");
+                    foreach (Tensor input in node.Parents) Discover(input, pending, stack);
+                    continue;
+                }
+                if (node.Left.version.Value != node.LeftVersion ||
+                    (node.Right != null && node.Right.version.Value != node.RightVersion) ||
+                    item.version.Value != node.OutputVersion)
+                    throw new InvalidOperationException("A saved tensor changed after the forward pass.");
+                if (node.NeedLeft) Discover(node.Left, pending, stack);
+                if (node.NeedRight) Discover(node.Right, pending, stack);
             }
-            return result;
+
+            var gradients = new Dictionary<long, Tensor>();
+            gradients.Add(id, gradient == null ? torch.ones(dimensions) : gradient.detach());
+            stack.Push(this);
+            while (stack.Count != 0)
+            {
+                Tensor item = stack.Pop();
+                Tensor upstream = gradients[item.id];
+                gradients.Remove(item.id);
+                if (item.tracking && (item.is_leaf || item.retain))
+                {
+                    Tensor current = item.gradientValue;
+                    item.gradientValue = current == null ? upstream.clone() : current.detach().add(upstream);
+                }
+                GradNode node = item.history;
+                if (node == null) continue;
+                if (node.Parents != null)
+                {
+                    for (int i = 0; i < node.Parents.Length; i++)
+                    {
+                        Tensor input = node.Parents[i];
+                        Tensor delta = input.count == 0 ? torch.zeros_like(input) :
+                            upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));
+                        Contribute(input, delta, pending, gradients, stack);
+                    }
+                }
+                else
+                {
+                    Tensor x = node.Left.detach();
+                    Tensor y = node.Right == null ? null : node.Right.detach();
+                    Tensor z = item.detach();
+                    if (node.NeedLeft)
+                        Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack);
+                    if (node.NeedRight)
+                        Contribute(node.Right, Derivative(node, upstream, x, y, z, true), pending, gradients, stack);
+                }
+                if (!retain_graph)
+                {
+                    item.history = null;
+                    item.released = true;
+                }
+            }
         }
-        throw new InvalidOperationException("Unknown gradient rule.");
+
+        // Reverse the leading-axis expansion performed by broadcasting.
+        private static Tensor SumTo(Tensor g, Tensor source)
+        {
+            while (g.dim() > source.dim()) g = g.sum(0);
+            for (int i = 0; i < g.dim(); i++)
+                if (source.size(i) == 1 && g.size(i) != 1) g = g.sum(i, true);
+            return g;
+        }
+
+        private static Tensor MatrixGradient(Tensor g, Tensor x, Tensor y, bool right)
+        {
+            Tensor a = x.dim() == 1 ? x.reshape(1, -1) : x;
+            Tensor b = y.dim() == 1 ? y.reshape(-1, 1) : y;
+            int batch = (int)Math.Max(a.dim(), b.dim()) - 2;
+            long[] shape = new long[batch + 2];
+            for (int i = 0; i < batch; i++) shape[i] = g.size(i);
+            shape[batch] = a.size(-2);
+            shape[batch + 1] = b.size(-1);
+            Tensor matrix = g.reshape(shape);
+            if (right) return SumTo(a.transpose(-1, -2).matmul(matrix), b).reshape(y.shape);
+            return SumTo(matrix.matmul(b.transpose(-1, -2)), a).reshape(x.shape);
+        }
+
+        private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
+        {
+            Op op = node.Kind;
+            if (op == Op.Ignored) return torch.zeros_like(x);
+            if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
+            if (op == Op.View) return g.reshape(x.shape);
+            if (op == Op.Permute) return g.permute(node.Permutation);
+            if (op == Op.Slice) return SliceGradient(node, g, x);
+            if (op == Op.Expand) return SumTo(g, x);
+            if (op == Op.Add || op == Op.Sub)
+                return right ? SumTo(g.mul(op == Op.Add ? node.Scale : -node.Scale), y) : SumTo(g, x);
+            if (op == Op.Mul) return right ? SumTo(g.mul(x), y) : SumTo(g.mul(y), x);
+            if (op == Op.Div)
+                return right ? SumTo(g.mul(z).div(y).neg(), y) : SumTo(g.div(y), x);
+            if (op == Op.Sum || op == Op.Mean)
+            {
+                long count = x.numel();
+                if (node.Axis >= 0)
+                {
+                    long[] shape = x.shape;
+                    count = shape[node.Axis];
+                    shape[node.Axis] = 1;
+                    g = g.reshape(shape);
+                }
+                Tensor expanded = g.broadcast_to(x.shape);
+                return op == Op.Mean && count != 0 ? expanded.div((float)count) : expanded;
+            }
+            if (op == Op.Neg) return g.neg();
+            if (op == Op.Exp) return g.mul(z);
+            if (op == Op.Softplus) return g.mul(x.sigmoid());
+            if (op == Op.Log) return g.div(x);
+            if (op == Op.Sqrt) return g.div(z.mul(2.0f));
+            if (op == Op.Square) return g.mul(x).mul(2.0f);
+            if (op == Op.Pow)
+                return node.Scale == 0.0f ? torch.zeros_like(x) : g.mul(x.pow(node.Scale - 1.0f)).mul(node.Scale);
+            if (op == Op.Sin) return g.mul(x.cos());
+            if (op == Op.Cos) return g.mul(x.sin()).neg();
+            if (op == Op.Sigmoid) return g.mul(z).mul(torch.sub(torch.tensor(1.0f), z));
+            if (op == Op.Tanh) return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
+            if (op == Op.Softmax) return z.mul(g.sub(g.mul(z).sum(node.Axis, true)));
+            if (op == Op.LogSoftmax) return g.sub(z.exp().mul(g.sum(node.Axis, true)));
+            if (op == Op.Relu || op == Op.Abs)
+            {
+                var result = torch.zeros_like(x);
+                float[] data = x.values;
+                float[] incoming = g.values;
+                for (int i = 0; i < data.Length; i++)
+                {
+                    float v = data[i];
+                    if (op == Op.Relu) result.values[i] = v <= 0.0f ? 0.0f : incoming[i];
+                    else result.values[i] = incoming[i] * (v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f));
+                }
+                return result;
+            }
+            throw new InvalidOperationException("Unknown gradient rule.");
+        }
     }
 }

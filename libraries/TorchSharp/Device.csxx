@@ -1,5 +1,6 @@
 #if CSXX_GPU_HOST
 using System;
+using static TorchSharp.torch;
 using System.Runtime.InteropServices;
 
 namespace TorchSharp;

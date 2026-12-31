@@ -175,23 +175,26 @@ public static partial class torch
     }
 }
 
-public sealed partial class Tensor
+public static partial class torch
 {
-    public Tensor neg() => torch.neg(this);
-    public Tensor abs() => torch.abs(this);
-    public Tensor exp() => torch.exp(this);
-    public Tensor log() => torch.log(this);
-    public Tensor sqrt() => torch.sqrt(this);
-    public Tensor square() => torch.square(this);
-    public Tensor sigmoid() => torch.sigmoid(this);
-    public Tensor tanh() => torch.tanh(this);
-    public Tensor softplus() => torch.softplus(this);
-    public Tensor sin() => torch.sin(this);
-    public Tensor cos() => torch.cos(this);
-    public Tensor pow(float exponent) => torch.pow(this, exponent);
-    public Tensor rsqrt() => torch.rsqrt(this);
-    public Tensor reciprocal() => torch.reciprocal(this);
-    public Tensor softmax(long dim) => torch.softmax(this, dim);
-    public Tensor log_softmax(long dim) => torch.log_softmax(this, dim);
-    public Tensor broadcast_to(params long[] shape) => torch.broadcast_to(this, shape);
+    public sealed partial class Tensor
+    {
+        public Tensor neg() => torch.neg(this);
+        public Tensor abs() => torch.abs(this);
+        public Tensor exp() => torch.exp(this);
+        public Tensor log() => torch.log(this);
+        public Tensor sqrt() => torch.sqrt(this);
+        public Tensor square() => torch.square(this);
+        public Tensor sigmoid() => torch.sigmoid(this);
+        public Tensor tanh() => torch.tanh(this);
+        public Tensor softplus() => torch.softplus(this);
+        public Tensor sin() => torch.sin(this);
+        public Tensor cos() => torch.cos(this);
+        public Tensor pow(float exponent) => torch.pow(this, exponent);
+        public Tensor rsqrt() => torch.rsqrt(this);
+        public Tensor reciprocal() => torch.reciprocal(this);
+        public Tensor softmax(long dim) => torch.softmax(this, dim);
+        public Tensor log_softmax(long dim) => torch.log_softmax(this, dim);
+        public Tensor broadcast_to(params long[] shape) => torch.broadcast_to(this, shape);
+    }
 }

@@ -41,6 +41,19 @@ fn torchsharp_matmul_example_checks_1024_square_product() {
 }
 
 #[test]
+fn tensor_matches_the_qualified_torchsharp_name() {
+    let source = r#"
+using TorchSharp;
+using static TorchSharp.torch;
+torch.Tensor x = ones(2, 3);
+Tensor y = matmul(x, x.t());
+TorchSharp.torch.Tensor z = y + x[0,0];
+System.Console.WriteLine(z.sum().item<float>());
+"#;
+    assert_eq!(run(source, false), "16\n");
+}
+
+#[test]
 fn item_checks_count_and_type_without_reinterpreting_storage() {
     let source = r#"
 using System;

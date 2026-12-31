@@ -206,8 +206,9 @@ pub(super) fn match_names_ext<'n>(
         if !cov {
             if has_default(p) {
                 omitted_defaults += 1;
-            } else if is_params && p == last {
-                // Omitted params array receives an empty T[0].
+            } else if expanded && p == last {
+                // Only the expanded form supplies an empty T[0]. Treating this
+                // as a normal call would tie with a parameterless overload.
             } else {
                 let missing = param_name(p).unwrap_or("?");
                 return Err(format!(
@@ -662,6 +663,11 @@ impl<'a> Checker<'a> {
         }
         if left.expanded != right.expanded {
             return !left.expanded;
+        }
+        if left.expanded && left.method.params.len() != right.method.params.len() {
+            // For identical expanded parameter lists, prefer the candidate
+            // with more declared parameters (fewer elements to pack).
+            return left.method.params.len() > right.method.params.len();
         }
         if left.omitted_defaults != right.omitted_defaults {
             return left.omitted_defaults < right.omitted_defaults;

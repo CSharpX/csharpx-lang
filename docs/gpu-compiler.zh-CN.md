@@ -1029,3 +1029,13 @@ class Derived : Base {
 - 最终 AST 只包含 `Base`、`This`、`Member`、字符串和普通 `Invoke`，沿用原有访问控制、
   虚派发与增量缓存。`cargo test --test field_visitor` 验证三层继承、私有字段、
   形参特化、partial 类、回调重载、只改字段名的增量构建和非法声明。
+
+### 空容器和 params 重载
+
+`nn.Sequential()` 与 `nn.Sequential(params Module<Tensor,Tensor>[] modules)` 可以同名。
+在 `src/sema/overloads.rs::match_names_ext` 按两种形式建立候选。普通形式要求传入数组
+（包括显式空引用），展开形式允许末尾有零个元素，这时才生成非 null 的空数组。
+比较参数类型相同的候选，普通形式优先于展开形式。两个展开形式相同时优先选择声明
+形参更多的那个。此规则同时用于构造函数、方法、泛型方法和索引器。用
+`python3 tools/verify_compat.py --compiler target/debug/csxx --prefix params_omitted`
+核对 Roslyn Debug、Release 和本地实现，包含无参重载、空数组、null 和多余元素。

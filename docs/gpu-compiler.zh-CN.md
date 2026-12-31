@@ -1262,3 +1262,37 @@ sealed override。普通自动属性仍走原先的字段布局。索引器独�
    true，`GetByte` 仍应返回 2。直接 `trunc i8 2 to i1` 会得到错误的 false。
 4. 测试 `buffer_blit` 对照 Roslyn。`tests/streams.rs` 另测 64 位溢出拒绝、
    原样往返的低精度位型，以及已归还池的两个方向。大偏移的负例不分配大数组。
+
+## P0 泛型扩展方法保留派生模块类型
+
+原始失败点是 `this T module` 的 `CSXX1002`。最小验收可以从 `generic_extension` 探针开始。
+下面的变量必须保留 `Linear` 类型。`model` 的副作用只能出现一次，即使显式泛型、可选形参和命名实参同时存在。
+
+```csharp
+using TorchSharp;
+using static TorchSharp.torch;
+var model = nn.Linear(16, 32);
+TorchSharp.Modules.Linear same = model.to(CUDA, float16, non_blocking: true).cpu();
+```
+
+实验分支的实现顺序如下。
+
+1. `src/ast.rs` 给 `Method` 增加带 `serde(default)` 的 `extension`。保留静态函数签名和第零个形参，
+   无需给接收类合成实例方法。`src/parser/declarations.rs` 在 `method_parameters_inner` 检查首参的
+   `this`，在外层检查声明属于顶层非泛型静态类，拒绝可选、重复、非首位、接口和构造器接收者。
+2. `src/namespaces.rs` 在限定类名之后将方法名映射到声明类。`Resolver::extension_groups` 对每层
+   命名空间分别收集本层声明和本层导入的候选。`using static` 支持 `obj.F()`，禁止裸调 `F(obj)`。
+   `using` 引入的多个类只能作为同一组参与重载。`Type.F(obj)` 走原有静态路径。
+3. `src/functional/expressions.rs` 的 `call` 用 `default(接收者类型)` 临时补齐第零实参，给
+   `model.Apply(m => m.Kind())` 中的 `m` 推断具体类型。恢复原调用后再进行实际语义绑定。
+   `src/sema/extensions.rs` 先尝试实例方法，再按组尝试扩展。失败分支新增的局部、`out`、
+   栈空间预算不得泄漏。遇到歧义或 `generics::Required` 必须停在本组，等待特化后重新绑定。
+4. `src/sema/overloads.rs` 在候选阶段过滤同名普通静态方法，把已经求值的 HIR 接收者放进
+   `Argument::Scalar`，沿用类型推断、约束、`params`、命名实参、默认值和参数重排。
+   第零实参只接受恒等或受支持的隐式引用转换。普通调用的 `int -> long` 扩宽不能让 `this long` 匹配 `int`。
+
+回归使用 `cargo test --test objects -- extension` 和 `python3 tools/verify_compat.py --prefix extension`。
+`tests/compatibility/match/extension.csxx` 与 Roslyn 比较 15 项输出，另有 13 条反例。
+当前支持按值接收者。后续的 `this ref T`、`this in T` 需要在 `call_argument` 前保存可写位置、
+只读借用及生存期。要优化大量嵌套调用，先记录每个调用点的候选组数、绑定次数、克隆的局部数量，
+再把 `Checker::clone` 换成按局部表、作用域、逃逸分析和栈空间预算分别回滚的事务。

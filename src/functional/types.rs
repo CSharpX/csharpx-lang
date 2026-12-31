@@ -148,6 +148,7 @@ pub(super) struct Signature {
     pub generics: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub instance: bool,
+    pub extension: bool,
     pub depth: usize,
     pub access: Access,
 }
@@ -245,6 +246,7 @@ impl Catalog {
                             generics: vec![],
                             rules: vec![],
                             instance: true,
+                            extension: false,
                             depth: 0,
                             access: Access::Public,
                         });
@@ -280,6 +282,7 @@ impl Catalog {
                             generics: vec![],
                             rules: vec![],
                             instance: true,
+                            extension: false,
                             depth: 0,
                             access: Access::Public,
                         });
@@ -381,6 +384,7 @@ impl Catalog {
                             generics: m.type_params.clone(),
                             rules: m.rules.clone(),
                             instance: m.instance,
+                            extension: m.extension,
                             depth: 0,
                             access: m.access,
                         });

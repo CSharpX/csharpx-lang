@@ -5,6 +5,7 @@ use crate::generics::Evidence;
 pub(super) enum Receiver<'a> {
     Static,
     Imported(&'a [String]),
+    Extension(&'a [String], &'a Expr),
     Base,
     Instance,
     // An unqualified call inside an instance method can also select a static method.
@@ -14,7 +15,9 @@ pub(super) enum Receiver<'a> {
 impl Receiver<'_> {
     fn accepts(&self, method: &Method) -> bool {
         match self {
-            Self::Static | Self::Imported(_) => !method.instance,
+            Self::Static => !method.instance,
+            Self::Imported(_) => !method.instance && !method.extension,
+            Self::Extension(..) => !method.instance && method.extension,
             Self::Base | Self::Instance => method.instance,
             Self::Either => true,
         }
@@ -1002,7 +1005,7 @@ impl<'a> Checker<'a> {
         // A using-static method group spans unrelated types at equal priority.
         // Only declared static members participate, never inherited methods.
         let imports: &[String] = match receiver {
-            Receiver::Imported(owners) => owners,
+            Receiver::Imported(owners) | Receiver::Extension(owners, _) => owners,
             _ => &[],
         };
         let hierarchy = self
@@ -1021,7 +1024,11 @@ impl<'a> Checker<'a> {
             {
                 found = true;
                 for &(index, method) in group {
-                    if !imports.is_empty() && (method.instance || !method.access.visible()) {
+                    if !imports.is_empty()
+                        && (!receiver.accepts(method)
+                            || (matches!(receiver, Receiver::Imported(_))
+                                && !method.access.visible()))
+                    {
                         continue;
                     }
                     ensure!(
@@ -1046,7 +1053,10 @@ impl<'a> Checker<'a> {
                 }
             }
             for (id, open) in self.expansion.methods(owner, name) {
-                if !imports.is_empty() && (open.instance || !open.access.visible()) {
+                if !imports.is_empty()
+                    && (!receiver.accepts(open)
+                        || (matches!(receiver, Receiver::Imported(_)) && !open.access.visible()))
+                {
                     continue;
                 }
                 if matches!(
@@ -1223,7 +1233,13 @@ impl<'a> Checker<'a> {
         // nested calls, indexers, ref/out and every other supported expression.
         let values = args
             .iter()
-            .map(|arg| self.call_argument(arg))
+            .enumerate()
+            .map(|(i, arg)| match receiver {
+                Receiver::Extension(_, value) if i == 0 => {
+                    Ok(Argument::Scalar(Some(value.clone())))
+                }
+                _ => self.call_argument(arg),
+            })
             .collect::<Result<Vec<_>>>()?;
         if !templates.is_empty() {
             let actual: Vec<_> = values
@@ -1330,6 +1346,19 @@ impl<'a> Checker<'a> {
             candidates.sort_by_key(|c| c.depth);
         }
 
+        if let Receiver::Extension(_, value) = receiver {
+            // Unlike ordinary arguments, an extension receiver cannot use
+            // numeric widening or an implicit constant conversion.
+            candidates.retain(|c| {
+                let first = c.formal(0);
+                *first == value.ty || self.contracts.accepts(first, &value.ty)
+            });
+            ensure!(
+                !candidates.is_empty(),
+                "{loc}: error CSXX2003: no extension method '{name}' accepts receiver '{}'",
+                value.ty
+            );
+        }
         if candidates.len() > 1 {
             candidates.retain(|c| {
                 values
@@ -1387,12 +1416,14 @@ impl<'a> Checker<'a> {
         };
         for other in std::iter::once(first).chain(rest) {
             let same_entry = other.index == best.index && other.expanded == best.expanded;
-            ensure!(
-                same_entry || self.better(best, other, args, &values),
-                "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
-                signature(declaring_type(best.index), best.method),
-                signature(declaring_type(other.index), other.method)
-            );
+            if !same_entry && !self.better(best, other, args, &values) {
+                return Err(extensions::AmbiguousCall(format!(
+                    "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
+                    signature(declaring_type(best.index), best.method),
+                    signature(declaring_type(other.index), other.method)
+                ))
+                .into());
+            }
         }
         let index = best.index;
         let method = best.method;

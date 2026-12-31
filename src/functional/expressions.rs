@@ -1110,7 +1110,7 @@ impl Context<'_> {
                     self.catalog
                         .overloads(&Type::Struct(ty.clone()), &method, Some(self.owner))
                         .into_iter()
-                        .filter(|m| !m.instance && m.depth == 0),
+                        .filter(|m| !m.instance && !m.extension && m.depth == 0),
                 );
             }
         }
@@ -1146,6 +1146,7 @@ impl Context<'_> {
                 generics: vec![],
                 rules: vec![],
                 instance: true,
+                extension: false,
                 depth: 0,
                 access: Access::Public,
             }];
@@ -1178,6 +1179,7 @@ impl Context<'_> {
                 generics: vec![],
                 rules: vec![],
                 instance: true,
+                extension: false,
                 depth: 0,
                 access: Access::Public,
             }];
@@ -1246,9 +1248,51 @@ impl Context<'_> {
                 }
                 Some(Type::Struct(stdlib::BYTE_MEMORY.into()))
             }
-            _ => self
-                .arguments(&mut args, methods, &explicit)?
-                .or_else(|| builtin_result(&owner, &method)),
+            _ => {
+                let mut reduced = false;
+                if let (Some(Qualifier::Extension(groups)), Some(ty)) = (&e.qualifier, &receiver) {
+                    // Provide evidence for generic/lambda inference without
+                    // lowering or capturing the receiver a second time. The
+                    // semantic binder resolves the original invocation.
+                    methods.retain(|m| m.instance);
+                    for sig in &mut methods {
+                        sig.params.insert(0, ty.clone());
+                        sig.param_names.insert(0, String::new());
+                        sig.has_default.insert(0, false);
+                        sig.in_flags.insert(0, false);
+                    }
+                    let depth = methods.last().map_or(0, |m| m.depth + 1);
+                    for (index, group) in groups.iter().enumerate() {
+                        for class in group {
+                            for mut sig in self.catalog.overloads(
+                                &Type::Struct(class.clone()),
+                                &method,
+                                Some(self.owner),
+                            ) {
+                                if sig.extension && sig.depth == 0 {
+                                    sig.depth = depth + index;
+                                    methods.push(sig);
+                                }
+                            }
+                        }
+                    }
+                    args.insert(
+                        0,
+                        Expr {
+                            loc: at.clone(),
+                            label: None,
+                            qualifier: None,
+                            kind: E::Default(Some(ty.clone())),
+                        },
+                    );
+                    reduced = true;
+                }
+                let resolved = self.arguments(&mut args, methods, &explicit)?;
+                if reduced {
+                    args.remove(0);
+                }
+                resolved.or_else(|| builtin_result(&owner, &method))
+            }
         };
         e.kind = match (obj, explicit.is_empty()) {
             (Some(receiver), true) => E::Invoke(receiver, id, args),

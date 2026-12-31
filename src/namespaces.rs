@@ -227,12 +227,18 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                     );
                 }
             }
+            for m in c.methods.iter().filter(|m| m.extension) {
+                let owners = static_members.extensions.entry(m.name.clone()).or_default();
+                if !owners.contains(&c.name) {
+                    owners.push(c.name.clone());
+                }
+            }
             if has_static_imports && c.type_params.is_empty() {
                 let names = static_members.methods.entry(c.name.clone()).or_default();
                 names.extend(
                     c.methods
                         .iter()
-                        .filter(|m| !m.instance && m.access.visible())
+                        .filter(|m| !m.instance && !m.extension && m.access.visible())
                         .map(|m| m.name.clone()),
                 );
                 let values = static_members.values.entry(c.name.clone()).or_default();
@@ -926,6 +932,7 @@ impl ValueScope {
 #[derive(Default)]
 struct SourceSymbols {
     arities: HashMap<String, Vec<usize>>,
+    extensions: HashMap<String, Vec<String>>,
     methods: HashMap<String, HashSet<String>>,
     values: HashMap<String, HashSet<String>>,
     outer_values: HashMap<String, HashSet<String>>,
@@ -1578,7 +1585,92 @@ impl Resolver<'_> {
         }
     }
 
+    // Keep declaration and import scopes separate. A method in a nearer
+    // namespace shadows an outer one only when it is actually applicable.
+    fn extension_groups(&self, name: &str) -> Option<Qualifier> {
+        let owners = self.static_members.extensions.get(name)?;
+        let mut groups = vec![];
+        let mut seen = HashSet::new();
+        for scope in ancestors(self.namespace) {
+            let mut declared = vec![];
+            let mut imported = vec![];
+            for owner in owners {
+                let ns = owner.rsplit_once('.').map_or("", |(ns, _)| ns);
+                if seen.contains(owner) {
+                    continue;
+                }
+                if scope == ns {
+                    declared.push(owner.clone());
+                } else if self
+                    .imports
+                    .iter()
+                    .any(|i| i.scope == scope && i.path == if i.is_static { owner } else { ns })
+                {
+                    imported.push(owner.clone());
+                } else {
+                    continue;
+                }
+                seen.insert(owner);
+            }
+            groups.extend([declared, imported].into_iter().filter(|g| !g.is_empty()));
+        }
+        (!groups.is_empty()).then(|| Qualifier::Extension(groups.into_boxed_slice()))
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
+        self.resolve_expr(e)?;
+        if self.static_members.extensions.is_empty()
+            || !matches!(e.qualifier, None | Some(Qualifier::Value))
+        {
+            return Ok(());
+        }
+        match &mut e.kind {
+            E::Invoke(base, method, _) | E::GenericInvoke(base, method, _, _)
+                if !matches!(base.kind, E::TypeName(_) | E::Base) =>
+            {
+                if let Some(q) = self.extension_groups(method) {
+                    e.qualifier = Some(q);
+                }
+            }
+            E::Call(name, args) | E::GenericCall(name, _, args) => {
+                let Some((owner, method)) = ast::call_parts(name) else {
+                    return Ok(());
+                };
+                let Some(q) = self.extension_groups(method) else {
+                    return Ok(());
+                };
+                let mut parts = owner.split('.');
+                let at = |kind| Expr {
+                    loc: e.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind,
+                };
+                let first = parts.next().unwrap();
+                let mut base = at(match first {
+                    "this" => E::This,
+                    "base" => return Ok(()),
+                    _ => E::Name(first.into()),
+                });
+                for prop in parts {
+                    base = at(E::Member(Box::new(base), prop.into()));
+                }
+                self.expr(&mut base)?;
+                let args = std::mem::take(args);
+                let method = method.to_owned();
+                e.qualifier = Some(q);
+                e.kind = if let E::GenericCall(_, types, _) = &mut e.kind {
+                    E::GenericInvoke(Box::new(base), method, std::mem::take(types), args)
+                } else {
+                    E::Invoke(Box::new(base), method, args)
+                };
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn resolve_expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         let generic = matches!(e.kind, E::GenericCall(..));
         match &mut e.kind {

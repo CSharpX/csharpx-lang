@@ -817,3 +817,69 @@ fn property_dispatch_respects_access_and_override_contracts() {
         ),
     ]);
 }
+
+#[test]
+fn generic_extensions_preserve_receiver_identity_and_lexical_order() {
+    run_both(
+        include_str!("compatibility/match/extension.csxx"),
+        "True\n7\n10\n121\n1\n3\n9\n0\n4\n5\n6\n4\n8\n10\nTrue\n",
+    );
+}
+
+#[test]
+fn extension_declarations_candidates_and_ambiguity_are_checked() {
+    reject(&[
+        (
+            "class Bad { public static int Len(this string x) => 1; }",
+            "CSXX1003",
+        ),
+        (
+            "static class Bad<T> { public static int Len(this T x) => 1; }",
+            "CSXX1003",
+        ),
+        (
+            "static class Outer { public static class Bad { public static int Len(this int x) => 1; } }",
+            "CSXX1003",
+        ),
+        (
+            "static class Bad { public int Len(this string x) => 1; }",
+            "CSXX1003",
+        ),
+        (
+            "static class Bad { public static int Len(int i, this string x) => i; }",
+            "CSXX1003",
+        ),
+        (
+            "static class Bad { public static int Len(this int i = 0) => i; }",
+            "CSXX1003",
+        ),
+        (
+            "int i = 1; int j = i.Widen(); static class E { public static int Widen(this long value) => 7; }",
+            "CSXX2003",
+        ),
+        (
+            "int i = 1; int j = i.V(); namespace Hidden { public static class E { public static int V(this int n) => n; } }",
+            "CSXX2008",
+        ),
+        (
+            "int i = 1; int j = i.V(); static class E { private static int V(this int n) => n; }",
+            "CSXX2008",
+        ),
+        (
+            "using static E; int j = V(4); static class E { public static int V(this int n) => n; }",
+            "CSXX2008",
+        ),
+        (
+            "int i = 1; int j = i.V(); static class E { public static int V<T>(this T n) where T : C => 8; } class C {}",
+            "CSXX2014",
+        ),
+        (
+            "using A; using B; int j = (2).V(); namespace A { public static class E { public static int V(this int n) => n; } } namespace B { public static class E { public static int V(this int n) => n; } }",
+            "ambiguous call",
+        ),
+        (
+            "int j = new X().V(null); class X { public int V(string s) => 1; public int V(int[] s) => 2; } static class E { public static int V(this X x, string s) => 3; }",
+            "ambiguous call",
+        ),
+    ]);
+}

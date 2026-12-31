@@ -490,7 +490,7 @@ impl<'a> Rewrite<'a> {
                     ) => {
                         unreachable!("non-call qualifier on method name")
                     }
-                    Some(Qualifier::Value | Qualifier::SpanExtension) => {
+                    Some(Qualifier::Value | Qualifier::SpanExtension | Qualifier::Extension(_)) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
                             for ty in types {
                                 self.ty(loc, ty)?;

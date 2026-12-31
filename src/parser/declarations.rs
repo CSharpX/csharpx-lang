@@ -985,6 +985,12 @@ impl Reader<'_> {
                 }
                 "method_declaration" | "constructor_declaration" | "operator_declaration" => {
                     let parsed = self.method(member, &name, using_interop, false, false)?;
+                    ensure!(
+                        !parsed.extension
+                            || (owner.is_empty() && static_class && type_params.is_empty()),
+                        "{}: error CSXX1003: extension methods require a top-level non-generic static class",
+                        parsed.loc
+                    );
                     if parsed.name == "#cctor" {
                         ensure!(
                             static_ctor.is_none(),
@@ -2292,6 +2298,7 @@ impl Reader<'_> {
         Vec<bool>,
         bool,
         Vec<Option<ComMarshalAs>>,
+        bool,
     )> {
         if !matches!(list.kind(), "parameter_list" | "bracketed_parameter_list") {
             return Err(self.unsupported(list));
@@ -2316,6 +2323,7 @@ impl Reader<'_> {
         let mut in_flags = Vec::with_capacity(total_count);
         let mut scoped_flags = Vec::with_capacity(total_count);
         let mut marshals = Vec::with_capacity(total_count);
+        let mut extension = false;
         let mut is_params = false;
         let mut saw_default = false;
         for (index, p) in nodes.iter().copied().enumerate() {
@@ -2389,7 +2397,7 @@ impl Reader<'_> {
             let (mod_word, rest) = match after_scoped {
                 [modifier, rest @ ..]
                     if modifier.kind() == "modifier"
-                        || matches!(modifier.kind(), "params" | "in" | "ref" | "out") =>
+                        || matches!(modifier.kind(), "params" | "in" | "ref" | "out" | "this") =>
                 {
                     (Some(self.text(*modifier)), rest)
                 }
@@ -2409,6 +2417,15 @@ impl Reader<'_> {
             let mut is_in = false;
             let ty = match mod_word {
                 None => self.ty_or_ptr(ty_node, false)?,
+                Some("this") => {
+                    ensure!(
+                        index == 0 && !allow_com_attrs && !is_scoped && def_node.is_none(),
+                        "{}: error CSXX1003: 'this' must mark the first required value parameter of an extension method",
+                        self.loc(p)
+                    );
+                    extension = true;
+                    self.ty_or_ptr(ty_node, false)?
+                }
                 Some("ref" | "out") => {
                     ensure!(
                         def_node.is_none(),
@@ -2506,6 +2523,7 @@ impl Reader<'_> {
             scoped_flags,
             is_params,
             marshals,
+            extension,
         ))
     }
 
@@ -2520,7 +2538,12 @@ impl Reader<'_> {
         Vec<bool>,
         bool,
     )> {
-        let (p, d, i, sc, ip, _) = self.method_parameters_inner(list, false, false)?;
+        let (p, d, i, sc, ip, _, extension) = self.method_parameters_inner(list, false, false)?;
+        ensure!(
+            !extension,
+            "{}: error CSXX1003: 'this' parameter requires an extension method",
+            self.loc(list)
+        );
         Ok((p, d, i, sc, ip))
     }
 
@@ -2826,8 +2849,13 @@ impl Reader<'_> {
         let [ty, id, list, tail @ ..] = decl else {
             return Err(self.unsupported(node));
         };
-        let (params, param_defaults, param_in, param_scoped, is_params, param_marshals) =
+        let (params, param_defaults, param_in, param_scoped, is_params, param_marshals, extension) =
             self.method_parameters_inner(*list, in_com_interface, using_interop)?;
+        ensure!(
+            !extension,
+            "{}: error CSXX1003: interfaces cannot declare extension methods",
+            self.loc(*list)
+        );
         let ret = if in_com_interface {
             self.ty_or_ptr(*ty, true)?
         } else {
@@ -3103,8 +3131,19 @@ impl Reader<'_> {
         let [list, rest @ ..] = tail else {
             return Err(self.unsupported(node));
         };
-        let (params, param_defaults, param_in, param_scoped, is_params) =
-            self.method_parameters(*list)?;
+        let (params, param_defaults, param_in, param_scoped, is_params, _, extension) =
+            self.method_parameters_inner(*list, false, false)?;
+        ensure!(
+            !extension
+                || (flags.is_static
+                    && !class.is_empty()
+                    && !record
+                    && !in_struct
+                    && !constructor
+                    && !operator),
+            "{}: error CSXX1003: extension methods require a static method in a top-level non-generic static class",
+            self.loc(*list)
+        );
         let mut name = if operator {
             ensure!(
                 ret != Type::Void
@@ -3304,6 +3343,7 @@ impl Reader<'_> {
         };
         Ok(Method {
             contracts,
+            extension,
             is_async: flags.is_async,
             is_partial: flags.is_partial,
             dispatch,

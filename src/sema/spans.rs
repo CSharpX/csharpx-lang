@@ -661,7 +661,7 @@ pub(super) enum EscapeKind {
 
 // A conservative sum across branches prevents lowering many small sites
 // into one oversized frame. Charge one aligned slot even for an empty view.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct StackBudget {
     bytes: u64,
     sites: u32,

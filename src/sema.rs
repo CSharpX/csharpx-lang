@@ -19,6 +19,7 @@ mod com;
 mod consts;
 pub(crate) mod enums;
 mod exceptions;
+mod extensions;
 mod field_visitor;
 mod flow;
 mod freestanding;
@@ -734,7 +735,7 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
 type Candidate<'a> = (usize, &'a Method);
 type Symbols<'a> = HashMap<(&'a str, &'a str), Vec<Candidate<'a>>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scope {
     slots: HashMap<String, usize>,
     consts: HashMap<String, Expr>,
@@ -742,6 +743,7 @@ struct Scope {
     declared: HashSet<String>,
 }
 
+#[derive(Clone)]
 struct Checker<'a> {
     expansion: &'a crate::generics::Expansion,
     definition: &'a Definition,
@@ -2056,6 +2058,10 @@ impl<'a> Checker<'a> {
                     args.len()
                 );
                 self.check_receiver(loc, &receiver, name, args, node.qualifier.as_ref())?;
+                if let Some(ast::Qualifier::Extension(groups)) = &node.qualifier {
+                    return self
+                        .invoke_with_extensions(loc, receiver, name, args, explicit, groups);
+                }
                 let call = self.invoke(
                     loc,
                     receiver,
@@ -2747,7 +2753,7 @@ impl<'a> Checker<'a> {
         args: &[ast::Expr],
         type_args: Option<&[Type]>,
     ) -> Result<Expr> {
-        let imported = matches!(receiver, Receiver::Imported(_));
+        let imported = matches!(receiver, Receiver::Imported(_) | Receiver::Extension(..));
         let (index, method, mut args, prefix) =
             self.resolve_generic_call_ordered(loc, key, receiver, args, type_args)?;
         if method.is_async {

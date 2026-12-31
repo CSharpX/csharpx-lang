@@ -573,6 +573,8 @@ pub enum FfiAttr {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Method {
     pub contracts: Vec<Contract>,
+    #[serde(default)]
+    pub extension: bool,
     pub is_async: bool,
     #[serde(default)]
     pub is_partial: bool,
@@ -756,9 +758,10 @@ pub enum Qualifier {
     SharedPool,
     SpanExtension, // The receiver is a value and System is in scope here.
     Predefined,
-    Type(Box<str>),              // Original spelling before namespace expansion.
-    StaticImport(Box<[String]>), // Declaring types in the nearest using-static scope.
-    ValueTypePattern,            // Target was a struct-constrained T before specialization.
+    Type(Box<str>),                // Original spelling before namespace expansion.
+    StaticImport(Box<[String]>),   // Declaring types in the nearest using-static scope.
+    Extension(Box<[Vec<String>]>), // Declaring types, grouped in lexical lookup order.
+    ValueTypePattern,              // Target was a struct-constrained T before specialization.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

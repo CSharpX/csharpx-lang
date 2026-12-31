@@ -11,6 +11,12 @@ import tempfile
 
 
 CASES = {
+    "generic_extension": (
+        "using Model; Linear layer = new Linear().cuda(); "
+        "namespace Model { public class Module {} public class Linear : Module {} "
+        "public static class Move { public static T cuda<T>(this T module, int deviceIndex = -1) "
+        "where T : Module => module; } }"
+    ),
     "type_equality": (
         "System.Console.WriteLine(X.IsFloat<float>() && !X.IsFloat<int>()); "
         "static class X { public static bool IsFloat<T>() => typeof(T) == typeof(float); }"

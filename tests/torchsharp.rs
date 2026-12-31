@@ -657,3 +657,11 @@ fn rotary_tables_and_cache_append_on_one_stream() {
         "Rotary and KV cache passed\n"
     );
 }
+
+#[test]
+fn checkpoint_preflight_identity_and_raw_tensor_io() {
+    assert_eq!(
+        run(include_str!("gpu/TorchCheckpoint.csxx"), true),
+        "TorchSharp binary checkpoints passed\n"
+    );
+}

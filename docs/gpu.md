@@ -331,8 +331,9 @@ weights in 24 steps. It checks both parameters and the mean square error.
   and persistent buffer references, including every name of a tied weight.
   Clone entries for an independent snapshot. `load_state_dict` checks keys
   and shapes before copying under `no_grad()`, supports `string[] skip` and
-  returns deconstructible missing and unexpected key lists. File serialization
-  and arbitrary `IList` implementations are outside these methods.
+  returns deconstructible missing and unexpected key lists.
+- [Module checkpoints](../libraries/TorchSharp/ModuleIO.csxx) support `save`,
+  `load`, `save_state_dict` and `nn.Module.Create<T>`. See the binary format below.
 - [Losses](../libraries/TorchSharp/Losses.csxx) include MSE, L1, cross entropy
   and binary cross entropy with logits. Class indices use integer-valued
   float32 tensors in this subset. Dense targets use the logits' shape.
@@ -346,6 +347,51 @@ From a source checkout with PyTorch installed, run
 `python3 tools/verify_torchsharp.py target/debug/csxx`. It compares the host
 and reference executor by default. Use `--backend nvidia`, `--backend ascend`
 or `--backend ascend-a2` to qualify one device against the same cases.
+
+### TorchSharp binary checkpoints
+
+```csharp
+using TorchSharp;
+using static TorchSharp.torch;
+
+var model = nn.Linear(8, 4);
+model.save("linear.dat");
+var restored = nn.Linear(8, 4);
+restored.load("linear.dat");
+```
+
+This is the [TorchSharp module format](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Module.cs#L874-L1059).
+Each entry has a .NET UTF-8 string key and a [tensor record](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/TensorExtensionMethods.cs#L396-L551).
+The entry count, byte lengths, type codes, rank and dimensions use unsigned
+LEB128. The payload uses little-endian storage bits. Use `Tensor.Save` or
+`TensorExtensionMethods.Load(reader)` for a single record. The lowercase
+LibTorch archive functions use a separate format. There is no pickle
+interpreter in this reader.
+
+- Passing a file path or a Stream gives the method ownership of the stream.
+  Pass your own `BinaryReader` or `BinaryWriter` with `leaveOpen: true` for
+  nested records. `WriteBytesToStream` and `ReadBytesFromStream` handle raw
+  bytes without a header and leave the stream open.
+- `string[] skip` filters saved keys or skips matching records on input.
+  Strict file loading still compares the file count to the whole state.
+  Use `strict: false` for a partial file. `loadedParameters` reports whether
+  each key exists on the destination, including skipped keys.
+- The [tensor reader](../libraries/TorchSharp/TensorIO.csxx) checks the
+  complete metadata and available bytes before applying a seekable file.
+  It stages one payload at a time, preserves references to existing model
+  parameters and invalidates stale device mirrors. Concurrent file changes
+  or I/O errors during the second pass can still interrupt the load.
+  Non-seekable input stages all selected tensors before applying them and
+  limits an individual payload to Int32.MaxValue bytes.
+- The ten current storage types support scalars, empty axes and strided
+  views. The tensor format does not store an autograd graph, strides, a
+  module constructor, an optimizer or a device ordinal.
+
+`python3 tools/verify_torchsharp_checkpoint.py target/debug/csxx` builds
+an independent .NET 10 BinaryWriter fixture without restoring packages.
+The test compares file bytes, all FP16 and BF16 bit patterns, signed zero,
+large integers, UTF-8 keys and two multi-byte shape prefixes. The test
+can also take `--backend nvidia`, `--backend ascend` or `--backend ascend-a2`.
 
 ## Attention and feature normalization
 

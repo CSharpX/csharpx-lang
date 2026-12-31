@@ -1,0 +1,210 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // All offsets are in bytes. A stream can split a single element across
+        // chunks. Never convert the payload through float, even for a view.
+        private static void Transfer<T>(T[] storage, long start, long length, Stream stream,
+                                        int bufferSize, bool reading)
+        {
+            if (length == 0) return;
+            byte[] bytes = new byte[(int)Math.Min(length, (long)bufferSize)];
+            for (long i = 0; i < length; i += bytes.Length)
+            {
+                int size = (int)Math.Min(length - i, (long)bytes.Length);
+                if (reading)
+                {
+                    stream.ReadExactly(bytes, 0, size);
+                    Buffer.BlockCopy64(bytes, 0L, storage, start + i, size);
+                }
+                else
+                {
+                    Buffer.BlockCopy64(storage, start + i, bytes, 0L, size);
+                    stream.Write(bytes, 0, size);
+                }
+            }
+        }
+
+        private void DenseTransfer(Stream stream, int bufferSize, bool reading)
+        {
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
+            long offset = ElementSize * origin;
+            long length = nbytes;
+            if (version.Full != null) Transfer(version.Full, offset, length, stream, bufferSize, reading);
+            else if (version.Doubles != null) Transfer(version.Doubles, offset, length, stream, bufferSize, reading);
+            else if (version.Halves != null) Transfer(version.Halves, offset, length, stream, bufferSize, reading);
+            else if (version.BFloatValues != null) Transfer(version.BFloatValues, offset, length, stream, bufferSize, reading);
+            else if (version.Longs != null) Transfer(version.Longs, offset, length, stream, bufferSize, reading);
+            else if (version.Ints != null) Transfer(version.Ints, offset, length, stream, bufferSize, reading);
+            else if (version.Shorts != null) Transfer(version.Shorts, offset, length, stream, bufferSize, reading);
+            else if (version.Bytes != null) Transfer(version.Bytes, offset, length, stream, bufferSize, reading);
+            else if (version.Signed != null) Transfer(version.Signed, offset, length, stream, bufferSize, reading);
+            else if (version.Bools != null) Transfer(version.Bools, offset, length, stream, bufferSize, reading);
+            else throw new InvalidOperationException("No host tensor storage.");
+        }
+
+        public void WriteBytesToStream(Stream stream, int bufferSize = 1024)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
+            EnsureHost(false);
+            if (dense) DenseTransfer(stream, bufferSize, false);
+            else
+            {
+                var snapshot = new Tensor(dimensions, dtype);
+                for (int i = 0; i < count; i++) snapshot.CopyElement(this, Address(i), i);
+                snapshot.DenseTransfer(stream, bufferSize, false);
+            }
+        }
+
+        internal static Tensor ReadPayload(Stream stream, long[] shape, ScalarType type, int bufferSize)
+        {
+            long length = Tensor.Count(shape) * ScalarSize(type);
+            if (stream.CanSeek)
+            {
+                if (length > stream.Length - stream.Position) throw new EndOfStreamException();
+                var result = new Tensor(shape, type);
+                result.DenseTransfer(stream, bufferSize, true);
+                return result;
+            }
+            // Do not trust a giant shape on a non-seekable stream. Consume the
+            // actual data before allocating storage for the declared count.
+            using var pending = new MemoryStream();
+            if (length > int.MaxValue)
+                throw new NotSupportedException("Use a seekable stream for tensors exceeding 2 GiB.");
+            TensorRecord.Consume(stream, length, pending, bufferSize);
+            pending.Position = 0L;
+            return ReadPayload(pending, shape, type, bufferSize);
+        }
+
+        public void ReadBytesFromStream(Stream stream, int bufferSize = 1024)
+        {
+            if (stream == null) throw new ArgumentNullException("stream");
+            if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
+            ValidateWrite();
+            var staged = ReadPayload(stream, dimensions, dtype, bufferSize);
+            using var guard = no_grad();
+            copy_(staged);
+        }
+
+        public void Save(BinaryWriter writer)
+        {
+            if (writer == null) throw new ArgumentNullException("writer");
+            writer.Write7BitEncodedInt((int)dtype);
+            writer.Write7BitEncodedInt(dimensions.Length);
+            foreach (long dim in dimensions) writer.Write7BitEncodedInt64(dim);
+            WriteBytesToStream(writer.BaseStream, TensorRecord.BlockBytes);
+        }
+
+        public void Save(Stream stream)
+        {
+            using var writer = new BinaryWriter(stream);
+            Save(writer);
+        }
+
+        public void Save(string location)
+        {
+            using var output = File.Create(location);
+            Save(output);
+        }
+
+        public void Load(BinaryReader reader, bool skip = false)
+        {
+            var record = TensorRecord.Read(reader);
+            if (record.Kind != dtype) throw new ArgumentException("Tensor data types differ.");
+            if (skip) { record.Skip(reader.BaseStream); return; }
+            if (!SameShape(record.Shape, dimensions)) throw new ArgumentException("Tensor shapes differ.");
+            ReadBytesFromStream(reader.BaseStream, TensorRecord.BlockBytes);
+        }
+    }
+}
+
+// TorchSharp's .NET tensor record uses unsigned LEB128 for dtype, rank and
+// dimensions followed by a dense, little-endian payload. It has no magic bytes.
+internal sealed class TensorRecord
+{
+    internal const int BlockBytes = 65536;
+    internal torch.ScalarType Kind;
+    internal long[] Shape;
+    private long size;
+
+    internal static long ReadLength(BinaryReader reader)
+    {
+        long value = reader.Read7BitEncodedInt64();
+        if (value < 0 || value > int.MaxValue)
+            throw new InvalidDataException("Checkpoint count exceeds the CSharpX array limit.");
+        return value;
+    }
+
+    internal static TensorRecord Read(BinaryReader reader)
+    {
+        if (reader == null) throw new ArgumentNullException("reader");
+        long code = ReadLength(reader);
+        if (code > 15) throw new InvalidDataException("Unknown tensor element type.");
+        var kind = (torch.ScalarType)code;
+        torch.Supported(kind);
+        long rank = ReadLength(reader);
+        var stream = reader.BaseStream;
+        if (stream.CanSeek && rank > stream.Length - stream.Position) throw new EndOfStreamException();
+        var axes = new List<long>();
+        for (int i = 0; i < rank; ++i) axes.Add(ReadLength(reader));
+        long[] shape = axes.ToArray();
+        long size = Tensor.Count(shape) * Tensor.ScalarSize(kind);
+        if (stream.CanSeek && size > stream.Length - stream.Position) throw new EndOfStreamException();
+        return new TensorRecord { Kind = kind, Shape = shape, size = size };
+    }
+
+    internal static void Consume(Stream stream, long count, Stream destination, int bufferSize)
+    {
+        if (count == 0) return;
+        byte[] bytes = new byte[(int)Math.Min(count, (long)bufferSize)];
+        while (count > 0)
+        {
+            int n = (int)Math.Min(count, (long)bytes.Length);
+            stream.ReadExactly(bytes, 0, n);
+            if (destination != null) destination.Write(bytes, 0, n);
+            count -= n;
+        }
+    }
+
+    internal void Skip(Stream stream)
+    {
+        if (stream.CanSeek)
+        {
+            if (size > stream.Length - stream.Position) throw new EndOfStreamException();
+            stream.Position = stream.Position + size;
+        }
+        else Consume(stream, size, null, BlockBytes);
+    }
+
+    internal Tensor Materialize(Stream stream) => Tensor.ReadPayload(stream, Shape, Kind, BlockBytes);
+}
+
+public static class TensorExtensionMethods
+{
+    public static void Save(Tensor tensor, BinaryWriter writer) => tensor.Save(writer);
+    public static void Save(Tensor tensor, Stream stream) => tensor.Save(stream);
+    public static void Save(Tensor tensor, string location) => tensor.Save(location);
+    public static void Load(Tensor tensor, BinaryReader reader, bool skip = false) => tensor.Load(reader, skip);
+
+    public static Tensor Load(BinaryReader reader, bool skip = false)
+    {
+        var record = TensorRecord.Read(reader);
+        if (!skip) return record.Materialize(reader.BaseStream);
+        record.Skip(reader.BaseStream);
+        return new Tensor(record.Shape, record.Kind);
+    }
+
+    public static void Load(ref Tensor tensor, BinaryReader reader, bool skip = false)
+    {
+        if (tensor is null) tensor = Load(reader, skip);
+        else tensor.Load(reader, skip);
+    }
+}

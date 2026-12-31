@@ -148,12 +148,53 @@ public static partial class torch
             Changed();
         }
 
+        // BlockCopy64 handles overlap within a chunk. Walk backwards for a
+        // right shift so even multi-gigabyte copies cannot overwrite the
+        // next chunk. Different wrappers may share one underlying array.
+        private static void CopyRange<T>(T[] src, long start, T[] dst, long offset, long bytes)
+        {
+            long remaining = bytes;
+            while (remaining > 0)
+            {
+                int n = (int)Math.Min(remaining, 1073741824L);
+                long at = start < offset ? remaining - n : bytes - remaining;
+                Buffer.BlockCopy64(src, start + at, dst, offset + at, n);
+                remaining -= n;
+            }
+        }
+
+        private void CopyDense(Tensor source)
+        {
+            long start = source.ElementSize * source.origin;
+            long dst = ElementSize * origin;
+            long size = nbytes;
+            if (version.Full != null) CopyRange(source.version.Full, start, version.Full, dst, size);
+            else if (version.Doubles != null) CopyRange(source.version.Doubles, start, version.Doubles, dst, size);
+            else if (version.Halves != null) CopyRange(source.version.Halves, start, version.Halves, dst, size);
+            else if (version.BFloatValues != null) CopyRange(source.version.BFloatValues, start, version.BFloatValues, dst, size);
+            else if (version.Longs != null) CopyRange(source.version.Longs, start, version.Longs, dst, size);
+            else if (version.Ints != null) CopyRange(source.version.Ints, start, version.Ints, dst, size);
+            else if (version.Shorts != null) CopyRange(source.version.Shorts, start, version.Shorts, dst, size);
+            else if (version.Bytes != null) CopyRange(source.version.Bytes, start, version.Bytes, dst, size);
+            else if (version.Signed != null) CopyRange(source.version.Signed, start, version.Signed, dst, size);
+            else if (version.Bools != null) CopyRange(source.version.Bools, start, version.Bools, dst, size);
+            else throw new InvalidOperationException("No host tensor storage.");
+        }
+
         public Tensor copy_(Tensor source, bool nonBlocking = false)
         {
             if (GradMode.Enabled && (tracking || source.tracking))
                 throw new InvalidOperationException("Use detach() before an in-place copy on tracked tensors.");
-            Tensor expanded = source.broadcast_to(dimensions);
+            Tensor expanded = SameShape(dimensions, source.dimensions) ? source : source.broadcast_to(dimensions);
             ValidateWrite();
+            if (dense && expanded.dense && dtype == expanded.dtype)
+            {
+                expanded.EnsureHost(false);
+                EnsureHost(false);
+                CopyDense(expanded);
+                Changed();
+                return this;
+            }
             // Snapshot an overlapping source before the first write. Preserve
             // integer precision and NaN payloads when no cast is requested.
             if (expanded.version == version) expanded = expanded.detach().clone();

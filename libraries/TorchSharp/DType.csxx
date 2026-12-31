@@ -148,7 +148,8 @@ public static partial class torch
         }
 
         public ScalarType dtype => version.Kind;
-        public long ElementSize => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
+        public long ElementSize => ScalarSize(dtype);
+        internal static long ScalarSize(ScalarType dtype) => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
             (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 ? 4L :
             (dtype == ScalarType.Float16 || dtype == ScalarType.BFloat16 || dtype == ScalarType.Int16 ? 2L : 1L));
         public long nbytes => ElementSize * count;

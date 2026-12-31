@@ -1,0 +1,81 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var gen = new Generator(42);
+if (gen.initial_seed() != 42) throw new Exception("seed");
+var order = randperm(5, device:target, generator:gen);
+if (!order.allclose(tensor(new long[] {2,4,3,0,1}, device:target))) throw new Exception("randperm");
+gen.manual_seed(4294967338L);
+if (gen.initial_seed() != 4294967338L) throw new Exception("high seed");
+var first = randn(1, device:target, generator:gen);
+var state = gen.get_state();
+if (state.numel() != 5056 || state.dtype != uint8 || state.device.type != DeviceType.CPU)
+    throw new Exception("state layout");
+var sample = randn(3, 3, device:target, generator:gen);
+var next = randint(-30, 76, new int[] {2,4}, device:target, generator:gen);
+gen.set_state(state);
+var saved = state.clone();
+state.zero_();
+int errors = 0;
+try { gen.set_state(state); } catch (ArgumentException) { errors++; }
+try { randint(-200, 127, new long[] {1}, dtype:int8, generator:gen); }
+catch (ArgumentOutOfRangeException) { errors++; }
+try { rand(1,2, generator:gen, names:new string[] {"x","x"}); } catch (ArgumentException) { errors++; }
+try { rand(1,2, generator:gen, names:new string[] {"x"}); } catch (ArgumentException) { errors++; }
+if (!sample.allclose(randn(3,3,device:target,generator:gen),0,0) ||
+    !next.allclose(randint(-30,76,new long[] {2,4},device:target,generator:gen),0,0))
+    throw new Exception("invalid request consumed state or lost paired normal");
+using (var global = manual_seed(-123))
+{
+    if (global.initial_seed() != -123 || torch.random.initial_seed() != -123) throw new Exception("negative seed");
+}
+set_rng_state(saved);
+saved.zero_();
+if (!sample.allclose(randn(3,3,device:target),0,0) || initial_seed() != 4294967338L)
+    throw new Exception("restored state was aliased");
+var cols = new string[] {"N","C"};
+var x = rand(3,2,device:target,names:cols);
+cols[0] = "changed";
+x.names[1] = "invalid";
+var y = x.transpose(0,1).clone();
+if (x.names[0] != "N" || x.names[1] != "C" || y.names[0] != "C" || y.names[1] != "N")
+    throw new Exception("named alias");
+var aligned = y.align_to("N","H","C");
+if (aligned.size(1) != 1 || aligned.names[0] != "N" || !aligned.squeeze(1).allclose(x))
+    throw new Exception("align");
+var part = aligned.select(1,0).slice(1,0,1).expand(3,4);
+if (part.names[1] != "C" || !part.rand_like().has_names() || !part.randint_like(0,2).has_names())
+    throw new Exception("view names");
+var unnamed = x.rename(null);
+var dims = new List<string>();
+dims.Add("N");
+dims.Add("C");
+if (unnamed.has_names() || !x.has_names() || unnamed.refine_names(dims).align_as(y).names[1] != "N")
+    throw new Exception("refine");
+var bias = rand(2, device:target, names:new string[] {"C"});
+var weights = rand(2,1,device:target,names:new string[] {"C","D"});
+if ((x + bias).relu().names[1] != "C" || x.matmul(weights).names[1] != "D")
+    throw new Exception("operation names");
+try { x.add(bias.rename(new string[] {"H"})); } catch (ArgumentException) { errors++; }
+try { x.refine_names("M","C"); } catch (ArgumentException) { errors++; }
+try { x.align_to("C"); } catch (ArgumentException) { errors++; }
+var tracked = ones(4,5,device:target,requires_grad:true);
+try { tracked.normal_(); } catch (InvalidOperationException) { errors++; }
+using (no_grad()) tracked.slice(1,1,5,2).uniform_(-3.0,-2.0,gen);
+if (tracked.values[0] != 1 || tracked.values[1] > -2 || tracked.values[19] != 1)
+    throw new Exception("strided fill");
+gen.manual_seed(42);
+var field = normal(zeros(2,1,device:target),ones(1,2,device:target),gen);
+gen.manual_seed(42);
+if (!field.allclose(randn(2,2,device:target,generator:gen))) throw new Exception("broadcast noise");
+gen.Dispose();
+try { gen.get_state(); } catch (ObjectDisposedException) { errors++; }
+if (errors != 9) throw new Exception("generator validation");
+Console.WriteLine("Generator and named views passed");

@@ -838,3 +838,43 @@ fn affine_quantization_preserves_storage_axes_and_gradients() {
         "Affine quantization, channels and gradients passed\n"
     );
 }
+
+#[test]
+fn generator_state_and_named_views() {
+    assert_eq!(
+        run(include_str!("gpu/TorchGenerator.csxx"), true),
+        "Generator and named views passed\n"
+    );
+}
+
+#[test]
+fn default_generator_has_atomic_draw_blocks_across_workers() {
+    let source = r#"
+using System;
+using System.Threading.Tasks;
+using TorchSharp;
+using static TorchSharp.torch;
+manual_seed(1234);
+int first = Worker.Draw();
+int second = Worker.Draw();
+var after = get_rng_state();
+manual_seed(1234);
+var a = Task.Run(() => Worker.Draw());
+var b = Task.Run(() => Worker.Draw());
+int u = await a;
+int v = await b;
+if (first == second || !((first == u && second == v) || (first == v && second == u)))
+    throw new Exception("overlapping draws");
+if (!after.allclose(get_rng_state(), 0, 0)) throw new Exception("worker cursor");
+Console.WriteLine("ok");
+public static class Worker
+{
+    public static int Draw()
+    {
+        using var x = rand(4097);
+        return BitConverter.SingleToInt32Bits(x.values[4096]);
+    }
+}
+"#;
+    assert_eq!(run(source, true), "ok\n");
+}

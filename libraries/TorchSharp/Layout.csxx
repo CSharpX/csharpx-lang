@@ -22,6 +22,8 @@ public static partial class torch
             version = source.version;
             quantizer = source.quantizer;
             storageQuantizer = source.storageQuantizer;
+            if (source.dimensionNames != null && SameShape(size, source.dimensions))
+                dimensionNames = source.dimensionNames;
             long span = start;
             long expected = 1;
             bool contiguous = true;
@@ -239,6 +241,12 @@ public static partial class torch
                     layout[i] = ProductStride(layout[i + 1], size[i + 1]);
             }
             Tensor result = new Tensor(this, size, layout, origin);
+            if (dimensionNames != null)
+            {
+                result.dimensionNames = new string[size.Length];
+                for (int i = 0; i < dimensionNames.Length; i++)
+                    result.dimensionNames[pad + i] = dimensionNames[i];
+            }
             if (HasChannels)
             {
                 int axis = quantizer.Axis;
@@ -281,6 +289,12 @@ public static partial class torch
                 layout[i] = steps[d];
             }
             Tensor result = Track(new Tensor(this, size, layout, origin), Op.Permute, this);
+            if (dimensionNames != null)
+            {
+                result.dimensionNames = new string[rank];
+                for (int i = 0; i < rank; i++)
+                    result.dimensionNames[(int)inverse[i]] = dimensionNames[i];
+            }
             if (HasChannels) result.quantizer = MoveChannel(size, (int)inverse[quantizer.Axis]);
             if (result.history != null) result.history.Permutation = inverse;
             return result;
@@ -310,6 +324,12 @@ public static partial class torch
                 }
             }
             Tensor result = new Tensor(this, size, layout, origin);
+            if (dimensionNames != null)
+            {
+                result.dimensionNames = new string[rank];
+                for (int i = 0; i < rank-1; i++)
+                    result.dimensionNames[i < axis ? i : i+1] = dimensionNames[i];
+            }
             if (HasChannels) result.quantizer = MoveChannel(size, quantizer.Axis < axis ? quantizer.Axis : quantizer.Axis + 1);
             return Track(result, Op.View, this);
         }
@@ -340,6 +360,14 @@ public static partial class torch
             }
             Tensor result = new Tensor(this, size, layout, origin);
             result.quantizer = q;
+            if (dimensionNames != null)
+            {
+                string[] remaining = new string[n];
+                int k = 0;
+                for (int i = 0; i < rank; i++)
+                    if (dimensions[i] != 1 || (axis >= 0 && axis != i)) remaining[k++] = dimensionNames[i];
+                result.SetNames(remaining);
+            }
             return Track(result, Op.View, this);
         }
 

@@ -1,0 +1,300 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Generator manual_seed(long seed) => Generator.Default.manual_seed(seed);
+    public static long seed() => Generator.Default.seed();
+    public static long initial_seed() => Generator.Default.initial_seed();
+    public static Tensor get_rng_state() => Generator.Default.get_state();
+    public static void set_rng_state(Tensor new_state) => Generator.Default.set_state(new_state);
+
+    public static partial class random
+    {
+        public static Generator manual_seed(long seed) => torch.manual_seed(seed);
+        public static long seed() => torch.seed();
+        public static long initial_seed() => torch.initial_seed();
+        public static Tensor get_rng_state() => torch.get_rng_state();
+        public static void set_rng_state(Tensor new_state) => torch.set_rng_state(new_state);
+    }
+
+    // The same generator supplies all targets. Only the state transition is
+    // serialized. Each operation consumes one contiguous sequence of words.
+    public class Generator : IDisposable
+    {
+        [InlineArray(624)]
+        private struct Words { private uint first; }
+
+        private struct Engine
+        {
+            public long seed;
+            public int position;
+            public int ready;
+            public Words words;
+            public double normal;
+            public bool paired;
+            public long floatCache;
+        }
+
+        private sealed class Local
+        {
+            public Engine state;
+            public int gate;
+        }
+
+        // Worker heaps are independent. A process-wide default generator must
+        // contain only inline values. Wrappers never own or release this state.
+        private static Engine shared;
+        private static int sharedGate;
+        private readonly Local local;
+        private readonly torch.Device placement;
+        private int disposed;
+
+        public Generator(ulong seed = 0, torch.Device? device = null)
+        {
+            placement = device ?? CPU;
+            if (device != null) torch.cuda.Resolve(device);
+            local = new Local();
+            Reset(ref local.state, unchecked((long)seed));
+        }
+
+        private Generator(bool useDefault)
+        {
+            placement = CPU;
+            local = null;
+        }
+
+        public static Generator Default => new Generator(true);
+        public torch.Device device => placement;
+
+        private static void Reset(ref Engine state, long seed)
+        {
+            state.seed = seed;
+            state.position = 0;
+            state.ready = 1;
+            state.normal = 0;
+            state.paired = false;
+            state.floatCache = 0;
+            uint word = unchecked((uint)seed);
+            state.words[0] = word;
+            for (int i = 1; i < 624; i++)
+            {
+                word = unchecked((word ^ (word >> 30)) * 1812433253U + (uint)i);
+                state.words[i] = word;
+            }
+        }
+
+        // MT19937, with the circular update split at the lag boundary.
+        private static uint Draw(ref Engine state)
+        {
+            if (state.position == 0 || state.position == 624)
+            {
+                for (int i = 0; i < 624; i++)
+                {
+                    uint pair = (state.words[i] & 0x80000000U) |
+                        (state.words[i == 623 ? 0 : i + 1] & 0x7fffffffU);
+                    uint other = state.words[i < 227 ? i + 397 : i - 227];
+                    state.words[i] = other ^ (pair >> 1) ^ ((pair & 1U) == 0U ? 0U : 0x9908b0dfU);
+                }
+                state.position = 0;
+            }
+            uint x = state.words[state.position];
+            state.position++;
+            x ^= x >> 11;
+            x ^= (x << 7) & 0x9d2c5680U;
+            x ^= (x << 15) & 0xefc60000U;
+            return x ^ (x >> 18);
+        }
+
+        private static void Acquire(ref int gate)
+        {
+            while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) Thread.Sleep(1);
+        }
+        private void Enter()
+        {
+            if (Interlocked.CompareExchange(ref disposed, 0, 0) != 0)
+                throw new ObjectDisposedException("Generator");
+            if (local == null)
+            {
+                Acquire(ref sharedGate);
+                if (shared.ready == 0)
+                {
+                    try { Reset(ref shared, Random.Shared.NextInt64()); }
+                    catch
+                    {
+                        Interlocked.Exchange(ref sharedGate, 0);
+                        throw;
+                    }
+                }
+            }
+            else Acquire(ref local.gate);
+        }
+
+        private void Leave()
+        {
+            if (local == null) Interlocked.Exchange(ref sharedGate, 0);
+            else Interlocked.Exchange(ref local.gate, 0);
+        }
+
+        public void Dispose() { Interlocked.Exchange(ref disposed, 1); }
+
+        public Generator manual_seed(long seed)
+        {
+            Enter();
+            try
+            {
+                if (local == null) Reset(ref shared, seed);
+                else Reset(ref local.state, seed);
+                return this;
+            }
+            finally { Leave(); }
+        }
+
+        public long seed()
+        {
+            long value = Random.Shared.NextInt64();
+            manual_seed(value);
+            return value;
+        }
+
+        public long initial_seed()
+        {
+            Enter();
+            try { return local == null ? shared.seed : local.state.seed; }
+            finally { Leave(); }
+        }
+
+        // CPU generator record on little-endian 64-bit targets. Slots 3..626
+        // contain zero-extended words. The cached second normal is at byte 5024.
+        private static void Snapshot(ref Engine state, long[] slots)
+        {
+            slots[0] = state.seed;
+            slots[1] = 4294967296L + (state.position == 0 ? 1 : 625 - state.position);
+            slots[2] = state.position;
+            for (int i = 0; i < 624; i++) slots[i + 3] = (long)state.words[i];
+            slots[628] = state.paired ? BitConverter.DoubleToInt64Bits(state.normal) : 0L;
+            slots[630] = state.paired ? 1L : 0L;
+            slots[631] = state.floatCache;
+        }
+
+        public Tensor get_state()
+        {
+            long[] slots = new long[632];
+            Enter();
+            try
+            {
+                if (local == null) Snapshot(ref shared, slots);
+                else Snapshot(ref local.state, slots);
+            }
+            finally { Leave(); }
+            byte[] data = new byte[5056];
+            Buffer.BlockCopy64(slots, 0L, data, 0L, 5056);
+            return torch.tensor(data, device: CPU);
+        }
+
+        private static void Restore(ref Engine state, long[] slots)
+        {
+            state.seed = slots[0];
+            state.ready = 1;
+            state.position = (int)slots[2];
+            for (int i = 0; i < 624; i++) state.words[i] = (uint)slots[i + 3];
+            state.paired = slots[630] != 0;
+            state.normal = BitConverter.Int64BitsToDouble(slots[628]);
+            state.floatCache = slots[631];
+        }
+
+        public void set_state(Tensor value)
+        {
+            if (value is null || value.dtype != uint8 || value.dim() != 1 || value.numel() != 5056)
+                throw new ArgumentException("Expected a 5056-byte generator state.");
+            long[] slots = value.GeneratorSlots();
+            long position = slots[2];
+            if (position < 0 || position > 624 ||
+                slots[1] != 4294967296L + (position == 0 ? 1L : 625L - position) ||
+                slots[630] < 0 || slots[630] > 1 || (slots[631] >> 32) < 0 || (slots[631] >> 32) > 1)
+                throw new ArgumentException("Invalid generator cursor or normal cache flag.");
+            for (int i = 0; i < 624; i++)
+                if (slots[i+3] < 0 || slots[i+3] > 4294967295L)
+                    throw new ArgumentException("Invalid generator word.");
+            Enter();
+            try
+            {
+                if (local == null) Restore(ref shared, slots);
+                else Restore(ref local.state, slots);
+            }
+            finally { Leave(); }
+        }
+
+        internal uint[] DrawWords(long count)
+        {
+            if (count < 0 || count > int.MaxValue) throw new ArgumentOutOfRangeException("Random draw count");
+            uint[] words = new uint[(int)count];
+            Enter();
+            try
+            {
+                if (local == null)
+                    for (int i = 0; i < words.Length; i++) words[i] = Draw(ref shared);
+                else
+                    for (int i = 0; i < words.Length; i++) words[i] = Draw(ref local.state);
+            }
+            finally { Leave(); }
+            return words;
+        }
+
+        private static double Unit(ref Engine state)
+        {
+            ulong hi = (ulong)Draw(ref state);
+            ulong lo = (ulong)Draw(ref state);
+            return (double)(((hi << 32) | lo) & 0x1fffffffffffffUL) / 9007199254740992.0;
+        }
+
+        private static double SingleNormal(ref Engine state)
+        {
+            if (state.paired)
+            {
+                state.paired = false;
+                return state.normal;
+            }
+            double angle = Math.Tau * Unit(ref state);
+            double r = Math.Sqrt(-2.0 * Math.Log(1.0 - Unit(ref state)));
+            state.normal = r * Math.Sin(angle);
+            state.paired = true;
+            return r * Math.Cos(angle);
+        }
+
+        internal double[] ScalarNormals(int count)
+        {
+            double[] values = new double[count];
+            Enter();
+            try
+            {
+                if (local == null)
+                    for (int i = 0; i < count; i++) values[i] = SingleNormal(ref shared);
+                else
+                    for (int i = 0; i < count; i++) values[i] = SingleNormal(ref local.state);
+            }
+            finally { Leave(); }
+            return values;
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal long[] GeneratorSlots()
+        {
+            EnsureHost(false);
+            long[] slots = new long[632];
+            if (dense) Buffer.BlockCopy64(version.Bytes, origin, slots, 0L, 5056);
+            else
+            {
+                byte[] data = new byte[5056];
+                for (int i = 0; i < count; i++) data[i] = version.Bytes[Address(i)];
+                Buffer.BlockCopy64(data, 0L, slots, 0L, 5056);
+            }
+            return slots;
+        }
+    }
+}

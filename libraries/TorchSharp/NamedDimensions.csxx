@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private string[] dimensionNames;
+        internal string[] DimensionNames => dimensionNames;
+
+        private string[] WithoutName(int axis)
+        {
+            string[] result = new string[dimensions.Length - 1];
+            bool any = false;
+            for (int i = 0; i < dimensions.Length; i++)
+            {
+                if (i == axis) continue;
+                result[i < axis ? i : i - 1] = dimensionNames[i];
+                if (dimensionNames[i] != null) any = true;
+            }
+            return any ? result : null;
+        }
+
+        private static string BroadcastName(Tensor tensor, int axis)
+            => axis < 0 || tensor.dimensionNames == null ? null : tensor.dimensionNames[axis];
+
+        private void InferNames(Tensor left, Tensor right, Op op, int axis)
+        {
+            if (op == Op.Permute || op == Op.Expand || op == Op.Slice || op == Op.View) return;
+            int rank = dimensions.Length;
+            int a = left.dimensions.Length;
+            if (right is null)
+            {
+                if (a == rank) dimensionNames = left.dimensionNames;
+                else if (axis >= 0 && axis < a && rank == a - 1) dimensionNames = left.WithoutName(axis);
+                return;
+            }
+            int b = right.dimensions.Length;
+            bool product = op == Op.Matmul;
+            if (!product && op != Op.Add && op != Op.Sub && op != Op.Mul && op != Op.Div &&
+                op != Op.Maximum && op != Op.Minimum && op != Op.Pow && op != Op.SiluMul && op != Op.Where) return;
+            int outer = product ? rank - (a > 1 ? 1 : 0) - (b > 1 ? 1 : 0) : rank;
+            string[] result = new string[rank];
+            for (int i = 0; i < outer; i++)
+            {
+                string x = BroadcastName(left, i + a - outer - (product ? 2 : 0));
+                string y = BroadcastName(right, i + b - outer - (product ? 2 : 0));
+                if (x != null && y != null && x != y) throw new ArgumentException("Incompatible dimension names.");
+                result[i] = x ?? y;
+            }
+            if (product)
+            {
+                if (a > 1) result[outer] = BroadcastName(left, a - 2);
+                if (b > 1) result[rank - 1] = BroadcastName(right, b - 1);
+            }
+            SetNames(result);
+        }
+
+        public bool has_names()
+        {
+            RequireValid();
+            return dimensionNames != null;
+        }
+
+        public string[] names
+        {
+            get
+            {
+                RequireValid();
+                string[] result = new string[dimensions.Length];
+                if (dimensionNames != null)
+                    for (int i = 0; i < result.Length; i++) result[i] = dimensionNames[i];
+                return result;
+            }
+        }
+
+        private static void CheckName(string name)
+        {
+            if (name.Length == 0) throw new ArgumentException("A dimension name cannot be empty.");
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+                    !(i > 0 && c >= '0' && c <= '9')) throw new ArgumentException("Invalid dimension name.");
+            }
+        }
+
+        internal Tensor SetNames(string[] names)
+        {
+            RequireValid();
+            if (names == null) { dimensionNames = null; return this; }
+            if (names.Length != dimensions.Length) throw new ArgumentException("Expected one name per dimension.");
+            string[] result = new string[names.Length];
+            bool any = false;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i] == null) continue;
+                CheckName(names[i]);
+                for (int j = 0; j < i; j++) if (result[j] == names[i]) throw new ArgumentException("Duplicate dimension name.");
+                result[i] = names[i];
+                any = true;
+            }
+            dimensionNames = any ? result : null;
+            return this;
+        }
+
+        public Tensor rename(IEnumerable<string?>? names)
+            => alias().rename_(names);
+        public Tensor rename_(IEnumerable<string?>? names)
+            => SetNames(names == null ? null : names.ToArray());
+        public Tensor refine_names(IEnumerable<string> names) => refine_names(names.ToArray());
+        public Tensor align_to(IEnumerable<string> names) => align_to(names.ToArray());
+
+        public Tensor refine_names(params string[] names)
+        {
+            if (names == null || names.Length != dimensions.Length) throw new ArgumentException("Incompatible names.");
+            if (dimensionNames != null)
+                for (int i = 0; i < dimensions.Length; i++)
+                    if (dimensionNames[i] != null && dimensionNames[i] != names[i])
+                        throw new ArgumentException("A named dimension cannot be changed by refine_names.");
+            return alias().SetNames(names);
+        }
+
+        public Tensor align_to(params string[] names)
+        {
+            if (names == null || names.Length < dimensions.Length) throw new ArgumentException("Incompatible names.");
+            long[] permutation = new long[dimensions.Length];
+            bool[] insert = new bool[names.Length];
+            int count = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i] == null) throw new ArgumentException("align_to requires names for every axis.");
+                int axis = -1;
+                if (dimensionNames != null)
+                    for (int j = 0; j < dimensions.Length; j++) if (names[i] == dimensionNames[j]) axis = j;
+                if (axis < 0) insert[i] = true;
+                else if (count < permutation.Length) permutation[count++] = axis;
+                else throw new ArgumentException("Duplicate dimension name.");
+            }
+            if (count != dimensions.Length) throw new ArgumentException("All original dimension names must be present.");
+            Tensor result = permute(permutation);
+            for (int i = 0; i < names.Length; i++) if (insert[i]) result = result.unsqueeze(i);
+            return result.SetNames(names);
+        }
+
+        public Tensor align_as(Tensor other) => align_to(other.names);
+    }
+}

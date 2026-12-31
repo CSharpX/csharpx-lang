@@ -207,8 +207,17 @@ detaching it first.
   the view operations `split`, `chunk`, `tensor_split`, `unbind`. Concatenation
   copies into a single destination and records each differentiable input
   occurrence for backward, including shared or empty tensors.
-- `manual_seed(long)` returns void and resets the local SplitMix64 sequence.
-  Normal draws use Box–Muller. Bitwise agreement with PyTorch is outside scope.
+- [Generator](../libraries/TorchSharp/Generator.csxx) implements MT19937 in CSharpX.
+  `manual_seed(long)` returns a wrapper for the process generator. An explicit
+  `new Generator(42)` has an independent stream. `get_rng_state` and `set_rng_state`
+  use the 5056-byte little-endian PyTorch CPU state, including the spare normal.
+  [Sampling](../libraries/TorchSharp/RandomSampling.csxx) supports `rand`, `randn`,
+  `randint`, `randperm`, `normal`, `random_`, `uniform_` and `normal_`. All backends
+  currently draw on the host and transfer to the requested device. The numerical
+  oracle uses PyTorch CPU. Native CUDA Philox sequences can differ.
+  [Dimension names](../libraries/TorchSharp/NamedDimensions.csxx) are retained
+  through the supported factories, slices, axis permutations, broadcasting,
+  pointwise operations and matrix products. Arbitrary reshapes can discard names.
 - [Operations](../libraries/TorchSharp/Ops.csxx) include `matmul`, `mm`, `mv`,
   `dot`, `bmm`, broadcast `add/sub/mul/div`, `relu`, `t`, `transpose`, `sum`
   and `mean`. Tensor arithmetic accepts unary signs and binary `+ - * /` with

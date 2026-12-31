@@ -1809,6 +1809,49 @@ def affine_quantization(s):
     s.check("affineGrad","affineInput.grad",a.grad)
 
 
+def generator_sequences(s):
+    g = torch.Generator().manual_seed(42)
+    s.line("using var drawEngine = new Generator(42);")
+    s.check("mtInitial","drawEngine.get_state()",g.get_state())
+    for i, (kind, shape) in enumerate((
+        (torch.float32,(1,)),(torch.float32,(2,)),(torch.float64,(3,5)),(torch.float32,(4,4)),
+        (torch.float32,(17,)),(torch.float16,(17,)),(torch.bfloat16,(3,7)),
+        (torch.float64,(19,)),(torch.float32,(3,207)),(torch.float32,(33,19)),
+    )):
+        dims = ", ".join(str(x) for x in shape)
+        z = f"mtDraw{i}"
+        for op in ("randn","rand"):
+            expected = getattr(torch,op)(*shape,dtype=kind,generator=g)
+            s.check(z+op, f"{op}({dims}, dtype: {dtype_name(kind)}, {s.device}generator: drawEngine)", expected)
+        if i == 0:
+            s.check("mtSpare","drawEngine.get_state()",g.get_state())
+    for i, (a,b,dtype) in enumerate((
+        (0,7,torch.int64),(-25,50,torch.int32),(-99,100,torch.int8),
+        (0,256,torch.uint8),(0,2,torch.bool),(-7,3,torch.float32),
+        (0,268435456,torch.int64),(-1827364,1099511627776,torch.int64),
+    )):
+        y = torch.randint(a,b,(2,5),dtype=dtype,generator=g)
+        s.check(f"mtInteger{i}",f"randint({a}L,{b}L,new long[] {{ 2,5 }},dtype:{dtype_name(dtype)}, {s.device}generator: drawEngine)", y)
+    for n in (0,1,5,31,257):
+        expected = torch.randperm(n,generator=g)
+        s.check(f"mtPerm{n}",f"randperm({n}, {s.device}generator: drawEngine)",expected)
+    for i,op in enumerate(("normal_","uniform_","random_")):
+        t = torch.empty((5,11))
+        args = ((1.0,.125),(-.3,.2),(-12,21))[i]
+        y = getattr(t,op)(*args,generator=g)
+        s.check("mtFill"+str(i),f"empty(5,11).{op}({args[0]}, {args[1]}, drawEngine)",y)
+    s.check("mtAffine","normal(1.25, 0.75, new long[] { 3,7 }, generator:drawEngine)",
+            torch.normal(1.25,0.75,(3,7),generator=g))
+    s.check("mtBroadcast","normal(ones(2,1),ones(1,2),drawEngine)",
+            torch.normal(torch.ones(2,1),torch.ones(1,2),generator=g))
+    s.check("mtFinal","drawEngine.get_state()",g.get_state())
+    u = torch.Generator().manual_seed(-123)
+    s.line("using var aliasEngine = manual_seed(-123);")
+    s.check("mtGlobal","randn(3,5)",torch.randn(3,5,generator=u))
+    s.check("mtGlobalMore","rand(3,5)",torch.rand(3,5,generator=u))
+    s.check("mtGlobalState","torch.random.get_rng_state()",u.get_state())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1857,6 +1900,7 @@ GROUPS = (
     int8_projection,
     rounding_ops,
     affine_quantization,
+    generator_sequences,
 )
 
 

@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 
 namespace TorchSharp;
 
@@ -93,56 +92,10 @@ public static partial class torch
         return result;
     }
 
-    // Reserve disjoint SplitMix64 ranges per call. No shared managed RNG or
-    // per-element synchronization is needed. Normal draws consume pairs.
-    private const long Step = -7046029254386353131L;
-    private static long state = Random.Shared.NextInt64();
-
-    public static void manual_seed(long seed) { Interlocked.Exchange(ref state, seed); }
-
-    private static ulong Reserve(long draws)
-    {
-        long advance = Step * draws;
-        return (ulong)(Interlocked.Add(ref state, advance) - advance);
-    }
-
-    private static ulong Next(ref ulong cursor)
-    {
-        cursor += unchecked((ulong)Step);
-        ulong bits = cursor;
-        bits = (bits ^ (bits >> 30)) * 0xBF58476D1CE4E5B9UL;
-        bits = (bits ^ (bits >> 27)) * 0x94D049BB133111EBUL;
-        return bits ^ (bits >> 31);
-    }
-
     public static Tensor rand(params long[] size)
-    {
-        Tensor result = zeros(size);
-        float[] data = result.values;
-        ulong cursor = Reserve(data.Length);
-        for (int i = 0; i < data.Length; i++)
-            data[i] = (float)(Next(ref cursor) >> 40) / 16777216.0f;
-        return result;
-    }
-
+        => RandomFloats(size, null, null, false, null, null, false);
     public static Tensor randn(params long[] size)
-    {
-        Tensor result = zeros(size);
-        float[] data = result.values;
-        ulong cursor = Reserve((long)data.Length + (data.Length & 1));
-        int i = 0;
-        while (i < data.Length)
-        {
-            // Box-Muller. The first variate lies in (0, 1], avoiding log(0).
-            double u = 1.0 - (double)(Next(ref cursor) >> 11) / 9007199254740992.0;
-            double v = (double)(Next(ref cursor) >> 11) / 9007199254740992.0;
-            double radius = Math.Sqrt(-2.0 * Math.Log(u));
-            double angle = Math.Tau * v;
-            data[i++] = (float)(radius * Math.Cos(angle));
-            if (i < data.Length) data[i++] = (float)(radius * Math.Sin(angle));
-        }
-        return result;
-    }
+        => RandomFloats(size, null, null, false, null, null, true);
 
     public static Tensor reshape(Tensor input, params long[] shape) => input.reshape(shape);
     public static Tensor flatten(Tensor input, long start_dim = 0, long end_dim = -1)

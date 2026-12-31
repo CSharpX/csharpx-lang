@@ -72,6 +72,8 @@ public static partial class torch
             }
             Tensor output = new Tensor(this, size, layout, origin + (int)offset);
             output.quantizer = q;
+            if (dimensionNames != null)
+                output.dimensionNames = remove ? WithoutName(axis) : dimensionNames;
             Track(output, Op.Slice, this, null, 1.0f, axis, start);
             if (output.history != null) output.history.Step = step;
             return output;

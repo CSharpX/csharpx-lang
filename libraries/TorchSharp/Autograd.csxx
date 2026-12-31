@@ -165,6 +165,8 @@ public static partial class torch
                 output = output.CastData(target);
                 output.version.Placement = ResolvePlacement(left, right);
             }
+            if (left.dimensionNames != null || (right is not null && right.dimensionNames != null))
+                output.InferNames(left, right, operation, axis);
             if (!output.is_floating_point()) return output;
             bool a = left.tracking;
             bool b = right is not null && right.tracking;

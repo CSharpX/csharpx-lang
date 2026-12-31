@@ -1816,3 +1816,40 @@ cargo test --test torchsharp -- affine_quantization
 python3 tools/verify_torchsharp.py target/debug/csxx --group affine_quantization --backend native
 python3 tools/verify_torchsharp.py target/debug/csxx --group affine_quantization --backend cpu --scoped --device CUDA
 ```
+
+## 随机状态、线程堆和内存顺序
+
+入口见 [Generator.csxx](../libraries/TorchSharp/Generator.csxx)、[RandomSampling.csxx](../libraries/TorchSharp/RandomSampling.csxx)、
+[具名轴](../libraries/TorchSharp/NamedDimensions.csxx)。参考 [CPUGeneratorImpl](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/CPUGeneratorImpl.cpp)
+和 [CPU 分布](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/DistributionTemplates.h)。
+目标是让相同的 CSharpX 调用在各后端消耗同一段 CPU 随机序列。CUDA 原生生成器的
+Philox 偏移、流捕获重放和异步设备端填充仍是独立工作。
+
+1. 进程默认状态必须只含值。`[InlineArray(624)] struct Words` 在静态 `Engine` 中直接占
+   2496 字节。不可把它变成静态 `uint[]`，然后从另一个 `Task.Run` 的线程堆解引用。
+   显式生成器由调用者持有自己的 `Local`。`Default` 每次返回新包装，`Dispose`
+   只标记这个包装。不要把对 `Generator.Default` 的两次读取做公共子表达式消除。
+2. `Interlocked.CompareExchange(ref gate,1,0)` 成功后才允许加载游标，离开前用
+   `Interlocked.Exchange(ref gate,0)` 发布全部状态，包括 Box–Muller 余数。IR 可用
+   `cmpxchg ... acquire monotonic` 与 `atomicrmw xchg ... release` 实现**专用锁**。
+   通用 `Interlocked` 仍保留更强的原语语义。异常边也要离开临界区。`DrawWords`
+   在加锁前分配缓冲区，一次申请对应调用所需全部字，离锁后才转为浮点并上传。
+   多线程分块时只能并行做映射。分多次加锁会让一次调用返回交错的子序列。
+3. 序列化使用显式小端 `long[632]` 和 `Buffer.BlockCopy64`，不能直接复制 `Engine`。
+   槽 0 是种子的完整 64 位。槽 1 高 32 位为 1，低 32 位为初始 1 或 `625-position`。
+   槽 2 取 0..624。槽 3..626 每槽低 32 位装一个 MT 字。双精度余数和有效标志分别位于
+   628、630，631 保留单精度缓存。先完整验证再加锁替换，失败保持原流。状态必须深拷贝。
+4. `rand` 的 FP32 取低 24 位，FP64 取相邻两字拼接的低 53 位。小张量和非连续正态
+   填充每对使用 4 个字并缓存一个正态量。连续长度 `n>=16` 的尾块覆盖最后 16 个结果。
+   当 `n%16!=0`，FP32 消耗 `n+16` 个字，FP64 消耗 `2*(n+16)`，
+   FP16/BF16 消耗 `floor(n/16)*16+16` 个字。用 `n=17` 和下一次 `rand`
+   一起测，能发现仅从正态样本误差看不出来的错误。
+5. 下一步优化建议先做 `DrawWords` 的无逃逸路径。证明 `uint[]` 只被本次分布调用读取，
+   浮点按 16 个元素变换，FP32/FP64 的最后一块在尾部未对齐时先跳过多余
+   `n%16` 个样本。不可越过 `Enter/Leave` 重排游标。若改用 GPU counter RNG，
+   建议用单独的 `(seed, subsequence, offset, count)` 状态版本和捕获重放测试；
+   保留这一版本的 5056 字节 CPU 反序列化入口。
+
+验收用 `cargo test --test torchsharp generator`、[TorchGenerator](../tests/gpu/TorchGenerator.csxx)
+和 `tools/verify_torchsharp.py ... --group generator_sequences`。两个 worker 各取
+4097 个元素，应当恰好匹配串行两次调用之一，最终状态逐字节相同。

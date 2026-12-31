@@ -298,7 +298,10 @@ impl Checker<'_> {
             return false;
         }
         match &value.kind {
-            E::Address(_) => true,
+            E::Address(_) | E::Builtin(crate::hir::Builtin::StackBytes(_), _) => true,
+            // A pointer-returning helper can forward its pointer arguments.
+            // Without a separate lifetime contract, retain their origins.
+            E::Call(_, args) => args.iter().any(|arg| self.is_local_address(arg)),
             E::Load(slot) => self.stack_pointers.contains(slot),
             E::Borrow(target) => {
                 let mut base = target.as_ref();

@@ -11,6 +11,10 @@ import tempfile
 
 
 CASES = {
+    "stack_pointer": (
+        "unsafe { nint* outputs = stackalloc nint[3]; ulong* sizes = stackalloc ulong[3]; "
+        "int value = 4; outputs[0] = (nint)(&value); sizes[0] = 4UL; }"
+    ),
     "array_pattern": (
         "var x = new float[] { 4.0f }; System.Console.WriteLine(x.First()); "
         "static class E { public static float First<T>(this T[] data) { "

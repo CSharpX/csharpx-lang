@@ -934,3 +934,11 @@ fn array_extension_named_first_does_not_require_linq() {
         "4\n4\n0\n6\n",
     );
 }
+
+#[test]
+fn stackalloc_pointers_preserve_element_strides_and_generic_substitution() {
+    run_both(
+        include_str!("compatibility/match/stack_pointer.csxx"),
+        "22\n8589934609\n8\n5148\n0.125\n2147483649\nTrue\n",
+    );
+}

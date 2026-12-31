@@ -49,7 +49,9 @@ pub(in crate::sema) fn outline(
             if matches!(e.kind, E::Address(_)) || matches!(e.ty, Type::Pointer(_)) {
                 first_pointer.get_or_insert(i);
             }
-            if is_ref_like_type(&e.ty, layouts) {
+            if is_ref_like_type(&e.ty, layouts)
+                || matches!(e.kind, E::Builtin(Builtin::StackBytes(_), _))
+            {
                 end = i + 1;
             }
             if matches!(e.kind, E::Builtin(Builtin::Await | Builtin::Delay, _)) {
@@ -61,7 +63,7 @@ pub(in crate::sema) fn outline(
         return Ok(None);
     }
     let loc = &method.loc;
-    let message = "a span must end before the first statement containing a suspension; move the view to a synchronous helper";
+    let message = "a stack buffer or span must end before the first statement containing a suspension; move the view to a synchronous helper";
     ensure!(
         method.name != "#run" && first_wait.is_some_and(|at| end <= at),
         "{loc}: error CSXX2028: {message}"

@@ -1423,3 +1423,26 @@ cargo test --test frontend_cache -- specialization_probes
    以及 `cargo test --test objects --test functional --test linq_collections`。
    `linq_extension` 和 `linq_shadow` 在 .NET 10 对照共 16 个结果。这组测试没有证明
    两个导入命名空间中完全等价的候选都能给出与 Roslyn 相同的二义性诊断。
+
+## P0 为原生批量接口分配局部指针数组
+
+`nint* outputs = stackalloc nint[3];` 配合 `ulong* sizes` 和 `int* attributes`，
+可直接准备原生批量查询参数。旧检查器只接受 `Span<T>`，报 CSXX2029。移植时要一起改以下入口。
+
+1. `src/sema.rs` 的 `S::Local` 对显式 `T*` 和两个 span 类型共用 `Checker::stack_bytes`。
+   `src/sema/spans.rs` 要求 unsafe、元素相同、无托管引用、非负常量和循环外分配。
+   `src/functional/expressions.rs` 把预期指针类型传给泛型和 lambda 的结果推断。
+2. `src/llvm/ffi.rs::stack_stride` 与 FFI 共用布局函数，以借用查表函数代替拷贝整个结构体表。
+   默认顺序的 `struct P { public byte tag; public long value; }` 步幅是 16 字节。
+   `stackalloc P[1024]` 恰好达到 16 KiB 单点上限，1025 必须拒绝。相加字段大小只能得到 9。
+   同一方法所有指针与 span 分配共同受 32 KiB 和 64 个分配点限制。
+3. `src/llvm/spans.rs::stack_bytes` 生成入口块 `alloca [N x T]` 和使用点清零。指针结果返回地址，
+   span 结果构造四字段描述符。`src/proof/engine.rs` 只为实际 span 建模，不把裸指针当作有长度的视图。
+4. `src/sema/aggregates.rs::is_local_address` 识别栈地址、别名、指针运算和可能转发指针的函数。
+   对 `return Next(p);` 作保守拒绝。不能据此推断 `nint` 强制转换、外部函数或异步 DMA 的完整生命周期。
+   `src/sema/spans/prefix.rs::outline` 必须检查只使用裸指针的异步程序。
+   旧的 `layouts` 是否包含 span 的短路会让栈分配进入协程，触发后端断言。
+5. 验收用 `cargo test --test writable_views -- pointer_stackalloc`、
+   `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix stack_pointer`。
+   额外检查 `unsafe { int* p = stackalloc int[1]; p[0] = 3; } await Task.Delay(1);` 返回 CSXX2028。
+   当前尚不支持非常量长度、内联初始值和从 `var` 推断指针。

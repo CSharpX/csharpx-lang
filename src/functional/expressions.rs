@@ -161,7 +161,10 @@ impl Context<'_> {
             E::Group(x) => self.expr(x, expected)?,
             E::StackAlloc(element, count) => {
                 self.expr(count, Some(&Int))?;
-                Some(named(stdlib::SPAN, vec![element.clone()]))
+                match expected {
+                    Some(Type::Pointer(_)) => Some(Type::Pointer(Box::new(element.clone()))),
+                    _ => Some(named(stdlib::SPAN, vec![element.clone()])),
+                }
             }
             E::NewArray(ty, size, values) => {
                 if let Some(n) = size {

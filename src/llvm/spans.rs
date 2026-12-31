@@ -136,7 +136,10 @@ impl Emitter {
         if count == 0 {
             return "zeroinitializer".into();
         }
-        let element = self.span_element(result);
+        let element = match result {
+            Type::Pointer(element) => *element.clone(),
+            _ => self.span_element(result),
+        };
         let elem_ty = ty(&element);
         // Allocate each bounded site once in the entry block, even when
         // emitted inside a conditional or a shared exception cleanup.
@@ -152,7 +155,11 @@ impl Emitter {
         self.line(format_args!(
             "call void @llvm.memset.p0.i64(ptr {data}, i8 0, i64 {total_bytes}, i1 false)"
         ));
-        self.byte_view("null", &count_str, &data)
+        if matches!(result, Type::Pointer(_)) {
+            data
+        } else {
+            self.byte_view("null", &count_str, &data)
+        }
     }
 
     pub(super) fn span_address(

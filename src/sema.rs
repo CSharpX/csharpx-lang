@@ -581,15 +581,12 @@ pub(crate) fn check_round(
         bodies.save(&definitions, &functions);
     }
     functions.extend(wrappers);
-    if layouts
-        .values()
-        .any(|s| Type::span_layout(&s.name) || s.is_ref)
-    {
-        for (i, def) in definitions.iter().enumerate() {
-            let id = functions.len();
-            if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id, &layouts)? {
-                functions.push(helper);
-            }
+    // Pointer-backed stackalloc does not load Span<T>. The outline pass
+    // must still inspect suspension points in async methods and the entry.
+    for (i, def) in definitions.iter().enumerate() {
+        let id = functions.len();
+        if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id, &layouts)? {
+            functions.push(helper);
         }
     }
     match mode {
@@ -1106,7 +1103,10 @@ impl<'a> Checker<'a> {
                 let iteration = matches!(value.qualifier, Some(ast::Qualifier::IterationElement));
                 let initializer = &value.loc;
                 let value = match ty {
-                    Some(ty) if ty.span_view() && matches!(value.kind, A::StackAlloc(..)) => {
+                    Some(ty)
+                        if (ty.span_view() || matches!(ty, Type::Pointer(_)))
+                            && matches!(value.kind, A::StackAlloc(..)) =>
+                    {
                         self.stack_bytes(value, ty.clone())?
                     }
                     Some(ty)
@@ -1415,7 +1415,7 @@ impl<'a> Checker<'a> {
         let loc = &node.loc;
         match &node.kind {
             A::StackAlloc(..) => bail!(
-                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T> or ReadOnlySpan<T> local initializer"
+                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T>, ReadOnlySpan<T> or unsafe T* local initializer"
             ),
             A::ScalarConstant(ty, n) => {
                 if ty.floating() {

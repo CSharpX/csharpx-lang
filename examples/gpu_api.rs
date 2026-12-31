@@ -40,6 +40,8 @@ type Methods = BTreeMap<String, BTreeSet<Declaration>>;
 type Surfaces = BTreeMap<String, Methods>;
 
 const OWNERS: &[&str] = &[
+    "ModuleExtensionMethods",
+    "TensorExtensionMethods",
     "torch",
     "torch.Tensor",
     "torch.nn",

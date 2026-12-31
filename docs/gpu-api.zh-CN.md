@@ -8,6 +8,8 @@
 | 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |
 |---|---:|---:|---:|---:|
 | `Cuda` | 302 | 66 | 236 | — |
+| `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
+| `TensorExtensionMethods` | 27 | 2 | 25 | 0 |
 | `torch` | 539 | 136 | 403 | 95 |
 | `torch.Tensor` | 561 | 176 | 385 | 147 |
 | `torch.autograd` | 4 | 0 | 4 | 0 |
@@ -15,7 +17,7 @@
 | `torch.fft` | 22 | 0 | 22 | 0 |
 | `torch.linalg` | 38 | 0 | 38 | 0 |
 | `torch.nn` | 135 | 20 | 115 | 17 |
-| `torch.nn.Module` | 31 | 30 | 1 | 15 |
+| `torch.nn.Module` | 31 | 31 | 0 | 16 |
 | `torch.nn.functional` | 131 | 19 | 112 | 9 |
 | `torch.optim` | 12 | 3 | 9 | 0 |
 | `torch.special` | 53 | 0 | 53 | 0 |
@@ -66,6 +68,30 @@
 - `cudaStreamCopyAttributes`、`cudaStreamEndCapture`、`cudaStreamGetAttribute`、`cudaStreamGetCaptureInfo`、`cudaStreamGetCaptureInfo_v3`、`cudaStreamIsCapturing`、`cudaStreamSetAttribute`、`cudaStreamUpdateCaptureDependencies`
 - `cudaStreamUpdateCaptureDependencies_v2`、`cudaThreadExchangeStreamCaptureMode`、`cudaThreadExit`、`cudaThreadGetCacheConfig`、`cudaThreadGetLimit`、`cudaThreadSetCacheConfig`、`cudaThreadSetLimit`、`cudaThreadSynchronize`
 - `cudaUserObjectCreate`、`cudaUserObjectRelease`、`cudaUserObjectRetain`、`cudaWaitExternalSemaphoresAsync`
+
+## `ModuleExtensionMethods`
+
+### 已同名（13）
+
+- `bfloat16`、`bool`、`byte`、`char`、`cpu`、`cuda`、`double`、`float`
+- `half`、`int`、`long`、`short`、`to`
+
+### 缺少（2）
+
+- `cdouble`、`cfloat`
+
+## `TensorExtensionMethods`
+
+### 已同名（2）
+
+- `Load`、`Save`
+
+### 缺少（25）
+
+- `AsParameter`、`ElementSize`、`IntShape`、`ToBFloat16`、`ToBoolean`、`ToByte`、`ToComplex32`、`ToComplex64`
+- `ToComplexFloat32`、`ToComplexFloat64`、`ToDouble`、`ToHalf`、`ToInt16`、`ToInt32`、`ToInt64`、`ToSByte`
+- `ToSingle`、`ToTensor`、`TotalSize`、`cstr`、`jlstr`、`metastr`、`npstr`、`print`
+- `str`
 
 ## `torch`
 
@@ -288,16 +314,14 @@
 
 ## `torch.nn.Module`
 
-### 已同名（30）
+### 已同名（31）
 
-- `Create`、`Dispose`、`GetName`、`add_module`、`apply`、`buffers`、`call`、`children`
-- `eval`、`forward`、`get_buffer`、`get_parameter`、`has_buffer`、`has_parameter`、`load`、`load_state_dict`
-- `modules`、`named_buffers`、`named_children`、`named_modules`、`named_parameters`、`parameters`、`register_buffer`、`register_module`
-- `register_parameter`、`save`、`save_state_dict`、`state_dict`、`train`、`zero_grad`
+- `Create`、`Dispose`、`GetName`、`_to`、`add_module`、`apply`、`buffers`、`call`
+- `children`、`eval`、`forward`、`get_buffer`、`get_parameter`、`has_buffer`、`has_parameter`、`load`
+- `load_state_dict`、`modules`、`named_buffers`、`named_children`、`named_modules`、`named_parameters`、`parameters`、`register_buffer`
+- `register_module`、`register_parameter`、`save`、`save_state_dict`、`state_dict`、`train`、`zero_grad`
 
-### 缺少（1）
-
-- `_to`
+### 缺少（0）
 
 ## `torch.nn.functional`
 

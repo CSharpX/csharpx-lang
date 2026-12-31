@@ -327,6 +327,21 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `parameters()` returns `Tensor[]` to retain the identity of explicit tensor
   arguments to `Linear`. Disposing a module releases its registry and prevents
   `call`. Shared children and the device allocation scope have separate lifetimes.
+- [Module placement](../libraries/TorchSharp/ModulePlacement.csxx) uses ordinary
+  CSharpX extension methods. With `using TorchSharp;` and `using static TorchSharp.torch;`,
+  `Linear same = layer.to(CUDA, float16).cpu();` preserves the concrete type of
+  `layer` (import `TorchSharp.Modules` for `Linear`). Use `.to(device)`,
+  `.to(type)`, `.to(other)`, `.cuda()`, `.cpu()`, `.half()`, `.bfloat16()`,
+  `.@float()` or `.@double()`. The transfer stages each unique backing store
+  before publishing it to registered parameters, gradients and all buffers.
+  Integral and boolean buffers keep their dtype. Requesting an integer module
+  dtype throws. Complex storage is unavailable. Old views keep their original
+  offsets and strides. Optimizers keep the same parameter objects. New resident
+  weights use the active disposal scope. Recasting a resident weight inside an
+  inner scope preserves the original owner's lifetime. See the
+  [migration tests](../tests/gpu/TorchModulePlacement.csxx). The overloads
+  accept `non_blocking`. Host staging and CPU reads can still synchronize.
+  `_to` is public here because the compiler lacks `protected internal`.
 - [state_dict](../libraries/TorchSharp/StateDict.csxx) exposes live parameter
   and persistent buffer references, including every name of a tied weight.
   Clone entries for an independent snapshot. `load_state_dict` checks keys

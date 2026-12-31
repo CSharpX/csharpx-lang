@@ -1,0 +1,69 @@
+using System;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var original = tensor(new float[] { -1, 1, 2, 3, 4, 9 });
+var leaf = nn.Parameter(original.narrow(0, 1, 4).view(2, 2));
+var layer = nn.Linear(leaf);
+layer.register_buffer("transposed", leaf.T);
+layer.register_buffer("counter", tensor(9007199254740993L));
+layer.register_buffer("mask", tensor(new bool[] {true, false}), persistent:false);
+var matrix = layer.get_buffer("transposed");
+var sameView = leaf.detach();
+var opt = optim.SGD(layer.parameters(), learningRate:0.25);
+var objective = (leaf * leaf).sum();
+leaf.grad = ones_like(leaf);
+var gradient = leaf.grad;
+var tree = nn.Sequential(layer, layer);
+Sequential model = tree.to(CPU, float16, non_blocking:true);
+if (!object.ReferenceEquals(model, tree) || !object.ReferenceEquals(opt.parameters()[0], leaf)
+    || !object.ReferenceEquals(gradient, leaf.grad) || leaf.dtype != float16 || leaf.grad.dtype != float16
+    || matrix.dtype != float16 || sameView.dtype != float16 || original.dtype != float16
+    || original[5].item() != 9 || matrix[0,1].item() != 3 || matrix.stride(0) != 1 ||
+    !leaf.is_leaf || !leaf.requires_grad || !is_grad_enabled())
+    throw new Exception("Migration changed identity or layout");
+int errors = 0;
+try { objective.backward(); } catch (InvalidOperationException) { errors++; }
+try { tree.to(int64); } catch (ArgumentException) { errors++; }
+try { layer.@int(); } catch (ArgumentException) { errors++; }
+try { tree.to(DeviceType.CUDA, 10123); } catch (InvalidOperationException) { errors++; }
+if (errors != 4 || leaf.dtype != float16 || leaf.is_cuda) throw new Exception("Migration validation");
+var meta = zeros(1,dtype:float64,device:CPU);
+Linear returned = layer.to(meta).bfloat16().@double().to("cpu");
+if (!object.ReferenceEquals(layer, returned) || leaf.dtype != float64 || leaf.grad.dtype != float64)
+    throw new Exception("Chained conversion");
+if (tree.buffers().Length < 3 || layer.get_buffer("counter").item<long>() != 9007199254740993L ||
+    layer.get_buffer("mask").dtype != ScalarType.Bool) throw new Exception("Integral buffers");
+#if CSXX_GPU_HOST
+long uploads = scope.Uploads;
+Linear active = layer.cuda(deviceIndex:0, non_blocking:true);
+if (!active.weight.is_device_resident || !gradient.is_cuda || !layer.get_buffer("mask").is_cuda ||
+    !layer.get_buffer("counter").is_cuda || scope.Uploads - uploads != 4)
+    throw new Exception("Shared device transfer");
+long allocated = scope.DeviceAllocations;
+active.to(CUDA, float64).cuda();
+if (allocated != scope.DeviceAllocations) throw new Exception("Redundant device allocation");
+layer.@float();
+using (var nested = NewDisposeScope())
+{
+    layer.half().bfloat16().@float();
+    if (nested.Uploads != 0 || nested.Downloads != 0) throw new Exception("Host bounce");
+}
+if (leaf.dtype != float32 || !matrix.is_device_resident || !leaf.grad.is_device_resident ||
+    sameView[0,1].item() != 2 || matrix[0,1].item() != 3) throw new Exception("Inner scope lost storage");
+tree.cpu();
+if (leaf.is_device_resident || gradient.is_cuda || layer.get_buffer("mask").is_cuda ||
+    layer.get_buffer("counter").item<long>() != 9007199254740993L) throw new Exception("CPU placement");
+var failed = nn.Linear(nn.Parameter(ones(1,1)));
+using (var nested = NewDisposeScope()) failed.register_buffer("expired", ones(1, device:CUDA));
+try { failed.to(CUDA, float16); } catch (InvalidOperationException) { errors++; }
+if (errors != 5 || failed.weight.dtype != float32 || failed.weight.is_cuda)
+    throw new Exception("Partially migrated failed module");
+#endif
+layer.@float().cpu();
+opt.step();
+if (original[1].item() != 0.75f || sameView[1,1].item() != 3.75f || matrix[0,1].item() != 2.75f)
+    throw new Exception("Optimizer did not see migrated parameter");
+Console.WriteLine("Module placement passed");

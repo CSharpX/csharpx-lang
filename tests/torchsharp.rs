@@ -665,3 +665,11 @@ fn checkpoint_preflight_identity_and_raw_tensor_io() {
         "TorchSharp binary checkpoints passed\n"
     );
 }
+
+#[test]
+fn generic_module_moves_preserve_weights_buffers_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchModulePlacement.csxx"), true),
+        "Module placement passed\n"
+    );
+}

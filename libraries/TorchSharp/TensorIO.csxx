@@ -187,12 +187,12 @@ internal sealed class TensorRecord
     internal Tensor Materialize(Stream stream) => Tensor.ReadPayload(stream, Shape, Kind, BlockBytes);
 }
 
-public static class TensorExtensionMethods
+public static partial class TensorExtensionMethods
 {
-    public static void Save(Tensor tensor, BinaryWriter writer) => tensor.Save(writer);
-    public static void Save(Tensor tensor, Stream stream) => tensor.Save(stream);
-    public static void Save(Tensor tensor, string location) => tensor.Save(location);
-    public static void Load(Tensor tensor, BinaryReader reader, bool skip = false) => tensor.Load(reader, skip);
+    public static void Save(this Tensor tensor, BinaryWriter writer) => tensor.Save(writer);
+    public static void Save(this Tensor tensor, Stream stream) => tensor.Save(stream);
+    public static void Save(this Tensor tensor, string location) => tensor.Save(location);
+    public static void Load(this Tensor tensor, BinaryReader reader, bool skip = false) => tensor.Load(reader, skip);
 
     public static Tensor Load(BinaryReader reader, bool skip = false)
     {

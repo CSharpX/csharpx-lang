@@ -1,0 +1,56 @@
+using System;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var a = new float[] { 1, 2, 3, 4 };
+long[] shape = { 2, 2 };
+Tensor shared = a.ToTensor(shape, requires_grad:true);
+Tensor snapshot = a.ToTensor<float>(shape, doCopy:true);
+shape[0] = 3;
+a[0] = 9;
+var param = shared.AsParameter();
+ReadOnlySpan<int> dims = shared.IntShape();
+if (dims.Length != 2 || dims[0] != 2 || dims[1] != 2 || shared.shape.TotalSize() != 4 ||
+    shared[0,0].ToSingle() != 9 || snapshot[0,0].ToSingle() != 1 || !param.requires_grad ||
+    !shared.requires_grad || snapshot.requires_grad) throw new Exception("Shape or alias");
+param.detach()[1,1] = tensor(8.0f);
+if (a[3] != 8) throw new Exception("Parameter backing store");
+var p = (0.5f).ToTensor(device:target, requires_grad:true);
+p.square().backward();
+if (p.grad.ToSingle() != 1 || p.dim() != 0 || p.dtype != float32 || p.ToDouble() != 0.5)
+    throw new Exception("Scalar tracking");
+var f16 = (Half)0.75f;
+var bf16 = (BFloat16)0.5f;
+if ((float)f16.ToTensor().ToHalf() != 0.75f || (float)bf16.ToTensor().ToBFloat16() != 0.5f ||
+    (float)new Half[] {f16}.ToTensor(new long[0]).ToHalf() != 0.75f ||
+    (float)new BFloat16[] {bf16}.ToTensor(new long[0]).ToBFloat16() != 0.5f)
+    throw new Exception("Reduced types");
+var bytes = new byte[] { 255 };
+var signed = new sbyte[] { -1 };
+var u = bytes.ToTensor(new long[0]);
+var s = signed.ToTensor(new long[0]);
+if (u.dtype != uint8 || s.dtype != int8 || u.ToByte() != 255 || s.ToSByte() != -1 ||
+    u.ToInt64() != 255 || s.ToInt64() != -1 || (true).ToTensor().ToBoolean() == false)
+    throw new Exception("Signedness");
+if (new short[] {-145}.ToTensor(new long[0]).ToInt16() != -145 ||
+    new int[] {-300000}.ToTensor(new long[0]).ToInt32() != -300000 ||
+    (9007199254740993L).ToTensor(device:target).ToInt64() != 9007199254740993L ||
+    (1.00000000001).ToTensor().ToDouble() != 1.00000000001)
+    throw new Exception("Lossless numeric conversion");
+if (float32.ElementSize() != 4 || int8.ElementSize() != 1 || int16.ElementSize() != 2 ||
+    float64.ElementSize() != 8 || complex128.ElementSize() != 16 || qint32.ElementSize() != 4)
+    throw new Exception("Element sizes");
+int errors = 0;
+try { shared.ToDouble(); } catch (ArgumentException) { errors++; }
+try { a.ToTensor(new long[] {3}); } catch (ArgumentException) { errors++; }
+try { (1).ToTensor(requires_grad:true); } catch (ArgumentException) { errors++; }
+try { new uint[] {1}.ToTensor(new long[] {1}); } catch (ArgumentException) { errors++; }
+try { ((float[])null).ToTensor(new long[] {1}); } catch (ArgumentNullException) { errors++; }
+if (errors != 5) throw new Exception("Extension guards");
+Console.WriteLine("Tensor extensions passed");

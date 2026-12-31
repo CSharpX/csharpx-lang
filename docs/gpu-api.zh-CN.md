@@ -9,7 +9,7 @@
 |---|---:|---:|---:|---:|
 | `Cuda` | 302 | 66 | 236 | — |
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
-| `TensorExtensionMethods` | 27 | 2 | 25 | 0 |
+| `TensorExtensionMethods` | 27 | 17 | 10 | 15 |
 | `torch` | 539 | 136 | 403 | 95 |
 | `torch.Tensor` | 561 | 176 | 385 | 147 |
 | `torch.autograd` | 4 | 4 | 0 | 2 |
@@ -82,16 +82,16 @@
 
 ## `TensorExtensionMethods`
 
-### 已同名（2）
+### 已同名（17）
 
-- `Load`、`Save`
+- `AsParameter`、`ElementSize`、`IntShape`、`Load`、`Save`、`ToBFloat16`、`ToBoolean`、`ToByte`
+- `ToDouble`、`ToHalf`、`ToInt16`、`ToInt32`、`ToInt64`、`ToSByte`、`ToSingle`、`ToTensor`
+- `TotalSize`
 
-### 缺少（25）
+### 缺少（10）
 
-- `AsParameter`、`ElementSize`、`IntShape`、`ToBFloat16`、`ToBoolean`、`ToByte`、`ToComplex32`、`ToComplex64`
-- `ToComplexFloat32`、`ToComplexFloat64`、`ToDouble`、`ToHalf`、`ToInt16`、`ToInt32`、`ToInt64`、`ToSByte`
-- `ToSingle`、`ToTensor`、`TotalSize`、`cstr`、`jlstr`、`metastr`、`npstr`、`print`
-- `str`
+- `ToComplex32`、`ToComplex64`、`ToComplexFloat32`、`ToComplexFloat64`、`cstr`、`jlstr`、`metastr`、`npstr`
+- `print`、`str`
 
 ## `torch`
 

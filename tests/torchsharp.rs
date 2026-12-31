@@ -686,3 +686,11 @@ fn reverse_graph_pruning_repeated_roots_and_higher_derivatives() {
         "Reverse graph passed\n"
     );
 }
+
+#[test]
+fn tensor_extensions_keep_aliases_and_scalar_dtypes() {
+    assert_eq!(
+        run(include_str!("gpu/TorchExtensions.csxx"), true),
+        "Tensor extensions passed\n"
+    );
+}

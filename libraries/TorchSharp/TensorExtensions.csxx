@@ -1,0 +1,81 @@
+using System;
+using CSharpX;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class TensorExtensionMethods
+{
+    public static Modules.Parameter AsParameter(this Tensor tensor) => new Modules.Parameter(tensor);
+
+    public static Tensor ToTensor<T>(this T[] rawArray, long[] dimensions, bool doCopy = false, bool requires_grad = false)
+    {
+        if (rawArray == null) throw new ArgumentNullException("rawArray");
+        if (Tensor.Count(dimensions) != rawArray.Length)
+            throw new ArgumentException("Shape and array length differ.");
+        // Test T explicitly. Signed and unsigned integer arrays of the same
+        // width can match each other's runtime array type on the CLR.
+        Tensor value;
+        if (typeof(T) == typeof(float)) value = new Tensor(rawArray as float[], dimensions);
+        else if (typeof(T) == typeof(double)) value = Tensor.Wrap(rawArray as double[], dimensions);
+        else if (typeof(T) == typeof(Half)) value = Tensor.ReducedArray(rawArray as Half[], null, dimensions, false);
+        else if (typeof(T) == typeof(BFloat16)) value = Tensor.ReducedArray(null, rawArray as BFloat16[], dimensions, false);
+        else if (typeof(T) == typeof(long)) value = Tensor.Wrap(rawArray as long[], dimensions);
+        else if (typeof(T) == typeof(int)) value = Tensor.Wrap(rawArray as int[], dimensions);
+        else if (typeof(T) == typeof(short)) value = Tensor.Wrap(rawArray as short[], dimensions);
+        else if (typeof(T) == typeof(sbyte)) value = Tensor.Wrap(rawArray as sbyte[], dimensions);
+        else if (typeof(T) == typeof(byte)) value = Tensor.Wrap(rawArray as byte[], dimensions);
+        else if (typeof(T) == typeof(bool)) value = Tensor.Wrap(rawArray as bool[], dimensions);
+        else throw new ArgumentException("Unsupported tensor element type.");
+        return (doCopy ? value.clone() : value).requires_grad_(requires_grad);
+    }
+
+    public static Tensor ToTensor<T>(this T scalar, Device? device = null, bool requires_grad = false) where T : struct
+    {
+        var data = new T[] { scalar };
+        return data.ToTensor(new long[0], requires_grad:requires_grad).Place(device);
+    }
+
+    public static ReadOnlySpan<int> IntShape(this Tensor tensor)
+    {
+        long[] shape = tensor.shape;
+        int[] dims = new int[shape.Length];
+        for (int i = 0; i < shape.Length; i++) dims[i] = (int)shape[i];
+        return dims;
+    }
+
+    public static int ElementSize(this ScalarType type)
+    {
+        if (type == ScalarType.ComplexFloat32) return 8;
+        if (type == ScalarType.ComplexFloat64) return 16;
+        if (type == ScalarType.QInt8 || type == ScalarType.QUInt8) return 1;
+        if (type == ScalarType.QInt32) return 4;
+        if (!torch.is_floating_point(type) && !torch.is_integral(type))
+            throw new ArgumentException("Unknown scalar type.");
+        return (int)Tensor.ScalarSize(type);
+    }
+
+    public static long TotalSize(this long[] shape)
+    {
+        long result = 1;
+        foreach (long n in shape) result *= n;
+        return result;
+    }
+
+    private static Tensor Scalar(Tensor value, ScalarType type)
+    {
+        if (value.numel() != 1) throw new ArgumentException("Expected exactly one element.");
+        return value.detach().CastData(type);
+    }
+
+    public static float ToSingle(this Tensor value) => Scalar(value, ScalarType.Float32).item<float>();
+    public static double ToDouble(this Tensor value) => Scalar(value, ScalarType.Float64).item<double>();
+    public static Half ToHalf(this Tensor value) => Scalar(value, ScalarType.Float16).item<Half>();
+    public static BFloat16 ToBFloat16(this Tensor value) => Scalar(value, ScalarType.BFloat16).item<BFloat16>();
+    public static long ToInt64(this Tensor value) => Scalar(value, ScalarType.Int64).item<long>();
+    public static int ToInt32(this Tensor value) => Scalar(value, ScalarType.Int32).item<int>();
+    public static short ToInt16(this Tensor value) => Scalar(value, ScalarType.Int16).item<short>();
+    public static sbyte ToSByte(this Tensor value) => Scalar(value, ScalarType.Int8).item<sbyte>();
+    public static byte ToByte(this Tensor value) => Scalar(value, ScalarType.Byte).item<byte>();
+    public static bool ToBoolean(this Tensor value) => Scalar(value, ScalarType.Bool).item<bool>();
+}

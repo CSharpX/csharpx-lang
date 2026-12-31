@@ -395,6 +395,7 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 
 # Keep accelerator examples and conformance tools runnable from a clean SDK.
 GPU_FILES = (
+    "tests/gpu/TorchExtensions.csxx",
     "tools/benchmark_gpu_frontend.py", "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
     "tools/verify_cuda_layout.py", "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",

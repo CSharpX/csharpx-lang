@@ -102,6 +102,14 @@ detaching it first.
   `linspace` and `logspace`. Ranges currently return float32, including integer sequences.
   `empty` returns zero-initialized storage. `tensor` copies input arrays.
   `from_array` and `as_tensor(float[])` share storage.
+- [Tensor extensions](../libraries/TorchSharp/TensorExtensions.csxx) support
+  `data.ToTensor(new long[] { rows, cols })` for all ten real and boolean
+  dtypes. Set `doCopy:true` for an independent copy. A scalar can call
+  `value.ToTensor(device:CUDA)`. `IntShape()` returns a read-only span,
+  `shape.TotalSize()` multiplies dimensions and `dtype.ElementSize()` is
+  measured in bytes. `AsParameter()` shares the tensor storage. Scalar
+  conversions such as `ToInt64()` and `ToDouble()` accept a single element
+  and convert to the requested type. See the [tests](../tests/gpu/TorchExtensions.csxx).
 - [Views](../libraries/TorchSharp/Layout.csxx) include `view`, `transpose`, `t`,
   `T`, `mT`, `H`, `mH`, `adjoint`, `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
   `broadcast_to`. `view` rejects incompatible strides. `reshape` and `flatten`

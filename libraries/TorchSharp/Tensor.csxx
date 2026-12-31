@@ -141,7 +141,7 @@ public static partial class torch
             long[] layout = ReshapedStrides(result);
             if (layout != null) return Track(new Tensor(this, result, layout, origin), Op.View, this);
             if (viewOnly) throw new ArgumentException("Incompatible view strides. Use reshape() to allow a copy.");
-            return Track(new Tensor(Packed(), result), Op.View, this);
+            return CopyWithShape(result);
         }
 
         public Tensor reshape(params long[] shape) => Reshape(shape, false);
@@ -163,13 +163,19 @@ public static partial class torch
             return reshape(result);
         }
 
-        public Tensor clone()
+        public Tensor clone() => CopyWithShape(dimensions);
+
+        private Tensor CopyWithShape(long[] shape)
         {
+            Tensor copy = new Tensor(shape, dtype);
 #if CSXX_GPU_HOST
-            if (is_device_resident && dense) return to(device, copy: true);
+            if (is_device_resident && count > 0)
+            {
+                CopyDeviceInto(copy);
+                return Track(copy, Op.View, this);
+            }
 #endif
             EnsureHost(false);
-            Tensor copy = new Tensor(dimensions, dtype);
             for (int i = 0; i < count; i++) copy.CopyElement(this, Address(i), i);
             return Track(copy, Op.View, this);
         }

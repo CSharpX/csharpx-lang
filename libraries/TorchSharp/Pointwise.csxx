@@ -11,18 +11,6 @@ internal enum Op
 
 public static partial class torch
 {
-    private static Tensor Materialize(Tensor x, long[] shape)
-    {
-        if (Tensor.SameShape(x.shape, shape)) return x;
-        int count = Tensor.Count(shape);
-        float[] data = x.values;
-        if (count == data.Length) return new Tensor(data, shape);
-        int[] strides = Strides(x.shape, shape.Length);
-        float[] output = new float[count];
-        for (int i = 0; i < count; i++) output[i] = data[Offset(i, shape, strides)];
-        return new Tensor(output, shape);
-    }
-
     public static Tensor broadcast_to(Tensor input, params long[] shape)
     {
         long[] actual = Broadcast(input.shape, shape);
@@ -38,8 +26,8 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
-            var a = Materialize(left, shape);
-            var b = Materialize(right, shape);
+            var a = Tensor.SameShape(left.shape, shape) ? left : left.Expanded(shape);
+            var b = Tensor.SameShape(right.shape, shape) ? right : right.Expanded(shape);
             TorchDevice.Run(op, a, b, result, alpha);
             return Tensor.Track(result, op, left, right, alpha);
         }
@@ -132,7 +120,7 @@ public static partial class torch
             for (int d = axis + 1; d < input.dim(); d++) stride *= (int)input.size(d);
 #if CSXX_GPU_HOST
             if (Tensor.Accelerate(input))
-                TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride);
+                TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride, axis);
             else
 #endif
             {

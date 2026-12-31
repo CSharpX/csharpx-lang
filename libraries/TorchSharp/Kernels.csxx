@@ -4,6 +4,30 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    // d0 is the innermost dimension. The remaining quotient addresses
+    // the outer dimension. View validation proves every partial sum fits.
+    private static int Project(int i, int start, int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+    {
+        int a = i / d0;
+        int b = a / d1;
+        int c = b / d2;
+        return start + (i - a * d0) * s0 + (a - b * d1) * s1 + (b - c * d2) * s2 + c * s3;
+    }
+
+    public static void Gather32(uint* input, uint* output, int start, int offset, int count,
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+    }
+
+    public static void Gather16(ushort* input, ushort* output, int start, int offset, int count,
+                                int d0, int d1, int d2, int s0, int s1, int s2, int s3)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
+    }
+
     public static void PackHalf(float* input, Half* output, int count)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

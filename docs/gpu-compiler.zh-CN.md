@@ -690,7 +690,28 @@ python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin
    SIMT 和 AIV 的模型用输入元素读取数断言验证 `heads*L*D + heads*sum(valid_j)*(D+Dv)`。
    这些计数不包含驱动内部行为。实际吞吐、溢出寄存器、流水线和设备的数值误差仍需实测。
 
-### 建议给编译器补的通用布局描述符
+### 设备视图的当前实现与编译器布局描述符
+
+参考 [tile-rs 的 KV 缓存和内存规划](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)，
+先在库中提供可测量的基线。[DeviceViews.csxx](../libraries/TorchSharp/DeviceViews.csxx)
+把活跃的非稠密视图在原设备上打包，复用输入槽。同流、容量足够的槽直接排队覆盖。
+若需要增长，先等待最后一次使用。`clone`、不兼容的 `reshape` 和 `to(copy:true)` 则写入独立结果。
+`DisposeScope.DevicePacks` 和 `DevicePackBytes` 统计逻辑打包次数及目标字节，单纯
+`cudaMemcpyDeviceToDevice` 不计入。当前主机主动读取切片仍可能下载完整的底层分配。
+
+1. 在 `Layout.csxx` 校验视图，跳过长度 1 的轴。单例轴的步长可以超过 32 位。
+   从最后一轴开始，当 `outerStep == innerStep * innerSize` 时合并，乘法先升到 64 位。
+   连续的两个零步长也能合并。所有有效索引已限制到原始存储的 int 范围。
+2. 每次发射给 `Gather16/32` 传最多四个合并后的有效轴，GPU 用三次整除投影逻辑下标。
+   额外轴在主机按前缀拆分，输入偏移调用 `Address(first)`，输出偏移为 `first`。
+   整数载荷避免普通浮点转换破坏信号 NaN、负零和 BF16 位模式。
+3. 非末轴归约将待归约轴移至末轴，其余轴顺序不变。softmax 还需在输出做逆置换。
+   [TorchViews](../examples/TorchViews/Program.csxx) 里两个非稠密 KV 输入共打包两次，
+   只回传 1088 字节。`cargo test --test gpu -- scoped_tensors grouped_decode` 还覆盖六维
+   转置、步长 2、零步长、过期所有者和全部 65536 种 FP16 与 BF16 原始位模式。
+
+后续优先把投影融合到使用者的加载中。以 TorchViews 为验收，要求保留原数值和主机传输统计，
+把两次 KV 打包降到零。高秩强制转置可加按块读取的动态描述符，避免前缀数量等于发射数。
 
 当前普通 `T*` 形参不带分配长度。`Tensor.BorrowDevice` 只接受稠密视图，转置、带间隙的
 KV 缓存以及滑动窗口会走打包。建议保留原有裸指针 ABI，同时在 tile IR 增加以下信息。

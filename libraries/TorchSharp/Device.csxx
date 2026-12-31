@@ -81,7 +81,7 @@ internal static class TorchDevice
         throw new ArgumentException("Unsupported tile operation.");
     }
 
-    internal static void Rows(Op op, Tensor input, Tensor result, int width, int stride)
+    internal static void Rows(Op op, Tensor input, Tensor result, int width, int stride, int axis = -1)
     {
         int rows = (int)input.numel() / width;
         if (stride == 1)
@@ -89,23 +89,23 @@ internal static class TorchDevice
             Run(op, input, null, result, 1.0f, rows, 0, width);
             return;
         }
-        // Materialize noncontiguous input axes for the same row kernel.
-        // The row order is already the order of a reduced output tensor.
-        Tensor packed = torch.zeros(rows, width);
-        float[] data = input.values;
-        for (int i = 0; i < rows; i++)
-        {
-            int start = i / stride * width * stride + i % stride;
-            for (int j = 0; j < width; j++) packed.values[i * width + j] = data[start + j * stride];
-        }
+        // Project the reduced axis to the end, preserving all other axes
+        // in result order. A resident input uses the same gather as matmul.
+        long[] axes = new long[(int)input.dim()];
+        for (int i = 0; i < axes.Length - 1; i++) axes[i] = i < axis ? i : i + 1;
+        axes[axes.Length - 1] = axis;
+        Tensor packed = input.detach().permute(axes);
         bool normalize = op == Op.Softmax || op == Op.LogSoftmax;
         Tensor output = normalize ? torch.zeros(rows, width) : result;
         Run(op, packed, null, output, 1.0f, rows, 0, width);
         if (!normalize) return;
-        for (int i = 0; i < rows; i++)
+        Tensor restored = output.view(rows / stride, stride, width).transpose(1, 2);
+        if (restored.is_device_resident) restored.CopyDeviceInto(result);
+        else
         {
-            int start = i / stride * width * stride + i % stride;
-            for (int j = 0; j < width; j++) result.values[start + j * stride] = output.values[i * width + j];
+            float[] data = restored.values;
+            float[] target = result.values;
+            for (int i = 0; i < data.Length; i++) target[i] = data[i];
         }
     }
 

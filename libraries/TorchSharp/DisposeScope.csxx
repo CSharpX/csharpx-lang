@@ -32,6 +32,8 @@ internal struct ScopeFrame
     public long DownloadBytes;
     public long Allocations;
     public long ReusedInputs;
+    public long DevicePacks;
+    public long DevicePackBytes;
     public long Synchronizations;
 }
 
@@ -111,6 +113,8 @@ public sealed unsafe class DisposeScope : IDisposable
     public long DownloadBytes => Snapshot().DownloadBytes;
     public long DeviceAllocations => Snapshot().Allocations;
     public long ReusedInputs => Snapshot().ReusedInputs;
+    public long DevicePacks => Snapshot().DevicePacks;
+    public long DevicePackBytes => Snapshot().DevicePackBytes;
     public long StreamSynchronizations => Snapshot().Synchronizations;
 
 #if CSXX_GPU_HOST
@@ -145,13 +149,13 @@ public sealed unsafe class DisposeScope : IDisposable
         return frame->Staging;
     }
 
-    private static nint Scratch(ScopeFrame* frame, int slot, ulong bytes)
+    private static nint Scratch(ScopeFrame* frame, int slot, ulong bytes, bool ordered)
     {
         nint ptr = slot == 0 ? frame->Left : (slot == 1 ? frame->Right : frame->Third);
         ulong capacity = slot == 0 ? frame->LeftBytes : (slot == 1 ? frame->RightBytes : frame->ThirdBytes);
-        // An earlier launch may still read this input. No fence is needed
-        // when borrowing a prior output on the same stream.
-        if (ptr != IntPtr.Zero) Synchronize();
+        // A queued gather can reuse this slot on the same stream. Host
+        // overwrites and freeing a smaller allocation need a fence.
+        if (ptr != IntPtr.Zero && (!ordered || capacity < bytes)) Synchronize();
         if (capacity >= bytes) return ptr;
         if (ptr != IntPtr.Zero) Cuda.Check(Cuda.cudaFree(ptr));
         if (slot == 0) { frame->Left = IntPtr.Zero; frame->LeftBytes = 0UL; }
@@ -175,13 +179,28 @@ public sealed unsafe class DisposeScope : IDisposable
             return device;
         }
         ulong bytes = (ulong)tensor.nbytes;
+        if (tensor.is_device_resident)
+        {
+            tensor.CheckDeviceOwner();
+            device = Scratch(frame, slot, bytes, true);
+            tensor.CopyToDevice(device);
+            frame->ReusedInputs++;
+            return device;
+        }
         nint host = Host(frame, bytes);
-        device = Scratch(frame, slot, bytes);
+        device = Scratch(frame, slot, bytes, false);
         tensor.PackHost(host);
         Cuda.Check(Cuda.cudaMemcpy(device, host, bytes, Cuda.cudaMemcpyHostToDevice));
         frame->Uploads++;
         frame->UploadBytes += (long)bytes;
         return device;
+    }
+
+    internal static void RecordPack(long bytes)
+    {
+        ScopeFrame* frame = (ScopeFrame*)top;
+        frame->DevicePacks++;
+        frame->DevicePackBytes += bytes;
     }
 
     internal static nint Persist(Tensor tensor, out long owner)

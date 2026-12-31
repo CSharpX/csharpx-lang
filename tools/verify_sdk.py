@@ -215,6 +215,9 @@ def verify(root):
     run("run", "examples/TorchAttention", "--release",
         expected="Causal attention, 2 heads, forward and backward\n")
     run("run", "examples/TorchResident", "--release", expected="Transfers: 0 bytes up, 0 bytes down\n")
+    run("run", "examples/TorchViews", "--release", expected="Strided GQA, 0 device packs, 0 bytes down\n")
+    run("gpu", "run", "examples/TorchViews", "--backend", "cpu", "--release",
+        expected="Strided GQA, 2 device packs, 1088 bytes down\n")
     run("run", "examples/TorchDecode", "--release",
         expected="GQA decode 12/2 heads, 257 tokens, 0 bytes up, 0 bytes down\n")
     run("gpu", "run", "examples/TorchDecode", "--backend", "cpu", "--release",
@@ -233,6 +236,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
         run("gpu", "check", "examples/TorchDecode", "--backend", backend)
         run("gpu", "check", "examples/TorchResident", "--backend", backend)
+        run("gpu", "check", "examples/TorchViews", "--backend", backend)
         run("gpu", "check", "examples/TorchDevice", "--backend", backend)
         run("gpu", "check", "examples/TorchPrecision", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)

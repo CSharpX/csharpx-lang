@@ -422,6 +422,29 @@ def online_attention(s):
             F.scaled_dot_product_attention(x[0], x[0], x[1]))
 
 
+def strided_device(s):
+    x = s.tensor("layoutInput", torch.linspace(-1, 1, 2 * 3 * 2 * 3 * 4 * 6).reshape(2, 3, 2, 3, 4, 6))
+    bias = s.tensor("layoutBias", [0.125, -0.25, 0.5])
+    v = x[..., 1::2].permute(4, 1, 3, 2, 0, 5)
+    z = (v + bias).softmax(2)
+    s.line("var layoutView = layoutInput.slice(-1,1,6,2).permute(4,1,3,2,0,5);")
+    s.line("var layoutZ = (layoutView + layoutBias).softmax(2);")
+    s.check("layout-high-rank", "layoutView.contiguous()", v.contiguous())
+    s.check("layout-non-last", "layoutZ.mean(1)", z.mean(1))
+    s.check("layout-broadcast", "layoutView[0,0,0,0,0].expand(4,7,3).clone()",
+            v[0, 0, 0, 0, 0].expand(4, 7, 3).clone())
+    loss = z.square().sum() + v.reshape(3, -1).log_softmax(0).mean()
+    loss.backward()
+    s.line("(layoutZ.square().sum() + layoutView.reshape(3,-1).log_softmax(0).mean()).backward();")
+    s.check("layout-backward", "layoutInput.grad", x.grad)
+    s.check("layout-bias-grad", "layoutBias.grad", bias.grad)
+    for dtype in (torch.float16, torch.bfloat16):
+        tag = str(dtype).split(".")[-1]
+        t = s.tensor("layout" + tag, torch.arange(96).reshape(2, 3, 4, 4), False, dtype)
+        s.check("layout-" + tag, "layout" + tag + ".transpose(1,2).reshape(8,12)",
+                t.transpose(1, 2).reshape(8, 12))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -446,6 +469,7 @@ def main():
     precision(suite)
     grouped_attention(suite)
     online_attention(suite)
+    strided_device(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

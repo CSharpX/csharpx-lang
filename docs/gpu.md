@@ -197,6 +197,14 @@ copies just four bytes to the host. A regular `csxx run` stays on the CPU.
   offset. A host read of a view may download the entire backing tensor once.
   Exposing a mutable backing array invalidates the device mirror for all aliases.
   `is_device_resident` describes a mirror, not a proof of a valid lifetime.
+- [Strided views](../libraries/TorchSharp/DeviceViews.csxx) on the device
+  reuse the stream's input slots for gathers. Contiguous, reshaped and cloned
+  copies have independent storage when a copy is needed. Broadcast reads,
+  slices and non-final row reductions use the same path. `DevicePacks` counts
+  logical strided copies and `DevicePackBytes` counts their output bytes.
+  [TorchViews](../examples/TorchViews/Program.csxx) projects a nonzero-offset
+  257-token window in two sequence-major caches. Its GPU path does two
+  device packs and downloads only the 1,088-byte attention result.
 - Keep backward inside the owning scopes. Return a CPU value with `x.cpu()`,
   use `x.MoveToOuterDisposeScope()` to move its shared buffer to the parent,
   or `x.DetachFromDisposeScope()` to materialize all aliases on the host.

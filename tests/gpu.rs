@@ -1003,6 +1003,62 @@ using (var metrics = NewDisposeScope()) {
 #endif
     torch.cuda.synchronize();
 }
+using (var views = NewDisposeScope()) {
+    var source = arange(192).reshape(2,3,2,2,2,4).cuda();
+    var reverse = source.T;
+    var packed = reverse.reshape(-1);
+    var slice = source.slice(-1,1,4,2).transpose(1,2);
+    var rhs = source[0,0,0,0,0].slice(0,0,4,2);
+    var sum = slice + rhs;
+    var rows = sum.mean(2);
+    var prob = sum.softmax(1);
+    var avg = prob.sum(1);
+    if (!rows.is_device_resident || !avg.is_device_resident || !packed.is_device_resident ||
+        views.Uploads != 1 || views.Downloads != 0 || views.DevicePacks < 6 ||
+        views.StreamSynchronizations != 0) throw new Exception("Strided host staging");
+    if (packed[1].item() != 96 || packed[191].item() != 191 ||
+        sum[1,1,2,1,1,1].item() != 193 || rows[0,0,0,0,1].item() != 37)
+        throw new Exception("High rank projection");
+    var checks = avg.values;
+    for (int i = 0; i < checks.Length; i++)
+        if (!(Math.Abs(checks[i] - 1.0f) < 0.0001f)) throw new Exception("Non-final softmax");
+    try {
+        using (var shortLived = NewDisposeScope()) { stale = ones(2,3,device:CUDA).t(); }
+        stale.contiguous();
+        throw new Exception("Expired strided storage was reused");
+    } catch (InvalidOperationException) {}
+}
+using (var low = NewDisposeScope()) {
+    var h = arange(60).reshape(5,12).to_type(float16).cuda();
+    var bf = h.to_type(bfloat16);
+    var a = h.t().narrow(0,1,10).contiguous();
+    var b = bf.slice(-1,1,12,2).t().to(CUDA,copy:true);
+    var c = bf.t().to_type(float32);
+    var d = h[1].expand(3,12).clone();
+    if (low.Uploads != 1 || low.Downloads != 0 || low.DevicePacks != 4 ||
+        low.DevicePackBytes != (50 + 30 + 60 + 36) * 2)
+        throw new Exception("Strided low-precision host staging");
+    if (a.ReadCpuFloat16(9) != 50 || b.ReadCpuBFloat16(29) != 59 ||
+        c[3,4].item<float>() != 51 || d.ReadCpuFloat16(34) != 22)
+        throw new Exception("Strided low-precision data");
+}
+using (var bits = NewDisposeScope()) {
+    var h = new Half[65536];
+    var b = new CSharpX.BFloat16[65536];
+    for (int i = 0; i < 65536; i++) {
+        h[i] = BitConverter.UInt16BitsToHalf((ushort)i);
+        b[i] = BitConverter.UInt16BitsToBFloat16((ushort)i);
+    }
+    var x = tensor(h,device:CUDA).reshape(256,256).t().reshape(-1);
+    var y = tensor(b,device:CUDA).reshape(256,256).t().clone();
+    if (bits.DevicePacks != 2 || bits.Downloads != 0) throw new Exception("Unnecessary conversion");
+    for (int i = 0; i < 65536; i++) {
+        int expected = (i % 256) * 256 + i / 256;
+        if (BitConverter.HalfToUInt16Bits(x.ReadCpuValue<Half>(i)) != expected ||
+            BitConverter.BFloat16ToUInt16Bits(y.ReadCpuValue<CSharpX.BFloat16>(i)) != expected)
+            throw new Exception("Strided storage changed raw bits");
+    }
+}
 Console.WriteLine(errors);
 "#).unwrap();
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
@@ -1471,5 +1527,10 @@ fn grouped_decode_keeps_only_qkv_and_output_on_the_device() {
     assert_eq!(
         success(gpu("run", prog, &backend).arg("--release")),
         "GQA decode 12/2 heads, 257 tokens, 532480 bytes up, 6144 bytes down\n"
+    );
+    let views = Path::new("examples/TorchViews");
+    assert_eq!(
+        success(gpu("run", views, &backend).arg("--release")),
+        "Strided GQA, 2 device packs, 1088 bytes down\n"
     );
 }

@@ -121,14 +121,9 @@ public static partial class torch
 #endif
             var result = new Tensor(dimensions, dtype);
 #if CSXX_GPU_HOST
-            if (target > 0 && is_device_resident && dense && count > 0)
+            if (target > 0 && is_device_resident && count > 0)
             {
-                nint src = BorrowDevice();
-                ulong bytes = (ulong)nbytes;
-                nint dst = DisposeScope.Output(bytes, out long owner);
-                Cuda.Check(Cuda.cudaMemcpyAsync(dst, src, bytes, Cuda.cudaMemcpyDeviceToDevice,
-                                               DisposeScope.BeginDispatch()));
-                result.AttachDevice(dst, owner);
+                CopyDeviceInto(result);
                 result.version.Placement = target;
                 return Track(result, Op.Transfer, this);
             }

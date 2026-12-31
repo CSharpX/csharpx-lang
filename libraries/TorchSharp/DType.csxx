@@ -209,8 +209,11 @@ public static partial class torch
             Tensor result = new Tensor(dimensions, type);
             result.version.Placement = version.Placement;
 #if CSXX_GPU_HOST
-            if (count > 0 && dense && is_device_resident)
+            if (count > 0 && is_device_resident)
+            {
+                CheckDeviceOwner();
                 return TorchDevice.Cast(this, result);
+            }
 #endif
             EnsureHost(false);
             for (int i = 0; i < count; i++) result.Write(i, Read(Address(i)));

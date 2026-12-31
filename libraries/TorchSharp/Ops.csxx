@@ -303,7 +303,7 @@ public static partial class torch
         {
             Tensor result = new Tensor(output, shape);
             Op op = average ? Op.Mean : Op.Sum;
-            TorchDevice.Rows(op, input, result, width, stride);
+            TorchDevice.Rows(op, input, result, width, stride, axis);
             return Tensor.Track(result, op, input, null, 1.0f, axis);
         }
 #endif

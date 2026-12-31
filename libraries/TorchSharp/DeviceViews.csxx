@@ -1,0 +1,79 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public sealed partial class Tensor
+    {
+        internal void CheckDeviceOwner()
+        {
+            if (!is_device_resident || count == 0)
+                throw new InvalidOperationException("Expected a nonempty resident tensor.");
+            DisposeScope.CheckOwner(version.Owner);
+        }
+
+        internal void CopyDeviceInto(Tensor result)
+        {
+            CheckDeviceOwner();
+            if (result.dtype != dtype || result.count != count || result.version == version)
+                throw new ArgumentException("A separate destination with matching storage is required.");
+            nint dst = DisposeScope.Output((ulong)nbytes, out long owner);
+            CopyToDevice(dst);
+            result.AttachDevice(dst, owner);
+        }
+
+        // Destination is an independent dense output or a stream-ordered
+        // scratch slot. Inputs may overlap or broadcast with zero strides.
+        internal void CopyToDevice(nint dst)
+        {
+            CheckDeviceOwner();
+            if (dense)
+            {
+                Cuda.Check(Cuda.cudaMemcpyAsync(dst, BorrowDevice(), (ulong)nbytes,
+                    Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+                return;
+            }
+
+            // Collapse adjacent compatible axes, including runs of broadcast
+            // dimensions. A singleton's stride may exceed int.MaxValue.
+            int[] d = new int[] { 1, 1, 1, 1 };
+            int[] s = new int[4];
+            int last = -1;
+            int span = 1;
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                if (dimensions[i] == 1) continue;
+                if (last >= 0 && steps[i] == (long)s[last] * d[last])
+                    d[last] *= (int)dimensions[i];
+                else
+                {
+                    if (last == 3) break;
+                    last++;
+                    d[last] = (int)dimensions[i];
+                    s[last] = (int)steps[i];
+                }
+                span *= (int)dimensions[i];
+            }
+            // The checked layout bounds every address to the original storage.
+            // Remaining high-rank prefixes submit disjoint contiguous outputs.
+            int blocks = 1 + (span - 1) / 256;
+            nint stream = DisposeScope.BeginDispatch();
+            for (int first = 0; first < count; first += span)
+            {
+                int start = Address(first);
+                int status;
+                if (ElementSize == 4)
+                    status = Kernels.Gather32(blocks, 256, version.Device, dst, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                else
+                    status = Kernels.Gather16(blocks, 256, version.Device, dst, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], stream);
+                Cuda.Check(status);
+            }
+            DisposeScope.RecordPack(nbytes);
+        }
+    }
+}
+#endif

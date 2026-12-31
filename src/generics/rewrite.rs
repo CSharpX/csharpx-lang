@@ -151,6 +151,7 @@ impl<'a> Rewrite<'a> {
                 }
             }
             Type::Generic(name, args) => {
+                name.truncate(crate::tuples::storage(name).len());
                 self.binding(loc, name)?;
                 let id = self
                     .expansion

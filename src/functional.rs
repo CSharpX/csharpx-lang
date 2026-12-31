@@ -139,6 +139,7 @@ pub fn builtin_types(files: &mut [File], required: &HashSet<String>) {
     let Some(first) = files.first_mut() else {
         return;
     };
+    crate::tuples::templates(first, required);
     let mut names: Vec<_> = required
         .iter()
         .filter(|s| {

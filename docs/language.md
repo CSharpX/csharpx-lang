@@ -178,8 +178,9 @@ positional property. Labels are optional at each position and must match
 the corresponding parameter name exactly. For `record Point(int X, int Y)`,
 `Point(X: var x, Y: 0)` and `Point(var x, Y: 0)` are equivalent.
 `Point(Y: 0, X: var x)` is an error because labels cannot reorder positions.
-Extra fields and computed getters do not add positions. Custom deconstructors
-and tuple values are unsupported. Use a final unguarded `_` in a switch expression.
+Extra fields and computed getters do not add positions. Tuple values support
+positional patterns. Custom deconstructors in positional patterns are unsupported.
+Use a final unguarded `_` in a switch expression.
 The limits are 64 positions per clause and 64 bindings per pattern.
 Each positional slot counts toward the 64 distinct paths per match.
 
@@ -459,7 +460,28 @@ record Reading(string Name, int Count);
 
 Iteration variables are read-only. Both `var (_, n)` and `(int _, int n)` discard the first position even when a variable named `_` exists. In `(_, var n) = row`, a bare `_` writes to that variable when present. A `foreach ((_, var n) in rows)` loop therefore requires an unbound `_`, since it cannot assign an existing variable.
 
-A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested deconstruction, tuple values, extension deconstructors and member or index destinations are outside the preview.
+A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested deconstruction, extension deconstructors and member or index destinations are outside the preview.
+
+## Tuple values
+
+```csharp
+using System;
+var result = Pick(7);
+var (value, index) = result;
+(int number, long position) copy = result;
+copy.number++;
+Console.WriteLine(result.values + copy.Item1); // 15
+static (int values, int indexes) Pick(int x) => (x, 0);
+```
+
+Use names or `Item1`, `Item2` and subsequent positions. The compiler can infer
+names from simple names and member accesses. Assignment to a declared type uses
+the destination names. Tuples are mutable values. Equal sequences of element
+types share the same storage type. Names alone cannot distinguish overloads.
+Tuple literals, positional equality, common implicit element conversions, flat
+deconstruction and nested values are supported. Explicit `System.ValueTuple`
+metadata, general nested deconstruction and arbitrary target-typed tuple literals
+in overload resolution remain outside this preview.
 
 ## Inheritance
 

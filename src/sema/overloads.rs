@@ -261,6 +261,18 @@ impl Argument {
 
 impl<'a> Checker<'a> {
     pub(super) fn implicit(&self, source: &Type, target: &Type) -> bool {
+        if let (Type::Struct(a), Type::Struct(b)) = (source, target)
+            && a != b
+            && crate::tuples::is_tuple(a)
+            && crate::tuples::is_tuple(b)
+            && let (Some(a), Some(b)) = (self.layouts.get(a.as_str()), self.layouts.get(b.as_str()))
+        {
+            return a.fields.len() == b.fields.len()
+                && a.fields
+                    .iter()
+                    .zip(&b.fields)
+                    .all(|((_, a, _), (_, b, _))| self.implicit(a, b));
+        }
         source == target
             || self.view_of(target, source)
             || target.memory_of(source)
@@ -387,7 +399,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn operator_call(
-        &self,
+        &mut self,
         loc: &Loc,
         (id, method): Candidate,
         operands: Vec<Expr>,

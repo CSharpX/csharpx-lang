@@ -748,7 +748,9 @@ impl Checker<'_> {
                             kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
                         });
                     }
-                    ("ToString", []) if layout.record.is_some() => {
+                    ("ToString", [])
+                        if layout.record.is_some() || crate::tuples::is_tuple(owner) =>
+                    {
                         return self.record_text(loc, layout, receiver);
                     }
                     ("ToString", []) => {
@@ -778,9 +780,15 @@ impl Checker<'_> {
         if name == "Deconstruct"
             && let Type::Struct(owner) = &receiver.ty
             && let Some(layout) = self.layouts.get(owner.as_str())
-            && (crate::stdlib::is_pair(owner) || layout.record.is_some())
+            && (crate::stdlib::is_pair(owner)
+                || layout.record.is_some()
+                || crate::tuples::is_tuple(owner))
         {
-            let fields = layout.positional_fields();
+            let fields = if crate::tuples::is_tuple(owner) {
+                &layout.fields[..]
+            } else {
+                layout.positional_fields()
+            };
             ensure!(
                 !fields.is_empty(),
                 "{loc}: error CSXX2008: no matching method '{owner}.Deconstruct' with {} arguments",

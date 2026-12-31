@@ -57,6 +57,26 @@ impl Context<'_> {
         None
     }
 
+    // Nameof never evaluates its target. Resolve only the identifiers needed
+    // to validate a tuple alias, leaving the original display name in place.
+    fn tuple_nameof(&self, e: &mut Expr) -> Option<Type> {
+        match &mut e.kind {
+            E::Name(id) => self.variable(id, &e.loc)?.1,
+            E::TypeName(ty) => Some(ty.clone()),
+            E::This => self.vars.get(RECEIVER)?.ty.clone(),
+            E::Member(base, id) => {
+                let owner = self.tuple_nameof(base)?;
+                if let Type::Generic(name, _) = plain(&owner)
+                    && let Some(field) = crate::tuples::field(name, id)
+                {
+                    *id = field;
+                }
+                self.catalog.field(&owner, id)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
         if let E::Call(id, args) = &e.kind
             && id == "System.Threading.Tasks.Task.RunScoped"
@@ -137,7 +157,10 @@ impl Context<'_> {
             E::Null => Some(Type::Null),
             E::Default(t) => t.clone().or_else(|| expected.cloned()),
             E::TypeName(t) | E::ScalarConstant(t, _) => Some(t.clone()),
-            E::NameOf(..) => Some(Type::String),
+            E::NameOf(target, _) => {
+                self.tuple_nameof(target);
+                Some(Type::String)
+            }
             E::TypeEqual(..) => Some(Bool),
             E::SizeOf(_) => Some(Int),
             E::Sequence(items) => {
@@ -267,6 +290,27 @@ impl Context<'_> {
                 let inner = self.expr(lhs, None)?;
                 inner.map(|t| Type::ByRef(Box::new(t), false))
             }
+            E::NewInstance(Type::Generic(owner, types), args, _)
+                if crate::tuples::is_tuple(owner) && types.is_empty() =>
+            {
+                let target = expected
+                    .and_then(parts)
+                    .filter(|(n, _)| crate::tuples::is_tuple(n));
+                if let Some((_, elements)) = target {
+                    ensure!(
+                        elements.len() == args.len(),
+                        "{at}: error CSXX2007: tuple arity mismatch"
+                    );
+                }
+                for (i, arg) in args.iter_mut().enumerate() {
+                    let expected = target.map(|(_, t)| &t[i]);
+                    let actual = self.expr(arg, expected)?;
+                    let element = expected.cloned().or(actual).filter(|t| !matches!(t, Type::Null | Type::Void))
+                        .ok_or_else(|| anyhow!("{}: error CSXX2007: cannot infer tuple element {}. Specify its type", arg.loc, i + 1))?;
+                    types.push(element);
+                }
+                Some(Type::Generic(owner.clone(), types.clone()))
+            }
             E::NewInstance(ty, args, fields) => {
                 if self.catalog.signature(ty).is_some() && args.len() == 1 && fields.is_empty() {
                     let ty = ty.clone();
@@ -286,6 +330,12 @@ impl Context<'_> {
             E::Member(obj, id) => {
                 let is_type = matches!(obj.kind, E::TypeName(_));
                 let owner = self.expr(obj, None)?;
+                if !is_type
+                    && let Some(Type::Generic(name, _)) = owner.as_ref().map(plain)
+                    && let Some(field) = crate::tuples::field(name, id)
+                {
+                    *id = field;
+                }
                 if is_type {
                     owner
                         .as_ref()
@@ -1248,8 +1298,8 @@ impl Context<'_> {
             methods.retain(|m| matches!(m.params.last(), Some(Type::Array(_))));
         }
         if method == "Deconstruct"
-            && let Some((stdlib::PAIR, params)) = parts(&owner)
-            && params.len() == 2
+            && let Some((record, params)) = parts(&owner)
+            && ((record == stdlib::PAIR && params.len() == 2) || crate::tuples::is_tuple(record))
         {
             // This inline library type has no class declaration to supply a
             // signature. Preserve both types for downstream closure inference.
@@ -1258,7 +1308,11 @@ impl Context<'_> {
                     .iter()
                     .map(|ty| Type::ByRef(Box::new(ty.clone()), true))
                     .collect(),
-                param_names: vec!["key".to_owned(), "value".to_owned()],
+                param_names: if record == stdlib::PAIR {
+                    vec!["key".to_owned(), "value".to_owned()]
+                } else {
+                    (1..=params.len()).map(|i| format!("Item{i}")).collect()
+                },
                 has_default: vec![],
                 in_flags: vec![],
                 is_params: false,

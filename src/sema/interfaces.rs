@@ -119,7 +119,41 @@ impl Contracts {
 }
 
 impl Checker<'_> {
-    pub(super) fn convert(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+    pub(super) fn convert(&mut self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+        if let (Type::Struct(from), Type::Struct(to)) = (&value.ty, &ty)
+            && from != to
+            && crate::tuples::is_tuple(from)
+            && crate::tuples::is_tuple(to)
+        {
+            let src = &self.layouts[from.as_str()].fields;
+            let dst = &self.layouts[to.as_str()].fields;
+            ensure!(
+                src.len() == dst.len(),
+                "{loc}: error CSXX2003: tuple arity mismatch"
+            );
+            let slot = self.locals.len();
+            self.locals.push(value.ty.clone());
+            let mut fields = Vec::with_capacity(src.len());
+            for (i, ((_, a, _), (_, b, _))) in src.iter().zip(dst).enumerate() {
+                let item = Expr {
+                    ty: a.clone(),
+                    kind: E::Field(Box::new(local(slot, value.ty.clone())), i),
+                };
+                fields.push((i, self.convert(loc, item, b.clone())?));
+            }
+            return Ok(choices::sequence(
+                slot,
+                value,
+                Expr {
+                    ty,
+                    kind: E::Struct(None, fields),
+                },
+            ));
+        }
+        self.convert_scalar(loc, value, ty)
+    }
+
+    pub(super) fn convert_scalar(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
         if ty.memory_of(&value.ty) {
             return self.convert_memory(loc, value, ty);
         }
@@ -253,8 +287,8 @@ impl Checker<'_> {
             }
             if matches!(op, "==" | "!=") {
                 let target = self.result_type(loc, &lhs.ty, &rhs.ty)?;
-                let left = self.convert(loc, lhs, target.clone())?;
-                let right = self.convert(loc, rhs, target)?;
+                let left = self.convert_scalar(loc, lhs, target.clone())?;
+                let right = self.convert_scalar(loc, rhs, target)?;
                 let equal = Expr {
                     ty: Bool,
                     kind: E::Builtin(crate::hir::Builtin::Equal, vec![left, right]),
@@ -414,9 +448,9 @@ impl Checker<'_> {
                 });
             }
             if self.contracts.accepts(&lhs.ty, &rhs.ty) {
-                rhs = self.convert(loc, rhs, lhs.ty.clone())?;
+                rhs = self.convert_scalar(loc, rhs, lhs.ty.clone())?;
             } else if self.contracts.accepts(&rhs.ty, &lhs.ty) {
-                lhs = self.convert(loc, lhs, rhs.ty.clone())?;
+                lhs = self.convert_scalar(loc, lhs, rhs.ty.clone())?;
             }
         }
         binary_with(loc, op, lhs, rhs, self.overflow)

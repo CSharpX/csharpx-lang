@@ -301,7 +301,7 @@ impl<'a> Checker<'a> {
         let _ = indexable_type(loc, &receiver.ty)?;
         let (get, method) = self.hook(loc, &receiver.ty, "GetItem")?;
         let (set, _) = self.hook(loc, &receiver.ty, "SetItem")?;
-        let index = self.convert(loc, index, method.params[0].1.clone())?;
+        let index = self.convert_scalar(loc, index, method.params[0].1.clone())?;
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::Item {

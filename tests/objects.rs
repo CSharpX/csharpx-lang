@@ -942,3 +942,47 @@ fn stackalloc_pointers_preserve_element_strides_and_generic_substitution() {
         "22\n8589934609\n8\n5148\n0.125\n2147483649\nTrue\n",
     );
 }
+
+#[test]
+fn tuple_names_follow_static_type_and_storage_is_positional() {
+    run_both(
+        include_str!("compatibility/match/named_tuples.csxx"),
+        "126\n0\n43\n42\n345\n6\n48\n6\n21\n24\n23\n7\n18\n9\n13\n7\n6\n",
+    );
+}
+
+#[test]
+fn tuple_names_do_not_escape_or_change_overload_identity() {
+    reject(&[
+        ("var t = (a:1, a:2);", "CSXX1003"),
+        ("var t = (Item2:1, b:2);", "CSXX1003"),
+        ("var t = (Rest:1, b:2);", "CSXX1003"),
+        ("var t = (1, null);", "CSXX2007"),
+        (
+            "int t = 1; var pair = (t, t); System.Console.WriteLine(pair.t);",
+            "CSXX2010",
+        ),
+        (
+            "var t = (a:1, b:2); (int x, int y) v = t; System.Console.WriteLine(v.a);",
+            "CSXX2010",
+        ),
+        (
+            "class C { public static void F((int a,int b) p) {} public static void F((int x,int y) p) {} }",
+            "CSXX2002",
+        ),
+        ("var t = (x:1,y:2); (int x,int y,int z) u = t;", "CSXX2003"),
+        ("var t = (1,2); (int x,string s) u = t;", "CSXX2003"),
+        (
+            "var t = (1,2); System.Console.WriteLine(t == (1,2,3));",
+            "CSXX2007",
+        ),
+    ]);
+}
+
+#[test]
+fn tuple_conversions_comparisons_and_formatting() {
+    run_both(
+        include_str!("compatibility/match/tuple_edges.csxx"),
+        "2\n3\n1\n2\na\n3\n4\n3\n(2, 3)\n(1, (2, three))\nTrue\nTrue\nFalse\nFalse\n4\nTrue\n8\n(4, 4)\n3\n5\n",
+    );
+}

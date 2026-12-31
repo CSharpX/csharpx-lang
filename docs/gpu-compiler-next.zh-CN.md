@@ -37,6 +37,13 @@ GPU 探针默认包一层 `static unsafe class Kernels`。主机样例和 Roslyn
 
 ## P0.1 返回值中保留名字，运行时按位置传递
 
+**实验分支已实现下面的常用路径。** 编译器内部由 `src/tuples.rs` 生成按元素数共享的
+可变结构，`src/functional/expressions.rs` 在静态类型上解析字段别名。已覆盖具名返回、
+解构、异名复制、递归拓宽、数组、闭包前的字段解析、打印和逐项比较。复杂重载中缺乏自然类型的
+字面量、嵌套解构和显式 `System.ValueTuple` 元数据还需扩展。运行
+`cargo test --test objects -- tuple_` 和 `tools/verify_compat.py` 的
+`named_tuples`、`tuple_edges` 两个匹配用例。
+
 ```csharp
 static (int values, long indexes) Select(int x) => (x, 0L);
 var r = Select(42);

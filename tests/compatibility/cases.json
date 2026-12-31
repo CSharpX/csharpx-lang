@@ -1,5 +1,7 @@
 {
   "match": {
+    "tuple_edges": { "stdout": "2\n3\n1\n2\na\n3\n4\n3\n(2, 3)\n(1, (2, three))\nTrue\nTrue\nFalse\nFalse\n4\nTrue\n8\n(4, 4)\n3\n5\n" },
+    "named_tuples": { "stdout": "126\n0\n43\n42\n345\n6\n48\n6\n21\n24\n23\n7\n18\n9\n13\n7\n6\n" },
     "reduce_overload": { "stdout": "1\n2\n3\n1\n1\n" },
     "optional_preference": { "stdout": "1\n3\n6\n8\n9\n12\n" },
     "stack_pointer": { "unsafe": true, "stdout": "22\n8589934609\n8\n5148\n0.125\n2147483649\nTrue\n" },

@@ -631,7 +631,7 @@ impl Checker<'_> {
             .parents
             .get(&self.definition.class)
             .ok_or_else(|| anyhow!("{loc}: error CSXX2020: no base class"))?;
-        self.convert(loc, self.this(loc)?, Type::Class(parent.clone()))
+        self.convert_scalar(loc, self.this(loc)?, Type::Class(parent.clone()))
     }
 
     pub(super) fn record_ctor(&self) -> bool {

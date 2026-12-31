@@ -2163,6 +2163,7 @@ impl Checker<'_> {
                     && !first.ty.printable()
                 {
                     let can_stringify = self.nullable_inner(&first.ty).is_some()
+                        || crate::tuples::value(&first.ty)
                         || self.record_struct(&first.ty).is_some()
                         || matches!(&first.ty, Type::Struct(n) if self.symbols.contains_key(&(ast::struct_members(n).as_str(), "ToString")))
                         || matches!(&first.ty, Type::Class(c) if self.contracts.records.contains(c) || self.contracts.chain(c).any(|owner| self.symbols.contains_key(&(owner, "ToString"))));

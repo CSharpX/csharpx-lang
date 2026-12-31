@@ -1516,3 +1516,20 @@ int sum(long dim, bool keepdim = false, Kind? type = null) => 2;
 - 验收用 `cargo test --test overloads --test inference --test functional`。
   用 `tools/verify_compat.py` 分别筛选 `optional_preference` 与 `reduce_overload`，
   检查 11 个输出和两种优化级别。`tests/gpu/TorchAxes.csxx` 验证真实第零轴的输出秩。
+
+## P0 命名元组与 TorchSharp 的多结果
+
+`src/parser.rs` 对 `tuple_type` 和 `tuple_expression` 分别处理声明类型和初始值。
+`src/tuples.rs` 将名字编码在当前类型上的内部标记中，模板的实际名称只区分元数。
+`src/namespaces.rs` 递归解析各位置的元素并登记需要生成的模板。闭包转换阶段
+`src/functional/expressions.rs` 按静态接收器类型把 `.indexes` 改写为 `.Item2`。
+`nameof` 单独绑定路径，保留原显示名。`src/generics/rewrite.rs` 实例化前移除别名，
+`src/generics/infer.rs` 推断和重复方法签名也按相同规则归一化。
+参照 [C# 元组类型规范](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/types#8311-tuple-types)。
+
+使用普通结构的布局、引用位图和可写字段，允许 `(Tensor,Tensor)`。
+`src/sema/interfaces.rs::convert` 先保存完整源值再逐字段转换，保证副作用只发生一次。
+`src/sema/choices.rs::compare_tuples` 先完整求值左右操作数，再顺序短路逐元素的比较。
+`src/sema/objects.rs` 的 `DeconstructValue` 继续使用 LLVM 的 `extractvalue`。
+不能把元组相等降成原始内存比较，浮点 NaN、重载和不同元素类型的比较规则都会改变。
+校验使用 `CSXX_GC_STRESS=1`、Debug 和 Release，两个 Roslyn 程序共 37 行输出。

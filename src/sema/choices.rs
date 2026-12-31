@@ -24,6 +24,55 @@ fn balanced(mut steps: Vec<Expr>, combine: fn(Expr, Expr) -> Expr) -> Expr {
 }
 
 impl Checker<'_> {
+    // Evaluate both operands in full before comparing any element. Only
+    // the comparisons short-circuit, including overloaded element operators.
+    pub(super) fn compare_tuples(&mut self, loc: &Loc, op: &str, a: Expr, b: Expr) -> Result<Expr> {
+        let (Type::Struct(left), Type::Struct(right)) = (&a.ty, &b.ty) else {
+            unreachable!()
+        };
+        let lhs = &self.layouts[left.as_str()].fields;
+        let rhs = &self.layouts[right.as_str()].fields;
+        ensure!(
+            lhs.len() == rhs.len(),
+            "{loc}: error CSXX2007: tuple arity mismatch"
+        );
+        let slot = self.locals.len();
+        self.locals.extend([a.ty.clone(), b.ty.clone()]);
+        let mut results = Vec::with_capacity(lhs.len());
+        for (i, ((_, l, _), (_, r, _))) in lhs.iter().zip(rhs).enumerate() {
+            let field = |id, owner: &Type, ty: &Type| Expr {
+                ty: ty.clone(),
+                kind: E::Field(Box::new(local(id, owner.clone())), i),
+            };
+            let x = field(slot, &a.ty, l);
+            let y = field(slot + 1, &b.ty, r);
+            let test = if crate::tuples::value(l) && crate::tuples::value(r) {
+                self.compare_tuples(loc, op, x, y)?
+            } else if let Some(method) = self.operator_candidate(loc, op, &[&x, &y])? {
+                self.operator_call(loc, method, vec![x, y])?
+            } else {
+                self.binary(loc, op, x, y)?
+            };
+            ensure!(
+                test.ty == Bool,
+                "{loc}: error CSXX2007: tuple element comparison must return bool"
+            );
+            results.push(test);
+        }
+        let test = if op == "==" {
+            balanced(results, |x, y| Expr {
+                ty: Bool,
+                kind: E::Binary("&&".into(), Box::new(x), Box::new(y)),
+            })
+        } else {
+            balanced(results, |x, y| Expr {
+                ty: Bool,
+                kind: E::Binary("||".into(), Box::new(x), Box::new(y)),
+            })
+        };
+        Ok(sequence(slot, a, sequence(slot + 1, b, test)))
+    }
+
     pub(super) fn bind_temp(
         &mut self,
         loc: &Loc,
@@ -100,6 +149,10 @@ impl Checker<'_> {
                 let members = &self.objects[owner];
                 let n = members.iter().take_while(|f| f.property).count();
                 (n, members.get(index).map(|f| f.name.clone()))
+            }
+            Type::Struct(owner) if crate::tuples::is_tuple(owner) => {
+                let fields = &self.layouts[owner.as_str()].fields;
+                (fields.len(), fields.get(index).map(|f| f.2.clone()))
             }
             Type::Struct(owner) if self.record_struct(&value.ty).is_some() => {
                 let fields = self.layouts[owner.as_str()].positional_fields();
@@ -256,7 +309,7 @@ impl Checker<'_> {
         self.result_type(loc, a, b)
     }
 
-    pub(super) fn choice(&self, loc: &Loc, test: Expr, yes: Expr, no: Expr) -> Result<Expr> {
+    pub(super) fn choice(&mut self, loc: &Loc, test: Expr, yes: Expr, no: Expr) -> Result<Expr> {
         // Conditional expressions allow constant conversions when neither
         // branch type widens to the other. Best-common-type inference for
         // switch arms and implicitly typed arrays does not.
@@ -1066,7 +1119,7 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn coalesce(&self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {
+    pub(super) fn coalesce(&mut self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {
         if let Some(inner) = self.nullable_inner(&lhs.ty) {
             if rhs.ty != Null && self.nullable_inner(&rhs.ty).is_none() {
                 let ty = if numbers::implicit_constant(&rhs, &inner) && !widens(&inner, &rhs.ty) {

@@ -21,6 +21,7 @@ mod stdlib;
 mod symbols;
 mod target;
 mod tools;
+mod tuples;
 mod watch;
 
 use anyhow::{Context, Result, bail, ensure};

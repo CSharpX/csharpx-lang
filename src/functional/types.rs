@@ -21,7 +21,7 @@ pub(super) fn named(id: &str, args: Vec<Type>) -> Type {
 pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
     match plain(ty) {
         Type::Struct(s) | Type::Class(s) => Some((s, &[])),
-        Type::Generic(s, args) => Some((s, args)),
+        Type::Generic(s, args) => Some((crate::tuples::storage(s), args)),
         _ => None,
     }
 }
@@ -667,7 +667,7 @@ impl Catalog {
                     return;
                 };
                 let projected;
-                let cand = if name == a {
+                let cand = if name == crate::tuples::storage(a) {
                     b
                 } else if direction == Variance::Out {
                     projected = self.projection(b, a);

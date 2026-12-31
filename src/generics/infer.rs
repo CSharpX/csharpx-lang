@@ -245,7 +245,8 @@ impl Expansion {
 
     fn arguments(&self, actual: &str, target: &str) -> Option<&[Type]> {
         let (id, args) = self.closed.get(actual)?;
-        (self.templates[*id].signature().1 == target).then_some(args.as_slice())
+        (self.templates[*id].signature().1 == crate::tuples::storage(target))
+            .then_some(args.as_slice())
     }
 
     pub(crate) fn infer(
@@ -472,7 +473,7 @@ pub(super) fn signature(
             Type::Matrix(t) => Type::Matrix(nested(t)),
             Type::Task(t) => Type::Task(nested(t)),
             Type::Generic(n, args) => Type::Generic(
-                n.clone(),
+                crate::tuples::storage(n).to_owned(),
                 args.iter().map(|a| canonical(a, params)).collect(),
             ),
             _ => ty.clone(),

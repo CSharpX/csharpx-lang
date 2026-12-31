@@ -1168,6 +1168,16 @@ impl Resolver<'_> {
     }
 
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        if let Type::Generic(name, args) = ty
+            && crate::tuples::is_tuple(name)
+        {
+            self.required
+                .insert(crate::tuples::storage(name).to_owned());
+            for arg in args {
+                self.ty(loc, arg)?;
+            }
+            return Ok(());
+        }
         let arity = match ty {
             Type::Generic(_, args) => args.len(),
             _ => 0,

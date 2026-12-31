@@ -1,0 +1,45 @@
+using System;
+var r = Top.Select(42);
+var (v, i) = r;
+Console.WriteLine(r.values + r.Item1 + v + i);
+Console.WriteLine(Top.Select(9).indexes);
+(int x, long y) renamed = r;
+renamed.x += 1;
+Console.WriteLine(renamed.Item1 + renamed.y);
+Console.WriteLine(r.values);
+int counter = 3;
+var side = (first: counter++, second: counter++, last: counter++);
+Console.WriteLine(side.first * 100 + side.second * 10 + side.Item3);
+Console.WriteLine(counter);
+var pair = (counter, v);
+Console.WriteLine(pair.counter + pair.v);
+var duplicate = (counter, counter);
+Console.WriteLine(duplicate.Item2);
+int a = 1;
+int b = 2;
+(a, b) = (b, a);
+Console.WriteLine(a * 10 + b);
+var item = Top.Wrap(new Tensor(23));
+Console.WriteLine(item.value.Data + item.index);
+Console.WriteLine(Top.First(item).Data);
+var list = new (int value, int index)[] { (7, 1), (9, 2) };
+foreach (var (value, index) in list) Console.WriteLine(value * index);
+Console.WriteLine(list[0].value + list[1].index);
+var nested = (outer: (inner: 6, x: 4), y: 7);
+Console.WriteLine(nested.outer.inner + nested.y);
+Console.WriteLine(Top.Both().indexes.Data);
+var (left, right) = Top.Both();
+Console.WriteLine(left.Data - right.Data);
+
+class Tensor
+{
+    public int Data;
+    public Tensor(int data) { Data = data; }
+}
+static class Top
+{
+    public static (int values, long indexes) Select(int x) => (x, 0L);
+    public static (T value, int index) Wrap<T>(T x) => (x, 1);
+    public static T First<T>((T val, int idx) input) => input.val;
+    public static (Tensor values, Tensor indexes) Both() => (new Tensor(13), new Tensor(7));
+}

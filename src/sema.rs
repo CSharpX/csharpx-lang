@@ -2294,6 +2294,12 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(rhs)?
                 };
+                if matches!(op.as_str(), "==" | "!=")
+                    && crate::tuples::value(&lhs.ty)
+                    && crate::tuples::value(&rhs.ty)
+                {
+                    return self.compare_tuples(loc, op, lhs, rhs);
+                }
                 if let Some(candidate) = self.operator_candidate(loc, op, &[&lhs, &rhs])? {
                     return self.operator_call(loc, candidate, vec![lhs, rhs]);
                 }
@@ -3516,7 +3522,10 @@ impl Checker<'_> {
         if value.ty.printable() {
             return Ok(Err(value));
         }
-        if self.nullable_inner(&value.ty).is_some() || self.record_struct(&value.ty).is_some() {
+        if self.nullable_inner(&value.ty).is_some()
+            || self.record_struct(&value.ty).is_some()
+            || crate::tuples::value(&value.ty)
+        {
             return self
                 .invoke(loc, value, "ToString", &[], false, None)
                 .map(Ok);

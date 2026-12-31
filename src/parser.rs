@@ -154,9 +154,6 @@ impl<'a> Reader<'a> {
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
             }
-            "tuple_expression" | "tuple_type" => {
-                "tuples are unsupported. Use a struct with named fields"
-            }
             "query_expression" => "expected a from clause followed by where, orderby or select",
             kind => {
                 return anyhow!(
@@ -275,6 +272,24 @@ impl<'a> Reader<'a> {
     }
 
     fn ty(&self, node: Node, allow_void: bool) -> Result<Type> {
+        if node.kind() == "tuple_type" {
+            let mut fields = Vec::new();
+            let mut types = Vec::new();
+            for element in named(node) {
+                types.push(self.ty(self.field(element, "type")?, false)?);
+                fields.push((
+                    element
+                        .child_by_field_name("name")
+                        .map(|n| self.ident(n))
+                        .transpose()?,
+                    true,
+                ));
+            }
+            return Ok(Type::Generic(
+                crate::tuples::signature(&self.loc(node), &fields)?,
+                types,
+            ));
+        }
         if node.kind() == "nullable_type" {
             return Ok(Type::Annotated(Box::new(
                 self.ty(self.field(node, "type")?, false)?,
@@ -1535,6 +1550,28 @@ impl<'a> Reader<'a> {
                     qualifier: Some(Qualifier::Collection),
                     kind: self.array_init(None, node)?,
                 });
+            }
+            "tuple_expression" => {
+                let mut values = self.arguments(node)?;
+                let mut fields = Vec::with_capacity(values.len());
+                for value in &mut values {
+                    ensure!(
+                        !matches!(value.kind, E::ByRef(..) | E::InRef(_) | E::OutVar(..)),
+                        "{}: error CSXX1003: a tuple needs a value at each position",
+                        value.loc
+                    );
+                    fields.push(if let Some(label) = value.label.take() {
+                        (Some(label.into_string()), true)
+                    } else {
+                        let inferred = match &value.kind {
+                            E::Name(id) | E::Member(_, id) => Some(id.clone()),
+                            _ => None,
+                        };
+                        (inferred, false)
+                    });
+                }
+                let name = crate::tuples::signature(&loc, &fields)?;
+                E::NewInstance(Type::Generic(name, vec![]), values, vec![])
             }
             "object_creation_expression" => self.new_struct(node)?,
             "implicit_object_creation_expression" => self.new_implicit(node)?,

@@ -636,12 +636,17 @@ impl Checker<'_> {
                 },
             ));
         }
-        if layout.record.is_some() || stdlib::is_pair(name) {
+        let tuple = crate::tuples::is_tuple(name);
+        if layout.record.is_some() || stdlib::is_pair(name) || tuple {
             ensure!(
-                layout.record.is_some() || fields.is_empty(),
+                tuple || layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
-            let pos_fields = layout.positional_fields();
+            let pos_fields = if tuple {
+                &layout.fields[..]
+            } else {
+                layout.positional_fields()
+            };
             ensure!(
                 args.is_empty() || args.len() == pos_fields.len(),
                 "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
@@ -810,22 +815,46 @@ impl Checker<'_> {
         };
         let base = layout.name.split('<').next().unwrap();
         let name = base.rsplit('.').next().unwrap();
-        let mut parts = vec![text(format!("{name} {{ "))];
+        let tuple = crate::tuples::is_tuple(base);
+        let mut parts = vec![text(if tuple {
+            "(".into()
+        } else {
+            format!("{name} {{ ")
+        })];
         for (index, (_, ty, name)) in layout.fields.iter().enumerate() {
             let separator = if index == 0 { "" } else { ", " };
             let field = Expr {
                 ty: ty.clone(),
                 kind: E::Field(Box::new(local(slot, receiver.ty.clone())), index),
             };
+            let value = if tuple {
+                match self.format_to_string(loc, field)? {
+                    Ok(text) => text,
+                    Err(field) => self.record_value(loc, field)?,
+                }
+            } else {
+                self.record_value(loc, field)?
+            };
             parts.push(binary(
                 loc,
                 "+",
-                text(format!("{separator}{name} = ")),
-                self.record_value(loc, field)?,
+                text(if tuple {
+                    separator.to_owned()
+                } else {
+                    format!("{separator}{name} = ")
+                }),
+                value,
             )?);
         }
         parts.push(text(
-            if layout.fields.is_empty() { "}" } else { " }" }.into(),
+            if tuple {
+                ")"
+            } else if layout.fields.is_empty() {
+                "}"
+            } else {
+                " }"
+            }
+            .into(),
         ));
         // Avoid a deep expression tree for wide records.
         while parts.len() > 1 {

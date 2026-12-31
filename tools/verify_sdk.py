@@ -221,6 +221,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
+        run("gpu", "check", "examples/GpuPrecision", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
             run("gpu", "check", "examples/GpuCollectives", "--backend", backend)

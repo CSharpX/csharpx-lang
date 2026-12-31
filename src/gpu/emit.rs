@@ -20,7 +20,7 @@ fn ty(t: &Type, backend: Backend) -> Result<String> {
         Type::Bool => "bool",
         Type::Byte => "uint8_t",
         Type::SByte => "int8_t",
-        Type::UShort => "uint16_t",
+        Type::UShort | Type::Half | Type::BFloat16 => "uint16_t",
         Type::Short => "int16_t",
         Type::Int => "int32_t",
         Type::UInt => "uint32_t",
@@ -204,6 +204,8 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].warp) {
         out.push_str(include_str!("../../runtime/gpu/ascend_warp.hpp"));
     }
+    let header_end = out.len();
+    let mut uses_reduced = false;
     for (id, f) in funcs.clone() {
         if !module.entries.contains(name(f)?) {
             writeln!(
@@ -224,7 +226,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             "\n{} {{",
             signature(f, entry, backend, module.sync[id].vote)?
         )?;
-        body::emit(&mut out, module, id, backend, entry)?;
+        uses_reduced |= body::emit(&mut out, module, id, backend, entry)?;
         out.push_str("}\n");
         if entry {
             if backend == Backend::AscendA2 {
@@ -232,6 +234,17 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             }
             launcher(&mut out, f, backend, module.barriers.contains(&id))?;
         }
+    }
+    if uses_reduced {
+        let qualifier = match backend {
+            Backend::Nvidia => {
+                "#define CSXX_NV_REDUCED\n#define CSXX_FP_INLINE __device__ inline\n"
+            }
+            Backend::Cpu => "#define CSXX_FP_INLINE inline\n",
+            Backend::Ascend | Backend::AscendA2 => "#define CSXX_FP_INLINE __aicore__ inline\n",
+        };
+        out.insert_str(header_end, include_str!("../../runtime/gpu/reduced.hpp"));
+        out.insert_str(header_end, qualifier);
     }
     Ok(out)
 }

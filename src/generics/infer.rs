@@ -205,6 +205,8 @@ impl Expansion {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::UInt
             | Type::Long

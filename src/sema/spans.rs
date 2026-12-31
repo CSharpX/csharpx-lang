@@ -11,6 +11,7 @@ impl Type {
     // validating open method bodies. Concrete instantiations are rechecked.
     pub(crate) fn span_scalar(&self) -> bool {
         self.numeric()
+            || self.reduced_float()
             || matches!(self, Bool | Char)
             || (matches!(self, Self::Struct(_)) && self.validation_witness())
     }
@@ -18,7 +19,7 @@ impl Type {
     pub(crate) fn span_width(&self) -> u32 {
         match self {
             Byte | SByte | Bool => 1,
-            Short | UShort | Char => 2,
+            Short | UShort | Char | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
@@ -64,6 +65,8 @@ impl Type {
                 "long" => Long,
                 "ulong" => ULong,
                 "float" => Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" => Double,
                 "decimal" => Decimal,
                 witness if witness.starts_with('<') => Type::Struct(witness.into()),
@@ -214,7 +217,7 @@ fn estimate_element_bytes(
 ) -> u32 {
     match ty {
         Byte | SByte | Bool => 1,
-        Short | UShort | Char => 2,
+        Short | UShort | Char | Type::Half | Type::BFloat16 => 2,
         Int | UInt | Float => 4,
         Long | ULong | Double | Type::Pointer(_) => 8,
         Decimal => 16,

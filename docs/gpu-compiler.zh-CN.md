@@ -25,7 +25,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 实验分支已补类型恒等比较，尚无运行时类型句柄 |
 | P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 实验分支已补 public static 类。普通嵌套类型还需主编译器支持 |
 | P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 已补算术重载与类索引器，保留复合赋值求值顺序 |
-| P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
+| P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换和 GPU ABI。Tensor 存储与矩阵指令另需实现 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补无托管引用的原生 TLS，异步逻辑上下文待实现 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
 | P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
@@ -176,16 +176,40 @@ result = next
 
 ## P1.1 半精度、设备参数和对齐
 
-建议先实现 16 位存储与显式 FP32 累加，随后增加原生半精度计算。
+实验分支已实现以下最小闭环，主编译器可以逐项移植。普通张量仍然存储 float32。
 
-| 层 | 建议改动 | 验收点 |
+| 层 | 实现位置 | 不能丢失的语义 |
 | --- | --- | --- |
-| `src/ast.rs`、`src/parser.rs`、`src/namespaces.rs` | 定义 Half、BFloat16 的独立类型身份，明确后者的库命名空间 | 与 `ushort` 同宽但不能无条件互换 |
-| `src/sema/numbers.rs`、`src/sema/enums.rs` | 明确提升、显式转换、舍入方式和常量折叠 | 最近偶数舍入、正负零、次正规数、NaN、无穷大 |
-| `src/llvm.rs`、`src/llvm/numbers.rs` | 支持 `half`、`bfloat` 或等价的 16 位存储加显式转换 | 用位级测试对照目标架构，避免宿主先舍入两次 |
-| `src/native_abi.rs`、`src/llvm/ffi.rs` | 设备边界选稳定的定宽整数承载原始位，指针单独处理 | `sizeof`、`alignof`、数组步长、结构体 padding 和 FFI 回读一致 |
-| `src/gpu/emit.rs`、`src/gpu/emit/body.rs` | 分开存储、算术和累加类型。按架构启用向量化 | 禁止无提示地把 FP32 改成 TF32 或 FP16 |
-| TorchSharp | 已保存 shape、stride、storage_offset 和共享存储版本，仍需 dtype | `item<T>()` 验证精确类型，`to(dtype)` 才执行转换 |
+| 类型身份 | `src/ast.rs::Type` 末尾增补 `Half`、`BFloat16`。在 `scalar_alias`、`src/stdlib.rs::types` 和命名空间集合注册 `System.Half`、`CSharpX.BFloat16` | 先解析作用域再绑定短名。禁止把两个类型定义成 ushort 别名。后者为实验性 CSharpX 扩展 |
+| 特化与布局 | `src/generics/infer.rs::spell`、`src/generics.rs::is_valid_span_element`、`src/sema/spans.rs`、`src/sema/aggregates.rs`、`src/native_abi.rs` | 类型名进特化键。sizeof、数组和 Span 步长、FFI 大小与对齐均为 2。通过 `where T : unmanaged`，不能把半精度当整数参与重载解析 |
+| 表达式 | `src/sema/enums.rs::cast`、`src/sema.rs::binary_with`、`update`、`increment_step` | 仅接受 float 与对应格式的显式转换。同格式的算术提升到 FP32 并在该操作后舍入一次，比较结果为 bool。复合赋值保留左值地址，不能把转换后的 HIR 当作 Binary 解构，否则会 panic |
+| 主机 | `src/llvm/numbers.rs::numeric_cast`、`src/llvm.rs::binary`、`src/llvm/ffi.rs` | 存储和传参统一用 i16。FP16 经过 LLVM half 的 fpext / fptrunc。BF16 按下文位规则处理。读写原始位走 `stdlib/Math.csxx` 中的 [BitConverter](https://learn.microsoft.com/en-us/dotnet/api/system.bitconverter.halftouint16bits)，不执行数值转换 |
+| 设备 | `src/gpu/check.rs::prelude`、`src/gpu/emit/body.rs`、`runtime/gpu/reduced.hpp` | C ABI 选择 uint16_t，指针仍由 nint 承载。只在使用转换时插入辅助函数。NVIDIA 使用 [CUDA FP16 转换](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__MISC.html)，两类昇腾用位运算。BF16 暂时共用位运算 |
+| 异步和容器 | `src/llvm/tasks.rs`、`src/llvm/gc.rs`、`src/llvm/collections.rs` | 任务槽打包保留低 16 位。集合的相等性与哈希通过 FP32 语义处理，避免正负零的哈希分裂 |
+
+BF16 舍入先令 `u = bitcast_u32(x)`。若 `(u & 0x7fffffff) > 0x7f800000`，取
+`(u >> 16) | 0x0040`，防止丢掉低位 NaN 尾数后误变成无穷。其他情况取
+`(u + 0x7fff + ((u >> 16) & 1)) >> 16`。加法用无符号 32 位回绕。
+逆向先零扩展，再左移 16 位，最后转回 float 的位表示。FP16 的次正规分支需恢复隐含位，
+偏置指数在 102 至 112 时右移 `126 - exponent`，再按被舍掉的一半和保留位奇偶舍入。
+
+```sh
+cargo test --test reduced_float
+cargo test --test gpu precision
+cargo test --test gpu generic_half
+python3 tools/verify_gpu_precision.py target/debug/csxx
+```
+
+最后一项使用 NumPy 与 CPU PyTorch，测试每种格式 517,383 个 FP32 输入，包括所有有限
+舍入分界的中点、两侧最近的 FP32 值和随机位模式。除 NaN 仅比类别，其他逐位比较。
+`examples/GpuPrecision` 在设备侧展开两种格式的全部 65,536 个位模式，并检查混合标量参数。
+真实设备需要单独运行，尤其关注 FTZ、非对齐 GM 访问和 CANN 编译器对 bit_cast 的支持。
+
+下一步建议把 `TilePlan` 的 dtype 拆为 `storage`、`compute` 和 `accumulator`。
+按各槽的真实字节数取整到 32 字节再做生存期复用。FP16/BF16 矩阵乘默认 FP32 累加，
+结果写出时再舍入。不能用逐元素半精度乘加替代这一规则。显式允许低精度累加时再选择
+对应设备指令。常量折叠若增加 double → 16 位的直接转换，必须避免 double → float → 16 位
+的两次舍入，暂时让调用端显式选择中间精度。
 
 实验分支已实现布尔参数的 C ABI。看 `src/gpu/emit.rs::bindings` 和 `launcher`，
 CSharpX 包装函数把 bool 转为 0 或 1，C 边界用 `int32_t`，传设备前再做 `v != 0`。

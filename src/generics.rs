@@ -994,7 +994,10 @@ impl Expansion {
         if item.reference() || self.contains_ref_like(item) {
             return false;
         }
-        if item.numeric() || matches!(item, Type::Bool | Type::Char | Type::Enum(_)) {
+        if item.numeric()
+            || item.reduced_float()
+            || matches!(item, Type::Bool | Type::Char | Type::Enum(_))
+        {
             return true;
         }
         if let Type::Struct(name) = item {

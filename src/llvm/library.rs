@@ -696,7 +696,7 @@ fn integer_code(kind: &Type) -> i32 {
         Type::Byte => 8,
         Type::SByte => 108,
         Type::Short => 16,
-        Type::UShort => -16,
+        Type::UShort | Type::Half | Type::BFloat16 => -16,
         Type::Int => 32,
         Type::Long => 64,
         Type::UInt => -32,
@@ -733,6 +733,8 @@ impl Emitter {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::Long
             | Type::UInt => {

@@ -807,3 +807,82 @@ fn warp_rejects_invalid_width_and_unsupported_masks() {
         }
     }
 }
+
+#[test]
+fn precision_storage_and_conversions_share_the_same_source() {
+    let example = Path::new("examples/GpuPrecision");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for name in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(example.join(name), root.join(name)).unwrap();
+    }
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let source = success(&mut gpu("emit", root, backend));
+        assert!(source.contains("csxx_f32_bf16(") && source.contains("csxx_f16_f32("));
+        assert!(source.contains("uint16_t v3, uint16_t v4, int32_t v5"));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert!(
+        success(gpu("run", root, &backend).arg("--release"))
+            .ends_with(": FP16 and BF16 verified\n")
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn generic_half_arguments_and_compound_pointer_updates_round_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let template = fs::read_to_string("examples/GpuGeneric/Kernels.csxx").unwrap();
+    let (declarations, _) = template.rsplit_once('}').unwrap();
+    fs::write(
+        root.join("Kernels.csxx"),
+        format!(
+            "{declarations}\n{}",
+            r#"
+    public static void Add(System.Half* h, CSharpX.BFloat16* b) {
+        int i = 0;
+        h[i++] += (System.Half)0.5f;
+        h[i] = (System.Half)2.0f;
+        b[0] *= (CSharpX.BFloat16)2.0f;
+    }
+}"#
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("Program.csxx"), r#"
+using System;
+using System.Runtime.InteropServices;
+using CSharpX;
+using static Cuda;
+Check(cudaMalloc(out nint h,4UL));
+Check(cudaMalloc(out nint b,4UL));
+Check(cudaMallocHost(out nint host,4UL));
+try {
+    Check(Kernels.Fill<Half>(1,2,h,(Half)1.0f,2));
+    Check(Kernels.Fill<BFloat16>(1,2,b,(BFloat16)1.5f,2));
+    Check(Kernels.Add(1,1,h,b));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host,h,4UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt16(host,0) != 0x3e00 || Marshal.ReadInt16(host,2) != 0x4000) throw new Exception("FP16");
+    Check(cudaMemcpy(host,b,4UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt16(host,0) != 0x4040 || Marshal.ReadInt16(host,2) != 0x3fc0) throw new Exception("BF16");
+    Console.WriteLine("ok");
+} finally {
+    cudaFreeHost(host);
+    cudaFree(h);
+    cudaFree(b);
+}
+"#).unwrap();
+    let flags = [
+        "--specialize",
+        "Fill<System.Half>",
+        "--specialize",
+        "Fill<CSharpX.BFloat16>",
+    ];
+    assert_eq!(
+        success(gpu("run", root, "cpu").args(flags).arg("--release")),
+        "ok\n"
+    );
+}

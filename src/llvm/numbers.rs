@@ -161,6 +161,37 @@ impl Emitter {
         if from == to {
             return arg;
         }
+        // FP16/BF16 storage has the same layout in arrays, fields and C
+        // launchers. Only an explicit precision conversion changes the bits.
+        if *from == Type::Half && *to == Type::Float {
+            let narrow = self.value(format_args!("bitcast i16 {arg} to half"));
+            return self.value(format_args!("fpext half {narrow} to float"));
+        }
+        if *from == Type::Float && *to == Type::Half {
+            let narrow = self.value(format_args!("fptrunc float {arg} to half"));
+            return self.value(format_args!("bitcast half {narrow} to i16"));
+        }
+        if *from == Type::BFloat16 && *to == Type::Float {
+            let high = self.value(format_args!("zext i16 {arg} to i32"));
+            let bits = self.value(format_args!("shl i32 {high}, 16"));
+            return self.value(format_args!("bitcast i32 {bits} to float"));
+        }
+        if *from == Type::Float && *to == Type::BFloat16 {
+            // Add half an ulp minus 1, plus the retained low bit for ties
+            // to even. A NaN with payload confined to the discarded bits
+            // must stay a NaN, including when rounding would carry out.
+            let bits = self.value(format_args!("bitcast float {arg} to i32"));
+            let magnitude = self.value(format_args!("and i32 {bits}, 2147483647"));
+            let nan = self.value(format_args!("icmp ugt i32 {magnitude}, 2139095040"));
+            let upper = self.value(format_args!("lshr i32 {bits}, 16"));
+            let quiet = self.value(format_args!("or i32 {upper}, 64"));
+            let odd = self.value(format_args!("and i32 {upper}, 1"));
+            let bias = self.value(format_args!("add i32 {odd}, 32767"));
+            let rounded = self.value(format_args!("add i32 {bits}, {bias}"));
+            let high = self.value(format_args!("lshr i32 {rounded}, 16"));
+            let result = self.value(format_args!("select i1 {nan}, i32 {quiet}, i32 {high}"));
+            return self.value(format_args!("trunc i32 {result} to i16"));
+        }
         if *to == Type::Decimal {
             let slot = self.decimal_slot();
             if from.floating() {

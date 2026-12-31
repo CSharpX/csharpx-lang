@@ -15,6 +15,7 @@ struct Body<'a> {
     shared_bytes: i64,
     temps: usize,
     effects: usize,
+    uses_reduced: bool,
 }
 
 pub(super) fn emit(
@@ -23,7 +24,7 @@ pub(super) fn emit(
     id: usize,
     backend: Backend,
     entry: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let f = &module.program.functions[id];
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
     let mut body = Body {
@@ -36,6 +37,7 @@ pub(super) fn emit(
         shared_bytes: 0,
         temps: 0,
         effects: 0,
+        uses_reduced: false,
     };
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
@@ -52,7 +54,7 @@ pub(super) fn emit(
         .with_context(|| format!("{}:{}: GPU code generation", loc.file.display(), body.line))?;
     out.push_str(&body.declarations);
     out.push_str(&body.code);
-    Ok(())
+    Ok(body.uses_reduced)
 }
 
 impl Body<'_> {
@@ -182,7 +184,16 @@ impl Body<'_> {
             E::Deref(p) => format!("(*{})", self.expr(p)?),
             E::Widen(x) => format!("static_cast<{t}>({})", self.expr(x)?),
             E::Builtin(B::NumericCast, args) if args.len() == 1 => {
-                format!("static_cast<{t}>({})", self.expr(&args[0])?)
+                let value = self.expr(&args[0])?;
+                let conversion = match (&args[0].ty, &e.ty) {
+                    (Type::Float, Type::Half) => "f32_f16",
+                    (Type::Half, Type::Float) => "f16_f32",
+                    (Type::Float, Type::BFloat16) => "f32_bf16",
+                    (Type::BFloat16, Type::Float) => "bf16_f32",
+                    _ => return Ok(format!("static_cast<{t}>({value})")),
+                };
+                self.uses_reduced = true;
+                format!("csxx_{conversion}({value})")
             }
             E::Unary(op, x) if matches!(op.as_str(), "-" | "!" | "~") => {
                 let arg = self.expr(x)?;
@@ -255,7 +266,19 @@ impl Body<'_> {
                     old = Some(tmp);
                 }
             }
-            binary(op, &previous, &rhs, &target.ty, self.backend)?
+            if target.ty.reduced_float() {
+                self.uses_reduced = true;
+                let kind = if target.ty == Type::Half {
+                    "f16"
+                } else {
+                    "bf16"
+                };
+                let left = format!("csxx_{kind}_f32({previous})");
+                let result = binary(op, &left, &rhs, &Type::Float, self.backend)?;
+                format!("csxx_f32_{kind}({result})")
+            } else {
+                binary(op, &previous, &rhs, &target.ty, self.backend)?
+            }
         } else {
             rhs
         };
@@ -292,6 +315,13 @@ impl Body<'_> {
                     values.push("csxx_votes".into());
                 }
                 format!("gpu_{}", name(f)?)
+            }
+            Some(s) if s.starts_with("gpu_reduced_") => {
+                self.uses_reduced = true;
+                let (code, _) = s[12..]
+                    .split_once("__")
+                    .context("invalid precision intrinsic")?;
+                format!("csxx_{code}")
             }
             Some(s) if serial => bail!(
                 "{} is unavailable on serial Atlas A2/A3",

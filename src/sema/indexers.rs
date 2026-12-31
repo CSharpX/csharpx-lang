@@ -75,7 +75,7 @@ impl Checker<'_> {
             } else {
                 let arg = match rhs {
                     Some(e) => self.expr(e)?,
-                    None => constant(if old.ty == Char { Char } else { Int }, 1),
+                    None => increment_step(&old.ty),
                 };
                 if postfix {
                     previous = Some(self.hoist_value(loc, old.clone(), &mut steps));

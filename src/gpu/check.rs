@@ -89,6 +89,39 @@ const MATH: &[(&str, &str)] = &[
 fn prelude() -> Result<String> {
     let mut decls = String::new();
     super::warp::declare(&mut decls)?;
+    for (code, result, name, input) in [
+        ("f32_f16", "System.Half", "__float2half", "float"),
+        ("f32_f16", "System.Half", "__float2half_rn", "float"),
+        ("f16_f32", "float", "__half2float", "System.Half"),
+        ("f32_bf16", "CSharpX.BFloat16", "__float2bfloat16", "float"),
+        (
+            "f32_bf16",
+            "CSharpX.BFloat16",
+            "__float2bfloat16_rn",
+            "float",
+        ),
+        ("bf16_f32", "float", "__bfloat162float", "CSharpX.BFloat16"),
+        ("u16_bits", "ushort", "__half_as_ushort", "System.Half"),
+        ("u16_bits", "System.Half", "__ushort_as_half", "ushort"),
+        (
+            "u16_bits",
+            "ushort",
+            "__bfloat16_as_ushort",
+            "CSharpX.BFloat16",
+        ),
+        (
+            "u16_bits",
+            "CSharpX.BFloat16",
+            "__ushort_as_bfloat16",
+            "ushort",
+        ),
+    ] {
+        writeln!(
+            decls,
+            r#"[DllImport("__Internal", EntryPoint = "gpu_reduced_{code}__{name}")]
+    static extern {result} {name}({input} value);"#
+        )?;
+    }
     for mode in ["count", "and", "or"] {
         for pred in ["int", "bool"] {
             writeln!(
@@ -126,13 +159,25 @@ fn prelude() -> Result<String> {
 
 fn parameter(ty: &Type) -> bool {
     use Type::*;
+    // Signatures are screened before namespace resolution. Only allow the
+    // built-in reduced-float spellings here. The resolver still checks the
+    // actual import, and emission requires the resolved scalar identity.
+    let reduced = |t: &Type| {
+        t.reduced_float()
+            || matches!(t, Struct(name) if matches!(
+                name.as_str(), "Half" | "System.Half" | "BFloat16" | "CSharpX.BFloat16"
+            ))
+    };
     match ty {
         Bool | Int | UInt | Float | Double | Long | ULong => true,
-        Pointer(inner) => matches!(
-            **inner,
-            Int | UInt | Float | Double | Long | ULong | Byte | SByte | Short | UShort
-        ),
-        _ => false,
+        Pointer(inner) => {
+            reduced(inner)
+                || matches!(
+                    **inner,
+                    Int | UInt | Float | Double | Long | ULong | Byte | SByte | Short | UShort
+                )
+        }
+        other => reduced(other),
     }
 }
 

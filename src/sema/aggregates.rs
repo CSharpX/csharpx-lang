@@ -130,7 +130,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
         let unmanaged = crate::native_abi::is_unmanaged_value(ty, layouts, &mut HashSet::new());
         let size = match ty {
             Bool | Byte | SByte => 1,
-            Short | UShort | Char => 2,
+            Short | UShort | Char | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
@@ -633,6 +633,8 @@ impl Checker<'_> {
             Byte => "System.Byte".into(),
             Short => "System.Int16".into(),
             UShort => "System.UInt16".into(),
+            Type::Half => "System.Half".into(),
+            Type::BFloat16 => "CSharpX.BFloat16".into(),
             Int => "System.Int32".into(),
             UInt => "System.UInt32".into(),
             Long => "System.Int64".into(),

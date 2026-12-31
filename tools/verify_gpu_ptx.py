@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuCollectives", "TorchMatmul")
+EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric",
+            "GpuCollectives", "GpuPrecision", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -56,6 +57,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
     checks = {
         "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
+        "GpuPrecision": [r"cvt\.rn\.f16\.f32", r"cvt\.f32\.f16"],
         "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],

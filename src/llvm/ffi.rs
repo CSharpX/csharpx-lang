@@ -261,7 +261,7 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 kind: LeafKind::Int,
             }],
         },
-        Type::Short | Type::UShort | Type::Char => CLayout {
+        Type::Short | Type::UShort | Type::Char | Type::Half | Type::BFloat16 => CLayout {
             size: 2,
             align: 2,
             leaves: vec![LeafField {
@@ -400,7 +400,7 @@ pub(super) fn classify_type(
             ir_ty: "i16".into(),
             attr: " signext",
         },
-        Type::UShort | Type::Char => AbiLowering::Direct {
+        Type::UShort | Type::Char | Type::Half | Type::BFloat16 => AbiLowering::Direct {
             ir_ty: "i16".into(),
             attr: " zeroext",
         },

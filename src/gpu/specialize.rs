@@ -34,6 +34,8 @@ fn parse(request: &str) -> Result<(&str, Type)> {
                     | Type::Long
                     | Type::ULong
                     | Type::Float
+                    | Type::Half
+                    | Type::BFloat16
                     | Type::Double
                     | Type::Byte
                     | Type::SByte
@@ -106,7 +108,7 @@ pub(super) fn close(
         };
         for ty in types {
             let mut closed = generics::specialize_device(&method, &ty)?;
-            closed.name = format!("{}__{ty}", method.name);
+            closed.name = format!("{}__{}", method.name, ty.to_string().replace('.', "_"));
             ensure!(
                 names.insert(closed.name.clone()),
                 "{}: generated GPU entry '{}' conflicts with an existing method",

@@ -803,7 +803,7 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Void => "void",
         Type::Bool => "i1",
         Type::Byte | Type::SByte => "i8",
-        Type::Short | Type::UShort | Type::Char => "i16",
+        Type::Short | Type::UShort | Type::Char | Type::Half | Type::BFloat16 => "i16",
         Type::Int | Type::UInt => "i32",
         Type::Long | Type::ULong => "i64",
         Type::Decimal => "i128",
@@ -1911,6 +1911,11 @@ impl Emitter {
     }
 
     fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
+        if lhs.reduced_float() && b.ty == Type::Float {
+            let wide = self.numeric_cast(lhs, &Type::Float, left, false);
+            let result = self.binary(op, &Type::Float, wide, b);
+            return self.numeric_cast(&Type::Float, lhs, result, false);
+        }
         if lhs.narrow_promoted() && b.ty == Type::Int {
             // Only compound updates retain a narrow integer/char lvalue in HIR.
             let wide = self.numeric_cast(lhs, &Type::Int, left, false);

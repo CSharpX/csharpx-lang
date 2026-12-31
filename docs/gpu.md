@@ -248,13 +248,39 @@ closed call against the device list, including calls inside generic helpers.
 (including aliases) and unsupported device types are errors. Generic private
 device helpers and multiple type parameters per kernel are unsupported.
 
+### Mixed precision
+
+[GpuPrecision](../examples/GpuPrecision/Kernels.csxx) takes `System.Half`
+and `CSharpX.BFloat16` scalars and pointers. Both use 16-bit storage and
+an unsigned 16-bit C ABI. Use explicit casts to and from float. Arithmetic
+on two values of the same format computes in float then rounds once per
+operator. For a FP32 accumulator, cast each input to float before multiplication.
+Generic specializations use full names, for example
+`--specialize 'Copy<System.Half>'`. The storage types are available to
+ordinary source code and device kernels. TorchSharp tensors still use float32.
+
+Kernels accept `__float2half`, `__float2half_rn`, `__half2float`,
+`__float2bfloat16`, `__float2bfloat16_rn`, `__bfloat162float` and the
+four unsigned-short bit reinterpretations. Use `BitConverter.HalfToUInt16Bits`
+or `BFloat16ToUInt16Bits` and their inverses on the host. Numeric conversions
+use round-to-nearest-even. NaN payloads can change during conversion.
+
+```sh
+csxx gpu run examples/GpuPrecision --backend cpu --release
+python3 tools/verify_gpu_precision.py target/debug/csxx
+```
+
+The optional oracle requires NumPy and PyTorch. Supply a device with
+`--backend nvidia`, `--backend ascend` or `--backend ascend-a2`.
+
 ### Device subset
 
 - Public static void methods are entries. Private static methods are device
   helpers. Use distinct method names. Recursion and device-side launches
   are rejected. Parameters support `int`, `uint`, `long`, `ulong`, `float`,
   pointers to those types, `byte*`, `sbyte*`, `short*`, `ushort*` and scalar
-  `bool` (32-bit host ABI). CPU and NVIDIA also accept `double` and `double*`.
+  `bool` (32-bit host ABI), plus the two 16-bit floating formats above.
+  CPU and NVIDIA also accept `double` and `double*`.
 - `threadIdx`, `blockIdx`, `blockDim` and `gridDim` have read-only `int` axes
   `x/y/z`. Use scalar arithmetic, casts, conditionals, loops and typed pointer
   indexing. Pointers are unsafe. Callers own size, aliasing, valid shifts,

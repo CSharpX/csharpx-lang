@@ -31,6 +31,7 @@ fn valid_result(
         return false;
     }
     if ty.numeric()
+        || ty.reduced_float()
         || matches!(
             ty,
             Void | Bool
@@ -78,6 +79,7 @@ impl TaskEnv<'_> {
             return true;
         }
         if ty.numeric()
+            || ty.reduced_float()
             || matches!(ty, Bool | Char | Type::String | Type::Enum(_))
             || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
             || matches!(ty, Type::Class(name) if crate::stdlib::is_queue(name))

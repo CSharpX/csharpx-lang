@@ -200,6 +200,12 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<E
     if value.ty == ty {
         return Ok(value);
     }
+    if (ty.reduced_float() && value.ty == Float) || (value.ty.reduced_float() && ty == Float) {
+        return Ok(Expr {
+            ty,
+            kind: E::Builtin(Builtin::NumericCast, vec![value]),
+        });
+    }
     if ty == Decimal {
         if widens(&value.ty, &Decimal) {
             return convert(loc, value, Decimal);

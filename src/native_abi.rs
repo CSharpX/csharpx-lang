@@ -34,7 +34,7 @@ fn scalar(ty: &Type) -> Option<&'static str> {
         Type::SByte => "int8_t",
         Type::Byte => "uint8_t",
         Type::Short => "int16_t",
-        Type::UShort | Type::Char => "uint16_t",
+        Type::UShort | Type::Char | Type::Half | Type::BFloat16 => "uint16_t",
         Type::Int => "int32_t",
         Type::UInt => "uint32_t",
         Type::Long => "int64_t",
@@ -54,6 +54,8 @@ pub(crate) fn unmanaged_scalar(ty: &Type) -> bool {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::UInt
             | Type::Long

@@ -53,6 +53,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut value_types = builtin_values.clone();
     let mut ref_structs = HashSet::new();
     let mut namespaces = HashSet::from([
+        "CSharpX".to_owned(),
         "System.Buffers".to_owned(),
         "System.Buffers.Binary".to_owned(),
         "System.Buffers.Text".to_owned(),

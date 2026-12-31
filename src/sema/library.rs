@@ -1937,6 +1937,18 @@ impl Checker<'_> {
             (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToF64") => {
                 Some((B::BitCast, Double, vec![Long]))
             }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.HalfToBits") => {
+                Some((B::BitCast, Type::UShort, vec![Type::Half]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToHalf") => {
+                Some((B::BitCast, Type::Half, vec![Type::UShort]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BFloatToBits") => {
+                Some((B::BitCast, Type::UShort, vec![Type::BFloat16]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToBFloat") => {
+                Some((B::BitCast, Type::BFloat16, vec![Type::UShort]))
+            }
             (crate::stdlib::BIT_CONVERTER, "Intrinsic.F32ToBits") => {
                 Some((B::BitCast, Int, vec![Float]))
             }

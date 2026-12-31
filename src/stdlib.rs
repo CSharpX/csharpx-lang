@@ -352,6 +352,8 @@ pub fn types() -> HashSet<String> {
         "System.Int32",
         "System.Int64",
         "System.Single",
+        "System.Half",
+        "CSharpX.BFloat16",
         "System.Double",
         "System.Decimal",
         "System.String",

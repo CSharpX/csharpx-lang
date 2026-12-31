@@ -560,6 +560,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                     | Type::Byte
                     | Type::Short
                     | Type::UShort
+                    | Type::Half
+                    | Type::BFloat16
                     | Type::Int
                     | Type::Long
                     | Type::UInt

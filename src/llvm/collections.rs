@@ -257,6 +257,11 @@ impl Emitter {
                 ));
                 self.value(format_args!("icmp eq i32 {cmp}, 0"))
             }
+            Type::Half | Type::BFloat16 => {
+                let left = self.numeric_cast(t, &Type::Float, a.to_string(), false);
+                let right = self.numeric_cast(t, &Type::Float, b.to_string(), false);
+                self.equals(&Type::Float, &left, &right)
+            }
             Type::Float | Type::Double => {
                 let bits = if *t == Type::Float { "i32" } else { "i64" };
                 let left = self.floating_bits(t, a);
@@ -292,6 +297,10 @@ impl Emitter {
                 } else {
                     v.to_owned()
                 }
+            }
+            Type::Half | Type::BFloat16 => {
+                let value = self.numeric_cast(t, &Type::Float, v.to_string(), false);
+                self.hash_code(&Type::Float, &value, nested)
             }
             Type::Float | Type::Double => {
                 let bits = self.floating_bits(t, v);

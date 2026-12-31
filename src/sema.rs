@@ -60,6 +60,11 @@ impl Type {
             Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
         )
     }
+    fn value_pattern_subject(&self) -> bool {
+        self.numeric()
+            || self.reduced_float()
+            || matches!(self, Bool | Char | Type::Enum(_) | Type::Struct(_))
+    }
     fn printable(&self) -> bool {
         self.numeric() || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
     }
@@ -83,6 +88,8 @@ impl std::fmt::Display for Type {
             ULong => "ulong",
             Type::String => "string",
             Float => "float",
+            Type::Half => "System.Half",
+            Type::BFloat16 => "CSharpX.BFloat16",
             Double => "double",
             Decimal => "decimal",
             Null => "null",
@@ -658,6 +665,8 @@ fn is_gc_free_static_type(
         | Long
         | ULong
         | Float
+        | Type::Half
+        | Type::BFloat16
         | Double
         | Decimal
         | Type::Enum(_) => true,
@@ -1551,8 +1560,7 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
                     if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
-                        && (value.ty.numeric()
-                            || matches!(value.ty, Bool | Char | Type::Enum(_) | Type::Struct(_)))
+                        && value.ty.value_pattern_subject()
                         && !spans::is_ref_like_type(&value.ty, self.layouts)
                     {
                         // The enclosing Bind evaluates the subject exactly once.
@@ -1579,8 +1587,7 @@ impl<'a> Checker<'a> {
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
                     if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
-                        && (value.ty.numeric()
-                            || matches!(value.ty, Bool | Char | Type::Enum(_) | Type::Struct(_)))
+                        && value.ty.value_pattern_subject()
                         && !spans::is_ref_like_type(&value.ty, self.layouts)
                         && value.ty != *expected
                     {
@@ -2135,6 +2142,17 @@ impl<'a> Checker<'a> {
                     value = convert(loc, value, Long)?;
                 }
                 let ty = value.ty.clone();
+                if ty.reduced_float() && matches!(op.as_str(), "-" | "+") {
+                    if op == "+" {
+                        return Ok(value);
+                    }
+                    let operand = enums::cast(loc, value, Float, self.overflow)?;
+                    let neg = Expr {
+                        ty: Float,
+                        kind: E::Unary("-".into(), Box::new(operand)),
+                    };
+                    return enums::cast(loc, neg, ty, self.overflow);
+                }
                 ensure!(
                     matches!(op.as_str(), "-" | "+") && ty.numeric() && (op != "-" || ty != ULong)
                         || op == "~" && (ty.integral() || matches!(ty, Type::Enum(_)))
@@ -2440,7 +2458,10 @@ impl<'a> Checker<'a> {
             A::Increment(target, inc, prefix) => {
                 let target = self.assignment_target(target, true)?;
                 ensure!(
-                    target.ty.numeric() || target.ty == Char || matches!(target.ty, Type::Enum(_)),
+                    target.ty.numeric()
+                        || target.ty.reduced_float()
+                        || target.ty == Char
+                        || matches!(target.ty, Type::Enum(_)),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
                 if self.is_index_read(&target) {
@@ -2452,11 +2473,7 @@ impl<'a> Checker<'a> {
                         !*prefix,
                     );
                 }
-                let step = if target.ty == Char {
-                    constant(Char, 1)
-                } else {
-                    constant(Int, 1)
-                };
+                let step = increment_step(&target.ty);
                 update(
                     loc,
                     target,
@@ -2712,7 +2729,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn predefined_sizeof(ty: &Type) -> Option<i64> {
         Some(match ty {
             Bool | Byte | SByte => 1,
-            Char | Short | UShort => 2,
+            Char | Short | UShort | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
@@ -3231,6 +3248,15 @@ fn assign(target: Expr, op: Option<String>, value: Expr, postfix: bool) -> Expr 
     }
 }
 
+fn increment_step(ty: &Type) -> Expr {
+    match ty {
+        Char => constant(Char, 1),
+        Type::Half => constant(Type::Half, 0x3c00),
+        Type::BFloat16 => constant(Type::BFloat16, 0x3f80),
+        _ => constant(Int, 1),
+    }
+}
+
 // Use the ordinary binary promotion rules, but retain the target as an address.
 // In particular, a[i++] += f() must evaluate the index only once and before f().
 fn update(
@@ -3242,6 +3268,15 @@ fn update(
     mode: Overflow,
 ) -> Result<Expr> {
     let ty = target.ty.clone();
+    if ty.reduced_float() {
+        ensure!(
+            value.ty == ty && matches!(op, "+" | "-" | "*" | "/" | "%"),
+            "{loc}: error CSXX2007: cannot update '{ty}' with '{op}' and '{}'",
+            value.ty
+        );
+        let rhs = enums::cast(loc, value, Float, mode)?;
+        return Ok(assign(target, Some(op.to_owned()), rhs, postfix));
+    }
     // Compound narrow integer/char updates use promoted int arithmetic. Keep the
     // lvalue intact for a single address evaluation and narrow only at the store.
     if ty.narrow_promoted() {
@@ -3605,6 +3640,17 @@ fn binary(loc: &Loc, op: &str, lhs: Expr, rhs: Expr) -> Result<Expr> {
 }
 
 fn binary_with(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr, mode: Overflow) -> Result<Expr> {
+    if lhs.ty == rhs.ty && lhs.ty.reduced_float() {
+        let result = lhs.ty.clone();
+        let lhs = enums::cast(loc, lhs, Float, mode)?;
+        let rhs = enums::cast(loc, rhs, Float, mode)?;
+        let value = binary_with(loc, op, lhs, rhs, mode)?;
+        return if value.ty == Bool {
+            Ok(value)
+        } else {
+            enums::cast(loc, value, result, mode)
+        };
+    }
     if (matches!(lhs.ty, Type::Enum(_)) || matches!(rhs.ty, Type::Enum(_)))
         && lhs.ty != Type::String
         && rhs.ty != Type::String

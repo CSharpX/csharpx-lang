@@ -89,6 +89,8 @@ pub enum Type {
     Pointer(Box<Type>),
     ByRef(Box<Type>, bool), // true for out parameters
     Null,
+    Half,
+    BFloat16,
 }
 
 pub const TOP_LEVEL_CLASS: &str = "#top";
@@ -907,12 +909,18 @@ impl Type {
             Some(match name {
                 "bool" | "System.Boolean" => Type::Bool,
                 "float" | "System.Single" => Type::Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" | "System.Double" => Type::Double,
                 "decimal" | "System.Decimal" => Type::Decimal,
                 "string" | "System.String" => Type::String,
                 _ => return None,
             })
         })
+    }
+
+    pub(crate) fn reduced_float(&self) -> bool {
+        matches!(self, Self::Half | Self::BFloat16)
     }
 
     pub fn integer_width(&self) -> u32 {
@@ -994,6 +1002,8 @@ impl Type {
                 "long" => Type::Long,
                 "ulong" => Type::ULong,
                 "float" => Type::Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" => Type::Double,
                 "decimal" => Type::Decimal,
                 witness if witness.starts_with('<') => Type::Struct(witness.into()),
@@ -1010,6 +1020,8 @@ impl Type {
                 | Type::Byte
                 | Type::Short
                 | Type::UShort
+                | Type::Half
+                | Type::BFloat16
                 | Type::Int
                 | Type::UInt
                 | Type::Long

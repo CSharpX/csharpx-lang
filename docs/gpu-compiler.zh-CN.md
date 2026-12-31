@@ -1030,6 +1030,15 @@ class Derived : Base {
   虚派发与增量缓存。`cargo test --test field_visitor` 验证三层继承、私有字段、
   形参特化、partial 类、回调重载、只改字段名的增量构建和非法声明。
 
+`tests/gpu/TorchModule.csxx` 是跨层回归。字段的声明类型为 `Parameter` 时注册为参数，
+普通 `Tensor` 需显式调用 `register_buffer`。`named_parameters` 按引用去重，不能调用用户
+重载的 `Tensor.operator==`。`state_dict` 必须保留所有名字，所以共享一组权重的两个
+子层需要两个键。`load_state_dict` 在 `no_grad()` 下写回原张量，保留优化器引用。
+`foreach (var (name, value) in model.named_parameters())` 使用普通类的
+`Deconstruct(out string, out Tensor)`，当前集合返回数组。继续兼容签名时优先补
+`IEnumerable<(string name, Parameter parameter)>`、`IList<string>` 和元组值类型，
+验证嵌套泛型的 GC 根、枚举器释放、具名访问、`Item2` 与解构结果引用同一参数。
+
 ### 空容器和 params 重载
 
 `nn.Sequential()` 与 `nn.Sequential(params Module<Tensor,Tensor>[] modules)` 可以同名。

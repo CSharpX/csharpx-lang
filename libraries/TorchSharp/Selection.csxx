@@ -10,7 +10,7 @@ public static partial class torch
     public static Tensor where(Tensor condition, long x, Tensor y) => Tensor.Wrapped(y, x).where(condition, y);
     public static Tensor where(Tensor condition, double x, Tensor y) => Tensor.Wrapped(y, x).where(condition, y);
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         private void SaveAuxiliary(Tensor auxiliary)
         {

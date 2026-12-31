@@ -279,6 +279,22 @@ weights in 24 steps. It checks both parameters and the mean square error.
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
   are returned once by Sequential. Training mode controls dropout.
+- [Custom modules](../libraries/TorchSharp/Module.csxx) derive from
+  `nn.Module<Tensor,Tensor>` or its two- to six-input siblings. Call
+  `RegisterComponents()` after initializing child module and `Parameter`
+  fields. The compiler visits those instance fields, including private ones.
+  Register properties, container elements and buffers explicitly. See the
+  [shared-weight test](../tests/gpu/TorchModule.csxx) for a trainable example.
+  Named queries return arrays with named members and support deconstruction.
+  `parameters()` returns `Tensor[]` to retain the identity of explicit tensor
+  arguments to `Linear`. Disposing a module releases its registry and prevents
+  `call`. Shared children and the device allocation scope have separate lifetimes.
+- [state_dict](../libraries/TorchSharp/StateDict.csxx) exposes live parameter
+  and persistent buffer references, including every name of a tied weight.
+  Clone entries for an independent snapshot. `load_state_dict` checks keys
+  and shapes before copying under `no_grad()`, supports `string[] skip` and
+  returns deconstructible missing and unexpected key lists. File serialization
+  and arbitrary `IList` implementations are outside these methods.
 - [Losses](../libraries/TorchSharp/Losses.csxx) include MSE, L1, cross entropy
   and binary cross entropy with logits. Class indices use integer-valued
   float32 tensors in this subset. Dense targets use the logits' shape.

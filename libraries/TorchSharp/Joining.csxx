@@ -38,7 +38,7 @@ public static partial class torch
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // Copy each input once. Keep just the tracked edges with their output
         // offsets. Repeated occurrences of the same tensor remain separate edges.

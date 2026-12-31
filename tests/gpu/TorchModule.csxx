@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var shared = nn.Linear(nn.Parameter(ones(1,1,device:target)));
+var gain = nn.Parameter(tensor(2.0f, device:target));
+using var model = new Tied(shared, gain);
+var modelView = (nn.Module)model;
+if (modelView.GetName() != "Tied" || model.children().Length != 2 ||
+    model.parameters().Length != 2 || model.parameters(false).Length != 1 ||
+    model.named_parameters()[0].name != "gain" || model.named_parameters()[1].name != "left.weight" ||
+    !object.ReferenceEquals(model.get_parameter("right.weight"),shared.weight) ||
+    !object.ReferenceEquals(model.get_parameter("gain"),gain) ||
+    model.get_parameter("missing") is not null)
+    throw new Exception("Compiled module registration");
+int visited = 0;
+foreach (var (name, parameter) in model.named_parameters())
+{
+    if (!object.ReferenceEquals(model.get_parameter(name), parameter)) throw new Exception("Parameter lookup");
+    visited++;
+}
+if (visited != 2) throw new Exception("Duplicate parameter");
+string path = "";
+model.apply(child => { path = path + child.GetName(); });
+if (path != "LinearLinearTied" || !model.has_parameter("right.weight") || model.has_parameter("counter") ||
+    !model.has_buffer("temp") || model.has_buffer("right.unknown"))
+    throw new Exception("Recursive apply");
+var seq = nn.Sequential().append("block", model).append(nn.ReLU());
+if (seq[0].GetName() != "Tied" || seq[-1].GetName() != "ReLU" || seq.modules().Length != 4 ||
+    seq.named_parameters()[1].name != "block.left.weight" || seq.buffers().Length != 2 ||
+    seq.buffers(include_nonpersistent:false).Length != 1 || seq.get_buffer("block.counter").item<long>() != 42)
+    throw new Exception("Named parameters and buffers");
+seq.eval();
+if (model.training || shared.training || seq.training) throw new Exception("Recursive eval");
+seq.train();
+if (!model.training || !shared.training) throw new Exception("Recursive train");
+
+var opt = optim.SGD(model.parameters(), learningRate:0.125);
+var x = tensor(new float[] {3},device:target,requires_grad:true);
+var y = model.call(x);
+y.backward();
+if (y.item() != 12 || shared.weight.grad.item() != 12 || gain.grad.item() != 6 || x.grad.item() != 4)
+    throw new Exception("Shared field gradients");
+opt.step();
+if (shared.weight.item() != -0.5f || gain.item() != 1.25f)
+    throw new Exception("Duplicate update");
+model.zero_grad(false);
+if (shared.weight.grad.item() != 0 || gain.grad.item() != 0) throw new Exception("Recursive zero_grad");
+var sum = new Pair();
+if (sum.call(x, x).item() != 6) throw new Exception("Two inputs");
+var state = model.state_dict();
+if (state.Count != 4 || state.ContainsKey("temp") || !object.ReferenceEquals(state["left.weight"], state["right.weight"]) ||
+    !object.ReferenceEquals(seq.state_dict(prefix:"top")["top.block.gain"], gain))
+    throw new Exception("State dictionary names");
+var source = new Dictionary<string, Tensor>();
+source.Add("gain", tensor(3f));
+source.Add("counter", tensor(9007199254740993L));
+source.Add("unused", zeros(1));
+int errors = 0;
+try { model.load_state_dict(source); } catch (InvalidOperationException) { errors++; }
+source.Add("left.weight", ones(1));
+try { model.load_state_dict(source,strict:false); } catch (ArgumentException) { errors++; }
+if (gain.item() != 1.25f || !is_grad_enabled()) throw new Exception("Partial load");
+source["left.weight"] = ones(1,1);
+var (missing, unexpected) = model.load_state_dict(source,false);
+if (missing.Count != 1 || unexpected.Count != 1 || missing[0] != "right.weight" || unexpected[0] != "unused" ||
+    gain.item() != 3 || shared.weight.item() != 1 || state["counter"].item<long>() != 9007199254740993L ||
+    !is_grad_enabled() || !gain.requires_grad)
+    throw new Exception("Non-strict state dictionary");
+source["left.weight"] = tensor(new float[] {-0.5f}).view(1,1);
+var result = model.load_state_dict(source,skip:new string[] {"unused","right.weight"});
+if (result.missing_keys.Count != 0 || result.unexpected_keyes.Count != 0 || shared.weight.item() != -0.5f)
+    throw new Exception("Skip keys");
+try { model.register_module("back",seq); } catch (InvalidOperationException) { errors++; }
+try { model.register_buffer("gain",x); } catch (InvalidOperationException) { errors++; }
+try { model.add_module("a.b",shared); } catch (ArgumentException) { errors++; }
+model.Dispose();
+try { model.call(x); } catch (InvalidOperationException) { errors++; }
+if (errors != 6 || shared.call(x).item() != -1.5f) throw new Exception("Module ownership");
+Console.WriteLine("Custom module passed");
+
+sealed class Tied : Module<Tensor,Tensor>
+{
+    private readonly Linear left;
+    private readonly nn.Module<Tensor,Tensor> right;
+    private readonly Parameter gain;
+    private readonly Tensor notAParameter = ones(1);
+
+    public Tied(Linear shared, Parameter factor) : base(nameof(Tied))
+    {
+        left = shared;
+        right = shared;
+        gain = factor;
+        RegisterComponents();
+        RegisterComponents();
+        register_buffer("counter",tensor(42L));
+        register_buffer("temp",notAParameter,false);
+    }
+
+    public override Tensor forward(Tensor input) => (left.call(input) + right.call(input)) * gain;
+}
+sealed class Pair : nn.Module<Tensor,Tensor,Tensor>
+{
+    public Pair() : base("Pair") { }
+    public override Tensor forward(Tensor a, Tensor b) => a + b;
+}

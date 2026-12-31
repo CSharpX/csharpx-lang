@@ -7,14 +7,15 @@ public static partial class torch
 {
     public static partial class nn
     {
-        public static Tensor Parameter(Tensor data, bool requires_grad = true)
-            => data.detach().requires_grad_(requires_grad);
+        public static Parameter Parameter(Tensor data, bool requires_grad = true)
+            => new Parameter(data, requires_grad);
 
         public static Linear Linear(long inputSize, long outputSize, bool hasBias = true,
                                     Device? device = null, ScalarType? dtype = null)
             => new Linear(inputSize, outputSize, hasBias, device, dtype);
         public static Linear Linear(Tensor weight, Tensor? bias = null) => new Linear(weight, bias);
-        public static Sequential Sequential(params Module[] modules) => new Sequential(modules);
+        public static Sequential Sequential() => new Sequential();
+        public static Sequential Sequential(params torch.nn.Module<Tensor, Tensor>[] modules) => new Sequential(modules);
         public static ReLU ReLU() => new ReLU();
         public static Tanh Tanh() => new Tanh();
         public static Sigmoid Sigmoid() => new Sigmoid();

@@ -51,7 +51,7 @@ public static partial class torch
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         public Tensor addmm(Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
             => torch.addmm(this, mat1, mat2, beta, alpha);

@@ -614,3 +614,11 @@ fn embedding_padding_frequency_pretrained_maxnorm_and_half_parameters() {
         "Embedding passed\n"
     );
 }
+
+#[test]
+fn compiled_module_registration_and_shared_training() {
+    assert_eq!(
+        run(include_str!("gpu/TorchModule.csxx"), true),
+        "Custom module passed\n"
+    );
+}

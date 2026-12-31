@@ -122,7 +122,7 @@ public static partial class torch
     public static Tensor from_array(Half[] data) => Tensor.ReducedArray(data, null, null, false);
     public static Tensor from_array(BFloat16[] data) => Tensor.ReducedArray(null, data, null, false);
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         internal static Tensor ReducedArray(Half[] fp16, BFloat16[] bf16, long[] shape, bool copy)
         {

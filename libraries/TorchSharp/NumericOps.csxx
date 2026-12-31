@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // Host path for storage types without a floating tile. Keep Int64
         // arithmetic in integer registers, including intermediate products.

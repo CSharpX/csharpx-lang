@@ -186,7 +186,7 @@ public static partial class torch
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         public Tensor neg() => torch.neg(this);
         public Tensor abs() => torch.abs(this);

@@ -14,7 +14,8 @@
 | `torch.cuda` | 6 | 6 | 0 | 5 |
 | `torch.fft` | 22 | 0 | 22 | 0 |
 | `torch.linalg` | 38 | 0 | 38 | 0 |
-| `torch.nn` | 135 | 16 | 119 | 11 |
+| `torch.nn` | 135 | 16 | 119 | 13 |
+| `torch.nn.Module` | 31 | 26 | 5 | 14 |
 | `torch.nn.functional` | 131 | 14 | 117 | 3 |
 | `torch.optim` | 12 | 3 | 9 | 0 |
 | `torch.special` | 53 | 0 | 53 | 0 |
@@ -282,6 +283,19 @@
 - `SELU`、`SiLU`、`SmoothL1Loss`、`SoftMarginLoss`、`Softmax2d`、`Softmin`、`Softplus`、`Softshrink`
 - `Softsign`、`Tanhshrink`、`Threshold`、`Transformer`、`TransformerDecoder`、`TransformerDecoderLayer`、`TransformerEncoder`、`TransformerEncoderLayer`
 - `TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Unflatten`、`Unfold`、`Upsample`、`ZeroPad2d`、`call`
+
+## `torch.nn.Module`
+
+### 已同名（26）
+
+- `Dispose`、`GetName`、`add_module`、`apply`、`buffers`、`call`、`children`、`eval`
+- `forward`、`get_buffer`、`get_parameter`、`has_buffer`、`has_parameter`、`load_state_dict`、`modules`、`named_buffers`
+- `named_children`、`named_modules`、`named_parameters`、`parameters`、`register_buffer`、`register_module`、`register_parameter`、`state_dict`
+- `train`、`zero_grad`
+
+### 缺少（5）
+
+- `Create`、`_to`、`load`、`save`、`save_state_dict`
 
 ## `torch.nn.functional`
 

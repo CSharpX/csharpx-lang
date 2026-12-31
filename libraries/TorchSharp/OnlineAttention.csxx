@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // The streaming plan expects equal leading batch extents. More general
         // broadcasting, masks, dropout and differentiable calls use the graph.

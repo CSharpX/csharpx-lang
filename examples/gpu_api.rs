@@ -43,6 +43,7 @@ const OWNERS: &[&str] = &[
     "torch",
     "torch.Tensor",
     "torch.nn",
+    "torch.nn.Module",
     "torch.nn.functional",
     "torch.optim",
     "torch.cuda",

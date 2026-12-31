@@ -14,7 +14,7 @@ public static partial class torch
     public static bool is_nonzero(Tensor input) => input.is_nonzero();
     public static Tensor[] where(Tensor condition) => condition.nonzero_indices();
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // Logical offsets count elements, never bytes. Grouping adjacent
         // channels uses one offset per selected row instead of per element.

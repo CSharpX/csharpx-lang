@@ -6,7 +6,7 @@ public static partial class torch
 {
     // A tensor owns its shape and layout. Views keep a shared array and version.
     // values exports a packed array for consumers that require contiguous input.
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         private readonly long[] dimensions;
         private readonly long[] steps;

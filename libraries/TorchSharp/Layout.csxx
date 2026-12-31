@@ -4,10 +4,12 @@ namespace TorchSharp;
 
 public static partial class torch
 {
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // All layouts are constructed by validated transforms. Offsets and strides
         // count elements. No view can introduce a negative stride or wrap an address.
+        protected Tensor(Tensor data) : this(data, data.dimensions, data.steps, data.origin) { }
+
         private Tensor(Tensor source, long[] size, long[] layout, int start)
         {
             count = Count(size);

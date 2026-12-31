@@ -4,19 +4,19 @@ using System.Collections.Generic;
 
 namespace TorchSharp.Modules;
 
-public abstract class Module
+public sealed class Parameter : Tensor
 {
-    public bool training { get; private set; } = true;
-    public abstract Tensor forward(Tensor input);
-    public Tensor call(Tensor input) => forward(input);
-    public virtual Tensor[] parameters() => new Tensor[0];
-    public virtual void train(bool train = true) { training = train; }
-    public void eval() { train(false); }
-
-    public void zero_grad(bool set_to_none = true)
+    public Parameter(Tensor data, bool requires_grad = true) : base(data)
     {
-        foreach (Tensor parameter in parameters()) parameter.zero_grad(set_to_none);
+        requires_grad_(requires_grad);
     }
+}
+
+// The earlier experimental single-input base remains a valid layer type.
+public abstract class Module : torch.nn.Module<Tensor, Tensor>
+{
+    protected Module() : base("Module") { }
+    protected Module(string name) : base(name) { }
 }
 
 public sealed class Linear : Module
@@ -26,16 +26,18 @@ public sealed class Linear : Module
     public long in_features => weight.size(1);
     public long out_features => weight.size(0);
 
-    public Linear(long inputSize, long outputSize, bool hasBias = true, Device? device = null, ScalarType? dtype = null)
+    public Linear(long inputSize, long outputSize, bool hasBias = true, Device? device = null, ScalarType? dtype = null) : base("Linear")
     {
         if (inputSize < 1 || outputSize < 1)
             throw new ArgumentException("Linear requires positive feature counts.");
         float limit = 1.0f / MathF.Sqrt((float)inputSize);
         weight = Initialize(torch.rand(outputSize, inputSize), limit, device, dtype);
         bias = hasBias ? Initialize(torch.rand(outputSize), limit, device, dtype) : null;
+        SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
     }
 
-    public Linear(Tensor weight, Tensor bias = null)
+    public Linear(Tensor weight, Tensor bias = null) : base("Linear")
     {
         if (weight.dim() != 2 || (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0))))
             throw new ArgumentException("Expected a weight matrix [out, in] and optional bias [out].");
@@ -43,6 +45,8 @@ public sealed class Linear : Module
             throw new ArgumentException("Linear parameters must be leaf tensors.");
         this.weight = weight;
         this.bias = bias;
+        SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
     }
 
     private static Tensor Initialize(Tensor t, float limit, Device? device, ScalarType? dtype)
@@ -53,85 +57,68 @@ public sealed class Linear : Module
         return t.CastData(dtype ?? torch.float32).Place(device).requires_grad_();
     }
 
-    public override Tensor[] parameters()
-    {
-        if (bias is null) return new Tensor[] { weight };
-        return new Tensor[] { weight, bias };
-    }
-
     public override Tensor forward(Tensor input) => torch.nn.functional.linear(input, weight, bias);
 }
 
 public sealed class Sequential : Module
 {
-    private readonly Module[] layers;
-    public int Count => layers.Length;
+    private readonly List<torch.nn.Module<Tensor,Tensor>> layers = new List<torch.nn.Module<Tensor,Tensor>>();
+    public int Count => layers.Count;
+    public torch.nn.Module<Tensor, Tensor> this[int index] => layers[index < 0 ? index + Count : index];
 
-    public Sequential(params Module[] modules)
+    public Sequential(params torch.nn.Module<Tensor,Tensor>[] modules) : base("Sequential")
     {
-        layers = new Module[modules.Length];
-        for (int i = 0; i < modules.Length; i++)
-        {
-            if (modules[i] == null) throw new ArgumentException("Missing layer.");
-            layers[i] = modules[i];
-        }
+        for (int i = 0; i < modules.Length; i++) append(modules[i]);
+    }
+
+    public Sequential append(torch.nn.Module<Tensor,Tensor> module)
+        => append(Count.ToString(), module);
+
+    public Sequential append(string name, torch.nn.Module<Tensor,Tensor> module)
+    {
+        if (module == null) throw new ArgumentException("Missing layer.");
+        register_module(name, module);
+        layers.Add(module);
+        return this;
     }
 
     public override Tensor forward(Tensor input)
     {
         Tensor result = input;
-        for (int i = 0; i < layers.Length; i++) result = layers[i].forward(result);
+        for (int i = 0; i < layers.Count; i++) result = layers[i].call(result);
         return result;
-    }
-
-    public override void train(bool train = true)
-    {
-        base.train(train);
-        foreach (Module layer in layers) layer.train(train);
-    }
-
-    public override Tensor[] parameters()
-    {
-        var result = new List<Tensor>();
-        foreach (Module layer in layers)
-        {
-            foreach (Tensor p in layer.parameters())
-            {
-                bool found = false;
-                for (int i = 0; i < result.Count; i++) if (object.ReferenceEquals(p, result[i])) found = true;
-                if (!found) result.Add(p);
-            }
-        }
-        return result.ToArray();
     }
 }
 
 public sealed class ReLU : Module
 {
+    public ReLU() : base("ReLU") { }
     public override Tensor forward(Tensor input) => input.relu();
 }
 
 public sealed class Tanh : Module
 {
+    public Tanh() : base("Tanh") { }
     public override Tensor forward(Tensor input) => input.tanh();
 }
 
 public sealed class Sigmoid : Module
 {
+    public Sigmoid() : base("Sigmoid") { }
     public override Tensor forward(Tensor input) => input.sigmoid();
 }
 
 public sealed class Softmax : Module
 {
     private readonly long axis;
-    public Softmax(long dim) { axis = dim; }
+    public Softmax(long dim) : base("Softmax") { axis = dim; }
     public override Tensor forward(Tensor input) => input.softmax(axis);
 }
 
 public sealed class LogSoftmax : Module
 {
     private readonly long axis;
-    public LogSoftmax(long dim) { axis = dim; }
+    public LogSoftmax(long dim) : base("LogSoftmax") { axis = dim; }
     public override Tensor forward(Tensor input) => input.log_softmax(axis);
 }
 
@@ -139,14 +126,14 @@ public sealed class Flatten : Module
 {
     private readonly long first;
     private readonly long last;
-    public Flatten(long start_dim, long end_dim) { first = start_dim; last = end_dim; }
+    public Flatten(long start_dim, long end_dim) : base("Flatten") { first = start_dim; last = end_dim; }
     public override Tensor forward(Tensor input) => input.flatten(first, last);
 }
 
 public sealed class Dropout : Module
 {
     private readonly double probability;
-    public Dropout(double p)
+    public Dropout(double p) : base("Dropout")
     {
         if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
         probability = p;
@@ -162,7 +149,7 @@ public sealed class LayerNorm : Module
     public double eps { get; set; }
     public long[] normalized_shape { get; }
 
-    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias, Device? device, ScalarType? dtype)
+    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias, Device? device, ScalarType? dtype) : base("LayerNorm")
     {
         torch.CheckNormalizedShape(shape);
         normalized_shape = new long[shape.Length];
@@ -170,12 +157,8 @@ public sealed class LayerNorm : Module
         eps = epsilon;
         weight = affine ? torch.ones(shape, dtype, device, true) : null;
         bias = affine && includeBias ? torch.zeros(shape, dtype, device, true) : null;
-    }
-
-    public override Tensor[] parameters()
-    {
-        if (weight is null) return new Tensor[0];
-        return bias is null ? new Tensor[] { weight } : new Tensor[] { weight, bias };
+        if (weight is not null) SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
     }
 
     public override Tensor forward(Tensor input)
@@ -188,16 +171,16 @@ public sealed class RMSNorm : Module
     public double eps { get; set; }
     public long[] normalized_shape { get; }
 
-    internal RMSNorm(long[] shape, double epsilon, bool affine, Device? device, ScalarType? dtype)
+    internal RMSNorm(long[] shape, double epsilon, bool affine, Device? device, ScalarType? dtype) : base("RMSNorm")
     {
         torch.CheckNormalizedShape(shape);
         normalized_shape = new long[shape.Length];
         for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
         eps = epsilon;
         weight = affine ? torch.ones(shape, dtype, device, true) : null;
+        if (weight is not null) SetParameter("weight", weight);
     }
 
-    public override Tensor[] parameters() => weight is null ? new Tensor[0] : new Tensor[] { weight };
     public override Tensor forward(Tensor input)
         => torch.nn.functional.rms_norm(input, normalized_shape, weight, eps);
 }
@@ -213,6 +196,7 @@ public sealed class Embedding : Module
             if (value is null || value.dim() != 2 || !value.is_floating_point() || !value.is_leaf)
                 throw new ArgumentException("Embedding weight must be a floating leaf matrix.");
             torch.PaddingIndex(padding_idx, value.size(0));
+            SetParameter("weight", value);
             table = value;
         }
     }
@@ -223,7 +207,7 @@ public sealed class Embedding : Module
     public double norm_type { get; }
     public bool scale_grad_by_freq { get; }
 
-    internal Embedding(Tensor embeddings, long? pad, double? max, double norm, bool scale)
+    internal Embedding(Tensor embeddings, long? pad, double? max, double norm, bool scale) : base("Embedding")
     {
         padding_idx = pad;
         max_norm = max;
@@ -232,7 +216,6 @@ public sealed class Embedding : Module
         weight = embeddings;
     }
 
-    public override Tensor[] parameters() => new Tensor[] { weight };
     public override Tensor forward(Tensor input)
         => weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
 }

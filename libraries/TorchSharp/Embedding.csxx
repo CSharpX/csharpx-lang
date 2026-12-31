@@ -15,7 +15,7 @@ public static partial class torch
         return (int)row;
     }
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         // Renormalize once per referenced row, even for repeated tokens.
         // Read the actual strided storage so a pretrained view keeps its aliases.

@@ -13,7 +13,7 @@ public static partial class torch
     public static Tensor bitwise_not(Tensor input) => input.bitwise_not();
     public static Tensor bitwise_not_(Tensor input) => input.bitwise_not_();
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         public Tensor bitwise_and(Tensor other) => Bitwise(other, Test.And);
         public Tensor bitwise_and_(Tensor other) => CopyBits(bitwise_and(other));

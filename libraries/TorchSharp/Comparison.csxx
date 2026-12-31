@@ -49,7 +49,7 @@ public static partial class torch
     public static bool allclose(Tensor tensor, Tensor target, double rtol = 1e-05, double atol = 1e-08, bool equal_nan = false)
         => tensor.allclose(target, rtol, atol, equal_nan);
 
-    public sealed partial class Tensor
+    public partial class Tensor
     {
         public Tensor eq(Tensor target) => torch.eq(this, target);
         public Tensor equal(Tensor target) => eq(target);

@@ -37,6 +37,8 @@ static unsafe class Kernels {
     static extern void TileSoftmax(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_log_softmax")]
     static extern void TileLogSoftmax(float* input, float* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul")]
+    static extern void TileMatmul(float* left, float* right, float* output, int rows, int depth, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
     [DllImport("__Internal", EntryPoint = "gpu_threadfence")]

@@ -26,21 +26,7 @@ internal static class TorchDevice
             nint a = offsets == null ? left : Element(left, offsets[2 * i]);
             nint b = offsets == null ? right : Element(right, offsets[2 * i + 1]);
             nint c = Element(output, i * rows * cols);
-#if CSXX_ASCEND_A2
-            AscendMm.Run(a, b, c, rows, depth, cols, stream);
-#else
-            int gx = Math.Min((cols - 1) / 16 + 1, 255);
-            int gy = Math.Min((rows - 1) / 16 + 1, 255);
-            var grid = new Dim3(gx, gy, 1);
-            var block = new Dim3(16, 16, 1);
-#if CSXX_CPU
-            // A CPU barrier costs one OS thread per lane.
-            if (batches > 1 || rows * cols < 256 || rows * cols > 1024 || depth > 256)
-                Cuda.Check(Kernels.Matmul(grid, block, a, b, c, rows, depth, cols, stream));
-            else
-#endif
-                Cuda.Check(Kernels.MatmulTiled(grid, block, a, b, c, rows, depth, cols, stream));
-#endif
+            Cuda.Check(Kernels.Matmul(a, b, c, rows, depth, cols, stream));
         }
     }
 

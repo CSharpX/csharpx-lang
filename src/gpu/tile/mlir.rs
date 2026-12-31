@@ -31,6 +31,7 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
         match plan {
             Plan::Map(map) => body(&mut out, map)?,
             Plan::Rows(row) => row.mlir(&mut out),
+            Plan::Matrix(matrix) => matrix.mlir(&mut out)?,
         }
         writeln!(out, "    return\n  }}")?;
     }

@@ -81,7 +81,7 @@ void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides,
 }
 
 int aclDestroyTensor(tensor *t) {
-    assert(live > 0 && !active && !workspace);
+    assert(live > 0 && (!active || synced) && !workspace);
     --live;
     free(t);
     return 0;
@@ -114,6 +114,11 @@ int aclrtDestroyStream(void *s) {
     active = 0;
     return 0;
 }
+int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
+    assert(cap == 32 && value == 0 && bytes == cap && s == &stream && active && synced);
+    memset(dst, value, bytes);
+    return 0;
+}
 int aclnnMmGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
     assert(a->shape[0] == 2 && a->shape[1] == 3 && b->shape[0] == 3 && b->shape[1] == 4);
     assert(c->shape[0] == 2 && c->shape[1] == 4 && math == 0 && live == 3 && active);
@@ -137,6 +142,6 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 }
 
 __attribute__((destructor)) static void verify_cleanup(void) {
-    assert(!live && runs == 3 && !workspace && !active && synced);
+    assert(!live && runs == 4 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 1 && async_copies == 1);
 }

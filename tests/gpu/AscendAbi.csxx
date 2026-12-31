@@ -1,5 +1,4 @@
 using System;
-using TorchSharp;
 using System.Runtime.InteropServices;
 
 Cuda.Check(Cuda.cudaInit(1));
@@ -31,14 +30,25 @@ try
     float[] actual = new float[8];
     for (int i = 0; i < 2; i++)
     {
-        AscendMm.Run(left, right, output, 2, 3, 4);
+        Cuda.Check(Kernels.Matmul(left, right, output, 2, 3, 4));
         Marshal.Copy(output, actual, 0, 8);
         if (actual[0] != 38.0f || actual[7] != 128.0f) throw new Exception("ACLNN matrix layout");
     }
-    bool failed = false;
-    try { AscendMm.Run(left, right, output, 2, 3, 4); }
-    catch (Exception e) { failed = e.Message.Contains("919"); }
-    if (!failed) throw new Exception("ACLNN execution failure was lost");
+    if (Kernels.Matmul(left, right, output, 2, 3, 4) != 919)
+        throw new Exception("ACLNN execution failure was lost");
+    if (Kernels.Matmul(left, right, IntPtr.Add(left, 4), 2, 3, 4) != 1 ||
+        Kernels.Matmul(left, right, output, 2, int.MaxValue, 4) != 1)
+        throw new Exception("Invalid matrix region was accepted");
+    Cuda.Check(Cuda.cudaStreamCreate(out nint borrowed));
+    try
+    {
+        Cuda.Check(Kernels.Matmul(left, right, output, 2, 3, 4, borrowed));
+        Cuda.Check(Kernels.Matmul(IntPtr.Zero, IntPtr.Zero, output, 2, 0, 4, borrowed));
+        if (Marshal.ReadInt32(output, 0) != 0 || Marshal.ReadInt32(output, 28) != 0)
+            throw new Exception("Empty matrix product");
+        Cuda.Check(Cuda.cudaStreamSynchronize(borrowed));
+    }
+    finally { Cuda.Check(Cuda.cudaStreamDestroy(borrowed)); }
     Console.WriteLine("Ascend ABI passed");
 }
 finally

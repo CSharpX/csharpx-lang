@@ -37,10 +37,10 @@ library load or kernel launch is an error.
 | Command or backend | Implementation for nonempty 2D float32 products | Requirements |
 | --- | --- | --- |
 | Ordinary `csxx run` | 4 × 8 CPU tiles with `Vector256` and scalar edges | Native CSharpX host toolchain |
-| `cpu` | Executes generated kernels. Single products with 256 to 1024 outputs and contraction widths up to 256 use the shared tile. Others use the independent-lane kernel to limit host threads. | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
-| `nvidia` | 16 × 16 SIMT tile in shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
-| `ascend` | Same 16 × 16 SIMT tile in unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
-| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../libraries/TorchSharp/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tile expressions use AIV vector instructions. Ordinary independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng, `libnnopbase.so` and `libopapi_nn.so` |
+| `cpu` | Generated reference loop with a contiguous inner axis | Linux or macOS, C++17 with threads, `clang++` or `CSXX_CXX` |
+| `nvidia` | 32 × 32 output tile, 16 × 16 threads and 4 KiB shared memory | Linux, CUDA Toolkit with `nvcc` or `CSXX_NVCC`, shared `libcudart.so` and a compatible driver |
+| `ascend` | Same SIMT tile using a unified buffer | Linux, Ascend 950PR/950DT, CANN 9.2, `bisheng` or `CSXX_BISHENG`, `dav-3510` and `--enable-simt` |
+| `ascend-a2` or `ascend-a3` | [ACLNN Mm](../runtime/gpu/AscendMm.csxx) with ND descriptors, KEEP_DTYPE and a queried workspace. Tile expressions use AIV vector instructions. Ordinary independent-lane kernels use a serial AIV implementation. | Linux, Atlas A2/A3 with `dav-2201`, CANN 9.2, Bisheng for custom kernels, `libnnopbase.so` and `libopapi_nn.so` |
 
 Use the installed toolkit's environment setup so that compiler executables,
 headers and dynamic libraries are discoverable. Both Huawei paths require
@@ -436,6 +436,37 @@ To compile and execute the exported example independently, run
 from the checkout with MLIR and Clang 22 installed.
 The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
 front-end changes and proposed longer-term work.
+
+## Dense matrix tiles
+
+The [standalone matrix example](../examples/GpuMatmul/Kernels.csxx) and
+[TorchSharp](../libraries/TorchSharp/Kernels.csxx) use the same entry body.
+
+```csharp
+public static void Matmul(float* a, float* b, float* c, int m, int k, int n)
+    => TileMatmul(a, b, c, m, k, n);
+```
+
+Call `Kernels.Matmul(a, b, c, m, k, n, stream)` on the host. The optional
+stream is the only additional parameter. Operands have contiguous row-major
+shapes M×K, K×N and M×N. Input regions may coincide. The output cannot overlap
+either input. Zero M or N does no work. Zero K fills a nonempty output with zeros.
+Each nonempty buffer is limited to 2,147,483,647 elements. The caller is
+responsible for actual capacity and alignment. The MLIR reference receives
+explicit lengths. Its caller must respect the same disjoint output contract.
+
+- `csxx gpu plan examples/GpuMatmul --backend nvidia` shows the register
+  and block shapes. The [SIMT emitter](../src/gpu/tile/matrix.rs) masks
+  reduction tails, uses two barriers for each K tile and writes four guarded
+  results per lane. The CPU models in `tools/verify_gpu_rows.py` force a
+  single block to traverse multiple tiles and count global input reads.
+- `csxx gpu bindings examples/GpuMatmul --backend ascend-a2` prints the
+  CSharpX ACLNN call, including the descriptors, workspace and cleanup.
+  `gpu emit` prints only the device side. A pure A2/A3 matrix module needs no
+  custom device compilation. Each ACLNN call waits on its own or borrowed
+  stream before reclaiming temporary storage. Nonzero statuses propagate.
+- `csxx gpu run examples/GpuMatmul --backend cpu --release` tests rectangular
+  products, overflow and padding. Repeat on the intended vendor backend.
 
 ## Row reductions and normalization
 

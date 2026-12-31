@@ -1,0 +1,72 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// The row, column and reduction tails are all different.
+const int m = 33;
+const int k = 17;
+const int n = 35;
+const int size = m * n + 13;
+ulong bytes = (ulong)size * 4UL;
+float[] left = new float[m * k];
+float[] right = new float[k * n];
+float[] result = new float[size];
+for (int i = 0; i < left.Length; i++) left[i] = i % 31 - 16;
+for (int i = 0; i < right.Length; i++) right[i] = i % 7 - 3;
+for (int i = 0; i < size; i++) result[i] = -9999.0f;
+nint host = IntPtr.Zero;
+nint a = IntPtr.Zero;
+nint b = IntPtr.Zero;
+nint c = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out a, (ulong)left.Length * 4UL));
+    Check(cudaMalloc(out b, (ulong)right.Length * 4UL));
+    Check(cudaMalloc(out c, bytes));
+    Check(cudaStreamCreate(out stream));
+    Marshal.Copy(left, 0, host, left.Length);
+    Check(cudaMemcpy(a, host, (ulong)left.Length * 4UL, cudaMemcpyHostToDevice));
+    Marshal.Copy(right, 0, host, right.Length);
+    Check(cudaMemcpy(b, host, (ulong)right.Length * 4UL, cudaMemcpyHostToDevice));
+    Marshal.Copy(result, 0, host, size);
+    Check(cudaMemcpy(c, host, bytes, cudaMemcpyHostToDevice));
+    Check(Kernels.Matmul(a, b, c, 0, k, n));
+    if (Kernels.Matmul(a, b, a, m, k, n) != cudaErrorInvalidValue ||
+        Kernels.Matmul(a, b, IntPtr.Add(b, 4), m, k, n) != cudaErrorInvalidValue ||
+        Kernels.Matmul(a, b, c, m, -1, n) != cudaErrorInvalidValue ||
+        Kernels.Matmul(a, b, c, m, int.MaxValue, n) != cudaErrorInvalidValue ||
+        Kernels.Matmul(a, b, c, int.MaxValue, 1, 2) != cudaErrorInvalidValue)
+        throw new Exception("Invalid matrix accepted");
+
+    Check(Kernels.Matmul(a, b, c, m, k, n, stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemcpy(host, c, bytes, cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, result, 0, size);
+    for (int i = 0; i < size; i++)
+    {
+        float expected = i < m * n ? 0.0f : -9999.0f;
+        if (i < m * n)
+            for (int p = 0; p < k; p++) expected += left[i / n * k + p] * right[p * n + i % n];
+        if (result[i] != expected) throw new Exception($"Matrix mismatch at {i}");
+    }
+
+    Check(Kernels.Matmul(IntPtr.Zero, IntPtr.Zero, c, m, 0, n, stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemcpy(host, c, bytes, cudaMemcpyDeviceToHost));
+    Marshal.Copy(host, result, 0, size);
+    for (int i = 0; i < size; i++)
+        if (result[i] != (i < m * n ? 0.0f : -9999.0f)) throw new Exception($"Empty sum at {i}");
+    Console.WriteLine("Matmul 33x17 by 17x35, empty sum and guards passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    if (c != IntPtr.Zero) cudaFree(c);
+    if (b != IntPtr.Zero) cudaFree(b);
+    if (a != IntPtr.Zero) cudaFree(a);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

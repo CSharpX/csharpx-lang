@@ -1,0 +1,98 @@
+namespace CSharpX.Gpu
+{
+    using System;
+    using System.Runtime.InteropServices;
+
+    // CANN 9.2 dispatch for Atlas A2/A3. The caller owns the three device buffers.
+    internal static class AscendMm
+    {
+        private const int ACL_FLOAT = 0;
+        private const int ACL_FORMAT_ND = 2;
+        private const sbyte KEEP_DTYPE = 0;
+        private const int LayoutBytes = 32; // Two int64 dimensions and two int64 strides.
+
+        [DllImport("nnopbase")]
+        private static extern nint aclCreateTensor(nint shape, ulong rank, int dtype, nint strides,
+            long offset, int format, nint storage, ulong storageRank, nint data);
+        [DllImport("nnopbase")]
+        private static extern int aclDestroyTensor(nint tensor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMmGetWorkspaceSize(nint left, nint right, nint output,
+            sbyte cubeMathType, out ulong bytes, out nint executor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMm(nint workspace, ulong bytes, nint executor, nint stream);
+
+        private static nint Matrix(nint layout, nint data, int rows, int cols)
+        {
+            Marshal.WriteInt64(layout, 0, rows);
+            Marshal.WriteInt64(layout, 8, cols);
+            Marshal.WriteInt64(layout, 16, cols);
+            Marshal.WriteInt64(layout, 24, 1L);
+            nint tensor = aclCreateTensor(layout, 2UL, ACL_FLOAT, IntPtr.Add(layout, 16),
+                0L, ACL_FORMAT_ND, layout, 2UL, data);
+            return tensor;
+        }
+
+        private static int FirstFailure(int current, int next) => current == 0 ? next : current;
+
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream)
+        {
+            if (rows < 0 || cols < 0 || depth < 0) return Cuda.cudaErrorInvalidValue;
+            if (rows == 0 || cols == 0) return Cuda.cudaSuccess;
+            if (output == IntPtr.Zero || (depth != 0 && (left == IntPtr.Zero || right == IntPtr.Zero)) ||
+                rows > int.MaxValue / cols || depth > int.MaxValue / rows || depth > int.MaxValue / cols)
+                return Cuda.cudaErrorInvalidValue;
+            ulong x = (ulong)left.ToInt64();
+            ulong y = (ulong)right.ToInt64();
+            ulong z = (ulong)output.ToInt64();
+            ulong sx = (ulong)(rows * depth) * 4UL;
+            ulong sy = (ulong)(depth * cols) * 4UL;
+            ulong sz = (ulong)(rows * cols) * 4UL;
+            if (x > ulong.MaxValue - sx || y > ulong.MaxValue - sy || z > ulong.MaxValue - sz ||
+                (depth != 0 && ((x < z + sz && z < x + sx) || (y < z + sz && z < y + sy))))
+                return Cuda.cudaErrorInvalidValue;
+            if (depth == 0)
+                return orderedStream == IntPtr.Zero ? Cuda.cudaMemset(output, 0, sz) :
+                    Cuda.cudaMemsetAsync(output, 0, sz, orderedStream);
+
+            nint a = IntPtr.Zero;
+            nint b = IntPtr.Zero;
+            nint c = IntPtr.Zero;
+            nint stream = orderedStream;
+            nint workspace = IntPtr.Zero;
+            nint layouts = Marshal.AllocHGlobal(3 * LayoutBytes);
+            int status = 0;
+            try
+            {
+                a = Matrix(layouts, left, rows, depth);
+                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols);
+                c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols);
+                if (a == IntPtr.Zero || b == IntPtr.Zero || c == IntPtr.Zero)
+                    status = Cuda.cudaErrorInvalidValue;
+                if (status == 0 && stream == IntPtr.Zero) status = Cuda.cudaStreamCreate(out stream);
+                // The default one-shot executor is managed by ACLNN.
+                if (status == 0)
+                {
+                    status = aclnnMmGetWorkspaceSize(a, b, c, KEEP_DTYPE, out ulong bytes, out nint executor);
+                    if (status == 0 && bytes > 0UL) status = Cuda.cudaMalloc(out workspace, bytes);
+                    if (status == 0)
+                    {
+                        status = aclnnMm(workspace, bytes, executor, stream);
+                        status = FirstFailure(status, Cuda.cudaStreamSynchronize(stream));
+                    }
+                }
+            }
+            finally
+            {
+                if (orderedStream == IntPtr.Zero && stream != IntPtr.Zero)
+                    status = FirstFailure(status, Cuda.cudaStreamDestroy(stream));
+                if (workspace != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(workspace));
+                if (c != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(c));
+                if (b != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(b));
+                if (a != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(a));
+                Marshal.FreeHGlobal(layouts);
+            }
+            return status;
+        }
+    }
+}

@@ -3,7 +3,7 @@
 mod mlir;
 mod vector;
 
-use super::{Backend, E, Function, S, name};
+use super::{Backend, E, Function, name, single_call};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::fmt::Write;
@@ -43,27 +43,14 @@ pub(in crate::gpu) struct RowPlan {
 
 impl RowPlan {
     pub(super) fn recognize(f: &Function, functions: &[Function]) -> Result<Option<Self>> {
-        let mut stmt = &f.body;
-        let mut line = 0;
-        loop {
-            match stmt {
-                S::Located(at, inner) => {
-                    line = *at;
-                    stmt = inner;
-                }
-                S::Block(seq) if seq.len() == 1 => stmt = &seq[0],
-                _ => break,
-            }
-        }
-        let S::Expr(expr) = stmt else { return Ok(None) };
-        let E::Call(id, args) = &expr.kind else {
+        let Some((line, op, args)) = single_call(f, functions) else {
             return Ok(None);
         };
-        let operation = match functions[*id].external.as_deref() {
-            Some("gpu_tile_row_sum") => Kind::Sum,
-            Some("gpu_tile_row_mean") => Kind::Mean,
-            Some("gpu_tile_row_softmax") => Kind::Softmax,
-            Some("gpu_tile_row_log_softmax") => Kind::LogSoftmax,
+        let operation = match op {
+            "gpu_tile_row_sum" => Kind::Sum,
+            "gpu_tile_row_mean" => Kind::Mean,
+            "gpu_tile_row_softmax" => Kind::Softmax,
+            "gpu_tile_row_log_softmax" => Kind::LogSoftmax,
             _ => return Ok(None),
         };
         ensure!(

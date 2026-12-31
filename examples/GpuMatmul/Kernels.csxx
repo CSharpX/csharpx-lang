@@ -1,0 +1,5 @@
+static unsafe class Kernels
+{
+    public static void Matmul(float* a, float* b, float* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+}

@@ -37,6 +37,8 @@ enum Action {
     Check,
     /// Print the generated device source and C launch wrappers.
     Emit,
+    /// Print the corresponding CSharpX host bindings, including vendor operators.
+    Bindings,
     /// Inspect typed tile operations, live ranges and planned scratch buffers.
     Plan,
     /// Print portable standard-dialect MLIR for the module's tile entries.
@@ -52,7 +54,7 @@ pub(crate) struct Options {
     #[arg(value_enum)]
     action: Action,
     /// Directory with Kernels.csxx and Program.csxx, or a .csxxproj.
-    /// A single kernel file is also accepted for emit and check.
+    /// A single kernel file is also accepted for inspection and check.
     #[arg(default_value = ".")]
     path: PathBuf,
     /// Explicit target. Hardware requests never fall back to the CPU.
@@ -184,8 +186,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         input.parent().context("missing project directory")?
     };
     let project = if single
-        || (matches!(action, Action::Emit | Action::Plan | Action::Mlir)
-            && root.join("Kernels.csxx").is_file())
+        || (matches!(
+            action,
+            Action::Emit | Action::Bindings | Action::Plan | Action::Mlir
+        ) && root.join("Kernels.csxx").is_file())
     {
         None
     } else {
@@ -226,7 +230,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     if matches!(action, Action::Plan | Action::Mlir) {
         ensure!(
             !module.tiles.is_empty(),
-            "no TileStore or row tile entries in the module"
+            "no TileStore, matrix or row tile entries in the module"
         );
         if action == Action::Plan {
             println!("{}", tile::describe(&module, backend)?);
@@ -238,6 +242,25 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     let device = emit::device(&module, backend)?;
     if action == Action::Emit {
         print!("{device}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    // An executable and its device library must agree on the argument ABI.
+    let key = cache::key(&[device.as_bytes(), backend.name().as_bytes()]);
+    let library = format!(
+        "{}gpu_{}_{}{}",
+        env::consts::DLL_PREFIX,
+        backend.name(),
+        &key[..16],
+        env::consts::DLL_SUFFIX
+    );
+    let import = if cfg!(target_os = "macos") {
+        format!("@executable_path/{library}")
+    } else {
+        format!("$ORIGIN/{library}")
+    };
+    let bindings = emit::bindings(&module, &import, backend)?;
+    if action == Action::Bindings {
+        print!("{bindings}");
         return Ok(ExitCode::SUCCESS);
     }
     if single {
@@ -286,23 +309,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         config.defines.extend(defines);
     }
 
-    // An executable and its device library must agree on the argument ABI.
-    // Keep a previous build runnable if compiling the replacement fails.
-    let key = cache::key(&[device.as_bytes(), backend.name().as_bytes()]);
-    let library = format!(
-        "{}gpu_{}_{}{}",
-        env::consts::DLL_PREFIX,
-        backend.name(),
-        &key[..16],
-        env::consts::DLL_SUFFIX
-    );
-    let import = if cfg!(target_os = "macos") {
-        format!("@executable_path/{library}")
-    } else {
-        format!("$ORIGIN/{library}")
-    };
     let obj = root.join("obj").join(tools::profile(release)).join("gpu");
-    let bindings = emit::bindings(&module, &import)?;
     let generated = obj.join(backend.name());
     let runtime = generated.join("Cuda.csxx");
     let wrappers = generated.join("Bindings.csxx");
@@ -337,19 +344,28 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     );
     let native = !project.native_sources.is_empty();
     let product = snapshot.product(sema::Mode::Application, release, native)?;
-    fs::create_dir_all(&obj)?;
-    let work = tempfile::tempdir_in(&obj)?;
-    let ext = match backend {
-        Backend::Cpu => "cpp",
-        Backend::Nvidia => "cu",
-        Backend::Ascend | Backend::AscendA2 => "asc",
-    };
-    let device_file = work.path().join(format!("kernels.{ext}"));
-    fs::write(&device_file, device)?;
-    let staged = work.path().join(&library);
-    let bin = root.join("bin").join(tools::profile(release));
-    fs::create_dir_all(&bin)?;
-    backend.compile(&device_file, &staged, &bin.join(&library), &key, release)?;
+    // A pure ACLNN module calls CANN entirely from the CSharpX host.
+    if module
+        .tiles
+        .values()
+        .filter(|plan| plan.uses_aclnn(backend))
+        .count()
+        < module.entries.len()
+    {
+        fs::create_dir_all(&obj)?;
+        let work = tempfile::tempdir_in(&obj)?;
+        let ext = match backend {
+            Backend::Cpu => "cpp",
+            Backend::Nvidia => "cu",
+            Backend::Ascend | Backend::AscendA2 => "asc",
+        };
+        let device_file = work.path().join(format!("kernels.{ext}"));
+        fs::write(&device_file, device)?;
+        let staged = work.path().join(&library);
+        let bin = root.join("bin").join(tools::profile(release));
+        fs::create_dir_all(&bin)?;
+        backend.compile(&device_file, &staged, &bin.join(&library), &key, release)?;
+    }
     let executable = tools::build(
         &project,
         &product.ir,

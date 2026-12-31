@@ -223,12 +223,15 @@ def verify(root):
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
         run("gpu", "check", "examples/TorchResident", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
+        run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
         run("gpu", "check", "examples/GpuPrecision", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
             run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
+    run("gpu", "run", "examples/GpuMatmul", "--backend", "cpu", "--release",
+        expected="Matmul 33x17 by 17x35, empty sum and guards passed\n")
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")
     verify_dispatch(root, run)

@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric",
-            "GpuCollectives", "GpuPrecision", "TorchMatmul")
+            "GpuCollectives", "GpuPrecision", "GpuMatmul", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -62,6 +62,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],
         "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
+        "GpuMatmul": [r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
     for pattern in checks.get(name, ()):

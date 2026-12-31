@@ -113,6 +113,37 @@ def verify_rows(library, mlir=True):
     print(f"Four row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
+def verify_matrix(kernel, mlir=True):
+    f32 = ctypes.c_float
+    index = ctypes.c_int64
+    pointer = ctypes.POINTER(f32)
+    memref = [pointer, pointer, index, index, index]
+    kernel.argtypes = (memref * 3 if mlir else [pointer] * 3) + [ctypes.c_int32] * 3
+    kernel.restype = None
+    shapes = ((0, 3, 9), (2, 0, 9), (2, 3, 0), (1, 1, 1), (1, 129, 63),
+              (15, 16, 17), (31, 15, 31), (32, 32, 32), (33, 17, 35),
+              (37, 34, 1), (65, 48, 63), (97, 5, 66))
+    for m, k, n in shapes:
+        a = (f32 * (m*k))(*(i % 31 - 16 for i in range(m*k)))
+        b = (f32 * (k*n))(*(i % 7 - 3 for i in range(k*n)))
+        if m == k == n:
+            b = a
+        guard = [-9876.0] * 19
+        c = (f32 * (m*n + len(guard)))(*([-999.0] * (m*n) + guard))
+        args = (a, b, c)
+        if mlir:
+            args = [arg for buf, size in zip(args, (m*k, k*n, m*n))
+                    for arg in (buf, buf, 0, size, 1)]
+        kernel(*args, m, k, n)
+        for i in range(m*n):
+            value = sum(a[i//n*k+p] * b[p*n+i%n] for p in range(k))
+            if c[i] != value:
+                raise SystemExit(f"Matmul {m,k,n} [{i}] expected {value}, got {c[i]}")
+        if list(c[m*n:]) != guard:
+            raise SystemExit(f"Matmul {m,k,n} overwrote a guard")
+    print(f"Matrix multiplication passed {len(shapes)} shapes including tails and shared reads.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -120,7 +151,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
-        verify_rows(compile_ir(args, Path(temp), "TorchMatmul"))
+        library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_rows(library)
+        verify_matrix(library.Matmul)
 
 
 if __name__ == "__main__":

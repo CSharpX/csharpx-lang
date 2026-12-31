@@ -1,4 +1,4 @@
-"""Execute emitted row kernel bodies against CPU models of SIMT and Ascend C.
+"""Execute emitted row and matrix bodies against CPU models of SIMT and Ascend C.
 
 This deliberately bypasses the vendor headers, launch syntax and driver ABI.
 It can detect faulty indexing, missed chunks and reductions in generated code.
@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ROOT, verify_rows
+from verify_gpu_mlir import ROOT, verify_matrix, verify_rows
 
 SIMT = """
 #include <cassert>
@@ -72,6 +72,26 @@ def model(compiler, clang, temp, backend):
             scans = "(cols <= lanes ? 1 : 2)" if "Softmax" in name else "1"
             parts.append(f"  assert(reads.load() == int64_t(rows) * cols * {scans});")
         parts.append("}")
+    if not vector:
+        # Run a single block even for multi-tile outputs to exercise the
+        # barrier at the end of every contraction, including the last chunk.
+        start = text.index("__global__ void gpu_Matmul(")
+        end = text.index("\n}\n", start) + 3
+        body = text[start:end].replace("float* a, float* b,", "CheckedRow a, CheckedRow b,", 1)
+        parts.append(body)
+        parts.append("""
+extern "C" void Matmul(float* a, float* b, float* c, int m, int k, int n) {
+    if (!m || !n) return;
+    std::atomic<int64_t> al{0}, bl{0};
+    CheckedRow left{a, int64_t(m)*k, &al}, right{b, int64_t(k)*n, &bl};
+    int status = gpu_launch(dim3(1), dim3(16, 16), true, [=] {
+        gpu_Matmul(left, right, c, m, k, n);
+    });
+    assert(status == 0);
+    assert(al.load() == int64_t(m)*k*((n+31)/32));
+    assert(bl.load() == int64_t(k)*n*((m+31)/32));
+}
+""")
     source = temp / f"{backend}.cpp"
     source.write_text("\n".join(parts), encoding="utf-8")
     output = source.with_suffix(".so")
@@ -89,7 +109,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-rows-") as tmp:
         for backend in args.backend or ["ascend-a2", "nvidia", "ascend"]:
             print(f"CPU model of {backend}", flush=True)
-            verify_rows(model(args.compiler.resolve(), args.clang, Path(tmp), backend), mlir=False)
+            library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            verify_rows(library, mlir=False)
+            if backend != "ascend-a2":
+                verify_matrix(library.Matmul, mlir=False)
 
 
 if __name__ == "__main__":

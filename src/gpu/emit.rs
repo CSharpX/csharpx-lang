@@ -250,7 +250,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
 }
 
 // Marshal dimensions as scalars. Never depend on a vendor dim3 struct ABI.
-pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
+pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Result<String> {
     let mut out = String::from(
         "using System;\nusing System.Runtime.InteropServices;\npublic readonly record struct Dim3(int x, int y, int z);\npublic static class Kernels\n{\n",
     );
@@ -282,9 +282,16 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
                 write!(args, ", v{i}")?;
             }
         }
-        if module.tiles.contains_key(&id) {
+        if let Some(plan) = module.tiles.get(&id) {
             let decl = decl.trim_start_matches(", ");
             let args = args.trim_start_matches(", ");
+            if plan.uses_aclnn(backend) {
+                writeln!(
+                    out,
+                    "    {access} static int @{name}({decl}, nint stream) => CSharpX.Gpu.AscendMm.Run({args}, stream);\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
+                )?;
+                continue;
+            }
             writeln!(
                 out,
                 "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int csxx_invoke_{id}({decl}, nint stream);\n    {access} static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    {access} static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
@@ -309,5 +316,8 @@ pub(super) fn bindings(module: &Module, library: &str) -> Result<String> {
     }
     super::specialize::bindings(&mut out, module)?;
     out.push_str("}\n");
+    if module.tiles.values().any(|plan| plan.uses_aclnn(backend)) {
+        out.push_str(include_str!("../../runtime/gpu/AscendMm.csxx"));
+    }
     Ok(out)
 }

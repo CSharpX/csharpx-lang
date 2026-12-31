@@ -37,10 +37,10 @@ fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
     let out = gpu("check", sum, "ascend-a2").output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("unavailable on serial Atlas"));
-    let mm = Path::new("libraries/TorchSharp/Kernels.csxx");
-    let a2 = success(&mut gpu("emit", mm, "ascend-a2"));
-    assert!(a2.contains("__global__ __vector__ void serial_Matmul("));
-    assert!(a2.contains("serial_Matmul<<<1, 0, stream>>>"));
+    let add = Path::new("examples/GpuVectorAdd/Kernels.csxx");
+    let a2 = success(&mut gpu("emit", add, "ascend-a2"));
+    assert!(a2.contains("__global__ __vector__ void serial_Add("));
+    assert!(a2.contains("serial_Add<<<1, 0, stream>>>"));
     assert!(a2.contains("asc_dcci_entire_out()"));
 }
 
@@ -483,17 +483,24 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
 </PropertyGroup></Project>"#,
     )
     .unwrap();
-    for file in [
-        "runtime/gpu/Cuda.csxx",
-        "libraries/TorchSharp/AscendMm.csxx",
+    let bindings = success(&mut gpu(
+        "bindings",
+        Path::new("examples/GpuMatmul"),
+        "ascend-a2",
+    ));
+    for (file, mut source) in [
+        (
+            "Cuda.csxx",
+            fs::read_to_string("runtime/gpu/Cuda.csxx").unwrap(),
+        ),
+        ("Bindings.csxx", bindings),
     ] {
         // Resolve all three names to the same test library to share lifetime
         // counters and avoid touching a machine's real CANN installation.
-        let mut source = fs::read_to_string(file).unwrap();
         for name in ["ascendcl", "nnopbase", "opapi_nn"] {
             source = source.replace(&format!("\"{name}\""), &format!("{:?}", library));
         }
-        fs::write(root.join(Path::new(file).file_name().unwrap()), source).unwrap();
+        fs::write(root.join(file), source).unwrap();
     }
     fs::copy("tests/gpu/AscendAbi.csxx", root.join("Program.csxx")).unwrap();
     assert_eq!(
@@ -961,4 +968,68 @@ if (ones(4).square().is_device_resident) throw new Exception("leaked scope");
 Console.WriteLine(errors);
 "#).unwrap();
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Kernels.csxx", "Program.csxx"] {
+        fs::copy(Path::new("examples/GpuMatmul").join(file), root.join(file)).unwrap();
+    }
+    let reference = success(&mut gpu("mlir", root, "cpu"));
+    assert!(
+        reference.contains("matrix buffer 2 too small") && reference.contains("iter_args(%acc")
+    );
+    for (backend, engine) in [
+        ("nvidia", "cuda-simt-matmul"),
+        ("ascend", "ascend-simt-matmul"),
+        ("ascend-a2", "aclnnMm"),
+        ("ascend-a3", "aclnnMm"),
+        ("cpu", "host-matmul"),
+    ] {
+        success(&mut gpu("check", root, backend));
+        assert_eq!(success(&mut gpu("mlir", root, backend)), reference);
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let tile = &plan["tiles"][0];
+        assert_eq!(plan["dispatch"]["Matmul"], engine);
+        assert_eq!(plan["lowering"], engine);
+        assert_eq!(tile["operation"], "matmul");
+        assert_eq!(tile["simt_shared_bytes"], 4096);
+        assert_eq!(tile["simt_tile_mkn"], serde_json::json!([32, 16, 32]));
+        let device = success(&mut gpu("emit", root, backend));
+        let host = success(&mut gpu("bindings", root, backend));
+        assert!(!device.contains("serial_Matmul"));
+        if engine == "aclnnMm" {
+            assert!(
+                host.contains("aclnnMmGetWorkspaceSize")
+                    && host.contains("CSharpX.Gpu.AscendMm.Run")
+            );
+            assert!(!host.contains("gpu_launch_Matmul") && !device.contains("gpu_launch_Matmul"));
+        } else {
+            assert!(host.contains("gpu_launch_Matmul") && device.contains("gpu_launch_Matmul"));
+            assert!(!host.contains("aclnnMm"));
+        }
+    }
+    // No device library is needed to dispatch a pure CANN operator.
+    success(gpu("build", root, "ascend-a2").env("CSXX_BISHENG", root.join("does-not-exist")));
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Matmul 33x17 by 17x35, empty sum and guards passed\n"
+    );
+    let file = root.join("Kernels.csxx");
+    for body in [
+        "TileMatmul(a,b,c,n,k,m);",
+        "TileMatmul(a,a,c,m,k,n);",
+        "TileMatmul(a,b,c,m,k,n); c[0] = 1;",
+        "TileMatmul(a,b,c,m,k,n+1);",
+    ] {
+        fs::write(&file, format!("static unsafe class Kernels {{ public static void Bad(float* a,float* b,float* c,int m,int k,int n) {{ {body} }} }}")).unwrap();
+        let result = gpu("check", &file, "ascend-a2").output().unwrap();
+        assert!(!result.status.success(), "{body}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("tile"));
+    }
 }

@@ -441,3 +441,59 @@ CPU 的 `__activemask()` 当前假定物理 warp 内全部有效线程汇合，�
 `python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --scoped`。
 补硬件测试时，增加同一地址被重新分配、两条流交错、批次中间失败、销毁时同步失败、
 GC 压力下复制、负步幅和越界偏移。当前作用域内输出保留至退出，大循环按步嵌套短作用域。
+
+## P0 用同一个 TileMatmul 保留 M、K、N
+
+[tile-rs 公开设计](https://yijunyu.github.io/ascend-rs-docs/zh/print.html) 中的两阶段 ACLNN
+与 PTO 两条路径适合分别验收。这里先实现 FP32 普通 SIMT 和 ACLNN。未宣称直接生成 PTO、
+MMA 指令或者已达到厂商库性能。手动复现一条不依赖 TorchSharp 的编译链如下。
+
+```sh
+csxx gpu plan examples/GpuMatmul --backend ascend-a2
+csxx gpu bindings examples/GpuMatmul --backend ascend-a2
+csxx gpu emit examples/GpuMatmul --backend nvidia
+csxx gpu mlir examples/GpuMatmul --backend ascend
+csxx gpu run examples/GpuMatmul --backend cpu --release
+```
+
+- `src/gpu/check.rs::PRELUDE` 的参数是 `(float* a, float* b, float* c, int m, int k, int n)`。
+  `src/gpu/tile.rs::single_call` 只剥除带位置的语句及单语句块，检查绑定后的外部符号。
+  `matrix.rs::MatrixPlan::recognize` 要求六个实参恰好为按声明顺序的形参加载。
+  因而尺寸交换、额外副作用、用户同名函数不会被当成这个内建。`tiles` 跨目标一致，
+  `dispatch` 记录入口对应的实际实现。模块同时有向量和矩阵时，顶层 `lowering` 为 `mixed`。
+- `matrix.rs::simt` 采用 16×16 线程，每线程寄存器保存 2×2 个 FP32。
+  `q = y*16+x` 和 `q+256` 各搬一次，A 的索引为 `(q/16,q%16)`，
+  B 为 `(q/32,q%32)`。每个 K 块最多读 `(32*16 + 16*32)*4 = 4096` 字节。
+  M、K、N 分别做边界检查，缺失位置填零。每轮在读之前和再次覆盖之前同步。
+  分块编号是 64 位，允许有限个 CTA 跨步处理任意余块。
+- `matrix.rs::mlir` 逐个检查非负维度，再转 index。对有输出的形状检查 `M*K`、
+  `K*N`、`M*N` 不超过 int.MaxValue 且不超过各个 memref 容量。三重 scf.for 的最内层
+  由 iter_args 传递 FP32 部分和。零 K 保留初值，零 M 或 N 不访问输入与输出。
+  原始指针调用另检验字节区间首尾无回绕，允许 A 和 B 共用存储，拒绝 C 与任一输入重叠。
+- `src/gpu/emit.rs::bindings` 为 A2/A3 的矩阵直接生成到 `CSharpX.Gpu.AscendMm.Run`
+  的宿主调用。`runtime/gpu/AscendMm.csxx` 先建 3 组 ND 描述符，再查 workspace，按需分配，
+  传入借来的流或自建流。执行失败仍完成同步，清理阶段保留第一个非零返回码。
+  只含矩阵算子的模块不调用 Bisheng。测试故意设置不存在的 `CSXX_BISHENG` 并执行 build。
+  其他混合内核照常需要设备工具链。
+- `tools/verify_gpu_rows.py` 检查 12 组 M/K/N，包含奇数尾、空轴和共享输入。
+  强制 1 个块轮换全部分块。A 总加载次数应为 `M*K*ceil(N/32)`，B 为 `K*N*ceil(M/32)`。
+  `tools/verify_gpu_mlir.py` 执行独立下降的相同输入。`tests/gpu/ascend_abi.c`
+  验证真正生成的宿主绑定，模拟不分配工作区、有工作区、失败及复用外部流。
+  这些测试无法证明真实设备的对齐限制、FMA 误差、资源占用或总线流量。
+
+### 后续可分开落地的优化
+
+1. 建议在 `MatrixPlan` 分离 `element_a`、`element_b`、`accumulator`、`element_c`。
+   只允许已验证的组合。Half×Half 和 BF16×BF16 可先用 FP32 累加，写回阶段一次舍入。
+   `f32` 不能在默认路径悄悄改成 TF32。按 dtype、对齐、布局、芯片和每维余数选择实现。
+2. 对 `matmul(x, w.transpose(-1,-2))`，沿 `Tensor.steps` 回溯二维视图。
+   顺序布局为 `(cols,1)`，转置布局为 `(1,rows)`，同时保留首地址和 leading dimension。
+   不连续且不符合两种布局时再打包。把带转置的 B 专门化为
+   `B[col*ldb + k]`，加载阶段转入共享槽，计算阶段无需每次转换布局。
+3. 批量乘法先将连续的广播前缀折叠为 `batch, stride_a, stride_b, stride_c`。
+   全广播的步幅为 0。发现混合维度无法折叠时保留 offset 表。CTA 从线性编号解出批次和
+   块坐标，每块只解码一次。A2/A3 先核对 BatchMatMul 允许的广播与步幅，再选择厂商算子。
+4. 做自动调优时固定一批长宽比和冷暖样本，分开记录 H2D、内核、D2H、编译与初始化时间。
+   在独立 CUDA Event 或 ACL Event 区间内重复提交，首轮预热另计。记录峰值暂存、寄存器、
+   occupancy 和设备名。每个候选都对照双精度 CPU 参考及尾部 guard，任何差异都需给出
+   行列位置、K 及误差阈值，失败的候选不能写回调优缓存。

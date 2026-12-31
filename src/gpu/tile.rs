@@ -1,7 +1,8 @@
-//! Contiguous elementwise tile expressions. Build one typed SSA graph before
+//! Dense maps, row operations and matrix contractions. Build a typed plan before
 //! selecting lanes, vector buffers or MLIR. Only source-proven pure operations
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
 mod codegen;
+mod matrix;
 mod mlir;
 mod rows;
 pub(super) use mlir::mlir;
@@ -60,12 +61,20 @@ struct Node {
 pub(super) enum Plan {
     Map(MapPlan),
     Rows(rows::RowPlan),
+    Matrix(matrix::MatrixPlan),
+}
+
+impl Plan {
+    pub(super) fn uses_aclnn(&self, backend: Backend) -> bool {
+        matches!(self, Plan::Matrix(_)) && backend == Backend::AscendA2
+    }
 }
 
 pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend) -> Result<()> {
     match plan {
         Plan::Map(map) => codegen::emit(out, map, f, backend),
         Plan::Rows(row) => row.emit(out, backend),
+        Plan::Matrix(product) => product.emit(out, backend),
     }
 }
 
@@ -148,6 +157,12 @@ pub(super) fn collect(
                 entries.contains(name(f)?),
                 "{loc}: tile operations require a public kernel entry"
             );
+            if let Some(matrix) = matrix::MatrixPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid matrix tile"))?
+            {
+                tiles.insert(id, Plan::Matrix(matrix));
+                continue;
+            }
             if let Some(row) = rows::RowPlan::recognize(f, &program.functions)
                 .with_context(|| format!("{loc}: invalid row tile"))?
             {
@@ -174,6 +189,31 @@ pub(super) fn collect(
         }
     }
     Ok(tiles)
+}
+
+// Shape-changing intrinsics must be the entire entry. Never drop extra
+// statements or look up by spelling alone, even for an expression body.
+fn single_call<'a>(
+    f: &'a Function,
+    functions: &'a [Function],
+) -> Option<(usize, &'a str, &'a [Expr])> {
+    let mut stmt = &f.body;
+    let mut line = 0;
+    loop {
+        match stmt {
+            S::Located(at, inner) => {
+                line = *at;
+                stmt = inner;
+            }
+            S::Block(seq) if seq.len() == 1 => stmt = &seq[0],
+            _ => break,
+        }
+    }
+    let S::Expr(expr) = stmt else { return None };
+    let E::Call(id, args) = &expr.kind else {
+        return None;
+    };
+    Some((line, functions[*id].external.as_deref()?, args))
 }
 
 struct Builder<'a> {
@@ -341,9 +381,22 @@ pub(super) fn describe(module: &Module, backend: Backend) -> Result<String> {
         Backend::Ascend => "ascend-simt",
         Backend::AscendA2 => "ascend-vector",
     };
+    let mut dispatch = BTreeMap::new();
+    for (&id, plan) in &module.tiles {
+        let engine = match plan {
+            Plan::Matrix(_) => matrix::lowering(backend),
+            _ => lowering,
+        };
+        dispatch.insert(name(&module.program.functions[id])?, engine);
+    }
+    let lowering = dispatch
+        .values()
+        .copied()
+        .reduce(|a, b| if a == b { a } else { "mixed" })
+        .unwrap_or(lowering);
     let tiles = module.tiles.values().collect::<Vec<_>>();
     Ok(serde_json::to_string_pretty(&serde_json::json!({
-        "version": 1, "backend":backend.name(), "lowering":lowering,
+        "version": 1, "backend":backend.name(), "lowering":lowering, "dispatch":dispatch,
         "scratch_space": "ascend-vector-ub", "scratch_budget": BUDGET, "tiles":tiles,
     }))?)
 }

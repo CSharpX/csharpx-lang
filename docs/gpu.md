@@ -296,7 +296,18 @@ csxx gpu run examples/TorchAttention --backend ascend-a2 --release
 
 [LayerNorm and RMSNorm](../libraries/TorchSharp/Normalization.csxx) normalize
 one or more trailing dimensions. Their weights and optional LayerNorm bias
-are trainable. [Scaled dot product attention](../libraries/TorchSharp/Attention.csxx)
+are trainable. [Inference](../libraries/TorchSharp/DeviceNorm.csxx) uses
+`TileRmsNorm` or `TileLayerNorm` for FP32 buffers on a single stream.
+Reduced precision casts to FP32 for the calculation. Bias without weight and
+calls requiring gradients use differentiable primitives. The CSharpX extension
+`nn.functional.add_rms_norm(x, residual, shape, weight, out Tensor sum, eps:1e-6)`
+also returns the residual sum. FP32 inference computes both outputs in
+`TileAddRmsNorm`. No input buffer may overlap a write. NVIDIA and Ascend SIMT
+cache at most eight numbers per lane while the Ascend A2/A3 vector version
+reserves 32,800 bytes of UB. All versions use the statistics of the whole row,
+including when it spans more than one 2,048-element chunk.
+
+[Scaled dot product attention](../libraries/TorchSharp/Attention.csxx)
 accepts broadcastable additive float masks, dropout probability `p`, the
 [TorchSharp parameter](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Transformer.cs)
 `is_casual`, the alias `is_causal` and `enable_gqa`. All-negative-infinity

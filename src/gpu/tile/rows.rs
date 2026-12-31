@@ -191,7 +191,7 @@ impl RowPlan {
             // For long rows each lane keeps a running max and normalized
             // sum. Rescale that sum to the global peak once after reduction.
             out.push_str("                const float value = v0[base+j];\n                if (value > hi) {\n                    partial = partial * expf(hi - value) + 1.0f;\n                    hi = value;\n                } else {\n                    partial += expf(value - hi);\n                }\n            }\n        }\n        const float localPeak = hi;\n");
-            self.reduce(out, backend, true)?;
+            Self::reduce(out, backend, true)?;
             out.push_str("        const float peak = hi;\n        if (resident) {\n            if (lane < v3) {\n                held -= peak;\n                partial = expf(held);\n");
             if self.operation == Kind::Softmax {
                 out.push_str("                held = partial;\n");
@@ -203,7 +203,7 @@ impl RowPlan {
                 "        float partial = 0.0f;\n        for ({iteration}) partial += v0[base+j];"
             )?;
         }
-        self.reduce(out, backend, false)?;
+        Self::reduce(out, backend, false)?;
         out.push_str("        const float sum = partial;\n");
         if self.normalize() {
             let cached = if self.operation == Kind::Softmax {
@@ -227,7 +227,7 @@ impl RowPlan {
     // A butterfly leaves the result in every lane. For larger blocks each
     // warp publishes one value; each subgroup of 'warps' lanes folds the same
     // list. A second barrier protects all readers before work[] is reused.
-    fn reduce(&self, out: &mut String, backend: Backend, maximum: bool) -> Result<()> {
+    pub(super) fn reduce(out: &mut String, backend: Backend, maximum: bool) -> Result<()> {
         let v = if maximum { "hi" } else { "partial" };
         let (sync, exchange) = if backend == Backend::Nvidia {
             (

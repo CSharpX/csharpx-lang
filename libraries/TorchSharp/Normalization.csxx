@@ -12,10 +12,13 @@ public static partial class torch
         Tensor.Count(normalized_shape);
     }
 
-    internal static Tensor NormalizeFeatures(Tensor input, long[] shape, Tensor weight, Tensor bias,
-                                             double eps, bool center)
+    private static void ValidateNorm(Tensor input, long[] shape, Tensor weight, Tensor bias)
     {
         CheckNormalizedShape(shape);
+        if (!input.is_floating_point() ||
+            (weight is not null && weight.dtype != input.dtype && weight.dtype != float32) ||
+            (bias is not null && bias.dtype != input.dtype && bias.dtype != float32))
+            throw new ArgumentException("Expected floating features and compatible affine parameters.");
         if (shape.Length > input.dim() ||
             (weight is not null && !Tensor.SameShape(weight.shape, shape)) ||
             (bias is not null && !Tensor.SameShape(bias.shape, shape)))
@@ -25,15 +28,28 @@ public static partial class torch
             if (input.size(i + first) != shape[i])
                 throw new ArgumentException("normalized_shape must match the trailing input dimensions.");
 
-        // Treat all normalized dimensions as one row. Variance is the mean
-        // squared deviation (correction zero), not E[x*x] - E[x]^2.
-        Tensor row = input.flatten(first);
+        if (weight is not null) Tensor.ResolvePlacement(input, weight);
+        if (bias is not null) Tensor.ResolvePlacement(input, bias);
+        if (weight is not null && bias is not null) Tensor.ResolvePlacement(weight, bias);
+    }
+
+    internal static Tensor NormalizeFeatures(Tensor input, long[] shape, Tensor weight, Tensor bias,
+                                             double eps, bool center)
+    {
+        ValidateNorm(input, shape, weight, bias);
+        Tensor fused = Tensor.TryNormalize(input, shape, weight, bias, eps, center, null, out Tensor unused);
+        if (fused is not null) return fused;
+        // Differentiable graph. Accumulate centered squares and apply affine
+        // parameters before rounding back to the requested element type.
+        int first = (int)input.dim() - shape.Length;
+        ScalarType compute = input.dtype == float64 ? float64 : float32;
+        Tensor row = input.to_type(compute).flatten(first);
         if (center) row = row.sub(row.mean(-1, true));
-        Tensor inverse = row.square().mean(-1, true).add((float)eps).rsqrt();
+        Tensor inverse = row.square().mean(-1, true).add(torch.tensor(eps, dtype:compute)).rsqrt();
         Tensor result = row.mul(inverse).reshape(input.shape);
         if (weight is not null) result = result.mul(weight);
         if (bias is not null) result = result.add(bias);
-        return result;
+        return result.to_type(input.dtype);
     }
 
     public static partial class nn
@@ -57,6 +73,23 @@ public static partial class torch
             public static Tensor layer_norm(Tensor input, long[] normalized_shape, Tensor weight = null,
                                              Tensor bias = null, double eps = 1e-5)
                 => torch.NormalizeFeatures(input, normalized_shape, weight, bias, eps, true);
+
+            // CSharpX extension. Return the residual sum separately for the
+            // next transformer sublayer without evaluating the addition twice.
+            public static Tensor add_rms_norm(Tensor input, Tensor residual, long[] normalized_shape,
+                                               Tensor weight, out Tensor sum, double eps = 1e-6)
+            {
+                ValidateNorm(input, normalized_shape, weight, null);
+                if (weight is null || residual is null || !Tensor.SameShape(input.shape, residual.shape) ||
+                    input.dtype != residual.dtype)
+                    throw new ArgumentException("Expected a matching residual and a normalization weight.");
+                Tensor.ResolvePlacement(input, residual);
+                Tensor.ResolvePlacement(residual, weight);
+                Tensor result = Tensor.TryNormalize(input, normalized_shape, weight, null, eps, false, residual, out sum);
+                if (result is not null) return result;
+                sum = input.add(residual);
+                return rms_norm(sum, normalized_shape, weight, eps);
+            }
 
             public static Tensor rms_norm(Tensor input, long[] normalized_shape, Tensor weight = null,
                                            double eps = 1.1920928955078125e-7)

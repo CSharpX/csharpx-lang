@@ -926,3 +926,36 @@ CSharpX 层的验收条件是上传两次（输入、权重各一次），共四
    生成候选版本。对比每 warp 一个输出、同一 warp 计算多个输出复用 x、多个 warp
    协作一个长 K。分别测 `K=128/1536/8960`，`N=1/128/1536/151936`，先对照 FP32
    参考，再测预热后 p50、p95、读取带宽、寄存器与溢出。没有设备数据时保持当前策略。
+
+## P0 合并归一化的规约和逐元素部分
+
+`src/gpu/tile/norm.rs` 把 `TileRmsNorm`、`TileLayerNorm` 和 `TileAddRmsNorm`
+降为同一种 `NormPlan`。`buffers` 按 ABI 顺序记录指针，最后三个参数固定为
+`int rows, int width, float eps`。普通形式有无权重两种，LayerNorm 还支持权重加偏置。
+残差形式的五个缓冲依次为 `x,residual,weight,sum,y`。只读缓冲可以共用。先检查
+`rows <= int.MaxValue / width` 和各字节区间终点，再检查两个输出分别与前面所有
+区间无重叠。零行直接返回，非零行要求正宽度。
+
+- `NormPlan::simt` 调用 `rows.rs::RowPlan::reduce` 完成 warp 内与跨 warp 的归约。
+  `row=blockIdx.x+t*gridDim.x`，`j=lane+h*blockDim.x`。宽度不超过 2,048 时
+  每线程保留至多 8 个值，归约之后直接从缓存应用 scale、weight、bias。
+  LayerNorm 先求均值，再累加平方偏差，避免用两个大数相减计算方差。
+  长行时重新读取输入。残差形式先写出逐项和，长行只读回该和。所有线程都执行
+  shuffle 和块级屏障，只有读写判断 `j<width`。
+- `norm/vector.rs` 的四段 UB 从字节 0、8192、16384、24576 开始，最后 32 字节
+  保存标量。`aux` 先保留残差输入或居中结果，乘完逆标准差后才改为读取权重。
+  区间使用 `valid=min(width-pos,2048)` 的有效长度，不能对整块尾部做 ReduceSum。
+  先在所有分片求同一个统计量，最后一轮才允许写归一化结果。
+- `DeviceNorm.csxx` 仅对不需要反向图的调用融合。带梯度时用可求导的普通运算。
+  `add_rms_norm` 返回的 sum 如果也参与损失，梯度必须加上这条直连边。
+  `tools/verify_torchsharp.py --group feature_norms` 同时核对这条边、权重梯度和低精度。
+  MLIR 与三种执行模型的 `verify_norms` 检查 1、1536、2048、2049、4113 等宽度，
+  包括前导全零行、末尾保护区和 GM 读取次数。
+- 下一步建议给 `NormPlan` 增加 `input_dtype, weight_dtype, output_dtype`。FP16/BF16
+  的 DMA 按两字节计数，载入后扩展至 FP32，统计量与仿射运算完成后只舍入一次。
+  反向先实现单行输入梯度。令 `r=1/sqrt(mean(u*u)+eps)`、`z=u*r`、
+  `v=dy*weight`。RMSNorm 的 `dx=r*(v-z*mean(v*z))`，LayerNorm 再减去
+  `r*mean(v)`。第二个 kernel 按列归约 `dweight=sum_rows(dy*z)` 与
+  `dbias=sum_rows(dy)`，和前一个 kernel 使用同一个 stream。对同一源既作为 x
+  又作为 residual 的情况，DAG 必须累加两条输入边。先检查含重复引用的小形状
+  中心差分，再测 1×1536 和 128×4096 的流量、寄存器及闭包内存峰值。

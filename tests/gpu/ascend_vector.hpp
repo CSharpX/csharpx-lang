@@ -91,4 +91,7 @@ inline void Exp(View<float> dst, View<float> src, int n) {
 inline void Ln(View<float> dst, View<float> src, int n) {
     for (int j = 0; j < n; ++j) dst.SetValue(j, std::log(src.GetValue(j)));
 }
+inline void Sqrt(View<float> dst, View<float> src, int n) {
+    for (int j = 0; j < n; ++j) dst.SetValue(j, std::sqrt(src.GetValue(j)));
+}
 } // namespace AscendC

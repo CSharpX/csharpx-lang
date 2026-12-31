@@ -632,6 +632,45 @@ def indexed(s):
         s.check(tag, f"{tag}.t()[idxVec]", v.t()[ids])
 
 
+def feature_norms(s):
+    # Exact binary inputs keep the independent FP32 comparisons sensitive
+    # to a second normalization of a partial chunk or incorrect row stride.
+    for width in (7, 1536, 2051):
+        name = f"fn{width}"
+        x = s.tensor(name + "X", (torch.arange(2*width).reshape(2, width) % 11 - 5) / 16, False)
+        w = s.tensor(name + "W", (torch.arange(width) % 5 + 1) / 8, False)
+        b = s.tensor(name + "B", (torch.arange(width) % 7 - 3) / 8, False)
+        r = s.tensor(name + "R", (torch.arange(2*width).reshape(2, width) % 7 - 3) / 16, False)
+        args = f"{name}X,new long[] {{ {width} }}"
+        for suffix, expr, ref in [
+            ("layer", f"layer_norm({args},{name}W,{name}B)", F.layer_norm(x, (width,), w, b)),
+            ("lw", f"layer_norm({args},{name}W)", F.layer_norm(x, (width,), w)),
+            ("plain", f"layer_norm({args})", F.layer_norm(x, (width,))),
+            ("rms", f"rms_norm({args},{name}W)", F.rms_norm(x, (width,), w)),
+            ("rp", f"rms_norm({args})", F.rms_norm(x, (width,))),
+            ("add", f"add_rms_norm({name}X,{name}R,new long[] {{ {width} }},{name}W,out Tensor {name}S)",
+             F.rms_norm(x + r, (width,), w, 1e-6)),
+        ]:
+            s.check(name + suffix, "nn.functional." + expr, ref)
+        s.check(name + " sum", name + "S", x + r)
+    for dtype, tag in [(torch.half, "fnHalf"), (torch.bfloat16, "fnBf")]:
+        x = s.tensor(tag + "X", torch.arange(18).view(3, 6) / 8, False, dtype)
+        w = s.tensor(tag + "W", torch.arange(6) / 4, False, dtype)
+        s.check(tag + " rms", f"nn.functional.rms_norm({tag}X,new long[] {{6}},{tag}W)",
+                F.rms_norm(x, (6,), w))
+        s.check(tag + " layer", f"nn.functional.layer_norm({tag}X,new long[] {{6}},{tag}W)",
+                F.layer_norm(x, (6,), w))
+    a = s.tensor("fnTrainX", [[-1, 3, 2], [2, 4, -3]])
+    b = s.tensor("fnTrainR", [[2, 3, 0], [1, 0, -1]])
+    c = s.tensor("fnTrainW", [0.5, 2, 1])
+    ref = F.rms_norm(a+b, (3,), c, eps=1e-6)
+    (ref.square().sum() + (a+b).mean()).backward()
+    s.line("var fnTrainY = nn.functional.add_rms_norm(fnTrainX,fnTrainR,new long[] {3},fnTrainW,out Tensor fnTrainS);")
+    s.line("(fnTrainY.square().sum() + fnTrainS.mean()).backward();")
+    for prefix, value in [("X", a), ("R", b), ("W", c)]:
+        s.check("residual norm grad " + prefix, f"fnTrain{prefix}.grad", value.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -650,6 +689,7 @@ GROUPS = (
     typed_numbers,
     comparison_masks,
     indexed,
+    feature_norms,
 )
 
 

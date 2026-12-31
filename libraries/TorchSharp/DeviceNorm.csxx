@@ -1,0 +1,81 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public sealed partial class Tensor
+    {
+        internal static Tensor TryNormalize(Tensor input, long[] shape, Tensor weight, Tensor bias,
+                                             double eps, bool center, Tensor residual, out Tensor sum)
+        {
+            sum = null;
+#if CSXX_GPU_HOST
+            if (input.count == 0 || !HasFloatTile(input.dtype) ||
+                (weight is null && bias is not null) ||
+                (residual is not null && input.dtype != float32)) return null;
+            if (GradMode.Enabled && (input.tracking ||
+                (weight is not null && weight.tracking) || (bias is not null && bias.tracking) ||
+                (residual is not null && residual.tracking))) return null;
+            int placement = ResolvePlacement(input, weight);
+            if (placement == 0) placement = ResolvePlacement(input, bias);
+            if (placement == 0) placement = ResolvePlacement(input, residual);
+            if (placement < 0) return null;
+            int width = Count(shape);
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor y = new Tensor(input.dimensions, float32);
+                y.version.Placement = placement;
+                if (residual is not null)
+                {
+                    sum = new Tensor(input.dimensions, float32);
+                    sum.version.Placement = placement;
+                }
+                TorchDevice.Normalize(input.CastData(float32), weight is null ? null : weight.CastData(float32),
+                    bias is null ? null : bias.CastData(float32), residual, sum, y,
+                    input.count / width, width, (float)eps, center);
+                Tensor result = y.CastData(input.dtype);
+                if (own && sum is not null) sum.DetachFromDisposeScope();
+                return own ? result.DetachFromDisposeScope() : result;
+            }
+            finally { if (own) scope.Dispose(); }
+#else
+            return null;
+#endif
+        }
+    }
+}
+
+#if CSXX_GPU_HOST
+internal static partial class TorchDevice
+{
+    internal static void Normalize(Tensor x, Tensor weight, Tensor bias, Tensor residual,
+                                   Tensor sum, Tensor y, int rows, int width, float eps, bool center)
+    {
+        nint input = DisposeScope.Input(x, 0);
+        nint w = weight is null ? IntPtr.Zero : DisposeScope.Input(weight, 1);
+        nint extra = residual is not null ? DisposeScope.Input(residual, 2) :
+            (bias is null ? IntPtr.Zero : DisposeScope.Input(bias, 2));
+        nint output = DisposeScope.Output((ulong)y.nbytes, out long owner);
+        nint added = IntPtr.Zero;
+        long sumOwner = 0;
+        if (sum is not null) added = DisposeScope.Output((ulong)sum.nbytes, out sumOwner);
+        nint stream = DisposeScope.BeginDispatch();
+        int rc;
+        if (residual is not null)
+            rc = Kernels.AddRmsNorm(input, extra, w, added, output, rows, width, eps, stream);
+        else if (!center)
+            rc = weight is null ? Kernels.RmsNormPlain(input, output, rows, width, eps, stream)
+                                : Kernels.RmsNorm(input, w, output, rows, width, eps, stream);
+        else if (weight is null) rc = Kernels.LayerNormPlain(input, output, rows, width, eps, stream);
+        else if (bias is null) rc = Kernels.LayerNormWeight(input, w, output, rows, width, eps, stream);
+        else rc = Kernels.LayerNorm(input, w, extra, output, rows, width, eps, stream);
+        Cuda.Check(rc);
+        y.AttachDevice(output, owner);
+        if (sum is not null) sum.AttachDevice(added, sumOwner);
+    }
+}
+#endif

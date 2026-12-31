@@ -200,6 +200,65 @@ def verify_attention(kernel, mlir=True, strided=False):
     print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
 
 
+NORM_ARGS = {
+    "RmsNormPlain": ("x", "y"),
+    "RmsNorm": ("x", "weight", "y"),
+    "LayerNormPlain": ("x", "y"),
+    "LayerNormWeight": ("x", "weight", "y"),
+    "LayerNorm": ("x", "weight", "bias", "y"),
+    "AddRmsNorm": ("x", "residual", "weight", "sum", "y"),
+}
+
+
+def verify_norms(library, mlir=True):
+    f32 = ctypes.c_float
+    index = ctypes.c_int64
+    pointer = ctypes.POINTER(f32)
+    memref = [pointer, pointer, index, index, index]
+    widths = (1, 17, 32, 33, 127, 259, 1536, 2048, 2049, 4113)
+    rows, eps = 3, 1e-5
+    for name, buffers in NORM_ARGS.items():
+        kernel = getattr(library, name)
+        kernel.restype = None
+        kernel.argtypes = (memref if mlir else [pointer]) * len(buffers) + [ctypes.c_int32] * 2 + [f32]
+        for width in widths:
+            n = rows * width
+            guard = [-1234.0] * 17
+            data = {
+                "x": (f32*n)(*((0 if i < width else ((i*17) % 53 - 26) / 16) for i in range(n))),
+                "residual": (f32*n)(*((i%7 - 3) / 16 for i in range(n))),
+                "weight": (f32*width)(*((i%5 - 1) / 4 for i in range(width))),
+                "bias": (f32*width)(*((i%3 + 1) / 8 for i in range(width))),
+                "sum": (f32*(n+len(guard)))(*([-777.0] * n + guard)),
+                "y": (f32*(n+len(guard)))(*([-999.0] * n + guard)),
+            }
+            args = [data[key] for key in buffers]
+            if mlir:
+                args = [arg for buf in args for arg in (buf, buf, 0, min(n, len(buf)), 1)]
+            kernel(*args, rows, width, eps)
+            for row in range(rows):
+                start = row * width
+                x = data["x"][start:start+width]
+                if "sum" in buffers:
+                    x = [a + b for a, b in zip(x, data["residual"][start:start+width])]
+                    if data["sum"][start:start+width] != x:
+                        raise SystemExit(f"{name} residual mismatch at row {row} width {width}")
+                mean = sum(x) / width if name.startswith("Layer") else 0
+                scale = 1 / math.sqrt(sum((a-mean)**2 for a in x) / width + eps)
+                for j, a in enumerate(x):
+                    value = (a-mean) * scale
+                    if "weight" in buffers:
+                        value *= data["weight"][j]
+                    if "bias" in buffers:
+                        value += data["bias"][j]
+                    actual = data["y"][start+j]
+                    if not math.isclose(value, actual, rel_tol=4e-5, abs_tol=2e-5):
+                        raise SystemExit(f"{name} width {width} [{row},{j}] expected {value}, got {actual}")
+            if data["y"][n:] != guard or data["sum"][n:] != guard:
+                raise SystemExit(f"{name} width {width} overwrote a guard")
+    print(f"{len(NORM_ARGS)} feature normalizations passed {len(widths)} widths including decode and tails.")
+
+
 def matrix_bits(value, dtype):
     if dtype == "f32":
         return value
@@ -264,6 +323,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_rows(library)
+        verify_norms(library)
         verify_matrices(library)
         verify_attention(library.Attention)
         verify_attention(library.AttentionStrided, strided=True)

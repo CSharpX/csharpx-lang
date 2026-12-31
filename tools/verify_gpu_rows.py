@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_gpu_mlir import ROOT, verify_attention, verify_matrices, verify_matrix, verify_rows
+from verify_gpu_mlir import NORM_ARGS, ROOT, verify_norms, verify_attention, verify_matrices, verify_matrix, verify_rows
 
 SIMT = """
 #include <cassert>
@@ -103,12 +103,51 @@ extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int
     return body + wrapper + "}\n"
 
 
+def norm_model(text, vector, name, buffers):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    params = ", ".join("float* " + b for b in buffers) + ", int rows, int width, float eps"
+    args = ", ".join(buffers) + ", rows, width, eps"
+    call = f"gpu_{name}({args});"
+    header = f'extern "C" void {name}({params}) {{'
+    long_scans = 3 if name.startswith("Layer") else 2
+    if vector:
+        extra = len(set(buffers) & {"residual", "weight", "bias"})
+        wrapper = f"""{header}
+    AscendC::read_bytes = 0;
+    AscendC::blocks = 2;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        {call}
+    assert(AscendC::read_bytes == uint64_t(rows) * width * 4 * ({extra} + (width <= 2048 ? 1 : {long_scans})));
+}}"""
+    else:
+        launcher = text.index('extern "C" int gpu_launch_' + name, end)
+        decl = text.index("const int lanes = ", launcher)
+        lanes = text[decl:text.index(";", decl)+1]
+        body = body.replace("float* x,", "CheckedRow x,", 1)
+        call = call.replace("(x,", "(data,", 1)
+        scans = "1" if "residual" in buffers else f"(width <= 2048 ? 1 : {long_scans})"
+        wrapper = f"""{header}
+    {lanes}
+    std::atomic<int64_t> reads{{0}};
+    CheckedRow data{{x, int64_t(rows)*width, &reads}};
+    int status = gpu_launch(dim3(1), dim3(lanes), true, [=] {{ {call} }});
+    assert(status == 0);
+    assert(reads.load() == int64_t(rows) * width * {scans});
+}}"""
+    return body + "\n" + wrapper
+
+
 def model(compiler, clang, temp, backend):
     text = subprocess.check_output([
         compiler, "gpu", "emit", ROOT / "examples" / "TorchMatmul", "--backend", backend,
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT]
+    for name, buffers in NORM_ARGS.items():
+        parts.append(norm_model(text, vector, name, buffers))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
     for name in ("RowSum", "RowMean", "RowSoftmax", "RowLogSoftmax"):
@@ -193,6 +232,7 @@ def main():
             verify_attention(library.Attention, mlir=False)
             verify_attention(library.AttentionStrided, mlir=False, strided=True)
             verify_rows(library, mlir=False)
+            verify_norms(library, mlir=False)
             if backend != "ascend-a2":
                 verify_matrices(library, mlir=False)
             if backend == "nvidia":

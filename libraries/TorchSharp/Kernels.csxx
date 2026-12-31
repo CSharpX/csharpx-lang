@@ -264,6 +264,24 @@ static unsafe class Kernels
     public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
     public static void Sigmoid(float* x, float* y, int n) => TileStore(y, 1.0f / (1.0f + expf(-TileLoad(x))), n);
 
+    public static void RmsNormPlain(float* x, float* y, int rows, int columns, float eps)
+        => TileRmsNorm(x, y, rows, columns, eps);
+
+    public static void RmsNorm(float* x, float* weight, float* y, int rows, int columns, float eps)
+        => TileRmsNorm(x, weight, y, rows, columns, eps);
+
+    public static void LayerNormPlain(float* x, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, y, rows, columns, eps);
+
+    public static void LayerNormWeight(float* x, float* weight, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, weight, y, rows, columns, eps);
+
+    public static void LayerNorm(float* x, float* weight, float* bias, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, weight, bias, y, rows, columns, eps);
+
+    public static void AddRmsNorm(float* x, float* residual, float* weight, float* sum, float* y, int rows, int columns, float eps)
+        => TileAddRmsNorm(x, residual, weight, sum, y, rows, columns, eps);
+
     public static void MatmulHalf(Half* left, Half* right, Half* result, int rows, int depth, int cols)
     {
         TileMatmul(left, right, result, rows, depth, cols);

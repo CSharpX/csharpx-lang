@@ -333,6 +333,14 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tiles = plan["tiles"].as_array().unwrap();
+        let norm = tiles.iter().find(|t| t["name"] == "AddRmsNorm").unwrap();
+        assert_eq!(norm["operation"], "add_rms_norm");
+        assert_eq!(norm["scratch_bytes"], 32800);
+        assert_eq!(norm["simt_cached_per_lane"], 8);
+        assert_eq!(
+            norm["buffers"],
+            serde_json::json!(["x", "residual", "weight", "sum", "y"])
+        );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
         assert_eq!(
             row["passes"],
@@ -366,6 +374,12 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("BadRows.csxx");
+    fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* w, float* y, int r, int n, float eps) { TileRmsNorm(x,x,y,r,n,eps); } }").unwrap();
+    let result = gpu("emit", &input, "ascend-a2").output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("invalid normalization tile")
+    );
     fs::write(&input, "static unsafe class Kernels { public static void Bad(float* x, float* y, int r, int n) { TileSoftmax(x, y, n, r); } }").unwrap();
     let result = gpu("emit", &input, "nvidia").output().unwrap();
     assert!(
@@ -1059,6 +1073,26 @@ using (var metrics = NewDisposeScope()) {
     if (!torch.cuda.is_available() || torch.cuda.device_count() < 1) throw new Exception("Device not found");
 #endif
     torch.cuda.synchronize();
+}
+using (var norm = NewDisposeScope()) {
+    var x = ones(1,1536,device:CUDA,requires_grad:true);
+    var r = ones(1,1536,device:CUDA);
+    var w = ones(1536,device:CUDA);
+    using var noGrad = no_grad();
+    var y = torch.nn.functional.add_rms_norm(x,r,new long[] {1536},w,out Tensor combined);
+    var z = torch.nn.functional.layer_norm(combined,new long[] {1536},w);
+    if (!y.is_device_resident || !z.is_device_resident || !combined.is_device_resident || y.requires_grad ||
+        norm.Uploads != 3 || norm.DeviceAllocations != 6 || norm.Downloads != 0 || norm.DevicePacks != 0)
+        throw new Exception("Fused residual norm allocated intermediates");
+    if (Math.Abs(y[0,1535].item() - 1.0f) > 0.00001f || combined[0,0].item() != 2 || z[0,3].item() != 0)
+        throw new Exception("Fused residual output");
+    nint start = new IntPtr(1024);
+    nint offset = new IntPtr(1028);
+    if (Kernels.LayerNorm(start,start,start,offset,2,3,1e-5f) != 1 ||
+        Kernels.AddRmsNorm(start,start,start,offset,start,2,3,1e-5f) != 1 ||
+        Kernels.RmsNorm(start,start,start,int.MaxValue,3,1e-5f) != 1 ||
+        Kernels.RmsNorm(start,start,start,0,3,1e-5f) != 0)
+        throw new Exception("Invalid normalization buffer accepted");
 }
 using (var projection = NewDisposeScope()) {
     var x = ones(1,1536,device:CUDA);

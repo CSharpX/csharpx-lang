@@ -37,6 +37,18 @@ static unsafe class Kernels {
     static extern void TileSoftmax(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_log_softmax")]
     static extern void TileLogSoftmax(float* input, float* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_rms_norm")]
+    static extern void TileRmsNorm(float* x, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_rms_norm_w")]
+    static extern void TileRmsNorm(float* x, float* weight, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_layer_norm")]
+    static extern void TileLayerNorm(float* x, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_layer_norm_w")]
+    static extern void TileLayerNorm(float* x, float* weight, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_layer_norm_wb")]
+    static extern void TileLayerNorm(float* x, float* weight, float* bias, float* y, int rows, int columns, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_add_rms_norm")]
+    static extern void TileAddRmsNorm(float* x, float* residual, float* weight, float* sum, float* y, int rows, int columns, float eps);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul")]
     static extern void TileMatmul(float* left, float* right, float* output, int rows, int depth, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_f16")]

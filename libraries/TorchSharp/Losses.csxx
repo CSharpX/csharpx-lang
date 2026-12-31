@@ -38,9 +38,9 @@ namespace TorchSharp
                     if (!Tensor.SameShape(input.shape, target.shape))
                         throw new ArgumentException("Binary targets must have the logits' shape.");
                     Tensor positive = input.neg().softplus().mul(target);
-                    if (pos_weights != null) positive = positive.mul(pos_weights);
+                    if (pos_weights is not null) positive = positive.mul(pos_weights);
                     Tensor loss = positive.add(input.softplus().mul(torch.sub(torch.tensor(1.0f), target)));
-                    if (weight != null) loss = loss.mul(weight);
+                    if (weight is not null) loss = loss.mul(weight);
                     if (!Tensor.SameShape(loss.shape, input.shape))
                         throw new ArgumentException("Weights must broadcast to the logits' shape.");
                     return Finish(loss, reduction);
@@ -56,7 +56,7 @@ namespace TorchSharp
                         throw new ArgumentException("Invalid cross entropy shape or label smoothing.");
                     int axis = input.dim() == 1 ? 0 : 1;
                     int classes = (int)input.size(axis);
-                    if (classes == 0 || (weight != null && (weight.dim() != 1 ||
+                    if (classes == 0 || (weight is not null && (weight.dim() != 1 ||
                         weight.numel() != classes || weight.requires_grad)))
                         throw new ArgumentException("Expected a fixed weight per class.");
                     float smoothing = (float)label_smoothing;
@@ -83,7 +83,7 @@ namespace TorchSharp
                         }
                         labels = torch.zeros(input.shape);
                         float[] indices = target.values;
-                        float[] weights = weight == null ? null : weight.values;
+                        float[] weights = weight is null ? null : weight.values;
                         for (int i = 0; i < target.numel(); i++)
                         {
                             float label = indices[i];
@@ -92,14 +92,14 @@ namespace TorchSharp
                                 throw new ArgumentException("Invalid class index.");
                             int index = (int)label;
                             valid++;
-                            denominator += weight == null ? 1.0f : weights[index];
+                            denominator += weight is null ? 1.0f : weights[index];
                             int start = i / stride * classes * stride + i % stride;
                             if (smoothing != 0.0f)
                                 for (int c = 0; c < classes; c++) labels.values[start + c * stride] = smoothing / classes;
                             labels.values[start + index * stride] += 1.0f - smoothing;
                         }
                     }
-                    if (weight != null)
+                    if (weight is not null)
                     {
                         long[] shape = input.shape;
                         for (int d = 0; d < shape.Length; d++) if (d != axis) shape[d] = 1;

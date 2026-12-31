@@ -17,8 +17,8 @@ public static partial class torch
     {
         CheckNormalizedShape(shape);
         if (shape.Length > input.dim() ||
-            (weight != null && !Tensor.SameShape(weight.shape, shape)) ||
-            (bias != null && !Tensor.SameShape(bias.shape, shape)))
+            (weight is not null && !Tensor.SameShape(weight.shape, shape)) ||
+            (bias is not null && !Tensor.SameShape(bias.shape, shape)))
             throw new ArgumentException("Invalid normalization parameters.");
         int first = (int)input.dim() - shape.Length;
         for (int i = 0; i < shape.Length; i++)
@@ -31,8 +31,8 @@ public static partial class torch
         if (center) row = row.sub(row.mean(-1, true));
         Tensor inverse = row.square().mean(-1, true).add((float)eps).rsqrt();
         Tensor result = row.mul(inverse).reshape(input.shape);
-        if (weight != null) result = result.mul(weight);
-        if (bias != null) result = result.add(bias);
+        if (weight is not null) result = result.mul(weight);
+        if (bias is not null) result = result.add(bias);
         return result;
     }
 

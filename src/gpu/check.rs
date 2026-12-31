@@ -184,7 +184,7 @@ fn parameter(ty: &Type) -> bool {
             ))
     };
     match ty {
-        Bool | Int | UInt | Float | Double | Long | ULong => true,
+        Bool | Byte | SByte | Short | UShort | Int | UInt | Float | Double | Long | ULong => true,
         Pointer(inner) => {
             reduced(inner)
                 || matches!(

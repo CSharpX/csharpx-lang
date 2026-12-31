@@ -545,33 +545,72 @@ for (int i = 0; i < 100; i++) {
     s.check("typed-bool-sum", "typedMask.sum(1)", mask.sum(1))
 
 
+def comparison_masks(s):
+    a = s.tensor("branchA", [[-3, 2, 1], [4, -1, 2]])
+    b = s.tensor("branchB", [0.5, 2, 0.75])
+    mask = a >= b
+    out = torch.where(mask, a, b)
+    fill = out.masked_fill(a < 0, 17)
+    fill.square().mean().backward()
+    s.line("var branchMask = branchA >= branchB;")
+    s.line("var branchOut = where(branchMask,branchA,branchB);")
+    s.line("var branchFill = branchOut.masked_fill(branchA < 0,17);")
+    s.line("branchFill.square().mean().backward();")
+    for label, op in (("==", torch.eq), ("!=", torch.ne), ("<", torch.lt),
+                      ("<=", torch.le), (">", torch.gt), (">=", torch.ge)):
+        s.check("compare" + label, "branchA " + label + " branchB", op(a, b))
+    s.check("mask logical", "branchMask.logical_xor(branchA == 2)", mask.logical_xor(a == 2))
+    s.check("mask compound", "(branchMask & (branchA > 1)) | ~(branchB != 2)", (mask & (a > 1)) | ~(b != 2))
+    s.check("mask out", "branchOut", out)
+    s.check("mask fill", "branchFill", fill)
+    s.check("mask left grad", "branchA.grad", a.grad)
+    s.check("mask right grad", "branchB.grad", b.grad)
+    for dtype in (*PRIMITIVES, torch.float16, torch.bfloat16):
+        tag = "compare" + str(dtype).split(".")[-1]
+        x = s.tensor(tag, [0, 1, 1, 0, 1, 0], False, dtype)
+        test = x == x.flip(0)
+        y = s.tensor(tag + "Other", x.flip(0), False, dtype)
+        s.check(tag, f"{tag} == {tag}Other", test)
+        s.check(tag + " select", f"where({tag} == {tag}Other,{tag},{tag}Other)", torch.where(test, x, y))
+
+
+GROUPS = (
+    matmul,
+    calculus,
+    losses,
+    training,
+    row_ops,
+    views,
+    joins,
+    products,
+    attention,
+    precision,
+    grouped_attention,
+    online_attention,
+    strided_device,
+    strided_attention,
+    typed_numbers,
+    comparison_masks,
+)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--scoped", action="store_true", help="Keep intermediate results in a device scope")
     parser.add_argument("--device", choices=("CPU", "CUDA"), help="Set the device of all input fixtures")
     parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
+    parser.add_argument("--group", action="append", choices=[test.__name__ for test in GROUPS],
+                        help="Limit the reference to one or more test groups")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(123)
     suite = Suite(args.device)
     if args.scoped:
         suite.line("using var testScope = NewDisposeScope();")
-    matmul(suite)
-    calculus(suite)
-    losses(suite)
-    training(suite)
-    row_ops(suite)
-    views(suite)
-    joins(suite)
-    products(suite)
-    attention(suite)
-    precision(suite)
-    grouped_attention(suite)
-    online_attention(suite)
-    strided_device(suite)
-    strided_attention(suite)
-    typed_numbers(suite)
+    for test in GROUPS:
+        if not args.group or test.__name__ in args.group:
+            test(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

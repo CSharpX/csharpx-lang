@@ -95,12 +95,22 @@ detaching it first.
   [BLAS operations](../libraries/TorchSharp/Blas.csxx) include `inner`,
   `outer`, `ger`, `addr`, `addmv`, `addmm`, `addbmm` and `baddbmm`. A zero
   beta ignores nonfinite addend values and propagates a zero gradient.
+- [Comparisons](../libraries/TorchSharp/Comparison.csxx) return Bool tensors.
+  Use `x is null` for null tests and `object.ReferenceEquals(x, y)` for
+  reference identity. `==`, `!=`, `<`, `<=`, `>` and `>=` compare elements.
+  Use `&`, `|`, `^` and `~` for elementwise masks. `allclose` returns a scalar
+  bool. `torch.where(mask, x, y)` reads x at true positions, y elsewhere.
+  `x.masked_fill(mask, value)` replaces true positions. Backward sums
+  broadcast gradients and checks that the condition was not modified.
+  Same-type comparisons except FP64, Bool logic and the four byte widths
+  of selection use [device kernels](../libraries/TorchSharp/DeviceMasks.csxx).
+  Integer bitwise operations and special-value classification run on the host.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
   Each batch matrix uses a separate launch with offsets into shared input buffers.
   [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
-  expansion is performed on the host before upload. Nonempty sum, mean, softmax
+  expansion uses host packing or a device gather. Nonempty sum, mean, softmax
   and log_softmax call [row kernels](#row-reductions-and-normalization).
   Noncontiguous axes are packed on the host. Other operations, random
   generation, empty contractions and optimizer updates run on the host.
@@ -479,8 +489,9 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
 - Public static void methods are entries. Private static methods are device
   helpers. Use distinct method names. Recursion and device-side launches
   are rejected. Parameters support `int`, `uint`, `long`, `ulong`, `float`,
-  pointers to those types, `byte*`, `sbyte*`, `short*`, `ushort*` and scalar
-  `bool` (32-bit host ABI), plus the two 16-bit floating formats above.
+  `byte`, `sbyte`, `short`, `ushort`, pointers to those types and scalar
+  `bool`, plus the two 16-bit floating formats above. Narrow integer and
+  bool scalars cross the host launch ABI as 32-bit integers.
   CPU and NVIDIA also accept `double` and `double*`.
 - `threadIdx`, `blockIdx`, `blockDim` and `gridDim` have read-only `int` axes
   `x/y/z`. Use scalar arithmetic, casts, conditionals, loops and typed pointer

@@ -48,6 +48,8 @@ internal sealed class GradNode
     internal long LeftVersion;
     internal long RightVersion;
     internal long OutputVersion;
+    internal Tensor Auxiliary;
+    internal long AuxiliaryVersion;
     internal Tensor[] Parents;
     internal int[] Starts;
 }
@@ -81,9 +83,9 @@ public static partial class torch
 
         private void SetGradient(Tensor gradient)
         {
-            if (gradient != null && (!SameShape(dimensions, gradient.shape) || gradient == this))
+            if (gradient is not null && (!SameShape(dimensions, gradient.shape) || object.ReferenceEquals(gradient, this)))
                 throw new ArgumentException("Gradient must have the same shape and be distinct from the tensor.");
-            if (gradient != null && gradient.dtype != dtype)
+            if (gradient is not null && gradient.dtype != dtype)
                 throw new ArgumentException("Gradient dtype must match the tensor.");
             gradientValue = gradient;
         }
@@ -114,7 +116,7 @@ public static partial class torch
         public void zero_grad(bool set_to_none = true)
         {
             if (set_to_none) gradientValue = null;
-            else if (gradientValue != null)
+            else if (gradientValue is not null)
             {
                 gradientValue.detach().zero_();
             }
@@ -143,13 +145,13 @@ public static partial class torch
         {
             if (operation != Op.Transfer && output.version != left.version)
             {
-                ScalarType target = right == null ? left.dtype : torch.result_type(left, right);
+                ScalarType target = right is null ? left.dtype : torch.result_type(left, right);
                 output = output.CastData(target);
                 output.version.Placement = ResolvePlacement(left, right);
             }
             if (!output.is_floating_point()) return output;
             bool a = left.tracking;
-            bool b = right != null && right.tracking;
+            bool b = right is not null && right.tracking;
             if (!a && !b) return output;
             if (!GradMode.Enabled)
             {
@@ -165,7 +167,7 @@ public static partial class torch
             node.NeedLeft = a;
             node.NeedRight = b;
             node.LeftVersion = left.version.Value;
-            node.RightVersion = right == null ? 0L : right.version.Value;
+            node.RightVersion = right is null ? 0L : right.version.Value;
             node.OutputVersion = output.version.Value;
             node.Scale = scale;
             node.Axis = axis;
@@ -204,9 +206,9 @@ public static partial class torch
         {
             if (create_graph) throw new ArgumentException("Higher-order gradients are unavailable.");
             if (!tracking) throw new InvalidOperationException("This tensor does not require gradients.");
-            if (gradient == null && numel() != 1)
+            if (gradient is null && numel() != 1)
                 throw new ArgumentException("A non-scalar output requires an explicit gradient.");
-            if (gradient != null && !SameShape(dimensions, gradient.dimensions))
+            if (gradient is not null && !SameShape(dimensions, gradient.dimensions))
                 throw new ArgumentException("The upstream gradient shape must match the output.");
 
             var pending = new Dictionary<long, int>();
@@ -230,7 +232,8 @@ public static partial class torch
                     continue;
                 }
                 if (node.Left.version.Value != node.LeftVersion ||
-                    (node.Right != null && node.Right.version.Value != node.RightVersion) ||
+                    (node.Auxiliary is not null && node.Auxiliary.version.Value != node.AuxiliaryVersion) ||
+                    (node.Right is not null && node.Right.version.Value != node.RightVersion) ||
                     item.version.Value != node.OutputVersion)
                     throw new InvalidOperationException("A saved tensor changed after the forward pass.");
                 if (node.NeedLeft) Discover(node.Left, pending, stack);
@@ -238,7 +241,7 @@ public static partial class torch
             }
 
             var gradients = new Dictionary<long, Tensor>();
-            gradients.Add(id, gradient == null ? torch.ones_like(this) : gradient.detach().CastData(dtype));
+            gradients.Add(id, gradient is null ? torch.ones_like(this) : gradient.detach().CastData(dtype));
             stack.Push(this);
             while (stack.Count != 0)
             {
@@ -248,7 +251,7 @@ public static partial class torch
                 if (item.tracking && (item.is_leaf || item.retain))
                 {
                     Tensor current = item.gradientValue;
-                    Tensor next = current == null ? upstream.clone() : current.detach().add(upstream);
+                    Tensor next = current is null ? upstream.clone() : current.detach().add(upstream);
                     if (item.version.Placement != 0 && next.version.Placement != item.version.Placement)
                         next = next.to(item.device);
                     item.gradientValue = next;
@@ -268,7 +271,7 @@ public static partial class torch
                 else
                 {
                     Tensor x = node.Left.detach();
-                    Tensor y = node.Right == null ? null : node.Right.detach();
+                    Tensor y = node.Right is null ? null : node.Right.detach();
                     Tensor z = item.detach();
                     if (node.NeedLeft)
                         Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack);
@@ -319,6 +322,12 @@ public static partial class torch
         {
             Op op = node.Kind;
             if (op == Op.Ignored) return torch.zeros_like(x);
+            if (op == Op.Where)
+            {
+                Tensor zero = torch.zeros_like(g);
+                Tensor masked = right ? zero.where(node.Auxiliary, g) : g.where(node.Auxiliary, zero);
+                return SumTo(masked, right ? y : x);
+            }
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
             if (op == Op.View) return g.reshape(x.shape);
             if (op == Op.Transfer)

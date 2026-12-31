@@ -1,0 +1,68 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor bitwise_and(Tensor left, Tensor right) => left.bitwise_and(right);
+    public static Tensor bitwise_and_(Tensor left, Tensor right) => left.bitwise_and_(right);
+    public static Tensor bitwise_or(Tensor left, Tensor right) => left.bitwise_or(right);
+    public static Tensor bitwise_or_(Tensor left, Tensor right) => left.bitwise_or_(right);
+    public static Tensor bitwise_xor(Tensor left, Tensor right) => left.bitwise_xor(right);
+    public static Tensor bitwise_xor_(Tensor left, Tensor right) => left.bitwise_xor_(right);
+    public static Tensor bitwise_not(Tensor input) => input.bitwise_not();
+    public static Tensor bitwise_not_(Tensor input) => input.bitwise_not_();
+
+    public sealed partial class Tensor
+    {
+        public Tensor bitwise_and(Tensor other) => Bitwise(other, Test.And);
+        public Tensor bitwise_and_(Tensor other) => CopyBits(bitwise_and(other));
+        public static Tensor operator &(Tensor left, Tensor right) => left.bitwise_and(right);
+        public static Tensor operator &(Tensor left, long right) => left.bitwise_and(Wrapped(left, right));
+        public static Tensor operator &(long left, Tensor right) => right.bitwise_and(Wrapped(right, left));
+        public Tensor bitwise_or(Tensor other) => Bitwise(other, Test.Or);
+        public Tensor bitwise_or_(Tensor other) => CopyBits(bitwise_or(other));
+        public static Tensor operator |(Tensor left, Tensor right) => left.bitwise_or(right);
+        public static Tensor operator |(Tensor left, long right) => left.bitwise_or(Wrapped(left, right));
+        public static Tensor operator |(long left, Tensor right) => right.bitwise_or(Wrapped(right, left));
+        public Tensor bitwise_xor(Tensor other) => Bitwise(other, Test.Xor);
+        public Tensor bitwise_xor_(Tensor other) => CopyBits(bitwise_xor(other));
+        public static Tensor operator ^(Tensor left, Tensor right) => left.bitwise_xor(right);
+        public static Tensor operator ^(Tensor left, long right) => left.bitwise_xor(Wrapped(left, right));
+        public static Tensor operator ^(long left, Tensor right) => right.bitwise_xor(Wrapped(right, left));
+        public Tensor bitwise_not() => Bitwise(this, Test.Not);
+        public Tensor bitwise_not_() => CopyBits(bitwise_not());
+        public static Tensor operator ~(Tensor value) => value.bitwise_not();
+
+        private Tensor CopyBits(Tensor result)
+        {
+            if (!torch.can_cast(result.dtype, dtype))
+                throw new ArgumentException("The bitwise result cannot be cast to the target.");
+            return copy_(result);
+        }
+
+        private Tensor Bitwise(Tensor other, Test op)
+        {
+            if (!is_integral() || !other.is_integral())
+                throw new ArgumentException("Bitwise operations expect integer or bool tensors.");
+            if (dtype == ScalarType.Bool && other.dtype == ScalarType.Bool) return Compare(this, other, op);
+            long[] shape = torch.Broadcast(dimensions, other.dimensions);
+            var output = new Tensor(shape, torch.result_type(this, other));
+            output.version.Placement = ResolvePlacement(this, other);
+            Tensor left = Expanded(shape);
+            Tensor right = other.Expanded(shape);
+            EnsureHost(false);
+            other.EnsureHost(false);
+            for (int i = 0; i < output.count; i++)
+            {
+                long x = ReadInteger(left.Address(i));
+                long y = other.ReadInteger(right.Address(i));
+                if (op == Test.And) output.WriteInteger(i, x & y);
+                else if (op == Test.Or) output.WriteInteger(i, x | y);
+                else if (op == Test.Xor) output.WriteInteger(i, x ^ y);
+                else output.WriteInteger(i, ~x);
+            }
+            return output;
+        }
+    }
+}

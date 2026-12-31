@@ -51,7 +51,7 @@ public static partial class torch
             for (int i = 0; i < inputs.Length; i++)
             {
                 Tensor x = inputs[i];
-                if (x == null || x.dim() == 0) throw new ArgumentException("cat does not accept scalars.");
+                if (x is null || x.dim() == 0) throw new ArgumentException("cat does not accept scalars.");
                 if (x.dim() != 1 || x.count != 0) reference = i;
                 if (x.tracking) edges++;
             }

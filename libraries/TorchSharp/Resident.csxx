@@ -16,7 +16,7 @@ public static partial class torch
         internal static int ResolvePlacement(Tensor left, Tensor right = null)
         {
             int a = left.version.Placement;
-            int b = right == null ? 0 : right.version.Placement;
+            int b = right is null ? 0 : right.version.Placement;
             if (a < 0 && b > 0 && left.dim() == 0) a = 0;
             if (b < 0 && a > 0 && right.dim() == 0) b = 0;
             if (a != 0 && b != 0 && a != b)

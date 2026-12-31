@@ -583,7 +583,7 @@ fn generic_entries_are_closed_before_device_lowering() {
             "duplicate GPU specialization",
         ),
         (vec!["Copy<double>"], "FP64 is unavailable"),
-        (vec!["Fill<byte>"], "unsupported GPU parameter"),
+        (vec!["Fill<byte>"], "Kernels.Fill<"),
         (vec!["Ghost<int>"], "no generic GPU entry"),
         (vec!["Fill<decimal>"], "unsupported GPU type"),
         (vec!["Copy"], "expected --specialize"),
@@ -842,6 +842,63 @@ fn precision_storage_and_conversions_share_the_same_source() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn narrow_integers_widen_only_at_the_external_launch_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    private static byte ByteValue(byte x) => x;
+    private static sbyte SignedValue(sbyte x) => x;
+    private static short ShortValue(short x) => x;
+    private static ushort WordValue(ushort x) => x;
+    public static void Store(int* p, byte a, sbyte b, short c, ushort d) {
+        p[0] = ByteValue(a);
+        p[1] = SignedValue(b);
+        p[2] = ShortValue(c);
+        p[3] = WordValue(d);
+    }
+    public static void Fill<T>(T* p, T value) where T : unmanaged { p[0] = value; }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+Check(cudaMalloc(out nint gpu,16UL));
+Check(cudaMallocHost(out nint host,16UL));
+try {
+    Check(Kernels.Store(1,1,gpu,255,-128,-32768,65535));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host,gpu,16UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host,0) != 255 || Marshal.ReadInt32(host,4) != -128 ||
+        Marshal.ReadInt32(host,8) != -32768 || Marshal.ReadInt32(host,12) != 65535)
+        throw new Exception("Signed or unsigned launch arguments");
+    Check(Kernels.Fill<byte>(1,1,gpu,(byte)235));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host,gpu,4UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host,0) != 235) throw new Exception("Generic byte scalar");
+} finally { cudaFreeHost(host); cudaFree(gpu); }
+"#,
+    )
+    .unwrap();
+    let args = ["--specialize", "Fill<byte>"];
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        success(gpu("check", root, backend).args(args));
+        let emitted = success(gpu("emit", root, backend).args(args));
+        assert!(emitted.contains("static_cast<int8_t>(v2)"));
+        assert!(emitted.contains("static_cast<uint16_t>(v4)"));
+    }
+    success(gpu("run", root, "cpu").args(args).arg("--release"));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn generic_half_arguments_and_compound_pointer_updates_round_once() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -977,18 +1034,18 @@ using (var metrics = NewDisposeScope()) {
         throw new Exception("Forced CPU dispatched a kernel");
     var gpu = a.cuda(non_blocking:true);
     if (metrics.Uploads != 1 || !gpu.is_cuda || gpu.device_index != 0 ||
-        gpu.device_type != DeviceType.CUDA || !gpu.is_device_resident || gpu.cuda() != gpu)
+        gpu.device_type != DeviceType.CUDA || !gpu.is_device_resident || !object.ReferenceEquals(gpu.cuda(), gpu))
         throw new Exception("Device attachment");
     var copied = gpu.to("cuda:0",copy:true);
     var view = copied[1].clone();
-    if (copied == gpu || metrics.Downloads != 0 || metrics.Uploads != 1 ||
+    if (object.ReferenceEquals(copied, gpu) || metrics.Downloads != 0 || metrics.Uploads != 1 ||
         !view.is_device_resident || view[0].item() != 1.0f)
         throw new Exception("Nonlocal clone");
     var y = copied.square().to(DeviceType.CPU);
-    if (!y.is_cpu() || y.to(CPU) != y || y.to(gpu).device_index != 0)
+    if (!y.is_cpu() || !object.ReferenceEquals(y.to(CPU), y) || y.to(gpu).device_index != 0)
         throw new Exception("Placement change");
     y.sum().backward();
-    if (a.grad == null || !a.grad.is_cpu() || a.grad.sum().item() != 12)
+    if (a.grad is null || !a.grad.is_cpu() || a.grad.sum().item() != 12)
         throw new Exception("Copy gradient");
     int rejected = 0;
     try { a.matmul(gpu.t()); } catch (ArgumentException) { rejected++; }
@@ -1062,6 +1119,15 @@ using (var bits = NewDisposeScope()) {
 Console.WriteLine(errors);
 "#).unwrap();
     assert_eq!(success(gpu("run", root, &backend).arg("--release")), "3\n");
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchMasks.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Tensor comparisons passed\n"
+    );
     fs::write(
         root.join("Program.csxx"),
         include_str!("gpu/TorchNumeric.csxx"),

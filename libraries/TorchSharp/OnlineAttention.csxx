@@ -48,8 +48,8 @@ public static partial class torch
                 try
                 {
                     Tensor query = q.CastData(ScalarType.Float32);
-                    Tensor key = q == k ? query : k.CastData(ScalarType.Float32);
-                    Tensor value = v == k ? key : (v == q ? query : v.CastData(ScalarType.Float32));
+                    Tensor key = object.ReferenceEquals(q, k) ? query : k.CastData(ScalarType.Float32);
+                    Tensor value = object.ReferenceEquals(v, k) ? key : (object.ReferenceEquals(v, q) ? query : v.CastData(ScalarType.Float32));
                     TorchDevice.Attention(query, key, value, output, heads, groups,
                                           rows, keys, depth, width, causal, scale);
                     Tensor result = output.CastData(q.dtype);

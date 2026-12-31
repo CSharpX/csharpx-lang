@@ -37,9 +37,9 @@ public sealed class Linear : Module
 
     public Linear(Tensor weight, Tensor bias = null)
     {
-        if (weight.dim() != 2 || (bias != null && (bias.dim() != 1 || bias.size(0) != weight.size(0))))
+        if (weight.dim() != 2 || (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0))))
             throw new ArgumentException("Expected a weight matrix [out, in] and optional bias [out].");
-        if (!weight.is_leaf || (bias != null && !bias.is_leaf))
+        if (!weight.is_leaf || (bias is not null && !bias.is_leaf))
             throw new ArgumentException("Linear parameters must be leaf tensors.");
         this.weight = weight;
         this.bias = bias;
@@ -54,7 +54,7 @@ public sealed class Linear : Module
 
     public override Tensor[] parameters()
     {
-        if (bias == null) return new Tensor[] { weight };
+        if (bias is null) return new Tensor[] { weight };
         return new Tensor[] { weight, bias };
     }
 
@@ -97,7 +97,7 @@ public sealed class Sequential : Module
             foreach (Tensor p in layer.parameters())
             {
                 bool found = false;
-                for (int i = 0; i < result.Count; i++) if (p == result[i]) found = true;
+                for (int i = 0; i < result.Count; i++) if (object.ReferenceEquals(p, result[i])) found = true;
                 if (!found) result.Add(p);
             }
         }
@@ -173,8 +173,8 @@ public sealed class LayerNorm : Module
 
     public override Tensor[] parameters()
     {
-        if (weight == null) return new Tensor[0];
-        return bias == null ? new Tensor[] { weight } : new Tensor[] { weight, bias };
+        if (weight is null) return new Tensor[0];
+        return bias is null ? new Tensor[] { weight } : new Tensor[] { weight, bias };
     }
 
     public override Tensor forward(Tensor input)
@@ -196,7 +196,7 @@ public sealed class RMSNorm : Module
         weight = affine ? torch.ones(shape, true) : null;
     }
 
-    public override Tensor[] parameters() => weight == null ? new Tensor[0] : new Tensor[] { weight };
+    public override Tensor[] parameters() => weight is null ? new Tensor[0] : new Tensor[] { weight };
     public override Tensor forward(Tensor input)
         => torch.nn.functional.rms_norm(input, normalized_shape, weight, eps);
 }

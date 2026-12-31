@@ -42,6 +42,98 @@ static unsafe class Kernels
         if (i < count) output[offset + i] = input[Project(i, start, d0, d1, d2, s0, s1, s2, s3)];
     }
 
+    private static byte TestFloat(float x, float y, int op)
+    {
+        bool keep;
+        if (op == 0) keep = x == y;
+        else if (op == 1) keep = x != y;
+        else if (op == 2) keep = x < y;
+        else if (op == 3) keep = x <= y;
+        else if (op == 4) keep = x > y;
+        else if (op == 5) keep = x >= y;
+        else if (op == 6) keep = x != 0 && y != 0;
+        else if (op == 7) keep = x != 0 || y != 0;
+        else if (op == 8) keep = (x != 0) != (y != 0);
+        else keep = x == 0;
+        return (byte)(keep ? 1 : 0);
+    }
+
+    private static byte TestInteger(long x, long y, int op)
+    {
+        bool keep;
+        if (op == 0) keep = x == y;
+        else if (op == 1) keep = x != y;
+        else if (op == 2) keep = x < y;
+        else if (op == 3) keep = x <= y;
+        else if (op == 4) keep = x > y;
+        else if (op == 5) keep = x >= y;
+        else if (op == 6) keep = x != 0 && y != 0;
+        else if (op == 7) keep = x != 0 || y != 0;
+        else if (op == 8) keep = (x != 0) != (y != 0);
+        else keep = x == 0;
+        return (byte)(keep ? 1 : 0);
+    }
+
+    public static void CompareLong(long* a, long* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareInt(int* a, int* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareShort(short* a, short* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareSigned(sbyte* a, sbyte* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareByte(byte* a, byte* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareFloat(float* a, float* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestFloat(a[i], b[i], op);
+    }
+
+    public static void Where8(byte* mask, byte* x, byte* y, byte* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where16(byte* mask, ushort* x, ushort* y, ushort* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where32(byte* mask, uint* x, uint* y, uint* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where64(byte* mask, ulong* x, ulong* y, ulong* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
     public static void PackHalf(float* input, Half* output, int count)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

@@ -6,7 +6,7 @@ namespace TorchSharp;
 
 // Without an explicit scope each call stages its own inputs and downloads
 // the result. Scoped kernels retain results and borrow dense device inputs.
-internal static class TorchDevice
+internal static partial class TorchDevice
 {
     internal static void Attention(Tensor q, Tensor k, Tensor v, Tensor y, int heads, int groups,
                                    int rows, int keys, int depth, int width, bool causal, float scale)
@@ -15,11 +15,11 @@ internal static class TorchDevice
                        (k.is_device_resident && !k.is_contiguous()) ||
                        (v.is_device_resident && !v.is_contiguous());
         int[] a = strided ? new int[5] : null;
-        int[] b = q == k ? a : (strided ? new int[5] : null);
-        int[] c = k == v ? b : (q == v ? a : (strided ? new int[5] : null));
+        int[] b = object.ReferenceEquals(q, k) ? a : (strided ? new int[5] : null);
+        int[] c = object.ReferenceEquals(k, v) ? b : (object.ReferenceEquals(q, v) ? a : (strided ? new int[5] : null));
         nint query = DisposeScope.Input(q, 0, a);
-        nint key = q == k ? query : DisposeScope.Input(k, 1, b);
-        nint value = v == k ? key : (v == q ? query : DisposeScope.Input(v, 2, c));
+        nint key = object.ReferenceEquals(q, k) ? query : DisposeScope.Input(k, 1, b);
+        nint value = object.ReferenceEquals(v, k) ? key : (object.ReferenceEquals(v, q) ? query : DisposeScope.Input(v, 2, c));
         nint output = DisposeScope.Output((ulong)y.nbytes, out long owner);
         nint stream = DisposeScope.BeginDispatch();
         if (strided)
@@ -147,20 +147,20 @@ internal static class TorchDevice
         }
         else
         {
-            bool alias = input == other;
+            bool alias = object.ReferenceEquals(input, other);
             input = input.CastData(ScalarType.Float32);
-            if (other != null) other = alias ? input : other.CastData(ScalarType.Float32);
+            if (other is not null) other = alias ? input : other.CastData(ScalarType.Float32);
         }
         ulong leftBytes = (ulong)input.nbytes;
-        ulong rightBytes = other == null ? 0UL : (ulong)other.nbytes;
+        ulong rightBytes = other is null ? 0UL : (ulong)other.nbytes;
         ulong resultBytes = (ulong)result.nbytes;
         if (op != Op.Matmul && op != Op.Sum && op != Op.Mean &&
-            (leftBytes != resultBytes || (other != null && rightBytes != resultBytes)))
+            (leftBytes != resultBytes || (other is not null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");
         if (DisposeScope.Active)
         {
             nint x = DisposeScope.Input(input, 0);
-            nint y = other == null || input == other ? x : DisposeScope.Input(other, 1);
+            nint y = other is null || object.ReferenceEquals(input, other) ? x : DisposeScope.Input(other, 1);
             nint z = DisposeScope.Output(resultBytes, out long owner);
             bool complete = false;
             try
@@ -188,7 +188,7 @@ internal static class TorchDevice
         {
             Cuda.Check(Cuda.cudaMallocHost(out host, capacity));
             Cuda.Check(Cuda.cudaMalloc(out left, leftBytes));
-            bool shared = other == null || input == other;
+            bool shared = other is null || object.ReferenceEquals(input, other);
             if (!shared) Cuda.Check(Cuda.cudaMalloc(out right, rightBytes));
             Cuda.Check(Cuda.cudaMalloc(out output, resultBytes));
             Upload(input, host, left);

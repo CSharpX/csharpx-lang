@@ -28,10 +28,10 @@ public static partial class torch
             {
                 if (input.dim() == 0 || weight.dim() != 2 || input.size(-1) != weight.size(1))
                     throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");
-                if (bias != null && (bias.dim() != 1 || bias.size(0) != weight.size(0)))
+                if (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0)))
                     throw new ArgumentException("Linear bias must have one value per output feature.");
                 Tensor result = input.matmul(weight.t());
-                return bias == null ? result : result.add(bias);
+                return bias is null ? result : result.add(bias);
             }
 
             public static Tensor relu(Tensor input) => input.relu();

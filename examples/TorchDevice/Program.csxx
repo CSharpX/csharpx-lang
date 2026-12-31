@@ -15,7 +15,7 @@ var w = ones(5, 2, requires_grad: true, device: target);
 var output = matmul(x, w).relu();
 var loss = output.cpu().sum();
 loss.backward();
-if (output.device.type != target.type || !loss.is_cpu() || !w.is_leaf || w.grad == null)
+if (output.device.type != target.type || !loss.is_cpu() || !w.is_leaf || w.grad is null)
     throw new Exception("Unexpected device or gradient.");
 float expected = 0.0f;
 var cpu = x.cpu();

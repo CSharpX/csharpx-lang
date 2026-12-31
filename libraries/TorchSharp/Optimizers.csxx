@@ -49,9 +49,9 @@ namespace TorchSharp.Modules
             for (int i = 0; i < items.Length; i++)
             {
                 var p = parameters[i];
-                if (p == null || !p.is_leaf) throw new ArgumentException("Optimizers require leaf tensors.");
+                if (p is null || !p.is_leaf) throw new ArgumentException("Optimizers require leaf tensors.");
                 for (int j = 0; j < i; j++)
-                    if (items[j] == p) throw new ArgumentException("Duplicate optimizer parameter.");
+                    if (object.ReferenceEquals(items[j], p)) throw new ArgumentException("Duplicate optimizer parameter.");
                 items[i] = p;
             }
         }
@@ -76,7 +76,7 @@ namespace TorchSharp.Modules
             {
                 Tensor p = items[i];
                 Tensor g = p.grad;
-                if (g == null) continue;
+                if (g is null) continue;
                 p.ValidateWrite();
                 Update(i, p, g, rate);
             }
@@ -111,7 +111,7 @@ namespace TorchSharp.Modules
 
         protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
         {
-            bool first = buffers[index] == null;
+            bool first = buffers[index] is null;
             if (momentum != 0.0 && first) buffers[index] = torch.zeros_like(parameter);
             float[] buffer = momentum == 0.0 ? null : buffers[index].values;
             float[] p = parameter.values;

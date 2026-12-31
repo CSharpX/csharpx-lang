@@ -853,3 +853,20 @@ D2H 调用返回不能直接使目标可读，首次主机使用和释放固定�
    对 Ascend 不支持的设备 FP64 数学明确选择主机路径或报错。二进制载荷复制仍可走
    `Gather64`。验收 `tests/gpu/TorchNumeric.csxx`，含 `9007199254740993L`、
    Int32 溢出、Float64 相邻值、重叠副本与设备的实际字节数。
+
+### 掩码、窄整数和运算符的边界
+
+- `src/gpu/check.rs::parameter` 已接受 Byte、SByte、Short、UShort 的标量参数和私有辅助函数返回值。
+  `src/gpu/emit.rs::widen_integer` 在外部启动函数和生成的 P/Invoke 中都使用 int32，
+  进入设备前分别还原 `uint8_t/int8_t/int16_t/uint16_t`。内部函数保留窄类型。
+  这样不依赖目标平台对寄存器高位的约定。`cargo test --test gpu -- narrow_integers`
+  覆盖 255、-128、-32768、65535 和 `Fill<byte>`。布尔标量按 0/1 规范化，半精度传原始位。
+- `Comparison.csxx` 和 `DeviceMasks.csxx` 将比较结果存为一个字节。`where` 的两个值输入
+  提升到同一类型后按 1、2、4、8 字节原始载荷选择。反向将未选分支的上游梯度替换为 0，
+  不能用 `gradient * mask` 代替，未选分支的 NaN 不能污染结果。`GradNode.AuxiliaryVersion`
+  使得反向前的掩码原地改动可以被发现。下一步在 `MapPlan` 增加比较和 select 节点，
+  单一消费者的掩码保留为寄存器谓词，跨 kernel 的掩码才写 i8。对昇腾 AIV 的位压缩
+  比较结果需按 CANN API 显式展开或保留在同一个融合块内。
+- `python3 tools/verify_torchsharp.py target/debug/csxx --backend cpu --device CUDA --scoped --group comparison_masks`
+  在同一套输入上核对精确整数、浮点、双分支梯度与布尔掩码。用 `--group typed_numbers`
+  复查 100 对类型的提升规则。移除 `--group` 会执行全部组。

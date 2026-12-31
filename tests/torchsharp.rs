@@ -70,7 +70,7 @@ if (torch.cuda.is_available() || torch.cuda.device_count() != 0 || torch.cuda.is
     throw new Exception("Native host device availability");
 var data = tensor(new float[] { 1, 2, 4 }, device:CPU, requires_grad:true);
 var moved = data.to("cpu", copy:true);
-if (data.cpu() != data || moved == data || moved.device_index != -1 || moved.is_cuda ||
+if (!object.ReferenceEquals(data.cpu(), data) || object.ReferenceEquals(moved, data) || moved.device_index != -1 || moved.is_cuda ||
     moved.device.type != DeviceType.CPU || !data.is_leaf || moved.is_leaf)
     throw new Exception("CPU copy");
 moved.square().sum().backward();
@@ -268,7 +268,7 @@ var stale = x.square().sum();
 x.detach().view(4).SetValue(3.0f, 0);
 try { stale.backward(); } catch (InvalidOperationException) { errors++; }
 x.zero_grad();
-if (x.grad != null) throw new Exception("zero_grad null");
+if (x.grad is not null) throw new Exception("zero_grad null");
 var g = tensor(new float[] {1,2,3,4}, 2, 2);
 x.backward(g);
 g.SetValue(42.0f, 0, 0);
@@ -296,9 +296,9 @@ model.eval();
 if (model.training || layer.training) throw new Exception("eval");
 var mse = MSELoss().forward(model.forward(input), zeros(3,2));
 mse.backward();
-if (input.grad == null || layer.weight.grad == null) throw new Exception("module grad");
+if (input.grad is null || layer.weight.grad is null) throw new Exception("module grad");
 model.zero_grad();
-if (layer.weight.grad != null) throw new Exception("reset");
+if (layer.weight.grad is not null) throw new Exception("reset");
 var logits = tensor(new float[] {1,-2,3,5,0,-10},2,3).requires_grad_();
 var labels = tensor(new float[] {2,0});
 var ce = nn.CrossEntropyLoss(label_smoothing:0.1).forward(logits,labels);
@@ -589,4 +589,12 @@ fn integer_boolean_and_double_tensors_preserve_exact_values() {
             "Typed tensors passed\n"
         );
     }
+}
+
+#[test]
+fn boolean_comparisons_where_and_saved_mask_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMasks.csxx"), true),
+        "Tensor comparisons passed\n"
+    );
 }

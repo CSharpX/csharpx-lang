@@ -12,13 +12,13 @@ public static partial class torch
         public static Tensor operator *(Tensor left, Tensor right) => torch.mul(left, right);
         public static Tensor operator /(Tensor left, Tensor right) => torch.div(left, right);
 
-        private static Tensor Wrapped(Tensor input, long value)
+        internal static Tensor Wrapped(Tensor input, long value)
         {
             if (input.dtype == ScalarType.Bool) return torch.tensor(value);
             if (input.is_floating_point()) return torch.tensor(value, dtype: input.dtype);
             return input.dim() == 0 ? torch.tensor(value, dtype: input.dtype) : torch.tensor(value);
         }
-        private static Tensor Wrapped(Tensor input, double value)
+        internal static Tensor Wrapped(Tensor input, double value)
             => torch.tensor(value, dtype: input.is_floating_point() ? input.dtype : ScalarType.Float32);
 
         public static Tensor operator +(Tensor left, long right) => torch.add(left, Wrapped(left, right));

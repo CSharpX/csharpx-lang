@@ -113,13 +113,19 @@ pub(super) fn arguments(f: &Function) -> Vec<String> {
     (0..f.param_count).map(|i| format!("v{i}")).collect()
 }
 
+// Keep narrow integers in the device signature, and widen at the external
+// C boundary to avoid relying on signext/zeroext in a target-specific ABI.
+fn widen_integer(t: &Type) -> bool {
+    matches!(t, Type::Byte | Type::SByte | Type::Short | Type::UShort)
+}
+
 fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) -> Result<()> {
     let name = name(f)?;
     let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
     // Use i32 for a boolean at the C ABI boundary. C++, LLVM i1 and C#
     // interop do not share a portable standalone bool representation.
     for (i, t) in f.locals[..f.param_count].iter().enumerate() {
-        let host = if *t == Type::Bool {
+        let host = if *t == Type::Bool || widen_integer(t) {
             Type::Int
         } else {
             t.clone()
@@ -137,6 +143,8 @@ fn launcher(out: &mut String, f: &Function, backend: Backend, barriers: bool) ->
     for (i, arg) in args.iter_mut().enumerate() {
         if f.locals[i] == Type::Bool {
             *arg = format!("(v{i} != 0)");
+        } else if widen_integer(&f.locals[i]) {
+            *arg = format!("static_cast<{}>(v{i})", ty(&f.locals[i], backend)?);
         }
     }
     match backend {
@@ -278,6 +286,9 @@ pub(super) fn bindings(module: &Module, library: &str, backend: Backend) -> Resu
             if *t == Type::Bool {
                 write!(abi, ", int v{i}")?;
                 write!(args, ", v{i} ? 1 : 0")?;
+            } else if widen_integer(t) {
+                write!(abi, ", int v{i}")?;
+                write!(args, ", (int)v{i}")?;
             } else {
                 write!(abi, ", {host} v{i}")?;
                 write!(args, ", v{i}")?;

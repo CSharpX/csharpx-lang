@@ -1,0 +1,66 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor where(Tensor condition, Tensor x, Tensor y) => x.where(condition, y);
+    public static Tensor where(Tensor condition, Tensor x, long y) => x.where(condition, y);
+    public static Tensor where(Tensor condition, Tensor x, double y) => x.where(condition, y);
+    public static Tensor where(Tensor condition, long x, Tensor y) => Tensor.Wrapped(y, x).where(condition, y);
+    public static Tensor where(Tensor condition, double x, Tensor y) => Tensor.Wrapped(y, x).where(condition, y);
+
+    public sealed partial class Tensor
+    {
+        private void SaveAuxiliary(Tensor auxiliary)
+        {
+            if (history == null) return;
+            history.Auxiliary = auxiliary;
+            history.AuxiliaryVersion = auxiliary.version.Value;
+        }
+
+        public Tensor where(Tensor condition, Tensor y)
+        {
+            if (condition.dtype != ScalarType.Bool) throw new ArgumentException("where expects a boolean condition.");
+            long[] size = torch.Broadcast(torch.Broadcast(dimensions, y.dimensions), condition.dimensions);
+            int placement = ResolvePlacement(this, y);
+            int maskPlacement = ResolvePlacement(condition, this);
+            ResolvePlacement(condition, y);
+            if (placement == 0 || maskPlacement > 0) placement = maskPlacement;
+            ScalarType kind = torch.result_type(this, y);
+            Tensor result = new Tensor(size, kind);
+            result.version.Placement = placement;
+            Tensor mask = condition.Expanded(size);
+            Tensor a = CastData(kind).Expanded(size);
+            Tensor b = object.ReferenceEquals(this, y) ? a : y.CastData(kind).Expanded(size);
+#if CSXX_GPU_HOST
+            if (placement >= 0 && result.count > 0)
+                TorchDevice.Select(mask, a, b, result);
+            else
+#endif
+            {
+                mask.EnsureHost(false);
+                a.EnsureHost(false);
+                b.EnsureHost(false);
+                for (int i = 0; i < result.count; i++)
+                {
+                    Tensor source = mask.version.Bools[mask.Address(i)] ? a : b;
+                    result.CopyElement(source, source.Address(i), i);
+                }
+            }
+            Track(result, Op.Where, this, y);
+            result.version.Placement = placement;
+            result.SaveAuxiliary(condition);
+            return result;
+        }
+
+        public Tensor where(Tensor condition, long y) => where(condition, Wrapped(this, y));
+        public Tensor where(Tensor condition, double y) => where(condition, Wrapped(this, y));
+        public Tensor masked_fill(Tensor mask, long value) => torch.tensor(value, dtype: dtype).where(mask, this);
+        public Tensor masked_fill(Tensor mask, double value) => torch.tensor(value, dtype: dtype).where(mask, this);
+        public Tensor masked_fill(Tensor mask, bool value) => masked_fill(mask, value ? 1L : 0L);
+        public Tensor masked_fill_(Tensor mask, long value) => copy_(masked_fill(mask, value));
+        public Tensor masked_fill_(Tensor mask, double value) => copy_(masked_fill(mask, value));
+        public Tensor masked_fill_(Tensor mask, bool value) => copy_(masked_fill(mask, value));
+    }
+}

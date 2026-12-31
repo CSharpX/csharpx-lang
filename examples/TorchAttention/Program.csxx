@@ -20,6 +20,6 @@ if (!(delta.square().sum().item<float>() < 1e-8f))
     throw new Exception("Future tokens leaked into the first row.");
 output.square().mean().backward();
 var grad = projection.weight.grad.square().sum().item<float>();
-if (!float.IsFinite(grad) || grad <= 0 || norm.weight.grad == null || input.grad == null)
+if (!float.IsFinite(grad) || grad <= 0 || norm.weight.grad is null || input.grad is null)
     throw new Exception("Gradient did not reach the projection, LayerNorm and input.");
 Console.WriteLine("Causal attention, 2 heads, forward and backward");

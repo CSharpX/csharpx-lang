@@ -1,0 +1,43 @@
+using System;
+var a = new float[] { 4, 5 };
+Console.WriteLine(a.FirstFloat());
+Console.WriteLine(new int[] { 7 }.FirstFloat());
+Console.WriteLine(new sbyte[] { -3 }.Classify());
+Console.WriteLine(new uint[] { 4 }.Classify());
+Console.WriteLine(new bool[] { true }.Classify());
+Console.WriteLine(((int[])null).Classify());
+var bytes = new byte[] { 255 };
+Console.WriteLine(bytes.Classify());
+var signed = bytes.Signed();
+signed[0] = -2;
+Console.WriteLine(bytes[0]);
+Console.WriteLine(a.Signed() is null);
+Console.WriteLine(E.Count);
+Console.WriteLine((3.0f).ValueAsFloat());
+Console.WriteLine((3L).ValueAsFloat());
+Console.WriteLine(E.Match<int>(new int[] { 2 }));
+Console.WriteLine(E.Match<double>(new int[] { 2 }));
+
+static class E {
+    public static int Count;
+    public static float FirstFloat<T>(this T[] data) {
+        if (data is float[] f) return f[0];
+        if (data is int[] i) return i[0];
+        return -1;
+    }
+    public static int Classify<T>(this T[] data) {
+        if (data is sbyte[] s) return s[0];
+        if (data is int[] n) return n[0];
+        return 0;
+    }
+    public static bool Match<T>(int[] value) => value is T[] items && items.Length == 1;
+    private static T[] Counted<T>(T[] data) {
+        Count++;
+        return data;
+    }
+    public static sbyte[] Signed<T>(this T[] data) => Counted(data) as sbyte[];
+    public static float ValueAsFloat<T>(this T value) where T: struct {
+        if (value is float f) return f;
+        return -1;
+    }
+}

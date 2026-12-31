@@ -11,6 +11,11 @@ import tempfile
 
 
 CASES = {
+    "array_pattern": (
+        "var x = new float[] { 4.0f }; System.Console.WriteLine(x.First()); "
+        "static class E { public static float First<T>(this T[] data) { "
+        "if (data is float[] f) return f[0]; return 0.0f; } }"
+    ),
     "inherited_operator": (
         "var p = new Parameter(); Tensor y = p * p; class Parameter : Tensor {} "
         "class Tensor { public static Tensor operator *(Tensor a, Tensor b) => a; }"

@@ -480,6 +480,7 @@ impl<'a> Rewrite<'a> {
                     Some(
                         Qualifier::Collection
                         | Qualifier::ValueTypePattern
+                        | Qualifier::ArrayTypePattern
                         | Qualifier::SharedPool
                         | Qualifier::OutDiscard
                         | Qualifier::Deconstruction

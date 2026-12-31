@@ -1362,3 +1362,18 @@ cargo test --test frontend_cache -- specialization_probes
    切换设备、改变架构或源码、缺少特化、非法宿主和冷编译只执行一次宿主降级。
    对 `a14702d` 交错运行前节基准三次，未编辑的 `gpu check` 中位数在 NVIDIA 路径由
    399.9 降到 15.3 毫秒，昇腾 A2 路径由 410.0 降到 15.4 毫秒。仍有一轮设备语义校验。
+
+## P0 泛型数组的类型模式
+
+原始失败见 `array_pattern` 探针。`if (data is float[] f)` 在 `T = int` 时，
+旧检查器把静态特化后不相等的类型当成非法源码，未命中的分支也无法通过。
+
+- `src/functional/expressions.rs::open_pattern` 在源码中识别 `T[]` 或以开放标量为输入的模式。
+  保存开放类型的来源，让 `Capture` 的后续表达式按目标类型推断。限定范围是开放模式，
+  普通的 `int[]` 赋给 `uint[]` 和具体的 `int[] is float[] f` 仍报错。
+- `src/sema.rs::array_pattern` 在特化后确定值数组是否兼容。匹配的数组仍须判断非空，
+  不匹配的 `is` 结果为假，`as` 返回空且通过 `Sequence` 保证源表达式恰好执行一次。
+  CLR 对同宽有符号和无符号整数数组允许别名，不能因只比较元素字节数就接受 `float[]`
+  与 `int[]` 或 `bool[]` 与 `byte[]`。未实现引用数组协变和枚举数组的全部运行时等价规则。
+- 验收用 `tests/compatibility/match/array_extension.csxx`。`byte[] {255}` 经 `as sbyte[]` 读作 -1，
+  写入 -2 后原数组必须读到 254。张量工厂要先比较 `typeof(T)` 再选择存储，避免符号误判。

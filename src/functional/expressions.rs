@@ -5,6 +5,21 @@ use super::*;
 use crate::generics::Evidence;
 
 impl Context<'_> {
+    // Retain generic provenance until type substitution. A concrete
+    // illegal pattern must still be diagnosed.
+    fn open_pattern(&self, source: Option<&Type>, target: Option<&Type>) -> Option<Qualifier> {
+        let source = source?;
+        let target = target?;
+        let open = |ty: &Type| matches!(ty, Type::Struct(n) if self.type_params.contains(n));
+        match (source, target) {
+            (Type::Array(a), Type::Array(b)) if open(a) || open(b) => {
+                Some(Qualifier::ArrayTypePattern)
+            }
+            _ if open(source) => Some(Qualifier::ValueTypePattern),
+            _ => None,
+        }
+    }
+
     fn variable(&self, id: &str, at: &Loc) -> Option<(Expr, Option<Type>)> {
         if let Some(b) = self.vars.get(id) {
             return Some((b.value(at), b.ty.clone()));
@@ -131,7 +146,15 @@ impl Context<'_> {
                 }
                 Some(Type::Void)
             }
-            E::Cast(t, x) | E::As(x, t) => {
+            E::As(x, t) => {
+                let src = self.expr(x, None)?;
+                if let Some(Qualifier::ArrayTypePattern) = self.open_pattern(src.as_ref(), Some(t))
+                {
+                    e.qualifier = Some(Qualifier::ArrayTypePattern);
+                }
+                Some(t.clone())
+            }
+            E::Cast(t, x) => {
                 self.expr(x, None)?;
                 Some(t.clone())
             }
@@ -316,6 +339,10 @@ impl Context<'_> {
             }),
             E::Capture(target_ty, id, value) => {
                 let mut ty = self.expr(value, None)?;
+                if let Some(q) = self.open_pattern(ty.as_ref(), target_ty.as_ref()) {
+                    e.qualifier = Some(q);
+                    ty.clone_from(target_ty);
+                }
                 if let Some(expected_ty) = target_ty.as_ref()
                     && matches!(
                         ty.as_ref().and_then(parts),
@@ -339,8 +366,11 @@ impl Context<'_> {
                 self.vars.insert(id.clone(), binding);
                 Some(Bool)
             }
-            E::Present(_, value) => {
-                self.expr(value, None)?;
+            E::Present(target, value) => {
+                let ty = self.expr(value, None)?;
+                if let Some(q) = self.open_pattern(ty.as_ref(), target.as_ref()) {
+                    e.qualifier = Some(q);
+                }
                 Some(Bool)
             }
             E::Property(path, body, _) => {

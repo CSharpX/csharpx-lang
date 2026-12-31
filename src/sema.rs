@@ -1429,7 +1429,22 @@ impl<'a> Checker<'a> {
             }
             A::As(value, ty) => {
                 self.validate_type(loc, ty)?;
-                let v = self.expr(value)?;
+                let mut v = self.expr(value)?;
+                if let Some(ok) = array_pattern(node, &v.ty, ty) {
+                    if ok {
+                        v.ty = ty.clone();
+                        return Ok(v);
+                    }
+                    // An unsuccessful 'as' still evaluates its source once.
+                    let null = Expr {
+                        ty: ty.clone(),
+                        kind: E::Null,
+                    };
+                    return Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Sequence(Box::new(v), Box::new(null)),
+                    });
+                }
                 self.reference_cast_or_as(loc, v, ty, true)?.ok_or_else(|| {
                     anyhow!(
                         "{loc}: error CSXX2003: cannot convert '{}' to '{ty}' via 'as'",
@@ -1583,6 +1598,13 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
+                    if let Some(ok) = array_pattern(node, &value.ty, ty) {
+                        return Ok(if ok {
+                            null_test(value, false)
+                        } else {
+                            constant(Bool, 0)
+                        });
+                    }
                     if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
                         && value.ty.value_pattern_subject()
                         && !spans::is_ref_like_type(&value.ty, self.layouts)
@@ -1610,7 +1632,12 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
-                    if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
+                    if let Some(ok) = array_pattern(node, &value.ty, expected) {
+                        value.ty = expected.clone();
+                        if !ok {
+                            value.kind = E::Null;
+                        }
+                    } else if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
                         && value.ty.value_pattern_subject()
                         && !spans::is_ref_like_type(&value.ty, self.layouts)
                         && value.ty != *expected
@@ -3282,6 +3309,36 @@ fn local(index: usize, ty: Type) -> Expr {
 
 // Compiler-generated null tests, patterns and conditional access must not
 // invoke a record's user-defined equality operator.
+// A closed generic value array has a known runtime element layout. The
+// CLR treats signed/unsigned integer array pairs as the same storage for
+// is/as. This does not grant an implicit conversion for assignment.
+fn array_pattern(node: &ast::Expr, source: &Type, target: &Type) -> Option<bool> {
+    if !matches!(node.qualifier, Some(ast::Qualifier::ArrayTypePattern)) {
+        return None;
+    }
+    let (Type::Array(a), Type::Array(b)) = (source, target) else {
+        return None;
+    };
+    if a == b {
+        return Some(true);
+    }
+    if a.reference() && b.reference() && !a.validation_witness() && !b.validation_witness() {
+        // Covariant reference arrays need runtime type checks.
+        return None;
+    }
+    Some(matches!(
+        (a.as_ref(), b.as_ref()),
+        (Byte, SByte)
+            | (SByte, Byte)
+            | (Short, UShort)
+            | (UShort, Short)
+            | (Int, UInt)
+            | (UInt, Int)
+            | (Long, ULong)
+            | (ULong, Long)
+    ))
+}
+
 fn null_test(value: Expr, equal: bool) -> Expr {
     debug_assert!(value.ty.reference());
     Expr {

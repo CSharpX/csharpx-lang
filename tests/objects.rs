@@ -891,3 +891,30 @@ fn operator_lookup_stops_at_the_first_applicable_base_per_operand() {
         "10\n50\n63\n33\n65\n42\n70\n10\n10\n2\n",
     );
 }
+
+#[test]
+fn generic_array_patterns_preserve_nullability_aliases_and_side_effects() {
+    run_both(
+        include_str!("compatibility/match/array_extension.csxx"),
+        "4\n7\n-3\n4\n0\n0\n-1\n254\nTrue\n2\n3\n-1\nTrue\nFalse\n",
+    );
+}
+
+#[test]
+fn generic_array_patterns_do_not_relax_concrete_array_assignment() {
+    reject(&[
+        ("uint[] a = new uint[1]; int[] b = a;", "CSXX2003"),
+        (
+            "int[] a = new int[1]; if (a is float[] x) System.Console.WriteLine(x.Length);",
+            "CSXX2007",
+        ),
+        (
+            "E.Bad(3, new int[0]); static class E { public static bool Bad<T>(T x, int[] a) => a is float[]; }",
+            "CSXX2007",
+        ),
+        (
+            "E.Bad(new float[1]); static class E { public static int[] Bad<T>(T[] a) => a; }",
+            "CSXX2003",
+        ),
+    ]);
+}

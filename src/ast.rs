@@ -761,7 +761,8 @@ pub enum Qualifier {
     Type(Box<str>),                // Original spelling before namespace expansion.
     StaticImport(Box<[String]>),   // Declaring types in the nearest using-static scope.
     Extension(Box<[Vec<String>]>), // Declaring types, grouped in lexical lookup order.
-    ValueTypePattern,              // Target was a struct-constrained T before specialization.
+    ValueTypePattern,              // Test involved an open value type before specialization.
+    ArrayTypePattern,              // Test involved an array with an open element type.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

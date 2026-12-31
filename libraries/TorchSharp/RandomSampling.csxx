@@ -158,10 +158,11 @@ public static partial class torch
                 (dtype == bfloat16 ? (float)(CSharpX.BFloat16)a : a);
             if (!wide && (float.IsInfinity(top) || float.IsInfinity(bottom) || float.IsInfinity(span)))
                 throw new ArgumentException("Uniform range exceeds dtype.");
+            int[] order = DrawOrder();
             uint[] words = g.DrawWords(wide ? count * 2L : count);
             for (int i = 0; i < count; i++)
             {
-                int dst = Address(i);
+                int dst = Address(DrawIndex(i, order));
                 if (wide)
                 {
                     double value = low + Unit64(words, i) * (high - low);
@@ -205,8 +206,9 @@ public static partial class torch
                 throw new ArgumentException("Expected floating input and nonnegative standard deviation.");
             if (!dense || count < 16)
             {
+                int[] order = DrawOrder();
                 double[] values = g.ScalarNormals(count);
-                for (int i = 0; i < count; i++) WriteDouble(Address(i), mean + values[i] * std);
+                for (int i = 0; i < count; i++) WriteDouble(Address(DrawIndex(i, order)), mean + values[i] * std);
                 return;
             }
             bool wide = dtype == float64;
@@ -222,13 +224,14 @@ public static partial class torch
         internal void FillInteger(long low, long high, Generator g)
         {
             ulong width = unchecked((ulong)high - (ulong)low);
+            int[] order = DrawOrder();
             bool wide = width >= 268435456UL;
             uint[] words = g.DrawWords(wide ? count * 2L : count);
             for (int i = 0; i < count; i++)
             {
                 ulong bits = wide ? Pair(words, i) : (ulong)words[i];
                 long value = unchecked((long)((ulong)low + bits % width));
-                WriteInteger(Address(i), value);
+                WriteInteger(Address(DrawIndex(i, order)), value);
             }
         }
 

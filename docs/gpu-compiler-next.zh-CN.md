@@ -846,3 +846,33 @@ unsafe {
    [GraphDagState](../tests/gpu/GraphDagState.csxx) 验证 8192 节点链、环、失效 ID、
    非法批量边、跨图引用及二维填充保护区。[ABI 故障注入](../tests/gpu/AscendAbi.csxx)
    检查第二个节点失败和第一次等待失败。上述检查不证明实际设备能并发执行或零开销重放。
+
+## P0.12 随机数是可观察的副作用
+
+[Generator.csxx](../libraries/TorchSharp/Generator.csxx) 和
+[Distributions.csxx](../libraries/TorchSharp/Distributions.csxx) 已在宿主实现同一套
+MT19937。对齐的是 [PyTorch CPU 分布实现](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/DistributionTemplates.h)。
+保留 `manual_seed`、独立 `Generator`、5056 字节状态和正态分布的备用样本。
+不要把 `torch.cuda` 的设备位置解释成 Philox 位流已经对齐。
+
+| 调用 | 消耗的 32 位字数 | 优化时容易破坏的顺序 |
+|---|---|---|
+| `bernoulli_(double)` | 每元素 2 个 | p=0 或 1 仍然消耗字 |
+| `bernoulli_(Tensor)` | p 为 Double 时 2 个，其余浮点 1 个 | 按输出步长遍历，用同一坐标映射广播后的 p |
+| `geometric_ / cauchy_ / exponential_` | 每元素 2 个 | 先高位再低位，取低 53 位除以 2⁵³ |
+| `log_normal_` | 每对正态样本 4 个，可能先用上次的备用样本 | 连续两次奇数长度调用要共享缓存 |
+| `poisson` | 与输入及拒绝次数相关，零率不消耗 | λ<10 用乘积法，否则用 PTRS，不能预扣固定字数 |
+| `multinomial` | 单次或无放回按所有权重，其他按行数乘采样数，每个 2 个 | 前者取权重除以指数样本再排序，后者用逐行 CDF |
+
+给优化器的实现建议如下。
+
+1. 在图中为每个独立的生成器串联一条状态依赖，形式为
+   `(samples, state1) = draw(state0, shape, dtype, traversal)`。未知别名与默认生成器
+   保守合并。`manual_seed / set_state` 写入，`get_state` 读取，禁止跨过它们消除、
+   复制、重排或公共子表达式合并随机调用。传入非法概率或越界形状要在取数前失败。
+2. 设备随机路径可先把定长字流写进 pinned 缓冲区，完成事件后再复用，设备做分布变换。
+   若要与 CUDA 的随机序列对齐，再独立实现 Philox seed、offset 和每次启动保留区间，
+   把算法版本、偏移和图重放步号写入元数据。不要把本分支 CPU 状态解释成设备状态。
+3. `tests/gpu/TorchDistributions.csxx` 检查别名、转置视图、失败后状态不变和零梯度。
+   `tools/verify_torchsharp.py --group random_distributions` 再比对 4 种浮点 dtype，
+   多项采样、跨阈值泊松采样和末尾所有状态字节。复现时指定编译器路径为首个参数。

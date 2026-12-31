@@ -23,7 +23,7 @@ public static partial class torch
 
     // The same generator supplies all targets. Only the state transition is
     // serialized. Each operation consumes one contiguous sequence of words.
-    public class Generator : IDisposable
+    public partial class Generator : IDisposable
     {
         [InlineArray(624)]
         private struct Words { private uint first; }

@@ -212,9 +212,18 @@ detaching it first.
   `new Generator(42)` has an independent stream. `get_rng_state` and `set_rng_state`
   use the 5056-byte little-endian PyTorch CPU state, including the spare normal.
   [Sampling](../libraries/TorchSharp/RandomSampling.csxx) supports `rand`, `randn`,
-  `randint`, `randperm`, `normal`, `random_`, `uniform_` and `normal_`. All backends
-  currently draw on the host and transfer to the requested device. The numerical
-  oracle uses PyTorch CPU. Native CUDA Philox sequences can differ.
+  `randint`, `randperm`, `normal`, `random_`, `uniform_` and `normal_`.
+  [Distributions](../libraries/TorchSharp/Distributions.csxx) adds `bernoulli`,
+  `poisson`, `multinomial` and the in-place `bernoulli_`, `exponential_`,
+  `geometric_`, `cauchy_` and `log_normal_`. Sampling once or without replacement
+  uses exponential races and the existing divide and ranking kernels. Multiple
+  draws with replacement use a normalized prefix sum per row. Identical scores
+  follow the local top-k tie policy. Zero-mass rows are rejected.
+  All backends generate random words on the host. Validating probabilities
+  and sampling on the host can synchronize device inputs. The
+  [reference tests](../tools/verify_torchsharp.py) use PyTorch CPU 2.14
+  with `--group generator_sequences --group random_distributions`.
+  Native CUDA Philox sequences can differ.
   [Dimension names](../libraries/TorchSharp/NamedDimensions.csxx) are retained
   through the supported factories, slices, axis permutations, broadcasting,
   pointwise operations and matrix products. Arbitrary reshapes can discard names.

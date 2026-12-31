@@ -1,0 +1,355 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor bernoulli(Tensor input, Generator? generator = null)
+        => input.bernoulli(generator);
+    public static Tensor poisson(Tensor input, Generator? generator = null)
+        => input.poisson(generator);
+    public static Tensor multinomial(Tensor input, long num_samples, bool replacement = false, Generator? generator = null)
+        => input.multinomial(num_samples, replacement, generator);
+
+    public partial class Tensor
+    {
+        // Serial fills visit the fastest varying physical axis first. Store
+        // its logical stride alongside it so reads of a broadcast probability
+        // tensor use exactly the same coordinate as the write.
+        private int[] DrawOrder()
+        {
+            if (dense || count < 2) return null;
+            int rank = dimensions.Length;
+            int[] order = new int[rank*2];
+            int step = 1;
+            for (int i = rank-1; i >= 0; i--)
+            {
+                order[rank+i] = step;
+                step *= (int)dimensions[i];
+                int pos = rank-1-i;
+                while (pos > 0 && steps[order[pos-1]] > steps[i])
+                {
+                    order[pos] = order[pos-1];
+                    pos--;
+                }
+                order[pos] = i;
+            }
+            return order;
+        }
+
+        private int DrawIndex(int item, int[] order)
+        {
+            if (order == null) return item;
+            int rank = dimensions.Length;
+            int index = 0;
+            for (int i = 0; i < rank; i++)
+            {
+                int axis = order[i];
+                int length = (int)dimensions[axis];
+                index += (item % length) * order[rank+axis];
+                item /= length;
+            }
+            return index;
+        }
+
+        private static void CheckProbability(double p)
+        {
+            if (!(p >= 0.0 && p <= 1.0)) throw new ArgumentOutOfRangeException("p");
+        }
+
+        public Tensor bernoulli_(double p = 0.5, torch.Generator? generator = null)
+        {
+            CheckProbability(p);
+            CheckRandomWrite();
+            if (!is_floating_point() && !is_integral()) throw new ArgumentException("Expected real storage.");
+            int[] order = DrawOrder();
+            uint[] words = StreamFor(generator, PreferredDevice).DrawWords(2L * count);
+            for (int i = 0; i < count; i++)
+                WriteInteger(Address(DrawIndex(i, order)), Unit64(words, i) < p ? 1L : 0L);
+            Changed();
+            return this;
+        }
+
+        public Tensor bernoulli_(Tensor p, torch.Generator? generator = null)
+        {
+            CheckRandomWrite();
+            ResolvePlacement(this, p);
+            if (!is_floating_point() && !is_integral()) throw new ArgumentException("Expected real storage.");
+            if (!p.is_floating_point() || !SameShape(dimensions, Broadcast(dimensions, p.dimensions)))
+                throw new ArgumentException("Expected floating probabilities broadcastable to the output.");
+            p.EnsureHost(false);
+            int[] order = DrawOrder();
+            int[] layout = SameShape(dimensions,p.dimensions) ? null : Strides(p.dimensions,dimensions.Length);
+            // Take a snapshot before drawing. A view of the destination can
+            // supply probabilities. Invalid values must not partially write.
+            double[] values = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                int flat = DrawIndex(i,order);
+                int pos = layout == null ? flat : torch.Offset(flat,dimensions,layout);
+                values[i] = p.ReadDouble(p.Address(pos));
+                CheckProbability(values[i]);
+            }
+            bool wide = p.dtype == float64;
+            uint[] words = StreamFor(generator, PreferredDevice).DrawWords(wide ? 2L * count : count);
+            for (int i = 0; i < count; i++)
+            {
+                double u = wide ? Unit64(words,i) : (double)Unit32(words,i);
+                WriteInteger(Address(DrawIndex(i,order)), u < values[i] ? 1L : 0L);
+            }
+            Changed();
+            return this;
+        }
+
+        public Tensor bernoulli(torch.Generator? generator = null)
+        {
+            ResolvePlacement(this);
+            if (!is_floating_point()) throw new ArgumentException("Expected floating probabilities.");
+            var y = new Tensor(dimensions,dtype);
+            y.version.Placement = version.Placement;
+            y.bernoulli_(this,generator);
+            return Track(y.Place(PreferredDevice), Op.Ignored, this);
+        }
+
+        // Account for cancellation in log(1-p) when p is very small.
+        private static double LogComplement(double p)
+        {
+            double left = 1.0 - p;
+            return left == 1.0 ? -p : Math.Log(left) * (p / (1.0 - left));
+        }
+
+        private enum Distribution { Cauchy, Exponential, Geometric }
+
+        private Tensor RandomTransform(Distribution family, double a, double b, Generator generator)
+        {
+            CheckRandomWrite();
+            if (!is_floating_point() && !(family == Distribution.Geometric && is_integral() && dtype != ScalarType.Bool))
+                throw new ArgumentException("Unsupported distribution dtype.");
+            int[] order = DrawOrder();
+            uint[] words = StreamFor(generator, PreferredDevice).DrawWords(2L * count);
+            for (int i = 0; i < count; i++)
+            {
+                double u = Unit64(words,i);
+                double value;
+                if (family == Distribution.Cauchy) value = a + b * Math.Tan(Math.PI * (u - 0.5));
+                else if (family == Distribution.Exponential) value = a * LogComplement(u);
+                else value = Math.Ceiling(Math.Log(u) / a);
+                WriteDouble(Address(DrawIndex(i,order)),value);
+            }
+            Changed();
+            return this;
+        }
+
+        public Tensor cauchy_(double median = 0.0, double sigma = 1.0, torch.Generator? generator = null)
+        {
+            if (!(sigma > 0.0)) throw new ArgumentOutOfRangeException("sigma");
+            return RandomTransform(Distribution.Cauchy,median,sigma,generator);
+        }
+
+        public Tensor exponential_(double lambda = 1.0, torch.Generator? generator = null)
+        {
+            if (!(lambda > 0.0)) throw new ArgumentOutOfRangeException("lambda");
+            return RandomTransform(Distribution.Exponential,-1.0 / lambda,0.0,generator);
+        }
+
+        public Tensor geometric_(double p, torch.Generator? generator = null)
+        {
+            if (!(p > 0.0 && p < 1.0)) throw new ArgumentOutOfRangeException("p");
+            return RandomTransform(Distribution.Geometric,LogComplement(p),0.0,generator);
+        }
+
+        public Tensor log_normal_(double mean = 0.0, double std = 1.0, torch.Generator? generator = null)
+        {
+            if (!(std > 0.0)) throw new ArgumentOutOfRangeException("std");
+            CheckRandomWrite();
+            if (!is_floating_point()) throw new ArgumentException("Expected floating storage.");
+            int[] order = DrawOrder();
+            double[] noise = StreamFor(generator, PreferredDevice).ScalarNormals(count);
+            for (int i = 0; i < count; i++)
+                WriteDouble(Address(DrawIndex(i,order)), Math.Exp(mean + std * noise[i]));
+            Changed();
+            return this;
+        }
+
+        public Tensor poisson(torch.Generator? generator = null)
+        {
+            ResolvePlacement(this);
+            if (!is_floating_point()) throw new ArgumentException("Expected floating Poisson rates.");
+            EnsureHost(false);
+            double[] rates = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                double rate = ReadDouble(Address(i));
+                if (!(rate >= 0.0 && rate < 9223372036854775808.0))
+                    throw new ArgumentOutOfRangeException("Expected a nonnegative finite rate representable as Int64.");
+                rates[i] = rate;
+            }
+            StreamFor(generator, PreferredDevice).PoissonSamples(rates);
+            Tensor result = new Tensor(dimensions,dtype);
+            for (int i = 0; i < count; i++) result.WriteDouble(i,rates[i]);
+            return Track(result.Place(PreferredDevice),Op.Ignored,this);
+        }
+
+        public Tensor multinomial(long num_samples, bool replacement = false, torch.Generator? generator = null)
+        {
+            ResolvePlacement(this);
+            int rank = dimensions.Length;
+            if (!is_floating_point() || (rank != 1 && rank != 2))
+                throw new ArgumentException("Expected a vector or matrix of floating weights.");
+            int width = (int)dimensions[rank-1];
+            int rows = rank == 1 ? 1 : (int)dimensions[0];
+            if (width < 1 || width > 16777216 || num_samples <= 0 || num_samples > int.MaxValue ||
+                (!replacement && num_samples > width)) throw new ArgumentOutOfRangeException("num_samples");
+            int draws = (int)num_samples;
+            long[] size = shape;
+            size[rank-1] = draws;
+            int length = Count(size);
+            Generator g = StreamFor(generator,PreferredDevice);
+            EnsureHost(false);
+            for (int row = 0; row < rows; row++)
+            {
+                bool positive = false;
+                for (int j = 0; j < width; j++)
+                {
+                    double weight = ReadDouble(Address(row*width+j));
+                    if (!(weight >= 0.0) || double.IsInfinity(weight))
+                        throw new ArgumentException("Weights must be finite and nonnegative.");
+                    if (weight > 0.0) positive = true;
+                }
+                if (!positive) throw new ArgumentException("Each row must have positive mass.");
+            }
+            using var guard = no_grad();
+            if (rows == 0) return new Tensor(size,int64).Place(PreferredDevice);
+            if (!replacement || draws == 1)
+            {
+                // Exponential races share the existing target-specific divide,
+                // argmax and rank kernels. Preserve input strides for RNG order.
+                using var clocks = new Tensor(dimensions,dtype);
+                int[] order = DrawOrder();
+                uint[] random = g.DrawWords(2L*count);
+                for (int i = 0; i < count; i++)
+                    clocks.WriteDouble(DrawIndex(i,order), -LogComplement(Unit64(random,i)));
+                using var scores = div(clocks.Place(PreferredDevice));
+                if (draws == 1) return scores.argmax(-1,true);
+                var ranked = scores.topk(draws);
+                ranked.values.Dispose();
+                return ranked.indexes;
+            }
+            // Reuse one CDF for every draw in a row. Reduced dtypes accumulate
+            // in float. The last bucket covers the roundoff at the upper end.
+            bool wide = dtype == float64;
+            Tensor output = new Tensor(size,int64);
+            double[] cdf = new double[width];
+            uint[] words = g.DrawWords(2L*length);
+            for (int row = 0; row < rows; row++)
+            {
+                double total = 0.0;
+                double peak = 0.0;
+                for (int j = 0; j < width; j++)
+                {
+                    double w = ReadDouble(Address(row*width+j));
+                    if (w > peak) peak = w;
+                    total += w;
+                    if (!wide) total = (double)(float)total;
+                    cdf[j] = total;
+                }
+                if (double.IsInfinity(total))
+                {
+                    total = 0.0;
+                    for (int j = 0; j < width; j++)
+                    {
+                        total += ReadDouble(Address(row*width+j)) / peak;
+                        cdf[j] = total;
+                    }
+                }
+                for (int j = 0; j < width-1; j++)
+                {
+                    double ratio = cdf[j] / total;
+                    cdf[j] = wide ? ratio : (double)(float)ratio;
+                }
+                cdf[width-1] = 1.0;
+                for (int k = 0; k < draws; k++)
+                {
+                    int index = row*draws+k;
+                    double u = Unit64(words,index);
+                    int lo = 0;
+                    int hi = width-1;
+                    while (lo < hi)
+                    {
+                        int mid = lo+(hi-lo)/2;
+                        if (cdf[mid] < u) lo = mid+1;
+                        else hi = mid;
+                    }
+                    output.WriteInteger(index,lo);
+                }
+            }
+            return output.Place(PreferredDevice);
+        }
+    }
+
+    public partial class Generator
+    {
+        // Stirling's series for log(k!) with a small exact-product prefix.
+        private static double LogFactorial(double k)
+        {
+            if (k < 16.0)
+            {
+                double product = 1.0;
+                for (int j = 2; j <= (int)k; j++) product *= j;
+                return Math.Log(product);
+            }
+            double z = 1.0 / (k*k);
+            double tail = 1.0/12.0 - z*(1.0/360.0 - z*(1.0/1260.0 - z*(1.0/1680.0 - z/1188.0)));
+            return (k+0.5)*Math.Log(k) - k + 0.91893853320467274 + tail/k;
+        }
+
+        private static double PoissonDraw(ref Engine state, double rate)
+        {
+            if (rate == 0.0) return 0.0;
+            if (rate < 10.0)
+            {
+                double limit = Math.Exp(-rate);
+                int events = 0;
+                double product = Unit(ref state);
+                while (product > limit)
+                {
+                    events++;
+                    product *= Unit(ref state);
+                }
+                return events;
+            }
+            // Hörmann's PTRS transformed rejection method.
+            double b = 0.931 + 2.53 * Math.Sqrt(rate);
+            double a = 0.02483 * b - 0.059;
+            double fast = 0.9277 - 3.6224 / (b - 2.0);
+            double adjust = 1.1239 + 1.1328 / (b - 3.4);
+            while (true)
+            {
+                double u = Unit(ref state) - 0.5;
+                double v = Unit(ref state);
+                double edge = 0.5 - Math.Abs(u);
+                if (edge == 0.0 || (edge < 0.013 && v > edge)) continue;
+                double k = Math.Floor(rate + (b + 2.0*a/edge)*u + 0.43);
+                if (k < 0.0) continue;
+                if (edge >= 0.07 && v <= fast) return k;
+                double bound = Math.Log(v) + Math.Log(adjust) - Math.Log(a/(edge*edge) + b);
+                if (bound <= k*Math.Log(rate) - rate - LogFactorial(k)) return k;
+            }
+        }
+
+        internal void PoissonSamples(double[] rates)
+        {
+            // The draw count is data dependent. Keep it a single transaction
+            // without holding the engine lock around tensor or device access.
+            Enter();
+            try
+            {
+                if (local == null)
+                    for (int i = 0; i < rates.Length; i++) rates[i] = PoissonDraw(ref shared,rates[i]);
+                else
+                    for (int i = 0; i < rates.Length; i++) rates[i] = PoissonDraw(ref local.state,rates[i]);
+            }
+            finally { Leave(); }
+        }
+    }
+}

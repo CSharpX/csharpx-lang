@@ -1940,6 +1940,49 @@ def shapes_and_grids(s):
             x[:0].unflatten(1, (2, -1, 3)))
 
 
+def random_distributions(s):
+    g = torch.Generator().manual_seed(7283)
+    s.line("using var rdGen = new Generator(7283);")
+    for i, dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z = f"draw{i}"
+        p = s.tensor(z+"P",torch.linspace(0,1,15).reshape(3,5),True,dtype)
+        y = torch.bernoulli(p,generator=g)
+        s.line(f"var {z}B = bernoulli({z}P,rdGen);")
+        s.check(z+"B",z+"B",y)
+        y.sum().backward()
+        s.line(f"{z}B.sum().backward();")
+        s.check(z+"DP",z+"P.grad",p.grad)
+        p = s.tensor(z+"Rates",torch.tensor([[0.0,0.125,1.0,2.75,9.75,10.0,10.5,23.0,300.0]]).repeat(7,1),True,dtype)
+        y = torch.poisson(p,generator=g)
+        s.line(f"var {z}Y = {z}Rates.poisson(rdGen);")
+        s.check(z+"Y",z+"Y",y)
+        y.sum().backward()
+        s.line(f"{z}Y.sum().backward();")
+        s.check(z+"DRates",z+"Rates.grad",p.grad)
+        for op,args in (("bernoulli_","0.37"),("cauchy_","0.25,1.5"),("exponential_","0.375"),
+                        ("log_normal_","0.15,0.7"),("geometric_","0.61")):
+            val = torch.empty((3,7),dtype=dtype).t()
+            expected = getattr(val,op)(*map(float,args.split(",")),generator=g)
+            s.check(z+op,f"empty(3,7,dtype:{dtype_name(dtype)}).t().{op}({args},rdGen)",expected)
+        weights = s.tensor(z+"W", torch.tensor([[0.5,0.25,1,3,2],[4,3,1,0,0.5]]), dtype=dtype)
+        for j,(k,replace) in enumerate(((1,True),(1,False),(3,False),(17,True))):
+            s.check(z+"M"+str(j),f"multinomial({z}W,{k},{str(replace).lower()},rdGen)",
+                    torch.multinomial(weights,k,replace,generator=g))
+        s.check(z+"MT",f"{z}W.t().multinomial(1,generator:rdGen)",
+                torch.multinomial(weights.t(),1,generator=g))
+    p = s.tensor("drawBroadcast",torch.tensor([1.0,0.0,0.35,0.65]))
+    for i, dtype in enumerate((torch.int32,torch.bool,torch.int64)):
+        s.check("drawBroadcast"+str(i),f"empty(6,4,dtype:{dtype_name(dtype)}).bernoulli_(drawBroadcast,rdGen)",
+                torch.empty((6,4),dtype=dtype).bernoulli_(p,generator=g))
+    for op,args in (("normal_","2.1,0.25"),("uniform_","-1.0,2.0"),("random_","5,21")):
+        val = torch.empty(3,7).t()
+        expected = getattr(val,op)(*map(int if op == "random_" else float,args.split(",")),generator=g)
+        s.check("drawView"+op,f"empty(3,7).t().{op}({args},rdGen)",expected)
+    rates = s.tensor("drawStress", torch.linspace(0,500,1234,dtype=torch.float64), dtype=torch.float64)
+    s.check("drawPoisson","poisson(drawStress,rdGen)",torch.poisson(rates,generator=g))
+    s.check("drawState","rdGen.get_state()",g.get_state())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1991,6 +2034,7 @@ GROUPS = (
     generator_sequences,
     decoding_samples,
     shapes_and_grids,
+    random_distributions,
 )
 
 

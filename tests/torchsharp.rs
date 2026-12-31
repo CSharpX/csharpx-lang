@@ -894,3 +894,11 @@ fn shape_conversions_and_unflatten() {
         "Size and unflatten passed\n"
     );
 }
+
+#[test]
+fn distribution_sampling_and_state_replay() {
+    assert_eq!(
+        run(include_str!("gpu/TorchDistributions.csxx"), true),
+        "Distribution sampling and state replay passed\n"
+    );
+}

@@ -1220,6 +1220,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("../examples/TorchTransformer/Program.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "GQA decoder, 4 steps, final token 39\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchExtrema.csxx"),
     )
     .unwrap();

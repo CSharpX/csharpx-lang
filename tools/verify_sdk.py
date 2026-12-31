@@ -220,6 +220,9 @@ def verify(root):
         expected="Strided GQA, 0 device packs, 1088 bytes down\n")
     run("run", "examples/TorchDecode", "--release",
         expected="GQA decode 12/2 heads, 257 tokens, 0 bytes up, 0 bytes down\n")
+    decode = "GQA decoder, 4 steps, final token 39\n"
+    run("run", "examples/TorchTransformer", "--release", expected=decode)
+    run("gpu", "run", "examples/TorchTransformer", "--backend", "cpu", "--release", expected=decode)
     run("gpu", "run", "examples/TorchDecode", "--backend", "cpu", "--release",
         expected="GQA decode 12/2 heads, 257 tokens, 532480 bytes up, 6144 bytes down\n")
     precision = "Float16 forward and backward passed\nBFloat16 forward and backward passed\n"
@@ -235,6 +238,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchTrain", "--backend", backend)
         run("gpu", "check", "examples/TorchAttention", "--backend", backend)
         run("gpu", "check", "examples/TorchDecode", "--backend", backend)
+        run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
         run("gpu", "check", "examples/TorchResident", "--backend", backend)
         run("gpu", "check", "examples/TorchViews", "--backend", backend)
         run("gpu", "check", "examples/TorchDevice", "--backend", backend)

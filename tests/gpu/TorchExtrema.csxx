@@ -29,4 +29,16 @@ try { zeros(3,0).argmin(1); } catch (ArgumentException) { errors++; }
 try { zeros(0,3).argmax(); } catch (ArgumentException) { errors++; }
 try { tensor(true).argmax(); } catch (ArgumentException) { errors++; }
 if (errors != 3) throw new Exception("Reduction error handling");
+var predicted = tensor(new float[] {0,1,2,2, 1,-1,0,0}, device:target).view(2,4).argmax(1);
+var table = tensor(new float[] {3,4, 5,6, 7,8, 9,10}, device:target).view(4,2);
+long uploads = scope.Uploads;
+long downloads = scope.Downloads;
+var embedded = nn.functional.embedding(predicted,table);
+var selected = table.index_select(0,predicted);
+if (scope.Uploads != uploads || scope.Downloads != downloads) throw new Exception("Token host round trip");
+if (embedded[0,1].item() != 8 || selected[1,0].item() != 3) throw new Exception("Device lookup");
+try { nn.functional.embedding(predicted,table.narrow(0,0,2)); } catch (ArgumentOutOfRangeException) { errors++; }
+predicted[0].fill_(4);
+try { nn.functional.embedding(predicted,table); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 5) throw new Exception("Index bounds were not revalidated");
 Console.WriteLine("Greedy selection passed");

@@ -1,0 +1,134 @@
+using System;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// A self-contained decoder layer with synthetic, reproducible weights.
+// --wide selects the 1536/8960 layer shape. The vocabulary stays small.
+bool wide = false;
+bool trace = false;
+foreach (string arg in args)
+{
+    if (arg == "--wide") wide = true;
+    else if (arg == "--trace") trace = true;
+    else throw new ArgumentException("Expected --wide or --trace.");
+}
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+using var guard = no_grad();
+using var layer = new Decoder(target,wide);
+layer.eval();
+var token = tensor(new long[] {13});
+long initialBytes = scope.UploadBytes;
+var logits = new Tensor[4];
+var predictions = new Tensor[4];
+for (int i = 0; i < predictions.Length; i++)
+{
+    logits[i] = layer.call(token);
+    token = logits[i].argmax(-1);
+    predictions[i] = token;
+}
+#if CSXX_GPU_HOST
+// Only the initial host row offset is staged. Later token IDs are read
+// directly by embedding, including across the query/key rotations.
+if (!token.is_device_resident || scope.UploadBytes-initialBytes != 4 ||
+    scope.Downloads != 0 || scope.StreamSynchronizations != 0 || scope.DevicePacks != 0)
+    throw new Exception($"Unexpected transfers {scope.UploadBytes-initialBytes}, {scope.Downloads}, {scope.StreamSynchronizations}, {scope.DevicePacks}");
+#endif
+long last = token.item<long>();
+#if CSXX_GPU_HOST
+if (scope.DownloadBytes != 8 || scope.StreamSynchronizations != 1)
+    throw new Exception("Only the final token should cross the stream.");
+#endif
+if (trace)
+{
+    for (int i = 0; i < logits.Length; i++)
+    {
+        Console.WriteLine(predictions[i].item<long>());
+        foreach (float score in logits[i].values) Console.WriteLine(score);
+    }
+}
+else Console.WriteLine($"GQA decoder, 4 steps, final token {last}");
+
+sealed class Decoder : nn.Module<Tensor,Tensor>
+{
+    private readonly Embedding tokens;
+    private readonly Linear qkv;
+    private readonly Linear output;
+    private readonly Linear gateUp;
+    private readonly Linear down;
+    private readonly Linear head;
+    private readonly Tensor gamma;
+    private readonly Tensor cos;
+    private readonly Tensor sin;
+    private readonly nn.KVCache cache;
+    private readonly int width;
+    private readonly int hidden;
+    private readonly int features;
+    private readonly long[] normShape;
+    private const int Heads = 12;
+    private const int KVHeads = 2;
+    private const int Vocabulary = 257;
+
+    public Decoder(Device target, bool wide) : base("Decoder")
+    {
+        width = wide ? 128 : 8;
+        features = wide ? 8960 : 224;
+        hidden = Heads * width;
+        normShape = new long[] {hidden};
+        int projected = hidden + 2*KVHeads*width;
+        tokens = nn.Embedding_from_pretrained(Weight(Vocabulary,hidden,1,target));
+        qkv = nn.Linear(Weight(projected,hidden,2,target),Weight(1,projected,3,target).view(projected));
+        output = nn.Linear(Weight(hidden,hidden,4,target));
+        gateUp = nn.Linear(Weight(2*features,hidden,5,target));
+        down = nn.Linear(Weight(hidden,features,6,target));
+        head = nn.Linear(Weight(Vocabulary,hidden,7,target));
+        gamma = ones(hidden,device:target);
+        cache = new nn.KVCache(16);
+        rotary_tables(cache.capacity,width,out Tensor c,out Tensor s,device:target);
+        cos = c;
+        sin = s;
+        RegisterComponents();
+        register_buffer("gamma",gamma);
+        register_buffer("cos",cos,false);
+        register_buffer("sin",sin,false);
+    }
+
+    public override Tensor forward(Tensor input)
+    {
+        var x = tokens.call(input);
+        var z = rms_norm(x,normShape,gamma,eps:1e-6);
+        var projection = qkv.call(z);
+        int kv = KVHeads * width;
+        var q = projection.narrow(1,0,hidden).view(1,Heads,1,width);
+        var k = projection.narrow(1,hidden,kv).view(1,KVHeads,1,width);
+        var v = projection.narrow(1,hidden+kv,kv).view(1,KVHeads,1,width);
+        var query = rotary_embedding(q,cos,sin,cache.length);
+        cache.append(rotary_embedding(k,cos,sin,cache.length),v);
+        var context = scaled_dot_product_attention(query,cache.keys,cache.values,enable_gqa:true);
+        var projected = output.call(context.view(1,hidden));
+        var normalized = add_rms_norm(projected,x,normShape,gamma,out Tensor skip);
+        var pair = gateUp.call(normalized);
+        var gated = silu_mul(pair.narrow(1,0,features),pair.narrow(1,features,features));
+        var final = add_rms_norm(down.call(gated),skip,normShape,gamma,out Tensor unused);
+        return head.call(final);
+    }
+
+    private static Tensor Weight(int rows, int cols, int seed, Device target)
+    {
+        float scale = 1.0f / 32768.0f / MathF.Sqrt(cols);
+        float[] data = new float[rows*cols];
+        for (int i = 0; i < data.Length; i++)
+        {
+            uint u = unchecked((uint)i * 2654435761u + (uint)seed * 2246822519u);
+            u = unchecked((u ^ (u >> 16)) * 3266489917u);
+            int centered = (int)((u ^ (u >> 13)) & 65535u) - 32768;
+            data[i] = centered * scale;
+        }
+        return tensor(data,new long[] {rows,cols},device:target);
+    }
+}

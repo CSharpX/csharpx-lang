@@ -1106,3 +1106,35 @@ class Derived : Base {
   要求 `dstHeadStride >= seq * width`，非连续目的地址禁止与输入重叠。这样可以减少
   一个 K 临时分配和一次二维拷贝。配套测例要包含两个 batch、头间空洞、最后一个
   合法 token 和越过容量一位的拒绝路径。
+
+## P0 跨内核传递受约束的索引
+
+直观写法 `token = logits.argmax(-1); embedding(token, table)` 会在边界检查时调用
+`RequireIndices → EnsureHost`。单个 token 也会强制等待整条流。实验分支在
+`Extrema.csxx::ExtremeIndex` 的设备结果上记录 `StorageVersion.IndexLimit = width`。
+它表示每个元素一定属于左闭右开区间 `[0,width)`。`DeviceIndex.csxx::TryTokenGather`
+只在同一有效上下文、驻留 Int64 输入、推理、无权重归一化、`width <= rows` 且
+元素数与形状吻合时直读索引。`Token16/32/64` 按原存储位宽复制。训练仍要保存反向
+散射表。`Changed()` 在同一 storage 上清掉证明，任何别名写入都要走该入口。
+
+编译器进一步做跨调用优化时，建议给 SSA 值附加以下事实。证明依赖 storage 版本，
+不能按变量名或 shape 单独缓存。
+
+```rust
+struct IndexRange {
+    storage: StorageId,
+    version: VersionId,
+    exclusive_upper: ValueId,
+    producer_stream: StreamId,
+}
+```
+
+`reshape`、`detach` 和只取子集的切片可以保留区间。原地写、未知外部调用、
+可写指针逃逸、跨流缺少事件依赖要使证明失效。控制流汇合只保留双方都能证明的
+上界，必要时取两者最大值。见 `tests/gpu/TorchExtrema.csxx` 的缩小词表和别名改写路径。
+
+`examples/TorchTransformer` 把一次 QKV 投影拆为三个连续视图，把 gate 和 up 合成
+一次投影。`tools/verify_gpu_decode.py` 用独立 PyTorch 算子验证四个 token 及 1028 个
+logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 1536、12、2、128、8960。
+词表固定 257，权重是可复现的测试数据。设备模拟下初始化完成后只再上传 4 字节的
+首个行偏移，四步之间不回读，最终只读 8 字节的 Int64。上述统计只覆盖作用域内显式传输。

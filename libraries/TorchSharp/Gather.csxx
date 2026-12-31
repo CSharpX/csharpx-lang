@@ -93,14 +93,21 @@ public static partial class torch
             int axis = Axis(dim, Math.Max(dimensions.Length, 1));
             if (index.dim() > 1 || (dimensions.Length == 0 && index.count != 1))
                 throw new ArgumentException("index_select expects a vector or a scalar index.");
-            index.RequireIndices(true);
             int extent = dimensions.Length == 0 ? 1 : (int)dimensions[axis];
             long[] size = shape;
             if (dimensions.Length != 0) size[axis] = index.count;
             int n = Count(size);
-            if (n == 0) return GatherBlocks(index, size, new int[0], 1);
             int width = 1;
-            for (int i = axis + 1; i < dimensions.Length; i++) width *= (int)dimensions[i];
+            if (n != 0) for (int i = axis + 1; i < dimensions.Length; i++) width *= (int)dimensions[i];
+#if CSXX_GPU_HOST
+            if (axis == 0 && n > 0)
+            {
+                Tensor direct = TryTokenGather(index, size, extent, width);
+                if (direct is not null) return direct;
+            }
+#endif
+            index.RequireIndices(true);
+            if (n == 0) return GatherBlocks(index, size, new int[0], 1);
             int[] starts = new int[n / width];
             for (int i = 0; i < starts.Length; i++)
                 starts[i] = (i / index.count * extent + index.CheckedIndex(i % index.count, extent, false)) * width;

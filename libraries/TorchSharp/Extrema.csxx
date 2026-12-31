@@ -49,6 +49,7 @@ public static partial class torch
             if (HasFloatTile(dtype) && Accelerate(this))
             {
                 TorchDevice.Rows(maximum ? Op.ArgMax : Op.ArgMin, this, result, width, stride, axis);
+                if (result.is_device_resident) result.version.IndexLimit = width;
                 return result;
             }
 #endif

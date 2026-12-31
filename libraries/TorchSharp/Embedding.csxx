@@ -46,13 +46,20 @@ public static partial class torch
         {
             if (dim() != 2 || !is_floating_point()) throw new ArgumentException("Embedding requires a floating weight matrix.");
             int pad = PaddingIndex(padding, size(0));
-            input.RequireIndices(true);
             if (input.version.Placement > 0) ResolvePlacement(this, input);
             int width = (int)size(1);
             long[] shape = new long[input.dimensions.Length + 1];
             for (int i = 0; i < input.dimensions.Length; i++) shape[i] = input.dimensions[i];
             shape[shape.Length - 1] = width;
             Count(shape);
+#if CSXX_GPU_HOST
+            if (!max.HasValue)
+            {
+                Tensor direct = TryTokenGather(input, shape, (int)size(0), width);
+                if (direct is not null) return direct;
+            }
+#endif
+            input.RequireIndices(true);
             int[] starts = new int[input.count];
             for (int i = 0; i < starts.Length; i++)
                 starts[i] = input.CheckedIndex(i, (int)size(0), false) * width;

@@ -35,6 +35,17 @@ fn run(program: &str, release: bool) -> String {
 }
 
 #[test]
+fn four_step_transformer_with_rotary_gqa_and_gated_mlp() {
+    assert_eq!(
+        run(
+            include_str!("../examples/TorchTransformer/Program.csxx"),
+            true
+        ),
+        "GQA decoder, 4 steps, final token 39\n"
+    );
+}
+
+#[test]
 fn torchsharp_matmul_example_checks_1024_square_product() {
     let source = include_str!("../examples/TorchMatmul/Program.csxx");
     assert_eq!(run(source, true), "matmul: 1024 x 1024\n");

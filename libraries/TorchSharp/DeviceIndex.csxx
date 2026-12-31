@@ -4,6 +4,44 @@ using static TorchSharp.torch;
 
 namespace TorchSharp;
 
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // A device argmax/argmin produces bounded indices. Reuse that fact
+        // only for read-only inference. Generic indices still go through
+        // CheckedIndex and training retains the scatter map on the host.
+        internal Tensor TryTokenGather(Tensor ids, long[] shape, int rows, int width)
+        {
+            if (width < 1 || !is_floating_point() || (GradMode.Enabled && tracking) ||
+                ids.dtype != ScalarType.Int64 || ids.count == 0 || !ids.is_device_resident ||
+                ids.version.IndexLimit <= 0 || ids.version.IndexLimit > rows) return null;
+            int placement = ResolvePlacement(this, ids);
+            if (placement < 0) return null;
+            ids.CheckDeviceOwner();
+            if ((long)rows * width != count || (long)ids.count * width != Count(shape))
+                throw new ArgumentException("Token gather shape mismatch.");
+            Tensor result = new Tensor(shape, dtype);
+            result.version.Placement = placement;
+            int blocks = 1 + (result.count - 1) / 256;
+            nint table = DisposeScope.Input(this, 0);
+            nint tokens = DisposeScope.Input(ids, 1);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int status;
+            if (ElementSize == 2)
+                status = Kernels.Token16(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+            else if (ElementSize == 4)
+                status = Kernels.Token32(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+            else
+                status = Kernels.Token64(blocks, 256, table, tokens, dst, rows, width, result.count, stream);
+            Cuda.Check(status);
+            result.AttachDevice(dst, owner);
+            return result;
+        }
+    }
+}
+
 internal static partial class TorchDevice
 {
     // The host validates the logical block table once before dispatch.

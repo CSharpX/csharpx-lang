@@ -50,6 +50,38 @@ and [CUDA programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide
 Hardware availability, supported shapes and floating-point rounding depend on
 the installed software and chip. These are experimental targets.
 
+## One-layer transformer
+
+[TorchTransformer](../examples/TorchTransformer/Program.csxx) runs a
+four-token greedy loop with the same CSharpX source for every backend.
+It uses synthetic weights and a 257-row vocabulary. The default is a small
+fixture. `--wide` uses the [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+layer dimensions of 1,536 features, 12 query heads, two KV heads, 128 channels
+and 8,960 intermediate features. The 151,936-column selection case runs
+separately in [TorchExtrema](../tests/gpu/TorchExtrema.csxx).
+
+```sh
+csxx run examples/TorchTransformer --release
+csxx gpu run examples/TorchTransformer --backend cpu --release -- --wide
+csxx gpu run examples/TorchTransformer --backend nvidia --release -- --wide
+csxx gpu run examples/TorchTransformer --backend ascend-a2 --release -- --wide
+python3 tools/verify_gpu_decode.py target/debug/csxx --wide
+```
+
+With NumPy and PyTorch installed, the last command checks all 1,028 logits
+and four tokens. Pass e.g. `--backend ascend` to test a device. Expected
+tokens are 15, 41, 15, 39 for the small case and 206, 118, 157, 115 for
+the wide case. Scoped execution checks for zero downloads before reading
+the last Int64. These counts cover the CSharpX transfer API and omit internal
+runtime operations and external library synchronizations.
+
+The first input uses a checked host offset. Subsequent `argmax` or `argmin`
+results retain an exclusive index upper bound. A compatible resident
+embedding or axis-zero `index_select` consumes them on the same stream
+without a host index map. An in-place mutation invalidates the bound across
+all aliases. Training, weight renormalization and unproven indices use the
+ordinary checked path.
+
 ## What runs where
 
 [`torch.Tensor`](../libraries/TorchSharp/Tensor.csxx) is nested in `TorchSharp.torch`.

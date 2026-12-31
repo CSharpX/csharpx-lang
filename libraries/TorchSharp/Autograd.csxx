@@ -30,6 +30,9 @@ internal sealed class StorageVersion
     internal long Owner;
     internal nint Device;
     internal bool Pending;
+    // A nonzero value proves that every element is in [0, IndexLimit).
+    // Valid only for fresh int64 device reductions and their unmodified views.
+    internal int IndexLimit;
 #endif
 }
 
@@ -137,6 +140,7 @@ public static partial class torch
         {
             version.Value++;
 #if CSXX_GPU_HOST
+            version.IndexLimit = 0;
             version.Device = IntPtr.Zero;
             version.Pending = false;
 #endif

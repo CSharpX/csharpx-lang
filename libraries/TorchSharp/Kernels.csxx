@@ -144,6 +144,43 @@ static unsafe class Kernels
         }
     }
 
+    // Copy the original storage bits. Only proven-bounded Int64 indices reach this path.
+    public static void Token16(ushort* table, long* ids, ushort* dst, int rows, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int token = i / width;
+            long row = ids[token];
+            if (row >= 0 && row < rows)
+                dst[i] = table[(int)row * width + (i - token * width)];
+        }
+    }
+
+    public static void Token32(uint* table, long* ids, uint* dst, int rows, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int token = i / width;
+            long row = ids[token];
+            if (row >= 0 && row < rows)
+                dst[i] = table[(int)row * width + (i - token * width)];
+        }
+    }
+
+    public static void Token64(ulong* table, long* ids, ulong* dst, int rows, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int token = i / width;
+            long row = ids[token];
+            if (row >= 0 && row < rows)
+                dst[i] = table[(int)row * width + (i - token * width)];
+        }
+    }
+
     public static void Index16(ushort* source, int* starts, ushort* dst, int width, int n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

@@ -1,0 +1,227 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public struct Size : IEnumerable<long>
+    {
+        private long[] data;
+        [ThreadStatic] private static long[] scalar;
+
+        // Keep the array for an empty shape in the caller's managed heap.
+        public static Size Empty => default(Size);
+        public long[] Shape
+        {
+            get
+            {
+                if (data != null) return data;
+                if (scalar == null) scalar = new long[0];
+                return scalar;
+            }
+        }
+        public bool IsEmpty => Length == 0;
+        public bool IsScalar => IsEmpty;
+        public int Length => Shape.Length;
+        public long this[int idx] => Shape[idx];
+        public long this[long idx]
+        {
+            get
+            {
+                if (idx < 0 || idx >= Length) throw new IndexOutOfRangeException();
+                return Shape[(int)idx];
+            }
+        }
+
+        public Size(long[] shape)
+        {
+            if (shape == null) throw new ArgumentNullException("shape");
+            data = new long[shape.Length];
+            for (int i = 0; i < shape.Length; i++) data[i] = shape[i];
+        }
+        public Size(IEnumerable<long> shape) { data = shape.ToArray(); }
+        public Size(int[] shape) { data = LongShape(shape); }
+        public Size(long size) { data = new long[] {size}; }
+        public Size(int size) { data = new long[] {size}; }
+        public Size((int, int) size)
+        {
+            data = new long[] { size.Item1, size.Item2 };
+        }
+        public Size((int, int, int) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3 };
+        }
+        public Size((int, int, int, int) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4 };
+        }
+        public Size((int, int, int, int, int) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4, size.Item5 };
+        }
+        public Size((int, int, int, int, int, int) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4, size.Item5, size.Item6 };
+        }
+        public Size((long, long) size)
+        {
+            data = new long[] { size.Item1, size.Item2 };
+        }
+        public Size((long, long, long) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3 };
+        }
+        public Size((long, long, long, long) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4 };
+        }
+        public Size((long, long, long, long, long) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4, size.Item5 };
+        }
+        public Size((long, long, long, long, long, long) size)
+        {
+            data = new long[] { size.Item1, size.Item2, size.Item3, size.Item4, size.Item5, size.Item6 };
+        }
+
+        public static implicit operator Size(long size) => new Size(size);
+        public static implicit operator Size(long[] size) => new Size(size);
+        public static implicit operator Size((long, long) size) => new Size(size);
+        public static implicit operator Size((long, long, long) size) => new Size(size);
+        public static implicit operator Size((long, long, long, long) size) => new Size(size);
+        public static implicit operator Size((long, long, long, long, long) size) => new Size(size);
+        public static implicit operator Size((long, long, long, long, long, long) size) => new Size(size);
+
+        public static Size operator +(Size left, Size right)
+        {
+            long[] values = new long[left.Length + right.Length];
+            for (int i = 0; i < left.Length; i++) values[i] = left[i];
+            for (int i = 0; i < right.Length; i++) values[left.Length+i] = right[i];
+            return new Size(values);
+        }
+        public static Size operator +(Size left, IEnumerable<long> right) => left + new Size(right);
+        public static Size operator +(Size left, List<long> right) => left + new Size(right.ToArray());
+        public static Size operator +(Size left, long[] right) => left + new Size(right);
+
+        // TorchSharp compares backing array identity, including after a
+        // value copy. Constructing a new size clones its source.
+        public static bool operator ==(Size left, Size right) => left.Shape == right.Shape;
+        public static bool operator !=(Size left, Size right) => left.Shape != right.Shape;
+        public bool Equals(Size other) => Shape == other.Shape;
+        public override int GetHashCode() => Length;
+
+        public long numel()
+        {
+            long product = 1L;
+            foreach (long n in Shape) product *= n;
+            return product;
+        }
+
+        public Size Slice(int first, int next)
+        {
+            int rank = Length;
+            if (first < 0) first = Math.Max(0, first + rank);
+            if (next < 0) next += rank;
+            next = Math.Min(next, rank);
+            if (next <= first) return Empty;
+            if (first == 0 && next == rank) return this;
+            long[] output = new long[next - first];
+            for (int i = first; i < next; i++) output[i-first] = this[i];
+            return new Size(output);
+        }
+
+        public IEnumerable<long> Take(int i) => Shape.Take(i);
+        public IEnumerator<long> GetEnumerator() => Shape.AsEnumerable().GetEnumerator();
+    }
+
+    public static Tensor randint(long low, long high, Size size, ScalarType? dtype = null, Device? device = null,
+                                 bool requires_grad = false, Generator? generator = null, string[]? names = null)
+        => randint(low, high, size.Shape, dtype, device, requires_grad, generator, names);
+
+    public static Tensor randint(long high, Size size, ScalarType? dtype = null, Device? device = null,
+                                 bool requires_grad = false, Generator? generator = null, string[]? names = null)
+        => randint(0L, high, size.Shape, dtype, device, requires_grad, generator, names);
+
+    public static Tensor zeros(Size size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => zeros(size.Shape, dtype, device, requires_grad);
+    public static Tensor ones(Size size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => ones(size.Shape, dtype, device, requires_grad);
+    public static Tensor empty(Size size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => empty(size.Shape, dtype, device, requires_grad);
+    public static Tensor rand(Size size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false,
+                              Generator? generator = null, string[]? names = null)
+        => rand(size.Shape, dtype, device, requires_grad, generator, names);
+    public static Tensor randn(Size size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false,
+                               Generator? generator = null, string[]? names = null)
+        => randn(size.Shape, dtype, device, requires_grad, generator, names);
+
+    public static Size broadcast_shapes(params long[][] shapes)
+    {
+        if (shapes == null) throw new ArgumentNullException("shapes");
+        long[] result = new long[0];
+        foreach (long[] next in shapes)
+        {
+            if (next == null) throw new ArgumentException("A shape cannot be null.");
+            for (int i = 0; i < next.Length; i++)
+                if (next[i] < 0) throw new ArgumentException("Invalid shape.");
+            result = Broadcast(result, next);
+        }
+        return new Size(result);
+    }
+
+    public static Size broadcast_shapes(Size first, params Size[] rest)
+    {
+        long[][] shapes = new long[rest.Length+1][];
+        shapes[0] = first.Shape;
+        for (int i = 0; i < rest.Length; i++) shapes[i+1] = rest[i].Shape;
+        return broadcast_shapes(shapes);
+    }
+
+    public static Tensor unflatten(Tensor input, long dim, Size sizes) => input.unflatten(dim, sizes.Shape);
+    public static Tensor unflatten(Tensor input, long dim, params long[] sizes) => input.unflatten(dim, sizes);
+
+    public partial class Tensor
+    {
+        public long size(int dim) => size((long)dim);
+        public Tensor expand(Size sizes, bool isImplicit = false) => ExpandShape(sizes.Shape);
+        public Tensor expand(long[] sizes, bool isImplicit = false) => ExpandShape(sizes);
+        public Tensor expand(ReadOnlySpan<long> sizes, bool isImplicit = false) => ExpandShape(DimensionList(sizes));
+
+        public Tensor unflatten(string dim, params (string, long)[] sizes)
+        {
+            RequireValid();
+            int axis = -1;
+            if (dim != null && dimensionNames != null)
+                for (int i = 0; i < dimensions.Length; i++)
+                    if (dimensionNames[i] == dim) axis = i;
+            if (axis < 0) throw new ArgumentException("Expected an existing named dimension.");
+            if (sizes == null || sizes.Length == 0) throw new ArgumentException("Expected named sizes.");
+            long[] lengths = new long[sizes.Length];
+            string[] labels = new string[dimensions.Length - 1 + sizes.Length];
+            for (int i = 0; i < axis; i++) labels[i] = dimensionNames[i];
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                lengths[i] = sizes[i].Item2;
+                labels[axis+i] = sizes[i].Item1;
+            }
+            for (int i = axis+1; i < dimensions.Length; i++) labels[i+sizes.Length-1] = dimensionNames[i];
+            return unflatten(axis, lengths).SetNames(labels);
+        }
+
+        public Tensor unflatten(long dim, Size sizes) => unflatten(dim, sizes.Shape);
+        public Tensor unflatten(long dim, params long[] sizes)
+        {
+            if (sizes == null || sizes.Length == 0 || dimensions.Length == 0)
+                throw new ArgumentException("Expected a tensor axis and one or more new dimensions.");
+            int axis = Axis(dim, dimensions.Length);
+            long[] split = ResolveShape(sizes, (int)dimensions[axis]);
+            long[] output = new long[dimensions.Length - 1 + split.Length];
+            for (int i = 0; i < axis; i++) output[i] = dimensions[i];
+            for (int i = 0; i < split.Length; i++) output[axis+i] = split[i];
+            for (int i = axis+1; i < dimensions.Length; i++) output[i+split.Length-1] = dimensions[i];
+            return view(output);
+        }
+    }
+}

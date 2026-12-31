@@ -886,3 +886,11 @@ fn draft_verification_nucleus_boundaries() {
         "Draft and nucleus boundaries passed\n"
     );
 }
+
+#[test]
+fn shape_conversions_and_unflatten() {
+    assert_eq!(
+        run(include_str!("gpu/TorchSize.csxx"), true),
+        "Size and unflatten passed\n"
+    );
+}

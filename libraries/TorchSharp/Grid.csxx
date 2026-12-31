@@ -1,0 +1,67 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static List<Tensor> broadcast_tensors(params Tensor[] tensors)
+    {
+        if (tensors == null) throw new ArgumentNullException("tensors");
+        long[] shape = new long[0];
+        foreach (var input in tensors) shape = Broadcast(shape, input.shape);
+        var result = new List<Tensor>(tensors.Length);
+        foreach (var input in tensors) result.Add(input.broadcast_to(shape));
+        return result;
+    }
+
+    // Construct each coordinate as a view. Only the coordinate axis
+    // advances its source address, including when the input is strided.
+    private static Tensor[] Grid(Tensor[] tensors, string indexing, bool vectorsOnly)
+    {
+        if (tensors == null || tensors.Length == 0) throw new ArgumentException("Expected at least one tensor.");
+        if (indexing != "ij" && indexing != "xy") throw new ArgumentException("Expected ij or xy indexing.");
+        int rank = tensors.Length;
+        bool xy = indexing == "xy" && rank > 1;
+        long[] shape = new long[rank];
+        long[] view = new long[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            var t = tensors[i];
+            if (t.ndim > 1 || (vectorsOnly && t.ndim != 1))
+                throw new ArgumentException("Expected a vector for each grid axis.");
+            if (t.dtype != tensors[0].dtype || t.device_type != tensors[0].device_type ||
+                t.device_index != tensors[0].device_index)
+                throw new ArgumentException("Grid inputs must have the same dtype and device.");
+            int axis = xy && i < 2 ? 1 - i : i;
+            shape[axis] = t.numel();
+            view[i] = 1;
+        }
+        Tensor[] result = new Tensor[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            int axis = xy && i < 2 ? 1 - i : i;
+            view[axis] = shape[axis];
+            result[i] = tensors[i].view(view).broadcast_to(shape);
+            view[axis] = 1;
+        }
+        return result;
+    }
+
+    public static Tensor[] meshgrid(IEnumerable<Tensor> tensors, string indexing = "ij")
+        => Grid(tensors.ToArray(), indexing, false);
+
+    public static Tensor[] meshgrid(Tensor[] tensors, string indexing = "ij")
+        => Grid(tensors, indexing, false);
+
+    public static Tensor cartesian_prod(params Tensor[] tensors)
+    {
+        Tensor[] grids = Grid(tensors, "ij", true);
+        if (grids.Length == 1) return grids[0];
+        for (int i = 0; i < grids.Length; i++) grids[i] = grids[i].reshape(grids[i].numel());
+        return stack(grids, 1);
+    }
+
+    public static Tensor cartesian_prod(IEnumerable<Tensor> tensors) => cartesian_prod(tensors.ToArray());
+}

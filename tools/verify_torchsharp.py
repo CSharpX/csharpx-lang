@@ -102,6 +102,7 @@ class Suite:
         if len(actual) != len(self.expected):
             raise SystemExit(f"{backend}: got {len(actual)} scalars, expected {len(self.expected)}")
         worst = 0.0
+        location = ""
         for raw, (name, i, expected) in zip(actual, self.expected):
             if isinstance(expected, int):
                 if int(raw) != expected:
@@ -112,8 +113,11 @@ class Suite:
                 continue
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
                 raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {a}")
-            worst = max(worst, abs(a - expected))
-        return len(self.names), len(actual), worst
+            error = abs(a - expected)
+            if error > worst:
+                worst = error
+                location = f"{name}[{i}], expected {expected:.10g}, actual {a:.10g}"
+        return len(self.names), len(actual), worst, location
 
 
 def matmul(s):
@@ -1894,6 +1898,48 @@ def decoding_samples(s):
     s.check("mtpDw","mtpWeights.grad",w.grad)
 
 
+def shapes_and_grids(s):
+    a = s.tensor("gridA", [[0.25, 0.5], [1.25, -4], [2.75, 3.5]])
+    b = s.tensor("gridB", [2., -3.])
+    c = s.tensor("gridC", [9., 8., 7., 6.])
+    s.line("var gridCol = gridA.select(1,1);")
+    s.line("var gridAxes = new Tensor[]{gridCol, gridB, gridC};")
+    s.line("var gridBC = broadcast_tensors(gridCol.unsqueeze(1), gridB);")
+    col = a[:, 1]
+    for i, v in enumerate(torch.broadcast_tensors(col[:, None], b)):
+        s.check(f"grid-broadcast-{i}", f"gridBC[{i}]", v)
+    for mode in ("ij", "xy"):
+        s.line(f'var grid{mode} = meshgrid(gridAxes, "{mode}");')
+        axes = torch.meshgrid(col, b, c, indexing=mode)
+        for i, t in enumerate(axes):
+            s.check(f"grid-{mode}-{i}", f"grid{mode}[{i}]", t)
+            for d, step in enumerate(t.stride()):
+                s.line(f'if (grid{mode}[{i}].stride({d}) != {step}) throw new Exception("grid strides");')
+    s.line("var gridProd = cartesian_prod(gridAxes);")
+    prod = torch.cartesian_prod(col, b, c)
+    s.check("grid-prod", "gridProd", prod)
+    s.check("grid-first", "cartesian_prod(gridCol)", torch.cartesian_prod(col))
+    s.check("grid-empty", "cartesian_prod(gridCol,gridB.narrow(0,0,0))", torch.cartesian_prod(col, b[:0]))
+    s.check("grid-scalar", "meshgrid(new Tensor[]{gridB, gridC.select(0,2)})[1]",
+            torch.meshgrid(b, c[2], indexing="ij")[1])
+    loss = (axes[0] * axes[1] + axes[2]).sum() + (prod * prod).sum()
+    s.line("((gridxy[0]*gridxy[1]+gridxy[2]).sum() + (gridProd*gridProd).sum()).backward();")
+    loss.backward()
+    for v, t in zip("ABC", (a, b, c)):
+        s.check("grid-grad-" + v, "grid" + v + ".grad", t.grad)
+    big = s.tensor("gridBig", [9007199254740993, -80000000000000001], False, torch.int64)
+    s.check("grid-int64", "cartesian_prod(gridBig,gridBig)", torch.cartesian_prod(big, big))
+    x = s.tensor("gridChannels", torch.arange(72.).reshape(2, 12, 3))
+    y = x.transpose(0, 2).unflatten(1, (-1, 3))
+    s.line("var gridSplit = gridChannels.transpose(0,2).unflatten(1,(-1,3));")
+    s.check("grid-split", "gridSplit", y)
+    s.line("gridSplit.select(2,1).sum().backward();")
+    y[:, :, 1, :].sum().backward()
+    s.check("grid-split-grad", "gridChannels.grad", x.grad)
+    s.check("grid-zero", "gridChannels.narrow(0,0,0).unflatten(1,(2,-1,3))",
+            x[:0].unflatten(1, (2, -1, 3)))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -1944,6 +1990,7 @@ GROUPS = (
     affine_quantization,
     generator_sequences,
     decoding_samples,
+    shapes_and_grids,
 )
 
 
@@ -1974,14 +2021,17 @@ def main():
     for backend in args.backend or ["native", "cpu"]:
         total = values = 0
         maximum = 0.0
+        peak = ""
         for index, suite in enumerate(suites):
-            n, count, error = suite.run(args.compiler, backend)
+            n, count, error, location = suite.run(args.compiler, backend)
             total += n
             values += count
-            maximum = max(maximum, error)
+            if error > maximum:
+                maximum, peak = error, location
             if len(suites) > 1:
                 print(f"{backend} batch {index + 1}/{len(suites)} passed ({n} tensors)", flush=True)
-        print(f"{backend}: {total} tensors, {values} values, max absolute error {maximum:.3g}")
+        detail = f" at {peak}" if peak else ""
+        print(f"{backend}: {total} tensors, {values} values, max absolute error {maximum:.3g}{detail}")
 
 
 if __name__ == "__main__":

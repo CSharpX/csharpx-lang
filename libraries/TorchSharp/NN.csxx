@@ -23,6 +23,7 @@ public static partial class torch
         public static Sigmoid Sigmoid(bool inplace) => new Sigmoid(inplace);
         public static Softmax Softmax(long dim) => new Softmax(dim);
         public static LogSoftmax LogSoftmax(long dim) => new LogSoftmax(dim);
+        public static Unflatten Unflatten(long dim, long[] unflattened_size) => new Unflatten(dim, unflattened_size);
         public static Flatten Flatten(long start_dim = 1, long end_dim = -1) => new Flatten(start_dim, end_dim);
         public static Dropout Dropout(double p = 0.5) => new Dropout(p);
 

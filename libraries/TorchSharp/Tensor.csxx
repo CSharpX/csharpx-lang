@@ -124,7 +124,7 @@ public static partial class torch
             return Read(origin);
         }
 
-        private Tensor Reshape(long[] shape, bool viewOnly)
+        private static long[] ResolveShape(long[] shape, int count)
         {
             long[] result = CopyShape(shape);
             int inferred = -1;
@@ -143,6 +143,12 @@ public static partial class torch
                 result[inferred] = count / known;
             }
             if (Count(result) != count) throw new ArgumentException("Cannot change the number of elements.");
+            return result;
+        }
+
+        private Tensor Reshape(long[] shape, bool viewOnly)
+        {
+            long[] result = ResolveShape(shape, count);
             long[] layout = ReshapedStrides(result);
             if (layout != null)
             {

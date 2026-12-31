@@ -398,6 +398,7 @@ GPU_FILES = (
     "tests/gpu/TorchDistance.csxx",
     "tests/gpu/TorchConv.csxx",
     "tests/gpu/TorchSampling.csxx",
+    "tests/gpu/TorchSize.csxx",
     "tests/gpu/TorchPacked.csxx",
     "tests/gpu/TorchQuantized.csxx",
     "tests/compatibility/match/nested_access.csxx",

@@ -1,0 +1,96 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+Size one = 17;
+Size pair = (3,4);
+Size triple = (2,3,4);
+Size four = (2L,3L,4L,5L);
+Size five = (4,3,2,1,5);
+Size six = (1,2,3,4,5,6);
+var input = new long[] {3,4};
+Size copied = input;
+var alias = copied;
+input[1] = 99;
+if (copied[1] != 4 || copied != alias || copied == pair ||
+    Size.Empty != Size.Empty || !Size.Empty.IsScalar || Size.Empty.numel() != 1)
+    throw new Exception("Size storage");
+long total = 0;
+foreach (var n in six) total += n;
+if (one.Length != 1 || pair[1L] != 4 || triple.numel() != 24 || total != 21 ||
+    four.numel() != 120 || five.numel() != 120 || six.numel() != 720 ||
+    six.Slice(-4,-1).numel() != 60 || six.Slice(2,1) != Size.Empty)
+    throw new Exception("Size indexing, slicing or iteration");
+var dims = new List<long>();
+dims.Add(5);
+dims.Add(6);
+Size combined = pair + dims;
+if (combined.numel() != 360 || (pair + triple).numel() != 288 ||
+    new Size(combined.Take(2)).numel() != 12)
+    throw new Exception("Size concatenation");
+Size shape = broadcast_shapes((3,1,4), (1,5,4), (5,1));
+if (shape.Length != 3 || shape[0] != 3 || shape[1] != 5 || shape[2] != 4)
+    throw new Exception("Trailing broadcast dimensions");
+using var gen = new Generator(42);
+var a = randint(-5,9,(3,4),device:device,generator:gen);
+gen.manual_seed(42);
+var b = randint(-5L,9L,copied,device:device,generator:gen);
+var c = randint(7,(2,3,4),device:device);
+if (a.size(0) != 3 || a.size(1) != 4 || !a.allclose(b,0,0) || c.numel() != 24)
+    throw new Exception("randint shape");
+var x = ones(2,12,device:device,requires_grad:true);
+var y = x.unflatten(-1,(3,-1));
+var z = unflatten(x.t(),0,3,4);
+var expanded = y.unsqueeze(0).expand((2,2,3,4));
+if (y.size(-1) != 4 || z.size(-1) != 2 || expanded.numel() != 48 || !y.requires_grad)
+    throw new Exception("unflatten layout");
+expanded.sum().backward();
+if (x.grad.values[0] != 2 || x.grad.values[23] != 2) throw new Exception("unflatten backward");
+var named = x.refine_names("N", "C").unflatten("C", ("H",3), ("W",4));
+if (named.names[0] != "N" || named.names[1] != "H" || named.names[2] != "W" || named.size(2) != 4)
+    throw new Exception("Named split");
+using var nnSplit = nn.Unflatten(1, [4,3]);
+if (nnSplit.forward(x).size(2) != 3) throw new Exception("NN split");
+long[][] shapes = [[0,1,4], [5,1]];
+if (broadcast_shapes(shapes).numel() != 0 || broadcast_shapes().Length != 0 ||
+    broadcast_shapes([2,1], [3]).numel() != 6 || broadcast_shapes([[2,1],[3]]).numel() != 6 ||
+    broadcast_shapes(new long[]{2,1}, new long[]{3}).numel() != 6) throw new Exception("Jagged broadcast");
+var scalar = randn(Size.Empty, device:device);
+ReadOnlySpan<long> dim2 = [2,3];
+if (scalar.expand(dim2,true).numel() != 6 || scalar.expand([2,3],isImplicit:true).numel() != 6 ||
+    rand((3,4),device:device).numel() != 12 || zeros(pair).numel() != 12 ||
+    ones(copied).numel() != 12 || empty((2,3)).numel() != 6) throw new Exception("Factory sizes");
+var u = tensor(new float[]{1,2},device:device,requires_grad:true);
+var v = tensor(new float[]{4,5,6},device:device,requires_grad:true);
+var grid = meshgrid(new Tensor[]{u,v}, "xy");
+if (grid[0].size(0) != 3 || grid[1].stride(1) != 0 || grid[0].GetValue(2,1) != 2 ||
+    grid[1].GetValue(1,0) != 5) throw new Exception("Coordinate views");
+(grid[0] + grid[1]).sum().backward();
+if (u.grad.values[0] != 3 || v.grad.values[2] != 2) throw new Exception("Grid gradient");
+var product = cartesian_prod(u,v);
+if (product.numel() != 12 || product.GetValue(3,0) != 2 || product.GetValue(3,1) != 4 ||
+    cartesian_prod(u).ndim != 1 || cartesian_prod(u, empty(0,device:device)).numel() != 0)
+    throw new Exception("Cartesian product");
+var broadcasted = broadcast_tensors(u.unsqueeze(1),v);
+if (broadcasted.Count != 2 || broadcasted[0].stride(1) != 0 || broadcasted[1].stride(0) != 0 ||
+    broadcast_tensors().Count != 0) throw new Exception("Broadcast views");
+int errors = 0;
+try { x.unflatten(1,(2,7)); } catch (ArgumentException) { errors++; }
+try { x.unflatten(1,(-1,-1)); } catch (ArgumentException) { errors++; }
+try { zeros(0,6).unflatten(1,(3,3)); } catch (ArgumentException) { errors++; }
+try { broadcast_shapes((1,3),(2,4)); } catch (ArgumentException) { errors++; }
+try { x.unflatten(0,Size.Empty); } catch (ArgumentException) { errors++; }
+try { meshgrid(new Tensor[]{u,v},"bad"); } catch (ArgumentException) { errors++; }
+try { meshgrid(new Tensor[]{u,x}); } catch (ArgumentException) { errors++; }
+try { cartesian_prod(scalar); } catch (ArgumentException) { errors++; }
+try { named.unflatten("missing", ("H",2)); } catch (ArgumentException) { errors++; }
+try { named.unflatten("H", ("W",3)); } catch (ArgumentException) { errors++; }
+if (errors != 10) throw new Exception("Shape validation");
+Console.WriteLine("Size and unflatten passed");

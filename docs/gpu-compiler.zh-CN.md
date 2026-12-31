@@ -1911,3 +1911,26 @@ SIMT 的每段使用 shuffle 上扫，段间保留补偿项 `e`，
 [207001](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/800alpha001/devguide/maintenref/troubleshooting/CANN%208.0.0.alpha001%20%E6%95%85%E9%9A%9C%E5%A4%84%E7%90%86%2001.pdf#page=42)
 与 CUDA 的 2 分开判断。计数器只能证明没有显式流同步。厂商 `malloc/free`
 可能内部等待，性能验收要用设备 profiler。测试见 [TorchSampling](../tests/gpu/TorchSampling.csxx)。
+
+## torch.Size、广播和坐标视图
+
+[Size.cs](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Size.cs)
+的常用调用依赖值类型索引器、元组转换和枚举模式。
+`libraries/TorchSharp/Size.csxx` 复用 CSharpX 的普通结构体和运算符。
+`long[]` 构造时复制，`Size` 自身的赋值保留数组标识，`==` 比较这个标识。
+`Size.Empty` 以每线程空数组表示标量维度，`numel()` 返回 1。
+`zeros`、`ones`、`empty`、`rand`、`randn` 也接受 Size。`expand` 的
+`isImplicit` 作为接口参数保留，当前梯度图没有 JIT 的隐式展开标记。
+
+- `broadcast_shapes` 从最后一维合并，0 与 1 合并得到 0。`broadcast_tensors`
+  返回 `List<Tensor>`，支持 Count 和索引。上游签名返回 `IList<Tensor>`，
+  CSharpX 的泛型集合接口和含托管引用的 `ReadOnlySpan<Tensor>` 尚未齐备。
+- `unflatten` 在原单轴大小上推断 -1，独立检查该轴，避免其他轴长度为 0 时接受错误形状。
+  普通调用支持 PyTorch 的负轴，命名形式替换单轴并验证重名。`nn.Unflatten` 可放入
+  Sequential。拆分和 reshape 共用步长计算与视图反向路径。
+- `Grid.csxx` 里 `meshgrid` 对标量和向量建立视图，xy 模式只交换前两维的位置。
+  `cartesian_prod` 使用 ij 顺序，把各坐标按行展平后堆成列。这两种方式复用源张量
+  的轴索引，不经 float 转换。测试含超过 2⁵³ 的 Int64。
+- `tests/gpu/TorchSize.csxx` 覆盖整数、元组、数组、Span、命名轴和失败路径。
+  `tools/verify_torchsharp.py --group shapes_and_grids` 对照 PyTorch 2.14，
+  19 个张量、397 个值，检查非连续输入、步长和梯度。本机原生与 GPU CPU 模型均逐值相同。

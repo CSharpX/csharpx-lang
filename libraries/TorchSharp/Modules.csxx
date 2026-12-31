@@ -128,6 +128,20 @@ public sealed class LogSoftmax : Module
     public override Tensor forward(Tensor input) => input.log_softmax(axis);
 }
 
+public sealed class Unflatten : Module
+{
+    public long dim { get; set; }
+    public long[] unflattened_size { get; set; }
+
+    internal Unflatten(long dim, long[] unflattened_size) : base("Unflatten")
+    {
+        this.dim = dim;
+        this.unflattened_size = unflattened_size;
+    }
+
+    public override Tensor forward(Tensor input) => input.unflatten(dim, unflattened_size);
+}
+
 public sealed class Flatten : Module
 {
     private readonly long first;

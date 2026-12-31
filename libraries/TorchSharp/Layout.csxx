@@ -256,7 +256,9 @@ public static partial class torch
             return result;
         }
 
-        public Tensor expand(params long[] sizes)
+        public Tensor expand(params long[] sizes) => ExpandShape(sizes);
+
+        private Tensor ExpandShape(long[] sizes)
         {
             long[] result = CopyShape(sizes);
             int pad = result.Length - dimensions.Length;

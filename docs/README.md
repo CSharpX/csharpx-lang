@@ -12,6 +12,7 @@ or choose the version you are using.
 ## Accelerator experiment
 
 - [CSharpX kernels and TorchSharp](gpu.md) covers source compatibility, CPU execution, CUDA, Ascend 950 and Atlas A2/A3.
+- [编译器开发清单](gpu-compiler.zh-CN.md) gives compiler implementation and test guidance in Chinese.
 - [GPU compiler reading notes](gpu-references.md) connect 15 projects to the design and tests.
 
 ## 1. Getting started, CLI & packages

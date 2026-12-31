@@ -41,6 +41,34 @@ fn torchsharp_matmul_example_checks_1024_square_product() {
 }
 
 #[test]
+fn item_checks_count_and_type_without_reinterpreting_storage() {
+    let source = r#"
+using System;
+using static TorchSharp.torch;
+var s = tensor(42.5f);
+if (s.item<float>() != 42.5f) throw new Exception("wrong scalar");
+int errors = 0;
+try { s.item<int>(); } catch (ArgumentException) { errors++; }
+try { ones(2).item<float>(); } catch (ArgumentException) { errors++; }
+try { ones(0).item<float>(); } catch (ArgumentException) { errors++; }
+if (Counter.Read<int>() != 0 || Counter.Read<float>() != 2.0f || Counter.Calls != 2)
+    throw new Exception("subject evaluated more than once or wrong capture");
+Console.WriteLine(errors);
+class Counter {
+    public static int Calls = 0;
+    static float Next() { Calls++; return 2.0f; }
+    public static T Read<T>() where T : struct {
+        if (Next() is T value) return value;
+        return default(T);
+    }
+}
+"#;
+    for release in [false, true] {
+        assert_eq!(run(source, release), "3\n");
+    }
+}
+
+#[test]
 fn seeded_normal_draws_replay_and_advance() {
     let source = r#"
 using System;

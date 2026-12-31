@@ -97,6 +97,12 @@ public sealed class Tensor
         return values[0];
     }
 
+    public T item<T>() where T : struct
+    {
+        if (item() is T value) return value;
+        throw new ArgumentException("item<T>() requires the exact tensor element type (float).");
+    }
+
     public Tensor reshape(params long[] shape)
     {
         long[] result = CopyShape(shape);

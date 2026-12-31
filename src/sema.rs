@@ -1543,6 +1543,13 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
+                    if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
+                        && (value.ty.numeric() || matches!(value.ty, Bool | Char))
+                    {
+                        // The enclosing Bind evaluates the subject exactly once.
+                        // Scalar identity is known here, including a mismatch.
+                        return Ok(constant(Bool, i64::from(*ty == value.ty)));
+                    }
                     ensure!(
                         *ty == value.ty,
                         "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'. Runtime type narrowing is unsupported",
@@ -1562,6 +1569,17 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
+                    if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
+                        && (value.ty.numeric() || matches!(value.ty, Bool | Char))
+                        && value.ty != *expected
+                    {
+                        // The preceding Present guard is false. Type-check the
+                        // unreachable binding as T without a cast or a bitcopy.
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+                        };
+                    }
                     if self.nullable_inner(&value.ty).as_ref() == Some(expected) {
                         value = Expr {
                             ty: expected.clone(),
@@ -2014,6 +2032,15 @@ impl<'a> Checker<'a> {
                     }
                     let value = self.expr(arg)?;
                     if op == "&" {
+                        // Pointer indexing is already *(p + i). Taking its
+                        // address must neither load memory nor evaluate i twice.
+                        // ByRef, managed array and span elements stay excluded.
+                        if matches!(arg.kind, A::Index(..))
+                            && let E::Deref(pointer) = &value.kind
+                            && matches!(pointer.ty, Type::Pointer(_))
+                        {
+                            return Ok(*pointer.clone());
+                        }
                         let E::Load(slot) = value.kind else {
                             bail!("{loc}: error CSXX2015: expected an unmanaged local variable");
                         };

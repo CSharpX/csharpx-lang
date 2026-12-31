@@ -1,0 +1,243 @@
+# CSharpX 编译器开发清单 · CUDA 与 TorchSharp
+
+这份清单给维护 CSharpX 主编译器的人。基线是 `36771b5`，第一版实验实现是 `16f1beb`。
+各节以代码里的函数名定位，便于分支前进后查找。以下的 P0、P1 表示建议实现顺序。
+代码块里标为“建议”的类型和函数尚未成为编译器接口。建议每一项单独提交，方便回归定位。
+
+## 从实测诊断开始
+
+```sh
+cargo build --locked
+python3 tools/probe_gpu_compiler.py target/debug/csxx
+python3 tools/probe_gpu_compiler.py target/debug/csxx --json --backend ascend
+python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --require gpu_address
+```
+
+每个探针生成独立的 `.csxx` 文件，`--json` 同时给出原文和诊断。默认允许尚未支持的语法，
+`--require` 指定必须编译通过的项。该脚本仅验证前端，语义仍需要运行测试。不要对诊断中的
+`<0:2:34:T>` 做字符串匹配，文件位置变动会改变合成名称。
+
+| 优先级 | 探针与基线诊断 | 直接影响 | 建议归属 |
+| --- | --- | --- | --- |
+| P0 | `value_pattern`，CSXX2007 | `Tensor.item<float>()` | 实验分支已补标量到 `T : struct` 的精确匹配 |
+| P0 | `gpu_address`，原先生成 `int**` | `atomicAdd(&p[i], 1)` | 实验分支已补指针下标取地址 |
+| P0 | `unmanaged`、`gpu_generic`，CSXX1002 | 泛型设备指针、`DeviceBuffer<T>` | 编译器约束检查、布局判定、显式内核特化 |
+| P0 | `type_equality`，CSXX1002 | dtype 选择、静态特化 | 编译器增加类型恒等比较 |
+| P0 | `nested`，CSXX1002 | `torch.nn.Module`、`torch.optim`、`torch.Tensor` | 编译器增加嵌套类型和名称解析 |
+| P0 | `operator`、`indexer`，CSXX1002 | `x * w + b`、`x[i,j]` | 编译器复用重载和赋值求值顺序 |
+| P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 编译器数值类型、LLVM 和 GPU ABI |
+| P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | TLS、工作线程上下文 |
+| P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 名称解析和可见性 |
+| P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 设备 ABI 和按目标诊断 |
+
+## 已实现，可独立审查
+
+- `src/parser/aggregates.rs` 的 `Reader::index` 修正 tree-sitter 把 `&p[i]` 分成
+  `(&p)[i]` 的情况。显式括号仍然生效。`src/sema.rs` 的 `Checker::expr` 只对
+  指针下标产生的 `Deref(ptr)` 取回地址。数组、字符串和 Span 不能绕过生命周期检查。
+  验收看 `tests/gpu.rs` 中的 `atomicAdd(&data[i++], 9)`，同时检查旧值、新值和自增次数。
+- `src/generics/rewrite.rs` 在替换类型参数前保留 `ValueTypePattern`，只标记
+  `where T : struct` 的模式目标。`src/sema.rs` 中的 `Present` 比较实参类型，
+  `Capture` 保留正确的目标类型，`Bind` 只求值一次。`float` 对 `int` 匹配失败，
+  即使两者宽度相同。`tests/torchsharp.rs` 覆盖空张量、多元素、错误类型和副作用。
+  这个实现不开放 `(T)x` 强转，不依赖装箱，也不放宽一般的运行时类型测试。
+
+## P0.1 实现真正的 unmanaged 约束
+
+```csharp
+static unsafe class CopyOps {
+    public static T Read<T>(T* p, int i) where T : unmanaged => p[i];
+}
+```
+
+1. `src/ast.rs` 的 `ParameterRule` 加 `unmanaged: bool`，序列化加默认值。
+   在 `src/parser/declarations.rs` 处理 `type_parameter_constraint` 的分支识别
+   `unmanaged`。它蕴含值类型和可默认构造。拒绝与 `class`、`struct`、显式 `new()`
+   重复声明。单独的 `struct` 不足以允许 `T*`，因为结构体可能包含托管引用。
+2. 在 `src/generics/constraints.rs` 的 `check_rules`、`violation`、`witnesses`
+   各处理一层。开放泛型中记录该约束为可传递的证据。`Outer<U>` 转调 `Read<U>` 时，
+   只接受有证据的 `U`。闭合后按实例字段递归验证具体布局，不遍历静态字段。
+   类型尚未完成布局时延迟检查到实例生成后，不能对未知布局默认放行。
+3. 共享 `src/native_abi.rs::is_unmanaged_value` 的布局遍历并区分语言可取地址、
+   FFI 可传值和设备可传值三种判定。检查 `ref struct`、含引用的字段、递归布局、
+   空布局、目标指针宽度和对齐。诊断应带上字段路径，例如 `Batch.header.name`。
+4. `src/gpu/check.rs` 的 `signature` 当前拒绝泛型。先支持显式特化清单，例如
+   `Copy<float>` 和 `Copy<int>`。按完整签名和目标生成独立符号。未实例化的入口报错。
+   `src/gpu/emit.rs::bindings` 只接收已闭合签名。避免从 `nint` 的运行时值推断元素类型。
+
+验收至少包含 `int`、纯数值嵌套 struct、含 `string` 的嵌套 struct、泛型约束传递、
+只有 `struct` 的错例、重复特化和同名不同布局。检查错误在调用厂商编译器之前出现。
+
+## P0.2 先做 typeof 的编译期恒等比较
+
+```csharp
+static class Kind {
+    public static bool IsFloat<T>() => typeof(T) == typeof(float);
+}
+```
+
+建议第一步只接受 `typeof(A) == typeof(B)` 和 `!=`。这样不用先实现反射、装箱和类型句柄。
+
+- `src/parser.rs::Reader::expr` 在 `binary_expression` 识别左右的 `typeof_expression`，
+  使用 `ty_or_ptr` 读取类型。新增 AST `TypeEqual(Type, Type)`，不把类型名拼成字符串。
+  单独返回 `typeof(T)`、作为普通实参传入等用例继续给出针对性诊断。
+- `src/namespaces.rs` 的 `Resolver::expr` 对两边都调用 `ty`。在
+  `src/generics/rewrite.rs` 中按现有 `SizeOf` 的处理方式替换两边。需兼顾数组、别名、
+  闭合泛型和同名跨命名空间类型。`functional`、`sema/incremental.rs` 的依赖遍历也需覆盖。
+- `src/sema.rs` 验证类型后折叠为 `constant(Bool, ...)`。不能用 `sizeof` 或 LLVM 位宽替代
+  类型恒等。开放 witness 只供类型检查，不能将该轮布尔值缓存给真实实例。
+- 正例检查 `float` 和 `System.Single` 的别名，负例比较 `int` 与 `float`、
+  `List<int>` 与 `List<uint>`。编译同一方法的两个不同实例并检查 LLVM 中没有运行时查询。
+  `(T)x` 的通用数字转换需要独立的泛型数学设计。类型比较的成功不赋予这种强转合法性。
+
+## P0.3 嵌套类型决定源码能否照搬
+
+目标写法包含 `using static TorchSharp.torch;`、`using static TorchSharp.torch.nn;`、
+`torch.Tensor` 和 `torch.optim.Adam(...)`。把 `TorchSharp.torch` 同时声明成命名空间和类
+会报 CSXX2016。保留外层类作为类型，记录其子类型。
+
+1. 在 `src/parser/declarations.rs::class` 和 `src/parser/units.rs::scope` 收集内部声明。
+   第一阶段支持非泛型外层的 `public static class` 和普通嵌套类。给每个类型保存
+   `declaring_type`、源名、内部唯一名、可见性和位置。不要用普通命名空间来表示私有嵌套类型。
+2. 给 `src/namespaces.rs::resolve` 新建 `(owner, simple_name, arity) -> TypeId` 表。
+   `lookup` 和 `Resolver::expr` 按局部值、当前类成员、嵌套类型、外层类型、
+   可见导入和命名空间的顺序解析适用的语法。`using static` 只导入直接声明的可见子类型。
+   外层 `partial class torch` 分散在多个文件时，需要收集完所有分片再绑定。
+3. 同一类里允许 `nn.Linear` 工厂返回另一个命名空间的 `Modules.Linear`。
+   调用位置要区分类型构造、方法、字段上的实例调用。检查访问性，不能让引用工程
+   通过 `using static` 访问 `internal` 子类。随后再为 `Outer<T>.Inner<U>` 携带外层实参。
+4. `src/frontend.rs`、`src/sema/incremental.rs` 记录所有者和签名变化。
+   修改嵌套类可见性后重新检查引用者。测试覆盖两层嵌套、同名局部变量、
+   跨文件 partial、重复导入、歧义、`global using static` 和不可见成员。
+
+## P0.4 运算符与索引器
+
+```csharp
+public class Tensor {
+    public static Tensor operator +(Tensor x, Tensor y) => x.add(y);
+    public static Tensor operator *(Tensor x, float k) => x.mul(k);
+    public float this[int row, int col] {
+        get => GetValue(row, col);
+        set => SetValue(value, row, col);
+    }
+}
+```
+
+- 在 `src/parser/declarations.rs` 解析 `operator_declaration` 并规范化成静态
+  `op_Addition`、`op_Subtraction`、`op_Multiply`、`op_Division`、`op_UnaryNegation`。
+  要求 public static、正确元数、返回非 void、至少一个操作数是声明类型。
+  第一阶段不用同时引入隐式转换、布尔真值运算符和用户自定义短路。
+- 在 `src/sema.rs::Checker::expr` 的 `A::Binary` 和 `A::Unary` 分支，
+  保留现有数字、字符串、枚举、指针及 SIMD 规则。用户定义类型的候选从双方声明类型收集，
+  去重后接 `src/sema/overloads.rs::resolve_generic_call_ordered`。
+  匹配失败报包括两侧类型的诊断，歧义列出两个声明位置。用普通 `hir::ExprKind::Call` 表示。
+- 索引器在声明处合成 `get_Item`、`set_Item`，复用访问控制、形参绑定和重载。
+  `src/parser/aggregates.rs::index` 已区分一个和两个索引。一般化时把索引参数列表留在 AST，
+  在 `src/sema/aggregates.rs::index` 和 `target` 先判定数组、Span、指针、用户类。
+  读写赋值要在 `src/sema.rs` 的赋值入口处理，不能把 getter 的返回值当作可写地址。
+
+建议将 `Get()[i++] += Rhs()` 降为以下顺序。`Rhs` 抛异常时不执行 setter。
+
+```text
+receiver = evaluate(Get())
+index = evaluate(i++)
+old = call get_Item(receiver, index)
+next = resolve_operator(+, old, evaluate(Rhs()))
+call set_Item(receiver, index, next)
+result = next
+```
+
+后缀自增应返回 `old`。测试还应覆盖 `float * Tensor`、多个重载、没有 setter 的索引器、
+两个索引中第二个抛异常、`ref` 传递失败、同一操作数被使用两次和 Debug/Release 一致性。
+
+## P1.1 半精度、设备参数和对齐
+
+建议先实现 16 位存储与显式 FP32 累加，随后增加原生半精度计算。
+
+| 层 | 建议改动 | 验收点 |
+| --- | --- | --- |
+| `src/ast.rs`、`src/parser.rs`、`src/namespaces.rs` | 定义 Half、BFloat16 的独立类型身份，明确后者的库命名空间 | 与 `ushort` 同宽但不能无条件互换 |
+| `src/sema/numbers.rs`、`src/sema/enums.rs` | 明确提升、显式转换、舍入方式和常量折叠 | 最近偶数舍入、正负零、次正规数、NaN、无穷大 |
+| `src/llvm.rs`、`src/llvm/numbers.rs` | 支持 `half`、`bfloat` 或等价的 16 位存储加显式转换 | 用位级测试对照目标架构，避免宿主先舍入两次 |
+| `src/native_abi.rs`、`src/llvm/ffi.rs` | 设备边界选稳定的定宽整数承载原始位，指针单独处理 | `sizeof`、`alignof`、数组步长、结构体 padding 和 FFI 回读一致 |
+| `src/gpu/emit.rs`、`src/gpu/emit/body.rs` | 分开存储、算术和累加类型。按架构启用向量化 | 禁止无提示地把 FP32 改成 TF32 或 FP16 |
+| TorchSharp | 保存 dtype、shape、stride、storage_offset 和共享存储版本 | `item<T>()` 验证精确类型，`to(dtype)` 才执行转换 |
+
+布尔参数建议跨 C ABI 传 `int32_t`，在设备入口转换到 bool。FP64 应按设备区分能力，
+不支持时在 `gpu check` 给出内核名、目标名和参数位置，不自动降为 float。
+
+## P1.2 线程上下文与资源释放
+
+- `src/parser/declarations.rs::class_fields` 识别 `[ThreadStatic]`，仅允许静态字段。
+  `ClassField`、静态 HIR 布局和缓存键都需保存这个标志。先支持无引用的标量和 `nint`。
+- `src/llvm.rs` 搜索 `@csxx.static.{id}`，TLS 字段需声明为 `thread_local`，
+  保持其读取、写入、取址一致。普通静态构造器只执行一次，其他线程的 TLS 槽从零初始化。
+  引用类型的 TLS 需要与 GC 线程注册、根枚举和线程退出协调，第一版先拒绝。
+- `no_grad()` 可用线程的禁用深度计数实现。进入时记录旧状态，在 `Dispose` 中恢复，
+  嵌套作用域和异常退出必须恢复。异步跨线程迁移时，另需定义逻辑执行上下文流动策略。
+  验收用两条并发工作线程，一条禁用记录，另一条反向传播，互相不能影响。
+- 流和设备上下文分开保存。释放异步拷贝使用的临时缓冲区之前，必须等该流上的最后一次
+  读写完成。对外部已初始化的 AscendCL 只释放自己持有的引用。验证失败路径的释放顺序。
+
+## P1.3 静态常量导入
+
+在 `src/namespaces.rs` 已有的 `static_methods` 旁增加可见常量和静态字段索引，
+保留成员类型和访问性。在 `Resolver::expr` 的裸名字分支先检查局部值、参数和当前类型。
+对同层导入的所有者去重，若仍有多个候选，报歧义并列出所有者。常量要经过原有常量求值器，
+`readonly` 的赋值和初始化规则不变。测试 `using static Cuda;` 后直接读 `cudaSuccess`，
+局部同名常量、跨工程 private 成员和两个类导入同名字段。
+
+## P1.4 设备内存空间和跨目标优化
+
+依据 [tile-rs 设计文档](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+中关于编译期验证、分块和内存规划的章节，建议主编译器保留两层设备语义。
+普通 CUDA 风格内核需要线程坐标和屏障语义，规则的张量程序还要保存多维分块和访存范围。
+不要把 `threadIdx.x` 直接当作昇腾矩阵单元的索引。
+
+建议将下列信息保存在 GPU 专用 IR 中，宿主 HIR 只需提供类型、源位置和静态调用图。
+
+```rust
+enum Space { Global, Shared, Private, UnifiedBuffer, L1, L0A, L0B, L0C }
+struct Buffer { element: Element, space: Space, align: u32, bytes: u64 }
+struct Region { buffer: BufferId, offset: ValueId, extent: ValueId, stride: ValueId }
+struct Tile { rows: u32, cols: u32, valid_rows: ValueId, valid_cols: ValueId }
+enum Effect { Read(Region), Write(Region), Barrier(Scope), Wait(EventId) }
+```
+
+建议新增的验证和优化按下面顺序进行。
+
+1. 解析 `src/hir.rs` 的已绑定调用，按内建符号认出 load、store、dot、reduce、
+   broadcast，保留每个输入的别名关系和行列布局。`matmul(x, x)` 共用一个输入缓冲，
+   两次读取分别携带自己的索引表达式。不能假定所有输入都满足 restrict。
+2. 使用 checked 乘加计算 `offset + (rows-1)*row_stride + (cols-1)*col_stride`。
+   空域先返回，避免 `0-1` 下溢。再乘元素字节数并检查对齐和上界。
+   原始裸指针没有长度，只有来源为已知大小的分配或描述符时才能证明实际容量。
+3. 分配临时空间时，按 `(space, lifetime)` 做活跃区间复用。偏移量向上对齐，
+   每个空间分别统计峰值。异步搬运的源存活到完成事件。共享内存超预算要在生成 C++ 前失败。
+   分别验证双缓冲的两份数据和临时归约区。不要把 GPU 的 shared 限额套用到 L0C。
+4. 根据控制流图求 block-uniform 性。块坐标、入口标量和常量通常一致。
+   线程坐标、未经证明的读取和原子返回值属于可能分歧。传播到分支条件、循环次数、
+   `break`、`continue` 和早退。对经过 helper 的屏障做过程间摘要，
+   在屏障到达序列可能不一致时报告源位置和导致分歧的条件。
+5. 合并相邻逐元素操作时，只能跨越无别名写入和无外部副作用的边。
+   `relu(x * scale + bias)` 可用同一块内存遍历。浮点合并乘加、改变归约顺序、
+   换低精度存储要经过明确的数值策略。给调度测试同时记录读写字节和最大误差。
+6. NVIDIA 使用 CUDA 或 NVVM 的线程网格，Ascend 950 用 SIMT，A2/A3 对规则向量模型采用
+   UB 搬运和向量指令，对 GEMM 另走矩阵算子或 Cube。具体芯片能力要进产物标识，
+   禁止无法表达的同步语义静默切换到串行执行。
+7. 设备二进制缓存键建议包含规范化 IR、算法版本、block 形状、目标架构、厂商编译器及其版本、
+   SDK 头文件版本、优化级别和精度选项。先在临时目录写入，再原子发布。
+   工具链改变时必须失效。区分宿主缓存命中、设备源码命中、二进制命中和运行时模块复用。
+
+## 验收和回归
+
+- 编译器测试使用 `cargo test --locked --test generics --test choices --test pointers --test using_static`。
+  还应覆盖 `frontend_cache`、`overloads` 和 `namespaces`。AST 变化后检查旧缓存失效，
+  在同一目录连续修改签名和方法体分别验证。
+- 库和设备使用 `cargo test --locked --test gpu --test torchsharp`。先对照 CPU，再执行
+  `CSXX_TEST_GPU=nvidia cargo test --locked --test gpu torch_device_dispatch`。
+  对应的昇腾目标是 `ascend`、`ascend-a2`、`ascend-a3`。在有硬件的 Linux 机器跑。
+- 数值对照使用固定输入，避免不同随机数实现的种子差异。覆盖重复输入、空维度、
+  批量广播、非整块形状、非法形状、极端值和反向梯度。记录最大绝对误差与相对误差。
+- 性能分开计量编译、上下文初始化、上传、设备执行和下载。先预热，再使用同一流上的事件计时，
+  给出样本数量、中位数和高分位。CPU 参考执行只验证语义，不能据此预测加速比。

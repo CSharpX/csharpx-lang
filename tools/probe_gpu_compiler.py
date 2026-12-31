@@ -1,0 +1,71 @@
+"""Compile isolated CSharpX feature probes and print the first diagnostic.
+
+Intended for the developer porting a feature from the experimental branch
+or adding support to another compiler build. Never executes the probes.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+CASES = {
+    "type_equality": "static class X { public static bool IsFloat<T>() => typeof(T) == typeof(float); }",
+    "value_pattern": (
+        "static class X { public static T Read<T>(float x) where T : struct { "
+        'if (x is T value) return value; throw new System.Exception("wrong type"); } }'
+    ),
+    "unmanaged": "static class X { public static T Id<T>(T x) where T : unmanaged => x; }",
+    "nested": "static class torch { public static class nn { public static int Linear() => 1; } }",
+    "operator": "public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; }",
+    "indexer": "public class Tensor { public float this[int i] { get { return i; } } }",
+    "half": "public class Tensor { public System.Half[] Values; }",
+    "static_constant": (
+        "using static Cuda; System.Console.WriteLine(cudaSuccess); "
+        "static class Cuda { public const int cudaSuccess = 0; }"
+    ),
+    "thread_static": "static class X { [System.ThreadStatic] static int state; }",
+    "gpu_address": "public static void Increment(int* p,int i) { atomicAdd(&p[i],1); }",
+    "gpu_bool": "public static void Select(int* p,bool b) { p[0] = b ? 1 : 0; }",
+    "gpu_double": "public static void Scale(double* x, double a) { x[0] *= a; }",
+    "gpu_generic": "public static void Copy<T>(T* p,T* q) where T : unmanaged { p[0] = q[0]; }",
+}
+
+
+def probe(compiler, directory, name, body, backend):
+    source = directory / f"{name}.csxx"
+    if name.startswith("gpu_"):
+        text = "static unsafe class Kernels {\n    " + body + "\n}\n"
+        args = ["gpu", "check", "--backend", backend]
+    else:
+        prefix = "" if body.startswith("using ") else "System.Console.WriteLine(0);\n"
+        text = prefix + body + "\n"
+        args = ["check"]
+    source.write_text(text, encoding="utf-8")
+    result = subprocess.run([compiler, *args, source], capture_output=True, text=True, timeout=30)
+    diagnostic = (result.stderr or result.stdout).replace(str(source), source.name).strip()
+    return {"case": name, "source": text, "ok": result.returncode == 0, "diagnostic": diagnostic}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", help="Path to the csxx executable")
+    parser.add_argument("--backend", default="nvidia", choices=("cpu", "nvidia", "ascend", "ascend-a2"))
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--require", action="append", choices=CASES, default=[])
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="csxx-probes-") as tmp:
+        rows = [probe(args.compiler, Path(tmp), name, body, args.backend) for name, body in CASES.items()]
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    else:
+        for row in rows:
+            result = "OK" if row["ok"] else row["diagnostic"]
+            print(f"{row['case']:<18} {result}")
+    if any(row["case"] in args.require and not row["ok"] for row in rows):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

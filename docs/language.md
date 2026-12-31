@@ -618,6 +618,12 @@ static class Printer
 
 Overloads work in ordinary classes, generic classes and interfaces. Two declarations that produce the same signature after specialization are rejected. Generic and non-generic methods can share a name. See [generic overload selection](generic-inference.md#rules-in-the-preview). Named arguments, optional arguments and `params` are outside the subset.
 
+The accelerator experiment also recognizes a scalar `value is T result`
+when `T` has the `struct` constraint. The specialization checks exact type
+identity and evaluates the subject once. A `float` fails an `int` pattern
+even when the value could be converted exactly. This supports
+`Tensor.item<float>()` without boxing.
+
 ## Namespaces and generic types
 
 Use a file-scoped namespace or block declarations. Each block inherits imports from its parent. A directive in one block does not affect its siblings. A file-scoped namespace cannot share a file with top-level statements or block namespaces. Fully qualified names distinguish declarations with the same short name. Ambiguous imports produce `CSXX2016`. The `System` namespace is reserved for built-in APIs. Aliases and static imports are outside this subset.

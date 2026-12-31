@@ -75,8 +75,8 @@ Dimensions and the backing element count are bounded by `int.MaxValue`.
   The Ascend path pairs initialization and shutdown on device 0 per call.
   Tensors do not hold persistent device allocations.
 - The library omits autograd, optimizers, `nn`, generic dtype selection,
-  noncontiguous views and model serialization. `item<float>()` would need
-  type-safe generic scalar extraction. This version exposes `float item()`.
+  noncontiguous views and model serialization. `item()` and `item<float>()`
+  return a scalar. Other `item<T>()` element types fail the exact type check.
 
 ## Write a kernel
 

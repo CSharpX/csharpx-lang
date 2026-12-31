@@ -667,6 +667,7 @@ pub enum Qualifier {
     Predefined,
     Type(Box<str>),              // Original spelling before namespace expansion.
     StaticImport(Box<[String]>), // Declaring types in the nearest using-static scope.
+    ValueTypePattern,            // Target was a struct-constrained T before specialization.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -97,6 +97,12 @@ static unsafe class Kernels {
         data[block * 8 + lane] = 100 * block + scratch[7 - lane];
     }
     public static void Diverge() { if (threadIdx.x > 0) Barrier(); }
+    public static void Update(int* data) {
+        int i = 1;
+        int old = atomicAdd(&data[i++], 9);
+        data[3] = old;
+        data[4] = i;
+    }
 }
 "#,
     )
@@ -117,6 +123,9 @@ try {
     if (Kernels.Work(2, 0, data) != 9) throw new Exception("Invalid block");
     if (Kernels.Work(65536, 8, data) != 9) throw new Exception("Invalid grid");
     if (Kernels.Diverge(1, 8) != 719) throw new Exception("Barrier mismatch");
+    Cuda.Check(Kernels.Update(1, 1, data));
+    if (Marshal.ReadInt32(data, 4) != 76 || Marshal.ReadInt32(data, 12) != 67 ||
+        Marshal.ReadInt32(data, 16) != 2) throw new Exception("Pointer index evaluation");
     Console.WriteLine("ok");
 } finally { Cuda.cudaFree(data); }
 "#,

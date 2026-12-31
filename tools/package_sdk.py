@@ -474,6 +474,7 @@ def main():
                 "See the [BSD 2-Clause license](licenses/xxhash/LICENSE).\n\n"
                 + xxhash.read_text(encoding="utf-8"))
     files.update(examples())
+    files["tools/probe_gpu_compiler.py"] = ROOT / "tools/probe_gpu_compiler.py"
     files["runtime/gpu/Cuda.csxx"] = ROOT / "runtime/gpu/Cuda.csxx"
     # TorchMatmul references the source library via a relative project path.
     for path in sorted((ROOT / "libraries/TorchSharp").glob("*.csxx*")):
@@ -481,7 +482,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-compiler.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

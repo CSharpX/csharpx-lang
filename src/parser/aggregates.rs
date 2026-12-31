@@ -197,6 +197,23 @@ impl Reader<'_> {
             );
         };
         let index = self.expr(self.only_child(*arg)?)?;
+        // Tree-sitter can group &p[i] as (&p)[i]. Keep explicit parentheses
+        // meaningful and let the checker reject addresses of managed elements.
+        if base.kind() == "prefix_unary_expression"
+            && let [op, target] = parts(base)[..]
+            && op.kind() == "&"
+        {
+            self.require_unsafe(node)?;
+            return Ok(ExprKind::Unary(
+                "&".into(),
+                Box::new(Expr {
+                    loc: self.loc(node),
+                    label: None,
+                    qualifier: None,
+                    kind: ExprKind::Index(Box::new(self.expr(target)?), Box::new(index)),
+                }),
+            ));
+        }
         Ok(ExprKind::Index(Box::new(self.expr(base)?), Box::new(index)))
     }
 

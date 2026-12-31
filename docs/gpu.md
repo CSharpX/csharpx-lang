@@ -237,6 +237,19 @@ device helpers and multiple type parameters per kernel are unsupported.
   [The intrinsic table](../src/gpu/check.rs) lists 44 single-precision math
   functions including `rsqrtf`, `fmaf`, `log1pf`, `expm1f`, `tanhf` and `erff`.
   Results can vary in the last bits across vendor math libraries.
+- 32-lane operations include `warpSize`, `__activemask()`, `__syncwarp`,
+  `__ballot_sync`, `__any_sync`, `__all_sync` and `__shfl_sync` plus the up,
+  down and xor variants. Shuffle widths are powers of two from 1 to 32.
+  [CUDA participation rules](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#warp-shuffle-functions)
+  require callers and source lanes to participate. NVIDIA uses native masks.
+  The CPU model accepts explicit submasks, checks sources and treats
+  `__activemask()` as a converged operation over the physical warp including
+  tails. Use explicit masks for divergence on the CPU.
+- Ascend 950 accepts block-uniform control flow and `0xffffffffu` or a direct
+  `__activemask()` as the mask. Its [shuffle](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_shfl_functions/asc_shfl.md)
+  receives a computed absolute source lane. Votes use [asc_ballot](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_vote_functions/asc_ballot.md).
+  A full-mask `__syncwarp` uses a stronger block barrier. Partial or unproven
+  masks are rejected. A2/A3 have no SIMT warp operations in this path.
 - [Reduction](../examples/GpuReduction/Kernels.csxx) checks 1003 elements
   with a neutral value in inactive lanes. The expected sum is 503506.
   The CPU reference serializes blocks and creates OS threads for barriers.

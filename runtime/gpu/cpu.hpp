@@ -2,6 +2,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <new>
 #include <type_traits>
@@ -22,8 +23,20 @@ inline std::mutex atomics;
 
 struct Diverged {};
 
+inline int lane_index() {
+    return threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+}
+
+struct WarpSlot {
+    uint32_t mask = 0;
+    int kind = 0;
+    uint64_t bits = 0;
+    uint64_t result = 0;
+    unsigned source = 0;
+};
+
 struct Barrier {
-    explicit Barrier(int lanes) : lanes(lanes) {}
+    explicit Barrier(int lanes) : lanes(lanes), slots(lanes) {}
     const int lanes;
     std::mutex mutex;
     std::condition_variable changed;
@@ -32,12 +45,55 @@ struct Barrier {
     int vote_kind = 0;
     int votes = 0;
     int completed = 0;
-    bool exited = false;
+    int finished = 0;
+    int parked = 0;
     bool cancelled = false;
+    std::vector<WarpSlot> slots;
+
+    // All threads hold the same mutex while publishing values and taking
+    // snapshots. A new collective may begin before peers consume the old one.
+    uint64_t exchange(uint32_t mask, int kind, uint64_t bits, unsigned source) {
+        std::unique_lock lock(mutex);
+        const int index = lane_index();
+        const int start = index & ~31;
+        const int width = lanes - start < 32 ? lanes - start : 32;
+        mask &= 0xffffffffu >> (32 - width);
+        if (cancelled || !(mask & (1u << (index & 31)))) throw Diverged{};
+        if (kind >= 5 && (source >= 32 || !(mask & (1u << source)))) throw Diverged{};
+        auto& self = slots[index];
+        self = {mask, kind, bits, 0, source};
+        ++parked;
+        bool complete = true;
+        uint32_t ballot = 0;
+        for (int i = 0; i < width; ++i) {
+            if (!(mask & (1u << i))) continue;
+            auto& peer = slots[start + i];
+            if (peer.mask != mask || peer.kind != kind) { complete = false; break; }
+            if (peer.bits) ballot |= 1u << i;
+        }
+        if (complete) {
+            for (int i = 0; i < width; ++i) {
+                if (!(mask & (1u << i))) continue;
+                auto& peer = slots[start + i];
+                if (kind >= 5) peer.result = slots[start + peer.source].bits;
+                else if (kind == 2) peer.result = ballot == mask;
+                else if (kind == 3) peer.result = ballot != 0;
+                else peer.result = ballot;
+                peer.mask = 0;
+                --parked;
+            }
+            changed.notify_all();
+        } else {
+            if (parked + waiting + finished == lanes) throw Diverged{};
+            changed.wait(lock, [&] { return !self.mask || cancelled; });
+            if (cancelled) throw Diverged{};
+        }
+        return self.result;
+    }
 
     int wait(int kind = 0, bool predicate = false) {
         std::unique_lock lock(mutex);
-        if (exited) throw Diverged{};
+        if (finished || cancelled) throw Diverged{};
         if (!waiting) vote_kind = kind;
         if (kind != vote_kind) throw Diverged{};
         unsigned current = generation;
@@ -49,6 +105,7 @@ struct Barrier {
             ++generation;
             changed.notify_all();
         } else {
+            if (waiting + parked == lanes) throw Diverged{};
             changed.wait(lock, [&] { return generation != current || cancelled; });
             if (cancelled) throw Diverged{};
         }
@@ -60,8 +117,8 @@ struct Barrier {
     // still waking up. A pending or future barrier can no longer complete.
     void finish(bool failed) {
         std::lock_guard lock(mutex);
-        exited = true;
-        if (failed || waiting) {
+        ++finished;
+        if (failed || waiting || (parked && finished + parked == lanes)) {
             cancelled = true;
             changed.notify_all();
         }
@@ -111,6 +168,50 @@ inline int csxx_block_vote(int predicate, int kind) {
 inline int __syncthreads_count(int p) { return csxx_block_vote(p, 1); }
 inline int __syncthreads_and(int p) { return csxx_block_vote(p, 2); }
 inline int __syncthreads_or(int p) { return csxx_block_vote(p, 3); }
+
+namespace csxx_cpu {
+inline uint64_t warp(uint32_t mask, int kind, uint64_t bits, unsigned source = 0) {
+    if (!active) throw Diverged{};
+    return active->exchange(mask, kind, bits, source);
+}
+
+template<class T>
+T shuffle(uint32_t mask, T value, uint32_t selector, unsigned width, int mode) {
+    static_assert(sizeof(T) == 4 || sizeof(T) == 8);
+    if (!width || width > 32 || (width & (width - 1))) throw Diverged{};
+    const unsigned lane = lane_index() & 31;
+    const unsigned offset = lane & (width - 1);
+    const unsigned base = lane - offset;
+    unsigned source = lane;
+    if (mode == 0) source = base + (selector & (width - 1));
+    if (mode == 1 && selector <= offset) source -= selector;
+    if (mode == 2 && selector < width - offset) source += selector;
+    if (mode == 3 && (lane ^ selector) < base + width) source ^= selector;
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(value));
+    bits = warp(mask, 5 + mode, bits, source);
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+} // namespace csxx_cpu
+
+inline uint32_t __activemask() { return uint32_t(csxx_cpu::warp(0xffffffffu, 0, 1)); }
+inline uint32_t __ballot_sync(uint32_t mask, int p) { return uint32_t(csxx_cpu::warp(mask, 1, p != 0)); }
+inline int __all_sync(uint32_t mask, int p) { return int(csxx_cpu::warp(mask, 2, p != 0)); }
+inline int __any_sync(uint32_t mask, int p) { return int(csxx_cpu::warp(mask, 3, p != 0)); }
+inline void __syncwarp(uint32_t mask = 0xffffffffu) { csxx_cpu::warp(mask, 4, 0); }
+template<class T> T __shfl_sync(uint32_t mask, T v, int src, int width = 32) {
+    return csxx_cpu::shuffle(mask, v, src, width, 0);
+}
+template<class T> T __shfl_up_sync(uint32_t mask, T v, uint32_t delta, int width = 32) {
+    return csxx_cpu::shuffle(mask, v, delta, width, 1);
+}
+template<class T> T __shfl_down_sync(uint32_t mask, T v, uint32_t delta, int width = 32) {
+    return csxx_cpu::shuffle(mask, v, delta, width, 2);
+}
+template<class T> T __shfl_xor_sync(uint32_t mask, T v, int sel, int width = 32) {
+    return csxx_cpu::shuffle(mask, v, sel, width, 3);
+}
 
 inline void __threadfence() { std::atomic_thread_fence(std::memory_order_seq_cst); }
 inline void __threadfence_block() { __threadfence(); }

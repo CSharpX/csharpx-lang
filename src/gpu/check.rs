@@ -22,6 +22,7 @@ pub(super) struct Module {
 const PRELUDE: &str = r#"
 using System.Runtime.InteropServices;
 static unsafe class Kernels {
+    const int warpSize = 32;
     [DllImport("__Internal", EntryPoint = "gpu_tile_load")]
     static extern float TileLoad(float* source);
     [DllImport("__Internal", EntryPoint = "gpu_tile_store")]
@@ -87,6 +88,7 @@ const MATH: &[(&str, &str)] = &[
 
 fn prelude() -> Result<String> {
     let mut decls = String::new();
+    super::warp::declare(&mut decls)?;
     for mode in ["count", "and", "or"] {
         for pred in ["int", "bool"] {
             writeln!(
@@ -286,9 +288,13 @@ pub(super) fn check(path: &Path, source: &str, simt: bool, requested: &[String])
     );
     let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
     let mut classes = builtins.remove(0).classes;
-    let intrinsics = classes.remove(0).methods;
+    let builtins = classes.remove(0);
+    let intrinsics = builtins.methods;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let entries = declarations(&files[0].classes[0], &intrinsics)?;
+    if simt {
+        files[0].classes[0].fields.extend(builtins.fields);
+    }
     files[0].classes[0].methods.extend(intrinsics);
     files[0].classes.extend(classes);
     let class_count = files[0].classes.len();

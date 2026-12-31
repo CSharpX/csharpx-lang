@@ -55,7 +55,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     if not entries or entries != expected:
         raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
     checks = {
-        "GpuCollectives": [r"bar\.red"],
+        "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
         "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],

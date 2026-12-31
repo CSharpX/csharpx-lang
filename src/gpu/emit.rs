@@ -201,6 +201,9 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].vote) {
         out.push_str(include_str!("../../runtime/gpu/ascend_vote.hpp"));
     }
+    if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].warp) {
+        out.push_str(include_str!("../../runtime/gpu/ascend_warp.hpp"));
+    }
     for (id, f) in funcs.clone() {
         if !module.entries.contains(name(f)?) {
             writeln!(

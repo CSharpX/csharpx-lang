@@ -19,6 +19,9 @@ PRELUDE = """
 #define __ubuf__
 #define asc_syncthreads __syncthreads
 #define asc_atomic_add atomicAdd
+#define asc_activemask __activemask
+#define asc_ballot(predicate) __ballot_sync(0xffffffffu, (predicate))
+#define asc_shfl(value, src, width) __shfl_sync(0xffffffffu, (value), (src), (width))
 """
 
 

@@ -343,3 +343,21 @@ CPU 使用屏障代数区分上一轮结果和本轮累加值。验证用 `tests
 调用处按实参替换依赖，避免一个线程相关调用污染其他一致调用。再引入 SSA、后支配树和
 分支汇合信息，允许在汇合后清除控制依赖。当前算法不证明无数据竞争，也不识别所有相同值
 的重复赋值。别把加载地址一致推成加载值一致，除非有只读存储和别名分析的证据。
+
+### Warp 掩码与源码映射
+
+`src/gpu/warp.rs` 维护 32 通道的调用签名、掩码和宽度诊断。CUDA 的
+[warp shuffle](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#warp-shuffle-functions)
+携带掩码。昇腾 950 的 [asc_shfl](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_shfl_functions/asc_shfl.md)
+只接受值、源通道和宽度。实验分支仅在块内控制流一致且掩码为全 1 或直接调用
+`__activemask()` 时映射。`runtime/gpu/ascend_warp.hpp` 对宽度 w 先算
+`lane = (x + blockDim.x * (y + blockDim.y * z)) & 31` 和 `base = lane & ~(w - 1)`。
+普通采样使用 `base + (src & (w - 1))`，上下移越界保留原值，XOR 允许读取前一个分组，
+超过本组上界则保留原值。最后统一用宽度 32 的 asc_shfl，避免向 CANN 传宽度 1。
+投票由 asc_ballot 和 asc_activemask 实现。全掩码同步提升为块级屏障，吞吐量需要实测。
+
+建议增加独立的 warp 一致性级别，并为掩码传播常量、当前汇合点的活跃集合和未知三种证据。
+仅当对应的控制流汇合点、退出线程状态和掩码来源均匹配，才允许移除显式掩码。
+CPU 参考实现按请求集合发布并快照各线程的值，区分尾部 warp 和交错子集。
+CPU 的 `__activemask()` 当前假定物理 warp 内全部有效线程汇合，无法反映任意动态分支。
+`tests/gpu.rs` 覆盖 37 线程、奇偶掩码、未参与源线程、宽度 3 和同步类型错配。

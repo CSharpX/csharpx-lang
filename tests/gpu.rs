@@ -701,3 +701,92 @@ fn simt_collectives_are_transitive_and_share_reserved_scratch() {
         );
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn warp_masks_partial_groups_and_invalid_participation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Kernels.csxx"),
+        r#"
+static unsafe class Kernels {
+    public static void Split(int* data) {
+        int i = threadIdx.x;
+        int lane = i % warpSize;
+        uint mask = __activemask();
+        int pass = mask == (i < 32 ? 0xffffffffu : 0x1fu) ? 1 : 0;
+        if (i < 32) {
+            if (lane % 2 == 0) {
+                uint even = __ballot_sync(0x55555555u, lane < 4);
+                int v = __shfl_sync(0x55555555u, lane, 2);
+                if (even != 5u || v != 2) pass = 0;
+            } else {
+                __syncwarp(0xaaaaaaaau);
+                if (__any_sync(0xaaaaaaaau, lane == 7) != 1) pass = 0;
+            }
+        } else {
+            if (__shfl_sync(mask, lane, 4) != 4) pass = 0;
+        }
+        __syncthreads();
+        data[i] = pass;
+    }
+    public static void Mismatch() {
+        if (threadIdx.x == 0) __syncwarp();
+        else __syncthreads();
+    }
+    public static void Missing() { if (threadIdx.x == 0) __syncwarp(); }
+    public static void WrongSource() { int x = __shfl_sync(0xffffffffu, threadIdx.x, 31); }
+    public static void Width(int w) { int x = __shfl_sync(0xffffffffu, threadIdx.x, 0, w); }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+Check(cudaMalloc(out nint data, 148UL));
+try {
+    Check(Kernels.Split(1,37,data));
+    for(int i=0; i<37; i++) if(Marshal.ReadInt32(data,i*4) != 1) throw new Exception("mask");
+    if (Kernels.Mismatch(1,8) != 719 || Kernels.Missing(1,8) != 719 ||
+        Kernels.WrongSource(1,8) != 719 || Kernels.Width(1,8,3) != 719)
+        throw new Exception("expected participation error");
+    Console.WriteLine("passed");
+} finally { cudaFree(data); }
+"#,
+    )
+    .unwrap();
+    assert_eq!(success(&mut gpu("run", root, "cpu")), "passed\n");
+}
+
+#[test]
+fn warp_rejects_invalid_width_and_unsupported_masks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Warp.csxx");
+    for (expr, err) in [
+        (
+            "__shfl_sync(0xffffffffu, threadIdx.x, 1, 3)",
+            "power of two",
+        ),
+        (
+            "__shfl_down_sync(0xffffffffu, threadIdx.x, 1, 64)",
+            "power of two",
+        ),
+        ("__any_sync(0u, 1)", "cannot be zero"),
+        ("__all_sync(0x0000ffffu, 1)", "full warp mask"),
+    ] {
+        fs::write(&file, format!("static unsafe class Kernels {{ public static void Test(int* p) {{ p[threadIdx.x] = {expr}; }} }}")).unwrap();
+        let result = gpu("check", &file, "ascend").output().unwrap();
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(err),
+            "{result:?}"
+        );
+        if expr.contains("ffffu, 1)") {
+            success(&mut gpu("check", &file, "nvidia"));
+        }
+    }
+}

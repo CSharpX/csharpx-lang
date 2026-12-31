@@ -302,6 +302,10 @@ impl Body<'_> {
                 let prefix = if ascend { "asc_" } else { "__" };
                 format!("{prefix}{}", &s[4..])
             }
+            Some(s) if s.starts_with("gpu_warp_") => {
+                self.effects += 1;
+                super::super::warp::lower(self.module, self.backend, s, args, &mut values)?
+            }
             Some(s) if s.starts_with("gpu_syncthreads_") => {
                 self.effects += 1;
                 let (mode, _) = s["gpu_syncthreads_".len()..]

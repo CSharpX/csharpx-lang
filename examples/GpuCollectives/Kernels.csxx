@@ -21,4 +21,28 @@ static unsafe class Kernels
         }
         output[blockIdx.x * lanes + lane] = valid;
     }
+
+    public static void Warp(int* output)
+    {
+        int i = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int lane = i % warpSize;
+        int baseIndex = i - lane;
+        uint odd = __ballot_sync(0xffffffffu, (lane & 1) != 0);
+        int every = __all_sync(0xffffffffu, lane < warpSize);
+        int some = __any_sync(__activemask(), lane == 7);
+        int head = __shfl_sync(0xffffffffu, i, 0);
+        int prior = __shfl_up_sync(0xffffffffu, i, 1, 8);
+        uint next = __shfl_down_sync(0xffffffffu, (uint)i, 1u, 8);
+        float pair = __shfl_xor_sync(0xffffffffu, (float)i + 0.25f, 1);
+        long wide = __shfl_sync(0xffffffffu, 4294967296L + i, 10, 8);
+        int self = __shfl_xor_sync(0xffffffffu, i, 7, 1);
+        __syncwarp();
+        int lanes = blockDim.x * blockDim.y * blockDim.z;
+        bool correct = odd == 0xaaaaaaaau && every == 1 && some == 1 && head == baseIndex
+            && prior == (i % 8 == 0 ? i : i - 1)
+            && next == (uint)(i % 8 == 7 ? i : i + 1)
+            && pair == (float)(i ^ 1) + 0.25f && wide == 4294967296L + (i / 8) * 8 + 2
+            && self == ((lane ^ 7) < lane ? (i ^ 7) : i);
+        output[blockIdx.x * lanes + i] = correct ? 1 : 0;
+    }
 }

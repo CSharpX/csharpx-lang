@@ -281,6 +281,54 @@ def products(s):
     s.check("range-log", "logspace(-1.0,3.0,9,2.0)", torch.logspace(-1,3,9,base=2))
 
 
+def attention(s):
+    x = s.tensor("normX", torch.randn(2,3,5))
+    w = s.tensor("normW", torch.randn(3,5))
+    b = s.tensor("normB", torch.randn(3,5))
+    ln = F.layer_norm(x, (3,5), w, b, eps=1e-4)
+    rms = F.rms_norm(x,(3,5), w, eps=1e-5)
+    s.line("var normL = nn.functional.layer_norm(normX,new long[] {3,5},normW,normB,eps:1e-4);")
+    s.line("var normR = nn.functional.rms_norm(normX,new long[] {3,5},normW,eps:1e-5);")
+    s.check("layernorm", "normL", ln)
+    s.check("rmsnorm", "normR", rms)
+    s.check("layernorm-module", "nn.LayerNorm(5).forward(normX)", F.layer_norm(x, (5,)))
+    s.check("rmsnorm-module", "nn.RMSNorm(5).forward(normX)", F.rms_norm(x,(5,)))
+    s.check("layernorm-flat", "nn.LayerNorm(4).forward(ones(3,4))", torch.zeros(3,4))
+    (ln.square().mean()+rms.sum()).backward()
+    s.line("(normL.square().mean()+normR.sum()).backward();")
+    for name, value in zip("XWB", [x,w,b]):
+        s.check(f"norm-grad-{name}", f"norm{name}.grad", value.grad)
+    q = s.tensor("attnQ", torch.randn(2,3,4,5))
+    k = s.tensor("attnK", torch.randn(1,3,7,5))
+    v = s.tensor("attnV", torch.randn(2,3,7,6))
+    mask = s.tensor("attnMask", torch.randn(4,7)*0.3)
+    with torch.no_grad():
+        mask[1].fill_(float("-inf"))
+        mask[2,3] = float("-inf")
+    s.line("using (no_grad()) { attnMask[1].fill_(float.NegativeInfinity); attnMask[2,3] = tensor(float.NegativeInfinity); }")
+    for name, args, cs in [("Causal", dict(is_causal=True), ", is_causal:true"),
+                           ("Masked", dict(attn_mask=mask), ",attn_mask:attnMask")]:
+        result = F.scaled_dot_product_attention(q,k,v,**args)
+        s.line(f"var attn{name} = nn.functional.scaled_dot_product_attention(attnQ,attnK,attnV{cs});")
+        s.check(f"attn-{name}", f"attn{name}", result)
+        g = s.tensor(f"attnGrad{name}", torch.randn_like(result), False)
+        result.backward(g)
+        s.line(f"attn{name}.backward(attnGrad{name});")
+    for name, value in zip(["Q","K","V","Mask"],[q,k,v,mask]):
+        s.check(f"attn-grad-{name}",f"attn{name}.grad", value.grad)
+    qa = s.tensor("gqaQ", torch.randn(1,4,2,3))
+    ka = s.tensor("gqaK", torch.randn(1,2,5,3))
+    va = s.tensor("gqaV", torch.randn(1,2,5,3))
+    z = F.scaled_dot_product_attention(qa,ka,va,enable_gqa=True)
+    s.line("var gqaZ = nn.functional.scaled_dot_product_attention(gqaQ,gqaK,gqaV,enable_gqa:true);")
+    s.check("gqa", "gqaZ", z)
+    z.sum().backward()
+    s.line("gqaZ.sum().backward();")
+    for name, value in zip("QKV",[qa,ka,va]):
+        s.check(f"gqa-grad-{name}",f"gqa{name}.grad", value.grad)
+    s.check("attn-empty", "nn.functional.scaled_dot_product_attention(ones(3,4),zeros(0,4),zeros(0,5))", torch.zeros(3,5))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -297,6 +345,7 @@ def main():
     views(suite)
     joins(suite)
     products(suite)
+    attention(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

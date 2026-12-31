@@ -1,0 +1,70 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    private static Tensor RepeatHeads(Tensor input, long heads)
+    {
+        long current = input.size(-3);
+        if (current < 1 || heads % current != 0)
+            throw new ArgumentException("Query heads must be a multiple of KV heads.");
+        if (current == heads) return input;
+        Tensor grouped = input.unsqueeze(-3);
+        long[] shape = grouped.shape;
+        shape[shape.Length - 3] = heads / current;
+        return grouped.expand(shape).flatten(-4, -3);
+    }
+
+    internal static Tensor Attention(Tensor query, Tensor key, Tensor value, Tensor mask, double p,
+                                     bool causal, bool grouped)
+    {
+        if (query.dim() < 2 || key.dim() < 2 || value.dim() < 2 ||
+            query.size(-1) != key.size(-1) || key.size(-2) != value.size(-2))
+            throw new ArgumentException("Attention expects [...,L,E], [...,S,E] and [...,S,Ev].");
+        if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+        if (causal && mask != null) throw new ArgumentException("Use either a causal or an explicit mask.");
+        if (grouped)
+        {
+            if (query.dim() < 3 || key.dim() < 3 || value.dim() < 3 ||
+                key.size(-3) != value.size(-3) || query.size(-3) == 0)
+                throw new ArgumentException("GQA requires query heads and matching KV head counts.");
+            key = RepeatHeads(key, query.size(-3));
+            value = RepeatHeads(value, query.size(-3));
+        }
+        long depth = query.size(-1);
+        float scale = depth == 0 ? 1.0f : (float)(1.0 / Math.Sqrt(depth));
+        Tensor scores = query.matmul(key.transpose(-1,-2)).mul(scale);
+        if (causal)
+        {
+            int rows = (int)query.size(-2);
+            int cols = (int)key.size(-2);
+            mask = zeros(rows, cols);
+            float[] data = mask.values;
+            for (int i = 0; i < rows; i++)
+                for (int j = i + 1; j < cols; j++) data[i * cols + j] = float.NegativeInfinity;
+        }
+        if (mask != null)
+        {
+            if (!Tensor.SameShape(Broadcast(scores.shape, mask.shape), scores.shape))
+                throw new ArgumentException("The additive mask must broadcast to attention scores.");
+            scores = scores.add(mask);
+        }
+        Tensor weights = Normalize(scores, -1, false, true);
+        if (p != 0) weights = nn.functional.dropout(weights, p, true);
+        return weights.matmul(value);
+    }
+
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // TorchSharp exposes the positional argument as is_casual.
+            // Accept is_causal as a named alias for PyTorch callers too.
+            public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
+                Tensor attn_mask = null, double p = 0.0, bool is_casual = false,
+                bool is_causal = false, bool enable_gqa = false)
+                => torch.Attention(query, key, value, attn_mask, p, is_casual || is_causal, enable_gqa);
+        }
+    }
+}

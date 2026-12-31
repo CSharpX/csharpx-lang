@@ -147,6 +147,29 @@ From a source checkout with PyTorch installed, run
 and reference executor by default. Use `--backend nvidia`, `--backend ascend`
 or `--backend ascend-a2` to qualify one device against the same cases.
 
+## Attention and feature normalization
+
+[TorchAttention](../examples/TorchAttention/Program.csxx) projects Q, K and V
+in one linear operation and splits the result into two heads using views.
+It checks the first causal row and backpropagates through a residual connection.
+
+```sh
+csxx run examples/TorchAttention --release
+csxx gpu run examples/TorchAttention --backend nvidia --release
+csxx gpu run examples/TorchAttention --backend ascend --release
+csxx gpu run examples/TorchAttention --backend ascend-a2 --release
+```
+
+[LayerNorm and RMSNorm](../libraries/TorchSharp/Normalization.csxx) normalize
+one or more trailing dimensions. Their weights and optional LayerNorm bias
+are trainable. [Scaled dot product attention](../libraries/TorchSharp/Attention.csxx)
+accepts broadcastable additive float masks, dropout probability `p`, the
+[TorchSharp parameter](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Transformer.cs)
+`is_casual`, the alias `is_causal` and `enable_gqa`. All-negative-infinity
+rows yield zeros in attention. Ordinary softmax retains its NaN behavior.
+These functions compose the existing kernels with host layout transforms.
+The intermediate score matrix and repeated KV heads are materialized.
+
 ## Write a kernel
 
 A module is one `Kernels.csxx` file. Place it beside `Program.csxx` in a

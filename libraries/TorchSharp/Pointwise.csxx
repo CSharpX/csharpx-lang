@@ -120,7 +120,7 @@ public static partial class torch
     public static Tensor softmax(Tensor input, long dim) => Normalize(input, dim, false);
     public static Tensor log_softmax(Tensor input, long dim) => Normalize(input, dim, true);
 
-    private static Tensor Normalize(Tensor input, long dim, bool logarithm)
+    private static Tensor Normalize(Tensor input, long dim, bool logarithm, bool attention = false)
     {
         int axis = Tensor.Axis(dim, Math.Max((int)input.dim(), 1));
         var output = zeros_like(input);
@@ -154,6 +154,21 @@ public static partial class torch
                 }
             }
 #endif
+            if (attention)
+            {
+                // SDPA gives fully masked rows zero probability. Leave other
+                // NaNs alone. The zero row also gives a zero softmax Jacobian.
+                float[] logits = input.values;
+                float[] probabilities = output.values;
+                for (int start = 0; start < logits.Length; start += width)
+                {
+                    int end = start + width;
+                    int at = start;
+                    while (at < end && logits[at] == float.NegativeInfinity) at++;
+                    if (at == end)
+                        for (int j = start; j < end; j++) probabilities[j] = 0.0f;
+                }
+            }
         }
         return Tensor.Track(output, logarithm ? Op.LogSoftmax : Op.Softmax, input, null, 1.0f, axis);
     }

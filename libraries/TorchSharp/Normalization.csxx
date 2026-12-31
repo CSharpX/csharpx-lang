@@ -1,0 +1,66 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    internal static void CheckNormalizedShape(long[] normalized_shape)
+    {
+        if (normalized_shape == null || normalized_shape.Length == 0)
+            throw new ArgumentException("Normalization requires at least one dimension.");
+        Tensor.Count(normalized_shape);
+    }
+
+    internal static Tensor NormalizeFeatures(Tensor input, long[] shape, Tensor weight, Tensor bias,
+                                             double eps, bool center)
+    {
+        CheckNormalizedShape(shape);
+        if (shape.Length > input.dim() ||
+            (weight != null && !Tensor.SameShape(weight.shape, shape)) ||
+            (bias != null && !Tensor.SameShape(bias.shape, shape)))
+            throw new ArgumentException("Invalid normalization parameters.");
+        int first = (int)input.dim() - shape.Length;
+        for (int i = 0; i < shape.Length; i++)
+            if (input.size(i + first) != shape[i])
+                throw new ArgumentException("normalized_shape must match the trailing input dimensions.");
+
+        // Treat all normalized dimensions as one row. Variance is the mean
+        // squared deviation (correction zero), not E[x*x] - E[x]^2.
+        Tensor row = input.flatten(first);
+        if (center) row = row.sub(row.mean(-1, true));
+        Tensor inverse = row.square().mean(-1, true).add((float)eps).rsqrt();
+        Tensor result = row.mul(inverse).reshape(input.shape);
+        if (weight != null) result = result.mul(weight);
+        if (bias != null) result = result.add(bias);
+        return result;
+    }
+
+    public static partial class nn
+    {
+        public static LayerNorm LayerNorm(long[] normalized_shape, double eps = 1e-5,
+                                          bool elementwise_affine = true, bool bias = true)
+            => new LayerNorm(normalized_shape, eps, elementwise_affine, bias);
+        public static LayerNorm LayerNorm(long normalized_shape, double eps = 1e-5,
+                                          bool elementwise_affine = true, bool bias = true)
+            => LayerNorm(new long[] { normalized_shape }, eps, elementwise_affine, bias);
+
+        public static RMSNorm RMSNorm(long normalized_shape, double eps = 1.1920928955078125e-7,
+                                      bool elementwise_affine = true)
+            => new RMSNorm(new long[] { normalized_shape }, eps, elementwise_affine);
+        public static RMSNorm RMSNorm(long[] normalized_shape, double eps = 1.1920928955078125e-7,
+                                      bool elementwise_affine = true)
+            => new RMSNorm(normalized_shape, eps, elementwise_affine);
+
+        public static partial class functional
+        {
+            public static Tensor layer_norm(Tensor input, long[] normalized_shape, Tensor weight = null,
+                                             Tensor bias = null, double eps = 1e-5)
+                => torch.NormalizeFeatures(input, normalized_shape, weight, bias, eps, true);
+
+            public static Tensor rms_norm(Tensor input, long[] normalized_shape, Tensor weight = null,
+                                           double eps = 1.1920928955078125e-7)
+                => torch.NormalizeFeatures(input, normalized_shape, weight, null, eps, false);
+        }
+    }
+}

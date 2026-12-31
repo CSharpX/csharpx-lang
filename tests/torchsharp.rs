@@ -447,3 +447,37 @@ static class Worker {
 "#;
     assert_eq!(run(source, true), "2\n");
 }
+
+#[test]
+fn attention_handles_masked_rows_shared_heads_and_invalid_shapes() {
+    let source = r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+var q = ones(1,4,2,3,true);
+var k = ones(1,2,3,3,true);
+var v = arange(12).reshape(1,2,3,2).requires_grad_();
+var mask = zeros(2,3);
+mask[1].fill_(float.NegativeInfinity);
+var a = scaled_dot_product_attention(q,k,v,mask,enable_gqa:true);
+if (a[0,0,0,0].item() != 2 || a[0,3,0,1].item() != 9 || a.select(2,1).sum().item() != 0)
+    throw new Exception("GQA or mask");
+a.sum().backward();
+if (Math.Abs(v.grad.sum().item() - 8) > 0.0001 || !float.IsFinite(k.grad.sum().item()))
+    throw new Exception("mask gradient");
+var causal = scaled_dot_product_attention(q,k,v,is_casual:true,enable_gqa:true);
+if (causal[0,0,1,0].item() != 1 || causal[0,2,0,1].item() != 7) throw new Exception("causal mask");
+if (nn.LayerNorm(3,elementwise_affine:false).parameters().Length != 0 ||
+    nn.LayerNorm(3,bias:false).parameters().Length != 1 || nn.RMSNorm(3).parameters().Length != 1)
+    throw new Exception("normalization parameters");
+int errors = 0;
+try { layer_norm(q,new long[] {2,2}); } catch (ArgumentException) { errors++; }
+try { rms_norm(q,new long[0]); } catch (ArgumentException) { errors++; }
+try { scaled_dot_product_attention(q,k,v,mask,is_causal:true); } catch (ArgumentException) { errors++; }
+try { scaled_dot_product_attention(ones(1,3,2,3),k,v,enable_gqa:true); } catch (ArgumentException) { errors++; }
+try { scaled_dot_product_attention(ones(2,3),ones(4,3),ones(5,2)); } catch (ArgumentException) { errors++; }
+Console.WriteLine(errors);
+"#;
+    assert_eq!(run(source, true), "5\n");
+}

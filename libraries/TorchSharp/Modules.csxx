@@ -152,3 +152,50 @@ public sealed class Dropout : Module
 
     public override Tensor forward(Tensor input) => torch.nn.functional.dropout(input, probability, training);
 }
+
+public sealed class LayerNorm : Module
+{
+    public Tensor weight { get; }
+    public Tensor bias { get; }
+    public double eps { get; set; }
+    public long[] normalized_shape { get; }
+
+    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias)
+    {
+        torch.CheckNormalizedShape(shape);
+        normalized_shape = new long[shape.Length];
+        for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
+        eps = epsilon;
+        weight = affine ? torch.ones(shape, true) : null;
+        bias = affine && includeBias ? torch.zeros(shape, true) : null;
+    }
+
+    public override Tensor[] parameters()
+    {
+        if (weight == null) return new Tensor[0];
+        return bias == null ? new Tensor[] { weight } : new Tensor[] { weight, bias };
+    }
+
+    public override Tensor forward(Tensor input)
+        => torch.nn.functional.layer_norm(input, normalized_shape, weight, bias, eps);
+}
+
+public sealed class RMSNorm : Module
+{
+    public Tensor weight { get; }
+    public double eps { get; set; }
+    public long[] normalized_shape { get; }
+
+    internal RMSNorm(long[] shape, double epsilon, bool affine)
+    {
+        torch.CheckNormalizedShape(shape);
+        normalized_shape = new long[shape.Length];
+        for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
+        eps = epsilon;
+        weight = affine ? torch.ones(shape, true) : null;
+    }
+
+    public override Tensor[] parameters() => weight == null ? new Tensor[0] : new Tensor[] { weight };
+    public override Tensor forward(Tensor input)
+        => torch.nn.functional.rms_norm(input, normalized_shape, weight, eps);
+}

@@ -439,8 +439,12 @@ impl Catalog {
             };
             match (&values[i], plain(&target)) {
                 (Evidence::Elements(items), target)
-                    if collection_item(target)
-                        .is_some_and(|item| items.iter().all(|v| accepts(v, item))) => {}
+                    if collection_item(target).is_some_and(|item| {
+                        items.iter().all(|v| match v {
+                            Evidence::Value(t) => accepts(t, item),
+                            _ => true,
+                        })
+                    }) => {}
                 (Evidence::Elements(_), _) => return false,
                 (Evidence::Value(ty), Type::ByRef(inner, _)) if ty != inner.as_ref() => {
                     return false;
@@ -504,6 +508,9 @@ impl Catalog {
                         continue;
                     }
                     for item in items {
+                        let Evidence::Value(item) = item else {
+                            continue;
+                        };
                         if prefers(item, y, x) {
                             return false;
                         }

@@ -238,7 +238,7 @@ pub(super) fn match_names_ext<'n>(
 // type. A missing value is a target-typed default or an out declaration.
 enum Argument {
     Scalar(Option<Expr>),
-    Items(Vec<Option<Expr>>),
+    Items(Vec<Argument>),
 }
 
 impl Argument {
@@ -257,10 +257,14 @@ impl Argument {
                 _ => Evidence::None,
             },
             Self::Items(items) => {
+                let A::NewArray(_, _, nodes) = &arg.kind else {
+                    unreachable!()
+                };
                 let mut types = vec![];
-                for value in items.iter().flatten() {
-                    if !types.contains(&value.ty) {
-                        types.push(value.ty.clone());
+                for (item, node) in items.iter().zip(nodes) {
+                    let evidence = item.evidence(node);
+                    if evidence != Evidence::None && !types.contains(&evidence) {
+                        types.push(evidence);
                     }
                 }
                 Evidence::Elements(types)
@@ -323,7 +327,7 @@ impl<'a> Checker<'a> {
         {
             return items
                 .iter()
-                .map(|v| self.argument(v))
+                .map(|v| self.call_argument(v))
                 .collect::<Result<_>>()
                 .map(Argument::Items);
         }
@@ -449,7 +453,15 @@ impl<'a> Checker<'a> {
         target: &Type,
         is_in_param: bool,
     ) -> bool {
-        let accepts = |v: &Expr, ty: &Type| self.accepts_value(v, ty);
+        let accepts_items = |items: &[Argument], ty: &Type| {
+            let A::NewArray(_, _, nodes) = &arg.kind else {
+                unreachable!()
+            };
+            items
+                .iter()
+                .zip(nodes)
+                .all(|(item, node)| self.accepts_argument(item, node, ty, false))
+        };
         if matches!(arg.kind, A::InRef(_)) {
             if !is_in_param {
                 return false;
@@ -472,12 +484,10 @@ impl<'a> Checker<'a> {
             return self.accepts_argument(value, arg, inner, false);
         }
         match (value, &arg.kind, target) {
-            (Argument::Items(items), _, Type::Array(ty)) => {
-                items.iter().flatten().all(|v| accepts(v, ty))
-            }
+            (Argument::Items(items), _, Type::Array(ty)) => accepts_items(items, ty),
             (Argument::Items(items), _, ty) if ty.span_view() => self
                 .span_element(ty)
-                .is_some_and(|elem| items.iter().flatten().all(|v| accepts(v, &elem))),
+                .is_some_and(|elem| accepts_items(items, &elem)),
             (Argument::Items(items), _, Type::Class(name))
                 if matches!(
                     name.split('<').next(),
@@ -496,9 +506,9 @@ impl<'a> Checker<'a> {
                         Type::Array(elem) => Some(elem.as_ref()),
                         _ => None,
                     })
-                    .is_some_and(|elem| items.iter().flatten().all(|v| accepts(v, elem)))
+                    .is_some_and(|elem| accepts_items(items, elem))
             }
-            (Argument::Scalar(Some(v)), _, ty) => accepts(v, ty),
+            (Argument::Scalar(Some(v)), _, ty) => self.accepts_value(v, ty),
             (Argument::Scalar(None), A::OutVar(t, _), Type::ByRef(element, true)) => {
                 t.as_ref().is_none_or(|ty| ty == element.as_ref())
             }
@@ -594,7 +604,7 @@ impl<'a> Checker<'a> {
         let values = nodes
             .iter()
             .zip(items)
-            .map(|(node, v)| self.finish_argument(node, v, item))
+            .map(|(node, v)| self.convert_argument(node, v, item, false))
             .collect::<Result<_>>()?;
         Ok(Expr {
             ty: target.clone(),
@@ -619,6 +629,15 @@ impl<'a> Checker<'a> {
         // Signed targets win ties against an unsigned target of equal or greater width.
         matches!((a, b), (Int, UInt | ULong) | (Long, ULong))
             || self.implicit(a, b) && !self.implicit(b, a)
+    }
+
+    // Keep comparisons at the same nesting depth as the target. An
+    // empty row supplies no preference, and a mixed row can favor both.
+    fn prefers_element(&self, arg: &Argument, a: &Type, b: &Type) -> bool {
+        if let (Argument::Items(values), Type::Array(x), Type::Array(y)) = (arg, a, b) {
+            return values.iter().any(|v| self.prefers_element(v, x, y));
+        }
+        a != b && self.prefers(arg.scalar(), a, b)
     }
 
     fn better(
@@ -664,10 +683,10 @@ impl<'a> Checker<'a> {
                 if let (Type::Array(ea), Type::Array(eb)) = (a, b) {
                     // [] cannot favor either element type.
                     for value in items {
-                        if self.prefers(value.as_ref(), eb, ea) {
+                        if self.prefers_element(value, eb, ea) {
                             return false;
                         }
-                        better |= self.prefers(value.as_ref(), ea, eb);
+                        better |= self.prefers_element(value, ea, eb);
                     }
                     continue;
                 }
@@ -1336,18 +1355,8 @@ impl<'a> Checker<'a> {
                 let mut expanded_elems = Vec::new();
                 for (i, &p) in order.iter().enumerate() {
                     if expanded && p == last {
-                        match &actual[i] {
-                            Evidence::Value(ty) if !expanded_elems.contains(ty) => {
-                                expanded_elems.push(ty.clone());
-                            }
-                            Evidence::Elements(ts) => {
-                                for t in ts {
-                                    if !expanded_elems.contains(t) {
-                                        expanded_elems.push(t.clone());
-                                    }
-                                }
-                            }
-                            _ => {}
+                        if actual[i] != Evidence::None && !expanded_elems.contains(&actual[i]) {
+                            expanded_elems.push(actual[i].clone());
                         }
                     } else if reduced
                         && p == 0

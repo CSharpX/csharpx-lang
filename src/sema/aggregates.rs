@@ -863,6 +863,9 @@ impl Checker<'_> {
         let values = values
             .iter()
             .map(|v| match (element, &v.kind) {
+                (Some(t), _) if matches!(v.qualifier, Some(ast::Qualifier::Collection)) => {
+                    self.value_as(v, t.clone())
+                }
                 (Some(t), A::Default(None)) => self.value_as(v, t.clone()),
                 _ => self.expr(v),
             })

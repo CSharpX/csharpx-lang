@@ -139,6 +139,11 @@ CASES = {
     ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
+    "jagged_shapes": (
+        "long[][] dims = new long[2][]; dims[0] = [3,1]; dims[1] = [1,4]; "
+        "System.Console.WriteLine(Axes(dims)); System.Console.WriteLine(Axes([[3,1],[1,4]])); "
+        "int Axes(params long[][] sizes) => sizes[0].Length;"
+    ),
     "struct_foreach": (
         "foreach (var i in new Items()) System.Console.WriteLine(i); "
         "struct Items { public Items GetEnumerator() => this; int n; "

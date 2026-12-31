@@ -1333,3 +1333,27 @@ fn struct_enumerators_have_one_cursor_and_cleanup_on_every_exit() {
         "10\n1\n5\n1\n2\n7\n10\n1\n11\n",
     );
 }
+
+#[test]
+fn jagged_arrays_reject_sized_inner_ranks_and_missing_element_conversions() {
+    reject(&[
+        ("int[][] a = new int[3][2];", "CSXX1003"),
+        ("int[][] a = new int[][3];", "CSXX1003"),
+        ("int[2][] a;", "CSXX1003"),
+        ("int[][] a = [[1], [], [null]];", "CSXX2003"),
+        ("int[][] a = [[1], [2L]];", "CSXX2003"),
+        (
+            "using System; Span<int>[][] a = new Span<int>[2][];",
+            "CSXX2028",
+        ),
+        ("F([[1], [2]]); void F<T>(T[] x) {}", "CSXX2014"),
+    ]);
+}
+
+#[test]
+fn jagged_arrays_preserve_aliases_lengths_and_null_rows() {
+    run_both(
+        include_str!("compatibility/match/jagged_arrays.csxx"),
+        "length\n3\nTrue\n8\n12\nTrue\nTrue\n7\n7\n19\n3\n4\ndog\ncat\nnull\nbounds\n0\n45\n1\n2\n3\n3\n5\n8\n10\n31\n32\n",
+    );
+}

@@ -225,6 +225,7 @@ or collection local can supply the type to `new`, for example
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
+| `T[][]` | Jagged array. `new T[n][]` allocates n null row references. Rows can have different lengths. `int[][] a = [[1], [], [2, 3]];` supplies a type for every collection. |
 | `T[,]` | Rectangular, zero-based array with checked row and column indexes. |
 | `class` | A reference to a managed object. Assignment copies the reference. |
 | `interface` | A reference to a class instance that implements the declared methods. |

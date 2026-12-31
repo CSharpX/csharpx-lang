@@ -922,7 +922,7 @@ impl Context<'_> {
                         }
                     }
                 }
-                values[i] = Evidence::Elements(elements);
+                values[i] = Evidence::Elements(elements.into_iter().map(Evidence::Value).collect());
                 continue;
             }
             let saved_label = arg.label.take();

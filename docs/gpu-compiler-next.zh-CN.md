@@ -729,3 +729,35 @@ python3 tools/verify_torchsharp.py target/debug/csxx --scoped --backend cpu --de
    `cargo test --test using_static -- linq_iterator`。`tests/gpu/TorchSize.csxx`
    再覆盖真实源库的 tuple 转换、切片、拼接、索引、枚举、随机张量和视图梯度。
    尚未实现任意结构体到接口变量的装箱，直接枚举值类型无需分配装箱对象。
+
+## P0.9 交错数组与集合表达式
+
+上游 [broadcast_shapes](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.OtherOperations.cs#L97)
+接收 `params long[][] shapes`。`jagged_shapes` 探针覆盖已分配的数组与嵌套字面量。
+分支已实现普通一维数组的嵌套。
+
+```csharp
+long[][] dims = new long[2][];
+dims[0] = [2, 1];
+dims[1] = [3];
+System.Console.WriteLine(Width(dims));
+System.Console.WriteLine(Width([[2, 1], [3]]));
+System.Console.WriteLine(Width([2, 1], [3]));
+int Width(params long[][] shapes) => shapes[0].Length + shapes[1].Length;
+```
+
+1. `src/parser/aggregates.rs::array_type` 中最左的 rank 属于最深的语法节点。
+   `new T[Count()][][]` 的最外层数组长度是 Count()，元素是 `T[][]`，初值为 null。
+   只接受第一个 rank 带长度，声明时所有 rank 都无长度。继续拒绝矩形和交错混合 rank。
+2. `src/sema/aggregates.rs::array` 在目标有元素类型时递归把子集合交给 `value_as`。
+   `src/sema/overloads.rs` 把 `Argument::Items` 的元素也表示成 Argument，
+   每个实参按源顺序绑定一次。针对每个候选的每一层验证元素转换，逐叶比较最佳转换。
+   空行不给偏好。普通形式与 params 展开形式在候选确定后只构造一次外层数组。
+3. `src/generics/infer.rs::Inference::elements` 用嵌套 `Evidence::Elements` 保留
+   表达式层级。每次只在对应形参能提供行元素类型时下潜。`F<T>(T[][])` 可由
+   `[[5],[8L]]` 推出 long，`F<T>(T[])` 不能据此自创一个 int[] 实参。
+4. `src/llvm.rs` 已经为数组元素计算 `reference_layout`。外层每格含一个受 GC
+   跟踪的行引用，不能用最内层标量的 stride 分配，不能把设备指针表当作托管数组传输。
+   `CSXX_GC_STRESS=1 target/debug/csxx run tests/compatibility/match/jagged_arrays.csxx --release`
+   验证浅拷贝、行别名、ref、三层数组、对象存活、越界和空行。Roslyn 与两种本机
+   编译模式的 27 行结果一致。记录属性的序列化、跨工作线程和设备 ABI 仍有独立约束。

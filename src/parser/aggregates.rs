@@ -39,10 +39,15 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(rank)),
         };
         if element.kind() == "array_type" {
-            bail!(
-                "{}: error CSXX1002: jagged arrays are unsupported",
-                self.loc(element)
-            );
+            // In new T[n][][], C# sizes the outer array first. The syntax
+            // tree attaches the leftmost rank to the innermost type node.
+            // Keep that one length expression, and build the element type
+            // out of the remaining empty ranks.
+            if size.is_some() || self.matrix_rank(element)? {
+                return Err(self.unsupported(rank));
+            }
+            let (item, length) = self.array_type(element)?;
+            return Ok((Type::Array(Box::new(item)), length));
         }
         Ok((self.ty(element, false)?, size))
     }

@@ -19,10 +19,10 @@ impl std::error::Error for Required {}
 
 /// A collection expression has no intrinsic array type. Unlike a typed
 /// array it supplies lower bounds, separately for each of its elements.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Evidence {
     Value(Type),
-    Elements(Vec<Type>),
+    Elements(Vec<Evidence>),
     None,
 }
 
@@ -274,17 +274,7 @@ impl Expansion {
                         inference.collect(formal, value, Out);
                     }
                 }
-                Evidence::Elements(values) => {
-                    let formal = match formal {
-                        Type::Annotated(inner) => inner.as_ref(),
-                        other => other,
-                    };
-                    if let Type::Array(item) = formal {
-                        for value in values {
-                            inference.collect(item, value, Out);
-                        }
-                    }
-                }
+                Evidence::Elements(values) => inference.elements(formal, values),
                 Evidence::None => {}
             }
         }
@@ -331,6 +321,24 @@ struct Inference<'a> {
 }
 
 impl Inference<'_> {
+    fn elements(&mut self, formal: &Type, values: &[Evidence]) {
+        // A nested collection expression is not a typed array. Infer
+        // against its elements only if this formal supplies a row type.
+        let formal = match formal {
+            Type::Annotated(inner) | Type::ByRef(inner, false) => inner.as_ref(),
+            other => other,
+        };
+        if let Type::Array(item) = formal {
+            for value in values {
+                match value {
+                    Evidence::Value(t) => self.collect(item, t, Out),
+                    Evidence::Elements(items) => self.elements(item, items),
+                    Evidence::None => {}
+                }
+            }
+        }
+    }
+
     fn collect(&mut self, formal: &Type, actual: &Type, direction: Variance) {
         // Infer the pointed-to type invariantly. A raw pointer is never
         // itself the generic argument, including for an unconstrained T.

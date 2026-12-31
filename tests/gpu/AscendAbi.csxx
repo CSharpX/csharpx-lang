@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using static Cuda;
 
 Cuda.Check(Cuda.cudaProbeDeviceCount(out int before));
 if (before != 2) throw new Exception("Uninitialized device probe");
@@ -10,6 +11,68 @@ Cuda.Check(Cuda.cudaInit(1));
 if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
 nint one = new IntPtr(1);
 nint two = new IntPtr(2);
+Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 1));
+if (prop.Name != "Ascend test" || prop.totalGlobalMem != 34359738369UL ||
+    prop.multiProcessorCount != 21 || prop.l2CacheSize != 123456 ||
+    cudaDeviceGetAttribute(out int numa, cudaDevAttrHostNumaId, 1) != cudaErrorNotSupported || numa != 0 ||
+    cudaDeviceGetAttribute(out int bad, cudaDevAttrMultiProcessorCount, 2) != cudaErrorInvalidValue ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrMultiProcessorCount, 4) != 916 ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrComputeCapabilityMajor, 1) != cudaErrorNotSupported ||
+    cudaDriverGetVersion(out bad) != cudaErrorNotSupported || bad != 0)
+    throw new Exception("Device information mapping");
+#if CSXX_ASCEND_A2
+if (prop.warpSize != 0 || prop.maxThreadsPerBlock != 0 ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrWarpSize, 1) != cudaErrorNotSupported)
+    throw new Exception("AIV is not a SIMT warp");
+#else
+unsafe {
+    if (prop.maxThreadsPerBlock != 1024 || prop.warpSize != 32 ||
+        prop.sharedMemPerMultiprocessor != 196608UL || prop.maxThreadsPerMultiProcessor != 2048 ||
+        prop.maxGridSize[0] != 65535 || prop.maxGridSize[2] != 65533 || prop.maxThreadsDim[1] != 512 ||
+        cudaDeviceGetAttribute(out bad, cudaDevAttrWarpSize, 3) != cudaErrorNotSupported)
+        throw new Exception("950 limits");
+}
+#endif
+cudaDeviceProp request = default;
+request.multiProcessorCount = 21;
+Check(cudaChooseDevice(out int picked, ref request));
+if (picked != 1) throw new Exception("Device selection");
+request.multiProcessorCount = 22;
+if (cudaChooseDevice(out picked, ref request) != cudaErrorNoDevice || picked != -1)
+    throw new Exception("No matching device");
+Check(cudaDeviceCanAccessPeer(out int can, 1, 0));
+Check(cudaDeviceGetP2PAttribute(out int reverse, cudaDevP2PAttrAccessSupported, 0, 1));
+if (can != 1 || reverse != 0 || cudaDeviceEnablePeerAccess(0, 3U) != 357 ||
+    cudaMemcpyPeer(one, 1, two, 0, 8UL) != cudaErrorInvalidDevice ||
+    cudaMemcpyPeer(two, 0, one, 1, 8UL) != cudaErrorPeerAccessNotEnabled ||
+    cudaMemcpyPeer(two, 7, one, 1, 8UL) != 419)
+    throw new Exception("Directional peer capability or status");
+Check(cudaDeviceEnablePeerAccess(0, 0U));
+Check(cudaMemcpyPeer(two, 0, one, 1, 8589934601UL));
+Check(cudaMemcpyPeerAsync(two, 0, one, 1, 8589934601UL, two));
+nint peerSource = Marshal.AllocHGlobal(48);
+nint peerDest = Marshal.AllocHGlobal(64);
+try {
+    cudaMemcpy3DPeerParms p = new cudaMemcpy3DPeerParms {
+        srcDevice = 1, dstDevice = 0, extent = make_cudaExtent(8UL, 2UL, 2UL),
+        srcPtr = make_cudaPitchedPtr(peerSource, 12UL, 8UL, 2UL),
+        dstPtr = make_cudaPitchedPtr(peerDest, 16UL, 8UL, 2UL)
+    };
+    Marshal.WriteInt32(peerSource, 40, 9234);
+    Marshal.WriteInt32(peerDest, 56, 123);
+    Check(cudaMemcpy3DPeer(ref p));
+    if (Marshal.ReadInt32(peerDest, 52) != 9234) throw new Exception("Peer volume");
+    Marshal.WriteInt32(peerSource, 40, 729);
+    Check(cudaMemcpy3DPeerAsync(p, two));
+    if (Marshal.ReadInt32(peerDest, 52) != 729 || Marshal.ReadInt32(peerDest, 56) != 123)
+        throw new Exception("Queued peer volume");
+} finally {
+    Marshal.FreeHGlobal(peerSource);
+    Marshal.FreeHGlobal(peerDest);
+    Check(cudaDeviceDisablePeerAccess(0));
+}
+if (cudaMemcpyPeerAsync(two, 0, one, 1, 8UL, two) != cudaErrorPeerAccessNotEnabled)
+    throw new Exception("Peer access outlived disable");
 if (Cuda.cudaStreamQuery(one) != 0 || Cuda.cudaStreamQuery(two) != 600 ||
     Cuda.cudaEventQuery(one) != 0 || Cuda.cudaEventQuery(two) != 600 ||
     Cuda.cudaStreamQuery(IntPtr.Zero) != 78 || Cuda.cudaEventQuery(IntPtr.Zero) != 77)

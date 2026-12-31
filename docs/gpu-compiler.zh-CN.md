@@ -1168,3 +1168,36 @@ struct IndexRange {
 logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 1536、12、2、128、8960。
 词表固定 257，权重是可复现的测试数据。设备模拟下初始化完成后只再上传 4 字节的
 首个行偏移，四步之间不回读，最终只读 8 字节的 Int64。上述统计只覆盖作用域内显式传输。
+
+## P0 可复现的原生聚合 ABI 验证
+
+`tools/verify_cuda_layout.py` 在两个独立进程里计算结果。C 端用 `_Alignof`、
+`offsetof` 与 `sizeof`。CSharpX 端用 `sizeof(T)`、首部插入一个 byte 的
+`Align<T>` 等价具体结构、字段地址差。定长数组对比首元素偏移并核对全长。
+CUDA 12.6 的 64 位测试覆盖 7 个结构、124 个字段和 165 个常量。`cudaDeviceProp`
+共 1032 字节，`uuid` 在 256，`maxThreadsPerBlock` 在 320，`maxGridSize` 在 336。
+`cudaMemcpy3DPeerParms` 共 168 字节，两个设备号都在对应指针之后，不能挪到尾部。
+校验命令见 [GPU 指南](gpu.md#write-a-kernel)。有 C 头文件就可以做这一步。
+
+下一步建议把对布局的检查接入编译器本身。实现时先拆开「值的内存布局」与
+「参数在目标调用约定下如何传递」。CUDA 里大型属性结构由指针传递，三维 extent
+也会按值传递。只核对栈槽总长会漏过由寄存器分类带来的错误。
+
+1. 在 `src/native_abi.rs` 给每个具体声明缓存 `Layout { size, align, offsets, abi_class }`。
+   key 包含目标 triple、指针宽度、pack、显式布局、枚举底层类型、内联数组长度和
+   全部闭合类型参数。用 checked 的 `align_up` 与 `count * stride`，最后再做
+   tail padding。字段按源声明顺序保存，不能按名称排序。相互嵌套的值类型要检测环。
+2. 在 LLVM 生成前验证 `byval`、`sret`、指针和直接标量参数。对隐式返回地址标志、
+   小整数/布尔扩展、过度对齐的槽各写一个 C 配对测试。Linux AArch64、Linux x64
+   和 arm64 macOS 需要独立基准。当前可以参考 `tests/gpu/cuda_devices.c` 与
+   `tests/gpu/cuda_volume.c`，用超过 4 GiB 的哨兵、不同源目标序号及非空 stream
+   检查参数次序和截断。头文件布局通过不代表已完成设备执行。
+3. `cudaGetDeviceProperties` 请求 v2 符号。将来如果支持另一代 CUDART，先检查
+   符号与头文件版本对应关系，再选结构描述，旧结构不能直接交给未知大小的新入口。
+   昇腾按 [CANN 9.2 枚举](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/25-02_Enumerations.md)
+   的属性编号读取 64 位值，窄化时检查符号和高位。主机 NUMA 节点编号没有纳入
+   该版本的映射。A2/A3 对 warp 属性返回 801，不能用模拟器的 32 作为真机能力。
+4. 对跨卡复制，把 `(srcDevice, dstDevice, srcPtr, dstPtr, stream)` 保留到调度层。
+   不能依据反方向已启用来消除源方向的权限查询。未来缓存权限时要把上下文版本号
+   放入 key，处理 disable、reset、外部 FFI 和多线程失效。任一设备的流完成之前
+   不允许内存规划器回收源或目的分配。

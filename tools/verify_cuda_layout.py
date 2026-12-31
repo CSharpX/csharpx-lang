@@ -1,0 +1,99 @@
+"""Check native CUDA ABI offsets, sizes, alignment and constants without linking a driver."""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ("Cuda", "Streams", "Volume", "DeviceProperties", "Peers")
+TYPES = ("cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
+         "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms")
+
+
+def run(*cmd):
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
+    if result.returncode:
+        raise SystemExit(f"{cmd[0]} failed\n{result.stdout}{result.stderr}")
+    return result.stdout.strip().splitlines()
+
+
+def generate(work):
+    text = ""
+    for file in FILES:
+        src = ROOT / "runtime" / "gpu" / (file + ".csxx")
+        text += src.read_text(encoding="utf-8")
+        shutil.copy(src, work / src.name)
+    (work / "Probe.csxxproj").write_text(
+        '<Project Sdk="CSharpX.Sdk"><PropertyGroup><DefineConstants>CSXX_NVIDIA</DefineConstants>'
+        '</PropertyGroup></Project>\n', encoding="utf-8")
+    c = ["#include <cuda_runtime_api.h>", "#include <stddef.h>", "#include <stdio.h>",
+         "int main(void) {"]
+    cs = ["using System;", "unsafe {"]
+    align = []
+    labels = []
+
+    def check(label, native, managed):
+        labels.append(label)
+        c.append(f'printf("%lld\\n", (long long)({native}));')
+        cs.append(f"Console.WriteLine((long)({managed}));")
+
+    count = 0
+    for i, name in enumerate(TYPES):
+        ty = name if name == "cudaUUID_t" else f"struct {name}"
+        match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)
+        if not match:
+            raise SystemExit(f"missing declaration of {name}")
+        fields = re.findall(r"public (?:fixed )?(\w+) (\w+)(?:\[(\d+)\])?;", match[1])
+        if not fields:
+            raise SystemExit(f"no fields found for {name}")
+        align.append(f"struct Align{i} {{ public byte prefix; public {name} value; }}")
+        cs += [f"{name} s{i} = default;", f"Align{i} a{i} = default;"]
+        check(name + " size", f"sizeof({ty})", f"sizeof({name})")
+        check(name + " alignment", f"_Alignof({ty})",
+              f"(long)(nint)(&a{i}.value) - (long)(nint)(&a{i})")
+        for elem, field, length in fields:
+            count += 1
+            suffix = "[0]" if length else ""
+            check(f"{name}.{field} offset", f"offsetof({ty},{field})",
+                  f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
+            check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{field})",
+                  f"sizeof({elem}) * {length or 1}")
+    constants = re.findall(r"\bpublic const u?int (cuda\w+) =", text)
+    for name in constants:
+        check(name, name, "Cuda." + name)
+    c += ["return 0;", "}"]
+    cs += ["}", *align]
+    (work / "Probe.c").write_text("\n".join(c) + "\n", encoding="utf-8")
+    (work / "Program.csxx").write_text("\n".join(cs) + "\n", encoding="utf-8")
+    return labels, count, len(constants)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--cuda-include", type=Path, required=True,
+                        help="CUDA 12.6 include directory with cuda_runtime_api.h and crt/")
+    parser.add_argument("--cc", default="cc")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="csxx-cuda-layout-") as tmp:
+        work = Path(tmp)
+        labels, fields, constants = generate(work)
+        exe = work / "abi"
+        run(args.cc, "-std=c11", "-I", args.cuda_include, work / "Probe.c", "-o", exe)
+        expected = run(exe)
+        for opt in ([], ["--release"]):
+            values = run(args.compiler, "run", work, *opt)
+            if len(values) != len(labels) or len(expected) != len(labels):
+                raise SystemExit(f"expected {len(labels)} lines, got {len(expected)} C and {len(values)} CSharpX")
+            errors = [f"{label}: C={want}, CSharpX={got}"
+                      for label, want, got in zip(labels, expected, values) if want != got]
+            if errors:
+                raise SystemExit("\n".join(errors))
+            profile = "Release" if opt else "Debug"
+            print(f"PASS {profile} CUDA layouts: {len(TYPES)} types, {fields} fields, {constants} constants")
+
+
+if __name__ == "__main__":
+    main()

@@ -365,6 +365,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             generated.join("Volume.csxx"),
             include_str!("../runtime/gpu/Volume.csxx"),
         ),
+        (
+            generated.join("DeviceProperties.csxx"),
+            include_str!("../runtime/gpu/DeviceProperties.csxx"),
+        ),
+        (
+            generated.join("Peers.csxx"),
+            include_str!("../runtime/gpu/Peers.csxx"),
+        ),
         (generated.join("Bindings.csxx"), bindings.as_str()),
     ];
     for (path, _) in &files {

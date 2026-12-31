@@ -395,6 +395,8 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 
 # Keep accelerator examples and conformance tools runnable from a clean SDK.
 GPU_FILES = (
+    "tools/verify_cuda_layout.py", "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",
+    "runtime/gpu/DeviceProperties.csxx", "runtime/gpu/Peers.csxx",
     "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",

@@ -1,0 +1,46 @@
+using System;
+using static Cuda;
+
+const ulong bytes = 8589934595UL;
+unsafe
+{
+    if (sizeof(cudaDeviceProp) != 1032 || sizeof(cudaMemcpy3DPeerParms) != 168)
+        throw new Exception("Wrong CUDA struct layout");
+    Check(cudaGetDeviceProperties(out cudaDeviceProp info, 3));
+    if (info.Name != "Test 12.6" || info.uuid.bytes[15] != 255 || info.luid[7] != 99 ||
+        info.totalGlobalMem != bytes || info.maxGridSize[2] != 12345 ||
+        info.multiProcessorCount != 128 || info.reserved[59] != -19)
+        throw new Exception("Device fields are misplaced.");
+    Check(cudaChooseDevice(out int device,ref info));
+    if (device != 3) throw new Exception("Device selection");
+}
+Check(cudaDeviceGetAttribute(out int numa,cudaDevAttrHostNumaId,3));
+Check(cudaGetDeviceFlags(out uint flags));
+if (numa != -1 || flags != (cudaDeviceScheduleYield | cudaDeviceSyncMemops))
+    throw new Exception("Attributes or flags");
+Check(cudaInitDevice(3,flags,cudaInitDeviceFlagsAreValid));
+Check(cudaSetDeviceFlags(flags));
+Check(cudaRuntimeGetVersion(out int runtimeVersion));
+Check(cudaDriverGetVersion(out int driverVersion));
+if (runtimeVersion != 12060 || driverVersion != 12070 ||
+    cudaGetErrorName(cudaErrorInvalidDevice) != "cudaErrorInvalidDevice" ||
+    cudaGetErrorString(cudaErrorInvalidDevice) != "invalid device ordinal")
+    throw new Exception("Version or status");
+Check(cudaDeviceCanAccessPeer(out int can,3,2));
+Check(cudaDeviceGetP2PAttribute(out int attr,cudaDevP2PAttrAccessSupported,3,2));
+if (can != 1 || attr != 1) throw new Exception("Peer capabilities");
+Check(cudaDeviceEnablePeerAccess(2,0U));
+nint dst = new IntPtr(4294967301L);
+nint src = new IntPtr(4294967303L);
+nint stream = new IntPtr(4294967305L);
+Check(cudaMemcpyPeer(dst,2,src,3,bytes));
+Check(cudaMemcpyPeerAsync(dst,2,src,3,bytes,stream));
+var transfer = new cudaMemcpy3DPeerParms {
+    srcPtr = make_cudaPitchedPtr(src,bytes,4,1), srcPos = make_cudaPos(0,5,0), srcDevice = 3,
+    dstPtr = make_cudaPitchedPtr(dst,bytes,4,1), dstPos = make_cudaPos(0,0,9), dstDevice = 2,
+    extent = make_cudaExtent(4,1,bytes)
+};
+Check(cudaMemcpy3DPeer(ref transfer));
+Check(cudaMemcpy3DPeerAsync(transfer,stream));
+Check(cudaDeviceDisablePeerAccess(2));
+Console.WriteLine("CUDA device ABI passed");

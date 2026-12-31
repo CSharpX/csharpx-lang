@@ -10,6 +10,7 @@ static void *workspace;
 static int pending = 12345;
 static unsigned selected, event_flags;
 static int fail_wait, configured;
+static int peer, peer_copies, peer_async, peer_planes;
 
 int aclInit(void *path) {
     assert(!path);
@@ -23,6 +24,64 @@ int aclFinalizeReference(void *remaining) {
 }
 
 int aclrtSetDevice(int device) { return device == 1 ? 0 : 397; }
+int aclrtGetDevice(int32_t *id) { assert(references > 0); *id = 1; return 0; }
+const char *aclrtGetSocName(void) { return "Ascend test"; }
+int aclrtGetDeviceInfo(uint32_t device, int attr, int64_t *value) {
+    assert(references > 0);
+    if (device == 2) { *value = INT64_MAX; return 0; }
+    if (device == 3) { *value = 0; return 0; }
+    if (device > 3) return 916;
+    switch (attr) {
+        case 201: *value = 20 + device; break;
+        case 202: *value = 32; break;
+        case 203: *value = 2048; break;
+        case 204: *value = 192 * 1024; break;
+        case 205: case 206: case 207: *value = 65535 - (attr - 205); break;
+        case 209: *value = 1024; break;
+        case 210: case 211: case 212: *value = 1024 >> (attr - 210); break;
+        case 301: *value = (INT64_C(1) << 35) + device; break;
+        case 302: *value = 123456; break;
+        default: assert(0);
+    }
+    return 0;
+}
+int aclrtDeviceCanAccessPeer(int32_t *can, int32_t device, int32_t target) {
+    *can = device == 1 && target == 0;
+    return 0;
+}
+int aclrtDeviceEnablePeerAccess(int32_t target, uint32_t flags) {
+    if (flags) return 357;
+    assert(!peer && target == 0);
+    peer = 1;
+    return 0;
+}
+int aclrtDeviceDisablePeerAccess(int32_t target) {
+    assert(peer && target == 0);
+    peer = 0;
+    return 0;
+}
+int aclrtDevicePeerAccessStatus(int32_t device, int32_t target, int32_t *enabled) {
+    assert(device == 1);
+    if (target != 0) return 419;
+    *enabled = peer;
+    return 0;
+}
+int aclrtMemcpy(void *dst, size_t capacity, const void *src, size_t bytes, int kind) {
+    assert(peer && kind == 3 && capacity == bytes);
+    if (bytes == 8) memcpy(dst, src, bytes);
+    else {
+        assert((uintptr_t)dst == 2 && (uintptr_t)src == 1);
+        assert(bytes == (1ULL << 33) + 9);
+    }
+    ++peer_copies;
+    return 0;
+}
+int aclrtMemcpyAsync(void *dst, size_t capacity, const void *src, size_t bytes, int kind, void *s) {
+    assert((uintptr_t)s == 2 && (uintptr_t)dst == 2 && (uintptr_t)src == 1);
+    assert(peer && kind == 3 && capacity == bytes && bytes == (1ULL << 33) + 9);
+    ++peer_async;
+    return 0;
+}
 int aclrtGetDeviceCount(uint32_t *count) { assert(references > 0); *count = 2; return 0; }
 int aclrtResetDevice(int device) { assert(device == 1); ++finished; return 0; }
 int aclrtPeekAtLastError(int level) { assert(level == 0); return pending; }
@@ -62,6 +121,14 @@ int aclrtMemcpy2d(void *dst, size_t dpitch, const void *src, size_t spitch,
 
 int aclrtMemcpy2dAsync(void *dst, size_t dpitch, const void *src, size_t spitch,
                        size_t width, size_t height, int kind, void *s) {
+    if (kind == 3) {
+        assert(peer && dpitch == 16 && spitch == 12 && width == 8 && height == 2);
+        assert((uintptr_t)s == 2);
+        for (size_t i = 0; i < height; ++i)
+            memcpy((char *)dst + i * dpitch, (const char *)src + i * spitch, width);
+        ++peer_planes;
+        return 0;
+    }
     assert(kind == 2 && dpitch == 12 && spitch == 16 && width == 8 && height == 2);
     assert((uintptr_t)s == 1);
     for (size_t i = 0; i < height; ++i)
@@ -189,6 +256,7 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 }
 
 __attribute__((destructor)) static void verify_cleanup(void) {
+    assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
     assert(!live && runs == 6 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 1 && async_copies == 1);

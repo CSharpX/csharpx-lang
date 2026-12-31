@@ -1,0 +1,38 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 259;
+const ulong bytes = 1036UL;
+nint data = IntPtr.Zero;
+nint host = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaGetDeviceCount(out int devices));
+    Check(cudaGetDevice(out int current));
+    Check(cudaGetDeviceProperties(out cudaDeviceProp prop, current));
+    Check(cudaDeviceGetAttribute(out int cores, cudaDevAttrMultiProcessorCount, current));
+    if (devices < 1 || current != 0 || prop.Name.Length == 0 ||
+        cores <= 0 || prop.multiProcessorCount != cores)
+        throw new Exception("Inconsistent device properties");
+
+    // AIV has no SIMT block limit. Its independent lanes execute serially.
+    int width = prop.maxThreadsPerBlock == 0 ? 64 : Math.Min(128, prop.maxThreadsPerBlock);
+    Check(cudaMalloc(out data, bytes));
+    Check(cudaMallocHost(out host, bytes));
+    Check(Kernels.Fill((count + width - 1) / width, width, data, count));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, data, bytes, cudaMemcpyDeviceToHost));
+    int[] result = new int[count];
+    Marshal.Copy(host, result, 0, count);
+    for (int i = 0; i < count; i++)
+        if (result[i] != i * 3 + 17) throw new Exception("Launch width or tail");
+    Console.WriteLine("Device properties and 259 results passed");
+}
+finally
+{
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (data != IntPtr.Zero) cudaFree(data);
+    cudaShutdown(0);
+}

@@ -508,14 +508,6 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             ])
             .arg(&library),
     );
-    fs::write(
-        root.join("Probe.csxxproj"),
-        r#"
-<Project Sdk="CSharpX.Sdk"><PropertyGroup>
-  <DefineConstants>CSXX_ASCEND;CSXX_ASCEND_A2</DefineConstants>
-</PropertyGroup></Project>"#,
-    )
-    .unwrap();
     let bindings = success(&mut gpu(
         "bindings",
         Path::new("examples/GpuMatmul"),
@@ -530,6 +522,18 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             "Streams.csxx",
             fs::read_to_string("runtime/gpu/Streams.csxx").unwrap(),
         ),
+        (
+            "Volume.csxx",
+            fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
+        ),
+        (
+            "DeviceProperties.csxx",
+            fs::read_to_string("runtime/gpu/DeviceProperties.csxx").unwrap(),
+        ),
+        (
+            "Peers.csxx",
+            fs::read_to_string("runtime/gpu/Peers.csxx").unwrap(),
+        ),
         ("Bindings.csxx", bindings),
     ] {
         // Resolve all three names to the same test library to share lifetime
@@ -540,15 +544,28 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
         fs::write(root.join(file), source).unwrap();
     }
     fs::copy("tests/gpu/AscendAbi.csxx", root.join("Program.csxx")).unwrap();
-    assert_eq!(
-        success(
-            Command::new(env!("CARGO_BIN_EXE_csxx"))
-                .arg("run")
-                .arg(root)
-                .arg("--release")
-        ),
-        "Ascend ABI passed\n"
-    );
+    // Exercise both device-property maps. The ACLNN bindings remain
+    // identical to keep the independent runtime ABI checks in both runs.
+    for symbols in ["CSXX_ASCEND;CSXX_ASCEND_A2", "CSXX_ASCEND"] {
+        fs::write(
+            root.join("Probe.csxxproj"),
+            format!(
+                r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+                <DefineConstants>{symbols}</DefineConstants>
+            </PropertyGroup></Project>"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            success(
+                Command::new(env!("CARGO_BIN_EXE_csxx"))
+                    .arg("run")
+                    .arg(root)
+                    .arg("--release")
+            ),
+            "Ascend ABI passed\n"
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1440,6 +1457,16 @@ fn stream_cuda_abi_keeps_flags_signed_priority_ids_and_size_t() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
+    mock_cuda_abi(
+        "cuda_devices.c",
+        "CudaDevices.csxx",
+        "CUDA device ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1460,7 +1487,13 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
       <DefineConstants>CSXX_NVIDIA</DefineConstants></PropertyGroup></Project>"#,
     )
     .unwrap();
-    for file in ["Cuda.csxx", "Streams.csxx", "Volume.csxx"] {
+    for file in [
+        "Cuda.csxx",
+        "Streams.csxx",
+        "Volume.csxx",
+        "DeviceProperties.csxx",
+        "Peers.csxx",
+    ] {
         let source = fs::read_to_string(Path::new("runtime/gpu").join(file))
             .unwrap()
             .replace("\"cudart\"", &format!("{library:?}"));
@@ -1812,4 +1845,62 @@ fn grouped_decode_keeps_only_qkv_and_output_on_the_device() {
         success(gpu("run", views, &backend).arg("--release")),
         "Strided GQA, 0 device packs, 1088 bytes down\n"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn device_properties_control_launch_width_and_validate_virtual_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuDevices").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Device properties and 259 results passed\n"
+    );
+    fs::write(root.join("Program.csxx"), r#"
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 0));
+Check(cudaDeviceCanAccessPeer(out int peer, 0, 0));
+Check(cudaChooseDevice(out int chosen, ref prop));
+if (prop.Name != Backend || prop.warpSize != 32 || prop.multiProcessorCount != 1 ||
+    chosen != 0 || peer != 0 || cudaDeviceEnablePeerAccess(1,0U) != cudaErrorInvalidDevice ||
+    cudaDeviceDisablePeerAccess(1) != cudaErrorInvalidDevice ||
+    cudaGetDeviceProperties(out cudaDeviceProp bad, 2) != cudaErrorInvalidDevice ||
+    bad.multiProcessorCount != 0 || cudaGetErrorName(101) != "cudaErrorInvalidDevice" ||
+    cudaGetErrorString(1) != "invalid argument" ||
+    cudaRuntimeGetVersion(out int runtime) != cudaErrorNotSupported || runtime != 0 ||
+    cudaInitDevice(0, 0U, 0U) != cudaErrorNotSupported) throw new Exception("Reference capabilities");
+Check(cudaMalloc(out nint src, 48UL));
+Check(cudaMalloc(out nint dst, 48UL));
+try {
+    Marshal.WriteInt32(src, 36, 43);
+    cudaMemcpy3DPeerParms p = new cudaMemcpy3DPeerParms {
+        srcPtr = make_cudaPitchedPtr(src, 12UL, 12UL, 2UL),
+        dstPtr = make_cudaPitchedPtr(dst, 12UL, 12UL, 2UL),
+        extent = make_cudaExtent(12UL, 2UL, 2UL)
+    };
+    Check(cudaMemcpy3DPeer(p));
+    if (Marshal.ReadInt32(dst, 36) != 43) throw new Exception("Local volume");
+    Marshal.WriteInt32(src, 36, 900);
+    p.srcDevice = 1;
+    if (cudaMemcpy3DPeerAsync(p) != cudaErrorInvalidDevice ||
+        cudaMemcpyPeer(dst, 1, src, 0, 48UL) != cudaErrorInvalidDevice ||
+        Marshal.ReadInt32(dst, 36) != 43) throw new Exception("Invalid peer was used");
+    Check(cudaMemcpyPeerAsync(dst, 0, src, 0, 48UL));
+    Check(cudaDeviceSynchronize());
+    if (Marshal.ReadInt32(dst, 36) != 900) throw new Exception("Local copy");
+} finally {
+    cudaFree(src);
+    cudaFree(dst);
+}
+"#).unwrap();
+    success(gpu("run", root, "cpu").arg("--release"));
 }

@@ -1,0 +1,120 @@
+using System;
+using System.Runtime.InteropServices;
+
+// Keep both device ordinals next to their pointer fields. The next pointer
+// and final extent are aligned to eight bytes on both supported host ABIs.
+public struct cudaMemcpy3DPeerParms
+{
+    public nint srcArray;
+    public cudaPos srcPos;
+    public cudaPitchedPtr srcPtr;
+    public int srcDevice;
+    public nint dstArray;
+    public cudaPos dstPos;
+    public cudaPitchedPtr dstPtr;
+    public int dstDevice;
+    public cudaExtent extent;
+}
+
+public static partial class Cuda
+{
+    public static int cudaMemcpyPeerAsync(nint dst, int dstDevice, nint src, int srcDevice, ulong count)
+        => cudaMemcpyPeerAsync(dst, dstDevice, src, srcDevice, count, IntPtr.Zero);
+    public static int cudaMemcpy3DPeer(cudaMemcpy3DPeerParms p) => cudaMemcpy3DPeer(ref p);
+    public static int cudaMemcpy3DPeerAsync(cudaMemcpy3DPeerParms p, nint stream)
+        => cudaMemcpy3DPeerAsync(ref p, stream);
+    public static int cudaMemcpy3DPeerAsync(cudaMemcpy3DPeerParms p)
+        => cudaMemcpy3DPeerAsync(ref p, IntPtr.Zero);
+    public static int cudaMemcpy3DPeerAsync(ref cudaMemcpy3DPeerParms p)
+        => cudaMemcpy3DPeerAsync(ref p, IntPtr.Zero);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaDeviceCanAccessPeer(out int canAccessPeer, int device, int peerDevice);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceEnablePeerAccess(int peerDevice, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceDisablePeerAccess(int peerDevice);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetP2PAttribute(out int value, int attr, int srcDevice, int dstDevice);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyPeer(nint dst, int dstDevice, nint src, int srcDevice, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyPeerAsync(nint dst, int dstDevice, nint src, int srcDevice, ulong count, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy3DPeer(ref cudaMemcpy3DPeerParms p);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy3DPeerAsync(ref cudaMemcpy3DPeerParms p, nint stream);
+#else
+#if CSXX_ASCEND
+    [DllImport("ascendcl", EntryPoint = "aclrtDeviceCanAccessPeer")]
+    public static extern int cudaDeviceCanAccessPeer(out int canAccessPeer, int device, int peerDevice);
+    [DllImport("ascendcl", EntryPoint = "aclrtDeviceEnablePeerAccess")]
+    public static extern int cudaDeviceEnablePeerAccess(int peerDevice, uint flags);
+    [DllImport("ascendcl", EntryPoint = "aclrtDeviceDisablePeerAccess")]
+    public static extern int cudaDeviceDisablePeerAccess(int peerDevice);
+    [DllImport("ascendcl")]
+    private static extern int aclrtDevicePeerAccessStatus(int device, int peerDevice, out int status);
+#else
+    public static int cudaDeviceCanAccessPeer(out int canAccessPeer, int device, int peerDevice)
+    {
+        canAccessPeer = 0;
+        return device == 0 && peerDevice == 0 ? cudaSuccess : cudaErrorInvalidDevice;
+    }
+    public static int cudaDeviceEnablePeerAccess(int peerDevice, uint flags)
+        => flags != 0U ? cudaErrorInvalidValue : cudaErrorInvalidDevice;
+    public static int cudaDeviceDisablePeerAccess(int peerDevice) => cudaErrorInvalidDevice;
+#endif
+
+    public static int cudaDeviceGetP2PAttribute(out int value, int attr, int srcDevice, int dstDevice)
+    {
+        value = 0;
+        if (attr != cudaDevP2PAttrAccessSupported) return cudaErrorNotSupported;
+        return cudaDeviceCanAccessPeer(out value,srcDevice,dstDevice);
+    }
+
+    // A cross-device ACL transfer uses the selected source context and an
+    // explicitly enabled, directional peer relation. Never change contexts,
+    // grant access or stage through a host buffer as a side effect of copying.
+    private static int CheckPeer(int srcDevice, int dstDevice)
+    {
+        if (srcDevice < 0 || dstDevice < 0) return cudaErrorInvalidDevice;
+        int rc = cudaGetDevice(out int current);
+        if (rc != 0) return rc;
+        if (srcDevice != current) return cudaErrorInvalidDevice;
+        if (srcDevice == dstDevice) return cudaSuccess;
+#if CSXX_ASCEND
+        rc = aclrtDevicePeerAccessStatus(srcDevice,dstDevice,out int enabled);
+        if (rc != 0) return rc;
+        return enabled == 1 ? cudaSuccess : cudaErrorPeerAccessNotEnabled;
+#else
+        return cudaErrorInvalidDevice;
+#endif
+    }
+
+    public static int cudaMemcpyPeer(nint dst, int dstDevice, nint src, int srcDevice, ulong count)
+    {
+        int rc = CheckPeer(srcDevice,dstDevice);
+        return rc != 0 ? rc : cudaMemcpy(dst,src,count,cudaMemcpyDeviceToDevice);
+    }
+    public static int cudaMemcpyPeerAsync(nint dst, int dstDevice, nint src, int srcDevice, ulong count, nint stream)
+    {
+        int rc = CheckPeer(srcDevice,dstDevice);
+        return rc != 0 ? rc : cudaMemcpyAsync(dst,src,count,cudaMemcpyDeviceToDevice,stream);
+    }
+    public static int cudaMemcpy3DPeer(ref cudaMemcpy3DPeerParms p) => PeerVolume(p,false,IntPtr.Zero);
+    public static int cudaMemcpy3DPeerAsync(ref cudaMemcpy3DPeerParms p, nint stream) => PeerVolume(p,true,stream);
+
+    private static int PeerVolume(cudaMemcpy3DPeerParms p, bool queued, nint stream)
+    {
+        int rc = CheckPeer(p.srcDevice,p.dstDevice);
+        if (rc != 0) return rc;
+        cudaMemcpy3DParms transfer = new cudaMemcpy3DParms {
+            srcArray = p.srcArray, srcPos = p.srcPos, srcPtr = p.srcPtr,
+            dstArray = p.dstArray, dstPos = p.dstPos, dstPtr = p.dstPtr,
+            extent = p.extent, kind = cudaMemcpyDeviceToDevice
+        };
+        return CopyVolume(transfer,queued,stream);
+    }
+#endif
+}

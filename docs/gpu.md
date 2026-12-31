@@ -2,7 +2,7 @@
 
 This branch runs a CSharpX host and type-checks device methods with the same
 compiler. Its compatibility target is CSharpX source. It covers part of the
-CUDA programming model and a three-precision subset of the TorchSharp API. It does
+CUDA programming model and a subset of the TorchSharp API. It does
 not load existing CUDA binaries, PTX, .NET assemblies or PyTorch models.
 There is no dependency on .NET, Python, LibTorch or the upstream TorchSharp package.
 
@@ -498,6 +498,37 @@ arguments after `--`. The [CUDA-style runtime](../runtime/gpu/Cuda.csxx)
 provides allocation, pinned host buffers, copies, memset, streams and events.
 All lengths are bytes. Success is zero. `Cuda.Check` throws on failure and
 preserves the numeric status. Native error numbers differ across vendors.
+
+[GpuDevices](../examples/GpuDevices/Program.csxx) queries the selected
+device and chooses a block width before launching a 259-element kernel.
+[DeviceProperties.csxx](../runtime/gpu/DeviceProperties.csxx) uses the
+64-bit [CUDA 12.6 device ABI](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html),
+including `cudaGetDeviceProperties_v2` and the reserved end of `cudaDeviceProp`.
+Read the UTF-8 `Name` property or use the fixed `name` buffer in unsafe code.
+The CPU reference exposes one device. On [AscendCL 9.2](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/04_device_management.md)
+the core count denotes vector cores. Global memory and L2 capacity come
+from `aclrtGetDeviceInfo`. Warp and block limits are available on 950 only.
+Unmapped fields are zero. Use `cudaDeviceGetAttribute` when availability matters.
+`cudaChooseDevice` selects the first device meeting the portable capacity
+requirements on non-CUDA targets. CUDA versions, initialization flags and
+primary context flags return `cudaErrorNotSupported` there.
+
+[Peers.csxx](../runtime/gpu/Peers.csxx) forwards
+[peer operations](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__PEER.html)
+to NVIDIA. For Ascend, select the source device, query the directional pair
+with `cudaDeviceCanAccessPeer`, enable access to the destination with flags 0,
+then submit copies and wait for completion before disabling access.
+The wrapper checks access status and never enables access implicitly.
+Pitched 3D peer copies share the existing slice and row checks. Cross-device
+copies on real hardware still need validation, including stream support for
+the selected interconnect. The CPU backend can only copy within device 0.
+
+To validate layouts directly from a CUDA installation, use
+`python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"`.
+This compiles a small C oracle and compares each field offset and size,
+struct size, alignment and numeric constant in Debug and Release. Set
+`CSXX_TEST_CUDA_INCLUDE` to the same directory when running `cargo test --test gpu`
+to compile the calling-convention fixtures against the installed headers.
 
 [GpuStreams](../examples/GpuStreams/Program.csxx) allocates on one stream,
 records an event after the first kernel and uses `cudaStreamWaitEvent` on

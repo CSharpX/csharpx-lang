@@ -1,0 +1,63 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint ptr = Marshal.AllocHGlobal(96);
+nint address = new IntPtr(ptr.ToInt64() + 16L);
+nint inside = new IntPtr(ptr.ToInt64() + 20L);
+Check(cudaPointerGetAttributes(out cudaPointerAttributes a, ptr));
+if (a.type != cudaMemoryTypeUnregistered || a.hostPointer != ptr || a.devicePointer != IntPtr.Zero ||
+    cudaHostRegister(ptr, 0UL, 0U) != 1 || cudaHostRegister(ptr, 16UL, 16U) != 1 ||
+    cudaHostRegister(ptr, 16UL, cudaHostRegisterIoMemory) != cudaErrorNotSupported ||
+    cudaHostRegister(new IntPtr(-4), 8UL, 0U) != 1 ||
+    cudaMallocManaged(out nint bad, 8UL, cudaMemAttachSingle) != 1 || bad != IntPtr.Zero)
+    throw new Exception("Invalid memory arguments");
+
+Check(cudaHostRegister(address, 64UL, cudaHostRegisterMapped | cudaHostRegisterPortable));
+Check(cudaHostGetDevicePointer(out nint mapped, inside, 0U));
+Check(cudaPointerGetAttributes(out a, mapped));
+if (a.type != cudaMemoryTypeHost || a.hostPointer != inside || a.devicePointer != mapped ||
+    cudaHostGetFlags(out uint flags, address) != 1 || cudaHostGetDevicePointer(out bad, inside, 1U) != 1 ||
+    cudaHostRegister(ptr, 96UL, 0U) != cudaErrorHostMemoryAlreadyRegistered ||
+    cudaHostRegister(inside, 32UL, 0U) != cudaErrorHostMemoryAlreadyRegistered ||
+    cudaHostUnregister(inside) != cudaErrorHostMemoryNotRegistered ||
+    cudaFreeHost(address) != 1 || cudaFree(address) != 1) throw new Exception("Registration ownership");
+
+Check(cudaMallocManaged(out nint m, 64UL, cudaMemAttachHost));
+Check(cudaMalloc(out nint d, 64UL));
+Check(cudaHostAlloc(out nint h, 64UL, cudaHostAllocWriteCombined));
+Check(cudaHostGetFlags(out flags, h));
+Check(cudaPointerGetAttributes(out a, m));
+if (flags != 4U || a.type != cudaMemoryTypeManaged || a.hostPointer != m || a.devicePointer != m ||
+    cudaFreeHost(m) != 1 || cudaHostUnregister(h) != cudaErrorHostMemoryNotRegistered ||
+    cudaFree(h) != 1 || cudaFreeHost(d) != 1) throw new Exception("Allocation ownership");
+Check(cudaMemset(m, 45, 64UL));
+Check(cudaMemset(d, 7, 64UL));
+var volume = new cudaMemcpy3DParms {
+    srcPtr = make_cudaPitchedPtr(m, 8UL, 8UL, 4UL),
+    dstPtr = make_cudaPitchedPtr(d, 8UL, 8UL, 4UL),
+    extent = make_cudaExtent(8UL, 4UL, 3UL),
+    kind = cudaMemcpyDefault
+};
+if (cudaMemcpy(d, inside, 61UL, cudaMemcpyDefault) != 1 ||
+    cudaMemcpy(d, h, 1UL, 5) != cudaErrorInvalidMemcpyDirection ||
+    cudaMemset(new IntPtr(d.ToInt64() + 60L), 2, 5UL) != 1 ||
+    cudaMemcpy2D(d, 16UL, m, 8UL, 8UL, 5UL, cudaMemcpyDefault) != 1 ||
+    cudaMemset2D(d, 16UL, 0, 8UL, 5UL) != 1 ||
+    cudaMemcpy3D(ref volume) != 1 || cudaMemset3D(volume.dstPtr, 5, volume.extent) != 1 ||
+    Marshal.ReadInt32(d) != 0x07070707) throw new Exception("Partial transfer");
+volume.extent.depth = 1UL;
+volume.dstPos.z = 2UL;
+if (cudaMemcpy3D(ref volume) != 1) throw new Exception("One-past-end slice");
+Check(cudaMemcpy(h, m, 64UL, cudaMemcpyDefault));
+Check(cudaMemcpy(address, h, 64UL, cudaMemcpyDefault));
+Check(cudaHostUnregister(address));
+Check(cudaPointerGetAttributes(out a, inside));
+if (cudaHostUnregister(address) != cudaErrorHostMemoryNotRegistered || a.type != cudaMemoryTypeUnregistered ||
+    Marshal.ReadInt32(inside) != 0x2d2d2d2d) throw new Exception("Unregister");
+Check(cudaFreeHost(h));
+Check(cudaFree(d));
+Check(cudaFree(m));
+if (cudaFree(d) != 1 || cudaFreeHost(h) != 1) throw new Exception("Double free");
+Marshal.FreeHGlobal(ptr);
+Console.WriteLine("Memory bounds and ownership passed");

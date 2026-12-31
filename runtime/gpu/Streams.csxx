@@ -178,14 +178,6 @@ public static partial class Cuda
         return flags == cudaEventRecordExternal ? cudaErrorNotSupported : cudaErrorInvalidValue;
     }
 
-    public static int cudaHostAlloc(out nint ptr, ulong bytes, uint flags)
-    {
-        ptr = IntPtr.Zero;
-        if ((flags & ~7U) != 0U) return cudaErrorInvalidValue;
-        if (flags != cudaHostAllocDefault) return cudaErrorNotSupported;
-        return cudaMallocHost(out ptr, bytes);
-    }
-
     private static int ValidateEventFlags(uint flags)
     {
         if ((flags & ~7U) != 0U) return cudaErrorInvalidValue;

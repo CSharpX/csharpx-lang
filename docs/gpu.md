@@ -634,8 +634,35 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
   leaves the allocation live. See CANN 9.2 [streams](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)
   and [events](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md).
 * CPU calls finish synchronously and use monotonic host timestamps.
-  CPU and Ascend reject IPC events, external capture flags and non-default
-  host-allocation flags. They have no CUDA memory pool or graph capture.
+  CPU and Ascend reject IPC events and external capture flags. They have
+  no CUDA memory pool or graph capture.
+
+### Pinned and mapped memory
+
+[GpuMemory](../examples/GpuMemory/Program.csxx) writes 1,024 host integers,
+passes a mapped pointer to the kernel and checks `cudaMemcpyDefault` on
+linear, pitched and volume transfers. Run `csxx gpu run examples/GpuMemory
+--backend cpu --release` or select a device supporting host mappings.
+[Memory.csxx](../runtime/gpu/Memory.csxx) distinguishes allocated host
+buffers (`cudaFreeHost`), registered caller memory (`cudaHostUnregister`)
+and device or managed allocations (`cudaFree`). Preserve every allocation
+until the last stream using it completes. Unregister external storage before
+freeing it in the original allocator.
+
+* NVIDIA uses the [CUDA Runtime](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html)
+  and [pointer queries](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__UNIFIED.html).
+* Ascend uses [CANN 9.2 host memory](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-02_host_memory_management.md).
+  Use default or mapped allocation flags. Pass the mapped device address to
+  kernels and the original host address to copies. Distinct mapped aliases
+  are rejected by the copy and fill routines. Register caller-owned pageable
+  memory only on Linux kernels newer than 5.10. Portable registration, I/O
+  memory and write-combined allocation are unavailable. The global mode of
+  `cudaMallocManaged` requires native UVM support on the selected product.
+* CPU emulates one address space. Mappings are aliases, and the metadata
+  records ownership and checks bounds for transfers starting in a tracked
+  range. The emulator performs no OS page locking, cache-policy changes or
+  read-only protection. Arbitrary external pointers remain the caller's
+  responsibility.
 
 [GpuPitch](../examples/GpuPitch/Program.csxx) uses `cudaMallocPitch`,
 `cudaMemcpy2D`, `cudaMemset2D` and both async variants. Width and pitch are
@@ -658,8 +685,8 @@ For linear buffers, X and width are measured in bytes. The slice stride is
 [Runtime API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY.html)
 using the native 64-bit [parameter structure](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/structcudaMemcpy3DParms.html).
 Ascend and the CPU executor preflight both regions before submitting slices.
-They accept pitched linear storage and explicit directions 0–3, and reject
-opaque CUDA arrays and `cudaMemcpyDefault` for 3D copies. A pitched pointer
+They accept pitched linear storage, explicit directions 0–3 and
+`cudaMemcpyDefault`. Opaque CUDA arrays require NVIDIA. A pitched pointer
 does not encode depth. Callers must supply disjoint, sufficiently deep buffers,
 obey device-specific alignment limits and preserve them until stream completion.
 Run `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu volume_`

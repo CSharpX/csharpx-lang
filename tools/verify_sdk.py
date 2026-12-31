@@ -248,12 +248,15 @@ def verify(root):
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
+        run("gpu", "check", "examples/GpuMemory", "--backend", backend)
         run("gpu", "check", "examples/GpuVolume", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
         run("gpu", "check", "examples/GpuPrecision", "--backend", backend)
         if backend != "ascend-a2":
             run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
             run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
+    run("gpu", "run", "examples/GpuMemory", "--backend", "cpu", "--release",
+        expected="Mapped kernel and three inferred copies passed\n")
     run("gpu", "run", "examples/GpuVolume", "--backend", "cpu", "--release",
         expected="3D offsets, slice strides and row guards passed\n")
     run("gpu", "run", "examples/GpuDevices", "--backend", "cpu", "--release",

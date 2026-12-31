@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Volume", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Memory", "Volume", "DeviceProperties", "Peers")
 TYPES = ("cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
-         "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms")
+         "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes")
 
 
 def run(*cmd):

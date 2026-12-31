@@ -11,6 +11,47 @@ Cuda.Check(Cuda.cudaInit(1));
 if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
 nint one = new IntPtr(1);
 nint two = new IntPtr(2);
+if (cudaHostAlloc(out nint host, 16UL, cudaHostAllocMapped) != 9001 || host != IntPtr.Zero ||
+    cudaHostAlloc(out host, 32UL, cudaHostAllocMapped) != 9002 || host != IntPtr.Zero ||
+    cudaHostAlloc(out host, 48UL, cudaHostAllocMapped) != 9002 || host == IntPtr.Zero)
+    throw new Exception("Host registration rollback");
+Check(cudaFreeHost(host));
+Check(cudaHostAlloc(out host, 64UL, cudaHostAllocMapped));
+Check(cudaHostGetDevicePointer(out nint alias, host, 0U));
+Check(cudaPointerGetAttributes(out cudaPointerAttributes info, new IntPtr(alias.ToInt64() + 9L)));
+if (info.type != cudaMemoryTypeHost || info.device != 1 || alias.ToInt64() != 12884901888L ||
+    info.hostPointer.ToInt64() != host.ToInt64() + 9L || info.devicePointer.ToInt64() != alias.ToInt64() + 9L ||
+    cudaMemcpy(alias, host, 8UL, cudaMemcpyDefault) != cudaErrorNotSupported ||
+    cudaMemset(alias, 0, 8UL) != cudaErrorNotSupported ||
+    cudaMemcpy2D(host, 8UL, alias, 8UL, 8UL, 2UL, cudaMemcpyDeviceToHost) != cudaErrorNotSupported ||
+    cudaFreeHost(host) != 9003 || cudaHostGetDevicePointer(out alias, host, 0U) != 0 ||
+    cudaFreeHost(host) != 9004 || cudaHostGetDevicePointer(out alias, host, 0U) != cudaErrorNotSupported)
+    throw new Exception("Mapped address or cleanup retry");
+Check(cudaFreeHost(host));
+Check(cudaMallocHost(out host, 128UL));
+nint device = new IntPtr(21474836480L);
+nint plain = new IntPtr(38654705664L);
+Check(cudaMallocManaged(out nint managed, 4294967808UL));
+Check(cudaPointerGetAttributes(out info, managed));
+if (info.type != cudaMemoryTypeManaged || info.hostPointer != managed || info.devicePointer != managed ||
+    cudaMemcpy(two, plain, 12UL, cudaMemcpyDefault) != 9005 ||
+    cudaMallocManaged(out nint unsupported, 32UL, cudaMemAttachHost) != cudaErrorNotSupported)
+    throw new Exception("Pointer attributes");
+Check(cudaMemcpy(plain, host, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpy(device, host, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpy(plain, device, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpyAsync(managed, device, 12UL, cudaMemcpyDefault, one));
+Check(cudaFree(managed));
+Check(cudaFreeHost(host));
+int registered = cudaHostRegister(plain, 4096UL, cudaHostRegisterMapped | cudaHostRegisterReadOnly);
+if (registered != cudaErrorNotSupported)
+{
+    Check(registered);
+    Check(cudaHostGetDevicePointer(out alias, plain, 0U));
+    if (cudaHostRegister(plain, 4096UL, 0U) != cudaErrorHostMemoryAlreadyRegistered ||
+        cudaFreeHost(plain) != cudaErrorInvalidValue) throw new Exception("External registration");
+    Check(cudaHostUnregister(plain));
+}
 Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 1));
 if (prop.Name != "Ascend test" || prop.totalGlobalMem != 34359738369UL ||
     prop.multiProcessorCount != 21 || prop.l2CacheSize != 123456 ||

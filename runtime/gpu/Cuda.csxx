@@ -223,25 +223,37 @@ public static partial class Cuda
     // Both ABIs use copy directions 0..3. ACL takes a separate destination
     // capacity. A valid CUDA copy already requires at least 'bytes' there.
     public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
-        => aclrtMemcpy(dst, bytes, src, bytes, kind);
+    {
+        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
+        if (status != 0 || bytes == 0UL) return status;
+        return aclrtMemcpy(dst, bytes, src, bytes, kind);
+    }
 
     public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
-        => aclrtMemcpyAsync(dst, bytes, src, bytes, kind, stream);
+    {
+        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
+        if (status != 0 || bytes == 0UL) return status;
+        return aclrtMemcpyAsync(dst, bytes, src, bytes, kind, stream);
+    }
 
     public static int cudaMemset(nint dst, int value, ulong bytes)
-        => aclrtMemset(dst, bytes, value & 255, bytes);
+    {
+        int status = GpuRanges.CheckSpan(dst, bytes);
+        if (status != 0 || bytes == 0UL) return status;
+        return aclrtMemset(dst, bytes, value & 255, bytes);
+    }
 
     public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
-        => aclrtMemsetAsync(dst, bytes, value & 255, bytes, stream);
+    {
+        int status = GpuRanges.CheckSpan(dst, bytes);
+        if (status != 0 || bytes == 0UL) return status;
+        return aclrtMemsetAsync(dst, bytes, value & 255, bytes, stream);
+    }
 
     [DllImport("ascendcl")]
     private static extern int aclrtMalloc(out nint ptr, ulong bytes, int policy);
     [DllImport("ascendcl")]
     private static extern int aclrtFree(nint ptr);
-    [DllImport("ascendcl", EntryPoint = "aclrtMallocHost")]
-    public static extern int cudaMallocHost(out nint ptr, ulong bytes);
-    [DllImport("ascendcl", EntryPoint = "aclrtFreeHost")]
-    public static extern int cudaFreeHost(nint ptr);
     [DllImport("ascendcl")]
     private static extern int aclrtMemcpy(nint dst, ulong capacity, nint src, ulong bytes, int kind);
     [DllImport("ascendcl")]
@@ -274,8 +286,6 @@ public static partial class Cuda
 
 #elif CSXX_CPU
     public const string Backend = "CPU reference";
-    private const int InvalidValue = 1;
-    private const int InvalidDirection = 21;
     private const int InvalidDevice = 101;
 
     // Single synchronous device. Streams have distinct opaque handles but
@@ -311,27 +321,22 @@ public static partial class Cuda
     }
 
     public static int cudaMalloc(out nint ptr, ulong bytes)
-    {
-        ptr = IntPtr.Zero;
-        if (bytes == 0UL || bytes > (ulong)long.MaxValue) return InvalidValue;
-        ptr = Marshal.AllocHGlobal(new IntPtr((long)bytes));
-        return cudaSuccess;
-    }
+        => AllocateCpu(out ptr, bytes, cudaMemoryTypeDevice, 0U);
 
     public static int cudaFree(nint ptr)
     {
+        if (ptr == IntPtr.Zero) return cudaSuccess;
+        int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
+        if (status != 0) return status;
         Marshal.FreeHGlobal(ptr);
+        GpuRanges.Finish(ptr, IntPtr.Zero, true);
         return cudaSuccess;
     }
 
-    public static int cudaMallocHost(out nint ptr, ulong bytes) => cudaMalloc(out ptr, bytes);
-    public static int cudaFreeHost(nint ptr) => cudaFree(ptr);
-
     public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
     {
-        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDeviceToDevice) return InvalidDirection;
-        if (bytes == 0UL) return cudaSuccess;
-        if (src == IntPtr.Zero || dst == IntPtr.Zero) return InvalidValue;
+        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
+        if (status != 0 || bytes == 0UL) return status;
         unsafe { NativeMemory.Copy((void*)src, (void*)dst, (nuint)bytes); }
         return cudaSuccess;
     }
@@ -344,8 +349,8 @@ public static partial class Cuda
 
     public static int cudaMemset(nint dst, int value, ulong bytes)
     {
-        if (bytes == 0UL) return cudaSuccess;
-        if (dst == IntPtr.Zero) return InvalidValue;
+        int status = GpuRanges.CheckSpan(dst, bytes);
+        if (status != 0 || bytes == 0UL) return status;
         unsafe { NativeMemory.Fill((void*)dst, (nuint)bytes, (byte)(value & 255)); }
         return cudaSuccess;
     }
@@ -396,12 +401,15 @@ public static partial class Cuda
     private static int CopyRows(nint dst, ulong dpitch, nint src, ulong spitch,
         ulong width, ulong height, int kind, bool queued, nint stream)
     {
-        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDeviceToDevice)
+        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault)
             return cudaErrorInvalidMemcpyDirection;
         if (width == 0UL || height == 0UL) return cudaSuccess;
         if (width > dpitch || width > spitch) return cudaErrorInvalidPitchValue;
         if (!ValidRectangle(dst, dpitch, width, height) || !ValidRectangle(src, spitch, width, height))
             return cudaErrorInvalidValue;
+        int bounds = PrepareCopy(dst, (height - 1UL) * dpitch + width,
+                                 src, (height - 1UL) * spitch + width, ref kind);
+        if (bounds != 0) return bounds;
 #if CSXX_ASCEND
         // The synchronous CANN 2D API only supports H2D and D2H. The async
         // form on A2/A3 and 950 additionally supports device-to-device copies.
@@ -434,6 +442,8 @@ public static partial class Cuda
         if (width == 0UL || height == 0UL) return cudaSuccess;
         if (width > pitch) return cudaErrorInvalidPitchValue;
         if (!ValidRectangle(dst, pitch, width, height)) return cudaErrorInvalidValue;
+        int bounds = GpuRanges.CheckSpan(dst, (height - 1UL) * pitch + width);
+        if (bounds != 0) return bounds;
         for (ulong i = 0UL; i < height; i++)
         {
             nint d = new IntPtr(dst.ToInt64() + (long)(i * pitch));

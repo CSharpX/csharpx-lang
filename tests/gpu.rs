@@ -523,6 +523,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Streams.csxx").unwrap(),
         ),
         (
+            "Memory.csxx",
+            fs::read_to_string("runtime/gpu/Memory.csxx").unwrap(),
+        ),
+        (
             "Volume.csxx",
             fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
         ),
@@ -598,7 +602,7 @@ try {
     Marshal.WriteInt32(buffer, 100);
     if (Cuda.cudaMemset2D(buffer, 3UL, 0, 4UL, 2UL) != 12 ||
         Cuda.cudaMemset2D(buffer, 4UL, 0, 4UL, ulong.MaxValue) != 1 ||
-        Cuda.cudaMemcpy2D(buffer, 4UL, buffer, 4UL, 4UL, 1UL, 4) != 21 ||
+        Cuda.cudaMemcpy2D(buffer, 4UL, buffer, 4UL, 4UL, 1UL, 5) != 21 ||
         Cuda.cudaMemcpy2D(buffer, 4UL, buffer, 1UL, 4UL, 1UL, 0) != 12 ||
         Cuda.cudaMemcpy2D(buffer, 4UL, buffer, ulong.MaxValue, 4UL, 2UL, 0) != 1 ||
         Marshal.ReadInt32(buffer) != 100) throw new Exception("Invalid copy changed memory");
@@ -1504,6 +1508,41 @@ fn volume_cuda_abi_preserves_nested_structs_and_size_t_arguments() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn memory_mapped_kernel_and_inferred_copies_respect_boundaries_and_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuMemory").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Mapped kernel and three inferred copies passed\n"
+    );
+    fs::copy("tests/gpu/MemoryGuards.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Memory bounds and ownership passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn memory_cuda_abi_preserves_native_pointer_attributes_and_registration_flags() {
+    mock_cuda_abi(
+        "cuda_memory.c",
+        "CudaMemory.csxx",
+        "CUDA memory ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn stream_event_ordering_and_invalid_handle_validation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1527,7 +1566,7 @@ if (cudaStreamCreateWithFlags(out nint s, 2U) != 1 || s != IntPtr.Zero ||
     cudaEventCreateWithFlags(out nint e, 8U) != 1 || e != IntPtr.Zero ||
     cudaEventCreateWithFlags(out e, cudaEventInterprocess) != 1 ||
     cudaEventCreateWithFlags(out e, 6U) != cudaErrorNotSupported ||
-    cudaHostAlloc(out nint storage, 8UL, cudaHostAllocMapped) != cudaErrorNotSupported ||
+    cudaHostAlloc(out nint storage, 8UL, 8U) != cudaErrorInvalidValue ||
     storage != IntPtr.Zero) throw new Exception("Invalid flags");
 Check(cudaStreamCreate(out s));
 Check(cudaEventCreate(out e));
@@ -1602,6 +1641,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
     for file in [
         "Cuda.csxx",
         "Streams.csxx",
+        "Memory.csxx",
         "Volume.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

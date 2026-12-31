@@ -1174,7 +1174,7 @@ logits。`--wide` 的 D、头数、KV 头数、单头维度、中间维度为 15
 `tools/verify_cuda_layout.py` 在两个独立进程里计算结果。C 端用 `_Alignof`、
 `offsetof` 与 `sizeof`。CSharpX 端用 `sizeof(T)`、首部插入一个 byte 的
 `Align<T>` 等价具体结构、字段地址差。定长数组对比首元素偏移并核对全长。
-CUDA 12.6 的 64 位测试覆盖 7 个结构、124 个字段和 165 个常量。`cudaDeviceProp`
+CUDA 12.6 的 64 位测试覆盖 8 个结构、128 个字段和 181 个常量。`cudaDeviceProp`
 共 1032 字节，`uuid` 在 256，`maxThreadsPerBlock` 在 320，`maxGridSize` 在 336。
 `cudaMemcpy3DPeerParms` 共 168 字节，两个设备号都在对应指针之后，不能挪到尾部。
 校验命令见 [GPU 指南](gpu.md#write-a-kernel)。有 C 头文件就可以做这一步。
@@ -1377,3 +1377,28 @@ cargo test --test frontend_cache -- specialization_probes
   与 `int[]` 或 `bool[]` 与 `byte[]`。未实现引用数组协变和枚举数组的全部运行时等价规则。
 - 验收用 `tests/compatibility/match/array_extension.csxx`。`byte[] {255}` 经 `as sbyte[]` 读作 -1，
   写入 -2 后原数组必须读到 254。张量工厂要先比较 `typeof(T)` 再选择存储，避免符号误判。
+
+## 地址别名和异步访问的边界
+
+`runtime/gpu/Memory.csxx` 已接入 `cudaPointerGetAttributes`、`cudaMallocManaged` 和主机注册。
+下一步在编译器加入内存访问描述时，要区分以下三类信息。
+
+| 输入 | 编译期保存 | 运行期检查 |
+| --- | --- | --- |
+| `cudaHostRegister(p,n,flags)` | 外部所有者、读写权限、大小表达式 | 注册和解绑成对，用户释放前检查最后一次事件 |
+| `cudaHostGetDevicePointer(out q,p,0)` | `q` 与 `p` 同一底层分配和偏移，地址空间不同 | 昇腾用设备别名传内核，复制使用主机地址 |
+| `cudaMemcpy3DAsync(ref desc,s)` | 字节区间和流、读源、写目的 | 检查三维终点和跨流事件，再提交第一片 |
+
+1. 在 `src/llvm/ffi.rs::classify_type` 保留 `out cudaPointerAttributes` 的间接传参，
+   `type,device` 各占 4 字节，两个地址各占 8 字节。不可把枚举当成指针宽度。
+   当前核验命令是 `python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"`。
+2. 给后续 GPU 别名分析保留分配编号、字节偏移、有效大小和访问模式。
+   `p != q` 不能用作不重叠证明。只在分配不同或同一分配的区间不相交时生成 `noalias`。
+   对不透明外部指针和无法证明边界的 `nint` 加法退回保守路径。
+3. `VolumeRegion` 先以根地址校验 `(z + depth - 1) * pitch * ysize + (y + height - 1) * pitch + x + width`，
+   逐项先判溢出。若先把指针改成 `base + z * stride`，越界一片的地址看似未注册的外部内存。
+   `tests/gpu/MemoryGuards.csxx` 包含恰好落到分配末端的反例。
+4. 回归运行 `CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu -- memory_ ascend_ffi pitched_rows_`。
+   `tests/gpu/ascend_abi.c` 强制主机地址和设备别名不同，注入注册、地址查询、解绑和释放四种失败。
+   若解绑失败，保留可重试的记录。若解绑成功而释放失败，重试时只调用释放。
+   上游约束见 [CANN 主机内存接口](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-02_host_memory_management.md)。

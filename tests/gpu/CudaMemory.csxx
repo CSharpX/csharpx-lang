@@ -1,0 +1,19 @@
+using System;
+using static Cuda;
+
+nint host = new IntPtr(8589934883L);
+const ulong bytes = 4294967327UL;
+Check(cudaHostRegister(host, bytes, cudaHostRegisterMapped | cudaHostRegisterReadOnly));
+Check(cudaHostGetDevicePointer(out nint alias, host, 0U));
+Check(cudaPointerGetAttributes(out cudaPointerAttributes attributes, alias));
+if (alias.ToInt64() != 17179869475L || attributes.type != cudaMemoryTypeHost ||
+    attributes.device != 2 || attributes.devicePointer != alias || attributes.hostPointer != host)
+    throw new Exception("Registered pointer");
+Check(cudaHostUnregister(host));
+Check(cudaHostGetFlags(out uint flags, host));
+Check(cudaMallocManaged(out nint data, bytes));
+Check(cudaPointerGetAttributes(out attributes, data));
+if (flags != 5U || data.ToInt64() != 34359738659L || attributes.type != cudaMemoryTypeManaged ||
+    attributes.hostPointer != data || attributes.devicePointer != data)
+    throw new Exception("Managed pointer");
+Console.WriteLine("CUDA memory ABI passed");

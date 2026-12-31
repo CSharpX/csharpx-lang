@@ -105,6 +105,8 @@ public static partial class Cuda
             return cudaErrorInvalidValue;
         ulong last = (pos.z + e.depth - 1UL) * stride + end;
         if ((ulong)p.ptr.ToInt64() > ulong.MaxValue - last) return cudaErrorInvalidValue;
+        int status = GpuRanges.CheckSpan(p.ptr, last + 1UL);
+        if (status != cudaSuccess) return status;
         first = new IntPtr(p.ptr.ToInt64() + (long)(pos.z * stride + pos.y * p.pitch + pos.x));
         return cudaSuccess;
     }
@@ -116,9 +118,9 @@ public static partial class Cuda
     {
         if ((p.srcArray != IntPtr.Zero && p.srcPtr.ptr != IntPtr.Zero) ||
             (p.dstArray != IntPtr.Zero && p.dstPtr.ptr != IntPtr.Zero)) return cudaErrorInvalidValue;
-        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero || p.kind == cudaMemcpyDefault)
+        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero)
             return cudaErrorNotSupported;
-        if (p.kind < cudaMemcpyHostToHost || p.kind > cudaMemcpyDeviceToDevice)
+        if (p.kind < cudaMemcpyHostToHost || p.kind > cudaMemcpyDefault)
             return cudaErrorInvalidMemcpyDirection;
         cudaExtent e = p.extent;
         if (EmptyVolume(e)) return cudaSuccess;
@@ -126,11 +128,15 @@ public static partial class Cuda
         if (status != 0) return status;
         status = VolumeRegion(p.dstPtr, p.dstPos, e, out nint dst, out ulong dstride);
         if (status != 0) return status;
+        int kind = p.kind;
+        status = PrepareCopy(dst, (e.depth - 1UL) * dstride + (e.height - 1UL) * p.dstPtr.pitch + e.width,
+                             src, (e.depth - 1UL) * sstride + (e.height - 1UL) * p.srcPtr.pitch + e.width, ref kind);
+        if (status != 0) return status;
         for (ulong i = 0UL; i < e.depth; i++)
         {
             nint d = new IntPtr(dst.ToInt64() + (long)(i * dstride));
             nint s = new IntPtr(src.ToInt64() + (long)(i * sstride));
-            status = CopyRows(d, p.dstPtr.pitch, s, p.srcPtr.pitch, e.width, e.height, p.kind, queued, stream);
+            status = CopyRows(d, p.dstPtr.pitch, s, p.srcPtr.pitch, e.width, e.height, kind, queued, stream);
             if (status != 0) return status;
         }
         return cudaSuccess;

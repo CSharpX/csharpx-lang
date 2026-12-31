@@ -66,7 +66,77 @@ int aclrtDevicePeerAccessStatus(int32_t device, int32_t target, int32_t *enabled
     *enabled = peer;
     return 0;
 }
+// Fixed addresses make it possible to check every argument, including a
+// mapped device address distinct from the host allocation.
+#define HOST_BASE ((void *)(uintptr_t)0x100000000ull)
+#define HOST_MAP ((void *)(uintptr_t)0x300000000ull)
+#define DEVICE_BASE ((void *)(uintptr_t)0x500000000ull)
+#define MANAGED_BASE ((void *)(uintptr_t)0x700000000ull)
+#define PLAIN_BASE ((void *)(uintptr_t)0x900000000ull)
+static int mapped_active, fail_unmap, fail_free;
+static uint64_t host_bytes;
+
+int aclrtMallocHost(void **ptr, size_t bytes) {
+    assert(!host_bytes && !mapped_active);
+    host_bytes = bytes;
+    *ptr = HOST_BASE;
+    return 0;
+}
+int aclrtHostRegisterV2(void *ptr, uint64_t size, uint32_t flag) {
+    assert(!mapped_active);
+    if (ptr == PLAIN_BASE) {
+        assert(flag == 0x1000000aU && size == 4096);
+    } else {
+        assert(ptr == HOST_BASE && host_bytes == size && flag == 2);
+        if (size == 16) return 9001;
+    }
+    mapped_active = 1;
+    return 0;
+}
+int aclrtHostGetDevicePointer(void *host, void **alias, uint32_t flag) {
+    assert(mapped_active && !flag && (host == HOST_BASE || host == PLAIN_BASE));
+    if (host_bytes == 32 || host_bytes == 48) return 9002;
+    *alias = HOST_MAP;
+    return 0;
+}
+int aclrtHostUnregister(void *ptr) {
+    assert(mapped_active && (ptr == HOST_BASE || ptr == PLAIN_BASE));
+    if ((host_bytes == 48 || host_bytes == 64) && !fail_unmap) {
+        fail_unmap = 1;
+        return 9003;
+    }
+    fail_unmap = 0;
+    mapped_active = 0;
+    return 0;
+}
+int aclrtFreeHost(void *ptr) {
+    assert(!mapped_active && ptr == HOST_BASE && host_bytes);
+    if (host_bytes == 64 && !fail_free++) return 9004;
+    host_bytes = 0;
+    return 0;
+}
+struct attr { uint32_t id; int type; uint32_t page_size, reserved[4]; };
+int aclrtPointerGetAttributes(const void *ptr, struct attr *attr) {
+    *attr = (struct attr){1, 0, 4096, {0, 0, 0, 9}};
+    if (ptr == DEVICE_BASE) attr->type = 1;
+    else if (ptr == PLAIN_BASE) attr->type = 2;
+    else if (ptr == MANAGED_BASE) attr->type = 3;
+    else if (ptr != HOST_BASE) return 9005;
+    return 0;
+}
+int aclrtMemAllocManaged(void **ptr, uint64_t bytes, uint32_t flags) {
+    assert(bytes == (1ULL << 32) + 512 && flags == 1);
+    *ptr = MANAGED_BASE;
+    return 0;
+}
+static int inferred(void *dst, const void *src, int kind) {
+    int to = dst == DEVICE_BASE || dst == MANAGED_BASE;
+    int from = src == DEVICE_BASE || src == MANAGED_BASE;
+    assert(kind == to + from * 2);
+    return 0;
+}
 int aclrtMemcpy(void *dst, size_t capacity, const void *src, size_t bytes, int kind) {
+    if (bytes == 12 && capacity == 12) return inferred(dst, src, kind);
     assert(peer && kind == 3 && capacity == bytes);
     if (bytes == 8) memcpy(dst, src, bytes);
     else {
@@ -77,6 +147,7 @@ int aclrtMemcpy(void *dst, size_t capacity, const void *src, size_t bytes, int k
     return 0;
 }
 int aclrtMemcpyAsync(void *dst, size_t capacity, const void *src, size_t bytes, int kind, void *s) {
+    if (bytes == 12 && capacity == 12 && (uintptr_t)s == 1) return inferred(dst, src, kind);
     assert((uintptr_t)s == 2 && (uintptr_t)dst == 2 && (uintptr_t)src == 1);
     assert(peer && kind == 3 && capacity == bytes && bytes == (1ULL << 33) + 9);
     ++peer_async;
@@ -200,6 +271,7 @@ int aclrtMalloc(void **ptr, size_t size, int policy) {
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (ptr == MANAGED_BASE) return 0;
     assert(ptr == workspace && synced);
     free(ptr);
     workspace = NULL;

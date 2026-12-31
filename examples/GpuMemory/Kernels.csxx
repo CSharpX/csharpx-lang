@@ -1,0 +1,10 @@
+static unsafe class Kernels
+{
+    // The device reads the registered host mapping and ordinary device
+    // storage in the same kernel. Copy APIs only receive host addresses.
+    public static void Update(int* dst, int* mapped, int length)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < length) dst[i] = 2 * dst[i] + mapped[i];
+    }
+}

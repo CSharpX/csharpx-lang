@@ -303,6 +303,8 @@ public static partial class Cuda
         if (error == cudaErrorPeerAccessUnsupported) return nameof(cudaErrorPeerAccessUnsupported);
         if (error == cudaErrorInvalidResourceHandle) return nameof(cudaErrorInvalidResourceHandle);
         if (error == cudaErrorNotReady) return nameof(cudaErrorNotReady);
+        if (error == cudaErrorHostMemoryAlreadyRegistered) return nameof(cudaErrorHostMemoryAlreadyRegistered);
+        if (error == cudaErrorHostMemoryNotRegistered) return nameof(cudaErrorHostMemoryNotRegistered);
         if (error == cudaErrorPeerAccessAlreadyEnabled) return nameof(cudaErrorPeerAccessAlreadyEnabled);
         if (error == cudaErrorPeerAccessNotEnabled) return nameof(cudaErrorPeerAccessNotEnabled);
         if (error == cudaErrorNotSupported) return nameof(cudaErrorNotSupported);
@@ -321,6 +323,8 @@ public static partial class Cuda
         if (error == cudaErrorInvalidDevice) return "invalid device ordinal";
         if (error == cudaErrorInvalidResourceHandle) return "invalid resource handle";
         if (error == cudaErrorNotReady) return "device not ready";
+        if (error == cudaErrorHostMemoryAlreadyRegistered) return "host memory already registered";
+        if (error == cudaErrorHostMemoryNotRegistered) return "host memory not registered";
         if (error == cudaErrorNotSupported) return "operation not supported";
         return cudaGetErrorName(error);
     }
@@ -400,7 +404,10 @@ public static partial class Cuda
                  attr == cudaDevAttrMaxBlockDimY) value = 1024;
         else if (attr == cudaDevAttrMaxBlockDimZ) value = 64;
         else if (attr >= cudaDevAttrMaxGridDimX && attr <= cudaDevAttrMaxGridDimZ) value = int.MaxValue;
-        else if (attr == cudaDevAttrMultiProcessorCount) value = 1;
+        else if (attr == cudaDevAttrMultiProcessorCount || attr == cudaDevAttrCanMapHostMemory ||
+                 attr == cudaDevAttrUnifiedAddressing || attr == cudaDevAttrManagedMemory ||
+                 attr == cudaDevAttrCanUseHostPointerForRegisteredMem || attr == cudaDevAttrHostRegisterSupported)
+            value = 1;
         else return cudaErrorNotSupported;
 #endif
         return 0;
@@ -423,6 +430,11 @@ public static partial class Cuda
         string model = Marshal.PtrToStringUTF8(aclrtGetSocName());
         WriteName(ref prop,string.IsNullOrEmpty(model) ? Backend : model);
 #else
+        prop.canMapHostMemory = 1;
+        prop.unifiedAddressing = 1;
+        prop.managedMemory = 1;
+        prop.canUseHostPointerForRegisteredMem = 1;
+        prop.hostRegisterSupported = 1;
         WriteName(ref prop,Backend);
 #endif
 #if !CSXX_ASCEND_A2

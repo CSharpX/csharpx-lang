@@ -362,6 +362,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/Streams.csxx"),
         ),
         (
+            generated.join("Memory.csxx"),
+            include_str!("../runtime/gpu/Memory.csxx"),
+        ),
+        (
             generated.join("Volume.csxx"),
             include_str!("../runtime/gpu/Volume.csxx"),
         ),

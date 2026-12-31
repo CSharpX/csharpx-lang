@@ -241,7 +241,7 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             Backend::Nvidia => {
                 "#define CSXX_NV_REDUCED\n#define CSXX_FP_INLINE __device__ inline\n"
             }
-            Backend::Cpu => "#define CSXX_FP_INLINE inline\n",
+            Backend::Cpu => "#define CSXX_CPU_REDUCED\n#define CSXX_FP_INLINE inline\n",
             Backend::Ascend | Backend::AscendA2 => "#define CSXX_FP_INLINE __aicore__ inline\n",
         };
         out.insert_str(header_end, include_str!("../../runtime/gpu/reduced.hpp"));

@@ -185,7 +185,18 @@ impl Body<'_> {
             E::Widen(x) => format!("static_cast<{t}>({})", self.expr(x)?),
             E::Builtin(B::NumericCast, args) if args.len() == 1 => {
                 let value = self.expr(&args[0])?;
+                if args[0].ty.floating() && e.ty.integral() {
+                    self.uses_reduced = true;
+                    let kind = match e.ty {
+                        Type::Long => "i64",
+                        Type::ULong => "u64",
+                        Type::UInt => "u32",
+                        _ => "i32",
+                    };
+                    return Ok(format!("static_cast<{t}>(csxx_{kind}({value}))"));
+                }
                 let conversion = match (&args[0].ty, &e.ty) {
+                    (Type::Double, Type::Half) => "f64_f16",
                     (Type::Float, Type::Half) => "f32_f16",
                     (Type::Half, Type::Float) => "f16_f32",
                     (Type::Float, Type::BFloat16) => "f32_bf16",

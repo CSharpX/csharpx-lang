@@ -144,3 +144,50 @@ Console.WriteLine("ok");"#;
         assert_eq!(out.stdout, b"ok\n");
     }
 }
+
+#[test]
+fn integer_and_real_conversions_keep_the_half_rounding_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("Casts.csxx");
+    fs::write(&src, r#"using System;
+var x = (Half)(-2.75f);
+Console.WriteLine((int)x);
+Console.WriteLine((byte)x);
+Console.WriteLine((uint)x);
+Console.WriteLine((long)(Half)65520);
+Console.WriteLine((int)(Half)double.NaN);
+Console.WriteLine((ulong)(Half)double.PositiveInfinity);
+Console.WriteLine((int)(Half)double.NegativeInfinity);
+Console.WriteLine((double)(Half)1.0004882812500002);
+Console.WriteLine(BitConverter.HalfToUInt16Bits((Half)1.0004882812500002));
+Console.WriteLine(BitConverter.HalfToUInt16Bits((Half)1.0014648437499998));
+Console.WriteLine(BitConverter.HalfToUInt16Bits((Half)1.5m));
+Console.WriteLine((decimal)(Half)1.5f);
+Console.WriteLine((char)(Half)'x');
+try { var y = checked((byte)x); Console.WriteLine(y); } catch (OverflowException) { Console.WriteLine("checked"); }
+Half b = (byte)2;
+Half sb = (sbyte)(-4);
+Console.WriteLine((int)(b - sb));
+if (!float.IsInfinity((float)(Half)1234567890L)) throw new Exception("integer overflow");
+if ((int)(Half)1.9999f != 2 || (int)(CSharpX.BFloat16)2.999f != 3)
+    throw new Exception("Skipped a precision boundary.");
+if ((int)(Half)(CSharpX.BFloat16)(ushort)6 != 6) throw new Exception("Mixed casts");
+"#).unwrap();
+    for release in [false, true] {
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("run")
+            .arg(&src)
+            .args(release.then_some("--release"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            "-2\n254\n0\n9223372036854775807\n0\n18446744073709551615\n-2147483648\n1.0009765625\n15361\n15361\n15872\n1.5\nx\nchecked\n6\n"
+        );
+    }
+}

@@ -3340,7 +3340,8 @@ fn update(
 pub(crate) fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
-        (SByte, Short | Int | Long | Float | Double | Decimal)
+        (Byte | SByte, Type::Half)
+            | (SByte, Short | Int | Long | Float | Double | Decimal)
             | (
                 Byte,
                 Short | UShort | Int | UInt | Long | ULong | Float | Double | Decimal
@@ -3590,6 +3591,9 @@ impl Checker<'_> {
 fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if value.ty == ty {
         return Ok(value);
+    }
+    if ty == Type::Half && matches!(value.ty, Byte | SByte) {
+        return enums::cast(loc, value, ty, Overflow::Default);
     }
     if enums::zero(&value, &ty) {
         return Ok(constant(ty, 0));

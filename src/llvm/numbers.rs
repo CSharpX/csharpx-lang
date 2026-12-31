@@ -167,8 +167,8 @@ impl Emitter {
             let narrow = self.value(format_args!("bitcast i16 {arg} to half"));
             return self.value(format_args!("fpext half {narrow} to float"));
         }
-        if *from == Type::Float && *to == Type::Half {
-            let narrow = self.value(format_args!("fptrunc float {arg} to half"));
+        if from.floating() && *to == Type::Half {
+            let narrow = self.value(format_args!("fptrunc {} {arg} to half", ty(from)));
             return self.value(format_args!("bitcast half {narrow} to i16"));
         }
         if *from == Type::BFloat16 && *to == Type::Float {

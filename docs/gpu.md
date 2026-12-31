@@ -404,7 +404,13 @@ Kernels accept `__float2half`, `__float2half_rn`, `__half2float`,
 `__float2bfloat16`, `__float2bfloat16_rn`, `__bfloat162float` and the
 four unsigned-short bit reinterpretations. Use `BitConverter.HalfToUInt16Bits`
 or `BFloat16ToUInt16Bits` and their inverses on the host. Numeric conversions
-use round-to-nearest-even. NaN payloads can change during conversion.
+use round-to-nearest-even when narrowing floating-point values. NaN payloads
+can change during conversion. Explicit integer casts use the same FP32
+intermediate and overflow rules as host code. Direct `double` to `Half`
+rounds once on the host, CPU executor and NVIDIA. Ascend rejects FP64.
+The [precision verifier](../tools/verify_gpu_precision.py) checks the adjacent
+binary32 and binary64 values around each binary16 midpoint, signed zero,
+overflow, NaNs, random bits and subsequent UInt16 conversions.
 
 ```sh
 csxx gpu run examples/GpuPrecision --backend cpu --release

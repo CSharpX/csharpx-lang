@@ -196,11 +196,23 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<E
     if value.ty == ty {
         return Ok(value);
     }
-    if (ty.reduced_float() && value.ty == Float) || (value.ty.reduced_float() && ty == Float) {
+    if (ty.reduced_float() && value.ty == Float)
+        || (value.ty.reduced_float() && ty == Float)
+        || (ty == Type::Half && value.ty == Double)
+    {
         return Ok(Expr {
             ty,
             kind: E::Builtin(Builtin::NumericCast, vec![value]),
         });
+    }
+    // System.Half uses float as an exact intermediate for every outgoing
+    // scalar conversion. Reuse the existing checked/unchecked cast rules.
+    // The direct double -> Half case above must round exactly once.
+    if (value.ty.reduced_float() && (ty.numeric() || ty == Char || ty.reduced_float()))
+        || (ty.reduced_float() && (value.ty.numeric() || value.ty == Char))
+    {
+        let wide = cast(loc, value, Float, mode)?;
+        return cast(loc, wide, ty, mode);
     }
     if ty == Decimal {
         if widens(&value.ty, &Decimal) {
@@ -258,7 +270,7 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<E
         }
         return convert(loc, value, ty);
     }
-    if value.ty.floating() && ty.integral() {
+    if value.ty.floating() && (ty.integral() || ty == Char) {
         if let Some(n) = numbers::real_constant(&value) {
             return numbers::float_cast(loc, ty, n, mode);
         }

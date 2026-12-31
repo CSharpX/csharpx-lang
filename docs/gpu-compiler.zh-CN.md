@@ -223,6 +223,19 @@ result = next
 
 ## P1.1 半精度、设备参数和对齐
 
+`src/sema/enums.rs::cast` 处理显式转换。参考 [.NET 10 Half 实现](https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Private.CoreLib/src/System/Half.cs)，
+整数和 decimal 与 Half 之间以 Float 为中间值，byte 与 sbyte 可隐式转 Half。
+Half 转整数沿用现有 checked 和 unchecked 溢出规则。`src/sema/numbers.rs::real_constant`
+遇到 16 位浮点要停止跨越该节点的折叠，否则 `(int)(Half)1.9999f` 会错误地得到 1。
+`(int)(Half)double.NaN` 应为 0，`checked((byte)(Half)(-2.75f))` 应抛 OverflowException。
+`src/llvm/numbers.rs` 让 double 直接 `fptrunc` 到 half。若先转 float，`1.0004882812500002`
+会错误舍入为 1，正确的二进制编码是 `0x3c01`。CUDA 走 `__double2half`。
+`runtime/gpu/reduced.hpp` 在 CPU 上按 53 位有效位做同样的舍入。设备将实数转成整数时，
+先对 NaN 和上下界分支，保证只对范围内的数做 C++ 整数强转，窄整数保留 i32 低位。
+`tools/verify_gpu_precision.py` 对每种 FP32 目标各验 517383 个输入，支持 FP64 的目标
+另验 256007 个 double 到 Half 再到 ushort 的输入。NaN 只核对类别，其余比对二进制位。
+对真机要同时检查编译选项中的 fast-math、次正规数冲零和 FMA 合并。
+
 实验分支已实现以下最小闭环，主编译器可以逐项移植。普通张量仍然存储 float32。
 
 | 层 | 实现位置 | 不能丢失的语义 |

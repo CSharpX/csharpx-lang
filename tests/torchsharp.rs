@@ -354,3 +354,44 @@ Console.WriteLine(errors);
 "#;
     assert_eq!(run(source, true), "8\n");
 }
+
+#[test]
+fn split_views_join_edges_and_zero_coefficient_products() {
+    let source = r#"
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+var x = arange(6).reshape(2,3);
+var view = x.chunk(2,-1)[1];
+view[0] = tensor(-7.0f);
+if (x[0,2].item() != -7 || x.chunk(9,1).Length != 3 || x.tensor_split(9,1).Length != 9)
+    throw new Exception("split sizes or alias");
+var copy = x.repeat(1,1);
+copy.zero_();
+if (x[0,2].item() != -7) throw new Exception("repeat alias");
+var a = ones(2,3,true);
+var e = zeros(0,true);
+var items = new Tensor[] { a, e, zeros(2,1), a };
+var j = cat(items,1);
+items[0] = null;
+j.sum().backward();
+if (a.grad.sum().item() != 12 || e.grad.numel() != 0 || j.size(1) != 7)
+    throw new Exception("join edges");
+var bias = full(3,float.NaN).requires_grad_();
+var result = addmm(bias,ones(4,2),ones(2,3),beta:0.0f,alpha:2.0f);
+result.sum().backward();
+if (result.sum().item() != 48 || bias.grad.sum().item() != 0) throw new Exception("zero beta");
+if (linspace(1,7,1).item() != 1 || logspace(1,3,3,@base:2)[2].item() != 8)
+    throw new Exception("range");
+int errors = 0;
+try { arange(1,5,-1); } catch (ArgumentException) { errors++; }
+try { arange(0,1,0); } catch (ArgumentException) { errors++; }
+try { cat(new Tensor[] { zeros(3), zeros(1,3) }); } catch (ArgumentException) { errors++; }
+try { stack(new Tensor[] { zeros(3), zeros(4) }); } catch (ArgumentException) { errors++; }
+try { x.split(new long[] { 1, 0 },0); } catch (ArgumentException) { errors++; }
+try { x.repeat(2); } catch (ArgumentException) { errors++; }
+try { addmm(zeros(3,2,3),ones(2,3),ones(3,3)); } catch (ArgumentException) { errors++; }
+Console.WriteLine(errors);
+"#;
+    assert_eq!(run(source, true), "7\n");
+}

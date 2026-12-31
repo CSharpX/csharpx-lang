@@ -25,6 +25,8 @@ internal sealed class GradNode
     internal long LeftVersion;
     internal long RightVersion;
     internal long OutputVersion;
+    internal Tensor[] Parents;
+    internal int[] Starts;
 }
 
 public sealed partial class Tensor
@@ -167,6 +169,15 @@ public sealed partial class Tensor
                 throw new InvalidOperationException("The graph has been released. Use retain_graph on the first backward call.");
             GradNode node = item.history;
             if (node == null) continue;
+            if (node.Parents != null)
+            {
+                // cat only needs input shapes. Unlike multiplication, it
+                // does not save or read any input values in backward.
+                if (item.version.Value != node.OutputVersion)
+                    throw new InvalidOperationException("The joined tensor was modified.");
+                foreach (Tensor input in node.Parents) Discover(input, pending, stack);
+                continue;
+            }
             if (node.Left.version.Value != node.LeftVersion ||
                 (node.Right != null && node.Right.version.Value != node.RightVersion) ||
                 item.version.Value != node.OutputVersion)
@@ -190,13 +201,26 @@ public sealed partial class Tensor
             }
             GradNode node = item.history;
             if (node == null) continue;
-            Tensor x = node.Left.detach();
-            Tensor y = node.Right == null ? null : node.Right.detach();
-            Tensor z = item.detach();
-            if (node.NeedLeft)
-                Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack);
-            if (node.NeedRight)
-                Contribute(node.Right, Derivative(node, upstream, x, y, z, true), pending, gradients, stack);
+            if (node.Parents != null)
+            {
+                for (int i = 0; i < node.Parents.Length; i++)
+                {
+                    Tensor input = node.Parents[i];
+                    Tensor delta = input.count == 0 ? torch.zeros_like(input) :
+                        upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));
+                    Contribute(input, delta, pending, gradients, stack);
+                }
+            }
+            else
+            {
+                Tensor x = node.Left.detach();
+                Tensor y = node.Right == null ? null : node.Right.detach();
+                Tensor z = item.detach();
+                if (node.NeedLeft)
+                    Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack);
+                if (node.NeedRight)
+                    Contribute(node.Right, Derivative(node, upstream, x, y, z, true), pending, gradients, stack);
+            }
             if (!retain_graph)
             {
                 item.history = null;
@@ -231,6 +255,7 @@ public sealed partial class Tensor
     private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
     {
         Op op = node.Kind;
+        if (op == Op.Ignored) return torch.zeros_like(x);
         if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
         if (op == Op.View) return g.reshape(x.shape);
         if (op == Op.Permute) return g.permute(node.Permutation);

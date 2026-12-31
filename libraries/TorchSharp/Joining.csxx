@@ -1,0 +1,202 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor cat(Tensor[] tensors, long dim = 0) => Tensor.Join(tensors, dim);
+    public static Tensor concat(Tensor[] tensors, long dim = 0) => cat(tensors, dim);
+    public static Tensor concatenate(Tensor[] tensors, long dim = 0) => cat(tensors, dim);
+
+    public static Tensor stack(Tensor[] tensors, long dim = 0)
+    {
+        if (tensors == null || tensors.Length == 0)
+            throw new ArgumentException("stack expects at least one tensor.");
+        long[] shape = tensors[0].shape;
+        int axis = Tensor.Axis(dim, shape.Length + 1);
+        Tensor[] views = new Tensor[tensors.Length];
+        for (int i = 0; i < views.Length; i++)
+        {
+            if (!Tensor.SameShape(shape, tensors[i].shape))
+                throw new ArgumentException("stack expects tensors of equal shape.");
+            views[i] = tensors[i].unsqueeze(axis);
+        }
+        return cat(views, axis);
+    }
+
+    public static Tensor[] split(Tensor tensor, long split_size, long dim = 0)
+        => tensor.split(split_size, dim);
+    public static Tensor[] split(Tensor tensor, long[] split_size_or_sections, long dim = 0)
+        => tensor.split(split_size_or_sections, dim);
+    public static Tensor[] chunk(Tensor input, long chunks, long dim = 0) => input.chunk(chunks, dim);
+    public static Tensor[] unbind(Tensor input, long dim = 0) => input.unbind(dim);
+    public static Tensor[] tensor_split(Tensor input, long indices_or_sections, long dim = 0)
+        => input.tensor_split(indices_or_sections, dim);
+    public static Tensor[] tensor_split(Tensor input, long[] indices_or_sections, long dim = 0)
+        => input.tensor_split(indices_or_sections, dim);
+}
+
+public sealed partial class Tensor
+{
+    // Copy each input once. Keep just the tracked edges with their output
+    // offsets. Repeated occurrences of the same tensor remain separate edges.
+    internal static Tensor Join(Tensor[] inputs, long dim)
+    {
+        if (inputs == null || inputs.Length == 0)
+            throw new ArgumentException("cat expects at least one tensor.");
+        int reference = 0;
+        int edges = 0;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            Tensor x = inputs[i];
+            if (x == null || x.dim() == 0) throw new ArgumentException("cat does not accept scalars.");
+            if (x.dim() != 1 || x.count != 0) reference = i;
+            if (x.tracking) edges++;
+        }
+        long[] shape = inputs[reference].shape;
+        int axis = Axis(dim, shape.Length);
+        shape[axis] = 0;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            Tensor x = inputs[i];
+            if (x.dim() == 1 && x.count == 0) continue;
+            if (x.dim() != shape.Length) throw new ArgumentException("Incompatible cat ranks.");
+            for (int d = 0; d < shape.Length; d++)
+                if (d != axis && shape[d] != x.size(d))
+                    throw new ArgumentException("Incompatible sizes outside the cat dimension.");
+            shape[axis] += x.size(axis);
+        }
+        Tensor result = torch.zeros(shape);
+        int inner = 1;
+        if (result.count > 0)
+            for (int d = axis + 1; d < shape.Length; d++) inner *= (int)shape[d];
+
+        GradNode node = null;
+        if (edges > 0)
+        {
+            node = new GradNode();
+            node.Axis = axis;
+            node.Parents = new Tensor[edges];
+            node.Starts = new int[edges];
+            node.OutputVersion = result.version.Value;
+            result.tracking = true;
+            result.history = node;
+        }
+        int offset = 0;
+        int edge = 0;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            Tensor x = inputs[i];
+            if (node != null && x.tracking)
+            {
+                node.Parents[edge] = x;
+                node.Starts[edge++] = offset;
+            }
+            if (x.dim() == 1 && x.count == 0) continue;
+            if (x.count > 0)
+            {
+                float[] src = x.values;
+                int width = (int)x.size(axis) * inner;
+                int stride = (int)shape[axis] * inner;
+                for (int start = 0; start < src.Length; start += width)
+                {
+                    int dest = start / width * stride + offset * inner;
+                    for (int j = 0; j < width; j++) result.storage[dest + j] = src[start + j];
+                }
+            }
+            offset += (int)x.size(axis);
+        }
+        return result;
+    }
+
+    public Tensor[] split(long size, long dim = 0)
+    {
+        long n = this.size(dim);
+        if (size < 0 || (n > 0 && size == 0)) throw new ArgumentOutOfRangeException("size");
+        int parts = n == 0 ? 1 : (int)(1 + (n - 1) / size);
+        Tensor[] result = new Tensor[parts];
+        for (int i = 0; i < parts; i++)
+            result[i] = narrow(dim, i * size, Math.Min(size, n - i * size));
+        return result;
+    }
+
+    public Tensor[] split(long[] sizes, long dim = 0)
+    {
+        long n = size(dim);
+        Tensor[] result = new Tensor[sizes.Length];
+        long pos = 0;
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            result[i] = narrow(dim, pos, sizes[i]);
+            pos += sizes[i];
+        }
+        if (pos != n) throw new ArgumentException("split sizes must cover the dimension exactly.");
+        return result;
+    }
+
+    public Tensor[] chunk(long chunks, long dim = 0)
+    {
+        long n = size(dim);
+        if (chunks <= 0) throw new ArgumentOutOfRangeException("chunks");
+        if (n == 0) return tensor_split(chunks, dim);
+        return split(1 + (n - 1) / chunks, dim);
+    }
+
+    public Tensor[] tensor_split(long size, long dim = 0)
+    {
+        long n = this.size(dim);
+        if (size <= 0 || size > int.MaxValue) throw new ArgumentOutOfRangeException("size");
+        Tensor[] result = new Tensor[(int)size];
+        long pos = 0;
+        for (int i = 0; i < result.Length; i++)
+        {
+            long width = n / size + (i < n % size ? 1 : 0);
+            result[i] = narrow(dim, pos, width);
+            pos += width;
+        }
+        return result;
+    }
+
+    public Tensor[] tensor_split(long[] sizes, long dim = 0)
+    {
+        Tensor[] result = new Tensor[sizes.Length + 1];
+        long start = 0;
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            result[i] = slice(dim, start, sizes[i]);
+            start = sizes[i];
+        }
+        result[sizes.Length] = slice(dim, start, size(dim));
+        return result;
+    }
+
+    public Tensor[] unbind(long dimension = 0)
+    {
+        Tensor[] result = new Tensor[(int)size(dimension)];
+        for (int i = 0; i < result.Length; i++) result[i] = select(dimension, i);
+        return result;
+    }
+
+    public Tensor repeat(params long[] sizes)
+    {
+        int rank = sizes.Length;
+        int pad = rank - dimensions.Length;
+        if (pad < 0) throw new ArgumentException("repeat requires one factor per dimension.");
+        long[] viewShape = new long[rank * 2];
+        long[] expanded = new long[rank * 2];
+        long[] output = new long[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            if (sizes[i] < 0 || sizes[i] > int.MaxValue) throw new ArgumentOutOfRangeException("sizes");
+            long extent = i < pad ? 1 : dimensions[i - pad];
+            viewShape[2 * i] = 1;
+            expanded[2 * i] = sizes[i];
+            viewShape[2 * i + 1] = extent;
+            expanded[2 * i + 1] = extent;
+            output[i] = sizes[i] * extent;
+        }
+        Count(output);
+        // repeat always owns a copy, even if all factors are one.
+        return reshape(viewShape).expand(expanded).clone().view(output);
+    }
+}

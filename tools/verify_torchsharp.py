@@ -225,6 +225,62 @@ def views(s):
     s.check("view-write", "viewMutable", y)
 
 
+def joins(s):
+    x = s.tensor("joinX", torch.randn(3, 2, 5))
+    y = s.tensor("joinY", torch.randn(2, 2, 5))
+    e = s.tensor("joinEmpty", torch.zeros(0))
+    z = torch.cat((e, x, y, x), dim=-3).transpose(0, 2)
+    u = torch.stack((x, x.sin()), -2)
+    v = y.transpose(0, 2).repeat(2, 1, 3, 1)
+    s.line("var joinZ = cat(new Tensor[] {joinEmpty,joinX,joinY,joinX}, -3).transpose(0,2);")
+    s.line("var joinU = stack(new Tensor[] {joinX,joinX.sin()}, -2);")
+    s.line("var joinV = joinY.transpose(0,2).repeat(2,1,3,1);")
+    s.check("join-cat", "joinZ", z)
+    s.check("join-stack", "joinU", u)
+    s.check("join-repeat", "joinV", v)
+    s.check("join-repeat-empty", "joinY.repeat(1,0,1)", y.repeat(1, 0, 1))
+    s.check("join-compact", "concat(joinZ.chunk(3,-1), -1)", z)
+    s.check("join-unbind", "stack(unbind(joinZ,1),1)", z)
+    s.check("join-split", "joinZ.split(new long[] {3,0,5},2)[2]", z.split([3, 0, 5],2)[2])
+    s.check("join-split-scalar", "joinZ.split(3,-1)[2]", z.split(3,-1)[2])
+    s.check("join-sections", "tensor_split(joinZ,3,-1)[1]", torch.tensor_split(z,3,-1)[1])
+    s.check("join-indices", "joinZ.tensor_split(new long[] {-3,1},-1)[2]", torch.tensor_split(z,[-3,1],-1)[2])
+    s.check("join-chunk-empty", "joinEmpty.chunk(5)[4]", e.chunk(5)[4])
+    (z.chunk(3, -1)[1].square().sum() + u.mean() + v.sum()).backward()
+    s.line("(joinZ.chunk(3,-1)[1].square().sum() + joinU.mean() + joinV.sum()).backward();")
+    for name, arg in [("X", x), ("Y", y), ("Empty", e)]:
+        s.check(f"join-grad-{name}", f"join{name}.grad", arg.grad)
+
+
+def products(s):
+    a = s.tensor("blasA", torch.randn(2,3,4))
+    b = s.tensor("blasB", torch.randn(2,4,5))
+    c = s.tensor("blasC", torch.randn(5))
+    x = c.baddbmm(a, b, beta=-0.25, alpha=1.25)
+    y = torch.addbmm(c, a, b, beta=0.5, alpha=-0.75)
+    z = torch.addmm(c, a[1], b[0], alpha=0.25)
+    s.line("var blasX = blasC.baddbmm(blasA, blasB, beta:-0.25f, alpha:1.25f);")
+    s.line("var blasY = addbmm(blasC, blasA, blasB, beta:0.5f, alpha:-0.75f);")
+    s.line("var blasZ = addmm(blasC, blasA[1], blasB[0], alpha:0.25f);")
+    for name, value in zip("XYZ", [x, y, z]):
+        s.check(f"blas-{name}", f"blas{name}", value)
+    s.check("blas-inner", "inner(blasA,blasB.transpose(1,2))", torch.inner(a,b.transpose(1,2)))
+    s.check("blas-outer", "blasC.outer(blasA[1,2])", torch.outer(c,a[1,2]))
+    s.check("blas-addmv", "addmv(zeros(4),blasB[1],blasC)", torch.mv(b[1],c))
+    (x.sum() + y.sum() + z.sum()).backward()
+    s.line("(blasX.sum() + blasY.sum() + blasZ.sum()).backward();")
+    for name, value in zip("ABC", [a, b, c]):
+        s.check(f"blas-grad-{name}", f"blas{name}.grad", value.grad)
+    s.line("var blasBad = full(5,float.NaN).requires_grad_();")
+    s.line("var blasZero = addmm(blasBad,blasA[0],blasB[0],beta:0.0f); blasZero.sum().backward();")
+    s.check("blas-beta0", "blasZero", a[0] @ b[0])
+    s.check("blas-beta0-grad", "blasBad.grad", torch.zeros(5))
+    s.check("range-step", "arange(3.0,-1.5,-0.25)", torch.arange(3.0,-1.5,-0.25))
+    s.check("range-single", "linspace(1.0,-3.0,1)", torch.linspace(1,-3,1))
+    s.check("range-linear", "linspace(-0.2,0.7,12)", torch.linspace(-0.2,0.7,12))
+    s.check("range-log", "logspace(-1.0,3.0,9,2.0)", torch.logspace(-1,3,9,base=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -239,6 +295,8 @@ def main():
     training(suite)
     row_ops(suite)
     views(suite)
+    joins(suite)
+    products(suite)
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         suite.run(args.compiler, backend)

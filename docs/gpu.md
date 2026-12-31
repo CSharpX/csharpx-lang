@@ -62,7 +62,10 @@ through views. In-place copy currently requires untracked tensors.
 
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
-  variants. `tensor` copies input arrays. `from_array` shares storage.
+  variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,
+  `linspace` and `logspace`. Results are float32, including integer sequences.
+  `empty` returns zero-initialized storage. `tensor` copies input arrays.
+  `from_array` and `as_tensor(float[])` share storage.
 - [Views](../libraries/TorchSharp/Layout.csxx) include `view`, `transpose`, `t`,
   `permute`, `swapaxes`, `swapdims`, `squeeze`, `unsqueeze`, `expand` and
   `broadcast_to`. `view` rejects incompatible strides. `reshape` and `flatten`
@@ -72,6 +75,11 @@ through views. In-place copy currently requires untracked tensors.
   indices, prefix selection, broadcast assignment, `select`, `narrow` and
   positive-step `slice` are supported. Gradients scatter to the input's
   logical coordinates. Multi-element copies into an expanded axis are rejected.
+- [Joining and splitting](../libraries/TorchSharp/Joining.csxx) supports
+  `cat`, `concat`, `concatenate`, `stack` on tensor arrays, `repeat` and
+  the view operations `split`, `chunk`, `tensor_split`, `unbind`. Concatenation
+  copies into a single destination and records each differentiable input
+  occurrence for backward, including shared or empty tensors.
 - `manual_seed(long)` returns void and resets the local SplitMix64 sequence.
   Normal draws use Box–Muller. Bitwise agreement with PyTorch is outside scope.
 - [Operations](../libraries/TorchSharp/Ops.csxx) include `matmul`, `mm`, `mv`,
@@ -80,6 +88,9 @@ through views. In-place copy currently requires untracked tensors.
   tensors or numeric scalars on either side. Operators share autograd with
   the named functions. Batched matrix multiplication broadcasts leading axes. `bmm`
   requires two rank-three tensors with equal batch counts.
+  [BLAS operations](../libraries/TorchSharp/Blas.csxx) include `inner`,
+  `outer`, `ger`, `addr`, `addmv`, `addmm`, `addbmm` and `baddbmm`. A zero
+  beta ignores nonfinite addend values and propagates a zero gradient.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
   Each batch matrix uses a separate launch with offsets into shared input buffers.

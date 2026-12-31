@@ -1,0 +1,49 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor arange(double stop, bool requires_grad = false)
+        => arange(0.0, stop, 1.0, requires_grad);
+
+    public static Tensor arange(double start, double stop, double step = 1.0, bool requires_grad = false)
+    {
+        if (!double.IsFinite(start) || !double.IsFinite(stop) || !double.IsFinite(step) ||
+            step == 0.0 || (stop > start && step < 0.0) || (stop < start && step > 0.0))
+            throw new ArgumentException("arange requires finite bounds and a nonzero step toward stop.");
+        double length = Math.Ceiling((stop - start) / step);
+        if (length > int.MaxValue) throw new ArgumentOutOfRangeException("stop");
+        Tensor result = zeros((long)length);
+        float[] data = result.values;
+        for (int i = 0; i < data.Length; i++) data[i] = (float)(start + step * i);
+        return result.requires_grad_(requires_grad);
+    }
+
+    public static Tensor linspace(double start, double end, long steps, bool requires_grad = false)
+        => Spacing(start, end, steps, 0.0, false, requires_grad);
+
+    public static Tensor logspace(double start, double end, long steps, double @base = 10.0,
+                                  bool requires_grad = false)
+        => Spacing(start, end, steps, @base, true, requires_grad);
+
+    private static Tensor Spacing(double start, double end, long steps, double radix, bool logarithmic, bool grad)
+    {
+        Tensor result = zeros(steps);
+        float[] data = result.values;
+        double increment = steps > 1 ? (end - start) / (steps - 1) : 0.0;
+        for (int i = 0; i < data.Length; i++)
+        {
+            double value = i < steps / 2 ? start + i * increment : end - (steps - i - 1) * increment;
+            if (i == 0) value = start;
+            else if (i == steps - 1) value = end;
+            data[i] = (float)(logarithmic ? Math.Pow(radix, value) : value);
+        }
+        return result.requires_grad_(grad);
+    }
+
+    public static Tensor empty(params long[] size) => zeros(size);
+    public static Tensor empty_like(Tensor input) => zeros_like(input);
+    public static Tensor as_tensor(float[] data) => from_array(data);
+    public static Tensor as_tensor(Tensor data) => data;
+}

@@ -1,0 +1,593 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// The portable pool only reissues fully completed allocations. This also
+// works on CANN targets without native stream-ordered allocation support.
+// No driver call, synchronization or native allocation runs under the lock.
+internal struct PortablePool
+{
+    internal nint Next;
+    internal nint Handle;
+    internal nint Blocks;
+    internal int Device;
+    internal int Users;
+    internal int Options;
+    internal bool Default;
+    internal bool Selected;
+    internal bool Retiring;
+    internal bool Closed;
+    internal ulong Maximum;
+    internal ulong Threshold;
+    internal ulong Pending;
+    internal ulong Trimming;
+    internal ulong Reserved;
+    internal ulong ReservedHigh;
+    internal ulong Used;
+    internal ulong UsedHigh;
+}
+
+internal struct PoolBlock
+{
+    internal nint Next;
+    internal nint Address;
+    internal ulong Bytes;
+    internal bool Idle;
+    internal bool Busy;
+}
+
+internal static unsafe class GpuPools
+{
+    private static int gate;
+    private static long sequence;
+    private static nint first;
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+    private static void Exit() => Interlocked.Exchange(ref gate, 0);
+
+    private static int Device(int device)
+    {
+        if (device < 0) return cudaErrorInvalidDevice;
+        int rc = cudaGetDeviceCount(out int count);
+        if (rc != 0) return rc;
+        return device < count ? cudaSuccess : cudaErrorInvalidDevice;
+    }
+
+    private static PortablePool* Find(nint handle)
+    {
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            PortablePool* pool = (PortablePool*)cursor;
+            if (pool->Handle == handle && !pool->Retiring && !pool->Closed) return pool;
+            cursor = pool->Next;
+        }
+        return (PortablePool*)IntPtr.Zero;
+    }
+
+    private static PortablePool* Acquire(nint handle)
+    {
+        Enter();
+        PortablePool* pool = Find(handle);
+        if ((nint)pool != IntPtr.Zero) pool->Users++;
+        Exit();
+        return pool;
+    }
+
+    // A destroy request invalidates the handle, but outstanding allocations
+    // keep the record alive until their last successfully completed free.
+    private static void Drop(PortablePool* pool)
+    {
+        Enter();
+        pool->Users--;
+        bool remove = pool->Closed && pool->Users == 0 && pool->Blocks == IntPtr.Zero;
+        if (remove)
+        {
+            nint cursor = first;
+            nint previous = IntPtr.Zero;
+            while (cursor != (nint)pool)
+            {
+                previous = cursor;
+                cursor = ((PortablePool*)cursor)->Next;
+            }
+            if (previous == IntPtr.Zero) first = pool->Next;
+            else ((PortablePool*)previous)->Next = pool->Next;
+        }
+        Exit();
+        if (remove) NativeMemory.Free(pool);
+    }
+
+    private static nint Lookup(int device, bool onlyDefault)
+    {
+        nint found = IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            PortablePool* p = (PortablePool*)cursor;
+            if (p->Device == device && !p->Closed && !p->Retiring)
+            {
+                if (!onlyDefault && p->Selected) return p->Handle;
+                if (p->Default) found = p->Handle;
+            }
+            cursor = p->Next;
+        }
+        return found;
+    }
+
+    private static int Make(out nint result, int device, ulong maximum, bool builtin, bool onlyDefault)
+    {
+        result = IntPtr.Zero;
+        int status = Device(device);
+        if (status != cudaSuccess) return status;
+        PortablePool* pool = (PortablePool*)NativeMemory.AllocZeroed((nuint)sizeof(PortablePool));
+        pool->Device = device;
+        pool->Default = builtin;
+        pool->Maximum = maximum == 0UL ? ulong.MaxValue : maximum;
+        pool->Options = 7;
+        Enter();
+        if (builtin) result = Lookup(device, onlyDefault);
+        if (result != IntPtr.Zero)
+        {
+            Exit();
+            NativeMemory.Free(pool);
+            return cudaSuccess;
+        }
+        // The list stays in descending handle order across concurrent creates.
+        pool->Handle = new IntPtr(++sequence + 0x40000000L);
+        pool->Next = first;
+        first = (nint)pool;
+        result = pool->Handle;
+        Exit();
+        return cudaSuccess;
+    }
+
+    internal static int Get(out nint result, int device, bool onlyDefault)
+    {
+        Enter();
+        result = Lookup(device, onlyDefault);
+        Exit();
+        if (result != IntPtr.Zero) return cudaSuccess;
+        return Make(out result, device, 0UL, true, onlyDefault);
+    }
+
+    internal static int Create(out nint result, cudaMemPoolProps props)
+    {
+        result = IntPtr.Zero;
+        if (props.allocType != cudaMemAllocationTypePinned || props.win32SecurityAttributes != IntPtr.Zero)
+            return cudaErrorInvalidValue;
+        for (int i = 0; i < 54; i++)
+            if (props.reserved[i] != 0) return cudaErrorInvalidValue;
+        if (props.handleTypes != cudaMemHandleTypeNone || props.usage != 0 ||
+            props.location.type != cudaMemLocationTypeDevice) return cudaErrorNotSupported;
+        return Make(out result, props.location.id, props.maxSize, false, false);
+    }
+
+    internal static int Select(int device, nint handle)
+    {
+        int rc = Device(device);
+        if (rc != cudaSuccess) return rc;
+        Enter();
+        PortablePool* target = Find(handle);
+        if ((nint)target == IntPtr.Zero) { Exit(); return cudaErrorInvalidResourceHandle; }
+        if (target->Device != device) { Exit(); return cudaErrorInvalidValue; }
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            PortablePool* p = (PortablePool*)cursor;
+            if (p->Device == device) p->Selected = p->Handle == handle;
+            cursor = p->Next;
+        }
+        Exit();
+        return cudaSuccess;
+    }
+
+    internal static int Attribute(nint handle, int attr, nint data, bool write)
+    {
+        if (data == IntPtr.Zero || attr < 1 || attr > 8) return cudaErrorInvalidValue;
+        bool narrow = attr <= cudaMemPoolReuseAllowInternalDependencies;
+        ulong value = 0UL;
+        if (write)
+        {
+            value = narrow ? (ulong)(uint)Marshal.ReadInt32(data) : (ulong)Marshal.ReadInt64(data);
+            if (narrow && value > 1UL) return cudaErrorInvalidValue;
+            if (attr > cudaMemPoolAttrReleaseThreshold &&
+                ((attr != cudaMemPoolAttrReservedMemHigh && attr != cudaMemPoolAttrUsedMemHigh) || value != 0UL))
+                return cudaErrorInvalidValue;
+        }
+        Enter();
+        PortablePool* pool = Find(handle);
+        if ((nint)pool == IntPtr.Zero) { Exit(); return cudaErrorInvalidResourceHandle; }
+        if (narrow)
+        {
+            int bit = 1 << (attr - 1);
+            if (!write) value = (pool->Options & bit) == 0 ? 0UL : 1UL;
+            else if (value == 0UL) pool->Options &= ~bit;
+            else pool->Options |= bit;
+        }
+        else if (attr == cudaMemPoolAttrReleaseThreshold)
+        {
+            if (write) pool->Threshold = value;
+            else value = pool->Threshold;
+        }
+        else if (attr == cudaMemPoolAttrReservedMemCurrent) value = pool->Reserved;
+        else if (attr == cudaMemPoolAttrUsedMemCurrent) value = pool->Used;
+        else if (attr == cudaMemPoolAttrReservedMemHigh)
+        {
+            if (write) pool->ReservedHigh = pool->Reserved;
+            else value = pool->ReservedHigh;
+        }
+        else
+        {
+            if (write) pool->UsedHigh = pool->Used;
+            else value = pool->UsedHigh;
+        }
+        Exit();
+        if (!write)
+        {
+            if (narrow) Marshal.WriteInt32(data, (int)value);
+            else Marshal.WriteInt64(data, (long)value);
+        }
+        return cudaSuccess;
+    }
+
+    internal static int Access(out int flags, nint handle, cudaMemLocation location)
+    {
+        flags = cudaMemAccessFlagsProtNone;
+        if (location.type != cudaMemLocationTypeDevice) return cudaErrorInvalidValue;
+        int rc = Device(location.id);
+        if (rc != cudaSuccess) return rc;
+        Enter();
+        PortablePool* pool = Find(handle);
+        if ((nint)pool == IntPtr.Zero) { Exit(); return cudaErrorInvalidResourceHandle; }
+        if (pool->Device == location.id) flags = cudaMemAccessFlagsProtReadWrite;
+        Exit();
+        return cudaSuccess;
+    }
+
+    internal static int SetAccess(nint handle, nint list, ulong count)
+    {
+        if (count == 0UL || count > int.MaxValue || !GpuRanges.Valid(list, count * (ulong)sizeof(cudaMemAccessDesc)))
+            return cudaErrorInvalidValue;
+        cudaMemAccessDesc* descriptors = (cudaMemAccessDesc*)list;
+        for (int i = 0; i < (int)count; i++)
+        {
+            cudaMemAccessDesc d = descriptors[i];
+            int rc = Access(out int current, handle, d.location);
+            if (rc != cudaSuccess) return rc;
+            if (d.flags != cudaMemAccessFlagsProtNone && d.flags != cudaMemAccessFlagsProtReadWrite)
+                return cudaErrorInvalidValue;
+            if (d.flags != current) return current == cudaMemAccessFlagsProtNone ? cudaErrorNotSupported : cudaErrorInvalidValue;
+        }
+        return cudaSuccess;
+    }
+
+    private static void MarkUsed(PortablePool* pool, ulong bytes)
+    {
+        pool->Used += bytes;
+        if (pool->UsedHigh < pool->Used) pool->UsedHigh = pool->Used;
+    }
+
+    // Keep a reservation across the unlocked driver call. Concurrent requests
+    // cannot collectively reserve more than maxSize even before completion.
+    private static int AllocateHeld(out nint result, PortablePool* pool, ulong bytes)
+    {
+        result = IntPtr.Zero;
+        if (bytes > pool->Maximum) return cudaErrorMemoryAllocation;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Enter();
+            nint cursor = pool->Blocks;
+            while (cursor != IntPtr.Zero)
+            {
+                PoolBlock* block = (PoolBlock*)cursor;
+                if (block->Idle && !block->Busy && block->Bytes == bytes)
+                {
+                    block->Idle = false;
+                    MarkUsed(pool, bytes);
+                    result = block->Address;
+                    Exit();
+#if CSXX_CPU
+                    GpuRanges.Finish(result, result, false);
+#endif
+                    return cudaSuccess;
+                }
+                cursor = block->Next;
+            }
+            if (bytes <= pool->Maximum - pool->Reserved - pool->Pending)
+            {
+                pool->Pending += bytes;
+                Exit();
+                break;
+            }
+            Exit();
+            if (attempt != 0) return cudaErrorMemoryAllocation;
+            int trimmed = TrimIdle(pool, 0UL);
+            if (trimmed != 0) return trimmed;
+        }
+        nint record = IntPtr.Zero;
+        try
+        {
+            record = (nint)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
+            PoolBlock* fresh = (PoolBlock*)record;
+            int status = cudaMalloc(out nint ptr, bytes);
+            if (status != cudaSuccess) return status;
+            fresh->Address = ptr;
+            fresh->Bytes = bytes;
+            Enter();
+            fresh->Next = pool->Blocks;
+            pool->Blocks = (nint)fresh;
+            pool->Pending -= bytes;
+            pool->Reserved += bytes;
+            if (pool->ReservedHigh < pool->Reserved) pool->ReservedHigh = pool->Reserved;
+            MarkUsed(pool, bytes);
+            Exit();
+            result = ptr;
+            return cudaSuccess;
+        }
+        finally
+        {
+            if (result == IntPtr.Zero)
+            {
+                Enter();
+                pool->Pending -= bytes;
+                Exit();
+                if (record != IntPtr.Zero) NativeMemory.Free((void*)record);
+            }
+        }
+    }
+
+    internal static int Allocate(out nint result, ulong bytes, nint handle, nint stream)
+    {
+        result = IntPtr.Zero;
+        if (bytes == 0UL || bytes > (ulong)long.MaxValue) return cudaErrorInvalidValue;
+        int rc = cudaGetDevice(out int device);
+        if (rc != cudaSuccess) return rc;
+#if CSXX_CPU
+        rc = GpuGraphs.Invalidate(stream);
+        if (rc != cudaSuccess) return rc;
+        rc = cudaStreamGetFlags(stream, out uint flags);
+        if (rc != cudaSuccess) return rc;
+        rc = GpuGraphs.Conflict(false);
+        if (rc != cudaSuccess) return rc;
+#else
+        if (stream != IntPtr.Zero)
+        {
+            rc = cudaStreamGetPriority(stream, out int priority);
+            if (rc != cudaSuccess) return rc;
+            rc = cudaStreamIsCapturing(stream, out int capture);
+            if (rc != cudaSuccess) return rc;
+            if (capture != cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+        }
+#endif
+        PortablePool* pool = Acquire(handle);
+        if ((nint)pool == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
+        try
+        {
+            if (pool->Device != device) return cudaErrorNotSupported;
+            return AllocateHeld(out result, pool, bytes);
+        }
+        finally { Drop(pool); }
+    }
+
+    internal static int AllocateCurrent(out nint ptr, ulong bytes, nint stream)
+    {
+        ptr = IntPtr.Zero;
+        int status = cudaGetDevice(out int device);
+        if (status != cudaSuccess) return status;
+        status = Get(out nint pool, device, false);
+        return status == cudaSuccess ? Allocate(out ptr, bytes, pool, stream) : status;
+    }
+
+    private static void Unlink(PortablePool* pool, PoolBlock* block)
+    {
+        nint cursor = pool->Blocks;
+        nint previous = IntPtr.Zero;
+        while (cursor != (nint)block)
+        {
+            previous = cursor;
+            cursor = ((PoolBlock*)cursor)->Next;
+        }
+        if (previous == IntPtr.Zero) pool->Blocks = block->Next;
+        else ((PoolBlock*)previous)->Next = block->Next;
+        pool->Reserved -= block->Bytes;
+    }
+
+    // Caller marks a block busy and holds a pool reference. Driver errors
+    // leave both the caller's allocation and accounting intact for retry.
+    private static int ReleasePhysical(PortablePool* pool, PoolBlock* block)
+    {
+        int status = Cuda.FreePoolStorage(block->Address);
+        Enter();
+        if (block->Idle) pool->Trimming -= block->Bytes;
+        if (status == cudaSuccess)
+        {
+            if (!block->Idle) pool->Used -= block->Bytes;
+            Unlink(pool, block);
+        }
+        else block->Busy = false;
+        Exit();
+        if (status == cudaSuccess) NativeMemory.Free(block);
+        return status;
+    }
+
+    private static int ReleaseHeld(PortablePool* pool, PoolBlock* block)
+    {
+#if CSXX_CPU
+        // Mark cached addresses unavailable to pointer queries and copies
+        // until the same allocation is loaned out again.
+        int rc = GpuRanges.Release(block->Address, false, false, out GpuAllocation allocation);
+        if (rc != cudaSuccess)
+        {
+            Enter();
+            block->Busy = false;
+            Exit();
+            return rc;
+        }
+#endif
+        Enter();
+        if (!pool->Closed && !pool->Retiring && pool->Reserved <= pool->Threshold)
+        {
+            pool->Used -= block->Bytes;
+            block->Idle = true;
+            block->Busy = false;
+            Exit();
+            return cudaSuccess;
+        }
+        Exit();
+        return ReleasePhysical(pool, block);
+    }
+
+    internal static bool TryFree(nint ptr, out int status)
+    {
+        status = cudaSuccess;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            PortablePool* pool = (PortablePool*)cursor;
+            nint address = pool->Blocks;
+            while (address != IntPtr.Zero)
+            {
+                PoolBlock* block = (PoolBlock*)address;
+                if (block->Address == ptr && block->Busy)
+                {
+                    // A driver may already have recycled this address for
+                    // another pool while ReleasePhysical is reacquiring gate.
+                    status = cudaErrorNotReady;
+                }
+                else if (block->Address == ptr)
+                {
+                    if (block->Idle)
+                    {
+                        status = cudaErrorInvalidValue;
+                        Exit();
+                        return true;
+                    }
+                    block->Busy = true;
+                    pool->Users++;
+                    Exit();
+                    try { status = ReleaseHeld(pool, block); }
+                    finally { Drop(pool); }
+                    return true;
+                }
+                address = block->Next;
+            }
+            cursor = pool->Next;
+        }
+        Exit();
+        return status != cudaSuccess;
+    }
+
+    private static int TrimIdle(PortablePool* pool, ulong floor, bool enforceLimit = false)
+    {
+        while (true)
+        {
+            Enter();
+            if (enforceLimit && pool->Reserved - pool->Trimming <= pool->Threshold)
+            {
+                Exit();
+                return cudaSuccess;
+            }
+            nint cursor = pool->Blocks;
+            while (cursor != IntPtr.Zero)
+            {
+                PoolBlock* block = (PoolBlock*)cursor;
+                if (block->Idle && !block->Busy && pool->Reserved - pool->Trimming - block->Bytes >= floor)
+                {
+                    block->Busy = true;
+                    pool->Trimming += block->Bytes;
+                    break;
+                }
+                cursor = block->Next;
+            }
+            Exit();
+            if (cursor == IntPtr.Zero) return cudaSuccess;
+            int status = ReleasePhysical(pool, (PoolBlock*)cursor);
+            if (status != cudaSuccess) return status;
+        }
+    }
+
+    // Never keep an iterator into a mutable list across an unlocked call.
+    // On reset the caller must have quiesced the device. CANN has no
+    // guarantee that ordinary aclrtMalloc buffers survive device reset.
+    internal static int Reclaim(int device, bool draining)
+    {
+        long before = long.MaxValue;
+        while (true)
+        {
+            Enter();
+            nint cursor = first;
+            while (cursor != IntPtr.Zero)
+            {
+                PortablePool* p = (PortablePool*)cursor;
+                if (p->Device == device && p->Handle.ToInt64() < before)
+                {
+                    if (draining && (p->Users != 0 || p->Used != 0UL))
+                    {
+                        Exit();
+                        return cudaErrorNotReady;
+                    }
+                    if (!p->Closed && !p->Retiring && p->Reserved > p->Used &&
+                        (draining || p->Reserved > p->Threshold))
+                    {
+                        before = p->Handle.ToInt64();
+                        p->Users++;
+                        break;
+                    }
+                }
+                cursor = p->Next;
+            }
+            Exit();
+            if (cursor == IntPtr.Zero) return cudaSuccess;
+            PortablePool* selected = (PortablePool*)cursor;
+            int status;
+            try { status = TrimIdle(selected, 0UL, !draining); }
+            finally { Drop(selected); }
+            if (status != cudaSuccess) return status;
+        }
+    }
+
+    internal static int Synchronized(int status)
+    {
+        if (status != cudaSuccess) return status;
+        Enter();
+        bool empty = first == IntPtr.Zero;
+        Exit();
+        if (empty) return cudaSuccess;
+        status = cudaGetDevice(out int device);
+        return status == cudaSuccess ? Reclaim(device, false) : status;
+    }
+
+    internal static int Trim(nint handle, ulong floor)
+    {
+        PortablePool* pool = Acquire(handle);
+        if ((nint)pool == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
+        try { return TrimIdle(pool, floor); }
+        finally { Drop(pool); }
+    }
+
+    internal static int Destroy(nint handle)
+    {
+        Enter();
+        PortablePool* pool = Find(handle);
+        if ((nint)pool == IntPtr.Zero) { Exit(); return cudaErrorInvalidResourceHandle; }
+        if (pool->Default) { Exit(); return cudaErrorInvalidValue; }
+        if (pool->Users != 0) { Exit(); return cudaErrorNotReady; }
+        pool->Retiring = true;
+        pool->Users++;
+        Exit();
+        int status = TrimIdle(pool, 0UL);
+        Enter();
+        pool->Closed = status == cudaSuccess;
+        pool->Retiring = false;
+        Exit();
+        Drop(pool);
+        return status;
+    }
+}
+#endif

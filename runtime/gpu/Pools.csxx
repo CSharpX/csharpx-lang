@@ -1,0 +1,164 @@
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA Runtime 12.6, 64-bit ABI. CANN's location enum and layout differ.
+public unsafe struct cudaMemPoolProps
+{
+    public int allocType;
+    public int handleTypes;
+    public cudaMemLocation location;
+    public nint win32SecurityAttributes;
+    public ulong maxSize;
+    public ushort usage;
+    public fixed byte reserved[54];
+}
+
+public struct cudaMemAccessDesc
+{
+    public cudaMemLocation location;
+    public int flags;
+}
+
+public unsafe struct cudaMemPoolPtrExportData
+{
+    public fixed byte reserved[64];
+}
+
+public static partial class Cuda
+{
+    public const int cudaMemAllocationTypeInvalid = 0;
+    public const int cudaMemAllocationTypePinned = 1;
+    public const int cudaMemAllocationTypeMax = 2147483647;
+    public const int cudaMemHandleTypeNone = 0;
+    public const int cudaMemHandleTypePosixFileDescriptor = 1;
+    public const int cudaMemHandleTypeWin32 = 2;
+    public const int cudaMemHandleTypeWin32Kmt = 4;
+    public const int cudaMemHandleTypeFabric = 8;
+    public const int cudaMemAccessFlagsProtNone = 0;
+    public const int cudaMemAccessFlagsProtRead = 1;
+    public const int cudaMemAccessFlagsProtReadWrite = 3;
+    public const int cudaMemPoolReuseFollowEventDependencies = 1;
+    public const int cudaMemPoolReuseAllowOpportunistic = 2;
+    public const int cudaMemPoolReuseAllowInternalDependencies = 3;
+    public const int cudaMemPoolAttrReleaseThreshold = 4;
+    public const int cudaMemPoolAttrReservedMemCurrent = 5;
+    public const int cudaMemPoolAttrReservedMemHigh = 6;
+    public const int cudaMemPoolAttrUsedMemCurrent = 7;
+    public const int cudaMemPoolAttrUsedMemHigh = 8;
+
+    public static int cudaMemPoolCreate(out nint memPool, cudaMemPoolProps poolProps)
+        => cudaMemPoolCreate(out memPool, ref poolProps);
+
+    public static int cudaMemPoolGetAccess(out int flags, nint memPool, cudaMemLocation location)
+        => cudaMemPoolGetAccess(out flags, memPool, ref location);
+
+    public static int cudaMemPoolSetAccess(nint memPool, cudaMemAccessDesc descriptor)
+    {
+        unsafe { return cudaMemPoolSetAccess(memPool, (nint)(&descriptor), 1UL); }
+    }
+
+    public static int cudaMallocFromPoolAsync(out nint ptr, ulong size, nint memPool)
+        => cudaMallocFromPoolAsync(out ptr, size, memPool, IntPtr.Zero);
+
+    // Unlike the raw void* entry points these overloads check the width
+    // before handing stack storage to the driver.
+    public static int cudaMemPoolGetAttribute(nint memPool, int attr, out int value)
+    {
+        value = 0;
+        if (attr < 1 || attr > 3) return cudaErrorInvalidValue;
+        int local = 0;
+        int rc;
+        unsafe { rc = cudaMemPoolGetAttribute(memPool, attr, (nint)(&local)); }
+        if (rc == 0) value = local;
+        return rc;
+    }
+
+    public static int cudaMemPoolSetAttribute(nint memPool, int attr, ref int value)
+    {
+        if (attr < 1 || attr > 3) return cudaErrorInvalidValue;
+        int local = value;
+        unsafe { return cudaMemPoolSetAttribute(memPool, attr, (nint)(&local)); }
+    }
+
+    public static int cudaMemPoolGetAttribute(nint memPool, int attr, out ulong value)
+    {
+        value = 0;
+        if (attr < 4 || attr > 8) return cudaErrorInvalidValue;
+        ulong local = 0;
+        int rc;
+        unsafe { rc = cudaMemPoolGetAttribute(memPool, attr, (nint)(&local)); }
+        if (rc == 0) value = local;
+        return rc;
+    }
+
+    public static int cudaMemPoolSetAttribute(nint memPool, int attr, ref ulong value)
+    {
+        if (attr < 4 || attr > 8) return cudaErrorInvalidValue;
+        ulong local = value;
+        unsafe { return cudaMemPoolSetAttribute(memPool, attr, (nint)(&local)); }
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetDefaultMemPool(out nint memPool, int device);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetMemPool(out nint memPool, int device);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSetMemPool(int device, nint memPool);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolCreate(out nint memPool, ref cudaMemPoolProps poolProps);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolDestroy(nint memPool);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolTrimTo(nint memPool, ulong minBytesToKeep);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolSetAttribute(nint memPool, int attr, nint value);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolGetAttribute(nint memPool, int attr, nint value);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolSetAccess(nint memPool, nint descList, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolGetAccess(out int flags, nint memPool, ref cudaMemLocation location);
+    [DllImport("cudart")]
+    public static extern int cudaMallocFromPoolAsync(out nint ptr, ulong size, nint memPool, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolExportToShareableHandle(nint shareableHandle, nint memPool, int handleType, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolImportFromShareableHandle(out nint memPool, nint shareableHandle, int handleType, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolExportPointer(out cudaMemPoolPtrExportData exportData, nint ptr);
+    [DllImport("cudart")]
+    public static extern int cudaMemPoolImportPointer(out nint ptr, nint memPool, ref cudaMemPoolPtrExportData exportData);
+#else
+    public static int cudaDeviceGetDefaultMemPool(out nint memPool, int device)
+        => GpuPools.Get(out memPool, device, true);
+    public static int cudaDeviceGetMemPool(out nint memPool, int device)
+        => GpuPools.Get(out memPool, device, false);
+    public static int cudaDeviceSetMemPool(int device, nint memPool)
+        => GpuPools.Select(device, memPool);
+    public static int cudaMemPoolCreate(out nint memPool, ref cudaMemPoolProps poolProps)
+        => GpuPools.Create(out memPool, poolProps);
+    public static int cudaMemPoolDestroy(nint memPool)
+        => GpuPools.Destroy(memPool);
+    public static int cudaMemPoolTrimTo(nint memPool, ulong minBytesToKeep)
+        => GpuPools.Trim(memPool, minBytesToKeep);
+    public static int cudaMemPoolSetAttribute(nint memPool, int attr, nint value)
+        => GpuPools.Attribute(memPool, attr, value, true);
+    public static int cudaMemPoolGetAttribute(nint memPool, int attr, nint value)
+        => GpuPools.Attribute(memPool, attr, value, false);
+    public static int cudaMemPoolSetAccess(nint memPool, nint descList, ulong count)
+        => GpuPools.SetAccess(memPool, descList, count);
+    public static int cudaMemPoolGetAccess(out int flags, nint memPool, ref cudaMemLocation location)
+        => GpuPools.Access(out flags, memPool, location);
+    public static int cudaMallocFromPoolAsync(out nint ptr, ulong size, nint memPool, nint stream)
+        => GpuPools.Allocate(out ptr, size, memPool, stream);
+    public static int cudaMemPoolExportToShareableHandle(nint shareableHandle, nint memPool, int handleType, uint flags)
+        => cudaErrorNotSupported;
+    public static int cudaMemPoolImportFromShareableHandle(out nint memPool, nint shareableHandle, int handleType, uint flags)
+        { memPool = IntPtr.Zero; return cudaErrorNotSupported; }
+    public static int cudaMemPoolExportPointer(out cudaMemPoolPtrExportData exportData, nint ptr)
+        { exportData = default; return cudaErrorNotSupported; }
+    public static int cudaMemPoolImportPointer(out nint ptr, nint memPool, ref cudaMemPoolPtrExportData exportData)
+        { ptr = IntPtr.Zero; return cudaErrorNotSupported; }
+#endif
+}

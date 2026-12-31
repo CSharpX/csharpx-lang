@@ -221,7 +221,9 @@ public static partial class Cuda
         return cudaStreamGetFlags(stream, out uint flags);
     }
 
-    public static int cudaStreamSynchronize(nint stream)
+    public static int cudaStreamSynchronize(nint stream) => GpuPools.Synchronized(ValidateStream(stream));
+
+    private static int ValidateStream(nint stream)
     {
         int rc = GpuGraphs.Invalidate(stream);
         return rc == 0 ? cudaStreamGetFlags(stream, out uint flags) : rc;
@@ -251,11 +253,11 @@ public static partial class Cuda
     }
 
     public static int cudaEventSynchronize(nint evt)
-        => GpuHandles.Get(evt, true, out uint flags, out long stamp);
+        => GpuPools.Synchronized(cudaEventQuery(evt));
 
     public static int cudaEventRecord(nint evt, nint stream)
     {
-        int status = cudaStreamSynchronize(stream);
+        int status = ValidateStream(stream);
         return status != 0 ? status : GpuHandles.Record(evt);
     }
 
@@ -275,11 +277,7 @@ public static partial class Cuda
     public static int cudaEventDestroy(nint evt) => GpuHandles.Remove(evt, true);
 
     public static int cudaMallocAsync(out nint ptr, ulong bytes, nint stream)
-    {
-        ptr = IntPtr.Zero;
-        int status = cudaStreamSynchronize(stream);
-        return status == 0 ? cudaMalloc(out ptr, bytes) : status;
-    }
+        => GpuPools.AllocateCurrent(out ptr, bytes, stream);
 
     public static int cudaFreeAsync(nint ptr, nint stream)
     {
@@ -369,17 +367,9 @@ public static partial class Cuda
 
     // Eager fresh allocations are visible before the next stream command.
     // Do not release storage until all preceding users on this stream finish.
-    // This fallback may block the host. No native pool or capture is implied.
+    // The pool is managed in CSharpX. Free waits on the caller's stream.
     public static int cudaMallocAsync(out nint ptr, ulong bytes, nint stream)
-    {
-        ptr = IntPtr.Zero;
-        if (stream != IntPtr.Zero)
-        {
-            int status = aclrtStreamGetPriority(stream, out uint priority);
-            if (status != 0) return status;
-        }
-        return cudaMalloc(out ptr, bytes);
-    }
+        => GpuPools.AllocateCurrent(out ptr, bytes, stream);
 
     public static int cudaFreeAsync(nint ptr, nint stream)
     {

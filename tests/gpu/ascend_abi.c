@@ -9,7 +9,7 @@ static char stream;
 static void *workspace;
 static int pending = 12345;
 static unsigned selected, event_flags;
-static int fail_wait, configured;
+static int fail_wait, configured, pool_allocations, pool_failed;
 static int peer, peer_copies, peer_async, peer_planes;
 static int capturing, graph_live, dispatches, fence, waits, releases;
 #define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
@@ -357,12 +357,14 @@ int aclrtDestroyEvent(void *e) {
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
     assert(policy == 2 && size == 192 && !workspace);
+    if (!runs) ++pool_allocations;
     workspace = *ptr = malloc(size);
     return 0;
 }
 int aclrtFree(void *ptr) {
     if (ptr == MANAGED_BASE) return 0;
     assert(ptr == workspace && synced);
+    if (!runs && pool_allocations == 2 && !pool_failed++) return 782;
     free(ptr);
     workspace = NULL;
     return 0;
@@ -422,4 +424,5 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(configured == 2 && event_flags == 9);
     assert(!live && runs == 6 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 1 && async_copies == 1);
+    assert(pool_allocations == 2 && pool_failed == 2);
 }

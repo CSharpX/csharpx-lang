@@ -623,6 +623,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Managed.csxx").unwrap(),
         ),
         (
+            "Pools.csxx",
+            fs::read_to_string("runtime/gpu/Pools.csxx").unwrap(),
+        ),
+        (
+            "PortablePools.csxx",
+            fs::read_to_string("runtime/gpu/PortablePools.csxx").unwrap(),
+        ),
+        (
             "Volume.csxx",
             fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
         ),
@@ -1947,6 +1955,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Graphs.csxx",
         "Memory.csxx",
         "Managed.csxx",
+        "Pools.csxx",
         "Volume.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
@@ -2720,6 +2729,37 @@ fn graph_replay_copies_values_reuses_addresses_and_respects_capture_lifetimes() 
         assert_eq!(
             success(gpu("run", root, "cpu").args(profile)),
             "Graph state passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pool_cuda_abi_preserves_sizes_access_and_export_records() {
+    mock_cuda_abi("cuda_pools.c", "CudaPools.csxx", "CUDA pool ABI passed\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pools_select_recycle_bound_trim_retire_and_release_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuPools").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Memory pool passed, 2 passes of 1025 values\n"
+    );
+    fs::copy("tests/gpu/PoolState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Memory pool state passed\n"
         );
     }
 }

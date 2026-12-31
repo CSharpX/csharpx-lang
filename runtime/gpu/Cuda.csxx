@@ -137,6 +137,7 @@ public static partial class Cuda
     public static int cudaDeviceReset()
     {
         int status = cudaGetDevice(out int device);
+        if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         return status == cudaSuccess ? aclrtResetDevice(device) : status;
     }
 
@@ -187,7 +188,9 @@ public static partial class Cuda
 
     public static int cudaShutdown(int device)
     {
-        int status = aclrtResetDevice(device);
+        int status = GpuPools.Reclaim(device, true);
+        if (status != cudaSuccess) return status;
+        status = aclrtResetDevice(device);
         int finalStatus = aclFinalizeReference(IntPtr.Zero);
         return status != cudaSuccess ? status : finalStatus;
     }
@@ -211,14 +214,21 @@ public static partial class Cuda
     public static extern int cudaGetDevice(out int device);
     [DllImport("ascendcl", EntryPoint = "aclrtSetDevice")]
     public static extern int cudaSetDevice(int device);
-    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeDevice")]
-    public static extern int cudaDeviceSynchronize();
+    [DllImport("ascendcl")]
+    private static extern int aclrtSynchronizeDevice();
+    public static int cudaDeviceSynchronize() => GpuPools.Synchronized(aclrtSynchronizeDevice());
 
     public static int cudaMalloc(out nint ptr, ulong bytes)
         => aclrtMalloc(out ptr, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
 
+    internal static int FreePoolStorage(nint ptr) => aclrtFree(ptr);
+
     public static int cudaFree(nint ptr)
-        => ptr == IntPtr.Zero ? cudaSuccess : aclrtFree(ptr);
+    {
+        if (ptr == IntPtr.Zero) return cudaSuccess;
+        if (GpuPools.TryFree(ptr, out int status)) return status;
+        return aclrtFree(ptr);
+    }
 
     // Both ABIs use copy directions 0..3. ACL takes a separate destination
     // capacity. A valid CUDA copy already requires at least 'bytes' there.
@@ -269,16 +279,18 @@ public static partial class Cuda
 
     [DllImport("ascendcl", EntryPoint = "aclrtCreateStream")]
     public static extern int cudaStreamCreate(out nint stream);
-    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeStream")]
-    public static extern int cudaStreamSynchronize(nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclrtSynchronizeStream(nint stream);
+    public static int cudaStreamSynchronize(nint stream) => GpuPools.Synchronized(aclrtSynchronizeStream(stream));
     [DllImport("ascendcl")]
     private static extern int aclrtStreamWaitEvent(nint stream, nint evt);
     [DllImport("ascendcl", EntryPoint = "aclrtCreateEvent")]
     public static extern int cudaEventCreate(out nint evt);
     [DllImport("ascendcl", EntryPoint = "aclrtRecordEvent")]
     public static extern int cudaEventRecord(nint evt, nint stream);
-    [DllImport("ascendcl", EntryPoint = "aclrtSynchronizeEvent")]
-    public static extern int cudaEventSynchronize(nint evt);
+    [DllImport("ascendcl")]
+    private static extern int aclrtSynchronizeEvent(nint evt);
+    public static int cudaEventSynchronize(nint evt) => GpuPools.Synchronized(aclrtSynchronizeEvent(evt));
     [DllImport("ascendcl", EntryPoint = "aclrtEventElapsedTime")]
     public static extern int cudaEventElapsedTime(out float ms, nint start, nint end);
     [DllImport("ascendcl", EntryPoint = "aclrtDestroyEvent")]
@@ -291,11 +303,12 @@ public static partial class Cuda
     // Single synchronous device. Streams have distinct opaque handles but
     // every operation finishes before returning. Events measure host time.
     public static int cudaInit(int device) => cudaSetDevice(device);
-    public static int cudaShutdown(int device) => cudaSetDevice(device);
+    public static int cudaShutdown(int device)
+        => device == 0 ? GpuPools.Reclaim(device, true) : InvalidDevice;
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
-    public static int cudaDeviceSynchronize() => GpuGraphs.Conflict(true);
-    public static int cudaStreamQuery(nint stream) => cudaStreamSynchronize(stream);
-    public static int cudaEventQuery(nint evt) => cudaEventSynchronize(evt);
+    public static int cudaDeviceSynchronize() => GpuPools.Synchronized(GpuGraphs.Conflict(true));
+    public static int cudaStreamQuery(nint stream) => ValidateStream(stream);
+    public static int cudaEventQuery(nint evt) => GpuHandles.Get(evt, true, out uint flags, out long stamp);
 
     // The reference executor cannot report device-side memory or driver state.
     public static int cudaDeviceReset() => cudaErrorNotSupported;
@@ -320,6 +333,13 @@ public static partial class Cuda
         return cudaSuccess;
     }
 
+    internal static int FreePoolStorage(nint ptr)
+    {
+        GpuRanges.Finish(ptr, IntPtr.Zero, true);
+        Marshal.FreeHGlobal(ptr);
+        return cudaSuccess;
+    }
+
     public static int cudaMalloc(out nint ptr, ulong bytes)
         => AllocateCpu(out ptr, bytes, cudaMemoryTypeDevice, 0U);
 
@@ -328,6 +348,7 @@ public static partial class Cuda
         if (ptr == IntPtr.Zero) return cudaSuccess;
         int conflict = GpuGraphs.Conflict(false);
         if (conflict != 0) return conflict;
+        if (GpuPools.TryFree(ptr, out int released)) return released;
         int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
         if (status != 0) return status;
         if (value.kind == cudaMemoryTypeManaged) GpuRanges.FreeManaged(value);

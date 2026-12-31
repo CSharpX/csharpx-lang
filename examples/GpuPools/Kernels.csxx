@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void Pattern(int* values, int seed, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) values[i] = seed + i;
+    }
+}

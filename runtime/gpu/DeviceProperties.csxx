@@ -388,6 +388,14 @@ public static partial class Cuda
     {
         value = 0;
         if (device < 0) return cudaErrorInvalidDevice;
+        if (attr == cudaDevAttrMemoryPoolsSupported || attr == cudaDevAttrMemoryPoolSupportedHandleTypes)
+        {
+            int rc = cudaGetDeviceCount(out int count);
+            if (rc != 0) return rc;
+            if (device >= count) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrMemoryPoolsSupported ? 1 : cudaMemHandleTypeNone;
+            return cudaSuccess;
+        }
 #if CSXX_ASCEND
         int key = AclAttribute(attr);
         if (key < 0) return cudaErrorNotSupported;
@@ -419,6 +427,7 @@ public static partial class Cuda
         int status = cudaDeviceGetAttribute(out int cores,cudaDevAttrMultiProcessorCount,device);
         if (status != 0) return status;
         prop.multiProcessorCount = cores;
+        prop.memoryPoolsSupported = 1;
 #if CSXX_ASCEND
         status = aclrtGetDeviceInfo((uint)device,301,out long total);
         if (status != 0) return status;

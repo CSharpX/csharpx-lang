@@ -756,6 +756,40 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
 * Outside capture, CPU calls finish synchronously and use monotonic host
   timestamps. CPU and Ascend reject IPC events and external capture flags.
 
+### Stream-ordered memory pools
+
+[GpuPools](../examples/GpuPools/Program.csxx) selects a new pool, uses both
+`cudaMallocAsync` and `cudaMallocFromPoolAsync`, checks the completed results,
+reads current and peak counters, then trims the cache and restores the caller's
+pool. [Pools.csxx](../runtime/gpu/Pools.csxx) implements the CUDA 12.6 host
+ABI including 64-bit thresholds and the 64-byte export record. Use `ref int`
+for reuse options and `ref ulong` for the release threshold or a high-water
+reset. Read these attributes with `out int` and `out ulong` respectively.
+
+NVIDIA forwards all 15 pool functions to
+[cudart](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html).
+On CPU and Ascend [PortablePools.csxx](../runtime/gpu/PortablePools.csxx)
+implements 11 of them. The reported pool capability includes this software
+implementation. It advertises no shareable handle types. The four export and
+import calls, remote write access, host locations and capture of allocations
+return `cudaErrorNotSupported` or a capture error. Select the owning device
+before allocating. Free on the last consuming stream, or join all consumers
+with events first. No stream dependency is inferred by this allocator.
+
+* Only completed blocks of exactly the requested byte count can be reused.
+  Reuse options round-trip but never enable speculative recycling. A lowered
+  threshold takes effect at the next successful synchronization. Accounting
+  measures requested bytes, without driver rounding. Peak resets retain the
+  current usage as the new baseline.
+* Destroying a selected custom pool restores the default. Outstanding
+  allocations remain valid until explicitly freed. A failed physical release
+  leaves the record and counters available for retry.
+* As with [CUDA device reset](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html),
+  quiesce other threads and explicitly release asynchronous allocations.
+  The Ascend adapter drains cached ACL buffers before reset. It reports
+  `cudaErrorNotReady` for active leases. Retry shutdown after releasing them.
+  CPU shutdown drains cache storage. CPU device reset remains unsupported.
+
 ### Stream capture and graph replay
 
 [GpuGraph](../examples/GpuGraph/Program.csxx) captures a device copy,

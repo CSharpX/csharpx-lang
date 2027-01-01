@@ -18,6 +18,8 @@ void asc_dcci_entire_out() {}
 void asc_sync_data_barrier(mem_dsb_t) {}
 static std::map<uintptr_t,size_t> deviceBlocks,hostBlocks;
 static int streamToken;
+static int primaryContext;
+static thread_local void* currentContext;
 static bool active;
 static std::map<void*,bool> events;
 #ifdef CONDITION_FAILURES
@@ -36,6 +38,7 @@ extern "C" {
 int aclInit(const char*) { return 0; }
 int aclFinalizeReference(void*) {
     assert(deviceBlocks.empty() && hostBlocks.empty() && events.empty() && !active);
+    assert(primaryContext==0);
 #ifdef CONDITION_COUNTS
     assert(uploads==5 && checks==39);
 #endif
@@ -77,8 +80,27 @@ int aclrtDestroyStream(void* s) {
     return 0;
 }
 int aclrtGetDevice(int* d) { *d=0; return 0; }
-int aclrtSetDevice(int d) { assert(!d); return 0; }
-int aclrtResetDevice(int d) { assert(!d); return 0; }
+int aclrtSetDevice(int d) {
+    assert(d==0);
+    ++primaryContext;
+    currentContext=&primaryContext;
+    return 0;
+}
+int aclrtGetCurrentContext(void** context) {
+    assert(context && primaryContext>0 && currentContext==&primaryContext);
+    *context=currentContext;
+    return 0;
+}
+int aclrtSetCurrentContext(void* context) {
+    assert(primaryContext>0 && context==&primaryContext);
+    currentContext=context;
+    return 0;
+}
+int aclrtResetDevice(int d) {
+    assert(d==0 && primaryContext>0);
+    if (!--primaryContext) currentContext=nullptr;
+    return 0;
+}
 int aclrtGetDeviceCount(unsigned* count) { *count=1; return 0; }
 int aclrtGetLastError(int level) { assert(level==ACL_RT_THREAD_LEVEL); return 0; }
 int aclrtSynchronizeDevice() { return 0; }

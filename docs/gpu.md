@@ -2147,3 +2147,22 @@ names and defaults. The header column counts a method name once when at least
 one C# overload matches. Type aliases, constraints, inheritance, implicit
 conversions and overload resolution require separate compiler tests. A match
 does not establish support for a particular backend, precision or input shape.
+
+For the 303 CUDA 12.6 host names, also test the actual binary declarations.
+These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.
+
+```sh
+python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
+python3 tools/verify_cuda_bindings.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
+```
+
+The second check obtains versioned export names and signatures from Clang's
+C AST after preprocessing. It compiles a temporary C library with those
+exact declarations. The copied CSharpX runtime calls all 296 imports and
+checks the six legacy thread aliases and one local descriptor constructor.
+The stubs use high bits, unique argument values, by-value aggregates and
+ref/out byte patterns. Both Debug and Release must pass. Pointers exposed
+as `nint` are checked at pointer width. This test does not validate the
+memory behind an arbitrary raw pointer or run a GPU driver. The API table
+is scoped to `cuda_runtime_api.h` and excludes the driver API and separate
+toolkit libraries.

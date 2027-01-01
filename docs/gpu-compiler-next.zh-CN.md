@@ -2545,3 +2545,25 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
    `python3 tools/verify_gpu_images.py target/debug/csxx` 用主机模型运行实际生成的三个
    昇腾目标，并在第一次读回、释放设备存储时分别注入 941 和 942，验证重试与资源清理。
    模型另检查了 5 次初始上传、39 次谓词读回。硬件的内存可见性和流等待仍需真机检验。
+
+## P0.48 在编译器 CI 中一次检查整个 CUDA 主机调用边界
+
+[调用工具](../tools/verify_cuda_bindings.py) 以 CUDA 12.6、LP64 为输入约定。
+执行 `python3 tools/verify_cuda_bindings.py target/debug/csxx --cuda-include "$CUDA_HOME/include"`。
+无需驱动。请同时运行 `verify_cuda_layout.py`，二者分别检查调用和内存布局。
+
+- Clang 以 C11 展开目标头文件，读取 `FunctionDecl`、`ParmVarDecl`、`TypedefDecl`。
+  先区分指针，再把枚举归一到 32 位。`enum cudaMemRangeAttribute*` 是指针，不能按枚举
+  传递。`ref/out` 需要先去掉一层间接寻址再比较。`void *dptr_out` 这个特殊声明按
+  调用者提供的指针槽处理。原生函数指针、句柄和数组地址保留 `nint`，不做托管数组封送。
+- 用预处理完成的 303 个原生名称与 `DllImport.EntryPoint` 集合对齐。296 个直连入口，
+  六个旧版 `cudaThread*` 转发到对应 `cudaDevice*`，`cudaCreateChannelDesc` 本地构造值。
+  多一个、少一个、错版本或参数个数不等，生成阶段就失败。
+- 从原型生成临时 C 动态库，**原始 CSharpX 声明只替换库路径**。每个接口各生成一个
+  无共享状态的调用函数，区分每一位置的数值，给 64 位句柄和大小设置高位。
+  结构体按值、引用输入、可写输出分别用不同字节串验证。返回不同状态码，避免同类型
+  接口串线也能通过。Debug/Release 共执行 592 次直连、12 次旧名转发和两次构造验证。
+- 用该检查约束 `src/llvm` 的 ABI 分类优化。若仅某一架构失败，优先比较 Clang 和 CSharpX
+  对 `dim3`、`cudaExtent`、`cudaPitchedPtr`、64 字节 IPC 句柄传参的寄存器拆分、
+  对齐与间接传值策略。不要以当前 ARM64 结果推断 Linux x86_64 或 Windows LLP64。
+  裸指针所指对象的个数、所有权、驱动异步语义继续由专项测试覆盖。

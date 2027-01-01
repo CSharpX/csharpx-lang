@@ -40,13 +40,13 @@ struct TPipe {
 };
 }
 #include "aiv_body.hpp"
-static __gm__ int32_t out[2050];
-static __gm__ int32_t data[1005], pred[130], total[3];
-static __gm__ float keys[130];
+static __gm__ int32_t out[5122];
+static __gm__ int32_t data[1026], pred[1026], total[3];
+static __gm__ float keys[1026];
 
 static void mixed(int x, int y, int z) {
     const int n = x*y*z;
-    uint32_t bits[128];
+    uint32_t bits[1024];
     int yes = 0;
     for (int i = 0; i < n; ++i) {
         out[i+1] = i+1;
@@ -95,11 +95,27 @@ int main() {
     verify(128);
     serial_Vote(out+1, 2,1,1, 32,8,4);
     verify(2048);
+    // The second argument overwrites the mask local after the first
+    // argument is captured. Use the original mask for every active lane.
+    serial_Snapshot(out+1, 1,1,1, 37,1,1);
+    for (int i=0; i<37; ++i) {
+        assert(out[i+1] == (i<32 ? 33 : 6));
+        out[i+1] = 0;
+    }
+    serial_Recycle(out+1, 2,1,1, 1024,1,1);
+    assert(out[0] == 0 && out[2049] == 0);
+    for (int i=0; i<2048; ++i) {
+        int lane = i % 1024;
+        assert(out[i+1] == (lane+3)+(i<1024?1:2)*(lane+5)+lane+6+lane+1);
+        out[i+1] = 0;
+    }
     mixed(5,3,3);
     mixed(7,3,3);
     mixed(1,1,1);
     mixed(11,3,1);
     mixed(4,4,8);
+    mixed(32,8,4);
+    mixed(31,3,11);
     serial_Changes(out+1, 2, 5, 1,1,1, 67,1,1);
     for (int i = 0; i < 67; ++i) assert(out[i+1] == 7 + i*2 + 64);
     serial_Rec(out+1, -3, true, 1,1,1, 67,1,1);

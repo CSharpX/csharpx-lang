@@ -130,7 +130,14 @@ UB. An ordinary helper uses its scalar calling convention.
   `csxx gpu plan examples/GpuCollectives --backend ascend-a2` shows
   `bytes_per_lane` including nested calls, `shared_bytes` rounded up
   to 32 bytes, `math_bytes`, `lanes_per_phase`, `max_block_threads` and
-  the total `ub_bytes`. A launch above the reported limit returns 9.
+  the total `ub_bytes`. `unoptimized_bytes_per_lane` and
+  `unoptimized_max_block_threads` give the same calculation before slot
+  reuse. Zero in the latter means the old layout exceeded the budget for
+  one warp. `lane_sweeps` counts emitted lane loops, `scalar_locals` counts
+  locals used in only one sweep, and `reused_local_slots` counts locals
+  assigned to an earlier same-type slot. Loops with exchanges keep their
+  carried values alive. Pointer parameters, records and address-taken
+  locals retain separate storage. A launch above the reported limit returns 9.
   A combined frame that cannot hold a single warp fails at compile time.
 - Use uniform control flow for collectives. Put a conditional collective
   in a uniform `if` statement, keep the return at the end, and express

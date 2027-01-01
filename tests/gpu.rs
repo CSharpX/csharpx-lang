@@ -2113,7 +2113,32 @@ fn aiv_collective_diagnostics_fail_before_launch() {
     let locals = (0..130)
         .map(|i| format!("int x{i} = threadIdx.x;"))
         .collect::<String>();
-    let budget = format!("int* s = SharedInt(12288); {locals} __syncthreads(); s[0] = x129;");
+    let header = format!("int* s = SharedInt(12288); {locals} __syncthreads();");
+    let keep = (0..130)
+        .map(|i| format!("s[threadIdx.x] += x{i};"))
+        .collect::<String>();
+    let budget = format!("{header} {keep}");
+    // Only one of the 130 locals survives the barrier. Charging for
+    // all of them used to reject this program even with a single warp.
+    fs::write(&file,format!("static unsafe class Kernels {{ public static void Entry() {{ {header} s[threadIdx.x] = x129; }} }}")).unwrap();
+    let plan: serde_json::Value =
+        serde_json::from_str(&success(&mut gpu("plan", &file, "ascend-a2"))).unwrap();
+    let frame = &plan["launch_abi"]["Entry"]["aiv_frame"];
+    assert_eq!(frame["unoptimized_max_block_threads"], 0);
+    assert_eq!(frame["scalar_locals"], 129);
+    assert_eq!(frame["max_block_threads"], 1024);
+    let partial = (0..96)
+        .map(|i| format!("s[threadIdx.x] += x{i};"))
+        .collect::<String>();
+    fs::write(
+        &file,
+        format!(
+            "static unsafe class Kernels {{ public static void Entry() {{ {header} {partial} }} }}"
+        ),
+    )
+    .unwrap();
+    let cpp = success(&mut gpu("emit", &file, "ascend-a2"));
+    assert!(cpp.contains("if (bx * by * bz > 32) return 9;"));
     for (body, error) in [
         ("if (threadIdx.x > 0) __syncwarp();", "divergent"),
         ("int x = __shfl_sync(1u, 42, 0, 6);", "power of two"),
@@ -2172,6 +2197,43 @@ fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
         dst[threadIdx.x] = u.n + (d.valid ? 1 : 0);
     }
 
+    public static void Snapshot(int* dst) {
+        int i = threadIdx.x;
+        uint mask = __activemask();
+        int n = __reduce_add_sync(mask, (int)(mask = 1u));
+        dst[i] = n + (int)mask;
+    }
+
+    public static void Recycle(int* dst)
+    {
+        int lane = threadIdx.x;
+        int pos = blockIdx.x*blockDim.x + lane;
+        int persistent = lane+1;
+        int* address = &persistent;
+        int first = lane+3;
+        __syncthreads();
+        dst[pos] = first;
+        __syncthreads();
+        int second = lane+5;
+        if (blockIdx.x == 0) {
+            __syncthreads();
+            dst[pos] += second;
+        } else {
+            second *= 2;
+            __syncthreads();
+            dst[pos] += second;
+        }
+        __syncthreads();
+        int carry = lane;
+        for (int i=0; i<3; ++i)
+        {
+            int old = carry;
+            int count = __syncthreads_count(lane < i+1);
+            carry = old + count;
+        }
+        dst[pos] += carry + *address;
+    }
+
     static void Inc(int* p) { *p += threadIdx.x; }
     public static void Changes(int* output, int seed, int offset)
     {
@@ -2217,16 +2279,31 @@ fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
         assert_eq!(plan["dispatch"]["Mixed"], "ascend-serial-block");
         let abi = &plan["launch_abi"];
         assert_eq!(abi["Sum"]["aiv_frame"]["shared_bytes"], 128);
-        assert_eq!(abi["Sum"]["aiv_frame"]["bytes_per_lane"], 20);
+        assert_eq!(abi["Sum"]["aiv_frame"]["unoptimized_bytes_per_lane"], 20);
+        assert_eq!(abi["Sum"]["aiv_frame"]["bytes_per_lane"], 16);
+        assert_eq!(abi["Groups"]["aiv_frame"]["bytes_per_lane"], 96);
+        assert_eq!(
+            abi["Groups"]["aiv_frame"]["unoptimized_bytes_per_lane"],
+            133
+        );
+        assert_eq!(abi["Groups"]["aiv_frame"]["reused_local_slots"], 2);
+        assert_eq!(abi["Recycle"]["aiv_frame"]["max_block_threads"], 1024);
+        assert!(
+            abi["Recycle"]["aiv_frame"]["reused_local_slots"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
         assert_eq!(abi["Vote"]["aiv_frame"]["max_block_threads"], 1024);
         assert_eq!(abi["Warp"]["aiv_frame"]["lanes_per_phase"], 32);
         assert_eq!(abi["Warp"]["aiv_frame"]["max_block_threads"], 1024);
-        let limit = abi["Mixed"]["aiv_frame"]["max_block_threads"]
-            .as_u64()
-            .unwrap();
-        assert!((128..1024).contains(&limit));
+        let mixed = &abi["Mixed"]["aiv_frame"];
+        assert_eq!(mixed["unoptimized_max_block_threads"], 800);
+        assert_eq!(mixed["max_block_threads"], 1024);
+        assert_eq!(mixed["unoptimized_bytes_per_lane"], 80);
+        assert_eq!(mixed["bytes_per_lane"], 64);
+        assert_eq!(mixed["ub_bytes"], 65536);
         let cpp = success(&mut gpu("emit", &path, backend));
-        assert!(cpp.contains(&format!("if (bx * by * bz > {limit}) return 9;")));
         if backend == "ascend-a3" {
             continue;
         }

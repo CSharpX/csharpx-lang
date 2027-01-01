@@ -3151,3 +3151,23 @@ int sum = __reduce_add_sync(mask, value);
 - NVIDIA 和昇腾 SIMT 让相邻线程沿物理 M 读取 A，暂存时转回逻辑顺序，行距 17 个 float。MMA 只改变全局读取和写入共享内存的下标，仍以 FP32 累加。M=1 时左侧两种布局地址相同。A2/A3 用 [AscendMm](../runtime/gpu/AscendMm.csxx) 生成 M×K 的逻辑描述符、[1,M] 步长和 K×M 存储形状。
 - [TorchMatrixLayouts.csxx](../tests/gpu/TorchMatrixLayouts.csxx) 先用两次乘法让数据驻留。随后带偏移的两种单矩阵与两种批矩阵各提交一次，CPU 设备跟踪无额外 gather 或主机传输。该检查不涵盖 CANN 内部的临时工作区。
 - `verify_gpu_mlir.py` 与 `verify_gpu_rows.py --matrices-only` 检查每种布局及数据类型的 15 组矩阵尺寸和 8 组批形状，含零 K、尾块、共享输入和批广播。`ascend_ffi` 检查描述符、执行及清理。`verify_torchsharp.py --group matmul --group matmul_layouts` 的前向和梯度对照共 129 个张量、6794 个值。主机和 CPU 设备模型相对 PyTorch 2.14 的最大绝对误差均为 2.86×10⁻⁶。SM75 与 SM80 各编译检查 373 个 PTX 入口。供应商运行时和真机时延仍待测。
+
+## P0.80　AIV 临时存储复用
+
+[Wave](../src/gpu/emit/body/wave.rs) 两遍沿同一条 HIR 发射路径处理赋值、实参捕获、同步和条件求值。测量阶段保留旧版槽分配，并记录每个局部槽的访问区间。实际发射用[活跃区间分配器](../src/gpu/emit/body/wave/liveness.rs)决定哪些值留在 UB 中。两遍都在编译期完成。
+
+- 一次遍历内用完的标量可以放在普通 C++ 局部变量中。跨遍历的同类型标量按区间起点排序。仅在前一个区间终点严格早于下一个起点时复用。带同步循环包含回边，整段按同一区间处理。形参副本、取过地址的局部量、指针和结构体不参与复用。
+- 一个复合表达式的所有捕获与写回作为一个整体。按活跃区间的最大槽号决定该表达式从哪一段空闲后缀取空间。嵌套函数的峰值加到已使用空间上。给局部值取地址后，即使只通过别名读写也不能覆盖这部分存储。
+- 归约的掩码只在专用槽的最后一次写入早于当前表达式时借用。第二实参能修改掩码时必须保存快照。`collect<reduce_*>` 每次读完一个互不相交的组再写回，允许在同类型私有输入上原地写结果。shuffle 可能跨 lane 再读旧输入，不能这样复用。
+- `gpu plan` 中 `unoptimized_bytes_per_lane` 含旧版嵌套调用所需的字节，`bytes_per_lane` 是优化后峰值。`unoptimized_max_block_threads` 为 0 表示原分配连 32 个线程都放不下。`lane_sweeps` 统计静态发出的循环条数。共享存储按 32 字节对齐，扣除数学工作区后再计算完整 block 的上限。只需 warp 同步时仍按 32 个线程分组执行。
+
+| 测试内核 | 原每线程字节 | 当前每线程字节 | 原逻辑线程上限 | 当前上限 |
+|---|---:|---:|---:|---:|
+| Groups | 133 | 96 | 1024 | 1024 |
+| Warp | 85 | 76 | 1024 | 1024 |
+| Mixed | 80 | 64 | 800 | 1024 |
+| Recycle | 49 | 41 | 1024 | 1024 |
+| Sum | 20 | 16 | 1024 | 1024 |
+| Vote | 54 | 54 | 1024 | 1024 |
+
+运行 `cargo test --test gpu -- aiv_collective`。在 [aiv_collectives.cpp](../tests/gpu/aiv_collectives.cpp) 的 AIV 模型中执行 1024 线程、1023 线程尾块、掩码覆盖、嵌套调用、循环回边、别名和条件写。另以 48 KiB 共享缓冲及 130 个局部整数验证三种结果。仅一个跨屏障时支持 1024 个线程，96 个跨屏障时上限 32，130 个全部跨屏障时编译失败。模型按真实发射的代码校验，不模拟设备指令时延。

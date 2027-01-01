@@ -6,8 +6,9 @@ use crate::gpu::warp;
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashMap, fmt::Write, ptr::from_ref};
 
-use super::super::Frame;
-const MAX_FRAME: usize = crate::gpu::tile::BUDGET;
+mod liveness;
+use super::super::{Frame, SweepUsage};
+use liveness::{Layout, Storage, Trace};
 
 pub(super) fn read(t: &Type, place: String) -> String {
     if matches!(t, Type::Struct(_)) {
@@ -31,6 +32,35 @@ pub(super) fn write(t: &Type, place: &str, value: &str) -> String {
 pub(super) struct Slots {
     pub(super) values: HashMap<*const Expr, String>,
     pub(super) old: HashMap<*const Expr, String>,
+    results: HashMap<*const Expr, String>,
+    trace: Option<Trace>,
+    layout: Layout,
+    sweeps: usize,
+}
+
+impl Slots {
+    pub(super) fn local(&mut self, i: usize, address: bool) -> String {
+        if let Some(trace) = &mut self.trace {
+            trace.touch(i, address);
+        }
+        match self.layout.storage[i] {
+            Storage::Scalar => format!("v{i}"),
+            Storage::Reuse(slot) => format!("c{slot}[li]"),
+            Storage::Own => format!("c{i}[li]"),
+        }
+    }
+
+    pub(super) fn assign(&mut self, i: usize) {
+        if let Some(trace) = &mut self.trace {
+            trace.write(i);
+        }
+    }
+
+    fn clear_expression(&mut self) {
+        self.values.clear();
+        self.old.clear();
+        self.results.clear();
+    }
 }
 
 struct Wave<'b, 'a> {
@@ -40,10 +70,68 @@ struct Wave<'b, 'a> {
     bytes: usize,
     peak: usize,
     next: usize,
+    scope_id: usize,
+    ends: Vec<usize>,
 }
 
-pub(super) fn emit(b: &mut Body<'_>, s: &S, frames: &[Frame]) -> Result<usize> {
-    b.wave = Some(Slots::default());
+pub(super) fn emit(
+    b: &mut Body<'_>,
+    mut survey: Body<'_>,
+    s: &S,
+    frames: &[Frame],
+) -> Result<SweepUsage> {
+    let f = &b.module.program.functions[b.function];
+    // Use the exact same split/flush path for measurement and emission.
+    // A separate HIR traversal could miss a split inside a captured lvalue.
+    let baseline = match run(
+        &mut survey,
+        s,
+        frames,
+        Layout::baseline(f.locals.len()),
+        Some(Trace::new(f.locals.len())),
+    ) {
+        Ok(n) => n,
+        Err(err) => {
+            b.line = survey.line;
+            return Err(err);
+        }
+    };
+    let trace = survey.wave.take().unwrap().trace.unwrap();
+    let layout = trace.allocate(&f.locals, f.param_count);
+    let scalars = layout
+        .storage
+        .iter()
+        .filter(|s| **s == Storage::Scalar)
+        .count();
+    let reused = layout
+        .storage
+        .iter()
+        .filter(|s| matches!(s, Storage::Reuse(_)))
+        .count();
+    let peak = run(b, s, frames, layout, None)?;
+    let sweeps = b.wave.as_ref().unwrap().sweeps;
+    debug_assert!(peak <= baseline);
+    Ok(SweepUsage {
+        peak,
+        baseline,
+        sweeps,
+        scalars,
+        reused,
+    })
+}
+
+fn run(
+    b: &mut Body<'_>,
+    s: &S,
+    frames: &[Frame],
+    layout: Layout,
+    trace: Option<Trace>,
+) -> Result<usize> {
+    b.wave = Some(Slots {
+        trace,
+        layout,
+        ..Slots::default()
+    });
     let f = &b.module.program.functions[b.function];
     let mut w = Wave {
         b,
@@ -52,6 +140,8 @@ pub(super) fn emit(b: &mut Body<'_>, s: &S, frames: &[Frame]) -> Result<usize> {
         bytes: 0,
         peak: 0,
         next: 0,
+        scope_id: 0,
+        ends: vec![0; f.locals.len() + 1],
     };
     // Only entry arguments are broadcast. A helper receives writable
     // copies of its arguments from the caller's capture phase.
@@ -64,7 +154,15 @@ pub(super) fn emit(b: &mut Body<'_>, s: &S, frames: &[Frame]) -> Result<usize> {
             Some(sig) if matches!(t, Type::Pointer(_)) => w.b.address_type(t, sig.slots[i])?,
             _ => ty(t, w.b.backend)?,
         };
-        w.array(t, &declaration, &format!("c{i}"))?;
+        match w.b.wave.as_ref().unwrap().layout.storage[i] {
+            Storage::Own => w.array(t, &declaration, &format!("c{i}"))?,
+            Storage::Scalar => {
+                writeln!(w.b.declarations, "    {declaration} v{i};")?;
+                continue;
+            }
+            Storage::Reuse(_) => continue,
+        }
+        w.ends[i + 1] = w.bytes;
         if i < f.param_count {
             writeln!(
                 w.b.code,
@@ -72,6 +170,11 @@ pub(super) fn emit(b: &mut Body<'_>, s: &S, frames: &[Frame]) -> Result<usize> {
                 write(t, &format!("c{i}[li]"), &format!("v{i}"))
             )?;
         }
+    }
+    // Entries without a per-lane array (broadcast parameters, scalars
+    // and aliases) leave the preceding prefix length unchanged.
+    for i in 1..w.ends.len() {
+        w.ends[i] = w.ends[i].max(w.ends[i - 1]);
     }
     w.stmt(s, false)?;
     w.flush()?;
@@ -85,14 +188,9 @@ pub(super) fn emit(b: &mut Body<'_>, s: &S, frames: &[Frame]) -> Result<usize> {
 }
 
 impl Wave<'_, '_> {
-    fn account(&mut self, extra: usize) -> Result<()> {
+    fn account(&mut self, extra: usize) {
+        // Only the final optimized frame is subject to the UB budget.
         self.peak = self.peak.max(self.bytes + extra);
-        ensure!(
-            self.peak <= MAX_FRAME,
-            "AIV warp lane arrays need {} bytes (64 KiB budget including nested helpers). Split the expression or reduce live locals.",
-            self.peak
-        );
-        Ok(())
     }
 
     fn array(&mut self, ty: &Type, t: &str, name: &str) -> Result<()> {
@@ -114,7 +212,8 @@ impl Wave<'_, '_> {
             self.bytes
         )?;
         self.bytes += 32 * size;
-        self.account(0)
+        self.account(0);
+        Ok(())
     }
 
     fn slot(&mut self, e: &Expr) -> Result<String> {
@@ -127,6 +226,10 @@ impl Wave<'_, '_> {
 
     fn flush(&mut self) -> Result<()> {
         if !self.b.code.is_empty() {
+            self.b.wave.as_mut().unwrap().sweeps += 1;
+            if let Some(trace) = &mut self.b.wave.as_mut().unwrap().trace {
+                trace.flush();
+            }
             self.output.push_str("    for (int li = 0; li < count; ++li) {\n        GpuLane lane = csxx_aiv::at(origin, start + li);\n");
             self.output.push_str(&self.b.code);
             self.b.code.clear();
@@ -200,6 +303,11 @@ impl Wave<'_, '_> {
 
     fn capture(&mut self, e: &Expr) -> Result<String> {
         self.prepare(e)?;
+        // The previous result array belongs exclusively to this argument.
+        // It can serve as a writable helper parameter after the lane sweep.
+        if let Some(existing) = self.b.wave.as_ref().unwrap().results.get(&from_ref(e)) {
+            return Ok(existing.clone());
+        }
         let name = self.slot(e)?;
         let text = self.b.expr(e)?;
         let place = format!("{name}[li]");
@@ -229,21 +337,57 @@ impl Wave<'_, '_> {
             self.save(e, "csxx_aiv::active(csxx_aiv::width(count, li))".into());
             return Ok(());
         }
-        let mut args = args
-            .iter()
-            .map(|e| self.capture(e))
-            .collect::<Result<Vec<_>>>()?;
+        let optimizing = self.b.wave.as_ref().unwrap().trace.is_none();
+        let reduce = op.is_some_and(|s| s.starts_with("reduce_"));
+        let reuse_input = optimizing && reduce && args.get(1).is_some_and(|a| a.ty == e.ty);
+        let mut captured = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            if optimizing
+                && i == 0
+                && reduce
+                && let E::Load(slot) = arg.kind
+                && self
+                    .b
+                    .wave
+                    .as_ref()
+                    .unwrap()
+                    .layout
+                    .mask_is_stable(self.scope_id, slot)
+            {
+                captured.push(format!("c{slot}"));
+            } else {
+                captured.push(self.capture(arg)?);
+            }
+        }
+        let mut args = captured;
         self.flush()?;
         let result = if e.ty == Type::Void {
             self.save(e, "((void)0)".into());
             String::new()
         } else {
-            let dst = self.slot(e)?;
+            // collect<reduce_*> reads each disjoint cohort completely
+            // before writing its results. The input is an owned capture,
+            // never a borrowed local. Shuffle reads do not obey this rule.
+            let dst = if reuse_input {
+                args[1].clone()
+            } else {
+                self.slot(e)?
+            };
             self.save(e, read(&e.ty, format!("{dst}[li]")));
+            let slots = self.b.wave.as_mut().unwrap();
+            if slots.trace.is_none() {
+                slots.results.insert(from_ref(e), dst.clone());
+            }
             dst
         };
         let Some(op) = op else {
-            self.account(self.frames[id].bytes_per_lane * 32)?;
+            let frame = self.frames[id];
+            let stride = if self.b.wave.as_ref().unwrap().trace.is_some() {
+                frame.unoptimized_bytes_per_lane
+            } else {
+                frame.bytes_per_lane
+            };
+            self.account(stride * 32);
             if e.ty != Type::Void {
                 args.push(result);
             }
@@ -395,12 +539,23 @@ impl Wave<'_, '_> {
     fn scope(&mut self, body: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         self.flush()?;
         let size = self.bytes;
+        let slots = self.b.wave.as_mut().unwrap();
+        if let Some(trace) = &mut slots.trace {
+            trace.start_scope();
+        } else {
+            self.bytes = self.ends[slots.layout.scopes[self.scope_id].prefix];
+        }
         self.output.push_str("    {\n");
         body(self)?;
         self.flush()?;
         self.output.push_str("    }\n");
         self.bytes = size;
-        *self.b.wave.as_mut().unwrap() = Slots::default();
+        self.scope_id += 1;
+        let slots = self.b.wave.as_mut().unwrap();
+        if let Some(trace) = &mut slots.trace {
+            trace.end_scope();
+        }
+        slots.clear_expression();
         Ok(())
     }
 
@@ -478,6 +633,9 @@ impl Wave<'_, '_> {
                     self.stmt(init, true)?;
                 }
                 self.flush()?;
+                if let Some(trace) = &mut self.b.wave.as_mut().unwrap().trace {
+                    trace.enter_loop();
+                }
                 self.output.push_str("    for (;;) {\n");
                 if let S::While(test, _) | S::For(_, Some(test), ..) = s {
                     let cond = self.test(test)?;
@@ -492,6 +650,9 @@ impl Wave<'_, '_> {
                     writeln!(self.output, "        if (!{cond}) break;")?;
                 }
                 self.flush()?;
+                if let Some(trace) = &mut self.b.wave.as_mut().unwrap().trace {
+                    trace.exit_loop();
+                }
                 self.output.push_str("    }\n");
             }
             S::Break | S::Continue => {

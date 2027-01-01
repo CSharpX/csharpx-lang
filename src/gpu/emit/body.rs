@@ -40,7 +40,7 @@ pub(super) fn emit(
 ) -> Result<Features> {
     let f = &module.program.functions[id];
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
-    let mut body = Body {
+    let fresh = || Body {
         module,
         function: id,
         backend,
@@ -60,15 +60,16 @@ pub(super) fn emit(
             None
         },
     };
+    let mut body = fresh();
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
     }
     if backend == Backend::AscendA2 && module.sync[id].grouped() {
-        let peak = wave::emit(&mut body, &f.body, frames).with_context(|| {
+        let usage = wave::emit(&mut body, fresh(), &f.body, frames).with_context(|| {
             format!("{}:{}: AIV wave generation", loc.file.display(), body.line)
         })?;
-        frames[id] = super::Frame::new(module.sync[id], peak, body.shared_bytes as usize)
+        frames[id] = super::Frame::new(module.sync[id], usage, body.shared_bytes as usize)
             .with_context(|| format!("{loc}: AIV collective frame"))?;
         out.push_str(&body.declarations);
         out.push_str(&body.code);
@@ -225,15 +226,17 @@ impl Body<'_> {
         self.entry && self.module.effects[self.function].lane_params.get(i) == Some(&false)
     }
 
-    fn local(&self, i: usize) -> String {
-        if self.wave.is_some() && !self.broadcast(i) {
-            format!("c{i}[li]")
+    fn local(&mut self, i: usize, address: bool) -> String {
+        if !self.broadcast(i)
+            && let Some(w) = &mut self.wave
+        {
+            w.local(i, address)
         } else {
             format!("v{i}")
         }
     }
 
-    fn lane_place(&self, e: &Expr) -> Option<String> {
+    fn lane_place(&mut self, e: &Expr) -> Option<String> {
         if self
             .wave
             .as_ref()?
@@ -243,7 +246,7 @@ impl Body<'_> {
             return None;
         }
         match &e.kind {
-            E::Load(i) if !self.broadcast(*i) => Some(self.local(*i)),
+            E::Load(i) if !self.broadcast(*i) => Some(self.local(*i, false)),
             E::Field(base, i) => Some(format!("{}.f{i}", self.lane_place(base)?)),
             _ => None,
         }
@@ -274,13 +277,13 @@ impl Body<'_> {
             E::Float(x) if e.ty == Type::Float && (*x as f32).is_finite() => {
                 format!("{:?}f", *x as f32)
             }
-            E::Load(i) => self.local(*i),
+            E::Load(i) => self.local(*i, false),
             E::Address(i) => {
                 ensure!(
                     matches!(&e.ty, Type::Pointer(t) if !matches!(**t, Type::Pointer(_))),
                     "device address-of requires a non-pointer local"
                 );
-                format!("(&{})", self.local(*i))
+                format!("(&{})", self.local(*i, true))
             }
             E::Null if matches!(e.ty, Type::Pointer(_)) => "nullptr".into(),
             E::Builtin(B::PtrCast, args)
@@ -431,6 +434,11 @@ impl Body<'_> {
         value: &Expr,
         postfix: bool,
     ) -> Result<String> {
+        if let Some(slots) = &mut self.wave
+            && let E::Load(i) = target.kind
+        {
+            slots.assign(i);
+        }
         let before = self.effects;
         let mut lhs = match self.lane_place(target) {
             Some(place) => place,

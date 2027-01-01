@@ -134,11 +134,9 @@ cargo test --locked --offline --test memory --test objects --test object_gc --te
 
 ### 4.3　A2/A3 的片上缓冲区
 
-[src/gpu/emit/body/wave.rs](../src/gpu/emit/body/wave.rs) 的 `Wave::flush` 是逻辑 lane 阶段边界。建议给每次 flush 编号，区分同一阶段的局部标量、跨阶段的每 lane 槽、跨 warp 的共享存储和数学工作区。
+实验分支已实现保守的阶段活跃区间、同类型槽复用和归约实参复用。见 [liveness.rs](../src/gpu/emit/body/wave/liveness.rs) 和[分项记录 P0.80](gpu-compiler-next.zh-CN.md#p080aiv-临时存储复用)。当前将整个含同步的循环视为一个区间。模型里的混合内核每线程由 80 字节降到 64，逻辑 block 上限由 800 提高到 1024。这个结果不说明真实计算核的并行度。
 
-1. 在结构化语句上求每个阶段的 use、def 和后继。`liveOut[b] = union(liveIn[s])`，`liveIn[b] = use[b] ∪ (liveOut[b] − def[b])`。循环回边迭代到不动点，条件分支合并取并集。
-2. 地址逃逸、别名写、等待集体操作和嵌套调用尚未完成时延长生命周期。指针地址空间、大小、对齐和活跃区间均兼容时才复用槽。单阶段标量优先留作局部变量。
-3. [aiv_warp.hpp](../runtime/gpu/aiv_warp.hpp) 的掩码、投票和部分 warp 语义保持不变。输出每个内核的优化前后峰值与可并行 warp 数。超预算继续报错。验收含循环、指针实参、三维线程块、部分掩码、函数嵌套和 1024 个逻辑线程。不能靠缩小逻辑线程块通过测试。
+下一步可以缩小循环内的保守区间。先建立带条件边、回边的阶段图，记录 use 和 def。按 `liveOut[b] = union(liveIn[s])` 和 `liveIn[b] = use[b] ∪ (liveOut[b] − def[b])` 逆序迭代至不动点。条件写不算所有路径都执行的定义。实参求值、间接写和最后的集体操作结束之前保留旧值。将每个阶段的干涉图按相同类型和地址空间分组。只在能证明所有路径都先写后读时把循环临时量降成单个标量。用 `Vote` 的重复投票、`Recycle` 的跨迭代值与被取地址的变量验收，比较 `gpu plan` 的当前基线，并保留超限诊断和错误码 9。
 
 ## 5　真机准入与性能记录
 

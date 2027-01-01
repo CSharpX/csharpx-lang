@@ -17,15 +17,29 @@ use std::fmt::Write;
 #[derive(Default, Clone, Copy, serde::Serialize)]
 pub(super) struct Frame {
     bytes_per_lane: usize,
+    unoptimized_bytes_per_lane: usize,
+    lane_sweeps: usize,
+    scalar_locals: usize,
+    reused_local_slots: usize,
     shared_bytes: usize,
     math_bytes: usize,
     lanes_per_phase: usize,
     max_block_threads: usize,
+    unoptimized_max_block_threads: usize,
     ub_bytes: usize,
 }
 
+struct SweepUsage {
+    peak: usize,
+    baseline: usize,
+    sweeps: usize,
+    scalars: usize,
+    reused: usize,
+}
+
 impl Frame {
-    fn new(sync: super::check::Sync, peak: usize, shared: usize) -> Result<Self> {
+    fn new(sync: super::check::Sync, usage: SweepUsage, shared: usize) -> Result<Self> {
+        let peak = usage.peak;
         let math_bytes = if sync.aiv_math {
             64 + sync.aiv_workspace_bytes
         } else {
@@ -46,6 +60,17 @@ impl Frame {
         let lanes_per_phase = groups * 32;
         Ok(Self {
             bytes_per_lane: peak / 32,
+            unoptimized_bytes_per_lane: usage.baseline / 32,
+            lane_sweeps: usage.sweeps,
+            scalar_locals: usage.scalars,
+            reused_local_slots: usage.reused,
+            unoptimized_max_block_threads: if free < usage.baseline.max(32) {
+                0
+            } else if whole {
+                (free / usage.baseline.max(1)).min(32) * 32
+            } else {
+                1024
+            },
             shared_bytes,
             math_bytes,
             lanes_per_phase,

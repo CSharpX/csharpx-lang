@@ -160,10 +160,13 @@ public static partial class torch
             // A bag retains max winners. Only the gradient of per-sample
             // weights reads the table. Plain embedding stores coordinates.
             bool needsLeft = node.Kind!=Op.Embedding && (node.Kind!=Op.EmbeddingBag || node.NeedRight);
+            // Renorm recomputes the norm from the input. A downstream
+            // consumer that saves its output checks that version itself.
+            bool needsOutput = node.Kind != Op.Renorm;
             if ((needsLeft && node.Left.Revision != node.LeftVersion) ||
                 (node.Auxiliary is not null && node.Auxiliary.Revision != node.AuxiliaryVersion) ||
                 (node.Right is not null && node.Right.Revision != node.RightVersion) ||
-                Revision != node.OutputVersion)
+                (needsOutput && Revision != node.OutputVersion))
                 throw new InvalidOperationException("A saved tensor changed after the forward pass.");
         }
 

@@ -5671,6 +5671,46 @@ def renorm_precision(s):
             compare_vjp(s,z+str(j)+"R",expr,out,{z+"X":x})
 
 
+def renorm_history(s):
+    # The derivative reads the original input. The output may be modified
+    # unless another operation, e.g. square, independently saved it.
+    for edit in range(3):
+        z=f"capEdit{edit}"
+        x=s.tensor(z+"X",[[1.,2.,3.],[0.,0.,0.]])
+        y=torch.renorm(x,2,0,1)
+        s.line(f"var {z}Y=renorm(input:{z}X,p:2,dim:0,maxnorm:1);")
+        if edit==2:
+            loss=y.square().sum()
+            s.line(f"var {z}Loss={z}Y.square().sum();")
+        with torch.no_grad():
+            (x if edit==0 else y).add_(1.)
+        s.line(f"using (no_grad()) {z}{'X' if edit==0 else 'Y'}.add_(1.0f);")
+        if edit!=2:
+            loss=y.sum()
+            s.line(f"var {z}Loss={z}Y.sum();")
+        try:
+            loss.backward()
+        except RuntimeError as error:
+            if "modified by an inplace operation" not in str(error) or x.grad is not None:
+                raise
+            s.line(f"bool {z}Failed=false; try {{ {z}Loss.backward(); }} "
+                   f"catch (InvalidOperationException) {{ {z}Failed=true; }} "
+                   f"if (!{z}Failed || {z}X.grad is not null) "
+                   f'throw new Exception("{z} accepted modified storage or committed a partial gradient");')
+        else:
+            s.line(f"{z}Loss.backward();")
+            s.check(z+"DX",z+"X.grad",x.grad)
+        s.check(z+"Input",z+"X",x)
+        s.check(z+"Output",z+"Y",y)
+    # A kept empty axis is legal for infinity. A reduced empty axis has
+    # no infinity-norm identity and is covered by TorchStatistics.csxx.
+    for i,(shape,p) in enumerate([((0,3),math.inf),((2,0),2.),((0,0),2.),((2,3,0),2.)]):
+        z=f"capEmpty{i}"
+        x=s.tensor(z+"X",torch.empty(shape))
+        order="float.PositiveInfinity" if math.isinf(p) else "2.0f"
+        compare_vjp(s,z,f"{z}X.renorm({order},0,1)",x.renorm(p,0,1),{z+"X":x})
+
+
 def matmul_broadcast_history(s):
     # Bmm reads a copy if the expanded prefix cannot be flattened as a
     # view. In-place writes through the original storage are then legal.
@@ -5919,6 +5959,7 @@ GROUPS = (
     renorm_precision,
     matmul_two_batch_axes,
     matmul_broadcast_history,
+    renorm_history,
 )
 
 

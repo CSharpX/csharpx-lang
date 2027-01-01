@@ -2326,7 +2326,18 @@ Each comparison may use `<`, `<=`, `>`, `>=`, `==` or `!=`. Both arms must
 be pure float tile expressions and can be evaluated for every lane. Keep
 pointer arithmetic, side effects, thread coordinates and branches that guard
 invalid addresses in ordinary kernels. `mask_bytes` in `gpu plan` counts the
-shared predicate storage within `scratch_bytes`. A2/A3 use
+shared predicate storage within `scratch_bytes`.
+
+A map may pass loaded values to private static helpers with `float` parameters,
+straight-line `float` locals and one final `float` return. See
+[TileHelpers](../tests/gpu/TileHelpers.csxx). Helpers may call other such
+helpers. They cannot access pointers, mutate parameters, branch, synchronize,
+or read thread coordinates. The planner evaluates arguments once, caches
+calls by bound method and argument nodes, and reports `inline_calls` including
+cache hits. Limits are 24 nested calls, 4096 helper visits and 512 graph
+nodes. A helper shared with an ordinary kernel retains its scalar definition.
+
+A2/A3 use
 [Compare](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0066.html) and
 [Select](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/ascendcopapi/atlasascendc_api_07_0070.html) with a packed mask.
 The last comparison rounds up to complete 64-float repeats in local storage.

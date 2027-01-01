@@ -534,6 +534,15 @@ impl Body<'_> {
                 }
                 format!("gpu_{}", self.module.symbols[id])
             }
+            Some("gpu_tile_relu") => {
+                // A scalar helper can also be called from an ordinary entry.
+                // Keep its argument single-evaluation and preserve -0 and NaN.
+                let tmp = self.temp(&args[0])?;
+                return Ok(format!(
+                    "(({tmp} = {}), {tmp} < 0.0f ? 0.0f : {tmp})",
+                    values[0]
+                ));
+            }
             Some(s) if s.starts_with("gpu_int_") => {
                 self.features.integer = true;
                 super::super::integer::lower(s, self.backend)?

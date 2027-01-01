@@ -443,7 +443,10 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         }
         Backend::AscendA2 => {
             let math = module.program.functions.iter().enumerate().any(|(i, f)| {
-                f.external.is_none() && !module.tiles.contains_key(&i) && module.sync[i].aiv_math
+                f.external.is_none()
+                    && !module.inlined.contains(&i)
+                    && !module.tiles.contains_key(&i)
+                    && module.sync[i].aiv_math
             });
             out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\n");
             if math
@@ -459,11 +462,12 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
             }
             out.push_str(" };\n");
             if math
-                || module
-                    .sync
-                    .iter()
-                    .enumerate()
-                    .any(|(id, s)| s.aiv_scalar && module.program.functions[id].external.is_none())
+                || module.sync.iter().enumerate().any(|(id, s)| {
+                    s.aiv_scalar
+                        && !module.inlined.contains(&id)
+                        && !module.tiles.contains_key(&id)
+                        && module.program.functions[id].external.is_none()
+                })
             {
                 out.push_str(include_str!("../../runtime/gpu/aiv_scalar.hpp"));
             }
@@ -490,7 +494,7 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.external.is_none());
+        .filter(|(id, f)| f.external.is_none() && !module.inlined.contains(id));
     if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].vote) {
         out.push_str(include_str!("../../runtime/gpu/ascend_vote.hpp"));
     }
@@ -595,8 +599,13 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         }
     }
     // A helper with a deduced return must precede every call.
-    let order = if ordered {
-        module.order.clone()
+    let order: Vec<_> = if ordered {
+        module
+            .order
+            .iter()
+            .copied()
+            .filter(|i| !module.inlined.contains(i))
+            .collect()
     } else {
         funcs.map(|(id, _)| id).collect()
     };

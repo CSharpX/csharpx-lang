@@ -6,6 +6,8 @@ mod cast;
 mod channel;
 mod codegen;
 mod distance;
+mod helpers;
+pub(super) use helpers::inlined_only;
 mod matrix;
 mod mlir;
 mod movement;
@@ -170,6 +172,10 @@ struct BufferLayout {
 pub(super) struct MapPlan {
     name: String,
     dtype: &'static str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    inline_calls: BTreeMap<String, usize>,
+    #[serde(skip)]
+    helpers: HashSet<usize>,
     extent_arg: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     row_width_arg: Option<usize>,
@@ -327,7 +333,7 @@ pub(super) fn collect(
         .filter(|(_, f)| {
             f.external
                 .as_deref()
-                .is_some_and(|s| s.starts_with("gpu_tile_"))
+                .is_some_and(|s| s.starts_with("gpu_tile_") && s != "gpu_tile_relu")
         })
         .map(|(id, _)| id)
         .collect();
@@ -414,6 +420,7 @@ pub(super) fn collect(
                 continue;
             }
             let mut builder = Builder {
+                expansion: helpers::Expansion::default(),
                 vector,
                 functions: &program.functions,
                 function: f,
@@ -464,6 +471,7 @@ fn single_call<'a>(
 }
 
 struct Builder<'a> {
+    expansion: helpers::Expansion,
     vector: bool,
     functions: &'a [Function],
     function: &'a Function,
@@ -498,6 +506,8 @@ impl Builder<'_> {
         let mut plan = MapPlan {
             name: name(self.function)?.to_owned(),
             dtype: "f32",
+            inline_calls: std::mem::take(&mut self.expansion.calls),
+            helpers: std::mem::take(&mut self.expansion.helpers),
             extent_arg,
             row_width_arg: self.row_width,
             first: stores.next().expect("extent recorded with first store"),
@@ -582,7 +592,7 @@ impl Builder<'_> {
                     postfix: false,
                 } if target.ty == Type::Float => {
                     ensure!(
-                        self.stores.is_empty(),
+                        self.expansion.depth != 0 || self.stores.is_empty(),
                         "TileStore must be the final operation or a sequence of stores"
                     );
                     let E::Load(local) = target.kind else {
@@ -629,13 +639,16 @@ impl Builder<'_> {
     }
 
     fn value(&mut self, e: &Expr) -> Result<Value> {
+        self.expansion.visit()?;
         ensure!(
             e.ty == Type::Float,
             "tile arithmetic requires float32 operands"
         );
         let op = match &e.kind {
             E::Float(n) if (*n as f32).is_finite() => Op::Constant((*n as f32).to_bits()),
-            E::Load(i) if *i < self.function.param_count => Op::Splat(*i),
+            E::Load(i) if self.expansion.depth == 0 && *i < self.function.param_count => {
+                Op::Splat(*i)
+            }
             E::Load(i) => {
                 return self
                     .locals
@@ -645,7 +658,7 @@ impl Builder<'_> {
             }
             E::Unary(op, arg) if op == "-" => Op::Neg(self.value(arg)?),
             // Every leaf is a pure per-lane float operation. No speculative
-            // stores, arbitrary pointer reads, or helper calls in either arm.
+            // stores, arbitrary pointer reads, or side effects in either arm.
             E::Choice(test, yes, Some(no)) => {
                 let E::Binary(op, lhs, rhs) = &test.kind else {
                     bail!("tile condition requires a float comparison");
@@ -689,6 +702,10 @@ impl Builder<'_> {
                         self.stores.is_empty(),
                         "move every TileLoad before the first TileStore"
                     );
+                    ensure!(
+                        self.expansion.depth == 0,
+                        "tile helpers must receive loaded float values"
+                    );
                     ensure!(!args.is_empty(), "invalid tile load signature");
                     let i = self.parameter(&args[0])?;
                     if op == "gpu_tile_load_row" {
@@ -721,7 +738,10 @@ impl Builder<'_> {
                 Some("gpu_sinf") => Op::Sin(self.value(&args[0])?),
                 Some("gpu_cosf") => Op::Cos(self.value(&args[0])?),
                 Some("gpu_logf") => Op::Log(self.value(&args[0])?),
-                _ => bail!("only pure tile intrinsics are allowed in a tile expression"),
+                None => return self.inline_helper(*id, args),
+                _ => bail!(
+                    "only pure tile intrinsics or straight-line float helpers are allowed in a tile expression"
+                ),
             },
             _ => bail!("expected TileLoad, a float scalar or pure tile arithmetic"),
         };

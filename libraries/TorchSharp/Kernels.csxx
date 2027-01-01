@@ -2750,23 +2750,19 @@ static unsafe class Kernels
     public static void AddCDiv(float* x, float* a, float* b, float* output, float scale, int n)
         => TileStore(output,TileLoad(x)+scale*TileLoad(a)/TileLoad(b),n);
 
-    public static void Lerp(float* x, float* a, float* b, float* output, int n)
+    // Evaluated inside the same Tile IR as its operands or called from
+    // the scalar broadcast kernel when row widths differ.
+    private static float LerpValue(float start, float end, float w)
     {
-        float start = TileLoad(x);
-        float end = TileLoad(a);
-        float w = TileLoad(b);
         float diff = end-start;
-        TileStore(output,fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w),n);
+        return fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w);
     }
 
+    public static void Lerp(float* x, float* a, float* b, float* output, int n)
+        => TileStore(output,LerpValue(TileLoad(x),TileLoad(a),TileLoad(b)),n);
+
     public static void LerpRow(float* x, float* a, float* b, float* output, int width, int n)
-    {
-        float start = TileLoad(x);
-        float end = TileLoad(a);
-        float w = TileLoadRow(b,width);
-        float diff = end-start;
-        TileStore(output,fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w),n);
-    }
+        => TileStore(output,LerpValue(TileLoad(x),TileLoad(a),TileLoadRow(b,width)),n);
 
     public static void CompoundRows(float* x, float* a, float* b, float* output, float scale,
                                     int mode, int nx, int na, int nb, int n)
@@ -2778,7 +2774,7 @@ static unsafe class Kernels
         float w = b[nb == n ? i : i % nb];
         if (mode == 0) output[i] = start+scale*end*w;
         else if (mode == 1) output[i] = start+scale*end/w;
-        else output[i] = fabsf(w)<0.5f ? start+w*(end-start) : end-(end-start)*(1.0f-w);
+        else output[i] = LerpValue(start,end,w);
     }
 
     public static void AddCMulLong(long* x, long* a, long* b, long* output, long scale, int nx, int na, int nb, int n)

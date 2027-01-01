@@ -32,6 +32,11 @@ CASES = {
         "static void Write(int* p) { *p = threadIdx.x; } "
         "public static void Run(int* y) { int x=0; Write(&x); y[threadIdx.x]=x; }"
     ),
+    "gpu_tile_helper": (
+        "static float Square(float x) => x*x; "
+        "static float Shift(float x, float b) { float v=x+b; return Square(TileRelu(v)); } "
+        "public static void Run(float* x, float* y, float b, int n) { TileStore(y,Shift(TileLoad(x),b),n); }"
+    ),
     "gpu_integer": (
         "public static void Run(uint* x, uint* y) { int i=threadIdx.x; "
         "uint a=__brev(x[i]); y[i]=__funnelshift_rc(a,x[i],(uint)__popc(a)); }"

@@ -3124,3 +3124,14 @@ int sum = __reduce_add_sync(mask, value);
 - NVIDIA 直接调用同名内建。对打包点积在 SM 6.1 起使用 PTX `dp4a` 和 `dp2a.lo/hi`，早期架构使用定宽拆包。`__fns` 的 base 也在搜索范围内，偏移为 0 时只检查 base 位。参考 [PTX 的整数指令](https://docs.nvidia.com/cuda/archive/12.6.0/parallel-thread-execution/index.html#integer-arithmetic-instructions-fns)。
 - [integer.hpp](../runtime/gpu/integer.hpp) 把每个乘积控制在有符号 32 位内，累加转成无符号模运算。`__umul64hi` 将两项交叉乘积分开求进位，避免用 64 位保存 65 位中间值。`__mul64hi` 根据两个输入的符号从无符号高位中扣除校正项。`__funnelshift_lc/rc` 对 0 和 32 单独分支，不能在 C++ 里移动整个位宽。
 - [integer_ops.cpp](../tests/gpu/integer_ops.cpp) 用 128 位参考乘法和逐字节参考索引验证，另用对照向量检查高低字拼接和非数位型。65,537 组输入，34 个输出槽，末块不足 63 线程。主机模型覆盖 CPU、SIMT 和 A2/A3 设备函数。`tools/verify_gpu_ptx.py` 核对两类移位、32/64 位高乘法、位计数和六条有符号与无符号点积。仍需在目标 SDK 组装并实机运行。
+
+## P0.78　纯标量辅助函数内联
+
+同一份 [TileHelpers.csxx](../tests/gpu/TileHelpers.csxx) 中，`Fused` 内联 `Mix → Shift → Square`，普通标量内核 `Scalar` 仍可调用 `Shift` 和 `Square`。TorchSharp 的 `LerpValue` 在连续、末轴广播和普通广播路径共用同一个公式。
+
+1. 在 [Builder::value](../src/gpu/tile.rs) 处理已绑定的 `E::Call`。在调用者上下文从左到右计算实参，将 `(函数编号, Vec<Value>)` 作为缓存键。即使参数未使用，也必须检查实参的效果。缓存限于同一入口中的一次建图。
+2. [Expansion](../src/gpu/tile/helpers.rs) 替换当前函数、局部槽映射和源码行号，退出时恢复。内联与调用者共用同一张有向无环图，只放行 `float` 临时量、不可修改的 `float` 形参和最终单次返回。指针、线程索引、屏障、原子、控制流和隐藏的加载均应报错。深度上限 24，辅助函数累计遍历上限 4096，计算图最多 512 个节点。
+3. 从非 Tile 入口和其余标量函数反向遍历已检查的调用顺序，保留标量调用链。仅在 Tile 内使用的辅助函数无需生成独立设备代码或 AIV 数学工作区。普通内核中的 `TileRelu` 用临时变量保证单次求值。
+4. 用 `cargo test --test gpu -- tile_helpers` 和 `csxx gpu plan tests/gpu/TileHelpers.csxx --backend ascend-a3` 验收。`inline_calls` 记录实际遍历的调用，包含缓存命中。`Mix` 一次、`Shift` 两次、`Square` 一次，图共 10 节点，只有一次加载和一次乘法。五种目标的 MLIR 相同。CPU 生成代码以 1、31、33、255、257、1025 元素和两组偏置运行，校验结果和尾部哨兵。
+
+将 `Lerp` 与 `LerpRow` 的公式提取后，比较 `TorchMatmul` 的 A3 计划，忽略行号和新增的内联计数，183 个 Tile 计划保持一致。两个插值入口各 13 个节点，暂存区各 32,896 字节。该比较不测实际设备性能。

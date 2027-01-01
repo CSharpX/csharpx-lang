@@ -1332,6 +1332,129 @@ fn tile_optimizer_updates_three_buffers_in_place_and_rejects_partial_overlap() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn tile_helpers_inline_pure_bound_values_and_preserve_shared_helpers() {
+    let source = Path::new("tests/gpu/TileHelpers.csxx");
+    let tmp = tempfile::tempdir().unwrap();
+    let mut reference = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", source, backend))).unwrap();
+        let tile = &plan["tiles"][0];
+        assert_eq!(
+            tile["inline_calls"],
+            serde_json::json!({"Mix":1,"Shift":2,"Square":1})
+        );
+        let nodes = tile["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 10);
+        for op in ["load", "mul"] {
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|node| node["op"].get(op).is_some())
+                    .count(),
+                1
+            );
+        }
+        let effects = &plan["launch_abi"]["Fused"]["effects"];
+        assert_eq!(effects["reads"], serde_json::json!([0]));
+        assert_eq!(effects["writes"], serde_json::json!([1]));
+        assert_eq!(effects["aiv_workspace_bytes"], 0);
+        let mlir = success(&mut gpu("mlir", source, backend));
+        assert!(mlir.contains("func.func @Fused"));
+        assert_eq!(mlir.matches("arith.mulf").count(), 1);
+        assert_eq!(reference.get_or_insert(mlir.clone()), &mlir);
+        let emitted = success(&mut gpu("emit", source, backend));
+        assert!(!emitted.contains("gpu_Mix("));
+        assert!(emitted.contains("gpu_Square(") && emitted.contains("gpu_Shift("));
+        if backend != "cpu" {
+            continue;
+        }
+        let file = tmp.path().join("helpers.cpp");
+        let exe = tmp.path().join("helpers");
+        fs::write(
+            &file,
+            emitted
+                + r#"
+#include <cassert>
+int main() {
+    for (int n : {1,31,33,255,257,1025}) {
+        for (float bias : {-1.5f, 0.25f}) {
+            std::vector<float> input(n), dst(n+1, -42.f), ref(n+1, -43.f);
+            for (int i=0; i<n; ++i) input[i] = float(i%17-8)/4.f;
+            assert(!gpu_launch_Fused(input.data(), dst.data(), bias, n, nullptr));
+            assert(!gpu_launch_Scalar((n+62)/63,1,1,63,1,1,nullptr,input.data(),ref.data(),bias,n));
+            assert(dst[n] == -42.f && ref[n] == -43.f);
+            for (int i=0; i<n; ++i) {
+                float x = input[i], v = x+bias;
+                float sq = v < 0 ? 0 : v*v;
+                assert(ref[i] == sq);
+                assert(dst[i] == sq + (sq + (bias < 0 ? x : bias)) + x);
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+        success(
+            Command::new(&clang)
+                .args(["-std=c++17", "-Werror", "-O2", "-pthread"])
+                .arg(&file)
+                .arg("-o")
+                .arg(&exe),
+        );
+        success(&mut Command::new(exe));
+    }
+}
+
+#[test]
+fn tile_helpers_reject_impure_or_unbounded_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Invalid.csxx");
+    let generate = |funcs: &str, call: &str| {
+        fs::write(&file, format!("static unsafe class Kernels {{\n{funcs}\npublic static void Fused(float* x, float* y, int n) {{ TileStore(y, {call}, n); }} }}")).unwrap();
+    };
+    let reject = |expected: &str| {
+        let out = gpu("check", &file, "nvidia").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(expected) && err.contains("Invalid.csxx:"),
+            "{expected} => {err}"
+        );
+    };
+    generate("static float Bad(float* x) => atomicAdd(x,1.0f);", "Bad(x)");
+    reject("float parameters");
+    for (body, message) in [
+        ("if (x > 0.0f) return x; return -x;", "straight-line"),
+        ("__syncthreads(); return x;", "straight-line"),
+        ("return (float)threadIdx.x;", "pure tile helper"),
+        ("x = 2.0f; return x;", "cannot modify a tile parameter"),
+    ] {
+        generate(
+            &format!("static float Bad(float x) {{ {body} }}"),
+            "Bad(TileLoad(x))",
+        );
+        reject(message);
+    }
+    let mut chain = String::new();
+    for i in 0..25 {
+        chain.push_str(&format!("static float H{i}(float x) => H{}(x);\n", i + 1));
+    }
+    chain.push_str("static float H25(float x) => x;");
+    generate(&chain, "H0(TileLoad(x))");
+    reject("24 call depth limit");
+    generate(
+        "static float Smooth(float v) => expm1f(log1pf(v));",
+        "Smooth(TileLoad(x))",
+    );
+    let emitted = success(&mut gpu("emit", &file, "ascend-a2"));
+    assert!(!emitted.contains("gpu_Smooth("));
+    assert!(!emitted.contains("csxx_aiv_expm1f("));
+}
+
 #[test]
 fn tile_rejects_effects_and_aliasing_expressions() {
     let dir = tempfile::tempdir().unwrap();

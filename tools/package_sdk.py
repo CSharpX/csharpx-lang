@@ -500,6 +500,7 @@ GPU_FILES = (
     "tests/gpu/aiv_atomic.cpp",
     "tests/gpu/warp_model.cpp", "tests/gpu/aiv_collectives.cpp",
     "tests/gpu/IntegerOps.csxx", "tests/gpu/DoubleBits.csxx", "tests/gpu/integer_ops.cpp",
+    "tests/gpu/TileHelpers.csxx",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/AivMath.csxx", "tests/gpu/aiv_math.cpp",
     "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",

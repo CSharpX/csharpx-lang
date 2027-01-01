@@ -11,6 +11,7 @@ pub(super) struct Module {
     pub records: super::records::Records,
     // Indexed by bound function ID, so C++ never has to resolve overloads.
     pub symbols: Vec<String>,
+    pub inlined: HashSet<usize>,
     pub generic: super::specialize::Entries,
     pub entries: HashSet<String>,
     /// Entry function IDs for which the CPU backend must execute a block concurrently.
@@ -633,6 +634,7 @@ pub(super) fn check(
     globals.collect(&program, &summary.order, &effects)?;
     super::blocks::validate_effects(&program, &blocks, &effects)?;
     let tiles = super::tile::collect(&mut program, &entries, profile, !simt)?;
+    let inlined = super::tile::inlined_only(&mut program, &tiles, &summary.order);
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
     for (id, f) in program.functions.iter().enumerate() {
@@ -685,6 +687,7 @@ pub(super) fn check(
     Ok(Module {
         program,
         records,
+        inlined,
         symbols,
         handles,
         globals,

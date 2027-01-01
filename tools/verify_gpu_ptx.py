@@ -161,6 +161,7 @@ def main():
         inputs = [(name, ROOT / "examples" / name) for name in EXAMPLES]
         inputs.append(("Math", math_probe(directory)))
         inputs.append(("IntegerOps", ROOT / "tests/gpu/IntegerOps.csxx"))
+        inputs.append(("TileHelpers", ROOT / "tests/gpu/TileHelpers.csxx"))
         inputs.append(("DoubleBits", ROOT / "tests/gpu/DoubleBits.csxx"))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
         inputs.append(("TextureOps", ROOT / "tests/gpu/TextureOps.csxx"))

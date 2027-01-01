@@ -1,22 +1,13 @@
 using System;
 using static TorchSharp.torch;
-using TorchSharp.Modules;
 
 namespace TorchSharp
 {
-    public enum Reduction : long { None = 0, Mean = 1, Sum = 2 }
-
     public static partial class torch
     {
         public static partial class nn
         {
-            public static MSELoss MSELoss(Reduction reduction = Reduction.Mean) => new MSELoss(reduction);
-            public static L1Loss L1Loss(Reduction reduction = Reduction.Mean) => new L1Loss(reduction);
-            public static NLLLoss NLLLoss(Tensor? weight = null, Reduction reduction = Reduction.Mean)
-                => new NLLLoss(weight,reduction);
-            public static CrossEntropyLoss CrossEntropyLoss(Tensor? weight = null, long? ignore_index = null,
-                Reduction reduction = Reduction.Mean, double label_smoothing = 0.0)
-                => new CrossEntropyLoss(weight, ignore_index ?? -100, reduction, label_smoothing);
+            public enum Reduction : long { None = 0, Mean = 1, Sum = 2 }
 
             public static partial class functional
             {
@@ -33,20 +24,6 @@ namespace TorchSharp
 
                 public static Tensor l1_loss(Tensor input, Tensor target, Reduction reduction = Reduction.Mean)
                     => Finish(input.sub(target).abs(), reduction);
-
-                public static Tensor binary_cross_entropy_with_logits(Tensor input, Tensor target,
-                    Tensor weight = null, Reduction reduction = Reduction.Mean, Tensor pos_weights = null)
-                {
-                    if (!Tensor.SameShape(input.shape, target.shape))
-                        throw new ArgumentException("Binary targets must have the logits' shape.");
-                    Tensor positive = input.neg().softplus().mul(target);
-                    if (pos_weights is not null) positive = positive.mul(pos_weights);
-                    Tensor loss = positive.add(input.softplus().mul(torch.sub(torch.tensor(1.0f), target)));
-                    if (weight is not null) loss = loss.mul(weight);
-                    if (!Tensor.SameShape(loss.shape, input.shape))
-                        throw new ArgumentException("Weights must broadcast to the logits' shape.");
-                    return Finish(loss, reduction);
-                }
 
                 public static Tensor nll_loss(Tensor input, Tensor target, Tensor? weight = null,
                     Reduction reduction = Reduction.Mean)
@@ -135,61 +112,5 @@ namespace TorchSharp
                 }
             }
         }
-    }
-}
-
-namespace TorchSharp.Modules
-{
-    public abstract class Loss
-    {
-        public abstract Tensor forward(Tensor input, Tensor target);
-        public Tensor call(Tensor input, Tensor target) => forward(input, target);
-    }
-
-    public sealed class MSELoss : Loss
-    {
-        private readonly Reduction reduction;
-        public MSELoss(Reduction reduction) { this.reduction = reduction; }
-        public override Tensor forward(Tensor input, Tensor target)
-            => torch.nn.functional.mse_loss(input, target, reduction);
-    }
-
-    public sealed class L1Loss : Loss
-    {
-        private readonly Reduction reduction;
-        public L1Loss(Reduction reduction) { this.reduction = reduction; }
-        public override Tensor forward(Tensor input, Tensor target)
-            => torch.nn.functional.l1_loss(input, target, reduction);
-    }
-
-    public sealed class NLLLoss : Loss
-    {
-        private readonly Tensor weight;
-        private readonly Reduction reduction;
-        public NLLLoss(Tensor? weight = null, Reduction reduction = Reduction.Mean)
-        {
-            this.weight = weight;
-            this.reduction = reduction;
-        }
-        public override Tensor forward(Tensor input, Tensor target)
-            => torch.nn.functional.nll_loss(input,target,weight,reduction);
-    }
-
-    public sealed class CrossEntropyLoss : Loss
-    {
-        private readonly Tensor weight;
-        private readonly long ignore;
-        private readonly Reduction reduction;
-        private readonly double smoothing;
-
-        public CrossEntropyLoss(Tensor weight, long ignore_index, Reduction reduction, double label_smoothing)
-        {
-            this.weight = weight;
-            ignore = ignore_index;
-            this.reduction = reduction;
-            smoothing = label_smoothing;
-        }
-        public override Tensor forward(Tensor input, Tensor target)
-            => torch.nn.functional.cross_entropy(input, target, weight, ignore, reduction, smoothing);
     }
 }

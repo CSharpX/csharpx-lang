@@ -1952,3 +1952,96 @@ unsafe { int* p = &pitch; System.Console.WriteLine(a[b * *p]); }
    CSharpX Debug 和 Release 均输出 `17,17,17,34,17,6`。设备入口回归用
    `csxx gpu check libraries/TorchSharp/Kernels.csxx --backend ascend-a2`，
    同时覆盖普通 `a[b*pitch]`、二维 `cells[i*j,j*i]` 和方法 `Id(i**p)` 的主机夹具。
+
+## P0.35 损失函数的舍入边界和 CTC 分块
+
+[公开的 tile-rs 设计与样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+把 MSE、Huber、hinge、余弦、交叉熵、KL 放在归约和算术一组，把多核工作按块分配。
+本分支在这个思路上实现逐元素损失、类别和序列损失。CTC 的时间分块是本分支的实现。
+[上游 21 个工厂及默认值](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Losses.cs)、
+[ATen 逐元素损失](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/Loss.cpp)、
+[CTC 前向和反向](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/LossCTC.cpp)是三个独立的比对入口。
+
+### 已经可直接用的入口
+
+- `libraries/TorchSharp/LossBase.csxx` 提供二、三、四输入的 `Loss<...,TResult>`
+  与 `WeightedLoss<...,TResult>`，`LossFactories.csxx` 和 `LossModules.csxx`
+  分开处理默认值。旧的 `TorchSharp.Reduction` 改为 `TorchSharp.torch.nn.Reduction`，
+  底层是 `long`，`None/Mean/Sum` 依次是 0、1、2。短名可用 `using static TorchSharp.torch.nn;`。
+  双输入旧基类 `TorchSharp.Modules.Loss` 改为 `TorchSharp.Loss<Tensor,Tensor,Tensor>`。
+- `nn.HingeEmbeddingLoss()` 默认 margin 为 1，直接构造与 functional 入口默认为 0。
+  `nn.KLDivLoss()` 和 `kl_div` 的 `log_target` 默认都是 true。Gaussian NLL 模块
+  的 `eps` 默认 `1e-8f`，functional 默认为 `1e-6f`。保留了实验版
+  `nn.CrossEntropyLoss(label_smoothing:...)`，三参数调用也有单独的重载。
+- `DevicePair.csxx` 给 FP32 无归约表达式做一次 tile 提交。`DevicePairDerivative`
+  从 `Op.PairMap` 的请求边选择反向入口，不需要目标导数时跳过相关除法和对数。
+  `SumTo` 负责广播轴。已有可求导的表达式处理 `create_graph:true`。类别损失和 CTC
+  的二阶请求有显式错误。BCE 验证概率范围和 Gaussian NLL 验证负方差会读一个标量。
+  CTC 和类别索引在主机按原始整数位宽校验。FP64 数学走主机。
+
+### 建议下一步实现的编译器改动
+
+1. **在 IR 中显式表达逐点缩窄后的读回。** `src/gpu/tile.rs::Op` 增加
+   `Round(Value, Format)`，`Format` 区分 `F16`、`BF16`，舍入模式固定为最近偶数。
+   `Op::operands` 返回输入节点，`Builder::value` 识别 `(float)(Half)expr` 和
+   `(float)(CSharpX.BFloat16)expr`。`Builder::intern` 的公共子表达式键保留
+   格式。只折叠 `Round(Round(v,f),f)`。不要跨越这个节点做 FMA、结合律重排或
+   把连续的不同格式舍入合并。整数、非有限值、带符号零和次正规数分别写测试。
+2. `src/gpu/tile/codegen.rs::scalar` 复用 `tile/cast.rs` 的精度转换路径。
+   `vector` 先窄化后扩回，窄化暂存占 `align32(2*tile_len)` 字节，每次转换结束
+   后可复用。`MapPlan::allocate` 在求最大 tile 长度前加入这个峰值和现有比较掩码，
+   A2/A3 总额不得超过 65,536 字节。不同格式能力从目标表逐项判断。`tile/mlir.rs::body`
+   生成 `arith.truncf` 加 `arith.extf`，降低后验证目标默认舍入及 NaN 分类。
+   对当前无法保证一致的目标，保留 `PairMath.csxx` 中的逐步 tensor 转换。
+3. 测一个能抓住错误融合的反例。FP16 输入 `x=-8, target=0` 做 BCEWithLogits，
+   在输入类型保存 `log_sigmoid(x)` 时得到 -8，结果应为 0。全程 FP32 最后一次
+   转回 FP16 会得到约 `0.00033545`。FP16 先将 `0.7` 存为 `0.7001953125`，
+   `xlogy(t,t)` 应为 `-0.2496337890625`。先宽乘再舍入会得到 `-0.24951171875`。
+   保留 KL 的 `exp(t)*(t-x)` 顺序。反向对 t 求导时分两条边分别累加。
+4. **合并范围验证和前向。** 目前 BCE 先产生多个布尔掩码再归约。给
+   `MapPlan` 增加可选的每块错误标志输出。每块写一个 32 位位图，位 0 为
+   `!(p>=0 && p<=1)`，位 1 为目标越界。比较需覆盖 NaN。将标志在同一流做
+   OR 归约，只传回一个整数。公开同步入口需要在返回前抛出越界异常。发生错误时
+   释放尚未发布的输出，不能部分写回输入。验证 `scope.DownloadBytes`、
+   `scope.Dispatches` 和异常后同一 scope 的下一次操作。
+
+### CTC 时间和状态边界
+
+`CTCLoss.csxx::CtcMap` 把每条序列的标签之间以及两端插入 blank。设时间为 T，
+批量为 N，类别数为 C，`S = 2*max(target_length)+1`。
+每个样本元数据是 `[有效帧数,有效状态数,labels[S],next[S],heads[C]]`。
+按 state 从小到大插入链表，遍历同一类别时自然按降序。`CtcGrad` 每个
+`(t,b,c)` 只由一个 lane 写入，无需浮点原子加法。对数域只允许同状态、相邻状态，
+以及符号不同的跨两步转移。负无穷的三路输入必须直接返回负无穷。
+
+- `DeviceCTC.csxx` 只在需要反向时持有正向表。`DisposeScope` 的 0 至 4 号槽
+  分别给 log_probs、元数据、正向表、未掩码损失、上游梯度。第 5 号复用槽给
+  逆向表或推理临时表。`zero_infinity` 判断使用掩码前的代价。未占用的帧梯度为零。
+- `S <= 129` 走 `CtcScan`，每条序列一个工作项，局部 `float[129]`。
+  正向时按状态降序覆盖，逆向时按升序覆盖。逆向各样本从自己的最后有效帧开始。
+- `S > 129` 走 `CtcWindow`。每个逻辑工作项负责 `[L,R)`，`L=64*tile`，
+  `R=min(L+64,S)`。宽度 `w=min(32,T-done)`。正向从前一帧读
+  `[max(0,L-2*w),R)`，逆向读 `[L,min(S,R+2*w))`。第 j 步的外扩距离是
+  `2*(w-1-j)`。每步只写中心区，各块的扩展区可以重复计算，写入互不相交。
+  每个工作项最多同时保存 `64+2*32=128` 个 FP32。第一窗口的 previous 是空指针，
+  `BlockRead` 声明长度必须为零。后续窗口的 previous 指向相邻的完整一帧，不能
+  与 `BlockWrite(current,w*N*S)` 重叠。指针偏移先转 `long` 再乘 4。
+- 后续优化可以在 `src/gpu/blocks.rs::Plan::grid` 增加独立逻辑工作项的调度选项。
+  仅当无块内共享内存、屏障和 warp 操作且输出所有权验证通过时，将三维块和线程展平，
+  按 `[floor(total*core/cores),floor(total*(core+1)/cores))` 分配，再反解原来的
+  `blockIdx/threadIdx`。用 64 位处理乘法。必须保留现有 launch 几何的可观察值。
+  小批量时比较每核有效写入量、重复计算的状态个数、UB 占用和实测时间。
+- 在 CPU 设备模拟执行 `examples/TorchLosses`，64 个标签前向加反向 6 次提交，
+  65 个标签由逐帧的 134 次降至 10 次，两者中间下载均为零。测试包括真实长度
+  97、65、32、0，重复符号跨第 32 和第 64 个标签。3 组 CTC 合计 28 个张量、
+  3,956 个值，原生最大绝对误差 `1.19e-7`，CPU 模拟逐值相同。提交次数不能换算为
+  真机加速比，A2/A3 还需用实际编译器确认私有数组落点、GM 读取和流水等待。
+
+```sh
+csxx gpu run examples/TorchLosses --backend cpu --release -- --profile
+python3 tools/verify_torchsharp.py "$(command -v csxx)" --backend cpu --device CUDA --scoped \
+  --group ctc_sequences --group ctc_long_targets --group ctc_window_edges \
+  --group binary_probability_losses --group likelihood_losses --group class_margins \
+  --group regression_margin_losses --group reduced_losses --group logits
+python3 tools/verify_gpu_rows.py "$(command -v csxx)" --activation-only
+```

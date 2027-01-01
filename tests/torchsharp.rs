@@ -965,3 +965,11 @@ fn channel_norm_state_and_precision() {
         "Channel normalization passed\n"
     );
 }
+
+#[test]
+fn pointwise_and_sequence_losses() {
+    assert_eq!(
+        run(include_str!("gpu/TorchLosses.csxx"), true),
+        "Tensor loss tests passed\n"
+    );
+}

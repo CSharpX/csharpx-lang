@@ -339,6 +339,11 @@ public static partial class torch
             if (op == Op.Expand) return SumTo(g, x);
             if (op == Op.Add || op == Op.Sub)
                 return right ? SumTo(g.mul(op == Op.Add ? node.Scale : -node.Scale), y) : SumTo(g, x);
+            if (op == Op.NoLossDoubleBackward)
+                throw new InvalidOperationException("A second derivative is unavailable for this loss.");
+            if (op == Op.Ctc) return CtcGradient(node,z,g);
+            if (op == Op.ClassMargin) return MarginGradient(node,g);
+            if (op == Op.PairMap) return PairDerivative(node,g,right);
             if (op == Op.Mul) return right ? SumTo(g.mul(x), y) : SumTo(g.mul(y), x);
             if (op == Op.Div)
                 return right ? SumTo(g.mul(z).div(y).neg(), y) : SumTo(g.div(y), x);

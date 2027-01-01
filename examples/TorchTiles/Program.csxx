@@ -101,7 +101,7 @@ sealed class TileExamples
         for (int i = 0; i < ids.Length; i++) ids[i] = i == 31 ? 31999 : i*997;
         var tokens = tensor(ids,device:device);
         Check(12,"embedding",embedding(tokens,Sample(12,32000,128)));
-        var loss = cross_entropy(Sample(13,32,32000),tokens,reduction:Reduction.None);
+        var loss = cross_entropy(Sample(13,32,32000),tokens,reduction:nn.Reduction.None);
         Check(13,"cross_entropy",loss.view(32,1));
         Check(14,"transpose",Sample(14,32,64).t());
         Check(15,"rms_affine",rms_norm(Sample(15,1,4096),new long[] {4096},Sample(115,1,4096).flatten(),1e-6));

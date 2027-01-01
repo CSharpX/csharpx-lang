@@ -12,6 +12,9 @@ internal sealed partial class ActivationRule
         float b = (float)B;
         float c = (float)C;
         nint stream = DisposeScope.BeginDispatch();
+        if (Kind == ActivationKind.Logit) return backward
+            ? Kernels.LogitGrad(x,grad,y,a,b,c == 0.0f ? float.NaN : 0.0f,n,stream)
+            : Kernels.Logit(x,y,a,b,c,n,stream);
         if (Kind == ActivationKind.Log1p) return backward
             ? Kernels.Log1pGrad(x, grad, y, n, stream)
             : Kernels.Log1p(x, y, n, stream);

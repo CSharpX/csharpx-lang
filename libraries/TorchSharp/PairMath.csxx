@@ -1,0 +1,198 @@
+using System;
+
+namespace TorchSharp;
+
+// Dense, pointwise binary maps. Broadcasting is a view, reductions are a
+// separate operation. The unreduced output keeps both source versions.
+internal enum PairKind
+{
+    XLogY, XLog1pY, Huber, SmoothL1, BinaryEntropy, LogitEntropy,
+    SoftMargin, Hinge, KL, LogKL
+}
+
+public static partial class torch
+{
+    public static Tensor xlogy(Tensor x, Tensor y) => x.xlogy(y);
+    public static Tensor xlogy(Tensor x, Scalar y) => x.xlogy(y);
+    public static Tensor xlogy_(Tensor x, Tensor y) => x.xlogy_(y);
+    public static Tensor xlogy_(Tensor x, Scalar y) => x.xlogy_(y);
+
+    public static partial class special
+    {
+        public static Tensor xlog1py(Tensor input, Tensor other)
+            => input.PairMap(other,PairKind.XLog1pY);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor xlogy(Tensor y) => PairMap(y,PairKind.XLogY);
+        public Tensor xlogy(Scalar y) => xlogy(Wrapped(this,y.RealNumber()));
+        public Tensor xlogy_(Scalar y) => xlogy_(Wrapped(this,y.RealNumber()));
+        public Tensor xlogy_(Tensor y)
+        {
+            if (!is_floating_point() || !SameShape(dimensions,Broadcast(dimensions,y.dimensions)))
+                throw new ArgumentException("xlogy_ needs a floating destination of the broadcast shape.");
+            return copy_(xlogy(y));
+        }
+
+        private static double PairValue(PairKind op, double x, double t, double a, bool wide)
+        {
+            if (op == PairKind.Huber || op == PairKind.SmoothL1)
+            {
+                double d = Math.Abs(x-t);
+                if (op == PairKind.Huber) return d < a ? 0.5*d*d : a*(d-0.5*a);
+                return d < a ? 0.5*d*d/a : d-0.5*a;
+            }
+            if (op == PairKind.Hinge)
+                return (t != 1.0 ? Math.Max(a-x,0.0) : 0.0) + (t != -1.0 ? x : 0.0);
+            if (op == PairKind.SoftMargin)
+            {
+                double e = Math.Exp(-x*t);
+                return ActivationRule.LogOnePlus(wide ? e : (double)(float)e);
+            }
+            if (op == PairKind.BinaryEntropy)
+                return (t-1.0) * Math.Max(ActivationRule.LogOnePlus(-x),-100.0)
+                    - t * Math.Max(Math.Log(x),-100.0);
+            if (op == PairKind.LogitEntropy)
+                return (1.0-t)*x + ActivationRule.Positive(-x);
+            if (op == PairKind.KL) return (t == 0.0 ? 0.0 : t*Math.Log(t)) - t*x;
+            if (op == PairKind.LogKL) return Math.Exp(t)*(t-x);
+            if (double.IsNaN(t)) return t;
+            if (x == 0.0) return 0.0;
+            return x * (op == PairKind.XLogY ? Math.Log(t) : ActivationRule.LogOnePlus(t));
+        }
+
+        internal Tensor PairMap(Tensor other, PairKind op, double arg = 0.0)
+        {
+            int placement = ResolvePlacement(this,other);
+            ScalarType type = torch.result_type(this,other);
+            if (torch.is_integral(type))
+                return to_type(float32).PairMap(other.to_type(float32),op,arg);
+            if (!torch.is_floating_point(type)) throw new ArgumentException("Expected real inputs.");
+            long[] shape = Broadcast(dimensions,other.dimensions);
+            Tensor x = SameShape(dimensions,shape) ? this : Expanded(shape);
+            Tensor y = SameShape(other.dimensions,shape) ? other : other.Expanded(shape);
+            if (type != float64) arg = (double)(float)arg;
+            Tensor output;
+            // ATen rounds intermediates in the input dtype for these
+            // operations. A widened fused map loses those rounding points.
+            if ((type == float16 || type == bfloat16) &&
+                (op == PairKind.BinaryEntropy || op == PairKind.LogitEntropy ||
+                 op == PairKind.KL || op == PairKind.LogKL ||
+                 op == PairKind.XLogY || op == PairKind.XLog1pY))
+            {
+                using (torch.no_grad())
+                {
+                    if (op == PairKind.BinaryEntropy)
+                        output = (y-1.0) * x.neg().log1p().clamp_min(-100.0) - y*x.log().clamp_min(-100.0);
+                    else if (op == PairKind.LogitEntropy) output = (1.0-y)*x - x.log_sigmoid();
+                    else if (op == PairKind.KL) output = y.xlogy(y) - y*x;
+                    else if (op == PairKind.LogKL) output = y.exp() * (y-x);
+                    else
+                    {
+                        Tensor log = op == PairKind.XLogY ? y.log() : y.log1p();
+                        output = (x*log).masked_fill(x.eq(0L).logical_and(y.eq(y)),0.0);
+                    }
+                }
+            }
+            else
+#if CSXX_GPU_HOST
+            if (x.count > 0 && type != float64 && placement >= 0)
+                output = DevicePair(x,y,op,arg,type);
+            else
+#endif
+            {
+                x.EnsureHost(false);
+                y.EnsureHost(false);
+                output = new Tensor(shape,type);
+                for (int i = 0; i < x.count; i++)
+                {
+                    double value = PairValue(op,x.ReadDouble(x.Address(i)),y.ReadDouble(y.Address(i)),arg,type == float64);
+                    if (type == float64) output.WriteDouble(i,value);
+                    else output.Write(i,(float)value);
+                }
+            }
+            output.version.Placement = placement;
+            output = Track(output,Op.PairMap,this,other,axis:(int)op);
+            if (output.history != null) output.history.Order = arg;
+            return output;
+        }
+
+        private static Tensor PairDerivative(GradNode node, Tensor g, bool right)
+        {
+            PairKind op = (PairKind)node.Axis;
+            Tensor x = node.Left;
+            Tensor y = node.Right;
+            double a = node.Order;
+#if CSXX_GPU_HOST
+            if (!GradMode.Enabled && g.count > 0 && x.dtype == float32 && y.dtype == float32 &&
+                g.dtype == float32 && Accelerate(x,y))
+            {
+                Tensor tile = DevicePairDerivative(x,y,g,op,(float)a,right);
+                return SumTo(tile,right ? y : x);
+            }
+#endif
+            Tensor local;
+            if (op == PairKind.XLogY || op == PairKind.XLog1pY)
+            {
+                bool shifted = op == PairKind.XLog1pY;
+                if (right) local = x.div(shifted ? y.add(1.0f) : y);
+                else
+                {
+                    // At a zero multiplier the invalid logarithm contributes
+                    // zero, but a NaN log argument still propagates.
+                    Tensor skip = x.eq(0L).logical_and(y.le(shifted ? -1.0 : 0.0));
+                    Tensor safe = y.masked_fill(skip,shifted ? 0.0 : 1.0);
+                    local = shifted ? safe.log1p() : safe.log();
+                }
+            }
+            else if (op == PairKind.Huber || op == PairKind.SmoothL1)
+            {
+                Tensor d = x.sub(y);
+                bool huber = op == PairKind.Huber;
+                double edge = huber ? a : 1.0;
+                Tensor center = huber ? d : d.div(Wrapped(d,a));
+                local = torch.where(d.ge(a),edge,torch.where(d.le(-a),-edge,center));
+                if (right) local = local.neg();
+            }
+            else if (op == PairKind.BinaryEntropy)
+            {
+                // ATen clamps the logs in forward and the denominator in
+                // backward. In FP16 the 1e-12 floor itself rounds to zero.
+                if (right) local = x.logit().neg();
+                else
+                {
+                    Tensor prod = x.mul(x.neg().add(1.0f));
+                    Tensor den = prod.clamp_min(x.dtype == float16 ? 0.0 : (double)1e-12f);
+                    local = x.sub(y).div(den);
+                }
+            }
+            else if (op == PairKind.LogitEntropy)
+                local = right ? x.neg() : x.sigmoid().sub(y);
+            else if (op == PairKind.Hinge)
+            {
+                Tensor live = x.lt(a).logical_and(y.ne(1L));
+                Tensor actual = g.where(y.ne(-1L),0.0).sub(g.where(live,0.0));
+                return SumTo(actual,x);
+            }
+            else if (op == PairKind.SoftMargin)
+            {
+                Tensor e = x.mul(y).neg().exp();
+                local = y.neg().mul(e).div(e.add(1.0f));
+            }
+            else if (op == PairKind.KL)
+            {
+                if (right) return SumTo(g.mul(x).neg() + g*y.log() + g*y/y,y);
+                local = y.neg();
+            }
+            else if (op == PairKind.LogKL)
+            {
+                Tensor e = y.exp();
+                if (right) return SumTo(g*e + g*(y-x)*e,y);
+                local = e.neg();
+            }
+            else throw new InvalidOperationException("Unknown binary derivative.");
+            return SumTo(g.mul(local),right ? y : x);
+        }
+    }
+}

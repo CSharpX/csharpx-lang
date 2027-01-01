@@ -1,0 +1,137 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static Tensor multi_margin_loss(Tensor input, Tensor target, int p = 1, double margin = 1.0,
+                Tensor? weight = null, Reduction reduction = Reduction.Mean)
+            {
+                if (p != 1 && p != 2) throw new ArgumentOutOfRangeException("p");
+                return Finish(input.ClassMargin(target,p,margin,weight),reduction);
+            }
+
+            public static Tensor multi_label_margin_loss(Tensor input, Tensor target,
+                Reduction reduction = Reduction.Mean)
+                => Finish(input.ClassMargin(target,0,1.0,null),reduction);
+        }
+    }
+
+    public partial class Tensor
+    {
+        // mode 0 stores the target list followed by a multiplicity table.
+        // modes 1 and 2 store only the single target index of each row.
+        internal Tensor ClassMargin(Tensor target, int mode, double margin, Tensor weight)
+        {
+            ResolvePlacement(this,target);
+            if (dim() > 2 || !is_floating_point() || (dim() != 0 && size(-1) == 0))
+                throw new ArgumentException("Expected floating scores with nonempty class dimension.");
+            int rows = dim() == 2 ? (int)size(0) : 1;
+            int width = dim() == 0 ? 1 : (int)size(-1);
+            bool multi = mode == 0;
+            if (target.dtype != int64 || (multi
+                ? (target.count != count || ((dim() == 2 || target.dim() == 2) && !SameShape(dimensions,target.dimensions)) ||
+                    target.dim() > 2)
+                : (target.dim() > 1 || target.count != rows)))
+                throw new ArgumentException("Invalid Int64 class target shape.");
+            if (weight is not null)
+            {
+                ResolvePlacement(this,weight);
+                if (weight.requires_grad || weight.dtype != dtype || weight.dim() != 1 || weight.count != width)
+                    throw new ArgumentException("Expected one fixed weight per class in the score dtype.");
+            }
+            if (multi && count > int.MaxValue / 2) throw new OverflowException("Class map is too large.");
+            int[] map = new int[multi ? 2 * count : rows];
+            target.EnsureHost(false);
+            bool ended = false;
+            for (int i = 0; i < target.count; i++)
+            {
+                long label = target.ReadInteger(target.Address(i));
+                if (label < (multi ? -1L : 0L) || label >= width)
+                    throw new ArgumentOutOfRangeException("target");
+                if (multi)
+                {
+                    if (i % width == 0) ended = false;
+                    if (label == -1) ended = true;
+                    if (!ended) map[count + i/width*width + (int)label]++;
+                }
+                map[i] = (int)label;
+            }
+            Tensor indices = torch.from_array(map);
+            Tensor scores = reshape(rows,width);
+            if (dtype != float64) margin = (double)(float)margin;
+            Tensor value = scores.MarginData(indices,mode,margin,null);
+            value = Track(value,Op.ClassMargin,scores,axis:mode);
+            if (value.history != null)
+            {
+                indices.SaveForBackward();
+                target.SaveForBackward();
+                value.history.Order = margin;
+                value.history.Auxiliary = indices;
+                value.history.AuxiliaryVersion = indices.version.Value;
+                value.history.SavedTensors = new Tensor[] {target};
+                value.history.SavedVersions = new long[] {target.version.Value};
+            }
+            if (weight is not null) value = value.mul(weight.index_select(0,target.reshape(-1)));
+            bool scalar = multi ? dim() < 2 : target.dim() == 0;
+            return scalar ? value.squeeze(0) : value;
+        }
+
+        private Tensor MarginData(Tensor indices, int mode, double margin, Tensor gradient)
+        {
+            int rows = (int)size(0), width = (int)size(1);
+            bool backward = gradient is not null;
+            long[] dims = backward ? dimensions : new long[] {rows};
+#if CSXX_GPU_HOST
+            if (count > 0 && dtype != float64 && Accelerate(this,gradient))
+                return DeviceClassMargin(indices,mode,margin,gradient,dims,rows,width);
+#endif
+            Tensor result = new Tensor(dims,dtype);
+            result.version.Placement = version.Placement;
+            EnsureHost(false);
+            if (backward) gradient.EnsureHost(false);
+            int[] ids = indices.version.Ints;
+            for (int r = 0; r < rows; r++)
+            {
+                int start = r * width;
+                double loss = 0.0;
+                double scale = backward ? gradient.ReadDouble(gradient.Address(r)) / width : 0.0;
+                double[] rowGrad = backward ? new double[width] : null;
+                for (int j = 0; j < (mode == 0 ? width : 1); j++)
+                {
+                    int label = ids[mode == 0 ? start + j : r];
+                    if (label < 0) break;
+                    double baseScore = margin - ReadDouble(Address(start+label));
+                    for (int k = 0; k < width; k++)
+                    {
+                        if (mode == 0 ? ids[count+start+k] != 0 : k == label) continue;
+                        double gap = baseScore + ReadDouble(Address(start+k));
+                        if (!(gap > 0.0)) continue;
+                        if (backward)
+                        {
+                            double slope = mode == 2 ? 2.0 * gap * scale : scale;
+                            rowGrad[k] += slope;
+                            rowGrad[label] -= slope;
+                        }
+                        else loss += mode == 2 ? gap * gap : gap;
+                    }
+                }
+                if (backward)
+                    for (int k = 0; k < width; k++) result.WriteDouble(start+k,rowGrad[k]);
+                else result.WriteDouble(r,loss/width);
+            }
+            return result;
+        }
+
+        private static Tensor MarginGradient(GradNode node, Tensor g)
+        {
+            Tensor x = node.Left;
+            Tensor result = x.MarginData(node.Auxiliary,node.Axis,node.Order,g);
+            return GradMode.Enabled ? Track(result,Op.NoLossDoubleBackward,x,g) : result;
+        }
+    }
+}

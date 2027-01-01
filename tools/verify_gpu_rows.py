@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from verify_gpu_mlir import (
-    ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, ROOT, verify_activations, verify_attention,
+    ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, ROOT, tile_arity, verify_activations, verify_attention,
     verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
     verify_projection, verify_quantized, verify_rotary, verify_rows,
@@ -240,9 +240,9 @@ def activation_model(text, vector, name):
     prefix = "__global__ __vector__" if vector else "__global__"
     start = text.index(f"{prefix} void gpu_{name}(")
     body = text[start:text.index("\n}\n", start)+3]
-    backward = name.endswith("Grad")
+    arity = tile_arity(name)
     scalars = [f"p{i}" for i in range(len(ACTIVATIONS[name][0]))]
-    args = (["x", "g"] if backward else ["x"]) + ["y"]
+    args = ["x", "g", "w"][:arity] + ["y"]
     params = [f"float* {v}" for v in args] + [f"float {v}" for v in scalars] + ["int n"]
     call = ",".join(args + scalars + ["n"])
     wrapper = f'extern "C" void {name}({", ".join(params)}) {{\n'
@@ -255,7 +255,7 @@ def activation_model(text, vector, name):
     AscendC::blocks = 8;
     for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
         gpu_{name}({call});
-    assert(AscendC::read_bytes == uint64_t(n)*{8 if backward else 4});
+    assert(AscendC::read_bytes == uint64_t(n)*{4*arity});
 }}"""
     else:
         wrapper += "    std::atomic<int64_t> loads{0};\n"
@@ -266,7 +266,7 @@ def activation_model(text, vector, name):
         call = ",".join(args + scalars + ["n"])
         wrapper += f"""
     int status = gpu_launch(dim3(2), dim3(32), false, [=] {{ gpu_{name}({call}); }});
-    assert(status == 0 && loads.load() == int64_t(n)*{1+backward});
+    assert(status == 0 && loads.load() == int64_t(n)*{arity});
 }}"""
     return body + "\n" + wrapper
 

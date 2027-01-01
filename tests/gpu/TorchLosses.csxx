@@ -1,0 +1,106 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+var a = tensor(new float[] {.25f,-.25f,3.0f},device:device,requires_grad:true);
+var b = zeros(3,device:device);
+using var smooth = nn.SmoothL1Loss(nn.Reduction.None,beta:.5);
+Loss<Tensor,Tensor,Tensor> function = smooth;
+long before = scope.Dispatches;
+var y = function.call(a,b);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || scope.Dispatches-before != 1)
+    throw new Exception("Unreduced smooth L1 must lower to one tile.");
+#endif
+var seed = tensor(new float[] {2,-4,3},device:device);
+before = scope.Dispatches;
+var da = autograd.grad(new Tensor[] {y},new Tensor[] {a},new Tensor[] {seed})[0];
+#if CSXX_GPU_HOST
+if (!da.is_device_resident || scope.Dispatches-before != 1)
+    throw new Exception("Smooth L1 backward must lower to one tile.");
+#endif
+if (da.values[0] != 1 || da.values[1] != 2 || da.values[2] != 3)
+    throw new Exception("Smooth L1 VJP.");
+var pass1 = autograd.grad(new Tensor[] {nn.functional.huber_loss(a,b,reduction:nn.Reduction.Sum)},
+    new Tensor[] {a},create_graph:true,retain_graph:true)[0];
+var pass2 = autograd.grad(new Tensor[] {pass1.sum()},new Tensor[] {a})[0];
+if (pass2.values[0] != 1 || pass2.values[1] != 1 || pass2.values[2] != 0)
+    throw new Exception("Higher derivatives lost the tensor graph.");
+
+using var ce = nn.CrossEntropyLoss(null,null,nn.Reduction.None);
+WeightedLoss<Tensor,Tensor,Tensor> criterion = ce;
+if (criterion.reduction != nn.Reduction.None || criterion.weight is not null)
+    throw new Exception("Cross entropy signature.");
+var p = tensor(new float[] {.25f},device:device);
+var sign = tensor(new float[] {-1},device:device);
+using var hinge = nn.HingeEmbeddingLoss();
+using var direct = new TorchSharp.Modules.HingeEmbeddingLoss();
+if (hinge.call(p,sign).item<float>() != .75f || direct.forward(p,sign).item<float>() != 0 ||
+    nn.functional.hinge_embedding_loss(p,sign).item<float>() != 0)
+    throw new Exception("TorchSharp hinge defaults.");
+using var kl = nn.KLDivLoss();
+if (!kl.log_target || kl.call(sign,sign).item<float>() != 0)
+    throw new Exception("TorchSharp KL uses log targets by default.");
+var infinite = tensor(new float[] {float.PositiveInfinity},device:device,requires_grad:true);
+var nll = nn.functional.gaussian_nll_loss(p,p,infinite);
+if (nll.item<float>() != float.PositiveInfinity) throw new Exception("Infinite variance.");
+var z = tensor(new float[] {0,0,1},device:device);
+var logs = xlogy(z,tensor(new float[] {0,float.NaN,0},device:device)).values;
+if (logs[0] != 0 || !float.IsNaN(logs[1]) || logs[2] != float.NegativeInfinity)
+    throw new Exception("xlogy domain.");
+var lp = full(new long[] {3,2},-MathF.Log(2.0f),device:device,requires_grad:true);
+var labels = tensor(new long[] {1,1});
+var inputLength = tensor(3L);
+var targetLength = tensor(2L);
+using var ctc = nn.CTCLoss(reduction:nn.Reduction.None);
+Loss<Tensor,Tensor,Tensor,Tensor,Tensor> sequence = ctc;
+long downloads = scope.Downloads;
+var cost = sequence.call(lp,labels,inputLength,targetLength);
+var dc = autograd.grad(new Tensor[] {cost},new Tensor[] {lp})[0];
+#if CSXX_GPU_HOST
+if (!cost.is_device_resident || !dc.is_device_resident || scope.Downloads != downloads)
+    throw new Exception("CTC downloaded a probability or lattice.");
+#endif
+if (cost.dim()!=0 || MathF.Abs(cost.item<float>() - 3*MathF.Log(2.0f)) > .000001f)
+    throw new Exception("Repeated labels need a blank.");
+var values = dc.values;
+for (int i = 0; i < 6; i++)
+{
+    float expected = i == 1 || i == 2 || i == 5 ? -.5f : .5f;
+    if (MathF.Abs(values[i]-expected) > .000001f) throw new Exception("CTC gradient.");
+}
+var ct1 = autograd.grad(new Tensor[] {ctc.call(lp,labels,inputLength,targetLength)},
+    new Tensor[] {lp},create_graph:true,retain_graph:true)[0];
+int errors = 0;
+try { ct1.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var stale = ctc.call(lp,labels,inputLength,targetLength);
+labels.fill_(0L);
+try { stale.backward(); } catch (InvalidOperationException) { errors++; }
+if (errors != 2) throw new Exception("CTC version or double backward.");
+errors = 0;
+try { ctc.call(lp,labels,tensor(4L),targetLength); } catch (ArgumentOutOfRangeException) { errors++; }
+try { ctc.call(lp,labels,inputLength,tensor(1L)); } catch (ArgumentException) { errors++; }
+try { ctc.call(lp,tensor(new long[]{1,9007199254741009L}),inputLength,targetLength); }
+catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.ctc_loss(lp,labels,inputLength,targetLength,blank:2); }
+catch (ArgumentOutOfRangeException) { errors++; }
+try { ctc.call(lp,labels,tensor(3.0f),targetLength); } catch (ArgumentException) { errors++; }
+if (errors != 5) throw new Exception("CTC shape, dtype or bounds.");
+errors = 0;
+try { nn.functional.binary_cross_entropy(sign,p); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.binary_cross_entropy(p,tensor(new float[] {float.NaN},device:device)); }
+catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.binary_cross_entropy_with_logits(a,b,weight:a); } catch (ArgumentException) { errors++; }
+try { nn.functional.smooth_l1_loss(a,b,beta:-1.0); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.huber_loss(a,b,delta:0.0); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.multi_margin_loss(a,tensor(0L,device:device),p:3); }
+catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.multi_label_margin_loss(a,tensor(new long[] {1,-1,3},device:device)); }
+catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 7) throw new Exception("Loss domain and weight checks.");
+Console.WriteLine("Tensor loss tests passed");

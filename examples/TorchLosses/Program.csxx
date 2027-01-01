@@ -1,0 +1,55 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] {0.25f, -1.0f},device:target,requires_grad:true);
+var truth = tensor(new float[] {0,1},device:target);
+using var criterion = nn.SmoothL1Loss(nn.Reduction.Sum,beta:0.5);
+var loss = criterion.call(x,truth);
+loss.backward();
+if (loss.item<float>() != 1.8125f || x.grad.values[0] != .5f || x.grad.values[1] != -1)
+    throw new Exception("SmoothL1");
+var logits = zeros(2,device:target,requires_grad:true);
+var weight = tensor(new float[] {1,3},device:target);
+using var binary = nn.BCEWithLogitsLoss(pos_weights:weight);
+var bce = binary.call(logits,truth);
+bce.backward();
+if (MathF.Abs(bce.item<float>() - 2*MathF.Log(2.0f)) > .00001f ||
+    logits.grad.values[0] != .25f || logits.grad.values[1] != -.75f)
+    throw new Exception("Weighted BCE");
+
+// With alternating labels and exactly one frame per label there is a
+// unique alignment. Each frame costs log(3) under a uniform distribution.
+using var ctc = nn.CTCLoss(reduction:nn.Reduction.Sum);
+for (int n = 64; n <= 65; n++)
+{
+    var ids = new long[n];
+    for (int i = 0; i < n; i++) ids[i] = 1 + i%2;
+    var labels = tensor(ids);
+    var length = tensor((long)n);
+    var logp = full(new long[] {n,3},-MathF.Log(3.0f),device:target,requires_grad:true);
+    long before = scope.Dispatches;
+    long downloads = scope.Downloads;
+    var cost = ctc.call(logp,labels,length,length);
+    cost.backward();
+#if CSXX_GPU_HOST
+    if (scope.Downloads != downloads || !cost.is_device_resident || !logp.grad.is_device_resident)
+        throw new Exception("CTC must retain its scores and gradients.");
+    if (args.Length > 0 && args[0] == "--profile")
+        Console.WriteLine($"CTC labels={n} dispatches={scope.Dispatches-before} downloads={scope.Downloads-downloads}");
+#endif
+    if (MathF.Abs(cost.item<float>() - n*MathF.Log(3.0f)) > .0001f)
+        throw new Exception("CTC cost");
+    var gradient = logp.grad.values;
+    for (int i = 0; i < n*3; i++)
+    {
+        float expected = 1.0f/3.0f - (i%3 == ids[i/3] ? 1.0f : 0.0f);
+        if (MathF.Abs(gradient[i]-expected) > .0001f) throw new Exception("CTC gradient");
+    }
+}
+Console.WriteLine("SmoothL1, BCEWithLogits and CTC passed at 64 and 65 labels");

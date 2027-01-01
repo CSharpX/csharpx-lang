@@ -1,0 +1,42 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor DeviceClassMargin(Tensor indices, int mode, double margin, Tensor gradient,
+                                         long[] shape, int rows, int width)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor data = CastData(float32);
+                Tensor upstream = gradient is null ? null : gradient.CastData(float32);
+                var result = new Tensor(shape,float32);
+                nint x = DisposeScope.Input(data,0);
+                nint ids = DisposeScope.Input(indices,1);
+                nint g = upstream is null ? IntPtr.Zero : DisposeScope.Input(upstream,2);
+                nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                int offset = 0;
+                while (offset < result.count)
+                {
+                    int chunk = Math.Min(result.count-offset,65535*256);
+                    Cuda.Check(Kernels.ClassMargin((chunk+255)/256,256,x,ids,g,y,rows,width,count,mode,
+                        (float)margin,upstream is not null,offset,DisposeScope.BeginDispatch()));
+                    offset += chunk;
+                }
+                result.AttachDevice(y,owner);
+                result = result.CastData(dtype);
+                result.version.Placement = version.Placement;
+                if (own) result.EnsureHost(true);
+                return result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

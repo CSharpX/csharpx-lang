@@ -1728,7 +1728,397 @@ static unsafe class Kernels
         TileStore(y, TileLoad(x) > 0.0f ? g : slope * g, n);
     }
 
+    private static float CtcPaths(float a, float b, float c, float absent)
+    {
+        float m = a > b ? a : b;
+        m = m > c ? m : c;
+        if (m == absent) return absent;
+        return m + logf(expf(a-m) + expf(b-m) + expf(c-m));
+    }
+
+    // Each work item scans a short sequence. The update order protects
+    // frontier[k +/- 1] and frontier[k +/- 2] until their last use.
+    public static void CtcScan(float* scores, int* map, float* table, int frames, int batch, int classes,
+                               int states, int pitch, bool reverse, float absent, int offset)
+    {
+        BlockRead(scores,frames*batch*classes);
+        BlockRead(map,batch*pitch);
+        BlockWrite(table,frames*batch*states);
+        int b = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (b >= batch || states > 129) return;
+        int row = b*pitch;
+        int length = map[row];
+        int end = map[row+1];
+        int labels = row+2;
+        int step = reverse ? 1 : -1;
+        float* frontier = stackalloc float[129];
+        for (int j = 0; j < frames; j++)
+        {
+            int t = reverse && j < length ? length-1-j : j;
+            int start = (t*batch+b)*classes;
+            int baseState = (t*batch+b)*states;
+            if (j < length)
+            {
+                for (int part = 0; part < end; part++)
+                {
+                    int k = reverse ? part : end-1-part;
+                    int symbol = map[labels+k];
+                    float paths;
+                    if (j == 0) paths = (reverse ? k >= end-2 : k < 2) ? 0.0f : absent;
+                    else
+                    {
+                        int prev = k+step;
+                        int skip = prev+step;
+                        float move = prev >= 0 && prev < end ? frontier[prev] : absent;
+                        float jump = skip >= 0 && skip < end && map[labels+skip] != symbol ? frontier[skip] : absent;
+                        paths = CtcPaths(frontier[k],move,jump,absent);
+                    }
+                    frontier[k] = paths + scores[start+symbol];
+                }
+            }
+            for (int k = 0; k < states; k++)
+                table[baseState+k] = j < length && k < end ? frontier[k] : absent;
+        }
+    }
+
+    // A state moves at most two positions per frame. Start with 2*w
+    // additional states on the incoming side, then discard two per step.
+    // Only the central 64 states are stored. This keeps writes disjoint
+    // across blocks and uses a fixed 128 floats for any target length.
+    public static void CtcWindow(float* scores, int* map, float* previous, float* current,
+                                 int start, int width, int batch, int classes, int states, int pitch,
+                                 int tiles, bool reverse, bool first, float absent, int offset)
+    {
+        BlockRead(scores,width*batch*classes);
+        BlockRead(map,batch*pitch);
+        BlockRead(previous,first ? 0 : batch*states);
+        BlockWrite(current,width*batch*states);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= batch*tiles || width > 32) return;
+        int b = i / tiles;
+        int row = b*pitch;
+        int length = map[row];
+        int end = map[row+1];
+        int labels = row+2;
+        int left = (i-b*tiles)*64;
+        int right = left+64 > states ? states : left+64;
+        int low = reverse || left < 2*width ? (reverse ? left : 0) : left-2*width;
+        int high = reverse ? (right+2*width < states ? right+2*width : states) : right;
+        int step = reverse ? 1 : -1;
+        float* frontier = stackalloc float[128];
+        for (int k = low; k < high; k++)
+            frontier[k-low] = first ? absent : previous[b*states+k];
+        for (int j = 0; j < width; j++)
+        {
+            int t = reverse ? width-1-j : j;
+            int time = start+t;
+            int sample = t*batch+b;
+            int extra = 2*(width-j-1);
+            int a = reverse ? left : (left < extra ? 0 : left-extra);
+            int z = reverse ? (right+extra < states ? right+extra : states) : right;
+            for (int part = 0; part < z-a; part++)
+            {
+                int k = reverse ? a+part : z-1-part;
+                if (k >= end || time >= length) frontier[k-low] = absent;
+                else
+                {
+                    int symbol = map[labels+k];
+                    float paths;
+                    if ((first && j == 0) || (reverse && time == length-1))
+                        paths = (reverse ? k >= end-2 : k < 2) ? 0.0f : absent;
+                    else
+                    {
+                        int prev = k+step;
+                        int skip = prev+step;
+                        float move = prev >= 0 && prev < end ? frontier[prev-low] : absent;
+                        float jump = skip >= 0 && skip < end && map[labels+skip] != symbol
+                            ? frontier[skip-low] : absent;
+                        paths = CtcPaths(frontier[k-low],move,jump,absent);
+                    }
+                    frontier[k-low] = paths + scores[sample*classes+symbol];
+                }
+            }
+            for (int k = left; k < right; k++) current[sample*states+k] = frontier[k-low];
+        }
+    }
+
+    public static void CtcCosts(float* alpha, int* map, float* costs, int total, int batch,
+                                int states, int pitch, float absent, int offset)
+    {
+        BlockRead(alpha,total);
+        BlockRead(map,batch*pitch);
+        BlockWrite(costs,batch);
+        int b = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (b >= batch) return;
+        int length = map[b*pitch];
+        int end = map[b*pitch+1];
+        int pos = ((length-1)*batch+b)*states + end-1;
+        if (length == 0) costs[b] = end == 1 ? -0.0f : -absent;
+        else costs[b] = end == 1 ? -alpha[pos] : -CtcPaths(alpha[pos],alpha[pos-1],absent,absent);
+    }
+
+    public static void CtcGrad(float* scores, int* map, float* alpha, float* beta, float* costs,
+                               float* grad, float* dx, int n, int total, int batch, int classes, int states,
+                               int pitch, bool zero, float absent, int offset)
+    {
+        BlockRead(scores,n);
+        BlockRead(map,batch*pitch);
+        BlockRead(alpha,total);
+        BlockRead(beta,total);
+        BlockRead(costs,batch);
+        BlockRead(grad,batch);
+        BlockWrite(dx,n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= n) return;
+        int sample = i/classes;
+        int b = sample % batch;
+        int row = b*pitch;
+        float cost = costs[b];
+        if (sample / batch >= map[row] || (zero && cost == -absent))
+        {
+            dx[i] = 0.0f;
+            return;
+        }
+        int labels = row+2;
+        int k = map[labels + 2*states + i%classes];
+        float paths = absent;
+        while (k >= 0)
+        {
+            int j = sample*states+k;
+            paths = CtcPaths(paths,alpha[j]+beta[j],absent,absent);
+            k = map[labels+states+k];
+        }
+        float lp = scores[i];
+        dx[i] = (expf(lp) - expf(paths + cost - lp)) * grad[b];
+    }
+
+    // mode 0 uses a padded list and per-class multiplicities. Single
+    // label modes read one id per row. One writer per score in reverse.
+    public static void ClassMargin(float* x, int* ids, float* grad, float* y, int rows, int width,
+                                   int n, int mode, float margin, bool reverse, int offset)
+    {
+        BlockRead(x,n);
+        BlockRead(ids,mode == 0 ? 2*n : rows);
+        BlockRead(grad,reverse ? rows : 0);
+        BlockWrite(y,reverse ? n : rows);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= (reverse ? n : rows)) return;
+        int row = reverse ? i / width : i;
+        int start = row * width;
+        int limit = mode == 0 ? width : 1;
+        float sum = 0.0f;
+        if (!reverse)
+        {
+            for (int j = 0; j < limit; j++)
+            {
+                int label = ids[mode == 0 ? start+j : row];
+                if (label < 0 || label >= width) break;
+                float baseScore = margin - x[start+label];
+                for (int k = 0; k < width; k++)
+                {
+                    if (mode == 0 ? ids[n+start+k] != 0 : k == label) continue;
+                    float d = baseScore + x[start+k];
+                    if (d > 0.0f) sum += mode == 2 ? d*d : d;
+                }
+            }
+            y[i] = sum / (float)width;
+            return;
+        }
+        int occurrences = mode == 0 ? ids[n+i] : (ids[row] == i-start ? 1 : 0);
+        if (occurrences == 0)
+        {
+            for (int j = 0; j < limit; j++)
+            {
+                int label = ids[mode == 0 ? start+j : row];
+                if (label < 0 || label >= width) break;
+                float d = margin - x[start+label] + x[i];
+                if (d > 0.0f) sum += mode == 2 ? 2.0f*d : 1.0f;
+            }
+        }
+        else
+        {
+            float baseScore = margin - x[i];
+            for (int k = 0; k < width; k++)
+            {
+                if (mode == 0 ? ids[n+start+k] != 0 : k == i-start) continue;
+                float d = baseScore + x[start+k];
+                if (d > 0.0f) sum -= mode == 2 ? 2.0f*d : 1.0f;
+            }
+            sum *= (float)occurrences;
+        }
+        y[i] = sum * (grad[row] / (float)width);
+    }
+
+    // A single VJP tile for each requested edge. Use separate entry points
+    // for target derivatives so an unused logarithm or division is never
+    // introduced on the input path. Higher-order AD retains the tensor graph.
+    public static void XLogYGrad(float* x, float* other, float* grad, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        float value = a == 0.0f ? (b <= 0.0f ? 0.0f : logf(b)) : logf(b);
+        TileStore(y,TileLoad(grad)*value,n);
+    }
+
+    public static void XLog1pYGrad(float* x, float* other, float* grad, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        float value = a == 0.0f ? (b <= -1.0f ? 0.0f : log1pf(b)) : log1pf(b);
+        TileStore(y,TileLoad(grad)*value,n);
+    }
+
+    public static void XLogTargetGrad(float* x, float* other, float* grad, float* y, float shift, int n)
+    {
+        float t = TileLoad(other);
+        TileStore(y,TileLoad(grad)*TileLoad(x)/(shift == 0.0f ? t : t+1.0f),n);
+    }
+
+    public static void HuberGrad(float* x, float* target, float* grad, float* y, float delta, float sign, int n)
+    {
+        float d = TileLoad(x)-TileLoad(target);
+        float v = d < -delta ? -delta : d > delta ? delta : d;
+        TileStore(y,sign*TileLoad(grad)*v,n);
+    }
+
+    public static void SmoothL1Grad(float* x, float* target, float* grad, float* y, float beta, float sign, int n)
+    {
+        float d = TileLoad(x)-TileLoad(target);
+        float v = d <= -beta ? -1.0f : d >= beta ? 1.0f : d/beta;
+        TileStore(y,sign*TileLoad(grad)*v,n);
+    }
+
+    public static void BinaryEntropyGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float p = TileLoad(x);
+        float d = p*(1.0f-p);
+        TileStore(y,TileLoad(grad)*(p-TileLoad(target))/(d < 1e-12f ? 1e-12f : d),n);
+    }
+
+    public static void BinaryEntropyTargetGrad(float* x, float* grad, float* y, int n)
+    {
+        float p = TileLoad(x);
+        TileStore(y,TileLoad(grad)*(log1pf(-p)-logf(p)),n);
+    }
+
+    public static void LogitEntropyGrad(float* x, float* target, float* grad, float* y, int n)
+        => TileStore(y,TileLoad(grad)*(1.0f/(1.0f+expf(-TileLoad(x)))-TileLoad(target)),n);
+
+    public static void NegativeProductGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y,-TileLoad(x)*TileLoad(grad),n);
+
+    public static void HingeGrad(float* x, float* target, float* grad, float* y, float margin, int n)
+    {
+        float t = TileLoad(target);
+        float g = TileLoad(grad);
+        float left = t != -1.0f ? g : 0.0f;
+        float right = t != 1.0f ? (TileLoad(x) < margin ? g : 0.0f) : 0.0f;
+        TileStore(y,left-right,n);
+    }
+
+    public static void SoftMarginGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        float e = expf(-TileLoad(x)*t);
+        TileStore(y,TileLoad(grad)*(-t*e/(1.0f+e)),n);
+    }
+
+    public static void LogKLGrad(float* target, float* grad, float* y, int n)
+        => TileStore(y,-expf(TileLoad(target))*TileLoad(grad),n);
+
+    public static void KLTargetGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y,TileLoad(grad)*((logf(t)+t/t)-TileLoad(x)),n);
+    }
+
+    public static void LogKLTargetGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y,TileLoad(grad)*expf(t)*(t-TileLoad(x)+1.0f),n);
+    }
+
+    public static void XLogY(float* x, float* other, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        TileStore(y, b != b ? b : a == 0.0f ? 0.0f : a * logf(b), n);
+    }
+
+    public static void XLog1pY(float* x, float* other, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        TileStore(y, b != b ? b : a == 0.0f ? 0.0f : a * log1pf(b), n);
+    }
+
+    public static void Huber(float* x, float* target, float* y, float delta, int n)
+    {
+        float d = fabsf(TileLoad(x) - TileLoad(target));
+        TileStore(y, d < delta ? 0.5f * d * d : delta * (d - 0.5f * delta), n);
+    }
+
+    public static void SmoothL1(float* x, float* target, float* y, float beta, int n)
+    {
+        float d = fabsf(TileLoad(x) - TileLoad(target));
+        TileStore(y, d < beta ? 0.5f * d * d / beta : d - 0.5f * beta, n);
+    }
+
+    public static void BinaryEntropy(float* x, float* target, float* y, int n)
+    {
+        float p = TileLoad(x);
+        float t = TileLoad(target);
+        float a = logf(p);
+        float b = log1pf(-p);
+        TileStore(y, (t-1.0f) * (b < -100.0f ? -100.0f : b) - t * (a < -100.0f ? -100.0f : a), n);
+    }
+
+    public static void LogitEntropy(float* x, float* target, float* y, int n)
+    {
+        float v = TileLoad(x);
+        float tail = log1pf(expf(-fabsf(v)));
+        TileStore(y, (1.0f-TileLoad(target)) * v + ((v < 0.0f ? -v : 0.0f) + tail), n);
+    }
+
+    public static void Hinge(float* x, float* target, float* y, float margin, int n)
+    {
+        float v = TileLoad(x);
+        float t = TileLoad(target);
+        float d = margin - v;
+        float loss = d < 0.0f ? 0.0f : d;
+        TileStore(y, (t != 1.0f ? loss : 0.0f) + (t != -1.0f ? v : 0.0f), n);
+    }
+
+    public static void SoftMargin(float* x, float* target, float* y, int n)
+        => TileStore(y, log1pf(expf(-TileLoad(x)*TileLoad(target))), n);
+
+    public static void KLDivergence(float* x, float* target, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y, (t == 0.0f ? 0.0f : t * logf(t)) - t * TileLoad(x), n);
+    }
+
+    public static void LogKLDivergence(float* x, float* target, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y, expf(t) * (t - TileLoad(x)), n);
+    }
+
     public static void Log1p(float* x, float* y, int n) => TileStore(y, log1pf(TileLoad(x)), n);
+    public static void Logit(float* x, float* y, float lo, float hi, float clip, int n)
+    {
+        float v = TileLoad(x);
+        float p = clip == 0.0f ? v : v < lo ? lo : v > hi ? hi : v;
+        TileStore(y,logf(p/(1.0f-p)),n);
+    }
+
+    public static void LogitGrad(float* x, float* grad, float* y, float lo, float hi, float invalid, int n)
+    {
+        float v = TileLoad(x);
+        float d = TileLoad(grad)/(v*(1.0f-v));
+        TileStore(y,v >= lo ? (v <= hi ? d : invalid) : invalid,n);
+    }
+
     public static void Log1pGrad(float* x, float* grad, float* y, int n)
         => TileStore(y, TileLoad(grad) / (1.0f + TileLoad(x)), n);
     public static void Expm1(float* x, float* y, int n) => TileStore(y, expm1f(TileLoad(x)), n);

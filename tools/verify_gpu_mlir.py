@@ -84,6 +84,8 @@ def real_log1p_grad(x, g):
 ACTIVATIONS = {name: ((), f) for name, f in UNARY_ACTIVATIONS.items()}
 ACTIVATIONS.update({
     "Log1p": ((), real_log1p),
+    "Logit": ((.125,.875,1.), lambda x: math.log(min(max(x,.125),.875)/(1.-min(max(x,.125),.875)))),
+    "LogitGrad": ((.125,.875,0.), lambda x,g: g/(x*(1.-x)) if .125 <= x <= .875 else 0.),
     "Log1pGrad": ((), real_log1p_grad),
     "Expm1": ((), math.expm1),
     "Expm1Grad": ((), lambda result,g: g*(result+1.)),
@@ -114,6 +116,78 @@ ACTIVATIONS.update({
 })
 
 
+def real_log(x):
+    if x == 0.:
+        return -math.inf
+    return math.nan if x < 0. else math.log(x)
+
+
+def xlog(x, t, shift=False, grad=False):
+    if not x and not math.isnan(t) and (not grad or t <= (-1. if shift else 0.)):
+        return 0.
+    return (1. if grad else x) * (real_log1p(t) if shift else real_log(t))
+
+
+def pair_divide(x, y):
+    if y:
+        return x/y
+    if not x or math.isnan(x):
+        return math.nan
+    return math.copysign(math.inf, x * math.copysign(1., y))
+
+
+def hinge(x, t):
+    return (max(.5-x, 0.) if t != 1. else 0.) + (x if t != -1. else 0.)
+
+
+def huber_grad(x, t):
+    return min(max(x-t,-.5),.5)
+
+
+def logit_entropy(x, t):
+    # ATen materializes log_sigmoid and the product in the input dtype
+    # before their subtraction. Rounding matters near cancellation.
+    return ctypes.c_float((1.-t)*x).value + ctypes.c_float(positive(-x)).value
+
+
+PAIR_TILES = {
+    "XLogY": ((), xlog),
+    "XLog1pY": ((), lambda x,t: xlog(x,t,True)),
+    "Huber": ((.5,), lambda x,t: .5*min(abs(x-t),.5)**2 + .5*max(abs(x-t)-.5,0.)),
+    "SmoothL1": ((.5,), lambda x,t: min(abs(x-t),.5)**2 + max(abs(x-t)-.5,0.)),
+    "BinaryEntropy": ((), lambda p,t: -t*max(real_log(p),-100.) - (1.-t)*max(real_log1p(-p),-100.)),
+    "LogitEntropy": ((), logit_entropy),
+    "Hinge": ((.5,), hinge),
+    "SoftMargin": ((), lambda x,t: positive(-x*t)),
+    "KLDivergence": ((), lambda x,t: xlog(t,t)-t*x),
+    "LogKLDivergence": ((), lambda x,t: math.exp(t)*(t-x)),
+    "BinaryEntropyTargetGrad": ((), lambda p,g: g*(real_log1p(-p)-real_log(p))),
+    "NegativeProductGrad": ((), lambda x,g: -x*g),
+    "LogKLGrad": ((), lambda t,g: -math.exp(t)*g),
+}
+TRIPLE_TILES = {
+    "XLogYGrad": ((), lambda x,t,g: g*xlog(x,t,grad=True)),
+    "XLog1pYGrad": ((), lambda x,t,g: g*xlog(x,t,True,True)),
+    "XLogTargetGrad": ((1.,), lambda x,t,g: pair_divide(g*x,t+1.)),
+    "HuberGrad": ((.5,-1.), lambda x,t,g: -g*huber_grad(x,t)),
+    "SmoothL1Grad": ((.5,1.), lambda x,t,g: g*2*huber_grad(x,t)),
+    "BinaryEntropyGrad": ((), lambda p,t,g: g*(p-t)/max(p*(1.-p),1e-12)),
+    "LogitEntropyGrad": ((), lambda x,t,g: g*(1./(1.+math.exp(-x))-t)),
+    "HingeGrad": ((.5,), lambda x,t,g: g*((t != -1.)-(x < .5 and t != 1.))),
+    "SoftMarginGrad": ((), lambda x,t,g: -g*t/(1.+math.exp(x*t))),
+    "KLTargetGrad": ((), lambda x,t,g: g*(real_log(t)+1.-x) if t else math.nan),
+    "LogKLTargetGrad": ((), lambda x,t,g: g*math.exp(t)*(t-x+1.)),
+}
+ACTIVATIONS.update(PAIR_TILES)
+ACTIVATIONS.update(TRIPLE_TILES)
+
+
+def tile_arity(name):
+    if name in TRIPLE_TILES:
+        return 3
+    return 2 if name.endswith("Grad") or name in PAIR_TILES else 1
+
+
 def verify_activations(library, mlir=True):
     f32, i64 = ctypes.c_float, ctypes.c_int64
     fp = ctypes.POINTER(f32)
@@ -121,9 +195,9 @@ def verify_activations(library, mlir=True):
     edges = [-3., -1., -.5, -.000001, -0., 0., .5, 1., 2., 3., math.nan]
     for name, (scalars, operation) in ACTIVATIONS.items():
         kernel = getattr(library, name)
-        backward = name.endswith("Grad")
+        arity = tile_arity(name)
         entry = [fp, fp, i64, i64, i64] if mlir else [fp]
-        kernel.argtypes = entry*(2+backward) + [f32]*len(scalars) + [ctypes.c_int32]
+        kernel.argtypes = entry*(1+arity) + [f32]*len(scalars) + [ctypes.c_int32]
         kernel.restype = None
         for n in lengths:
             source = [((i*73+1) % 997 - 496)/37 for i in range(n)]
@@ -133,16 +207,25 @@ def verify_activations(library, mlir=True):
                 close = [-.12500002, -.125, -.12499999, .12499999, .125, .12500002,
                          -0., 0., -1e-28, 1e-28, -1e-14, 1e-14, -1e-8, 1e-8, -1., -.99999994]
                 source[:min(len(close), n)] = close[:n]
+            if name.startswith("BinaryEntropy"):
+                source = [(i*7 % 33)/32 for i in range(n)]
             x = (f32*(n+1))(*source, -99)
             y = (f32*(n+1))(*([91.]*(n+1)))
             g = (f32*(n+1))(*[((i*17)%33 - 16)/16 for i in range(n)], -97)
-            inputs = [x,g] if backward else [x]
+            w = (f32*(n+1))(*[((i*3)%17 - 8)/8 for i in range(n)], -96)
+            if name.startswith("BinaryEntropy") and name != "BinaryEntropyTargetGrad":
+                for i in range(n):
+                    g[i] = (g[i]+1.)*.5
+            elif n >= 7 and name.startswith("XLog"):
+                x[:7] = [0.,0.,0.,0.,0.,1.,1.]
+                g[:7] = [math.nan,0.,-1.,-2.,1.,-0.,-1.]
+            inputs = [x,g,w][:arity]
             expected = [operation(*(t[i] for t in inputs)) for i in range(n)]
             for dst in (y, x):
                 tensors = inputs + [dst]
                 args = [v for a in tensors for v in (a,a,0,n,1)] if mlir else tensors
                 kernel(*args, *scalars, n)
-                if y[n] != 91 or x[n] != -99 or g[n] != -97:
+                if y[n] != 91 or x[n] != -99 or g[n] != -97 or w[n] != -96:
                     raise AssertionError(f"{name} wrote beyond {n}")
                 for j, want in enumerate(expected):
                     if math.isnan(want) and math.isnan(dst[j]):

@@ -321,6 +321,32 @@ detaching it first.
   [ATen CPU implementation](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/LogSoftmaxKernelImpl.h).
   FP64 follows the host path. Check `classification` in the numerical
   oracle and `--loss-only` in `tools/verify_gpu_rows.py`.
+  All 21 loss factories in the pinned [TorchSharp loss declarations](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Losses.cs)
+  have [CSharpX modules](../libraries/TorchSharp/LossModules.csxx) and functional forms.
+  Use `nn.Reduction.Mean`, `nn.Reduction.Sum` or `nn.Reduction.None`. Code written
+  against the earlier experimental `TorchSharp.Reduction` can add
+  `using static TorchSharp.torch.nn;` for the short form. Replace the previous
+  non-generic `TorchSharp.Modules.Loss` with `TorchSharp.Loss<Tensor,Tensor,Tensor>`
+  for a two-input loss. `nn.KLDivLoss()` uses logarithmic targets by default.
+  The factory `nn.HingeEmbeddingLoss()` defaults to margin 1, the constructor
+  and `functional.hinge_embedding_loss` default to 0. The Gaussian NLL factory
+  uses `1e-8f` and the functional form uses `1e-6f`.
+  [Pointwise losses](../libraries/TorchSharp/PairMath.csxx) fuse FP32
+  unreduced values and each requested first derivative into separate tiles.
+  Broadcast packing, weights, reductions, label checks and higher-order
+  graphs can require additional operations. BCE range and Gaussian variance
+  checks read back a scalar. Half precision retains rounding after each
+  operation for BCE, KL and the log products. `logit`, `logit_`, `xlogy`,
+  `xlogy_` and `special.xlog1py` include domain and zero-multiplier cases.
+  [CTC](../libraries/TorchSharp/CTCLoss.csxx) accepts real FP32 or FP64
+  log probabilities, concatenated or padded targets and per-example lengths.
+  It validates indices on the host. FP32 on a device scans the expanded
+  labels in both directions. Above 64 labels each launch spans up to 32 frames
+  with 64 output states per item and bounded overlap. FP64 uses the host.
+  CTC and class margins reject unsupported second derivatives. Try
+  `csxx gpu run examples/TorchLosses --backend cpu --release -- --profile`.
+  [Compiler notes](gpu-compiler-next.zh-CN.md#p035-损失函数的舍入边界和-ctc-分块)
+  give the state layout, dispatch counts and oracle commands.
   [Variance and standard deviation](../libraries/TorchSharp/Moments.csxx)
   accept the same dimension arrays plus pairs and triples. For example,
   `var (variance, avg) = var_mean(x, (0, 2), unbiased: false, keepdim: true);`

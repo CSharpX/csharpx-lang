@@ -240,6 +240,9 @@ def verify(root):
     channel = "BatchNorm train/eval, InstanceNorm and GroupNorm passed for 2466 inputs\n"
     run("run", "examples/TorchChannelNorm", "--release", expected=channel)
     run("gpu", "run", "examples/TorchChannelNorm", "--backend", "cpu", "--release", expected=channel)
+    losses = "SmoothL1, BCEWithLogits and CTC passed at 64 and 65 labels\n"
+    run("run", "examples/TorchLosses", "--release", expected=losses)
+    run("gpu", "run", "examples/TorchLosses", "--backend", "cpu", "--release", expected=losses)
     packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
     sampling = "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
     run("run", "examples/TorchSampling", "--release", expected=sampling)
@@ -278,6 +281,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchPool", "--backend", backend)
         run("gpu", "check", "examples/TorchActivation", "--backend", backend)
         run("gpu", "check", "examples/TorchChannelNorm", "--backend", backend)
+        run("gpu", "check", "examples/TorchLosses", "--backend", backend)
         run("gpu", "check", "examples/TorchInt8", "--backend", backend)
         run("gpu", "check", "examples/TorchSampling", "--backend", backend)
         run("gpu", "check", "examples/TorchTiles", "--backend", backend, "--trace-launches")

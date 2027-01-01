@@ -1,0 +1,246 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static Tensor ctc_loss(Tensor log_probs, Tensor targets, Tensor input_lengths, Tensor target_lengths,
+                long blank = 0, bool zero_infinity = false, Reduction reduction = Reduction.Mean)
+            {
+                Tensor value = log_probs.Ctc(targets,input_lengths,target_lengths,blank,zero_infinity,out Tensor divisor);
+                if (zero_infinity) value = value.masked_fill(value.isposinf(),0.0);
+                if (reduction == Reduction.Mean) return value.div(divisor).mean();
+                if (reduction == Reduction.None && log_probs.dim() == 2) return value.squeeze(0);
+                return Finish(value,reduction);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        private static int CtcLength(Tensor lengths, int row, int maximum)
+        {
+            long v = lengths.ReadInteger(lengths.Address(row));
+            if (v < 0 || v > maximum) throw new ArgumentOutOfRangeException("Invalid CTC length.");
+            return (int)v;
+        }
+
+        private static void CtcIndices(Tensor ids, bool lengths, int batch)
+        {
+            ids.RequireValid();
+            if ((ids.dtype != int32 && ids.dtype != int64) ||
+                (lengths && (ids.dim() > 1 || ids.count != batch)))
+                throw new ArgumentException("Expected Int32 or Int64 CTC indices and one length per sequence.");
+            ids.EnsureHost(false);
+        }
+
+        // Each row is [time length, state count, labels[S], next[S], first[C]].
+        // first/next group states with the same symbol without a dense S*C table.
+        private static Tensor CtcMap(Tensor target, Tensor inputLengths, Tensor targetLengths, int blank,
+                                     int frames, int batch, int classes, out int states, out Tensor divisor)
+        {
+            CtcIndices(inputLengths,true,batch);
+            CtcIndices(targetLengths,true,batch);
+            CtcIndices(target,false,batch);
+            bool padded = target.dim() == 2;
+            if (padded ? target.size(0) != batch : target.dim() != 1)
+                throw new ArgumentException("Expected padded [N,S] or concatenated CTC targets.");
+            int stride = padded ? (int)target.size(1) : target.count;
+            int[] lengths = new int[batch];
+            int[] times = new int[batch];
+            int[] div = new int[batch];
+            int max = 0;
+            long total = 0L;
+            for (int b = 0; b < batch; b++)
+            {
+                times[b] = CtcLength(inputLengths,b,frames);
+                int length = CtcLength(targetLengths,b,stride);
+                lengths[b] = length;
+                div[b] = Math.Max(length,1);
+                total += length;
+                max = Math.Max(max,length);
+            }
+            if (!padded && total != target.count)
+                throw new ArgumentException("Concatenated target length differs from the sum of target_lengths.");
+            long columns = 2L + 2L * (2L*max+1L) + classes;
+            if (columns > int.MaxValue / batch) throw new OverflowException("CTC metadata exceeds Int32.");
+            states = 2*max+1;
+            int pitch = (int)columns;
+            int[] map = new int[batch*pitch];
+            int offset = 0;
+            for (int b = 0; b < batch; b++)
+            {
+                int at = b*pitch;
+                int end = 2*lengths[b] + 1;
+                map[at] = times[b];
+                map[at+1] = end;
+                int heads = at+2+2*states;
+                for (int c = 0; c < classes; c++) map[heads+c] = -1;
+                for (int k = 0; k < end; k++)
+                {
+                    long label = (k & 1) == 0 ? (long)blank : target.ReadInteger(target.Address(offset+k/2));
+                    if (label < 0 || label >= classes) throw new ArgumentOutOfRangeException("CTC target class.");
+                    int c = (int)label;
+                    map[at+2+k] = c;
+                    map[at+2+states+k] = map[heads+c];
+                    map[heads+c] = k;
+                }
+                offset += padded ? stride : lengths[b];
+            }
+            divisor = torch.from_array(div);
+            return torch.from_array(map);
+        }
+
+        internal Tensor Ctc(Tensor target, Tensor inputLengths, Tensor targetLengths, long blank,
+                            bool zero, out Tensor divisor)
+        {
+            RequireValid();
+            if (count == 0 || (dim() != 2 && dim() != 3) || (dtype != float32 && dtype != float64))
+                throw new ArgumentException("CTC expects nonempty float32 or float64 [T,C] or [T,N,C] log probabilities.");
+            int frames = (int)size(0);
+            int classes = (int)size(-1);
+            int batch = dim() == 2 ? 1 : (int)size(1);
+            if (blank < 0 || blank >= classes) throw new ArgumentOutOfRangeException("blank");
+            Tensor map = CtcMap(target,inputLengths,targetLengths,(int)blank,frames,batch,classes,out int states,out divisor);
+            divisor = divisor.to_type(dtype);
+            divisor.version.Placement = version.Placement;
+            Tensor lattice = new Tensor(new long[] {frames,batch,states},dtype);
+            Tensor costs = new Tensor(new long[] {batch},dtype);
+            costs.version.Placement = version.Placement;
+            lattice.version.Placement = version.Placement;
+#if CSXX_GPU_HOST
+            if (dtype == float32 && Accelerate(this))
+                CtcDevice(map,lattice,costs,null,null,zero);
+            else
+#endif
+                CtcHost(map,lattice,costs,null,null,zero);
+            Track(costs,Op.Ctc,this,axis:states,second:zero ? 1 : 0);
+            if (costs.history != null)
+            {
+                costs.SaveAuxiliary(lattice);
+                costs.history.SavedTensors = new Tensor[] {map,target,inputLengths,targetLengths};
+                costs.history.SavedVersions = new long[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    Tensor t = costs.history.SavedTensors[i];
+                    t.SaveForBackward();
+                    costs.history.SavedVersions[i] = t.version.Value;
+                }
+            }
+            return costs;
+        }
+
+        private static Tensor CtcGradient(GradNode node, Tensor costs, Tensor g)
+        {
+            Tensor x = node.Left;
+            Tensor alpha = node.Auxiliary;
+            Tensor map = node.SavedTensors[0];
+            Tensor result = new Tensor(x.dimensions,x.dtype);
+            result.version.Placement = x.version.Placement;
+#if CSXX_GPU_HOST
+            if (x.dtype == float32 && Accelerate(x,g))
+                x.CtcDevice(map,alpha,costs,g,result,node.Second != 0);
+            else
+#endif
+                x.CtcHost(map,alpha,costs,g,result,node.Second != 0);
+            return GradMode.Enabled ? Track(result,Op.NoLossDoubleBackward,x,g) : result;
+        }
+
+        private static double LogPaths(double a, double b, double c, bool single)
+        {
+            double peak = Math.Max(a,Math.Max(b,c));
+            if (peak == double.NegativeInfinity) return peak;
+            // Round before adding the next emission. Fusing the recurrence
+            // into a single double expression drifts across long sequences.
+            if (single)
+            {
+                float total = MathF.Exp((float)(a-peak)) + MathF.Exp((float)(b-peak)) + MathF.Exp((float)(c-peak));
+                return (float)peak + MathF.Log(total);
+            }
+            return peak + Math.Log(Math.Exp(a-peak) + Math.Exp(b-peak) + Math.Exp(c-peak));
+        }
+
+        // The same transition runs in either time direction. Updating the
+        // frontier opposite to the direction of travel keeps its neighbors
+        // from the preceding step available without a second temporary row.
+        private void CtcHost(Tensor meta, Tensor alpha, Tensor costs, Tensor gradient, Tensor result, bool zero)
+        {
+            bool reverse = gradient is not null;
+            bool single = dtype == float32;
+            int[] map = meta.version.Ints;
+            int batch = costs.count;
+            int classes = (int)size(-1);
+            int states = (int)alpha.size(-1);
+            int stride = meta.count / batch;
+            double absent = double.NegativeInfinity;
+            double[] frontier = new double[states];
+            EnsureHost(false);
+            if (reverse) { gradient.EnsureHost(false); costs.EnsureHost(false); alpha.EnsureHost(false); }
+            for (int b = 0; b < batch; b++)
+            {
+                int row = b*stride;
+                int length = map[row];
+                int end = map[row+1];
+                int labels = row+2;
+                double cost = reverse ? costs.ReadDouble(b) : 0.0;
+                if (reverse && zero && cost == double.PositiveInfinity) continue;
+                int step = reverse ? 1 : -1;
+                for (int j = 0; j < length; j++)
+                {
+                    int t = reverse ? length-1-j : j;
+                    int start = (t*batch+b)*classes;
+                    int baseState = (t*batch+b)*states;
+                    for (int part = 0; part < end; part++)
+                    {
+                        int k = reverse ? part : end-1-part;
+                        int symbol = map[labels+k];
+                        double paths;
+                        if (j == 0) paths = (reverse ? k >= end-2 : k < 2) ? 0.0 : absent;
+                        else
+                        {
+                            int prev = k+step;
+                            int skip = prev+step;
+                            double move = prev >= 0 && prev < end ? frontier[prev] : absent;
+                            double jump = skip >= 0 && skip < end && map[labels+skip] != symbol ? frontier[skip] : absent;
+                            paths = LogPaths(frontier[k],move,jump,single);
+                        }
+                        double value = paths + ReadDouble(Address(start+symbol));
+                        frontier[k] = single ? (double)(float)value : value;
+                        if (!reverse) alpha.WriteDouble(baseState+k,frontier[k]);
+                    }
+                    if (!reverse) continue;
+                    double factor = gradient.ReadDouble(gradient.Address(b));
+                    for (int c = 0; c < classes; c++)
+                    {
+                        int state = map[labels+2*states+c];
+                        double paths = absent;
+                        while (state >= 0)
+                        {
+                            double weight = alpha.ReadDouble(baseState+state) + frontier[state];
+                            if (single) weight = (float)weight;
+                            paths = paths == absent ? weight : LogPaths(paths,weight,absent,single);
+                            state = map[labels+states+state];
+                        }
+                        double lp = ReadDouble(Address(start+c));
+                        if (single)
+                        {
+                            float logMass = (float)paths + (float)cost - (float)lp;
+                            result.Write(start+c,(MathF.Exp((float)lp)-MathF.Exp(logMass))*(float)factor);
+                        }
+                        else result.WriteDouble(start+c,(Math.Exp(lp)-Math.Exp(paths+cost-lp))*factor);
+                    }
+                }
+                if (!reverse)
+                {
+                    double final = length == 0 ? (end == 1 ? 0.0 : absent) :
+                        end == 1 ? frontier[0] : LogPaths(frontier[end-1],frontier[end-2],absent,single);
+                    costs.WriteDouble(b,-final);
+                }
+            }
+        }
+    }
+}

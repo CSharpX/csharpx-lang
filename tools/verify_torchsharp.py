@@ -4,6 +4,7 @@ Only this optional comparison tool imports torch. It builds one temporary
 consumer project per backend without changing the source library.
 """
 import argparse
+import ctypes
 import math
 from pathlib import Path
 import shutil
@@ -32,6 +33,7 @@ class Suite:
         self.device = "" if device is None else f"device: {device}, "
         self.expected = []
         self.names = set()
+        self.single_outputs = set()
 
     def line(self, source):
         self.statements.append(source)
@@ -78,6 +80,7 @@ class Suite:
                 read += " ? 1 : 0"
             self.line(f"for (int k = 0; k < {var}.numel(); k++) Console.WriteLine({read});")
         else:
+            self.single_outputs.add(name)
             self.line(f"var {var}Values = {var}.values;")
             self.line(f"for (int k = 0; k < {var}Values.Length; k++) Console.WriteLine({var}Values[k]);")
         for i, value in enumerate(expected.detach().flatten().tolist()):
@@ -110,6 +113,10 @@ class Suite:
                     raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {raw}")
                 continue
             a = float(raw)
+            if name in self.single_outputs:
+                # Console emits a round-trippable Single. Comparing its short
+                # decimal as a Double invents error on large gradients.
+                a = ctypes.c_float(a).value
             if math.isnan(a) and math.isnan(expected):
                 continue
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
@@ -2209,7 +2216,7 @@ def classification(s):
         args = f"{z}X,{z}T,{weight}"
         for reduce in (("none","sum","mean") if i<7 else ("none",)):
             y = F.cross_entropy(x,t,w,reduction=reduce,label_smoothing=smooth)
-            s.line(f"var {z}{reduce} = nn.functional.cross_entropy({args},reduction:Reduction.{reduce.title()},"
+            s.line(f"var {z}{reduce} = nn.functional.cross_entropy({args},reduction:nn.Reduction.{reduce.title()},"
                    f"label_smoothing:{smooth});")
             s.check(z+reduce,z+reduce,y)
             if reduce == "none":
@@ -2220,7 +2227,7 @@ def classification(s):
             score = s.tensor(z+"Score",data.neg(),True,kind)
             nll = F.nll_loss(score,t,w,reduction="none")
             nll.sum().backward()
-            s.line(f"var {z}NLL = nn.NLLLoss({weight},Reduction.None).forward({z}Score,{z}T);")
+            s.line(f"var {z}NLL = nn.NLLLoss({weight},nn.Reduction.None).forward({z}Score,{z}T);")
             s.check(z+"nll",z+"NLL",nll)
             s.line(f"{z}NLL.sum().backward();")
             s.check(z+"nllDx",z+"Score.grad",score.grad)
@@ -2744,6 +2751,244 @@ def stable_unary(s):
     s.check("stable2","autograd.grad(new Tensor[] {stableD.sum()}, new Tensor[] {stableHigher})[0]",d2)
 
 
+def compare_vjp(s, name, expression, output, inputs):
+    """A fresh sum seed per invocation keeps broadcasted reverse edges observable."""
+    s.line(f"var {name} = {expression};")
+    s.check(name, name, output)
+    if not inputs:
+        return
+    adjoints = torch.autograd.grad(output.sum(),tuple(inputs.values()))
+    s.line(f"var {name}G = autograd.grad(new Tensor[] {{ {name}.sum() }}, "
+           f"new Tensor[] {{ {', '.join(inputs)} }});")
+    for i,dx in enumerate(adjoints):
+        s.check(f"{name}G{i}",f"{name}G[{i}]",dx)
+
+
+def binary_probability_losses(s):
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        z = f"probLoss{i}"
+        p = s.tensor(z+"P",[[.0,1.,.1,.25],[.75,.99,1e-15,1.]],True,dtype)
+        y = s.tensor(z+"T",[[1.,0.,.25,.5],[1.,.5,0.,1.]],True,dtype)
+        x = s.tensor(z+"X",[[-98.,-8.,-.1,.0],[1.,.4,8.,100.]],True,dtype)
+        w = s.tensor(z+"W",[[.25],[1.5]],False,dtype)
+        pos = s.tensor(z+"Pos",[.2,1.,2.,3.],False,dtype)
+        for j,r in enumerate(("none","sum","mean")):
+            red = "nn.Reduction."+r.title()
+            pred = f"{z}P" if j != 2 else f"{z}P.t().t()"
+            compare_vjp(s,z+f"B{j}",f"nn.BCELoss({z}W,{red}).call({pred},{z}T)",
+                        F.binary_cross_entropy(p,y,w,reduction=r),{z+"P":p,z+"T":y})
+            pw = pos if j else None
+            cp = z+"Pos" if j else "null"
+            compare_vjp(s,z+f"L{j}",f"nn.BCEWithLogitsLoss({z}W,{red},pos_weights:{cp}).call({z}X,{z}T)",
+                        F.binary_cross_entropy_with_logits(x,y,w,pos_weight=pw,reduction=r),
+                        {z+"X":x,z+"T":y})
+        compare_vjp(s,z+"ML",f"nn.MultiLabelSoftMarginLoss({z}Pos,nn.Reduction.None).call({z}X,{z}T)",
+                    F.multilabel_soft_margin_loss(x,y,pos,reduction="none"),{z+"X":x,z+"T":y})
+        compare_vjp(s,z+"KL",f"nn.KLDivLoss(log_target:false,reduction:nn.Reduction.None).call({z}X,{z}T)",
+                    F.kl_div(x,y,reduction="none"),{z+"X":x,z+"T":y})
+        compare_vjp(s,z+"KLLog",f"nn.functional.kl_div({z}X,{z}T)",
+                    F.kl_div(x,y,log_target=True,reduction="none").mean(),{z+"X":x,z+"T":y})
+    a = s.tensor("xlogA",[[0.],[1.],[-3.]])
+    b = s.tensor("xlogB",[-2.,-1.,-.5,0.,1e-16,2.,math.nan])
+    compare_vjp(s,"xlogP","special.xlog1py(xlogA,xlogB)",torch.special.xlog1py(a,b),{"xlogA":a,"xlogB":b})
+    compare_vjp(s,"xlogY","xlogy(xlogA,xlogB)",torch.xlogy(a,b),{"xlogA":a,"xlogB":b})
+    s.check("xlogScalar","xlogA.xlogy(0.25)",torch.xlogy(a,.25))
+    s.check("xlogWrite","xlogy_(xlogA.detach().clone(),3.0)",a.detach().clone().xlogy_(3.))
+
+
+def regression_margin_losses(s):
+    for i,dt in enumerate((torch.float32,torch.float64)):
+        z = f"margin{i}"
+        a = s.tensor(z+"A",[[-3.,-.5,0.,.25],[.75,1.,1.5,4.]],True,dt)
+        b = s.tensor(z+"B",[[.0,.5,-.25,1.],[.5,2.,-.5,-.75]],True,dt)
+        t = s.tensor(z+"T",[[1.,-1.,1.,0.],[-1.,0.,1.,-1.]],False,dt)
+        q = s.tensor(z+"Q",[-1.,1.],False,torch.int64)
+        ab = {z+"A":a,z+"B":b}
+        for j,(call,out) in enumerate([
+                ("HuberLoss(delta:0.25,reduction:nn.Reduction.None)",F.huber_loss(a,b,delta=.25,reduction="none")),
+                ("SmoothL1Loss(beta:0.75)",F.smooth_l1_loss(a,b,beta=.75)),
+                ("SmoothL1Loss(beta:0.0)",F.smooth_l1_loss(a,b,beta=0.)),
+                ("L1Loss(nn.Reduction.Sum)",F.l1_loss(a,b,reduction="sum")),
+                ("MSELoss()",F.mse_loss(a,b))]):
+            compare_vjp(s,z+f"M{j}",f"nn.{call}.call({z}A,{z}B)",out,ab)
+        compare_vjp(s,z+"HubB",f"nn.functional.huber_loss({z}A,{z}B.select(0,1))",
+                    F.huber_loss(a,b[1].expand_as(a)),ab)
+        compare_vjp(s,z+"Rank",f"nn.MarginRankingLoss(0.5,nn.Reduction.None).call({z}A,{z}B,{z}T)",
+                    F.margin_ranking_loss(a,b,t,margin=.5,reduction="none"),ab)
+        compare_vjp(s,z+"Cos",f"nn.CosineEmbeddingLoss(-0.25).call({z}A,{z}B,{z}Q)",
+                    F.cosine_embedding_loss(a,b,q,margin=-.25),ab)
+        compare_vjp(s,z+"Soft",f"nn.SoftMarginLoss(nn.Reduction.None).call({z}A,{z}T)",
+                    F.soft_margin_loss(a,t,reduction="none"),{z+"A":a})
+        compare_vjp(s,z+"Hinge",f"nn.HingeEmbeddingLoss().call({z}A,{z}T)",
+                    F.hinge_embedding_loss(a,t,margin=1.),{z+"A":a})
+        compare_vjp(s,z+"HingeZero",f"nn.functional.hinge_embedding_loss({z}A,{z}T,reduction:nn.Reduction.None)",
+                    F.hinge_embedding_loss(a,t,margin=0.,reduction="none"),{z+"A":a})
+        c = s.tensor(z+"C",[[.4,.1,-.8,.1],[1.,.3,-1.,.1]],True,dt)
+        abc = {z+"A":a,z+"B":b,z+"C":c}
+        compare_vjp(s,z+"Tri",f"nn.TripletMarginLoss(margin:1.7,p:1,swap:true).call({z}A,{z}B,{z}C)",
+                    F.triplet_margin_loss(a,b,c,margin=1.7,p=1,swap=True),abc)
+        compare_vjp(s,z+"Distance",f"nn.TripletMarginWithDistanceLoss((u,v) => (u-v).square().sum(-1),"
+                    f"margin:0.25,swap:true,reduction:nn.Reduction.None).call({z}A,{z}B,{z}C)",
+                    F.triplet_margin_with_distance_loss(a,b,c,distance_function=lambda u,v: (u-v).square().sum(-1),
+                                                        margin=.25,swap=True,reduction="none"),abc)
+        compare_vjp(s,z+"Default",f"nn.functional.triplet_margin_with_distance_loss({z}A,{z}B,{z}C)",
+                    F.triplet_margin_with_distance_loss(a,b,c),abc)
+
+
+def likelihood_losses(s):
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        z = f"nll{i}"
+        x = s.tensor(z+"X",[[.25,.125,.875],[.35,2.,4.]],True,dtype)
+        t = s.tensor(z+"T",[[.25,1.,3.],[2.,5.,0.]],True,dtype)
+        inputs = {z+"X":x,z+"T":t}
+        for j,(log_input,full) in enumerate(((True,False),(False,False),(False,True),(True,True))):
+            flags = f"log_input:{str(log_input).lower()}, full:{str(full).lower()}"
+            compare_vjp(s,z+f"P{j}",f"nn.PoissonNLLLoss({flags},reduction:nn.Reduction.None).call({z}X,{z}T)",
+                        F.poisson_nll_loss(x,t,log_input=log_input,full=full,reduction="none"),inputs)
+        for j,data in enumerate(([.2,1.5], [[.8,1.,.1]], [[.125,.5,1.],[0.,2.,.05]])):
+            v = z+f"V{j}"
+            var = s.tensor(v,data,True,dtype)
+            compare_vjp(s,z+f"G{j}",f"nn.GaussianNLLLoss(true,0.125f,nn.Reduction.None).call({z}X,{z}T,{v})",
+                        F.gaussian_nll_loss(x,t,var,full=True,eps=.125,reduction="none"),{**inputs,v:var})
+
+
+def class_margins(s):
+    for i,dt in enumerate((torch.float32,torch.float64)):
+        z = f"cm{i}"
+        x = s.tensor(z+"X", [[-1.,0.,1.,1.5], [.5,-.7,-3.,2.], [-.1,.8,.125,.625]],True,dt)
+        t = s.tensor(z+"T",[1,0,3],False,torch.int64)
+        w = s.tensor(z+"W",[.2,3.,.1,.5],False,dt)
+        labels = s.tensor(z+"L",[[1,2,-1,0],[3,3,0,-1],[-1,3,-1,1]],False,torch.int64)
+        for j,r in enumerate(("none","sum","mean")):
+            red = "nn.Reduction."+r.title()
+            for p in (1,2):
+                weight = w if p == 2 else None
+                wc = z+"W" if p == 2 else "null"
+                out = F.multi_margin_loss(x,t,p=p,margin=.875,weight=weight,reduction=r)
+                compare_vjp(s,z+f"U{j}{p}",f"nn.MultiMarginLoss({p},0.875,{wc},{red}).call({z}X,{z}T)",
+                            out,{z+"X":x})
+            compare_vjp(s,z+f"M{j}",f"nn.MultiLabelMarginLoss({red}).call({z}X,{z}L)",
+                        F.multilabel_margin_loss(x,labels,reduction=r),{z+"X":x})
+        compare_vjp(s,z+"Row",f"nn.functional.multi_margin_loss({z}X.select(0,0),{z}T.select(0,0),"
+                    f"reduction:nn.Reduction.None)",F.multi_margin_loss(x[0],t[0],reduction="none"),{z+"X":x})
+        compare_vjp(s,z+"Flat",f"nn.functional.multi_label_margin_loss({z}X.select(0,1),{z}L.select(0,1),"
+                    f"nn.Reduction.None)",F.multilabel_margin_loss(x[1],labels[1],reduction="none"),{z+"X":x})
+    x = s.tensor("cmWide",torch.cos(torch.arange(3*257,dtype=torch.float32)).reshape(257,3))
+    labels = torch.full((3,257),-1,dtype=torch.int64)
+    labels[0,:6] = torch.tensor([256,0,13,13,19,255])
+    labels[1,:] = torch.arange(257)
+    t = s.tensor("cmWideT",labels,False,torch.int64)
+    compare_vjp(s,"cmStrided","nn.MultiLabelMarginLoss(nn.Reduction.None).call(cmWide.t(),cmWideT)",
+                F.multilabel_margin_loss(x.t(),t,reduction="none"),{"cmWide":x})
+
+
+def ctc_sequences(s):
+    # Includes repeated symbols, a zero-length sequence, an impossible
+    # alignment, and unused padding containing deliberately invalid IDs.
+    for i,dt in enumerate((torch.float32,torch.float64)):
+        z = f"ctc{i}"
+        a = torch.arange(7*5*4,dtype=dt).sin().view(5,7,4).log_softmax(-1)
+        x = s.tensor(z+"X",a,True,dt)
+        l = s.tensor(z+"L",[7,5,4,2,0],False,torch.int64)
+        k = s.tensor(z+"K",[3,3,0,2,0],False,torch.int32)
+        y = s.tensor(z+"Y",[[0,1,1,90],[3,3,0,91],[99,99,99,99],[1,1,70,71],[99,90,91,92]],False,torch.int64)
+        t = s.tensor(z+"T",[0,1,1,3,3,0,1,1],False,torch.int32)
+        for j,(red,zero,pad) in enumerate((("none",True,True),("mean",True,False),
+                                          ("sum",True,True),("none",False,False))):
+            val = F.ctc_loss(x.transpose(0,1),y if pad else t,l,k,blank=2,reduction=red,zero_infinity=zero)
+            call = f"nn.CTCLoss(2,{str(zero).lower()},nn.Reduction.{red.title()})"
+            compare_vjp(s,z+f"V{j}",f"{call}.call({z}X.transpose(0,1),{z}{'Y' if pad else 'T'},{z}L,{z}K)",
+                        val,{z+"X":x})
+    u = s.tensor("ctcSingle",torch.tensor([[-.4,-1.],[-1.2,-.2],[-.8,-.3],[-1.2,-.2]]))
+    il = s.tensor("ctcSingleI",4,False,torch.int32)
+    tl = s.tensor("ctcSingleL",2,False,torch.int64)
+    ids = s.tensor("ctcSingleIds",[1,1],False,torch.int64)
+    compare_vjp(s,"ctcS","nn.functional.ctc_loss(ctcSingle,ctcSingleIds,ctcSingleI,ctcSingleL,"
+                "reduction:nn.Reduction.None)",F.ctc_loss(u,ids,il,tl,reduction="none"),{"ctcSingle":u})
+    v = s.tensor("ctcZero",torch.zeros(1,2,2).log_softmax(-1))
+    ti = s.tensor("ctcZeroT",[1],False,torch.int64)
+    il = s.tensor("ctcZeroI",[0,0],False,torch.int64)
+    tl = s.tensor("ctcZeroL",[1,0],False,torch.int64)
+    compare_vjp(s,"ctcImpossible","nn.functional.ctc_loss(ctcZero,ctcZeroT,ctcZeroI,ctcZeroL,"
+                "reduction:nn.Reduction.None)", F.ctc_loss(v,ti,il,tl,reduction="none"),{"ctcZero":v})
+
+
+def ctc_long_targets(s):
+    # Check both sides of the 129-state scan/step boundary. Reverse
+    # initialization depends on each row's own final frame, not T - 1.
+    for n in (64,65):
+        z = f"ctcEdge{n}"
+        t = n + 4
+        labels = (torch.arange(n) % 2) + 1
+        ids = s.tensor(z+"Ids",torch.stack([labels,3-labels]),False,torch.int64)
+        il = s.tensor(z+"In",[t,t-3],False,torch.int32)
+        tl = s.tensor(z+"Len",[n,n-2],False,torch.int32)
+        logits = torch.arange(t*2*3).float().cos().view(t,2,3)
+        logits[:n].scatter_add_(2,ids.T.unsqueeze(-1),torch.full((n,2,1),2.8))
+        p = s.tensor(z+"X",logits.log_softmax(-1))
+        val = F.ctc_loss(p,ids,il,tl,reduction="none")
+        compare_vjp(s,z+"V",f"nn.functional.ctc_loss({z}X,{z}Ids,{z}In,{z}Len,reduction:nn.Reduction.None)",
+                    val,{z+"X":p})
+        if n == 65:
+            loss = F.ctc_loss(p[:,0],ids[0],il[0],tl[0],reduction="sum")
+            compare_vjp(s,z+"S",f"nn.CTCLoss(reduction:nn.Reduction.Sum).call("
+                        f"{z}X.select(1,0),{z}Ids.select(0,0),{z}In.select(0,0),{z}Len.select(0,0))",
+                        loss,{z+"X":p})
+
+
+def reduced_losses(s):
+    for i,dt in enumerate((torch.float16,torch.bfloat16)):
+        z = f"smallLoss{i}"
+        x = s.tensor(z+"X",[-8.,-.8,.25,2.,6.,.3,0.],True,dt)
+        p = s.tensor(z+"P",[.0,.1,.25,.5,.79,.995,1.],True,dt)
+        t = s.tensor(z+"T",[.0,1.,.7,.1,.5,.25,.0],True,dt)
+        for j,(fun,op,inp,left,kwargs) in enumerate((
+            (F.binary_cross_entropy,"binary_cross_entropy",p,"P",{}),
+            (F.binary_cross_entropy_with_logits,"binary_cross_entropy_with_logits",x,"X",{}),
+            (F.kl_div,"kl_div",x,"X",dict(log_target=False)),
+            (F.kl_div,"kl_div",x,"X",dict(log_target=True)),
+            (F.huber_loss,"huber_loss",x,"X",dict(delta=.5)),
+            (F.smooth_l1_loss,"smooth_l1_loss",x,"X",dict(beta=.5)),
+        )):
+            opts = "".join(f"{k}:{str(v).lower()}," for k,v in kwargs.items())
+            expr = f"nn.functional.{op}({z}{left},{z}T,{opts}reduction:nn.Reduction.None)"
+            compare_vjp(s,z+f"L{j}",expr,fun(inp,t,reduction="none",**kwargs),{z+left:inp,z+"T":t})
+
+
+def ctc_window_edges(s):
+    # Targets cross state 64 in both directions. A repeated pair spans
+    # the boundary, preventing a skip. Final frames straddle time windows.
+    frames = 97
+    labels = torch.arange(70).repeat(4,1) % 3 + 1
+    labels[:,32] = labels[:,31]
+    labels[:,64] = labels[:,63]
+    ids = s.tensor("windowIds",labels,False,torch.int32)
+    il = s.tensor("windowIn",[97,65,32,0],False,torch.int64)
+    tl = s.tensor("windowLengths",[70,62,22,0],False,torch.int64)
+    data = torch.arange(frames*4*4).reshape(frames,4,4).float().sin()
+    p = s.tensor("windowX",data.log_softmax(-1))
+    value = F.ctc_loss(p,ids,il,tl,reduction="none")
+    compare_vjp(s,"windowCTC","nn.CTCLoss(reduction:nn.Reduction.None).call("
+                "windowX,windowIds,windowIn,windowLengths)",value,{"windowX":p})
+
+
+def logits(s):
+    for i,dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z = f"logit{i}"
+        x = s.tensor(z+"X",[-.1,0.,.1,.125,.25,.5,.875,.9,1.,1.1],True,dtype)
+        for j,eps in enumerate((None,-.01,.0,.1,.875)):
+            expr = f"special.logit({z}X)" if eps is None else f"logit({z}X,eps:{eps})"
+            compare_vjp(s,z+f"P{j}",expr,torch.logit(x,eps),{z+"X":x})
+        s.check(z+"Mut",f"logit_({z}X.detach().clone(),0.125)",x.detach().clone().logit_(.125))
+    a = s.tensor("logitInt",[-1,0,1,2],False,torch.int32)
+    s.check("logitCast","logitInt.logit(0.125)",a.logit(.125))
+    p = s.tensor("logitSecond",[.1,.25,.375,.5,.8,.9])
+    grad = torch.autograd.grad(p.logit(.125).sum(),p,create_graph=True)[0]
+    s.line("var lFirst = autograd.grad(new Tensor[] {logitSecond.logit(.125).sum()}, "
+           "new Tensor[] {logitSecond}, create_graph:true, retain_graph:true)[0];")
+    compare_vjp(s,"lCurvature","lFirst",grad,{"logitSecond":p})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2814,6 +3059,15 @@ GROUPS = (
     channel_norm_reduced,
     channel_norm_higher,
     stable_unary,
+    binary_probability_losses,
+    regression_margin_losses,
+    likelihood_losses,
+    class_margins,
+    ctc_sequences,
+    ctc_long_targets,
+    reduced_losses,
+    ctc_window_edges,
+    logits,
 )
 
 

@@ -5,7 +5,7 @@ namespace TorchSharp;
 internal enum ActivationKind
 {
     Elu, HardSigmoid, HardSwish, HardTanh, Clamp, LeakyRelu, Threshold,
-    SoftSign, SoftPlus, TanhShrink, HardShrink, SoftShrink, Mish, Log1p, Expm1
+    SoftSign, SoftPlus, TanhShrink, HardShrink, SoftShrink, Mish, Log1p, Expm1, Logit
 }
 
 // Save scalar parameters by value. Mutating a module between its forward
@@ -56,6 +56,11 @@ internal sealed partial class ActivationRule
     internal double Forward(double x)
     {
         if (Kind == ActivationKind.Log1p) return LogOnePlus(x);
+        if (Kind == ActivationKind.Logit)
+        {
+            double p = C == 0.0 ? x : x < A ? A : x > B ? B : x;
+            return Math.Log(p/(1.0-p));
+        }
         if (Kind == ActivationKind.Expm1) return ExpMinusOne(x);
         if (Kind == ActivationKind.Elu) return x <= 0 ? A * B * ExpMinusOne(x * C) : B * x;
         if (Kind == ActivationKind.LeakyRelu) return x > 0 ? x : A * x;
@@ -80,6 +85,8 @@ internal sealed partial class ActivationRule
     internal double Backward(double x, double g)
     {
         if (Kind == ActivationKind.Log1p) return g / (1.0 + x);
+        if (Kind == ActivationKind.Logit)
+            return x >= A && x <= B ? g/(x*(1.0-x)) : C == 0.0 ? double.NaN : 0.0;
         if (Kind == ActivationKind.Expm1) return g * (x + 1.0); // x is the saved result
         if (Kind == ActivationKind.Elu) return g * (x <= 0 ? A * B * C * Math.Exp(x*C) : B);
         if (Kind == ActivationKind.LeakyRelu) return x > 0 ? g : A * g;
@@ -116,6 +123,8 @@ public static partial class torch
     {
         private Tensor ActivationData(ActivationRule rule, Tensor gradient)
         {
+            if (rule.Kind == ActivationKind.Logit && gradient is null && (dtype == float16 || dtype == bfloat16))
+                return ReducedLogit(rule);
 #if CSXX_GPU_HOST
             if (count > 0 && dtype != float64 && Accelerate(this, gradient))
                 return DeviceActivation(rule, gradient);
@@ -171,6 +180,8 @@ public static partial class torch
                 return GradMode.Enabled || reduced ? g.mul(output.add(1.0f)) : output.ActivationData(rule,g);
             if (rule.Kind == ActivationKind.Log1p && (GradMode.Enabled || reduced))
                 return g.div(add(1.0f));
+            if (rule.Kind == ActivationKind.Logit && (GradMode.Enabled || reduced))
+                return LogitDerivative(rule,g);
             if (!GradMode.Enabled) return ActivationData(rule, g);
 
             // create_graph needs a differentiable expression for the local

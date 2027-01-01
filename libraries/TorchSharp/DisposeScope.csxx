@@ -65,7 +65,8 @@ public sealed unsafe partial class DisposeScope : IDisposable
     private readonly nint address;
     private DisposeScope outer;
 #if CSXX_GPU_HOST
-    private const int SlotCount = 5;
+    // CTC backward may stage five inputs and a disjoint reverse lattice.
+    private const int SlotCount = 6;
     private DisposeScope streamOwner;
     private nint stream;
     private bool pendingWork;

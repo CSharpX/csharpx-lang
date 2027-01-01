@@ -1373,3 +1373,11 @@ fn histogram_edges_selectors_handles_and_checked_counts() {
         "Torch histograms passed\n"
     );
 }
+
+#[test]
+fn statistics_weighted_covariance_renorm_and_checked_observations() {
+    assert_eq!(
+        run(include_str!("gpu/TorchStatistics.csxx"), true),
+        "Torch statistics passed\n"
+    );
+}

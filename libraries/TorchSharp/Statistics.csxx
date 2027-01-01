@@ -1,0 +1,118 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor cov(Tensor input, long correction = 1, Tensor? fweights = null, Tensor? aweights = null)
+        => input.cov(correction,fweights,aweights);
+    public static Tensor corrcoef(Tensor input) => input.corrcoef();
+    public static Tensor renorm(Tensor input, float p, long dim, float maxnorm) => input.renorm(p,dim,maxnorm);
+
+    public partial class Tensor
+    {
+        private void CheckObservationWeights(Tensor w, long observations, bool integral)
+        {
+            if (w is null) return;
+            ResolvePlacement(this,w);
+            if (w.dim() > 1 || w.numel() != observations)
+                throw new ArgumentException("Expected one weight per observation.");
+            if (integral ? (!w.is_integral() || w.dtype == ScalarType.Bool) : !w.is_floating_point())
+                throw new ArgumentException("Frequency weights must be integers and observation weights must be real floating point.");
+            if (w.count != 0 && !w.ge(0L).all().item<bool>())
+                throw new ArgumentException("Observation weights must be nonnegative.");
+        }
+
+        public Tensor cov(long correction = 1, Tensor? fweights = null, Tensor? aweights = null)
+        {
+            if (dim() > 2 || dtype == ScalarType.Bool || is_quantized())
+                throw new ArgumentException("cov expects a numeric scalar, vector or matrix.");
+            Tensor rows = dim() == 2 ? this : reshape(1,count);
+            long n = rows.size(1);
+            CheckObservationWeights(fweights,n,true);
+            CheckObservationWeights(aweights,n,false);
+            Tensor weights = fweights is null ? aweights : (aweights is null ? fweights : fweights.mul(aweights));
+            Tensor total = weights is null ? torch.tensor(n,device:PreferredDevice) : weights.sum();
+            if (weights is not null && total.eq(0L).item<bool>())
+                throw new ArgumentException("Cannot normalize zero-sum observation weights.");
+
+            // Weight one side of the Gram matrix only. The correction for
+            // observation weights uses sum(f*a*a), including repeated samples.
+            Tensor average = (weights is null ? rows : rows.mul(weights)).sum(1,true).div(total);
+            Tensor centered = rows.sub(average);
+            Tensor right = weights is null ? centered : centered.mul(weights);
+            Tensor product = centered.mm(right.t().conj());
+            Tensor divisor = aweights is null || correction == 0L
+                ? total.sub(correction)
+                : total.sub(weights.mul(aweights).sum().mul(correction).div(total));
+            divisor = torch.where(divisor.le(0L),torch.zeros_like(divisor),divisor);
+            return product.div(divisor).squeeze();
+        }
+
+        public Tensor corrcoef()
+        {
+            Tensor c = cov();
+            if (c.dim() == 0) return c.div(c);
+            Tensor diagonal = c.diagonal();
+            Tensor sd = (diagonal.is_complex() ? diagonal.real : diagonal).sqrt();
+            Tensor scaled = c.div(sd.unsqueeze(1)).div(sd.unsqueeze(0));
+            if (scaled.is_complex())
+                return torch.complex(scaled.real.clamp(-1.0,1.0),scaled.imag.clamp(-1.0,1.0));
+            return scaled.clamp(-1.0,1.0);
+        }
+
+        public Tensor renorm(float p, long dim, float maxnorm)
+        {
+            if (dimensions.Length < 2 || (!is_floating_point() && !is_complex()))
+                throw new ArgumentException("renorm requires at least two floating point or complex dimensions.");
+            if (!(p > 0.0f)) throw new ArgumentOutOfRangeException("p");
+            if (!(maxnorm >= 0.0f)) throw new ArgumentOutOfRangeException("maxnorm");
+            int axis = Axis(dim,dimensions.Length);
+            long[] reduced = new long[dimensions.Length-1];
+            for (int i = 0; i < reduced.Length; i++) reduced[i] = i < axis ? i : i+1;
+            if (p != float.PositiveInfinity) return ScaleRows(p,reduced,maxnorm);
+
+            Tensor value;
+            using (no_grad()) value = ScaleRows(p,reduced,maxnorm);
+            value = Track(value,Op.RenormInfinity,this,null,maxnorm);
+            if (value.history != null) value.history.Permutation = reduced;
+            return value;
+        }
+
+        private Tensor ScaleRows(float p, long[] reduced, float maxnorm)
+        {
+            Tensor realInput = is_complex() ? abs() : this;
+            Tensor norms = Accumulator(realInput).VectorNorm(p,reduced,true);
+            Tensor factor = torch.where(norms.gt((double)maxnorm),
+                (double)maxnorm/(norms+1.0e-7),torch.ones_like(norms));
+            return mul(factor.to_type(realInput.dtype));
+        }
+
+        private Tensor InfinityAdjoint(Tensor g, long[] dims, float limit)
+        {
+            // The backward norm uses the accumulator precision, while the
+            // tie mask uses the input precision. On the CPU this distinction
+            // is observable for ComplexFloat32 with inexact magnitudes.
+            Tensor wide = Accumulator(this);
+#if CSXX_NVIDIA || CSXX_ASCEND
+            if (device.type == DeviceType.CPU)
+#endif
+            {
+                if (dtype == complex64) wide = to_type(complex128);
+                if (dtype == float32) wide = to_type(float64);
+            }
+            Tensor magnitude = wide.abs();
+            Tensor norm = magnitude.VectorNorm(double.PositiveInfinity,dims,true);
+            Tensor seed = conj().mul(g);
+            if (seed.is_complex()) seed = seed.real;
+            Tensor dot = seed.sum(dims,true,norm.dtype);
+            Tensor narrow = abs();
+            Tensor mask = narrow.eq(norm).logical_or(narrow.isnan()).to_type(norm.dtype);
+            // Preserve 0 * (dot / 0) on a scaled row with no exact matches.
+            Tensor projection = sgn().mul(dot.div(mask.sum(dims,true)).mul(mask));
+            Tensor inverse = (norm+1.0e-7).reciprocal();
+            Tensor scaled = g.sub(projection.mul(inverse)).mul(inverse.mul((double)limit));
+            return torch.where(norm.gt((double)limit),scaled.to_type(dtype),g);
+        }
+    }
+}

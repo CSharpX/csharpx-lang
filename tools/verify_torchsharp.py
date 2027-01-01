@@ -5596,6 +5596,61 @@ def histograms(s):
     s.check("countBinEmpty","bincount(countBinE,countBinEmptyW,3)",torch.bincount(x,w,3))
 
 
+def statistics_and_renorm(s):
+    rows=torch.tensor([[.5,-2.,1.,5.,1.],[2.,1.,2.,3.,-2.5],[-3.,1.,4.,-1.,.75]],dtype=torch.float64)
+    for i,d in enumerate((torch.float32,torch.float64,torch.complex64,torch.complex128)):
+        z=f"covW{i}"
+        data=rows+1j*rows.roll((1,-1),(0,1))/4 if d.is_complex else rows
+        x=s.tensor(z+"X",data.T,True,d)
+        f=s.tensor(z+"F",[2,1,0,3,1],False,torch.int32)
+        a=s.tensor(z+"A",[.75,1.5,2.,1.,.5],True,x.real.dtype)
+        y=x.T
+        for m,expression,out,weighted in [
+                ("Plain",f"{z}X.t().cov()",y.cov(),False),
+                ("Freq",f"cov({z}X.t(),0,fweights:{z}F)",y.cov(correction=0,fweights=f),False),
+                ("Weight",f"cov({z}X.t(),aweights:{z}A)",y.cov(aweights=a),True),
+                ("Both",f"cov({z}X.t(),2,{z}F,{z}A)",y.cov(correction=2,fweights=f,aweights=a),True),
+                ("Neg",f"{z}X.t().cov(-1,{z}F,{z}A)",y.cov(correction=-1,fweights=f,aweights=a),True),
+                ("Corr",f"corrcoef({z}X.t())",y.corrcoef(),False),
+                ("Scale",f"renorm({z}X.t(),2.0f,-1,3.25f)",y.renorm(2,-1,3.25),False),
+                ("Abs",f"{z}X.t().renorm(1.0f,0,2.5f)",y.renorm(1,0,2.5),False),
+                ("Inf",f"renorm({z}X.t(),float.PositiveInfinity,0,2.0f)",y.renorm(math.inf,0,2),False)]:
+            inputs={z+"X":x}
+            if weighted: inputs[z+"A"]=a
+            if out.is_complex():
+                expression=f"({expression}).resolve_conj().view_as_real()"
+                out=torch.view_as_real(out.resolve_conj())
+            compare_vjp(s,z+m,expression,out,inputs)
+    for i,d in enumerate((torch.int16,torch.int64,torch.float16,torch.bfloat16,torch.float32,torch.float64)):
+        z=f"obs{i}"
+        x=s.tensor(z+"X",rows.round(),False,d)
+        f=s.tensor(z+"F",[1,3,2,1,1],False,torch.int64)
+        a=s.tensor(z+"A",[1.,1.5,2.,.5,.25],False,torch.float64)
+        s.check(z+"FOnly",f"cov({z}X,fweights:{z}F)",x.cov(fweights=f))
+        s.check(z+"Mix",f"cov({z}X,aweights:{z}A)",x.cov(aweights=a))
+        s.check(z+"Corr",f"{z}X.corrcoef()",x.corrcoef())
+        if d.is_floating_point:
+            s.check(z+"Half",f"{z}X.renorm(0.5f,1,4.0f)",x.renorm(.5,1,4.))
+    for i,data in enumerate(([1.,2.,4.],[3.],[],3.,[[1.,1.,1.],[.5,1.,.5]],torch.empty(0,3),torch.empty(2,0))):
+        z=f"sampleCov{i}"
+        x=s.tensor(z+"X",data,False)
+        s.check(z+"Plain",f"cov({z}X)",x.cov())
+        s.check(z+"Adjust",f"{z}X.cov(3)",x.cov(correction=3))
+        s.check(z+"Corr",f"corrcoef({z}X)",x.corrcoef())
+    # Two exact winners, an unscaled inexact maximum, and one exact
+    # winner exercise a non-unit seed and the no-scaling backward branch.
+    for i,d in enumerate((torch.complex64,torch.complex128)):
+        z=f"capTie{i}"
+        x=s.tensor(z+"X",[[3+4j,-5+0j],[.25+.5j,.5+1j],[0-4j,0+2j]],True,d)
+        seed=s.tensor(z+"Seed",[[[0.,-1.],[3.,.5]],[[2.,-3.],[.5,4.]],[[1.,2.],[3.,-2.]]],False,x.real.dtype)
+        compare_vjp(s,z,f"renorm({z}X,float.PositiveInfinity,0,2.0f).view_as_real().mul({z}Seed)",
+                    torch.view_as_real(x.renorm(math.inf,0,2))*seed,{z+"X":x})
+    x=s.tensor("normThree",torch.arange(24).reshape(2,4,3)/5-1)
+    for axis in (0,1,2):
+        compare_vjp(s,f"limitNorm{axis}",f"renorm(normThree,3.0f,{axis},1.5f)",
+                    x.renorm(3,axis,1.5),{"normThree":x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5745,6 +5800,7 @@ GROUPS = (
     prefix_extrema,
     ordered_search,
     histograms,
+    statistics_and_renorm,
 )
 
 

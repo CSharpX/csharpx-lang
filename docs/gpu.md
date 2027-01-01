@@ -355,6 +355,14 @@ detaching it first.
   selectors return CPU tensors. As in the reference, `histc` is detached,
   while tracked histogram and weighted bincount results reject backward.
   See [the CSharpX tests](../tests/gpu/TorchHistogram.csxx).
+- [Covariance, correlation and renormalization](../libraries/TorchSharp/Statistics.csxx)
+  support separate frequency and observation weights, complex conjugation,
+  arbitrary corrections and non-contiguous dimensions. The weight checks
+  synchronize before forming the Gram matrix. The infinity-norm backward
+  rule compares input-precision magnitudes with the accumulator-precision
+  norm. The CPU reference uses a wider accumulator for ComplexFloat32,
+  which can yield NaN gradients for a scaled row without an exact winner.
+  See [the CSharpX tests](../tests/gpu/TorchStatistics.csxx).
 - [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
   dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
   `nn.functional.topk_softmax(logits, k)` and

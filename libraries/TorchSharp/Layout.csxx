@@ -10,7 +10,7 @@ public static partial class torch
         // count elements. No view can introduce a negative stride or wrap an address.
         protected Tensor(Tensor data) : this(data, data.dimensions, data.steps, data.origin) { }
 
-        private Tensor(Tensor source, long[] size, long[] layout, int start)
+        private Tensor(Tensor source, long[] size, long[] layout, int start, int interpretation = 0)
         {
             count = Count(size);
             if (layout.Length != size.Length || start < 0)
@@ -20,6 +20,9 @@ public static partial class torch
             origin = start;
             source.RequireValid();
             version = source.version;
+            complexLayout = interpretation == 0 ? source.complexLayout : interpretation > 0;
+            conjugated = interpretation == 0 && source.conjugated;
+            negativeView = interpretation == 0 && source.negativeView;
             rebound = source.rebound;
             checkOverlap = source.checkOverlap;
             quantizer = source.quantizer;
@@ -41,6 +44,7 @@ public static partial class torch
             }
             if (count > 0 && span >= StorageLength) throw new ArgumentException("View exceeds storage.");
             dense = contiguous;
+            if (complexLayout) version.HasPairLayout = true;
             RegisterLifetime();
         }
 
@@ -72,11 +76,10 @@ public static partial class torch
                 return permute(axes);
             }
         }
-        public Tensor H => dimensions.Length == 2 ? transpose(0, 1) : MatrixOnly();
+        public Tensor H => dimensions.Length == 2 ? transpose(0, 1).conj() : MatrixOnly();
         public Tensor mT => dimensions.Length >= 2 ? transpose(-2, -1) : MatrixOnly();
-        public Tensor mH => mT;
+        public Tensor mH => mT.conj();
         public Tensor adjoint() => mH;
-        public Tensor conj() => this;
         private static Tensor MatrixOnly()
         {
             throw new ArgumentException("Expected matrix dimensions.");
@@ -84,7 +87,7 @@ public static partial class torch
 
         public long[] stride() => CopyShape(steps);
         public long stride(int dim) => steps[Axis(dim, steps.Length)];
-        public long storage_offset() => origin - version.First;
+        public long storage_offset() => origin - StorageStart;
         public Tensor contiguous() => dense ? this : clone();
 
         // Dense chunks may be split or merged within each chunk. A discontinuity
@@ -130,7 +133,7 @@ public static partial class torch
 
         private float[] Packed()
         {
-            bool expose = version.Full != null && dense && origin == 0 && count == version.Full.Length;
+            bool expose = !complexLayout && !negativeView && version.Full != null && dense && origin == 0 && count == version.Full.Length;
             EnsureHost(expose);
             if (expose) return version.Full;
             float[] data = new float[count];
@@ -172,8 +175,8 @@ public static partial class torch
 
         private void CopyDense(Tensor source)
         {
-            long start = source.ElementSize * source.origin;
-            long dst = ElementSize * origin;
+            long start = source.ByteOrigin;
+            long dst = ByteOrigin;
             long size = nbytes;
             if (version.Full != null) CopyRange(source.version.Full, start, version.Full, dst, size);
             else if (version.Doubles != null) CopyRange(source.version.Doubles, start, version.Doubles, dst, size);
@@ -202,7 +205,7 @@ public static partial class torch
                 return this;
             }
 #endif
-            if (dense && expanded.dense && dtype == expanded.dtype)
+            if (dense && expanded.dense && dtype == expanded.dtype && SignedView == expanded.SignedView && !PairArray && !expanded.PairArray)
             {
                 expanded.EnsureHost(false);
                 EnsureHost(false);

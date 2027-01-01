@@ -50,7 +50,7 @@ public static partial class torch
                 return FinishUpdate(prior,result,view);
             }
 #if CSXX_GPU_HOST
-            if (count > 0 && is_device_resident && dense && dtype == float32 && Accelerate(this))
+            if (count > 0 && is_device_resident && dense && !SignedView && dtype == float32 && Accelerate(this))
             {
                 TorchDevice.ApplyInPlace(op, BorrowDevice(), count);
                 MarkDeviceWrite();

@@ -25,6 +25,7 @@ public static partial class torch
 
         private void WriteInteger(int i, long value)
         {
+            if (complexLayout || negativeView || PairArray) { WriteDouble(i,(double)value); return; }
             if (version.Longs != null) version.Longs[i] = value;
             else if (version.Ints != null) version.Ints[i] = unchecked((int)value);
             else if (version.Shorts != null) version.Shorts[i] = unchecked((short)value);
@@ -37,14 +38,18 @@ public static partial class torch
 
         private double ReadDouble(int i)
         {
-            if (version.Doubles != null) return version.Doubles[i];
+            if (complexLayout) throw new ArgumentException("Use real or imag to read a complex tensor component.");
+            if (PairArray) return negativeView ? -Lane(i) : Lane(i);
+            if (version.Doubles != null) return negativeView ? -version.Doubles[i] : version.Doubles[i];
             if (is_integral()) return (double)ReadInteger(i);
             return (double)Read(i);
         }
 
         private void WriteDouble(int i, double value)
         {
-            if (version.Doubles != null) version.Doubles[i] = value;
+            if (complexLayout) { WriteComplex(i,value,0.0); return; }
+            if (PairArray) StoreExternalLane(i,negativeView ? -value : value);
+            else if (version.Doubles != null) version.Doubles[i] = negativeView ? -value : value;
             else if (version.Bools != null) version.Bools[i] = value != 0.0;
             else if (is_integral()) WriteInteger(i, (long)value);
             else if (version.Halves != null) version.Halves[i] = (Half)value;

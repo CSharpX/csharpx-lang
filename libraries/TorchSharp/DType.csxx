@@ -60,7 +60,7 @@ public static partial class torch
 
     internal static ScalarType Supported(ScalarType type)
     {
-        if (!is_floating_point(type) && !is_integral(type))
+        if (!is_floating_point(type) && !is_integral(type) && !is_complex(type))
             throw new ArgumentException($"Unsupported tensor dtype {type}.");
         return type;
     }
@@ -71,6 +71,8 @@ public static partial class torch
         Supported(type2);
         if (type1 == type2 || type2 == ScalarType.Bool) return type1;
         if (type1 == ScalarType.Bool) return type2;
+        if (is_complex(type1) || is_complex(type2))
+            return type1 == float64 || type2 == float64 || type1 == complex128 || type2 == complex128 ? complex128 : complex64;
         if (is_floating_point(type1) && is_floating_point(type2))
             return type1 == float64 || type2 == float64 ? float64 : float32;
         if (is_floating_point(type1)) return type1;
@@ -82,11 +84,14 @@ public static partial class torch
     public static ScalarType result_type(Tensor tensor1, Tensor tensor2)
     {
         // A dimensioned tensor wins within its category. A scalar with
-        // higher category (floating > integer > bool) can still promote it.
+        // higher category (complex > floating > integer > bool) can still promote it.
         if ((tensor1.dim() == 0) != (tensor2.dim() == 0))
         {
             ScalarType scalar = tensor1.dim() == 0 ? tensor1.dtype : tensor2.dtype;
             ScalarType array = tensor1.dim() == 0 ? tensor2.dtype : tensor1.dtype;
+            if (is_complex(array)) return array;
+            if (is_complex(scalar) && is_floating_point(array)) return array == float64 ? complex128 : complex64;
+            if (is_complex(scalar)) return scalar;
             if (array == ScalarType.Bool || (is_floating_point(scalar) && !is_floating_point(array))) return scalar;
             return array;
         }
@@ -97,6 +102,8 @@ public static partial class torch
     {
         Supported(from);
         Supported(to);
+        if (is_complex(to)) return true;
+        if (is_complex(from)) return false;
         if (to == ScalarType.Bool) return from == ScalarType.Bool;
         return !is_floating_point(from) || is_floating_point(to);
     }
@@ -135,9 +142,9 @@ public static partial class torch
             return tensor;
         }
 
-        public ScalarType dtype { get { RequireValid(); return quantizer == null ? version.Kind : quantizer.Kind; } }
+        public ScalarType dtype { get { RequireValid(); return complexLayout ? (version.Kind == float32 ? complex64 : complex128) : (quantizer == null ? version.Kind : quantizer.Kind); } }
         public long ElementSize => ScalarSize(dtype);
-        internal static long ScalarSize(ScalarType dtype) => dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
+        internal static long ScalarSize(ScalarType dtype) => dtype == complex128 ? 16L : dtype == complex64 || dtype == ScalarType.Int64 || dtype == ScalarType.Float64 ? 8L :
             (dtype == ScalarType.Float32 || dtype == ScalarType.Int32 || dtype == qint32 ? 4L :
             (dtype == ScalarType.Float16 || dtype == ScalarType.BFloat16 || dtype == ScalarType.Int16 ? 2L : 1L));
         public long nbytes => ElementSize * count;
@@ -146,7 +153,16 @@ public static partial class torch
         public bool is_complex() => torch.is_complex(dtype);
         public bool is_quantized() => torch.is_quantized(dtype);
 
-        private int StorageLength => version.Length;
+        // StorageVersion counts physical lanes. Each descriptor measures
+        // strides, indices and offsets in its own logical element type.
+        private bool complexLayout;
+        private bool conjugated;
+        private bool negativeView;
+        private bool SignedView => conjugated || negativeView;
+        private int StorageStart => complexLayout ? version.First / 2 : version.First;
+        private int StorageLength => complexLayout ? (version.Length - (version.First & 1)) / 2 : version.Length;
+        private int RealIndex(int i) => checked(i * 2 + (version.First & 1));
+        private long ByteOrigin => complexLayout ? RealIndex(origin) * ScalarSize(version.Kind) : origin * ElementSize;
 
         // Every alias shares one typed array, one version and one mirror.
         // Only explicitly requested packed values expand lower-precision data.
@@ -157,10 +173,13 @@ public static partial class torch
             steps = DenseStrides(dimensions);
             dense = true;
             origin = 0;
+            complexLayout = torch.is_complex(kind);
+            version.HasPairLayout = complexLayout;
+            if (complexLayout) kind = kind == complex64 ? float32 : float64;
             version.Kind = Supported(kind);
-            version.Length = count;
+            version.Length = complexLayout ? checked(count * 2) : count;
             if (!allocate) { RegisterLifetime(); return; }
-            if (kind == ScalarType.Float32) version.Full = new float[count];
+            if (kind == ScalarType.Float32) version.Full = new float[version.Length];
             else if (kind == ScalarType.Float16) version.Halves = new Half[count];
             else if (kind == ScalarType.BFloat16) version.BFloatValues = new BFloat16[count];
             else if (kind == ScalarType.Int64) version.Longs = new long[count];
@@ -169,16 +188,18 @@ public static partial class torch
             else if (kind == ScalarType.Byte) version.Bytes = new byte[count];
             else if (kind == ScalarType.Int8) version.Signed = new sbyte[count];
             else if (kind == ScalarType.Bool) version.Bools = new bool[count];
-            else if (kind == ScalarType.Float64) version.Doubles = new double[count];
+            else if (kind == ScalarType.Float64) version.Doubles = new double[version.Length];
             RegisterLifetime();
         }
 
         private float Read(int i)
         {
-            if (version.Full != null) return version.Full[i];
+            if (complexLayout) throw new ArgumentException("Use real or imag to read a complex tensor component.");
+            if (PairArray) return (float)(negativeView ? -Lane(i) : Lane(i));
+            if (version.Full != null) return negativeView ? -version.Full[i] : version.Full[i];
             if (version.Halves != null) return (float)version.Halves[i];
             if (version.BFloatValues != null) return (float)version.BFloatValues[i];
-            if (version.Doubles != null) return (float)version.Doubles[i];
+            if (version.Doubles != null) return (float)(negativeView ? -version.Doubles[i] : version.Doubles[i]);
             if (storageQuantizer != null)
                 return storageQuantizer.Decode((int)ReadInteger(i), storageQuantizer.Channel(i));
             return (float)ReadInteger(i);
@@ -186,7 +207,10 @@ public static partial class torch
 
         private void Write(int i, float value)
         {
-            if (version.Full != null) version.Full[i] = value;
+            if (complexLayout) { WriteComplex(i,value,0.0); return; }
+            if (negativeView) value = -value;
+            if (PairArray) StoreExternalLane(i,value);
+            else if (version.Full != null) version.Full[i] = value;
             else if (version.Halves != null) version.Halves[i] = (Half)value;
             else if (version.BFloatValues != null) version.BFloatValues[i] = (BFloat16)value;
             else if (version.Doubles != null) version.Doubles[i] = value;
@@ -201,7 +225,15 @@ public static partial class torch
 
         private void CopyElement(Tensor source, int src, int dst)
         {
-            if (quantizer != null && source.quantizer != null) WriteInteger(dst, source.ReadInteger(src));
+            if (source.complexLayout)
+            {
+                var value = source.ComplexAt(src);
+                if (complexLayout) WriteComplex(dst,value.Real,value.Imaginary);
+                else if (dtype == ScalarType.Bool) WriteInteger(dst,value.Real != 0.0 || value.Imaginary != 0.0 ? 1L : 0L);
+                else WriteDouble(dst,value.Real);
+            }
+            else if (complexLayout || negativeView || source.negativeView || PairArray || source.PairArray) WriteDouble(dst,source.ReadDouble(src));
+            else if (quantizer != null && source.quantizer != null) WriteInteger(dst, source.ReadInteger(src));
             else if (quantizer != null) Write(dst, source.Read(src));
             else if (source.is_integral()) WriteInteger(dst, source.ReadInteger(src));
             else if (source.version.Doubles != null) WriteDouble(dst, source.version.Doubles[src]);
@@ -221,7 +253,8 @@ public static partial class torch
                 if (Read(pos) is T decoded) return decoded;
                 throw new ArgumentException("Read quantized values as Float32 or use int_repr().");
             }
-            if (version.Full != null && version.Full[pos] is T fullValue) return fullValue;
+            if (complexLayout) return this.ComplexValue<T>(pos);
+            if (version.Kind == float32 && Read(pos) is T fullValue) return fullValue;
             if (version.Halves != null && version.Halves[pos] is T halfValue) return halfValue;
             if (version.BFloatValues != null && version.BFloatValues[pos] is T bfValue) return bfValue;
             if (version.Longs != null && version.Longs[pos] is T LongsValue) return LongsValue;
@@ -230,7 +263,7 @@ public static partial class torch
             if (version.Bytes != null && version.Bytes[pos] is T BytesValue) return BytesValue;
             if (version.Signed != null && version.Signed[pos] is T SignedValue) return SignedValue;
             if (version.Bools != null && version.Bools[pos] is T BoolsValue) return BoolsValue;
-            if (version.Doubles != null && version.Doubles[pos] is T DoublesValue) return DoublesValue;
+            if (version.Kind == float64 && ReadDouble(pos) is T DoublesValue) return DoublesValue;
             throw new ArgumentException($"Element type does not match tensor dtype {dtype}.");
         }
 
@@ -305,38 +338,38 @@ public static partial class torch
 
 #if CSXX_GPU_HOST
         // Marshal.Copy counts elements. Device pointers and extent checks use bytes.
-        internal ulong StorageBytes => (ulong)StorageLength * (ulong)ElementSize;
+        internal ulong StorageBytes => (ulong)version.Length * (ulong)ScalarSize(version.Kind);
 
         internal void PackHost(nint host)
         {
             EnsureHost(false);
-            if (!dense)
+            if (!dense || SignedView || PairArray)
             {
                 var packed = NewCopy(dimensions);
                 for (int i = 0; i < count; i++) packed.CopyElement(this, Address(i), i);
                 packed.PackHost(host);
             }
-            else if (version.Full != null) Marshal.Copy(version.Full, origin, host, count);
+            else if (version.Full != null) Marshal.Copy(version.Full, complexLayout ? RealIndex(origin) : origin, host, complexLayout ? count * 2 : count);
             else if (version.Halves != null) Marshal.Copy(version.Halves, origin, host, count);
             else if (version.BFloatValues != null) Marshal.Copy(version.BFloatValues, origin, host, count);
             else if (version.Longs != null) Marshal.Copy(version.Longs, origin, host, count);
             else if (version.Ints != null) Marshal.Copy(version.Ints, origin, host, count);
             else if (version.Shorts != null) Marshal.Copy(version.Shorts, origin, host, count);
             else if (version.Bytes != null) Marshal.Copy(version.Bytes, origin, host, count);
-            else if (version.Doubles != null) Marshal.Copy(version.Doubles, origin, host, count);
+            else if (version.Doubles != null) Marshal.Copy(version.Doubles, complexLayout ? RealIndex(origin) : origin, host, complexLayout ? count * 2 : count);
             else PackBytes(host);
         }
 
         internal void UnpackStorage(nint host)
         {
-            if (version.Full != null) Marshal.Copy(host, version.Full, 0, StorageLength);
+            if (version.Full != null) Marshal.Copy(host, version.Full, 0, version.Length);
             else if (version.Halves != null) Marshal.Copy(host, version.Halves, 0, StorageLength);
             else if (version.BFloatValues != null) Marshal.Copy(host, version.BFloatValues, 0, StorageLength);
             else if (version.Longs != null) Marshal.Copy(host, version.Longs, 0, StorageLength);
             else if (version.Ints != null) Marshal.Copy(host, version.Ints, 0, StorageLength);
             else if (version.Shorts != null) Marshal.Copy(host, version.Shorts, 0, StorageLength);
             else if (version.Bytes != null) Marshal.Copy(host, version.Bytes, 0, StorageLength);
-            else if (version.Doubles != null) Marshal.Copy(host, version.Doubles, 0, StorageLength);
+            else if (version.Doubles != null) Marshal.Copy(host, version.Doubles, 0, version.Length);
             else UnpackBytes(host);
         }
 #endif

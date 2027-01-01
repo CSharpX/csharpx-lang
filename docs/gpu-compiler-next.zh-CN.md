@@ -3423,3 +3423,10 @@ int sum = __reduce_add_sync(mask, value);
 
 - [Complex.csxx](../stdlib/Complex.csxx) 实现 `System.Numerics.Complex` 的主机值类型和常用算术、三角、指数、幂、对数操作。模长和平方根按最大分量缩放。范围不含完整的 .NET 泛型数值接口、格式化或全部特殊值规则。[Scalar.csxx](../libraries/TorchSharp/Scalar.csxx) 支持从双精度复数隐式转换、`ToScalar` 和 `ToComplexFloat64`，标量扩展方法清单 25/25。
 - `new Complex[2,2] {{…},{…}}` 可以保留显式形状。常量折叠和初始化个数检查分开进行，源代码与移植点见[编译器待办第 3.2 节](gpu-compiler-tasks.zh-CN.md)。两个复数程序、一个数组程序、六个非法数组用例与 Roslyn 5.9 一致。主机标量和张量设备存储需分开验证。
+
+## P0.117　交错复数存储、视图与随机数
+
+- [ComplexInputs.csxx](../libraries/TorchSharp/ComplexInputs.csxx)、[ComplexViews.csxx](../libraries/TorchSharp/ComplexViews.csxx) 与 [TypedInputs.csxx](../libraries/TorchSharp/TypedInputs.csxx) 接入 `Complex`、两种标量元组、数组、矩形数组和列表。`tensor` 复制，`as_tensor` 与 `from_array` 在不转换类型或设备时共享数组。`StorageVersion` 保留物理实数长度。逻辑步幅和元素大小属于每个视图。保留 `frombuffer` 的奇数物理起点，避免修改选定范围外的值。
+- [view_as_complex](https://docs.pytorch.org/docs/2.14/generated/torch.view_as_complex.html) 的最后一维长度为 2、步幅为 1。检查其余步幅与相对偏移为偶数。`conj` 切换逻辑符号。`conj().imag` 修改时写入反号，`real` 和 `imag` 的反向传播分别回到对应分量。复数输出要求用户传入复数梯度。`randn` 按两个实数分量各一半方差生成。`complex_views` 对照 PyTorch 2.14 的 65 个张量、6188 个值，包含生成器状态。原生和 CPU 模拟设备最大绝对误差均为 2.38e-7。
+- [Kernels.Complex.csxx](../libraries/TorchSharp/Kernels.Complex.csxx) 使用 32/64 位整数通道的 gather 和 scatter。每个线程负责一个逻辑元素，保留有符号零和 NaN 的位模式。`complex128` 可以在设备上做拷贝和转置，不代表昇腾有双精度算术能力。模块迁移按共享物理存储处理，避免先注册的共轭视图把整个权重反号。
+- [TorchComplex.csxx](../tests/gpu/TorchComplex.csxx) 验证正反例与回写。`Memory<Complex>` 尚未注册，当前编译器的长期 `Memory` 只支持字节范围。用户态的 `Span<T>` 不能直接作为替代，因为需要跨调用保存所有者。下一步应为通用 `Memory<T>` 保留类型化数组所有者、元素起点和元素数量，应用 `Slice` 时检查偏移相加，生成 `Span` 时才取地址。

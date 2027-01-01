@@ -1,0 +1,85 @@
+using System;
+using System.Numerics;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor tensor(System.Numerics.Complex scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => tensor(scalar.Real,scalar.Imaginary,dtype,device,requires_grad);
+    public static Tensor tensor((float Real, float Imaginary) scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => tensor(scalar.Item1,scalar.Item2,dtype,device,requires_grad);
+    public static Tensor tensor((double Real, double Imaginary) scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => tensor(scalar.Item1,scalar.Item2,dtype,device,requires_grad);
+    public static Tensor tensor(double real, double imaginary, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => OwnInput(Tensor.ComplexScalar(real,imaginary,complex128),dtype,device,requires_grad,null);
+    public static Tensor tensor(float real, float imaginary, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => OwnInput(Tensor.ComplexScalar(real,imaginary,complex64),dtype,device,requires_grad,null);
+
+    public partial class Tensor
+    {
+        internal static Tensor ComplexScalar(double x, double y, ScalarType kind)
+        {
+            var result = new Tensor(new long[0],kind);
+            result.WriteComplex(0,x,y);
+            return result;
+        }
+
+        private static Tensor PairHeader(int length, long[] size, ScalarType kind)
+        {
+            if (size == null) size = new long[]{length};
+            if (Count(size) != length) throw new ArgumentException("Shape does not match the complex element count.");
+            return new Tensor(size,kind,false);
+        }
+
+        internal static Tensor ComplexHeader(Complex[] data, long[] size)
+        {
+            if (data == null) throw new ArgumentNullException("rawArray");
+            var header = PairHeader(data.Length,size,complex128);
+            header.version.ComplexValues = data;
+            return header;
+        }
+
+        internal static Tensor ComplexHeader((float,float)[] data, long[] size)
+        {
+            if (data == null) throw new ArgumentNullException("rawArray");
+            var header = PairHeader(data.Length,size,complex64);
+            header.version.Pairs = data;
+            return header;
+        }
+
+        // A managed array passed to as_tensor/from_array keeps its original
+        // element type. Never cache a converted copy across user writes.
+        private bool PairArray => version.ComplexValues != null || version.Pairs != null;
+
+        private double Lane(int i)
+        {
+            if (version.Full != null) return version.Full[i];
+            if (version.Doubles != null) return version.Doubles[i];
+            int j = i/2;
+            if (version.Pairs != null)
+            {
+                var p = version.Pairs[j];
+                return (i & 1) == 0 ? p.Item1 : p.Item2;
+            }
+            var z = version.ComplexValues[j];
+            return (i & 1) == 0 ? z.Real : z.Imaginary;
+        }
+
+        private void StoreExternalLane(int i, double value)
+        {
+            int j = i/2;
+            if (version.Pairs != null)
+            {
+                var p = version.Pairs[j];
+                if ((i & 1)==0) version.Pairs[j] = ((float)value,p.Item2);
+                else version.Pairs[j] = (p.Item1,(float)value);
+            }
+            else
+            {
+                var z = version.ComplexValues[j];
+                version.ComplexValues[j] = (i & 1)==0 ? new Complex(value,z.Imaginary) : new Complex(z.Real,value);
+            }
+        }
+    }
+}

@@ -33,6 +33,7 @@ internal sealed class StorageVersion
     internal int First;
     internal int Length;
     internal bool Borrowed;
+    internal bool HasPairLayout;
 
     // Keep the shared store and its mutation clock alive for existing views.
     // Only the backing arrays and element metadata change.
@@ -42,6 +43,9 @@ internal sealed class StorageVersion
         Length = source.Length;
         Kind = source.Kind;
         Borrowed = source.Borrowed;
+        HasPairLayout = HasPairLayout || source.HasPairLayout;
+        Pairs = source.Pairs;
+        ComplexValues = source.ComplexValues;
         Full = source.Full;
         Doubles = source.Doubles;
         Halves = source.Halves;
@@ -53,6 +57,8 @@ internal sealed class StorageVersion
         Signed = source.Signed;
         Bools = source.Bools;
     }
+    internal (float,float)[] Pairs;
+    internal System.Numerics.Complex[] ComplexValues;
     internal float[] Full;
     internal Half[] Halves;
     internal BFloat16[] BFloatValues;
@@ -159,8 +165,8 @@ public static partial class torch
 
         private void SetTracking(bool enabled)
         {
-            if (enabled && !is_floating_point())
-                throw new ArgumentException("Only floating point tensors can require gradients.");
+            if (enabled && !is_floating_point() && !is_complex())
+                throw new ArgumentException("Only floating point and complex tensors can require gradients.");
             if (enabled != tracking && !is_leaf)
                 throw new InvalidOperationException("Use detach() to stop tracking a non-leaf tensor.");
             tracking = enabled;
@@ -209,7 +215,8 @@ public static partial class torch
         public Tensor detach() => new Tensor(this, dimensions, steps, origin);
 
         private static bool SharesLayout(Op op)
-            => op == Op.View || op == Op.Permute || op == Op.Slice || op == Op.Diagonal ||
+            => op == Op.AsReal || op == Op.AsComplex || op == Op.Conjugate || op == Op.NegativeView ||
+               op == Op.View || op == Op.Permute || op == Op.Slice || op == Op.Diagonal ||
                op == Op.StridedView || op == Op.WindowView || op == Op.Expand;
 
         internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
@@ -225,7 +232,7 @@ public static partial class torch
             }
             if (left.dimensionNames != null || (right is not null && right.dimensionNames != null))
                 output.InferNames(left, right, operation, axis);
-            if (!output.is_floating_point()) return output;
+            if (!output.is_floating_point() && !output.is_complex()) return output;
             bool a = left.tracking;
             bool b = right is not null && right.tracking;
             if (!a && !b) return output;
@@ -408,6 +415,10 @@ public static partial class torch
                 Tensor split = g.mul(0.5f).where(a.eq(b), g);
                 return SumTo(split.masked_fill(lose, 0L), a);
             }
+            if (op == Op.AsReal) return (g.PairLayout() ? g : g.clone()).view_as_complex();
+            if (op == Op.AsComplex) return g.resolve_conj().view_as_real();
+            if (op == Op.Conjugate) return g.conj();
+            if (op == Op.NegativeView) return g.neg();
             if (op == Op.View) return g.reshape(x.shape);
             if (op == Op.Transfer)
             {

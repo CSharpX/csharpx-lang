@@ -13,7 +13,7 @@ public static partial class torch
             ResolvePlacement(this,rhs);
             ValidateWrite();
 #if CSXX_GPU_HOST
-            if (count != 0 && dense && is_device_resident && dtype == float32 && rhs.dtype == float32 &&
+            if (count != 0 && dense && !SignedView && is_device_resident && dtype == float32 && rhs.dtype == float32 &&
                 (rhs.version != version || (rhs.dense && origin == rhs.origin)))
             {
                 nint p = BorrowDevice();

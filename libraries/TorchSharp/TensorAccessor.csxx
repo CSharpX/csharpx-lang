@@ -50,13 +50,13 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         {
             torch.Tensor tensor = Checked();
             int offset = tensor.AccessIndex(indices);
-            return tensor.AccessStorage<T>()[offset];
+            return tensor.AccessRead(tensor.AccessStorage<T>(),offset);
         }
         set
         {
             torch.Tensor tensor = Checked();
             int offset = tensor.AccessIndex(indices);
-            tensor.AccessStorage<T>()[offset] = value;
+            tensor.AccessWrite(tensor.AccessStorage<T>(),offset,value);
             tensor.Changed();
         }
     }
@@ -81,7 +81,7 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         torch.Tensor tensor = Checked();
         var data = tensor.AccessStorage<T>();
         for (int i=0; i<count; i++)
-            array[arrayIndex+i] = data[tensor.AccessOffset((int)tensorIndex+i)];
+            array[arrayIndex+i] = tensor.AccessRead(data,tensor.AccessOffset((int)tensorIndex+i));
     }
 
     public void CopyFrom(T[] array, int arrayIndex = 0, long tensorIndex = 0)
@@ -98,7 +98,7 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         tensor.ValidateWrite();
         var data = tensor.AccessStorage<T>();
         for (int i=0; i<count; i++)
-            data[tensor.AccessOffset((int)tensorIndex+i)] = array[arrayIndex+i];
+            tensor.AccessWrite(data,tensor.AccessOffset((int)tensorIndex+i),array[arrayIndex+i]);
         tensor.Changed();
     }
 
@@ -109,7 +109,7 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         for (int i=0; i<count; i++)
         {
             tensor = Checked();
-            yield return tensor.AccessStorage<T>()[tensor.AccessOffset(i)];
+            yield return tensor.AccessRead(tensor.AccessStorage<T>(),tensor.AccessOffset(i));
         }
     }
 
@@ -123,7 +123,7 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         var y = b.AccessStorage<T>();
         int count = (int)a.numel();
         for (int i=0; i<count; i++)
-            if (!x[a.AccessOffset(i)].Equals(y[b.AccessOffset(i)])) return false;
+            if (!a.AccessRead(x,a.AccessOffset(i)).Equals(b.AccessRead(y,b.AccessOffset(i)))) return false;
         return true;
     }
     public static bool operator !=(TensorAccessor<T> left, TensorAccessor<T> right) => !(left == right);
@@ -138,7 +138,7 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         int n = (int)tensor.numel();
         int hash = n;
         for (int i=0; i<n; i++)
-            hash = unchecked(hash*31 + values[tensor.AccessOffset(i)].GetHashCode());
+            hash = unchecked(hash*31 + tensor.AccessRead(values,tensor.AccessOffset(i)).GetHashCode());
         return hash;
     }
 

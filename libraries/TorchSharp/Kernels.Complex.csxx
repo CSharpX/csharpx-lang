@@ -1,0 +1,52 @@
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    // Keep lanes as unsigned bit patterns. Toggling only the sign bit
+    // preserves negative zero and NaN payloads even on integer-only paths.
+    public static void GatherLanes32(uint* input, uint* output, int start, int offset, int count,
+                                     int d0, int d1, int d2, int s0, int s1, int s2, int s3,
+                                     bool pair, bool flip, bool reverse)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        int q = offset + i;
+        if (pair)
+        {
+            p *= 2;
+            q *= 2;
+            if (reverse) input[p] = output[q];
+            else output[q] = input[p];
+            p++;
+            q++;
+        }
+        uint bits = reverse ? output[q] : input[p];
+        if (flip) bits = bits ^ 0x80000000U;
+        if (reverse) input[p] = bits;
+        else output[q] = bits;
+    }
+
+    public static void GatherLanes64(ulong* input, ulong* output, int start, int offset, int count,
+                                     int d0, int d1, int d2, int s0, int s1, int s2, int s3,
+                                     bool pair, bool flip, bool reverse)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int p = Project(i, start, d0, d1, d2, s0, s1, s2, s3);
+        int q = offset + i;
+        if (pair)
+        {
+            p *= 2;
+            q *= 2;
+            if (reverse) input[p] = output[q];
+            else output[q] = input[p];
+            p++;
+            q++;
+        }
+        ulong bits = reverse ? output[q] : input[p];
+        if (flip) bits = bits ^ 0x8000000000000000UL;
+        if (reverse) input[p] = bits;
+        else output[q] = bits;
+    }
+}
+#endif

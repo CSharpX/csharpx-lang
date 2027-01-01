@@ -508,7 +508,7 @@ detaching it first.
   `chain_matmul` and `linalg.multi_dot` choose a matrix-chain order using
   the shapes. `multi_dot(IList<Tensor>)` snapshots references before reshaping the endpoints.
   The `IEnumerable<Tensor>` overload remains available.
-  `cross` takes a tensor for each operand. Complex storage is unavailable.
+  `cross` takes a tensor for each operand. These contractions were initially tested on real tensors.
   `torch.matmul`, `mm` and `mv` use `target:`. `bmm` uses `batch2:`.
   [BLAS updates](../libraries/TorchSharp/Blas.csxx) include `addmm_`,
   `addmv_`, `addr_`, `addbmm_` and `baddbmm_`. An addend may broadcast
@@ -1027,8 +1027,22 @@ weights in 24 steps. It checks both parameters and the mean square error.
 - [Scalar](../libraries/TorchSharp/Scalar.csxx) retains 64-bit integer payloads
   for `Tensor.ToScalar()`, `fill_(Scalar)` and `nn.init.constant_`.
   Implicit conversions accept real primitives, Half, BFloat16 and
-  `(float,float)`. A nonzero imaginary component cannot be filled into real
-  storage. Complex tensor storage is outside this implementation.
+  `(float,float)` and `System.Numerics.Complex`. A nonzero imaginary
+  component cannot be filled into real storage.
+- [Complex views](../libraries/TorchSharp/ComplexViews.csxx) support
+  `complex64` and `complex128` with two adjacent real lanes. Use
+  `item<(float,float)>()` or `item<System.Numerics.Complex>()` for a
+  scalar. CPU `as_tensor` and `from_array` preserve the caller's storage.
+  `tensor` copies it. `view_as_complex` requires a final axis of length
+  two with unit stride, even outer strides and an even storage offset.
+  `conj()` aliases both lanes. `conj().imag` is a signed writable view.
+  Call `resolve_conj()` before `view_as_real()` on a conjugated tensor.
+  Complex outputs need explicit complex gradient seeds.
+  [Complex storage tests](../tests/gpu/TorchComplex.csxx) exercise
+  borrowed arrays, subranges, transfers, adjoints and rejected layouts.
+  The `complex_views` differential group also checks random draws and RNG
+  state. Device copies use [unsigned lane kernels](../libraries/TorchSharp/Kernels.Complex.csxx)
+  to preserve FP64 data without requiring native FP64 arithmetic.
 - [Modules](../libraries/TorchSharp/Modules.csxx) include Linear, Sequential,
   ReLU, Tanh, Sigmoid, Softmax, LogSoftmax, Flatten and Dropout. Use
   `nn.Parameter(t)` for a trainable leaf sharing storage. Shared parameters
@@ -1266,7 +1280,9 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `.@float()` or `.@double()`. The transfer stages each unique backing store
   before publishing it to registered parameters, gradients and all buffers.
   Integral and boolean buffers keep their dtype. Requesting an integer module
-  dtype throws. Complex storage is unavailable. Old views keep their original
+  dtype throws. Complex buffers retain their paired layout when transferred
+  between devices or when their real lanes change between FP32 and FP64.
+  Selecting a complex module dtype directly is unsupported. Old views keep their original
   offsets and strides. Optimizers keep the same parameter objects. New resident
   weights use the active disposal scope. Recasting a resident weight inside an
   inner scope preserves the original owner's lifetime. See the

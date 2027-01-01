@@ -35,7 +35,7 @@ public static partial class torch
         private void DenseTransfer(Stream stream, int bufferSize, bool reading)
         {
             if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
-            long offset = ElementSize * origin;
+            long offset = ByteOrigin;
             long length = nbytes;
             if (version.Full != null) Transfer(version.Full, offset, length, stream, bufferSize, reading);
             else if (version.Doubles != null) Transfer(version.Doubles, offset, length, stream, bufferSize, reading);
@@ -55,7 +55,7 @@ public static partial class torch
             if (stream == null) throw new ArgumentNullException("stream");
             if (bufferSize <= 0) throw new ArgumentOutOfRangeException("bufferSize");
             EnsureHost(false);
-            if (dense) DenseTransfer(stream, bufferSize, false);
+            if (dense && !SignedView && !PairArray) DenseTransfer(stream, bufferSize, false);
             else
             {
                 var snapshot = NewCopy(dimensions);
@@ -126,7 +126,7 @@ public static partial class torch
         internal Tensor ReadQuantizedRecord(Stream stream)
         {
             RequireValid();
-            return ReadPayload(stream, dimensions, version.Kind, TensorRecord.BlockBytes).BindQuantizer(quantizer);
+            return ReadPayload(stream, dimensions, complexLayout ? dtype : version.Kind, TensorRecord.BlockBytes).BindQuantizer(quantizer);
         }
 
         public void Load(BinaryReader reader, bool skip = false)

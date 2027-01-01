@@ -79,7 +79,7 @@ catch (IndexOutOfRangeException) { }
 
 ### 2.1　矩形数组的零复制视图
 
-`Array.TryGetFlatView<T>` 是内部函数。仅允许无托管引用的数值和布尔数组。原向量匹配时直接返回，其他秩共享现有存储并分配一维头部。引用身份与底层字节的所有权独立。只有出现该内建调用或任务代理时，64 位目标才使用带 `storage` 和 `owners` 的 80 字节头。检查 [bounds.rs](../src/llvm/bounds.rs) 中的局部向量和字段快路径，必须先解析真实数据地址。仅创建本地视图不会要求每次标量读写都加原子指令。
+`Array.TryGetFlatView<T>` 是内部函数。允许基础数值、布尔值和通过第 3.3 节布局检查的无托管引用结构体。原向量匹配时直接返回，其他秩共享现有存储并分配一维头部。引用身份与底层字节的所有权独立。只有出现该内建调用或任务代理时，64 位目标才使用带 `storage` 和 `owners` 的 80 字节头。检查 [bounds.rs](../src/llvm/bounds.rs) 中的局部向量和字段快路径，必须先解析真实数据地址。仅创建本地视图不会要求每次标量读写都加原子指令。
 
 `Length` 与 `GetLength` 保持 Int32。`LongLength` 与 `GetLongLength` 对检查后的尺寸做 Int64 扩展。`GetLowerBound` 在接收者及轴校验成功后返回 0，`GetUpperBound` 返回维度长度减一。对照 [arraybounds.csxx](../tests/compatibility/match/arraybounds.csxx) 并以 `CSXX_GC_STRESS=1` 运行 [choices.rs](../tests/choices.rs) 的 `erased_array` 测试。现阶段独立的引用数组协变仍未实现。
 

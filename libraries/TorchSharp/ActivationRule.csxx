@@ -157,7 +157,7 @@ public static partial class torch
                     throw new InvalidOperationException("Use no_grad() before modifying a tracked tensor.");
                 ValidateWrite();
 #if CSXX_GPU_HOST
-                if (count > 0 && is_device_resident && dense && dtype == float32 && Accelerate(this))
+                if (count > 0 && is_device_resident && dense && !SignedView && dtype == float32 && Accelerate(this))
                 {
                     rule.InPlace(BorrowDevice(), count);
                     MarkDeviceWrite();

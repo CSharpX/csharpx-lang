@@ -25,7 +25,7 @@ public static partial class torch
         private static bool UpdateResident(Tensor m, Tensor v, Tensor avg, Tensor variance,
             int samples, int instances, double momentum)
         {
-            if (!m.is_device_resident || !v.is_device_resident || !m.dense || !v.dense ||
+            if (!m.is_device_resident || !v.is_device_resident || !m.dense || !v.dense || m.SignedView || v.SignedView ||
                 m.dtype != float32 || v.dtype != float32 || m.version == v.version) return false;
             int c = m.count;
             int blocks = (c - 1) / 128 + 1;

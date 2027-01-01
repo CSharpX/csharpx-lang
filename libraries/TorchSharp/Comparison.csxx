@@ -43,7 +43,7 @@ public static partial class torch
     public static Tensor isposinf(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.PosInf);
     public static Tensor isneginf(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.NegInf);
     public static Tensor isnan(Tensor input) => Tensor.Compare(input, input, Test.Nan);
-    public static Tensor isreal(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.Real);
+    public static Tensor isreal(Tensor tensor) => tensor.is_complex() ? tensor.imag.eq(0L) : Tensor.Compare(tensor, tensor, Test.Real);
     public static Tensor isclose(Tensor tensor, Tensor other, double rtol = 1e-05, double atol = 1e-08, bool nanEqual = false)
         => tensor.isclose(other, rtol, atol, nanEqual);
     public static bool allclose(Tensor tensor, Tensor target, double rtol = 1e-05, double atol = 1e-08, bool equal_nan = false)

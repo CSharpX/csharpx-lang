@@ -12,7 +12,7 @@ public static partial class torch
         internal nint BorrowRows(int axis, ulong width, out ulong pitch)
         {
             pitch = width;
-            if (!is_device_resident) return IntPtr.Zero;
+            if (!is_device_resident || SignedView) return IntPtr.Zero;
             CheckDeviceOwner();
             long step = 1;
             for (int d = dimensions.Length - 1; d >= axis; d--)
@@ -31,7 +31,7 @@ public static partial class torch
             }
             if (stride < step) return IntPtr.Zero;
             pitch = (ulong)(stride * ElementSize);
-            return new IntPtr(version.Device.ToInt64() + origin * ElementSize);
+            return new IntPtr(version.Device.ToInt64() + ByteOrigin);
         }
 
         // Adjoint of narrow/select. A single rectangular copy restores the

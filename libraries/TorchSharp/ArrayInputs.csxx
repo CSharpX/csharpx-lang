@@ -9,6 +9,10 @@ public static partial class torch
     // Rectangular arrays acquire a vector header, never a second payload.
     private static Tensor SharedHeader(Array data, long[] size)
     {
+        var pairs = Array.TryGetFlatView<(float,float)>(data);
+        if (pairs is not null) return BufferHeader(pairs,size).BorrowInput();
+        var complexValues = Array.TryGetFlatView<System.Numerics.Complex>(data);
+        if (complexValues is not null) return BufferHeader(complexValues,size).BorrowInput();
         var floats = Array.TryGetFlatView<float>(data);
         if (floats is not null) return BufferHeader(floats,size).BorrowInput();
         var doubles = Array.TryGetFlatView<double>(data);
@@ -67,8 +71,9 @@ public static partial class torch
         // Only called on the private dense header before any view escapes.
         internal void BindBuffer(int start, int length)
         {
-            version.First = start;
-            version.Length = start + length;
+            int width = complexLayout ? 2 : 1;
+            version.First = checked(width * start);
+            version.Length = checked(width * (start + length));
             origin = start;
             count = length;
             dimensions[0] = length;

@@ -297,6 +297,8 @@ public static partial class torch
                 if (root is null || !root.tracking)
                     throw new InvalidOperationException("This tensor does not require gradients.");
                 Tensor seed = seeds == null ? null : seeds[i];
+                if (root.is_complex() != (seed is not null && seed.is_complex()))
+                    throw new ArgumentException("Complex outputs require an explicit complex gradient and real outputs require a real gradient.");
                 if (seed is null && root.count != 1)
                     throw new ArgumentException("A non-scalar output requires an explicit gradient.");
                 if (seed is not null && !SameShape(root.dimensions, seed.dimensions))

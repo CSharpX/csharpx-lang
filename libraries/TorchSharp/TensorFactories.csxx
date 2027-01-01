@@ -15,7 +15,7 @@ public static partial class torch
     private static Tensor AllocateFactory(long[] size, Scalar value, ScalarType? dtype,
                                           Device device, bool grad, string[] names)
     {
-        ScalarType kind = dtype ?? (value != null && is_integral(value.Type) ? int64 : float32);
+        ScalarType kind = dtype ?? (value != null && is_complex(value.Type) ? complex64 : (value != null && is_integral(value.Type) ? int64 : float32));
         Tensor result = new Tensor(size,kind);
         bool complete = false;
         try
@@ -135,7 +135,8 @@ public static partial class torch
     {
         internal void FillFactory(Scalar value)
         {
-            if (dtype == ScalarType.Bool) fill_(value.Truth());
+            if (complexLayout) fill_(value);
+            else if (dtype == ScalarType.Bool) fill_(value.Truth());
             else if (torch.is_integral(dtype))
             {
                 long max = max_int_value(dtype);

@@ -611,7 +611,7 @@ if (zeros(2,0).dim() != 2 || ones(2,1,0).dim() != 3 || randn(2,1,1,0).dim() != 4
 int errors = 0;
 try { x[0,0].item<float>(); } catch (ArgumentException) { errors++; }
 try { x.matmul(bf); } catch (ArgumentException) { errors++; }
-try { zeros(2, dtype: complex64); } catch (ArgumentException) { errors++; }
+try { zeros(2, dtype: qint32); } catch (ArgumentException) { errors++; }
 try { bf.ReadCpuBFloat16(-1); } catch (ArgumentOutOfRangeException) { errors++; }
 try { z.grad = zeros(z.shape); } catch (ArgumentException) { errors++; }
 Console.WriteLine(errors);
@@ -1251,5 +1251,13 @@ fn bunch_kaufman_blocks_and_guarded_pivoted_solves() {
     assert_eq!(
         run(include_str!("gpu/TorchLDL.csxx"), true),
         "Torch LDL passed\n"
+    );
+}
+
+#[test]
+fn complex_aliases_and_conjugate_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchComplex.csxx"), true),
+        "Complex storage and conjugate views passed\n"
     );
 }

@@ -17,7 +17,7 @@ public static partial class torch
                                        Generator generator, string[] names, bool normal)
     {
         ScalarType kind = dtype ?? float32;
-        if (!is_floating_point(kind)) throw new ArgumentException("Expected a floating point dtype.");
+        if (!is_floating_point(kind) && !is_complex(kind)) throw new ArgumentException("Expected a floating or complex dtype.");
         Tensor output = new Tensor(size, kind);
         if (names != null) output.SetNames(names);
         Generator g = StreamFor(generator, device);
@@ -106,7 +106,7 @@ public static partial class torch
                                 string[]? names = null)
     {
         ScalarType kind = dtype ?? float32;
-        if (!is_floating_point(kind)) throw new ArgumentException("Expected a floating point dtype.");
+        if (!is_floating_point(kind) && !is_complex(kind)) throw new ArgumentException("Expected a floating or complex dtype.");
         Tensor output = new Tensor(DimensionList(size), kind);
         if (names != null) output.SetNames(names);
         output.FillNormal(mean, std, StreamFor(generator, device));
@@ -143,8 +143,25 @@ public static partial class torch
         private static double Unit64(uint[] words, int i)
             => (double)(Pair(words, i) & 0x1fffffffffffffUL) / 9007199254740992.0;
 
+        private void FillComplexRandom(double a, double b, Generator g, bool normal)
+        {
+            using var lanes = detach();
+            lanes.conjugated = false;
+            using var flat = lanes.view_as_real();
+            // The complex normal splits its variance equally between lanes.
+            if (normal) flat.FillNormal(a,b / Math.Sqrt(2.0),g);
+            else flat.FillUniform(a,b,g);
+            if (!conjugated) return;
+            for (int i=0;i<count;i++)
+            {
+                int address = RealIndex(Address(i))+1;
+                flat.WriteDouble(address,-flat.ReadDouble(address));
+            }
+        }
+
         internal void FillUniform(double low, double high, Generator g)
         {
+            if (complexLayout) { FillComplexRandom(low,high,g,false); return; }
             if (!is_floating_point() || !(low <= high) || double.IsInfinity(high - low) ||
                 (dtype != float64 && float.IsInfinity((float)(high - low))))
                 throw new ArgumentException("Expected finite uniform bounds and a floating dtype.");
@@ -166,7 +183,7 @@ public static partial class torch
                 if (wide)
                 {
                     double value = low + Unit64(words, i) * (high - low);
-                    version.Doubles[dst] = value == high ? low : value;
+                    WriteDouble(dst,value == high ? low : value);
                 }
                 else
                 {
@@ -187,8 +204,8 @@ public static partial class torch
                 {
                     double r = Math.Sqrt(-2.0 * Math.Log(1.0 - Unit64(words, index)));
                     double theta = Math.Tau * Unit64(words, index + 8);
-                    version.Doubles[output + j] = mean + std * (r * Math.Cos(theta));
-                    version.Doubles[output + j + 8] = mean + std * (r * Math.Sin(theta));
+                    WriteDouble(output+j,mean + std * (r * Math.Cos(theta)));
+                    WriteDouble(output+j+8,mean + std * (r * Math.Sin(theta)));
                 }
                 else
                 {
@@ -202,6 +219,7 @@ public static partial class torch
 
         internal void FillNormal(double mean, double std, Generator g)
         {
+            if (complexLayout) { FillComplexRandom(mean,std,g,true); return; }
             if (!is_floating_point() || !(std >= 0.0))
                 throw new ArgumentException("Expected floating input and nonnegative standard deviation.");
             if (!dense || count < 16)

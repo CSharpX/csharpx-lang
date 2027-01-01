@@ -8,6 +8,7 @@ from pathlib import Path
 
 OUTPUT = Path(__file__).resolve().parents[1] / "libraries/TorchSharp/TypedInputs.csxx"
 TYPES = ("bool", "byte", "sbyte", "short", "int", "long", "Half", "BFloat16", "float", "double")
+COMPLEX_TYPES = ("(float Real, float Imaginary)", "System.Numerics.Complex")
 PARAMS = "ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null"
 SHAPES = (
     ("", "null"),
@@ -28,7 +29,11 @@ def emit():
     def overload(name, parameters, body):
         lines.extend((f"    public static Tensor {name}({parameters})", f"        => {body};"))
 
-    for t in TYPES:
+    for t in TYPES + COMPLEX_TYPES:
+        # Complex input arrays store pairs. Copy them once to interleaved
+        # primitive storage except for the explicit array aliasing factory.
+        pair = t in COMPLEX_TYPES
+        own = "CopyInput" if pair else "OwnInput"
         if t != TYPES[0]:
             lines.append("")
         # Only the storage constructor depends on the primitive element type.
@@ -36,7 +41,7 @@ def emit():
             "float": "FloatHeader(data, shape)",
             "Half": "Tensor.ReducedArray(data, null, shape, false)",
             "BFloat16": "Tensor.ReducedArray(null, data, shape, false)",
-        }.get(t, "Tensor.Wrap(data, shape)")
+        }.get(t, "Tensor.ComplexHeader(data, shape)" if pair else "Tensor.Wrap(data, shape)")
         lines.extend((f"    private static Tensor BufferHeader({t}[] data, long[] shape)", f"        => {pack};"))
 
         var = "dataArray" if t == "long" else "rawArray"
@@ -48,18 +53,22 @@ def emit():
                  "CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names)")
         for rank in (2, 3, 4):
             overload("tensor", f"{t}[{',' * (rank - 1)}] rawArray, {PARAMS}",
-                     "OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names)")
+                     f"{own}(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names)")
         for suffix, shape in SHAPES:
             overload("tensor", f"IList<{t}> rawArray, {suffix}{PARAMS}",
-                     f"OwnInput(BufferHeader(ListValues(rawArray), {shape}), dtype, device, requires_grad, names)")
+                     f"{own}(BufferHeader(ListValues(rawArray), {shape}), dtype, device, requires_grad, names)")
         if t == "int":
             suffix, shape = SHAPES[-1]
             overload("tensor", f"int[] rawArray, {suffix}{PARAMS}",
                      f"CopyInput(BufferHeader(rawArray, {shape}), dtype, device, requires_grad, names)")
-        for form in (f"{t}[]", f"IList<{t}>"):
+        element = "(float, float)" if t == COMPLEX_TYPES[0] else t
+        for form in (f"{element}[]", f"IList<{element}>"):
             prefix = "" if form == "IList<bool>" else "torch."
             body = ("AsArrayInput(from_array(rawArray), dtype, device)" if form.endswith("[]")
                     else "OwnInput(from_array(ListValues(rawArray)), dtype, device, false, null)")
+            if pair:
+                body = ("AsArrayInput(BufferHeader(rawArray,null).BorrowInput(), dtype, device)" if form.endswith("[]")
+                        else "CopyInput(BufferHeader(ListValues(rawArray),null), dtype, device, false, null)")
             overload("as_tensor", f"{form} rawArray, {prefix}ScalarType? dtype = null, {prefix}Device? device = null", body)
     return "\n".join([*lines, "}", ""])
 

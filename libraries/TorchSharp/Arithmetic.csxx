@@ -202,7 +202,7 @@ public static partial class torch
             if (object.ReferenceEquals(prior,this) && dtype == kind && dtype == right.dtype)
             {
 #if CSXX_GPU_HOST
-                if (count > 0 && dense && dtype == float32 && is_device_resident && Accelerate(this,right))
+                if (count > 0 && dense && !SignedView && dtype == float32 && is_device_resident && Accelerate(this,right))
                 {
                     int width = right.count == 1 && count > 1 ? 1 : right.SharedRowWidth(dimensions,count);
                     Tensor input = width != 0 || right.count == count ? right : right.Expanded(dimensions);

@@ -298,4 +298,62 @@ public static partial class torch
         => AsArrayInput(from_array(rawArray), dtype, device);
     public static Tensor as_tensor(IList<double> rawArray, torch.ScalarType? dtype = null, torch.Device? device = null)
         => OwnInput(from_array(ListValues(rawArray)), dtype, device, false, null);
+
+    private static Tensor BufferHeader((float Real, float Imaginary)[] data, long[] shape)
+        => Tensor.ComplexHeader(data, shape);
+    public static Tensor tensor((float Real, float Imaginary)[] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, null), dtype, device, requires_grad, names);
+    public static Tensor tensor((float Real, float Imaginary)[] rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, DimensionList(dimensions)), dtype, device, requires_grad, names);
+    public static Tensor tensor((float Real, float Imaginary)[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
+    public static Tensor tensor((float Real, float Imaginary)[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor((float Real, float Imaginary)[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor((float Real, float Imaginary)[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<(float Real, float Imaginary)> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<(float Real, float Imaginary)> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), DimensionList(dimensions)), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<(float Real, float Imaginary)> rawArray, long rows, long columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { rows, columns }), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<(float Real, float Imaginary)> rawArray, long dim0, long dim1, long dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { dim0, dim1, dim2 }), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<(float Real, float Imaginary)> rawArray, long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { dim0, dim1, dim2, dim3 }), dtype, device, requires_grad, names);
+    public static Tensor as_tensor((float, float)[] rawArray, torch.ScalarType? dtype = null, torch.Device? device = null)
+        => AsArrayInput(BufferHeader(rawArray,null).BorrowInput(), dtype, device);
+    public static Tensor as_tensor(IList<(float, float)> rawArray, torch.ScalarType? dtype = null, torch.Device? device = null)
+        => CopyInput(BufferHeader(ListValues(rawArray),null), dtype, device, false, null);
+
+    private static Tensor BufferHeader(System.Numerics.Complex[] data, long[] shape)
+        => Tensor.ComplexHeader(data, shape);
+    public static Tensor tensor(System.Numerics.Complex[] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, null), dtype, device, requires_grad, names);
+    public static Tensor tensor(System.Numerics.Complex[] rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, DimensionList(dimensions)), dtype, device, requires_grad, names);
+    public static Tensor tensor(System.Numerics.Complex[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
+    public static Tensor tensor(System.Numerics.Complex[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(System.Numerics.Complex[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(System.Numerics.Complex[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<System.Numerics.Complex> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<System.Numerics.Complex> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), DimensionList(dimensions)), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<System.Numerics.Complex> rawArray, long rows, long columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { rows, columns }), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<System.Numerics.Complex> rawArray, long dim0, long dim1, long dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { dim0, dim1, dim2 }), dtype, device, requires_grad, names);
+    public static Tensor tensor(IList<System.Numerics.Complex> rawArray, long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => CopyInput(BufferHeader(ListValues(rawArray), new long[] { dim0, dim1, dim2, dim3 }), dtype, device, requires_grad, names);
+    public static Tensor as_tensor(System.Numerics.Complex[] rawArray, torch.ScalarType? dtype = null, torch.Device? device = null)
+        => AsArrayInput(BufferHeader(rawArray,null).BorrowInput(), dtype, device);
+    public static Tensor as_tensor(IList<System.Numerics.Complex> rawArray, torch.ScalarType? dtype = null, torch.Device? device = null)
+        => CopyInput(BufferHeader(ListValues(rawArray),null), dtype, device, false, null);
 }

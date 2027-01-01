@@ -48,7 +48,7 @@ public static partial class torch
 
         private Tensor NewCopy(long[] size)
         {
-            Tensor result = new Tensor(size, version.Kind).BindQuantizer(ReshapedChannels(size));
+            Tensor result = new Tensor(size, complexLayout ? dtype : version.Kind).BindQuantizer(ReshapedChannels(size));
             if (dimensionNames != null && SameShape(dimensions, size))
                 result.dimensionNames = dimensionNames;
             return result;

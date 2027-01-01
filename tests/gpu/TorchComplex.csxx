@@ -1,0 +1,108 @@
+using System;
+using System.Numerics;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+var z = tensor(new double[]{1.0,2.0,3.0,4.0,-5.0,6.0,7.0,-8.0},device:device).reshape(2,2,2).view_as_complex();
+var h = z.H.clone();
+#if CSXX_GPU_HOST
+if (scope.Downloads!=0 || !h.is_device_resident) throw new Exception("conjugate host fallback");
+#endif
+if (h.dtype != complex128 || h.ElementSize != 16 || h.numel() != 4 || h.is_conj() ||
+    h.ReadCpuValue<Complex>(1) != new Complex(-5,-6)) throw new Exception("adjoint");
+var g = z.conj().imag;
+if (!g.is_neg() || g.stride(1)!=2 || g.storage_offset()!=1) throw new Exception("layout");
+g.copy_(tensor(new double[]{3.0,-4.0,6.0,-8.0},device:device).reshape(2,2));
+if (z.imag.ReadCpuDouble(0)!=-3 || z.real.ReadCpuDouble(0)!=1 || z.real.ReadCpuDouble(3)!=7)
+    throw new Exception("write alias");
+var w = complex(z.real.@float(),z.imag.@float());
+var p = w.conj().select(0,0).select(0,0).item<(float,float)>();
+if (p.Item1!=1 || p.Item2!=3) throw new Exception("pair item");
+using var a = w.cpu().data<(float,float)>();
+a[0,1]=(13.0f,-7.0f);
+if (a.ToArray()[1].Item2!=-7.0f) throw new Exception("accessor");
+using var b = h.cpu().data<Complex>();
+if (b[0,1].Real!=-5 || b.ToArray()[2].Imaginary!=-4) throw new Exception("wide accessor");
+var u = tensor(new float[]{1.0f,2.0f,3.0f,4.0f},device:device,requires_grad:true);
+var t = u.reshape(2,2).view_as_complex();
+t.conj().imag.sum().backward();
+if (u.grad.ReadCpuSingle(0)!=0 || u.grad.ReadCpuSingle(1)!=-1 || u.grad.ReadCpuSingle(3)!=-1)
+    throw new Exception("imag gradient");
+var external = new Complex[2,2] {{Complex.One,new Complex(2.25,-1.5)}, {new Complex(4,5),Complex.ImaginaryOne}};
+var shared = from_array(external);
+var owned = tensor(external,device:device);
+if (shared.dtype != complex128 || shared.stride(0) != 2 || owned[0,1].item<Complex>() != external[0,1])
+    throw new Exception("Complex rectangular input");
+shared.conj().imag[0,1].fill_(7.25);
+if (external[0,1].Imaginary!=-7.25 || external[0,1].Real!=2.25 || owned[0,1].item<Complex>().Imaginary!=-1.5)
+    throw new Exception("borrowed matrix isolated from copy");
+external[1,0]=new Complex(-9.0,3.5);
+using var sharedData=shared.data<Complex>();
+if (shared.real[1,0].item<double>()!=-9.0 || sharedData[1,0].Imaginary!=3.5)
+    throw new Exception("borrowed owner mutation");
+sharedData[1,1]=new Complex(2.0,3.0);
+if (external[1,1].Real!=2.0 || external[1,1].Imaginary!=3.0) throw new Exception("borrowed accessor");
+var pairValues = new (float,float)[]{(2.0f,3.0f),(-5.0f,-6.0f),(7.0f,8.0f)};
+var aliasZ = as_tensor(pairValues);
+var copyZ = tensor(pairValues, device:device);
+aliasZ.conj_physical_();
+if (pairValues[0].Item2!=-3.0f || pairValues[2].Item2!=-8.0f || copyZ[0].item<(float,float)>().Item2!=3.0f)
+    throw new Exception("in-place conjugation");
+using var neg = aliasZ.conj().imag.data<float>();
+neg[1] = 11.5f;
+if (pairValues[1].Item2!=-11.5f || neg[1]!=11.5f || aliasZ.imag.ReadCpuSingle(1)!=-11.5f)
+    throw new Exception("signed component accessor");
+var pairView = frombuffer(pairValues,complex64,1,1);
+pairView.real.fill_(9.0);
+if (pairView.storage_offset()!=0 || pairView.view_as_real().storage_offset()!=0 || pairValues[1].Item1!=9.0f)
+    throw new Exception("complex frombuffer");
+var scalar = tensor((1.0f,-1.0f),device:device);
+var wide = tensor(new Complex(3.0,0.0000000001),device:device);
+if (scalar.dtype!=complex64 || wide.dtype!=complex128 || wide.ToScalar().ToComplexFloat64().Imaginary!=0.0000000001)
+    throw new Exception("complex scalar width");
+var f = full(new long[]{3},new Complex(2.0,5.0),dtype:complex128,device:device);
+if (f[1].item<Complex>().Imaginary!=5 || f[2].item<Complex>().Real!=2)
+    throw new Exception("complex full");
+var flipped = tensor(2.0,3.0,dtype:complex64,device:device,requires_grad:true);
+var trackedOutput = flipped.conj();
+int rejected = 0;
+try { trackedOutput.backward(); } catch (ArgumentException) { rejected++; }
+try { trackedOutput.backward(tensor(1.0f,device:device)); } catch (ArgumentException) { rejected++; }
+trackedOutput.backward(tensor(1.0f,2.0f,device:device));
+if (flipped.grad.item<(float,float)>().Item2!=-2.0f) throw new Exception("gradient sign");
+try { w.conj().view_as_real(); } catch (ArgumentException) { rejected++; }
+try { z.view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { empty(3,4).view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { empty(2,2).mT.view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { empty(3,3).narrow(1,0,2).view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { empty(4).narrow(0,1,2).view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { ones(2,dtype:int64).view_as_complex(); } catch (ArgumentException) { rejected++; }
+try { z.data<double>(); } catch (ArgumentException) { rejected++; }
+try { z.ReadCpuDouble(0); } catch (ArgumentException) { rejected++; }
+try { z.ReadCpuValue<(float,float)>(0); } catch (ArgumentException) { rejected++; }
+if (rejected!=12) throw new Exception($"Complex errors {rejected}");
+var emptyZ=zeros(new long[]{2,0,4},dtype:complex64);
+if (emptyZ.view_as_real().size(-1)!=2 || emptyZ.view_as_real().view_as_complex().numel()!=0)
+    throw new Exception("empty view");
+var offsetData=new float[]{123.0f,1.0f,2.0f,3.0f,4.0f,321.0f};
+var offset=frombuffer(offsetData,float32,4,1).reshape(2,2).view_as_complex();
+offset.conj().imag.fill_(8.0f);
+if (offset.storage_offset()!=0 || offsetData[2]!=-8.0f || offsetData[4]!=-8.0f || offsetData[5]!=321.0f || offsetData[0]!=123.0f)
+    throw new Exception("odd base for complex buffer");
+var owner = nn.Linear(1,1);
+var lanes = tensor(new float[]{1,2,3,4},new long[]{2,2});
+var tied = lanes.view_as_complex();
+owner.register_buffer("imag",tied.conj().imag);
+owner.register_buffer("original",tied);
+owner.to(device,float64);
+if (tied.dtype!=complex128 || lanes.dtype!=float64 || tied[1].item<Complex>()!=new Complex(3,4) ||
+    owner.get_buffer("imag").ReadCpuDouble(1)!=-4) throw new Exception("tied complex transfer");
+var generic = pairValues.ToTensor(new long[]{3});
+generic[2].imag.fill_(13.0f);
+if (pairValues[2].Item2!=13.0f) throw new Exception("generic pair tensor");
+Console.WriteLine("Complex storage and conjugate views passed");

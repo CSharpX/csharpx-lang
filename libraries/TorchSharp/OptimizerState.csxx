@@ -128,7 +128,7 @@ namespace TorchSharp
             bool aliased = object.ReferenceEquals(param.BackingStorage,grad.BackingStorage);
 #if CSXX_GPU_HOST
             if (Count != 0 && !aliased && param.dtype == float32 && param.is_device_resident &&
-                DisposeScope.Active && param.is_contiguous())
+                DisposeScope.Active && param.is_contiguous() && !param.is_neg())
             {
                 P = param.BorrowDevice();
                 G = DisposeScope.Input(grad,0);

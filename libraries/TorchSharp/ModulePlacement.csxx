@@ -30,7 +30,12 @@ internal sealed class ModuleTransfer
     {
         StorageVersion source = value.BackingStorage;
         if (pending.ContainsKey(source)) return;
-        ScalarType type = value.is_floating_point() ? dtype ?? value.dtype : value.dtype;
+        // Always stage physical lanes. A real component and its complex
+        // parent may be registered in either order or share a gradient.
+        ScalarType type = source.HasPairLayout ? dtype ?? source.Kind :
+            (value.is_floating_point() ? dtype ?? value.dtype : value.dtype);
+        if (source.HasPairLayout && type != float32 && type != float64)
+            throw new ArgumentException("Complex module storage requires float32 or float64 lanes.");
         StorageVersion replacement = value.ConvertStorage(type, device, nonBlocking);
         pending.Add(source, replacement);
         sources.Add(source);
@@ -82,7 +87,7 @@ public static partial class torch
             if (is_device_resident) CheckDeviceOwner();
 #endif
             int first = version.First;
-            var whole = new Tensor(this, new long[] { StorageLength-first }, new long[] { 1 }, first);
+            var whole = new Tensor(this, new long[] { version.Length-first }, new long[] { 1 }, first,-1);
             if (quantizer != null)
             {
                 if (type != dtype) throw new ArgumentException("Quantized module buffers retain their dtype.");
@@ -94,8 +99,8 @@ public static partial class torch
             {
                 // Tied views keep their physical origins across a module
                 // move. Recreate the pitch without reading outside a slice.
-                var padded = new Tensor(new long[]{StorageLength},type);
-                using var visible = new Tensor(padded,new long[]{StorageLength-first},new long[]{1},first);
+                var padded = new Tensor(new long[]{version.Length},type);
+                using var visible = new Tensor(padded,new long[]{version.Length-first},new long[]{1},first);
                 using (no_grad()) { visible.copy_(result); }
                 result = padded;
             }

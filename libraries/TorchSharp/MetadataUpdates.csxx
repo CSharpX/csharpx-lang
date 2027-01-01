@@ -49,6 +49,9 @@ public static partial class torch
             count = source.count;
             origin = source.origin;
             dense = source.dense;
+            complexLayout = source.complexLayout;
+            conjugated = source.conjugated;
+            negativeView = source.negativeView;
             checkOverlap = source.checkOverlap;
             dimensionNames = source.dimensionNames;
             quantizer = source.quantizer;

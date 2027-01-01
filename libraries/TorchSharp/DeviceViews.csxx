@@ -18,7 +18,7 @@ public static partial class torch
         // or broadcast. Multiple batch axes must form one affine index.
         internal nint BorrowAttention(int[] layout)
         {
-            if (!is_device_resident) return IntPtr.Zero;
+            if (!is_device_resident || SignedView) return IntPtr.Zero;
             CheckDeviceOwner();
             int rank = dimensions.Length;
             if (rank < 2 || (dimensions[rank - 1] > 1 && steps[rank - 1] != 1))
@@ -63,14 +63,14 @@ public static partial class torch
         {
             CheckDeviceOwner();
             source.CheckDeviceOwner();
-            if (dense && source.version != version)
+            if (dense && !SignedView && source.version != version)
             {
                 MarkDeviceWrite();
                 source.CopyToDevice(BorrowDevice());
                 return;
             }
             nint input;
-            if (source.version != version && source.dense)
+            if (source.version != version && source.dense && !source.SignedView)
                 input = source.BorrowDevice();
             else
             {
@@ -78,7 +78,7 @@ public static partial class torch
                 source.CopyToDevice(input);
             }
             MarkDeviceWrite();
-            if (dense)
+            if (dense && !SignedView)
                 Cuda.Check(Cuda.cudaMemcpyAsync(BorrowDevice(), input, (ulong)nbytes,
                     Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
             else
@@ -90,7 +90,7 @@ public static partial class torch
         internal void CopyToDevice(nint dst)
         {
             CheckDeviceOwner();
-            if (dense)
+            if (dense && !SignedView)
             {
                 Cuda.Check(Cuda.cudaMemcpyAsync(dst, BorrowDevice(), (ulong)nbytes,
                     Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
@@ -133,7 +133,13 @@ public static partial class torch
             {
                 int start = mirror == null ? Address(first) : MirrorAddress(first,mirror);
                 int status;
-                if (ElementSize == 8)
+                if ((complexLayout || negativeView) && version.Kind == float64)
+                    status = Kernels.GatherLanes64(blocks, 256, version.Device, buffer, start, first, span,
+                                    d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
+                else if (complexLayout || negativeView)
+                    status = Kernels.GatherLanes32(blocks, 256, version.Device, buffer, start, first, span,
+                                    d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
+                else if (ElementSize == 8)
                     status = Kernels.Gather64(blocks, 256, version.Device, buffer, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else if (ElementSize == 1)

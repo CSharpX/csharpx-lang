@@ -39,6 +39,12 @@ class Suite:
         self.statements.append(source)
 
     def tensor(self, name, data, grad=True, dtype=torch.float32):
+        if dtype in (torch.complex64, torch.complex128):
+            source = torch.as_tensor(data, dtype=dtype).detach().clone()
+            pairs = torch.view_as_real(source.resolve_conj())
+            self.tensor(name + "Lanes", pairs, False, pairs.dtype)
+            self.line(f"var {name} = {name}Lanes.view_as_complex().requires_grad_({str(grad).lower()});")
+            return source.requires_grad_(grad)
         storage = dtype if dtype in PRIMITIVES else torch.float32
         t = torch.as_tensor(data, dtype=storage).detach().clone().requires_grad_(grad)
         options = self.device
@@ -74,6 +80,10 @@ class Suite:
         tests.append(f"{var}.dtype != {dtype_name(expected.dtype)}")
         tests.extend(f"{var}.size({d}) != {n}" for d, n in enumerate(expected.shape))
         self.line(f"if ({' || '.join(tests)}) throw new Exception(\"{name} shape\");")
+        if expected.is_complex():
+            self.line(f"var {var}Lanes = {var}.resolve_conj().view_as_real();")
+            var += "Lanes"
+            expected = torch.view_as_real(expected.resolve_conj())
         if expected.dtype in PRIMITIVES:
             read = f"{var}.ReadCpu{PRIMITIVES[expected.dtype][1]}(k)"
             if expected.dtype == torch.bool:
@@ -4952,6 +4962,47 @@ def ldl_factors(s):
         s.check(z+"I",z+".Info",info)
 
 
+def complex_views(s):
+    g = torch.Generator().manual_seed(817)
+    s.line("using var cvEngine = new Generator(817);")
+    for i, dtype in enumerate((torch.complex64, torch.complex128)):
+        z = f"cv{i}"
+        lanes = torch.float32 if i == 0 else torch.float64
+        x = s.tensor(z+"X", torch.randn(3, 4, dtype=dtype), True, dtype)
+        for name, op, expected in [
+            ("Re",".real",x.real), ("Im",".imag",x.imag), ("Real",".view_as_real()",torch.view_as_real(x)),
+            ("Neg",".conj().imag",x.conj().imag), ("Adj",".H.clone()",x.H.clone()),
+            ("Conj",".conj_physical()",x.conj_physical()), ("Back",".conj().resolve_conj()",x.conj().resolve_conj()),
+            ("ToReal",".@double()",x.real.double()), ("IsReal",".isreal()",x.isreal()),
+            ("Slice",".narrow(1,1,2).mH",x.narrow(1,1,2).mH)
+        ]:
+            s.check(z+name,z+"X"+op,expected)
+        compare_vjp(s,z+"ConjD",z+"X.H.imag",x.H.imag,{z+"X":x})
+        v = s.tensor(z+"V", torch.randn(4,3,dtype=dtype), False, dtype)
+        s.check(z+"SeedGrad",f"autograd.grad(new Tensor[] {{{z}X.H}}, new Tensor[] {{{z}X}}, new Tensor[] {{{z}V}})[0]",
+                torch.autograd.grad(x.H,x,v)[0])
+        a = s.tensor(z+"A",torch.randn(3,1,dtype=lanes),True,lanes)
+        b = s.tensor(z+"B",torch.randn(1,5,dtype=lanes),True,lanes)
+        c = torch.complex(a,b)
+        s.check(z+"Z",f"complex({z}A,{z}B)",c)
+        compare_vjp(s,z+"ZGrad",f"complex({z}A,{z}B).view_as_real().square()",
+                    torch.view_as_real(torch.complex(a,b)).square(),{z+"A":a,z+"B":b})
+        s.check(z+"Polar",f"polar({z}A.abs(),{z}B)",torch.polar(a.abs(),b))
+        for n in (0,1,7,9,16,17):
+            for op in ("randn","rand"):
+                y = getattr(torch,op)(n,dtype=dtype,generator=g)
+                s.check(z+op+str(n),f"{op}({n},dtype:{dtype_name(dtype)},{s.device}generator:cvEngine)",y)
+        y = torch.zeros(2,5,dtype=dtype)
+        y.conj().normal_(1.5,2.0,generator=g)
+        s.line(f"var {z}Y = zeros(2,5,{s.device}dtype:{dtype_name(dtype)});")
+        s.line(f"{z}Y.conj().normal_(1.5,2.0,cvEngine);")
+        s.check(z+"SignedNormal",z+"Y",y)
+        y.conj().uniform_(0.3,0.8,generator=g)
+        s.line(f"{z}Y.conj().uniform_(0.3,0.8,cvEngine);")
+        s.check(z+"SignedUniform",z+"Y",y)
+    s.check("cvState","cvEngine.get_state()",g.get_state())
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5085,6 +5136,7 @@ GROUPS = (
     pseudo_inverses,
     least_squares,
     ldl_factors,
+    complex_views,
 )
 
 

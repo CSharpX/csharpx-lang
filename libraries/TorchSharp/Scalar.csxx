@@ -113,6 +113,7 @@ public static partial class torch
         {
             if (count != 1) throw new ArgumentException("A single element is required.");
             EnsureHost(false);
+            if (complexLayout) return ComplexAt(origin);
             if (is_integral()) return new Scalar(ReadInteger(origin),dtype == ScalarType.Bool ? ScalarType.Bool : int64);
             if (is_floating_point()) return new Scalar(ReadDouble(origin),0.0,false);
             throw new ArgumentException("Unsupported scalar storage.");
@@ -121,6 +122,16 @@ public static partial class torch
         public Tensor fill_(Scalar value)
         {
             if (value is null) throw new ArgumentNullException("value");
+            if (complexLayout)
+            {
+                if (tracking && GradMode.Enabled) throw new InvalidOperationException("Use detach() before filling a tracked tensor.");
+                double x = value.RealPart();
+                double y = value.ImaginaryPart();
+                EnsureHost(false);
+                for (int i=0;i<count;i++) WriteComplex(Address(i),x,y);
+                Changed();
+                return this;
+            }
             if (dtype == ScalarType.Bool) return fill_(value.Truth());
             if (torch.is_integral(value.Type)) return fill_(value.ToInt64());
             if (quantizer != null) return fill_(value.ToSingle());

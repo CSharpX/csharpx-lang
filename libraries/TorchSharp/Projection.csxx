@@ -71,6 +71,9 @@ public static partial class torch
                 finally { if (own) scope.Dispose(); }
             }
 #endif
+            if (x.SignedView || x.PairArray) x = x.clone();
+            if (gate.SignedView || gate.PairArray) gate = gate.clone();
+            if (up.SignedView || up.PairArray) up = up.clone();
             x.EnsureHost(false);
             gate.EnsureHost(false);
             up.EnsureHost(false);

@@ -76,9 +76,9 @@ public static partial class torch
         internal nint BorrowDevice()
         {
             RequireValid();
-            if (!is_device_resident || !dense) return IntPtr.Zero;
+            if (!is_device_resident || !dense || SignedView) return IntPtr.Zero;
             DisposeScope.CheckOwner(version.Owner);
-            return new IntPtr(version.Device.ToInt64() + ElementSize * origin);
+            return new IntPtr(version.Device.ToInt64() + ByteOrigin);
         }
 #else
         public bool is_device_resident => false;

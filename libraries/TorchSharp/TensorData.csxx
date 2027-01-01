@@ -23,6 +23,13 @@ public static partial class torch
         {
             EnsureHost(false);
             if (quantizer != null) throw new ArgumentException("Use int_repr() before reading quantized storage.");
+            if (complexLayout)
+            {
+                if ((version.Kind == float32 && (0.0f,0.0f) is T) ||
+                    (version.Kind == float64 && System.Numerics.Complex.Zero is T)) return null;
+                throw new ArgumentException("Use (float,float) for complex64 or Complex for complex128.");
+            }
+            if (PairArray && ((version.Kind==float32 && 0.0f is T) || (version.Kind==float64 && 0.0 is T))) return null;
             if (version.Full is T[] dataFull) return dataFull;
             if (version.Doubles is T[] dataDoubles) return dataDoubles;
             if (version.Halves is T[] dataHalves) return dataHalves;
@@ -35,6 +42,42 @@ public static partial class torch
             if (default(T) is sbyte && version.Signed is T[] dataSigned) return dataSigned;
             if (version.Bools is T[] dataBools) return dataBools;
             throw new ArgumentException("Requested element type does not match the tensor dtype.");
+        }
+
+        // The type test is resolved in the generic specialization. A complex
+        // descriptor has no array of T: real and imaginary views share lanes.
+        private static U AccessCast<T,U>(T value) where T : unmanaged where U : unmanaged
+        {
+            if (value is U typed) return typed;
+            throw new ArgumentException("Element type does not match the tensor dtype.");
+        }
+
+        internal T AccessRead<T>(T[] data, int offset) where T : unmanaged
+        {
+            if (complexLayout) return this.ComplexValue<T>(offset);
+            if (!negativeView && !PairArray) return data[offset];
+            if (version.Kind == float32) return AccessCast<float,T>(Read(offset));
+            return AccessCast<double,T>(ReadDouble(offset));
+        }
+
+        internal void AccessWrite<T>(T[] data, int offset, T value) where T : unmanaged
+        {
+            if (complexLayout)
+            {
+                if (version.Kind == float32)
+                {
+                    var pair = AccessCast<T,(float,float)>(value);
+                    WriteComplex(offset,pair.Item1,pair.Item2);
+                }
+                else
+                {
+                    var z = AccessCast<T,System.Numerics.Complex>(value);
+                    WriteComplex(offset,z.Real,z.Imaginary);
+                }
+            }
+            else if (!negativeView && !PairArray) data[offset] = value;
+            else if (version.Kind == float32) Write(offset, AccessCast<T,float>(value));
+            else WriteDouble(offset,AccessCast<T,double>(value));
         }
 
         internal int AccessOffset(int logical) => Address(logical);

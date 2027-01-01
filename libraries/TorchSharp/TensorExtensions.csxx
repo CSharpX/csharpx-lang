@@ -26,6 +26,10 @@ public static partial class TensorExtensionMethods
         else if (typeof(T) == typeof(sbyte)) value = Tensor.Wrap(rawArray as sbyte[], dimensions);
         else if (typeof(T) == typeof(byte)) value = Tensor.Wrap(rawArray as byte[], dimensions);
         else if (typeof(T) == typeof(bool)) value = Tensor.Wrap(rawArray as bool[], dimensions);
+        else if (typeof(T) == typeof(System.Numerics.Complex))
+            value = Tensor.ComplexHeader(Array.TryGetFlatView<System.Numerics.Complex>(rawArray),dimensions);
+        else if (typeof(T) == typeof((float,float)))
+            value = Tensor.ComplexHeader(Array.TryGetFlatView<(float,float)>(rawArray),dimensions);
         else throw new ArgumentException("Unsupported tensor element type.");
         return (doCopy ? value.clone() : value).requires_grad_(requires_grad);
     }
@@ -33,7 +37,7 @@ public static partial class TensorExtensionMethods
     public static Tensor ToTensor<T>(this T scalar, Device? device = null, bool requires_grad = false) where T : struct
     {
         var data = new T[] { scalar };
-        return data.ToTensor(new long[0], requires_grad:requires_grad).Place(device);
+        return data.ToTensor(new long[0], doCopy:device != null && device.type != DeviceType.CPU, requires_grad:requires_grad).Place(device);
     }
 
     public static ReadOnlySpan<int> IntShape(this Tensor tensor)

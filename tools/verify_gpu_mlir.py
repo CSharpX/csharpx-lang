@@ -101,7 +101,8 @@ def verify_grouped(kernel, mlir=True):
     print("GroupMix passed nine shapes with separate group pitches and in-place updates.")
 
 
-RECURRENT = ("GruGate", "GruGateGrad", "LstmGate", "LstmGateGrad")
+RECURRENT = tuple(cell+bias+"Gate"+grad for cell in ("Gru","Lstm")
+                  for bias in ("","Bias") for grad in ("","Grad"))
 
 
 def verify_recurrent(library, mlir=True):
@@ -121,7 +122,7 @@ def verify_recurrent(library, mlir=True):
 
     def sigma(t):
         return 1/(1+math.exp(-t))
-    for gates,name in [(3,"GruGate"),(4,"LstmGate")]:
+    for gates,name in [(3,"GruGate"),(4,"LstmGate"),(3,"GruBiasGate"),(4,"LstmBiasGate")]:
         for width in (1,3,65,511,512,513,2051):
             n = width*3
             def buf(k, phase=None):
@@ -133,16 +134,24 @@ def verify_recurrent(library, mlir=True):
             x,h,old = buf(gates,2),buf(gates,19),buf(1,30)
             out,cell,do,dc = buf(1),buf(1),buf(1,13),buf(1,7)
             dx,dh,ds = buf(gates),buf(gates),buf(1)
+            extra = []
+            if "Bias" in name:
+                length = gates*width
+                extra = [(f32*(length+13))(*[((j*11+phase)%17-8)/32 for j in range(length)],*([-789.]*13))
+                         for phase in (2,7)]
             if gates==3:
-                launch(name,width,n,x,h,old,out)
-                launch(name+"Grad",width,n,x,h,old,do,dx,dh,ds)
+                launch(name,width,n,x,h,old,*extra,out)
+                launch(name+"Grad",width,n,x,h,old,*extra,do,dx,dh,ds)
             else:
-                launch(name,width,n,x,h,old,out,cell)
-                launch(name+"Grad",width,n,x,h,old,do,dc,dx,ds)
+                launch(name,width,n,x,h,old,*extra,out,cell)
+                launch(name+"Grad",width,n,x,h,old,*extra,do,dc,dx,ds)
                 dh=dx
             for j in range(n):
                 offsets = [j+(j//width*(gates-1)+gate)*width for gate in range(gates)]
                 args = [x[i] for i in offsets]+[h[i] for i in offsets]+[old[j]]
+                for side,bias in enumerate(extra):
+                    for gate in range(gates):
+                        args[side*gates+gate] += bias[gate*width+j%width]
                 def forward(values):
                     a,b,s = values[:gates],values[gates:-1],values[-1]
                     p = [u+v for u,v in zip(a,b)]
@@ -165,7 +174,7 @@ def verify_recurrent(library, mlir=True):
                     args[k] += step
                     expected = ((yp-ym)*do[j]+(cp-cm)*dc[j])/(2*step)
                     assert abs(got-expected)<4e-6,(name,width,j,k,got,expected)
-    print("GRU and LSTM gates passed seven widths, directional gradients and guards.")
+    print("GRU and LSTM gates with and without bias passed seven widths, directional gradients and guards.")
 
 
 def verify_optimizer(kernel, mlir=True):

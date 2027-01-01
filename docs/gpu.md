@@ -625,6 +625,12 @@ gradients against PyTorch.
 
 [`DeviceRecurrent`](../libraries/TorchSharp/DeviceRecurrent.csxx) fuses
 the FP32 GRU or LSTM gates and their first derivatives using grouped maps.
+Cells with two biases use `TileLoadGroupRow` to read the projected
+biases inside the gates. Both projection gradients also feed the
+corresponding bias reductions. A sequence under `no_grad()` can take
+the same path. For a trainable input bias, the sequence keeps a single
+batched bias operation and reduction across all time steps. A cell with
+only one bias falls back to a separate bias operation.
 LSTM emits two dense state planes and shares the same gradient between
 the two projected inputs. `create_graph:true` recomputes the gates using
 differentiable operations. Other dtypes use the composed path. Rectangular
@@ -638,11 +644,11 @@ uses three rows, 17 input features and 65 hidden features.
 
 | Cell | Composed forward / backward | Fused forward / backward | Fused backward uploads / downloads |
 |---|---:|---:|---:|
-| GRU | 22 / 46 | 5 / 20 | 1 / 0 |
-| LSTM | 20 / 52 | 5 / 27 | 1 / 0 |
+| GRU | 22 / 46 | 3 / 20 | 1 / 0 |
+| LSTM | 20 / 52 | 3 / 27 | 1 / 0 |
 
 Use `verify_gpu_rows.py --grouped-only` and `verify_gpu_mlir.py` to
-compare the four gate kernels with finite differences at seven widths.
+compare eight gate kernels with finite differences at seven widths.
 Use `verify_torchsharp.py --group recurrent_higher --group device_slice_gradients`
 for higher derivatives, shared states and slice adjoints.
 

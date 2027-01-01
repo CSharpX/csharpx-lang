@@ -302,7 +302,9 @@ public static partial class torch
                         Tensor input = node.Parents[i];
                         if (!Needed(input, route)) continue;
                         Tensor delta;
-                        if (deltas != null)
+                        if (node.Kind == Op.Recurrent && node.Starts[i]>=3)
+                            delta = SumTo(deltas[node.Starts[i]-3],input);
+                        else if (deltas != null)
                             delta = deltas[node.Starts[i]];
                         else if (node.Kind == Op.Bounded)
                             delta = BoundDerivative(node,upstream,node.Starts[i]);

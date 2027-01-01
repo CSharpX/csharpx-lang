@@ -206,6 +206,9 @@ public static partial class torch
         // Save all operand versions, even for constants. The same tensor
         // may supply several operands, each contributing a separate edge.
         private static GradNode TrackTernary(Op kind, Tensor result, Tensor x, Tensor y, Tensor z)
+            => TrackInputs(kind,result,x,y,z,null);
+
+        private static GradNode TrackInputs(Op kind, Tensor result, Tensor x, Tensor y, Tensor z, Tensor[] extra)
         {
             var node = new GradNode();
             node.Kind = kind;
@@ -218,12 +221,23 @@ public static partial class torch
             node.OutputVersion = result.version.Value;
             int edges = (x.tracking ? 1 : 0) + (y is not null && y.tracking ? 1 : 0) +
                         (z is not null && z.tracking ? 1 : 0);
+            int count = extra is null ? 0 : extra.Length;
+            if (count>0)
+            {
+                node.SavedTensors = extra;
+                node.SavedVersions = new long[count];
+                for (int i=0; i<count; i++)
+                {
+                    node.SavedVersions[i] = extra[i].version.Value;
+                    if (extra[i].tracking) edges++;
+                }
+            }
             node.Parents = new Tensor[edges];
             node.Starts = new int[edges];
             int index = 0;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 3+count; i++)
             {
-                Tensor input = i == 0 ? x : i == 1 ? y : z;
+                Tensor input = i == 0 ? x : i == 1 ? y : i == 2 ? z : extra[i-3];
                 if (input is null) continue;
                 input.SaveForBackward();
                 if (!input.tracking) continue;

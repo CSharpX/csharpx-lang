@@ -3538,6 +3538,11 @@ def check_recurrent(s, tag, kind, layers, batch_first, bidirectional, use_bias, 
     s.line(f"{z}.flatten_parameters();")
     s.line(f"var {z}Result = {z}.call(input:{expr}{state});")
     out,hid = mod(x,h)
+    if use_bias and kind!="RNN" and not training:
+        member = ".Item1.data" if packed else ".Item1"
+        s.line(f"using (no_grad()) {{ var {z}Frozen = {z}.call(input:{expr}{state});")
+        s.check(z+"Frozen",z+"Frozen"+member,out.data if packed else out)
+        s.line("}")
     result = z+"Result.Item1"
     if packed:
         s.check(z+"Data",result+".data",out.data)
@@ -3611,6 +3616,16 @@ def recurrent_higher(s):
         s.check(z+"OnlyH",f"autograd.grad(new Tensor[] {{ {z}Y.sum() }},"
                 f"new Tensor[] {{ {z}H }},retain_graph:true)[0]",
                 torch.autograd.grad(y.sum(),h,retain_graph=True)[0])
+        di,dj = torch.autograd.grad(y.sum(),(m.bias_ih,m.bias_hh),create_graph=True,retain_graph=True)
+        s.line(f"var {z}DB = autograd.grad(new Tensor[] {{ {z}Y.sum() }},"
+               f"new Tensor[] {{ {z}.bias_ih,{z}.bias_hh }},create_graph:true,retain_graph:true);")
+        s.check(z+"DBI",z+"DB[0]",di)
+        s.check(z+"DBH",z+"DB[1]",dj)
+        ddi,ddj = torch.autograd.grad(di.square().sum()+dj.sum(),(m.bias_ih,m.bias_hh),retain_graph=True)
+        s.line(f"var {z}DDB = autograd.grad(new Tensor[] {{ {z}DB[0].square().sum()+{z}DB[1].sum() }},"
+               f"new Tensor[] {{ {z}.bias_ih,{z}.bias_hh }},retain_graph:true);")
+        s.check(z+"DDBI",z+"DDB[0]",ddi)
+        s.check(z+"DDBH",z+"DDB[1]",ddj)
         dx,dh = torch.autograd.grad(y.sum(),(x,h),create_graph=True)
         s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}Y.sum() }},"
                f"new Tensor[] {{ {z}X,{z}H }},create_graph:true,retain_graph:true);")

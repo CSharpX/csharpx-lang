@@ -100,7 +100,7 @@ long packs = scope.DevicePacks;
 long up = scope.Uploads;
 long down = scope.Downloads;
 var gy = gate3.call(gx,gh);
-if (scope.Dispatches-before>5 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
+if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
     throw new Exception("GRU gate dispatch");
 before = scope.Dispatches;
 gy.sum().backward();
@@ -110,7 +110,7 @@ before = scope.Dispatches;
 up = scope.Uploads;
 packs = scope.DevicePacks;
 var pair = gate4.call(gx,(gh,gc));
-if (scope.Dispatches-before>5 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
+if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
     throw new Exception("LSTM gate dispatch");
 before = scope.Dispatches;
 (pair.Item1+pair.Item2).sum().backward();
@@ -120,5 +120,14 @@ var saved = gate4.call(gx,(gh,gc));
 using (no_grad()) gc.fill_(2.0);
 try { saved.Item2.sum().backward(); } catch (InvalidOperationException) { errors++; }
 if (errors!=7) throw new Exception("Cell state mutation went unnoticed");
+var next = gate3.call(gx,gh);
+using (no_grad()) gate3.bias_hh.zero_();
+try { next.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=8) throw new Exception("Cell bias mutation went unnoticed");
+var unpaired = nn.GRUCell(17,65,device:target);
+unpaired.bias_hh=null;
+unpaired.call(gx,gh).sum().backward();
+if (unpaired.bias_ih.grad is null || unpaired.bias_ih.grad.size(0)!=195)
+    throw new Exception("One-sided bias fallback");
 #endif
 Console.WriteLine("Recurrent passed");

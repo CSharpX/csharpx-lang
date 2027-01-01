@@ -72,7 +72,10 @@ public abstract class RecurrentLayer<TState,TResult> : Recurrent<TState,TResult>
                 Tensor c = lstm ? memory.select(0,slot) : null;
                 // One input projection for the entire layer and direction.
                 // Only the hidden projection depends on previous steps.
-                Tensor projection = Affine(values,slot,false);
+                bool combine = CombineBias(values,slot,true);
+                Tensor bx = combine ? get_bias_ih(slot) : null;
+                Tensor bh = combine ? get_bias_hh(slot) : null;
+                Tensor projection = Affine(values,slot,false,combine);
                 var rows = new Tensor[steps];
                 for (int i=0; i<steps; i++)
                 {
@@ -82,7 +85,7 @@ public abstract class RecurrentLayer<TState,TResult> : Recurrent<TState,TResult>
                     Tensor x = projection.narrow(0,start,n);
                     Tensor prev = n==batch ? h : h.narrow(0,0,n);
                     Tensor old = !lstm || n==batch ? c : c.narrow(0,0,n);
-                    var pair = RecurrentMath.Step(gates,activation,x,Affine(prev,slot,true),prev,old);
+                    var pair = RecurrentMath.Step(gates,activation,x,Affine(prev,slot,true,combine),prev,old,bx,bh);
                     rows[t] = pair.Item1;
                     h = Update(pair.Item1,h,n,batch);
                     if (lstm) c = Update(pair.Item2,c,n,batch);

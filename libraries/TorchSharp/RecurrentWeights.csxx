@@ -110,11 +110,25 @@ public abstract class Recurrent<TState,TResult> : torch.nn.Module<Tensor,TState,
     public void set_bias_ih(Tensor? value, long idx) => Replace(idx,2,value);
     public void set_bias_hh(Tensor? value, long idx) => Replace(idx,3,value);
 
-    internal Tensor Affine(Tensor x, int layer, bool hidden)
+    internal bool CombineBias(Tensor input, int slot, bool sequence)
+    {
+#if CSXX_GPU_HOST
+        if (gates==1 || input.dtype!=float32 || !Tensor.Accelerate(input)) return false;
+        Parameter x = slots[4*slot+2];
+        Parameter h = slots[4*slot+3];
+        // A training scan projects all time steps in one matrix. Preserve
+        // its one shared input-bias reduction instead of adding one per step.
+        return x is not null && h is not null && (!sequence || !torch.is_grad_enabled() || !x.requires_grad);
+#else
+        return false;
+#endif
+    }
+
+    internal Tensor Affine(Tensor x, int layer, bool hidden, bool deferBias=false)
     {
         int k = 4*layer+(hidden ? 1 : 0);
         if (x.dtype!=slots[k].dtype || (slots[k+2] is not null && x.dtype!=slots[k+2].dtype))
             throw new ArgumentException("Input, state and recurrent parameters must have the same dtype.");
-        return nn.functional.linear(x,slots[k],slots[k+2]);
+        return nn.functional.linear(x,slots[k],deferBias ? null : slots[k+2]);
     }
 }

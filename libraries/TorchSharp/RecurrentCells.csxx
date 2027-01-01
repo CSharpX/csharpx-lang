@@ -21,7 +21,8 @@ internal static class RecurrentMath
     }
 
     internal static (Tensor,Tensor) Step(int gates, nn.NonLinearities activation,
-                                         Tensor x, Tensor h, Tensor previous, Tensor cell)
+                                         Tensor x, Tensor h, Tensor previous, Tensor cell,
+                                         Tensor bx, Tensor bh)
     {
         if (gates==1)
         {
@@ -29,13 +30,14 @@ internal static class RecurrentMath
             return (activation==nn.NonLinearities.Tanh ? sum.tanh() : sum.relu(),null);
         }
 #if CSXX_GPU_HOST
-        Tensor fused = Tensor.RecurrentGate(x,h,gates==4 ? cell : previous,gates==4);
+        Tensor fused = Tensor.RecurrentGate(x,h,gates==4 ? cell : previous,gates==4,bx,bh);
         if (fused is not null)
         {
             if (gates==4) return (fused.select(0,0),fused.select(0,1));
             return (fused,null);
         }
 #endif
+        if (bx is not null) { x=x+bx; h=h+bh; }
         if (gates==3)
         {
             // PyTorch resets the projected hidden vector including its bias.
@@ -72,7 +74,9 @@ public abstract class RecurrentCell<TState,TResult> : Recurrent<TState,TResult>
         dims[dims.Length-1] = hidden_size;
         h = RecurrentMath.State(input,h,dims);
         if (gates==4) c = RecurrentMath.State(input,c,dims);
-        return RecurrentMath.Step(gates,activation,Affine(input,0,false),Affine(h,0,true),h,c);
+        bool combine = CombineBias(input,0,false);
+        return RecurrentMath.Step(gates,activation,Affine(input,0,false,combine),Affine(h,0,true,combine),h,c,
+                                  combine ? bias_ih : null,combine ? bias_hh : null);
     }
 }
 

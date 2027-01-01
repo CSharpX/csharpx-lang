@@ -62,6 +62,96 @@ static unsafe class Kernels
         TileStore(dprevious,dc*f,n);
     }
 
+    // Evaluate both projected biases inside the gate. In a GRU the hidden
+    // candidate bias is included before multiplying by the reset gate.
+    public static void GruBiasGate(float* x, float* h, float* previous,
+        float* bx, float* bh, float* output, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,3,0)+TileLoadGroupRow(bx,width,3,0);
+        float h0 = TileLoadGroup(h,width,3,0)+TileLoadGroupRow(bh,width,3,0);
+        float x1 = TileLoadGroup(x,width,3,1)+TileLoadGroupRow(bx,width,3,1);
+        float h1 = TileLoadGroup(h,width,3,1)+TileLoadGroupRow(bh,width,3,1);
+        float x2 = TileLoadGroup(x,width,3,2)+TileLoadGroupRow(bx,width,3,2);
+        float h2 = TileLoadGroup(h,width,3,2)+TileLoadGroupRow(bh,width,3,2);
+        float r = 1.0f / (1.0f + expf(-(x0+h0)));
+        float z = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+r*h2);
+        TileStore(output,v+z*(TileLoad(previous)-v),n);
+    }
+
+    public static void GruBiasGateGrad(float* x, float* h, float* previous,
+        float* bx, float* bh, float* grad,
+        float* dx, float* dh, float* dprevious, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,3,0)+TileLoadGroupRow(bx,width,3,0);
+        float h0 = TileLoadGroup(h,width,3,0)+TileLoadGroupRow(bh,width,3,0);
+        float x1 = TileLoadGroup(x,width,3,1)+TileLoadGroupRow(bx,width,3,1);
+        float h1 = TileLoadGroup(h,width,3,1)+TileLoadGroupRow(bh,width,3,1);
+        float x2 = TileLoadGroup(x,width,3,2)+TileLoadGroupRow(bx,width,3,2);
+        float h2 = TileLoadGroup(h,width,3,2)+TileLoadGroupRow(bh,width,3,2);
+        float r = 1.0f / (1.0f + expf(-(x0+h0)));
+        float z = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+r*h2);
+        float g = TileLoad(grad);
+        float dv = g*(1.0f-z)*(1.0f-v*v);
+        float dr = dv*h2*r*(1.0f-r);
+        float dz = g*(TileLoad(previous)-v)*z*(1.0f-z);
+        TileStoreGroup(dx,dr,n,width,3,0);
+        TileStoreGroup(dx,dz,n,width,3,1);
+        TileStoreGroup(dx,dv,n,width,3,2);
+        TileStoreGroup(dh,dr,n,width,3,0);
+        TileStoreGroup(dh,dz,n,width,3,1);
+        TileStoreGroup(dh,dv*r,n,width,3,2);
+        TileStore(dprevious,g*z,n);
+    }
+
+    public static void LstmBiasGate(float* x, float* h, float* old,
+        float* bx, float* bh, float* output, float* cell, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,4,0)+TileLoadGroupRow(bx,width,4,0);
+        float h0 = TileLoadGroup(h,width,4,0)+TileLoadGroupRow(bh,width,4,0);
+        float x1 = TileLoadGroup(x,width,4,1)+TileLoadGroupRow(bx,width,4,1);
+        float h1 = TileLoadGroup(h,width,4,1)+TileLoadGroupRow(bh,width,4,1);
+        float x2 = TileLoadGroup(x,width,4,2)+TileLoadGroupRow(bx,width,4,2);
+        float h2 = TileLoadGroup(h,width,4,2)+TileLoadGroupRow(bh,width,4,2);
+        float x3 = TileLoadGroup(x,width,4,3)+TileLoadGroupRow(bx,width,4,3);
+        float h3 = TileLoadGroup(h,width,4,3)+TileLoadGroupRow(bh,width,4,3);
+        float i = 1.0f / (1.0f + expf(-(x0+h0)));
+        float f = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+h2);
+        float o = 1.0f / (1.0f + expf(-(x3+h3)));
+        float c = f*TileLoad(old)+i*v;
+        TileStore(output,o*tanhf(c),n);
+        TileStore(cell,c,n);
+    }
+
+    public static void LstmBiasGateGrad(float* x, float* h, float* old,
+        float* bx, float* bh, float* grad, float* gradCell,
+        float* projection, float* dprevious, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,4,0)+TileLoadGroupRow(bx,width,4,0);
+        float h0 = TileLoadGroup(h,width,4,0)+TileLoadGroupRow(bh,width,4,0);
+        float x1 = TileLoadGroup(x,width,4,1)+TileLoadGroupRow(bx,width,4,1);
+        float h1 = TileLoadGroup(h,width,4,1)+TileLoadGroupRow(bh,width,4,1);
+        float x2 = TileLoadGroup(x,width,4,2)+TileLoadGroupRow(bx,width,4,2);
+        float h2 = TileLoadGroup(h,width,4,2)+TileLoadGroupRow(bh,width,4,2);
+        float x3 = TileLoadGroup(x,width,4,3)+TileLoadGroupRow(bx,width,4,3);
+        float h3 = TileLoadGroup(h,width,4,3)+TileLoadGroupRow(bh,width,4,3);
+        float i = 1.0f / (1.0f + expf(-(x0+h0)));
+        float f = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+h2);
+        float o = 1.0f / (1.0f + expf(-(x3+h3)));
+        float prev = TileLoad(old);
+        float c = tanhf(f*prev+i*v);
+        float g = TileLoad(grad);
+        float dc = TileLoad(gradCell)+g*o*(1.0f-c*c);
+        TileStoreGroup(projection,dc*v*i*(1.0f-i),n,width,4,0);
+        TileStoreGroup(projection,dc*prev*f*(1.0f-f),n,width,4,1);
+        TileStoreGroup(projection,dc*i*(1.0f-v*v),n,width,4,2);
+        TileStoreGroup(projection,g*c*o*(1.0f-o),n,width,4,3);
+        TileStore(dprevious,dc*f,n);
+    }
+
     public struct BagShape
     {
         public int rows;

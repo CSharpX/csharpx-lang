@@ -157,6 +157,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuExternalMemory.Reclaim(device);
         if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         return status == cudaSuccess ? ReleasePrimary(device,false) : status;
@@ -210,6 +211,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuExternalMemory.Reclaim(device);
         if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         if (status != cudaSuccess) return status;
@@ -262,6 +264,7 @@ public static partial class Cuda
         int rc = GpuGraphs.Conflict(false);
         if (rc != 0) return rc;
         if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
+        if (GpuExternalMemory.TryFree(ptr,false,out int viewStatus)) return viewStatus;
         if (GpuSymbols.Holds(ptr)) return cudaErrorInvalidValue;
         if (GpuGraphs.FreeMemory(ptr,out int graphStatus)) return graphStatus;
         if (GpuPools.TryFree(ptr, out int status)) return status;
@@ -368,6 +371,7 @@ public static partial class Cuda
         int status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuExternalMemory.Reclaim(device);
         if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         return status == cudaSuccess ? GpuPools.Reclaim(device, true) : status;
     }
@@ -419,6 +423,7 @@ public static partial class Cuda
         int conflict = GpuGraphs.Conflict(false);
         if (conflict != 0) return conflict;
         if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
+        if (GpuExternalMemory.TryFree(ptr,false,out int viewStatus)) return viewStatus;
         if (GpuSymbols.Holds(ptr)) return cudaErrorInvalidValue;
         if (GpuGraphs.FreeMemory(ptr,out int graphStatus)) return graphStatus;
         if (GpuPools.TryFree(ptr, out int released)) return released;
@@ -460,6 +465,8 @@ public static partial class Cuda
         status = GpuGraphs.CheckLive(dst,src);
         if (status != 0) return status;
 #if CSXX_ASCEND
+        if (GpuExternalMemory.TryCopy(ref dst,bytes,ref src,bytes,bytes,1UL,ref kind,queued,stream,out status))
+            return status;
         // Both ABIs use directions 0..3. ACL takes a separate destination
         // capacity. A valid CUDA copy already requires at least bytes there.
         return queued ? aclrtMemcpyAsync(dst,bytes,src,bytes,kind,stream) : aclrtMemcpy(dst,bytes,src,bytes,kind);
@@ -488,6 +495,8 @@ public static partial class Cuda
         status = GpuGraphs.CheckLive(dst,IntPtr.Zero);
         if (status != 0) return status;
 #if CSXX_ASCEND
+        if (GpuExternalMemory.TryFill(dst,bytes,bytes,1UL,(uint)(value & 255),1U,queued,stream,out status))
+            return status;
         return queued ? aclrtMemsetAsync(dst,bytes,value & 255,bytes,stream) : aclrtMemset(dst,bytes,value & 255,bytes);
 #else
         unsafe { NativeMemory.Fill((void*)dst,(nuint)bytes,(byte)(value & 255)); }
@@ -553,6 +562,8 @@ public static partial class Cuda
         bounds = GpuGraphs.CheckLive(dst,src);
         if (bounds != 0) return bounds;
 #if CSXX_ASCEND
+        if (GpuExternalMemory.TryCopy(ref dst,dpitch,ref src,spitch,width,height,ref kind,queued,stream,out bounds))
+            return bounds;
         // Graph replay represents a one-dimensional symbol transfer as a
         // volume with a single row. Keep its byte offset and use the same
         // 1D primitive as a direct cudaMemcpyAsync, without any pitch.

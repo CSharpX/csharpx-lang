@@ -1,0 +1,479 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using static Cuda;
+
+#if CSXX_ASCEND
+public static partial class Cuda
+{
+    // Only the device alias is passed to kernels. ACL memory primitives
+    // operate on the original pinned host address.
+    internal static int AttachSharedHost(nint address, ulong bytes, out nint alias, out bool registered)
+    {
+        alias = IntPtr.Zero;
+        registered = false;
+        if (!SupportsPageableRegistration()) return cudaErrorNotSupported;
+        try
+        {
+            int rc = aclrtHostRegisterV2(address,bytes,0x10000000U | cudaHostRegisterMapped);
+            if (rc != 0) return rc;
+            registered = true;
+            rc = aclrtHostGetDevicePointer(address,out alias,0U);
+            if (rc == 0 && !GpuRanges.Valid(alias,bytes)) return cudaErrorInvalidValue;
+            return rc;
+        }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+    }
+
+    internal static int DetachSharedHost(nint address)
+    {
+        try { return aclrtHostUnregister(address); }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+    }
+}
+#endif
+
+// The portable layout is one anonymous read-write host mapping. An
+// imported allocation owns page registration. Buffers and mipmaps borrow
+// disjoint spans from it. The registry never stores managed references.
+internal static unsafe class GpuExternalMemory
+{
+    [DllImport("__Internal", EntryPoint = "csharpx_map_shared_host_fd")]
+    private static extern int MapFile(int fd, ulong bytes, out nint address);
+    [DllImport("__Internal", EntryPoint = "csharpx_unmap_shared_host")]
+    private static extern int UnmapFile(nint address, ulong bytes);
+
+    private struct Slot
+    {
+        internal nint Next;
+        internal nint Key;
+        internal nint Host;
+        internal nint Alias;
+        internal ulong Bytes;
+        internal int Device;
+        internal nint Views;
+        internal bool Changing;
+        internal bool Registered;
+        internal bool Retry;
+    }
+
+    private struct View
+    {
+        internal nint Next;
+        internal nint Address;
+        internal bool Array;
+    }
+
+#if CSXX_ASCEND
+    // Process only raw values on the ACL worker. Never call into ACL or
+    // touch a managed tensor or a registry from this callback.
+    private struct Transfer
+    {
+        internal nint Source;
+        internal nint Destination;
+        internal ulong SourcePitch;
+        internal ulong DestinationPitch;
+        internal ulong Width;
+        internal ulong Height;
+        internal uint Fill;
+        internal uint Unit;
+    }
+
+    private static void Apply(Transfer* op)
+    {
+        for (ulong y = 0UL; y < op->Height; y++)
+        {
+            byte* dst = (byte*)op->Destination+(long)(y*op->DestinationPitch);
+            if (op->Unit == 0U)
+            {
+                byte* src = (byte*)op->Source+(long)(y*op->SourcePitch);
+                NativeMemory.Copy(src,dst,(nuint)op->Width);
+            }
+            else if (op->Unit == 1U) NativeMemory.Fill(dst,(nuint)op->Width,(byte)(op->Fill & 255U));
+            else
+            {
+                for (ulong i = 0UL; i < op->Width; i++)
+                    dst[(long)i] = (byte)((op->Fill >> (8*(int)(i%op->Unit))) & 255U);
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Complete(nint state)
+    {
+        Apply((Transfer*)state);
+        NativeMemory.Free((void*)state);
+    }
+
+    private static int Submit(Transfer op, bool queued, nint stream)
+    {
+        if (!queued)
+        {
+            int sync = cudaDeviceSynchronize();
+            if (sync != 0) return sync;
+            Apply(&op);
+            return cudaSuccess;
+        }
+        // Explicit CSharpX graphs prepare a fresh packet on every replay.
+        // A native capture would replay the pointer after Complete freed it.
+        if (stream != IntPtr.Zero)
+        {
+            int check = cudaStreamIsCapturing(stream,out int state);
+            if (check != 0) return check;
+            if (state != cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+        }
+        Transfer* pending = (Transfer*)NativeMemory.Alloc((nuint)sizeof(Transfer));
+        if ((nint)pending == IntPtr.Zero) return cudaErrorMemoryAllocation;
+        *pending = op;
+        int rc;
+        try { rc = Cuda.LaunchHost(stream,Marshal.GetFunctionPointer(GpuExternalMemory.Complete),(nint)pending); }
+        catch (EntryPointNotFoundException) { rc = cudaErrorNotSupported; }
+        if (rc != 0) NativeMemory.Free(pending);
+        return rc;
+    }
+
+    private static int Translate(ref nint address, out bool changed)
+    {
+        changed = false;
+        int rc = GpuRanges.Query(address,out GpuAllocation value,out long offset,out _);
+        if (rc != 0 || value.externalHost == IntPtr.Zero) return rc;
+        address = new IntPtr(value.externalHost.ToInt64()+offset);
+        changed = true;
+        return cudaSuccess;
+    }
+
+    // CUDA direction bits are destination-device (1), source-device (2).
+    // Clear a bit after converting the corresponding mapped address. Mixed
+    // host/device transfers then continue through the normal ACL copy path.
+    internal static bool TryCopy(ref nint dst, ulong dpitch, ref nint src, ulong spitch, ulong width,
+                                 ulong height, ref int kind, bool queued, nint stream, out int status)
+    {
+        status = cudaSuccess;
+        if (!Active) return false;
+        status = Translate(ref dst,out bool output);
+        if (status != 0) return true;
+        status = Translate(ref src,out bool input);
+        if (status != 0) return true;
+        if (!input && !output) return false;
+        if ((output && (kind & 1) == 0) || (input && (kind & 2) == 0))
+        {
+            status = cudaErrorInvalidMemcpyDirection;
+            return true;
+        }
+        if (output) kind &= ~1;
+        if (input) kind &= ~2;
+        if (kind != cudaMemcpyHostToHost) return false;
+        Transfer op = default;
+        op.Source = src;
+        op.Destination = dst;
+        op.SourcePitch = spitch;
+        op.DestinationPitch = dpitch;
+        op.Width = width;
+        op.Height = height;
+        status = Submit(op,queued,stream);
+        return true;
+    }
+
+    internal static bool TryFill(nint dst, ulong pitch, ulong width, ulong height, uint value,
+                                 uint unit, bool queued, nint stream, out int status)
+    {
+        status = cudaSuccess;
+        if (!Active) return false;
+        status = Translate(ref dst,out bool mapped);
+        if (status != 0) return true;
+        if (!mapped) return false;
+        Transfer op = default;
+        op.Destination = dst;
+        op.DestinationPitch = pitch;
+        op.Width = width;
+        op.Height = height;
+        op.Fill = value;
+        op.Unit = unit;
+        status = Submit(op,queued,stream);
+        return true;
+    }
+#endif
+
+    private static nint first;
+    private static int gate;
+    private static int live;
+    private static long sequence;
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate,1,0) != 0) {}
+    }
+    private static void Exit() => Interlocked.Exchange(ref gate,0);
+    internal static bool Active => Interlocked.CompareExchange(ref live,0,0) != 0;
+
+    private static Slot* Find(nint key)
+    {
+        Slot* slot = (Slot*)first;
+        while ((nint)slot != IntPtr.Zero && slot->Key != key) slot = (Slot*)slot->Next;
+        return slot;
+    }
+
+    private static Slot* Owner(nint pointer)
+    {
+        ulong address = (ulong)pointer.ToInt64();
+        Slot* slot = (Slot*)first;
+        while ((nint)slot != IntPtr.Zero)
+        {
+            ulong start = (ulong)slot->Alias.ToInt64();
+            if (start != 0UL && address >= start && address-start < slot->Bytes) return slot;
+            slot = (Slot*)slot->Next;
+        }
+        return slot;
+    }
+
+    internal static bool Contains(nint address)
+    {
+        if (!Active) return false;
+        Enter();
+        bool owned = (nint)Owner(address) != IntPtr.Zero;
+        Exit();
+        return owned;
+    }
+
+    private static nint Publish(Slot* slot)
+    {
+        slot->Key = new IntPtr(0x5200000000000000L+Interlocked.Increment(ref sequence));
+        nint key = slot->Key;
+        Enter();
+        slot->Next = first;
+        first = (nint)slot;
+        Interlocked.Increment(ref live);
+        Exit();
+        return key;
+    }
+
+    private static int Close(Slot* slot)
+    {
+#if CSXX_ASCEND
+        if (slot->Registered)
+        {
+            int rc = Cuda.DetachSharedHost(slot->Host);
+            if (rc != cudaSuccess) return rc;
+            slot->Registered = false;
+        }
+#endif
+        return UnmapFile(slot->Host,slot->Bytes) == 0 ? cudaSuccess : cudaErrorOperatingSystem;
+    }
+
+    internal static int Import(out nint key, cudaExternalMemoryHandleDesc desc)
+    {
+        key = IntPtr.Zero;
+        if (desc.type != cudaExternalMemoryHandleTypeOpaqueFd) return cudaErrorNotSupported;
+        if (desc.handle.fd < 0 || desc.size == 0UL || desc.size > (ulong)long.MaxValue ||
+            (desc.flags & ~cudaExternalMemoryDedicated) != 0U) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        Slot* slot = (Slot*)NativeMemory.AllocZeroed((nuint)sizeof(Slot));
+        if ((nint)slot == IntPtr.Zero) return cudaErrorMemoryAllocation;
+        rc = MapFile(desc.handle.fd,desc.size,out nint host);
+        if (rc != 0)
+        {
+            NativeMemory.Free(slot);
+            if (rc == 1) return cudaErrorInvalidValue;
+            if (rc == 2) return cudaErrorInvalidResourceHandle;
+            return rc == 3 ? cudaErrorNotSupported : cudaErrorOperatingSystem;
+        }
+        slot->Host = host;
+        slot->Bytes = desc.size;
+        slot->Device = device;
+#if CSXX_ASCEND
+        rc = Cuda.AttachSharedHost(host,desc.size,out nint alias,out bool registered);
+        slot->Registered = registered;
+        if (rc != 0)
+        {
+            // An unregister failure must never leave the driver with a
+            // dangling address. Retry that cleanup during device shutdown.
+            if (Close(slot) != 0) { slot->Retry = true; Publish(slot); }
+            else NativeMemory.Free(slot);
+            return rc;
+        }
+        slot->Alias = alias;
+#else
+        slot->Alias = host;
+#endif
+        CloseFd(desc.handle.fd);
+        key = Publish(slot);
+        return cudaSuccess;
+    }
+
+    internal static int Buffer(out nint ptr, nint key, cudaExternalMemoryBufferDesc desc)
+    {
+        ptr = IntPtr.Zero;
+        if (desc.flags != 0U) return cudaErrorInvalidValue;
+        return Map(out ptr,key,desc.offset,desc.size,false);
+    }
+
+    internal static int Mipmap(out nint array, nint key, cudaExternalMemoryMipmappedArrayDesc desc)
+    {
+        array = IntPtr.Zero;
+        if (key == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
+        if (desc.numLevels == 0U || (desc.offset & 127UL) != 0UL) return cudaErrorInvalidValue;
+        return GpuArrays.Allocate(out array,desc.formatDesc,desc.extent,desc.flags,true,desc.numLevels,key,desc.offset);
+    }
+
+    internal static int Map(out nint ptr, nint key, ulong offset, ulong bytes, bool array)
+    {
+        ptr = IntPtr.Zero;
+        if (bytes == 0UL) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        Enter();
+        Slot* slot = Find(key);
+        if ((nint)slot == IntPtr.Zero || slot->Retry) rc = cudaErrorInvalidResourceHandle;
+        else if (slot->Changing) rc = cudaErrorNotReady;
+        else if (slot->Device != device) rc = cudaErrorInvalidDevice;
+        else if (offset > slot->Bytes || bytes > slot->Bytes-offset) rc = cudaErrorInvalidValue;
+        else slot->Changing = true;
+        Exit();
+        if (rc != 0) return rc;
+
+        View* view = (View*)NativeMemory.AllocZeroed((nuint)sizeof(View));
+        if ((nint)view == IntPtr.Zero) rc = cudaErrorMemoryAllocation;
+        else
+        {
+            nint address = new IntPtr(slot->Alias.ToInt64()+(long)offset);
+            GpuAllocation value = default;
+            value.address = address;
+            value.alias = address;
+            value.bytes = bytes;
+            value.device = device;
+            value.kind = cudaMemoryTypeDevice;
+            value.registered = true;
+            value.externalHost = new IntPtr(slot->Host.ToInt64()+(long)offset);
+            rc = GpuRanges.Reserve(value);
+            if (rc == cudaSuccess)
+            {
+                GpuRanges.Finish(address,address,false);
+                view->Address = address;
+                view->Array = array;
+                ptr = address;
+            }
+            else
+            {
+                if (rc == cudaErrorHostMemoryAlreadyRegistered) rc = cudaErrorNotSupported;
+                NativeMemory.Free(view);
+            }
+        }
+        Enter();
+        if (rc == cudaSuccess)
+        {
+            view->Next = slot->Views;
+            slot->Views = (nint)view;
+        }
+        slot->Changing = false;
+        Exit();
+        return rc;
+    }
+
+    internal static bool TryFree(nint address, bool array, out int rc)
+    {
+        rc = cudaSuccess;
+        if (!Active) return false;
+        Enter();
+        Slot* slot = Owner(address);
+        if ((nint)slot == IntPtr.Zero) { Exit(); return false; }
+        if (slot->Changing) { Exit(); rc = cudaErrorNotReady; return true; }
+        View* previous = (View*)IntPtr.Zero;
+        View* view = (View*)slot->Views;
+        while ((nint)view != IntPtr.Zero && view->Address != address)
+        {
+            previous = view;
+            view = (View*)view->Next;
+        }
+        if ((nint)view == IntPtr.Zero || view->Array != array)
+        {
+            Exit();
+            rc = cudaErrorInvalidValue;
+            return true;
+        }
+        slot->Changing = true;
+        Exit();
+        rc = cudaGetDevice(out int device);
+        if (rc == 0 && device != slot->Device) rc = cudaErrorInvalidDevice;
+#if CSXX_ASCEND
+        if (rc == 0 && !array) rc = cudaDeviceSynchronize();
+#endif
+        if (rc == 0) rc = GpuRanges.Release(address,false,true,out _);
+        if (rc == 0) GpuRanges.Finish(address,IntPtr.Zero,true);
+        Enter();
+        if (rc == 0)
+        {
+            if ((nint)previous == IntPtr.Zero) slot->Views = view->Next;
+            else previous->Next = view->Next;
+        }
+        slot->Changing = false;
+        Exit();
+        if (rc == 0) NativeMemory.Free(view);
+        return true;
+    }
+
+    internal static int Destroy(nint key)
+    {
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        Enter();
+        Slot* slot = Find(key);
+        if ((nint)slot == IntPtr.Zero) rc = cudaErrorInvalidResourceHandle;
+        else if (slot->Changing || slot->Views != IntPtr.Zero) rc = cudaErrorNotReady;
+        else if (slot->Device != device) rc = cudaErrorInvalidDevice;
+        else slot->Changing = true;
+        Exit();
+        if (rc != 0) return rc;
+        rc = Close(slot);
+        Enter();
+        if (rc == 0)
+        {
+            if (first == (nint)slot) first = slot->Next;
+            else
+            {
+                Slot* prev = (Slot*)first;
+                while (prev->Next != (nint)slot) prev = (Slot*)prev->Next;
+                prev->Next = slot->Next;
+            }
+            Interlocked.Decrement(ref live);
+        }
+        else
+        {
+            slot->Retry = true;
+            slot->Changing = false;
+        }
+        Exit();
+        if (rc == 0) NativeMemory.Free(slot);
+        return rc;
+    }
+
+    // Array descriptors are reclaimed first. Revalidate the key or
+    // pointer after releasing the registry lock, before any driver calls.
+    internal static int Reclaim(int device)
+    {
+        while (Active)
+        {
+            Enter();
+            Slot* slot = (Slot*)first;
+            while ((nint)slot != IntPtr.Zero && slot->Device != device) slot = (Slot*)slot->Next;
+            if ((nint)slot == IntPtr.Zero) { Exit(); break; }
+            if (slot->Changing) { Exit(); return cudaErrorNotReady; }
+            nint key = slot->Key;
+            View* view = (View*)slot->Views;
+            nint address = (nint)view == IntPtr.Zero ? IntPtr.Zero : view->Address;
+            Exit();
+            int rc;
+            if (address == IntPtr.Zero) rc = Destroy(key);
+            else if (!TryFree(address,false,out rc)) return cudaErrorInvalidResourceHandle;
+            if (rc != 0) return rc;
+        }
+        return cudaSuccess;
+    }
+}
+#endif

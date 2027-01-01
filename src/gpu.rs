@@ -560,6 +560,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/ExternalResources.csxx"),
         ),
         (
+            generated.join("ExternalMemory.csxx"),
+            include_str!("../runtime/gpu/ExternalMemory.csxx"),
+        ),
+        (
             generated.join("DrmSync.csxx"),
             include_str!("../runtime/gpu/DrmSync.csxx"),
         ),

@@ -222,15 +222,15 @@ public static partial class Cuda
     public static extern int cudaGraphExecExternalSemaphoresWaitNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams);
 #else
     // The portable semaphore path accepts only Linux DRM syncobj handles.
-    // Other external memory and graphics imports retain caller ownership.
+    // Host-backed FD imports transfer ownership on success only.
     public static int cudaImportExternalMemory(out nint extMem, ref cudaExternalMemoryHandleDesc memHandleDesc)
-         { extMem = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuExternalMemory.Import(out extMem,memHandleDesc);
     public static int cudaExternalMemoryGetMappedBuffer(out nint devPtr, nint extMem, ref cudaExternalMemoryBufferDesc bufferDesc)
-         { devPtr = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuExternalMemory.Buffer(out devPtr,extMem,bufferDesc);
     public static int cudaExternalMemoryGetMappedMipmappedArray(out nint mipmap, nint extMem, ref cudaExternalMemoryMipmappedArrayDesc mipmapDesc)
-         { mipmap = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuExternalMemory.Mipmap(out mipmap,extMem,mipmapDesc);
     public static int cudaDestroyExternalMemory(nint extMem)
-        => cudaErrorNotSupported;
+        => GpuExternalMemory.Destroy(extMem);
     public static int cudaImportExternalSemaphore(out nint extSem, ref cudaExternalSemaphoreHandleDesc semHandleDesc)
         => GpuSemaphores.Import(out extSem,semHandleDesc);
     public static int cudaSignalExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default)

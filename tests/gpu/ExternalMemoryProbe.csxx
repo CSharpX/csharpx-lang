@@ -1,0 +1,179 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+using static MappingProbe;
+
+cudaExternalMemoryHandleDesc desc=default;
+desc.type=cudaExternalMemoryHandleTypeOpaqueFd;
+desc.size=8192UL;
+desc.handle.fd=makeReadOnly();
+if (cudaImportExternalMemory(out nint import,ref desc)!=cudaErrorNotSupported ||
+    import!=IntPtr.Zero || isOpen(desc.handle.fd)!=1) throw new Exception("Opaque driver fd was consumed");
+discardFile(desc.handle.fd);
+desc.handle.fd=createMapping();
+desc.type=cudaExternalMemoryHandleTypeNvSciBuf;
+if (cudaImportExternalMemory(out import,ref desc)!=cudaErrorNotSupported) throw new Exception("Unsupported handle type");
+desc.type=cudaExternalMemoryHandleTypeOpaqueFd;
+desc.size=4096UL;
+if (cudaImportExternalMemory(out import,ref desc)!=cudaErrorInvalidValue) throw new Exception("File size mismatch");
+desc.size=8192UL;
+desc.flags=2U;
+if (cudaImportExternalMemory(out import,ref desc)!=cudaErrorInvalidValue) throw new Exception("Invalid flag");
+desc.flags=cudaExternalMemoryDedicated;
+#if CSXX_ASCEND
+for (int i=1;i<=2;i++)
+{
+    setFault(i);
+    if (cudaImportExternalMemory(out import,ref desc)!=710+i || import!=IntPtr.Zero || registered()!=0 ||
+        isOpen(desc.handle.fd)!=1) throw new Exception("Failed registration consumed the descriptor");
+}
+setFault(0);
+#endif
+if (isOpen(desc.handle.fd)!=1) throw new Exception("Lost producer descriptor");
+Check(cudaImportExternalMemory(out import,ref desc));
+if (isOpen(desc.handle.fd)!=0 || import==IntPtr.Zero) throw new Exception("Successful import retained the fd");
+var buffer=new cudaExternalMemoryBufferDesc { offset=128UL, size=256UL };
+Check(cudaExternalMemoryGetMappedBuffer(out nint x,import,ref buffer));
+Check(cudaPointerGetAttributes(out cudaPointerAttributes info,IntPtr.Add(x,7)));
+if (info.type!=cudaMemoryTypeDevice || info.hostPointer!=IntPtr.Zero || info.devicePointer!=IntPtr.Add(x,7))
+    throw new Exception("Mapped pointer attributes");
+if (cudaDestroyExternalMemory(import)!=cudaErrorNotReady || cudaFree(IntPtr.Add(x,1))!=cudaErrorInvalidValue ||
+    cudaMemset(IntPtr.Add(x,255),0,2UL)!=cudaErrorInvalidValue)
+    throw new Exception("Mapping lifetime and bounds");
+buffer.offset=383UL;
+if (cudaExternalMemoryGetMappedBuffer(out nint y,import,ref buffer)!=cudaErrorNotSupported || y!=IntPtr.Zero)
+    throw new Exception("One-byte overlap");
+buffer.offset=ulong.MaxValue-16UL;
+if (cudaExternalMemoryGetMappedBuffer(out y,import,ref buffer)!=cudaErrorInvalidValue)
+    throw new Exception("Offset wrapping");
+buffer.offset=384UL;
+Check(cudaExternalMemoryGetMappedBuffer(out y,import,ref buffer));
+Check(cudaStreamCreate(out nint stream));
+nint host=Marshal.AllocHGlobal(64);
+try
+{
+    writeShared(130,57);
+    Check(cudaMemcpy(host,IntPtr.Add(x,2),1UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadByte(host)!=57) throw new Exception("Producer data missing");
+    Marshal.WriteInt32(host,0x12345678);
+    Check(cudaMemcpy(x,host,4UL,cudaMemcpyHostToDevice));
+    if (readShared(131)!=0x12) throw new Exception("Consumer data missing");
+    Check(cudaMemsetAsync(x,0x7c,64UL,stream));
+    Check(cudaMemcpy2DAsync(y,9UL,x,16UL,7UL,3UL,cudaMemcpyDeviceToDevice,stream));
+#if CSXX_ASCEND
+    if (readShared(128)!=0x78 || readShared(384)!=0) throw new Exception("Premature stream operation");
+#endif
+    Check(cudaStreamSynchronize(stream));
+    if (readShared(128)!=0x7c || readShared(384)!=0x7c || readShared(391)!=0 ||
+        readShared(408)!=0x7c || readShared(409)!=0) throw new Exception("Scatter padding");
+#if CSXX_ASCEND
+    Check(cudaMemcpy(deviceMemory(),x,16UL,cudaMemcpyDeviceToDevice));
+    Check(cudaMemcpy(IntPtr.Add(x,96),deviceMemory(),16UL,cudaMemcpyDeviceToDevice));
+    if (readShared(224)!=0x7c) throw new Exception("Alias passed to ACL copy");
+    setFailure(1);
+    if (cudaMemsetAsync(x,123,1UL,stream)!=733) throw new Exception("Submission error lost");
+    setFailure(0);
+    setCapture(1);
+    if (cudaMemsetAsync(x,99,1UL,stream)!=cudaErrorStreamCaptureUnsupported ||
+        cudaMemcpyAsync(y,x,1UL,cudaMemcpyDeviceToDevice,stream)!=cudaErrorStreamCaptureUnsupported)
+        throw new Exception("Native capture retained a one-shot host packet");
+    setCapture(0);
+#endif
+    Check(cudaGraphCreate(out nint graph));
+    var fill=new cudaMemsetParams { dst=x, elementSize=2U, width=3UL, height=2UL, pitch=8UL, value=0x2543U };
+    Check(cudaGraphAddMemsetNode(out nint node,graph,IntPtr.Zero,0UL,ref fill));
+    Check(cudaGraphInstantiate(out nint job,graph));
+    Check(cudaGraphDestroy(graph));
+    Check(cudaGraphLaunch(job,stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemsetAsync(x,0,1UL,stream));
+    Check(cudaGraphLaunch(job,stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaGraphExecDestroy(job));
+    if (readShared(128)!=0x43 || readShared(129)!=0x25 || readShared(134)!=0x7c ||
+        readShared(141)!=0x25) throw new Exception("Graph row payload or padding");
+
+    var image=new cudaExternalMemoryMipmappedArrayDesc {
+        offset=1024UL, numLevels=3U, extent=make_cudaExtent(8UL,4UL,0UL),
+        formatDesc=cudaCreateChannelDesc(8,0,0,0,cudaChannelFormatKindUnsigned) };
+    Check(cudaExternalMemoryGetMappedMipmappedArray(out nint mip,import,ref image));
+    Check(cudaGetMipmappedArrayLevel(out nint level,mip,1U));
+    Check(cudaArrayGetInfo(out cudaChannelFormatDesc format,out cudaExtent extent,out uint flags,level));
+    if (extent.width!=4UL || extent.height!=2UL || format.x!=8) throw new Exception("Mip shape");
+    Marshal.WriteInt32(host,0x12345678);
+    Check(cudaMemcpyToArray(level,0UL,0UL,host,4UL,cudaMemcpyHostToDevice));
+    if (readShared(1152)!=0x78 || readShared(1155)!=0x12 || readShared(1151)!=0) throw new Exception("Mip offset");
+    writeShared(1153,99);
+    Check(cudaMemcpyFromArray(host,level,1UL,0UL,1UL,cudaMemcpyDeviceToHost));
+    if (Marshal.ReadByte(host)!=99) throw new Exception("Mip alias");
+    image.offset=8064UL;
+    if (cudaExternalMemoryGetMappedMipmappedArray(out nint wrong,import,ref image)!=cudaErrorInvalidValue ||
+        wrong!=IntPtr.Zero) throw new Exception("Oversized mip chain");
+    Check(cudaFree(y));
+    Check(cudaFree(x));
+    if (cudaFree(x)!=cudaErrorInvalidValue || cudaDestroyExternalMemory(import)!=cudaErrorNotReady)
+        throw new Exception("A mip chain lost its import");
+    Check(cudaFreeMipmappedArray(mip));
+}
+finally { Marshal.FreeHGlobal(host); }
+Check(cudaStreamDestroy(stream));
+#if CSXX_ASCEND
+setFault(3);
+if (cudaDestroyExternalMemory(import)!=713 || registered()!=1) throw new Exception("Unregister failed without retry");
+setFault(0);
+#endif
+Check(cudaDestroyExternalMemory(import));
+if (cudaDestroyExternalMemory(import)!=cudaErrorInvalidResourceHandle ||
+    cudaExternalMemoryGetMappedBuffer(out nint stale,import,ref buffer)!=cudaErrorInvalidResourceHandle)
+    throw new Exception("Stale mapping accepted");
+endMapping();
+
+#if CSXX_ASCEND
+desc.handle.fd=createMapping();
+setFault(4);
+if (cudaImportExternalMemory(out import,ref desc)!=712 || registered()!=1 || isOpen(desc.handle.fd)!=1)
+    throw new Exception("Rollback lost pending registration");
+setFault(0);
+Check(GpuExternalMemory.Reclaim(5));
+discardFile(desc.handle.fd);
+endMapping();
+#endif
+desc.handle.fd=createMapping();
+Check(cudaImportExternalMemory(out import,ref desc));
+Check(cudaExternalMemoryGetMappedBuffer(out x,import,ref buffer));
+Check(cudaGetDevice(out int current));
+Check(GpuExternalMemory.Reclaim(current));
+if (cudaDestroyExternalMemory(import)!=cudaErrorInvalidResourceHandle) throw new Exception("Device cleanup");
+endMapping();
+Console.WriteLine("External memory passed");
+return 0;
+
+internal static class MappingProbe
+{
+    [DllImport("ascendcl")]
+    internal static extern int createMapping();
+    [DllImport("ascendcl")]
+    internal static extern void endMapping();
+    [DllImport("ascendcl")]
+    internal static extern int makeReadOnly();
+    [DllImport("ascendcl")]
+    internal static extern void discardFile(int fd);
+    [DllImport("ascendcl")]
+    internal static extern int isOpen(int fd);
+    [DllImport("ascendcl")]
+    internal static extern int readShared(int index);
+    [DllImport("ascendcl")]
+    internal static extern void writeShared(int index, int value);
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    internal static extern void setFault(int mode);
+    [DllImport("ascendcl")]
+    internal static extern int registered();
+    [DllImport("ascendcl")]
+    internal static extern nint deviceMemory();
+    [DllImport("ascendcl")]
+    internal static extern void setFailure(int mode);
+    [DllImport("ascendcl")]
+    internal static extern void setCapture(int mode);
+#endif
+}

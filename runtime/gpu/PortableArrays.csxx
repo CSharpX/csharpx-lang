@@ -19,6 +19,7 @@ internal struct ArrayAllocation
     internal int Device;
     internal int Users;
     internal bool Mipmapped;
+    internal bool External;
     internal bool Closing;
 }
 
@@ -76,7 +77,8 @@ internal static unsafe class GpuArrays
     }
 
     internal static int Allocate(out nint handle, cudaChannelFormatDesc format, cudaExtent extent,
-                                 uint flags, bool mipmapped, uint requested)
+                                 uint flags, bool mipmapped, uint requested,
+                                 nint external = default, ulong offset = 0UL)
     {
         handle = IntPtr.Zero;
         const uint supported = cudaArrayLayered | cudaArrayCubemap | cudaArraySurfaceLoadStore |
@@ -112,7 +114,14 @@ internal static unsafe class GpuArrays
         if (rc != 0) return rc;
         ArrayAllocation* p = (ArrayAllocation*)NativeMemory.AllocZeroed((nuint)sizeof(ArrayAllocation));
         if ((nint)p == IntPtr.Zero) return cudaErrorMemoryAllocation;
-        rc = cudaMalloc(out nint storage, total);
+        p->External = external != IntPtr.Zero;
+        nint storage;
+        if (p->External)
+        {
+            if (levels != requested) { NativeMemory.Free(p); return cudaErrorInvalidValue; }
+            rc = GpuExternalMemory.Map(out storage,external,offset,total,true);
+        }
+        else rc = cudaMalloc(out storage,total);
         if (rc != 0) { NativeMemory.Free(p); return rc; }
         p->Address = storage;
         p->Device = device;
@@ -239,7 +248,11 @@ internal static unsafe class GpuArrays
 #if CSXX_ASCEND
         if (status == 0) status = cudaDeviceSynchronize();
 #endif
-        if (status == 0) status = cudaFree(p->Address);
+        if (status == 0 && p->External)
+        {
+            if (!GpuExternalMemory.TryFree(p->Address,true,out status)) status = cudaErrorInvalidResourceHandle;
+        }
+        else if (status == 0) status = cudaFree(p->Address);
         Enter();
         if (status == 0)
         {

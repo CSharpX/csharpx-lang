@@ -4786,13 +4786,34 @@ fn symbols_cuda_abi_preserves_offsets_stream_and_graph_handles() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn external_semaphores_own_fds_capture_arrays_and_fence_pending_callbacks() {
+    portable_external(
+        "drm_sync.c",
+        "ExternalSemaphores.csxx",
+        "External semaphores passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn external_memory_shares_file_views_with_alias_translation_and_exact_ownership() {
+    portable_external(
+        "external_memory.c",
+        "ExternalMemoryProbe.csxx",
+        "External memory passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn portable_external(native: &str, program: &str, expected: &str) {
     let dir = tempfile::tempdir().unwrap();
     let library = dir
         .path()
         .join(format!("libsync{}", std::env::consts::DLL_SUFFIX));
     success(
         Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()))
-            .args(["-std=c11", "-fPIC", "-shared", "tests/gpu/drm_sync.c", "-o"])
+            .args(["-std=c11", "-fPIC", "-shared"])
+            .arg(Path::new("tests/gpu").join(native))
+            .arg("-o")
             .arg(&library),
     );
     for (backend, symbols) in [
@@ -4829,7 +4850,7 @@ fn external_semaphores_own_fds_capture_arrays_and_fence_pending_callbacks() {
         }
         fs::write(
             root.join("Program.csxx"),
-            mock(Path::new("tests/gpu/ExternalSemaphores.csxx")),
+            mock(&Path::new("tests/gpu").join(program)),
         )
         .unwrap();
         assert_eq!(
@@ -4839,7 +4860,7 @@ fn external_semaphores_own_fds_capture_arrays_and_fence_pending_callbacks() {
                     .arg(root)
                     .arg("--release")
             ),
-            "External semaphores passed\n"
+            expected
         );
     }
 }

@@ -179,6 +179,9 @@ internal static unsafe partial class GpuGraphs
         ulong pitch = p.height == 1UL ? bytes : p.pitch;
         if (p.elementSize == 1U)
             return Cuda.cudaMemset2DAsync(p.dst,pitch,(int)(p.value & 255U),p.width,p.height,stream);
+#if CSXX_ASCEND
+        if (GpuExternalMemory.TryFill(p.dst,pitch,bytes,p.height,p.value,p.elementSize,true,stream,out rc)) return rc;
+#endif
         uint value = p.value;
         if (p.elementSize == 2U) value = (value & 65535U) | (value << 16);
         for (ulong y = 0UL; y < p.height; y++)

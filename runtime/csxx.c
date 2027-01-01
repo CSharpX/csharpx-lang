@@ -6593,6 +6593,44 @@ void *csxx_path_temp(void) {
 }
 
 #if defined(__linux__) || defined(__APPLE__)
+#include <sys/mman.h>
+
+// Inspect the descriptor without seeking. Only import anonymous host
+// memory with a known byte length. A DRM or other driver fd is opaque.
+int32_t csharpx_map_shared_host_fd(int32_t fd, uint64_t bytes, void **address) {
+    *address = NULL;
+    if (fd < 0 || !bytes || bytes > PTRDIFF_MAX) return 1;
+    int flags = fcntl(fd, F_GETFL);
+    struct stat info;
+    if (flags < 0 || fstat(fd, &info)) return 2;
+    if ((flags & O_ACCMODE) != O_RDWR || !S_ISREG(info.st_mode) || info.st_nlink) return 3;
+#ifdef __linux__
+#if defined(F_GET_SEALS) && defined(F_SEAL_SHRINK)
+    int seals = fcntl(fd, F_GET_SEALS);
+    if (seals < 0 || !(seals & F_SEAL_SHRINK)) return 3;
+    // Verify the size after the irreversible seal to exclude truncation
+    // between the initial stat and the mapping.
+    if (fstat(fd, &info)) return 2;
+#else
+    return 3;
+#endif
+#else
+    // Darwin CPU model: the owner of an unlinked private descriptor
+    // must maintain the backing size until all importers are done.
+    if (info.st_mode & 077) return 3;
+#endif
+    if (info.st_size < 0 || (uint64_t)info.st_size != bytes) return 1;
+    void *base = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (base == MAP_FAILED) return 4;
+    if (!base) { munmap(base, (size_t)bytes); return 4; }
+    *address = base;
+    return 0;
+}
+
+int32_t csharpx_unmap_shared_host(void *address, uint64_t bytes) {
+    return munmap(address, (size_t)bytes);
+}
+
 // Fixed-arity entry points for POSIX descriptor operations. On Darwin arm64
 // the trailing arguments of open/fcntl use a different ABI from fixed args.
 // Both private descriptors and returned duplicates are close-on-exec.

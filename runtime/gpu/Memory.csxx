@@ -39,6 +39,7 @@ internal struct GpuAllocation
     internal uint flags;
     internal int device;
     internal int kind;
+    internal nint externalHost;
     internal bool registered;
     internal bool detached;
     internal bool busy;
@@ -191,6 +192,7 @@ internal static unsafe partial class GpuRanges
         int status = Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
         if (status != 0) return status;
         if (mapped) return Cuda.cudaErrorNotSupported;
+        if (info.kind == 0 && GpuExternalMemory.Contains(ptr)) return Cuda.cudaErrorInvalidValue;
         if (info.kind != 0 && bytes > info.bytes - (ulong)offset) return Cuda.cudaErrorInvalidValue;
         return 0;
     }
@@ -256,6 +258,7 @@ public static partial class Cuda
         if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
         int status = GpuRanges.Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
         if (status != 0) return status;
+        if (info.kind == 0 && GpuExternalMemory.Contains(ptr)) return cudaErrorInvalidValue;
         attributes.type = info.kind;
         attributes.device = info.device;
         if (info.kind != 0)

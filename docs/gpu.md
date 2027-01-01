@@ -2066,14 +2066,34 @@ v2 binary entry points. Complete pending operations before destroying the
 semaphores. The ABI probes [use test handles](../tests/gpu/CudaExternal.csxx)
 and do not exercise an actual graphics driver.
 
+The [portable memory implementation](../runtime/gpu/ExternalMemory.csxx)
+accepts a specific host-backed subset under `cudaExternalMemoryHandleTypeOpaqueFd`.
+The Linux producer supplies a read-write [memfd](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+with the exact declared size and at least [F_SEAL_SHRINK](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html).
+The Darwin CPU test uses a private unlinked file of fixed size. Its producer
+must keep that size stable. The consumer takes ownership of its descriptor
+only on success. A graphics driver may export an opaque tiled allocation
+with a different layout. This route does not import such allocations.
+Each mapped view needs its own disjoint interval. For a mip chain, use
+the portable dense row layout with each level rounded up to 128 bytes
+and a 128-byte-aligned starting offset. Release all views before destroy.
+
+Ascend registers the host mapping with the [CANN host memory API](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/11-02_host_memory_management.md).
+The device alias goes to kernels. Copies resolve the original host address
+and direction. Stream-ordered host copies and fills use fresh callback data
+for each explicit graph replay. Native RI capture of a one-use packet is
+unsupported. The device, driver and OS must accept the host registration.
+Run `python3 tools/verify_gpu_external_memory.py target/active/debug/csxx --backend cpu`
+for an independent producer or select a supported Ascend backend on Linux.
+
 On Linux the CPU and Ascend paths can import a whole [DRM syncobj](https://docs.kernel.org/gpu/drm-mm.html#drm-sync-objects)
 via `cudaExternalSemaphoreHandleTypeOpaqueFd` (binary) or
 `cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd`. The exporter must
 supply a DRM opaque object FD. A sync_file exports one fence and is
 incompatible. A Vulkan opaque descriptor need not be a DRM syncobj.
 The import requires libdrm.so.2, access to a render node and the relevant
-kernel capability. It consumes the descriptor only on success. External
-memory, graphics mappings and other semaphore types still return
+kernel capability. It consumes the descriptor only on success. Graphics
+mappings and other semaphore types still return
 `cudaErrorNotSupported`. Use IPC below to share vendor allocations.
 
 Submit distinct handles, zero flags and a zero binary value. Signal

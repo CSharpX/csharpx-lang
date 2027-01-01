@@ -6780,7 +6780,30 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         include_str!("../libraries/TorchSharp/Kernels.LDL.Shared.csxx"),
     )
     .unwrap();
+    for (name, source) in [
+        (
+            "Kernels.Fourier.Shared.csxx",
+            include_str!("../libraries/TorchSharp/Kernels.Fourier.Shared.csxx"),
+        ),
+        (
+            "Kernels.Gather.csxx",
+            include_str!("../libraries/TorchSharp/Kernels.Gather.csxx"),
+        ),
+        (
+            "Kernels.Complex.csxx",
+            include_str!("../libraries/TorchSharp/Kernels.Complex.csxx"),
+        ),
+    ] {
+        fs::write(root.join(name), source).unwrap();
+    }
     let names = [
+        "FourierStage",
+        "GatherLanes32",
+        "GatherLanes64",
+        "Gather8",
+        "Gather16",
+        "Gather32",
+        "Gather64",
         "QRFactor",
         "ApplyReflectors",
         "LUFactor",
@@ -6807,6 +6830,13 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         assert_eq!(plan["block_plans"]["JacobiEigh"]["staging_bytes"], 16384);
         assert_eq!(plan["block_plans"]["LDLFactor"]["staging_bytes"], 11264);
         assert_eq!(plan["block_plans"]["LDLSolve"]["staging_bytes"], 18432);
+        assert_eq!(plan["block_plans"]["FourierStage"]["staging_bytes"], 9216);
+        for name in names.iter().filter(|name| name.starts_with("Gather")) {
+            assert_eq!(plan["block_plans"][name]["staging_bytes"], 5120);
+            let effects = &plan["launch_abi"][name]["effects"];
+            assert_eq!(effects["reads"], serde_json::json!([0]));
+            assert_eq!(effects["writes"], serde_json::json!([1]));
+        }
         assert_eq!(
             plan["launch_abi"]["Mutate"]["effects"]["reads"],
             serde_json::json!([0])
@@ -6839,6 +6869,11 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     let last = code.find("struct CsxxBlockUpdate {").unwrap();
     let end = last + code[last..].find("\n};\n").unwrap() + 4;
     header.push_str(&code[start..end]);
+    let begin = code
+        .rfind("__aicore__ inline int32_t gpu_Project(")
+        .unwrap();
+    let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
+    header.push_str(&code[begin..end]);
     for helper in ["SvdRoot", "SvdAbs", "EigRoot", "EigAbs", "LDLAbs"] {
         let begin = code
             .rfind(&format!("__aicore__ inline float gpu_{helper}("))

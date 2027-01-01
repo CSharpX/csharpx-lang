@@ -128,28 +128,36 @@ public static partial class torch
             // The checked layout bounds every address to the original storage.
             // Remaining high-rank prefixes submit disjoint contiguous outputs.
             int blocks = 1 + (span - 1) / 256;
+            // Declare the read-only and write-only spans in physical
+            // lanes for both directions. ValidateWrite proves injectivity
+            // before a scatter. Only independent scratch can overlap a view.
+            int packed = complexLayout ? checked(2*count) : count;
+            int lengthIn = reverse ? packed : version.Length;
+            int lengthOut = reverse ? version.Length : packed;
+            nint src = reverse ? buffer : version.Device;
+            nint dst = reverse ? version.Device : buffer;
             nint stream = DisposeScope.BeginDispatch();
             for (int first = 0; first < count; first += span)
             {
                 int start = mirror == null ? Address(first) : MirrorAddress(first,mirror);
                 int status;
                 if ((complexLayout || negativeView) && version.Kind == float64)
-                    status = Kernels.GatherLanes64(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.GatherLanes64(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                     d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
                 else if (complexLayout || negativeView)
-                    status = Kernels.GatherLanes32(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.GatherLanes32(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                     d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
                 else if (ElementSize == 8)
-                    status = Kernels.Gather64(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.Gather64(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else if (ElementSize == 1)
-                    status = Kernels.Gather8(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.Gather8(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else if (ElementSize == 4)
-                    status = Kernels.Gather32(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.Gather32(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 else
-                    status = Kernels.Gather16(blocks, 256, version.Device, buffer, start, first, span,
+                    status = Kernels.Gather16(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 Cuda.Check(status);
             }

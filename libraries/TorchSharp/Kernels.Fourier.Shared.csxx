@@ -6,8 +6,11 @@ using Real = float;
 static unsafe partial class Kernels
 {
     public static void FourierStage(float* input, float* roots, float* output, int width,
-                                    int groups, int radix, int jobs, float scale)
+                                    int groups, int radix, int count, float scale)
     {
+        BlockRead(input,count*2);
+        BlockRead(roots,width*2);
+        BlockWrite(output,count*2);
         int i=blockIdx.x*blockDim.x+threadIdx.x;
         int step=gridDim.x*blockDim.x;
 #else
@@ -16,11 +19,12 @@ namespace TorchSharp;
 internal static class HostFourier
 {
     internal static void FourierStage(double[] input, double[] roots, double[] output, int width,
-                                       int groups, int radix, int jobs, double scale)
+                                       int groups, int radix, int count, double scale)
     {
         int i=0;
         int step=1;
 #endif
+        int jobs=radix==2 ? count/2 : count;
         int remaining=width/(groups*radix);
         int pitch=width/radix;
         while (i<jobs)

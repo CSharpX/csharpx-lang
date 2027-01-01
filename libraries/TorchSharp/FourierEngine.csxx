@@ -103,8 +103,7 @@ public static partial class torch
             for (int pass=0;pass<stages;pass++)
             {
                 int radix=SmallRadix(n/groups);
-                int jobs=radix==2 ? count/2 : count;
-                HostFourier.FourierStage(a,roots,b,n,groups,radix,jobs,pass==stages-1 ? scale : 1.0);
+                HostFourier.FourierStage(a,roots,b,n,groups,radix,count,pass==stages-1 ? scale : 1.0);
                 double[] next=a;
                 a=b;
                 b=next;
@@ -134,7 +133,7 @@ public static partial class torch
                     int jobs=radix==2 ? count/2 : count;
                     int blocks=Math.Min(65535,1+(jobs-1)/256);
                     nint output=((stages-pass)&1)==1 ? dst : work;
-                    Cuda.Check(Kernels.FourierStage(blocks,256,input,coefficients,output,n,groups,radix,jobs,
+                    Cuda.Check(Kernels.FourierStage(blocks,256,input,coefficients,output,n,groups,radix,count,
                               pass==stages-1 ? scale : 1.0f,DisposeScope.BeginDispatch()));
                     input=output;
                     groups*=radix;

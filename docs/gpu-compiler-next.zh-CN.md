@@ -3442,3 +3442,9 @@ int sum = __reduce_add_sync(mask, value);
 - [Fourier.csxx](../libraries/TorchSharp/Fourier.csxx) 逐项对照 [TorchSharp FFT.cs](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/FFT.cs) 的 22 个方法，包括 `fft_` 和三种归一化。长度和轴先做检查，最后一个变换轴负责单边压缩。按 [irfftn 约定](https://docs.pytorch.org/docs/2.14/generated/torch.fft.irfftn.html)，省略长度时从 m 个频点恢复 2(m−1) 个采样点。先逆变换其他轴，再对最后一轴做共轭镜像，避免重复直流和偶数长度的 Nyquist 频点。
 - [FourierEngine.csxx](../libraries/TorchSharp/FourierEngine.csxx) 使用 Stockham 混合基变换。因子超过 31 的长度走 Bluestein，卷积长度取不小于 2n−1 的最小二次幂。相位用 64 位整数平方取模。普通阶段只保留一个输出和一个交替写入的工作区。[共享计算体](../libraries/TorchSharp/Kernels.Fourier.Shared.csxx) 每个基二线程算一对输出，其他基数每个线程负责一个输出。反向交换方向与 Forward、Backward 归一化，Ortho 不变。
 - [TorchFFT.csxx](../tests/gpu/TorchFFT.csxx) 与 `fourier` 差分组验证奇偶、质数、混合基、裁剪补零、实数、厄米和复数梯度。两条路径各核对 132 个张量、9110 个值。原生最大绝对误差 9.54e-7，CPU 模拟设备 1.43e-6。六个目标各验证 130 种调用。生成的旋转因子仍需上传。FP64 算术走主机，半精度输入显式拒绝。
+
+## P0.120　昇腾 A2/A3 的傅里叶阶段与带步长视图
+
+- [FourierStage](../libraries/TorchSharp/Kernels.Fourier.Shared.csxx) 声明两个只读跨度和一个只写跨度。所有长度按物理标量计，复数输入占两倍元素数。分块缓冲共 9216 字节。
+- [DeviceViews](../libraries/TorchSharp/DeviceViews.csxx) 在反向写回时同时交换指针和物理长度。四种位宽的 [Gather](../libraries/TorchSharp/Kernels.Gather.csxx) 与两种 [GatherLanes](../libraries/TorchSharp/Kernels.Complex.csxx) 的源始终只读、目的始终只写，偏移和步长仍描述原始视图。每个入口用 5120 字节。写回要求目标投影互不重叠。
+- 五个后端检查读写集合与缓冲预算。A2、A3 的七个入口均为 `ascend-block-dma`。[Clang 模型](../tests/gpu/update_model.cpp) 倒序调度 1、2、7、32 个核，覆盖 513 行混合基直接 DFT 对照、逆步长、符号位、非零起点与写回空洞。复数和傅里叶的三组差分在原生与 CPU 模拟设备各核对 323 个张量、19706 个值。模型不验证芯片时序。连续缓存页在间隔较大的交替访问下仍会重复装载。

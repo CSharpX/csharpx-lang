@@ -197,11 +197,11 @@ public static partial class torch
             return Track(copy, Op.View, this);
         }
 
-        public Tensor matmul(Tensor other) => torch.matmul(this, other);
-        public Tensor bmm(Tensor mat2) => torch.bmm(this, mat2);
-        public Tensor mm(Tensor other) => torch.mm(this, other);
-        public Tensor mv(Tensor other) => torch.mv(this, other);
-        public Tensor dot(Tensor other) => torch.dot(this, other);
+        public Tensor matmul(Tensor target) => torch.matmul(this, target);
+        public Tensor bmm(Tensor batch2) => torch.bmm(this, batch2);
+        public Tensor mm(Tensor target) => torch.mm(this, target);
+        public Tensor mv(Tensor target) => torch.mv(this, target);
+        public Tensor dot(Tensor target) => torch.dot(this, target);
         public Tensor add(Tensor target) => torch.add(this, target);
         public Tensor add(float other) => torch.add(this, other);
         public Tensor sub(Tensor target) => torch.sub(this, target);

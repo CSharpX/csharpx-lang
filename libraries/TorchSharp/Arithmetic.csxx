@@ -119,6 +119,16 @@ public static partial class torch
         // can then use ordinary differentiable operations without a self-edge.
         private Tensor StartUpdate(Tensor right, ScalarType kind, out UpdatedView view, Tensor third = null)
         {
+            long[] shape = Broadcast(dimensions,right.dimensions);
+            if (third is not null) shape = Broadcast(shape,third.dimensions);
+            if (!SameShape(dimensions,shape)) throw new ArgumentException("An in-place operation cannot change the destination shape.");
+            return PrepareUpdate(right,kind,out view,third);
+        }
+
+        // Matrix operands need not be broadcastable to the destination.
+        // Their product is checked separately before committing any bytes.
+        private Tensor PrepareUpdate(Tensor right, ScalarType kind, out UpdatedView view, Tensor third)
+        {
             view = null;
             ResolvePlacement(this,right);
             if (third is not null)
@@ -127,9 +137,6 @@ public static partial class torch
                 ResolvePlacement(right,third);
             }
             ValidateWrite();
-            long[] shape = Broadcast(dimensions,right.dimensions);
-            if (third is not null) shape = Broadcast(shape,third.dimensions);
-            if (!SameShape(dimensions,shape)) throw new ArgumentException("An in-place operation cannot change the destination shape.");
             if (!torch.can_cast(kind,dtype)) throw new ArgumentException("Cannot store the result in the destination dtype.");
             CheckUpdateAlias(right);
             if (third is not null) CheckUpdateAlias(third);

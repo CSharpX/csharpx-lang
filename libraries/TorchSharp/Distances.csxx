@@ -24,7 +24,7 @@ public static partial class torch
 
     public static partial class linalg
     {
-        public static Tensor vector_norm(Tensor input, double ord = 2.0, long[]? dims = null, bool keepdim = false)
+        public static Tensor vector_norm(Tensor input, double ord = 2d, long[]? dims = null, bool keepdim = false)
             => input.VectorNorm(ord, dims, keepdim);
     }
 

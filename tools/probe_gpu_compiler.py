@@ -23,6 +23,21 @@ CASES = {
         "sealed class Box { public override bool Equals(object obj) => obj is Box; "
         "public override int GetHashCode() => 1; }"
     ),
+    "ilist_interface": (
+        "using System; using System.Collections.Generic; "
+        "IList<int> a = new int[] { 1,2 }; IList<int> b = new List<int>() { 3,4 }; "
+        "Console.WriteLine(a.Count+b[1]);"
+    ),
+    "wide_array": (
+        "using System; long n = 3L; ulong col = 1UL; uint row = 2u; "
+        "int[] a = new int[n]; int[,] b = new int[row+1u,n]; "
+        "a[col]=7; b[row,col]=a[n-2L]+1; Console.WriteLine(b[2L,1u]);"
+    ),
+    "outer_method_group": (
+        "using System; Console.WriteLine(Outer.Inner.Invoke()); "
+        "static class Outer { static int Square(int x) => x*x; public static class Inner { "
+        "static int Apply(Func<int,int> callback) => callback(7); public static int Invoke() => Apply(Square); } }"
+    ),
     "iterator_receiver": (
         "using System.Collections.Generic; var it = C.Read(new C()); it.MoveNext(); it.Dispose(); "
         "class C { public int Count() => 7; public static IEnumerator<int> Read(C cursor) { "

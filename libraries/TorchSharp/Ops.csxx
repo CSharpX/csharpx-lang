@@ -7,8 +7,8 @@ public static partial class torch
 {
     // Promote a left vector to one row and a right vector to one column.
     // Remove those axes again when constructing the result, including a scalar dot.
-    public static Tensor matmul(Tensor input, Tensor other)
-        => Tensor.Track(Product(input, other), Op.Matmul, input, other);
+    public static Tensor matmul(Tensor input, Tensor target)
+        => Tensor.Track(Product(input, target), Op.Matmul, input, target);
 
     private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
     {
@@ -137,25 +137,25 @@ public static partial class torch
         return result;
     }
 
-    public static Tensor bmm(Tensor input, Tensor mat2)
+    public static Tensor bmm(Tensor input, Tensor batch2)
     {
-        if (input.dim() != 3 || mat2.dim() != 3 || input.size(0) != mat2.size(0))
+        if (input.dim() != 3 || batch2.dim() != 3 || input.size(0) != batch2.size(0))
             throw new ArgumentException("bmm expects two rank-3 tensors with equal batch sizes.");
-        return matmul(input, mat2);
+        return matmul(input, batch2);
     }
 
-    public static Tensor mm(Tensor input, Tensor mat2)
+    public static Tensor mm(Tensor input, Tensor target)
     {
-        if (input.dim() != 2 || mat2.dim() != 2)
+        if (input.dim() != 2 || target.dim() != 2)
             throw new ArgumentException("mm expects two matrices.");
-        return matmul(input, mat2);
+        return matmul(input, target);
     }
 
-    public static Tensor mv(Tensor input, Tensor vec)
+    public static Tensor mv(Tensor input, Tensor target)
     {
-        if (input.dim() != 2 || vec.dim() != 1)
+        if (input.dim() != 2 || target.dim() != 1)
             throw new ArgumentException("mv expects a matrix and a vector.");
-        return matmul(input, vec);
+        return matmul(input, target);
     }
 
     public static Tensor dot(Tensor input, Tensor other)

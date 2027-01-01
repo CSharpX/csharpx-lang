@@ -4090,6 +4090,109 @@ def matmul_layouts(s):
                     v,{p+"c":a,p+"d":b})
 
 
+def contractions(s):
+    def values(shape, offset=0):
+        return ((torch.arange(math.prod(shape))+offset)%9-4).reshape(shape)/4
+    cases = [
+        ((2,3,4),(3,4,5),2,"tensordot(AX,BX)"),
+        ((2,3,4),(4,5,3),([2,1],[0,2]),"AX.tensordot(BX,new (long,long)[] {(-1L,0L),(1L,-1L)})"),
+        ((2,1,3),(3,5,2),([1,2,0],[1,0,2]),"tensordot(AX,BX,new long[]{1,2,0},new long[]{1,0,2})"),
+        ((3,0),(1,4),1,"AX.tensordot(BX,dims:1L)"),
+        ((2,3),(4,),0,"tensordot(AX,BX,0L)"),
+        ((),(4,),0,"AX.tensordot(BX,0L)"),
+        ((3,4),(3,5),([0],[0]),"tensordot(AX,BX,new long[]{0},new long[]{0})"),
+        ((3,4),(5,4),([1],[1]),"tensordot(AX,BX,new (long,long)[]{(1L,1L)})"),
+        ((2,3,5),(1,2,4),([2,0],[0,1]),"AX.tensordot(BX,new long[]{2,0},new long[]{0,1})"),
+    ]
+    for i,(lhs,rhs,dims,expr) in enumerate(cases):
+        name = f"contract{i}"
+        a = s.tensor(name+"a",values(lhs))
+        b = s.tensor(name+"b",values(rhs,2))
+        y = torch.tensordot(a,b,dims=dims)
+        seed = s.tensor(name+"g",values(y.shape,5),False)
+        out = expr.replace("AX",name+"a").replace("BX",name+"b")
+        s.line(f"var {name}y = {out}; {name}y.backward({name}g);")
+        y.backward(seed)
+        s.check(name+"y",name+"y",y)
+        s.check(name+"da",name+"a.grad",a.grad)
+        s.check(name+"db",name+"b.grad",b.grad)
+    for i,(lhs,rhs) in enumerate([((2,3),(4,)),((),(2,)),((2,1,3),(1,2,2)),((2,0),(3,1))]):
+        n = f"kronCase{i}"
+        a = s.tensor(n+"a",values(lhs))
+        b = s.tensor(n+"b",values(rhs,2))
+        compare_vjp(s,n,f"kron({n}a,{n}b)",torch.kron(a,b),{n+"a":a,n+"b":b})
+    for i,(lhs,rhs,dim) in enumerate([((2,3),(1,3),-1), ((3,1,4),(3,5,1),0)]):
+        n = f"crossCase{i}"
+        a = s.tensor(n+"a",values(lhs))
+        b = s.tensor(n+"b",values(rhs,2))
+        compare_vjp(s,n,f"linalg.cross({n}a,{n}b,dim:{dim})",torch.linalg.cross(a,b,dim=dim),
+                    {n+"a":a,n+"b":b})
+    for i,(lhs,rhs,dim) in enumerate([((2,3),(3,),-1), ((3,1,4),(3,5,1),0), ((),(3,),0), ((5,),(5,),-1)]):
+        n = f"vecdotCase{i}"
+        a = s.tensor(n+"a",values(lhs))
+        b = s.tensor(n+"b",values(rhs,2))
+        compare_vjp(s,n,f"linalg.vecdot({n}a,{n}b,dim:{dim})",torch.linalg.vecdot(a,b,dim=dim),
+                    {n+"a":a,n+"b":b})
+    for i,shape in enumerate([((3,),(3,6),(6,2),(2,)),((4,3),(3,7),(7,2)),((3,),(3,0),(0,4))]):
+        n = f"chainCase{i}"
+        xs = {n+f"x{k}":s.tensor(n+f"x{k}",values(d,k)) for k,d in enumerate(shape)}
+        args = ", ".join(xs)
+        expr = "chain_matmul("+args+")" if i==0 else "linalg.multi_dot(new Tensor[] {"+args+"})"
+        compare_vjp(s,n,expr,torch.linalg.multi_dot(list(xs.values())),xs)
+    a = s.tensor("vandera",values((2,4)))
+    compare_vjp(s,"increasingVander","linalg.vander(vandera,N:6)",torch.linalg.vander(a,N=6),{"vandera":a})
+    a = s.tensor("vanderints",[-3,0,7,13],False,torch.int32)
+    for n in (0,1,4,10):
+        s.check(f"vander{n}",f"vanderints.vander({n})",torch.vander(a,N=n))
+    a = s.tensor("vanderv",[-2.,0.,0.25,1.25],False)
+    s.check("vanderFloat","vander(vanderv)",torch.vander(a))
+
+
+def product_updates(s):
+    shapes = [("addmm", (3,4), (3,5), (5,4)), ("addmv", (3,), (3,5), (5,)),
+              ("addr", (3,4), (3,), (4,)), ("addbmm", (3,4), (2,3,5), (2,5,4)),
+              ("baddbmm", (2,3,4), (2,3,5), (2,5,4))]
+    def data(shape, offset=0):
+        return ((torch.arange(math.prod(shape))+offset)%11-5).reshape(shape)/8
+    for j,dtype in enumerate((torch.float32,torch.float16,torch.bfloat16,torch.float64)):
+        for i,(op, out, left, right) in enumerate(shapes):
+            name = f"prodUpdate{j}_{i}"
+            a = s.tensor(name+"A",data(left,3),True,dtype)
+            b = s.tensor(name+"B",data(right,1),True,dtype)
+            x = s.tensor(name+"X",data(out),True,dtype)
+            seed = s.tensor(name+"G",data(out,2),False,dtype)
+            z = x*1.5
+            beta = -0.5 if j%2==0 else 0.0
+            alpha = 2.0
+            getattr(z,op+"_")(a,b,beta=beta,alpha=alpha)
+            args = f"{name}A,{name}B,{beta}f,{alpha}f"
+            call = f"{op}_({name}Z,{args})" if j%2==0 else f"{name}Z.{op}_({args})"
+            s.line(f"var {name}Z = {name}X.mul(1.5f); var {name}Alias = {name}Z.detach();")
+            s.line(f'if (!object.ReferenceEquals({name}Z,{call})) throw new Exception("wrong update identity");')
+            s.check(name+"Z",name+"Z",z)
+            s.check(name+"Alias",name+"Alias",z)
+            z.backward(seed)
+            s.line(f"{name}Z.backward({name}G);")
+            for suffix,t in [("X",x),("A",a),("B",b)]:
+                s.check(name+"d"+suffix,name+suffix+".grad",t.grad)
+    a = s.tensor("prodViewA",data((3,5)))
+    b = s.tensor("prodViewB",data((5,4),4))
+    x = s.tensor("prodViewX",data((6,3),2))
+    base = x*2
+    base[1:5].t().addmm_(a,b,beta=-1,alpha=0.5)
+    s.line("var prodViewBase = prodViewX.mul(2.0f); prodViewBase.narrow(0,1,4).t().addmm_(prodViewA,prodViewB,-1,0.5f);")
+    compare_vjp(s,"prodViewLoss","prodViewBase.square()",base.square(),
+                {"prodViewX":x,"prodViewA":a,"prodViewB":b})
+    for i,(op,out,left,right) in enumerate(shapes):
+        name = f"prodInt{i}"
+        a = s.tensor(name+"A",data(left,3)*8,False,torch.int32)
+        b = s.tensor(name+"B",data(right,1)*8,False,torch.int32)
+        x = s.tensor(name+"X",data(out)*8,False,torch.int32)
+        getattr(x,op+"_")(a,b,beta=2,alpha=-3)
+        s.line(f"{name}X.{op}_({name}A,{name}B,2,-3);")
+        s.check(name+"out",name+"X",x)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4197,6 +4300,8 @@ GROUPS = (
     tracked_view_updates,
     view_update_higher,
     matmul_layouts,
+    contractions,
+    product_updates,
 )
 
 

@@ -1093,3 +1093,11 @@ fn matrix_layouts_preserve_transposed_batch_offsets() {
         "Transposed products passed\n"
     );
 }
+
+#[test]
+fn matrix_chains_axes_and_in_place_product_guards() {
+    assert_eq!(
+        run(include_str!("gpu/TorchContractions.csxx"), true),
+        "Contractions passed\n"
+    );
+}

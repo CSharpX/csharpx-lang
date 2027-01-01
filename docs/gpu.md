@@ -355,6 +355,18 @@ detaching it first.
   Same-type comparisons except FP64, Bool logic and the four byte widths
   of selection use [device kernels](../libraries/TorchSharp/DeviceMasks.csxx).
   Integer bitwise operations and special-value classification run on the host.
+- [Contractions](../libraries/TorchSharp/Contractions.csxx) include
+  `tensordot` with counts, paired axes or separate axis arrays, `kron`,
+  `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.
+  `chain_matmul` and `linalg.multi_dot` choose a matrix-chain order using
+  the shapes. `multi_dot` currently accepts `IEnumerable<Tensor>`.
+  `cross` takes a tensor for each operand. Complex storage is unavailable.
+  `torch.matmul`, `mm` and `mv` use `target:`. `bmm` uses `batch2:`.
+  [BLAS updates](../libraries/TorchSharp/Blas.csxx) include `addmm_`,
+  `addmv_`, `addr_`, `addbmm_` and `baddbmm_`. An addend may broadcast
+  only for an out-of-place product. A zero beta ignores its values.
+  These operations compose existing products, reductions, indexing and
+  view updates. A matrix multiply and its addend may use separate launches.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
   Matching batch prefixes or a singleton operand use one `TileBatchMatmul`

@@ -3171,3 +3171,12 @@ int sum = __reduce_add_sync(mask, value);
 | Vote | 54 | 54 | 1024 | 1024 |
 
 运行 `cargo test --test gpu -- aiv_collective`。在 [aiv_collectives.cpp](../tests/gpu/aiv_collectives.cpp) 的 AIV 模型中执行 1024 线程、1023 线程尾块、掩码覆盖、嵌套调用、循环回边、别名和条件写。另以 48 KiB 共享缓冲及 130 个局部整数验证三种结果。仅一个跨屏障时支持 1024 个线程，96 个跨屏障时上限 32，130 个全部跨屏障时编译失败。模型按真实发射的代码校验，不模拟设备指令时延。
+
+## P0.81　张量收缩与矩阵原地更新
+
+[Contractions.csxx](../libraries/TorchSharp/Contractions.csxx) 保留 `tensordot` 的整数、两个轴数组、轴对数组三个入口。整数形式遵循 [PyTorch 的收缩方向](https://docs.pytorch.org/docs/2.14/generated/torch.tensordot.html)，修正[固定上游版本](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Tensor.LinearAlgebra.cs#L50-L59)循环条件导致的越界。显式轴按调用顺序配对，先对不匹配的单例轴处理归约。其余维度保持输入顺序。单纯的二维转置可以进入 P0.79 的路径。
+
+- `multi_dot` 先用区间动态规划选择标量乘法次数较少的括号化顺序。端点向量分别在首尾补单例维再恢复。`chain_matmul` 还接受一个输入。三张 [65536,1]、[1,65536]、[65536,1] 张量必须优先计算右侧乘积，否则会超出数组上限。
+- `linalg.cross`、`linalg.vecdot`、`vdot`、`kron`、`vander` 和 `linalg.vander` 组合已有的视图、乘法、扫描与归约。仅覆盖现有实数存储。`cross` 在两个操作数上都使用 Tensor。上游 `torch.cross` 和实例方法的第二操作数声明为 Scalar，无法表达第二个三维向量，保留为签名差异。
+- [Blas.csxx](../libraries/TorchSharp/Blas.csxx) 的 `addmm_`、`addmv_`、`addr_`、`addbmm_` 和扩展 `baddbmm_` 先求积再更新。加数不能在原地扩展，`beta=0` 不读其旧值参与计算，保留零梯度。沿用视图基张量的历史快照和版本检查。部分重叠写入会拒绝。`addmm` 与 `addmv` 保留旧版可省略的缩放参数。`matmul`、`mm`、`mv` 的右参数统一为 `target`，`bmm` 为 `batch2`。命名参数调用需检查。
+- [TorchContractions](../tests/gpu/TorchContractions.csxx) 覆盖返回身份、失败不写入、非方阵、轴对、向量端点和长条矩阵。`verify_torchsharp.py` 的 `products`、`product_updates`、`contractions`、`matmul_layouts` 对照 282 个张量、6637 个值，主机与 CPU 设备路径最大绝对误差均为 4.77×10⁻⁷。

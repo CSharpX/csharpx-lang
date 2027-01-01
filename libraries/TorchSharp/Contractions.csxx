@@ -23,8 +23,8 @@ public static partial class torch
         {
             if (dims < 0 || dims > dim() || dims > b.dim())
                 throw new ArgumentOutOfRangeException("dims");
-            long[] left = new long[(int)dims];
-            long[] right = new long[(int)dims];
+            long[] left = new long[dims];
+            long[] right = new long[dims];
             for (int i=0; i<left.Length; i++)
             {
                 left[i] = dim() - dims + i;

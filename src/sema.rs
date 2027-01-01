@@ -1970,13 +1970,8 @@ impl<'a> Checker<'a> {
             A::NewMatrix(item, rows, cols, values) => {
                 let ty = Type::Matrix(Box::new(item.clone()));
                 self.validate_type(loc, &ty)?;
-                let rows = self.value_as(rows, Int)?;
-                let cols = self.value_as(cols, Int)?;
-                ensure!(
-                    !matches!(rows.kind,E::Const(n) if n<0)
-                        && !matches!(cols.kind,E::Const(n) if n<0),
-                    "{loc}: error CSXX2010: negative array length"
-                );
+                let rows = self.array_operand(rows, true)?;
+                let cols = self.array_operand(cols, true)?;
                 let values = values
                     .iter()
                     .map(|v| self.value_as(v, item.clone()))
@@ -2006,8 +2001,8 @@ impl<'a> Checker<'a> {
                     ty,
                     kind: E::Cell(
                         Box::new(array),
-                        Box::new(self.value_as(row, Int)?),
-                        Box::new(self.value_as(col, Int)?),
+                        Box::new(self.array_operand(row, false)?),
+                        Box::new(self.array_operand(col, false)?),
                     ),
                 })
             }

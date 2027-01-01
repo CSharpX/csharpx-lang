@@ -3186,3 +3186,9 @@ int sum = __reduce_add_sync(mask, value);
 `Outer.Inner` 内部直接写 `Apply(Square)` 与 `Apply(Outer.Square)` 的调用、委托身份和重载选择应一致。旧版在第一种写法报告 CSXX2005。[namespaces.rs](../src/namespaces.rs) 的 `resolve` 收集各分部声明和可继承的方法名，和仅包含导入可见成员的表分开。`static_value_owner` 先检查参数、局部名称及当前类型，之后逐层查找最近的外层声明。`static_value` 使用 `declaring_type` 恢复泛型实参前缀并构造 `Member(TypeName(...), name)`。这样参数预判和闭包转换接收到同一已限定表达式。方法名不能充当点分接收者的字段，也不会授予外层实例访问权。
 
 [TorchSharp 的 addbmm_](../libraries/TorchSharp/Blas.csxx) 将私有静态方法 `SumProducts` 作为更新回调。在 `Tensor` 内部需要写 `torch.bfloat16` 指定类型常量，`bfloat16` 同时是张量方法名。移植后运行 `cargo test --locked --offline --test functional --test inference --test namespaces --test using_static --test objects` 和 `TorchContractions`。参照程序在 Roslyn 5.9 / .NET 10 与 CSharpX 均输出 `49 17 True 25 102 24 35 46 83 nested`，缺少外层实例的反例分别返回 CS0120 和 CSXX2017。
+
+## P0.83　宽整数数组维度与下标
+
+- `torch.tensordot` 直接使用 `new long[dims]`。按 [C# 语言规范的数组访问和创建](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12812-element-access) 处理整数目标。在 [array_operand](../src/sema/aggregates.rs) 优先匹配 int、uint、long、ulong 及其隐式转换。不要给一般赋值或字符串索引引入 long 到 int 的隐式窄化。
+- 现有运行时的向量和矩形数组使用 32 位非负长度。先检查负常量长度并报告 CSXX2010。动态 uint 的高位对应不可用负下标。ulong 先用 CheckedNumericCast 检查 64 位有符号地址范围。将 long 结果存到临时槽，按无符号数比较是否超过 int.MaxValue，超出时送入非法值 -1。这样多维下标按顺序只计算一次，普通越界仍由访问点检查，长度溢出抛出 OverflowException，下标越界抛出 IndexOutOfRangeException。
+- [正例](../tests/compatibility/match/wide_array.csxx) 在 .NET 10.0.16、CSharpX debug 和 release 输出一致。[单独边界测试](../tests/choices.rs) 保留一处已知差异。在本机 arm64 的 Roslyn 5.9 / .NET 10.0.16 上，矩形数组的 `m[4294967297L,0]` 会访问第 1 行，`m[0,long.MinValue]` 访问第 0 列。按规范对每个维度检查完整数值，CSharpX 拒绝这两次越界写入，避免地址截断。向量无此差异。

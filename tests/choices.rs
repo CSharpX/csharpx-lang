@@ -163,6 +163,11 @@ fn diagnoses_bad_patterns_shapes_and_skipped_writes() {
         ("int[,] bad = {{1}, {1,2}};", "equal row lengths"),
         ("int[,] a = new int[1,2]; a[1] = 7;", "CSXX"),
         ("int[,] a = new int[-1,2];", "negative array length"),
+        ("int[,] a = new int[1UL,-1L];", "negative array length"),
+        ("int[] a = new int[long.MinValue];", "negative array length"),
+        ("string s = \"s\"; var c = s[0L];", "CSXX2003"),
+        ("long n = 1L; int i = n;", "CSXX2003"),
+        ("int[] a = new int[0.5];", "CSXX2003"),
         ("int[,] a = new int[1,2]; a[0,1] = false;", "CSXX2003"),
         (
             "int x; do { if (true) break; x = 1; } while(false); System.Console.WriteLine(x);",
@@ -176,6 +181,29 @@ fn diagnoses_bad_patterns_shapes_and_skipped_writes() {
             "{src}: {err}"
         );
     }
+}
+
+#[test]
+fn array_dimensions_and_subscripts_accept_wide_integers_once() {
+    profiles(
+        include_str!("compatibility/match/wide_array.csxx"),
+        "8\nindex\nlength\nindex\nlength\nindex\nlength\nindex\nlength\ncast matrix\nunsigned\nunsigned overflow\nunchecked\nconstant length\nwide dimension\n3\n12\n1193\n101\n11931\n",
+    );
+    // A high word must not disappear merely because a rectangular
+    // array uses an i32 runtime API for each coordinate.
+    profiles(
+        r#"
+using System;
+int[,] m = new int[2L,2UL];
+long offset = 4294967297L;
+try { m[offset,0] = 7; }
+catch (IndexOutOfRangeException) { Console.WriteLine("row"); }
+try { m[0,long.MinValue] = 12; }
+catch (IndexOutOfRangeException) { Console.WriteLine("col"); }
+Console.WriteLine(m[1,0]+m[0,0]);
+"#,
+        "row\ncol\n0\n",
+    );
 }
 
 #[test]

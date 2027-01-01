@@ -1,5 +1,6 @@
 {
   "match": {
+    "wide_array": { "stdout": "8\nindex\nlength\nindex\nlength\nindex\nlength\nindex\nlength\ncast matrix\nunsigned\nunsigned overflow\nunchecked\nconstant length\nwide dimension\n3\n12\n1193\n101\n11931\n" },
     "outer_method_group": { "stdout": "49\n17\nTrue\n25\n102\n24\n35\n46\n83\nnested\n" },
     "product_index": { "unsafe": true, "stdout": "17\n17\n17\n34\n17\n6\n" },
     "pointer_call_target": { "unsafe": true, "stdout": "12\n2\n52\n40\n5\n58\n723\n723\n9\n83\n83\n11\n20\n" },

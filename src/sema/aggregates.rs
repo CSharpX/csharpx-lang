@@ -885,6 +885,75 @@ impl Checker<'_> {
         Ok(choices::sequence(slot, receiver, parts.pop().unwrap()))
     }
 
+    // C# array dimensions and indices accept four integral targets, in
+    // order. Do not widen the rules for spans, strings or indexer methods.
+    // Keep the runtime's i32 ABI: a negative sentinel lets the array access
+    // check bounds only after the receiver and *all* indices were evaluated.
+    pub(super) fn array_operand(&mut self, node: &ast::Expr, length: bool) -> Result<Expr> {
+        use crate::hir::Builtin::{CheckedNumericCast, NumericCast};
+        let loc = &node.loc;
+        let mut value = match &node.kind {
+            A::Default(None) | A::TargetNew(..) => self.value_as(node, Int)?,
+            A::Choice(_, a, b)
+                if matches!(a.kind, A::Throw(_)) && matches!(b.kind, A::Throw(_)) =>
+            {
+                self.value_as(node, Int)?
+            }
+            _ => self.expr(node)?,
+        };
+        if !matches!(value.ty, Int | UInt | Long | ULong) {
+            let ty = [Int, UInt, Long, ULong]
+                .into_iter()
+                .find(|t| {
+                    self.standard_value(&value, t)
+                        || self.has_user_conversion(&value.ty, t, Some(&value))
+                })
+                .unwrap_or(Int);
+            value = self.convert(loc, value, ty)?;
+        }
+        if let E::Const(bits) = value.kind {
+            let n = numbers::decode(&value.ty, bits);
+            ensure!(
+                !length || n >= 0,
+                "{loc}: error CSXX2010: negative array length"
+            );
+            if let Ok(i) = i32::try_from(n) {
+                return Ok(constant(Int, i.into()));
+            }
+            if n <= i64::MAX.into() {
+                return Ok(constant(Int, -1));
+            }
+        }
+        let narrow = |v| Expr {
+            ty: Int,
+            kind: E::Builtin(NumericCast, vec![v]),
+        };
+        match value.ty {
+            Int => return Ok(value),
+            // A high bit already becomes a negative bound, never a valid index.
+            UInt => return Ok(narrow(value)),
+            // An unsigned index must first fit the native signed address
+            // width, including inside unchecked source expressions.
+            ULong => {
+                value = Expr {
+                    ty: Long,
+                    kind: E::Builtin(CheckedNumericCast, vec![value]),
+                }
+            }
+            Long => {}
+            _ => unreachable!(),
+        }
+        let slot = self.locals.len();
+        self.locals.push(Long);
+        let unsigned = Expr {
+            ty: ULong,
+            kind: E::Builtin(NumericCast, vec![local(slot, Long)]),
+        };
+        let fits = binary(loc, "<=", unsigned, constant(ULong, i32::MAX.into()))?;
+        let offset = self.choice(loc, fits, narrow(local(slot, Long)), constant(Int, -1))?;
+        Ok(choices::sequence(slot, value, offset))
+    }
+
     pub(super) fn array(
         &mut self,
         loc: &Loc,
@@ -893,14 +962,7 @@ impl Checker<'_> {
         values: &[ast::Expr],
     ) -> Result<Expr> {
         let length = match length {
-            Some(n) => {
-                let n = self.value_as(n, Int)?;
-                ensure!(
-                    !matches!(n.kind,E::Const(v) if v<0),
-                    "{loc}: error CSXX2010: negative array length"
-                );
-                n
-            }
+            Some(n) => self.array_operand(n, true)?,
             None => constant(Int, values.len() as i64),
         };
         let values = values
@@ -1098,7 +1160,7 @@ impl Checker<'_> {
             }
             return self.item(loc, base, index);
         };
-        let ix = self.value_as(index, Int)?;
+        let ix = self.array_operand(index, false)?;
         Ok(Expr {
             ty: *elem.clone(),
             kind: E::Index(Box::new(base), Box::new(ix)),

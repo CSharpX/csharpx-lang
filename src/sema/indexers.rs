@@ -3,15 +3,56 @@
 use super::*;
 
 impl Checker<'_> {
+    // A class does not inherit the members of its interfaces. A receiver
+    // typed as an interface, however, may use a member of a base interface.
+    pub(super) fn has_member(&self, class: &str, name: &str) -> bool {
+        self.contracts
+            .chain(class)
+            .any(|owner| self.symbols.contains_key(&(owner, name)))
+            || self.contracts.is_interface(class)
+                && self.contracts.bases.get(class).is_some_and(|bases| {
+                    bases
+                        .iter()
+                        .any(|b| self.symbols.contains_key(&(b.as_str(), name)))
+                })
+    }
+
+    pub(super) fn inherited_member(
+        &self,
+        loc: &Loc,
+        class: &str,
+        name: &str,
+    ) -> Result<Option<String>> {
+        if !self.contracts.is_interface(class) || self.symbols.contains_key(&(class, name)) {
+            return Ok(None);
+        }
+        let inherited: Vec<_> = self
+            .contracts
+            .bases
+            .get(class)
+            .into_iter()
+            .flatten()
+            .filter(|b| self.symbols.contains_key(&(b.as_str(), name)))
+            .collect();
+        let mut nearest = inherited.iter().copied().filter(|b| {
+            !inherited
+                .iter()
+                .any(|other| other != b && self.contracts.derives(other, b))
+        });
+        let owner = nearest.next().cloned();
+        ensure!(
+            nearest.next().is_none(),
+            "{loc}: error CSXX2008: ambiguous inherited interface member '{class}.{name}'"
+        );
+        Ok(owner)
+    }
+
     pub(super) fn has_indexer(&self, ty: &Type) -> bool {
         match ty {
             Type::Struct(name) => self
                 .symbols
                 .contains_key(&(ast::struct_members(name).as_str(), ast::INDEX_GET)),
-            Type::Class(name) => self
-                .contracts
-                .chain(name)
-                .any(|owner| self.symbols.contains_key(&(owner, ast::INDEX_GET))),
+            Type::Class(name) => self.has_member(name, ast::INDEX_GET),
             _ => false,
         }
     }

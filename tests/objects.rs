@@ -372,6 +372,28 @@ fn construction_visibility_and_value_storage_are_checked_before_codegen() {
 }
 
 #[test]
+fn interface_indexers_dispatch_inherited_accessors_once() {
+    run_both(
+        include_str!("compatibility/match/interface_index.csxx"),
+        "1\n23\n23\n30\n30\n2\n7\n44\n",
+    );
+    reject(&[
+        (
+            "I a = null; a[1] = 5; interface I { int this[int i] { get; } }",
+            "CSXX2017",
+        ),
+        (
+            "return; interface I { int this[int x] { get; set; } } class C : I { public int this[int x] => x; }",
+            "CSXX2018",
+        ),
+        (
+            "I a = null; int n = a.Count; interface A { int Count { get; } } interface B { int Count { get; } } interface I : A, B {}",
+            "CSXX2008",
+        ),
+    ]);
+}
+
+#[test]
 fn interface_contracts_are_nominal_and_require_exact_signatures() {
     reject(&[
         ("return; sealed class A {} class C : A {}", "CSXX2020"),

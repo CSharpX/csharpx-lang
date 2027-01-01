@@ -968,14 +968,8 @@ impl Checker<'_> {
             return self.invoke_com(loc, receiver, &class, name, args, explicit);
         }
         let mut receiver = receiver;
-        if self.contracts.is_interface(&class)
-            && !self.symbols.contains_key(&(class.as_str(), name))
-            && let Some(bases) = self.contracts.bases.get(&class)
-            && let Some(super_iface) = bases
-                .iter()
-                .find(|b| self.symbols.contains_key(&(b.as_str(), name)))
-        {
-            class = super_iface.clone();
+        if let Some(super_iface) = self.inherited_member(loc, &class, name)? {
+            class = super_iface;
             receiver = self.convert(loc, receiver, Type::Class(class.clone()))?;
         }
         let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(

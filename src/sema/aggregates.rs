@@ -429,6 +429,10 @@ impl Checker<'_> {
         };
         if let Some(prop_owner) = prop_owner {
             let getter_id = ast::getter_name(name);
+            if let Some(parent) = self.inherited_member(loc, &prop_owner, &getter_id)? {
+                let receiver = self.convert(loc, base, Type::Class(parent))?;
+                return self.member_access(loc, receiver, name, is_base);
+            }
             if name == "Current"
                 && self.contracts.chain(&prop_owner).find_map(|decl| {
                     if self.symbols.contains_key(&(decl, getter_id.as_str())) {
@@ -1449,10 +1453,7 @@ impl Checker<'_> {
                 if matches!(
                     name.split('<').next(),
                     Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
-                ) || self
-                    .contracts
-                    .chain(name)
-                    .any(|decl| self.symbols.contains_key(&(decl, "GetEnumerator")))
+                ) || self.has_member(name, "GetEnumerator")
                     || matches!(ty_source, Type::Struct(_))
                         && self.symbols.contains_key(&(
                             ast::struct_members(name).as_str(),

@@ -1008,7 +1008,9 @@ impl Reader<'_> {
                     using_interop,
                     services,
                 )?),
-                "property_declaration" if interface && com_import.is_none() => {
+                "property_declaration" | "indexer_declaration"
+                    if interface && com_import.is_none() =>
+                {
                     self.interface_property(member, &mut methods)?;
                 }
                 _ if interface => return Err(self.unsupported(member)),
@@ -1410,18 +1412,7 @@ impl Reader<'_> {
             let [list, rest @ ..] = body else {
                 return Err(self.unsupported(node));
             };
-            let (params, defaults, _, scoped, variadic) = self.method_parameters(*list)?;
-            ensure!(
-                !flags.is_static
-                    && !params.is_empty()
-                    && defaults.iter().all(Option::is_none)
-                    && !scoped.contains(&true)
-                    && params
-                        .iter()
-                        .all(|(_, ty, id)| !matches!(ty, Type::ByRef(..)) && id != "value"),
-                "{prop_loc}: error CSXX1003: indexers require one or more value parameters without defaults"
-            );
-            ("#index".to_owned(), rest, Some((params, variadic)))
+            ("#index".to_owned(), rest, Some(*list))
         } else {
             (self.ident(*id)?, body, None)
         };
@@ -1619,22 +1610,53 @@ impl Reader<'_> {
             }
             _ => return Err(self.unsupported(node)),
         }
-        if let Some((params, variadic)) = index {
-            for method in &mut methods[first..] {
-                let getter = method.computed_property().is_some();
-                ensure!(
-                    !getter || method.access == flags.access,
-                    "{prop_loc}: error CSXX1003: an indexer getter must have the declared accessibility"
-                );
-                method.name = if getter { INDEX_GET } else { INDEX_SET }.into();
-                method.params.splice(..0, params.clone());
-                // A setter receives the getter's already packed params array,
-                // followed by the assigned value.
-                method.is_params = getter && variadic;
-                method.param_defaults.resize(method.params.len(), None);
-                method.param_scoped.resize(method.params.len(), false);
-                method.param_in.resize(method.params.len(), false);
-            }
+        if let Some(list) = index {
+            self.indexer_signature(
+                list,
+                &prop_loc,
+                flags.is_static,
+                flags.access,
+                &mut methods[first..],
+            )?;
+        }
+        Ok(())
+    }
+
+    // An interface dispatches the same accessor signatures as its implementing
+    // class. Index parameters precede the assigned value in both setters.
+    fn indexer_signature(
+        &self,
+        list: Node,
+        prop_loc: &Loc,
+        is_static: bool,
+        access: Access,
+        methods: &mut [Method],
+    ) -> Result<()> {
+        let (params, defaults, _, scoped, variadic) = self.method_parameters(list)?;
+        ensure!(
+            !is_static
+                && !params.is_empty()
+                && defaults.iter().all(Option::is_none)
+                && !scoped.contains(&true)
+                && params
+                    .iter()
+                    .all(|(_, ty, id)| !matches!(ty, Type::ByRef(..)) && id != "value"),
+            "{prop_loc}: error CSXX1003: indexers require one or more value parameters without defaults"
+        );
+        for method in methods {
+            let getter = method.computed_property().is_some();
+            ensure!(
+                !getter || method.access == access,
+                "{prop_loc}: error CSXX1003: an indexer getter must have the declared accessibility"
+            );
+            method.name = if getter { INDEX_GET } else { INDEX_SET }.into();
+            method.params.splice(..0, params.clone());
+            // A setter receives the getter's already packed params array,
+            // followed by the assigned value.
+            method.is_params = getter && variadic;
+            method.param_defaults.resize(method.params.len(), None);
+            method.param_scoped.resize(method.params.len(), false);
+            method.param_in.resize(method.params.len(), false);
         }
         Ok(())
     }
@@ -2732,7 +2754,15 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         };
         let prop_loc = self.loc(*id);
-        let prop_name = self.ident(*id)?;
+        let first = methods.len();
+        let (prop_name, body, index) = if node.kind() == "indexer_declaration" {
+            let [list, rest @ ..] = body else {
+                return Err(self.unsupported(node));
+            };
+            ("#index".to_owned(), rest, Some(*list))
+        } else {
+            (self.ident(*id)?, body, None)
+        };
         let prop_ty = self.ty(*ty, false)?;
         let instance = !seen_static;
         let method_dispatch = if seen_static {
@@ -2753,7 +2783,7 @@ impl Reader<'_> {
                 methods.push(Method {
                     hides_base: false,
                     overload_priority: 0,
-                    loc: prop_loc,
+                    loc: prop_loc.clone(),
                     name: getter_name(&prop_name),
                     instance: false,
                     access: Access::Public,
@@ -2862,6 +2892,15 @@ impl Reader<'_> {
                 );
             }
             _ => return Err(self.unsupported(node)),
+        }
+        if let Some(list) = index {
+            self.indexer_signature(
+                list,
+                &prop_loc,
+                seen_static,
+                Access::Public,
+                &mut methods[first..],
+            )?;
         }
         Ok(())
     }

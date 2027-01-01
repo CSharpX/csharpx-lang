@@ -429,6 +429,7 @@ GPU_FILES = (
     "tests/gpu/TorchTriangle.csxx",
     "tests/gpu/TorchClassification.csxx",
     "tests/gpu/TorchLosses.csxx",
+    "tests/gpu/TorchOptimizers.csxx",
     "tools/benchmark_gpu_frontend.py", "tools/benchmark_gc_frames.py",
     "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",

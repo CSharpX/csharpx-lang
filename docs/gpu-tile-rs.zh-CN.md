@@ -87,3 +87,21 @@ python3 tools/verify_gpu_tiles.py target/release/csxx --backend ascend-a3
 最初的 CPU 模拟调用基线为 55 次提交、31 种入口，A2/A3 计划中第 11、12、16、17、18、
 23、25、31、32 项至少包含一个串行入口。该基线用于确定优化次序，当前结果见
 [自动生成表](gpu-tile-dispatch.zh-CN.md)。完整对照不代表整个 CUDA 或 TorchSharp API 一致。
+
+## 训练更新
+
+[公开书](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)在优化器分类中列出
+SGD、带动量 SGD、Adagrad、RMSprop、Adam 和扩展变体，并说明使用原地缓冲区运算。
+这部分另做验证，不计入前面的 33 项推理样例。
+
+- [GpuOptimizer](../examples/GpuOptimizer/Kernels.csxx) 给出最小三输出写回。
+  [TorchOptimizer](../examples/TorchOptimizer/Program.csxx) 从 `optim.AdamW` 进入四输出版本，
+  2,051 个权重跨过两个完整的 1,024 元素块和一个尾块。
+- [15 个内核](../libraries/TorchSharp/Kernels.csxx)共用 `TileLoad` 和 `TileStore`，
+  同一入口分别生成 SIMT 或 AIV 向量指令。一次更新内参数和各个状态只读写一遍，梯度只读。
+  缺梯度的参数既不提交，也不推进该参数的偏置校正。
+- 用 `csxx gpu run examples/TorchOptimizer --backend cpu --release -- --profile`
+  在模拟后端检查 8 步共 8 次提交、零下载和零显式流等待。初始化状态仍会上传。
+  最后的数值读取和资源释放在计数区间之外。执行期间没有测量硬件吞吐。
+- [编译器验收](gpu-compiler-next.zh-CN.md)中的 P0.37 和 P0.41 分别给出多输出约束、
+  15 个状态转移、梯度别名和对照测试方法。

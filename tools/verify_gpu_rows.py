@@ -12,10 +12,10 @@ import subprocess
 import tempfile
 
 from verify_gpu_mlir import (
-    ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, ROOT, tile_arity, verify_activations, verify_attention,
+    ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, OPTIMIZERS, ROOT, tile_arity, verify_activations, verify_attention,
     verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
-    verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows,
+    verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows, verify_training_updates,
 )
 
 SIMT = """
@@ -427,6 +427,7 @@ def model(compiler, clang, temp, backend):
         compiler, "gpu", "emit", ROOT / "examples" / "GpuOptimizer", "--backend", backend,
     ], text=True)
     parts.append(flat_model(adam, vector, "AdamStep"))
+    parts.extend(flat_model(text, vector, name) for name in OPTIMIZERS)
     for name in ("PackHalf", "PackBFloat", "UnpackHalf", "UnpackBFloat", "UnpackInt8"):
         parts.append(flat_model(text, vector, name))
     for bits in (8,16,32,64):
@@ -559,6 +560,7 @@ def main():
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             if args.optimizer_only:
                 verify_optimizer(library.AdamStep, mlir=False)
+                verify_training_updates(library, mlir=False)
                 continue
             if args.batch_only:
                 verify_batch_matrices(library, mlir=False)
@@ -599,6 +601,7 @@ def main():
             if args.attention_only or args.decode:
                 continue
             verify_optimizer(library.AdamStep, mlir=False)
+            verify_training_updates(library, mlir=False)
             verify_activations(library, mlir=False)
             verify_quantized(library, mlir=False)
             verify_movement(library, mlir=False)

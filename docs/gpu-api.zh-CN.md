@@ -24,7 +24,7 @@
 | `torch.nn.Module` | 31 | 31 | 0 | 16 |
 | `torch.nn.functional` | 131 | 111 | 20 | 101 |
 | `torch.nn.init` | 18 | 18 | 0 | 18 |
-| `torch.optim` | 12 | 3 | 9 | 0 |
+| `torch.optim` | 12 | 12 | 0 | 12 |
 | `torch.random` | 5 | 5 | 0 | 5 |
 | `torch.special` | 53 | 12 | 41 | 12 |
 
@@ -403,14 +403,12 @@
 
 ## `torch.optim`
 
-### 已同名（3）
+### 已同名（12）
 
-- `Adam`、`AdamW`、`SGD`
+- `ASGD`、`Adadelta`、`Adagrad`、`Adam`、`AdamW`、`Adamax`、`LBFGS`、`NAdam`
+- `RAdam`、`RMSProp`、`Rprop`、`SGD`
 
-### 缺少（9）
-
-- `ASGD`、`Adadelta`、`Adagrad`、`Adamax`、`LBFGS`、`NAdam`、`RAdam`、`RMSProp`
-- `Rprop`
+### 缺少（0）
 
 ## `torch.random`
 

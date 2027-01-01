@@ -63,6 +63,116 @@ def verify_optimizer(kernel, mlir=True):
     print("AdamStep passed 10 lengths, five steps, three mutable outputs and guards.")
 
 
+# Number of saved tensors and the scalar launch arguments. Nonzero states,
+# negative gradients and nontrivial bias correction expose swapped ABI slots.
+OPTIMIZERS = {
+    "OptimSGD": (0, (.03, -1, .125)),
+    "OptimMomentum": (1, (.03, -1, .125, .625, 1, 1)),
+    "OptimAdam": (2, (.04, -1, .125, 1, .25, .875, .125, .5, 1e-6)),
+    "OptimAmsgrad": (3, (.04, -1, 0, .99, .25, .875, .125, .5, 1e-6)),
+    "OptimAdagrad": (1, (.03, .125, 1e-6)),
+    "OptimAdadelta": (2, (.125, -1, .125, .875, .125, 1e-6)),
+    "OptimRMS": (1, (.03, -1, .125, .875, .125, 1e-6)),
+    "OptimRMSCentered": (2, (.03, -1, .125, .875, .125, 1e-6)),
+    "OptimRMSMomentum": (2, (.03, -1, .125, .875, .125, 1e-6, .625)),
+    "OptimRMSCenteredMomentum": (3, (.03, -1, .125, .875, .125, 1e-6, .625)),
+    "OptimASGD": (1, (.03, .375, .99, -1, .125)),
+    "OptimRprop": (2, (-1, .5, 1.25, .04, .15)),
+    "OptimAdamax": (2, (.04, .125, .25, .875, 1e-6)),
+    "OptimRAdam": (2, (.04, .125, .25, .875, .125, 1e-6, 1)),
+    "OptimNAdam": (2, (.025, .04, .125, .25, .875, .125, .5, 1e-6)),
+}
+
+
+def training_update(name, p, g, a=0, b=0, c=0):
+    """One scalar step with the fixed hyperparameters above."""
+    e = 1e-6
+    d = .125*p - g
+    if name == "OptimSGD":
+        return p-.03*d, g
+    if name == "OptimMomentum":
+        m = .625*a + d
+        return p-.03*(d+.625*m), g, m
+    if name == "OptimASGD":
+        q = .99*p - .03*d
+        return q, g, .625*a+.375*q
+    if name == "OptimRprop":
+        rate = b*(.5 if a*g > 0 else 1.25 if a*g < 0 else 1)
+        rate = min(.15, max(.04, rate))
+        kept = 0 if a*g > 0 else -g
+        return p-((kept > 0)-(kept < 0))*rate, g, kept, rate
+    if name == "OptimAdadelta":
+        v = .875*a + .125*d*d
+        delta = math.sqrt((b+e)/(v+e))*d
+        return p-.125*delta, g, v, .875*b+.125*delta*delta
+    if name.startswith("OptimRMS"):
+        v = .875*a + .125*d*d
+        m = .875*b + .125*d if "Centered" in name else 0
+        state = [v, m] if "Centered" in name else [v]
+        delta = d/(math.sqrt(v-m*m)+e)
+        if "Momentum" in name:
+            delta += .625*(c if "Centered" in name else b)
+            state.append(delta)
+        return p-.03*delta, g, *state
+    if name == "OptimAmsgrad":
+        d = -g
+    elif name != "OptimAdam":
+        d = g + .125*p
+    if name == "OptimAdagrad":
+        acc = a + d*d
+        return p-.03*d/(math.sqrt(acc)+e), g, acc
+    m = .75*a + .25*d
+    v = .875*b + .125*d*d
+    if name == "OptimAdamax":
+        s = max(.875*b, abs(d)+e)
+        return p-.04*m/s, g, m, s
+    if name == "OptimRAdam":
+        return p-.04*m/(math.sqrt(v)+e), g, m, v
+    if name == "OptimNAdam":
+        return p-(.025*d+.04*m)/(math.sqrt(2*v)+e), g, m, v
+    if name == "OptimAmsgrad":
+        peak = max(c, v)
+        return .99*p-.04*m/(2*math.sqrt(peak)+e), g, m, v, peak
+    assert name == "OptimAdam"
+    return p-.04*m/(2*math.sqrt(v)+e), g, m, v
+
+
+def verify_training_updates(library, mlir=True):
+    f32, index = ctypes.c_float, ctypes.c_int64
+    ptr = ctypes.POINTER(f32)
+    for name, (slots, scalars) in OPTIMIZERS.items():
+        kernel = getattr(library, name)
+        pointers = ([ptr, ptr, index, index, index] if mlir else [ptr]) * (2+slots)
+        kernel.argtypes = pointers + [f32]*len(scalars) + [ctypes.c_int32]
+        kernel.restype = None if mlir else ctypes.c_int
+        for n in (0, 1, 63, 64, 65, 1023, 1024, 1025, 2051, 16391):
+            samples = [((i%29-14)/8, (i%13-6)/16, (i%7+1)/8, (i%11+1)/64,
+                        (i%5+1)/32)[:2+slots] for i in range(n)]
+            storage = f32 * (n+17)
+            buffers = [storage(*(v[j] for v in samples), *([-2345]*17)) for j in range(2+slots)]
+            if name in ("OptimAmsgrad", "OptimAdamax") and n == 65:
+                buffers[-1][0] = math.nan
+                samples[0] = (*samples[0][:-1], math.nan)
+            if not mlir and n > 1:
+                shifted = ctypes.cast(ctypes.byref(buffers[0], 4), ptr)
+                assert kernel(buffers[0], shifted, *buffers[2:], *scalars, n) == 1
+                if slots:
+                    assert kernel(*buffers[:-1], buffers[0], *scalars, n) == 1
+            args = [x for buf in buffers for x in (buf, buf, 0, n, 1)] if mlir else buffers
+            status = kernel(*args, *scalars, n)
+            assert mlir or status == 0, (name, status)
+            if n and not mlir and hasattr(library, "dma_calls"):
+                expected = (3+2*slots)*((n+1023)//1024)
+                assert library.dma_calls() == expected, (name, n, library.dma_calls(), expected)
+            for i, sample in enumerate(samples):
+                for j, ref in enumerate(training_update(name, *sample)):
+                    actual = buffers[j][i]
+                    ok = math.isnan(actual) if math.isnan(ref) else abs(actual-ref) < 1e-6
+                    assert ok and (j != 1 or ref == actual), (name, n, i, j, actual, ref)
+            assert all(buf[n:] == [-2345]*17 for buf in buffers)
+    print(f"{len(OPTIMIZERS)} optimizer kernels passed 10 lengths, gradients, state and guards.")
+
+
 def verify(kernel):
     # MLIR's unranked arguments are not used here. Each ranked 1D memref
     # expands to allocated, aligned, offset, size and stride in the LLVM ABI.
@@ -1254,6 +1364,7 @@ def main():
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         verify_optimizer(compile_ir(args, Path(temp), "GpuOptimizer").AdamStep)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_training_updates(library)
         verify_quantized(library)
         verify_casts(library)
         verify_movement(library)

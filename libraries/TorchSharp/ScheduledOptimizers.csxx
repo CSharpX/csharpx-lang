@@ -1,0 +1,163 @@
+using System;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class optim
+        {
+            public static ASGD ASGD(Tensor[] parameters, double lr = 1e-3, double lambd = 1e-4, double alpha = 0.75,
+                double t0 = 1e6, double weight_decay = 0, bool maximize = false)
+                => new ASGD(parameters, lr, lambd, alpha, t0, weight_decay, maximize);
+
+            public static Rprop Rprop(Tensor[] parameters, double lr = 1e-2, double etaminus = 0.5,
+                double etaplus = 1.2, double min_step = 1e-6, double max_step = 50, bool maximize = false)
+                => new Rprop(parameters, lr, etaminus, etaplus, min_step, max_step, maximize);
+
+            public static Adamax Adamax(Tensor[] parameters, double lr = 0.002, double beta1 = 0.9,
+                double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+                => new Adamax(parameters, lr, beta1, beta2, eps, weight_decay);
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    public sealed class ASGD : OptimizerHelper
+    {
+        private readonly double initialEta;
+        private readonly double lambda;
+        private readonly double power;
+        private readonly double start;
+        private readonly double decay;
+        private readonly bool maximize;
+
+        public ASGD(Tensor[] parameters, double lr, double lambd, double alpha, double t0,
+                    double weight_decay, bool maximize) : base(parameters,lr,1)
+        {
+            Nonnegative(weight_decay,"weight_decay");
+            if (!double.IsFinite(lambd) || !double.IsFinite(alpha) || !double.IsFinite(t0))
+                throw new ArgumentException("Non-finite averaging settings.");
+            initialEta = lr;
+            lambda = lambd;
+            power = alpha;
+            start = t0;
+            decay = weight_decay;
+            this.maximize = maximize;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            // Both eta and mu are the values prepared after the preceding step.
+            double eta = u.Step == 1 ? initialEta : u.Schedule;
+            double mu = u.Step == 1 ? 1.0 : 1.0 / Math.Max(1.0,u.Step - 1 - start);
+            double shrink = 1.0 - lambda * eta;
+            u.Schedule = u.Rate / Math.Pow(1.0 + lambda * u.Rate * u.Step,power);
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimASGD(u.P,u.G,u.A,(float)eta,(float)mu,(float)shrink,
+                    maximize ? -1.0f : 1.0f,(float)decay,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = maximize ? -u.Gradient(i) : u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double next = u.Param.StoreUpdate(i,shrink * p - eta * g);
+                double avg = u.First.UpdateValue(i);
+                u.First.StoreUpdate(i,mu == 1.0 ? next : avg + (next - avg) * mu);
+            }
+        }
+    }
+
+    public sealed class Rprop : OptimizerHelper
+    {
+        private readonly double decrease;
+        private readonly double increase;
+        private readonly double lower;
+        private readonly double upper;
+        private readonly bool maximize;
+
+        public Rprop(Tensor[] parameters, double lr, double etaminus, double etaplus, double min_step,
+                     double max_step, bool maximize) : base(parameters,lr,2,0.0,lr)
+        {
+            if (!(0.0 < etaminus && etaminus < 1.0 && etaplus > 1.0) || !double.IsFinite(etaplus))
+                throw new ArgumentException("Rprop requires 0 < etaminus < 1 < etaplus.");
+            Nonnegative(min_step,"min_step");
+            if (!(max_step >= min_step) || !double.IsFinite(max_step)) throw new ArgumentOutOfRangeException("max_step");
+            decrease = etaminus;
+            increase = etaplus;
+            lower = min_step;
+            upper = max_step;
+            this.maximize = maximize;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimRprop(u.P,u.G,u.A,u.B,maximize ? -1.0f : 1.0f,
+                    (float)decrease,(float)increase,(float)lower,(float)upper,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double g = maximize ? -u.Gradient(i) : u.Gradient(i);
+                double sign = g * u.First.UpdateValue(i);
+                double factor = sign < 0.0 ? decrease : sign > 0.0 ? increase : 1.0;
+                double size = u.Second.StoreUpdate(i,Math.Clamp(u.Second.UpdateValue(i) * factor,lower,upper));
+                if (sign < 0.0) g = 0.0;
+                u.First.StoreUpdate(i,g);
+                double direction = g < 0.0 ? -1.0 : g > 0.0 ? 1.0 : 0.0;
+                u.Param.StoreUpdate(i,u.Param.UpdateValue(i) - direction * size);
+            }
+        }
+    }
+
+    public sealed class Adamax : OptimizerHelper
+    {
+        private readonly double b1;
+        private readonly double b2;
+        private readonly double epsilon;
+        private readonly double decay;
+
+        public Adamax(Tensor[] parameters, double lr, double beta1, double beta2, double eps, double weight_decay)
+            : base(parameters,lr,2)
+        {
+            Moments(beta1,beta2,eps,weight_decay);
+            b1 = beta1;
+            b2 = beta2;
+            epsilon = eps;
+            decay = weight_decay;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            double scale = u.Rate / (1.0 - Math.Pow(b1,u.Step));
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimAdamax(u.P,u.G,u.A,u.B,(float)scale,(float)decay,
+                    (float)(1.0-b1),(float)b2,(float)epsilon,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double m = u.First.StoreUpdate(i,b1 * u.First.UpdateValue(i) + (1.0 - b1) * g);
+                double norm = u.Second.StoreUpdate(i,Math.Max(b2 * u.Second.UpdateValue(i),Math.Abs(g) + epsilon));
+                u.Param.StoreUpdate(i,p - scale * m / norm);
+            }
+        }
+    }
+}

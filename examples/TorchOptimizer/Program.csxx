@@ -1,0 +1,46 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+using var scope = NewDisposeScope();
+const int count = 2051;
+const int steps = 8;
+var data = new float[count];
+for (int i = 0; i < count; i++) data[i] = (i % 23 - 11) / 16.0f;
+var weights = tensor(data,device:device,requires_grad:true);
+var gradient = full_like(weights,0.125f);
+var alias = weights.detach();
+using var optimizer = optim.AdamW(new Tensor[] { weights },lr:0.002,beta1:0.85,beta2:0.995,
+                                  weight_decay:0.025,amsgrad:true);
+long launches = scope.Dispatches;
+long downloads = scope.Downloads;
+long waits = scope.StreamSynchronizations;
+for (int step = 0; step < steps; step++)
+{
+    optimizer.zero_grad();
+    weights.grad = gradient;
+    optimizer.step();
+}
+long submitted = scope.Dispatches - launches;
+long readbacks = scope.Downloads - downloads;
+long fences = scope.StreamSynchronizations - waits;
+#if CSXX_GPU_HOST
+if (submitted != steps || readbacks != 0 || fences != 0 || !weights.is_device_resident)
+    throw new Exception("AdamW did not stay on the ordered device stream.");
+#endif
+if (args.Length > 0 && args[0] == "--profile")
+    Console.WriteLine($"{steps} steps, {submitted} submissions, {readbacks} downloads, {fences} stream waits");
+
+for (int i = 0; i < count; i++)
+{
+    double expected = (i % 23 - 11) / 16.0;
+    for (int j = 0; j < steps; j++)
+        expected = expected * (1 - 0.002 * 0.025) - 0.002 * 0.125 / (0.125 + 1e-8);
+    if (!(Math.Abs(alias.ReadCpuSingle(i) - expected) < 0.000002))
+        throw new Exception($"AdamW update {i}");
+}
+Console.WriteLine("AdamW passed 8 steps and 2051 parameters");

@@ -2989,6 +2989,128 @@ def logits(s):
     compare_vjp(s,"lCurvature","lFirst",grad,{"logitSecond":p})
 
 
+def check_optimizers(s, prefix, cases, steps=9):
+    # Reuse resident gradients, then vary signs, magnitudes and zero entries.
+    # Deliberately leave one parameter without a gradient on some iterations.
+    for k, (name, reference, lr, options) in enumerate(cases):
+        for dtype in (torch.float32, torch.float64):
+            z = f"{prefix}{k}{'f' if dtype == torch.float32 else 'd'}"
+            s.line("{")
+            p = s.tensor(z+"P", [[1.01, -2.3, 0], [-.125, .03, 2**-16]], True, dtype)
+            q = s.tensor(z+"Q", [.8125, -.0625, 1.25], True, dtype)
+            gradients = [
+                s.tensor(z+f"G{i}", samples, False, dtype)
+                for i, samples in enumerate((
+                    [[.1, -.25, 0], [.0001, 0, -.3125]],
+                    [[-.15, 0, 0], [.25, -.875, .004]],
+                    [[.0625, -.03, 1.5], [0, -.75, 0]],
+                ))
+            ]
+            dq = s.tensor(z+"D", [-.125, -.0075, 0], False, dtype)
+            opt = reference([p, q], lr=lr, **options)
+            def option(key, value):
+                if key == "etas":
+                    return f"etaminus: {value[0]}, etaplus: {value[1]}"
+                if key == "step_sizes":
+                    return f"min_step: {value[0]}, max_step: {value[1]}"
+                return f"{key}: {str(value).lower()}"
+            kwargs = "".join(", " + option(k, v) for k, v in options.items())
+            s.line(f"using var {z}O = optim.{name}(new Tensor[] {{ {z}P, {z}Q }}, {lr}{kwargs});")
+            for step in range(steps):
+                if step == 4:
+                    opt.param_groups[0]["lr"] = lr / 3
+                    s.line(f"{z}O.LearningRate = {lr / 3};")
+                opt.zero_grad(set_to_none=True)
+                s.line(f"{z}O.zero_grad();")
+                index = (step // 2 + step // 5) % 3
+                p.grad = gradients[index]
+                s.line(f"{z}P.grad = {z}G{index};")
+                if step % 3 != 1:
+                    q.grad = dq
+                    s.line(f"{z}Q.grad = {z}D;")
+                opt.step()
+                s.line(f"{z}O.step();")
+                if step in (0, 1, 5, steps - 1):
+                    # .values exposes a mutable array and drops the mirror.
+                    s.check(f"{z}p{step}", z+"P.clone()", p)
+                    s.check(f"{z}q{step}", z+"Q.clone()", q)
+            s.check(z+"grad", z+"D", dq)
+            s.line("}")
+
+
+def adaptive_steps(s):
+    check_optimizers(s, "adapt", [
+        ("SGD", torch.optim.SGD, .015, dict(maximize=True, weight_decay=.07)),
+        ("SGD", torch.optim.SGD, .03, dict(momentum=.9, dampening=.25, weight_decay=.01)),
+        ("SGD", torch.optim.SGD, .01, dict(momentum=.5, nesterov=True, maximize=True)),
+        ("Adagrad", torch.optim.Adagrad, .02, dict(lr_decay=.3, weight_decay=.025,
+                                                 initial_accumulator_value=.02, eps=.001)),
+        ("Adagrad", torch.optim.Adagrad, .02, {}),
+        ("Adadelta", torch.optim.Adadelta, .75, dict(rho=.8, weight_decay=.007, maximize=True)),
+        ("RMSProp", torch.optim.RMSprop, .01, {}),
+        ("RMSProp", torch.optim.RMSprop, .01, dict(momentum=.75, maximize=True)),
+        ("RMSProp", torch.optim.RMSprop, .01, dict(centered=True, alpha=.85)),
+        ("RMSProp", torch.optim.RMSprop, .01, dict(centered=True, momentum=.8, alpha=.92, weight_decay=.01)),
+        ("Adam", torch.optim.Adam, .003, dict(amsgrad=True, weight_decay=.003, maximize=True)),
+        ("AdamW", torch.optim.AdamW, .006, dict(weight_decay=.13)),
+    ])
+
+
+def schedule_steps(s):
+    check_optimizers(s, "scheduled", [
+        ("Rprop", torch.optim.Rprop, .02, dict(etas=(.45, 1.25), step_sizes=(.004, .025))),
+        ("Rprop", torch.optim.Rprop, .015, dict(maximize=True)),
+        ("ASGD", torch.optim.ASGD, .13, dict(lambd=.08, t0=1.5, weight_decay=.07, maximize=True)),
+        ("Adamax", torch.optim.Adamax, .007, dict(eps=.0003, weight_decay=.125)),
+    ], steps=12)
+
+
+def moment_steps(s):
+    check_optimizers(s, "moment", [
+        ("RAdam", torch.optim.RAdam, .013, dict(eps=.001, weight_decay=.005)),
+        ("NAdam", torch.optim.NAdam, .007, dict(momentum_decay=.3, eps=.0002, weight_decay=.013)),
+    ], steps=15)
+
+
+def lbfgs_steps(s):
+    for i, (dtype, iters, evaluations, history) in enumerate((
+        (torch.float32, 4, 5, 2),
+        (torch.float64, 5, 3, 1),
+        (torch.float64, 1, 2, 4),
+    )):
+        s.line("{")
+        z = f"lb{i}"
+        x = s.tensor(z+"X", [[2.5, -1.25], [0.5, -0.125]], True, dtype)
+        w = s.tensor(z+"W", [[2, .5], [.25, -1]], False, dtype)
+        b = s.tensor(z+"B", [-.5, .125], True, dtype)
+        idle = s.tensor(z+"I", [19, -21], True, dtype)
+        opt = torch.optim.LBFGS([x, b, idle], lr=.5, max_iter=iters, max_eval=evaluations,
+                                tolerance_grad=1e-7, tolerance_change=1e-12, history_size=history)
+        s.line(f"using var {z}O = optim.LBFGS(new Tensor[] {{ {z}X, {z}B, {z}I }}, lr: .5, "
+               f"max_iter: {iters}, max_eval: {evaluations}, tolerange_grad: 1e-7, "
+               f"tolerance_change: 1e-12, history_size: {history});")
+        s.line(f"int {z}Count = 0;")
+        s.line(f"Func<Tensor> {z}Closure = () => {{ {z}Count++; {z}O.zero_grad(); "
+               f"var f = ({z}X * {z}W).square().sum() + {z}B.square().sum(); f.backward(); return f; }};")
+        calls = 0
+        def closure():
+            nonlocal calls
+            calls += 1
+            opt.zero_grad()
+            loss = (x * w).square().sum() + b.square().sum()
+            loss.backward()
+            return loss
+        for j in range(3):
+            loss = opt.step(closure)
+            s.check(z+f"loss{j}", z+"O.step("+z+"Closure)", loss)
+            s.line(f'if ({z}Count != {calls}) throw new Exception("LBFGS closure calls {z} step {j}");')
+            s.check(z+f"x{j}", z+"X.clone()", x)
+            s.check(z+f"b{j}", z+"B.clone()", b)
+            s.check(z+f"grad{j}", z+"X.grad", x.grad)
+        s.check(z+"idle", z+"I", idle)
+        s.line("}")
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3068,6 +3190,10 @@ GROUPS = (
     reduced_losses,
     ctc_window_edges,
     logits,
+    adaptive_steps,
+    schedule_steps,
+    moment_steps,
+    lbfgs_steps,
 )
 
 

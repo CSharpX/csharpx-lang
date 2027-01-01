@@ -241,6 +241,9 @@ def verify(root):
     run("run", "examples/TorchChannelNorm", "--release", expected=channel)
     run("gpu", "run", "examples/TorchChannelNorm", "--backend", "cpu", "--release", expected=channel)
     losses = "SmoothL1, BCEWithLogits and CTC passed at 64 and 65 labels\n"
+    optimizer = "AdamW passed 8 steps and 2051 parameters\n"
+    run("run", "examples/TorchOptimizer", "--release", expected=optimizer)
+    run("gpu", "run", "examples/TorchOptimizer", "--backend", "cpu", "--release", expected=optimizer)
     run("run", "examples/TorchLosses", "--release", expected=losses)
     run("gpu", "run", "examples/TorchLosses", "--backend", "cpu", "--release", expected=losses)
     packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
@@ -282,6 +285,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchActivation", "--backend", backend)
         run("gpu", "check", "examples/TorchChannelNorm", "--backend", backend)
         run("gpu", "check", "examples/TorchLosses", "--backend", backend)
+        run("gpu", "check", "examples/TorchOptimizer", "--backend", backend)
         run("gpu", "check", "examples/TorchInt8", "--backend", backend)
         run("gpu", "check", "examples/TorchSampling", "--backend", backend)
         run("gpu", "check", "examples/TorchTiles", "--backend", backend, "--trace-launches")

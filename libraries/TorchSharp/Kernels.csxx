@@ -1620,6 +1620,210 @@ static unsafe class Kernels
         }
     }
 
+    // Optimizer state is updated on the same stream as its parameter.
+    // All reads precede the first store so the map sees one consistent step.
+    public static void OptimSGD(float* param, float* grad, float lr, float sign, float decay, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        TileStore(param, p - lr * d, n);
+    }
+
+    public static void OptimMomentum(float* param, float* grad, float* buffer, float lr, float sign,
+                                     float decay, float momentum, float scale, float nesterov, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float m = momentum * TileLoad(buffer) + scale * d;
+        float direction = nesterov == 0.0f ? m : d + momentum * m;
+        TileStore(buffer, m, n);
+        TileStore(param, p - lr * direction, n);
+    }
+
+    public static void OptimAdam(float* param, float* grad, float* mean, float* variance,
+                                 float scale, float sign, float decay, float shrink, float delta,
+                                 float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (d - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * d * d;
+        float updated = shrink * p - scale * m / (sqrtf(v) / correction + eps);
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, updated, n);
+    }
+
+    public static void OptimAmsgrad(float* param, float* grad, float* mean, float* variance, float* peak,
+                                 float scale, float sign, float decay, float shrink, float delta,
+                                 float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (d - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * d * d;
+        float prev = TileLoad(peak);
+        float high = prev != prev ? prev : prev > v ? prev : v;
+        float updated = shrink * p - scale * m / (sqrtf(high) / correction + eps);
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(peak, high, n);
+        TileStore(param, updated, n);
+    }
+
+    public static void OptimAdagrad(float* param, float* grad, float* sum, float rate, float decay,
+                                    float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float acc = TileLoad(sum) + g * g;
+        float next = p - rate * g / (sqrtf(acc) + eps);
+        TileStore(sum, acc, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimAdadelta(float* param, float* grad, float* avg, float* acc, float lr,
+                                     float sign, float decay, float rho, float alpha, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = rho * TileLoad(avg) + alpha * g * g;
+        float old = TileLoad(acc);
+        float delta = sqrtf(old + eps) / sqrtf(square + eps) * g;
+        float updated = rho * old + alpha * delta * delta;
+        TileStore(avg, square, n);
+        TileStore(acc, updated, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMS(float* param, float* grad, float* avg,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float delta = g / (sqrtf(square) + eps);
+        TileStore(avg, square, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMSCentered(float* param, float* grad, float* avg, float* mean,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float old = TileLoad(mean);
+        float m = old + beta * (g - old);
+        float delta = g / (sqrtf(square - m * m) + eps);
+        TileStore(avg, square, n);
+        TileStore(mean, m, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMSMomentum(float* param, float* grad, float* avg, float* buf,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, float momentum, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float delta = g / (sqrtf(square) + eps);
+        float v = momentum * TileLoad(buf) + delta;
+        TileStore(avg, square, n);
+        TileStore(buf, v, n);
+        TileStore(param, p - lr * v, n);
+    }
+
+    public static void OptimRMSCenteredMomentum(float* param, float* grad, float* avg, float* mean, float* buf,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, float momentum, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float old = TileLoad(mean);
+        float m = old + beta * (g - old);
+        float delta = g / (sqrtf(square - m * m) + eps);
+        float v = momentum * TileLoad(buf) + delta;
+        TileStore(avg, square, n);
+        TileStore(mean, m, n);
+        TileStore(buf, v, n);
+        TileStore(param, p - lr * v, n);
+    }
+
+    public static void OptimASGD(float* param, float* grad, float* avg, float eta, float mu, float shrink,
+                                 float sign, float decay, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float next = shrink * p - eta * g;
+        float old = TileLoad(avg);
+        float mean = mu == 1.0f ? next : old + (next - old) * mu;
+        TileStore(avg, mean, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimRprop(float* param, float* grad, float* prev, float* sizes,
+                                  float sign, float decrease, float increase, float lower, float upper, int n)
+    {
+        float g = sign * TileLoad(grad);
+        float product = g * TileLoad(prev);
+        float factor = product < 0.0f ? decrease : product > 0.0f ? increase : 1.0f;
+        float raw = TileLoad(sizes) * factor;
+        float step = raw < lower ? lower : raw > upper ? upper : raw;
+        float kept = product < 0.0f ? 0.0f : g;
+        float direction = kept < 0.0f ? -1.0f : kept > 0.0f ? 1.0f : 0.0f;
+        float next = TileLoad(param) - direction * step;
+        TileStore(prev, kept, n);
+        TileStore(sizes, step, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimAdamax(float* param, float* grad, float* mean, float* norm,
+                                   float scale, float decay, float delta, float beta2, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float a = beta2 * TileLoad(norm);
+        float b = fabsf(g) + eps;
+        float inf = a != a ? a : a > b ? a : b;
+        TileStore(mean, m, n);
+        TileStore(norm, inf, n);
+        TileStore(param, p - scale * m / inf, n);
+    }
+
+    public static void OptimRAdam(float* param, float* grad, float* mean, float* variance, float scale,
+                                  float decay, float delta, float beta2, float alpha2, float eps, float rect, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * g * g;
+        float denom = rect == 0.0f ? 1.0f : sqrtf(v) + eps;
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, p - scale * m / denom, n);
+    }
+
+    public static void OptimNAdam(float* param, float* grad, float* mean, float* variance, float gs, float ms,
+                                  float decay, float delta, float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * g * g;
+        float denom = sqrtf(v / correction) + eps;
+        float updated = p - gs * g / denom - ms * m / denom;
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, updated, n);
+    }
+
     public static void Add(float* x, float* y, float* z, float alpha, int n)
     {
         TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);

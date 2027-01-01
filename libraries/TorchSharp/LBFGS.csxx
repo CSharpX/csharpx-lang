@@ -1,0 +1,225 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class optim
+        {
+            public static LBFGS LBFGS(Tensor[] parameters, double lr = 0.01, long max_iter = 20,
+                long? max_eval = null, double tolerange_grad = 1e-5, double tolerance_change = 1e-9,
+                long history_size = 100)
+                => new LBFGS(parameters, lr, max_iter, max_eval, tolerange_grad, tolerance_change, history_size);
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    // The TorchSharp factory exposes the fixed-step variant. The line search
+    // and per-parameter groups of other optimizers aren't part of this ABI.
+    public sealed class LBFGS : torch.optim.Optimizer
+    {
+        private readonly long maxIterations;
+        private readonly long maxEvaluations;
+        private readonly double toleranceGrad;
+        private readonly double toleranceChange;
+        private readonly long historySize;
+        private readonly List<CurvaturePair> history = new List<CurvaturePair>();
+        private Tensor previous;
+        private Tensor direction;
+        private long iterations;
+        private double scale = 1.0;
+        private double stepSize;
+
+        public LBFGS(Tensor[] parameters, double lr, long max_iter, long? max_eval, double tolerange_grad,
+                     double tolerance_change, long history_size) : base(parameters,lr)
+        {
+            if (max_iter < 1 || max_iter > long.MaxValue / 5 || history_size < 1 ||
+                (max_eval.HasValue && max_eval.Value < 1))
+                throw new ArgumentException("Expected positive iteration, evaluation and history limits.");
+            if (!double.IsFinite(tolerange_grad) || !double.IsFinite(tolerance_change))
+                throw new ArgumentException("Non-finite LBFGS tolerance.");
+            maxIterations = max_iter;
+            maxEvaluations = max_eval ?? 5 * max_iter / 4;
+            toleranceGrad = tolerange_grad;
+            toleranceChange = tolerance_change;
+            historySize = history_size;
+        }
+
+        private sealed class CurvaturePair
+        {
+            internal Tensor Y;
+            internal Tensor S;
+            internal double Inverse;
+            internal double Alpha;
+
+            internal void Release()
+            {
+                Y.Dispose();
+                S.Dispose();
+            }
+        }
+
+        protected override void ReleaseState()
+        {
+            if (previous is not null) previous.Dispose();
+            if (direction is not null) direction.Dispose();
+            foreach (var entry in history) entry.Release();
+            history.Clear();
+            previous = null;
+            direction = null;
+        }
+
+        private static double ScalarValue(Tensor value)
+        {
+            if (value is null || value.numel() != 1)
+                throw new ArgumentException("LBFGS expects a scalar loss.");
+            value.PrepareHostUpdate();
+            return value.UpdateValue(0);
+        }
+
+        private static double Dot(Tensor a, Tensor b)
+        {
+            using var dot = a.dot(b);
+            return ScalarValue(dot);
+        }
+
+        private static double Magnitude(Tensor input, bool sum)
+        {
+            if (input.numel() == 0) return 0.0;
+            using var abs = input.abs();
+            using var result = sum ? abs.sum() : abs.max();
+            return ScalarValue(result);
+        }
+
+        private Tensor Gather()
+        {
+            using var scope = torch.NewDisposeScope();
+            Tensor[] parts = new Tensor[items.Length];
+            for (int i = 0; i < items.Length; i++)
+            {
+                Tensor p = items[i];
+                p.RequireValid();
+                p.ValidateWrite();
+                if (!p.is_floating_point()) throw new ArgumentException("LBFGS requires real floating-point parameters.");
+                Tensor.ResolvePlacement(items[0],p);
+                Tensor g = p.grad;
+                if (g is null) g = torch.zeros_like(p);
+                Tensor.ResolvePlacement(p,g);
+                parts[i] = g.reshape(g.numel());
+            }
+            // cat takes a private snapshot even with a single parameter. A
+            // subsequent closure may overwrite the same gradient allocation.
+            return torch.cat(parts).MoveToOuterDisposeScope();
+        }
+
+        private static Tensor Save(Tensor value)
+        {
+            value.MoveToOuterDisposeScope();
+            DisposeScope.OwnModuleLeaf(value);
+            return value;
+        }
+
+        private void BuildDirection(Tensor gradient)
+        {
+            using var scope = torch.NewDisposeScope();
+            if (iterations != 0)
+            {
+                Tensor y = gradient - previous;
+                Tensor s = direction * stepSize;
+                double ys = Dot(y,s);
+                if (ys > 1e-10)
+                {
+                    double yy = Dot(y,y);
+                    if (history.Count == historySize)
+                    {
+                        history[0].Release();
+                        history.RemoveAt(0);
+                    }
+                    history.Add(new CurvaturePair { Y = Save(y), S = Save(s), Inverse = 1.0 / ys });
+                    scale = ys / yy;
+                }
+            }
+
+            // Two-loop recursion. Each coefficient is a scalar reduction.
+            Tensor q = gradient.neg();
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                CurvaturePair pair = history[i];
+                pair.Alpha = Dot(pair.S,q) * pair.Inverse;
+                q.AddScaledInPlace(pair.Y,-pair.Alpha);
+            }
+            Tensor result = scale == 1.0 ? q : q * scale;
+            foreach (var pair in history)
+            {
+                double beta = Dot(pair.Y,result) * pair.Inverse;
+                result.AddScaledInPlace(pair.S,pair.Alpha - beta);
+            }
+
+            if (direction is not null) direction.Dispose();
+            if (previous is not null) previous.Dispose();
+            direction = Save(result);
+            previous = gradient;
+            DisposeScope.OwnModuleLeaf(previous);
+            iterations++;
+            stepSize = LearningRate;
+            if (iterations == 1) stepSize *= Math.Min(1.0,1.0 / Magnitude(gradient,true));
+        }
+
+        private void AddDirection()
+        {
+            using var scope = torch.NewDisposeScope();
+            long offset = 0;
+            foreach (var p in items)
+            {
+                long n = p.numel();
+                Tensor part = direction.narrow(0,offset,n).reshape(p.shape);
+                p.AddScaledInPlace(part,stepSize);
+                offset += n;
+            }
+        }
+
+        public override Tensor step(Func<Tensor> closure = null)
+        {
+            RequireOptimizer();
+            if (closure == null) throw new ArgumentNullException("closure");
+            using var guard = torch.no_grad();
+            Tensor original = Evaluate(closure);
+            RequireOptimizer();
+            double loss = ScalarValue(original);
+            long evaluations = 1;
+            Tensor gradient = Gather();
+            if (gradient.numel() == 0 || Magnitude(gradient,false) <= toleranceGrad)
+            {
+                gradient.Dispose();
+                return original;
+            }
+
+            for (long k = 0; k < maxIterations; k++)
+            {
+                BuildDirection(gradient);
+                if (Dot(gradient,direction) > -toleranceChange) break;
+                AddDirection();
+                if (k + 1 == maxIterations) break;
+
+                double oldLoss = loss;
+                loss = ScalarValue(Evaluate(closure));
+                RequireOptimizer();
+                evaluations++;
+                gradient = Gather();
+                if (evaluations >= maxEvaluations || Magnitude(gradient,false) <= toleranceGrad ||
+                    Math.Abs(stepSize) * Magnitude(direction,false) <= toleranceChange ||
+                    Math.Abs(loss - oldLoss) < toleranceChange)
+                {
+                    gradient.Dispose();
+                    break;
+                }
+            }
+            return original;
+        }
+    }
+}

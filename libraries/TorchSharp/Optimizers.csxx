@@ -6,99 +6,201 @@ namespace TorchSharp
 {
     public static partial class torch
     {
-        public static class optim
+        public static partial class optim
         {
-            public static SGD SGD(Tensor[] parameters, double learningRate, double momentum = 0,
+            public static Modules.SGD SGD(Tensor[] parameters, double learningRate, double momentum = 0,
                 double dampening = 0, double weight_decay = 0, bool nesterov = false, bool maximize = false)
                 => new SGD(parameters, learningRate, momentum, dampening, weight_decay, nesterov, maximize);
 
-            public static Adam Adam(Tensor[] parameters, double lr = 0.001, double beta1 = 0.9, double beta2 = 0.999,
+            public static Adam Adam(Tensor[] parameters, double lr = 1e-3, double beta1 = 0.9, double beta2 = 0.999,
                 double eps = 1e-8, double weight_decay = 0, bool amsgrad = false, bool maximize = false)
                 => new Adam(parameters, lr, beta1, beta2, eps, weight_decay, amsgrad, maximize, false);
 
-            public static AdamW AdamW(Tensor[] parameters, double lr = 0.001, double beta1 = 0.9, double beta2 = 0.999,
-                double eps = 1e-8, double weight_decay = 0.01, bool amsgrad = false, bool maximize = false)
+            public static AdamW AdamW(Tensor[] parameters, double lr = 1e-3, double beta1 = 0.9, double beta2 = 0.999,
+                double eps = 1e-8, double weight_decay = 0, bool amsgrad = false, bool maximize = false)
                 => new AdamW(parameters, lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        }
+    }
+}
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class optim
+        {
+            public abstract class Optimizer : IDisposable
+            {
+                protected readonly Tensor[] items;
+                private double rate;
+                private bool disposed;
+
+                public double LearningRate
+                {
+                    get => rate;
+                    set => SetRate(value);
+                }
+
+                private void SetRate(double value)
+                {
+                    if (!double.IsFinite(value) || value < 0.0) throw new ArgumentOutOfRangeException("learning rate");
+                    rate = value;
+                }
+
+                protected Optimizer(Tensor[] parameters, double learningRate)
+                {
+                    if (parameters == null || parameters.Length == 0) throw new ArgumentException("Expected parameters.");
+                    SetRate(learningRate);
+                    items = new Tensor[parameters.Length];
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        var p = parameters[i];
+                        if (p is null || !p.is_leaf) throw new ArgumentException("Optimizers require leaf tensors.");
+                        p.RequireValid();
+                        for (int j = 0; j < i; j++)
+                            if (object.ReferenceEquals(items[j], p)) throw new ArgumentException("Duplicate optimizer parameter.");
+                        items[i] = p;
+                    }
+                }
+
+                protected void RequireOptimizer()
+                {
+                    if (disposed) throw new ObjectDisposedException("Optimizer");
+                }
+
+                public Tensor[] parameters()
+                {
+                    RequireOptimizer();
+                    var copy = new Tensor[items.Length];
+                    for (int i = 0; i < items.Length; i++) copy[i] = items[i];
+                    return copy;
+                }
+
+                public void zero_grad(bool set_to_none = true)
+                {
+                    RequireOptimizer();
+                    foreach (var item in items) item.zero_grad(set_to_none);
+                }
+
+                protected static Tensor Evaluate(Func<Tensor> closure)
+                {
+                    using var enabled = torch.enable_grad();
+                    return closure();
+                }
+
+                public abstract Tensor step(Func<Tensor> closure = null);
+
+                protected virtual void ReleaseState() { }
+
+                public void Dispose()
+                {
+                    if (disposed) return;
+                    ReleaseState();
+                    disposed = true;
+                }
+            }
         }
     }
 }
 
 namespace TorchSharp.Modules
 {
-    public abstract class Optimizer
+    // Preserve the existing experimental base name for callers with typed locals.
+    public abstract class Optimizer : torch.optim.Optimizer
     {
-        private readonly Tensor[] items;
-        private double rate;
-        public double LearningRate
-        {
-            get => rate;
-            set => SetRate(value);
-        }
-
-        private void SetRate(double value)
-        {
-            if (!double.IsFinite(value) || value < 0.0) throw new ArgumentOutOfRangeException("learning rate");
-            rate = value;
-        }
-
-        protected Optimizer(Tensor[] parameters, double learningRate)
-        {
-            if (parameters == null || parameters.Length == 0) throw new ArgumentException("Expected parameters.");
-            SetRate(learningRate);
-            items = new Tensor[parameters.Length];
-            for (int i = 0; i < items.Length; i++)
-            {
-                var p = parameters[i];
-                if (p is null || !p.is_leaf) throw new ArgumentException("Optimizers require leaf tensors.");
-                for (int j = 0; j < i; j++)
-                    if (object.ReferenceEquals(items[j], p)) throw new ArgumentException("Duplicate optimizer parameter.");
-                items[i] = p;
-            }
-        }
-
-        public Tensor[] parameters()
-        {
-            var copy = new Tensor[items.Length];
-            for (int i = 0; i < items.Length; i++) copy[i] = items[i];
-            return copy;
-        }
-
-        public void zero_grad(bool set_to_none = true)
-        {
-            foreach (var item in items) item.zero_grad(set_to_none);
-        }
+        protected Optimizer(Tensor[] parameters, double lr) : base(parameters,lr) { }
 
         protected abstract void Update(int index, Tensor parameter, Tensor gradient, double lr);
 
-        public Tensor step()
+        public override Tensor step(Func<Tensor> closure = null)
         {
+            RequireOptimizer();
+            Tensor loss = closure == null ? null : Evaluate(closure);
+            RequireOptimizer();
+            using var guard = torch.no_grad();
+            foreach (var p in items)
+            {
+                p.RequireValid();
+                Tensor g = p.grad;
+                if (g is null) continue;
+                if (!p.is_floating_point() || g.dtype != p.dtype || !Tensor.SameShape(p.shape,g.shape))
+                    throw new ArgumentException("Expected matching floating-point parameters and gradients.");
+                Tensor.ResolvePlacement(p,g);
+                p.ValidateWrite();
+            }
             for (int i = 0; i < items.Length; i++)
             {
                 Tensor p = items[i];
                 Tensor g = p.grad;
-                if (g is null) continue;
-                p.ValidateWrite();
-                Update(i, p, g, rate);
+                if (g is not null) Update(i,p,g,LearningRate);
             }
-            return null;
+            return loss;
         }
+
     }
 
-    public sealed class SGD : Optimizer
+    public abstract class OptimizerHelper : Optimizer
+    {
+        private readonly OptimizerState[] states;
+        private readonly int buffers;
+        private readonly double firstValue;
+        private readonly double secondValue;
+
+        protected OptimizerHelper(Tensor[] parameters, double lr, int slots,
+                                  double initial = 0.0, double second = 0.0) : base(parameters,lr)
+        {
+            states = new OptimizerState[parameters.Length];
+            buffers = slots;
+            firstValue = initial;
+            secondValue = second;
+        }
+
+        protected static void Nonnegative(double value, string name)
+        {
+            if (!double.IsFinite(value) || value < 0.0) throw new ArgumentOutOfRangeException(name);
+        }
+
+        protected static void Moments(double beta1, double beta2, double eps, double weight_decay)
+        {
+            if (!(beta1 >= 0.0 && beta1 < 1.0 && beta2 >= 0.0 && beta2 < 1.0))
+                throw new ArgumentException("Invalid moving average coefficients.");
+            Nonnegative(eps,"eps");
+            Nonnegative(weight_decay,"weight_decay");
+        }
+
+        protected override void ReleaseState()
+        {
+            foreach (var state in states)
+                if (state != null) state.Release();
+        }
+
+        protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
+        {
+            if (states[index] == null) states[index] = new OptimizerState();
+            var state = states[index];
+            var update = new OptimizerUpdate(parameter,gradient,lr,state,buffers,firstValue,secondValue);
+            Apply(update);
+            update.Publish(state);
+        }
+
+        internal abstract void Apply(OptimizerUpdate u);
+    }
+
+    public sealed class SGD : OptimizerHelper
     {
         private readonly double momentum;
         private readonly double dampening;
         private readonly double decay;
         private readonly bool nesterov;
         private readonly bool maximize;
-        private readonly Tensor[] buffers;
 
         public SGD(Tensor[] parameters, double lr, double momentum, double dampening,
-                   double weight_decay, bool nesterov, bool maximize) : base(parameters, lr)
+                   double weight_decay, bool nesterov, bool maximize)
+            : base(parameters,lr,momentum == 0.0 ? 0 : 1)
         {
-            if (!(momentum >= 0.0 && weight_decay >= 0.0) || !double.IsFinite(momentum) ||
-                !double.IsFinite(weight_decay) || !double.IsFinite(dampening))
-                throw new ArgumentException("Invalid SGD settings.");
+            Nonnegative(momentum,"momentum");
+            Nonnegative(weight_decay,"weight_decay");
+            if (!double.IsFinite(dampening)) throw new ArgumentOutOfRangeException("dampening");
             if (nesterov && (momentum <= 0.0 || dampening != 0.0))
                 throw new ArgumentException("Nesterov requires positive momentum and zero dampening.");
             this.momentum = momentum;
@@ -106,32 +208,38 @@ namespace TorchSharp.Modules
             decay = weight_decay;
             this.nesterov = nesterov;
             this.maximize = maximize;
-            buffers = new Tensor[parameters.Length];
         }
 
-        protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
+        internal override void Apply(OptimizerUpdate u)
         {
-            bool first = buffers[index] is null;
-            if (momentum != 0.0 && first) buffers[index] = torch.zeros_like(parameter);
-            float[] buffer = momentum == 0.0 ? null : buffers[index].values;
-            float[] p = parameter.values;
-            float[] g = gradient.values;
-            for (int i = 0; i < p.Length; i++)
+            double scale = u.Step == 1 ? 1.0 : 1.0 - dampening;
+#if CSXX_GPU_HOST
+            if (u.Device)
             {
-                double d = (maximize ? -g[i] : g[i]) + decay * p[i];
+                float sign = maximize ? -1.0f : 1.0f;
+                Cuda.Check(momentum == 0.0 ?
+                    Kernels.OptimSGD(u.P,u.G,(float)u.Rate,sign,(float)decay,u.Count,u.Stream) :
+                    Kernels.OptimMomentum(u.P,u.G,u.A,(float)u.Rate,sign,(float)decay,
+                        (float)momentum,(float)scale,nesterov ? 1.0f : 0.0f,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double d = maximize ? -u.Gradient(i) : u.Gradient(i);
+                if (decay != 0.0) d += decay * p;
                 if (momentum != 0.0)
                 {
-                    buffer[i] = first ? (float)d : (float)(momentum * buffer[i] + (1.0 - dampening) * d);
-                    d = nesterov ? d + momentum * buffer[i] : buffer[i];
+                    double m = u.First.StoreUpdate(i,momentum * u.First.UpdateValue(i) + scale * d);
+                    d = nesterov ? d + momentum * m : m;
                 }
-                p[i] = (float)(p[i] - lr * d);
+                u.Param.StoreUpdate(i,p - u.Rate * d);
             }
-            if (buffer != null) buffers[index].Commit(buffer);
-            parameter.Commit(p);
         }
     }
 
-    public class Adam : Optimizer
+    public class Adam : OptimizerHelper
     {
         private readonly double b1;
         private readonly double b2;
@@ -139,65 +247,50 @@ namespace TorchSharp.Modules
         private readonly double decay;
         private readonly bool decoupled;
         private readonly bool maximize;
-        private readonly Tensor[] first;
-        private readonly Tensor[] second;
-        private readonly Tensor[] maximum;
-        private readonly long[] steps;
+        private readonly bool amsgrad;
 
         public Adam(Tensor[] parameters, double lr, double beta1, double beta2, double eps,
-                    double weight_decay, bool amsgrad, bool maximize, bool decoupled) : base(parameters, lr)
+                    double weight_decay, bool amsgrad, bool maximize, bool decoupled)
+            : base(parameters,lr,amsgrad ? 3 : 2)
         {
-            if (!(beta1 >= 0.0 && beta1 < 1.0 && beta2 >= 0.0 && beta2 < 1.0 &&
-                eps >= 0.0 && weight_decay >= 0.0) || !double.IsFinite(eps) || !double.IsFinite(weight_decay))
-                throw new ArgumentException("Invalid Adam settings.");
+            Moments(beta1,beta2,eps,weight_decay);
             b1 = beta1;
             b2 = beta2;
             epsilon = eps;
             decay = weight_decay;
             this.decoupled = decoupled;
             this.maximize = maximize;
-            first = new Tensor[parameters.Length];
-            second = new Tensor[parameters.Length];
-            maximum = amsgrad ? new Tensor[parameters.Length] : null;
-            steps = new long[parameters.Length];
+            this.amsgrad = amsgrad;
         }
 
-        protected override void Update(int index, Tensor parameter, Tensor gradient, double lr)
+        internal override void Apply(OptimizerUpdate u)
         {
-            if (steps[index] == 0)
+            double scale = u.Rate / (1.0 - Math.Pow(b1,u.Step));
+            double correction = Math.Sqrt(1.0 - Math.Pow(b2,u.Step));
+            double shrink = decoupled ? 1.0 - u.Rate * decay : 1.0;
+#if CSXX_GPU_HOST
+            if (u.Device)
             {
-                first[index] = torch.zeros_like(parameter);
-                second[index] = torch.zeros_like(parameter);
-                if (maximum != null) maximum[index] = torch.zeros_like(parameter);
+                float sign = maximize ? -1.0f : 1.0f;
+                float wd = decoupled ? 0.0f : (float)decay;
+                Cuda.Check(amsgrad ?
+                    Kernels.OptimAmsgrad(u.P,u.G,u.A,u.B,u.C,(float)scale,sign,wd,(float)shrink,
+                        (float)(1.0-b1),(float)b2,(float)(1.0-b2),(float)correction,(float)epsilon,u.Count,u.Stream) :
+                    Kernels.OptimAdam(u.P,u.G,u.A,u.B,(float)scale,sign,wd,(float)shrink,
+                        (float)(1.0-b1),(float)b2,(float)(1.0-b2),(float)correction,(float)epsilon,u.Count,u.Stream));
+                return;
             }
-            // Each parameter advances its own counter only when its grad exists.
-            steps[index]++;
-            double scale = lr / (1.0 - Math.Pow(b1, steps[index]));
-            double correction = 1.0 - Math.Pow(b2, steps[index]);
-            float[] p = parameter.values;
-            float[] g = gradient.values;
-            float[] m = first[index].values;
-            float[] v = second[index].values;
-            float[] peak = maximum == null ? null : maximum[index].values;
-            for (int i = 0; i < p.Length; i++)
+#endif
+            for (int i = 0; i < u.Count; i++)
             {
-                double d = maximize ? -g[i] : g[i];
-                if (decoupled) p[i] = (float)(p[i] * (1.0 - lr * decay));
-                else d += decay * p[i];
-                m[i] = (float)(b1 * m[i] + (1.0 - b1) * d);
-                v[i] = (float)(b2 * v[i] + (1.0 - b2) * d * d);
-                float variance = v[i];
-                if (maximum != null)
-                {
-                    peak[i] = MathF.Max(peak[i], variance);
-                    variance = peak[i];
-                }
-                p[i] = (float)(p[i] - scale * m[i] / (Math.Sqrt(variance / correction) + epsilon));
+                double p = u.Param.UpdateValue(i);
+                double d = maximize ? -u.Gradient(i) : u.Gradient(i);
+                if (!decoupled && decay != 0.0) d += decay * p;
+                double m = u.First.StoreUpdate(i,b1 * u.First.UpdateValue(i) + (1.0 - b1) * d);
+                double v = u.Second.StoreUpdate(i,b2 * u.Second.UpdateValue(i) + (1.0 - b2) * d * d);
+                if (amsgrad) v = u.Third.StoreUpdate(i,Math.Max(u.Third.UpdateValue(i),v));
+                u.Param.StoreUpdate(i,shrink * p - scale * m / (Math.Sqrt(v) / correction + epsilon));
             }
-            first[index].Commit(m);
-            second[index].Commit(v);
-            if (peak != null) maximum[index].Commit(peak);
-            parameter.Commit(p);
         }
     }
 

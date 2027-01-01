@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class optim
+    {
+        private static Tensor[] Collect(IEnumerable<Parameter> parameters)
+        {
+            if (parameters == null) throw new ArgumentNullException("parameters");
+            var all = new List<Tensor>();
+            foreach (var item in parameters) all.Add(item);
+            return all.ToArray();
+        }
+
+        private static Tensor[] Collect(IEnumerable<(string name, Parameter parameter)> parameters)
+        {
+            if (parameters == null) throw new ArgumentNullException("parameters");
+            var all = new List<Tensor>();
+            foreach (var item in parameters) all.Add(item.parameter);
+            return all.ToArray();
+        }
+
+        private static Tensor[] Collect(nn.NamedParameter[] parameters)
+        {
+            if (parameters == null) throw new ArgumentNullException("parameters");
+            var all = new List<Tensor>();
+            foreach (var item in parameters) all.Add(item.parameter);
+            return all.ToArray();
+        }
+
+        public static Modules.SGD SGD(IEnumerable<Parameter> parameters, double learningRate, double momentum = 0,
+            double dampening = 0, double weight_decay = 0, bool nesterov = false, bool maximize = false)
+            => SGD(Collect(parameters), learningRate, momentum, dampening, weight_decay, nesterov, maximize);
+        public static Modules.SGD SGD(IEnumerable<(string name, Parameter parameter)> parameters, double learningRate,
+            double momentum = 0, double dampening = 0, double weight_decay = 0, bool nesterov = false,
+            bool maximize = false)
+            => SGD(Collect(parameters), learningRate, momentum, dampening, weight_decay, nesterov, maximize);
+        public static Modules.SGD SGD(nn.NamedParameter[] parameters, double learningRate, double momentum = 0,
+            double dampening = 0, double weight_decay = 0, bool nesterov = false, bool maximize = false)
+            => SGD(Collect(parameters), learningRate, momentum, dampening, weight_decay, nesterov, maximize);
+
+        public static Adam Adam(IEnumerable<Parameter> parameters, double lr = 1e-3, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, bool amsgrad = false,
+            bool maximize = false)
+            => Adam(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        public static Adam Adam(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 1e-3,
+            double beta1 = 0.9, double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0,
+            bool amsgrad = false, bool maximize = false)
+            => Adam(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        public static Adam Adam(nn.NamedParameter[] parameters, double lr = 1e-3, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, bool amsgrad = false,
+            bool maximize = false)
+            => Adam(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+
+        public static AdamW AdamW(IEnumerable<Parameter> parameters, double lr = 1e-3, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, bool amsgrad = false,
+            bool maximize = false)
+            => AdamW(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        public static AdamW AdamW(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 1e-3,
+            double beta1 = 0.9, double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0,
+            bool amsgrad = false, bool maximize = false)
+            => AdamW(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+        public static AdamW AdamW(nn.NamedParameter[] parameters, double lr = 1e-3, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, bool amsgrad = false,
+            bool maximize = false)
+            => AdamW(Collect(parameters), lr, beta1, beta2, eps, weight_decay, amsgrad, maximize);
+
+        public static Adagrad Adagrad(IEnumerable<Parameter> parameters, double lr = 1e-2, double lr_decay = 0,
+            double weight_decay = 0, double initial_accumulator_value = 0, double eps = 1e-10)
+            => Adagrad(Collect(parameters), lr, lr_decay, weight_decay, initial_accumulator_value, eps);
+        public static Adagrad Adagrad(IEnumerable<(string name, Parameter parameter)> parameters,
+            double lr = 1e-2, double lr_decay = 0, double weight_decay = 0, double initial_accumulator_value = 0,
+            double eps = 1e-10)
+            => Adagrad(Collect(parameters), lr, lr_decay, weight_decay, initial_accumulator_value, eps);
+        public static Adagrad Adagrad(nn.NamedParameter[] parameters, double lr = 1e-2, double lr_decay = 0,
+            double weight_decay = 0, double initial_accumulator_value = 0, double eps = 1e-10)
+            => Adagrad(Collect(parameters), lr, lr_decay, weight_decay, initial_accumulator_value, eps);
+
+        public static RMSProp RMSProp(IEnumerable<Parameter> parameters, double lr = 0.01, double alpha = 0.99,
+            double eps = 1e-8, double weight_decay = 0, double momentum = 0, bool centered = false,
+            bool maximize = false)
+            => RMSProp(Collect(parameters), lr, alpha, eps, weight_decay, momentum, centered, maximize);
+        public static RMSProp RMSProp(IEnumerable<(string name, Parameter parameter)> parameters,
+            double lr = 0.01, double alpha = 0.99, double eps = 1e-8, double weight_decay = 0,
+            double momentum = 0, bool centered = false, bool maximize = false)
+            => RMSProp(Collect(parameters), lr, alpha, eps, weight_decay, momentum, centered, maximize);
+        public static RMSProp RMSProp(nn.NamedParameter[] parameters, double lr = 0.01, double alpha = 0.99,
+            double eps = 1e-8, double weight_decay = 0, double momentum = 0, bool centered = false,
+            bool maximize = false)
+            => RMSProp(Collect(parameters), lr, alpha, eps, weight_decay, momentum, centered, maximize);
+
+        public static Adadelta Adadelta(IEnumerable<Parameter> parameters, double lr = 1.0, double rho = 0.9,
+            double eps = 1e-6, double weight_decay = 0, bool maximize = false)
+            => Adadelta(Collect(parameters), lr, rho, eps, weight_decay, maximize);
+        public static Adadelta Adadelta(IEnumerable<(string name, Parameter parameter)> parameters,
+            double lr = 1.0, double rho = 0.9, double eps = 1e-6, double weight_decay = 0, bool maximize = false)
+            => Adadelta(Collect(parameters), lr, rho, eps, weight_decay, maximize);
+        public static Adadelta Adadelta(nn.NamedParameter[] parameters, double lr = 1.0, double rho = 0.9,
+            double eps = 1e-6, double weight_decay = 0, bool maximize = false)
+            => Adadelta(Collect(parameters), lr, rho, eps, weight_decay, maximize);
+
+        public static ASGD ASGD(IEnumerable<Parameter> parameters, double lr = 1e-3, double lambd = 1e-4,
+            double alpha = 0.75, double t0 = 1e6, double weight_decay = 0, bool maximize = false)
+            => ASGD(Collect(parameters), lr, lambd, alpha, t0, weight_decay, maximize);
+        public static ASGD ASGD(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 1e-3,
+            double lambd = 1e-4, double alpha = 0.75, double t0 = 1e6, double weight_decay = 0,
+            bool maximize = false)
+            => ASGD(Collect(parameters), lr, lambd, alpha, t0, weight_decay, maximize);
+        public static ASGD ASGD(nn.NamedParameter[] parameters, double lr = 1e-3, double lambd = 1e-4,
+            double alpha = 0.75, double t0 = 1e6, double weight_decay = 0, bool maximize = false)
+            => ASGD(Collect(parameters), lr, lambd, alpha, t0, weight_decay, maximize);
+
+        public static Rprop Rprop(IEnumerable<Parameter> parameters, double lr = 1e-2, double etaminus = 0.5,
+            double etaplus = 1.2, double min_step = 1e-6, double max_step = 50, bool maximize = false)
+            => Rprop(Collect(parameters), lr, etaminus, etaplus, min_step, max_step, maximize);
+        public static Rprop Rprop(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 1e-2,
+            double etaminus = 0.5, double etaplus = 1.2, double min_step = 1e-6, double max_step = 50,
+            bool maximize = false)
+            => Rprop(Collect(parameters), lr, etaminus, etaplus, min_step, max_step, maximize);
+        public static Rprop Rprop(nn.NamedParameter[] parameters, double lr = 1e-2, double etaminus = 0.5,
+            double etaplus = 1.2, double min_step = 1e-6, double max_step = 50, bool maximize = false)
+            => Rprop(Collect(parameters), lr, etaminus, etaplus, min_step, max_step, maximize);
+
+        public static Adamax Adamax(IEnumerable<Parameter> parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+            => Adamax(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+        public static Adamax Adamax(IEnumerable<(string name, Parameter parameter)> parameters,
+            double lr = 0.002, double beta1 = 0.9, double beta2 = 0.999, double eps = 1e-8,
+            double weight_decay = 0)
+            => Adamax(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+        public static Adamax Adamax(nn.NamedParameter[] parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+            => Adamax(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+
+        public static RAdam RAdam(IEnumerable<Parameter> parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+            => RAdam(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+        public static RAdam RAdam(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 0.002,
+            double beta1 = 0.9, double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+            => RAdam(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+        public static RAdam RAdam(nn.NamedParameter[] parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+            => RAdam(Collect(parameters), lr, beta1, beta2, eps, weight_decay);
+
+        public static NAdam NAdam(IEnumerable<Parameter> named_parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, double momentum_decay = 4e-3)
+            => NAdam(Collect(named_parameters), lr, beta1, beta2, eps, weight_decay, momentum_decay);
+        public static NAdam NAdam(IEnumerable<(string name, Parameter parameter)> named_parameters,
+            double lr = 0.002, double beta1 = 0.9, double beta2 = 0.999, double eps = 1e-8,
+            double weight_decay = 0, double momentum_decay = 4e-3)
+            => NAdam(Collect(named_parameters), lr, beta1, beta2, eps, weight_decay, momentum_decay);
+        public static NAdam NAdam(nn.NamedParameter[] named_parameters, double lr = 0.002, double beta1 = 0.9,
+            double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, double momentum_decay = 4e-3)
+            => NAdam(Collect(named_parameters), lr, beta1, beta2, eps, weight_decay, momentum_decay);
+
+        public static LBFGS LBFGS(IEnumerable<Parameter> parameters, double lr = 0.01, long max_iter = 20,
+            long? max_eval = null, double tolerange_grad = 1e-5, double tolerance_change = 1e-9,
+            long history_size = 100)
+            => LBFGS(Collect(parameters), lr, max_iter, max_eval, tolerange_grad, tolerance_change, history_size);
+        public static LBFGS LBFGS(IEnumerable<(string name, Parameter parameter)> parameters, double lr = 0.01,
+            long max_iter = 20, long? max_eval = null, double tolerange_grad = 1e-5,
+            double tolerance_change = 1e-9, long history_size = 100)
+            => LBFGS(Collect(parameters), lr, max_iter, max_eval, tolerange_grad, tolerance_change, history_size);
+        public static LBFGS LBFGS(nn.NamedParameter[] parameters, double lr = 0.01, long max_iter = 20,
+            long? max_eval = null, double tolerange_grad = 1e-5, double tolerance_change = 1e-9,
+            long history_size = 100)
+            => LBFGS(Collect(parameters), lr, max_iter, max_eval, tolerange_grad, tolerance_change, history_size);
+    }
+}

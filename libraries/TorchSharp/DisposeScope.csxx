@@ -432,6 +432,11 @@ public sealed unsafe partial class DisposeScope : IDisposable
         Synchronize();
         DeviceBlock* block = TakeBlock(frame, storage.Device, true);
         NativeMemory.Free(block);
+        // A long-running training scope may create and dispose optimizers
+        // repeatedly. The final handle is gone and there is no mirror to flush.
+        DisposeScope owner = current;
+        while (owner.token != storage.Owner) owner = owner.outer;
+        if (owner.moduleState != null) owner.moduleState.Remove(storage);
         storage.Device = IntPtr.Zero;
         storage.Pending = false;
         storage.Owner = 0;

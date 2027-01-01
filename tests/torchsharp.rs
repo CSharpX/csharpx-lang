@@ -973,3 +973,11 @@ fn pointwise_and_sequence_losses() {
         "Tensor loss tests passed\n"
     );
 }
+
+#[test]
+fn optimizer_states_follow_parameters_and_preserve_gradient_versions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchOptimizers.csxx"), true),
+        "Optimizer updates and ownership passed\n"
+    );
+}

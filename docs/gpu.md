@@ -357,8 +357,8 @@ detaching it first.
   variance, including in the global static overload. Tuple deconstruction
   avoids that spelling difference. Backward reuses the saved mean and takes
   zero standard deviation to have zero subgradient on constant rows.
-  Noncontiguous axes are packed on device for resident inputs. Other operations, random
-  generation, empty contractions and optimizer updates run on the host.
+  Noncontiguous axes are packed on device for resident inputs. Random
+  generation, empty contractions and some composite operators run on the host.
   Backward uses the same dispatch for its tensor operations.
   By default each call uploads distinct inputs once and downloads the output.
   Ascend initialization and shutdown on the selected device span a call or the outermost
@@ -783,10 +783,20 @@ weights in 24 steps. It checks both parameters and the mean square error.
 - [Losses](../libraries/TorchSharp/Losses.csxx) include MSE, L1, cross entropy
   and binary cross entropy with logits. Class indices use integer-valued
   float32 tensors in this subset. Dense targets use the logits' shape.
-- [Optimizers](../libraries/TorchSharp/Optimizers.csxx) support SGD with
-  momentum and Nesterov, Adam and AdamW with optional AMSGrad. Their state
-  advances only on parameters with a gradient. Parameter groups, optimizer
-  serialization and closures are outside this implementation.
+- [Optimizers](../libraries/TorchSharp/OptimizerFactories.csxx) accept parameters
+  and named parameters. `torch.optim.Optimizer` exposes `parameters()`, `zero_grad()`,
+  `LearningRate`, `step(closure)` and `Dispose()`. SGD with momentum and Nesterov,
+  Adam and AdamW with optional AMSGrad, Adagrad, Adadelta, RMSProp, ASGD, Rprop,
+  Adamax, NAdam and RAdam have single-pass updates per dense resident FP32
+  parameter. `AdamW` follows TorchSharp's default `weight_decay=0`. Set it
+  explicitly for decoupled decay. Missing gradients skip the update and state
+  clock. State buffers stay with the parameter across shorter gradient scopes.
+  Strided parameters, overlapping parameter/gradient storage and other floating
+  dtypes use a host path. LBFGS runs fixed-step two-loop recursion and requires
+  a closure. Scalar convergence tests synchronize with the device. Parameter
+  groups, optimizer serialization and line search remain out of scope here.
+  Run `csxx gpu run examples/TorchOptimizer --backend cpu --release -- --profile`
+  to check the training loop and its communication counters.
 
 An optional comparison tool uses CPU PyTorch on matching input values.
 From a source checkout with PyTorch installed, run

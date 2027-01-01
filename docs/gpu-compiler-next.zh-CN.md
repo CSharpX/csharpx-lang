@@ -2271,3 +2271,86 @@ CST 可能给出两层二元比较，内层左边是 `new List`，右边是含
    [负例](../tests/objects.rs) 要求重复名、错字段、未声明变量、缺必填项分别报
    `CSXX1003`、`CSXX2010`、`CSXX2005`、`CSXX2017`。
    两种优化级别结果一致。若后续升级 C# 语法树库，保留这些回归用例并检查能否删掉恢复分支。
+
+## P0.41 把一次优化器更新编译成一次多输出提交
+
+对照 [tile-rs 优化器分类](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)、
+[TorchSharp 的 AdamW 参数](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Optimizers/AdamW.cs)、
+[ASGD 初始化](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Optimizers/ASGD.cs)
+与 [PyTorch 2.14 的优化器](https://docs.pytorch.org/docs/2.14/optim.html)。
+方法声明取 TorchSharp，数值参照取 CPU PyTorch 显式指定超参。
+例如前者 AdamW 默认衰减为零，后者需要手动传零才能比较这个默认用例。
+
+### 编译器和调度的分界
+
+1. [OptimizerFactories](../libraries/TorchSharp/OptimizerFactories.csxx) 只在创建时枚举一次，
+   保存原参数对象。命名参数列表走 P0.39 和 P0.40。需要让 `Parameter[]`、`List<Parameter>`、
+   命名元组和 `module.named_parameters()` 分别命中可用重载。`RMSProp` 的大写 P、
+   `NAdam(named_parameters: ...)`、`LBFGS(tolerange_grad: ...)` 的拼写跟随上游。
+2. [Optimizer.step](../libraries/TorchSharp/Optimizers.csxx) 在允许求导时执行可选闭包，
+   预检所有非空梯度的 dtype、形状、设备和可写性，再在 `no_grad` 内更新。
+   每个参数有自己的步数 `t`。没有梯度时连带衰减、动量、计时和分配一起跳过。
+   `zero_grad(set_to_none:false)` 留下的零梯度仍参与更新。
+3. [OptimizerUpdate](../libraries/TorchSharp/OptimizerState.csxx) 准备参数 P、只读梯度 G、
+   最多三块状态 A/B/C。首次使用才分配。用 `Persist` 后向上 `Promote` 到参数所在帧，
+   在这个帧登记状态，使短暂反向传播帧退出时不会丢失动量。末个句柄释放显存时
+   同步从 `moduleState` 删除该存储的记录，避免反复创建优化器时长期保留宿主数组。
+   正常提交后才发布步数和版本，`detach` 的别名能读到更新，旧图反向会报告版本冲突。
+4. [Kernels](../libraries/TorchSharp/Kernels.csxx) 的有效输入是连续 FP32，地址必须满足
+   P0.37 的写集检查。参数与梯度共享存储时先按逻辑顺序快照梯度，避免转置视图写坏下一项。
+   非连续参数、共享存储、其他浮点 dtype 走宿主，按目标 dtype 写入再重读状态。
+   FP16/BF16 的中间舍入次序仍可能与逐条执行的 TorchSharp 不同。
+
+### 给后端的读写表
+
+令 `d` 为按 maximize 变号并加入耦合衰减后的梯度。零衰减跳过乘法，避免
+`0 * Inf` 把有效梯度变成 NaN。表内状态均为同址读写，每行也都读写 P 并读取 G。
+
+| 算子入口 | A、B、C 的次序 | 在生成代码里最容易丢失的语义 |
+|---|---|---|
+| OptimSGD | 无 | P 减去 lr 乘 d |
+| OptimMomentum | 动量 | 第一步不使用 dampening。Nesterov 读取更新后的动量 |
+| OptimAdam / OptimAmsgrad | 一阶矩、二阶矩、可选历史最大二阶矩 | AdamW 在更新 P 时单独收缩，历史最大值需传播 NaN |
+| OptimAdagrad | 累加平方 | 初始累加值来自构造参数，学习率除以 1 加 (t−1) 乘衰减率 |
+| OptimAdadelta | 梯度平方均值、更新平方均值 | 用旧的更新均值和新的梯度均值，两处 eps 都在根号内 |
+| OptimRMS / OptimRMSMomentum | 平方均值、可选动量 | eps 在根号外，先除以尺度再更新动量 |
+| OptimRMSCentered / OptimRMSCenteredMomentum | 平方均值、梯度均值、可选动量 | 分母先减去新均值的平方，注意动量位置变为 C |
+| OptimASGD | 参数滑动均值 | 用构造时的首个 eta，当前学习率决定下次 eta。mu 为 1 时直接复制 |
+| OptimRprop | 上次有效梯度、逐元素步长 | 变号先缩步、钳位，再把当前梯度置零。下次乘积从零开始 |
+| OptimAdamax | 一阶矩、无穷范数 | 取衰减后旧范数与 abs(d)+eps 的较大值，传播 NaN |
+| OptimRAdam | 一阶矩、二阶矩 | rho 不超过 5 时不除以二阶矩。其余步先合并修正因子 |
+| OptimNAdam | 一阶矩、二阶矩 | 累计动量乘积按参数保存。当前梯度和一阶矩的校正分母不同 |
+
+[LBFGS](../libraries/TorchSharp/LBFGS.csxx) 需要闭包，保留历史方向和梯度差，按逆序和正序做两次遍历。
+首个闭包的损失作为结果。点积、收敛和步长判断依赖标量回读，不能沿用上表的零等待断言。
+当前支持固定步长。参数组、状态存档和强 Wolfe 线搜索还缺实现。
+
+### 编译器下一步可独立提交的优化
+
+- 在 `MapPlan` 增加按别名类记录的 `read_count / write_count`，用生成模型测量每个
+  `DataCopyPad`。对于 s 个状态，长度 n 的一次更新应有
+  `(3 + 2*s) * ceil(n/1024)` 次向量 DMA，理想有效载荷 `4*n*(3+2*s)` 字节。
+  例如 AMSGrad 的 n=2051 时为 27 次，73,836 字节。此处不含首次初始化和最后读取。
+- 在 host IR 上把多个相同入口、相同超参、同一设备和流的小参数合并。每条记录存
+  `P/G/A/B/C, n, t, correction`，用块数前缀和将 block id 映射到记录和块内偏移。
+  先证明任意两条记录的写集与另一条的读写集不相交，遇到别名、回调、换流或可能抛错的
+  调用就结束一个批次。不要跨过闭包或用户代码移动首次分配。提交成功后逐项更新版本。
+  验收时 128 个互不相交的 64 元素参数应从 128 次提交降到一次，另加一个相交视图应拆批。
+- 让 `OptimizerBuffer` 把全零首值交给流上的设备填充，非零初值走常量填充，
+  同一流的首步读取依赖该写入。更新前后各记录一次 UploadBytes。这样才能测到首步开销，
+  不能只看循环内的下载次数。这两项是待做优化，尚未计入当前数字。
+
+### 可复现实验
+
+```sh
+csxx gpu run examples/TorchOptimizer --backend cpu --release -- --profile
+python3 tools/verify_gpu_rows.py target/release/csxx --optimizer-only
+python3 tools/verify_gpu_mlir.py target/release/csxx --backend ascend-a2
+```
+
+[更新和所有权测试](../tests/gpu/TorchOptimizers.csxx)也检查缺梯度、嵌套帧、别名、
+双精度和闭包。15 个入口分别在 0、1、63、64、65、1023、1024、1025、2051、16391
+元素上做逐项对照。SIMT、AIV 模型和 MLIR 转 LLVM 在宿主执行，未在实体卡计时。
+[训练数值对照](../tools/verify_torchsharp.py)的 training、adaptive_steps、schedule_steps、
+moment_steps 和 lbfgs_steps 合计 423 个张量、1,599 个数值。宿主和 CPU 模拟的最大绝对误差
+分别为 3.16e-6 和 5.66e-7。

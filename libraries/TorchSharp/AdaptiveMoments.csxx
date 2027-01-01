@@ -1,0 +1,123 @@
+using System;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class optim
+        {
+            public static RAdam RAdam(Tensor[] parameters, double lr = 0.002, double beta1 = 0.9,
+                double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0)
+                => new RAdam(parameters, lr, beta1, beta2, eps, weight_decay);
+
+            public static NAdam NAdam(Tensor[] named_parameters, double lr = 0.002, double beta1 = 0.9,
+                double beta2 = 0.999, double eps = 1e-8, double weight_decay = 0, double momentum_decay = 4e-3)
+                => new NAdam(named_parameters, lr, beta1, beta2, eps, weight_decay, momentum_decay);
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    public sealed class RAdam : OptimizerHelper
+    {
+        private readonly double b1;
+        private readonly double b2;
+        private readonly double epsilon;
+        private readonly double decay;
+
+        public RAdam(Tensor[] parameters, double lr, double beta1, double beta2, double eps, double weight_decay)
+            : base(parameters,lr,2)
+        {
+            Moments(beta1,beta2,eps,weight_decay);
+            b1 = beta1;
+            b2 = beta2;
+            epsilon = eps;
+            decay = weight_decay;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            double power = Math.Pow(b2,u.Step);
+            double correction = 1.0 - power;
+            double limit = 2.0 / (1.0 - b2) - 1.0;
+            double rho = limit - 2.0 * u.Step * power / correction;
+            double scale = u.Rate / (1.0 - Math.Pow(b1,u.Step));
+            if (rho > 5.0)
+            {
+                double rect = (rho - 4.0) * (rho - 2.0) * limit / ((limit - 4.0) * (limit - 2.0) * rho);
+                scale *= Math.Sqrt(rect * correction);
+            }
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimRAdam(u.P,u.G,u.A,u.B,(float)scale,(float)decay,(float)(1.0-b1),
+                    (float)b2,(float)(1.0-b2),(float)epsilon,rho > 5.0 ? 1.0f : 0.0f,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double m = u.First.StoreUpdate(i,b1 * u.First.UpdateValue(i) + (1.0 - b1) * g);
+                double v = u.Second.StoreUpdate(i,b2 * u.Second.UpdateValue(i) + (1.0 - b2) * g * g);
+                double denom = rho > 5.0 ? Math.Sqrt(v) + epsilon : 1.0;
+                u.Param.StoreUpdate(i,p - scale * m / denom);
+            }
+        }
+    }
+
+    public sealed class NAdam : OptimizerHelper
+    {
+        private readonly double b1;
+        private readonly double b2;
+        private readonly double epsilon;
+        private readonly double decay;
+        private readonly double momentumDecay;
+
+        public NAdam(Tensor[] parameters, double lr, double beta1, double beta2, double eps,
+                     double weight_decay, double momentum_decay) : base(parameters,lr,2)
+        {
+            Moments(beta1,beta2,eps,weight_decay);
+            Nonnegative(momentum_decay,"momentum_decay");
+            b1 = beta1;
+            b2 = beta2;
+            epsilon = eps;
+            decay = weight_decay;
+            momentumDecay = momentum_decay;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            double mu = b1 * (1.0 - 0.5 * Math.Pow(0.96,u.Step * momentumDecay));
+            double next = b1 * (1.0 - 0.5 * Math.Pow(0.96,(u.Step + 1) * momentumDecay));
+            u.Schedule *= mu;
+            double gs = u.Rate * (1.0 - mu) / (1.0 - u.Schedule);
+            double ms = u.Rate * next / (1.0 - u.Schedule * next);
+            double correction = 1.0 - Math.Pow(b2,u.Step);
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimNAdam(u.P,u.G,u.A,u.B,(float)gs,(float)ms,(float)decay,
+                    (float)(1.0-b1),(float)b2,(float)(1.0-b2),(float)correction,(float)epsilon,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double m = u.First.StoreUpdate(i,b1 * u.First.UpdateValue(i) + (1.0 - b1) * g);
+                double v = u.Second.StoreUpdate(i,b2 * u.Second.UpdateValue(i) + (1.0 - b2) * g * g);
+                double denom = Math.Sqrt(v / correction) + epsilon;
+                double interim = u.Param.StoreUpdate(i,p - gs * g / denom);
+                u.Param.StoreUpdate(i,interim - ms * m / denom);
+            }
+        }
+    }
+}

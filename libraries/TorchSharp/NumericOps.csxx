@@ -11,6 +11,10 @@ public static partial class torch
         internal static Tensor NumericBinary(Tensor left, Tensor right, long[] shape, Op op, float alpha, ScalarType type, Scalar exact)
         {
             ResolvePlacement(left, right);
+#if CSXX_GPU_HOST
+            if (DivRemOp(op) && torch.is_integral(type) && left.count != 0 && right.count != 0 && Accelerate(left,right))
+                return DeviceIntegerDivRem(left,right,shape,op,type);
+#endif
             Tensor a = left.Expanded(shape);
             Tensor b = right.Expanded(shape);
             a.EnsureHost(false);
@@ -27,6 +31,7 @@ public static partial class torch
                     else if (op == Op.Sub) output.version.Doubles[i] = x - factor * y;
                     else if (op == Op.Mul) output.version.Doubles[i] = x * y;
                     else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
+                    else if (DivRemOp(op)) output.version.Doubles[i] = FloatingDivRem(x, y, op);
                     else output.version.Doubles[i] = x / y;
                 }
             }
@@ -42,6 +47,7 @@ public static partial class torch
                     long y = b.ReadInteger(b.Address(i));
                     if (op == Op.Add) output.WriteInteger(i, unchecked(x + multiple * y));
                     else if (op == Op.Sub) output.WriteInteger(i, unchecked(x - multiple * y));
+                    else if (DivRemOp(op)) output.WriteInteger(i, IntegerDivRem(x, y, op, type));
                     else output.WriteInteger(i, unchecked(x * y));
                 }
             }

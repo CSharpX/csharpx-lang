@@ -472,7 +472,7 @@ loss.backward();
   spans, enumeration and typed equality are available. The accessor uses a
   content hash, so avoid mutating it as a dictionary key. `ToNDArray` and
   the boxed `Equals(object)` overload still need compiler support.
-- [Integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx) currently
+- Most [integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx)
   runs on the host. Integer arithmetic preserves 64-bit values, integer sums
   default to Int64 and true division defaults to Float32. Double storage and
   basic arithmetic, matmul and row reductions retain FP64. Device copies and
@@ -768,6 +768,21 @@ weights in 24 steps. It checks both parameters and the mean square error.
   already depends on the destination, is currently rejected. A saved
   value overwritten by a self-multiply fails during backward. See
   [arithmetic tests](../tests/gpu/TorchArithmetic.csxx).
+- [Division and residues](../libraries/TorchSharp/Division.csxx) accept
+  `div` and `divide` with `RoundingMode.None`, `trunc` or `floor`, plus
+  `true_divide`, `floor_divide`, `fmod`, `remainder` and in-place variants.
+  Rounded `div` has zero gradients. Backward through `floor_divide` raises
+  an error, as verified against [PyTorch 2.14](https://docs.pytorch.org/docs/2.14/generated/torch.div.html)
+  in the local reference environment. A nonzero `fmod` result follows the dividend
+  sign. A nonzero `remainder` follows the divisor. The FP32 kernel handles
+  either row broadcast direction. Integer quotients and residues on GPU
+  use Int64 intermediates for UInt8 and signed 8/16/32/64-bit inputs. The
+  [tests](../tests/gpu/TorchDivision.csxx) check values beyond 2^53 and
+  distinguish signed zeros. An integer divisor tensor needs a four-byte
+  status transfer and stream synchronization before an update is visible.
+  A checked host scalar normally avoids both. Zero divisors and an
+  unrepresentable Int64 quotient raise exceptions before changing the
+  destination. Mixed storage casts may stage data on the host.
 - [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
   a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
   `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.

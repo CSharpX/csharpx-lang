@@ -180,6 +180,7 @@ public static partial class torch
         private Tensor UpdateArithmetic(Tensor right, Op op, Scalar exact = null)
         {
             ScalarType kind = torch.result_type(this,right);
+            if (kind == ScalarType.Bool && DivRemOp(op)) throw new ArgumentException("Rounding and remainder require a numeric dtype.");
             if (op == Op.Div && torch.is_integral(kind)) kind = float32;
             if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
                 throw new ArgumentException("Subtraction with a bool tensor is not supported.");

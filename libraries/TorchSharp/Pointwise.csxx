@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 internal enum Op
 {
-    Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div,
+    Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div, DivTrunc, DivFloor, FloorDivide, Fmod, Remainder,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
@@ -30,6 +30,8 @@ public static partial class torch
     {
         long[] shape = Broadcast(left.shape, right.shape);
         ScalarType type = result_type(left, right);
+        if (type == ScalarType.Bool && DivRemOp(op))
+            throw new ArgumentException("Rounding and remainder require a numeric dtype.");
         if (exact != null) alpha = (float)ArithmeticScale(type,exact);
         if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
             throw new ArgumentException("Subtraction with a bool tensor is not supported.");
@@ -44,7 +46,7 @@ public static partial class torch
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
             int width = 0;
-            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div)
+            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || DivRemOp(op))
             {
                 if (left.numel() == result.numel()) width = right.SharedRowWidth(shape,result.numel());
                 else if (right.numel() == result.numel()) width = left.SharedRowWidth(shape,result.numel());
@@ -73,6 +75,7 @@ public static partial class torch
             else if (op == Op.Sub) output[i] = x - alpha * y;
             else if (op == Op.Mul) output[i] = x * y;
             else if (op == Op.SiluMul) output[i] = x / (1.0f + MathF.Exp(-x)) * y;
+            else if (DivRemOp(op)) output[i] = FloatingDivRem(x, y, op);
             else output[i] = x / y;
         }
         return Tensor.Track(result, op, left, right, alpha);

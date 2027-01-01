@@ -2744,6 +2744,86 @@ static unsafe class Kernels
         TileStore(z, TileLoad(x) * TileLoad(y), n);
     }
 
+    // A launch-local error word is the only shared mutation. The host
+    // publishes the result only after checking it, even for div_ and fmod_.
+    static long IntegerQuotient(long x, long y, int op, int* error)
+    {
+        if (y == 0L)
+        {
+            atomicMax(error, 2);
+            return 0L;
+        }
+        if (y == -1L && x == -9223372036854775807L - 1L)
+        {
+            if (op <= 2) atomicMax(error, 1);
+            return 0L;
+        }
+        long rem = x % y;
+        if (op == 3) return rem;
+        bool adjust = rem != 0L && ((rem < 0L) != (y < 0L));
+        if (op == 4) return adjust ? rem + y : rem;
+        long q = x / y;
+        return op == 2 && adjust ? q - 1L : q;
+    }
+
+    public static void DivRemLong(long* a, long* b, long* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = IntegerQuotient(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void DivRemInt(int* a, int* b, int* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (int)IntegerQuotient(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void DivRemShort(short* a, short* b, short* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (short)IntegerQuotient(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void DivRemSigned(sbyte* a, sbyte* b, sbyte* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (sbyte)IntegerQuotient(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void DivRemByte(byte* a, byte* b, byte* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (byte)IntegerQuotient(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    // A shared row may occur on either side. Read both operands before
+    // writing an in-place result. Use the actual remainder for floor.
+    public static void FloatDivRem(float* input, float* row, float* output, int n, int width, bool reverse, int mode)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float a = input[i];
+        float b = row[width == 0 ? i : i % width];
+        float x = reverse ? b : a;
+        float y = reverse ? a : b;
+        if (mode == 1) { output[i] = truncf(x / y); return; }
+        float rem = fmodf(x, y);
+        if (mode == 3) { output[i] = rem; return; }
+        bool adjust = rem != 0.0f && ((rem < 0.0f) != (y < 0.0f));
+        if (mode == 4) { output[i] = adjust ? rem + y : rem; return; }
+        if (y == 0.0f) { output[i] = x / y; return; }
+        float q = (x - rem) / y;
+        if (adjust) q -= 1.0f;
+        if (q == 0.0f) { output[i] = copysignf(0.0f, x / y); return; }
+        float down = floorf(q);
+        output[i] = q - down > 0.5f ? down + 1.0f : down;
+    }
+
     public static void Div(float* x, float* y, float* z, int n)
     {
         TileStore(z, TileLoad(x) / TileLoad(y), n);

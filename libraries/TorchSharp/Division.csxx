@@ -1,0 +1,256 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public enum RoundingMode { None, trunc, floor }
+
+    private static Op Quotient(RoundingMode mode)
+    {
+        if (mode == RoundingMode.None) return Op.Div;
+        if (mode == RoundingMode.trunc) return Op.DivTrunc;
+        if (mode == RoundingMode.floor) return Op.DivFloor;
+        throw new ArgumentOutOfRangeException("rounding_mode");
+    }
+
+    internal static bool DivRemOp(Op op)
+        => op == Op.DivTrunc || op == Op.DivFloor || op == Op.FloorDivide ||
+           op == Op.Fmod || op == Op.Remainder;
+
+    internal static int DivRemMode(Op op)
+    {
+        if (op == Op.DivTrunc) return 1;
+        if (op == Op.DivFloor || op == Op.FloorDivide) return 2;
+        if (op == Op.Fmod) return 3;
+        if (op == Op.Remainder) return 4;
+        throw new ArgumentException("Expected a rounding or residue operation.");
+    }
+
+    // Subtract the actual residual before dividing. floor(x / y) alone
+    // can round across an integer boundary, for example 1.0 // 0.1.
+    private static float FloatingDivRem(float x, float y, Op op)
+    {
+        float ratio = x / y;
+        if (op == Op.DivTrunc) return MathF.Truncate(ratio);
+        float rem = x % y;
+        if (op == Op.Fmod) return rem;
+        bool adjust = rem != 0.0f && ((rem < 0.0f) != (y < 0.0f));
+        if (op == Op.Remainder) return adjust ? rem + y : rem;
+        if (y == 0.0f) return ratio;
+        float q = (x - rem) / y;
+        if (adjust) q -= 1.0f;
+        if (q == 0.0f) return MathF.CopySign(0.0f, ratio);
+        float down = MathF.Floor(q);
+        return q - down > 0.5f ? down + 1.0f : down;
+    }
+
+    private static double FloatingDivRem(double x, double y, Op op)
+    {
+        double ratio = x / y;
+        if (op == Op.DivTrunc) return Math.Truncate(ratio);
+        double rem = x % y;
+        if (op == Op.Fmod) return rem;
+        bool adjust = rem != 0.0 && ((rem < 0.0) != (y < 0.0));
+        if (op == Op.Remainder) return adjust ? rem + y : rem;
+        if (y == 0.0) return ratio;
+        double q = (x - rem) / y;
+        if (adjust) q -= 1.0;
+        if (q == 0.0) return Math.CopySign(0.0, ratio);
+        double down = Math.Floor(q);
+        return q - down > 0.5 ? down + 1.0 : down;
+    }
+
+    // Scalar operands participate at the result width. Keep all Int64
+    // values in integer registers, even when they cannot fit a double.
+    private static long IntegerOperand(long x, ScalarType type)
+    {
+        if (type == uint8) return unchecked((byte)x);
+        if (type == int8) return unchecked((sbyte)x);
+        if (type == int16) return unchecked((short)x);
+        if (type == int32) return unchecked((int)x);
+        return x;
+    }
+
+    private static long IntegerDivRem(long x, long y, Op op, ScalarType type)
+    {
+        x = IntegerOperand(x, type);
+        y = IntegerOperand(y, type);
+        if (y == 0) throw new DivideByZeroException("Integer tensor division by zero.");
+        if (y == -1L && x == long.MinValue)
+        {
+            if (op == Op.Fmod || op == Op.Remainder) return 0L;
+            throw new OverflowException("The quotient is outside Int64.");
+        }
+        long rem = x % y;
+        if (op == Op.Fmod) return rem;
+        bool adjust = rem != 0L && ((rem < 0L) != (y < 0L));
+        if (op == Op.Remainder) return adjust ? rem + y : rem;
+        long q = x / y;
+        return op != Op.DivTrunc && adjust ? q - 1L : q;
+    }
+
+    public static Tensor div(Tensor left, Tensor right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.div(right, rounding_mode);
+    public static Tensor div(Tensor left, Scalar right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.div(right, rounding_mode);
+    public static Tensor div_(Tensor left, Tensor right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.div_(right, rounding_mode);
+    public static Tensor div_(Tensor left, Scalar right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.div_(right, rounding_mode);
+
+    public static Tensor divide(Tensor left, Tensor right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.divide(right, rounding_mode);
+    public static Tensor divide(Tensor left, Scalar right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.divide(right, rounding_mode);
+    public static Tensor divide_(Tensor left, Tensor right, RoundingMode rounding_mode = RoundingMode.None)
+        => left.divide_(right, rounding_mode);
+    public static Tensor divide_(Tensor left, Scalar right)
+        => left.divide_(right);
+
+    public static Tensor true_divide(Tensor dividend, Tensor divisor)
+        => dividend.true_divide(divisor);
+    public static Tensor true_divide_(Tensor dividend, Tensor divisor)
+        => dividend.true_divide_(divisor);
+
+    public static Tensor floor_divide(Tensor input, Tensor other)
+        => input.floor_divide(other);
+    public static Tensor floor_divide_(Tensor input, Tensor other)
+        => input.floor_divide_(other);
+
+    public static Tensor fmod(Tensor left, Tensor right)
+        => left.fmod(right);
+    public static Tensor fmod(Tensor left, Scalar right)
+        => left.fmod(right);
+    public static Tensor fmod_(Tensor left, Tensor right)
+        => left.fmod_(right);
+    public static Tensor fmod_(Tensor left, Scalar right)
+        => left.fmod_(right);
+
+    public static Tensor remainder(Tensor left, Tensor right)
+        => left.remainder(right);
+    public static Tensor remainder(Tensor left, Scalar right)
+        => left.remainder(right);
+    public static Tensor remainder_(Tensor left, Tensor right)
+        => left.remainder_(right);
+    public static Tensor remainder_(Tensor left, Scalar right)
+        => left.remainder_(right);
+
+    public partial class Tensor
+    {
+#if CSXX_GPU_HOST
+        private Tensor IntegerOperandView(ScalarType type, long[] shape, int n)
+        {
+            Tensor operand = CastData(type);
+            if (count == n || count == 1 || SharedRowWidth(shape,n) != 0) return operand;
+            return operand.Expanded(shape);
+        }
+
+        private static Tensor DeviceIntegerDivRem(Tensor left, Tensor right, long[] shape, Op op, ScalarType type)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor result = new Tensor(shape,type);
+                int n = result.count;
+                Tensor a = left.IntegerOperandView(type,shape,n);
+                Tensor b = object.ReferenceEquals(left,right) ? a : right.IntegerOperandView(type,shape,n);
+                int mode = DivRemMode(op);
+                // Pass a validated, nonresident scalar by value. A signed
+                // Int64 quotient by -1 still needs an overflow check.
+                long divisor = 0L;
+                bool immediate = b.count == 1 && !b.is_device_resident;
+                if (immediate)
+                {
+                    b.EnsureHost(false);
+                    divisor = b.ReadInteger(b.origin);
+                    if (divisor == 0L) throw new DivideByZeroException("Integer tensor division by zero.");
+                }
+                bool validate = !immediate || (mode <= 2 && type == torch.int64 && divisor == -1L);
+                nint x = DisposeScope.Input(a,0);
+                nint y = immediate ? IntPtr.Zero : object.ReferenceEquals(a,b) ? x : DisposeScope.Input(b,1);
+                nint error = validate ? DisposeScope.Workspace(2,4UL) : IntPtr.Zero;
+                nint dst = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                int blocks = (n-1)/256+1;
+                int ny = immediate ? 0 : b.count;
+                nint stream = DisposeScope.BeginDispatch();
+                if (validate) Cuda.Check(Cuda.cudaMemsetAsync(error,0,4UL,stream));
+                int rc;
+                if (type == torch.int64) rc = Kernels.DivRemLong(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int32) rc = Kernels.DivRemInt(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int16) rc = Kernels.DivRemShort(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int8) rc = Kernels.DivRemSigned(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.uint8) rc = Kernels.DivRemByte(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else throw new ArgumentException("Unsupported integer division dtype.");
+                Cuda.Check(rc);
+                result.AttachDevice(dst,owner);
+                int problem = validate ? DisposeScope.ReadStatus(error) : 0;
+                if (problem != 0)
+                {
+                    result.Dispose();
+                    if (problem == 2) throw new DivideByZeroException("Integer tensor division by zero.");
+                    throw new OverflowException("The quotient is outside Int64.");
+                }
+                result = Track(result,op,left,right);
+                return own ? result.DetachFromDisposeScope() : result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        public Tensor div(Tensor target, RoundingMode rounding_mode = RoundingMode.None)
+            => Binary(this, target, Quotient(rounding_mode), 1.0f);
+        public Tensor div(Scalar target, RoundingMode rounding_mode = RoundingMode.None)
+            => div(ArithmeticScalar(target), rounding_mode);
+        public Tensor div_(Tensor target, RoundingMode rounding_mode = RoundingMode.None)
+            => UpdateArithmetic(target, Quotient(rounding_mode));
+        public Tensor div_(Scalar target, RoundingMode rounding_mode = RoundingMode.None)
+            => div_(ArithmeticScalar(target), rounding_mode);
+
+        public Tensor divide(Tensor target, RoundingMode rounding_mode = RoundingMode.None)
+            => div(target, rounding_mode);
+        public Tensor divide(Scalar target, RoundingMode rounding_mode = RoundingMode.None)
+            => divide(ArithmeticScalar(target), rounding_mode);
+        public Tensor divide_(Tensor target, RoundingMode rounding_mode = RoundingMode.None)
+            => div_(target, rounding_mode);
+        public Tensor divide_(Scalar target, RoundingMode rounding_mode = RoundingMode.None)
+            => divide_(ArithmeticScalar(target), rounding_mode);
+
+        public Tensor true_divide(Tensor other)
+            => Binary(this, other, Op.Div, 1.0f);
+        public Tensor true_divide(Scalar other)
+            => true_divide(ArithmeticScalar(other));
+        public Tensor true_divide_(Tensor other)
+            => UpdateArithmetic(other, Op.Div);
+        public Tensor true_divide_(Scalar other)
+            => true_divide_(ArithmeticScalar(other));
+
+        public Tensor floor_divide(Tensor other)
+            => Binary(this, other, Op.FloorDivide, 1.0f);
+        public Tensor floor_divide(Scalar other)
+            => floor_divide(ArithmeticScalar(other));
+        public Tensor floor_divide_(Tensor other)
+            => UpdateArithmetic(other, Op.FloorDivide);
+        public Tensor floor_divide_(Scalar other)
+            => floor_divide_(ArithmeticScalar(other));
+
+        public Tensor fmod(Tensor target)
+            => Binary(this, target, Op.Fmod, 1.0f);
+        public Tensor fmod(Scalar scalar)
+            => fmod(ArithmeticScalar(scalar));
+        public Tensor fmod_(Tensor target)
+            => UpdateArithmetic(target, Op.Fmod);
+        public Tensor fmod_(Scalar scalar)
+            => fmod_(ArithmeticScalar(scalar));
+
+        public Tensor remainder(Tensor target)
+            => Binary(this, target, Op.Remainder, 1.0f);
+        public Tensor remainder(Scalar scalar)
+            => remainder(ArithmeticScalar(scalar));
+        public Tensor remainder_(Tensor target)
+            => UpdateArithmetic(target, Op.Remainder);
+        public Tensor remainder_(Scalar scalar)
+            => remainder_(ArithmeticScalar(scalar));
+    }
+}

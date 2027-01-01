@@ -1053,3 +1053,11 @@ fn tensor_accessors_preserve_layout_types_and_enumerator_lifetimes() {
         "Typed data passed\n"
     );
 }
+
+#[test]
+fn torchsharp_integer_and_resident_division_rounding_modes() {
+    assert_eq!(
+        run(include_str!("gpu/TorchDivision.csxx"), true),
+        "Division modes passed\n"
+    );
+}

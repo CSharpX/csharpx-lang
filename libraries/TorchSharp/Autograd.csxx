@@ -377,6 +377,15 @@ public static partial class torch
             if (op == Op.ClassMargin) return MarginGradient(node,g);
             if (op == Op.PairMap) return PairDerivative(node,g,right);
             if (op == Op.Mul) return right ? SumTo(g.mul(x), y) : SumTo(g.mul(y), x);
+            if (op == Op.DivFloor || op == Op.DivTrunc) return torch.zeros_like(right ? y : x);
+            if (op == Op.FloorDivide)
+                throw new InvalidOperationException("floor_divide has no backward rule. Use div with RoundingMode.floor for zero gradients.");
+            if (op == Op.Fmod || op == Op.Remainder)
+            {
+                if (!right) return SumTo(g, x);
+                RoundingMode mode = op == Op.Fmod ? RoundingMode.trunc : RoundingMode.floor;
+                return SumTo(g.neg().mul(x.div(y,mode)), y);
+            }
             if (op == Op.Div)
                 return right ? SumTo(g.mul(z).div(y).neg(), y) : SumTo(g.div(y), x);
             if (op == Op.Sum || op == Op.Mean)

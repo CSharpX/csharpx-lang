@@ -384,6 +384,19 @@ public sealed unsafe partial class DisposeScope : IDisposable
 
     internal static void CheckOwner(long owner) { Find(owner); }
 
+    // A validation word in a stream scratch slot is valid until that
+    // slot is reserved again. Count this transfer like any tensor read.
+    internal static int ReadStatus(nint device)
+    {
+        Synchronize();
+        ScopeFrame* frame = (ScopeFrame*)top;
+        nint host = Host(frame, 4UL);
+        Cuda.Check(Cuda.cudaMemcpy(host,device,4UL,Cuda.cudaMemcpyDeviceToHost));
+        frame->Downloads++;
+        frame->DownloadBytes += 4L;
+        return *(int*)host;
+    }
+
     internal static void Download(long owner, nint device, Tensor tensor)
     {
         Find(owner);

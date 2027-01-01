@@ -116,6 +116,7 @@ internal static partial class TorchDevice
         if (op == Op.Sub) return Kernels.Sub(x, y, z, alpha, n, stream);
         if (op == Op.Mul) return Kernels.Mul(x, y, z, n, stream);
         if (op == Op.Div) return Kernels.Div(x, y, z, n, stream);
+        if (torch.DivRemOp(op)) return Kernels.FloatDivRem((n-1)/256+1,256,x,y,z,n,0,false,torch.DivRemMode(op),stream);
         if (op == Op.Neg) return Kernels.Neg(x, z, n, stream);
         if (op == Op.Abs) return Kernels.Abs(x, z, n, stream);
         if (op == Op.Exp) return Kernels.Exp(x, z, n, stream);
@@ -192,6 +193,7 @@ internal static partial class TorchDevice
         if (op == Op.Mul) return Kernels.MulRow(x,row,z,width,n,stream);
         if (op == Op.Div) return reverse ? Kernels.RowDiv(x,row,z,width,n,stream)
                                          : Kernels.DivRow(x,row,z,width,n,stream);
+        if (torch.DivRemOp(op)) return Kernels.FloatDivRem((n-1)/256+1,256,x,row,z,n,width,reverse,torch.DivRemMode(op),stream);
         throw new ArgumentException("Unsupported broadcast operation.");
     }
 

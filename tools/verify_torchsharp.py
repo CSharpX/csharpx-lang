@@ -3873,6 +3873,49 @@ def arithmetic_updates(s):
         compare_vjp(s,z+"Start",f"{z}X.detach().clone().mul_({z}B)",out,{z+"B":b})
 
 
+def division_modes(s):
+    for i, dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,
+                               torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z = f"qr{i}"
+        xdata = [[-7,-6,5,9],[13,17,-27,-12]]
+        ydata = [-2,4,3,-5]
+        if dtype == torch.uint8:
+            xdata = [[7,6,5,9],[13,17,27,12]]
+            ydata = [2,4,3,5]
+        x = s.tensor(z+"X",xdata,False,dtype)
+        y = s.tensor(z+"Y",ydata,False,dtype)
+        s.check(z+"Div",f"div(left:{z}X,right:{z}Y)",torch.div(x,y))
+        s.check(z+"Trunc",f"{z}X.div({z}Y,RoundingMode.trunc)",torch.div(x,y,rounding_mode="trunc"))
+        s.check(z+"Floor",f"divide({z}X,{z}Y,rounding_mode:RoundingMode.floor)",torch.div(x,y,rounding_mode="floor"))
+        s.check(z+"Reverse",f"floor_divide({z}Y,{z}X)",torch.floor_divide(y,x))
+        s.check(z+"Fmod",f"fmod({z}X,{z}Y)",torch.fmod(x,y))
+        s.check(z+"Rem",f"{z}X.remainder({z}Y)",torch.remainder(x,y))
+        s.check(z+"In",f"div_({z}X.clone(),{z}Y,RoundingMode.floor)",x.clone().div_(y,rounding_mode="floor"))
+        s.check(z+"Scalar",f"{z}X.clone().remainder_(-3).fmod_(4)",x.clone().remainder_(-3).fmod_(4))
+        s.check(z+"Transpose",f"{z}X.clone().t().floor_divide_(2)",x.clone().T.floor_divide_(2))
+        s.check(z+"True",f"true_divide(dividend:{z}X,divisor:{z}Y)",torch.true_divide(x,y))
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        z = f"qrgrad{i}"
+        x = s.tensor(z+"X",[[-5.25,4.25,6.5],[9.25,-7.5,3.125]],True,dtype)
+        y = s.tensor(z+"Y",[1.5,-2.25,0.75],True,dtype)
+        inputs = {z+"X":x,z+"Y":y}
+        for mode in ("trunc","floor"):
+            compare_vjp(s,z+mode,f"{z}X.divide({z}Y,RoundingMode.{mode})",
+                        torch.div(x,y,rounding_mode=mode),inputs)
+        for op in ("remainder","fmod","true_divide"):
+            compare_vjp(s,z+op,f"{z}X.{op}({z}Y)",getattr(torch,op)(x,y),inputs)
+            compare_vjp(s,z+op+"In",f"{z}X.clone().{op}_({z}Y)",getattr(x.clone(),op+"_")(y),inputs)
+        a = s.tensor(z+"A",[1.,-1.,5.,-5.,0.,-0.,-3.,3.,9.,-5.],False,dtype)
+        b = s.tensor(z+"B",[.1,.1,0.,-0.,2.,2.,float("inf"),-float("inf"),2.,0.],False,dtype)
+        for op in ("floor_divide","fmod","remainder","true_divide"):
+            s.check(z+op+"Edge",f"{op}({z}A,{z}B)",getattr(torch,op)(a,b))
+    a = s.tensor("qrBig",[9007199254740997,-9007199254740997,9223372036854775806],False,torch.int64)
+    s.check("qrBigRem","remainder(qrBig,-13L)",a.remainder(-13))
+    s.check("qrBigFmod","fmod(qrBig,-13L)",a.fmod(-13))
+    s.check("qrBigFloor","qrBig.div(-13L,RoundingMode.floor)",a.div(-13,rounding_mode="floor"))
+    s.check("qrBigTrunc","qrBig.div(-13L,RoundingMode.trunc)",a.div(-13,rounding_mode="trunc"))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3974,6 +4017,7 @@ GROUPS = (
     broadcast_rows,
     column_reductions,
     arithmetic_updates,
+    division_modes,
 )
 
 

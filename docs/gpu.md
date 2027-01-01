@@ -426,6 +426,14 @@ detaching it first.
   negative real determinants `logdet` gives NaN. `slogdet` still gives a
   real sign and log magnitude. Use both `create_graph:true` and
   `retain_graph:true` when differentiating the determinant twice.
+- [QR](../libraries/TorchSharp/QR.csxx) implements `linalg.qr` with
+  `linalg.QRMode.Reduced`, `Complete` and `R`. The last mode returns
+  an empty Q. `geqrf` exposes packed Householder reflectors. Use
+  `linalg.householder_product` or `orgqr` to form columns of Q, or
+  `ormqr` for left and right products. QR backward requires full column
+  rank in the leading square factor, and supports reduced QR and
+  complete QR when rows do not exceed columns. Use `linalg.qr` for
+  differentiation through the factorization. `geqrf` has no backward rule.
 - [Contractions](../libraries/TorchSharp/Contractions.csxx) include
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.

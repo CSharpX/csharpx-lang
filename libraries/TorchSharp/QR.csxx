@@ -1,0 +1,257 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static (Tensor a, Tensor tau) geqrf(Tensor input) => input.geqrf();
+    public static Tensor orgqr(Tensor input, Tensor tau) => input.FormHouseholderQ(tau);
+    public static Tensor ormqr(Tensor input, Tensor tau, Tensor other, bool left=true, bool transpose=false)
+        => input.ormqr(tau,other,left,transpose);
+
+    public static partial class linalg
+    {
+        public enum QRMode { Reduced = 0, Complete = 1, R = 2 }
+        public static (Tensor Q, Tensor R) qr(Tensor input, QRMode mode = QRMode.Reduced)
+            => input.FactorQR(mode);
+        public static Tensor householder_product(Tensor A, Tensor tau) => A.FormHouseholderQ(tau);
+    }
+
+    public partial class Tensor
+    {
+        private void RequireQR()
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("QR expects a batch of real Float32 or Float64 matrices.");
+        }
+
+        public (Tensor a, Tensor tau) geqrf()
+        {
+            RequireQR();
+            int m = (int)size(-2);
+            int n = (int)size(-1);
+            int k = Math.Min(m,n);
+            long[] batch = BatchShape(this);
+            Tensor packed = new Tensor(dimensions,dtype);
+            Tensor tau = new Tensor(PointShape(batch,k,-1),dtype);
+            packed.version.Placement = tau.version.Placement = ResolvePlacement(this,null);
+            if (count>0)
+            {
+#if CSXX_GPU_HOST
+                if (dtype==float32 && Accelerate(this)) DeviceFactorQR(packed,tau,m,n,k);
+                else
+#endif
+                {
+                    EnsureHost(false);
+                    var factor = new Householder(m,n);
+                    for (int b=0;b<count/m/n;b++)
+                    {
+                        for (int i=0;i<m*n;i++) factor.Values[i]=ReadDouble(Address(b*m*n+i));
+                        factor.Factor();
+                        for (int i=0;i<m*n;i++) packed.WriteDouble(b*m*n+i,factor.Values[i]);
+                        for (int i=0;i<k;i++) tau.WriteDouble(b*k+i,factor.Tau[i]);
+                    }
+                }
+            }
+            return (Track(packed,Op.PackedQR,this),Track(tau,Op.PackedQR,this));
+        }
+
+        internal (Tensor Q, Tensor R) FactorQR(linalg.QRMode mode)
+        {
+            RequireQR();
+            if (mode!=linalg.QRMode.Reduced && mode!=linalg.QRMode.Complete && mode!=linalg.QRMode.R)
+                throw new ArgumentOutOfRangeException("mode");
+            int m = (int)size(-2);
+            int n = (int)size(-1);
+            int k = Math.Min(m,n);
+            int width = mode==linalg.QRMode.Complete ? m : k;
+            Tensor q;
+            Tensor r;
+            using (torch.no_grad())
+            {
+                var f = geqrf();
+                r = f.a.narrow(-2,0,width).triu();
+                q = mode==linalg.QRMode.R ? torch.empty(0,dtype:dtype,device:PreferredDevice)
+                                          : f.a.ReflectIdentity(f.tau,width,k);
+            }
+            // Q and R contribute separate, additive edges into the original
+            // matrix. Save the sibling for the formula without adding an
+            // artificial derivative edge between the outputs.
+            bool unsupported = mode==linalg.QRMode.R || (mode==linalg.QRMode.Complete && m>n);
+            Op kind = unsupported ? Op.PackedQR : Op.QR;
+            q = Track(q,kind,this,null,1.0f,0,(int)mode);
+            r = Track(r,kind,this,null,1.0f,1,(int)mode);
+            if (!unsupported && q.history!=null)
+            {
+                q.history.Auxiliary = r;
+                q.history.AuxiliaryVersion = r.Revision;
+                r.history.Auxiliary = q;
+                r.history.AuxiliaryVersion = q.Revision;
+            }
+            return (q,r);
+        }
+
+        private static Tensor QRGradient(GradNode node, Tensor g, Tensor x, Tensor value)
+        {
+            int m = (int)x.size(-2);
+            int n = (int)x.size(-1);
+            int k = Math.Min(m,n);
+            if (k==0 || x.count==0) return torch.zeros_like(x);
+            bool fromQ = node.Axis==0;
+            Tensor q = fromQ ? value : node.Auxiliary;
+            Tensor r = (fromQ ? node.Auxiliary : value).narrow(-1,0,k);
+            Tensor dq = fromQ ? g : torch.zeros_like(q);
+            Tensor tail = null;
+            if (n>k)
+            {
+                if (fromQ) tail = torch.zeros_like(x.narrow(-1,k,n-k));
+                else
+                {
+                    Tensor dv = g.narrow(-1,k,n-k);
+                    // A = [X Y], R = [U V], V = Q^T Y.
+                    dq = x.narrow(-1,k,n-k).matmul(dv.mT);
+                    tail = q.matmul(dv);
+                }
+            }
+            Tensor mid = dq.mT.matmul(q).neg();
+            if (!fromQ) mid = mid.add(r.matmul(g.narrow(-1,0,k).mT));
+            Tensor symmetric = mid.tril().add(mid.tril(-1L).mT);
+            Tensor core = r.TriangularLeft(dq.add(q.matmul(symmetric)).mT,true,false).mT;
+            if (n>k) return torch.cat(new Tensor[]{core,tail},-1);
+            return core;
+        }
+
+        private int CheckReflectors(Tensor tau)
+        {
+            RequireQR();
+            if (tau is null || tau.dtype!=dtype || tau.dim()!=dim()-1)
+                throw new ArgumentException("Expected a matching real tau vector per input matrix.");
+            int k = (int)tau.size(-1);
+            if (k>size(-1) || k>size(-2) || !SameShape(tau.dimensions,PointShape(BatchShape(this),k,-1)))
+                throw new ArgumentException("Invalid number or batch shape of QR reflectors.");
+            ResolvePlacement(this,tau);
+            return k;
+        }
+
+        internal Tensor FormHouseholderQ(Tensor tau)
+        {
+            int k = CheckReflectors(tau);
+            int n = (int)size(-1);
+            if (n>size(-2)) throw new ArgumentException("Q cannot have more columns than rows.");
+            return ReflectIdentity(tau,n,k);
+        }
+
+        private Tensor ReflectIdentity(Tensor tau, int width, int k)
+        {
+            int rows = (int)size(-2);
+            Tensor eye = torch.eye(rows,width,dtype:dtype,device:PreferredDevice);
+            if (dim()!=2) eye = eye.broadcast_to(PointShape(BatchShape(this),rows,width));
+            return ReflectLeft(tau,eye,k,false);
+        }
+
+        public Tensor ormqr(Tensor tau, Tensor other, bool left = true, bool transpose = false)
+        {
+            int k = CheckReflectors(tau);
+            if (k!=Math.Min(size(-2),size(-1)) || other.dtype!=dtype || other.dim()!=dim() ||
+                other.size(left ? -2 : -1)!=size(-2) || !SameShape(BatchShape(this),BatchShape(other)))
+                throw new ArgumentException("Incompatible QR product shapes.");
+            ResolvePlacement(this,other);
+            return left ? ReflectLeft(tau,other,k,transpose) : ReflectLeft(tau,other.mT,k,!transpose).mT;
+        }
+
+        private Tensor ReflectLeft(Tensor tau, Tensor rhs, int k, bool transpose)
+        {
+            int m = (int)size(-2);
+            int n = (int)size(-1);
+            int cols = (int)rhs.size(-1);
+            if (k==0 || rhs.count==0)
+            {
+                Tensor copy = rhs.clone();
+                if (GradMode.Enabled && tracking) copy = copy.add(Track(torch.zeros_like(rhs),Op.Ignored,this));
+                if (GradMode.Enabled && tau.tracking) copy = copy.add(Track(torch.zeros_like(rhs),Op.Ignored,tau));
+                return copy;
+            }
+            if (GradMode.Enabled && (tracking || tau.tracking || rhs.tracking))
+            {
+                // Keep the full sequence differentiable, including the case
+                // tau=0, when the derivative with respect to tau can be nonzero.
+                Tensor tails = narrow(-1,0,k).tril(-1L);
+                Tensor vectors = tails.add(torch.eye(m,k,dtype:dtype,device:PreferredDevice));
+                Tensor y = rhs;
+                for (int t=0;t<k;t++)
+                {
+                    int j = transpose ? t : k-1-t;
+                    Tensor v = vectors.narrow(-1,j,1);
+                    Tensor a = tau.narrow(-1,j,1).unsqueeze(-1);
+                    y = y.sub(v.matmul(v.mT.matmul(y).mul(a)));
+                }
+                return y;
+            }
+            Tensor output = new Tensor(rhs.dimensions,dtype);
+            output.version.Placement = ResolvePlacement(this,rhs);
+#if CSXX_GPU_HOST
+            if (dtype==float32 && Accelerate(this,rhs))
+                DeviceReflectors(tau,rhs,output,m,n,k,cols,transpose);
+            else
+#endif
+            {
+                EnsureHost(false);
+                tau.EnsureHost(false);
+                rhs.EnsureHost(false);
+                var factor = new Householder(m,n);
+                var column = new double[m*cols];
+                for (int b=0;b<rhs.count/m/cols;b++)
+                {
+                    for (int i=0;i<m*n;i++) factor.Values[i]=ReadDouble(Address(b*m*n+i));
+                    for (int i=0;i<k;i++) factor.Tau[i]=tau.ReadDouble(tau.Address(b*k+i));
+                    for (int i=0;i<m*cols;i++) column[i]=rhs.ReadDouble(rhs.Address(b*m*cols+i));
+                    for (int t=0;t<k;t++) factor.Apply(transpose ? t : k-1-t,column,cols,0);
+                    for (int i=0;i<m*cols;i++) output.WriteDouble(b*m*cols+i,column[i]);
+                }
+            }
+            return output;
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceFactorQR(Tensor packed, Tensor tau, int m, int n, int k)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input = DisposeScope.Input(this,0);
+                nint output = DisposeScope.Output((ulong)nbytes,out long owner);
+                nint coeff = DisposeScope.Output((ulong)tau.nbytes,out long tauOwner);
+                int batches = count/m/n;
+                int blocks = Math.Min(65535,1+(batches-1)/64);
+                Cuda.Check(Kernels.QRFactor(blocks,64,input,output,coeff,m,n,k,batches,DisposeScope.BeginDispatch()));
+                packed.AttachDevice(output,owner);
+                tau.AttachDevice(coeff,tauOwner);
+                if (own) { packed.EnsureHost(true); tau.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void DeviceReflectors(Tensor tau, Tensor rhs, Tensor output,
+                                      int m, int n, int k, int cols, bool transpose)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint packed = DisposeScope.Input(this,0);
+                nint coeff = DisposeScope.Input(tau,1);
+                nint source = DisposeScope.Input(rhs,2);
+                nint dest = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                int jobs = rhs.count/m;
+                int blocks = Math.Min(65535,1+(jobs-1)/128);
+                Cuda.Check(Kernels.ApplyReflectors(blocks,128,packed,coeff,source,dest,m,n,k,cols,jobs,transpose,
+                                                    DisposeScope.BeginDispatch()));
+                output.AttachDevice(dest,owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

@@ -4,6 +4,93 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    public static void QRFactor(float* input, float* packed, float* tau, int m, int n, int k, int batches)
+    {
+        int b = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        while (b<batches)
+        {
+            int start = b*m*n;
+            for (int i=0;i<m*n;i++) packed[start+i]=input[start+i];
+            for (int j=0;j<k;j++)
+            {
+                int d = start+j*n+j;
+                float x = packed[d];
+                float scale = 0.0f;
+                for (int i=j+1;i<m;i++)
+                {
+                    float mag = fabsf(packed[start+i*n+j]);
+                    if (mag>scale) scale=mag;
+                }
+                tau[b*k+j]=0.0f;
+                if (scale!=0.0f)
+                {
+                    if (fabsf(x)>scale) scale=fabsf(x);
+                    float sum=0.0f;
+                    for (int i=j;i<m;i++)
+                    {
+                        float term=packed[start+i*n+j]/scale;
+                        sum += term*term;
+                    }
+                    float beta = -copysignf(sqrtf(sum),x);
+                    float delta = x/scale-beta;
+                    float coeff = -delta/beta;
+                    tau[b*k+j]=coeff;
+                    packed[d]=scale*beta;
+                    for (int i=j+1;i<m;i++)
+                    {
+                        int p=start+i*n+j;
+                        packed[p]=(packed[p]/scale)/delta;
+                    }
+                    for (int t=j+1;t<n;t++)
+                    {
+                        float dot=packed[start+j*n+t];
+                        for (int i=j+1;i<m;i++)
+                            dot += packed[start+i*n+j]*packed[start+i*n+t];
+                        dot *= coeff;
+                        packed[start+j*n+t]-=dot;
+                        for (int i=j+1;i<m;i++)
+                            packed[start+i*n+t]-=dot*packed[start+i*n+j];
+                    }
+                }
+            }
+            if (batches-b<=step) break;
+            b+=step;
+        }
+    }
+
+    // Every column of B is independent. Transpose the RHS in the host
+    // descriptor for a right product. Apply the reflectors in reverse
+    // index order for Q B and in increasing index order for Q^T B.
+    public static void ApplyReflectors(float* packed, float* tau, float* rhs, float* output,
+                                       int m, int n, int k, int cols, int jobs, bool transpose)
+    {
+        int job = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        while (job<jobs)
+        {
+            int b=job/cols;
+            int start=b*m*n;
+            int dest=b*m*cols+job%cols;
+            for (int i=0;i<m;i++) output[dest+i*cols]=rhs[dest+i*cols];
+            for (int t=0;t<k;t++)
+            {
+                int j=transpose ? t : k-1-t;
+                float a=tau[b*k+j];
+                if (a!=0.0f)
+                {
+                    float dot=output[dest+j*cols];
+                    for (int i=j+1;i<m;i++) dot+=packed[start+i*n+j]*output[dest+i*cols];
+                    dot*=a;
+                    output[dest+j*cols]-=dot;
+                    for (int i=j+1;i<m;i++) output[dest+i*cols]-=packed[start+i*n+j]*dot;
+                }
+            }
+            if (jobs-job<=step) break;
+            job+=step;
+        }
+    }
+
     // LU stores one-based swaps. Accumulate the logarithm directly so the
     // intermediate determinant never overflows or underflows in slogdet.
     public static void Determinant(float* lu, int* pivots, float* values, float* signs,

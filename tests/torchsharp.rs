@@ -1181,3 +1181,11 @@ fn real_determinants_logarithms_and_retained_higher_order_gradients() {
         "Torch determinants passed\n"
     );
 }
+
+#[test]
+fn qr_modes_reflector_products_and_derivative_restrictions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchQR.csxx"), true),
+        "Torch QR passed\n"
+    );
+}

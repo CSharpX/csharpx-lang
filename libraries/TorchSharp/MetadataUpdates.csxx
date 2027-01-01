@@ -58,7 +58,7 @@ public static partial class torch
         private static bool NeedsSavedOutput(GradNode node)
         {
             Op op = node.Kind;
-            return op == Op.Determinant || op == Op.LUFactor || op == Op.Cholesky || op == Op.CholeskySolve || op == Op.TriangularSolve || op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
+            return op == Op.QR || op == Op.Determinant || op == Op.LUFactor || op == Op.Cholesky || op == Op.CholeskySolve || op == Op.TriangularSolve || op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
                    (op == Op.TensorPow && node.NeedRight) || SavesRealResult(op) ||
                    op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax;
         }

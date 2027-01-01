@@ -4641,6 +4641,56 @@ def determinants(s):
             s.check(name+"L",name+"F.Item2",logabs)
 
 
+def qr_factors(s):
+    rng = torch.Generator().manual_seed(395)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for i,(batch,m,n) in enumerate((((),5,3),((2,),3,5),((2,2),3,3),((2,),3,0),
+                                        ((0,),3,2),((),0,3),((),4,1))):
+            z = f"qr{t}X{i}"
+            v = torch.randn((*batch,n,m),dtype=d,generator=rng)*0.25+torch.eye(n,m,dtype=d)
+            x = s.tensor(z,v,True,d)
+            a,tau = torch.geqrf(x.detach().mT)
+            s.line(f"var {z}F = geqrf({z}.detach().mT);")
+            s.check(z+"A",z+"F.a",a)
+            s.check(z+"Tau",z+"F.tau",tau)
+            for j,mode in enumerate(("Reduced","Complete","R")):
+                label = z+mode
+                q,r = torch.linalg.qr(x.mT,mode=mode.lower())
+                s.line(f"var {label} = linalg.qr({z}.mT,linalg.QRMode.{mode});")
+                s.check(label+"Q",label+".Q",q)
+                s.check(label+"R",label+".R",r)
+                if j==0 or (j==1 and m<=n):
+                    compare_vjp(s,label+"Loss",f"{label}.Q.sum().add({label}.R.sum())",
+                                q.sum()+r.sum(),{z:x})
+
+
+def qr_products(s):
+    rng = torch.Generator().manual_seed(4792)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for j,(m,n) in enumerate(((4,3),(3,5))):
+            packed,tau = torch.geqrf(torch.randn((2,m,n),dtype=d,generator=rng))
+            for i in range(4):
+                z = f"orm{t}P{j}X{i}"
+                left,transposed = i<2, bool(i%2)
+                a = s.tensor(z+"A",packed,True,d)
+                b = s.tensor(z+"T",tau,True,d)
+                shape = (2,m,2) if left else (2,2,m)
+                v = s.tensor(z+"B",torch.randn(shape,dtype=d,generator=rng),True,d)
+                expr = f"ormqr({z}A,{z}T,{z}B,{str(left).lower()},{str(transposed).lower()})"
+                compare_vjp(s,z,expr,torch.ormqr(a,b,v,left=left,transpose=transposed),
+                            {z+"A":a,z+"T":b,z+"B":v})
+                s.check(z+"Fast",expr.replace(z+"A",z+"A.detach()").replace(z+"T",z+"T.detach()")
+                        .replace(z+"B",z+"B.detach()"),torch.ormqr(a,b,v,left=left,transpose=transposed))
+        for k in (1,2,3):
+            z = f"hh{t}K{k}"
+            v,alpha = torch.geqrf(torch.randn((2,4,3),dtype=d,generator=rng))
+            a = s.tensor(z+"A",v,True,d)
+            b = s.tensor(z+"T",alpha[:,:k],True,d)
+            result = torch.linalg.householder_product(a,b)
+            compare_vjp(s,z,f"linalg.householder_product({z}A,{z}T)",result,{z+"A":a,z+"T":b})
+            s.check(z+"Fast",f"orgqr({z}A.detach(),{z}T.detach())",result)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4764,6 +4814,8 @@ GROUPS = (
     lu_factors,
     linear_systems,
     determinants,
+    qr_factors,
+    qr_products,
 )
 
 

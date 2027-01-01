@@ -3318,3 +3318,11 @@ int sum = __reduce_add_sync(mask, value);
 - 实矩阵可逆时行列式的梯度是 `g det(A) A⁻ᵀ`，对数绝对值的梯度是 `g A⁻ᵀ`。实数 sign 没有到 A 的梯度边。1 阶 det 直接传回上游梯度，包含零元。多阶零行列式的一阶反向按当前 CPU 对照返回零。奇异点与低精度下溢时不承诺高阶导数。
 - [Reverse.csxx](../libraries/TorchSharp/Reverse.csxx) 在释放计算图时保留共享的只含编号和边的路径，不保留已释放节点的张量、设备缓冲或保存值。对 `expired(x) + live(x)` 再求 x 的导数时，不能因为第一条路径已释放而只返回第二条。对与失效路径完全无关的 y 仍能求导。迭代遍历并用访问表去重，避免长链爆栈与共享子图指数展开。生成 GC 布局时保留 `ReleasedRoute[]` 中的托管引用。
 - [TorchReverse.csxx](../tests/gpu/TorchReverse.csxx) 和 [TorchDeterminants.csxx](../tests/gpu/TorchDeterminants.csxx) 分别测试分支裁剪、2,048 层链、二阶导数与设备上的下载和流同步计数。`determinants` 组在两种执行模式下各对照 96 个张量、552 个值。
+
+## P0.101　QR 分解和 Householder 反射
+
+- [QR.csxx](../libraries/TorchSharp/QR.csxx) 以 [TorchSharp 的 QRMode](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/LinearAlgebra.cs#L567) 和 [PyTorch 的形状与求导条件](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.qr.html) 为准。设 k 为 m、n 的较小值，Reduced 给 `[m,k]、[k,n]`，Complete 给 `[m,m]、[m,n]`，R 给 `[0]、[k,n]`。前置批量维只加到非占位矩阵。R 模式、Complete 且 m>n、`geqrf` 的反向必须明确报错。`torch.qr` 的上游旧接口声明返回单个 Tensor 且直接抛异常，未用空实现计入进度。
+- 每一步先算该列尾部的最大绝对值，若全零，令 tau 为零，保留原对角元。否则将整列缩放后做二范数，`beta = -copysign(norm,diag)`，归一化后存反射向量。首元素为 -0 时也要保留符号，不能把 copysign 变为 `diag < 0` 判断。正向 `Q B` 逆序应用反射，`Qᵀ B` 正序应用。右乘转置输入并翻转顺序。批量维逐项相同，禁止把反射系数按列广播到无关矩阵。
+- [反射乘积](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.householder_product.html) 允许比列数更少的 tau。无梯度的 FP32 乘法每线程处理一个输出列。记录梯度时展开为 `Y -= v (tau (vᵀ Y))`，保留反射向量、系数与右端的导数。即使某个 tau 恰好为 0，也不能跳过该次求导。分解主循环仍按批次并行。后续可把多列反射编译成分块 WY 表示，同步点留在面板交界。
+- 设 `M = R dRᵀ - dQᵀ Q`，将 M 下三角对称复制得到 S，则 `dA = (dQ + Q S) R⁻ᵀ`。宽矩阵把尾部 `Y` 独立处理，`V = Qᵀ Y` 贡献 `dY = Q dV` 和 `dQ += Y dVᵀ`。Q 和 R 在求导图里是同级输出，互相引用只为保存值与版本，不增加父边。反向遍历只统计父边，作用域迁移则须遍历保存值并去重。
+- [TorchQR.csxx](../tests/gpu/TorchQR.csxx) 验证正交性、重建、负零、设备驻留、模式异常与原地修改检测。`qr_factors` 和 `qr_products` 在每种执行方式下合计 256 个张量、3,038 个值。

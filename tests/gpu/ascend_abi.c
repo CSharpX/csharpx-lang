@@ -474,8 +474,13 @@ static int batch_runs, broadcast_runs;
 void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides, int64_t offset,
                       int format, int64_t *storage, uint64_t storage_rank, void *data) {
     if (rank == 4) {
-        assert(storage_rank == 4 && format == 2 && !offset && !type && live < 3);
-        const int t = live != 2 && broadcast_runs == 1;
+        assert(storage_rank == 4 && format == 2 && !offset && live < 3);
+        // After the success and fault probes, run NN, NT, TN and TT once
+        // per storage type with the outer and inner broadcasts reversed.
+        const int layout = broadcast_runs < 4 ? (broadcast_runs == 1 ? 3 : 0)
+                                              : (broadcast_runs - 4) % 4;
+        const int t = (live == 0 && (layout & 2)) || (live == 1 && (layout & 1));
+        assert(type == (broadcast_runs < 8 ? 0 : broadcast_runs < 12 ? 1 : 27));
         assert(storage[0] == shape[0] && storage[1] == shape[1]);
         assert(storage[2] == shape[2+t] && storage[3] == shape[3-t]);
         assert(strides[0] == shape[1]*shape[2]*shape[3] && strides[1] == shape[2]*shape[3]);
@@ -713,9 +718,15 @@ int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
 }
 int aclnnMatmulGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
     assert(active && live == 3 && !math && !workspace);
-    assert(a->shape[0] == 2 && a->shape[1] == 1 && a->shape[2] == 1 && a->shape[3] == 3);
-    assert(b->shape[0] == 1 && b->shape[1] == 2 && b->shape[2] == 3 && b->shape[3] == 2);
-    assert(c->shape[0] == 2 && c->shape[1] == 2 && c->shape[2] == 1 && c->shape[3] == 2);
+    if (broadcast_runs < 4) {
+        assert(a->shape[0] == 2 && a->shape[1] == 1 && a->shape[2] == 1 && a->shape[3] == 3);
+        assert(b->shape[0] == 1 && b->shape[1] == 2 && b->shape[2] == 3 && b->shape[3] == 2);
+        assert(c->shape[0] == 2 && c->shape[1] == 2 && c->shape[2] == 1 && c->shape[3] == 2);
+    } else {
+        assert(a->shape[0] == 1 && a->shape[1] == 3 && a->shape[2] == 2 && a->shape[3] == 3);
+        assert(b->shape[0] == 2 && b->shape[1] == 1 && b->shape[2] == 3 && b->shape[3] == 2);
+        assert(c->shape[0] == 2 && c->shape[1] == 3 && c->shape[2] == 2 && c->shape[3] == 2);
+    }
     if (++broadcast_runs == 3) return 872;
     executor.a = a; executor.b = b; executor.c = c;
     *bytes = broadcast_runs == 2 ? 0 : 192;
@@ -728,6 +739,30 @@ int aclnnMatmul(void *w, uint64_t bytes, void *e, void *s) {
     synced = 0;
     if (broadcast_runs == 4) return 873;
     const tensor *a = executor.a, *b = executor.b, *c = executor.c;
+    if (broadcast_runs > 4) {
+        // Each row of A is one-hot. Copy the selected lane of B without
+        // approximating CANN's reduction precision or its rounding policy.
+        const size_t width = a->dtype == 0 ? 4 : 2;
+        const uint32_t one = a->dtype == 0 ? 0x3f800000 : a->dtype == 1 ? 0x3c00 : 0x3f80;
+        for (int i=0;i<2;i++) for (int j=0;j<3;j++) for (int row=0;row<2;row++) {
+            int selected = -1;
+            for (int k=0;k<3;k++) {
+                uint32_t bits = 0;
+                int x = j*a->strides[1] + row*a->strides[2] + k*a->strides[3];
+                memcpy(&bits,(char *)a->data + x*width,width);
+                if (!bits) continue;
+                assert(bits == one && selected == -1);
+                selected = k;
+            }
+            assert(selected >= 0);
+            for (int col=0;col<2;col++) {
+                int y = i*b->strides[0] + selected*b->strides[2] + col*b->strides[3];
+                int z = i*c->strides[0] + j*c->strides[1] + row*c->strides[2] + col*c->strides[3];
+                memcpy((char *)c->data + z*width,(char *)b->data + y*width,width);
+            }
+        }
+        return 0;
+    }
     for (int i=0;i<2;i++) for (int j=0;j<2;j++) for (int n=0;n<2;n++) {
         float acc = 0;
         for (int k=0;k<3;k++)
@@ -800,7 +835,7 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(shared_grants == 2 && shared_releases == 1);
     assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
-    assert(!live && runs == 8 && batch_runs == 6 && broadcast_runs == 4 && !workspace && !active && synced);
+    assert(!live && runs == 8 && batch_runs == 6 && broadcast_runs == 16 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 2 && async_copies == 2);
     assert(!array_storage && array_fences == 3 && array_frees == 2);
     assert(!image_storage && image_copy==2 && image_fences==3 && image_frees==3);

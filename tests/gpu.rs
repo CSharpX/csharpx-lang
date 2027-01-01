@@ -1789,9 +1789,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             ])
             .arg(&library),
     );
+    // Use the library's real wrappers for all four layouts and three dtypes.
     let bindings = success(&mut gpu(
         "bindings",
-        Path::new("examples/GpuMatmul"),
+        Path::new("examples/TorchBatchBroadcast"),
         "ascend-a2",
     ));
     let host_bridge = bindings

@@ -132,8 +132,19 @@ if (pciDevice != 1 || shortDevice != 0 || noFunction != 2 || domainId != 10 || b
 Check(cudaThreadSetCacheConfig(cudaFuncCachePreferShared));
 Check(cudaDeviceGetCacheConfig(out int cache));
 Check(cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte));
-// The first graph tile in GpuMatmul has no raw public kernel handle.
-nint tiled = new IntPtr(-1L);
+// Graph handles are private and depend on the other kernels in the library.
+// Find the matrix tile by metadata, then verify the public lookup separately.
+nint tiled = IntPtr.Zero;
+for (long slot = 1; slot <= 4096; slot++)
+{
+    nint handle = new IntPtr(-slot);
+    if (KernelLayout(handle,out string name) == "888444" && name == "Matmul")
+    {
+        tiled = handle;
+        break;
+    }
+}
+if (tiled == IntPtr.Zero) throw new Exception("Missing matrix tile metadata");
 AscendUnsupported.Verify(tiled);
 Check(cudaFuncGetName(out string tileName, tiled));
 if (tileName != "Matmul" || Kernel(tileName) != IntPtr.Zero)
@@ -551,6 +562,7 @@ try
         Cuda.Check(Kernels.BroadcastMatmul(IntPtr.Zero,IntPtr.Zero,output,1,0,2,2,1,1,2,borrowed));
         if (Marshal.ReadInt32(output,0)!=0 || Marshal.ReadInt32(output,28)!=0)
             throw new Exception("Empty broadcast product");
+        BroadcastLayouts.Verify(borrowed);
         Marshal.WriteInt16(left, 10, 0x1234);
         Marshal.WriteInt16(right, 22, 0x5678);
         Marshal.WriteInt16(output, 16, 111);
@@ -576,6 +588,81 @@ finally
 }
 
 return 0;
+
+static class BroadcastLayouts
+{
+    private static int Invoke(int variant, nint a, nint b, nint c, nint stream)
+    {
+        if (variant == 0) return Kernels.BroadcastMatmul(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 1) return Kernels.BroadcastMatmulT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 2) return Kernels.BroadcastMatmulLeftT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 3) return Kernels.BroadcastMatmulBothT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 4) return Kernels.BroadcastMatmulHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 5) return Kernels.BroadcastMatmulTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 6) return Kernels.BroadcastMatmulLeftTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 7) return Kernels.BroadcastMatmulBothTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 8) return Kernels.BroadcastMatmulBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 9) return Kernels.BroadcastMatmulTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 10) return Kernels.BroadcastMatmulLeftTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 11) return Kernels.BroadcastMatmulBothTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        throw new ArgumentOutOfRangeException("variant");
+    }
+
+    private static int Bits(int type, float value)
+    {
+        if (type == 0) return BitConverter.SingleToInt32Bits(value);
+        if (type == 1) return BitConverter.HalfToUInt16Bits((Half)value);
+        return BitConverter.BFloat16ToUInt16Bits((CSharpX.BFloat16)value);
+    }
+
+    private static void Put(nint address, int index, int type, float value)
+    {
+        int bits = Bits(type,value);
+        if (type == 0) Marshal.WriteInt32(address,index*4,bits);
+        else Marshal.WriteInt16(address,index*2,(short)bits);
+    }
+
+    public static void Verify(nint stream)
+    {
+        // [1,3,2,3] @ [2,1,3,2], with space for a leading offset and a guard.
+        nint buffer = Marshal.AllocHGlobal(240);
+        try
+        {
+            nint a = IntPtr.Add(buffer,4);
+            nint b = IntPtr.Add(buffer,84);
+            nint c = IntPtr.Add(buffer,140);
+            for (int variant=0; variant<12; variant++)
+            {
+                int type = variant / 4;
+                int width = type == 0 ? 4 : 2;
+                bool leftT = (variant & 2) != 0;
+                bool rightT = (variant & 1) != 0;
+                for (int j=0; j<3; j++)
+                    for (int row=0; row<2; row++)
+                        for (int k=0; k<3; k++)
+                            Put(a,j*6+(leftT ? k*2+row : row*3+k),type,k == (j+row)%3 ? 1 : 0);
+                for (int i=0; i<2; i++)
+                    for (int k=0; k<3; k++)
+                        for (int col=0; col<2; col++)
+                            Put(b,i*6+(rightT ? col*3+k : k*2+col),type,1+i*6+k*2+col);
+                Marshal.WriteInt32(buffer,136,123456);
+                Marshal.WriteInt32(c,24*width,789012);
+                for (int q=0; q<24; q++) Put(c,q,type,0);
+                Cuda.Check(Invoke(variant,a,b,c,stream));
+                for (int q=0; q<24; q++)
+                {
+                    int k = (q/4%3+q/2%2)%3;
+                    int value = type == 0 ? Marshal.ReadInt32(c,q*4) : Marshal.ReadInt16(c,q*2);
+                    if (value != Bits(type,1+q/12*6+k*2+q%2))
+                        throw new Exception("Wrong rank-four layout at "+variant.ToString()+"/"+q.ToString());
+                }
+                if (Marshal.ReadInt32(buffer,136)!=123456 || Marshal.ReadInt32(c,24*width)!=789012)
+                    throw new Exception("Rank-four layout overran the output");
+            }
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+}
 
 static unsafe class PoolIpcProbe
 {

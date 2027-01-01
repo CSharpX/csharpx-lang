@@ -2,6 +2,50 @@
 use std::{fs, process::Command};
 
 #[test]
+fn subscript_products_are_values_and_keep_dereference_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Index.csxx");
+    fs::write(
+        &source,
+        include_str!("compatibility/match/product_index.csxx"),
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let run = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("run")
+            .arg(&source)
+            .args(profile)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, b"17\n17\n17\n34\n17\n6\n");
+    }
+    for (arg, diagnostic) in [
+        ("i **j", "CSXX1003"),
+        ("out int x", "CSXX1002"),
+        ("ref i", "CSXX1002"),
+        ("in i", "CSXX1002"),
+        ("int* p", "CSXX1002"),
+    ] {
+        fs::write(
+            &source,
+            format!("int[] a = new int[7]; int i = 1; int j = 3; int v = a[{arg}];"),
+        )
+        .unwrap();
+        let check = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!check.status.success(), "{arg}");
+        assert!(
+            String::from_utf8_lossy(&check.stderr).contains(diagnostic),
+            "{arg}: {check:?}"
+        );
+    }
+}
+
+#[test]
 fn native_scalar_pointers_alias_local_storage() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

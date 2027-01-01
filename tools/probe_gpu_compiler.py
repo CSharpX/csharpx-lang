@@ -147,6 +147,10 @@ CASES = {
         "unsafe { int n=23; nint* slots=stackalloc nint[1]; slots[0]=(nint)(&n); "
         "*(int*)slots[0]+=5; System.Console.WriteLine(n); }"
     ),
+    "product_index": (
+        "int[] a = new int[8]; int b=2; int pitch=3; a[b * pitch]=17; "
+        "unsafe { int* p=&pitch; System.Console.WriteLine(a[b * *p]); }"
+    ),
     "pointer_call_target": (
         "unsafe { int n=23; *Pick(&n)+=5; System.Console.WriteLine(n); } "
         "unsafe int* Pick(int* p) => p;"

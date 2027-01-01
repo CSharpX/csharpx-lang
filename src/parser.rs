@@ -1104,16 +1104,16 @@ impl<'a> Reader<'a> {
         named(args).map(|arg| self.argument(arg, true)).collect()
     }
 
-    fn argument(&self, arg: Node, allow_named: bool) -> Result<Expr> {
+    fn argument(&self, arg: Node, method_call: bool) -> Result<Expr> {
         if arg.kind() != "argument" {
             return Err(self.unsupported(arg));
         }
         let children = parts(arg);
         let (label, rest) = match children.as_slice() {
-            [key, colon, rest @ ..] if allow_named && colon.kind() == ":" => {
+            [key, colon, rest @ ..] if method_call && colon.kind() == ":" => {
                 (Some(self.ident(*key)?.into_boxed_str()), rest)
             }
-            [nc, rest @ ..] if allow_named && nc.kind() == "name_colon" => {
+            [nc, rest @ ..] if method_call && nc.kind() == "name_colon" => {
                 let [key, colon] = parts(*nc)[..] else {
                     return Err(self.unsupported(*nc));
                 };
@@ -1141,8 +1141,20 @@ impl<'a> Reader<'a> {
                 if ty.kind() != "pointer_type" {
                     return Err(self.unsupported(*value));
                 }
-                let left = self.field(ty, "type")?;
-                let right = self.field(*value, "name")?;
+                let mut left = self.field(ty, "type")?;
+                let mut right = self.operand(self.field(*value, "name")?)?;
+                // In a value argument x **p is multiplication by *p.
+                // Every extra star still requires an unsafe context.
+                while left.kind() == "pointer_type" {
+                    self.require_unsafe(left)?;
+                    right = Box::new(Expr {
+                        label: None,
+                        qualifier: None,
+                        loc: self.loc(left),
+                        kind: ExprKind::Unary("*".into(), right),
+                    });
+                    left = self.field(left, "type")?;
+                }
                 if !matches!(left.kind(), "identifier" | "qualified_name") {
                     return Err(self.unsupported(*value));
                 }
@@ -1150,7 +1162,7 @@ impl<'a> Reader<'a> {
                     label,
                     qualifier: None,
                     loc: self.loc(*value),
-                    kind: choices::binary("*".into(), self.operand(left)?, self.operand(right)?),
+                    kind: choices::binary("*".into(), self.operand(left)?, right),
                 });
             }
             [value] => {
@@ -1158,7 +1170,7 @@ impl<'a> Reader<'a> {
                 expr.label = label;
                 return Ok(expr);
             }
-            [modifier, value] if modifier.kind() == "in" => {
+            [modifier, value] if method_call && modifier.kind() == "in" => {
                 if value.kind() == "declaration_expression" {
                     return Err(self.unsupported(*value));
                 }
@@ -1169,7 +1181,7 @@ impl<'a> Reader<'a> {
                     kind: ExprKind::InRef(Box::new(self.expr(*value)?)),
                 });
             }
-            [modifier, value] if matches!(modifier.kind(), "ref" | "out") => {
+            [modifier, value] if method_call && matches!(modifier.kind(), "ref" | "out") => {
                 (modifier.kind() == "out", *value)
             }
             _ => return Err(self.unsupported(arg)),

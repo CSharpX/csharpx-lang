@@ -1917,3 +1917,38 @@ NaN 并限制范围的输入。
 `Add`、`Mul` 消费的单用途 splat，按目标能力改为 `Adds`、`Muls`。保留多次使用的
 常量以免增加加载次数，不跨越显式舍入或别名写入。按单个算子分别比较 UB 字节数、
 每块向量指令数和真机时间。
+
+## P0.34 下标中的乘法与指针声明消歧
+
+状态为实验分支已修复。触发位置是 `libraries/TorchSharp/Kernels.csxx` 中的 `CtcCosts`，
+`int length = map[b*pitch];` 在设备代码生成前就报 `CSXX1002 declaration expression`。
+加空格不能改变语义。原生数组、指针、二维数组和用户索引器都要从同一入口解析。
+
+```csharp
+int[] a = new int[8];
+int b = 2;
+int pitch = 3;
+a[b * pitch] = 17;
+unsafe { int* p = &pitch; System.Console.WriteLine(a[b * *p]); }
+```
+
+1. 在 `src/parser/aggregates.rs::Reader::index` 按下标个数拆分参数，所有分支调用
+   `self.argument(arg, false)`。原本的 `self.expr(self.only_child(arg)?)` 丢掉
+   `argument` 上下文，无法判断是传值还是 `out` 声明。同步检查
+   `src/parser/choices.rs` 的 `a?[i*j]` 路径。
+2. 在 `src/parser.rs::Reader::argument` 中检查 `parts(arg)`。只有无修饰的单值参数、
+   右侧有名字且声明的 `type` 为 `pointer_type` 时才能走消歧。实际树为
+   `argument(declaration_expression(type: pointer_type(type: identifier), name: identifier))`。
+   保留一颗星作乘号，将其余嵌套 `pointer_type` 从右操作数开始逐层建
+   `ExprKind::Unary("*", rhs)`，每层先 `require_unsafe`，最后一步调用
+   `choices::binary("*", lhs, rhs)`。限定左端为 `identifier` 或 `qualified_name`，
+   例如 `Grid.Stride * i`。保留方法实参的名字和位置，不重复求值。
+3. 只有方法实参开启 `method_call` 时才接受 `ref/out/in` 路径。`out int* p`
+   仍走声明绑定，`a[int* p]`、`a[ref i]`、`a[out int x]`、`a[in i]` 保持
+   `CSXX1002`。不在 `unsafe` 内的 `a[i **j]` 必须报 `CSXX1003`。
+   数组维度和具名索引器形参的绑定仍是单独的语义问题。
+4. 回归用 `cargo test --test pointers --test indexers --test objects --test values`。
+   `tests/compatibility/match/product_index.csxx` 在 Roslyn 5.9 C# 14 `-unsafe`、
+   CSharpX Debug 和 Release 均输出 `17,17,17,34,17,6`。设备入口回归用
+   `csxx gpu check libraries/TorchSharp/Kernels.csxx --backend ascend-a2`，
+   同时覆盖普通 `a[b*pitch]`、二维 `cells[i*j,j*i]` 和方法 `Id(i**p)` 的主机夹具。

@@ -188,17 +188,20 @@ impl Reader<'_> {
         }
         let subscript = self.field(node, "subscript")?;
         let children = parts(subscript);
+        // Bracket arguments have the same multiplication/declaration
+        // ambiguity as calls, e.g. map[row * pitch]. Restrict them to
+        // values while using the shared argument parser.
         if children.len() > 5 {
             let args = named(subscript)
-                .map(|arg| self.expr(self.only_child(arg)?))
+                .map(|arg| self.argument(arg, false))
                 .collect::<Result<_>>()?;
             return Ok(self.projection(node, self.expr(base)?, |owner| {
                 ExprKind::Invoke(owner, crate::ast::INDEX_GET.into(), args)
             }));
         }
         if let [_, row, _, col, _] = children.as_slice() {
-            let row = Box::new(self.expr(self.only_child(*row)?)?);
-            let col = Box::new(self.expr(self.only_child(*col)?)?);
+            let row = Box::new(self.argument(*row, false)?);
+            let col = Box::new(self.argument(*col, false)?);
             return Ok(self.projection(node, self.expr(base)?, |owner| {
                 ExprKind::Cell(owner, row, col)
             }));
@@ -209,7 +212,7 @@ impl Reader<'_> {
                 self.loc(subscript)
             );
         };
-        let index = self.expr(self.only_child(*arg)?)?;
+        let index = self.argument(*arg, false)?;
         Ok(self.projection(node, self.expr(base)?, |owner| {
             ExprKind::Index(owner, Box::new(index))
         }))

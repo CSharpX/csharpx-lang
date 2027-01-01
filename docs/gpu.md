@@ -434,6 +434,13 @@ detaching it first.
   rank in the leading square factor, and supports reduced QR and
   complete QR when rows do not exceed columns. Use `linalg.qr` for
   differentiation through the factorization. `geqrf` has no backward rule.
+- [Matrix exponentials](../libraries/TorchSharp/MatrixExp.csxx) share
+  `matrix_exp` across tensor, `torch` and `torch.linalg` calls. The real FP32
+  path uses batched matrix products and solves. Only the column-sum norm
+  per matrix is read back to choose scaling. FP64 uses host operations.
+  BF16 inputs accumulate in FP32. The reverse pass extracts the upper
+  right block of a doubled matrix exponential, so allow workspace for a
+  matrix with four times as many elements. Complex inputs are unsupported.
 - [Contractions](../libraries/TorchSharp/Contractions.csxx) include
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.

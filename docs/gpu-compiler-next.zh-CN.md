@@ -3355,3 +3355,9 @@ int sum = __reduce_add_sync(mask, value);
 - [编译器移植清单第 3 节](gpu-compiler-tasks.zh-CN.md#3object-与装箱)列出语义分析、HIR、LLVM、GC 与运行时改动。`ObjectIs` 检查封闭类型，值类型没有数值拓宽。字符串按内容比较，数组保持引用身份。类型擦除后的字符串和数组先检查对象种类，不能直接读取实例字段。按需引入 `System.Object`，不需要根对象的程序保留原先的实例标签读取路径。
 - [精确转换](../tests/compatibility/match/boxed_exact.csxx)、[泛型与 GC](../tests/compatibility/match/boxed_gc.csxx)、[容器键](../tests/compatibility/match/boxed_keys.csxx) 与 Roslyn 5.9、.NET 10 的 Debug 和 Release 输出一致。`tests/choices.rs` 还在强制 GC 下执行同一组程序。4 个反例检验栈视图逃逸、ref struct、非空值类型的 `as` 和隐式拆箱。补登记先前遗漏的 9 个兼容性样例后分别重跑。
 - `Utils.TensorAccessor` 对齐 10/10 条上游方法声明。`verify_torchsharp_calls.py --owner Utils.TensorAccessor` 使用 `float` 实例及 27 种调用，覆盖默认值与反序命名参数。`TorchData.csxx` 验证不同步长、类型不符、空值、NaN、正负零、访问器生命周期、设备快照和修改后的比较。硬件目标只检查编译。主机探针不再缺少 `boxed_equals`。
+
+## P0.106　矩阵指数与 Fréchet 导数
+
+- [MatrixExp.csxx](../libraries/TorchSharp/MatrixExp.csxx) 共用三个入口。参考 [PyTorch 的矩阵指数定义](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.matrix_exp.html) 和 [Al-Mohy 与 Higham 的缩放平方法](https://eprints.maths.manchester.ac.uk/1442/)。这里固定使用 13 阶对角 Padé，每个矩阵单独选择满足缩放后 1-范数至多为 4 的非负指数。用 A²、A⁴、A⁶ 组合奇偶项，求解 `(V-U)X=V+U`，按批次掩码平方。零元素保持原形状，1×1 走标量指数。
+- FP32 路径将每个矩阵的一个范数读回主机，仍有同步。非有限范数不进入缩放循环。FP64 由主机执行。BF16 提升到 FP32 后转换回来。在本机 PyTorch 2.14 的 CPU 上，BF16 的二阶幂零矩阵 `[[0,1],[0,0]]` 对角线约为 -1.30e30。实验实现按 `exp(A)=I+A` 验收。尚未验证非有限输入与上游一致，未覆盖复数。
+- 逆向取分块上三角矩阵 `[[Aᵀ,G],[0,Aᵀ]]` 指数的右上角，无需对特征向量求导。[TorchMatrixExp.csxx](../tests/gpu/TorchMatrixExp.csxx) 验证实 Jordan 块的一阶、二阶导数，混合量级输入、空维、修改后再反传与释放作用域。`verify_torchsharp.py --group matrix_exponential` 在 FP32、FP64 上覆盖 28 个张量、448 个数。原生最大绝对误差 1.53e-5，CPU 模拟设备为 6.68e-6。四个硬件目标均仅做编译检查。

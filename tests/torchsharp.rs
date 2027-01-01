@@ -1197,3 +1197,11 @@ fn array_factories_borrow_rectangular_storage_and_bound_buffer_offsets() {
         "Shared array buffers passed\n"
     );
 }
+
+#[test]
+fn matrix_exponentials_scale_batches_and_differentiate_defective_matrices() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMatrixExp.csxx"), true),
+        "Torch matrix exponential passed\n"
+    );
+}

@@ -4691,6 +4691,23 @@ def qr_products(s):
             s.check(z+"Fast",f"orgqr({z}A.detach(),{z}T.detach())",result)
 
 
+def matrix_exponential(s):
+    rng = torch.Generator().manual_seed(8973)
+    for i,d in enumerate((torch.float32,torch.float64)):
+        for j,shape in enumerate(((2,2), (2,3,3), (2,2,4,4), (2,1,1), (3,0,0), (0,4,4))):
+            z = f"matrixExp{i}C{j}"
+            x = s.tensor(z,torch.randn(shape,dtype=d,generator=rng)*0.8,True,d)
+            compare_vjp(s,z+"R",f"linalg.matrix_exp({z}.mT)",
+                        torch.linalg.matrix_exp(x.mT),{z:x})
+        z = f"matrixExp{i}Wide"
+        a = [[[0.,0.],[0.,0.]], [[0.,33.],[0.,0.]], [[0.,-12.],[12.,0.]],
+             [[-4.,3.],[-2.,-0.25]], [[1.,1.],[0.,1.]], [[0.02,0.001],[0.003,-0.4]]]
+        x = s.tensor(z,a,True,d)
+        weights = s.tensor(z+"W",torch.randn(x.shape,dtype=d,generator=rng),False,d)
+        compare_vjp(s,z+"R",f"linalg.matrix_exp({z}).mul({z}W)",
+                    torch.linalg.matrix_exp(x)*weights,{z:x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4816,6 +4833,7 @@ GROUPS = (
     determinants,
     qr_factors,
     qr_products,
+    matrix_exponential,
 )
 
 

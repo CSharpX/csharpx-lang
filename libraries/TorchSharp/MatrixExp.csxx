@@ -1,0 +1,105 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor matrix_exp(Tensor input) => input.matrix_exp();
+
+    public static partial class linalg
+    {
+        public static Tensor matrix_exp(Tensor input) => input.matrix_exp();
+    }
+
+    public partial class Tensor
+    {
+        public Tensor matrix_exp()
+        {
+            RequireValid();
+            if (dim()<2 || size(-2)!=size(-1) ||
+                (dtype!=float32 && dtype!=float64 && dtype!=torch.bfloat16))
+                throw new ArgumentException("matrix_exp requires square Float32, Float64 or BFloat16 matrices.");
+            Tensor result;
+            using (torch.no_grad())
+            using (var scope = torch.NewDisposeScope())
+            {
+                Tensor work = dtype==torch.bfloat16 ? to_type(float32) : this;
+                result = work.ExpPade().to_type(dtype).MoveToOuterDisposeScope();
+            }
+            return Track(result,Op.MatrixExp,this);
+        }
+
+        // [13/13] diagonal Padé approximant. A batch shares matrix products
+        // but not the scaling exponent. Large neighbors must not erase a
+        // small matrix's low bits by forcing extra rounds of squaring.
+        private Tensor ExpPade()
+        {
+            if (count==0) return clone();
+            int n = (int)size(-1);
+            if (n==1) return exp();
+            Tensor norm = abs().sum(-2L,true).amax(new long[] {-1},true);
+            norm.EnsureHost(false);
+            Tensor factors = new Tensor(norm.dimensions,dtype);
+            Tensor steps = new Tensor(norm.dimensions,dtype);
+            factors.version.Placement = steps.version.Placement = version.Placement;
+            int rounds = 0;
+            int least = int.MaxValue;
+            for (int b=0;b<norm.count;b++)
+            {
+                double bound = norm.ReadDouble(norm.Address(b));
+                double scale = 1.0;
+                int s = 0;
+                if (!double.IsFinite(bound)) scale = double.NaN;
+                else while (bound>4.0)
+                {
+                    scale *= 0.5;
+                    bound *= 0.5;
+                    s++;
+                }
+                factors.WriteDouble(b,scale);
+                steps.WriteDouble(b,s);
+                rounds = Math.Max(rounds,s);
+                least = Math.Min(least,s);
+            }
+
+            Tensor a = mul(factors);
+            Tensor a2 = a.matmul(a);
+            Tensor a4 = a2.matmul(a2);
+            Tensor a6 = a4.matmul(a2);
+            Tensor id = torch.eye(n,dtype:dtype,device:PreferredDevice);
+            // b[0] = 1, b[k] = b[k-1] * (14-k) / (k*(27-k)).
+            // Normalize before converting coefficients to the working dtype.
+            double[] p = new double[14];
+            p[0] = 1.0;
+            for (int k=1;k<=13;k++) p[k] = p[k-1]*(14-k)/(k*(27-k));
+            Tensor odd = a6.matmul(a6*p[13] + a4*p[11] + a2*p[9]) +
+                         a6*p[7] + a4*p[5] + a2*p[3] + id*p[1];
+            Tensor u = a.matmul(odd);
+            Tensor v = a6.matmul(a6*p[12] + a4*p[10] + a2*p[8]) +
+                       a6*p[6] + a4*p[4] + a2*p[2] + id;
+            Tensor result = linalg.solve_ex(v-u,v+u).result;
+            for (int i=0;i<rounds;i++)
+            {
+                Tensor square = result.matmul(result);
+                result = i<least ? square : torch.where(steps.gt(i),square,result);
+            }
+            return result;
+        }
+
+        // The upper-right block is the Fréchet derivative at A^T in the
+        // direction G. This also works for a defective or repeated spectrum.
+        private static Tensor MatrixExpGradient(Tensor x, Tensor g)
+        {
+            if (x.count==0) return g.clone();
+            if (x.size(-1)==1) return x.exp().mul(g);
+            using var scope = torch.NewDisposeScope();
+            int n = (int)x.size(-1);
+            Tensor at = x.mT;
+            Tensor top = torch.cat(new Tensor[] {at,g},-1);
+            Tensor bottom = torch.cat(new Tensor[] {torch.zeros_like(g),at},-1);
+            Tensor block = torch.cat(new Tensor[] {top,bottom},-2);
+            Tensor expBlock = block.matrix_exp();
+            return expBlock.narrow(-2,0,n).narrow(-1,n,n).clone().MoveToOuterDisposeScope();
+        }
+    }
+}

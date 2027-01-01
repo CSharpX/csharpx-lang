@@ -1681,11 +1681,12 @@ impl SyncStateCompiler {
         let at = e.loc.clone();
         match &mut e.kind {
             E::This if self.has_self => {
-                *e = this_field(&at, "#self");
+                e.kind = this_field(&at, "#self").kind;
             }
             E::Name(id) => {
                 if let Some(fld) = self.resolve_var(id).map(str::to_owned) {
-                    *e = this_field(&at, &fld);
+                    // Preserve the argument label when replacing a local.
+                    e.kind = this_field(&at, &fld).kind;
                 }
             }
             E::OutVar(_, id) if matches!(e.qualifier, Some(Qualifier::OutCell(_))) => {

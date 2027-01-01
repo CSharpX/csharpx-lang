@@ -1213,6 +1213,9 @@ impl Context<'_> {
                 if projected
                     || self.vars.get(first).is_some_and(|b| b.cell)
                     || self.in_lambda
+                    // MoveNext rewrites local/parameter receivers to fields.
+                    // Leave a receiver expression for that pass to visit.
+                    || self.in_iterator
                     || ty
                         .as_ref()
                         .is_some_and(|t| self.catalog.signature(t).is_some())

@@ -103,6 +103,58 @@ static class Program
 }
 
 #[test]
+fn iterator_invocations_keep_hoisted_receivers_labels_and_member_paths() {
+    let dir = tempdir().unwrap();
+    let app = dir.path().join("IteratorCall.csxx");
+    fs::write(
+        &app,
+        r#"
+using System;
+using System.Collections.Generic;
+var stream = new History<int>();
+foreach (int n in stream) Console.WriteLine(n);
+foreach (int n in History<int>.Call(new Wrapper())) Console.WriteLine(n);
+
+sealed class Counter {
+    int calls;
+    public int Count() => 2;
+    public int Read(int first, int second) { calls++; return calls*100 + first*10 + second; }
+    public V Echo<V>(V value) => value;
+}
+sealed class Wrapper { public Counter Value = new Counter(); }
+sealed class History<T> : IEnumerable<int> {
+    Counter Make() => new Counter();
+    public IEnumerator<int> GetEnumerator() {
+        var local = Make();
+        int count = local.Count();
+        for (int i=0; i<count; i++) {
+            int other = i+4;
+            yield return local.Read(second:other,first:i);
+        }
+        yield return local.Echo<int>(9);
+    }
+    public static IEnumerable<int> Call(Wrapper input) {
+        yield return input.Value.Count();
+        yield return input.Value.Read(3,5);
+        yield return Math.Abs(-8);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = csxx().arg("run").arg(&app).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "104\n215\n9\n2\n135\n8\n"
+    );
+}
+
+#[test]
 fn yield_iterators_infinite_streams_disposal_and_async_enumerable() {
     let dir = tempdir().unwrap();
     let app = dir.path().join("IteratorsApp.csxx");

@@ -3050,3 +3050,12 @@ int sum = __reduce_add_sync(mask, value);
 4. `runtime/gpu/warp_device.hpp` 在 SM 70 及以上用 `__match_*_sync`，SM 80 及以上用 `__reduce_*_sync`。旧目标先 `__ballot_sync(mask,1)`，所有参与者共同枚举实际成员。950 直接用活跃集合及原生加/最值。其余归约在完整 warp 做 5 轮 XOR 蝶形，尾部按置位枚举，第一项做初始值，避免从未参与线程读取。match-all 只广播第一项再投票。match-any 按成员广播原始位。每个通道都先完成交换，再分支合并结果。
 5. `runtime/gpu/cpu.hpp::Barrier::exchange` 先将请求掩码裁到物理尾部。完整发布后，归约只算一次，匹配按每个接收者的 key 枚举。当前锁内快照写完再唤醒，避免下一轮覆盖本轮输入。操作类型、符号或宽度不一致可导致 719。CPU 的动态 `__activemask()` 仍只支持汇合点。950 拒绝未证明掩码和分歧调用。A2/A3 没有这套 SIMT 路径，使用整块归约或显式数据并行算子。
 6. `cargo test --test gpu -- simt_collectives warp_` 覆盖 3D 块、37 线程、稀疏掩码、失配、指针读写与证明反例。`tests/gpu/warp_model.cpp` 用独立循环计算期望值，演练 950 和旧版 NVIDIA 的交换算法。`tools/verify_gpu_ptx.py --arch sm_60/sm_75/sm_80` 分别检查无新指令、仅有匹配、匹配加归约三种组合（每次传一个架构）。这两种检查都不能替代在目标卡执行 `examples/GpuCollectives`。
+
+## P0.71 迭代器中对局部对象调用方法
+
+**最小复现。** 在返回 `IEnumerator<int>` 的方法里写 `var local = Make(); int count = local.Count(); for (int i=0; i<count; i++) yield return local.Read(i);`。其中 `Make()` 返回带 `Count()` 和 `Read(int)` 的普通类。原始错误是 `CSXX2008 unknown method 'local.Count'`。将 `var` 换成显式类型或去掉外层类的泛型均无效。
+
+1. `src/functional/expressions.rs::call` 同时处理 `E::Call("local.Count", args)` 和 `E::Invoke(receiver, "Count", args)`。解析器允许第一种紧凑形式。旧逻辑仅在闭包、投影或少数特殊调用时还原接收对象，后续的 `MoveNext` 改写只会遍历第一种形式的参数，无法发现藏在名字里的局部变量。
+2. 在 `call_parts` 分离路径后，先调用 `self.variable(first, &at)` 完成词法查找。只有首段确实绑定到值且 `self.in_iterator` 成立，才沿用现有路径构造 `E::Invoke` 或 `E::GenericInvoke`。多级成员按顺序构造 `E::Member`，保留方法类型实参。类型路径如 `Math.Abs` 继续按静态调用解析。不要在字符串上直接替换同名标识符。
+3. `src/functional/iterators.rs::rewrite_expr` 把接收对象提升到状态机字段。重写 `E::Name` 和 `E::This` 时只替换 `kind`。如果覆盖整个 `Expr`，`local.Read(second:other,first:i)` 会丢失标签，既可能静默改变参数顺序，又可能选错重载。
+4. `cargo test --test phase3_async_generators` 验证普通调用、显式泛型、从参数取字段后调用、逆序命名参数、跨挂起点状态和静态对照。`TensorAccessor<T>.GetEnumerator` 使用这一修复，按逻辑下标访问步长布局，避免每个元素都创建一份 `params long[]`。

@@ -154,7 +154,12 @@ impl RowPlan {
                 "            sum += result.GetValue(0);\n            {SYNC}\n        }}"
             )?;
         }
-        if self.normalize() && self.operation != Kind::Softmax {
+        if self.operation == Kind::SafeSoftmax {
+            // The online maximum starts at -FLT_MAX, so exp(-inf)
+            // contributes exactly zero even for fully masked prefixes.
+            out.push_str("        if (sum == 0.0f) sum = 1.0f;\n");
+        }
+        if self.normalize() && !matches!(self.operation, Kind::Softmax | Kind::SafeSoftmax) {
             writeln!(
                 out,
                 "        result.SetValue(0, sum);\n        {SYNC}\n        AscendC::Ln(scratch, result, 1);\n        {SYNC}\n        const float logSum = scratch.GetValue(0);\n        {SYNC}"
@@ -166,7 +171,7 @@ impl RowPlan {
             writeln!(out, "            if (v3 > {WIDTH}) {{")?;
             load(out)?;
             vector_op(out, "Adds(shifted, x, -peak, valid)")?;
-            if self.operation == Kind::Softmax {
+            if matches!(self.operation, Kind::Softmax | Kind::SafeSoftmax) {
                 vector_op(out, "Exp(exps, shifted, valid)")?;
             }
             out.push_str("            }\n");

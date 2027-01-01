@@ -988,7 +988,7 @@ def verify_rows(library, mlir=True):
     pointer = ctypes.POINTER(f32)
     memref = [pointer, pointer, index, index, index]
     sizes = (1, 7, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 2051)
-    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax"):
+    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowSafeSoftmax", "RowLogSoftmax"):
         kernel = getattr(library, name)
         kernel.restype = None
         kernel.argtypes = (memref * 2 if mlir else [pointer, pointer]) + [ctypes.c_int32] * 2
@@ -1030,6 +1030,15 @@ def verify_rows(library, mlir=True):
                         row[-1] = math.inf
                     if i == 6:
                         row[0] = math.nan
+                if "Softmax" in name:
+                    if i == 4 or i == 7 or i == 8:
+                        row = [-math.inf] * width
+                    if i == 7:
+                        row[width//2] = math.nan
+                    if i == 8:
+                        row[-1] = -float.fromhex("0x1.fffffep127")
+                    if i == 5:
+                        row[0] = math.inf
                 x[i * width:(i + 1) * width] = row
                 if name == "RowSum":
                     expected.append(sum(row))
@@ -1043,7 +1052,9 @@ def verify_rows(library, mlir=True):
                     peak = max(row)
                     weights = [math.exp(v - peak) for v in row]
                     total = sum(weights)
-                    if name == "RowSoftmax":
+                    if name == "RowSafeSoftmax" and all(x == -math.inf for x in row):
+                        expected.extend([0.0] * width)
+                    elif name in ("RowSoftmax", "RowSafeSoftmax"):
                         expected.extend(w / total for w in weights)
                     else:
                         expected.extend((v - peak) - math.log(total) for v in row)
@@ -1061,7 +1072,7 @@ def verify_rows(library, mlir=True):
                     raise SystemExit(f"{name}[{i}] width {width} expected {value}, got {y[i]}")
             if list(y[count:]) != guard:
                 raise SystemExit(f"{name} overwrote a guard at width {width}")
-    print(f"Six row operations passed {len(sizes)} widths with shifted logits and row guards.")
+    print(f"Seven row operations passed {len(sizes)} widths with shifted logits and row guards.")
 
 
 def project_attention(source, batches, heads, length, width, broadcast=False):

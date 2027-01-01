@@ -155,7 +155,7 @@ internal static partial class TorchDevice
         for (int i = 0; i < axes.Length - 1; i++) axes[i] = i < axis ? i : i + 1;
         axes[axes.Length - 1] = axis;
         Tensor packed = input.detach().permute(axes);
-        bool normalize = op == Op.Softmax || op == Op.LogSoftmax;
+        bool normalize = op == Op.Softmax || op == Op.SafeSoftmax || op == Op.LogSoftmax;
         Tensor output = normalize ? torch.zeros(rows, width) : result;
         Run(op, packed, null, output, 1.0f, rows, 0, width);
         if (!normalize) return;
@@ -182,6 +182,7 @@ internal static partial class TorchDevice
         else if (op == Op.Min || op == Op.AMin) Cuda.Check(Kernels.RowMin(left, output, rows, cols, stream));
         else if (op == Op.ArgMax) Cuda.Check(Kernels.RowArgMax(left, output, rows, cols, stream));
         else if (op == Op.ArgMin) Cuda.Check(Kernels.RowArgMin(left, output, rows, cols, stream));
+        else if (op == Op.SafeSoftmax) Cuda.Check(Kernels.RowSafeSoftmax(left, output, rows, cols, stream));
         else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols, stream));
         else if (op == Op.LogSoftmax) Cuda.Check(Kernels.RowLogSoftmax(left, output, rows, cols, stream));
         else Cuda.Check(Map(op, left, rhs, output, length, alpha, stream));

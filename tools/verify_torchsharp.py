@@ -3749,6 +3749,19 @@ def transformer_layers(s):
         compare_vjp(s,z+"Loss",f"{z}Y*{z}Seed",y*seed,params)
 
 
+def safe_attention(s):
+    # A strided Boolean mask must retain the whole row exclusion convention
+    # through the head dimension. Use Dv != D so the reference uses math SDPA.
+    q = s.tensor("safeQ", torch.randn(2, 2, 4, 5))
+    k = s.tensor("safeK", torch.randn(2, 2, 33, 5))
+    v = s.tensor("safeV", torch.randn(2, 2, 33, 3))
+    mask = torch.arange(33).unsqueeze(1) <= torch.tensor([-1, 0, 31, 32])
+    m = s.tensor("safeM", mask, False, torch.bool)
+    y = F.scaled_dot_product_attention(q, k, v, m.T)
+    s.line("var safeOut = nn.functional.scaled_dot_product_attention(safeQ,safeK,safeV,attn_mask:safeM.T);")
+    compare_vjp(s,"safeBackward","safeOut",y,{"safeQ":q, "safeK":k, "safeV":v})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3845,6 +3858,7 @@ GROUPS = (
     device_slice_gradients,
     multihead_attention,
     transformer_layers,
+    safe_attention,
 )
 
 

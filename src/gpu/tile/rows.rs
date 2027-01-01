@@ -30,6 +30,7 @@ enum Kind {
     ArgMax,
     ArgMin,
     Softmax,
+    SafeSoftmax,
     LogSoftmax,
     LogSumExp,
     CrossEntropy,
@@ -39,12 +40,16 @@ impl Kind {
     fn normalize(self) -> bool {
         matches!(
             self,
-            Self::Softmax | Self::LogSoftmax | Self::LogSumExp | Self::CrossEntropy
+            Self::Softmax
+                | Self::SafeSoftmax
+                | Self::LogSoftmax
+                | Self::LogSumExp
+                | Self::CrossEntropy
         )
     }
 
     fn full_output(self) -> bool {
-        matches!(self, Self::Softmax | Self::LogSoftmax)
+        matches!(self, Self::Softmax | Self::SafeSoftmax | Self::LogSoftmax)
     }
 }
 
@@ -83,6 +88,7 @@ impl RowPlan {
             "gpu_tile_row_min_index" => Kind::MinWithIndex,
             "gpu_tile_row_argmax" => Kind::ArgMax,
             "gpu_tile_row_argmin" => Kind::ArgMin,
+            "gpu_tile_row_safe_softmax" => Kind::SafeSoftmax,
             "gpu_tile_row_softmax" => Kind::Softmax,
             "gpu_tile_row_log_softmax" => Kind::LogSoftmax,
             "gpu_tile_row_log_sum_exp" => Kind::LogSumExp,
@@ -142,6 +148,7 @@ impl RowPlan {
                 Kind::MinWithIndex => &["row_min_value_index", "first_nan_or_first_tie"],
                 Kind::ArgMax => &["row_max_index", "first_nan_or_first_tie"],
                 Kind::ArgMin => &["row_min_index", "first_nan_or_first_tie"],
+                Kind::SafeSoftmax => &["row_max_finite_floor", "shift_exp_sum", "safe_div"],
                 Kind::Softmax => &["row_max", "shift_exp_sum", "shift_exp_div"],
                 Kind::LogSoftmax => &["row_max", "shift_exp_sum", "shift_sub_log_sum"],
                 Kind::LogSumExp => &["row_max", "shift_exp_sum", "max_add_log_sum"],
@@ -276,7 +283,16 @@ impl RowPlan {
                     "        peak = fmaxf(-3.402823466e38f, fminf(peak, 3.402823466e38f));\n",
                 );
             }
-            out.push_str("        double accum = 0.0;\n        for (int j = 0; j < v3; ++j) accum += expf(v0[base+j] - peak);\n        const float sum = float(accum);\n");
+            if self.operation == Kind::SafeSoftmax {
+                // A finite lower bound maps an all -inf row to exp(-inf).
+                // A NaN still contaminates the sum, even when fmax ignores it.
+                out.push_str("        peak = fmaxf(peak, -3.402823466e38f);\n");
+            }
+            out.push_str("        double accum = 0.0;\n        for (int j = 0; j < v3; ++j) accum += expf(v0[base+j] - peak);\n");
+            if self.operation == Kind::SafeSoftmax {
+                out.push_str("        if (accum == 0.0) accum = 1.0;\n");
+            }
+            out.push_str("        const float sum = float(accum);\n");
         } else if self.operation == Kind::SumSquares {
             out.push_str("        float sum = 0.0f;\n        for (int j = 0; j < v3; ++j) { const float x = v0[base+j]; sum += x * x; }\n");
         } else if self.operation == Kind::Prod {
@@ -300,7 +316,7 @@ impl RowPlan {
             v1[row] = target >= 0 && target < v3 ? (peak - v0[base+target]) + logf(sum) : 0.0f;
         }}
 "#)),
-            Kind::Softmax => out.push_str(&format!("        for ({iteration}) v1[base+j] = expf(v0[base+j] - peak) / sum;\n")),
+            Kind::Softmax | Kind::SafeSoftmax => out.push_str(&format!("        for ({iteration}) v1[base+j] = expf(v0[base+j] - peak) / sum;\n")),
             Kind::LogSoftmax => out.push_str(&format!("        const float logSum = logf(sum);\n        for ({iteration}) v1[base+j] = (v0[base+j] - peak) - logSum;\n")),
         }
     }
@@ -339,10 +355,15 @@ impl RowPlan {
             if self.operation == Kind::LogSumExp {
                 out.push_str("        hi = fmaxf(-3.402823466e38f, fminf(hi, 3.402823466e38f));\n");
             }
+            if self.operation == Kind::SafeSoftmax {
+                // For short, exactly full blocks there are no inactive lanes
+                // contributing a finite lower bound to the butterfly.
+                out.push_str("        hi = fmaxf(hi, -3.402823466e38f);\n");
+            }
             out.push_str("        const float localPeak = hi;\n");
             Self::reduce(out, backend, true)?;
             out.push_str("        const float peak = hi;\n        if (resident) {\n            if (lane < v3) {\n                held -= peak;\n                partial = expf(held);\n");
-            if self.operation == Kind::Softmax {
+            if matches!(self.operation, Kind::Softmax | Kind::SafeSoftmax) {
                 out.push_str("                held = partial;\n");
             }
             out.push_str("            }\n        } else {\n            partial *= expf(localPeak - peak);\n        }\n");
@@ -363,9 +384,12 @@ impl RowPlan {
             )?;
         }
         Self::fold(out, backend, false, self.operation == Kind::Prod)?;
+        if self.operation == Kind::SafeSoftmax {
+            out.push_str("        if (partial == 0.0f) partial = 1.0f;\n");
+        }
         out.push_str("        const float sum = partial;\n");
         if self.operation.full_output() {
-            let cached = if self.operation == Kind::Softmax {
+            let cached = if matches!(self.operation, Kind::Softmax | Kind::SafeSoftmax) {
                 "held / sum"
             } else {
                 "held - logf(sum)"

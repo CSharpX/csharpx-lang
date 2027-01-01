@@ -2961,3 +2961,15 @@ TileStoreGroup(pair, c-old, count, width, 2, 1);
 6. `cargo test --locked --offline --test gpu -- grouped_tile_` 检查五目标计划、七种源码错误、六种提交错误、非对齐尾行和原值快照。`tools/verify_gpu_mlir.py` 与 `tools/verify_gpu_rows.py --grouped-only` 覆盖 9 组形状，包括 0、1、3、31、64、65、1025、2051、8197 列，使用 13 个哨兵。PTX 验证见 `tools/verify_gpu_ptx.py`。模型验证没有覆盖真实 CANN DMA、硬件带宽和调度开销。
 
 **后续性能建议**。针对 `width << K` 的短行场景，保留同一逻辑计划，在 AIV 选用多段 `DataCopyPad`。输入段间距为 `(G-1)*width*sizeof(float)` 字节。逐型号校验 blockCount、stride 的单位和上限，每段按 32 字节补齐，在槽分配前扣除填充的空间。若单个任务覆盖多行，最后一个任务还要检查剩余行数。先对比每行一个任务的基线，记录实际 DMA 次数和 UB 利用率，再决定阈值。
+
+## P0.65 让遮罩注意力的全屏蔽行在设备归约内得到零
+
+[tile-rs 的行 Softmax 内核](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)分最大值、指数和、归一化三个阶段。训练用 SDPA 还要求全为负无穷的行得到零向量，普通 softmax 必须保留 NaN。原来的 `libraries/TorchSharp/Pointwise.csxx::Normalize` 在提交后读取两次 `.values`，把 logits 和概率都下载到了主机。以 `B=2,H=12,L=S=2048` 为例，两份 FP32 的实际数据量为 768 MiB。单独做一次逐元素 `isnan` 后清零还会错误掩盖输入自带的 NaN。
+
+**复现与实现。** 在 `using (no_grad())` 中执行 `mha.call(t,x,x,blocked,need_weights:false)`，在读取结果前比较 `scope.Downloads`。让一行全被遮挡，另一行只留下一个有效 key，再加一行含 NaN 的被测 logits。编译器按以下顺序处理。
+
+1. `src/gpu/check.rs` 加 `TileSafeSoftmax(float* input, float* output, int rows, int columns)`，入口 `gpu_tile_row_safe_softmax`。`effects.rs` 已用前缀匹配第 1 个参数为写入目标，索引从零开始。`src/gpu/tile/rows.rs` 加 `Kind::SafeSoftmax`，同时加入 `normalize()` 和 `full_output()`，否则只会分配 `rows` 个输出。
+2. 每行取 `m=max(max(x),-FLT_MAX)`，`e=exp(x-m)`，`s=sum(e)`，`p=e/(s==0 ? 1 : s)`。有有限元素时至少一个指数恰好为 1。若有 NaN 或正无穷，求和仍得到 NaN。不能用 `!(s>0)` 判断空行。CPU 和 SIMT 仅在安全归一化中给最大值加有限下界。整行恰好占满 32、64、128、256 个 lane 时没有空闲线程自动提供这个下界，必须显式处理。
+3. `rows/vector.rs` 的 AIV 在线最大值已从 `-FLT_MAX` 开始，遍历完全部 1024 元素分块后才允许把零分母替换成 1。保留单块的 `exps` 复用。`rows/mlir.rs` 用 `0xFF7FFFFF : f32`、有序比较 `olt`、`oeq` 和 `arith.select`，不要给这些运算启用 `nnan` 或 `ninf`。
+4. `libraries/TorchSharp/Attention.csxx` 直接用 `where` 在设备上把布尔允许掩码转成加性偏置。`Device.csxx` 仅在派发时使用 `Op.SafeSoftmax`，求导保留 `Op.Softmax` 的 `z * (g - sum(g*z))`，因此有限上游梯度下全屏蔽行的梯度也为零。普通 softmax、请求返回注意力权重的 MHA 继续走原有路径。
+5. 验收时运行 `cargo test --test gpu -- row_tiles_share_a_plan`、`tools/verify_gpu_mlir.py`、`tools/verify_gpu_rows.py --distance-only` 和 `tools/verify_torchsharp.py --group safe_attention --group attention --group multihead_attention`。覆盖 18 种宽度、负无穷前缀及尾块、唯一有效值为最小有限数、NaN、正无穷、输出哨兵和读次数。`tests/gpu/TorchTransformerLayers.csxx` 另检查有遮罩与无掩码两条推理路径的下载计数。真机再用 Nsight Systems 和 msprof 检查 DMA 记录及极值指数行为。

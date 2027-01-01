@@ -1145,6 +1145,12 @@ into the original heads. The training path stores the score matrix. FP16 and
 BF16 inputs use FP32 intermediates and round the final result to the input
 dtype. Additive masks can be FP32 or match the query dtype. Boolean masks
 select the allowed positions. All-false rows yield zero in attention.
+`TileSafeSoftmax` clamps the row peak from below at `-FLT_MAX` and
+uses one as the divisor for an exactly zero sum of exponentials. It
+preserves NaN and positive infinity behavior. Explicit and causal masks
+stay on the stream for scoped FP32 attention, including rows with no valid
+key. See [the compiler notes](gpu-compiler-next.zh-CN.md) `P0.65` and
+`verify_torchsharp.py --group safe_attention` for the reverse-mode checks.
 
 ### Online inference and GQA decode
 

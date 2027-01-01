@@ -2339,6 +2339,9 @@ static unsafe class Kernels
         TileSoftmax(x, y, rows, columns);
     }
 
+    public static void RowSafeSoftmax(float* x, float* y, int rows, int columns)
+        => TileSafeSoftmax(x, y, rows, columns);
+
     public static void RowLogSoftmax(float* x, float* y, int rows, int columns)
     {
         TileLogSoftmax(x, y, rows, columns);

@@ -37,13 +37,7 @@ public static partial class torch
         if (!is_floating_point(kind) || key.dtype != kind || value.dtype != kind)
             throw new ArgumentException("Attention requires matching query, key and value dtypes.");
         if (mask is not null && mask.dtype == ScalarType.Bool)
-        {
-            var additive = zeros(mask.shape);
-            float[] encoded = additive.values;
-            float[] allowed = mask.values;
-            for (int i = 0; i < allowed.Length; i++) encoded[i] = allowed[i] != 0.0f ? 0.0f : float.NegativeInfinity;
-            mask = additive.Place(mask.PreferredDevice);
-        }
+            mask = zeros(mask.shape, float32, mask.PreferredDevice).where(mask, double.NegativeInfinity);
         if (mask is not null && mask.dtype != ScalarType.Float32 && mask.dtype != kind)
             throw new ArgumentException("The additive mask must be Float32 or match the query dtype.");
         long kv = 0;
@@ -83,10 +77,8 @@ public static partial class torch
             int rows = (int)query.size(-2);
             int cols = (int)key.size(-2);
             int prefix = suffix ? cols - rows : 0;
-            mask = zeros(rows, cols);
-            float[] data = mask.values;
-            for (int i = 0; i < rows; i++)
-                for (int j = prefix + i + 1; j < cols; j++) data[i * cols + j] = float.NegativeInfinity;
+            // Keep the bias additive so invalid input scores still propagate.
+            mask = nn.functional.causal_mask(zeros(rows, cols, dtype:scores.dtype, device:scores.PreferredDevice), prefix);
         }
         if (mask is not null)
         {

@@ -117,6 +117,13 @@ impl RowPlan {
       %peak = arith.select %finite, %top, %zero_f : f32
 "#,
                 );
+            } else if self.operation == Kind::SafeSoftmax {
+                out.push_str(
+                    r#"      %floor = arith.constant 0xFF7FFFFF : f32
+      %below = arith.cmpf olt, %top, %floor : f32
+      %peak = arith.select %below, %floor, %top : f32
+"#,
+                );
             } else {
                 out.push_str("      %peak = arith.addf %top, %zero_f : f32\n");
             }
@@ -154,6 +161,14 @@ impl RowPlan {
 "#,
             ),
             op => {
+                if op == Kind::SafeSoftmax {
+                    out.push_str(
+                        r#"      %one_f = arith.constant 1.0 : f32
+      %masked = arith.cmpf oeq, %sum, %zero_f : f32
+      %safe = arith.select %masked, %one_f, %sum : f32
+"#,
+                    );
+                }
                 if op == Kind::LogSoftmax {
                     out.push_str("      %log_sum = math.log %sum : f32\n");
                 }
@@ -163,7 +178,9 @@ impl RowPlan {
         %shifted = arith.subf %x, %peak : f32
 "#,
                 );
-                out.push_str(if op == Kind::Softmax {
+                out.push_str(if op == Kind::SafeSoftmax {
+                    "        %exp = math.exp %shifted : f32\n        %normalized = arith.divf %exp, %safe : f32\n"
+                } else if op == Kind::Softmax {
                     "        %exp = math.exp %shifted : f32\n        %normalized = arith.divf %exp, %sum : f32\n"
                 } else {
                     "        %normalized = arith.subf %shifted, %log_sum : f32\n"

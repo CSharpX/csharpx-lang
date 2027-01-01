@@ -903,6 +903,10 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
+        let safe = tiles.iter().find(|t| t["name"] == "RowSafeSoftmax").unwrap();
+        assert_eq!(safe["operation"], "safe_softmax");
+        assert_eq!(safe["scratch_bytes"], row["scratch_bytes"]);
+        assert_eq!(safe["normalization_input_scans"], serde_json::json!([1, 2]));
         let arg = tiles.iter().find(|t| t["name"] == "RowArgMax").unwrap();
         let pair = tiles
             .iter()

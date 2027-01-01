@@ -451,7 +451,7 @@ def model(compiler, clang, temp, backend):
         parts.append(norm_model(text, vector, name, ("x", "stat", "avg")))
     parts.append(attention_model(text, vector))
     parts.append(attention_model(text, vector, strided=True))
-    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
+    for name in ("RowSum", "RowSumSquares", "RowMean", "RowProd", "RowSoftmax", "RowSafeSoftmax", "RowLogSoftmax", "RowArgMax", "RowArgMin",
                  "RowMax", "RowMin", "RowMaxWithIndex", "RowMinWithIndex", "RowLogSumExp", "RowCrossEntropy"):
         prefix = "__global__ __vector__" if vector else "__global__"
         start = text.index(f"{prefix} void gpu_{name}(")

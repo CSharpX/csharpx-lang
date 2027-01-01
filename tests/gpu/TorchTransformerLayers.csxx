@@ -20,7 +20,14 @@ if (attention.Item2.size(0)!=2 || attention.Item2.size(2)!=4 || attention.Item2[
     throw new Exception("MHA blocked weights");
 using (no_grad())
 {
+#if CSXX_GPU_HOST
+    long maskedReads=scope.Downloads;
+#endif
     var hidden = mha.call(t,x,x,blocked,need_weights:false);
+#if CSXX_GPU_HOST
+    if (!hidden.Item1.is_device_resident || scope.Downloads!=maskedReads)
+        throw new Exception("Masked attention downloaded intermediate values");
+#endif
     if (!hidden.Item2.IsInvalid || !allclose(hidden.Item1,attention.Item1,0.0001,0.00001))
         throw new Exception("Masked attention without weights");
     var direct = mha.call(x,x,x);

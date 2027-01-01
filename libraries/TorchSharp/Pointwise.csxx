@@ -8,7 +8,7 @@ internal enum Op
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
-    Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
+    Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, SafeSoftmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
     Ignored, Where, Bounded, Take, Embedding, EmbeddingBag, BagDerivative, Recurrent,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
@@ -165,7 +165,8 @@ public static partial class torch
             for (int d = axis + 1; d < input.dim(); d++) stride *= (int)input.size(d);
 #if CSXX_GPU_HOST
             if (Tensor.Accelerate(input))
-                TorchDevice.Rows(logarithm ? Op.LogSoftmax : Op.Softmax, input, output, width, stride, axis);
+                TorchDevice.Rows(attention ? Op.SafeSoftmax : (logarithm ? Op.LogSoftmax : Op.Softmax),
+                                 input, output, width, stride, axis);
             else
 #endif
             {
@@ -176,6 +177,9 @@ public static partial class torch
                     int start = i / stride * width * stride + i % stride;
                     float peak = x[start];
                     for (int k = 1; k < width; k++) peak = MathF.Max(peak, x[start + k * stride]);
+                    // The shifted row sums to zero only if every score is
+                    // -infinity. NaN scores must still propagate through SDPA.
+                    if (attention && peak == float.NegativeInfinity) peak = -float.MaxValue;
                     double total = 0.0;
                     for (int k = 0; k < width; k++)
                     {
@@ -183,27 +187,13 @@ public static partial class torch
                         y[at] = MathF.Exp(x[at] - peak);
                         total += y[at];
                     }
+                    if (attention && total == 0.0) total = 1.0;
                     double normalizer = logarithm ? Math.Log(total) : total;
                     for (int k = 0; k < width; k++)
                     {
                         int at = start + k * stride;
                         y[at] = logarithm ? (float)(x[at] - peak - normalizer) : (float)(y[at] / normalizer);
                     }
-                }
-            }
-            if (attention)
-            {
-                // SDPA gives fully masked rows zero probability. Leave other
-                // NaNs alone. The zero row also gives a zero softmax Jacobian.
-                float[] logits = input.values;
-                float[] probabilities = output.values;
-                for (int start = 0; start < logits.Length; start += width)
-                {
-                    int end = start + width;
-                    int at = start;
-                    while (at < end && logits[at] == float.NegativeInfinity) at++;
-                    if (at == end)
-                        for (int j = start; j < end; j++) probabilities[j] = 0.0f;
                 }
             }
         }

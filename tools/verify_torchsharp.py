@@ -4553,6 +4553,66 @@ def cholesky_solves(s):
         s.check(z+"EmptyInfo",f"linalg.cholesky_ex({z}Empty).info",torch.linalg.cholesky_ex(empty).info)
 
 
+def lu_factors(s):
+    rng = torch.Generator().manual_seed(9284)
+    for t,dtype in enumerate((torch.float32,torch.float64)):
+        for i,(m,n) in enumerate(((4,4),(5,3),(3,6),(1,1))):
+            z = f"luf{t}N{i}"
+            data = torch.randn((2,m,n),generator=rng,dtype=dtype)*0.12 + torch.eye(m,n,dtype=dtype)*1.5
+            a = s.tensor(z+"A",data.flip(-2),True,dtype)
+            lu,piv = torch.linalg.lu_factor(a)
+            s.line(f"var {z}Pair = linalg.lu_factor({z}A);")
+            s.check(z+"Piv",z+"Pair.Pivots",piv)
+            compare_vjp(s,z+"Packed",z+"Pair.LU",lu,{z+"A":a})
+            p,l,u = torch.linalg.lu(a)
+            s.line(f"var {z}All = linalg.lu({z}A);")
+            s.check(z+"P",z+"All.P",p)
+            s.check(z+"L",z+"All.L",l)
+            s.check(z+"U",z+"All.U",u)
+            s.check(z+"Original",f"{z}All.P.matmul({z}All.L).matmul({z}All.U)",a.detach())
+        for j in range(4):
+            left,adj = bool(j&1),bool(j&2)
+            z = f"luSolve{t}N{j}"
+            v = torch.eye(3).flip(-2)*2 + torch.arange(9).reshape(3,3)/32
+            a = s.tensor(z+"A",v,True,dtype)
+            b = s.tensor(z+"B",torch.randn((2,3,2) if left else (2,2,3),dtype=dtype,generator=rng),True,dtype)
+            lu,piv = torch.linalg.lu_factor(a)
+            s.line(f"var {z}Pair = linalg.lu_factor({z}A);")
+            expr = (f"linalg.lu_solve({z}Pair.LU,{z}Pair.Pivots,{z}B,"
+                    f"left:{str(left).lower()},adjoint:{str(adj).lower()})")
+            x = torch.linalg.lu_solve(lu,piv,b,left=left,adjoint=adj)
+            compare_vjp(s,z,expr,x,{z+"A":a,z+"B":b})
+
+
+def linear_systems(s):
+    rng = torch.Generator().manual_seed(5105)
+    for t,dtype in enumerate((torch.float32,torch.float64)):
+        for i,(batch,shape,left) in enumerate((((),(3,),True),((2,),(2,3),True),
+                                               ((2,1),(1,3,3,2),True),((2,1),(1,3,2,3),False),
+                                               ((3,),(3,),True),((),(5,3,4),True))):
+            z = f"linear{t}S{i}"
+            mat = torch.randn((*batch,3,3),generator=rng,dtype=dtype)*0.08 + torch.eye(3,dtype=dtype)
+            a = s.tensor(z+"A",mat.flip(-2),True,dtype)
+            b = s.tensor(z+"B",torch.randn(shape,generator=rng,dtype=dtype),True,dtype)
+            result,info = torch.linalg.solve_ex(a,b,left=left)
+            s.line(f"var {z}Pair = linalg.solve_ex({z}A,{z}B,left:{str(left).lower()});")
+            s.check(z+"Info",z+"Pair.info",info)
+            compare_vjp(s,z,z+"Pair.result",result,{z+"A":a,z+"B":b})
+        for j,power in enumerate((-3,-1,0,1,2,5)):
+            z = f"linear{t}P{j}"
+            v = torch.randn((3,3,3),generator=rng,dtype=dtype)*0.05+torch.eye(3,dtype=dtype)
+            a = s.tensor(z+"A",v,True,dtype)
+            expr = f"{z}A.inverse()" if power==-1 else f"matrix_power({z}A,{power})"
+            compare_vjp(s,z,expr,torch.linalg.matrix_power(a,power),{z+"A":a})
+        z = f"tensorSolve{t}"
+        v = torch.eye(6,dtype=dtype) + torch.randn((6,6),generator=rng,dtype=dtype)/32
+        a = s.tensor(z+"A",v.reshape(2,3,3,2),True,dtype)
+        b = s.tensor(z+"B",torch.arange(6).reshape(2,3),True,dtype)
+        compare_vjp(s,z,f"linalg.tensorsolve({z}A,{z}B,new long[] {{2,3}})",
+                    torch.linalg.tensorsolve(a,b,dims=(2,3)),{z+"A":a,z+"B":b})
+        compare_vjp(s,z+"Inv",f"linalg.tensorinv({z}A,2L)",torch.linalg.tensorinv(a,ind=2),{z+"A":a})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4673,6 +4733,8 @@ GROUPS = (
     tensor_factories,
     triangular_solve,
     cholesky_solves,
+    lu_factors,
+    linear_systems,
 )
 
 

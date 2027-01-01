@@ -411,6 +411,15 @@ detaching it first.
   Checking the status requires synchronization on an accelerator. The real
   FP32 paths use one lane per factorization or RHS column. Real FP64 uses
   host arithmetic. All four operations support reverse mode.
+- [LU](../libraries/TorchSharp/LU.csxx) supports rectangular packed
+  factors, one-based Int32 pivots, unpacking and both orientations of
+  `lu_solve`. [Linear solves](../libraries/TorchSharp/LinearSolve.csxx)
+  include `solve_ex`, `inv_ex`, tensor systems and integer matrix powers.
+  `info` records the first zero pivot per input matrix, independent of
+  broadcast RHS batches. In an active device scope, unchecked FP32
+  solves keep internal pivots on device. Checking status or validating
+  externally supplied pivots may download them. Packed LU backward
+  assumes a nonsingular leading square factor and locally fixed pivots.
 - [Contractions](../libraries/TorchSharp/Contractions.csxx) include
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.

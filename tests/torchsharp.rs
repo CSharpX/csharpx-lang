@@ -1165,3 +1165,11 @@ fn triangular_and_cholesky_solves_preserve_broadcast_and_error_contracts() {
         "Torch triangular solve passed\n"
     );
 }
+
+#[test]
+fn lu_factors_solve_pivot_order_and_singular_status() {
+    assert_eq!(
+        run(include_str!("gpu/TorchLU.csxx"), true),
+        "Torch LU passed\n"
+    );
+}

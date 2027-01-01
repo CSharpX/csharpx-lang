@@ -371,6 +371,8 @@ public static partial class torch
                 Tensor masked = right ? zero.where(node.Auxiliary, g) : g.where(node.Auxiliary, zero);
                 return SumTo(masked, right ? y : x);
             }
+            if (op == Op.LUFactor) return LUDerivative(g,z,y);
+            if (op == Op.PivotRows) return SumTo(g.PivotRows(y,node.Axis==0,true),x);
             if (op == Op.Cholesky) return CholeskyDerivative(z,g);
             if (op == Op.CholeskySolve) return CholeskySolveDerivative(g,x,y,z,right);
             if (op == Op.TriangularSolve) return TriangularDerivative(node,g,x,y,z,right);

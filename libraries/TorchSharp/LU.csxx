@@ -1,0 +1,310 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static (Tensor P, Tensor L, Tensor U) lu(Tensor input, bool pivot = true)
+        {
+            var f = input.LUFactor(pivot,false);
+            f.info.Dispose();
+            return f.LU.UnpackLU(f.pivots,true,true,true);
+        }
+
+        public static (Tensor LU, Tensor? Pivots) lu_factor(Tensor input, bool pivot = true)
+        {
+            var f = input.LUFactor(pivot,true);
+            f.info.Dispose();
+            return (f.LU,pivot ? f.pivots : torch.empty(0,dtype:int32,device:input.PreferredDevice));
+        }
+
+        public static Tensor lu_solve(Tensor LU, Tensor pivots, Tensor B, bool left = true, bool adjoint = false,
+                                      Tensor? @out = null)
+        {
+            Tensor result = LU.SolveLU(pivots,B,left,adjoint,false);
+            if (@out is null) return result;
+            if (@out.dtype!=result.dtype || !Tensor.SameShape(result.shape,@out.shape))
+                throw new ArgumentException("Expected matching output shape and dtype.");
+            Tensor.ResolvePlacement(@out,result);
+            return @out.copy_(result);
+        }
+    }
+
+    public static (Tensor A_LU, Tensor? pivots, Tensor? infos) lu(Tensor A, bool pivot = true, bool get_infos = false)
+    {
+        var f = A.LUFactor(pivot,!get_infos);
+        if (!get_infos) f.info.Dispose();
+        Tensor p = pivot ? f.pivots : torch.empty(0,dtype:int32,device:A.PreferredDevice);
+        return (f.LU,p,get_infos ? f.info : null);
+    }
+
+    public static (Tensor P, Tensor? L, Tensor? U) lu_unpack(Tensor LU_data, Tensor LU_pivots,
+                                                          bool unpack_data = true, bool unpack_pivots = true)
+        => LU_data.UnpackLU(LU_pivots,unpack_data,unpack_pivots,false);
+
+    public static Tensor lu_solve(Tensor b, Tensor LU_data, Tensor LU_pivots)
+        => linalg.lu_solve(LU_data,LU_pivots,b);
+
+    public partial class Tensor
+    {
+        internal (Tensor LU, Tensor pivots, Tensor info) LUFactor(bool pivot, bool check)
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("Expected real Float32 or Float64 matrices.");
+            int m = (int)size(-2);
+            int n = (int)size(-1);
+            int r = Math.Min(m,n);
+            long[] batch = BatchShape(this);
+            int placement = ResolvePlacement(this,null);
+            Tensor lu = new Tensor(dimensions,dtype);
+            Tensor ipiv = new Tensor(PointShape(batch,r,-1),int32);
+            Tensor info = new Tensor(batch,int32);
+            lu.version.Placement = ipiv.version.Placement = info.version.Placement = placement;
+            bool done = false;
+            try
+            {
+                if (count!=0)
+                {
+#if CSXX_GPU_HOST
+                    if (dtype==float32 && Accelerate(this))
+                        DeviceLU(lu,ipiv,info,m,n,r,pivot);
+                    else
+#endif
+                    {
+                        EnsureHost(false);
+                        for (int i=0;i<count;i++) lu.CopyElement(this,Address(i),i);
+                        for (int b=0;b<info.count;b++)
+                            lu.FactorBatch(ipiv.version.Ints,info.version.Ints,b,m,n,r,pivot);
+                    }
+                }
+                if (check) info.CheckFactorStatus("LU");
+                Tensor result = Track(lu,Op.LUFactor,this,ipiv);
+                done = true;
+                return (result,ipiv,info);
+            }
+            finally
+            {
+                if (!done) { info.Dispose(); ipiv.Dispose(); lu.Dispose(); }
+            }
+        }
+
+        private void FactorBatch(int[] pivots, int[] info, int b, int m, int n, int r, bool pivot)
+        {
+            int start = b*m*n;
+            for (int k=0;k<r;k++)
+            {
+                int row = start+k*n;
+                int best = k;
+                if (pivot)
+                    for (int i=k+1;i<m;i++)
+                        if (Math.Abs(ReadDouble(start+i*n+k))>Math.Abs(ReadDouble(start+best*n+k))) best=i;
+                pivots[b*r+k] = best+1;
+                if (best!=k)
+                {
+                    int source = start+best*n;
+                    for (int j=0;j<n;j++)
+                    {
+                        double v = ReadDouble(row+j);
+                        WriteDouble(row+j,ReadDouble(source+j));
+                        WriteDouble(source+j,v);
+                    }
+                }
+                double diag = ReadDouble(row+k);
+                if (diag==0.0)
+                {
+                    if (info[b]==0) info[b]=k+1;
+                    continue;
+                }
+                for (int i=k+1;i<m;i++)
+                {
+                    int target = start+i*n;
+                    double factor = ReadDouble(target+k)/diag;
+                    WriteDouble(target+k,factor);
+                    for (int j=k+1;j<n;j++) WriteDouble(target+j,ReadDouble(target+j)-factor*ReadDouble(row+j));
+                }
+            }
+        }
+
+        // P^T A = L U. The swaps use one-based indices and form P^T in
+        // forward order. Apply P using the same swaps in reverse order.
+        private Tensor PivotRows(Tensor pivots, bool inverse, bool trusted)
+        {
+            if (pivots is null || pivots.dtype!=int32 || pivots.dim()<1)
+                throw new ArgumentException("Expected an Int32 pivot sequence.");
+            int rows = (int)size(-2);
+            int cols = (int)size(-1);
+            int r = (int)pivots.size(-1);
+            if (r>rows) throw new ArgumentException("Too many pivot rows.");
+            long[] pivotBatch = new long[pivots.dimensions.Length-1];
+            for (int i=0;i<pivotBatch.Length;i++) pivotBatch[i]=pivots.size(i);
+            long[] batch = Broadcast(BatchShape(this),pivotBatch);
+            long[] shape = PointShape(batch,rows,cols);
+            int placement = ResolvePlacement(this,pivots);
+            if (!trusted)
+            {
+                pivots.EnsureHost(false);
+                for (int i=0;i<pivots.count;i++)
+                {
+                    long index = pivots.ReadInteger(pivots.Address(i));
+                    if (index<1 || index>rows) throw new ArgumentOutOfRangeException("pivots");
+                }
+            }
+            if (r==0) return broadcast_to(shape).clone();
+            bool sharedP = pivots.count==r;
+            Tensor p = sharedP || SameShape(batch,pivotBatch) ? pivots : pivots.Expanded(PointShape(batch,r,-1));
+            Tensor input = SameShape(shape,dimensions) ? this : Expanded(shape);
+            Tensor result = new Tensor(shape,dtype);
+            result.version.Placement = placement;
+            if (result.count!=0)
+            {
+#if CSXX_GPU_HOST
+                if (dtype==float32 && Accelerate(input,p))
+                    result.DeviceSwapRows(input,p,rows,cols,r,inverse,sharedP);
+                else
+#endif
+                {
+                    input.EnsureHost(false);
+                    p.EnsureHost(false);
+                    int[] perm = new int[rows];
+                    for (int b=0;b<result.count/rows/cols;b++)
+                    {
+                        for (int i=0;i<rows;i++) perm[i]=i;
+                        for (int j=0;j<r;j++)
+                        {
+                            int k = inverse ? r-1-j : j;
+                            int i = (int)p.ReadInteger(p.Address(sharedP ? k : b*r+k))-1;
+                            // Recheck at the point of use. An external array can change
+                            // between the forward call and a saved pivot in backward.
+                            if (i<0 || i>=rows) throw new ArgumentOutOfRangeException("pivots");
+                            int temp = perm[k];
+                            perm[k]=perm[i];
+                            perm[i]=temp;
+                        }
+                        for (int i=0;i<rows;i++)
+                            for (int j=0;j<cols;j++)
+                                result.CopyElement(input,input.Address((b*rows+perm[i])*cols+j),(b*rows+i)*cols+j);
+                    }
+                }
+            }
+            return Track(result,Op.PivotRows,this,pivots,1.0f,inverse ? 1 : 0);
+        }
+
+        internal (Tensor P, Tensor L, Tensor U) UnpackLU(Tensor pivots, bool data, bool permutation, bool trusted)
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("Expected real packed factors.");
+            int rows = (int)size(-2);
+            int cols = (int)size(-1);
+            int r = Math.Min(rows,cols);
+            long[] batch = BatchShape(this);
+            Tensor p;
+            if (permutation)
+            {
+                if (pivots is null || !SameShape(pivots.dimensions,PointShape(batch,r,-1)))
+                    throw new ArgumentException("Pivot shape does not match packed factors.");
+                p = torch.eye(rows,dtype:dtype,device:PreferredDevice).PivotRows(pivots,true,trusted);
+            }
+            else p = torch.empty(0,dtype:dtype,device:PreferredDevice);
+            Tensor l = data ? narrow(-1,0,r).tril(-1).add(torch.eye(rows,r,dtype:dtype,device:PreferredDevice))
+                            : torch.empty(0,dtype:dtype,device:PreferredDevice);
+            Tensor u = data ? narrow(-2,0,r).triu() : torch.empty(0,dtype:dtype,device:PreferredDevice);
+            return (p,l,u);
+        }
+
+        internal Tensor SolveLU(Tensor pivots, Tensor rhs, bool left, bool adjoint, bool trusted)
+        {
+            int n = SquareOrder();
+            if (rhs.dim()<2 || rhs.size(left ? -2 : -1)!=n || rhs.dtype!=dtype ||
+                pivots is null || !SameShape(pivots.dimensions,PointShape(BatchShape(this),n,-1)))
+                throw new ArgumentException("Expected a matching factor, pivot sequence and matrix right hand side.");
+            ResolvePlacement(this,rhs);
+            if (!left) return SolveLU(pivots,rhs.mT,true,!adjoint,trusted).mT;
+            if (!adjoint)
+            {
+                Tensor b = rhs.PivotRows(pivots,false,trusted);
+                return TriangularLeft(TriangularLeft(b,false,true),true,false);
+            }
+            Tensor transposed = mT;
+            Tensor y = transposed.TriangularLeft(rhs,false,false);
+            return transposed.TriangularLeft(y,true,true).PivotRows(pivots,true,trusted);
+        }
+
+        // Differentiate the leading square block and the extra rows or
+        // columns separately so rectangular factors need no padding.
+        private static Tensor LUDerivative(Tensor g, Tensor lu, Tensor pivots)
+        {
+            int m = (int)lu.size(-2);
+            int n = (int)lu.size(-1);
+            int k = Math.Min(m,n);
+            if (k==0) return g;
+            Tensor core = lu.narrow(-2,0,k).narrow(-1,0,k);
+            Tensor delta = g.narrow(-2,0,k).narrow(-1,0,k);
+            Tensor l = core.tril(-1).add(torch.eye(k,dtype:lu.dtype,device:lu.PreferredDevice));
+            Tensor u = core.triu();
+            Tensor dl = delta.tril(-1);
+            Tensor du = delta.triu();
+            Tensor tail = null;
+            if (m>k)
+            {
+                Tensor rest = lu.narrow(-2,k,m-k);
+                tail = u.TriangularLeft(g.narrow(-2,k,m-k).mT,true,false).mT;
+                du = du.sub(rest.mT.matmul(tail));
+            }
+            if (n>k)
+            {
+                Tensor rest = lu.narrow(-1,k,n-k);
+                tail = l.mT.TriangularLeft(g.narrow(-1,k,n-k),true,true);
+                dl = dl.sub(tail.matmul(rest.mT));
+            }
+            Tensor mid = l.mT.matmul(dl).tril(-1).add(du.matmul(u.mT).triu());
+            Tensor tmp = l.mT.TriangularLeft(mid,true,true);
+            Tensor result = u.TriangularLeft(tmp.mT,true,false).mT;
+            if (tail is not null) result = torch.cat(new Tensor[] { result,tail },m>k ? -2 : -1);
+            return result.PivotRows(pivots,true,true);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceLU(Tensor lu, Tensor pivots, Tensor info, int m, int n, int r, bool pivot)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input = DisposeScope.Input(this,0);
+                nint values = DisposeScope.Output((ulong)lu.nbytes,out long owner);
+                nint swaps = DisposeScope.Output((ulong)pivots.nbytes,out long swapOwner);
+                nint codes = DisposeScope.Output((ulong)info.nbytes,out long codeOwner);
+                int blocks = Math.Min(65535,1+(info.count-1)/64);
+                Cuda.Check(Kernels.LUFactor(blocks,64,input,values,swaps,codes,m,n,r,info.count,pivot,
+                                            DisposeScope.BeginDispatch()));
+                lu.AttachDevice(values,owner);
+                pivots.AttachDevice(swaps,swapOwner);
+                info.AttachDevice(codes,codeOwner);
+                if (own) { lu.EnsureHost(true); pivots.EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void DeviceSwapRows(Tensor input, Tensor pivots, int rows, int cols, int r, bool inverse, bool sharedP)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint source = DisposeScope.Input(input,0);
+                nint swaps = DisposeScope.Input(pivots,1);
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                int jobs = count/rows;
+                int blocks = Math.Min(65535,1+(jobs-1)/128);
+                Cuda.Check(Kernels.PivotRows(blocks,128,source,swaps,dst,rows,cols,r,jobs,inverse,sharedP,
+                                             DisposeScope.BeginDispatch()));
+                AttachDevice(dst,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

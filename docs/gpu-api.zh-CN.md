@@ -1,8 +1,8 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1281 / 1640（78.1%），按完整方法声明文本匹配 1776 / 2364（75.1%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1297 / 1640（79.1%），按完整方法声明文本匹配 1792 / 2364（75.8%）。**
 
-还差 588 条声明。其中 393 条缺少同名方法，195 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 572 条声明。其中 377 条缺少同名方法，195 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
@@ -22,12 +22,12 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 | 50.0% |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
 | `Utils.TensorAccessor` | 8 | 7 | 1 | 6 | 8 / 10 | 80.0% |
-| `torch` | 539 | 384 | 155 | 366 | 638 / 908 | 70.3% |
-| `torch.Tensor` | 561 | 461 | 100 | 439 | 571 / 733 | 77.9% |
+| `torch` | 539 | 389 | 150 | 371 | 643 / 908 | 70.8% |
+| `torch.Tensor` | 561 | 463 | 98 | 441 | 573 / 733 | 78.2% |
 | `torch.autograd` | 4 | 4 | 0 | 4 | 6 / 6 | 100.0% |
 | `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 | 83.3% |
 | `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 | 0.0% |
-| `torch.linalg` | 38 | 9 | 29 | 9 | 9 / 48 | 18.8% |
+| `torch.linalg` | 38 | 18 | 20 | 18 | 18 / 48 | 37.5% |
 | `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 | 100.0% |
 | `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 | 100.0% |
 | `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 | 53.3% |
@@ -156,7 +156,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `torch`
 
-### 已同名（384）
+### 已同名（389）
 
 - `BoolTensor`、`ByteTensor`、`DoubleTensor`、`FloatTensor`、`IntTensor`、`LongTensor`、`NewDisposeScope`、`ShortTensor`
 - `WrappedTensorDisposeScope`、`abs`、`abs_`、`absolute`、`absolute_`、`acos`、`acos_`、`acosh`
@@ -181,33 +181,34 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 - `flipud`、`floor`、`floor_`、`floor_divide`、`floor_divide_`、`fmod`、`fmod_`、`frac`
 - `frac_`、`from_array`、`full`、`full_like`、`gather`、`ge`、`ger`、`get_rng_state`
 - `greater`、`greater_equal`、`gt`、`hsplit`、`hstack`、`index_add`、`index_add_`、`index_copy`
-- `index_copy_`、`index_fill`、`index_fill_`、`index_select`、`initial_seed`、`inner`、`is_complex`、`is_floating_point`
-- `is_grad_enabled`、`is_integral`、`is_nonzero`、`is_quantized`、`isclose`、`isfinite`、`isinf`、`isnan`
-- `isneginf`、`isposinf`、`isreal`、`kron`、`kthvalue`、`le`、`lerp`、`less`
-- `less_equal`、`linspace`、`log`、`log10`、`log10_`、`log1p`、`log1p_`、`log2`
-- `log2_`、`log_`、`logcumsumexp`、`logical_and`、`logical_and_`、`logical_not`、`logical_or`、`logical_or_`
-- `logical_xor`、`logical_xor_`、`logit`、`logit_`、`logspace`、`logsumexp`、`lt`、`manual_seed`
-- `masked_select`、`matmul`、`max`、`max_int_value`、`maximum`、`mean`、`median`、`meshgrid`
-- `min`、`minimum`、`mm`、`mode`、`moveaxis`、`movedim`、`msort`、`mul`
-- `mul_`、`multinomial`、`multiply`、`multiply_`、`mv`、`nanmedian`、`nanquantile`、`narrow`
-- `ne`、`neg`、`neg_`、`negative`、`negative_`、`no_grad`、`nonzero`、`norm`
-- `normal`、`not_equal`、`numel`、`ones`、`ones_like`、`outer`、`permute`、`poisson`
-- `positive`、`pow`、`pow_`、`prod`、`promote_types`、`quantile`、`quantize_per_channel`、`quantize_per_tensor`
-- `rad2deg`、`rad2deg_`、`rand`、`rand_like`、`randint`、`randint_like`、`randn`、`randn_like`
-- `randperm`、`ravel`、`reciprocal`、`reciprocal_`、`remainder`、`remainder_`、`repeat_interleave`、`reshape`
-- `result_type`、`roll`、`rot90`、`round`、`round_`、`row_stack`、`rsqrt`、`rsqrt_`
-- `scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`seed`、`select`、`select_scatter`、`set_grad_enabled`
-- `set_rng_state`、`sgn`、`sgn_`、`sigmoid`、`sigmoid_`、`sign`、`sign_`、`signbit`
-- `sin`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`、`slice_scatter`、`softmax`
-- `sort`、`split`、`sqrt`、`sqrt_`、`square`、`squeeze`、`squeeze_`、`stack`
-- `std`、`std_mean`、`sub`、`sub_`、`subtract`、`subtract_`、`sum`、`swapaxes`
-- `swapdims`、`t`、`take`、`take_along_dim`、`tan`、`tan_`、`tanh`、`tanh_`
-- `tensor`、`tensor_split`、`tensordot`、`tile`、`topk`、`trace`、`transpose`、`tril`
-- `tril_`、`tril_indices`、`triu`、`triu_`、`triu_indices`、`true_divide`、`true_divide_`、`trunc`
-- `trunc_`、`unbind`、`unflatten`、`unsqueeze`、`unsqueeze_`、`vander`、`var`、`var_mean`
-- `vdot`、`vsplit`、`vstack`、`where`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
+- `index_copy_`、`index_fill`、`index_fill_`、`index_select`、`initial_seed`、`inner`、`inverse`、`is_complex`
+- `is_floating_point`、`is_grad_enabled`、`is_integral`、`is_nonzero`、`is_quantized`、`isclose`、`isfinite`、`isinf`
+- `isnan`、`isneginf`、`isposinf`、`isreal`、`kron`、`kthvalue`、`le`、`lerp`
+- `less`、`less_equal`、`linspace`、`log`、`log10`、`log10_`、`log1p`、`log1p_`
+- `log2`、`log2_`、`log_`、`logcumsumexp`、`logical_and`、`logical_and_`、`logical_not`、`logical_or`
+- `logical_or_`、`logical_xor`、`logical_xor_`、`logit`、`logit_`、`logspace`、`logsumexp`、`lt`
+- `lu`、`lu_solve`、`lu_unpack`、`manual_seed`、`masked_select`、`matmul`、`matrix_power`、`max`
+- `max_int_value`、`maximum`、`mean`、`median`、`meshgrid`、`min`、`minimum`、`mm`
+- `mode`、`moveaxis`、`movedim`、`msort`、`mul`、`mul_`、`multinomial`、`multiply`
+- `multiply_`、`mv`、`nanmedian`、`nanquantile`、`narrow`、`ne`、`neg`、`neg_`
+- `negative`、`negative_`、`no_grad`、`nonzero`、`norm`、`normal`、`not_equal`、`numel`
+- `ones`、`ones_like`、`outer`、`permute`、`poisson`、`positive`、`pow`、`pow_`
+- `prod`、`promote_types`、`quantile`、`quantize_per_channel`、`quantize_per_tensor`、`rad2deg`、`rad2deg_`、`rand`
+- `rand_like`、`randint`、`randint_like`、`randn`、`randn_like`、`randperm`、`ravel`、`reciprocal`
+- `reciprocal_`、`remainder`、`remainder_`、`repeat_interleave`、`reshape`、`result_type`、`roll`、`rot90`
+- `round`、`round_`、`row_stack`、`rsqrt`、`rsqrt_`、`scatter`、`scatter_`、`scatter_add`
+- `scatter_add_`、`seed`、`select`、`select_scatter`、`set_grad_enabled`、`set_rng_state`、`sgn`、`sgn_`
+- `sigmoid`、`sigmoid_`、`sign`、`sign_`、`signbit`、`sin`、`sin_`、`sinc`
+- `sinc_`、`sinh`、`sinh_`、`slice_scatter`、`softmax`、`sort`、`split`、`sqrt`
+- `sqrt_`、`square`、`squeeze`、`squeeze_`、`stack`、`std`、`std_mean`、`sub`
+- `sub_`、`subtract`、`subtract_`、`sum`、`swapaxes`、`swapdims`、`t`、`take`
+- `take_along_dim`、`tan`、`tan_`、`tanh`、`tanh_`、`tensor`、`tensor_split`、`tensordot`
+- `tile`、`topk`、`trace`、`transpose`、`tril`、`tril_`、`tril_indices`、`triu`
+- `triu_`、`triu_indices`、`true_divide`、`true_divide_`、`trunc`、`trunc_`、`unbind`、`unflatten`
+- `unsqueeze`、`unsqueeze_`、`vander`、`var`、`var_mean`、`vdot`、`vsplit`、`vstack`
+- `where`、`xlogy`、`xlogy_`、`zeros`、`zeros_like`
 
-### 缺少（155）
+### 缺少（150）
 
 - `CheckForErrors`、`InitializeDevice`、`InitializeDeviceType`、`NormalizeNuGetVersion`、`TryInitializeDeviceType`、`_assert`、`_sample_dirichlet`、`_standard_gamma`
 - `angle`、`are_deterministic_algorithms_enabled`、`bartlett_window`、`bincount`、`binomial`、`bitwise_left_shift`、`bitwise_left_shift_`、`bitwise_right_shift`
@@ -217,22 +218,21 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 - `float_power_`、`fmax`、`fmin`、`frexp`、`from_file`、`frombuffer`、`gcd`、`gcd_`
 - `geqrf`、`get_default_device`、`get_default_dtype`、`get_deterministic_debug_mode`、`get_float32_matmul_precision`、`get_num_interop_threads`、`get_num_threads`、`gradient`
 - `hamming_window`、`hann_window`、`heaviside`、`heaviside_`、`histc`、`histogram`、`hypot`、`i0`
-- `i0_`、`igamma`、`igammac`、`imag`、`index_reduce`、`inference_mode`、`inverse`、`is_conj`
-- `is_deterministic_algorithms_warn_only_enabled`、`is_inference_mode_enabled`、`is_neg`、`is_storage`、`is_tensor`、`is_warn_always_enabled`、`isin`、`istft`
-- `kaiser_window`、`lcm`、`lcm_`、`ldexp`、`ldexp_`、`lgamma`、`lgamma_`、`load`
-- `logaddexp`、`logaddexp2`、`logdet`、`lstsq`、`lu`、`lu_solve`、`lu_unpack`、`matrix_exp`
-- `matrix_power`、`matrix_rank`、`mps_is_available`、`mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`
-- `nansum`、`nextafter`、`nextafter_`、`orgqr`、`ormqr`、`pca_lowrank`、`pinverse`、`polar`
-- `polygamma`、`polygamma_`、`qr`、`quantized_batch_norm`、`quantized_max_pool1d`、`quantized_max_pool2d`、`rand_float`、`rand_out`
-- `randint_bool`、`randint_int`、`randint_long`、`randint_out`、`randn_float`、`randperm_out`、`real`、`renorm`
-- `resolve_conj`、`resolve_neg`、`save`、`searchsorted`、`set_default_device`、`set_default_dtype`、`set_default_tensor_type`、`set_deterministic_debug_mode`
-- `set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`、`set_printoptions`、`set_warn_always`、`slogdet`、`sparse`、`sparse_coo_tensor`
-- `stft`、`svd`、`svd_lowrank`、`symeig`、`trapezoid`、`trapz`、`unique`、`unique_consecutive`
-- `use_deterministic_algorithms`、`view_as_complex`、`view_as_real`
+- `i0_`、`igamma`、`igammac`、`imag`、`index_reduce`、`inference_mode`、`is_conj`、`is_deterministic_algorithms_warn_only_enabled`
+- `is_inference_mode_enabled`、`is_neg`、`is_storage`、`is_tensor`、`is_warn_always_enabled`、`isin`、`istft`、`kaiser_window`
+- `lcm`、`lcm_`、`ldexp`、`ldexp_`、`lgamma`、`lgamma_`、`load`、`logaddexp`
+- `logaddexp2`、`logdet`、`lstsq`、`matrix_exp`、`matrix_rank`、`mps_is_available`、`mvlgamma`、`mvlgamma_`
+- `nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`nextafter`、`nextafter_`、`orgqr`、`ormqr`
+- `pca_lowrank`、`pinverse`、`polar`、`polygamma`、`polygamma_`、`qr`、`quantized_batch_norm`、`quantized_max_pool1d`
+- `quantized_max_pool2d`、`rand_float`、`rand_out`、`randint_bool`、`randint_int`、`randint_long`、`randint_out`、`randn_float`
+- `randperm_out`、`real`、`renorm`、`resolve_conj`、`resolve_neg`、`save`、`searchsorted`、`set_default_device`
+- `set_default_dtype`、`set_default_tensor_type`、`set_deterministic_debug_mode`、`set_float32_matmul_precision`、`set_num_interop_threads`、`set_num_threads`、`set_printoptions`、`set_warn_always`
+- `slogdet`、`sparse`、`sparse_coo_tensor`、`stft`、`svd`、`svd_lowrank`、`symeig`、`trapezoid`
+- `trapz`、`unique`、`unique_consecutive`、`use_deterministic_algorithms`、`view_as_complex`、`view_as_real`
 
 ## `torch.Tensor`
 
-### 已同名（461）
+### 已同名（463）
 
 - `DetachFromDisposeScope`、`DetatchFromDisposeScope`、`Dispose`、`Load`、`MoveToOtherDisposeScope`、`MoveToOuterDisposeScope`、`ReadBytesFromStream`、`ReadCpuBFloat16`
 - `ReadCpuBool`、`ReadCpuByte`、`ReadCpuDouble`、`ReadCpuFloat16`、`ReadCpuInt16`、`ReadCpuInt32`、`ReadCpuInt64`、`ReadCpuSByte`
@@ -262,52 +262,52 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 - `gelu_`、`geometric_`、`ger`、`glu`、`greater`、`greater_equal`、`gt`、`gt_`
 - `half`、`hardsigmoid`、`hardsigmoid_`、`hardswish`、`hardswish_`、`hardtanh`、`hardtanh_`、`has_names`
 - `hsplit`、`index`、`index_add`、`index_add_`、`index_copy`、`index_copy_`、`index_fill`、`index_fill_`
-- `index_put_`、`index_select`、`inner`、`int`、`int_repr`、`is_complex`、`is_contiguous`、`is_cpu`
-- `is_floating_point`、`is_integral`、`is_nonzero`、`is_quantized`、`isclose`、`isfinite`、`isinf`、`isnan`
-- `isneginf`、`isposinf`、`isreal`、`item`、`kron`、`kthvalue`、`le`、`le_`
-- `leaky_relu`、`leaky_relu_`、`lerp`、`lerp_`、`less`、`less_equal`、`log`、`log10`
-- `log10_`、`log1p`、`log1p_`、`log2`、`log2_`、`log_`、`log_normal_`、`log_sigmoid`
-- `log_softmax`、`logcumsumexp`、`logical_and`、`logical_and_`、`logical_not`、`logical_not_`、`logical_or`、`logical_or_`
-- `logical_xor`、`logical_xor_`、`logit`、`logit_`、`logsumexp`、`long`、`lt`、`lt_`
-- `masked_fill`、`masked_fill_`、`masked_select`、`matmul`、`max`、`maximum`、`mean`、`median`
-- `min`、`minimum`、`mm`、`mode`、`moveaxis`、`movedim`、`msort`、`mul`
-- `mul_`、`multinomial`、`multiply`、`mv`、`nanmedian`、`nanquantile`、`narrow`、`ne`
-- `ne_`、`neg`、`neg_`、`negative`、`new_empty`、`new_full`、`new_ones`、`new_zeros`
-- `nonzero`、`nonzero_as_list`、`norm`、`normal_`、`not_equal`、`numel`、`ones`、`ones_like`
-- `outer`、`permute`、`poisson`、`positive`、`pow`、`pow_`、`prelu`、`prod`
-- `q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`、`quantile`、`rad2deg`、`rad2deg_`
-- `rand_like`、`randint_like`、`randn_like`、`random_`、`ravel`、`reciprocal`、`reciprocal_`、`refine_names`
-- `relu`、`relu6`、`relu6_`、`relu_`、`remainder`、`remainder_`、`rename`、`rename_`
-- `repeat`、`repeat_interleave`、`requires_grad_`、`reshape`、`retain_grad`、`roll`、`rot90`、`round`
-- `round_`、`rrelu`、`rrelu_`、`rsqrt`、`rsqrt_`、`scatter`、`scatter_`、`scatter_add`
-- `scatter_add_`、`select`、`select_scatter`、`selu`、`selu_`、`set_`、`sgn`、`sgn_`
-- `short`、`sigmoid`、`sigmoid_`、`sign`、`sign_`、`signbit`、`silu`、`silu_`
-- `sin`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`、`size`、`slice`
-- `slice_scatter`、`softmax`、`softplus`、`sort`、`split`、`sqrt`、`sqrt_`、`square`
-- `squeeze`、`squeeze_`、`std`、`std_mean`、`storage_offset`、`stride`、`sub`、`sub_`
-- `subtract`、`subtract_`、`sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`
-- `tan`、`tan_`、`tanh`、`tanh_`、`tensor_split`、`tensordot`、`threshold`、`threshold_`
-- `tile`、`to`、`to_type`、`topk`、`trace`、`transpose`、`transpose_`、`tril`
-- `tril_`、`triu`、`triu_`、`true_divide`、`true_divide_`、`trunc`、`trunc_`、`type`
-- `type_as`、`unbind`、`unflatten`、`unfold`、`uniform_`、`unsqueeze`、`unsqueeze_`、`vander`
-- `var`、`var_mean`、`vdot`、`view`、`view_as`、`vsplit`、`where`、`with_requires_grad`
-- `xlogy`、`xlogy_`、`zero_`、`zeros`、`zeros_like`
+- `index_put_`、`index_select`、`inner`、`int`、`int_repr`、`inverse`、`is_complex`、`is_contiguous`
+- `is_cpu`、`is_floating_point`、`is_integral`、`is_nonzero`、`is_quantized`、`isclose`、`isfinite`、`isinf`
+- `isnan`、`isneginf`、`isposinf`、`isreal`、`item`、`kron`、`kthvalue`、`le`
+- `le_`、`leaky_relu`、`leaky_relu_`、`lerp`、`lerp_`、`less`、`less_equal`、`log`
+- `log10`、`log10_`、`log1p`、`log1p_`、`log2`、`log2_`、`log_`、`log_normal_`
+- `log_sigmoid`、`log_softmax`、`logcumsumexp`、`logical_and`、`logical_and_`、`logical_not`、`logical_not_`、`logical_or`
+- `logical_or_`、`logical_xor`、`logical_xor_`、`logit`、`logit_`、`logsumexp`、`long`、`lt`
+- `lt_`、`masked_fill`、`masked_fill_`、`masked_select`、`matmul`、`matrix_power`、`max`、`maximum`
+- `mean`、`median`、`min`、`minimum`、`mm`、`mode`、`moveaxis`、`movedim`
+- `msort`、`mul`、`mul_`、`multinomial`、`multiply`、`mv`、`nanmedian`、`nanquantile`
+- `narrow`、`ne`、`ne_`、`neg`、`neg_`、`negative`、`new_empty`、`new_full`
+- `new_ones`、`new_zeros`、`nonzero`、`nonzero_as_list`、`norm`、`normal_`、`not_equal`、`numel`
+- `ones`、`ones_like`、`outer`、`permute`、`poisson`、`positive`、`pow`、`pow_`
+- `prelu`、`prod`、`q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`、`quantile`
+- `rad2deg`、`rad2deg_`、`rand_like`、`randint_like`、`randn_like`、`random_`、`ravel`、`reciprocal`
+- `reciprocal_`、`refine_names`、`relu`、`relu6`、`relu6_`、`relu_`、`remainder`、`remainder_`
+- `rename`、`rename_`、`repeat`、`repeat_interleave`、`requires_grad_`、`reshape`、`retain_grad`、`roll`
+- `rot90`、`round`、`round_`、`rrelu`、`rrelu_`、`rsqrt`、`rsqrt_`、`scatter`
+- `scatter_`、`scatter_add`、`scatter_add_`、`select`、`select_scatter`、`selu`、`selu_`、`set_`
+- `sgn`、`sgn_`、`short`、`sigmoid`、`sigmoid_`、`sign`、`sign_`、`signbit`
+- `silu`、`silu_`、`sin`、`sin_`、`sinc`、`sinc_`、`sinh`、`sinh_`
+- `size`、`slice`、`slice_scatter`、`softmax`、`softplus`、`sort`、`split`、`sqrt`
+- `sqrt_`、`square`、`squeeze`、`squeeze_`、`std`、`std_mean`、`storage_offset`、`stride`
+- `sub`、`sub_`、`subtract`、`subtract_`、`sum`、`swapaxes`、`swapdims`、`t`
+- `take`、`take_along_dim`、`tan`、`tan_`、`tanh`、`tanh_`、`tensor_split`、`tensordot`
+- `threshold`、`threshold_`、`tile`、`to`、`to_type`、`topk`、`trace`、`transpose`
+- `transpose_`、`tril`、`tril_`、`triu`、`triu_`、`true_divide`、`true_divide_`、`trunc`
+- `trunc_`、`type`、`type_as`、`unbind`、`unflatten`、`unfold`、`uniform_`、`unsqueeze`
+- `unsqueeze_`、`vander`、`var`、`var_mean`、`vdot`、`view`、`view_as`、`vsplit`
+- `where`、`with_requires_grad`、`xlogy`、`xlogy_`、`zero_`、`zeros`、`zeros_like`
 
-### 缺少（100）
+### 缺少（98）
 
 - `DecoupleFromNativeHandle`、`Equals`、`GetHashCode`、`ToString`、`UnsafeCreateTensor`、`angle`、`arange_out`、`bincount`
 - `binomial`、`bitwise_left_shift`、`bitwise_left_shift_`、`bitwise_right_shift`、`bitwise_right_shift_`、`bucketize`、`cdouble`、`cfloat`
 - `conj_physical`、`conj_physical_`、`copysign`、`copysign_`、`corrcoef`、`cov`、`cummax`、`cummin`
 - `cumulative_trapezoid`、`det`、`diff`、`digamma`、`digamma_`、`float_power`、`float_power_`、`fmax`
 - `fmin`、`frexp`、`gcd`、`gcd_`、`geqrf`、`heaviside`、`heaviside_`、`histc`
-- `hypot`、`i0`、`i0_`、`igamma`、`igammac`、`inverse`、`is_conj`、`is_neg`
-- `is_pinned`、`isin`、`istft`、`lcm`、`lcm_`、`ldexp`、`ldexp_`、`less_equal_`
-- `lgamma`、`lgamma_`、`load`、`logaddexp`、`logaddexp2`、`logdet`、`masked_scatter`、`masked_scatter_`
-- `matrix_exp`、`matrix_power`、`mps`、`mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`
-- `nansum`、`nextafter`、`nextafter_`、`not_equal_`、`op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`
-- `polygamma`、`polygamma_`、`rand_out`、`randint_out`、`randn_out`、`randperm_out`、`renorm`、`resolve_conj`
-- `resolve_neg`、`save`、`stft`、`storage`、`to_dense`、`to_sparse`、`tolist`、`trapezoid`
-- `unique`、`unique_consecutive`、`view_as_complex`、`view_as_real`
+- `hypot`、`i0`、`i0_`、`igamma`、`igammac`、`is_conj`、`is_neg`、`is_pinned`
+- `isin`、`istft`、`lcm`、`lcm_`、`ldexp`、`ldexp_`、`less_equal_`、`lgamma`
+- `lgamma_`、`load`、`logaddexp`、`logaddexp2`、`logdet`、`masked_scatter`、`masked_scatter_`、`matrix_exp`
+- `mps`、`mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`nextafter`
+- `nextafter_`、`not_equal_`、`op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`、`polygamma`、`polygamma_`
+- `rand_out`、`randint_out`、`randn_out`、`randperm_out`、`renorm`、`resolve_conj`、`resolve_neg`、`save`
+- `stft`、`storage`、`to_dense`、`to_sparse`、`tolist`、`trapezoid`、`unique`、`unique_consecutive`
+- `view_as_complex`、`view_as_real`
 
 ## `torch.autograd`
 
@@ -337,17 +337,17 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `torch.linalg`
 
-### 已同名（9）
+### 已同名（18）
 
-- `cholesky`、`cholesky_ex`、`cross`、`diagonal`、`multi_dot`、`solve_triangular`、`vander`、`vecdot`
-- `vector_norm`
+- `cholesky`、`cholesky_ex`、`cross`、`diagonal`、`inv`、`inv_ex`、`lu`、`lu_factor`
+- `lu_solve`、`multi_dot`、`solve`、`solve_ex`、`solve_triangular`、`tensorinv`、`tensorsolve`、`vander`
+- `vecdot`、`vector_norm`
 
-### 缺少（29）
+### 缺少（20）
 
-- `cond`、`det`、`eig`、`eigh`、`eigvals`、`eigvalsh`、`householder_product`、`inv`
-- `inv_ex`、`ldl_factor`、`ldl_factor_ex`、`ldl_solve`、`lstsq`、`lu`、`lu_factor`、`lu_solve`
-- `matrix_exp`、`matrix_norm`、`matrix_rank`、`norm`、`pinv`、`qr`、`slogdet`、`solve`
-- `solve_ex`、`svd`、`svdvals`、`tensorinv`、`tensorsolve`
+- `cond`、`det`、`eig`、`eigh`、`eigvals`、`eigvalsh`、`householder_product`、`ldl_factor`
+- `ldl_factor_ex`、`ldl_solve`、`lstsq`、`matrix_exp`、`matrix_norm`、`matrix_rank`、`norm`、`pinv`
+- `qr`、`slogdet`、`svd`、`svdvals`
 
 ## `torch.nn`
 

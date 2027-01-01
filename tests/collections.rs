@@ -16,6 +16,14 @@ fn build(source: &str, release: bool) -> (tempfile::TempDir, Command) {
     (dir, command)
 }
 
+#[test]
+fn reference_pairs_and_value_tuples_keep_distinct_identity_and_mutability() {
+    run_both(
+        include_str!("compatibility/match/reference_tuple.csxx"),
+        "weights\ndynamic\n6\nTrue\nFalse\n",
+    );
+}
+
 fn run_both(source: &str, expected: &str) {
     for release in [false, true] {
         let (_dir, mut app) = build(source, release);

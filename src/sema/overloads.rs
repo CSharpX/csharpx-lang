@@ -30,17 +30,8 @@ fn method_label(class: &str, name: &str) -> String {
     match name {
         "<ctor>" => class.to_owned(),
         _ if class.is_empty() || class == ast::TOP_LEVEL_CLASS => name.to_owned(),
-        _ if class == crate::stdlib::CHANNEL_FACTORY => {
-            format!("{}.{name}", crate::stdlib::CHANNEL)
-        }
-        _ if class == crate::stdlib::OPTION_FACTORY => {
-            format!("{}.{name}", crate::stdlib::OPTION)
-        }
-        _ if class == crate::stdlib::RESULT_FACTORY => {
-            format!("{}.{name}", crate::stdlib::RESULT)
-        }
-        _ if class == crate::stdlib::IMMUTABLE_ARRAY_FACTORY => {
-            format!("{}.{name}", crate::stdlib::IMMUTABLE_ARRAY)
+        _ if class.ends_with("#factory") => {
+            format!("{}.{name}", class.trim_end_matches("#factory"))
         }
         _ if class == crate::stdlib::VALUE_TASK_VOID => {
             format!("{}.{name}", crate::stdlib::VALUE_TASK)

@@ -2772,3 +2772,29 @@ CSharpX Debug 和 Release 对照，预期 6、11、13、20。运行
 `cargo test --locked --offline --test objects -- nested_` 覆盖外部读取私有接口的
 CSXX2017、与外层同名的 CSXX2002、捕获和派发。
 未扩展接口中的嵌套声明或默认接口实现。
+
+## P0.56 引用元组和静态工厂同名时分开登记
+
+`nn.Sequential(IEnumerable<System.Tuple<string, torch.nn.Module<Tensor, Tensor>>>)`
+要求 BCL 引用类型。添加 `stdlib/Tuple.csxx` 的二元 `Tuple<T1,T2>`，
+只读 `Item1/Item2`，构造、`Deconstruct` 与 `Tuple.Create`。表达式
+`(name, layer)` 仍用 `src/tuples.rs` 的内联可变值类型。二者都能解构，
+引用类型赋值保留对象身份。这里只覆盖二元构造和读取，未覆盖其他元数、结构相等和比较接口。
+
+移植时有三个入口需要一致。
+
+1. `src/stdlib.rs::types` 和 `append` 加入 `System.Tuple`，只按需加载。
+   `static_factory` 将同名静态类映射到内部 `System.Tuple#factory`。
+   分类要依据 `static_class`，泛型类必须保留原名。
+2. `src/namespaces.rs` 在 `lookup` 得到公开名之后先把公开名写入
+   `required`，再用同一张表重写静态调用的接收者。否则库没有加载，
+   或出现两份 `System.Tuple` 触发 CSXX2002。`ValueTask#0` 另保留原有规则。
+3. `src/sema/overloads.rs::method_label` 隐藏内部后缀。
+   关联测试包括 `collections::reference_pairs_and_value_tuples_keep_distinct_identity_and_mutability`、
+   `phase1_systems`（Option/Result）、`phase2_baremetal_simd`、`channels` 和
+   `phase3_async_generators`（ImmutableArray）。
+
+最小定位可以先写 `var p = Tuple.Create(1,2); var (x,y)=p;`。紧接着写
+`var t = (x,y);` 时，冲突还可能被前置的 CSXX2007 “cannot infer tuple element”
+遮住。先用显式 `new Tuple<int,int>(1,2)` 检查声明和工厂绑定，再检查上下文推断。
+Roslyn 与本分支 Debug/Release 对照见 `tests/compatibility/match/reference_tuple.csxx`。

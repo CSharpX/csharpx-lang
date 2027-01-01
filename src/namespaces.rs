@@ -2380,14 +2380,8 @@ impl Resolver<'_> {
                         e.qualifier = Some(Qualifier::Type(owner.into()));
                         // Static factories and generic types of the same name have distinct arities.
                         let owner = match resolved.as_str() {
-                            stdlib::CHANNEL => stdlib::CHANNEL_FACTORY,
-                            stdlib::OPTION => stdlib::OPTION_FACTORY,
-                            stdlib::RESULT => stdlib::RESULT_FACTORY,
-                            stdlib::VECTOR128 => stdlib::VECTOR128_FACTORY,
-                            stdlib::VECTOR256 => stdlib::VECTOR256_FACTORY,
                             stdlib::VALUE_TASK => stdlib::VALUE_TASK_VOID,
-                            stdlib::IMMUTABLE_ARRAY => stdlib::IMMUTABLE_ARRAY_FACTORY,
-                            other => other,
+                            other => stdlib::static_factory(other).unwrap_or(other),
                         };
                         *name = format!("{owner}.{method}");
                     } else if let Some((resolved, rest)) = {

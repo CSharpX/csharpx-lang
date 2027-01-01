@@ -1,0 +1,12 @@
+using System;
+var pair = Tuple.Create("weights", new Layer(6));
+var (name, layer) = pair;
+var ordinary = (name, layer);
+var fixedName = new System.Tuple<string, Layer>("other", pair.Item2);
+ordinary.name = "dynamic";
+Console.WriteLine(pair.Item1);
+Console.WriteLine(ordinary.name);
+Console.WriteLine(layer.N);
+Console.WriteLine(object.ReferenceEquals(fixedName.Item2, layer));
+Console.WriteLine(object.ReferenceEquals(fixedName,pair));
+class Layer { public int N; public Layer(int n) { N=n; } }

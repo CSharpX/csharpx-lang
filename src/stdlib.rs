@@ -469,6 +469,7 @@ pub fn types() -> HashSet<String> {
         "System.Action",
         "System.Predicate",
         "System.Comparison",
+        REFERENCE_TUPLE,
         EXCEPTION,
         PAIR,
         LIST,
@@ -517,6 +518,23 @@ pub fn types() -> HashSet<String> {
 
 pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
+pub const REFERENCE_TUPLE: &str = "System.Tuple";
+
+// A static factory and the homonymous generic type share the public name
+// but not the internal owner. Keep declaration loading and calls in sync.
+pub fn static_factory(owner: &str) -> Option<&'static str> {
+    match owner {
+        CHANNEL => Some(CHANNEL_FACTORY),
+        OPTION => Some(OPTION_FACTORY),
+        RESULT => Some(RESULT_FACTORY),
+        VECTOR128 => Some(VECTOR128_FACTORY),
+        VECTOR256 => Some(VECTOR256_FACTORY),
+        IMMUTABLE_ARRAY => Some(IMMUTABLE_ARRAY_FACTORY),
+        REFERENCE_TUPLE => Some("System.Tuple#factory"),
+        _ => None,
+    }
+}
+
 pub const LIST: &str = "System.Collections.Generic.List";
 pub const HASH_SET: &str = "System.Collections.Generic.HashSet";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
@@ -1211,6 +1229,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Exception.csxx"),
         ),
         (
+            REFERENCE_TUPLE,
+            "stdlib/Tuple.csxx",
+            include_str!("../stdlib/Tuple.csxx"),
+        ),
+        (
             PAIR,
             "stdlib/KeyValuePair.csxx",
             include_str!("../stdlib/KeyValuePair.csxx"),
@@ -1355,41 +1378,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                     class.name.insert(0, '#');
                 }
             }
-            // Keep the C# spelling of both Channel declarations in the
-            // library. Give only the static factory a private compiler name.
-            if name == CHANNEL {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Channel" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == OPTION {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Option" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == RESULT {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Result" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == VECTOR128 {
+            if static_factory(name).is_some() {
                 for class in &mut file.classes {
                     if class.static_class
-                        && matches!(class.name.as_str(), "Vector128" | "Vector256")
+                        && static_factory(&format!("{}.{}", file.namespace, class.name)).is_some()
                     {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == IMMUTABLE_ARRAY {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "ImmutableArray" {
                         class.name.push_str("#factory");
                     }
                 }

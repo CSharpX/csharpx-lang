@@ -134,7 +134,7 @@ public static partial class torch
                 ulong heads = (ulong)nbytes / pitch;
                 nint data = DisposeScope.Input(source, 0);
                 nint dest = new IntPtr(version.Device.ToInt64() + start * rowBytes);
-                version.Value++;
+                Mutation.Touch();
                 version.Pending = true;
                 Cuda.Check(Cuda.cudaMemcpy2DAsync(dest, pitch, data, copied, copied, heads,
                                                  Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));

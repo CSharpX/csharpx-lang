@@ -72,9 +72,9 @@ public static partial class torch
                 target.SaveForBackward();
                 value.history.Order = margin;
                 value.history.Auxiliary = indices;
-                value.history.AuxiliaryVersion = indices.version.Value;
+                value.history.AuxiliaryVersion = indices.Revision;
                 value.history.SavedTensors = new Tensor[] {target};
-                value.history.SavedVersions = new long[] {target.version.Value};
+                value.history.SavedVersions = new long[] {target.Revision};
             }
             if (weight is not null) value = value.mul(weight.index_select(0,target.reshape(-1)));
             bool scalar = multi ? dim() < 2 : target.dim() == 0;

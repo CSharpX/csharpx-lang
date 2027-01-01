@@ -111,7 +111,7 @@ public static partial class torch
                     avg.SaveForBackward();
                     variance.SaveForBackward();
                     node.SavedTensors = new Tensor[] { avg,variance };
-                    node.SavedVersions = new long[] { avg.version.Value,variance.version.Value };
+                    node.SavedVersions = new long[] { avg.Revision,variance.Revision };
                 }
                 return own ? output.DetachFromDisposeScope() : output;
             }

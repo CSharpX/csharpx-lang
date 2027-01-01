@@ -52,7 +52,7 @@ public static partial class torch
 
         private void MarkDeviceWrite()
         {
-            version.Value++;
+            Mutation.Touch();
             version.IndexLimit = 0;
             version.Pending = true;
         }

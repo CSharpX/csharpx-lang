@@ -73,7 +73,7 @@ internal sealed class ModuleTransfer
                 result.Pending = false;
                 result.Owner = 0;
 #endif
-                source.Value++;
+                source.Replaced = MutationClock.Next();
             }
             if (placement != 0) source.Placement = placement;
         }

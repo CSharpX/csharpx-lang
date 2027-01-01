@@ -22,7 +22,8 @@ public static partial class torch
         // Place the backing allocation before constructing the leaf. Holes
         // in the requested layout must survive both device and host access.
         using var data = torch.empty(storage,dtype:dtype,device:device);
-        return data.as_strided(size,strides).SetNames(names).requires_grad_(requires_grad);
+        using var view = data.as_strided(size,strides);
+        return view.detach().SetNames(names).requires_grad_(requires_grad);
     }
 
     public static Tensor select_scatter(Tensor input, Tensor src, long dim, long index)

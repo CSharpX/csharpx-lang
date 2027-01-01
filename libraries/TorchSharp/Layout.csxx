@@ -20,6 +20,7 @@ public static partial class torch
             origin = start;
             source.RequireValid();
             version = source.version;
+            rebound = source.rebound;
             checkOverlap = source.checkOverlap;
             quantizer = source.quantizer;
             storageQuantizer = source.storageQuantizer;

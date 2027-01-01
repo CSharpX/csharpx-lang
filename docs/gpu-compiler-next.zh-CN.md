@@ -3257,3 +3257,9 @@ int sum = __reduce_add_sync(mask, value);
 - [StridedViews.csxx](../libraries/TorchSharp/StridedViews.csxx) 区分物理存储、逻辑元素和窗口。`empty_strided` 在非空时按 `1 + Σ((size[i] - 1) * stride[i])` 分配元素，零元素时跳过乘法。每一步先检查剩余容量。`as_strided` 使用绝对元素偏移，默认值 0，允许访问原视图以外、底层分配以内的元素。负步长、超出 Int32 容量或秩不一致会拒绝。
 - 编译器做并行写入时可以复用 `LayoutInjective` 的证明。除去单例轴后按步长升序，若当前步长大于所有更快维度可到达的最大偏移，当前维度的各段就互不重叠。证明失败再检查真实地址，不能简单判定冲突。例如 `size=[3,2], stride=[2,3]` 仍合法，`stride=[1,1]` 存在冲突。不能证明唯一时，不得向索引写入添加 `noalias`。`slice_scatter` 和 `select_scatter` 对重叠输入先生成独立的连续结果。
 - 自动求导中，`unfold` 从窗口位置还原输入的逻辑索引。`as_strided` 按物理地址累加，再将同地址的总和均分给输入别名。超出输入视图的值没有对应的反向边。现有 `GatherGradient` 按稳定顺序做块累加并支持再求导。后续融合应尽量用仿射公式替代主机偏移表。保留 `strided_views` 与 `window_insertions` 两组对照，合计每条路径 165 个张量、1,596 个值，另见 [TorchStrided.csxx](../tests/gpu/TorchStrided.csxx) 的分配、设备驻留、别名和越界测试。
+
+## P0.93　数据别名、形状和自动求导版本
+
+- [MetadataUpdates.csxx](../libraries/TorchSharp/MetadataUpdates.csxx) 中 `transpose_`、`squeeze_`、`unsqueeze_` 只替换当前对象的尺寸、步长和名称。兄弟视图保持原布局。可追踪的非叶保存旧描述符供反向读取，避免为改变形状复制数据。`exp`、`relu` 等需要原输出的节点仍拒绝已被原地修改的值。
+- [Autograd.csxx](../libraries/TorchSharp/Autograd.csxx) 将 `MutationClock` 从分配记录中分离。普通视图和 `detach` 共享计数，`set_` 保留接收方的计数并切换到来源分配。模块替换存储时，`Replaced` 使所有别名之前保存的版本失效。优化器必须根据分配判断内存依赖，不能用计数器不同推断两个指针无关。`set_` 只接受类型和设备相同的非量化张量，反向显式报错。
+- 生命周期验收见 [TorchMetadata.csxx](../tests/gpu/TorchMetadata.csxx)。跨作用域重绑要先延长设备分配的寿命，再转移句柄引用。子作用域退出后仍需读到正确值。旧别名仍可读旧内容。`metadata_updates` 用带位置权重的反向和 48 个张量、520 个值对照，另需复测 PackedSequence 的顺序向量、模块迁移、优化器状态与掩码缓存。

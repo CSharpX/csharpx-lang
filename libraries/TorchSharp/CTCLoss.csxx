@@ -128,7 +128,7 @@ public static partial class torch
                 {
                     Tensor t = costs.history.SavedTensors[i];
                     t.SaveForBackward();
-                    costs.history.SavedVersions[i] = t.version.Value;
+                    costs.history.SavedVersions[i] = t.Revision;
                 }
             }
             return costs;

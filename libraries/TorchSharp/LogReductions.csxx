@@ -65,7 +65,7 @@ public static partial class torch
                 result.SaveAuxiliary(indices);
                 original.SaveForBackward();
                 result.history.SavedTensors = new Tensor[] {original};
-                result.history.SavedVersions = new long[] {original.version.Value};
+                result.history.SavedVersions = new long[] {original.Revision};
             }
             return result;
         }

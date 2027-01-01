@@ -1,0 +1,148 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor squeeze_(Tensor input, long? dim = null) => input.squeeze_(dim);
+    public static Tensor unsqueeze_(Tensor input, long dim) => input.unsqueeze_(dim);
+
+    public partial class Tensor
+    {
+        public Tensor detach_()
+        {
+            RequireValid();
+            if (differentiableView)
+                throw new InvalidOperationException("Cannot detach a view in place. Use detach().");
+            tracking = false;
+            retain = false;
+            history = null;
+            released = false;
+            return this;
+        }
+
+        private Tensor MetadataInput()
+        {
+            RequireValid();
+            if (!tracking || !GradMode.Enabled) return detach();
+            Tensor root = this;
+            while (true)
+            {
+                if (root.released || root.history == null)
+                    throw new InvalidOperationException("Use no_grad() before modifying a tracked leaf or a view of a leaf.");
+                Tensor parent = root.history.Left;
+                if (parent is null || parent.version != version || !parent.tracking) break;
+                root = parent;
+            }
+            // The prior descriptor stays immutable in the graph. No tensor
+            // contents are copied for a metadata-only transformation.
+            Tensor prior = detach();
+            prior.tracking = true;
+            prior.history = history;
+            return prior;
+        }
+
+        private void CopyDescriptor(Tensor source)
+        {
+            dimensions = source.dimensions;
+            steps = source.steps;
+            count = source.count;
+            origin = source.origin;
+            dense = source.dense;
+            checkOverlap = source.checkOverlap;
+            dimensionNames = source.dimensionNames;
+            quantizer = source.quantizer;
+            storageQuantizer = source.storageQuantizer;
+        }
+
+        private static bool NeedsSavedOutput(GradNode node)
+        {
+            Op op = node.Kind;
+            return op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
+                   (op == Op.TensorPow && node.NeedRight) || SavesRealResult(op) ||
+                   op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax;
+        }
+
+        private Tensor ApplyDescriptor(Tensor prior, Tensor result)
+        {
+            long current = Revision;
+            Mutation.Touch();
+            CopyDescriptor(result);
+            if (prior.tracking)
+            {
+                // A saved output (exp, relu, ...) observes the version
+                // change. Pure views and input-only derivatives can still
+                // use the original shape kept by the previous descriptor.
+                Tensor parent = prior;
+                while (parent is not null && parent.version == version && parent.history != null)
+                {
+                    GradNode node = parent.history;
+                    if (node.OutputVersion == current && !NeedsSavedOutput(node)) node.OutputVersion = Revision;
+                    parent = node.Left;
+                }
+                history = result.history;
+                if (history != null)
+                {
+                    history.OutputVersion = Revision;
+                    history.LeftVersion = Revision;
+                }
+            }
+            if (!prior.tracking) prior.Dispose();
+            return this;
+        }
+
+        public Tensor squeeze_(long? dim = null)
+        {
+            Tensor prior = MetadataInput();
+            using var result = dim.HasValue ? prior.squeeze(dim.Value) : prior.squeeze();
+            return ApplyDescriptor(prior,result);
+        }
+
+        public Tensor unsqueeze_(long dim)
+        {
+            Tensor prior = MetadataInput();
+            using var result = prior.unsqueeze(dim);
+            return ApplyDescriptor(prior,result);
+        }
+
+        public Tensor transpose_(long dim0, long dim1)
+        {
+            Tensor prior = MetadataInput();
+            Tensor view = prior.transpose(dim0,dim1);
+            using var result = object.ReferenceEquals(prior,view) ? prior.alias() : view;
+            return ApplyDescriptor(prior,result);
+        }
+
+        public Tensor set_(Tensor source)
+        {
+            RequireValid();
+            if (source is null) throw new ArgumentNullException("source");
+            source.RequireValid();
+            if (source.dtype != dtype || source.device_type != device_type || source.device_index != device_index)
+                throw new ArgumentException("set_ requires matching dtype and device.");
+            if (quantizer != null || source.quantizer != null)
+                throw new NotSupportedException("set_ requires unquantized storage.");
+            if (GradMode.Enabled) CheckUpdateGraph(source);
+            Tensor prior = MetadataInput();
+            if (object.ReferenceEquals(this,source)) source = prior;
+            if (version != source.version)
+            {
+                source.KeepStorage(OwningDisposeScope);
+#if CSXX_GPU_HOST
+                version.Handles--;
+                source.version.Handles++;
+#endif
+                // Existing views still point to the old storage, but the
+                // destination retains their version counter after rebinding.
+                rebound = Mutation;
+                version = source.version;
+            }
+            Mutation.Touch();
+            CopyDescriptor(source);
+            if (GradMode.Enabled && (prior.tracking || source.tracking))
+                Track(this,Op.SetStorage,prior,source);
+            else prior.Dispose();
+            return this;
+        }
+    }
+}

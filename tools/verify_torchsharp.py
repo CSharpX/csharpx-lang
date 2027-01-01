@@ -4425,6 +4425,53 @@ def window_insertions(s):
     s.check("insertCast","insertMixed.select_scatter(insertInt,1,3)",a.select_scatter(b,1,3))
 
 
+def metadata_updates(s):
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        for j in range(7):
+            z = f"meta{i}U{j}"
+            a = s.tensor(z+"A",torch.arange(12).reshape(2,1,3,2)/8,True,dtype)
+            b = a.mul(2)
+            s.line(f"var {z}B = {z}A.mul(2L);")
+            if j == 0:
+                b.squeeze_().transpose_(2,0)
+                s.line(f"squeeze_({z}B).transpose_(2L,0L);")
+            elif j == 1:
+                b.unsqueeze_(1).transpose_(1,-1).squeeze_(-1)
+                s.line(f"unsqueeze_({z}B,1L).transpose_(1L,-1L).squeeze_(-1L);")
+            elif j == 2:
+                b.squeeze_(0).unsqueeze_(-1)
+                s.line(f"{z}B.squeeze_(0L).unsqueeze_(-1L);")
+            elif j == 3:
+                b = b.transpose(1,2)
+                b.transpose_(0,-1).squeeze_()
+                s.line(f"{z}B = {z}B.transpose(1,2);")
+                s.line(f"{z}B.transpose_(0L,-1L).squeeze_();")
+            elif j == 4:
+                b.transpose_(0,2).mul_(3)
+                s.line(f"{z}B.transpose_(0L,2L).mul_(3L);")
+            elif j == 5:
+                b.transpose_(1,1)
+                s.line(f"{z}B.transpose_(1L,1L);")
+            else:
+                b = b.select(0,-1)
+                b.squeeze_().transpose_(0,1)
+                s.line(f"{z}B = {z}B.select(0,-1);")
+                s.line(f"{z}B.squeeze_().transpose_(0L,1L);")
+            s.check(z,z+"B",b)
+            weight = s.tensor(z+"W",torch.arange(b.numel()).reshape(b.shape)-3,False,dtype)
+            compare_vjp(s,z+"J",f"{z}B.square().mul({z}W)",b.square().mul(weight),{z+"A":a})
+        z = f"meta{i}Alias"
+        u = s.tensor(z+"U",torch.arange(12).reshape(3,4),False,dtype)
+        a = s.tensor(z+"A",[1,2],False,dtype)
+        old = a.view(2)
+        s.line(f"var {z}Old = {z}A.view(2L);")
+        a.set_(u[:,1:3].t()).add_(3)
+        s.line(f"{z}A.set_({z}U.slice(1,1,3).t()).add_(3L);")
+        s.check(z+"Dest",z+"A",a)
+        s.check(z+"Prior",z+"Old",old)
+        s.check(z+"Source",z+"U",u)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4541,6 +4588,7 @@ GROUPS = (
     movement_layouts,
     strided_views,
     window_insertions,
+    metadata_updates,
 )
 
 

@@ -130,31 +130,30 @@ public static partial class torch
 
         private void ValidateSaved(GradNode node)
         {
-            if (node.OverwrittenSavedValue || (node.WrittenStorage != null && node.WrittenStorage.Value != node.WrittenVersion))
+            if (node.OverwrittenSavedValue || (node.WrittenStorage != null &&
+                Math.Max(node.WrittenClock.Current,node.WrittenStorage.Replaced) != node.WrittenVersion))
                 throw new InvalidOperationException("An in-place operation changed a tensor needed for backward.");
             if (node.Parents != null && node.Left is null)
             {
-                if (version.Value != node.OutputVersion)
+                if (Revision != node.OutputVersion)
                     throw new InvalidOperationException("The joined tensor was modified.");
                 return;
             }
             if (node.SavedTensors != null)
                 for (int i = 0; i < node.SavedTensors.Length; i++)
-                    if (node.SavedTensors[i].version.Value != node.SavedVersions[i])
+                    if (node.SavedTensors[i].Revision != node.SavedVersions[i])
                         throw new InvalidOperationException("A saved tensor required for backward was modified in place.");
             // Metadata-only aliases need their geometry, not the original
             // storage values. Downstream operations still validate their own
             // saved versions, including when max_norm updated a shared view.
-            if ((node.Kind==Op.View || node.Kind==Op.Permute || node.Kind==Op.Slice || node.Kind==Op.Diagonal ||
-                 node.Kind==Op.StridedView || node.Kind==Op.WindowView || node.Kind==Op.Expand) &&
-                node.Left.version==version) return;
+            if (SharesLayout(node.Kind) && node.Left.version == version) return;
             // A bag retains max winners. Only the gradient of per-sample
             // weights reads the table. Plain embedding stores coordinates.
             bool needsLeft = node.Kind!=Op.Embedding && (node.Kind!=Op.EmbeddingBag || node.NeedRight);
-            if ((needsLeft && node.Left.version.Value != node.LeftVersion) ||
-                (node.Auxiliary is not null && node.Auxiliary.version.Value != node.AuxiliaryVersion) ||
-                (node.Right is not null && node.Right.version.Value != node.RightVersion) ||
-                version.Value != node.OutputVersion)
+            if ((needsLeft && node.Left.Revision != node.LeftVersion) ||
+                (node.Auxiliary is not null && node.Auxiliary.Revision != node.AuxiliaryVersion) ||
+                (node.Right is not null && node.Right.Revision != node.RightVersion) ||
+                Revision != node.OutputVersion)
                 throw new InvalidOperationException("A saved tensor changed after the forward pass.");
         }
 

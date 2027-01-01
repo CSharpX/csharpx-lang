@@ -84,7 +84,7 @@ public static partial class torch
                 {
                     indices[i].SaveForBackward();
                     node.SavedTensors[i] = indices[i];
-                    node.SavedVersions[i] = indices[i].version.Value;
+                    node.SavedVersions[i] = indices[i].Revision;
                 }
             }
             return result;

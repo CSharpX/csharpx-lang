@@ -163,13 +163,8 @@ public static partial class torch
             if (view != null) prior = view.Before;
             // A history snapshot preserves graph topology, but cannot make
             // a mutation of an output saved for backward valid.
-            if (prior.history != null)
-            {
-                Op op = prior.history.Kind;
-                if (op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
-                    (op == Op.TensorPow && prior.history.NeedRight) || SavesRealResult(op) || op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
-                    prior.history.OverwrittenSavedValue = true;
-            }
+            if (prior.history != null && NeedsSavedOutput(prior.history))
+                prior.history.OverwrittenSavedValue = true;
             if (view != null)
             {
                 // The destination already contains the updated bytes. Record
@@ -178,7 +173,8 @@ public static partial class torch
                     (result.history.Kind == Op.TensorPow && result.history.NeedRight)))
                 {
                     result.history.WrittenStorage = version;
-                    result.history.WrittenVersion = version.Value;
+                    result.history.WrittenClock = Mutation;
+                    result.history.WrittenVersion = Revision;
                 }
                 Track(view.Root,Op.IndexCopy,prior,result,1.0f,view.Width);
                 view.Root.history.LogicalOffsets = view.Offsets;
@@ -188,7 +184,7 @@ public static partial class torch
             tracking = result.tracking;
             if (history != null)
             {
-                history.OutputVersion = version.Value;
+                history.OutputVersion = Revision;
                 SaveForBackward();
             }
             return this;

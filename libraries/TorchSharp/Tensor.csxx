@@ -8,11 +8,11 @@ public static partial class torch
     // values exports a packed array for consumers that require contiguous input.
     public partial class Tensor : IDisposable
     {
-        private readonly long[] dimensions;
-        private readonly long[] steps;
-        private readonly int origin;
-        private readonly int count;
-        private readonly bool dense;
+        private long[] dimensions;
+        private long[] steps;
+        private int origin;
+        private int count;
+        private bool dense;
         public float[] values => Packed();
         public long[] shape { get { RequireValid(); return CopyShape(dimensions); } }
         public long Dimensions { get { RequireValid(); return dimensions.Length; } }

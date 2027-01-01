@@ -91,7 +91,7 @@ public static partial class torch
                 node.Axis = axis;
                 node.Parents = new Tensor[edges];
                 node.Starts = new int[edges];
-                node.OutputVersion = result.version.Value;
+                node.OutputVersion = result.Revision;
                 result.tracking = true;
                 result.history = node;
                 result.SaveForBackward();

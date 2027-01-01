@@ -27,15 +27,13 @@ public static partial class torch
                     throw new InvalidOperationException("Use no_grad() before modifying a tracked leaf or a view of a leaf.");
                 GradNode node = root.history;
                 if (node.Left is null || node.Left.version != version) break;
-                if (node.Kind != Op.View && node.Kind != Op.Permute && node.Kind != Op.Slice &&
-                    node.Kind != Op.Diagonal && node.Kind != Op.Expand && node.Kind != Op.StridedView &&
-                    node.Kind != Op.WindowView)
+                if (!SharesLayout(node.Kind))
                     throw new InvalidOperationException("Unsupported shared-storage update.");
                 root = node.Left;
             }
             if (root.released) throw new InvalidOperationException("The input graph has already been released.");
             Tensor prior = root.detach().clone();
-            prior.version.Value = version.Value;
+            prior.Mutation.Current = Revision;
             prior.history = root.history;
             prior.tracking = root.tracking;
             if (object.ReferenceEquals(root,this)) return prior;

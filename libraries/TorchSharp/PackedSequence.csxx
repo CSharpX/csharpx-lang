@@ -31,13 +31,13 @@ public static partial class torch
                         long[] counts = new long[plan.Time];
                         for (int i=0; i<plan.Time; i++) counts[i]=plan.Active[i];
                         batch_sizes = torch.tensor(counts,device:CPU);
-                        sizesVersion = batch_sizes.BackingStorage.Value;
+                        sizesVersion = batch_sizes.Revision;
                         if (plan.Order!=null)
                         {
                             sorted_indices = torch.tensor(plan.Order,device:data.device);
                             unsorted_indices = torch.tensor(plan.Inverse,device:data.device);
-                            orderVersion = sorted_indices.BackingStorage.Value;
-                            inverseVersion = unsorted_indices.BackingStorage.Value;
+                            orderVersion = sorted_indices.Revision;
+                            inverseVersion = unsorted_indices.Revision;
                         }
                     }
 
@@ -45,9 +45,9 @@ public static partial class torch
                     {
                         if (disposed) throw new ObjectDisposedException("PackedSequence");
                         if (data.dim()==0 || data.size(0)!=layout.Count ||
-                            batch_sizes.BackingStorage.Value!=sizesVersion ||
-                            (sorted_indices is not null && (sorted_indices.BackingStorage.Value!=orderVersion ||
-                             unsorted_indices.BackingStorage.Value!=inverseVersion)))
+                            batch_sizes.Revision!=sizesVersion ||
+                            (sorted_indices is not null && (sorted_indices.Revision!=orderVersion ||
+                             unsorted_indices.Revision!=inverseVersion)))
                             throw new InvalidOperationException("Packed metadata was modified.");
                         return layout;
                     }

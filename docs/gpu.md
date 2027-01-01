@@ -188,7 +188,10 @@ ordinary checked path.
 Use `using static TorchSharp.torch;` for the short name `Tensor` in new code.
 Earlier experimental consumers using `TorchSharp.Tensor` should change that
 spelling to `TorchSharp.torch.Tensor`. Each tensor stores shape, element strides,
-storage offset and a shared version counter over one typed host array.
+storage offset and a version counter. Ordinary views and detached aliases
+share storage and the counter. `set_` rebinds storage and keeps the
+destination's counter. Replacing a module's backing allocation invalidates
+the saved versions of every alias.
 `shape` and `stride()` return copies. Dimensions and element count are
 bounded by `int.MaxValue`. `values` returns the backing array only when a
 float32 tensor covers the whole storage in contiguous order. Otherwise it returns a
@@ -218,6 +221,13 @@ detaching it first.
   position. For `as_strided` it instead accumulates by storage offset and
   divides among input aliases. Building the offset maps uses host memory.
   Per-channel quantization is unsupported on arbitrary strided views.
+- [Metadata updates](../libraries/TorchSharp/MetadataUpdates.csxx)
+  `squeeze_`, `unsqueeze_` and `transpose_` modify just the receiver's
+  descriptor. The prior shape and strides remain in the gradient graph.
+  `detach_` rejects views. `set_` shares unquantized storage of matching
+  dtype and device, including the offset and strides, and rejects backward
+  through the rebind. Modifying a tracked leaf or a view of it requires
+  `no_grad()`.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
   variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,

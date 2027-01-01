@@ -17,7 +17,7 @@ public static partial class torch
             if (history == null) return;
             auxiliary.SaveForBackward();
             history.Auxiliary = auxiliary;
-            history.AuxiliaryVersion = auxiliary.version.Value;
+            history.AuxiliaryVersion = auxiliary.Revision;
         }
 
         public Tensor where(Tensor condition, Tensor y)

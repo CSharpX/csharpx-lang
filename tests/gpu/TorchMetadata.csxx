@@ -1,0 +1,64 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{1,2,3,4,5,6},new long[]{2,3},device:target);
+var old = x.alias();
+var outShape = unsqueeze_(x,1).transpose_(0,2).squeeze_();
+if (!object.ReferenceEquals(outShape,x) || x.size(0)!=3 || x.size(1)!=2 ||
+    x.stride(0)!=1 || old.size(0)!=2 || old.stride(0)!=3)
+    throw new Exception("Metadata updates must preserve sibling shapes");
+var dst = zeros(2,device:target);
+var prior = dst.alias();
+var changed = dst.set_(x.select(0,1));
+changed.add_(10L);
+#if CSXX_GPU_HOST
+if (!dst.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Layout changes must not download data");
+#endif
+if (!object.ReferenceEquals(changed,dst) || dst.stride(0)!=3 || dst.storage_offset()!=1 ||
+    dst.ReadCpuSingle(1)!=15 || old.ReadCpuSingle(1)!=12 || prior.ReadCpuSingle(1)!=0)
+    throw new Exception("Storage sharing after set_");
+var leaf = ones(2,3,device:target,requires_grad:true);
+var tmp = leaf.add(1L);
+if (!object.ReferenceEquals(tmp.detach_(),tmp) || !tmp.is_leaf || tmp.requires_grad)
+    throw new Exception("detach_ must remove history");
+var good = leaf.mul(2L).transpose_(0,1).unsqueeze_(0).squeeze_();
+good.square().sum().backward();
+if (leaf.grad.sum().item()!=48) throw new Exception("Metadata adjoint");
+var weight = ones(2,device:target,requires_grad:true);
+var buffer = ones(2,device:target);
+var score = weight.mul(buffer).sum();
+var peer = zeros(2,device:target);
+peer.set_(buffer).add_(1L);
+score.backward();
+if (weight.grad.sum().item()!=4) throw new Exception("set_ changed the source version counter");
+var escaped = zeros(1,device:target);
+using (var inner = NewDisposeScope())
+{
+    escaped.set_(ones(3,device:target));
+}
+if (escaped.sum().item()!=3) throw new Exception("Rebound storage expired in a child scope");
+int errors = 0;
+try { leaf.squeeze_(); } catch (InvalidOperationException) { errors++; }
+try { leaf.t().transpose_(0,1); } catch (InvalidOperationException) { errors++; }
+try { leaf.t().detach_(); } catch (InvalidOperationException) { errors++; }
+try { old.detach_(); } catch (InvalidOperationException) { errors++; }
+try { dst.set_(tensor(new long[]{1},device:target)); } catch (ArgumentException) { errors++; }
+var invalid = leaf.exp().transpose_(0,1);
+try { invalid.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var rebound = zeros(1,device:target).set_(leaf);
+try { rebound.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var held = ones(2,device:target);
+var saved = weight.mul(held).sum();
+held.set_(buffer);
+try { saved.backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=8) throw new Exception("Expected leaf, alias, dtype and saved-version diagnostics");
+using (no_grad()) leaf.unsqueeze_(0);
+if (!leaf.is_leaf || !leaf.requires_grad || leaf.dim()!=3) throw new Exception("Leaf under no_grad");
+Console.WriteLine("Torch metadata passed");

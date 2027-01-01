@@ -1141,3 +1141,11 @@ fn checked_strided_views_accumulate_windows_and_copy_storage_for_scatter() {
         "Torch strided views passed\n"
     );
 }
+
+#[test]
+fn metadata_mutations_preserve_sibling_shapes_and_storage_versions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMetadata.csxx"), true),
+        "Torch metadata passed\n"
+    );
+}

@@ -6,10 +6,21 @@ using System.Threading;
 
 namespace TorchSharp;
 
-// Views and detach share this counter. Checked writes invalidate saved inputs.
+// Shared storage owns bytes and device residency. A normal view and
+// detach also share their mutation clock. set_ changes only the storage.
+// A module conversion invalidates every clock pointing into the allocation.
+internal sealed class MutationClock
+{
+    private static long next;
+    internal long Current;
+    internal static long Next() => Interlocked.Increment(ref next);
+    internal void Touch() { Current = Next(); }
+}
+
 internal sealed class StorageVersion
 {
-    internal long Value;
+    internal readonly MutationClock Clock = new MutationClock();
+    internal long Replaced;
 #if CSXX_GPU_HOST
     // An explicit Dispose can return storage before scope exit only
     // when no other tensor or saved derivative can still read it.
@@ -69,6 +80,7 @@ internal sealed class GradNode
     // A view update may retain a separate computation result. Its saved
     // output must still be invalidated by writes through the original alias.
     internal StorageVersion WrittenStorage;
+    internal MutationClock WrittenClock;
     internal long WrittenVersion;
     internal Tensor Auxiliary;
     internal long AuxiliaryVersion;
@@ -87,6 +99,10 @@ public static partial class torch
         private static long nextId;
         private readonly long id = Interlocked.Increment(ref nextId);
         private StorageVersion version = new StorageVersion();
+        private MutationClock rebound;
+        private MutationClock Mutation => rebound ?? version.Clock;
+        internal long Revision => Math.Max(Mutation.Current,version.Replaced);
+        private bool differentiableView;
         private GradNode history;
         private bool released;
         private bool retain;
@@ -157,7 +173,7 @@ public static partial class torch
 
         internal void Changed()
         {
-            version.Value++;
+            Mutation.Touch();
 #if CSXX_GPU_HOST
             version.IndexLimit = 0;
             version.Device = IntPtr.Zero;
@@ -167,10 +183,16 @@ public static partial class torch
 
         public Tensor detach() => new Tensor(this, dimensions, steps, origin);
 
+        private static bool SharesLayout(Op op)
+            => op == Op.View || op == Op.Permute || op == Op.Slice || op == Op.Diagonal ||
+               op == Op.StridedView || op == Op.WindowView || op == Op.Expand;
+
         internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
                                      float scale = 1.0f, int axis = -1, int second = -1)
         {
-            if (operation != Op.Transfer && output.version != left.version)
+            if (output.version == left.version && SharesLayout(operation))
+                output.differentiableView = true;
+            if (operation != Op.Transfer && operation != Op.SetStorage && output.version != left.version)
             {
                 ScalarType target = right is null ? left.dtype : torch.result_type(left, right);
                 output = output.CastData(target);
@@ -198,9 +220,9 @@ public static partial class torch
             node.Right = right;
             node.NeedLeft = a;
             node.NeedRight = b;
-            node.LeftVersion = left.version.Value;
-            node.RightVersion = right is null ? 0L : right.version.Value;
-            node.OutputVersion = output.version.Value;
+            node.LeftVersion = left.Revision;
+            node.RightVersion = right is null ? 0L : right.Revision;
+            node.OutputVersion = output.Revision;
             node.Scale = scale;
             if (operation == Op.Add || operation == Op.Sub) node.Order = scale;
             node.Axis = axis;
@@ -222,10 +244,10 @@ public static partial class torch
             node.Left = x;
             node.Right = y;
             node.Auxiliary = z;
-            node.LeftVersion = x.version.Value;
-            node.RightVersion = y is null ? 0L : y.version.Value;
-            node.AuxiliaryVersion = z is null ? 0L : z.version.Value;
-            node.OutputVersion = result.version.Value;
+            node.LeftVersion = x.Revision;
+            node.RightVersion = y is null ? 0L : y.Revision;
+            node.AuxiliaryVersion = z is null ? 0L : z.Revision;
+            node.OutputVersion = result.Revision;
             int edges = (x.tracking ? 1 : 0) + (y is not null && y.tracking ? 1 : 0) +
                         (z is not null && z.tracking ? 1 : 0);
             int count = extra is null ? 0 : extra.Length;
@@ -235,7 +257,7 @@ public static partial class torch
                 node.SavedVersions = new long[count];
                 for (int i=0; i<count; i++)
                 {
-                    node.SavedVersions[i] = extra[i].version.Value;
+                    node.SavedVersions[i] = extra[i].Revision;
                     if (extra[i].tracking) edges++;
                 }
             }
@@ -352,6 +374,7 @@ public static partial class torch
                 return x.version.Placement == 0 ? converted : converted.to(x.device);
             }
             if (op == Op.Permute) return g.permute(node.Permutation);
+            if (op == Op.SetStorage) throw new InvalidOperationException("The derivative of set_ is unavailable.");
             if (op == Op.Mirror) return g.flip(node.Permutation);
             if (op == Op.WindowView) return WindowViewGradient(node,g,x,z);
             if (op == Op.StridedView) return StridedViewGradient(g,x,z);

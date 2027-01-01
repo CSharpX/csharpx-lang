@@ -46,8 +46,9 @@ def emit():
         # A long[] remains available for existing callers, including dynamic shape lists.
         overload("tensor", f"{t}[] rawArray, long[] dimensions, {PARAMS}",
                  "CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names)")
-        overload("tensor", f"{t}[,] rawArray, {PARAMS}",
-                 "OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names)")
+        for rank in (2, 3, 4):
+            overload("tensor", f"{t}[{',' * (rank - 1)}] rawArray, {PARAMS}",
+                     "OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names)")
         for suffix, shape in SHAPES:
             overload("tensor", f"IList<{t}> rawArray, {suffix}{PARAMS}",
                      f"OwnInput(BufferHeader(ListValues(rawArray), {shape}), dtype, device, requires_grad, names)")

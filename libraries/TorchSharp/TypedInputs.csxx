@@ -17,6 +17,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(bool[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(bool[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(bool[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<bool> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<bool> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -41,6 +45,10 @@ public static partial class torch
     public static Tensor tensor(byte[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(byte[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(byte[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(byte[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<byte> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
@@ -67,6 +75,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(sbyte[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(sbyte[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(sbyte[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<sbyte> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<sbyte> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -92,6 +104,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(short[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(short[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(short[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<short> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<short> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -116,6 +132,10 @@ public static partial class torch
     public static Tensor tensor(int[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(int[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(int[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(int[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<int> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
@@ -144,6 +164,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(long[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(long[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(long[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<long> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<long> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -168,6 +192,10 @@ public static partial class torch
     public static Tensor tensor(Half[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(Half[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(Half[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(Half[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<Half> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
@@ -194,6 +222,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(BFloat16[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(BFloat16[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(BFloat16[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<BFloat16> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<BFloat16> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -219,6 +251,10 @@ public static partial class torch
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(float[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(float[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(float[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<float> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<float> rawArray, ReadOnlySpan<long> dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
@@ -243,6 +279,10 @@ public static partial class torch
     public static Tensor tensor(double[] rawArray, long[] dimensions, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => CopyInput(BufferHeader(rawArray, dimensions), dtype, device, requires_grad, names);
     public static Tensor tensor(double[,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(double[,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
+    public static Tensor tensor(double[,,,] rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(MatrixValues(rawArray), MatrixSize(rawArray)), dtype, device, requires_grad, names);
     public static Tensor tensor(IList<double> rawArray, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
         => OwnInput(BufferHeader(ListValues(rawArray), null), dtype, device, requires_grad, names);

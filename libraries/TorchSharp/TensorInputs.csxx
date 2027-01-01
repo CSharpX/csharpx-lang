@@ -43,12 +43,34 @@ public static partial class torch
         return result;
     }
 
-    private static long[] MatrixSize<T>(T[,] rawArray)
-        => new long[] { rawArray.GetLength(0), rawArray.GetLength(1) };
+    private static long[] MatrixSize(Array rawArray)
+    {
+        long[] result = new long[rawArray.Rank];
+        for (int axis=0;axis<result.Length;axis++) result[axis]=rawArray.GetLength(axis);
+        return result;
+    }
 
     private static T[] MatrixValues<T>(T[,] rawArray)
     {
         if (rawArray == null) throw new ArgumentNullException("rawArray");
+        T[] result = new T[rawArray.Length];
+        int offset = 0;
+        foreach (var item in rawArray) result[offset++] = item;
+        return result;
+    }
+
+    private static T[] MatrixValues<T>(T[,,] rawArray)
+    {
+        if (rawArray is null) throw new ArgumentNullException("rawArray");
+        T[] result = new T[rawArray.Length];
+        int offset = 0;
+        foreach (var item in rawArray) result[offset++] = item;
+        return result;
+    }
+
+    private static T[] MatrixValues<T>(T[,,,] rawArray)
+    {
+        if (rawArray is null) throw new ArgumentNullException("rawArray");
         T[] result = new T[rawArray.Length];
         int offset = 0;
         foreach (var item in rawArray) result[offset++] = item;

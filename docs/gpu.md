@@ -561,7 +561,10 @@ loss.backward();
   The affine quantization factories also produce `QInt8`, `QUInt8` and `QInt32`.
   Unsupported formats throw at creation or conversion. The default for
   random floating tensors is float32. [Typed factories](../libraries/TorchSharp/NumericFactories.csxx)
-  infer the storage type from CSharpX scalars and arrays.
+  infer the storage type from CSharpX scalars and arrays. The
+  [typed tensor inputs](../libraries/TorchSharp/TypedInputs.csxx) include
+  rank 2, 3 and 4 rectangular arrays in all ten real storage types.
+  They preserve zero-length dimensions and take a row-major snapshot.
   `tensor` copies arrays, `from_array` shares them. FP16/BF16
   transfers and offsets count two bytes per element. Scoped dense conversions
   use device kernels. The host `values` projection of a reduced type is a copy.

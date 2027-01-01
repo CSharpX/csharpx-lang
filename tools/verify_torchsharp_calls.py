@@ -84,7 +84,7 @@ def generate(report, owner, matched_only, methods=None):
         "using static TorchSharp.torch;", "using static TorchSharp.torch.nn;",
         'Console.WriteLine("Call binding probes");', "public static class Calls", "{",
     ]
-    if owner in ("torch.nn.init","torch.nn.utils.rnn"):
+    if owner in ("torch.nn.init","torch.nn.utils.rnn","torch.linalg"):
         lines.insert(5,f"using static TorchSharp.{owner};")
     if owner in ("torch", "torch.Tensor"):
         lines.insert(1, "using CSharpX;")

@@ -3326,3 +3326,10 @@ int sum = __reduce_add_sync(mask, value);
 - [反射乘积](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.householder_product.html) 允许比列数更少的 tau。无梯度的 FP32 乘法每线程处理一个输出列。记录梯度时展开为 `Y -= v (tau (vᵀ Y))`，保留反射向量、系数与右端的导数。即使某个 tau 恰好为 0，也不能跳过该次求导。分解主循环仍按批次并行。后续可把多列反射编译成分块 WY 表示，同步点留在面板交界。
 - 设 `M = R dRᵀ - dQᵀ Q`，将 M 下三角对称复制得到 S，则 `dA = (dQ + Q S) R⁻ᵀ`。宽矩阵把尾部 `Y` 独立处理，`V = Qᵀ Y` 贡献 `dY = Q dV` 和 `dQ += Y dVᵀ`。Q 和 R 在求导图里是同级输出，互相引用只为保存值与版本，不增加父边。反向遍历只统计父边，作用域迁移则须遍历保存值并去重。
 - [TorchQR.csxx](../tests/gpu/TorchQR.csxx) 验证正交性、重建、负零、设备驻留、模式异常与原地修改检测。`qr_factors` 和 `qr_products` 在每种执行方式下合计 256 个张量、3,038 个值。
+
+## P0.102　保留矩形数组的秩与元素类型
+
+- [数组语义与验收](gpu-compiler-tasks.zh-CN.md) 第 1、2 节已经在实验分支落地。`Type::Matrix(element, rank)` 允许 2 到 32 维，静态秩一路传到索引和分配。长度用受检乘法，先逐维验范围再线性化，零元素时仍保留后续轴长。把索引临时区放在函数入口，循环体内部只填入坐标。超出可表示范围的长下标会抛异常。
+- `System.Array` 擦除时保留原引用。数组头中的 `element_tag` 与秩共同校验转换。元素标签来自程序内的准确类型，同宽有符号和无符号整型遵循 CLI 数组转换约定，Bool、浮点、枚举、结构体不按字节宽度互转。暂未启用引用数组协变。`Array.CreateInstance` 的元素类型来自编译期可识别的 `typeof(T)`，维度可在运行期确定。
+- `TensorAccessor<T>.ToNDArray()` 按视图的逻辑顺序复制并恢复维度，不共享原存储。标量使用一个元素的一维数组。[TorchData](../tests/gpu/TorchData.csxx) 覆盖非连续视图、空维和改写隔离。[TorchInputs](../tests/gpu/TorchInputs.csxx) 验证十种类型新增的 20 个三维和四维 `tensor` 重载。数组遍历、形状和精度分别验证，不能经由 FP32 中转 Int64。
+- [调用生成器](../tools/verify_torchsharp_calls.py) 在验证 `torch.linalg` 时也导入其静态成员，确保 `QRMode` 与上游嵌套定义绑定。调用探针仅用于签名与参数绑定，运行值单独通过上述测试与 PyTorch 对照。

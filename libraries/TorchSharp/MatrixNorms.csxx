@@ -1,0 +1,111 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static Tensor matrix_norm(Tensor input, string ord = "fro", long[]? dims = null, bool keepdim = false)
+        {
+            if (ord!="fro" && ord!="nuc") throw new ArgumentException("Expected fro or nuc.");
+            return input.MatrixNorm(0.0,ord,dims,keepdim);
+        }
+
+        public static Tensor matrix_norm(Tensor input, double ord, long[]? dims = null, bool keepdim = false)
+            => input.MatrixNorm(ord,null,dims,keepdim);
+
+        public static Tensor norm(Tensor input, long[]? dims = null, bool keepdim = false)
+        {
+            if (dims!=null && dims.Length!=1 && dims.Length!=2)
+                throw new ArgumentException("A norm expects one or two dimensions.");
+            return input.VectorNorm(2.0,dims,keepdim);
+        }
+
+        public static Tensor norm(Tensor input, int ord, long[]? dims = null, bool keepdim = false)
+            => norm(input,(double)ord,dims,keepdim);
+
+        public static Tensor norm(Tensor input, double ord, long[]? dims = null, bool keepdim = false)
+        {
+            long rank = dims==null ? input.dim() : dims.Length;
+            if (rank==1) return input.VectorNorm(ord,dims,keepdim);
+            if (rank==2) return matrix_norm(input,ord,dims,keepdim);
+            throw new ArgumentException("Specify one or two dimensions for an ordered norm.");
+        }
+
+        public static Tensor norm(Tensor input, string ord, long[]? dims = null, bool keepdim = false)
+        {
+            if (dims==null && input.dim()!=2)
+                throw new ArgumentException("Specify two dimensions for an ordered matrix norm.");
+            return matrix_norm(input,ord,dims,keepdim);
+        }
+
+        public static Tensor cond(Tensor input) => cond(input,2.0);
+        public static Tensor cond(Tensor input, int p) => cond(input,(double)p);
+        public static Tensor cond(Tensor input, double p) => input.ConditionNumber(p,null);
+
+        public static Tensor cond(Tensor input, string p)
+        {
+            if (p!="fro" && p!="nuc") throw new ArgumentException("Expected fro or nuc.");
+            return input.ConditionNumber(0.0,p);
+        }
+    }
+
+    public partial class Tensor
+    {
+        private static void CheckMatrixOrder(double p, string mode)
+        {
+            if (mode==null && Math.Abs(p)!=1.0 && Math.Abs(p)!=2.0 && !double.IsInfinity(p))
+                throw new ArgumentException("Matrix norm order must be ±1, ±2, ±infinity, fro or nuc.");
+        }
+
+        internal Tensor MatrixNorm(double p, string mode, long[] dims, bool keep)
+        {
+            CheckMatrixOrder(p,mode);
+            if (dim()<2 || !is_floating_point() || (dims!=null && dims.Length!=2))
+                throw new ArgumentException("Expected two matrix dimensions of a real floating tensor.");
+            long[] axes = dims ?? new long[]{-2,-1};
+            if (mode=="fro") return VectorNorm(2.0,axes,keep);
+            var plan = new ReductionPlan(shape,axes,keep);
+            Tensor x = movedim(axes,new long[]{-2,-1});
+            Tensor values;
+            if (mode=="nuc" || Math.Abs(p)==2.0)
+            {
+                values = linalg.svdvals(x);
+                if (mode=="nuc") return values.sum(-1L).reshape(plan.Output);
+            }
+            else
+            {
+                // The first axis denotes rows. Changing the order of the
+                // two axes exchanges the induced 1 and infinity norms.
+                values = x.abs().sum(double.IsInfinity(p) ? -1L : -2L);
+            }
+            Tensor result;
+            if (values.size(-1)==0 && p>0.0) result=values.sum(-1L);
+            else result = p>0.0 ? values.amax(-1L) : values.amin(-1L);
+            return result.reshape(plan.Output);
+        }
+
+        internal Tensor ConditionNumber(double p, string mode)
+        {
+            CheckMatrixOrder(p,mode);
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("Expected a batch of real Float32 or Float64 matrices.");
+            if (mode!=null && size(-2)!=size(-1))
+                throw new ArgumentException("Expected square matrices for this condition number.");
+            if (count==0) return sum(new long[]{-2,-1});
+            if (Math.Abs(p)==2.0 || mode=="nuc")
+            {
+                Tensor s = linalg.svdvals(this);
+                if (mode=="nuc") return s.sum(-1L).mul(s.reciprocal().sum(-1L));
+                Tensor largest = s.select(-1,0);
+                Tensor smallest = s.select(-1,s.size(-1)-1);
+                return p>0.0 ? largest.div(smallest) : smallest.div(largest);
+            }
+            var pair = linalg.inv_ex(this);
+            Tensor scale = MatrixNorm(p,mode,null,false);
+            Tensor inverseScale = pair.L.MatrixNorm(p,mode,null,false);
+            return scale.mul(inverseScale).masked_fill(pair.info.ne(0L),double.PositiveInfinity);
+        }
+    }
+}

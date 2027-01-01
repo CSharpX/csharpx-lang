@@ -3388,3 +3388,9 @@ int sum = __reduce_add_sync(mask, value);
 - [Kernels.Spectral.Shared.csxx](../libraries/TorchSharp/Kernels.Spectral.Shared.csxx) 共用单边 Jacobi 旋转。每对列分别缩放后求相关系数，按列范数降序交换 U、V。只在多轮递减后相对修正已小到不可表示且相对另一个向量可忽略时清除残留次正规数。已经正交的微小列保留。缺失的正交基用坐标向量投影和两遍正交化补足。非有限输入、溢出和 64 轮未收敛显式报告。
 - 主机双精度累加，FP32 设备路径每批只需回读一个状态整数。A2/A3 计划为 `ascend-block-dma`，单核片上缓存合计 20480 字节。当前按矩阵并行，单个大矩阵仍为顺序旋转。将来可用轮转匹配，每阶段只安排互不相交的列对，阶段之间加同步。`svdvals` 目前仍计算完整的精简因子。若无需梯度，可专门省去 V 的累积与正交补。
 - U、S、Vh 各自保存同一组输出版本。逆向忽略完整因子的多余列。重奇异值或非满秩矩形的向量导数可能无定义。测试用正交性、重建和符号不变的带权损失核对。`svd_factors` 在原生与 CPU 模拟设备各对照 234 个张量、4830 个数，最大绝对误差 3.81e-6 与 4.29e-6。模型另跑 513 批的 A2 生成体。[TorchSVD.csxx](../tests/gpu/TorchSVD.csxx) 检查二阶导数、保存版本、范围与拒绝路径。
+
+## P0.111　矩阵范数和条件数
+
+- [MatrixNorms.csxx](../libraries/TorchSharp/MatrixNorms.csxx) 增加 `matrix_norm` 的两个重载、`norm` 的四个重载与 `cond` 的四个重载。先用 `ReductionPlan` 验证维度与结果形状，再用 `movedim` 保持用户指定的行列顺序。±1 对每列取绝对值之和，±∞ 对每行求和。±2 和核范数用奇异值。默认无阶数的 `norm` 按元素做 L2。保留非相邻维、负维、`keepdim` 与空矩阵语义。
+- 条件数默认使用最大与最小奇异值之比，−2 使用倒数，核范数使用奇异值之和乘其倒数之和。其他阶使用 `inv_ex` 和对应矩阵范数，奇异批次独立标记无穷大。零矩阵上的奇异值比保留 NaN。对半精度矩阵只开放无需奇异值分解的范数。
+- [TorchMatrixNorm.csxx](../tests/gpu/TorchMatrixNorm.csxx) 覆盖实数、降精度、逆序维、异常、核范数反向。`matrix_norms` 与 `condition_numbers` 在两条执行路径各跑 166 个张量、2620 个数。原生最大绝对误差 9.54e-7，CPU 模拟设备 1.91e-6。当前 PyTorch 2.14 的部分 `cond` 逆向触发 `LinalgInvEx` 版本异常。对照程序先断言其前向结果与可逆样例的范数乘积一致，再对乘积求导。

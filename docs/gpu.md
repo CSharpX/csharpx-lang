@@ -456,6 +456,16 @@ detaching it first.
   computes both factors even when only singular values are requested.
   Nonfinite input, an unrepresentable norm or failure to converge within
   64 sweeps reports an error.
+- [Matrix norms](../libraries/TorchSharp/MatrixNorms.csxx) cover
+  `linalg.matrix_norm`, `linalg.norm` and `linalg.cond`. Matrix order can be
+  ±1, ±2, ±infinity, `"fro"` or `"nuc"`. Axes are ordered and may be
+  nonadjacent. With no order or axes, `linalg.norm` reduces all entries.
+  The spectral and nuclear paths require Float32 or Float64. The default
+  condition number and order −2 use the ratio of extreme singular values
+  and accept rectangular matrices. Other orders use square matrices.
+  The nuclear condition number uses the sum of the singular values and
+  the sum of their reciprocals. Inverse-based orders propagate a failed
+  factorization as infinity for each affected matrix.
 - [Matrix exponentials](../libraries/TorchSharp/MatrixExp.csxx) share
   `matrix_exp` across tensor, `torch` and `torch.linalg` calls. The real FP32
   path uses batched matrix products and solves. Only the column-sum norm

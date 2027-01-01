@@ -1213,3 +1213,11 @@ fn singular_values_and_batched_orthogonal_factors() {
         "Torch SVD passed\n"
     );
 }
+
+#[test]
+fn matrix_orders_and_condition_numbers() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMatrixNorm.csxx"), true),
+        "Torch matrix norms passed\n"
+    );
+}

@@ -4753,6 +4753,70 @@ def svd_factors(s):
         s.check(z+"Input",f"{z}F.U.narrow(-1,0,3).mul({z}F.S.unsqueeze(-2)).matmul({z}F.Vh)",matrices)
 
 
+def matrix_orders():
+    for order in (1,-1,2,-2,math.inf,-math.inf,"fro","nuc"):
+        code = {math.inf:"double.PositiveInfinity",-math.inf:"double.NegativeInfinity"}.get(order,str(order))
+        if isinstance(order,str):
+            code = f'"{order}"'
+        yield order,code
+
+
+def matrix_norms(s):
+    rng = torch.Generator().manual_seed(9644)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        z = f"matrixNorm{t}"
+        values = torch.randn(2,3,4,2,generator=rng,dtype=d)
+        x = s.tensor(z+"A",values,True,d)
+        compare_vjp(s,z+"Flat",f"linalg.norm({z}A)",torch.linalg.norm(x),{z+"A":x})
+        compare_vjp(s,z+"FlatKeep",f"linalg.norm({z}A,keepdim:true)",
+                    torch.linalg.norm(x,keepdim=True),{z+"A":x})
+        compare_vjp(s,z+"Vectors",f"linalg.norm({z}A,3.0,new long[]{{-2}},true)",
+                    torch.linalg.norm(x,3,dim=(-2,),keepdim=True),{z+"A":x})
+        for j,(order,code) in enumerate(matrix_orders()):
+            axes = (-1,1) if j%2 else (1,-1)
+            for keep in (True,False):
+                label = z+f"O{j}K{int(keep)}"
+                op = "matrix_norm" if keep else "norm"
+                expr = f"linalg.{op}({z}A,{code},new long[]{{{axes[0]},{axes[1]}}},{str(keep).lower()})"
+                compare_vjp(s,label,expr,torch.linalg.matrix_norm(x,order,axes,keep),{z+"A":x})
+        s.check(z+"Fro",f"linalg.matrix_norm({z}A)",torch.linalg.matrix_norm(x))
+        s.check(z+"Keep",f"linalg.norm({z}A,dims:new long[]{{-1,0}},keepdim:true)",
+                torch.linalg.norm(x,dim=(-1,0),keepdim=True))
+        for h,(m,n) in enumerate(((0,3),(3,0),(0,0))):
+            e = z+f"Empty{h}"
+            a = s.tensor(e,torch.empty(2,m,n,dtype=d),False,d)
+            for j,(order,code) in enumerate(matrix_orders()):
+                if order in (-1,-2,-math.inf):
+                    continue
+                s.check(e+f"O{j}",f"linalg.matrix_norm({e},{code})",torch.linalg.matrix_norm(a,order))
+
+
+def condition_numbers(s):
+    rng = torch.Generator().manual_seed(54291)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        z = f"condition{t}"
+        a = torch.randn(2,3,3,dtype=d,generator=rng)*0.25+torch.diag(torch.tensor([2.,3.,4.],dtype=d))
+        x = s.tensor(z+"A",a,True,d)
+        for j,(order,code) in enumerate(matrix_orders()):
+            # Some PyTorch builds overwrite the saved inv_ex output
+            # inside cond. Check the public value, then differentiate
+            # the equivalent product on these nonsingular matrices.
+            expected = torch.linalg.cond(x.mT,order)
+            if order not in (-2,2):
+                product = (torch.linalg.matrix_norm(x.mT,order)*
+                           torch.linalg.matrix_norm(torch.linalg.inv(x.mT),order))
+                torch.testing.assert_close(product,expected)
+                expected = product
+            compare_vjp(s,z+f"P{j}",f"linalg.cond({z}A.mT,{code})",
+                        expected,{z+"A":x})
+        b = s.tensor(z+"B",torch.randn(3,5,dtype=d,generator=rng),True,d)
+        compare_vjp(s,z+"Wide",f"linalg.cond({z}B)",torch.linalg.cond(b),{z+"B":b})
+        compare_vjp(s,z+"Tall",f"linalg.cond({z}B.mT,-2.0)",torch.linalg.cond(b.mT,-2),{z+"B":b})
+        c = s.tensor(z+"Z",torch.tensor([[[1,0],[0,0]],[[0,0],[0,0]]]),False,d)
+        for j,(order,code) in enumerate(matrix_orders()):
+            s.check(z+f"Z{j}",f"linalg.cond({z}Z,{code})",torch.linalg.cond(c,order))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4880,6 +4944,8 @@ GROUPS = (
     qr_products,
     matrix_exponential,
     svd_factors,
+    matrix_norms,
+    condition_numbers,
 )
 
 

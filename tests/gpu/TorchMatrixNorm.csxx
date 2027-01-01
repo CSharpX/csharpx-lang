@@ -1,0 +1,49 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{3,0,0,4,0,0},new long[]{3,2},device:target,requires_grad:true);
+var f = linalg.matrix_norm(a);
+var spectral = linalg.norm(a,2);
+var nuclear = linalg.matrix_norm(a,"nuc");
+if (f.item()!=5.0f || spectral.item()!=4.0f || nuclear.item()!=7.0f ||
+    linalg.norm(a).item()!=5.0f || linalg.matrix_norm(a,-2).item()!=3.0f ||
+    linalg.matrix_norm(a,-1).item()!=3.0f || linalg.matrix_norm(a,double.NegativeInfinity).item()!=0.0f)
+    throw new Exception("Matrix norm orders");
+if (Math.Abs(linalg.cond(a).item()-4.0f/3.0f)>1e-5 || linalg.cond(a.mT,-2).item()!=0.75f)
+    throw new Exception("Rectangular condition");
+nuclear.backward();
+if (!a.grad.allclose(eye(3,2,device:target))) throw new Exception("Nuclear derivative");
+var b = a.detach().narrow(0,0,2);
+if (Math.Abs(linalg.cond(b,"nuc").item()-49.0/12.0)>1e-5 ||
+    Math.Abs(linalg.cond(b,"fro").item()-25.0/12.0)>1e-5)
+    throw new Exception("Square condition");
+var c = tensor(new float[]{1,2,3,4,5,6},new long[]{2,3},device:target);
+if (linalg.norm(c,1).item()!=9 || linalg.norm(c,1,new long[]{1,0}).item()!=15 ||
+    linalg.norm(c,-1,new long[]{0,1}).item()!=5 ||
+    linalg.norm(c,1,new long[]{1},true).size(1)!=1)
+    throw new Exception("Row/column order");
+var v = linalg.matrix_norm(c.to_type(float16),1);
+if (v.dtype!=float16 || v.to_type(float32).item()!=9)
+    throw new Exception("Half order");
+var empty = zeros(3,0,device:target);
+if (linalg.cond(empty).item()!=0 || linalg.matrix_norm(empty,"nuc").item()!=0 ||
+    linalg.matrix_norm(empty,2).item()!=0)
+    throw new Exception("Empty input");
+int errors = 0;
+try { linalg.cond(a,1); } catch (ArgumentException) { errors++; }
+try { linalg.cond(b,"l2"); } catch (ArgumentException) { errors++; }
+try { linalg.norm(ones(2,3,4),2); } catch (ArgumentException) { errors++; }
+try { linalg.norm(c,new long[0]); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_norm(c,3); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_norm(c,"fro",new long[]{-2,0}); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_norm(c,"bad"); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_norm(empty,-2); } catch (ArgumentException) { errors++; }
+try { linalg.norm(c.flatten(),"fro"); } catch (ArgumentException) { errors++; }
+if (errors!=9) throw new Exception("Matrix norm validation");
+Console.WriteLine("Torch matrix norms passed");

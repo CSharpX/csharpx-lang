@@ -75,6 +75,7 @@ fn field(at: &Loc, name: String, ty: Type) -> ClassField {
 }
 fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> Method {
     Method {
+        overload_priority: 0,
         contracts: vec![],
         loc: at.clone(),
         name: "Invoke".into(),

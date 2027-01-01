@@ -295,6 +295,7 @@ fn adapters(
         ))
     };
     let method = |id: &str, param: Type, result, body| Method {
+        overload_priority: 0,
         contracts: vec![],
         loc: loc.clone(),
         name: id.into(),

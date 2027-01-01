@@ -371,3 +371,110 @@ fn reject_invalid_and_ambiguous_user_conversions() {
         ),
     ]);
 }
+
+#[test]
+fn priorities_are_per_declaring_type_and_follow_applicability() {
+    // This program also runs unchanged with C# 14 / .NET 10.
+    run_both(
+        r#"using System;
+using System.Runtime.CompilerServices;
+using static First;
+using static Second;
+Console.WriteLine(Attention.Run(1));
+Console.WriteLine(Attention.Run(1,casual:true));
+Console.WriteLine(Attention.Run(1,gqa:true));
+Console.WriteLine(Attention.Widen(1));
+Console.WriteLine(Attention.Skip(1));
+Console.WriteLine(Attention.Choose(1));
+Console.WriteLine(Attention.Prefer(1));
+Console.WriteLine(Attention.Compare(1));
+Console.WriteLine(Attention.Apply(x => x+1));
+Console.WriteLine(Separate(1));
+var derived = new Child();
+Console.WriteLine(derived.Pick(1));
+Console.WriteLine(new Sample(1).Choice);
+public static class Attention
+{
+    [OverloadResolutionPriority(1)]
+    public static int Run(int q, bool casual=false) => casual ? 1 : 0;
+    public static int Run(int q, bool casual=false, bool gqa=false) => 2;
+    public static int Widen(int x) => -1;
+    [OverloadResolutionPriority(1+2)]
+    public static int Widen(double x) => 3;
+    [OverloadResolutionPriority(5)]
+    public static int Skip(string x) => -1;
+    public static int Skip(int x) => 4;
+    [System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute(-1)]
+    public static int Choose(int x) => -1;
+    public static int Choose(long x) => 5;
+    [OverloadResolutionPriority(5)]
+    public static int Prefer<T>(T x) => 6;
+    public static int Prefer(int x) => -1;
+    [OverloadResolutionPriority(1)]
+    public static int Compare(int x) => 7;
+    [OverloadResolutionPriority(1)]
+    public static int Compare(double x) => -1;
+    public static int Apply(Func<int,int> f) => -1;
+    [OverloadResolutionPriority(2)]
+    public static int Apply(Func<long,long> f) => (int)f(7);
+}
+public static class First
+{
+    [OverloadResolutionPriority(99)]
+    public static int Separate(double n) => -1;
+}
+public static class Second
+{
+    public static int Separate(int n) => 9;
+}
+public class Parent
+{
+    [OverloadResolutionPriority(1)]
+    public virtual int Pick(double value) => -1;
+    public int Pick(int value) => -1;
+}
+public class Child : Parent
+{
+    public override int Pick(double value) => 10;
+}
+public class Sample
+{
+    public int Choice;
+    public Sample(int n) { Choice = -1; }
+    [OverloadResolutionPriority(1)]
+    public Sample(long n) { Choice = 11; }
+}
+"#,
+        "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n",
+    );
+}
+
+#[test]
+fn priority_declaration_diagnostics() {
+    reject(&[
+        (
+            "class C { [OverloadResolutionPriority(1)] public void F() {} }",
+            "requires 'using System.Runtime.CompilerServices;'",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1),OverloadResolutionPriority(2)] public void F() {} }",
+            "duplicate OverloadResolutionPriority",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1.5)] public void F() {} }",
+            "constant int",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(2147483648)] public void F() {} }",
+            "constant int",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1)] static C() {} }",
+            "cannot be applied",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class A { public virtual int F() => 1; } class B : A { [OverloadResolutionPriority(2)] public override int F() => 2; }",
+            "cannot be applied",
+        ),
+    ]);
+}

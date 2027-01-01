@@ -1387,6 +1387,8 @@ impl Context<'_> {
             // This inline library type has no class declaration to supply a
             // signature. Preserve both types for downstream closure inference.
             methods = vec![Signature {
+                declaration_group: 0,
+                overload_priority: 0,
                 params: params
                     .iter()
                     .map(|ty| Type::ByRef(Box::new(ty.clone()), true))
@@ -1427,6 +1429,8 @@ impl Context<'_> {
                 })
                 .collect();
             methods = vec![Signature {
+                declaration_group: 0,
+                overload_priority: 0,
                 params: inputs,
                 param_names,
                 has_default: vec![],

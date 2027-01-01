@@ -128,6 +128,7 @@ impl Visitor {
         } else {
             calls.insert(0, invoke(&class.loc, E::Base, name, vec![]));
             class.methods.push(Method {
+                overload_priority: 0,
                 loc: class.loc.clone(),
                 name: name.clone(),
                 access: self.template.access,

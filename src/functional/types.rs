@@ -138,6 +138,8 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
 
 #[derive(Clone)]
 pub(super) struct Signature {
+    pub declaration_group: usize,
+    pub overload_priority: i32,
     pub params: Vec<Type>,
     pub param_names: Vec<String>,
     pub has_default: Vec<bool>,
@@ -234,6 +236,9 @@ impl Catalog {
     pub fn new(files: &[File]) -> Self {
         let mut catalog = Self::default();
         let required = crate::ast::Class::required_types(files);
+        // Classes are merged before the catalog is built. Number each
+        // type once instead of cloning its name with every candidate.
+        let mut declaration_group = 0;
         for f in files {
             if !f.linq_sites.is_empty() {
                 catalog
@@ -243,6 +248,7 @@ impl Catalog {
                     .extend(f.linq_sites.iter().copied());
             }
             for s in &f.structs {
+                declaration_group += 1;
                 let mut methods: HashMap<_, Vec<_>> = HashMap::new();
                 for member in s.record_members() {
                     let (params, param_names): (Vec<_>, Vec<_>) = member.params.into_iter().unzip();
@@ -250,6 +256,8 @@ impl Catalog {
                         .entry(member.name.to_owned())
                         .or_default()
                         .push(Signature {
+                            declaration_group,
+                            overload_priority: 0,
                             params,
                             param_names,
                             has_default: vec![],
@@ -286,6 +294,8 @@ impl Catalog {
                         ("ToString", vec![], vec![], Type::String),
                     ] {
                         methods.entry(name.to_owned()).or_default().push(Signature {
+                            declaration_group,
+                            overload_priority: 0,
                             params,
                             param_names,
                             has_default: vec![],
@@ -321,6 +331,7 @@ impl Catalog {
                 );
             }
             for c in &f.classes {
+                declaration_group += 1;
                 let mut shape = Shape {
                     variance: c.declared_variance(),
                     reference: true,
@@ -380,6 +391,8 @@ impl Catalog {
                         .entry(m.name.clone())
                         .or_default()
                         .push(Signature {
+                            declaration_group,
+                            overload_priority: m.overload_priority,
                             params: m.params.iter().map(|p| p.1.clone()).collect(),
                             param_names: (0..m.params.len())
                                 .map(|idx| {

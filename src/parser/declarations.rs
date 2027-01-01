@@ -952,6 +952,10 @@ impl Reader<'_> {
             body,
         } = self.type_decl(node, using_interop)?;
         let interface = node.kind() == "interface_declaration";
+        let services = file
+            .imports
+            .iter()
+            .any(|i| i.path == "System.Runtime.CompilerServices");
         let loc = self.loc(self.field(node, "name")?);
         let declared_name = if owner.path.is_empty() {
             name.clone()
@@ -983,6 +987,7 @@ impl Reader<'_> {
                     member,
                     com_import.is_some(),
                     using_interop,
+                    services,
                 )?),
                 "property_declaration" if interface && com_import.is_none() => {
                     self.interface_property(member, &mut methods)?;
@@ -1003,10 +1008,6 @@ impl Reader<'_> {
                         "{}: error CSXX2002: a nested struct cannot have its enclosing type's name",
                         self.loc(member)
                     );
-                    let services = file
-                        .imports
-                        .iter()
-                        .any(|i| i.path == "System.Runtime.CompilerServices");
                     self.struct_decl(member, file, using_interop, services, enclosing)?;
                 }
                 "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
@@ -1048,7 +1049,8 @@ impl Reader<'_> {
                 | "constructor_declaration"
                 | "operator_declaration"
                 | "conversion_operator_declaration" => {
-                    let parsed = self.method(member, &name, using_interop, false, false)?;
+                    let parsed =
+                        self.method(member, &name, using_interop, services, false, false)?;
                     ensure!(
                         !parsed.extension
                             || (owner.path.is_empty() && static_class && type_params.is_empty()),
@@ -1204,7 +1206,15 @@ impl Reader<'_> {
                     | "constructor_declaration"
                     | "operator_declaration"
                     | "conversion_operator_declaration" => {
-                        let parsed = self.method(member, &name, false, true, false)?;
+                        let services = file
+                            .imports
+                            .iter()
+                            .any(|i| i.path == "System.Runtime.CompilerServices");
+                        let interop = file
+                            .imports
+                            .iter()
+                            .any(|i| i.path == "System.Runtime.InteropServices");
+                        let parsed = self.method(member, &name, interop, services, true, false)?;
                         if parsed.name == "#cctor" {
                             ensure!(
                                 members.static_ctor.is_none(),
@@ -1407,6 +1417,7 @@ impl Reader<'_> {
                     },
                 };
                 methods.push(Method {
+                    overload_priority: 0,
                     contracts: vec![],
                     loc: prop_loc.clone(),
                     name: getter_name(&prop_name),
@@ -1489,6 +1500,7 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                overload_priority: 0,
                                 contracts: vec![],
                                 loc: prop_loc.clone(),
                                 name: getter_name(&prop_name),
@@ -1546,6 +1558,7 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                overload_priority: 0,
                                 contracts: vec![],
                                 loc: self.loc(*kw),
                                 name: crate::ast::setter_name(&prop_name),
@@ -1648,6 +1661,7 @@ impl Reader<'_> {
             ),
         };
         Ok(Method {
+            overload_priority: 0,
             contracts: vec![],
             loc: self.loc(*id),
             name: getter_name(&self.ident(*id)?),
@@ -1704,6 +1718,7 @@ impl Reader<'_> {
             stmts.push(body);
         }
         Method {
+            overload_priority: 0,
             contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
@@ -1764,6 +1779,7 @@ impl Reader<'_> {
             })
             .collect();
         Method {
+            overload_priority: 0,
             contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
@@ -2705,6 +2721,7 @@ impl Reader<'_> {
                     return Err(self.unsupported(*arrow));
                 };
                 methods.push(Method {
+                    overload_priority: 0,
                     loc: prop_loc,
                     name: getter_name(&prop_name),
                     instance: false,
@@ -2753,6 +2770,7 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                overload_priority: 0,
                                 loc: prop_loc.clone(),
                                 name: getter_name(&prop_name),
                                 instance,
@@ -2789,6 +2807,7 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                overload_priority: 0,
                                 loc: self.loc(*kw),
                                 name: crate::ast::setter_name(&prop_name),
                                 instance,
@@ -2814,11 +2833,70 @@ impl Reader<'_> {
         Ok(())
     }
 
+    fn priority_attribute(
+        &self,
+        attr: Node,
+        services: bool,
+        priority: &mut Option<i32>,
+    ) -> Result<bool> {
+        if attr.kind() != "attribute" {
+            return Ok(false);
+        }
+        let children = parts(attr);
+        let Some(&name) = children.first() else {
+            return Ok(false);
+        };
+        let raw = self.callee(name)?;
+        let simple = raw.strip_suffix("Attribute").unwrap_or(&raw);
+        if simple != "System.Runtime.CompilerServices.OverloadResolutionPriority" {
+            if simple != "OverloadResolutionPriority" {
+                return Ok(false);
+            }
+            ensure!(
+                services,
+                "{}: error CSXX1003: OverloadResolutionPriority requires 'using System.Runtime.CompilerServices;'",
+                self.loc(attr)
+            );
+        }
+        ensure!(
+            priority.is_none(),
+            "{}: error CSXX1003: duplicate OverloadResolutionPriority",
+            self.loc(attr)
+        );
+        let args: Vec<_> = children
+            .get(1)
+            .into_iter()
+            .flat_map(|&n| named(n))
+            .collect();
+        ensure!(
+            args.len() == 1 && self.named_attr_arg(args[0])?.is_none(),
+            "{}: error CSXX1003: OverloadResolutionPriority requires one constant int",
+            self.loc(attr)
+        );
+        let arg = self.expr(self.only_child(args[0])?)?;
+        if let Some(value) = crate::sema::enums::constant_operand(&arg)
+            && matches!(
+                value.ty,
+                Type::Int | Type::Byte | Type::SByte | Type::Short | Type::UShort | Type::Char
+            )
+            && let crate::hir::ExprKind::Const(n) = value.kind
+            && let Ok(num) = i32::try_from(n)
+        {
+            *priority = Some(num);
+            return Ok(true);
+        }
+        bail!(
+            "{}: error CSXX1003: OverloadResolutionPriority requires a constant int",
+            self.loc(attr)
+        )
+    }
+
     fn interface_method(
         &self,
         node: Node,
         in_com_interface: bool,
         using_interop: bool,
+        services: bool,
     ) -> Result<Method> {
         let children = parts(node);
         let type_params = node
@@ -2846,10 +2924,8 @@ impl Reader<'_> {
         let (attr_lists, after_attrs) = children.split_at(attr_count);
         let mut preserve_sig = false;
         let mut ret_marshal: Option<ComMarshalAs> = None;
+        let mut priority = None;
         if !attr_lists.is_empty() {
-            if !in_com_interface {
-                return Err(self.unsupported(attr_lists[0]));
-            }
             for &alist in attr_lists {
                 let mut is_return_target = false;
                 for item in named(alist) {
@@ -2871,6 +2947,14 @@ impl Reader<'_> {
                         [n, a] if a.kind() == "attribute_argument_list" => (*n, Some(*a)),
                         _ => return Err(self.unsupported(item)),
                     };
+                    if !is_return_target
+                        && self.priority_attribute(item, services, &mut priority)?
+                    {
+                        continue;
+                    }
+                    if !in_com_interface {
+                        return Err(self.unsupported(item));
+                    }
                     let raw = self.callee(aname)?;
                     let short = self.parse_interop_attr_name(aname, &raw, using_interop)?;
                     match (is_return_target, short) {
@@ -2994,6 +3078,7 @@ impl Reader<'_> {
             param_marshals,
         }));
         Ok(Method {
+            overload_priority: priority.unwrap_or(0),
             contracts: vec![],
             is_async: false,
             dispatch: if seen_static {
@@ -3027,6 +3112,7 @@ impl Reader<'_> {
         node: Node,
         class: &str,
         using_interop: bool,
+        services: bool,
         record: bool,
         in_struct: bool,
     ) -> Result<Method> {
@@ -3042,16 +3128,15 @@ impl Reader<'_> {
         let mut is_panic_handler = false;
         let mut is_fuzz_target = false;
         let mut visit_fields = None;
+        let mut priority = None;
         for &list in attributes {
             if self.has_contract(list) {
                 self.contracts(list, &mut contracts)?;
                 continue;
             }
-            if constructor {
-                return Err(self.unsupported(list));
-            }
             let attr_items: Vec<_> = named(list).collect();
-            if attr_items.len() == 1
+            if !constructor
+                && attr_items.len() == 1
                 && let Ok(parsed_ffi) = self.ffi_attribute(list, using_interop)
             {
                 ensure!(
@@ -3063,6 +3148,12 @@ impl Reader<'_> {
                 continue;
             }
             for item in attr_items {
+                if self.priority_attribute(item, services, &mut priority)? {
+                    continue;
+                }
+                if constructor {
+                    return Err(self.unsupported(item));
+                }
                 if item.kind() != "attribute" {
                     return Err(self.unsupported(item));
                 }
@@ -3145,6 +3236,19 @@ impl Reader<'_> {
             }
         }
         let (flags, decl) = self.modifiers(node, declaration)?;
+        if priority.is_some() {
+            ensure!(
+                !class.is_empty()
+                    && !conversion
+                    && !(constructor && flags.is_static)
+                    && !matches!(
+                        flags.dispatch,
+                        Dispatch::Override | Dispatch::SealedOverride
+                    ),
+                "{}: error CSXX1003: OverloadResolutionPriority cannot be applied to this member",
+                self.loc(node)
+            );
+        }
         if linker_section.is_some() {
             ensure!(
                 flags.is_static && !flags.external && flags.dispatch == Dispatch::Normal,
@@ -3220,7 +3324,12 @@ impl Reader<'_> {
             }
             (false, [ty, keyword, id, tail @ ..]) if operator && keyword.kind() == "operator" => {
                 ensure!(
-                    attributes.is_empty() && flags.is_static && flags.access == Access::Public,
+                    (attributes.is_empty()
+                        || priority.is_some()
+                            && attributes.len() == 1
+                            && named(attributes[0]).count() == 1)
+                        && flags.is_static
+                        && flags.access == Access::Public,
                     "{}: error CSXX1003: operators must be public static without attributes",
                     self.loc(node)
                 );
@@ -3470,6 +3579,7 @@ impl Reader<'_> {
             body
         };
         Ok(Method {
+            overload_priority: priority.unwrap_or(0),
             contracts,
             extension,
             is_async: flags.is_async,
@@ -3500,7 +3610,7 @@ impl Reader<'_> {
     }
 
     pub(super) fn top_level_function(&self, node: Node, using_interop: bool) -> Result<Method> {
-        let mut method = self.method(node, "", using_interop, false, false)?;
+        let mut method = self.method(node, "", using_interop, false, false, false)?;
         method.instance = false;
         method.access = Access::Internal;
         Ok(method)

@@ -303,6 +303,24 @@ impl Context<'_> {
         // only breaks ties within the closest level with applicable methods.
         let depth = candidates[viable[0]].0.depth;
         viable.retain(|&index| candidates[index].0.depth == depth);
+        // Agree with sema before adapting a lambda or method group to
+        // the winning delegate type. Imported classes compete separately.
+        if viable.len() > 1
+            && viable
+                .iter()
+                .any(|&i| candidates[i].0.overload_priority != 0)
+        {
+            let mut highest = std::collections::HashMap::new();
+            for &i in &viable {
+                let sig = &candidates[i].0;
+                let current = highest.entry(sig.declaration_group).or_insert(i32::MIN);
+                *current = (*current).max(sig.overload_priority);
+            }
+            viable.retain(|&i| {
+                let sig = &candidates[i].0;
+                sig.overload_priority == highest[&sig.declaration_group]
+            });
+        }
         let best = viable.iter().copied().find(|&a| {
             viable.iter().all(|&b| {
                 a == b

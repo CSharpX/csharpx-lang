@@ -273,7 +273,14 @@ impl Reader<'_> {
                 | "constructor_declaration"
                 | "operator_declaration"
                 | "conversion_operator_declaration" => {
-                    let parsed = self.method(member, &header.name, using_interop, false, true)?;
+                    let parsed = self.method(
+                        member,
+                        &header.name,
+                        using_interop,
+                        using_compiler_services,
+                        false,
+                        true,
+                    )?;
                     if parsed.name == "#cctor" {
                         if static_ctor.is_some() {
                             bail!(
@@ -351,6 +358,7 @@ impl Reader<'_> {
             if !methods.iter().any(|m| m.name == "<ctor>") {
                 let stmts = initializers.iter().map(assign_stmt).collect();
                 methods.push(Method {
+                    overload_priority: 0,
                     contracts: vec![],
                     is_async: false,
                     dispatch: crate::ast::Dispatch::Normal,

@@ -12,6 +12,7 @@ fn same_params(a: &Method, b: &Method) -> bool {
 
 fn implicit_ctor(class: &Class) -> Method {
     Method {
+        overload_priority: 0,
         contracts: vec![],
         is_async: false,
         loc: class.loc.clone(),

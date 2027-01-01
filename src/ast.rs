@@ -615,6 +615,8 @@ pub enum FfiAttr {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Method {
+    #[serde(default)]
+    pub overload_priority: i32,
     pub contracts: Vec<Contract>,
     #[serde(default)]
     pub extension: bool,

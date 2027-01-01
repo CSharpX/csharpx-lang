@@ -2967,6 +2967,7 @@ fn synthesize_json_contexts(units: &mut [File], required: &mut HashSet<String>) 
                 && !class.methods.iter().any(|m| m.name == default_getter)
             {
                 let mut m = ast::Method {
+                    overload_priority: 0,
                     loc: at.clone(),
                     name: default_getter,
                     instance: false,
@@ -3037,6 +3038,7 @@ fn synthesize_json_contexts(units: &mut [File], required: &mut HashSet<String>) 
                     vec![],
                 ));
                 class.methods.push(ast::Method {
+                    overload_priority: 0,
                     loc: j_loc.clone(),
                     name: ast::getter_name(&prop_name),
                     instance: true,

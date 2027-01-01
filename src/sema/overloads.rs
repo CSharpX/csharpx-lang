@@ -1330,10 +1330,16 @@ impl<'a> Checker<'a> {
                 .collect();
             let mut instances = vec![];
             let mut violation = None;
+            // A more highly ranked template can win even over an exact
+            // non-generic conversion. Delay that shortcut until we know
+            // none of the applicable families has a priority annotation.
+            let ranked = candidates.iter().any(|c| c.method.overload_priority != 0)
+                || templates.iter().any(|t| t.3.overload_priority != 0);
             for (depth, owner, id, open, order, expanded, omitted_defaults) in templates {
                 // No inferred specialization can beat an exact, non-generic
                 // match on a receiver at least as derived as this template.
-                if !expanded
+                if !ranked
+                    && !expanded
                     && omitted_defaults == 0
                     && candidates.iter().any(|c| {
                         c.template.is_none()
@@ -1469,6 +1475,19 @@ impl<'a> Checker<'a> {
             );
         }
         candidates.retain(|c| receiver.accepts(c.method));
+        // C# 13 removes lower priority *applicable* members within
+        // each declaring type before comparing argument conversions.
+        if candidates.len() > 1 && candidates.iter().any(|c| c.method.overload_priority != 0) {
+            let mut highest = HashMap::new();
+            for c in &candidates {
+                let owner = self.definitions[c.index].class.as_str();
+                let current = highest.entry(owner).or_insert(i32::MIN);
+                *current = (*current).max(c.method.overload_priority);
+            }
+            candidates.retain(|c| {
+                c.method.overload_priority == highest[self.definitions[c.index].class.as_str()]
+            });
+        }
         let Some((first, rest)) = candidates.split_first() else {
             if matches!(receiver, Receiver::Static) {
                 bail!(

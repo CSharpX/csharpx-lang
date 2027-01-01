@@ -2715,3 +2715,37 @@ Roslyn C# 14、CSharpX Debug 和 Release 都对默认值、命名实参 true 和
 取反分别输出 `False, True, True`。下一步若扩展 P/Invoke，应在 AST 中保留
 `I1/U1/Bool/VariantBool`，分别按有符号字节、无符号字节、32 位及 16 位封送。
 先用 C 函数检查返回值、ref/out 回写与符号扩展，再解禁相应原生形参。
+
+## P0.54 C# 13 重载优先级与 TorchSharp 的可选形参
+
+[语言提案](https://github.com/dotnet/csharplang/blob/main/proposals/csharp-13.0/overload-resolution-priority.md)
+和 [.NET API](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.compilerservices.overloadresolutionpriorityattribute)
+定义了按声明类型分组的优先级。下面两条声明需要同时保留。只传 `q` 时两者
+都能接收实参，删掉特性会触发 CSXX2008。传 `gqa:true` 时第一条不适用。
+
+```csharp
+[System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+public static int Run(int q, bool casual = false) => casual ? 1 : 0;
+public static int Run(int q, bool casual = false, bool gqa = false) => 2;
+```
+
+1. `src/ast.rs::Method` 存有符号 i32，默认 0。`src/parser/declarations.rs` 的
+   `priority_attribute` 接受短名和完整名，复用 `sema::enums::constant_operand`
+   检查可在当前阶段求值的 int 常量。拒绝重复、无效参数、静态构造器、转换、
+   override 和局部函数。合成方法的优先级初始化为 0。已有重写分派继续读取基类槽。
+2. `src/sema/overloads.rs::resolve_generic_call_ordered` 先做访问性、显式和推断的
+   类型实参、命名参数映射、接收者和可转换性检查。仅在有非零优先级的候选集合中建表，
+   键为 `self.definitions[index].class`，值为组内最高优先级。初值用 `i32::MIN`，
+   避免所有值均为负时丢失整个组。按表过滤，之后继续原有的转换质量和歧义检查。
+3. 同一函数内的模板快速路径也要改。普通方法精确匹配时，若有带优先级的候选，
+   不可提前跳过泛型推断。否则 `Prefer<T>(T)` 优先级为 5、普通 `Prefer(int)`
+   优先级为 0 时会出现错误分派。
+4. `src/functional/types.rs` 按合并后的类型给声明组编号。
+   `src/functional/arguments.rs::select_context` 在 `possible` 过滤后、`better_context`
+   之前执行相同规则。忽略这一步会在实参为 lambda 时先推断出错误的委托类型。
+   不能给来自其他 `using static` 类的成员降级。
+5. `cargo test --test overloads` 中的 `priorities_are_per_declaring_type_and_follow_applicability`
+   直接使用标准 C# 源码。Roslyn 5.9、CSharpX Debug/Release 都输出从 0 到 11 的序列。
+   负例覆盖溢出、重复、缺失命名空间和非法目标。后续支持索引器特性、跨文件常量
+   引用、特性构造器命名参数时，建议把值计算移至常量绑定之后、目录构建之前。
+   目前只覆盖能在解析期独立求值的表达式。

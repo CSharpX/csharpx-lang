@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 from verify_cuda_bindings import SYNTHESIZED, THREAD_ALIASES, clang_api, source_runtime
-from verify_cuda_layout import FILES, ROOT
+from verify_cuda_layout import ROOT
 
 BACKENDS = {
     "nvidia": "CSXX_NVIDIA",
@@ -156,9 +156,9 @@ def inspect(compiler, temp, names):
     host, device = temp / "Host", temp / "Device"
     host.mkdir()
     device.mkdir()
-    # Include the portable implementations that are inactive on NVIDIA.
-    for module in (*FILES, "GraphCapture", "PortableArrays", "PortablePools"):
-        path = ROOT / "runtime" / "gpu" / (module + ".csxx")
+    # Active APIs may move between partial classes. Collect all host
+    # modules, including the portable implementations inactive on NVIDIA.
+    for path in sorted((ROOT / "runtime" / "gpu").glob("*.csxx")):
         shutil.copyfile(path, host / path.name)
     (device / "Kernels.csxx").write_text(KERNEL)
     (host / "Program.csxx").write_text('using System; Console.WriteLine("CUDA");\n')

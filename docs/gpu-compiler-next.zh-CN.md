@@ -3209,3 +3209,12 @@ int sum = __reduce_add_sync(mask, value);
 2. [实现](../libraries/TorchSharp/TensorInputs.csxx) 把私有输入句柄交给 `BuildInput`。`tensor` 克隆共享数组，类型变换只需一次拷贝，列表快照和矩阵扁平化的私有数组可直接接管。用 `ReferenceEquals` 判断句柄是否重用。`SetNames`、`requires_grad_` 和 `Place` 任一失败，`finally` 都要回收临时句柄并保持调用方数据可用。`as_tensor(Tensor)` 保留梯度图并允许单独释放别名。
 3. [运行测试](../tests/gpu/TorchInputs.csxx) 检查十种 dtype、共享写入、复制、维度、梯度、五种异常和作用域计数。按 [接口清单命令](gpu.md#api-inventory) 生成 JSON，追加 `--owner torch --method tensor --method as_tensor --matched-only`，这次在六个编译配置各验证 107 个声明的 697 种调用形式。`clamp` 和 `clamp_` 省略两个边界时 Roslyn 5.9 给出 CS0121，CSharpX 给出 CSXX2008。调用生成器给定至少一个静态类型已知的边界，保留两组重载。
 4. 下一步仍需编译器为 `System.Array` 实现跨元素类型和秩的公共表示，补充三维以上矩形数组的解析、索引和布局。保留 `T[]` 的向量布局与 `IList<T>` 特例，矩形数组不能隐式转为 `IList<T>`。先验收 `Array a = new int[2,0,4];` 的 `Rank`、`Length`、`GetLength(2)` 分别为 3、0、4，再补动态 `tensor(Array)`。含引用的 `ReadOnlySpan<Tensor>` 要跟踪根、切片和存活期，不能通过裸地址绕过 GC。
+
+## P0.86　预热 Ascend 默认上下文和调用线程隔离
+
+[运行时](../runtime/gpu/PrimaryContext.csxx) 已在分支实现。可以直接运行 `cargo test --locked --offline --test gpu -- ascend_primary_context ascend_ffi ascend_device_symbols device_cuda_abi`。测试依赖宿主 POSIX 线程和模拟 ACL，仍需用真实 CANN 验证驱动释放的时序。
+
+- [CUDA 12.6 的 cudaInitDevice](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html) 要求保持调用者的当前上下文。CANN 的 [设备引用计数](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/runtimeapi/aclcppdevg_03_0040.html) 需要配对。单纯保存旧设备编号再切回来，会丢失用户显式绑定的不同 Context，还会多取一次设备引用。没有原上下文时也没有可恢复的有效指针。用独立的线程设置设备并读取默认上下文，调用者只有显式选择时才绑定它。
+- [测试驱动](../tests/gpu/ascend_primary.c) 用 C11 线程局部变量记录当前设备。测试初始化、获取设备数、选择、上下文读取、绑定、设备重置和引用释放的失败。设备重置先于引用释放。两步分别失败时下次只重试未成功的步骤。`cudaInitDevice` 对已经打开的设备幂等，`cudaInit` 可接管预热引用，之后的每次显式初始化独立计数。
+- 编译器若优化反向 FFI，保留 `[UnmanagedCallersOnly] nint(nint)` 的平台调用约定和原生指针返回宽度，线程启动函数不能绑定到调用者的托管闭包槽。`pthread_join` 或备用的 `Interlocked` 完成标记形成发布与获取边界。在此之前不能复用或回收 `PrimarySlot`。同设备串行，不同设备不共享驱动调用期间的锁。
+- 实卡上先用两块卡测试。主线程在设备 0 上绑定非默认上下文 A，反复预热设备 1，每次读回原始的 A 指针。第二线程从没有上下文的状态开始预热并检查调用后仍未绑定。再执行显式选择、分配、拷贝、核函数、同步和释放，验证每组初始化引用只释放一次，外部调用者的 A 仍能执行。模拟驱动只证明宿主代码按此顺序调用。

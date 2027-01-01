@@ -1,0 +1,244 @@
+#if CSXX_ASCEND
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static partial class Cuda
+{
+    // One record per logical device. Each open owns one aclInit and one
+    // aclrtSetDevice reference. A successful pre-initialization contributes
+    // one open, transferred to the first cudaInit. Explicit cudaDeviceReset
+    // may drop a device reference before its corresponding cudaShutdown.
+    private struct PrimarySlot
+    {
+        internal nint Next;
+        internal int Device;
+        internal int Opens;
+        internal int Finalizers;
+        internal int Rollback;
+        internal nint Context;
+        internal bool Prepared;
+        internal bool Busy;
+        internal int Done;
+        internal int Status;
+    }
+
+    private static int primaryGate;
+    private static nint primaryHead;
+
+    private static void LockPrimary()
+    {
+        while (Interlocked.CompareExchange(ref primaryGate,1,0) != 0) {}
+    }
+    private static void UnlockPrimary() => Interlocked.Exchange(ref primaryGate,0);
+
+    // Reserve a single device. Never hold the list lock during a driver
+    // call, a thread join or allocation.
+    private static unsafe PrimarySlot* AcquirePrimary(int device)
+    {
+        PrimarySlot* fresh = null;
+        while (true)
+        {
+            LockPrimary();
+            PrimarySlot* p = (PrimarySlot*)primaryHead;
+            while (p != null && p->Device != device) p = (PrimarySlot*)p->Next;
+            if (p == null && fresh != null)
+            {
+                p = fresh;
+                fresh = null;
+                p->Device = device;
+                p->Next = primaryHead;
+                primaryHead = (nint)p;
+            }
+            if (p != null && !p->Busy)
+            {
+                p->Busy = true;
+                UnlockPrimary();
+                if (fresh != null) NativeMemory.Free(fresh);
+                return p;
+            }
+            UnlockPrimary();
+            if (p == null)
+                fresh = (PrimarySlot*)NativeMemory.AllocZeroed((nuint)sizeof(PrimarySlot));
+            else Thread.Sleep(0);
+        }
+    }
+
+    private static unsafe void ReturnPrimary(PrimarySlot* p)
+    {
+        bool remove = p->Opens == 0 && p->Finalizers == 0 && p->Rollback == 0;
+        LockPrimary();
+        if (remove)
+        {
+            PrimarySlot* prev = null;
+            PrimarySlot* at = (PrimarySlot*)primaryHead;
+            while (at != p) { prev = at; at = (PrimarySlot*)at->Next; }
+            if (prev == null) primaryHead = p->Next;
+            else prev->Next = p->Next;
+        }
+        else p->Busy = false;
+        UnlockPrimary();
+        if (remove) NativeMemory.Free(p);
+    }
+
+    [DllImport("ascendcl")]
+    private static extern int aclrtGetCurrentContext(out nint context);
+    [DllImport("ascendcl")]
+    private static extern int aclrtSetCurrentContext(nint context);
+    [DllImport("__Internal")]
+    private static extern int pthread_create(out nint thread, nint attr, nint start, nint arg);
+    [DllImport("__Internal")]
+    private static extern int pthread_join(nint thread, out nint result);
+
+    // A failed open must undo only its own references. Preserve both
+    // stages across cleanup errors so the next attempt can finish them.
+    private static unsafe int RollbackPrimary(PrimarySlot* p)
+    {
+        if (p->Rollback == 2)
+        {
+            int reset = aclrtResetDevice(p->Device);
+            if (reset != cudaSuccess) return reset;
+            p->Rollback = 1;
+        }
+        if (p->Rollback == 1)
+        {
+            int close = aclFinalizeReference(IntPtr.Zero);
+            if (close != cudaSuccess) return close;
+            p->Rollback = 0;
+        }
+        return cudaSuccess;
+    }
+
+    private static unsafe int SelectPrimary(PrimarySlot* p)
+    {
+        int rc = aclrtSetDevice(p->Device);
+        if (rc != cudaSuccess) return rc;
+        p->Rollback = 2;
+        if (p->Context != IntPtr.Zero) return cudaSuccess;
+        rc = aclrtGetCurrentContext(out nint context);
+        if (rc != cudaSuccess) return rc;
+        if (context == IntPtr.Zero) return cudaErrorUnknown;
+        p->Context = context;
+        return cudaSuccess;
+    }
+
+    // A pool worker could already have an application's context. A fresh
+    // POSIX thread can select the ACL default context even when the caller
+    // has no context to restore. No managed closure crosses this boundary.
+    [UnmanagedCallersOnly]
+    private static unsafe nint PrepareOnThread(nint arg)
+    {
+        PrimarySlot* p = (PrimarySlot*)arg;
+        p->Status = SelectPrimary(p);
+        Interlocked.Exchange(ref p->Done,1);
+        return IntPtr.Zero;
+    }
+
+    private static unsafe int PreparePrimary(int device)
+    {
+        PrimarySlot* p = AcquirePrimary(device);
+        try
+        {
+            int rc = RollbackPrimary(p);
+            if (rc != cudaSuccess || p->Opens > 0) return rc;
+            rc = aclInit(IntPtr.Zero);
+            if (rc != cudaSuccess && rc != ACL_ERROR_REPEAT_INITIALIZE) return rc;
+            p->Rollback = 1;
+            try
+            {
+                rc = cudaGetDeviceCount(out int count);
+                if (rc != cudaSuccess) return rc;
+                if (device >= count) return cudaErrorInvalidDevice;
+                p->Done = 0;
+                nint entry = Marshal.GetFunctionPointer(Cuda.PrepareOnThread);
+                if (pthread_create(out nint thread,IntPtr.Zero,entry,(nint)p) != 0) return cudaErrorUnknown;
+                if (pthread_join(thread,out _) != 0)
+                {
+                    // Keep the native slot alive even on a host join error.
+                    while (Interlocked.CompareExchange(ref p->Done,0,0) == 0) Thread.Sleep(0);
+                }
+                if (p->Status != cudaSuccess) return p->Status;
+                p->Opens = 1;
+                p->Prepared = true;
+                p->Rollback = 0;
+                return cudaSuccess;
+            }
+            finally
+            {
+                if (!p->Prepared) RollbackPrimary(p);
+            }
+        }
+        finally { ReturnPrimary(p); }
+    }
+
+    public static unsafe int cudaSetDevice(int device)
+    {
+        PrimarySlot* p = AcquirePrimary(device);
+        try
+        {
+            int rc = RollbackPrimary(p);
+            if (rc != cudaSuccess) return rc;
+            return p->Context == IntPtr.Zero ? aclrtSetDevice(device) : aclrtSetCurrentContext(p->Context);
+        }
+        finally { ReturnPrimary(p); }
+    }
+
+    private static unsafe int StartAscend(int device, (int limit, ulong value)[] limits)
+    {
+        PrimarySlot* p = AcquirePrimary(device);
+        try
+        {
+            int rc = RollbackPrimary(p);
+            if (rc != cudaSuccess) return rc;
+            if (!p->Prepared)
+            {
+                int init = aclInit(IntPtr.Zero);
+                if (init != cudaSuccess && init != ACL_ERROR_REPEAT_INITIALIZE) return init;
+                p->Rollback = 1;
+            }
+            rc = limits == null ? cudaSuccess : SetInitialLimits(limits);
+            if (rc == cudaSuccess)
+                rc = p->Prepared ? aclrtSetCurrentContext(p->Context) : SelectPrimary(p);
+            if (rc == cudaSuccess)
+            {
+                if (!p->Prepared) p->Opens++;
+                p->Prepared = false;
+                p->Rollback = 0;
+            }
+            else RollbackPrimary(p);
+            return rc;
+        }
+        finally { ReturnPrimary(p); }
+    }
+
+    private static unsafe int ReleasePrimary(int device, bool shutdown)
+    {
+        PrimarySlot* p = AcquirePrimary(device);
+        try
+        {
+            bool retry = p->Rollback != 0;
+            int cleanup = RollbackPrimary(p);
+            if (cleanup != cudaSuccess) return cleanup;
+            if (p->Opens == 0 && p->Finalizers == 0)
+            {
+                // Never finalize an external caller's initialization.
+                return retry ? cudaSuccess : aclrtResetDevice(device);
+            }
+            if (p->Opens != 0 && (!shutdown || p->Finalizers == 0))
+            {
+                int reset = aclrtResetDevice(device);
+                if (reset != cudaSuccess) return reset;
+                p->Opens--;
+                p->Finalizers++;
+                if (p->Opens == 0) p->Context = IntPtr.Zero;
+                if (p->Prepared) { shutdown = true; p->Prepared = false; }
+            }
+            if (!shutdown) return cudaSuccess;
+            int rc = aclFinalizeReference(IntPtr.Zero);
+            if (rc == cudaSuccess) p->Finalizers--;
+            return rc;
+        }
+        finally { ReturnPrimary(p); }
+    }
+}
+#endif

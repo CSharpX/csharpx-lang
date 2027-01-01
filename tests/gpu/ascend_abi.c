@@ -175,6 +175,15 @@ int aclFinalizeReference(void *remaining) {
 static size_t stack_size, fifo_size;
 static int device_calls;
 int aclrtSetDevice(int device) { ++device_calls; return device == 1 ? 0 : 397; }
+int aclrtGetCurrentContext(void **context) {
+    assert(references && device_calls);
+    *context = &device_calls;
+    return 0;
+}
+int aclrtSetCurrentContext(void *context) {
+    assert(references && context == &device_calls);
+    return 0;
+}
 int aclrtDeviceSetLimit(int limit, size_t bytes) {
     assert(references == 1 && !device_calls);
     if (bytes == 333) return 411;

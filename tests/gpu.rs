@@ -1672,6 +1672,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/DeviceProperties.csxx").unwrap(),
         ),
         (
+            "PrimaryContext.csxx",
+            fs::read_to_string("runtime/gpu/PrimaryContext.csxx").unwrap(),
+        ),
+        (
             "Peers.csxx",
             fs::read_to_string("runtime/gpu/Peers.csxx").unwrap(),
         ),
@@ -4121,6 +4125,66 @@ fn ipc_cuda_abi_preserves_by_value_memory_and_event_handles() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn ascend_primary_context_preserves_the_callers_thread_and_balances_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join(format!("libprimary{}", std::env::consts::DLL_SUFFIX));
+    success(
+        Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()))
+            .args([
+                "-std=c11",
+                "-fPIC",
+                "-shared",
+                "-pthread",
+                "tests/gpu/ascend_primary.c",
+                "-o",
+            ])
+            .arg(&library),
+    );
+    let install = |file: &Path, name: &Path| {
+        let source = fs::read_to_string(file)
+            .unwrap()
+            .replace("\"ascendcl\"", &format!("{:?}", library));
+        fs::write(root.join(name), source).unwrap();
+    };
+    for item in fs::read_dir("runtime/gpu").unwrap() {
+        let path = item.unwrap().path();
+        if path.extension().is_some_and(|s| s == "csxx") {
+            install(&path, Path::new(path.file_name().unwrap()));
+        }
+    }
+    install(
+        Path::new("tests/gpu/AscendPrimary.csxx"),
+        Path::new("Program.csxx"),
+    );
+    for (symbols, profile) in [
+        ("CSXX_ASCEND", None),
+        ("CSXX_ASCEND;CSXX_ASCEND_A2", Some("--release")),
+    ] {
+        fs::write(
+            root.join("Probe.csxxproj"),
+            format!(
+                r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+                <DefineConstants>{symbols}</DefineConstants>
+                </PropertyGroup></Project>"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            success(
+                Command::new(env!("CARGO_BIN_EXE_csxx"))
+                    .arg("run")
+                    .arg(root)
+                    .args(profile)
+                    .env("CSXX_GC_STRESS", "1")
+            ),
+            "Ascend primary context passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn ascend_device_symbols_are_isolated_retryable_and_bound_to_the_selected_device() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -4303,6 +4367,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphConditional.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
+        "PrimaryContext.csxx",
         "Peers.csxx",
     ] {
         let source = fs::read_to_string(Path::new("runtime/gpu").join(file))
@@ -4805,7 +4870,20 @@ if (prop.Name != Backend || prop.warpSize != 32 || prop.multiProcessorCount != 1
     cudaDeviceSetLimit(cudaLimitStackSize, 512UL) != cudaErrorUnsupportedLimit ||
     cudaDeviceGetPCIBusId(out string pci, 0) != cudaErrorNotSupported || pci != "" ||
     cudaThreadGetCacheConfig(out int config) != cudaSuccess || config != cudaFuncCachePreferNone ||
-    cudaInitDevice(0, 0U, 0U) != cudaErrorNotSupported) throw new Exception("Reference capabilities");
+    cudaInitDevice(1, 0U, 0U) != cudaErrorInvalidDevice) throw new Exception("Reference capabilities");
+Check(cudaInitDevice(0, 0xffffffffU, 0U));
+Check(cudaInitDevice(0, cudaDeviceMapHost, cudaInitDeviceFlagsAreValid));
+Check(cudaSetDeviceFlags(cudaDeviceScheduleAuto));
+Check(cudaGetDeviceFlags(out uint flags));
+if (flags != cudaDeviceMapHost || cudaInitDevice(0,0U,2U) != cudaErrorInvalidValue ||
+    cudaInitDevice(-1,0U,0U) != cudaErrorInvalidDevice ||
+    cudaInitDevice(0,3U,cudaInitDeviceFlagsAreValid) != cudaErrorInvalidValue ||
+    cudaSetDeviceFlags(cudaDeviceScheduleSpin) != cudaErrorNotSupported ||
+    cudaSetDeviceFlags(cudaDeviceBlockingSync) != cudaErrorNotSupported ||
+    cudaSetDeviceFlags(cudaDeviceSyncMemops) != cudaErrorNotSupported ||
+    cudaSetDeviceFlags(cudaDeviceScheduleMask) != cudaErrorInvalidValue ||
+    cudaSetDeviceFlags(0x100U) != cudaErrorInvalidValue)
+    throw new Exception("Reference device flags");
 for (int i = 0; i <= 3; i++) {
     Check(cudaDeviceSetCacheConfig(i));
     Check(cudaThreadSetCacheConfig(i));

@@ -552,6 +552,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/DeviceProperties.csxx"),
         ),
         (
+            generated.join("PrimaryContext.csxx"),
+            include_str!("../runtime/gpu/PrimaryContext.csxx"),
+        ),
+        (
             generated.join("Peers.csxx"),
             include_str!("../runtime/gpu/Peers.csxx"),
         ),

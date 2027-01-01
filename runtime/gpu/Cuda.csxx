@@ -159,7 +159,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
         if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
-        return status == cudaSuccess ? aclrtResetDevice(device) : status;
+        return status == cudaSuccess ? ReleasePrimary(device,false) : status;
     }
 
     public static int cudaGetLastError() => aclrtGetLastError(ACL_RT_THREAD_LEVEL);
@@ -204,16 +204,6 @@ public static partial class Cuda
     // Release only our own reference, including when device selection fails.
     public static int cudaInit(int device) => StartAscend(device, null);
 
-    private static int StartAscend(int device, (int limit, ulong value)[] limits)
-    {
-        int status = aclInit(IntPtr.Zero);
-        if (status != cudaSuccess && status != ACL_ERROR_REPEAT_INITIALIZE) return status;
-        status = limits == null ? cudaSuccess : SetInitialLimits(limits);
-        if (status == cudaSuccess) status = cudaSetDevice(device);
-        if (status != cudaSuccess) aclFinalizeReference(IntPtr.Zero);
-        return status;
-    }
-
     public static int cudaShutdown(int device)
     {
         int status = GpuIpc.BeforeReset(device);
@@ -223,9 +213,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         if (status != cudaSuccess) return status;
-        status = aclrtResetDevice(device);
-        int finalStatus = aclFinalizeReference(IntPtr.Zero);
-        return status != cudaSuccess ? status : finalStatus;
+        return ReleasePrimary(device,true);
     }
 
     public static int cudaGetDeviceCount(out int count)
@@ -245,8 +233,8 @@ public static partial class Cuda
     private static extern int aclrtGetDeviceCount(out uint count);
     [DllImport("ascendcl", EntryPoint = "aclrtGetDevice")]
     public static extern int cudaGetDevice(out int device);
-    [DllImport("ascendcl", EntryPoint = "aclrtSetDevice")]
-    public static extern int cudaSetDevice(int device);
+    [DllImport("ascendcl")]
+    private static extern int aclrtSetDevice(int device);
     [DllImport("ascendcl")]
     private static extern int aclrtSynchronizeDevice();
     public static int cudaDeviceSynchronize()

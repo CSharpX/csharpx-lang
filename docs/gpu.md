@@ -1430,8 +1430,32 @@ the core count denotes vector cores. Global memory and L2 capacity come
 from `aclrtGetDeviceInfo`. Warp and block limits are available on 950 only.
 Unmapped fields are zero. Use `cudaDeviceGetAttribute` when availability matters.
 `cudaChooseDevice` selects the first device meeting the portable capacity
-requirements on non-CUDA targets. CUDA versions, initialization flags and
-primary context flags return `cudaErrorNotSupported` there.
+requirements on non-CUDA targets. CUDA version queries still return
+`cudaErrorNotSupported` there.
+
+`cudaInitDevice(device, deviceFlags, flags)` initializes the device without
+changing the caller's current context. `deviceFlags` only applies when
+`flags` includes `cudaInitDeviceFlagsAreValid`. The CPU and Ascend paths
+support automatic scheduling and implicit `cudaDeviceMapHost`, also
+reported by `cudaGetDeviceFlags`. Mapping can still fail for individual
+allocations. Unknown bits and contradictory schedules return
+`cudaErrorInvalidValue`. Explicit wait strategies, local-memory retention
+and forced synchronous memory operations return `cudaErrorNotSupported`.
+
+On Ascend, [PrimaryContext.csxx](../runtime/gpu/PrimaryContext.csxx) uses
+a short-lived POSIX thread to select the default device context and
+[retrieve it](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/runtimeapi/aclcppdevg_03_0062.html). The calling thread keeps its
+original context, including the case where it has none. A repeated
+`cudaInitDevice` for an already open device does not take another
+[CANN device reference](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/900/API/runtimeapi/aclcppdevg_03_0040.html). Select it with
+`cudaSetDevice` or adopt the prepared reference with the next `cudaInit`.
+Match each successful `cudaInit` with `cudaShutdown(device)`. If a
+prepared device is never adopted, release it with `cudaShutdown(device)`
+or select it and call `cudaDeviceReset()`. Finish using its streams and
+events before reset. A caller using raw ACL APIs must keep its own
+context and initialization references balanced. The
+[two-device test](../tests/gpu/AscendPrimary.csxx) uses a native test
+double, including failure injection during rollback.
 
 [GpuLaunch](../examples/GpuLaunch/Program.csxx) calls a public, explicitly
 dimensioned kernel through `Cuda.Kernel("Affine")` and `cudaLaunchKernel`.

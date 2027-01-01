@@ -260,10 +260,12 @@ public static partial class Cuda
     public const uint cudaDeviceScheduleSpin = 1U;
     public const uint cudaDeviceScheduleYield = 2U;
     public const uint cudaDeviceScheduleBlockingSync = 4U;
+    public const uint cudaDeviceBlockingSync = cudaDeviceScheduleBlockingSync;
     public const uint cudaDeviceScheduleMask = 7U;
     public const uint cudaDeviceMapHost = 8U;
     public const uint cudaDeviceLmemResizeToMax = 16U;
     public const uint cudaDeviceSyncMemops = 128U;
+    public const uint cudaDeviceMask = 255U;
     public const uint cudaInitDeviceFlagsAreValid = 1U;
 
 #if CSXX_NVIDIA
@@ -345,8 +347,7 @@ public static partial class Cuda
         return cudaGetErrorName(error);
     }
 
-    // These APIs report the CUDA ABI version or affect the primary CUDA
-    // context. Do not synthesize a CUDA version or mutate an ACL context.
+    // Do not synthesize a CUDA ABI version from a CPU or ACL runtime.
     public static int cudaDriverGetVersion(out int driverVersion)
     {
         driverVersion = 0;
@@ -359,11 +360,36 @@ public static partial class Cuda
     }
     public static int cudaGetDeviceFlags(out uint flags)
     {
-        flags = 0;
-        return cudaErrorNotSupported;
+        // Mapped host allocations are enabled implicitly. A device may
+        // still reject a specific allocation or registration.
+        flags = cudaDeviceScheduleAuto | cudaDeviceMapHost;
+        return cudaSuccess;
     }
-    public static int cudaSetDeviceFlags(uint flags) => cudaErrorNotSupported;
-    public static int cudaInitDevice(int device, uint deviceFlags, uint flags) => cudaErrorNotSupported;
+    public static int cudaSetDeviceFlags(uint flags)
+    {
+        uint known = cudaDeviceScheduleMask | cudaDeviceMapHost | cudaDeviceLmemResizeToMax | cudaDeviceSyncMemops;
+        uint mode = flags & cudaDeviceScheduleMask;
+        if ((flags & ~known) != 0U || (mode != 0U && (mode & (mode - 1U)) != 0U))
+            return cudaErrorInvalidValue;
+        // The portable backend has no spin/yield/block override, local
+        // memory retention policy, or forced synchronous memop switch.
+        return (flags & ~cudaDeviceMapHost) == 0U ? cudaSuccess : cudaErrorNotSupported;
+    }
+    public static int cudaInitDevice(int device, uint deviceFlags, uint flags)
+    {
+        if (device < 0) return cudaErrorInvalidDevice;
+        if ((flags & ~cudaInitDeviceFlagsAreValid) != 0U) return cudaErrorInvalidValue;
+        if ((flags & cudaInitDeviceFlagsAreValid) != 0U)
+        {
+            int rc = cudaSetDeviceFlags(deviceFlags);
+            if (rc != cudaSuccess) return rc;
+        }
+#if CSXX_ASCEND
+        return PreparePrimary(device);
+#else
+        return device == 0 ? cudaSuccess : cudaErrorInvalidDevice;
+#endif
+    }
 
     private static unsafe void WriteName(ref cudaDeviceProp prop, string name)
     {

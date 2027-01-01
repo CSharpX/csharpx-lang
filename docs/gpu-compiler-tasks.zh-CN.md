@@ -12,7 +12,7 @@
 | 4 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 5 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-包含整数、打包点积和 Tile 辅助函数的 60 个相同探针，NVIDIA 通过 57，Ascend SIMT 通过 56，A2、A3 各通过 55。前三个是共同失败项。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+包含整数、打包点积、Tile 内联和矩阵布局的 61 个相同探针，NVIDIA 通过 58，Ascend SIMT 通过 57，A2、A3 各通过 56。前三个是共同失败项。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -128,9 +128,9 @@ cargo test --locked --offline --test memory --test objects --test object_gc --te
 
 ### 4.2　矩阵布局与广播
 
-从 [TorchDevice.Run](../libraries/TorchSharp/Device.csxx) 的 `transposeRight` 路径开始。左操作数 `stride(-2)==1 && stride(-1)==rows` 且交换末两轴后连续时，可携带转置位和物理基址。逻辑 M、K、N、批偏移和实际 leading dimension 必须分开。批大小为 1 的输入可广播，批偏移为 0。遇到重叠、复杂步长或非单位内轴时保留通用实现。
+实验分支已支持左右任意一侧或两侧同时转置，详见[分项记录 P0.79](gpu-compiler-next.zh-CN.md#p079矩阵转置与批偏移)。[TorchDevice.PhysicalMatrix](../libraries/TorchSharp/Device.csxx) 要求交换末两轴后连续。不能把 [B,K,M] 看成 [K,B×M]，在使用共享 2D 权重时必须保留转置矩阵的批轴。
 
-建议先在 CPU 后端加入 `AᵀB` 与 `AᵀBᵀ` 的寻址验证，再映射到 NVIDIA 与 ACLNN。验收 `M=3,K=5,N=7`、批广播、切片带偏移及 K=0，比较结果与两侧梯度。成功优化的连续转置场景应消除对应 `Gather32` 和临时显存，不能把搬运转移到主机。用 [TorchTiles](../examples/TorchTiles/Program.csxx) 和循环层梯度作为负载。
+下一步是避免部分批广播和带行填充的视图触发多次提交或打包。建议增加描述符，字段包括元素偏移、逻辑 M/K/N、两个矩阵步长、各批轴长度和批步长，按元素计数。对输出批索引从末轴起重复做 div/rem，输入轴长为 1 时偏移增量为 0。检查物理容量时用受检的 64 位算术分别累计每个输入各维的 `(size-1)*stride`。零维提前返回，负步长单独计算最小位置。禁止输出与读取范围部分相交。先在 CPU 模型和 MLIR 实现，对照 [verify_torchsharp.py](../tools/verify_torchsharp.py) 的 `matmul_layouts`。验收 [2,1,3,5] × [1,3,5,7] 的六个结果矩阵、反向归约和切片偏移，检查一次启动且不展开输入。ACLNN 要确认目标版本支持相应布局，无法表达的形状保留逐批调用。
 
 ### 4.3　A2/A3 的片上缓冲区
 

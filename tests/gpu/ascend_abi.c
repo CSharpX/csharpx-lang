@@ -435,7 +435,8 @@ void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides,
                       int format, int64_t *storage, uint64_t storage_rank, void *data) {
     if (rank == 3) {
         assert(storage_rank == rank && format == 2 && !offset && type == 0 && live < 3);
-        const int transpose = live == 1 && batch_runs == 1;
+        const int transpose = (live == 0 && batch_runs >= 4) ||
+                              (live == 1 && (batch_runs == 1 || batch_runs == 5));
         assert(strides[0] == shape[1]*shape[2] && storage[0] == shape[0]);
         assert(storage[1] == shape[1+transpose] && storage[2] == shape[2-transpose]);
         assert(strides[1+transpose] == storage[2] && strides[2-transpose] == 1);
@@ -445,8 +446,9 @@ void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides,
         return t;
     }
     assert(rank == 2 && storage_rank == 2 && format == 2 && !offset);
-    assert(type == (runs < 4 ? 0 : runs == 4 ? 1 : 27));
-    int transposed = live == 1 && (runs == 3 || runs == 4);
+    assert(type == (runs < 6 ? 0 : runs == 6 ? 1 : 27));
+    int transposed = (live == 0 && (runs == 4 || runs == 5)) ||
+                     (live == 1 && (runs == 3 || runs == 5 || runs == 6));
     assert(storage[0] == shape[transposed] && storage[1] == shape[1 - transposed]);
     assert(strides[transposed] == storage[1] && strides[1 - transposed] == 1);
     tensor *t = malloc(sizeof(*t));
@@ -643,14 +645,16 @@ int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
         memset(dst,value,bytes);
         return 0;
     }
-    assert(cap == (runs == 4 ? 32 : 16) && value == 0 && bytes == cap && s == &stream && active && synced);
+    assert(cap == (runs == 6 ? 32 : 16) && value == 0 && bytes == cap && s == &stream && active && synced);
     memset(dst, value, bytes);
     return 0;
 }
 int aclnnBatchMatMulGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
-    assert(a->shape[0] == (batch_runs == 0 ? 1 : 2) && a->shape[1] == 1 && a->shape[2] == 3);
+    const int rows = batch_runs >= 4 ? 2 : 1;
+    assert(a->shape[0] == (batch_runs == 0 || batch_runs >= 4 ? 1 : 2) &&
+           a->shape[1] == rows && a->shape[2] == 3);
     assert(b->shape[0] == (batch_runs == 1 ? 1 : 2) && b->shape[1] == 3 && b->shape[2] == 2);
-    assert(c->shape[0] == 2 && c->shape[1] == 1 && c->shape[2] == 2 && !math && active && live == 3);
+    assert(c->shape[0] == 2 && c->shape[1] == rows && c->shape[2] == 2 && !math && active && live == 3);
     if (++batch_runs == 4) return 871;
     executor.a = a; executor.b = b; executor.c = c;
     *e = &executor;
@@ -660,12 +664,12 @@ int aclnnBatchMatMulGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t mat
 int aclnnBatchMatMul(void *w, uint64_t bytes, void *e, void *s) {
     assert(w == workspace && bytes == (batch_runs == 2 ? 0 : 192) && e == &executor && s == &stream && active);
     const tensor *a = executor.a, *b = executor.b;
-    for (int i=0;i<2;i++) for (int j=0;j<2;j++) {
+    for (int i=0;i<2;i++) for (int r=0;r<a->shape[1];r++) for (int j=0;j<2;j++) {
         float acc = 0;
         for (int k=0;k<3;k++)
-            acc += a->data[(i%a->shape[0])*a->strides[0]+k*a->strides[2]] *
+            acc += a->data[(i%a->shape[0])*a->strides[0]+r*a->strides[1]+k*a->strides[2]] *
                    b->data[(i%b->shape[0])*b->strides[0]+k*b->strides[1]+j*b->strides[2]];
-        executor.c->data[i*executor.c->strides[0]+j] = acc;
+        executor.c->data[i*executor.c->strides[0]+r*executor.c->strides[1]+j] = acc;
     }
     return 0;
 }
@@ -682,7 +686,7 @@ int aclnnMmGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64
 int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
     assert(w == workspace && bytes == (runs == 2 ? 0 : 192) && e == &executor && s == &stream && active);
     if (runs == 3) return 919;
-    if (runs > 4) {
+    if (runs > 6) {
         // Return a raw type marker only. Arithmetic is covered by SIMT and MLIR tests.
         uint16_t *a = (uint16_t *)executor.a->data;
         uint16_t *b = (uint16_t *)executor.b->data;
@@ -694,7 +698,7 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
     for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) {
         float value = 0;
         for (int k = 0; k < 3; ++k)
-            value += executor.a->data[i * 3 + k] * executor.b->data[k * executor.b->strides[0] + j * executor.b->strides[1]];
+            value += executor.a->data[i * executor.a->strides[0] + k * executor.a->strides[1]] * executor.b->data[k * executor.b->strides[0] + j * executor.b->strides[1]];
         executor.c->data[i * 4 + j] = value;
     }
     return 0;
@@ -703,7 +707,7 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 __attribute__((destructor)) static void verify_cleanup(void) {
     assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
-    assert(!live && runs == 6 && batch_runs == 4 && !workspace && !active && synced);
+    assert(!live && runs == 8 && batch_runs == 6 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 2 && async_copies == 2);
     assert(!array_storage && array_fences == 3 && array_frees == 2);
     assert(!image_storage && image_copy==2 && image_fences==3 && image_frees==3);

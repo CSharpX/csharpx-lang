@@ -32,6 +32,12 @@ CASES = {
         "static void Write(int* p) { *p = threadIdx.x; } "
         "public static void Run(int* y) { int x=0; Write(&x); y[threadIdx.x]=x; }"
     ),
+    "gpu_matrix_layout": (
+        "public static void Left(float* a, float* b, float* c, int m, int k, int n) "
+        "=> TileMatmulLeftT(a,b,c,m,k,n); "
+        "public static void Both(float* a, float* b, float* c, int m, int k, int n, int u, int v) "
+        "=> TileBatchMatmulBothT(a,b,c,m,k,n,u,v);"
+    ),
     "gpu_tile_helper": (
         "static float Square(float x) => x*x; "
         "static float Shift(float x, float b) { float v=x+b; return Square(TileRelu(v)); } "

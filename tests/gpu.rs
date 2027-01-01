@@ -3319,6 +3319,38 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchMatrixLayouts.csxx"),
+    )
+    .unwrap();
+    let trace = gpu("run", root, &backend)
+        .args(["--release", "--trace-launches"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&trace.stderr);
+    assert!(trace.status.success(), "{log}");
+    assert_eq!(
+        String::from_utf8_lossy(&trace.stdout),
+        "Transposed products passed\n"
+    );
+    let calls: Vec<_> = log
+        .lines()
+        .filter_map(|s| s.strip_prefix("CSXX_GPU_LAUNCH|"))
+        .collect();
+    // The first two multiplications make the inputs resident. No gather
+    // or other intermediate device kernel may precede any contraction.
+    assert_eq!(
+        calls,
+        [
+            "Mul|0",
+            "Mul|0",
+            "MatmulLeftT|0",
+            "MatmulBothT|0",
+            "BatchMatmulLeftT|0",
+            "BatchMatmulBothT|0"
+        ]
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -3436,6 +3468,32 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             .iter()
             .find(|t| t["name"] == "MatmulT")
             .unwrap();
+        assert_eq!(tile["left_transposed"], false);
+        assert_eq!(weight["left_transposed"], false);
+        for (name, right, bytes) in [
+            ("MatmulLeftT", false, 4224),
+            ("MatmulBothT", true, 4352),
+            ("BatchMatmulLeftT", false, 4224),
+            ("BatchMatmulBothT", true, 4352),
+        ] {
+            let entry = plan["tiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(entry["left_transposed"], true);
+            assert_eq!(entry["right_transposed"], right);
+            assert_eq!(entry["simt_shared_bytes"], bytes);
+            assert_eq!(
+                entry.get("simt_single_row_columns_per_block").is_some(),
+                right
+            );
+            assert_eq!(
+                entry.get("batch_count_args").is_some(),
+                name.starts_with("Batch")
+            );
+        }
         assert_eq!(weight["right_transposed"], true);
         assert_eq!(weight["simt_shared_bytes"], 4224);
         assert_eq!(weight["simt_single_row_columns_per_block"], 8);
@@ -4257,6 +4315,8 @@ fn cuda_arch_selects_mma_only_for_supported_matrix_elements() {
         assert_eq!(plan["cuda_arch"], arch);
         assert_eq!(plan["dispatch"]["Matmul"], "cuda-simt-matmul");
         assert_eq!(plan["dispatch"]["MatmulHalf"], engine);
+        assert_eq!(plan["dispatch"]["MatmulLeftTHalf"], engine);
+        assert_eq!(plan["dispatch"]["MatmulBothTBFloat"], engine);
         assert_eq!(plan["dispatch"]["MatmulBFloat"], engine);
         let t = plan["tiles"]
             .as_array()

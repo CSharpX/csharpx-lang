@@ -85,7 +85,13 @@ public static partial class torch
             int merged = (int)(input.numel() / depth);
 #if CSXX_GPU_HOST
             if (Tensor.Accelerate(input, other))
+            {
+                // [B,K,M] cannot be interpreted as [K,B*M]. Preserve
+                // the batch axis to consume each physical transpose in place.
+                if (merged != rows && TorchDevice.TransposeCandidate(input, rows) && !input.is_contiguous())
+                    return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, null, merged / rows, 1);
                 return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, merged, depth, cols);
+            }
 #endif
             Multiply(input.values, other.values, result.values, merged, depth, cols);
             return result;

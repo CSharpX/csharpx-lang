@@ -351,11 +351,12 @@ detaching it first.
 - The GPU driver selects [device kernels](../libraries/TorchSharp/Device.csxx)
   for nonempty matrix products, including vectors and broadcast batches.
   Matching batch prefixes or a singleton operand use one `TileBatchMatmul`
-  or `TileBatchMatmulT` call, with two batch counts after M, K, N.
+  call or its `T`, `LeftT` or `BothT` variant, with two batch counts after M, K, N.
   NVIDIA and Ascend 950 stride the grid Y dimension across batches. A2/A3
   use [aclnnBatchMatMul](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnBatchMatMul.md)
-  with rank-three ND descriptors. A shared 2D weight still uses one taller
-  product. Partial broadcasts with two different repeated batch axes use
+  with rank-three ND descriptors. A shared 2D weight uses one taller
+  product when the rows of A can be merged. A physical [B,K,M] transpose
+  keeps the batch axis. Partial broadcasts with two different repeated batch axes use
   individual launches with explicit offsets into shared input buffers.
   [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
@@ -2411,6 +2412,17 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   `[1,K]` and N×K storage through [aclCreateTensor](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/API/aolapi/operatorlist_00019.html).
   The CSharpX caller allocates no transposed copy. CANN's internal workspace
   and timing still require a hardware measurement.
+- `TileMatmulLeftT` reads K×M and K×N. `TileMatmulBothT` reads K×M and N×K.
+  The logical dimensions M, K, N and row-major M×N output are unchanged.
+  Both operations have FP32, FP16 and BF16 overloads and batched variants.
+  Left transposes use `a[p*m+row]`. The A2/A3 descriptor has logical shape
+  [M,K], strides [1,M] and physical shape [K,M]. SIMT loads adjacent M
+  elements and writes them into a padded local tile. The MMA path keeps the
+  original accumulator and fragment layout. `gpu plan` exposes both
+  `left_transposed` and `right_transposed`. Check the generated models with
+  `python3 tools/verify_gpu_rows.py csxx --matrices-only` using the path to
+  a built compiler. [TorchMatrixLayouts](../tests/gpu/TorchMatrixLayouts.csxx)
+  exercises an offset view and shared right operands with launch tracing.
 - `csxx gpu plan examples/GpuMatmul --backend nvidia` shows the register
   and block shapes. The [SIMT emitter](../src/gpu/tile/matrix.rs) masks
   reduction tails, uses two barriers for each K tile and writes four guarded

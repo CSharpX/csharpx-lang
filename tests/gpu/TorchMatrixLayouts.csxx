@@ -1,0 +1,36 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+// The leading slice changes the device pointer. Both last-axis
+// transposes must remain views until the contraction reads them.
+var a = tensor(new float[] { -1,-2,-3,-4,-5,-6, 1,2,3,4,5,6, 7,8,9,10,11,12 },
+               new long[] {3,3,2}, device:target).mul(1.0f);
+var b = tensor(new float[] { 1,2,3,4,5,6 }, new long[] {3,2}, device:target).mul(1.0f);
+var x = a.narrow(0,1,2).transpose(1,2);
+var one = x.select(0,0);
+var weight = b.reshape(2,3).t();
+#if CSXX_GPU_HOST
+long calls = scope.Dispatches;
+long reads = scope.Downloads;
+long uploads = scope.Uploads;
+#endif
+var tn = mm(one,b);
+var tt = mm(one,weight);
+var batchTn = matmul(x,b);
+var batchTt = matmul(x,weight);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != calls+4 || scope.Downloads != reads || scope.Uploads != uploads ||
+    !tn.is_device_resident || !tt.is_device_resident || !batchTn.is_device_resident || !batchTt.is_device_resident)
+    throw new Exception("Expected one resident contraction per transposed product");
+#endif
+if (tn.ReadCpuSingle(0)!=35 || tn.ReadCpuSingle(3)!=56 || tt.ReadCpuSingle(0)!=22 || tt.ReadCpuSingle(3)!=64 ||
+    batchTn.ReadCpuSingle(0)!=35 || batchTn.ReadCpuSingle(4)!=89 || batchTn.ReadCpuSingle(7)!=128 ||
+    batchTt.ReadCpuSingle(0)!=22 || batchTt.ReadCpuSingle(4)!=58 || batchTt.ReadCpuSingle(7)!=154)
+    throw new Exception("Transposed matrix strides, batch offset or shared RHS");
+Console.WriteLine("Transposed products passed");

@@ -27,6 +27,7 @@ pub(super) fn layout() -> Layout {
 impl MatrixPlan {
     pub(super) fn mma(&self, out: &mut String) -> Result<()> {
         let kind = self.dtype.ir();
+        let (am, ak, a) = self.left_indices();
         let (bk, bn, source) = self.right_indices();
         let [c0, c1, c2, c3] = ["d0", "d1", "d2", "d3"].map(|v| self.dtype.store(v));
         // The flattened CTA lane is not the lane id inside a warp.
@@ -47,9 +48,9 @@ impl MatrixPlan {
         float d0 = 0, d1 = 0, d2 = 0, d3 = 0;
         for (int64_t p = 0; p < k; p += S) {{
             for (int q = tid; q < T * S; q += S * S) {{
-                const int64_t ar = r + q / S, ac = p + q % S;
+                const int64_t ar = r + {am}, ac = p + {ak};
                 const int64_t br = p + {bk}, bc = col + {bn};
-                lhs[(q / S) * P + q % S] = ar < m && ac < k ? a[ar * k + ac] : 0;
+                lhs[({am}) * P + {ak}] = ar < m && ac < k ? {a} : 0;
                 rhs[({bn}) * P + {bk}] = br < k && bc < n ? {source} : 0;
             }}
             __syncthreads();"#

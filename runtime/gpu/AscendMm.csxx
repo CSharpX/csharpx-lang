@@ -55,17 +55,17 @@ namespace CSharpX.Gpu
 
         private static int FirstFailure(int current, int next) => current == 0 ? next : current;
 
-        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype, bool transposeRight)
-            => Execute(left, right, output, rows, depth, cols, 1, 1, orderedStream, dtype, transposeRight, false);
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
+            => Execute(left, right, output, rows, depth, cols, 1, 1, orderedStream, dtype, transposeLeft, transposeRight, false);
 
         internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols,
-                                int leftBatches, int rightBatches, nint orderedStream, int dtype, bool transposeRight)
+                                int leftBatches, int rightBatches, nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
             => Execute(left, right, output, rows, depth, cols, leftBatches, rightBatches,
-                       orderedStream, dtype, transposeRight, true);
+                       orderedStream, dtype, transposeLeft, transposeRight, true);
 
         private static int Execute(nint left, nint right, nint output, int rows, int depth, int cols,
                                    int leftBatches, int rightBatches, nint orderedStream, int dtype,
-                                   bool transposeRight, bool batched)
+                                   bool transposeLeft, bool transposeRight, bool batched)
         {
             if (dtype != ACL_FLOAT && dtype != ACL_FLOAT16 && dtype != ACL_BF16)
                 return Cuda.cudaErrorInvalidValue;
@@ -103,7 +103,7 @@ namespace CSharpX.Gpu
             int status = 0;
             try
             {
-                a = Matrix(layouts, left, rows, depth, dtype, false, batched ? leftBatches : 0);
+                a = Matrix(layouts, left, rows, depth, dtype, transposeLeft, batched ? leftBatches : 0);
                 b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols, dtype, transposeRight, batched ? rightBatches : 0);
                 c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols, dtype, false, batched ? batches : 0);
                 if (a == IntPtr.Zero || b == IntPtr.Zero || c == IntPtr.Zero)

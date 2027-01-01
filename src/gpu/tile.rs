@@ -107,16 +107,24 @@ pub(super) enum Plan {
     Attention(attention::AttentionPlan),
 }
 
+pub(super) struct AclProduct {
+    pub dtype: &'static str,
+    pub left: bool,
+    pub right: bool,
+}
+
 impl Plan {
     pub(super) fn uses_aclnn(&self, backend: Backend) -> bool {
         self.acl_type(backend).is_some()
     }
 
-    pub(super) fn acl_type(&self, backend: Backend) -> Option<(&'static str, bool)> {
+    pub(super) fn acl_type(&self, backend: Backend) -> Option<AclProduct> {
         match self {
-            Plan::Matrix(plan) if backend == Backend::AscendA2 => {
-                Some((plan.acl_type(), plan.right_transposed))
-            }
+            Plan::Matrix(plan) if backend == Backend::AscendA2 => Some(AclProduct {
+                dtype: plan.acl_type(),
+                left: plan.left_transposed,
+                right: plan.right_transposed,
+            }),
             _ => None,
         }
     }

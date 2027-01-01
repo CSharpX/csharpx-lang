@@ -1459,14 +1459,18 @@ def matrix_bits(value, dtype):
     return (u + 0x7fff + ((u >> 16) & 1)) >> 16
 
 
-def verify_matrix(kernel, mlir=True, dtype="f32", transposed=False):
+MATRIX_LAYOUTS = (("", False, False), ("T", False, True),
+                  ("LeftT", True, False), ("BothT", True, True))
+
+
+def verify_matrix(kernel, mlir=True, dtype="f32", transposed=False, left_transposed=False):
     scalar = ctypes.c_float if dtype == "f32" else ctypes.c_uint16
     index = ctypes.c_int64
     pointer = ctypes.POINTER(scalar)
     memref = [pointer, pointer, index, index, index]
     kernel.argtypes = (memref * 3 if mlir else [pointer] * 3) + [ctypes.c_int32] * 3
     kernel.restype = None
-    shapes = ((0, 3, 9), (2, 0, 9), (2, 3, 0), (1, 1, 1), (1, 129, 63), (1, 0, 19), (1, 1536, 33),
+    shapes = ((0, 3, 9), (2, 0, 9), (2, 3, 0), (1, 1, 1), (3, 5, 7), (1, 129, 63), (1, 0, 19), (1, 1536, 33),
               (15, 16, 17), (31, 15, 31), (32, 32, 32), (33, 17, 35),
               (37, 34, 1), (65, 48, 63), (97, 5, 66))
     for m, k, n in shapes:
@@ -1486,13 +1490,15 @@ def verify_matrix(kernel, mlir=True, dtype="f32", transposed=False):
                     for arg in (buf, buf, 0, size, 1)]
         kernel(*args, m, k, n)
         for i in range(m*n):
-            value = sum(left[i//n*k+p] * right[i%n*k+p if transposed else p*n+i%n] for p in range(k))
+            r, j = divmod(i, n)
+            value = sum(left[p*m+r if left_transposed else r*k+p] *
+                        right[j*k+p if transposed else p*n+j] for p in range(k))
             expected = matrix_bits(value, dtype)
             if c[i] != expected:
                 raise SystemExit(f"Matmul {dtype} {m,k,n} [{i}] expected {expected}, got {c[i]}")
         if list(c[m*n:]) != guard:
             raise SystemExit(f"Matmul {dtype} {m,k,n} overwrote a guard")
-    layout = "NT" if transposed else "NN"
+    layout = ("T" if left_transposed else "N") + ("T" if transposed else "N")
     print(f"Matrix {layout} {dtype} passed {len(shapes)} shapes including tails and shared reads.")
 
 
@@ -1506,8 +1512,8 @@ def verify_batch_matrices(library, mlir=True, mma=False):
             continue
         scalar = ctypes.c_float if dtype == "f32" else ctypes.c_uint16
         ptr, index = ctypes.POINTER(scalar), ctypes.c_int64
-        for transpose in (False,True):
-            name = ("Mma" if mma else "") + "BatchMatmul" + ("T" if transpose else "") + suffix
+        for layout, left_t, transpose in MATRIX_LAYOUTS:
+            name = ("Mma" if mma else "") + "BatchMatmul" + layout + suffix
             fn = getattr(library,name)
             fn.argtypes = ([ptr,ptr,index,index,index]*3 if mlir else [ptr]*3) + [ctypes.c_int32]*5
             fn.restype = None if mlir else ctypes.c_int32
@@ -1528,9 +1534,10 @@ def verify_batch_matrices(library, mlir=True, mma=False):
                 for i in range(size):
                     batch, pos = divmod(i,m*n)
                     row, col = divmod(pos,n)
-                    base0 = ((batch%left)*m+row)*k
+                    base0 = (batch%left)*m*k
                     base1 = (batch%right)*k*n
-                    value = sum(a[base0+p]*b[base1+(col*k+p if transpose else p*n+col)] for p in range(k))
+                    value = sum(a[base0+(p*m+row if left_t else row*k+p)] *
+                                b[base1+(col*k+p if transpose else p*n+col)] for p in range(k))
                     expected = matrix_bits(value,dtype)
                     assert output[i] == expected, (name, left,right,m,k,n,i,output[i],expected)
                 assert list(output[size:]) == guard
@@ -1538,14 +1545,16 @@ def verify_batch_matrices(library, mlir=True, mma=False):
                 assert fn(x,y,output,1,3,2,2,3) == 1
                 assert fn(x,y,output,1,3,2,1,2147483647) == 1
                 assert fn(x,y,ctypes.cast(ctypes.byref(y,6*ctypes.sizeof(scalar)),ptr),1,3,2,1,2) == 1
-        print(f"{'MMA ' if mma else ''}BatchMatmul {dtype} passed {len(cases)*2} cases including MTP and NT",flush=True)
+        print(f"{'MMA ' if mma else ''}BatchMatmul {dtype} passed {len(cases)*len(MATRIX_LAYOUTS)} cases including MTP and NN/NT/TN/TT",flush=True)
 
 
-def verify_matrices(library, mlir=True):
-    for name, dtype in (("Matmul", "f32"), ("MatmulHalf", "f16"), ("MatmulBFloat", "bf16")):
-        verify_matrix(getattr(library, name), mlir=mlir, dtype=dtype)
-        weight = name.replace("Matmul", "MatmulT")
-        verify_matrix(getattr(library, weight), mlir=mlir, dtype=dtype, transposed=True)
+def verify_matrices(library, mlir=True, mma=False):
+    for layout, left_t, right_t in MATRIX_LAYOUTS:
+        for suffix, dtype in (("", "f32"), ("Half", "f16"), ("BFloat", "bf16")):
+            if mma and not suffix:
+                continue
+            name = ("Mma" if mma else "") + "Matmul" + layout + suffix
+            verify_matrix(getattr(library, name), mlir, dtype, right_t, left_t)
 
 
 def main():

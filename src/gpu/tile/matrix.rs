@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 const SIDE: usize = 16;
 const OUTPUT: usize = 2 * SIDE;
-const SHARED: usize = 2 * SIDE * OUTPUT * 4;
+const LEFT_TRANSPOSE_PITCH: usize = SIDE + 1;
 const TRANSPOSE_PITCH: usize = OUTPUT + 2;
 const WARPS: usize = SIDE * SIDE / 32;
 
@@ -69,6 +69,7 @@ pub(in crate::gpu) struct MatrixPlan {
     element_bytes: usize,
     accumulate: &'static str,
     layout: &'static str,
+    pub(super) left_transposed: bool,
     pub(super) right_transposed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     simt_single_row_columns_per_block: Option<usize>,
@@ -89,15 +90,23 @@ impl MatrixPlan {
         let Some((line, op, args)) = single_call(f, functions) else {
             return Ok(None);
         };
-        let batched = op.starts_with("gpu_tile_matmul_batch");
-        let (dtype, ty, right_transposed) = match op.replacen("matmul_batch", "matmul", 1).as_str()
-        {
-            "gpu_tile_matmul" => (Element::F32, Type::Float, false),
-            "gpu_tile_matmul_f16" => (Element::F16, Type::Half, false),
-            "gpu_tile_matmul_bf16" => (Element::BF16, Type::BFloat16, false),
-            "gpu_tile_matmul_t" => (Element::F32, Type::Float, true),
-            "gpu_tile_matmul_t_f16" => (Element::F16, Type::Half, true),
-            "gpu_tile_matmul_t_bf16" => (Element::BF16, Type::BFloat16, true),
+        let Some(suffix) = op.strip_prefix("gpu_tile_matmul") else {
+            return Ok(None);
+        };
+        let batched = suffix.starts_with("_batch");
+        let suffix = suffix.strip_prefix("_batch").unwrap_or(suffix);
+        let (layout, dtype, ty) = if let Some(mode) = suffix.strip_suffix("_bf16") {
+            (mode, Element::BF16, Type::BFloat16)
+        } else if let Some(mode) = suffix.strip_suffix("_f16") {
+            (mode, Element::F16, Type::Half)
+        } else {
+            (suffix, Element::F32, Type::Float)
+        };
+        let (left_transposed, right_transposed) = match layout {
+            "" => (false, false),
+            "_t" => (false, true),
+            "_lt" => (true, false),
+            "_tt" => (true, true),
             _ => return Ok(None),
         };
         let count = if batched { 8 } else { 6 };
@@ -120,6 +129,7 @@ impl MatrixPlan {
             element_bytes: dtype.bytes(),
             accumulate: "f32",
             layout: "row_major",
+            left_transposed,
             right_transposed,
             simt_single_row_columns_per_block: right_transposed.then_some(WARPS),
             shape_args_mkn: [3, 4, 5],
@@ -127,11 +137,7 @@ impl MatrixPlan {
             simt_tile_mkn: [OUTPUT, SIDE, OUTPUT],
             simt_threads_xy: [SIDE, SIDE],
             simt_register_tile_mn: [2, 2],
-            simt_shared_bytes: if right_transposed {
-                (OUTPUT + TRANSPOSE_PITCH) * SIDE * 4
-            } else {
-                SHARED
-            },
+            simt_shared_bytes: Self::shared_bytes(left_transposed, right_transposed),
             cuda_mma: (dtype != Element::F32).then(mma::layout),
             line,
         }))
@@ -233,8 +239,13 @@ impl MatrixPlan {
         if backend == Backend::Cpu && batch {
             self.batch_loop(out, true)?;
         }
+        let left = if self.left_transposed {
+            "a[p * m + row]"
+        } else {
+            "a[row * k + p]"
+        };
         if backend == Backend::Cpu && self.right_transposed {
-            let a = self.dtype.load("a[row * k + p]");
+            let a = self.dtype.load(left);
             let b = self.dtype.load("b[col * k + p]");
             let result = self.dtype.store("acc");
             writeln!(
@@ -252,7 +263,7 @@ impl MatrixPlan {
         } else if backend == Backend::Cpu && self.reduced() {
             // Accumulate in chunks to avoid an extra matrix-sized allocation.
             // Never round the running sum into the destination between K steps.
-            let a = self.dtype.load("a[row * k + p]");
+            let a = self.dtype.load(left);
             let b = self.dtype.load("b[p * n + col + j]");
             let result = self.dtype.store("acc[j]");
             writeln!(
@@ -273,18 +284,19 @@ impl MatrixPlan {
             )?;
         } else if backend == Backend::Cpu {
             // Keep the inner loop contiguous for both B and C.
-            out.push_str(
+            writeln!(
+                out,
                 r#"    (void)stream;
-    for (int row = 0; row < m; ++row) {
+    for (int row = 0; row < m; ++row) {{
         float* dst = c + row * n;
         for (int col = 0; col < n; ++col) dst[col] = 0.0f;
-        for (int p = 0; p < k; ++p) {
-            const float v = a[row * k + p];
+        for (int p = 0; p < k; ++p) {{
+            const float v = {left};
             for (int col = 0; col < n; ++col) dst[col] += v * b[p * n + col];
-        }
-    }
+        }}
+    }}
 "#,
-            );
+            )?;
         } else {
             let (stream, status) = if backend == Backend::Nvidia {
                 (
@@ -376,6 +388,30 @@ impl MatrixPlan {
         Ok(())
     }
 
+    // A stored [K,M] input is read along M. Restore logical [M,K] in
+    // local memory so both SIMT and MMA retain the same contraction loop.
+    fn left_indices(&self) -> (&'static str, &'static str, &'static str) {
+        if self.left_transposed {
+            ("q % T", "q / T", "a[ac * m + ar]")
+        } else {
+            ("q / S", "q % S", "a[ar * k + ac]")
+        }
+    }
+
+    fn pitches(left: bool, right: bool) -> (usize, usize) {
+        // A transposed warp writes 32 consecutive rows. An odd pitch
+        // keeps those writes in distinct 32-bit banks.
+        (
+            if left { LEFT_TRANSPOSE_PITCH } else { SIDE },
+            if right { TRANSPOSE_PITCH } else { OUTPUT },
+        )
+    }
+
+    fn shared_bytes(left: bool, right: bool) -> usize {
+        let (a, b) = Self::pitches(left, right);
+        (a * OUTPUT + b * SIDE) * 4
+    }
+
     // K is the fast axis for a stored [N,K] weight. Each half-warp
     // reads sixteen consecutive scalars, including for the MMA kernel.
     fn right_indices(&self) -> (&'static str, &'static str, &'static str) {
@@ -392,22 +428,19 @@ impl MatrixPlan {
         } else {
             ("__ubuf__", "asc_syncthreads")
         };
-        let a = self.dtype.load("a[ar * k + ac]");
+        let (am, ak, source) = self.left_indices();
+        let a = self.dtype.load(source);
         let (bk, bn, source) = self.right_indices();
         let b = self.dtype.load(source);
         // A two-float skew separates even and odd banks when two
         // half-warps scatter a pair of rows into transposed shared memory.
-        let pitch = if self.right_transposed {
-            TRANSPOSE_PITCH
-        } else {
-            OUTPUT
-        };
+        let (left_pitch, pitch) = Self::pitches(self.left_transposed, self.right_transposed);
         let [r00, r01, r10, r11] = ["c00", "c01", "c10", "c11"].map(|v| self.dtype.store(v));
         // Each lane loads two A and two B values. Both barriers are uniform.
         writeln!(
             out,
-            r#"    constexpr int S = {SIDE}, T = {OUTPUT}, P = {pitch};
-    {shared} float lhs[T * S];
+            r#"    constexpr int S = {SIDE}, T = {OUTPUT}, P = {pitch}, L = {left_pitch};
+    {shared} float lhs[T * L];
     {shared} float rhs[S * P];
     const int x = threadIdx.x, y = threadIdx.y, lane = y * S + x;
     const int across = (n - 1) / T + 1, tiles = ((m - 1) / T + 1) * across;
@@ -417,14 +450,14 @@ impl MatrixPlan {
         float c00 = 0, c01 = 0, c10 = 0, c11 = 0;
         for (int64_t p = 0; p < k; p += S) {{
             for (int q = lane; q < T * S; q += S * S) {{
-                const int64_t ar = r + q / S, ac = p + q % S;
+                const int64_t ar = r + {am}, ac = p + {ak};
                 const int64_t br = p + {bk}, bc = col + {bn};
-                lhs[q] = ar < m && ac < k ? {a} : 0.0f;
+                lhs[({am}) * L + {ak}] = ar < m && ac < k ? {a} : 0.0f;
                 rhs[({bk}) * P + {bn}] = br < k && bc < n ? {b} : 0.0f;
             }}
             {barrier}();
             for (int h = 0; h < S; ++h) {{
-                const float a0 = lhs[y * S + h], a1 = lhs[(y + S) * S + h];
+                const float a0 = lhs[y * L + h], a1 = lhs[(y + S) * L + h];
                 const float b0 = rhs[h * P + x], b1 = rhs[h * P + x + S];
                 c00 += a0 * b0; c01 += a0 * b1;
                 c10 += a1 * b0; c11 += a1 * b1;
@@ -512,17 +545,24 @@ impl MatrixPlan {
         );
         out.push_str(
             r#"      scf.for %r = %lo to %m step %step {
-        %ar = arith.muli %r, %k : index
         %cr = arith.muli %r, %n : index
         scf.for %j = %lo to %n step %step {
           %product = scf.for %p = %lo to %k step %step iter_args(%acc = %zero_f) -> (f32) {
-            %a = arith.addi %ar, %p : index
 "#,
         );
-        if self.right_transposed {
-            out.push_str("            %br = arith.muli %j, %k : index\n            %b = arith.addi %br, %p : index\n");
-        } else {
-            out.push_str("            %br = arith.muli %p, %n : index\n            %b = arith.addi %br, %j : index\n");
+        for (var, transposed, row, width, col, height) in [
+            ("a", self.left_transposed, "r", "k", "p", "m"),
+            ("b", self.right_transposed, "p", "n", "j", "k"),
+        ] {
+            let (outer, stride, inner) = if transposed {
+                (col, height, row)
+            } else {
+                (row, width, col)
+            };
+            writeln!(
+                out,
+                "            %{var}r = arith.muli %{outer}, %{stride} : index\n            %{var} = arith.addi %{var}r, %{inner} : index"
+            )?;
         }
         for (arg, var) in ["a", "b"].into_iter().enumerate() {
             let suffix = if self.reduced() { "_raw" } else { "" };

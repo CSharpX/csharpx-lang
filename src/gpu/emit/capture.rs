@@ -1,6 +1,7 @@
 //! Host bindings for typed calls, runtime launches and portable graph nodes.
 //! Narrow scalars widen at the bridge and occupy the low bytes of a slot.
 //! The runtime copies the device representation into its own aligned argv.
+use super::super::tile::AclProduct;
 use super::{Backend, Type, host_type};
 use anyhow::{Result, ensure};
 use std::fmt::Write;
@@ -31,7 +32,7 @@ impl Binding<'_> {
         &self,
         out: &mut String,
         params: &[(Type, String)],
-        aclnn: Option<(&str, bool)>,
+        aclnn: Option<AclProduct>,
         handles: &super::super::handles::Uses,
         symbols: &super::super::globals::Globals,
     ) -> Result<()> {
@@ -97,9 +98,9 @@ impl Binding<'_> {
         } else {
             invoke.clone()
         };
-        let mut call = if let Some((dtype, transposed)) = aclnn {
+        let mut call = if let Some(AclProduct { dtype, left, right }) = aclnn {
             format!(
-                "CSharpX.Gpu.AscendMm.Run({original}, CSharpX.Gpu.AscendMm.{dtype}, {transposed})"
+                "CSharpX.Gpu.AscendMm.Run({original}, CSharpX.Gpu.AscendMm.{dtype}, {left}, {right})"
             )
         } else {
             writeln!(

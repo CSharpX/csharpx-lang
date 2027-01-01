@@ -3135,3 +3135,19 @@ int sum = __reduce_add_sync(mask, value);
 4. 用 `cargo test --test gpu -- tile_helpers` 和 `csxx gpu plan tests/gpu/TileHelpers.csxx --backend ascend-a3` 验收。`inline_calls` 记录实际遍历的调用，包含缓存命中。`Mix` 一次、`Shift` 两次、`Square` 一次，图共 10 节点，只有一次加载和一次乘法。五种目标的 MLIR 相同。CPU 生成代码以 1、31、33、255、257、1025 元素和两组偏置运行，校验结果和尾部哨兵。
 
 将 `Lerp` 与 `LerpRow` 的公式提取后，比较 `TorchMatmul` 的 A3 计划，忽略行号和新增的内联计数，183 个 Tile 计划保持一致。两个插值入口各 13 个节点，暂存区各 32,896 字节。该比较不测实际设备性能。
+
+## P0.79　矩阵转置与批偏移
+
+[矩阵计划](../src/gpu/tile/matrix.rs) 保留逻辑维度 M、K、N，另存两个独立的转置位。`TileMatmul` 和 `TileBatchMatmul` 的后缀 `T` 表示仅转置右侧，`LeftT` 仅左侧，`BothT` 两侧。四种布局分别支持 Float32、Float16 和 BFloat16。输入左、右、输出三者必须同类型。
+
+| 物理输入 | A 的读取下标 | B 的读取下标 | SIMT 共享字节 |
+|---|---|---|---:|
+| [M,K] 和 [K,N] | `r*K+p` | `p*N+j` | 4096 |
+| [M,K] 和 [N,K] | `r*K+p` | `j*K+p` | 4224 |
+| [K,M] 和 [K,N] | `p*M+r` | `p*N+j` | 4224 |
+| [K,M] 和 [N,K] | `p*M+r` | `j*K+p` | 4352 |
+
+- [Device.csxx](../libraries/TorchSharp/Device.csxx) 先检查末两轴和逻辑行数，交换末两轴后仍须连续，保留偏移和物理存储。普通 2D 权重共享路径可合并 M。左操作数以 [B,K,M] 存储时用 [B,1] 两个批个数。复杂广播保留逐批偏移。填充导致内轴不连续时仍可走打包。
+- NVIDIA 和昇腾 SIMT 让相邻线程沿物理 M 读取 A，暂存时转回逻辑顺序，行距 17 个 float。MMA 只改变全局读取和写入共享内存的下标，仍以 FP32 累加。M=1 时左侧两种布局地址相同。A2/A3 用 [AscendMm](../runtime/gpu/AscendMm.csxx) 生成 M×K 的逻辑描述符、[1,M] 步长和 K×M 存储形状。
+- [TorchMatrixLayouts.csxx](../tests/gpu/TorchMatrixLayouts.csxx) 先用两次乘法让数据驻留。随后带偏移的两种单矩阵与两种批矩阵各提交一次，CPU 设备跟踪无额外 gather 或主机传输。该检查不涵盖 CANN 内部的临时工作区。
+- `verify_gpu_mlir.py` 与 `verify_gpu_rows.py --matrices-only` 检查每种布局及数据类型的 15 组矩阵尺寸和 8 组批形状，含零 K、尾块、共享输入和批广播。`ascend_ffi` 检查描述符、执行及清理。`verify_torchsharp.py --group matmul --group matmul_layouts` 的前向和梯度对照共 129 个张量、6794 个值。主机和 CPU 设备模型相对 PyTorch 2.14 的最大绝对误差均为 2.86×10⁻⁶。SM75 与 SM80 各编译检查 373 个 PTX 入口。供应商运行时和真机时延仍待测。

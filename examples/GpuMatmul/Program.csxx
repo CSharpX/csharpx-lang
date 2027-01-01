@@ -54,6 +54,24 @@ try
         if (result[i] != expected) throw new Exception($"Matrix mismatch at {i}");
     }
 
+    // Keep [k,m] and optionally [n,k] in their physical row-major order.
+    for (int layout = 0; layout < 2; layout++)
+    {
+        if (layout == 0) Check(Kernels.MatmulLeftT(a, b, c, m, k, n, stream));
+        else Check(Kernels.MatmulBothT(a, b, c, m, k, n, stream));
+        Check(cudaStreamSynchronize(stream));
+        Check(cudaMemcpy(host, c, bytes, cudaMemcpyDeviceToHost));
+        Marshal.Copy(host, result, 0, size);
+        for (int i = 0; i < size; i++)
+        {
+            float expected = i < m * n ? 0.0f : -9999.0f;
+            if (i < m * n)
+                for (int p = 0; p < k; p++)
+                    expected += left[p*m + i/n] * right[layout == 0 ? p*n + i%n : i%n*k + p];
+            if (result[i] != expected) throw new Exception($"Transposed matrix mismatch at {i}");
+        }
+    }
+
     // A single token and a [n,k] weight already in nn.Linear order.
     Check(Kernels.MatmulT(a, b, c, 1, k, n, stream));
     Check(cudaStreamSynchronize(stream));

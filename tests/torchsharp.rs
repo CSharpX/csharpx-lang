@@ -1085,3 +1085,11 @@ fn tracked_views_rebase_updates_on_their_nonleaf_base() {
         "View updates passed\n"
     );
 }
+
+#[test]
+fn matrix_layouts_preserve_transposed_batch_offsets() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMatrixLayouts.csxx"), true),
+        "Transposed products passed\n"
+    );
+}

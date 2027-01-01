@@ -4054,6 +4054,42 @@ def view_update_higher(s):
         s.check(z+"HW",z+"H[1]",hw)
 
 
+def matmul_layouts(s):
+    # (left batch, right batch, transpose right) retaining separate axes.
+    # Non-constant signed inputs and VJP seeds expose swapped M and K indices.
+    for i, dtype in enumerate((torch.float32, torch.float16, torch.bfloat16)):
+        for j, (ba, bb, tr) in enumerate((((), (), False), ((), (), True),
+                                          ((2,), (), False), ((3,), (), True),
+                                          ((1,), (3,), True), ((2,), (2,), False),
+                                          ((2,1), (1,3), True))):
+            p = f"layouts{i}_{j}"
+            def data(batch, h, w, stride):
+                shape = (*batch, h, w)
+                return ((torch.arange(math.prod(shape))*stride%13-6)/8).reshape(shape)
+            a = s.tensor(p+"a", data(ba, 5, 3, 7), True, dtype)
+            b = s.tensor(p+"b", data(bb, 7 if tr else 5, 5 if tr else 7, 11), True, dtype)
+            y = a.transpose(-2,-1) @ (b.transpose(-2,-1) if tr else b)
+            g = s.tensor(p+"g", data(y.shape[:-2], 3, 7, 3), False, dtype)
+            right = p+"b" + (".transpose(-2,-1)" if tr else "")
+            s.line(f"var {p}y = matmul({p}a.transpose(-2,-1), {right}); {p}y.backward({p}g);")
+            y.backward(g)
+            s.check(p+"y",p+"y",y)
+            s.check(p+"da",p+"a.grad",a.grad)
+            s.check(p+"db",p+"b.grad",b.grad)
+        p = f"layoutSlice{i}"
+        a = s.tensor(p+"a", data((3,), 5, 3, 7), True, dtype)
+        b = s.tensor(p+"b", data((2,), 7, 5, 11), True, dtype)
+        v = a[1:].transpose(1,2) @ b.transpose(1,2)
+        compare_vjp(s,p,f"matmul({p}a.narrow(0,1,2).transpose(1,2), {p}b.transpose(1,2))",
+                    v,{p+"a":a,p+"b":b})
+        # Swapping the last axes cannot eliminate an interior padded dimension.
+        a = s.tensor(p+"c", data((2,), 5, 4, 11), True, dtype)
+        b = s.tensor(p+"d", data((), 5, 7, 7), True, dtype)
+        v = a[:,:,1:].transpose(1,2) @ b
+        compare_vjp(s,p+"pad",f"matmul({p}c.narrow(2,1,3).transpose(1,2), {p}d)",
+                    v,{p+"c":a,p+"d":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4160,6 +4196,7 @@ GROUPS = (
     compound_pointwise,
     tracked_view_updates,
     view_update_higher,
+    matmul_layouts,
 )
 
 

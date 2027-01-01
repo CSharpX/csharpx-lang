@@ -2749,3 +2749,26 @@ public static int Run(int q, bool casual = false, bool gqa = false) => 2;
    负例覆盖溢出、重复、缺失命名空间和非法目标。后续支持索引器特性、跨文件常量
    引用、特性构造器命名参数时，建议把值计算移至常量绑定之后、目录构建之前。
    目前只覆盖能在解析期独立求值的表达式。
+
+## P0.55 嵌套接口必须与嵌套类共享外层泛型环境
+
+在 `torch.nn` 内按上游声明 `public interface IModule<T, TResult> { public TResult call(T input1); }`
+会报 `CSXX1002 unsupported C# syntax 'interface declaration'`。同一声明放在文件根部可通过。
+已经在实验分支修复，可单独移植以下变更。
+
+- `src/parser/declarations.rs` 的 `Reader::modifiers` 允许直接位于 class 的
+  `interface_declaration` 使用 `private`。顶层 private 继续拒绝。
+- 在 `Reader::class` 的成员分支把 `class_declaration | interface_declaration`
+  一起递归送入 `self.class(member, using_interop, enclosing, file)`。
+  保留 `com_import.is_none()` 和前面的接口成员限制。保留同名检查 CSXX2002。
+  不要只把接口名拼上一个前缀，`Enclosing::capture` 还要带入外层约束和参数。
+- `Box<int>.IRead` 没有本地类型参数，也需要绑定外层的 `int`。
+  `Net.IOp<int,int>` 和 `Net.IOp<int,int,int>` 共享短名，必须按 arity
+  分开特化。沿用已有接口分发，LLVM 和 GPU 设备 ABI 无须额外改动。
+  这些接口描述主机侧层调用，设备内核仍保持静态入口。
+
+`tests/compatibility/match/nested_interface.csxx` 用 Roslyn 5.9 / C# 14 与
+CSharpX Debug 和 Release 对照，预期 6、11、13、20。运行
+`cargo test --locked --offline --test objects -- nested_` 覆盖外部读取私有接口的
+CSXX2017、与外层同名的 CSXX2002、捕获和派发。
+未扩展接口中的嵌套声明或默认接口实现。

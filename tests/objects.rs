@@ -1250,8 +1250,25 @@ fn nested_private_types_bind_through_partials_generics_and_imports() {
 }
 
 #[test]
+fn nested_interfaces_capture_outer_arguments_and_dispatch_by_arity() {
+    run_both(
+        include_str!("compatibility/match/nested_interface.csxx"),
+        "6\n11\n13\n20\n",
+    );
+}
+
+#[test]
 fn private_nested_types_do_not_escape_their_declaring_scope() {
     reject(&[
+        (
+            "A.B x = null; class A { private interface B {} }",
+            "CSXX2017",
+        ),
+        (
+            "A<int>.B x = null; class A<T> { interface B {} }",
+            "CSXX2017",
+        ),
+        ("class A { public interface A {} }", "CSXX2002"),
         ("var a = new A.B(); class A { class B{} }", "CSXX2017"),
         (
             "var x = new A<int>.B<long>(); class A<T> { private class B<U>{} }",

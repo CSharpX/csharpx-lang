@@ -1,0 +1,30 @@
+using System;
+Net.IOp<int, int> a = new Inc();
+Net.IOp<int, int, int> b = new Sum();
+Console.WriteLine(a.Run(5));
+Console.WriteLine(b.Run(4, a.Run(6)));
+Box<int>.IRead x = new Box<int>.Slot(13);
+Console.WriteLine(x.Read());
+Console.WriteLine(Net.Double(10));
+static class Net
+{
+    public interface IOp<T, R> { public R Run(T a); }
+    public interface IOp<A, B, R> { public R Run(A a, B b); }
+    private interface IHidden { int Twice(int value); }
+    private class Pair : IHidden { public int Twice(int value) => value * 2; }
+    public static int Double(int value)
+    {
+        IHidden p = new Pair();
+        return p.Twice(value);
+    }
+}
+class Inc : Net.IOp<int, int> { public int Run(int a) => a + 1; }
+class Sum : Net.IOp<int, int, int> { public int Run(int a, int b) => a + b; }
+class Box<T> {
+    public interface IRead { T Read(); }
+    public class Slot : IRead {
+        private T stored;
+        public Slot(T value) { stored = value; }
+        public T Read() => stored;
+    }
+}

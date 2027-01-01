@@ -262,7 +262,10 @@ impl Reader<'_> {
                 }
                 "private"
                     if access.is_none()
-                        && matches!(kind, "class_declaration" | "struct_declaration")
+                        && matches!(
+                            kind,
+                            "class_declaration" | "struct_declaration" | "interface_declaration"
+                        )
                         && node
                             .parent()
                             .and_then(|p| p.parent())
@@ -993,12 +996,17 @@ impl Reader<'_> {
                     self.interface_property(member, &mut methods)?;
                 }
                 _ if interface => return Err(self.unsupported(member)),
-                "class_declaration" if com_import.is_none() => {
+                "class_declaration" | "interface_declaration" if com_import.is_none() => {
                     let child = self.class(member, using_interop, enclosing, file)?;
                     ensure!(
                         self.text(self.field(member, "name")?) != name,
-                        "{}: error CSXX2002: a nested class cannot have its enclosing type's name",
-                        child.loc
+                        "{}: error CSXX2002: a nested {} cannot have its enclosing type's name",
+                        child.loc,
+                        if child.interface {
+                            "interface"
+                        } else {
+                            "class"
+                        }
                     );
                     file.classes.push(child);
                 }

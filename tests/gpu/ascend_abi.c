@@ -469,10 +469,22 @@ int aclrtMemcpy2dAsync(void *dst, size_t dpitch, const void *src, size_t spitch,
 
 typedef struct { int64_t *shape, *strides; float *data; int dtype; } tensor;
 static struct { tensor *a, *b, *c; } executor;
-static int batch_runs;
+static int batch_runs, broadcast_runs;
 
 void *aclCreateTensor(int64_t *shape, uint64_t rank, int type, int64_t *strides, int64_t offset,
                       int format, int64_t *storage, uint64_t storage_rank, void *data) {
+    if (rank == 4) {
+        assert(storage_rank == 4 && format == 2 && !offset && !type && live < 3);
+        const int t = live != 2 && broadcast_runs == 1;
+        assert(storage[0] == shape[0] && storage[1] == shape[1]);
+        assert(storage[2] == shape[2+t] && storage[3] == shape[3-t]);
+        assert(strides[0] == shape[1]*shape[2]*shape[3] && strides[1] == shape[2]*shape[3]);
+        assert(strides[2+t] == storage[3] && strides[3-t] == 1);
+        tensor *desc = malloc(sizeof(*desc));
+        *desc = (tensor){shape, strides, data, type};
+        ++live;
+        return desc;
+    }
     if (rank == 3) {
         assert(storage_rank == rank && format == 2 && !offset && type == 0 && live < 3);
         const int transpose = (live == 0 && batch_runs >= 4) ||
@@ -699,6 +711,32 @@ int aclrtMemsetAsync(void *dst, size_t cap, int value, size_t bytes, void *s) {
     memset(dst, value, bytes);
     return 0;
 }
+int aclnnMatmulGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
+    assert(active && live == 3 && !math && !workspace);
+    assert(a->shape[0] == 2 && a->shape[1] == 1 && a->shape[2] == 1 && a->shape[3] == 3);
+    assert(b->shape[0] == 1 && b->shape[1] == 2 && b->shape[2] == 3 && b->shape[3] == 2);
+    assert(c->shape[0] == 2 && c->shape[1] == 2 && c->shape[2] == 1 && c->shape[3] == 2);
+    if (++broadcast_runs == 3) return 872;
+    executor.a = a; executor.b = b; executor.c = c;
+    *bytes = broadcast_runs == 2 ? 0 : 192;
+    *e = &executor;
+    return 0;
+}
+int aclnnMatmul(void *w, uint64_t bytes, void *e, void *s) {
+    assert(active && s == &stream && e == &executor && w == workspace);
+    assert(bytes == (broadcast_runs == 2 ? 0 : 192));
+    synced = 0;
+    if (broadcast_runs == 4) return 873;
+    const tensor *a = executor.a, *b = executor.b, *c = executor.c;
+    for (int i=0;i<2;i++) for (int j=0;j<2;j++) for (int n=0;n<2;n++) {
+        float acc = 0;
+        for (int k=0;k<3;k++)
+            acc += a->data[i*a->strides[0]+k*a->strides[3]] *
+                   b->data[j*b->strides[1]+k*b->strides[2]+n*b->strides[3]];
+        c->data[i*c->strides[0]+j*c->strides[1]+n] = acc;
+    }
+    return 0;
+}
 int aclnnBatchMatMulGetWorkspaceSize(tensor *a, tensor *b, tensor *c, int8_t math, uint64_t *bytes, void **e) {
     const int rows = batch_runs >= 4 ? 2 : 1;
     assert(a->shape[0] == (batch_runs == 0 || batch_runs >= 4 ? 1 : 2) &&
@@ -762,7 +800,7 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(shared_grants == 2 && shared_releases == 1);
     assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
-    assert(!live && runs == 8 && batch_runs == 6 && !workspace && !active && synced);
+    assert(!live && runs == 8 && batch_runs == 6 && broadcast_runs == 4 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 2 && async_copies == 2);
     assert(!array_storage && array_fences == 3 && array_frees == 2);
     assert(!image_storage && image_copy==2 && image_fences==3 && image_frees==3);

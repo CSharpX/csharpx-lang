@@ -4,6 +4,16 @@ using static TorchSharp.torch;
 
 namespace TorchSharp;
 
+// Zero outer extents select the existing flattened batch launcher. Empty
+// products return before dispatch in torch.BatchedMatmul.
+internal struct MatrixBatch
+{
+    internal int LeftOuter;
+    internal int LeftInner;
+    internal int RightOuter;
+    internal int RightInner;
+}
+
 // Without an explicit scope each call stages its own inputs and downloads
 // the result. Scoped kernels retain results and borrow dense device inputs.
 internal static partial class TorchDevice
@@ -85,8 +95,44 @@ internal static partial class TorchDevice
 
     private static void Product(nint left, nint right, nint output, int rows, int depth, int cols,
                                 int[] offsets, ScalarType dtype, bool transposeLeft, bool transposeRight, nint stream,
-                                int leftBatches, int rightBatches)
+                                MatrixBatch batch)
     {
+        if (batch.LeftOuter != 0)
+        {
+            int a0 = batch.LeftOuter, a1 = batch.LeftInner;
+            int b0 = batch.RightOuter, b1 = batch.RightInner;
+            if (transposeLeft && transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulBothTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulBothTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulBothT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (transposeLeft)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulLeftTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulLeftTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulLeftT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (dtype == ScalarType.Float16)
+                Cuda.Check(Kernels.BroadcastMatmulHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            else if (dtype == ScalarType.BFloat16)
+                Cuda.Check(Kernels.BroadcastMatmulBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            else Cuda.Check(Kernels.BroadcastMatmul(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            return;
+        }
+        int leftBatches = batch.LeftInner, rightBatches = batch.RightInner;
         if (leftBatches > 1 || rightBatches > 1)
         {
             if (transposeLeft && transposeRight)
@@ -271,11 +317,11 @@ internal static partial class TorchDevice
 
     private static void Dispatch(Op op, nint left, nint rhs, nint output, float alpha,
                                  int rows, int depth, int cols, int[] offsets, int length, ScalarType dtype, bool transposeLeft, bool transposeRight, nint stream,
-                                 int leftBatches, int rightBatches, int rowWidth, bool rowFirst)
+                                 MatrixBatch batch, int rowWidth, bool rowFirst)
     {
         if (rowWidth != 0)
             Cuda.Check(MapRow(op,rowFirst ? rhs : left,rowFirst ? left : rhs,output,alpha,rowWidth,length,rowFirst,stream));
-        else if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeLeft, transposeRight, stream, leftBatches, rightBatches);
+        else if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeLeft, transposeRight, stream, batch);
         else if (op == Op.ColumnSum) Cuda.Check(Kernels.ColumnSum(left, output, rows, cols, stream));
         else if (op == Op.ColumnMean) Cuda.Check(Kernels.ColumnMean(left, output, rows, cols, stream));
         else if (op == Op.SumSquares) Cuda.Check(Kernels.RowSumSquares(left, output, rows, cols, stream));
@@ -294,7 +340,7 @@ internal static partial class TorchDevice
 
     internal static Tensor Run(Op op, Tensor input, Tensor other, Tensor result,
                                float alpha = 1.0f, int rows = 0, int depth = 0,
-                               int cols = 0, int[] offsets = null, int leftBatches = 1, int rightBatches = 1, int rowWidth = 0)
+                               int cols = 0, int[] offsets = null, MatrixBatch batch = default, int rowWidth = 0)
     {
         if (result.numel() == 0) return result;
         bool transposeLeft = false, transposeRight = false;
@@ -342,7 +388,7 @@ internal static partial class TorchDevice
             try
             {
                 Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeLeft, transposeRight,
-                    DisposeScope.BeginDispatch(), leftBatches, rightBatches, rowWidth, rowFirst);
+                    DisposeScope.BeginDispatch(), batch, rowWidth, rowFirst);
                 complete = true;
                 result.AttachDevice(z, owner);
                 return result;
@@ -373,7 +419,7 @@ internal static partial class TorchDevice
             nint rhs = shared ? left : right;
             pending = true;
             Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeLeft, transposeRight,
-                    IntPtr.Zero, leftBatches, rightBatches, rowWidth, rowFirst);
+                    IntPtr.Zero, batch, rowWidth, rowFirst);
             Cuda.Check(Cuda.cudaDeviceSynchronize());
             pending = false;
             Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));

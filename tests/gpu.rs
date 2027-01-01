@@ -757,10 +757,7 @@ fn reduce_non_multiple_length_and_never_fallback_to_cpu() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn torch_device_dispatch_handles_partial_tiles_and_shared_operands() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+fn prepare_torch_project(root: &Path) {
     let library = Path::new("libraries/TorchSharp/TorchSharp.csxxproj")
         .canonicalize()
         .unwrap();
@@ -783,6 +780,65 @@ fn torch_device_dispatch_handles_partial_tiles_and_shared_operands() {
     </ItemGroup></Project>"#,
     )
     .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn torch_broadcast_matmul_submits_one_product_per_contraction() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    prepare_torch_project(root);
+    fs::copy(
+        "examples/TorchBatchBroadcast/Program.csxx",
+        root.join("Program.csxx"),
+    )
+    .unwrap();
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    let trace = gpu("run", root, &backend)
+        .args(["--release", "--trace-launches"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&trace.stderr);
+    assert!(trace.status.success(), "{log}");
+    assert_eq!(
+        String::from_utf8_lossy(&trace.stdout),
+        "Broadcast matmul passed (126 outputs, 150 gradients)\n"
+    );
+    let forward = log
+        .split_once("CSXX_PRODUCT_BEGIN")
+        .unwrap()
+        .1
+        .split_once("CSXX_PRODUCT_END")
+        .unwrap()
+        .0;
+    let launches = |s: &str| {
+        s.lines()
+            .filter(|line| line.starts_with("CSXX_GPU_LAUNCH|"))
+            .count()
+    };
+    assert_eq!(launches(forward), 1, "{log}");
+    let products: Vec<_> = log
+        .lines()
+        .filter_map(|s| s.strip_prefix("CSXX_GPU_LAUNCH|"))
+        .filter(|s| s.contains("Matmul"))
+        .collect();
+    assert_eq!(
+        products,
+        [
+            "BroadcastMatmul|0",
+            "BroadcastMatmulT|0",
+            "BroadcastMatmulLeftT|0"
+        ],
+        "{log}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn torch_device_dispatch_handles_partial_tiles_and_shared_operands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    prepare_torch_project(root);
     fs::write(
         root.join("Program.csxx"),
         r#"
@@ -4045,6 +4101,28 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
             .find(|t| t["name"] == "BatchMatmul")
             .unwrap();
         assert_eq!(batch["batch_count_args"], serde_json::json!([6, 7]));
+        let broadcast = plan["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "BroadcastMatmulBothT")
+            .unwrap();
+        assert_eq!(broadcast["operation"], "broadcast_matmul");
+        assert_eq!(
+            broadcast["batch_shape_args"],
+            serde_json::json!([[6, 7], [8, 9]])
+        );
+        assert_eq!(broadcast["left_transposed"], true);
+        assert_eq!(broadcast["right_transposed"], true);
+        assert!(broadcast.get("batch_count_args").is_none());
+        assert_eq!(
+            plan["dispatch"]["BroadcastMatmulBothT"],
+            if engine == "aclnnMm" {
+                "aclnnMatmul"
+            } else {
+                engine
+            }
+        );
         assert_eq!(
             plan["dispatch"]["BatchMatmulT"],
             if engine == "aclnnMm" {
@@ -4122,8 +4200,12 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
                     && host.contains("CSharpX.Gpu.AscendMm.Run")
             );
             assert!(!host.contains("gpu_launch_Matmul") && !device.contains("gpu_launch_Matmul"));
+            assert!(host.contains("aclnnMatmulGetWorkspaceSize"));
+            assert!(!host.contains("gpu_launch_BroadcastMatmul"));
         } else {
             assert!(host.contains("gpu_launch_Matmul") && device.contains("gpu_launch_Matmul"));
+            assert!(device.contains("gpu_launch_BroadcastMatmul"));
+            assert!(device.contains("batch / inner") && device.contains("batch % inner"));
             assert!(!host.contains("aclnnMm"));
         }
     }
@@ -4139,6 +4221,23 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
     let result = gpu("check", &file, "nvidia").output().unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("TileMatmul"));
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+            public static void Bad(float* a,float* b,float* c,int m,int k,int n,int x,int y,int p,int q)
+                => TileBatchMatmul(a,b,c,m,k,n,x,p,y,q);
+        }"#,
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let invalid = gpu("check", &file, backend).output().unwrap();
+        assert!(!invalid.status.success(), "{backend}: {invalid:?}");
+        assert!(
+            String::from_utf8_lossy(&invalid.stderr)
+                .contains("expected 10 arguments in declaration order"),
+            "{invalid:?}"
+        );
+    }
     for body in [
         "TileMatmul(a,b,c,n,k,m);",
         "TileMatmul(a,a,c,m,k,n);",

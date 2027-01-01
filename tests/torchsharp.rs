@@ -1381,3 +1381,14 @@ fn statistics_weighted_covariance_renorm_and_checked_observations() {
         "Torch statistics passed\n"
     );
 }
+
+#[test]
+fn broadcast_matrix_operands_keep_both_axes_and_reduce_their_gradients() {
+    assert_eq!(
+        run(
+            include_str!("../examples/TorchBatchBroadcast/Program.csxx"),
+            true
+        ),
+        "Broadcast matmul passed (126 outputs, 150 gradients)\n"
+    );
+}

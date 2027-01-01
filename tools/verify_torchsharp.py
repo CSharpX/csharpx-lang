@@ -5669,6 +5669,48 @@ def renorm_precision(s):
             compare_vjp(s,z+str(j)+"R",expr,out,{z+"X":x})
 
 
+def matmul_two_batch_axes(s):
+    # Singleton axes on either side, prefix padding and offsets. Each gradient
+    # must reduce exactly the broadcast axes of the corresponding operand.
+    def data(shape, stride):
+        return ((torch.arange(math.prod(shape))*stride%11-5)/8).reshape(shape)
+    cases = [((2,1),(1,3),False,False), ((1,3),(2,1),True,False),
+             ((2,3),(2,1),False,True), ((2,1),(2,3),True,True),
+             ((3,),(2,1),False,False), ((2,3),(3,),False,True)]
+    for i,dtype in enumerate((torch.float32,torch.float16,torch.bfloat16)):
+        for j,(ba,bb,ta,tb) in enumerate(cases):
+            z=f"broadMM{i}_{j}"
+            shape_a=(*ba,5,3) if ta else (*ba,3,5)
+            shape_b=(*bb,7,5) if tb else (*bb,5,7)
+            a=s.tensor(z+"A",data((shape_a[0]+1,*shape_a[1:]),7),True,dtype)
+            b=s.tensor(z+"B",data((shape_b[0]+1,*shape_b[1:]),3),True,dtype)
+            x,y=a[1:],b[1:]
+            left=f"{z}A.narrow(0,1,{ba[0]})"
+            right=f"{z}B.narrow(0,1,{bb[0]})"
+            if ta:
+                x=x.transpose(-1,-2)
+                left+=".transpose(-1,-2)"
+            if tb:
+                y=y.transpose(-1,-2)
+                right+=".transpose(-1,-2)"
+            out=x@y
+            seed=s.tensor(z+"G",data(out.shape,5),False,dtype)
+            out.backward(seed)
+            expr=f"{left}.matmul(target:{right})" if j%2 else f"matmul(input:{left},target:{right})"
+            s.line(f"var {z}V={expr}; {z}V.backward({z}G);")
+            s.check(z+"Out",z+"V",out)
+            s.check(z+"DA",z+"A.grad",a.grad)
+            s.check(z+"DB",z+"B.grad",b.grad)
+            s.check(z+"Left",z+"A",a)
+            s.check(z+"Right",z+"B",b)
+    for j,(sa,sb) in enumerate([((0,1,3,5),(1,3,5,7)),((2,1,3,0),(1,3,0,7)),
+                                ((2,1,0,5),(1,3,5,7)),((2,1,3,5),(1,3,5,0))]):
+        z=f"emptyMM{j}"
+        a=s.tensor(z+"A",data(sa,7))
+        b=s.tensor(z+"B",data(sb,3))
+        compare_vjp(s,z,f"matmul({z}A,{z}B)",a@b,{z+"A":a,z+"B":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5820,6 +5862,7 @@ GROUPS = (
     histograms,
     statistics_and_renorm,
     renorm_precision,
+    matmul_two_batch_axes,
 )
 
 

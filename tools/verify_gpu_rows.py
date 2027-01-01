@@ -407,9 +407,11 @@ def batch_model(text, name, mma):
     wrapper = wrapper[:wrapper.index("    const int tiles")].replace("gpu_launch_"+name,name).replace(", void* stream)",")")
     # Cap grid Y at one to force reuse of the same physical worker across
     # batches. The matvec path must continue rather than return after row 0.
+    axes = ("leftOuter,leftInner,rightOuter,rightInner" if name.startswith("Broadcast")
+            else "leftBatches,rightBatches")
     wrapper += f"""
     return gpu_launch(dim3(1, 1), dim3(16, 16), true, [=] {{
-        gpu_{name}(a,b,c,m,k,n,leftBatches,rightBatches);
+        gpu_{name}(a,b,c,m,k,n,{axes});
     }});
 }}"""
     if mma:
@@ -503,9 +505,10 @@ def model(compiler, clang, temp, backend):
                     for layout, _, right_t in MATRIX_LAYOUTS
                     for suffix, scalar in (("", "float"), ("Half", "uint16_t"), ("BFloat", "uint16_t")))
         for name, scalar, right_t in variants:
-            parts.append(batch_model(text, "Batch"+name, False))
-            if backend == "nvidia" and scalar == "uint16_t":
-                parts.append(batch_model(text, "Batch"+name, True))
+            for prefix in ("Batch", "Broadcast"):
+                parts.append(batch_model(text, prefix+name, False))
+                if backend == "nvidia" and scalar == "uint16_t":
+                    parts.append(batch_model(text, prefix+name, True))
             start = text.index(f"__global__ void gpu_{name}(")
             end = text.index("\n}\n", start) + 3
             checked = f"CheckedInput<{scalar}>"

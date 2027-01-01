@@ -193,6 +193,30 @@ static unsafe class Kernels {
     static extern void TileBatchMatmulBothT(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch_tt_bf16")]
     static extern void TileBatchMatmulBothT(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftBatches, int rightBatches);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2")]
+    static extern void TileBatchMatmul(float* left, float* right, float* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_f16")]
+    static extern void TileBatchMatmul(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_bf16")]
+    static extern void TileBatchMatmul(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_t")]
+    static extern void TileBatchMatmulT(float* left, float* right, float* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_t_f16")]
+    static extern void TileBatchMatmulT(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_t_bf16")]
+    static extern void TileBatchMatmulT(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_lt")]
+    static extern void TileBatchMatmulLeftT(float* left, float* right, float* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_lt_f16")]
+    static extern void TileBatchMatmulLeftT(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_lt_bf16")]
+    static extern void TileBatchMatmulLeftT(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_tt")]
+    static extern void TileBatchMatmulBothT(float* left, float* right, float* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_tt_f16")]
+    static extern void TileBatchMatmulBothT(System.Half* left, System.Half* right, System.Half* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_batch2_tt_bf16")]
+    static extern void TileBatchMatmulBothT(CSharpX.BFloat16* left, CSharpX.BFloat16* right, CSharpX.BFloat16* output, int rows, int depth, int columns, int leftOuter, int leftInner, int rightOuter, int rightInner);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul")]
     static extern void TileMatmul(float* left, float* right, float* output, int rows, int depth, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_matmul_f16")]

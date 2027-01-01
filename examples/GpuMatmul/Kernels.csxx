@@ -53,4 +53,20 @@ static unsafe class Kernels
     public static void BatchMatmulBothT(float* a, float* b, float* c,
                                      int m, int k, int n, int leftBatches, int rightBatches)
         => TileBatchMatmulBothT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BroadcastMatmul(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmul(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulLeftT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulLeftT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulBothT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulBothT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
 }

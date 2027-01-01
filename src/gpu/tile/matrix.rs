@@ -76,6 +76,10 @@ pub(in crate::gpu) struct MatrixPlan {
     shape_args_mkn: [usize; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     batch_count_args: Option<[usize; 2]>,
+    // Per-operand [outer, inner] batch extents. The outermost dimension
+    // cannot be folded into M when the opposite input also broadcasts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_shape_args: Option<[[usize; 2]; 2]>,
     simt_tile_mkn: [usize; 3],
     simt_threads_xy: [usize; 2],
     simt_register_tile_mn: [usize; 2],
@@ -93,8 +97,13 @@ impl MatrixPlan {
         let Some(suffix) = op.strip_prefix("gpu_tile_matmul") else {
             return Ok(None);
         };
-        let batched = suffix.starts_with("_batch");
-        let suffix = suffix.strip_prefix("_batch").unwrap_or(suffix);
+        let (batch_axes, suffix) = if let Some(rest) = suffix.strip_prefix("_batch2") {
+            (2, rest)
+        } else if let Some(rest) = suffix.strip_prefix("_batch") {
+            (1, rest)
+        } else {
+            (0, suffix)
+        };
         let (layout, dtype, ty) = if let Some(mode) = suffix.strip_suffix("_bf16") {
             (mode, Element::BF16, Type::BFloat16)
         } else if let Some(mode) = suffix.strip_suffix("_f16") {
@@ -109,7 +118,7 @@ impl MatrixPlan {
             "_tt" => (true, true),
             _ => return Ok(None),
         };
-        let count = if batched { 8 } else { 6 };
+        let count = 6 + 2 * batch_axes;
         ensure!(
             f.param_count == count
                 && f.locals[..3]
@@ -124,7 +133,11 @@ impl MatrixPlan {
         );
         Ok(Some(Self {
             name: name(f)?.to_owned(),
-            operation: if batched { "batch_matmul" } else { "matmul" },
+            operation: match batch_axes {
+                2 => "broadcast_matmul",
+                1 => "batch_matmul",
+                _ => "matmul",
+            },
             dtype,
             element_bytes: dtype.bytes(),
             accumulate: "f32",
@@ -133,7 +146,8 @@ impl MatrixPlan {
             right_transposed,
             simt_single_row_columns_per_block: right_transposed.then_some(WARPS),
             shape_args_mkn: [3, 4, 5],
-            batch_count_args: batched.then_some([6, 7]),
+            batch_count_args: (batch_axes == 1).then_some([6, 7]),
+            batch_shape_args: (batch_axes == 2).then_some([[6, 7], [8, 9]]),
             simt_tile_mkn: [OUTPUT, SIDE, OUTPUT],
             simt_threads_xy: [SIDE, SIDE],
             simt_register_tile_mn: [2, 2],
@@ -144,7 +158,11 @@ impl MatrixPlan {
     }
 
     pub(super) fn batched(&self) -> bool {
-        self.batch_count_args.is_some()
+        self.batch_count_args.is_some() || self.broadcast()
+    }
+
+    pub(super) fn broadcast(&self) -> bool {
+        self.batch_shape_args.is_some()
     }
 
     pub(super) fn reduced(&self) -> bool {
@@ -165,7 +183,9 @@ impl MatrixPlan {
             writeln!(
                 out,
                 "// {name}: CSharpX host dispatch via {} (see gpu bindings).",
-                if self.batched() {
+                if self.broadcast() {
+                    "aclnnMatmul"
+                } else if self.batched() {
                     "aclnnBatchMatMul"
                 } else {
                     "aclnnMm"
@@ -175,7 +195,9 @@ impl MatrixPlan {
         }
         let scalar = if self.reduced() { "uint16_t" } else { "float" };
         let batch = self.batched();
-        let suffix = if batch {
+        let suffix = if self.broadcast() {
+            ", int32_t leftOuter, int32_t leftInner, int32_t rightOuter, int32_t rightInner"
+        } else if batch {
             ", int32_t leftBatches, int32_t rightBatches"
         } else {
             ""
@@ -211,7 +233,23 @@ impl MatrixPlan {
         )?;
         // No output overlap is legal, even at unequal base addresses. Check
         // span end addresses before doing pointer arithmetic or launching.
-        if batch {
+        out.push_str("    if (m < 0 || k < 0 || n < 0) return 1;\n");
+        if self.broadcast() {
+            // Once broadcastability has been proved, the cardinality of
+            // either input prefix is bounded by the output prefix.
+            out.push_str(
+                r#"    if (leftOuter < 0 || leftInner < 0 || rightOuter < 0 || rightInner < 0 ||
+        (leftOuter != rightOuter && leftOuter != 1 && rightOuter != 1) ||
+        (leftInner != rightInner && leftInner != 1 && rightInner != 1)) return 1;
+    const int outer = leftOuter == 1 ? rightOuter : leftOuter;
+    const int inner = leftInner == 1 ? rightInner : leftInner;
+    if (!m || !n || !outer || !inner) return 0;
+    if (outer > 2147483647 / inner) return 1;
+    const int batches = outer * inner;
+    const int leftBatches = leftOuter * leftInner, rightBatches = rightOuter * rightInner;
+"#,
+            );
+        } else if batch {
             out.push_str(
                 r#"    if (leftBatches < 0 || rightBatches < 0 ||
         (leftBatches != rightBatches && leftBatches != 1 && rightBatches != 1)) return 1;
@@ -222,8 +260,7 @@ impl MatrixPlan {
             out.push_str("    constexpr int batches = 1, leftBatches = 1, rightBatches = 1;\n");
         }
         out.push_str(
-            r#"    if (m < 0 || k < 0 || n < 0) return 1;
-    if (!m || !n || !batches) return 0;
+            r#"    if (!m || !n || !batches) return 0;
     if (!c || (k && (!a || !b)) || m > 2147483647 / n / batches ||
         k > 2147483647 / m / leftBatches || k > 2147483647 / n / rightBatches) return 1;
     const uintptr_t x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
@@ -317,7 +354,12 @@ impl MatrixPlan {
             )?;
             let (grid, extra) = if batch {
                 out.push_str("    const int gx = tiles > 65535 ? 65535 : tiles;\n    const int gy = batches > 65535 / gx ? 65535 / gx : batches;\n");
-                ("gx, gy", ", leftBatches, rightBatches")
+                let axes = if self.broadcast() {
+                    ", leftOuter, leftInner, rightOuter, rightInner"
+                } else {
+                    ", leftBatches, rightBatches"
+                };
+                ("gx, gy", axes)
             } else {
                 ("tiles > 65535 ? 65535 : tiles", "")
             };
@@ -342,7 +384,13 @@ impl MatrixPlan {
         } else {
             ("blockIdx.y", "gridDim.y")
         };
-        if !cpu {
+        if !cpu && self.broadcast() {
+            out.push_str(
+                r#"    const int inner = leftInner == 1 ? rightInner : leftInner;
+    const int batches = (leftOuter == 1 ? rightOuter : leftOuter) * inner;
+"#,
+            );
+        } else if !cpu {
             out.push_str(
                 "    const int batches = leftBatches == 1 ? rightBatches : leftBatches;\n",
             );
@@ -350,11 +398,25 @@ impl MatrixPlan {
         writeln!(
             out,
             r#"    auto allA = a, allB = b, allC = c;
-    for (int64_t batch = {start}; batch < batches; batch += {step}) {{
-        auto a = k && leftBatches != 1 ? allA + batch * m * k : allA;
-        auto b = k && rightBatches != 1 ? allB + batch * k * n : allB;
-        auto c = allC + batch * m * n;"#
+    for (int64_t batch = {start}; batch < batches; batch += {step}) {{"#
         )?;
+        if self.broadcast() {
+            out.push_str(
+                r#"        const int64_t batchRow = batch / inner, batchCol = batch % inner;
+        const int64_t aBatch = (leftOuter == 1 ? 0 : batchRow * leftInner) + (leftInner == 1 ? 0 : batchCol);
+        const int64_t bBatch = (rightOuter == 1 ? 0 : batchRow * rightInner) + (rightInner == 1 ? 0 : batchCol);
+        auto a = k ? allA + aBatch * m * k : allA;
+        auto b = k ? allB + bBatch * k * n : allB;
+"#,
+            );
+        } else {
+            out.push_str(
+                r#"        auto a = k && leftBatches != 1 ? allA + batch * m * k : allA;
+        auto b = k && rightBatches != 1 ? allB + batch * k * n : allB;
+"#,
+            );
+        }
+        writeln!(out, "        auto c = allC + batch * m * n;")?;
         Ok(())
     }
 
@@ -473,6 +535,32 @@ impl MatrixPlan {
         Ok(())
     }
 
+    fn mlir_axis(
+        out: &mut String,
+        axis: &str,
+        result: &str,
+        left: usize,
+        right: usize,
+    ) -> Result<()> {
+        writeln!(
+            out,
+            r#"    %a{axis} = arith.index_cast %arg{left} : i32 to index
+    %b{axis} = arith.index_cast %arg{right} : i32 to index
+    %validL{axis} = arith.cmpi sge, %a{axis}, %lo : index
+    %validR{axis} = arith.cmpi sge, %b{axis}, %lo : index
+    %valid{axis} = arith.andi %validL{axis}, %validR{axis} : i1
+    cf.assert %valid{axis}, "negative batch count"
+    %aSingle{axis} = arith.cmpi eq, %a{axis}, %step : index
+    %bSingle{axis} = arith.cmpi eq, %b{axis}, %step : index
+    %same{axis} = arith.cmpi eq, %a{axis}, %b{axis} : index
+    %single{axis} = arith.ori %aSingle{axis}, %bSingle{axis} : i1
+    %compatible{axis} = arith.ori %single{axis}, %same{axis} : i1
+    cf.assert %compatible{axis}, "incompatible matrix batches"
+    %{result} = arith.select %aSingle{axis}, %b{axis}, %a{axis} : index"#
+        )?;
+        Ok(())
+    }
+
     pub(super) fn mlir(&self, out: &mut String) -> Result<()> {
         let element = self.dtype.ir();
         out.push_str("    %zero = arith.constant 0 : i32\n    %lo = arith.constant 0 : index\n    %step = arith.constant 1 : index\n    %limit = arith.constant 2147483647 : index\n    %zero_f = arith.constant 0.0 : f32\n");
@@ -483,34 +571,33 @@ impl MatrixPlan {
                 "    %{dim}_ok = arith.cmpi sge, %arg{arg}, %zero : i32\n    cf.assert %{dim}_ok, \"negative matrix dimension {dim}\"\n    %{dim} = arith.index_castui %arg{arg} : i32 to index"
             )?;
         }
-        if self.batched() {
+        if let Some([a, b]) = self.batch_shape_args {
+            Self::mlir_axis(out, "Outer", "outOuter", a[0], b[0])?;
+            Self::mlir_axis(out, "Inner", "outInner", a[1], b[1])?;
             out.push_str(
-                r#"    %aCount = arith.index_cast %arg6 : i32 to index
-    %bCount = arith.index_cast %arg7 : i32 to index
-    %goodA = arith.cmpi sge, %aCount, %lo : index
-    %goodB = arith.cmpi sge, %bCount, %lo : index
-    %valid = arith.andi %goodA, %goodB : i1
-    cf.assert %valid, "negative batch count"
+                r#"    %aCount = arith.muli %aOuter, %aInner : index
+    %bCount = arith.muli %bOuter, %bInner : index
+    %batches = arith.muli %outOuter, %outInner : index
 "#,
             );
+        } else if let Some([left, right]) = self.batch_count_args {
+            Self::mlir_axis(out, "Count", "batches", left, right)?;
         } else {
             out.push_str(
-                "    %aCount = arith.constant 1 : index\n    %bCount = arith.constant 1 : index\n",
+                r#"    %aCount = arith.constant 1 : index
+    %bCount = arith.constant 1 : index
+    %batches = arith.constant 1 : index
+"#,
             );
         }
         out.push_str(
-            r#"    %broadcastA = arith.cmpi eq, %aCount, %step : index
-    %broadcastB = arith.cmpi eq, %bCount, %step : index
-    %same = arith.cmpi eq, %aCount, %bCount : index
-    %single = arith.ori %broadcastA, %broadcastB : i1
-    %compatible = arith.ori %single, %same : i1
-    cf.assert %compatible, "incompatible matrix batches"
-    %batches = arith.select %broadcastA, %bCount, %aCount : index
-    %nonempty = arith.cmpi ne, %batches, %lo : index
+            r#"    %nonempty = arith.cmpi ne, %batches, %lo : index
     %elements = arith.muli %m, %n : index
     %matrix = arith.cmpi ne, %elements, %lo : index
     %work = arith.andi %matrix, %nonempty : i1
     scf.if %work {
+      %prefix_fits = arith.cmpi ule, %batches, %limit : index
+      cf.assert %prefix_fits, "matrix batch product exceeds int32"
 "#,
         );
         for (i, (rows, cols, count)) in [
@@ -534,11 +621,33 @@ impl MatrixPlan {
       cf.assert %ok{i}, "matrix buffer {i} too small""#
             )?;
         }
+        out.push_str("      scf.for %batch = %lo to %batches step %step {\n");
+        if self.broadcast() {
+            out.push_str(
+                r#"        %outer = arith.divui %batch, %outInner : index
+        %inner = arith.remui %batch, %outInner : index
+"#,
+            );
+            for (side, pos) in [("a", "left"), ("b", "right")] {
+                writeln!(
+                    out,
+                    r#"        %{side}Row = arith.select %{side}SingleOuter, %lo, %outer : index
+        %{side}Col = arith.select %{side}SingleInner, %lo, %inner : index
+        %{side}First = arith.muli %{side}Row, %{side}Inner : index
+        %{pos} = arith.addi %{side}First, %{side}Col : index"#
+                )?;
+            }
+        } else if self.batched() {
+            out.push_str(
+                r#"        %left = arith.select %aSingleCount, %lo, %batch : index
+        %right = arith.select %bSingleCount, %lo, %batch : index
+"#,
+            );
+        } else {
+            out.push_str("        %left = arith.constant 0 : index\n        %right = arith.constant 0 : index\n");
+        }
         out.push_str(
-            r#"      scf.for %batch = %lo to %batches step %step {
-        %left = arith.select %broadcastA, %lo, %batch : index
-        %right = arith.select %broadcastB, %lo, %batch : index
-        %base0 = arith.muli %left, %len0 : index
+            r#"        %base0 = arith.muli %left, %len0 : index
         %base1 = arith.muli %right, %len1 : index
         %base2 = arith.muli %batch, %len2 : index
 "#,

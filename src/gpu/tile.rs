@@ -942,6 +942,9 @@ pub(super) fn describe(
     for (&id, plan) in &module.tiles {
         let engine = match plan {
             Plan::Attention(_) => attention::lowering(backend),
+            Plan::Matrix(matrix) if matrix.broadcast() && backend == Backend::AscendA2 => {
+                "aclnnMatmul"
+            }
             Plan::Matrix(matrix) if matrix.batched() && backend == Backend::AscendA2 => {
                 "aclnnBatchMatMul"
             }

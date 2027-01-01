@@ -1586,7 +1586,63 @@ def verify_matrix(kernel, mlir=True, dtype="f32", transposed=False, left_transpo
     print(f"Matrix {layout} {dtype} passed {len(shapes)} shapes including tails and shared reads.")
 
 
+def verify_broadcast_matrices(library, mlir=True, mma=False):
+    # Use explicit (i,j) coordinates, independent of the lowered flattened
+    # batch loop. Zeros broadcast against 1 to zero, not to max(0,1).
+    cases = ((2,1,1,3,3,5,7), (1,3,2,1,1,33,35), (2,3,2,1,33,17,5),
+             (2,1,2,3,2,0,4), (0,1,1,3,2,5,7), (2,1,1,0,2,3,4),
+             (2,3,1,3,0,5,2), (2,1,1,3,3,5,0), (2,2,1,2,3,5,7))
+    for suffix,dtype in (("", "f32"), ("Half","f16"), ("BFloat","bf16")):
+        if mma and not suffix:
+            continue
+        scalar = ctypes.c_float if dtype == "f32" else ctypes.c_uint16
+        ptr, index = ctypes.POINTER(scalar), ctypes.c_int64
+        for layout,ta,tb in MATRIX_LAYOUTS:
+            name = ("Mma" if mma else "") + "BroadcastMatmul" + layout + suffix
+            fn = getattr(library,name)
+            fn.argtypes = ([ptr,ptr,index,index,index]*3 if mlir else [ptr]*3) + [ctypes.c_int32]*7
+            fn.restype = None if mlir else ctypes.c_int32
+            for a0,a1,b0,b1,m,k,n in cases:
+                outer = b0 if a0 == 1 else a0
+                inner = b1 if a1 == 1 else a1
+                size = outer*inner*m*n
+                a = [(i*5%17-8)/8 for i in range(a0*a1*m*k)]
+                b = [(i*7%13-6)/8 for i in range(b0*b1*k*n)]
+                guard = [matrix_bits(-981,dtype)]*7
+                x = (scalar*len(a))(*(matrix_bits(z,dtype) for z in a))
+                y = (scalar*len(b))(*(matrix_bits(z,dtype) for z in b))
+                out = (scalar*(size+7))(*([matrix_bits(-77,dtype)]*size+guard))
+                args = [x,y,out]
+                if mlir:
+                    args = [v for z,l in zip(args,(len(a),len(b),size)) for v in (z,z,0,l,1)]
+                elif k == 0:
+                    args[:2] = [None,None]
+                status = fn(*args,m,k,n,a0,a1,b0,b1)
+                assert mlir or status == 0, (name,status)
+                for i in range(outer):
+                    for j in range(inner):
+                        left = ((i%a0)*a1+j%a1)*m*k
+                        right = ((i%b0)*b1+j%b1)*k*n
+                        for r in range(m):
+                            for c in range(n):
+                                value = sum(a[left+(p*m+r if ta else r*k+p)] *
+                                            b[right+(c*k+p if tb else p*n+c)] for p in range(k))
+                                pos = ((i*inner+j)*m+r)*n+c
+                                assert out[pos] == matrix_bits(value,dtype), (name,i,j,r,c,out[pos],value)
+                assert list(out[size:]) == guard
+            if not mlir:
+                before = list(out)
+                offset = ctypes.cast(ctypes.byref(y,ctypes.sizeof(scalar)),ptr)
+                assert fn(x,y,offset,3,5,7,2,1,1,2) == 1
+                for prefix in ((2,1,3,1),(1,3,2,2),(-1,2,1,1),(1,0,2,-1),
+                               (65536,1,1,65536),(2147483647,1,1,1)):
+                    assert fn(x,y,out,3,5,7,*prefix) == 1
+                assert list(out) == before
+        print(f"{'MMA ' if mma else ''}BroadcastMatmul {dtype} passed {len(cases)*len(MATRIX_LAYOUTS)} cases",flush=True)
+
+
 def verify_batch_matrices(library, mlir=True, mma=False):
+    verify_broadcast_matrices(library,mlir,mma)
     # The reference addresses operands independently. Check K=0, empty
     # broadcast, both singleton choices, transposed weights and MTP.
     cases = ((0,1,3,4,5), (1,0,3,4,5), (2,2,0,5,1), (2,1,2,0,3),

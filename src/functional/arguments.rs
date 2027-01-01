@@ -22,6 +22,10 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
             if matches!(
                 name.as_str(),
                 stdlib::LIST
+                    | stdlib::ILIST
+                    | stdlib::ICOLLECTION
+                    | stdlib::READONLY_LIST
+                    | stdlib::READONLY_COLLECTION
                     | stdlib::HASH_SET
                     | stdlib::GENERIC_QUEUE
                     | stdlib::STACK
@@ -49,6 +53,31 @@ pub(super) fn adapted_item(source: &Type) -> Option<&Type> {
     }
 }
 
+// A collection expression targeting IList<T> creates a growable List<T>.
+// An actual vector must instead keep the original fixed-size storage.
+pub(super) fn list_argument(arg: &mut Expr, target: &str, item: &Type) {
+    let at = arg.loc.clone();
+    let mut value = std::mem::replace(arg, expr(&at, E::Null));
+    let label = value.label.take();
+    let literal = matches!(value.qualifier, Some(Qualifier::Collection));
+    if literal && let E::NewArray(ty, _, _) = &mut value.kind {
+        *ty = Some(item.clone());
+        value.qualifier = None;
+    }
+    let kind = if literal && matches!(target, stdlib::ILIST | stdlib::ICOLLECTION) {
+        E::NewInstance(named(stdlib::LIST, vec![item.clone()]), vec![value], vec![])
+    } else {
+        let view = named(stdlib::ARRAY_LIST_VIEW, vec![item.clone()]);
+        E::Invoke(
+            Box::new(expr(&at, E::TypeName(view))),
+            "Wrap".into(),
+            vec![value],
+        )
+    };
+    *arg = expr(&at, kind);
+    arg.label = label;
+}
+
 // Delay materializing a list or sequence until the contextual pass selects
 // its target. In particular, a vector can be both a T[] and an IEnumerable<T>.
 pub(super) fn finish_collection(
@@ -70,8 +99,13 @@ pub(super) fn finish_collection(
         return Ok(());
     };
     let at = arg.loc.clone();
-    let saved_label = arg.label.clone();
-    if name == stdlib::SEQUENCE {
+    if stdlib::list_interface(name) {
+        match evidence {
+            Evidence::Elements(_) => list_argument(arg, name, item),
+            Evidence::Value(Type::Array(actual)) => list_argument(arg, name, actual),
+            _ => {}
+        }
+    } else if name == stdlib::SEQUENCE {
         let vector;
         let (ty, item) = match evidence {
             Evidence::Elements(_) => {
@@ -88,7 +122,6 @@ pub(super) fn finish_collection(
         };
         let source = std::mem::replace(arg, expr(&at, E::Null));
         *arg = super::linq::source(&at, source, ty, item)?;
-        arg.label = saved_label;
     } else if matches!(
         name,
         stdlib::LIST | stdlib::HASH_SET | stdlib::GENERIC_QUEUE | stdlib::STACK
@@ -96,6 +129,7 @@ pub(super) fn finish_collection(
         && let E::NewArray(_, _, items) = &mut arg.kind
     {
         let count = expr(&at, E::Integer(items.len().to_string()));
+        let saved_label = arg.label.take();
         let new = expr(&at, E::NewInstance(target, vec![count], vec![]));
         let entries = std::mem::take(items)
             .into_iter()
@@ -122,6 +156,18 @@ impl Context<'_> {
     // private. Nested overloads can use a share of the parent's budget.
     fn probe_output(&self, arg: &Expr, inputs: Vec<Type>, probe_budget: usize) -> Option<Type> {
         let target = delegate(inputs, Type::Null);
+        let ty = self.speculate(probe_budget, |probe| {
+            probe.expr(&mut arg.clone(), Some(&target)).ok().flatten()
+        })?;
+        self.catalog.signature(&ty).map(|(_, result)| result)
+    }
+
+    // Keep speculative closures, captured names and out variables private.
+    pub(super) fn speculate<R>(
+        &self,
+        probe_budget: usize,
+        bind: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
         let mut serial = *self.serial;
         let mut probe = Context {
             catalog: self.catalog,
@@ -129,7 +175,6 @@ impl Context<'_> {
             serial: &mut serial,
             owner: self.owner,
             type_params: self.type_params,
-            linq: self.linq,
             in_lambda: self.in_lambda,
             in_iterator: self.in_iterator,
             iterator_item: self.iterator_item.clone(),
@@ -141,8 +186,7 @@ impl Context<'_> {
             vars: self.vars.clone(),
             captures: Captures::default(),
         };
-        let ty = probe.expr(&mut arg.clone(), Some(&target)).ok()??;
-        self.catalog.signature(&ty).map(|(_, result)| result)
+        bind(&mut probe)
     }
 
     // A return expression supplies a lower bound, including for value types.
@@ -219,11 +263,24 @@ impl Context<'_> {
         // A simple unbound result is supplied by normal lambda lowering.
         // Probe only when inputs compete or several sources can affect
         // the chosen delegate type.
-        if self.probe_budget < PROBE_BUDGET && deferred.is_empty() {
+        if self.probe_budget < PROBE_BUDGET {
             // A call inside a probe must accept its arguments. In particular,
             // the generated call for a method group cannot use a declared
             // return type as evidence when its only overload rejects the input.
-            candidates.retain(|c| self.catalog.possible(c, args, values, &[]));
+            candidates.retain(|c| {
+                if deferred.is_empty() {
+                    return self.catalog.possible(c, args, values, &[]);
+                }
+                // A lambda is insufficient evidence for a user-defined
+                // extension when its receiver already rules it out.
+                if c.0.extension
+                    && let Some(Evidence::Value(receiver)) = values.first()
+                    && let Some(ty) = ready(c.0.value_formal(0), c)
+                {
+                    return self.catalog.implicit(plain(receiver), plain(&ty), 0);
+                }
+                true
+            });
         }
         if candidates.len() == 1
             && (deferred.is_empty()
@@ -281,6 +338,24 @@ impl Context<'_> {
         // only breaks ties within the closest level with applicable methods.
         let depth = candidates[viable[0]].0.depth;
         viable.retain(|&index| candidates[index].0.depth == depth);
+        // Agree with sema before adapting a lambda or method group to
+        // the winning delegate type. Imported classes compete separately.
+        if viable.len() > 1
+            && viable
+                .iter()
+                .any(|&i| candidates[i].0.overload_priority != 0)
+        {
+            let mut highest = std::collections::HashMap::new();
+            for &i in &viable {
+                let sig = &candidates[i].0;
+                let current = highest.entry(sig.declaration_group).or_insert(i32::MIN);
+                *current = (*current).max(sig.overload_priority);
+            }
+            viable.retain(|&i| {
+                let sig = &candidates[i].0;
+                sig.overload_priority == highest[&sig.declaration_group]
+            });
+        }
         let best = viable.iter().copied().find(|&a| {
             viable.iter().all(|&b| {
                 a == b
@@ -355,10 +430,11 @@ impl Catalog {
         map: &mut SourceBounds,
     ) {
         let sequence;
-        let actual = if matches!(parts(formal), Some((stdlib::SEQUENCE, _)))
+        let actual = if let Some((target, _)) = parts(formal)
+            && (target == stdlib::SEQUENCE || stdlib::list_interface(target))
             && let Some(item) = adapted_item(actual)
         {
-            sequence = named(stdlib::SEQUENCE, vec![item.clone()]);
+            sequence = named(target, vec![item.clone()]);
             &sequence
         } else {
             actual
@@ -416,8 +492,12 @@ impl Catalog {
             };
             match (&values[i], plain(&target)) {
                 (Evidence::Elements(items), target)
-                    if collection_item(target)
-                        .is_some_and(|item| items.iter().all(|v| accepts(v, item))) => {}
+                    if collection_item(target).is_some_and(|item| {
+                        items.iter().all(|v| match v {
+                            Evidence::Value(t) => accepts(t, item),
+                            _ => true,
+                        })
+                    }) => {}
                 (Evidence::Elements(_), _) => return false,
                 (Evidence::Value(ty), Type::ByRef(inner, _)) if ty != inner.as_ref() => {
                     return false;
@@ -481,6 +561,9 @@ impl Catalog {
                         continue;
                     }
                     for item in items {
+                        let Evidence::Value(item) = item else {
+                            continue;
+                        };
                         if prefers(item, y, x) {
                             return false;
                         }
@@ -516,7 +599,13 @@ impl Catalog {
                 }
             }
         }
+        let no_defaults = !a.0.expanded
+            && !b.0.expanded
+            && a.0.params.len() == a.2.len()
+            && b.0.params.len() > b.2.len()
+            && (!identical || a.0.generics.len() == b.0.generics.len());
         better
+            || no_defaults
             || (identical && !a.0.expanded && b.0.expanded)
             || (identical
                 && !b.0.generics.is_empty()

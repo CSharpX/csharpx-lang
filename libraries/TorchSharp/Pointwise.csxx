@@ -1,0 +1,272 @@
+using System;
+
+namespace TorchSharp;
+
+internal enum Op
+{
+    Fourier, AsComplex, AsReal, Conjugate, NegativeView, Fold, Unfold, SetStorage, StridedView, WindowView, InsertWindow, Mirror, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div, DivTrunc, DivFloor, FloorDivide, Fmod, Remainder,
+    Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg, Atan2,
+    Asin, Acos, Atan, Asinh, Acosh, Atanh, Sinh, Cosh, Tan, Exp2, Log2, Log10, Rsqrt, Reciprocal, Sinc, Deg2Rad, Rad2Deg, Sign,
+    SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
+    Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
+    AddCMul, AddCDiv, Lerp, Tanh, Pow, TensorPow, Sin, Cos, Silu, SiluMul, Softmax, SafeSoftmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
+    Ignored, Where, Bounded, Take, Embedding, EmbeddingBag, BagDerivative, Recurrent,
+    Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
+    CumProd, CumSum, ReverseSum, LogCumSumExp, PrefixExtrema, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
+    Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy, Pool, PoolBackward, Resize, ResizeBackward,
+    GridSample, GridDerivative, ChannelNorm, PairMap, ClassMargin, Ctc, NoLossDoubleBackward, TriangularSolve, Cholesky, CholeskySolve, LUFactor, PivotRows,
+    Determinant, LogAbsDet, QR, PackedQR, MatrixExp, Svd, Eigh, Eig, Entr, Gamma, Bessel, ComplexLogAdd, Frexp, Ldexp, NextAfter, CopySign, NanToNum, RemoveNan, Heaviside, PseudoInverse, LeastSquares, PackedLDL,
+    Histogram, BinCount, Renorm, MatrixSnapshot
+}
+
+public static partial class torch
+{
+    public static Tensor broadcast_to(Tensor input, params long[] shape)
+    {
+        long[] actual = Broadcast(input.shape, shape);
+        if (!Tensor.SameShape(actual, shape)) throw new ArgumentException("Target shape cannot contain the input.");
+        Tensor result = input.Expanded(shape);
+        return Tensor.Track(result, Op.Expand, input);
+    }
+
+    private static Tensor Binary(Tensor left, Tensor right, Op op, float alpha, Scalar exact = null)
+    {
+        long[] shape = Broadcast(left.shape, right.shape);
+        ScalarType type = result_type(left, right);
+        if (type == ScalarType.Bool && (DivRemOp(op) || op == Op.TensorPow))
+            throw new ArgumentException("Power, rounding and remainder require a numeric dtype.");
+        if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
+            throw new ArgumentException("Subtraction with a bool tensor is not supported.");
+        if (is_complex(type)) return ComplexBinary(left,right,op,type,alpha,exact);
+        if (exact != null) alpha = (float)ArithmeticScale(type,exact);
+        if (!HasFloatTile(type))
+        {
+            if ((op == Op.Div || op == Op.Atan2) && is_integral(type))
+                return Binary(left.CastData(float32), right.CastData(float32), op, alpha);
+            return Tensor.NumericBinary(left, right, shape, op, alpha, type, exact);
+        }
+        Tensor result = zeros(shape);
+#if CSXX_GPU_HOST
+        if (result.numel() > 0 && Tensor.Accelerate(left, right))
+        {
+            int width = 0;
+            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Atan2 || op == Op.TensorPow || DivRemOp(op))
+            {
+                if (left.numel() == result.numel()) width = right.SharedRowWidth(shape,result.numel());
+                else if (right.numel() == result.numel()) width = left.SharedRowWidth(shape,result.numel());
+            }
+            if (width > 0)
+            {
+                TorchDevice.Run(op,left,right,result,alpha,rowWidth:width);
+                return Tensor.Track(result,op,left,right,alpha);
+            }
+            var a = Tensor.SameShape(left.shape, shape) ? left : left.Expanded(shape);
+            var b = Tensor.SameShape(right.shape, shape) ? right : right.Expanded(shape);
+            TorchDevice.Run(op, a, b, result, alpha);
+            return Tensor.Track(result, op, left, right, alpha);
+        }
+#endif
+        float[] output = result.values;
+        float[] lhs = left.values;
+        float[] rhs = right.values;
+        int[] leftStrides = Strides(left.shape, shape.Length);
+        int[] rightStrides = Strides(right.shape, shape.Length);
+        for (int i = 0; i < output.Length; i++)
+        {
+            float x = lhs[lhs.Length == output.Length ? i : Offset(i, shape, leftStrides)];
+            float y = rhs[rhs.Length == output.Length ? i : Offset(i, shape, rightStrides)];
+            if (op == Op.Add) output[i] = x + alpha * y;
+            else if (op == Op.Sub) output[i] = x - alpha * y;
+            else if (op == Op.Mul) output[i] = x * y;
+            else if (op == Op.SiluMul) output[i] = x / (1.0f + MathF.Exp(-x)) * y;
+            else if (op == Op.TensorPow) output[i] = MathF.Pow(x,y);
+            else if (op == Op.Atan2) output[i] = MathF.Atan2(x,y);
+            else if (DivRemOp(op)) output[i] = FloatingDivRem(x, y, op);
+            else output[i] = x / y;
+        }
+        return Tensor.Track(result, op, left, right, alpha);
+    }
+
+    private static Tensor Unary(Tensor input, Op op, float parameter = 1.0f)
+    {
+        if (input.is_complex()) return ComplexUnary(input,op,parameter);
+        if (input.dtype == float64) return input.NumericUnary(op, parameter);
+        if (input.is_integral())
+        {
+            if (op == Op.Neg || op == Op.Abs || op == Op.Square || op == Op.Relu)
+                return input.NumericUnary(op, parameter);
+            return Unary(input.CastData(float32), op, parameter);
+        }
+        Tensor result = zeros(input.shape);
+#if CSXX_GPU_HOST
+        if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
+            op == Op.Square || op == Op.Sigmoid || op == Op.Silu || op == Op.Relu ||
+            op == Op.Tanh || op == Op.Pow || op == Op.Cos || op == Op.Sin || RealUnary(op) || (op >= Op.Erf && op <= Op.QuickGelu)))
+        {
+            TorchDevice.Run(op, input, null, result, parameter);
+            return Tensor.Track(result, op, input, null, parameter);
+        }
+#endif
+        float[] data = input.values;
+        float[] output = result.values;
+        for (int i = 0; i < output.Length; i++)
+        {
+            float x = data[i];
+            if (op == Op.Neg) output[i] = -x;
+            else if (op == Op.Relu) output[i] = x < 0.0f ? 0.0f : x;
+            else if (op == Op.Exp) output[i] = MathF.Exp(x);
+            else if (op == Op.Log) output[i] = MathF.Log(x);
+            else if (op == Op.Sqrt) output[i] = MathF.Sqrt(x);
+            else if (op == Op.Sigmoid) output[i] = 1.0f / (1.0f + MathF.Exp(-x));
+            else if (op == Op.Silu) output[i] = x / (1.0f + MathF.Exp(-x));
+            else if (op == Op.Tanh) output[i] = MathF.Tanh(x);
+            else if (op == Op.Square) output[i] = x * x;
+            else if (op == Op.Sin) output[i] = MathF.Sin(x);
+            else if (op == Op.Cos) output[i] = MathF.Cos(x);
+            else if (op == Op.Pow)
+            {
+                if (parameter == 0.5f) output[i] = MathF.Sqrt(x);
+                else if (parameter == -0.5f) output[i] = 1.0f / MathF.Sqrt(x);
+                else output[i] = MathF.Pow(x, parameter);
+            }
+            else if (op == Op.Abs) output[i] = MathF.Abs(x);
+            else if (RealUnary(op)) output[i] = (float)RealValue(op,x,false);
+            else output[i] = (float)GaussianValue(op, x);
+        }
+        return Tensor.Track(result, op, input, null, parameter);
+    }
+
+    public static Tensor add(Tensor left, Tensor right) => Binary(left, right, Op.Add, 1.0f);
+    public static Tensor add(Tensor left, float right) => add(left, Tensor.Wrapped(left, (double)right));
+    public static Tensor sub(Tensor left, Tensor right) => Binary(left, right, Op.Sub, 1.0f);
+    public static Tensor sub(Tensor left, Tensor right, float alpha) => Binary(left, right, Op.Sub, alpha);
+    public static Tensor sub(Tensor left, float right, float alpha = 1.0f) => sub(left, tensor(right), alpha);
+    public static Tensor mul(Tensor left, Tensor right) => Binary(left, right, Op.Mul, 1.0f);
+    public static Tensor mul(Tensor left, float right) => mul(left, tensor(right));
+    public static Tensor div(Tensor dividend, Tensor divisor) => Binary(dividend, divisor, Op.Div, 1.0f);
+    public static Tensor div(Tensor dividend, float divisor) => div(dividend, tensor(divisor));
+    public static Tensor relu(Tensor input) => Unary(input, Op.Relu);
+    public static Tensor neg(Tensor input) => Unary(input, Op.Neg);
+    public static Tensor abs(Tensor input) => Unary(input, Op.Abs);
+    public static Tensor exp(Tensor input) => Unary(input, Op.Exp);
+    public static Tensor log(Tensor input) => Unary(input, Op.Log);
+    public static Tensor sqrt(Tensor input) => Unary(input, Op.Sqrt);
+    public static Tensor square(Tensor input) => Unary(input, Op.Square);
+    public static Tensor sigmoid(Tensor input) => Unary(input, Op.Sigmoid);
+    public static Tensor tanh(Tensor input) => Unary(input, Op.Tanh);
+    public static Tensor softplus(Tensor input) => input.softplus();
+    public static Tensor sin(Tensor input) => Unary(input, Op.Sin);
+    public static Tensor cos(Tensor input) => Unary(input, Op.Cos);
+    public static Tensor pow(Tensor input, double exponent)
+        => input.is_complex() ? ComplexPower(input,exponent) : input.dtype == float64 ? input.NumericUnary(Op.Pow,exponent) : Unary(input,Op.Pow,(float)exponent);
+    public static Tensor pow(Tensor input, float exponent) => Unary(input, Op.Pow, exponent);
+    public static Tensor reciprocal(Tensor input) => Unary(input, Op.Reciprocal);
+    public static Tensor rsqrt(Tensor input) => Unary(input, Op.Rsqrt);
+
+    public static Tensor softmax(Tensor input, long dim) => Normalize(input, dim, false);
+    public static Tensor log_softmax(Tensor input, long dim) => Normalize(input, dim, true);
+
+    private static Tensor Normalize(Tensor input, long dim, bool logarithm, bool attention = false)
+    {
+        if (!input.is_floating_point()) throw new ArgumentException("Softmax requires a floating dtype.");
+        int axis = Tensor.Axis(dim, Math.Max((int)input.dim(), 1));
+        if (input.dtype == float64) return input.NormalizeDouble(axis, logarithm, attention);
+        if (logarithm && axis == input.dim()-1 && input.numel() > 0 &&
+            (input.dtype == float16 || input.dtype == bfloat16))
+        {
+            // ATen's last-axis log-softmax stores both the sum and its
+            // logarithm in the input dtype between FP32 arithmetic steps.
+            Tensor reduced;
+            using (no_grad())
+            {
+                Tensor wide = input.to_type(float32);
+                Tensor shift = wide.sub(wide.amax(new long[] {axis},true));
+                Tensor total = shift.exp().sum(axis,true).to_type(input.dtype);
+                reduced = shift.sub(total.log().to_type(float32)).to_type(input.dtype);
+            }
+            return Tensor.Track(reduced,Op.LogSoftmax,input,null,1.0f,axis);
+        }
+        var output = zeros(input.shape);
+        if (input.numel() > 0)
+        {
+            int width = input.dim() == 0 ? 1 : (int)input.size(axis);
+            int stride = 1;
+            for (int d = axis + 1; d < input.dim(); d++) stride *= (int)input.size(d);
+#if CSXX_GPU_HOST
+            if (Tensor.Accelerate(input))
+                TorchDevice.Rows(attention ? Op.SafeSoftmax : (logarithm ? Op.LogSoftmax : Op.Softmax),
+                                 input, output, width, stride, axis);
+            else
+#endif
+            {
+                float[] x = input.values;
+                float[] y = output.values;
+                for (int i = 0; i < x.Length / width; i++)
+                {
+                    int start = i / stride * width * stride + i % stride;
+                    float peak = x[start];
+                    for (int k = 1; k < width; k++) peak = MathF.Max(peak, x[start + k * stride]);
+                    // The shifted row sums to zero only if every score is
+                    // -infinity. NaN scores must still propagate through SDPA.
+                    if (attention && peak == float.NegativeInfinity) peak = -float.MaxValue;
+                    double total = 0.0;
+                    for (int k = 0; k < width; k++)
+                    {
+                        int at = start + k * stride;
+                        y[at] = MathF.Exp(x[at] - peak);
+                        total += y[at];
+                    }
+                    if (attention && total == 0.0) total = 1.0;
+                    double normalizer = logarithm ? Math.Log(total) : total;
+                    for (int k = 0; k < width; k++)
+                    {
+                        int at = start + k * stride;
+                        y[at] = logarithm ? (float)(x[at] - peak - normalizer) : (float)(y[at] / normalizer);
+                    }
+                }
+            }
+        }
+        return Tensor.Track(output, logarithm ? Op.LogSoftmax : Op.Softmax, input, null, 1.0f, axis);
+    }
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+#if CSXX_GPU_HOST
+        // Broadcast has already validated the aligned dimensions. A row
+        // can span several trailing axes. No broadcast axis may split it.
+        internal int SharedRowWidth(long[] shape, long total)
+        {
+            if (count <= 1 || count >= total) return 0;
+            int lead = shape.Length - dimensions.Length;
+            bool repeated = false;
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                if (dimensions[i] != shape[i + lead]) repeated = true;
+                if (repeated && dimensions[i] != 1) return 0;
+            }
+            return count;
+        }
+#endif
+
+        public Tensor neg() => torch.neg(this);
+        public Tensor abs() => torch.abs(this);
+        public Tensor exp() => torch.exp(this);
+        public Tensor log() => torch.log(this);
+        public Tensor sqrt() => torch.sqrt(this);
+        public Tensor square() => torch.square(this);
+        public Tensor sigmoid() => torch.sigmoid(this);
+        public Tensor tanh() => torch.tanh(this);
+        public Tensor sin() => torch.sin(this);
+        public Tensor cos() => torch.cos(this);
+        public Tensor pow(double exponent) => torch.pow(this, exponent);
+        public Tensor pow(float exponent) => torch.pow(this, exponent);
+        public Tensor rsqrt() => torch.rsqrt(this);
+        public Tensor reciprocal() => torch.reciprocal(this);
+        public Tensor softmax(long dim) => torch.softmax(this, dim);
+        public Tensor log_softmax(long dim) => torch.log_softmax(this, dim);
+        public Tensor broadcast_to(params long[] shape) => torch.broadcast_to(this, shape);
+    }
+}

@@ -1,0 +1,73 @@
+using System;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+
+Handler main = x => x + 90;
+nint retained = Marshal.GetFunctionPointerForDelegate(main);
+if (C.foreign(retained) != 0) throw new Exception("Called into foreign managed heap");
+if (C.invoke(retained,2) != 92) throw new Exception("Callback not live on owning thread");
+int errors = 0;
+Handler fails = C.Fail;
+try { C.invoke(Marshal.GetFunctionPointerForDelegate(fails),1); }
+catch (InvalidOperationException) { errors++; }
+if (errors != 1 || C.invoke(retained,3) != 93) throw new Exception("Callback exception handling");
+
+// Fill and retire one bank while callbacks of another type remain live.
+// Binding the same target twice must never consume a second slot.
+C.Fill();
+C.Collect();
+C.Fill();
+C.Collect();
+for (int i=0;i<5;i++) {
+    var work = C.Worker();
+    if (work.Result != 317) throw new Exception("Worker callback");
+}
+if (C.invoke(retained,5) != 95) throw new Exception("Recycled a live delegate");
+GC.KeepAlive(main);
+GC.KeepAlive(fails);
+Console.WriteLine("Delegate lifetime passed");
+
+public delegate int Handler(int x);
+public delegate int Slot(int x);
+public static class C {
+    [DllImport("CALLBACK_LIBRARY")] public static extern int invoke(nint p,int x);
+    [DllImport("CALLBACK_LIBRARY")] public static extern int foreign(nint p);
+
+    public static int Fail(int x) { throw new InvalidOperationException("callback"); }
+
+    public static void Fill() {
+        Slot[] all = new Slot[65];
+        for (int i=0; i<65; ++i) {
+            int offset = i;
+            all[i] = x => x + offset;
+        }
+        for (int i=0;i<64;i++) {
+            nint p = Marshal.GetFunctionPointerForDelegate(all[i]);
+            if (p != Marshal.GetFunctionPointerForDelegate(all[i]) || invoke(p,3) != i + 3)
+                throw new Exception("Slot collision");
+        }
+        int errors = 0;
+        try { Marshal.GetFunctionPointerForDelegate(all[64]); }
+        catch (InvalidOperationException) { errors++; }
+        if (errors != 1) throw new Exception("Slot limit");
+        GC.KeepAlive(all);
+    }
+
+    public static void Collect() {
+        for (int i=0;i<100;i++) {
+            int[] transient = new int[] {i,i};
+            if (transient[0] == -1) throw new Exception("bad");
+        }
+    }
+
+    public static async Task<int> Worker() {
+        int sum = 310;
+        Slot action = x => sum + x;
+        nint p = Marshal.GetFunctionPointerForDelegate(action);
+        await Task.Delay(1);
+        Collect();
+        int result = invoke(p,7);
+        GC.KeepAlive(action);
+        return result;
+    }
+}

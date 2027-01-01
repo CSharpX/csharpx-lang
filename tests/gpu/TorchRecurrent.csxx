@@ -1,0 +1,133 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = ones(2,3,device:target,requires_grad:true);
+var h = ones(2,5,device:target,requires_grad:true);
+var c = ones(2,5,device:target,requires_grad:true);
+var rnn = nn.RNNCell(3,5,nn.NonLinearities.ReLU,bias:false,device:target);
+var gru = nn.GRUCell(3,5,device:target);
+var lstm = nn.LSTMCell(3,5,device:target);
+using (no_grad())
+{
+    rnn.weight_ih.fill_(1.0);
+    rnn.weight_hh.fill_(-1.0);
+    foreach (var p in gru.parameters()) p.zero_();
+    foreach (var p in lstm.parameters()) p.zero_();
+}
+if (rnn.bias_ih is not null || rnn.forward(input:x).sum().item()!=30 ||
+    rnn.call(x,h).sum().item()!=0 || rnn.call(x[0]).dim()!=1)
+    throw new Exception("Elman cell");
+if (gru.call(x).sum().item()!=0 || gru.call(input:x,h0:h).sum().item()!=5)
+    throw new Exception("GRU update");
+var state = lstm.call(x,(h,c));
+#if CSXX_GPU_HOST
+if (!state.Item1.is_device_resident || !state.Item2.is_device_resident)
+    throw new Exception("Cell left the device");
+#endif
+if (lstm.call(x).Item2.sum().item()!=0 || state.Item2.sum().item()!=5 ||
+    Math.Abs(state.Item1.sum().item()-2.3105857863)>0.00001)
+    throw new Exception("LSTM state");
+(state.Item1 + state.Item2).sum().backward();
+if (c.grad is null || Math.Abs(c.grad.sum().item()-6.96611933)>0.00001 ||
+    h.grad.sum().item()!=0 || lstm.bias_ih.grad is null || x.grad is null)
+    throw new Exception("LSTM backward");
+int errors = 0;
+try { gru.call(x,x); } catch (ArgumentException) { errors++; }
+try { lstm.call(x,(h,x)); } catch (ArgumentException) { errors++; }
+try { rnn.set_weight_ih(h,0); } catch (ArgumentException) { errors++; }
+if (errors!=3) throw new Exception("State validation");
+
+var batch = arange(36,dtype:float32,device:target).reshape(3,4,3).requires_grad_();
+var lengths = tensor(new long[] {2,4,2},device:CPU);
+using var packed = nn.utils.rnn.pack_padded_sequence(batch,lengths,batch_first:true,enforce_sorted:false);
+if (packed.data.size(0)!=8 || packed.data[0,0].item()!=12 || packed.data[1,0].item()!=0 ||
+    packed.data[2,0].item()!=24 || packed.batch_sizes[2].item<long>()!=1 ||
+    !packed.batch_sizes.is_cpu() || packed.sorted_indices[0].item<long>()!=1 ||
+    packed.unsorted_indices[1].item<long>()!=0)
+    throw new Exception("Stable packed order");
+var unpacked = nn.utils.rnn.pad_packed_sequence(packed,true,-3,total_length:5);
+if (unpacked.Item1[1,3,2].item()!=23 || unpacked.Item1[2,2,1].item()!=-3 ||
+    unpacked.Item1[0,4,0].item()!=-3 || unpacked.Item2[1].item<long>()!=4)
+    throw new Exception("Packed padding or order");
+unpacked.Item1.sum().backward();
+if (batch.grad.sum().item()!=24 || batch.grad[0,2,1].item()!=0 || batch.grad[1,3,1].item()!=1)
+    throw new Exception("Padding leaked into backward");
+var layer = nn.LSTM(3,5,2,batchFirst:true,bidirectional:true,device:target);
+if (layer.named_parameters()[4].name!="weight_ih_l0_reverse" || layer.get_weight_ih(2).size(1)!=10)
+    throw new Exception("Direction or layer registration");
+using (no_grad())
+{
+    foreach (var p in layer.parameters()) p.zero_();
+    var initial = ones(4,3,5,device:target);
+    var result = layer.call(packed,(initial,initial));
+    if (result.Item1.data.size(1)!=10 || result.Item3[0,0,2].item()!=0.25 ||
+        result.Item3[3,1,1].item()!=0.0625 || result.Item3[2,2,1].item()!=0.25)
+        throw new Exception("Packed final state order");
+    var plain = layer.call(batch[0]);
+    if (plain.Item1.dim()!=2 || plain.Item1.size(0)!=4 || plain.Item2.size(0)!=4 || plain.Item2.dim()!=2)
+        throw new Exception("Unbatched LSTM");
+    var dropout = nn.GRU(3,2,2,dropout:1,device:target);
+    foreach (var p in dropout.parameters()) p.zero_();
+    dropout.get_weight_ih(0).fill_(0.25);
+    dropout.get_weight_ih(1).fill_(0.25);
+    var series = ones(4,3,device:target);
+    if (dropout.call(series).Item1.sum().item()!=0) throw new Exception("Train dropout");
+    dropout.eval();
+    if (dropout.call(series).Item1.sum().item()<=0) throw new Exception("Eval dropout");
+}
+try { nn.utils.rnn.pack_padded_sequence(batch,lengths,true); } catch (ArgumentException) { errors++; }
+try { nn.utils.rnn.pad_packed_sequence(packed,total_length:2); } catch (ArgumentException) { errors++; }
+try { nn.utils.rnn.pack_sequence(new Tensor[] {batch[0],batch[1].narrow(0,0,0)}); }
+catch (ArgumentException) { errors++; }
+if (errors!=6) throw new Exception("Length validation");
+
+// Exercise a partial vector and multiple rows with distinct live states.
+// All uploads before the measurement are explicit parameter/input creation.
+#if CSXX_GPU_HOST
+var gx = ones(3,17,device:CUDA,requires_grad:true);
+var gh = ones(3,65,device:CUDA,requires_grad:true);
+var gc = ones(3,65,device:CUDA,requires_grad:true);
+var gate3 = nn.GRUCell(17,65,device:CUDA);
+var gate4 = nn.LSTMCell(17,65,device:CUDA);
+long before = scope.Dispatches;
+long packs = scope.DevicePacks;
+long up = scope.Uploads;
+long down = scope.Downloads;
+var gy = gate3.call(gx,gh);
+if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
+    throw new Exception("GRU gate dispatch");
+before = scope.Dispatches;
+gy.sum().backward();
+if (scope.Dispatches-before>18 || scope.DevicePacks-packs>5 || scope.Uploads-up>1 || scope.Downloads!=down)
+    throw new Exception("GRU reverse dispatch");
+before = scope.Dispatches;
+up = scope.Uploads;
+packs = scope.DevicePacks;
+var pair = gate4.call(gx,(gh,gc));
+if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
+    throw new Exception("LSTM gate dispatch");
+before = scope.Dispatches;
+(pair.Item1+pair.Item2).sum().backward();
+if (scope.Dispatches-before>24 || scope.DevicePacks-packs>6 || scope.Uploads-up>1 || scope.Downloads!=down)
+    throw new Exception("LSTM reverse dispatch");
+var saved = gate4.call(gx,(gh,gc));
+using (no_grad()) gc.fill_(2.0);
+try { saved.Item2.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=7) throw new Exception("Cell state mutation went unnoticed");
+var next = gate3.call(gx,gh);
+using (no_grad()) gate3.bias_hh.zero_();
+try { next.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=8) throw new Exception("Cell bias mutation went unnoticed");
+var unpaired = nn.GRUCell(17,65,device:target);
+unpaired.bias_hh=null;
+unpaired.call(gx,gh).sum().backward();
+if (unpaired.bias_ih.grad is null || unpaired.bias_ih.grad.size(0)!=195)
+    throw new Exception("One-sided bias fallback");
+#endif
+Console.WriteLine("Recurrent passed");

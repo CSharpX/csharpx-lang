@@ -12,6 +12,8 @@ fn same_params(a: &Method, b: &Method) -> bool {
 
 fn implicit_ctor(class: &Class) -> Method {
     Method {
+        hides_base: false,
+        overload_priority: 0,
         contracts: vec![],
         is_async: false,
         loc: class.loc.clone(),
@@ -113,6 +115,9 @@ impl Contracts {
                 }
             }
             if c.interface {
+                if c.delegate {
+                    contracts.delegates.insert(c.name.clone());
+                }
                 contracts.implementors.insert(c.name.clone(), vec![]);
                 contracts.struct_implementors.insert(c.name.clone(), vec![]);
             } else if c.abstract_class {
@@ -161,7 +166,27 @@ impl Contracts {
                         "{loc}: error CSXX2020: '{name}' cannot be used as this base class"
                     );
                     contracts.parents.insert(c.name.clone(), name.clone());
+                } else {
+                    contracts
+                        .declared_interfaces
+                        .entry(c.name.clone())
+                        .or_default()
+                        .push(name.clone());
                 }
+            }
+            // Only install the common root in programs that request
+            // System.Object. It has no layout fields or constructor work.
+            if classes.contains_key(crate::stdlib::OBJECT)
+                && c.name != crate::stdlib::OBJECT
+                && !c.interface
+                && !c.static_class
+                && c.com_import.is_none()
+                && !c.name.starts_with('<')
+            {
+                contracts
+                    .parents
+                    .entry(c.name.clone())
+                    .or_insert_with(|| crate::stdlib::OBJECT.into());
             }
         }
         let mut layouts = HashMap::new();
@@ -288,6 +313,9 @@ impl Contracts {
                 .or_default()
                 .extend(ifaces);
         }
+        // Visit each declaration's own fields before inheritance merges
+        // payloads. The generated methods then follow ordinary virtual binding.
+        field_visitor::synthesize(files, &contracts)?;
         for class in files.iter_mut().flat_map(|f| &mut f.classes) {
             let own_statics: Vec<_> = class
                 .fields
@@ -302,7 +330,10 @@ impl Contracts {
                 && !class.interface
                 && !class.static_class
                 && class.com_import.is_none()
-                && (contracts.parents.contains_key(&class.name)
+                && (contracts
+                    .parents
+                    .get(&class.name)
+                    .is_some_and(|p| p != crate::stdlib::OBJECT)
                     || class.methods.iter().any(|m| m.name == "#init"))
                 && !class.methods.iter().any(|m| m.name == "<ctor>")
             {
@@ -346,6 +377,37 @@ impl Contracts {
                 .find(|(_, m)| same_params(method, m))
                 .copied()
         })
+    }
+
+    // The most derived override wins only inside the selected slot. A new
+    // declaration starts a separate slot, including any overrides below it.
+    pub(super) fn slot_implementation<'a>(
+        &self,
+        symbols: &Symbols<'a>,
+        concrete: &str,
+        owner: &str,
+        method: &Method,
+    ) -> Option<Candidate<'a>> {
+        let mut candidate = None;
+        for class in self.chain(concrete) {
+            if class == owner {
+                return candidate.or_else(|| self.implementation(symbols, owner, method));
+            }
+            if let Some(&entry) = symbols
+                .get(&(class, method.name.as_str()))
+                .and_then(|group| group.iter().find(|(_, m)| same_params(method, m)))
+            {
+                if matches!(
+                    entry.1.dispatch,
+                    Dispatch::Override | Dispatch::SealedOverride
+                ) {
+                    candidate.get_or_insert(entry);
+                } else {
+                    candidate = None;
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn bind(
@@ -395,10 +457,12 @@ impl Contracts {
                     m.loc,
                     m.name
                 );
-            } else if let Some((_, base)) = parent {
+            } else if let Some((base_id, base)) = parent {
                 ensure!(
-                    base.access == Access::Private,
-                    "{}: error CSXX2020: '{}' hides an inherited method, use override on a virtual method",
+                    definitions[base_id].class == crate::stdlib::OBJECT
+                        || base.access == Access::Private
+                        || (m.hides_base && base.dispatch != Dispatch::Abstract),
+                    "{}: error CSXX2020: '{}' hides an inherited method, use override for its slot or new for a separate non-abstract member",
                     m.loc,
                     m.name
                 );
@@ -421,7 +485,7 @@ impl Contracts {
             for (loc, concrete) in &self.concrete {
                 if self.derives(concrete, &def.class) {
                     let (target, method) = self
-                        .implementation(symbols, concrete, m)
+                        .slot_implementation(symbols, concrete, &def.class, m)
                         .expect("inherited slot");
                     ensure!(
                         method.dispatch != Dispatch::Abstract,
@@ -588,13 +652,47 @@ impl Contracts {
 }
 
 impl Checker<'_> {
+    // Accessor lookup starts at the static receiver type. A selected
+    // override shares its caller-facing slot with the first declaration.
+    // Only a syntactic base.P may bypass the virtual wrapper.
+    pub(super) fn accessor_dispatch(
+        &self,
+        loc: &Loc,
+        id: usize,
+        method: &Method,
+        is_base: bool,
+    ) -> Result<usize> {
+        if is_base {
+            ensure!(
+                method.dispatch != Dispatch::Abstract,
+                "{loc}: error CSXX2020: cannot access an abstract base property"
+            );
+            return Ok(id);
+        }
+        if method.dispatch == Dispatch::Normal {
+            return Ok(id);
+        }
+        let owner = &self.definitions[id].class;
+        let slot = self.contracts.chain(owner).find_map(|class| {
+            self.symbols
+                .get(&(class, method.name.as_str()))?
+                .iter()
+                .find_map(|(i, m)| {
+                    same_params(method, m)
+                        .then(|| self.contracts.virtuals.get(i).copied())
+                        .flatten()
+                })
+        });
+        Ok(slot.unwrap_or(id))
+    }
+
     pub(super) fn base(&self, loc: &Loc) -> Result<Expr> {
         let parent = self
             .contracts
             .parents
             .get(&self.definition.class)
             .ok_or_else(|| anyhow!("{loc}: error CSXX2020: no base class"))?;
-        self.convert(loc, self.this(loc)?, Type::Class(parent.clone()))
+        self.convert_scalar(loc, self.this(loc)?, Type::Class(parent.clone()))
     }
 
     pub(super) fn record_ctor(&self) -> bool {

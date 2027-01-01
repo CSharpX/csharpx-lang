@@ -1,0 +1,106 @@
+using System;
+using TorchSharp.Utils;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Utils.TensorAccessor<T> data<T>() where T : unmanaged
+        {
+            RequireValid();
+            if (!is_cuda) return new TensorAccessor<T>(this,false);
+            Tensor copy;
+            using (no_grad()) copy = cpu();
+            try { return new TensorAccessor<T>(copy,true); }
+            catch { copy.Dispose(); throw; }
+        }
+
+        // Never leave a borrowed pointer in a cached accessor. Resolve the
+        // current backing store (and check the lifetime) on every operation.
+        internal T[] AccessStorage<T>() where T : unmanaged
+        {
+            EnsureHost(false);
+            if (quantizer != null) throw new ArgumentException("Use int_repr() before reading quantized storage.");
+            if (complexLayout)
+            {
+                if ((version.Kind == float32 && (0.0f,0.0f) is T) ||
+                    (version.Kind == float64 && System.Numerics.Complex.Zero is T)) return null;
+                throw new ArgumentException("Use (float,float) for complex64 or Complex for complex128.");
+            }
+            if (PairArray && ((version.Kind==float32 && 0.0f is T) || (version.Kind==float64 && 0.0 is T))) return null;
+            if (version.Full is T[] dataFull) return dataFull;
+            if (version.Doubles is T[] dataDoubles) return dataDoubles;
+            if (version.Halves is T[] dataHalves) return dataHalves;
+            if (version.BFloatValues is T[] dataBFloatValues) return dataBFloatValues;
+            // CLR array patterns allow opposite signedness. Tensor dtypes do not.
+            if (default(T) is long && version.Longs is T[] dataLongs) return dataLongs;
+            if (default(T) is int && version.Ints is T[] dataInts) return dataInts;
+            if (default(T) is short && version.Shorts is T[] dataShorts) return dataShorts;
+            if (default(T) is byte && version.Bytes is T[] dataBytes) return dataBytes;
+            if (default(T) is sbyte && version.Signed is T[] dataSigned) return dataSigned;
+            if (version.Bools is T[] dataBools) return dataBools;
+            throw new ArgumentException("Requested element type does not match the tensor dtype.");
+        }
+
+        // The type test is resolved in the generic specialization. A complex
+        // descriptor has no array of T: real and imaginary views share lanes.
+        private static U AccessCast<T,U>(T value) where T : unmanaged where U : unmanaged
+        {
+            if (value is U typed) return typed;
+            throw new ArgumentException("Element type does not match the tensor dtype.");
+        }
+
+        internal T AccessRead<T>(T[] data, int offset) where T : unmanaged
+        {
+            if (complexLayout) return this.ComplexValue<T>(offset);
+            if (!negativeView && !PairArray) return data[offset];
+            if (version.Kind == float32) return AccessCast<float,T>(Read(offset));
+            return AccessCast<double,T>(ReadDouble(offset));
+        }
+
+        internal void AccessWrite<T>(T[] data, int offset, T value) where T : unmanaged
+        {
+            if (complexLayout)
+            {
+                if (version.Kind == float32)
+                {
+                    var pair = AccessCast<T,(float,float)>(value);
+                    WriteComplex(offset,pair.Item1,pair.Item2);
+                }
+                else
+                {
+                    var z = AccessCast<T,System.Numerics.Complex>(value);
+                    WriteComplex(offset,z.Real,z.Imaginary);
+                }
+            }
+            else if (!negativeView && !PairArray) data[offset] = value;
+            else if (version.Kind == float32) Write(offset, AccessCast<T,float>(value));
+            else WriteDouble(offset,AccessCast<T,double>(value));
+        }
+
+        internal int AccessOffset(int logical) => Address(logical);
+
+        // One index is a row-major logical position. Multiple indices are
+        // coordinates in the view, not in the backing allocation.
+        internal int AccessIndex(long[] indices)
+        {
+            if (indices == null) throw new ArgumentNullException("indices");
+            if (indices.Length == 1)
+            {
+                long flat = indices[0];
+                if (flat < 0 || flat >= count) throw new IndexOutOfRangeException();
+                return Address((int)flat);
+            }
+            if (indices.Length != dimensions.Length) throw new IndexOutOfRangeException();
+            long offset = origin;
+            for (int i=0; i<indices.Length; i++)
+            {
+                if (indices[i] < 0 || indices[i] >= dimensions[i]) throw new IndexOutOfRangeException();
+                offset += indices[i]*steps[i];
+            }
+            return (int)offset;
+        }
+    }
+}

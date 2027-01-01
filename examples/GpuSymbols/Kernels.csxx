@@ -1,0 +1,17 @@
+static unsafe class Kernels
+{
+    public const int Width = 64;
+    public static readonly int[] Coefficients = new int[Width];
+    public static readonly int Shift;
+    public static int[] Output = new int[64];
+    public static int Runs;
+
+    private static int Affine(int x, int i) => x * Coefficients[i] + Shift;
+
+    public static void Apply(int* input)
+    {
+        int i = threadIdx.x;
+        if (i < Width) Output[i] = Affine(input[i],i);
+        if (i == 0) Runs++;
+    }
+}

@@ -1,0 +1,27 @@
+using System;
+
+Console.WriteLine(Factory.Make());
+Console.WriteLine(Factory.Make(0));
+Console.WriteLine(Factory.Make(0, 0));
+Console.WriteLine(Factory.Make(new int[4]));
+Console.WriteLine(Factory.Make((int[])null));
+Console.WriteLine(Factory.Generic<string>(6));
+Console.WriteLine(Factory.One());
+Console.WriteLine(new Factory().Value);
+Console.WriteLine(new Factory(1)[9]);
+
+class Factory
+{
+    public int Value;
+    public Factory() { Value = 8; }
+    public Factory(params int[] args) { Value = -1; }
+    public static int Make() => 1;
+    public static int Make(int a) => 2;
+    public static int Make(int a, params int[] rest) => 2 + rest.Length;
+    public static int Make(params int[] args) => args is null ? 5 : args.Length;
+    public static int Generic<T>(int a) => a;
+    public static int Generic<T>(int a, params T[] rest) => -1;
+    public static int One(params int[] args) => 7 + args.Length;
+    public int this[int i] => i;
+    public int this[int i, params int[] rest] => -1;
+}

@@ -1,0 +1,325 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using static Cuda;
+
+public static partial class Cuda
+{
+    [DllImport("__Internal", EntryPoint = "csharpx_close_fd")]
+    internal static extern void CloseFd(int fd);
+}
+
+// A POSIX descriptor identifies a pool, never a device address. The sender
+// retains the sole writable descriptor. Recipients read its unlinked file
+// using positional I/O, so dup and SCM_RIGHTS never share a seek cursor.
+internal static unsafe partial class GpuPools
+{
+    [DllImport("__Internal", EntryPoint = "csharpx_anonymous_file")]
+    private static extern int NewFile(nint name, out int reader);
+    [DllImport("__Internal", EntryPoint = "csharpx_duplicate_reader")]
+    private static extern int Duplicate(int fd);
+    [DllImport("__Internal", EntryPoint = "csharpx_transfer_at")]
+    private static extern int Transfer(int fd, long offset, nint data, int bytes, int write);
+
+    private struct PoolHeader
+    {
+        internal ulong Format;
+        internal int Backend;
+        internal int Device;
+    }
+
+    // A token is meaningful only in the matching file and generation.
+    // The CANN key can use all 64 bytes and cannot be shortened.
+    private struct SharedBlock
+    {
+        internal cudaMemPoolPtrExportData Token;
+        internal cudaIpcMemHandle_t Key;
+        internal ulong Bytes;
+    }
+
+    private const ulong PoolFormat = 0x43535858504F4F01UL;
+#if CSXX_CPU
+    private const int Backend = 1;
+    internal static int SupportedHandles() => CpuIpc.PrivateDirectory() ?
+        cudaMemHandleTypePosixFileDescriptor : cudaMemHandleTypeNone;
+#else
+    private const int Backend = 2;
+    internal static int SupportedHandles() => cudaMemHandleTypePosixFileDescriptor;
+#endif
+
+    private static bool Imported(PortablePool* pool) => pool->Reader >= 0 && pool->Writer < 0;
+
+    private static void CloseFiles(PortablePool* pool)
+    {
+        if (pool->Reader >= 0) CloseFd(pool->Reader);
+        if (pool->Writer >= 0) CloseFd(pool->Writer);
+    }
+
+    private static int CreateFiles(PortablePool* pool,int device)
+    {
+        string path = Path.Combine(Path.GetTempPath(),"csxx-pool-XXXXXX");
+        if (path.Contains("\0")) return cudaErrorInvalidValue;
+        nint utf8 = Marshal.StringToCoTaskMemUTF8(path);
+        try
+        {
+            pool->Writer = NewFile(utf8,out int reader);
+            pool->Reader = reader;
+        }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+        if (pool->Writer < 0) return cudaErrorOperatingSystem;
+        var header = new PoolHeader { Format = PoolFormat, Backend = Backend, Device = device };
+        if (Transfer(pool->Writer,0L,(nint)(&header),sizeof(PoolHeader),1) != 0)
+        {
+            CloseFiles(pool);
+            return cudaErrorOperatingSystem;
+        }
+        pool->NextSlot = sizeof(PoolHeader);
+        return cudaSuccess;
+    }
+
+    internal static int ExportPool(nint destination,nint handle,int type,uint flags)
+    {
+        if (flags != 0U || destination == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (type != cudaMemHandleTypePosixFileDescriptor || type != SupportedHandles())
+            return cudaErrorNotSupported;
+        PortablePool* pool = Acquire(handle);
+        if (pool == null) return cudaErrorInvalidResourceHandle;
+        try
+        {
+            if (pool->Writer < 0) return cudaErrorInvalidValue;
+            int fd = Duplicate(pool->Reader);
+            if (fd < 0) return cudaErrorOperatingSystem;
+            Marshal.WriteInt32(destination,fd);
+            return cudaSuccess;
+        }
+        finally { Drop(pool); }
+    }
+
+    internal static int ImportPool(out nint result,nint handle,int type,uint flags)
+    {
+        result = IntPtr.Zero;
+        if (flags != 0U || handle.ToInt64() < 0L || handle.ToInt64() > int.MaxValue)
+            return cudaErrorInvalidValue;
+        if (type != cudaMemHandleTypePosixFileDescriptor || type != SupportedHandles())
+            return cudaErrorNotSupported;
+        int fd = Duplicate((int)handle.ToInt64());
+        if (fd < 0) return cudaErrorInvalidValue;
+        try
+        {
+            PoolHeader header = default;
+            if (Transfer(fd,0L,(nint)(&header),sizeof(PoolHeader),0) != 0 ||
+                header.Format != PoolFormat || header.Backend != Backend) return cudaErrorInvalidValue;
+            return Make(out result,header.Device,0UL,false,false,false,fd);
+        }
+        finally { if (result == IntPtr.Zero) CloseFd(fd); }
+    }
+
+    private static long Position(cudaMemPoolPtrExportData token) => *(long*)(&token);
+
+    private static bool ValidSlot(long slot)
+        => slot >= sizeof(PoolHeader) && slot <= long.MaxValue - sizeof(SharedBlock) &&
+           (slot - sizeof(PoolHeader)) % sizeof(SharedBlock) == 0L;
+
+    private static bool ReadBlock(int reader,cudaMemPoolPtrExportData token,out SharedBlock result)
+    {
+        result = default;
+        long slot = Position(token);
+        SharedBlock record = default;
+        if (!ValidSlot(slot) || Transfer(reader,slot,(nint)(&record),sizeof(SharedBlock),0) != 0 ||
+            record.Bytes == 0UL || record.Bytes > (ulong)long.MaxValue) return false;
+        for (int i = 0; i < 64; i++)
+            if (record.Token.reserved[i] != token.reserved[i]) return false;
+        result = record;
+        return true;
+    }
+
+    // Only the owner modifies the slot list. Never hold the global pool
+    // lock over POSIX calls, driver calls or allocations.
+    private static int Publish(PortablePool* pool,PoolBlock* block,cudaIpcMemHandle_t key,
+                               out cudaMemPoolPtrExportData result)
+    {
+        result = default;
+        byte[] id = Guid.NewGuid().ToByteArray();
+        if (Interlocked.CompareExchange(ref pool->Writing,1,0) != 0) return cudaErrorNotReady;
+        try
+        {
+            bool reuse = pool->FreeSlot != 0L;
+            long slot = reuse ? pool->FreeSlot : pool->NextSlot;
+            if (!ValidSlot(slot)) return cudaErrorMemoryAllocation;
+            if (reuse)
+            {
+                long next = 0L;
+                if (Transfer(pool->Reader,slot,(nint)(&next),8,0) != 0 ||
+                    (next != 0L && !ValidSlot(next))) return cudaErrorOperatingSystem;
+                pool->FreeSlot = next;
+            }
+            else pool->NextSlot += sizeof(SharedBlock);
+            SharedBlock record = default;
+            *(long*)(&record) = slot;
+            for (int i=0;i<16;i++) record.Token.reserved[8+i] = id[i];
+            record.Key = key;
+            record.Bytes = block->Bytes;
+            block->Slot = slot;
+            if (Transfer(pool->Writer,slot,(nint)(&record),sizeof(SharedBlock),1) != 0)
+                return cudaErrorOperatingSystem;
+            block->Published = true;
+            result = record.Token;
+            return cudaSuccess;
+        }
+        finally { Interlocked.Exchange(ref pool->Writing,0); }
+    }
+
+    private static int Revoke(PortablePool* pool,PoolBlock* block)
+    {
+        if (block->Slot == 0L) return cudaSuccess;
+        if (Interlocked.CompareExchange(ref pool->Writing,1,0) != 0) return cudaErrorNotReady;
+        try
+        {
+            SharedBlock tombstone = default;
+            *(long*)(&tombstone) = pool->FreeSlot;
+            if (Transfer(pool->Writer,block->Slot,(nint)(&tombstone),sizeof(SharedBlock),1) != 0)
+                return cudaErrorOperatingSystem;
+            pool->FreeSlot = block->Slot;
+            block->Slot = 0L;
+            block->Published = false;
+            return cudaSuccess;
+        }
+        finally { Interlocked.Exchange(ref pool->Writing,0); }
+    }
+
+    private static int Share(PortablePool* pool,PoolBlock* block,int pid,out cudaMemPoolPtrExportData data)
+    {
+        data = default;
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        if (pool->Device != device) return cudaErrorInvalidDevice;
+        cudaIpcMemHandle_t key = default;
+#if CSXX_CPU
+        status = CpuIpc.Export(block->Address,(byte*)(&key),false,true);
+#else
+        status = GpuIpc.Export(out key,block->Address,true);
+        if (status == 0 && pid != 0) status = GpuIpc.Allow(key,pid);
+#endif
+        if (status != 0) return status;
+        if (block->Published)
+        {
+            SharedBlock record = default;
+            if (Transfer(pool->Reader,block->Slot,(nint)(&record),sizeof(SharedBlock),0) != 0)
+                return cudaErrorOperatingSystem;
+            data = record.Token;
+            return cudaSuccess;
+        }
+        status = Revoke(pool,block);
+        if (status != 0) return status;
+        return Publish(pool,block,key,out data);
+    }
+
+    internal static int ExportBlock(out cudaMemPoolPtrExportData data,nint address,int pid)
+    {
+        data = default;
+        if (address == IntPtr.Zero) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        Enter();
+        for (PortablePool* pool = (PortablePool*)first; pool != null; pool = (PortablePool*)pool->Next)
+        {
+            if (pool->Writer < 0 || pool->Closed || pool->Retiring) continue;
+            for (PoolBlock* block = (PoolBlock*)pool->Blocks; block != null; block = (PoolBlock*)block->Next)
+            {
+                if (block->Address != address || block->Idle) continue;
+                if (block->Busy) { Exit(); return cudaErrorNotReady; }
+                block->Busy = true;
+                pool->Users++;
+                Exit();
+                try { return Share(pool,block,pid,out data); }
+                finally
+                {
+                    Enter();
+                    block->Busy = false;
+                    Exit();
+                    Drop(pool);
+                }
+            }
+        }
+        Exit();
+        return cudaErrorInvalidValue;
+    }
+
+    internal static int ImportBlock(out nint address,nint handle,cudaMemPoolPtrExportData token)
+    {
+        address = IntPtr.Zero;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        PortablePool* pool = Acquire(handle);
+        if (pool == null) return cudaErrorInvalidResourceHandle;
+        try
+        {
+            if (!Imported(pool)) return cudaErrorInvalidValue;
+            if (pool->Device != device) return cudaErrorInvalidDevice;
+            if (!ReadBlock(pool->Reader,token,out SharedBlock record)) return cudaErrorInvalidValue;
+            Enter();
+            if (record.Bytes > pool->Maximum - pool->Reserved - pool->Pending)
+            {
+                Exit();
+                return cudaErrorMemoryAllocation;
+            }
+            pool->Pending += record.Bytes;
+            Exit();
+            PoolBlock* block = null;
+            try
+            {
+                block = (PoolBlock*)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
+                nint ptr;
+#if CSXX_CPU
+                cudaIpcMemHandle_t key = record.Key;
+                rc = CpuIpc.Open(out ptr,(byte*)(&key),false,true);
+#else
+                rc = GpuIpc.Import(out ptr,record.Key,cudaIpcMemLazyEnablePeerAccess,true);
+#endif
+                if (rc != 0) return rc;
+                block->Address = ptr;
+                block->Bytes = record.Bytes;
+                Enter();
+                block->Next = pool->Blocks;
+                pool->Blocks = (nint)block;
+                pool->Pending -= record.Bytes;
+                pool->Reserved += record.Bytes;
+                if (pool->ReservedHigh < pool->Reserved) pool->ReservedHigh = pool->Reserved;
+                MarkUsed(pool,record.Bytes);
+                Exit();
+                address = ptr;
+                return cudaSuccess;
+            }
+            finally
+            {
+                if (address == IntPtr.Zero)
+                {
+                    Enter();
+                    pool->Pending -= record.Bytes;
+                    Exit();
+                    if (block != null) NativeMemory.Free(block);
+                }
+            }
+        }
+        finally { Drop(pool); }
+    }
+
+    private static int ReleaseShared(PortablePool* pool,PoolBlock* block)
+    {
+        bool importing = Imported(pool);
+        int rc = Revoke(pool,block);
+        if (rc != 0) return rc;
+#if CSXX_CPU
+        return CpuIpc.Close(block->Address,false,!importing,true);
+#else
+        rc = GpuIpc.Close(block->Address,!importing,true);
+        if (rc != 0 || importing) return rc;
+        return Cuda.FreePoolStorage(block->Address);
+#endif
+    }
+}
+#endif

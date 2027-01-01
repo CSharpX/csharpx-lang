@@ -1,0 +1,61 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int rows = 7 * 3 * 2;
+const int width = 137;
+const int stride = 139;
+const int count = rows * stride;
+ulong bytes = (ulong)count * 4UL;
+var grid = new Dim3(7, 3, 2);
+var block = new Dim3(8, 2, 2);
+nint host = IntPtr.Zero;
+nint src = IntPtr.Zero;
+nint dst = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out src, bytes));
+    Check(cudaMalloc(out dst, bytes));
+    var data = new float[count];
+    for (int i = 0; i < count; i++) data[i] = i * 0.25f;
+    Marshal.Copy(data, 0, host, count);
+    Check(cudaMemcpy(src, host, bytes, cudaMemcpyHostToDevice));
+    Check(cudaMemset(dst, 0, bytes));
+    var region = new Kernels.CopyRegion {
+        row = new Kernels.RowShape { width = width, stride = stride }, enabled = true
+    };
+    var invalid = region;
+    invalid.row.stride = -1;
+    var overflow = region;
+    overflow.row.stride = int.MaxValue;
+    if (Kernels.RotateAdd(grid, block, src, src, src, region) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, new IntPtr(src.ToInt64()+4), region) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, dst, overflow) != cudaErrorInvalidValue ||
+        Kernels.RotateAdd(grid, block, src, src, dst, invalid) != cudaErrorInvalidValue)
+        throw new Exception("Block buffer guards failed.");
+
+    invalid.enabled = false;
+    Check(Kernels.RotateAdd(grid, block, src, src, src, invalid));
+    Check(Kernels.RotateAdd(grid, block, src, src, dst, region));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, dst, bytes, cudaMemcpyDeviceToHost));
+    var actual = new float[count];
+    Marshal.Copy(host, actual, 0, count);
+    for (int row = 0; row < rows; row++)
+        for (int j = 0; j < stride; j++)
+        {
+            int pos = row * stride + j;
+            float expected = j >= width ? 0 : data[pos] + data[row*stride + (j+row)%width];
+            if (actual[pos] != expected) throw new Exception($"Block {row}, column {j}");
+        }
+    Console.WriteLine("42 independent blocks and 84 padding elements passed");
+}
+finally
+{
+    if (dst != IntPtr.Zero) cudaFree(dst);
+    if (src != IntPtr.Zero) cudaFree(src);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

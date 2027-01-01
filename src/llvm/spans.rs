@@ -136,7 +136,10 @@ impl Emitter {
         if count == 0 {
             return "zeroinitializer".into();
         }
-        let element = self.span_element(result);
+        let element = match result {
+            Type::Pointer(element) => *element.clone(),
+            _ => self.span_element(result),
+        };
         let elem_ty = ty(&element);
         // Allocate each bounded site once in the entry block, even when
         // emitted inside a conditional or a shared exception cleanup.
@@ -152,7 +155,11 @@ impl Emitter {
         self.line(format_args!(
             "call void @llvm.memset.p0.i64(ptr {data}, i8 0, i64 {total_bytes}, i1 false)"
         ));
-        self.byte_view("null", &count_str, &data)
+        if matches!(result, Type::Pointer(_)) {
+            data
+        } else {
+            self.byte_view("null", &count_str, &data)
+        }
     }
 
     pub(super) fn span_address(
@@ -228,7 +235,7 @@ impl Emitter {
             match element {
                 Type::Int | Type::UInt | Type::Float => Some(4u32),
                 Type::Long | Type::ULong | Type::Double => Some(8u32),
-                Type::Enum(ref def) => Some(if def.wide { 8 } else { 4 }),
+                Type::Enum(ref def) => Some(def.repr.bytes()),
                 _ => None,
             }
         } else {
@@ -264,7 +271,7 @@ impl Emitter {
         } else if let Some(width) = shared_word_width {
             // Copy whole words atomically, including floating-point bit
             // patterns. Direction matters only when the ranges overlap.
-            let word = if width == 4 { "i32" } else { "i64" };
+            let word = format!("i{}", width * 8);
             let reverse = self.value(format_args!("icmp ugt ptr {to}, {from}"));
             let last = self.value(format_args!("sub i32 {count}, 1"));
             self.span_loop(&count, |ir, i| {

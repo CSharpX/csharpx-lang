@@ -1,0 +1,52 @@
+using System;
+using System.Linq;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var d = CPU;
+#if CSXX_GPU_HOST
+d = CUDA;
+#endif
+var y = tensor(new float[]{1,4,9,16},device:d,requires_grad:true);
+var x = tensor(new float[]{0,1,2,4},device:d,requires_grad:true);
+var du = diff(y,2);
+var curve = cumulative_trapezoid(y,x);
+var integral = trapz(y,x);
+var constant = trapezoid(y,dx:.5);
+var slope = gradient(y,dim:-1,edge_order:2).ToArray()[0];
+var data = tensor(new float[]{float.NaN,2,float.NaN,float.NaN},device:d,requires_grad:true).reshape(2,2);
+var average = nanmean(data,1,true);
+var total = data.nansum();
+#if CSXX_GPU_HOST
+if (!curve.is_device_resident || !du.is_device_resident || !integral.is_device_resident)
+    throw new Exception("Calculus intermediates lost device storage");
+#endif
+if (du.size(0)!=2 || du.ReadCpuSingle(1)!=2 || slope.ReadCpuSingle(0)!=2 ||
+    slope.ReadCpuSingle(3)!=8 || integral.ReadCpuSingle(0)!=34 ||
+    curve.ReadCpuSingle(0)!=2.5f || curve.ReadCpuSingle(2)!=34 || constant.ReadCpuSingle(0)!=10.75f)
+    throw new Exception("Samples, edges or integration coordinates");
+var g = autograd.grad(new Tensor[]{integral},new Tensor[]{x,y});
+if (g[0].ReadCpuSingle(0)!=-2.5f || g[0].ReadCpuSingle(1)!=-4 ||
+    g[0].ReadCpuSingle(3)!=12.5f || g[1].ReadCpuSingle(2)!=1.5f)
+    throw new Exception("Trapezoidal gradients");
+var v = autograd.grad(new Tensor[]{average.sum()},new Tensor[]{data})[0];
+if (total.ReadCpuSingle(0)!=2 || average.ReadCpuSingle(0)!=2 || !float.IsNaN(average.ReadCpuSingle(1)) ||
+    v.ReadCpuSingle(0)!=0 || v.ReadCpuSingle(1)!=1 || !float.IsNaN(v.ReadCpuSingle(2)))
+    throw new Exception("Undefined all-NaN gradient");
+if (y.diff(long.MaxValue).numel()!=0 || gradient(y).Count!=1 || gradient(y,edge_order:2).Count!=1 ||
+    y.diff(0,append:x).size(0)!=4) throw new Exception("Difference order");
+var copy = y.detach().diff(0);
+copy.fill_(0L);
+if (y.ReadCpuSingle(0)!=1) throw new Exception("Zero-order difference aliases input");
+var many = tensor(new float[]{.5f},device:d).to_type(float16).expand(65536L);
+if (many.nanmean().to_type(float32).ReadCpuSingle(0)!=.5f)
+    throw new Exception("Half mean count overflow");
+int errors = 0;
+try { diff(y,-1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { y.trapezoid(x.narrow(0,0,2)); } catch (ArgumentException) { errors++; }
+try { gradient(y,dims:new long[]{0,-1}); } catch (ArgumentException) { errors++; }
+try { gradient(du,dim:0,edge_order:2); } catch (ArgumentException) { errors++; }
+try { tensor(new long[]{1,2},device:d).nanmean(); } catch (ArgumentException) { errors++; }
+if (errors!=5) throw new Exception("Invalid calculus arguments");
+Console.WriteLine("Torch calculus passed");

@@ -1,0 +1,51 @@
+using System;
+
+long dim = 3L;
+ulong col = 1UL;
+uint row = 2u;
+int[] v = new int[dim];
+int[,] m = new int[row+1u,dim];
+v[col] = 7;
+m[row,col] = v[dim-2L] + 1;
+Console.WriteLine(m[2L,1u]);
+for (int i=0;i<4;i++) {
+    long x = i==0 ? -1L : i==1 ? 4294967296L : i==2 ? 4294967297L : long.MinValue;
+    try { Console.WriteLine(v[x]); }
+    catch (IndexOutOfRangeException) { Console.WriteLine("index"); }
+    catch (OverflowException) { Console.WriteLine("index cast"); }
+    try { int[] bad = new int[x]; Console.WriteLine(bad.Length); }
+    catch (OverflowException) { Console.WriteLine("length"); }
+}
+try { Console.WriteLine(m[0UL,ulong.MaxValue]); }
+catch (IndexOutOfRangeException) { Console.WriteLine("bad matrix"); }
+catch (OverflowException) { Console.WriteLine("cast matrix"); }
+
+uint high = uint.MaxValue;
+try { Console.WriteLine(v[high]); }
+catch (IndexOutOfRangeException) { Console.WriteLine("unsigned"); }
+try { Console.WriteLine(checked(v[ulong.MaxValue])); }
+catch (OverflowException) { Console.WriteLine("unsigned overflow"); }
+try { Console.WriteLine(unchecked(v[4294967297L])); }
+catch (IndexOutOfRangeException) { Console.WriteLine("unchecked"); }
+try { Console.WriteLine((new int[4294967297L]).Length); }
+catch (OverflowException) { Console.WriteLine("constant length"); }
+try { Console.WriteLine((new int[high,0L]).Length); }
+catch (OverflowException) { Console.WriteLine("wide dimension"); }
+m[Probe.Step(1), Probe.Step(2)] += 3;
+Console.WriteLine(m[1UL,2]);
+Console.WriteLine(Probe.Order);
+try { Console.WriteLine(m[Probe.Step(-1), Probe.Step(3)]); }
+catch (IndexOutOfRangeException) { Console.WriteLine(Probe.Order); }
+v[new Offset()] = 101;
+Console.WriteLine(v[1]);
+Console.WriteLine(Probe.Order);
+static class Probe {
+    public static int Order;
+    public static long Step(int n) {
+        Order = 10 * Order + n;
+        return n;
+    }
+}
+struct Offset {
+    public static implicit operator long(Offset x) => Probe.Step(1);
+}

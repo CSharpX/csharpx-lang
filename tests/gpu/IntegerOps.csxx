@@ -1,0 +1,51 @@
+static unsafe class Kernels
+{
+    static uint Permute(uint x, uint y, uint selectors) => __byte_perm(x,y,selectors);
+    public static void IntegerOps(ulong* left, ulong* right, uint* extra, ulong* result, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        int k = i * 34;
+        ulong a = left[i];
+        ulong b = right[i];
+        uint x = (uint)a;
+        uint y = (uint)b;
+        uint c = extra[i];
+        int p = (int)x;
+        int q = (int)y;
+        result[k] = __brev(x);
+        result[k+1] = __brevll(a);
+        result[k+2] = (uint)__clz(p);
+        result[k+3] = (uint)__ffs(p);
+        result[k+4] = (uint)__clzll((long)a);
+        result[k+5] = (uint)__ffsll((long)a);
+        result[k+6] = (uint)__popc(x);
+        result[k+7] = (uint)__popcll(a);
+        result[k+8] = Permute(x,y,c);
+        result[k+9] = __fns(x,y & 31U,(int)(c % 67U)-33);
+        result[k+10] = __funnelshift_l(x,y,c);
+        result[k+11] = __funnelshift_lc(x,y,c);
+        result[k+12] = __funnelshift_r(x,y,c);
+        result[k+13] = __funnelshift_rc(x,y,c);
+        result[k+14] = (uint)__hadd(p,q);
+        result[k+15] = (uint)__rhadd(p,q);
+        result[k+16] = (uint)__mul24(p,q);
+        result[k+17] = (uint)__mulhi(p,q);
+        result[k+18] = __uhadd(x,y);
+        result[k+19] = __urhadd(x,y);
+        result[k+20] = __umul24(x,y);
+        result[k+21] = __umulhi(x,y);
+        result[k+22] = (ulong)__mul64hi((long)a,(long)b);
+        result[k+23] = __umul64hi(a,b);
+        result[k+24] = __sad(p,q,c);
+        result[k+25] = __usad(x,y,c);
+        result[k+26] = (uint)__dp2a_lo(p,q,(int)c);
+        result[k+27] = (uint)__dp2a_hi(p,q,(int)c);
+        result[k+28] = (uint)__dp4a(p,q,(int)c);
+        result[k+29] = __dp2a_lo(x,y,c);
+        result[k+30] = __dp2a_hi(x,y,c);
+        result[k+31] = __dp4a(x,y,c);
+        result[k+32] = __float_as_uint(__int_as_float(p));
+        result[k+33] = (uint)__float_as_int(__uint_as_float(y));
+    }
+}

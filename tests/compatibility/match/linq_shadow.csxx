@@ -1,0 +1,15 @@
+using System;
+var x = new float[] { 4.0f };
+Console.WriteLine(x.First());
+Console.WriteLine(x.First<float>());
+Console.WriteLine(new[] { 1, 2 }.First());
+Console.WriteLine(new float[] { 3, 4 }.Select(f => (int)f + 2));
+static class E
+{
+    public static float First<T>(this T[] data)
+    {
+        if (data is float[] f) return f[0];
+        return 0.0f;
+    }
+    public static int Select(this float[] data, Func<float,int> fn) => fn(data[1]);
+}

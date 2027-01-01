@@ -1,0 +1,98 @@
+using System;
+using static Cuda;
+
+const ulong extent = 0x300000040UL;
+const ulong timeline = 0xf0000000deadbeefUL;
+static nint P(int i) => new IntPtr(4294967296L+i);
+
+var md = new cudaExternalMemoryHandleDesc { type = cudaExternalMemoryHandleTypeOpaqueFd,
+    flags = cudaExternalMemoryDedicated, size = 2UL*extent };
+md.handle.fd = 31;
+Check(cudaImportExternalMemory(out nint memory,ref md));
+var bd = new cudaExternalMemoryBufferDesc { offset = extent, size = extent };
+Check(cudaExternalMemoryGetMappedBuffer(out nint buffer,memory,ref bd));
+var ad = new cudaExternalMemoryMipmappedArrayDesc { offset = extent, numLevels = 3U,
+    formatDesc = new cudaChannelFormatDesc { x = 32, f = cudaChannelFormatKindFloat },
+    extent = make_cudaExtent(31UL,67UL,0UL) };
+Check(cudaExternalMemoryGetMappedMipmappedArray(out nint mipmap,memory,ref ad));
+if (buffer != P(2) || mipmap != P(3)) throw new Exception("External allocations");
+Check(cudaDestroyExternalMemory(memory));
+
+unsafe
+{
+    nint* resources = stackalloc nint[2];
+    resources[0] = P(4);
+    resources[1] = P(5);
+    Check(cudaGraphicsResourceSetMapFlags(resources[0],cudaGraphicsMapFlagsWriteDiscard));
+    Check(cudaGraphicsMapResources(2,(nint)resources));
+    Check(cudaGraphicsResourceGetMappedPointer(out nint mapped,out ulong size,resources[0]));
+    Check(cudaGraphicsSubResourceGetMappedArray(out nint slice,resources[1],9U,2U));
+    Check(cudaGraphicsResourceGetMappedMipmappedArray(out nint image,resources[1]));
+    if (size != extent || mapped != P(6) || slice != P(7) || image != P(8))
+        throw new Exception("Graphics resource mapping");
+    Check(cudaGraphicsUnmapResources(2,(nint)resources,P(9)));
+    Check(cudaGraphicsUnregisterResource(resources[0]));
+    Check(cudaGraphicsUnregisterResource(resources[1]));
+
+    nint* sem = stackalloc nint[2];
+    cudaExternalSemaphoreHandleDesc sd = default;
+    sd.type = cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd;
+    sd.handle.fd = 17;
+    Check(cudaImportExternalSemaphore(out nint first,ref sd));
+    sem[0] = first;
+    sd = default;
+    sd.type = cudaExternalSemaphoreHandleTypeKeyedMutex;
+    sd.handle.win32.name = P(15);
+    Check(cudaImportExternalSemaphore(out nint second,ref sd));
+    sem[1] = second;
+    cudaExternalSemaphoreSignalParams* signals = stackalloc cudaExternalSemaphoreSignalParams[2];
+    cudaExternalSemaphoreWaitParams* waits = stackalloc cudaExternalSemaphoreWaitParams[2];
+    for (int i = 0; i < 2; i++)
+    {
+        signals[i] = default;
+        waits[i] = default;
+    }
+    signals[0].@params.fence.value = timeline;
+    signals[1].@params.keyedMutex.key = extent;
+    waits[0].@params.fence.value = timeline;
+    waits[1].@params.keyedMutex.key = extent;
+    waits[1].@params.keyedMutex.timeoutMs = 0xf0000040U;
+    Check(cudaSignalExternalSemaphoresAsync((nint)sem,(nint)signals,2U,P(9)));
+    Check(cudaWaitExternalSemaphoresAsync((nint)sem,(nint)waits,2U));
+
+    var pSignal = new cudaExternalSemaphoreSignalNodeParams {
+        extSemArray = (nint)sem, paramsArray = (nint)signals, numExtSems = 2U };
+    Check(cudaGraphAddExternalSemaphoresSignalNode(out nint nSignal,P(12),IntPtr.Zero,0UL,ref pSignal));
+    Check(cudaGraphExternalSemaphoresSignalNodeGetParams(nSignal,out cudaExternalSemaphoreSignalNodeParams readSignal));
+    if (readSignal.extSemArray != (nint)sem || readSignal.paramsArray != (nint)signals || readSignal.numExtSems != 2U)
+        throw new Exception("Signal node aliases");
+    signals[0].@params.fence.value = timeline + 1UL;
+    pSignal.numExtSems = 1U;
+    Check(cudaGraphExternalSemaphoresSignalNodeSetParams(nSignal,ref pSignal));
+    signals[0].@params.fence.value = timeline + 2UL;
+    pSignal.numExtSems = 2U;
+    Check(cudaGraphExecExternalSemaphoresSignalNodeSetParams(P(13),nSignal,ref pSignal));
+
+    var pWait = new cudaExternalSemaphoreWaitNodeParams {
+        extSemArray = (nint)sem, paramsArray = (nint)waits, numExtSems = 2U };
+    Check(cudaGraphAddExternalSemaphoresWaitNode(out nint nWait,P(12),IntPtr.Zero,0UL,ref pWait));
+    Check(cudaGraphExternalSemaphoresWaitNodeGetParams(nWait,out cudaExternalSemaphoreWaitNodeParams readWait));
+    if (readWait.extSemArray != (nint)sem || readWait.paramsArray != (nint)waits || readWait.numExtSems != 2U)
+        throw new Exception("Wait node aliases");
+    waits[0].@params.fence.value = timeline + 1UL;
+    pWait.numExtSems = 1U;
+    Check(cudaGraphExternalSemaphoresWaitNodeSetParams(nWait,ref pWait));
+    waits[0].@params.fence.value = timeline + 2UL;
+    pWait.numExtSems = 2U;
+    if (cudaGraphExecExternalSemaphoresWaitNodeSetParams(P(13),nWait,ref pWait) != 531) throw new Exception("Driver status");
+
+    cudaGraphNodeParams generic = default;
+    generic.type = cudaGraphNodeTypeExtSemaphoreWait;
+    generic.extSemWait = new cudaExternalSemaphoreWaitNodeParamsV2 {
+        extSemArray = (nint)sem, paramsArray = (nint)waits, numExtSems = 2U };
+    Check(cudaGraphAddNode(out nint n,P(12),IntPtr.Zero,0UL,ref generic));
+    if (n != P(22)) throw new Exception("Generic graph union");
+    Check(cudaDestroyExternalSemaphore(sem[0]));
+    Check(cudaDestroyExternalSemaphore(sem[1]));
+}
+Console.WriteLine("CUDA external ABI passed");

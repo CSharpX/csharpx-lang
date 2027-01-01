@@ -1,0 +1,9 @@
+static unsafe class Kernels
+{
+    public static void AddRow(int* pixels, int pitch)
+    {
+        int row = blockIdx.y;
+        int i = row * pitch + threadIdx.x;
+        pixels[i] += row;
+    }
+}

@@ -1,0 +1,50 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var data = new long[60];
+for (int i = 0; i < data.Length; i++) data[i] = 8589934592L + i;
+var x = tensor(data, new long[] {2,5,6}, device:target);
+var a = x.narrow(-1, 1, 2);
+var b = x.narrow(-1, 4, 1);
+long uploads = scope.Uploads;
+var y = cat(new Tensor[] {b,a,b}, -1);
+var z = hstack(x.narrow(1,2,2), x.narrow(1,0,1));
+var parts = new List<Tensor>();
+parts.Add(a);
+parts.Add(b);
+var joined = concat(parts, -1);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || !z.is_device_resident || !joined.is_device_resident ||
+    scope.Uploads != uploads || scope.Downloads != 0 || scope.StreamSynchronizations != 0 ||
+    scope.DevicePacks != 0) throw new Exception("Pitched views should not require staging.");
+#endif
+var transposed = x.transpose(0,1);
+var mixed = cat(new Tensor[] {transposed,transposed}, 2);
+#if CSXX_GPU_HOST
+if (scope.DevicePacks != 2 || scope.Downloads != 0 || scope.StreamSynchronizations != 0)
+    throw new Exception("Non-affine prefix must pack on the same stream.");
+#endif
+if (y[1,4,1].item<long>() != data[55] || y[0,3,3].item<long>() != data[22] ||
+    z[1,2,5].item<long>() != data[35] || joined[0,2,2].item<long>() != data[16] ||
+    mixed[3,1,8].item<long>() != data[50]) throw new Exception("Strided Int64 joins");
+var v = tensor(new long[] {2,3,4});
+if (column_stack(v,v).size(1) != 2 || row_stack(v,v).size(0) != 2 ||
+    dstack(v,v).size(2) != 2 || v.atleast_3d().size(1) != 3 ||
+    block_diag().numel() != 0 || v.hsplit(3)[2].item<long>() != 4)
+    throw new Exception("Rank promotion");
+int invalid = 0;
+try { hsplit(v, 2); } catch (ArgumentException) { invalid++; }
+try { vsplit(v, 1); } catch (ArgumentException) { invalid++; }
+try { dsplit(x, 4); } catch (ArgumentException) { invalid++; }
+try { tensor_split(v, tensor(1.0f)); } catch (ArgumentException) { invalid++; }
+try { block_diag(x); } catch (ArgumentException) { invalid++; }
+if (invalid != 5) throw new Exception("Split validation");
+Console.WriteLine("Axis joins and pitched copies passed");

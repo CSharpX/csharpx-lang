@@ -1,0 +1,78 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public abstract class DropoutBase : Module
+{
+    public double p { get; set; }
+    public bool inplace { get; set; }
+
+    protected DropoutBase(string name, double probability, bool write) : base(name)
+    {
+        if (!(probability >= 0.0 && probability <= 1.0)) throw new ArgumentOutOfRangeException("p");
+        p = probability;
+        inplace = write;
+    }
+}
+
+public sealed class Dropout : DropoutBase
+{
+    public Dropout(double p = 0.5, bool inplace = false) : base("Dropout",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.dropout(input,p,training,inplace);
+    }
+}
+
+public sealed class Dropout1d : DropoutBase
+{
+    public Dropout1d(double p = 0.5, bool inplace = false) : base("Dropout1d",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        if (input.dim() != 3) throw new ArgumentException("Expected [batch, channels, length].");
+        return nn.functional.dropout1d(input,p,training,inplace);
+    }
+}
+
+public sealed class Dropout2d : DropoutBase
+{
+    public Dropout2d(double p = 0.5, bool inplace = false) : base("Dropout2d",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.dropout2d(input,p,training,inplace);
+    }
+}
+
+public sealed class Dropout3d : DropoutBase
+{
+    public Dropout3d(double p = 0.5, bool inplace = false) : base("Dropout3d",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.dropout3d(input,p,training,inplace);
+    }
+}
+
+public sealed class AlphaDropout : DropoutBase
+{
+    public AlphaDropout(double p = 0.5, bool inplace = false) : base("AlphaDropout",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.alpha_dropout(input,p,training,inplace);
+    }
+}
+
+public sealed class FeatureAlphaDropout : DropoutBase
+{
+    public FeatureAlphaDropout(double p = 0.5, bool inplace = false) : base("FeatureAlphaDropout",p,inplace) { }
+    public override Tensor forward(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.feature_alpha_dropout(input,p,training,inplace);
+    }
+}

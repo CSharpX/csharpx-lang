@@ -1,0 +1,83 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static Parameter Parameter(Tensor data, bool requires_grad = true)
+            => new Parameter(data, requires_grad);
+
+        public static Linear Linear(long inputSize, long outputSize, bool hasBias = true,
+                                    Device? device = null, ScalarType? dtype = null)
+            => new Linear(inputSize, outputSize, hasBias, device, dtype);
+        public static Linear Linear(Parameter weight, Parameter? bias = null) => new Linear(weight,bias);
+        public static Linear Linear(Tensor weight, Tensor? bias = null) => new Linear(weight, bias);
+        public static Sequential Sequential() => new Sequential();
+        public static Sequential Sequential(params torch.nn.Module<Tensor, Tensor>[] modules) => new Sequential(modules);
+        public static Sequential Sequential(params (string name, torch.nn.Module<Tensor, Tensor> submodule)[] modules)
+        {
+            var seq = new Sequential();
+            foreach (var module in modules) seq.append(module.Item1, module.Item2);
+            return seq;
+        }
+        public static Sequential Sequential(IEnumerable<(string name, torch.nn.Module<Tensor, Tensor> submodule)> modules)
+        {
+            var seq = new Sequential();
+            foreach (var module in modules) seq.append(module.Item1, module.Item2);
+            return seq;
+        }
+        public static Sequential Sequential(params System.Tuple<string, torch.nn.Module<Tensor, Tensor>>[] modules)
+        {
+            var seq = new Sequential();
+            foreach (var module in modules) seq.append(module.Item1, module.Item2);
+            return seq;
+        }
+        public static Sequential Sequential(IEnumerable<System.Tuple<string, torch.nn.Module<Tensor, Tensor>>> modules)
+        {
+            var seq = new Sequential();
+            foreach (var module in modules) seq.append(module.Item1, module.Item2);
+            return seq;
+        }
+        public static Sequential Sequential(IEnumerable<torch.nn.Module<Tensor, Tensor>> modules)
+        {
+            var seq = new Sequential();
+            foreach (var module in modules) seq.append(module);
+            return seq;
+        }
+        public static ReLU ReLU(bool inplace = false) => new ReLU(inplace);
+        public static Tanh Tanh() => new Tanh();
+        public static Tanh Tanh(bool inplace = false) => new Tanh(inplace);
+        public static Sigmoid Sigmoid() => new Sigmoid();
+        public static Sigmoid Sigmoid(bool inplace) => new Sigmoid(inplace);
+        public static Softmax Softmax(long dim) => new Softmax(dim);
+        public static LogSoftmax LogSoftmax(long dim) => new LogSoftmax(dim);
+        public static Unflatten Unflatten(long dim, long[] unflattened_size) => new Unflatten(dim, unflattened_size);
+        public static Flatten Flatten(long start_dim = 1, long end_dim = -1) => new Flatten(start_dim, end_dim);
+
+        public static partial class functional
+        {
+            public static Tensor linear(Tensor input, Tensor weights, Tensor? bias = null)
+            {
+                if (input.dim() == 0 || weights.dim() != 2 || input.size(-1) != weights.size(1))
+                    throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");
+                if (bias is not null && (bias.dim() != 1 || bias.size(0) != weights.size(0)))
+                    throw new ArgumentException("Linear bias must have one value per output feature.");
+                if (weights.is_quantized()) return weights.QuantizedLinear(input, bias);
+                Tensor result = input.matmul(weights.t());
+                return bias is null ? result : result.add(bias);
+            }
+
+            public static Tensor relu(Tensor x, bool inplace = false) => inplace ? x.relu_().alias() : x.relu();
+            public static Tensor sigmoid(Tensor x) => x.sigmoid();
+            public static Tensor sigmoid(Tensor x, bool inplace) => inplace ? x.sigmoid_().alias() : x.sigmoid();
+            public static Tensor tanh(Tensor x, bool inplace = false) => inplace ? x.tanh_().alias() : x.tanh();
+            public static Tensor softmax(Tensor input, long dim, ScalarType? dtype = null)
+                => torch.special.softmax(input,dim,dtype);
+            public static Tensor log_softmax(Tensor x, long dim) => x.log_softmax(dim);
+        }
+    }
+}

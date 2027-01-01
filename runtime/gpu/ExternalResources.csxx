@@ -1,0 +1,291 @@
+using System;
+using System.Runtime.InteropServices;
+
+// The anonymous subobjects in driver_types.h need named value types in
+// CSharpX. All handle fields carry native handles, never managed references.
+public struct cudaExternalWin32Handle
+{
+    public nint handle;
+    public nint name;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct cudaExternalMemoryHandle
+{
+    [FieldOffset(0)] public int fd;
+    [FieldOffset(0)] public cudaExternalWin32Handle win32;
+    [FieldOffset(0)] public nint nvSciBufObject;
+}
+
+public struct cudaExternalMemoryHandleDesc
+{
+    public int type;
+    public cudaExternalMemoryHandle handle;
+    public ulong size;
+    public uint flags;
+}
+
+public struct cudaExternalMemoryBufferDesc
+{
+    public ulong offset;
+    public ulong size;
+    public uint flags;
+}
+
+public struct cudaExternalMemoryMipmappedArrayDesc
+{
+    public ulong offset;
+    public cudaChannelFormatDesc formatDesc;
+    public cudaExtent extent;
+    public uint flags;
+    public uint numLevels;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct cudaExternalSemaphoreHandle
+{
+    [FieldOffset(0)] public int fd;
+    [FieldOffset(0)] public cudaExternalWin32Handle win32;
+    [FieldOffset(0)] public nint nvSciSyncObj;
+}
+
+public struct cudaExternalSemaphoreHandleDesc
+{
+    public int type;
+    public cudaExternalSemaphoreHandle handle;
+    public uint flags;
+}
+
+public struct cudaExternalSemaphoreFence
+{
+    public ulong value;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct cudaExternalSemaphoreNvSciSync
+{
+    [FieldOffset(0)] public nint fence;
+    [FieldOffset(0)] public ulong reserved;
+}
+
+public struct cudaExternalSemaphoreSignalKeyedMutex
+{
+    public ulong key;
+}
+
+public unsafe struct cudaExternalSemaphoreSignalData
+{
+    public cudaExternalSemaphoreFence fence;
+    public cudaExternalSemaphoreNvSciSync nvSciSync;
+    public cudaExternalSemaphoreSignalKeyedMutex keyedMutex;
+    public fixed uint reserved[12];
+}
+
+public unsafe struct cudaExternalSemaphoreSignalParams
+{
+    public cudaExternalSemaphoreSignalData @params;
+    public uint flags;
+    public fixed uint reserved[16];
+}
+
+public struct cudaExternalSemaphoreSignalNodeParams
+{
+    public nint extSemArray;
+    public nint paramsArray;
+    public uint numExtSems;
+}
+
+public struct cudaExternalSemaphoreSignalNodeParamsV2
+{
+    public nint extSemArray;
+    public nint paramsArray;
+    public uint numExtSems;
+}
+
+public struct cudaExternalSemaphoreWaitKeyedMutex
+{
+    public ulong key;
+    public uint timeoutMs;
+}
+
+public unsafe struct cudaExternalSemaphoreWaitData
+{
+    public cudaExternalSemaphoreFence fence;
+    public cudaExternalSemaphoreNvSciSync nvSciSync;
+    public cudaExternalSemaphoreWaitKeyedMutex keyedMutex;
+    public fixed uint reserved[10];
+}
+
+public unsafe struct cudaExternalSemaphoreWaitParams
+{
+    public cudaExternalSemaphoreWaitData @params;
+    public uint flags;
+    public fixed uint reserved[16];
+}
+
+public struct cudaExternalSemaphoreWaitNodeParams
+{
+    public nint extSemArray;
+    public nint paramsArray;
+    public uint numExtSems;
+}
+
+public struct cudaExternalSemaphoreWaitNodeParamsV2
+{
+    public nint extSemArray;
+    public nint paramsArray;
+    public uint numExtSems;
+}
+
+public static partial class Cuda
+{
+    public const uint cudaGraphicsRegisterFlagsNone = 0U;
+    public const uint cudaGraphicsRegisterFlagsReadOnly = 1U;
+    public const uint cudaGraphicsRegisterFlagsWriteDiscard = 2U;
+    public const uint cudaGraphicsRegisterFlagsSurfaceLoadStore = 4U;
+    public const uint cudaGraphicsRegisterFlagsTextureGather = 8U;
+    public const uint cudaGraphicsMapFlagsNone = 0U;
+    public const uint cudaGraphicsMapFlagsReadOnly = 1U;
+    public const uint cudaGraphicsMapFlagsWriteDiscard = 2U;
+
+    public const int cudaExternalMemoryHandleTypeOpaqueFd = 1;
+    public const int cudaExternalMemoryHandleTypeOpaqueWin32 = 2;
+    public const int cudaExternalMemoryHandleTypeOpaqueWin32Kmt = 3;
+    public const int cudaExternalMemoryHandleTypeD3D12Heap = 4;
+    public const int cudaExternalMemoryHandleTypeD3D12Resource = 5;
+    public const int cudaExternalMemoryHandleTypeD3D11Resource = 6;
+    public const int cudaExternalMemoryHandleTypeD3D11ResourceKmt = 7;
+    public const int cudaExternalMemoryHandleTypeNvSciBuf = 8;
+    public const uint cudaExternalMemoryDedicated = 1U;
+
+    public const int cudaExternalSemaphoreHandleTypeOpaqueFd = 1;
+    public const int cudaExternalSemaphoreHandleTypeOpaqueWin32 = 2;
+    public const int cudaExternalSemaphoreHandleTypeOpaqueWin32Kmt = 3;
+    public const int cudaExternalSemaphoreHandleTypeD3D12Fence = 4;
+    public const int cudaExternalSemaphoreHandleTypeD3D11Fence = 5;
+    public const int cudaExternalSemaphoreHandleTypeNvSciSync = 6;
+    public const int cudaExternalSemaphoreHandleTypeKeyedMutex = 7;
+    public const int cudaExternalSemaphoreHandleTypeKeyedMutexKmt = 8;
+    public const int cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd = 9;
+    public const int cudaExternalSemaphoreHandleTypeTimelineSemaphoreWin32 = 10;
+    public const uint cudaExternalSemaphoreSignalSkipNvSciBufMemSync = 1U;
+    public const uint cudaExternalSemaphoreWaitSkipNvSciBufMemSync = 2U;
+
+#if CSXX_NVIDIA
+    // The current params structs use the v2 async entry points. The
+    // unversioned C symbols take smaller v1 payloads with a different stride.
+    [DllImport("cudart")]
+    public static extern int cudaImportExternalMemory(out nint extMem, ref cudaExternalMemoryHandleDesc memHandleDesc);
+    [DllImport("cudart")]
+    public static extern int cudaExternalMemoryGetMappedBuffer(out nint devPtr, nint extMem, ref cudaExternalMemoryBufferDesc bufferDesc);
+    [DllImport("cudart")]
+    public static extern int cudaExternalMemoryGetMappedMipmappedArray(out nint mipmap, nint extMem, ref cudaExternalMemoryMipmappedArrayDesc mipmapDesc);
+    [DllImport("cudart")]
+    public static extern int cudaDestroyExternalMemory(nint extMem);
+    [DllImport("cudart")]
+    public static extern int cudaImportExternalSemaphore(out nint extSem, ref cudaExternalSemaphoreHandleDesc semHandleDesc);
+    [DllImport("cudart", EntryPoint = "cudaSignalExternalSemaphoresAsync_v2")]
+    public static extern int cudaSignalExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default);
+    [DllImport("cudart", EntryPoint = "cudaWaitExternalSemaphoresAsync_v2")]
+    public static extern int cudaWaitExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default);
+    [DllImport("cudart")]
+    public static extern int cudaDestroyExternalSemaphore(nint extSem);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsUnregisterResource(nint resource);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsResourceSetMapFlags(nint resource, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsMapResources(int count, nint resources, nint stream = default);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsUnmapResources(int count, nint resources, nint stream = default);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsResourceGetMappedPointer(out nint devPtr, out ulong size, nint resource);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsSubResourceGetMappedArray(out nint array, nint resource, uint arrayIndex, uint mipLevel);
+    [DllImport("cudart")]
+    public static extern int cudaGraphicsResourceGetMappedMipmappedArray(out nint mipmappedArray, nint resource);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddExternalSemaphoresSignalNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreSignalNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExternalSemaphoresSignalNodeGetParams(nint node, out cudaExternalSemaphoreSignalNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExternalSemaphoresSignalNodeSetParams(nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecExternalSemaphoresSignalNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddExternalSemaphoresWaitNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreWaitNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExternalSemaphoresWaitNodeGetParams(nint node, out cudaExternalSemaphoreWaitNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExternalSemaphoresWaitNodeSetParams(nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecExternalSemaphoresWaitNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams);
+#else
+    // The portable semaphore path accepts only Linux DRM syncobj handles.
+    // Host-backed FD imports transfer ownership on success only.
+    public static int cudaImportExternalMemory(out nint extMem, ref cudaExternalMemoryHandleDesc memHandleDesc)
+        => GpuExternalMemory.Import(out extMem,memHandleDesc);
+    public static int cudaExternalMemoryGetMappedBuffer(out nint devPtr, nint extMem, ref cudaExternalMemoryBufferDesc bufferDesc)
+        => GpuExternalMemory.Buffer(out devPtr,extMem,bufferDesc);
+    public static int cudaExternalMemoryGetMappedMipmappedArray(out nint mipmap, nint extMem, ref cudaExternalMemoryMipmappedArrayDesc mipmapDesc)
+        => GpuExternalMemory.Mipmap(out mipmap,extMem,mipmapDesc);
+    public static int cudaDestroyExternalMemory(nint extMem)
+        => GpuExternalMemory.Destroy(extMem);
+    public static int cudaImportExternalSemaphore(out nint extSem, ref cudaExternalSemaphoreHandleDesc semHandleDesc)
+        => GpuSemaphores.Import(out extSem,semHandleDesc);
+    public static int cudaSignalExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default)
+        => GpuSemaphores.Submit(GpuSemaphores.Node(true,extSemArray,paramsArray,numExtSems),stream);
+    public static int cudaWaitExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default)
+        => GpuSemaphores.Submit(GpuSemaphores.Node(false,extSemArray,paramsArray,numExtSems),stream);
+    public static int cudaDestroyExternalSemaphore(nint extSem)
+        => GpuSemaphores.Destroy(extSem);
+    public static int cudaGraphicsUnregisterResource(nint resource)
+        => cudaErrorNotSupported;
+    public static int cudaGraphicsResourceSetMapFlags(nint resource, uint flags)
+        => cudaErrorNotSupported;
+    public static int cudaGraphicsMapResources(int count, nint resources, nint stream = default)
+        => cudaErrorNotSupported;
+    public static int cudaGraphicsUnmapResources(int count, nint resources, nint stream = default)
+        => cudaErrorNotSupported;
+    public static int cudaGraphicsResourceGetMappedPointer(out nint devPtr, out ulong size, nint resource)
+         { devPtr = IntPtr.Zero; size = 0UL;return cudaErrorNotSupported; }
+    public static int cudaGraphicsSubResourceGetMappedArray(out nint array, nint resource, uint arrayIndex, uint mipLevel)
+         { array = IntPtr.Zero;return cudaErrorNotSupported; }
+    public static int cudaGraphicsResourceGetMappedMipmappedArray(out nint mipmappedArray, nint resource)
+         { mipmappedArray = IntPtr.Zero;return cudaErrorNotSupported; }
+    public static int cudaGraphAddExternalSemaphoresSignalNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
+        => GpuGraphs.Add(out node,graph,dependencies,count,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+    public static int cudaGraphExternalSemaphoresSignalNodeGetParams(nint node, out cudaExternalSemaphoreSignalNodeParams nodeParams)
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeExtSemaphoreSignal,out GraphParams data);
+        nodeParams = new cudaExternalSemaphoreSignalNodeParams {
+            extSemArray = data.Semaphores, paramsArray = data.SemaphoreParams, numExtSems = data.SemaphoreCount
+        };
+        return rc;
+    }
+    public static int cudaGraphExternalSemaphoresSignalNodeSetParams(nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+    public static int cudaGraphExecExternalSemaphoresSignalNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
+        => GpuGraphs.Replace(exec,node,true,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+    public static int cudaGraphAddExternalSemaphoresWaitNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
+        => GpuGraphs.Add(out node,graph,dependencies,count,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+    public static int cudaGraphExternalSemaphoresWaitNodeGetParams(nint node, out cudaExternalSemaphoreWaitNodeParams nodeParams)
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeExtSemaphoreWait,out GraphParams data);
+        nodeParams = new cudaExternalSemaphoreWaitNodeParams {
+            extSemArray = data.Semaphores, paramsArray = data.SemaphoreParams, numExtSems = data.SemaphoreCount
+        };
+        return rc;
+    }
+    public static int cudaGraphExternalSemaphoresWaitNodeSetParams(nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+    public static int cudaGraphExecExternalSemaphoresWaitNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
+        => GpuGraphs.Replace(exec,node,true,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
+#endif
+}

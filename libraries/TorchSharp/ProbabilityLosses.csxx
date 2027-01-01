@@ -1,0 +1,113 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            private static void CheckLossWeight(Tensor input, Tensor weight)
+            {
+                if (weight is null) return;
+                Tensor.ResolvePlacement(input,weight);
+                if (weight.requires_grad || !Tensor.SameShape(Broadcast(input.shape,weight.shape),input.shape))
+                    throw new ArgumentException("Expected fixed weights broadcastable to the input shape.");
+            }
+
+            private static void BinaryTarget(Tensor input, Tensor target, Tensor weight)
+            {
+                Tensor.ResolvePlacement(input,target);
+                if (!input.is_floating_point() || !target.is_floating_point() ||
+                    !Tensor.SameShape(input.shape,target.shape))
+                    throw new ArgumentException("Binary targets must be floating and have the input shape.");
+                CheckLossWeight(input,weight);
+            }
+
+            public static Tensor binary_cross_entropy(Tensor input, Tensor target, Tensor? weight = null,
+                Reduction reduction = Reduction.Mean)
+            {
+                BinaryTarget(input,target,weight);
+                if (target.dtype != input.dtype)
+                    throw new ArgumentException("Binary probabilities and targets must have the same dtype.");
+                // NaNs also fail these ordered comparisons.
+                Tensor valid = input.ge(0L).logical_and(input.le(1L))
+                    .logical_and(target.ge(0L)).logical_and(target.le(1L));
+                if (!valid.all().ToBoolean())
+                    throw new ArgumentOutOfRangeException("Expected probabilities between zero and one.");
+                Tensor loss = input.PairMap(target,PairKind.BinaryEntropy);
+                if (weight is not null) loss = loss.mul(weight).to_type(input.dtype);
+                return Finish(loss,reduction);
+            }
+
+            public static Tensor binary_cross_entropy_with_logits(Tensor input, Tensor target,
+                Tensor? weight = null, Reduction reduction = Reduction.Mean, Tensor? pos_weights = null)
+            {
+                BinaryTarget(input,target,weight);
+                CheckLossWeight(input,pos_weights);
+                Tensor loss;
+                if (pos_weights is null) loss = input.PairMap(target,PairKind.LogitEntropy);
+                else
+                {
+                    Tensor scale = (pos_weights - 1.0) * target + 1.0;
+                    loss = (1.0 - target) * input - scale * input.log_sigmoid();
+                }
+                if (weight is not null) loss = loss.mul(weight);
+                return Finish(loss.to_type(target.dtype),reduction);
+            }
+
+            public static Tensor kl_div(Tensor input, Tensor target, bool log_target = true,
+                Reduction reduction = Reduction.Mean)
+            {
+                if (!input.is_floating_point() || !target.is_floating_point())
+                    throw new ArgumentException("KL divergence requires floating inputs.");
+                return Finish(input.PairMap(target,log_target ? PairKind.LogKL : PairKind.KL),reduction);
+            }
+
+            public static Tensor poisson_nll_loss(Tensor input, Tensor target, bool log_input = true,
+                bool full = false, float eps = 1e-8f, Reduction reduction = Reduction.Mean)
+            {
+                Tensor value = log_input ? input.exp() - target * input
+                                         : input - target * input.add(eps).log();
+                if (full)
+                {
+                    Tensor correction = target * target.log() - target
+                        + (target * (2.0 * Math.PI)).log() * 0.5;
+                    value = value.add(correction.masked_fill(target.le(1L),0L));
+                }
+                return Finish(value,reduction);
+            }
+
+            public static Tensor gaussian_nll_loss(Tensor input, Tensor target, Tensor variance,
+                bool full = false, float eps = 1e-6f, Reduction reduction = Reduction.Mean)
+            {
+                Tensor.ResolvePlacement(input,target);
+                Tensor.ResolvePlacement(input,variance);
+                if (!variance.is_floating_point() || variance.lt(0L).any().ToBoolean())
+                    throw new ArgumentException("Expected a nonnegative floating variance.");
+                if (variance.dim() == input.dim() - 1)
+                {
+                    for (int i = 0; i < variance.dim(); i++)
+                        if (variance.size(i) != input.size(i))
+                            throw new ArgumentException("Variance must match the input prefix.");
+                    variance = variance.unsqueeze(-1);
+                }
+                if (variance.dim() != input.dim())
+                    throw new ArgumentException("Invalid variance rank.");
+                int expanded = 0;
+                for (int i = 0; i < input.dim(); i++)
+                    if (variance.size(i) != input.size(i) && (variance.size(i) != 1 || ++expanded > 1))
+                        throw new ArgumentException("Only one singleton variance axis can broadcast.");
+                // The variance floor is deliberately invisible to autograd.
+                Tensor clipped = variance.clamp_min(eps);
+                Tensor v = variance.requires_grad
+                    ? variance + (clipped - variance).masked_fill(variance.ge(eps),0.0).detach()
+                    : clipped;
+                Tensor loss = (v.log() + (input - target).square() / v) * 0.5;
+                if (full) loss = loss + 0.5 * Math.Log(2.0 * Math.PI);
+                return Finish(loss,reduction);
+            }
+        }
+    }
+}

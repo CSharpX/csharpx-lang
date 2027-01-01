@@ -1,0 +1,78 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private bool HasChannels => quantizer != null && quantizer.Axis >= 0;
+
+        // Logical coordinates may change without changing the address-to-channel
+        // map of a shared storage. Only a physical copy installs a new map.
+        private AffineParameters MoveChannel(long[] size, int dst, int first = 0, long step = 1)
+        {
+            if (!HasChannels) return quantizer;
+            AffineParameters q = quantizer;
+            int n = dst < 0 ? 1 : (int)size[dst];
+            if (dst < 0 && q.FloatingZero)
+                throw new NotSupportedException("A floating zero point requires a channel axis.");
+            double[] scales = q.Scales;
+            double[] zeros = q.Zeros;
+            if (first != 0 || step != 1 || n != scales.Length)
+            {
+                scales = new double[n];
+                zeros = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    int source = (int)(first + i * step);
+                    scales[i] = q.Scales[source];
+                    zeros[i] = q.Zeros[source];
+                }
+            }
+            return new AffineParameters(q.Kind, scales, zeros, q.FloatingZero, dst, size, q.Low, q.High);
+        }
+
+        private AffineParameters ReshapedChannels(long[] size)
+        {
+            if (!HasChannels || SameShape(size, dimensions)) return quantizer;
+            int axis = quantizer.Axis;
+            // A flatten that mixes the channel coordinate with another
+            // nontrivial dimension cannot retain one affine channel axis.
+            for (int i = 0; i < size.Length; i++)
+                if (size[i] == dimensions[axis] && AffineParameters.ChannelStride(size, i) == quantizer.Stride)
+                    return MoveChannel(size, i);
+            if (dimensions[axis] == 1) return MoveChannel(size, -1);
+            throw new ArgumentException("Reshape must preserve the quantization channel.");
+        }
+
+        private Tensor NewCopy(long[] size)
+        {
+            Tensor result = new Tensor(size, complexLayout ? dtype : version.Kind).BindQuantizer(ReshapedChannels(size));
+            if (dimensionNames != null && SameShape(dimensions, size))
+                result.dimensionNames = dimensionNames;
+            return result;
+        }
+
+        private Tensor QuantizedCopy(Tensor source)
+        {
+            if (quantizer == null)
+                return copy_(source.dequantize());
+            using var target = RawCodes();
+            bool same = quantizer == source.quantizer;
+            if (same)
+            {
+                using var codes = source.RawCodes();
+                target.copy_(codes);
+                return this;
+            }
+            // copy_ retains the destination's quantizer, including aliases.
+            Tensor values = source.dequantize();
+            if (!SameShape(dimensions, values.dimensions)) values = values.broadcast_to(dimensions);
+            using var encoded = values.EncodeAffine(quantizer, false);
+            using var raw = encoded.RawCodes();
+            target.copy_(raw);
+            return this;
+        }
+    }
+}

@@ -1,0 +1,54 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var g = new Generator(503);
+var before = g.get_state();
+var dest = ones(3,4,dtype:int32,device:target);
+var invalid = tensor(new float[] {0,1,0.5f,float.NaN},device:target);
+int failed = 0;
+try { dest.bernoulli_(invalid,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { dest.bernoulli_(-0.01,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { dest.exponential_(2.0,g); } catch (ArgumentException) { failed++; }
+try { dest.geometric_(1.0,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { invalid.log_normal_(0.0,0.0,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { invalid.cauchy_(0.0,-1.0,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { invalid.multinomial(2,true,g); } catch (ArgumentException) { failed++; }
+try { invalid.poisson(g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { zeros(2,3,device:target).multinomial(2,false,g); } catch (ArgumentException) { failed++; }
+try { ones(3,device:target).multinomial(4,false,g); } catch (ArgumentOutOfRangeException) { failed++; }
+try { ones(3,device:target,requires_grad:true).exponential_(1.0,g); } catch (InvalidOperationException) { failed++; }
+try { zeros(1,device:target).expand(4).bernoulli_(0.5,g); } catch (InvalidOperationException) { failed++; }
+if (failed != 12 || !g.get_state().allclose(before) || !dest.allclose(ones_like(dest)))
+    throw new Exception("Rejected fills changed generator or destination");
+
+var p = tensor(new float[] {0,1,0,1},device:target);
+dest.bernoulli_(p,g);
+if (!dest.allclose(p.to_type(int32).expand(3,4))) throw new Exception("Bernoulli broadcast");
+var shared = tensor(new float[] {0,1,0,0},device:target).reshape(2,2);
+shared.bernoulli_(shared.t(),g);
+if (!shared.allclose(tensor(new float[] {0,0,1,0},device:target).reshape(2,2))) throw new Exception("Aliased probabilities");
+var weights = tensor(new float[] {0,3,0,0,5},device:target);
+var state = g.get_state();
+var chosen = multinomial(weights,2,generator:g);
+if (chosen.dtype != int64 || chosen.size(0) != 2 ||
+    !chosen.sort().Values.allclose(tensor(new long[] {1,4},device:target))) throw new Exception("Sampling without replacement");
+var repeats = multinomial(weights,57,true,g);
+var rates = tensor(new float[] {0,1,10,1000},device:target,requires_grad:true);
+var counts = poisson(rates,g);
+g.set_state(state);
+if (!chosen.allclose(weights.multinomial(2,false,g)) || !repeats.allclose(weights.multinomial(57,true,g)) ||
+    !counts.allclose(rates.poisson(g))) throw new Exception("Sequence replay");
+counts.sum().backward();
+if (counts.values[0] != 0 || !rates.grad.allclose(zeros_like(rates))) throw new Exception("Poisson backward");
+if (empty(0,4,device:target).multinomial(2,true,g).size(1) != 2) throw new Exception("Empty rows");
+var guard = ones(2,9,device:target);
+guard.slice(1,1,8,2).t().geometric_(0.5,g);
+for (int i=0; i<18; i++)
+    if ((i%9)%2 == 0 && guard.values[i] != 1) throw new Exception("Random fill wrote outside view");
+Console.WriteLine("Distribution sampling and state replay passed");

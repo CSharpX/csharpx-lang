@@ -1,0 +1,2 @@
+Size x = 1;
+public struct Size { public static explicit operator Size(int value) => new Size(); }

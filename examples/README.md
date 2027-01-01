@@ -1,8 +1,20 @@
 # CSharpX Examples
 
-This directory contains 51 standalone example projects and reusable package assets. Run any project with `csxx run examples/<Name>` (add `--release` for `-O2` optimization) or run library tests with `csxx test examples/<Name>`.
+This directory contains standalone example projects and reusable package assets. Run any project with `csxx run examples/<Name>` (add `--release` for `-O2` optimization) or run library tests with `csxx test examples/<Name>`.
 
 See the [language guide](../docs/language.md), [memory profiles](../docs/memory.md), and [compatibility matrix](../docs/compatibility.md) for feature boundaries.
+
+## Accelerator experiment
+
+- [TorchMatmul](TorchMatmul/Program.csxx) uses `randn` and `matmul` on two 1024 × 1024 operands.
+- [TorchTrain](TorchTrain/Program.csxx) learns a linear function with autograd and SGD.
+- [GpuVectorAdd](GpuVectorAdd/Kernels.csxx) runs an independent-lane kernel.
+- [GpuTile](GpuTile/Kernels.csxx) fuses scaling, addition and ReLU on a partial tile.
+- [GpuReduction](GpuReduction/Kernels.csxx) combines shared memory, a barrier and an atomic add.
+- [GpuAtomics](GpuAtomics/Kernels.csxx) checks a contended histogram, fences and atomic return values.
+- [GpuPitch](GpuPitch/Program.csxx) copies a padded matrix through a stream and validates row guards.
+
+Use [the GPU driver](../docs/gpu.md) for the device examples.
 
 ## Core language & OOP
 

@@ -1,0 +1,178 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor arange(Scalar stop, ScalarType? dtype = null, Device? device = null,
+                                 bool requires_grad = false)
+        => arange(0, stop, 1, dtype, device, requires_grad);
+
+    public static Tensor arange(Scalar start, Scalar stop, ScalarType? dtype = null, Device? device = null,
+                                 bool requires_grad = false)
+        => arange(start, stop, 1, dtype, device, requires_grad);
+
+    public static Tensor arange(Scalar start, Scalar stop, Scalar step, ScalarType? dtype = null,
+                                 Device? device = null, bool requires_grad = false)
+    {
+        bool integers = is_integral(start.Type) && is_integral(stop.Type) && is_integral(step.Type);
+        ScalarType kind = dtype ?? (integers ? int64 : float32);
+        if (kind == ScalarType.Bool) throw new ArgumentException("arange does not support Bool output.");
+        long length;
+        if (integers && kind == int64)
+            length = IntegerLength(start.ToInt64(), stop.ToInt64(), step.ToInt64());
+        else
+        {
+            double a = start.RealNumber();
+            double b = stop.RealNumber();
+            double d = step.RealNumber();
+            if (!double.IsFinite(a) || !double.IsFinite(b) || !((d > 0 && b >= a) || (d < 0 && b <= a)))
+                throw new ArgumentException("arange requires finite bounds and a nonzero step toward stop.");
+            double size = Math.Ceiling((b-a)/d);
+            if (!(size >= 0 && size <= int.MaxValue)) throw new ArgumentOutOfRangeException("stop");
+            length = (long)size;
+        }
+        var result = new Tensor(new long[] {length}, kind).requires_grad_(requires_grad);
+        return result.Sequence(start, step, integers, device);
+    }
+
+    private static long IntegerLength(long start, long stop, long step)
+    {
+        if (step == 0 || (stop > start && step < 0) || (stop < start && step > 0))
+            throw new ArgumentException("arange requires a nonzero step toward stop.");
+        // The distance can occupy all 64 bits. Avoid abs(long.MinValue)
+        // and avoid the overflowing numerator in (distance + stride - 1).
+        ulong a = unchecked((ulong)start);
+        ulong b = unchecked((ulong)stop);
+        ulong d = unchecked((ulong)step);
+        ulong distance = step < 0 ? unchecked(a-b) : unchecked(b-a);
+        ulong stride = step < 0 ? unchecked(0UL-d) : d;
+        ulong n = distance / stride;
+        if (distance % stride != 0) n++;
+        if (n > int.MaxValue) throw new ArgumentOutOfRangeException("stop");
+        return (long)n;
+    }
+
+    public static Tensor linspace(double start, double end, long steps, ScalarType? dtype = null,
+                                  Device? device = null, bool requires_grad = false)
+        => Spacing(start, end, steps, 0.0, false, dtype, device, requires_grad);
+
+    public static Tensor logspace(double start, double end, long steps, double @base = 10,
+                                  ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => Spacing(start, end, steps, @base, true, dtype, device, requires_grad);
+
+    private static Tensor Spacing(double start, double end, long steps, double radix, bool logarithmic,
+                                  ScalarType? dtype, Device device, bool grad)
+    {
+        var result = new Tensor(new long[] {steps}, dtype ?? float32).requires_grad_(grad);
+        result.InterpolateRange(start, end, radix, logarithmic);
+        return result.Place(device);
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor Sequence(Scalar first, Scalar step, bool integers, Device device)
+        {
+            if (count == 0) return Place(device);
+            if (is_integral())
+            {
+                long a = first.ToInt64();
+                long d = step.ToInt64();
+#if CSXX_GPU_HOST
+                if ((dtype == int64 || dtype == int32) && DeviceSequence(a,d,device))
+                    return this;
+#endif
+                for (int i = 0; i < count; i++) WriteInteger(i, unchecked(a + i*d));
+            }
+            else
+            {
+                double a = first.RealNumber();
+                double d = step.RealNumber();
+#if CSXX_GPU_HOST
+                // Both endpoints must fit the exact FP32 integer range. The
+                // product then fits Int32 even if the ramp crosses zero.
+                if (integers && dtype == float32 && Math.Abs(a) <= 16777216.0 &&
+                    Math.Abs(d) <= 16777216.0 && Math.Abs(a+(count-1)*d) <= 16777216.0 &&
+                    DeviceSequence((long)a,(long)d,device)) return this;
+#endif
+                for (int i = 0; i < count; i++) WriteDouble(i, a + i*d);
+            }
+            return Place(device);
+        }
+
+#if CSXX_GPU_HOST
+        private bool DeviceSequence(long first, long step, Device requested)
+        {
+            if (requested == null || !DisposeScope.Active) return false;
+            int placement = torch.cuda.Resolve(requested);
+            if (placement < 1) return false;
+            version.Placement = placement;
+            nint dst = DisposeScope.Output((ulong)nbytes, out long owner);
+            for (int offset = 0; offset < count; )
+            {
+                int length = Math.Min(count - offset, 65535*256);
+                int blocks = (length + 255)/256;
+                nint stream = DisposeScope.BeginDispatch();
+                if (dtype == int64)
+                    Cuda.Check(Kernels.ArangeLong(blocks,256,dst,unchecked((ulong)first),unchecked((ulong)step),count,offset,stream));
+                else if (dtype == int32)
+                    Cuda.Check(Kernels.ArangeInt(blocks,256,dst,unchecked((uint)first),unchecked((uint)step),count,offset,stream));
+                else
+                    Cuda.Check(Kernels.ArangeFloat(blocks,256,dst,(int)first,(int)step,count,offset,stream));
+                offset += length;
+            }
+            AttachDevice(dst,owner);
+            // A strictly bounded ramp can feed gather or embedding without a
+            // validation copy. Narrowed or wrapped progressions cannot.
+            if (dtype != float32 && first >= 0 && first < int.MaxValue &&
+                step >= int.MinValue && step <= int.MaxValue)
+            {
+                long last = first + (count-1)*step;
+                if (last >= 0 && last < int.MaxValue) version.IndexLimit = (int)Math.Max(first,last)+1;
+            }
+            return true;
+        }
+#endif
+
+        private double RangeEndpoint(double value)
+        {
+            if (!is_integral()) return RoundStorage(value);
+            if (!(value >= -9223372036854775808.0 && value < 9223372036854775808.0))
+                throw new OverflowException("Range endpoint exceeds Int64.");
+            long x = (long)value;
+            long largest = torch.max_int_value(dtype);
+            long smallest = dtype == uint8 ? 0L : -largest-1;
+            if (value < smallest || x > largest) throw new OverflowException("Range endpoint exceeds dtype.");
+            return x;
+        }
+
+        internal void InterpolateRange(double start, double end, double radix, bool logarithmic)
+        {
+            if (count == 0) return;
+            if (count == 1)
+            {
+                WriteDouble(0, logarithmic ? Math.Pow(radix,start) : start);
+                return;
+            }
+            if (dtype == ScalarType.Bool) throw new ArgumentException("Spacing does not support Bool output.");
+            double a = RangeEndpoint(start);
+            double b = RangeEndpoint(end);
+            double difference = b-a;
+            if (!is_integral()) difference = RoundStorage(difference);
+            double stride = difference / (count-1);
+            if (!is_integral() && !logarithmic) stride = RoundStorage(stride);
+            // Evaluate from the nearer endpoint. Integral outputs use
+            // fractional increments and truncate only when stored.
+            for (int i = 0; i < count; i++)
+            {
+                int j = i < count/2 ? i : count-1-i;
+                double offset = j * stride;
+                if (!is_integral() && !logarithmic) offset = RoundStorage(offset);
+                double value = i < count/2 ? a+offset : b-offset;
+                WriteDouble(i, logarithmic ? Math.Pow(radix,value) : value);
+            }
+        }
+    }
+
+    public static Tensor empty(params long[] size) => zeros(size);
+}

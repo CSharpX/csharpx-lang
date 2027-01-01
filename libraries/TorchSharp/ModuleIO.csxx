@@ -1,0 +1,139 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace TorchSharp;
+
+internal sealed class ParameterRecord
+{
+    internal torch.Tensor Target;
+    internal TensorRecord Record;
+    internal long Offset;
+    internal torch.Tensor Pending;
+}
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public partial class Module
+        {
+            public static Module Create<T>(string path) where T : Module, new()
+            {
+                var instance = new T();
+                return instance.load(path);
+            }
+
+            public Module save(string location, string[] skip = null)
+            {
+                using var output = File.Create(location);
+                return save(output, skip);
+            }
+
+            public Module save(Stream stream, string[] skip = null)
+            {
+                using var writer = new BinaryWriter(stream);
+                return save(writer, skip);
+            }
+
+            public Module save(BinaryWriter writer, string[] skip = null)
+            {
+                save_state_dict(writer, state_dict(), skip);
+                return this;
+            }
+
+            public static void save_state_dict(BinaryWriter writer, Dictionary<string, Tensor> sd,
+                                               string[] skip = null)
+            {
+                if (writer == null) throw new ArgumentNullException("writer");
+                if (sd == null) throw new ArgumentNullException("sd");
+                int count = 0;
+                foreach (var item in sd)
+                {
+                    if (SkipKey(skip, item.Key)) continue;
+                    if (item.Value is null) throw new ArgumentException("Missing tensor for " + item.Key);
+                    count++;
+                }
+                writer.Write7BitEncodedInt(count);
+                foreach (var item in sd)
+                {
+                    if (SkipKey(skip, item.Key)) continue;
+                    writer.Write(item.Key);
+                    item.Value.Save(writer);
+                }
+            }
+
+            public virtual Module load(string location, bool strict = true, string[] skip = null,
+                                       Dictionary<string, bool> loadedParameters = null)
+            {
+                using var input = File.OpenRead(location);
+                return load(input, strict, skip, loadedParameters);
+            }
+
+            public Module load(Stream stream, bool strict = true, string[] skip = null,
+                               Dictionary<string, bool> loadedParameters = null)
+            {
+                using var reader = new BinaryReader(stream);
+                return load(reader, strict, skip, loadedParameters);
+            }
+
+            public virtual Module load(BinaryReader reader, bool strict = true, string[] skip = null,
+                                       Dictionary<string, bool> loadedParameters = null)
+            {
+                if (reader == null) throw new ArgumentNullException("reader");
+                var target = state_dict();
+                long entries = TensorRecord.ReadLength(reader);
+                if (strict && entries != target.Count)
+                    throw new ArgumentException("Mismatched state dictionary size.");
+                var seen = new Dictionary<string, bool>();
+                var plan = new List<ParameterRecord>();
+                var stream = reader.BaseStream;
+                // Preflight every name, dtype, shape and payload length before
+                // modifying any parameter. On a file this stores only metadata.
+                for (int i = 0; i < entries; ++i)
+                {
+                    string key = reader.ReadString();
+                    bool found = target.ContainsKey(key);
+                    if (strict && !found) throw new ArgumentException("Unknown parameter " + key);
+                    if (!seen.TryAdd(key, found) ||
+                        (loadedParameters != null && loadedParameters.ContainsKey(key)))
+                        throw new ArgumentException("Duplicate parameter " + key);
+                    var record = TensorRecord.Read(reader);
+                    if (!found || SkipKey(skip, key))
+                    {
+                        record.Skip(stream);
+                        continue;
+                    }
+                    Tensor destination = target[key];
+                    if (destination.dtype != record.Kind || !Tensor.SameShape(destination.shape, record.Shape))
+                        throw new ArgumentException("Mismatched dtype or shape for " + key);
+                    destination.ValidateWrite();
+                    var item = new ParameterRecord { Target = destination, Record = record };
+                    if (stream.CanSeek)
+                    {
+                        item.Offset = stream.Position;
+                        record.Skip(stream);
+                    }
+                    else item.Pending = record.Materialize(stream, destination);
+                    plan.Add(item);
+                }
+
+                using var guard = no_grad();
+                long end = stream.CanSeek ? stream.Position : 0L;
+                foreach (var item in plan)
+                {
+                    if (stream.CanSeek)
+                    {
+                        stream.Position = item.Offset;
+                        item.Target.ReadBytesFromStream(stream, TensorRecord.BlockBytes);
+                    }
+                    else item.Target.copy_(item.Pending);
+                }
+                if (stream.CanSeek) stream.Position = end;
+                if (loadedParameters != null)
+                    foreach (var item in seen) loadedParameters.Add(item.Key, item.Value);
+                return this;
+            }
+        }
+    }
+}

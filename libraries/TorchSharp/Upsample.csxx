@@ -1,0 +1,29 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class Upsample : Module
+{
+    private readonly long[] sizes;
+    private readonly double[] factors;
+    public bool? recompute_scale_factor { get; set; }
+    public UpsampleMode mode { get; private set; }
+    public bool? align_corners { get; private set; }
+    public ReadOnlySpan<long> size => new ReadOnlySpan<long>(sizes);
+    public ReadOnlySpan<double> scale_factor => new ReadOnlySpan<double>(factors);
+
+    internal Upsample(long[] size,double[] scale_factor,UpsampleMode mode,bool? align_corners,
+                      bool? recompute_scale_factor) : base("Upsample")
+    {
+        sizes = size;
+        factors = scale_factor;
+        this.mode = mode;
+        this.align_corners = align_corners;
+        this.recompute_scale_factor = recompute_scale_factor;
+    }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.interpolate(input,sizes,factors,(InterpolationMode)mode,align_corners,
+                                     recompute_scale_factor ?? false);
+}

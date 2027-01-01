@@ -1,0 +1,112 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        private static double[] FractionalRatio(int rank, double? ratio)
+        {
+            if (!ratio.HasValue) return null;
+            double[] result = new double[rank];
+            for (int i = 0; i < rank; i++) result[i] = ratio.Value;
+            return result;
+        }
+
+        private static void CheckFractional(int rank, long[] kernel, long[] size, double[] ratio)
+        {
+            if (kernel == null || kernel.Length != rank || size != null && size.Length != rank ||
+                ratio != null && ratio.Length != rank || (size == null) == (ratio == null))
+                throw new ArgumentException("Specify kernel_size and exactly one of output_size or output_ratio per axis.");
+            for (int i = 0; i < rank; i++)
+                if (kernel[i] < 1 || size != null && size[i] < 0 ||
+                    ratio != null && !(ratio[i] > 0.0 && ratio[i] < 1.0))
+                    throw new ArgumentException("Expected a positive kernel, a nonnegative extent or a ratio in (0,1).");
+        }
+
+        public static FractionalMaxPool2d FractionalMaxPool2d(long kernel_size, long? output_size = null, double? output_ratio = null)
+            => FractionalMaxPool2d(WindowPlan.Repeat(2, kernel_size), nn.PoolSize(2, output_size), nn.FractionalRatio(2, output_ratio));
+
+        public static FractionalMaxPool2d FractionalMaxPool2d((long, long) kernel_size, (long, long)? output_size = null, (double, double)? output_ratio = null)
+            => FractionalMaxPool2d(nn.Pair(kernel_size), output_size.HasValue ? nn.Pair(output_size.Value) : null,
+                output_ratio.HasValue ? new double[] { output_ratio.Value.Item1, output_ratio.Value.Item2 } : null);
+
+        public static FractionalMaxPool2d FractionalMaxPool2d(long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+        {
+            CheckFractional(2, kernel_size, output_size, output_ratio);
+            return new FractionalMaxPool2d { kernel_size = kernel_size, output_size = output_size, output_ratio = output_ratio };
+        }
+
+        public static FractionalMaxPool3d FractionalMaxPool3d(long kernel_size, long? output_size = null, double? output_ratio = null)
+            => FractionalMaxPool3d(WindowPlan.Repeat(3, kernel_size), nn.PoolSize(3, output_size), nn.FractionalRatio(3, output_ratio));
+
+        public static FractionalMaxPool3d FractionalMaxPool3d((long, long, long) kernel_size, (long, long, long)? output_size = null, (double, double, double)? output_ratio = null)
+            => FractionalMaxPool3d(nn.Triple(kernel_size), output_size.HasValue ? nn.Triple(output_size.Value) : null,
+                output_ratio.HasValue ? new double[] { output_ratio.Value.Item1, output_ratio.Value.Item2, output_ratio.Value.Item3 } : null);
+
+        public static FractionalMaxPool3d FractionalMaxPool3d(long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+        {
+            CheckFractional(3, kernel_size, output_size, output_ratio);
+            return new FractionalMaxPool3d { kernel_size = kernel_size, output_size = output_size, output_ratio = output_ratio };
+        }
+
+        public static partial class functional
+        {
+            private static (Tensor Values, Tensor Indices) Fractional(Tensor input, int rank, long[] kernel,
+                                                                     long[] size, double[] ratio)
+            {
+                nn.CheckFractional(rank,kernel,size,ratio);
+                if (input.ndim != rank+1 && input.ndim != rank+2)
+                    throw new ArgumentException("Expected [C,...] or [N,C,...] for fractional pooling.");
+                if (ratio != null)
+                {
+                    size = new long[rank];
+                    for (int i = 0; i < rank; i++) size[i] = (long)(input.size(i-rank)*ratio[i]);
+                }
+                var plan = new PoolPlan(input,rank,true,kernel,null,null,null,false,false,null,size,true);
+                Tensor values = input.PoolMap(plan,false,null,out Tensor indices);
+                return (values,indices);
+            }
+
+            public static Tensor fractional_max_pool2d(Tensor input, long kernel_size, long? output_size = null, double? output_ratio = null)
+                => fractional_max_pool2d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool2d_with_indices(Tensor input, long kernel_size, long? output_size = null, double? output_ratio = null)
+                => Fractional(input, 2, WindowPlan.Repeat(2, kernel_size), nn.PoolSize(2, output_size), nn.FractionalRatio(2, output_ratio));
+
+            public static Tensor fractional_max_pool2d(Tensor input, (long, long) kernel_size, (long, long)? output_size = null, (double, double)? output_ratio = null)
+                => fractional_max_pool2d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool2d_with_indices(Tensor input, (long, long) kernel_size, (long, long)? output_size = null, (double, double)? output_ratio = null)
+                => Fractional(input, 2, nn.Pair(kernel_size), output_size.HasValue ? nn.Pair(output_size.Value) : null,
+                    output_ratio.HasValue ? new double[] { output_ratio.Value.Item1, output_ratio.Value.Item2 } : null);
+
+            public static Tensor fractional_max_pool2d(Tensor input, long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+                => fractional_max_pool2d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool2d_with_indices(Tensor input, long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+                => Fractional(input, 2, kernel_size, output_size, output_ratio);
+
+            public static Tensor fractional_max_pool3d(Tensor input, long kernel_size, long? output_size = null, double? output_ratio = null)
+                => fractional_max_pool3d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool3d_with_indices(Tensor input, long kernel_size, long? output_size = null, double? output_ratio = null)
+                => Fractional(input, 3, WindowPlan.Repeat(3, kernel_size), nn.PoolSize(3, output_size), nn.FractionalRatio(3, output_ratio));
+
+            public static Tensor fractional_max_pool3d(Tensor input, (long, long, long) kernel_size, (long, long, long)? output_size = null, (double, double, double)? output_ratio = null)
+                => fractional_max_pool3d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool3d_with_indices(Tensor input, (long, long, long) kernel_size, (long, long, long)? output_size = null, (double, double, double)? output_ratio = null)
+                => Fractional(input, 3, nn.Triple(kernel_size), output_size.HasValue ? nn.Triple(output_size.Value) : null,
+                    output_ratio.HasValue ? new double[] { output_ratio.Value.Item1, output_ratio.Value.Item2, output_ratio.Value.Item3 } : null);
+
+            public static Tensor fractional_max_pool3d(Tensor input, long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+                => fractional_max_pool3d_with_indices(input, kernel_size, output_size, output_ratio).Values;
+
+            public static (Tensor Values, Tensor Indices) fractional_max_pool3d_with_indices(Tensor input, long[] kernel_size, long[] output_size = null, double[] output_ratio = null)
+                => Fractional(input, 3, kernel_size, output_size, output_ratio);
+        }
+    }
+}

@@ -75,6 +75,8 @@ fn field(at: &Loc, name: String, ty: Type) -> ClassField {
 }
 fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> Method {
     Method {
+        hides_base: false,
+        overload_priority: 0,
         contracts: vec![],
         loc: at.clone(),
         name: "Invoke".into(),
@@ -139,6 +141,7 @@ pub fn builtin_types(files: &mut [File], required: &HashSet<String>) {
     let Some(first) = files.first_mut() else {
         return;
     };
+    crate::tuples::templates(first, required);
     let mut names: Vec<_> = required
         .iter()
         .filter(|s| {
@@ -220,7 +223,6 @@ struct Context<'a> {
     serial: &'a mut usize,
     owner: &'a str,
     type_params: &'a [String],
-    linq: bool,
     in_lambda: bool,
     in_iterator: bool,
     iterator_item: Option<Type>,
@@ -245,7 +247,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
         {
             continue;
         }
-        let linq = file.imports.iter().any(|i| i.path == "System.Linq");
         let mut generated = vec![];
         if !file.top_level.is_empty() {
             let top_owner = if file.classes.iter().any(|c| c.name == TOP_LEVEL_CLASS) {
@@ -263,7 +264,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 serial: &mut serial,
                 owner: top_owner,
                 type_params: &[],
-                linq,
                 in_lambda: false,
                 in_iterator: false,
                 iterator_item: None,
@@ -318,7 +318,6 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     serial: &mut serial,
                     owner: &class.name,
                     type_params: &params,
-                    linq,
                     in_lambda: false,
                     in_iterator: is_iter,
                     iterator_item: iter_elem,
@@ -396,7 +395,7 @@ impl Context<'_> {
         }
     }
 
-    fn cell(&mut self, at: &Loc, ty: Type, value: Expr, shared: bool) -> (Type, Expr) {
+    fn cell_type(&mut self, at: &Loc, ty: Type, shared: bool) -> Type {
         let class_name = if shared { "#Shared" } else { "#Cell" };
         if !self.generated.iter().any(|c| c.name == class_name) {
             let mut cell = class(at, class_name.into());
@@ -405,7 +404,11 @@ impl Context<'_> {
                 .push(field(at, "Value".into(), Type::Struct("#T".into())));
             self.generated.push(cell);
         }
-        let cell = Type::Generic(class_name.into(), vec![ty]);
+        Type::Generic(class_name.into(), vec![ty])
+    }
+
+    fn cell(&mut self, at: &Loc, ty: Type, value: Expr, shared: bool) -> (Type, Expr) {
+        let cell = self.cell_type(at, ty, shared);
         let init = expr(
             at,
             E::NewInstance(cell.clone(), vec![], vec![("Value".into(), value)]),
@@ -564,7 +567,7 @@ impl Context<'_> {
                 let src = self.expr(source, None)?;
                 let item = ty.clone().or_else(|| match src.as_ref()? {
                     t if t.span_view() => t.view_element(),
-                    t => element(t),
+                    t => self.catalog.sequence_element(t),
                 });
                 if ty.is_none() && self.in_iterator {
                     *ty = item.clone();

@@ -1,0 +1,80 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+using var rearrange = nn.Sequential(nn.Identity(),nn.PixelShuffle(2),nn.PixelUnshuffle(2),nn.ChannelShuffle(2));
+var x = tensor(new float[] {0,1,2,3,4,5,6,7},new long[] {1,4,1,2},device:target,requires_grad:true);
+var out1 = rearrange.call(x);
+if (out1.ReadCpuSingle(3) != 5 || out1.ReadCpuSingle(5) != 3) throw new Exception("Channel permutation.");
+out1.sum().backward();
+if (x.grad.sum().item() != 8) throw new Exception("Shuffle gradients.");
+var emptyInput = zeros(new long[] {0,8,2,4},device:target,requires_grad:true);
+var shuffled = pixel_shuffle(emptyInput,2);
+shuffled.sum().backward();
+if (shuffled.size(1) != 2 || emptyInput.grad.size(1) != 8 || emptyInput.grad.numel() != 0)
+    throw new Exception("Empty image gradient.");
+var src = ones(1,1,1,3,device:target);
+pixel_shuffle(src,1).fill_(0.0f);
+if (src.sum().item() != 3) throw new Exception("Pixel factor one shared storage.");
+using var id = nn.Identity();
+var shared = id.call(src);
+shared.fill_(0.0f);
+if (src.sum().item() != 0 || object.ReferenceEquals(shared,src)) throw new Exception("Identity alias.");
+
+var ids = tensor(new long[] {1,3,0,4,2,1},new long[] {2,3},device:target).clone();
+#if CSXX_GPU_HOST
+long read = scope.DownloadBytes;
+#endif
+var hot = one_hot(ids);
+#if CSXX_GPU_HOST
+if (!hot.is_device_resident || scope.DownloadBytes-read != 8) throw new Exception("Only transfer the class limit.");
+#endif
+if (hot.dtype != int64 || hot.size(2) != 5 || hot.ReadCpuInt64(19) != 1 || hot.ReadCpuInt64(20) != 0)
+    throw new Exception("Class indices.");
+var bounded = x.reshape(2,4).argmax(1);
+#if CSXX_GPU_HOST
+read = scope.DownloadBytes;
+long calls = scope.Dispatches;
+#endif
+var marked = one_hot(bounded,4);
+#if CSXX_GPU_HOST
+if (!marked.is_device_resident || scope.DownloadBytes != read || scope.Dispatches != calls+1)
+    throw new Exception("Bounded winners need no host check.");
+#endif
+if (marked.ReadCpuInt64(3) != 1 || marked.ReadCpuInt64(7) != 1) throw new Exception("Winner classes.");
+bounded.fill_(5.0f);
+
+using var layer = nn.Bilinear(2,3,4,device:target);
+if (layer.state_dict().Count != 2 || layer.weight.numel() != 24 ||
+    layer.weight.abs().max().item() > 1.0f/MathF.Sqrt(2.0f)) throw new Exception("Bilinear initialization.");
+layer.bias = null;
+if (layer.has_parameter("bias")) throw new Exception("Unregister bias.");
+layer.bias = nn.Parameter(ones(4,device:target));
+layer.weight = nn.Parameter(ones(4,2,3,device:target));
+if (!object.ReferenceEquals(layer.weight,layer.get_parameter("weight"))) throw new Exception("Weight replacement.");
+var a = ones(2,3,2,device:target,requires_grad:true);
+var b = ones(2,3,3,device:target,requires_grad:true);
+var y = layer.call(a,b);
+y.sum().backward();
+if (y.sum().item() != 168 || layer.weight.grad.sum().item() != 144 || layer.bias.grad.sum().item() != 24 ||
+    a.grad.sum().item() != 144 || b.grad.sum().item() != 144) throw new Exception("Bilinear VJP.");
+
+int errors = 0;
+try { pixel_shuffle(src,0); } catch (ArgumentException) { errors++; }
+try { pixel_unshuffle(src,2); } catch (ArgumentException) { errors++; }
+try { x.channel_shuffle(3); } catch (ArgumentException) { errors++; }
+try { one_hot(ids,4); } catch (ArgumentException) { errors++; }
+try { one_hot(tensor(new long[] {4,-1,0},device:target).clone()); } catch (ArgumentException) { errors++; }
+try { one_hot(tensor(new long[] {long.MaxValue},device:target).clone()); } catch (ArgumentException) { errors++; }
+try { one_hot(x); } catch (ArgumentException) { errors++; }
+try { one_hot(zeros(new long[] {0},dtype:int64,device:target)); } catch (ArgumentException) { errors++; }
+try { layer.call(a,b.reshape(3,2,3)); } catch (ArgumentException) { errors++; }
+try { one_hot(bounded,4); } catch (ArgumentException) { errors++; }
+if (errors != 10) throw new Exception("Shuffle and bilinear validation.");
+Console.WriteLine("Shuffle classes and bilinear passed");

@@ -1,0 +1,108 @@
+using System;
+
+namespace TorchSharp;
+
+// CPU coefficient rows are contiguous after folding repeated edge taps.
+// A row has at most four entries except during antialiased downsampling.
+internal sealed class ResizeWeights
+{
+    internal readonly int[] First;
+    internal readonly int[] Rows;
+    internal readonly double[] Values;
+    internal int Bits;
+
+    internal static double Kernel(double distance,int kind)
+    {
+        double x = Math.Abs(distance);
+        if (kind == 2 || kind == 4) return x < 1.0 ? 1.0-x : 0.0;
+        double a = kind == 3 ? -0.75 : -0.5;
+        if (x < 1.0) return ((a+2.0)*x-(a+3.0))*x*x+1.0;
+        if (x < 2.0) return ((a*x-5.0*a)*x+8.0*a)*x-4.0*a;
+        return 0.0;
+    }
+
+    private static int Clamp(long index,int size)
+        => index < 0 ? 0 : index >= size ? size-1 : (int)index;
+
+    internal ResizeWeights(ResizeAxis a,bool inverse,bool wide,bool fixedPoint)
+    {
+        int kind = a.Kind;
+        int input = a.Input;
+        int output = a.Output;
+        if (output == int.MaxValue) throw new ArgumentException("Resize table exceeds the index range.");
+        Rows = new int[output+1];
+        First = new int[output];
+        double ratio = a.Scale(inverse);
+        if (!wide || kind < 2) ratio = (float)ratio;
+        double radius = kind == 5 ? 2.0 : 1.0;
+        double stretch = ratio > 1.0 ? ratio : 1.0;
+        double support = radius*stretch;
+        double maximum = 0.0;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            if (pass == 1) Values = new double[Rows[output]];
+            for (int d = 0; d < output; d++)
+            {
+                double center = ratio*(d+0.5);
+                double point = a.Corners ? ratio*d : center-0.5;
+                if (!wide)
+                {
+                    center = (float)center;
+                    point = a.Corners ? (float)point : (float)(center-0.5);
+                }
+                long start;
+                long end;
+                if (kind < 2)
+                {
+                    start = (long)(float)(ratio*(d+(kind == 1 ? 0.5 : 0.0)));
+                    end = start+1L;
+                }
+                else if (kind < 4)
+                {
+                    if (kind == 2 && point < 0.0) point = 0.0;
+                    start = (long)Math.Floor(point) - (kind == 3 ? 1L : 0L);
+                    end = start+(kind == 3 ? 4L : 2L);
+                }
+                else
+                {
+                    start = Math.Max(0L,(long)(center-support+0.5));
+                    end = Math.Min((long)input,(long)(center+support+0.5));
+                }
+                if (pass == 0)
+                {
+                    int first = Clamp(start,input);
+                    First[d] = first;
+                    long limit = (long)Rows[d]+Clamp(end-1L,input)-first+1L;
+                    if (limit > int.MaxValue) throw new ArgumentException("Resize support exceeds the index range.");
+                    Rows[d+1] = (int)limit;
+                    continue;
+                }
+                double total = 0.0;
+                for (long i = start; i < end; i++)
+                {
+                    double delta = kind < 4 ? i-point : (i+0.5-center)/stretch;
+                    double weight = kind < 2 ? 1.0 : Kernel(delta,kind);
+                    Values[Rows[d]+(Clamp(i,input)-First[d])] += weight;
+                    total += weight;
+                }
+                for (int j = Rows[d]; j < Rows[d+1]; j++)
+                {
+                    if (kind >= 4 && total != 0.0) Values[j] /= total;
+                    if (!wide) Values[j] = (float)Values[j];
+                    maximum = Math.Max(maximum,Values[j]);
+                }
+            }
+        }
+        if (fixedPoint)
+        {
+            // Byte images use a signed 16-bit coefficient per tap and
+            // round/saturate between horizontal and vertical passes.
+            while (Bits < 22 && 0.5 + maximum*(1 << (Bits+1)) < 32768.0) Bits++;
+            for (int j = 0; j < Values.Length; j++)
+            {
+                double scaled = Values[j]*(1 << Bits);
+                Values[j] = (int)(scaled+(scaled >= 0.0 ? 0.5 : -0.5));
+            }
+        }
+    }
+}

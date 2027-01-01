@@ -46,6 +46,14 @@ shared!(linq_sum_order);
 shared!(linq_sum_overflow);
 
 #[test]
+fn inherited_sequence_supports_captured_foreach_and_query_methods() {
+    profiles(
+        include_str!("compatibility/match/inherited_enumeration.csxx"),
+        "15\n14\n83\nFalse\n4\n10\n20\n",
+    );
+}
+
+#[test]
 fn sum_uses_the_projection_width_and_builtin_faults_with_only_the_linq_import() {
     profiles(
         r#"using System.Linq;
@@ -156,5 +164,44 @@ fn invalid_predicates_and_non_numeric_sums_are_diagnosed() {
             !output.status.success() && error.contains(&format!("error {code}:")),
             "Expected {code} in {name}, got {output:?}"
         );
+    }
+}
+
+#[test]
+fn partial_classes_and_both_initializer_kinds_keep_lexical_imports() {
+    profiles(
+        include_str!("compatibility/match/partial_linq.csxx"),
+        "4\n11\n8\n18\n",
+    );
+}
+
+#[test]
+fn linq_import_does_not_flow_into_a_different_partial_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_csxx"));
+        cmd.current_dir(dir.path()).args(["check", "App.csxx"]);
+        cmd.output().unwrap()
+    };
+    let code = include_str!("compatibility/match/partial_linq.csxx");
+    for legal in [false, true, false] {
+        let program = if legal {
+            code.to_owned()
+        } else {
+            code.replace("using System.Linq;", "").replacen(
+                "namespace N {",
+                "namespace N { using System.Linq;",
+                1,
+            )
+        };
+        fs::write(dir.path().join("App.csxx"), program).unwrap();
+        let result = command();
+        assert_eq!(result.status.success(), legal, "{result:?}");
+        if !legal {
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("CSXX2026"),
+                "{result:?}"
+            );
+        }
     }
 }

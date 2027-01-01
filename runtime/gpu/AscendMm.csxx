@@ -1,0 +1,175 @@
+namespace CSharpX.Gpu
+{
+    using System;
+    using System.Runtime.InteropServices;
+
+    // CANN 9.2 dispatch for Atlas A2/A3. The caller owns the three device buffers.
+    internal static class AscendMm
+    {
+        // CANN aclDataType identifiers. TorchSharp ScalarType uses other ids.
+        internal const int ACL_FLOAT = 0;
+        internal const int ACL_FLOAT16 = 1;
+        internal const int ACL_BF16 = 27;
+        private const int ACL_FORMAT_ND = 2;
+        private const sbyte KEEP_DTYPE = 0;
+        // Three int64[rank] vectors for logical shape, strides and physical shape.
+        private const int LayoutBytes = 3 * 4 * 8;
+
+        [DllImport("nnopbase")]
+        private static extern nint aclCreateTensor(nint shape, ulong rank, int dtype, nint strides,
+            long offset, int format, nint storage, ulong storageRank, nint data);
+        [DllImport("nnopbase")]
+        private static extern int aclDestroyTensor(nint tensor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMmGetWorkspaceSize(nint left, nint right, nint output,
+            sbyte cubeMathType, out ulong bytes, out nint executor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMm(nint workspace, ulong bytes, nint executor, nint stream);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnBatchMatMulGetWorkspaceSize(nint left, nint right, nint output,
+            sbyte cubeMathType, out ulong bytes, out nint executor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnBatchMatMul(nint workspace, ulong bytes, nint executor, nint stream);
+
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMatmulGetWorkspaceSize(nint left, nint right, nint output,
+            sbyte cubeMathType, out ulong bytes, out nint executor);
+        [DllImport("opapi_nn")]
+        private static extern int aclnnMatmul(nint workspace, ulong bytes, nint executor, nint stream);
+
+        private static nint Matrix(nint layout, nint data, int rows, int cols, int dtype, bool transpose,
+                                   int batchRank, int outer, int inner)
+        {
+            int axis = batchRank * 8;
+            int bytes = axis + 16;
+            ulong rank = (ulong)(batchRank + 2);
+            nint strides = IntPtr.Add(layout, bytes);
+            nint storage = IntPtr.Add(layout, 2 * bytes);
+            // Keep singleton axes. ACLNN applies logical broadcasting to
+            // distinct physical shapes without constructing expanded inputs.
+            if (batchRank == 2)
+            {
+                Marshal.WriteInt64(layout, 0, outer);
+                Marshal.WriteInt64(strides, 0, (long)inner * rows * cols);
+                Marshal.WriteInt64(storage, 0, outer);
+            }
+            if (batchRank > 0)
+            {
+                Marshal.WriteInt64(layout, axis-8, inner);
+                Marshal.WriteInt64(strides, axis-8, (long)rows * cols);
+                Marshal.WriteInt64(storage, axis-8, inner);
+            }
+            Marshal.WriteInt64(layout, axis, rows);
+            Marshal.WriteInt64(layout, axis + 8, cols);
+            Marshal.WriteInt64(strides, axis, transpose ? 1L : cols);
+            Marshal.WriteInt64(strides, axis + 8, transpose ? rows : 1L);
+            Marshal.WriteInt64(storage, axis, transpose ? cols : rows);
+            Marshal.WriteInt64(storage, axis + 8, transpose ? rows : cols);
+            return aclCreateTensor(layout, rank, dtype, strides, 0L, ACL_FORMAT_ND, storage, rank, data);
+        }
+
+        private static int FirstFailure(int current, int next) => current == 0 ? next : current;
+
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols, nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
+            => Execute(left, right, output, rows, depth, cols, 0, 1, 1, 1, 1, orderedStream, dtype, transposeLeft, transposeRight);
+
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols,
+                                int leftBatches, int rightBatches, nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
+            => Execute(left, right, output, rows, depth, cols, 1, 1, leftBatches, 1, rightBatches,
+                       orderedStream, dtype, transposeLeft, transposeRight);
+
+        internal static int Run(nint left, nint right, nint output, int rows, int depth, int cols,
+                                int leftOuter, int leftInner, int rightOuter, int rightInner,
+                                nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
+            => Execute(left, right, output, rows, depth, cols, 2, leftOuter, leftInner, rightOuter, rightInner,
+                       orderedStream, dtype, transposeLeft, transposeRight);
+
+        private static int Broadcast(int x, int y)
+        {
+            if (x < 0 || y < 0 || (x != y && x != 1 && y != 1)) return -1;
+            return x == 1 ? y : x;
+        }
+
+        private static int Execute(nint left, nint right, nint output, int rows, int depth, int cols,
+                                   int batchRank, int leftOuter, int leftInner, int rightOuter, int rightInner,
+                                   nint orderedStream, int dtype, bool transposeLeft, bool transposeRight)
+        {
+            if (dtype != ACL_FLOAT && dtype != ACL_FLOAT16 && dtype != ACL_BF16)
+                return Cuda.cudaErrorInvalidValue;
+            ulong elementBytes = dtype == ACL_FLOAT ? 4UL : 2UL;
+            if (rows < 0 || cols < 0 || depth < 0) return Cuda.cudaErrorInvalidValue;
+            int outer = Broadcast(leftOuter, rightOuter);
+            int inner = Broadcast(leftInner, rightInner);
+            if (outer < 0 || inner < 0) return Cuda.cudaErrorInvalidValue;
+            if (rows == 0 || cols == 0 || outer == 0 || inner == 0) return Cuda.cudaSuccess;
+            if (outer > int.MaxValue / inner) return Cuda.cudaErrorInvalidValue;
+            int batches = outer * inner;
+            int leftBatches = leftOuter * leftInner;
+            int rightBatches = rightOuter * rightInner;
+            if (output == IntPtr.Zero || (depth != 0 && (left == IntPtr.Zero || right == IntPtr.Zero)) ||
+                rows > int.MaxValue / cols / batches ||
+                depth > int.MaxValue / rows / leftBatches || depth > int.MaxValue / cols / rightBatches)
+                return Cuda.cudaErrorInvalidValue;
+            ulong x = (ulong)left.ToInt64();
+            ulong y = (ulong)right.ToInt64();
+            ulong z = (ulong)output.ToInt64();
+            ulong sx = (ulong)(rows * depth * leftBatches) * elementBytes;
+            ulong sy = (ulong)(depth * cols * rightBatches) * elementBytes;
+            ulong sz = (ulong)(rows * cols * batches) * elementBytes;
+            if (z % elementBytes != 0 || (depth != 0 && (x % elementBytes != 0 || y % elementBytes != 0)) ||
+                x > ulong.MaxValue - sx || y > ulong.MaxValue - sy || z > ulong.MaxValue - sz ||
+                (depth != 0 && ((x < z + sz && z < x + sx) || (y < z + sz && z < y + sy))))
+                return Cuda.cudaErrorInvalidValue;
+            if (depth == 0)
+                return orderedStream == IntPtr.Zero ? Cuda.cudaMemset(output, 0, sz) :
+                    Cuda.cudaMemsetAsync(output, 0, sz, orderedStream);
+
+            nint a = IntPtr.Zero;
+            nint b = IntPtr.Zero;
+            nint c = IntPtr.Zero;
+            nint stream = orderedStream;
+            nint workspace = IntPtr.Zero;
+            nint layouts = Marshal.AllocHGlobal(3 * LayoutBytes);
+            int status = 0;
+            try
+            {
+                a = Matrix(layouts, left, rows, depth, dtype, transposeLeft, batchRank, leftOuter, leftInner);
+                b = Matrix(IntPtr.Add(layouts, LayoutBytes), right, depth, cols, dtype, transposeRight, batchRank, rightOuter, rightInner);
+                c = Matrix(IntPtr.Add(layouts, 2 * LayoutBytes), output, rows, cols, dtype, false, batchRank, outer, inner);
+                if (a == IntPtr.Zero || b == IntPtr.Zero || c == IntPtr.Zero)
+                    status = Cuda.cudaErrorInvalidValue;
+                if (status == 0 && stream == IntPtr.Zero) status = Cuda.cudaStreamCreate(out stream);
+                // The default one-shot executor is managed by ACLNN.
+                if (status == 0)
+                {
+                    ulong bytes;
+                    nint executor;
+                    if (batchRank == 2)
+                        status = aclnnMatmulGetWorkspaceSize(a, b, c, KEEP_DTYPE, out bytes, out executor);
+                    else if (batchRank == 1)
+                        status = aclnnBatchMatMulGetWorkspaceSize(a, b, c, KEEP_DTYPE, out bytes, out executor);
+                    else status = aclnnMmGetWorkspaceSize(a, b, c, KEEP_DTYPE, out bytes, out executor);
+                    if (status == 0 && bytes > 0UL) status = Cuda.cudaMalloc(out workspace, bytes);
+                    if (status == 0)
+                    {
+                        if (batchRank == 2) status = aclnnMatmul(workspace, bytes, executor, stream);
+                        else if (batchRank == 1) status = aclnnBatchMatMul(workspace, bytes, executor, stream);
+                        else status = aclnnMm(workspace, bytes, executor, stream);
+                        status = FirstFailure(status, Cuda.cudaStreamSynchronize(stream));
+                    }
+                }
+            }
+            finally
+            {
+                if (orderedStream == IntPtr.Zero && stream != IntPtr.Zero)
+                    status = FirstFailure(status, Cuda.cudaStreamDestroy(stream));
+                if (workspace != IntPtr.Zero) status = FirstFailure(status, Cuda.cudaFree(workspace));
+                if (c != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(c));
+                if (b != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(b));
+                if (a != IntPtr.Zero) status = FirstFailure(status, aclDestroyTensor(a));
+                Marshal.FreeHGlobal(layouts);
+            }
+            return status;
+        }
+    }
+}

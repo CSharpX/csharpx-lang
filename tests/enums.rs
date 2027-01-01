@@ -136,7 +136,31 @@ Console.WriteLine(values.Max());
 fn malformed_members_and_unsafe_conversions_are_rejected() {
     let directory = tempfile::tempdir().unwrap();
     for (source, reason) in [
-        ("enum E : byte { X }", "underlying types"),
+        ("enum E : char { X }", "underlying types"),
+        ("enum E : sbyte { X = 127, Y }", "overflows sbyte"),
+        ("enum E : byte { X = -1 }", "cannot convert"),
+        (
+            "enum E { X } class P { public static void Bad(E? kind = 2) {} }",
+            "cannot implicitly convert",
+        ),
+        (
+            "enum E { X } class P { public const E? Bad = null; }",
+            "cannot be declared const",
+        ),
+        ("enum E : ushort { X = 65536 }", "cannot convert"),
+        ("enum E : uint { X = 4294967295U, Y }", "overflows uint"),
+        (
+            "enum E : ulong { X = 18446744073709551615UL, Y }",
+            "overflows ulong",
+        ),
+        (
+            "var x = C.Hidden.X; class C { enum Hidden { X } }",
+            "CSXX2017",
+        ),
+        (
+            "class C { public enum D { X } public int D; }",
+            "conflicts with a nested type",
+        ),
         ("enum E { X, X }", "conflicting enum member"),
         ("enum E { X = Y, Y = X }", "cyclic enum constant"),
         ("enum E { X = 2147483647, Y }", "overflows int"),
@@ -180,4 +204,76 @@ fn malformed_members_and_unsafe_conversions_are_rejected() {
             "{source}: {message}"
         );
     }
+}
+
+#[test]
+fn narrow_flags_unsigned_extremes_and_nested_static_imports() {
+    profiles(
+        r#"using System;
+using Lib;
+using static Lib.torch;
+using static Lib.torch.ScalarType;
+ScalarType kind = Float16;
+unsafe { Console.WriteLine(sizeof(ScalarType)); }
+Console.WriteLine(Describe(kind));
+Console.WriteLine(torch.ScalarType.BFloat16.ToString());
+Console.WriteLine(Float32.ToString());
+Console.WriteLine((int)ScalarType.Negative);
+Console.WriteLine((ScalarType)(-42));
+Console.WriteLine((int)(kind - ScalarType.Negative));
+var v = Small.High | Small.Low;
+Console.WriteLine(v);
+Console.WriteLine((Small)254);
+Console.WriteLine((int)v);
+unsafe { Console.WriteLine(sizeof(Small)); }
+unsafe { Console.WriteLine(sizeof(U16) + sizeof(I16) + sizeof(U32) + sizeof(U64)); }
+Console.WriteLine((U16)65000);
+Console.WriteLine((I16)(-12345));
+var a = U32.High;
+Console.WriteLine(a > U32.One);
+Console.WriteLine((long)a);
+Console.WriteLine((U32)4294967295U);
+var b = U64.Top;
+Console.WriteLine(b > U64.High);
+Console.WriteLine(U64.Top > U64.High);
+Console.WriteLine((ulong)b);
+Console.WriteLine((U64)18446744073709551614UL);
+Console.WriteLine(U64.Next);
+[Flags] enum Small : byte { Low = 1, High = 128 }
+enum U16 : ushort { Top = 65535 }
+enum I16 : short { Bottom = -32768 }
+enum U32 : uint { One = 1, High = 0x80000000U }
+enum U64 : ulong { Mid = 9223372036854775807UL, Next, High = 9223372036854775809UL, Top = 18446744073709551615UL }
+namespace Lib {
+    public static partial class torch {
+        public enum ScalarType : sbyte { Negative = -1, Float16 = 5, Float32, BFloat16 = 15 }
+    }
+    public static partial class torch {
+        public static string Describe(ScalarType kind) => kind.ToString();
+    }
+}"#,
+        "1\nFloat16\nBFloat16\nFloat32\n-1\n-42\n6\nLow, High\n254\n129\n1\n16\n65000\n-12345\nTrue\n2147483648\n4294967295\nTrue\nTrue\n18446744073709551615\n18446744073709551614\nNext\n",
+    );
+}
+
+#[test]
+fn optional_nullable_enum_arguments_match_roslyn() {
+    profiles(
+        r#"using System;
+using static torch;
+Console.WriteLine(Describe());
+Console.WriteLine(Describe(n:null, dtype: ScalarType.BFloat16));
+Console.WriteLine(Describe(ScalarType.Float16, 1));
+Console.WriteLine(Describe(default, 0));
+Console.WriteLine(Describe(0));
+static class torch {
+    public enum ScalarType : sbyte { Byte, Float16 = 5, Float32, BFloat16 = 15 }
+    public static string Describe(ScalarType? dtype = null, int? n = 5) {
+        ScalarType? compare = ScalarType.BFloat16;
+        return (dtype ?? ScalarType.Float32).ToString() + ":" + (n ?? -1) + ":" + dtype.Equals(compare) + ":" + dtype.GetHashCode();
+    }
+}
+"#,
+        "Float32:5:False:0\nBFloat16:-1:True:15\nFloat16:1:False:5\nFloat32:0:False:0\nByte:5:False:0\n",
+    );
 }

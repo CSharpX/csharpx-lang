@@ -1,0 +1,365 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using static Cuda;
+
+public unsafe struct cudaIpcEventHandle_t
+{
+    public fixed byte reserved[64];
+}
+
+public unsafe struct cudaIpcMemHandle_t
+{
+    public fixed byte reserved[64];
+}
+
+public static partial class Cuda
+{
+    public const uint cudaIpcMemLazyEnablePeerAccess = 1U;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaIpcGetEventHandle(out cudaIpcEventHandle_t handle, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaIpcOpenEventHandle(out nint evt, cudaIpcEventHandle_t handle);
+    [DllImport("cudart")]
+    public static extern int cudaIpcGetMemHandle(out cudaIpcMemHandle_t handle, nint devPtr);
+    [DllImport("cudart")]
+    public static extern int cudaIpcOpenMemHandle(out nint devPtr, cudaIpcMemHandle_t handle, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaIpcCloseMemHandle(nint devPtr);
+#elif CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcGetEventHandle(nint evt, out cudaIpcEventHandle_t handle);
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcOpenEventHandle(cudaIpcEventHandle_t handle, out nint evt);
+
+    public static int cudaIpcGetEventHandle(out cudaIpcEventHandle_t handle, nint evt)
+        => aclrtIpcGetEventHandle(evt, out handle);
+
+    public static int cudaIpcOpenEventHandle(out nint evt, cudaIpcEventHandle_t handle)
+        => aclrtIpcOpenEventHandle(handle, out evt);
+
+    public static int cudaIpcGetMemHandle(out cudaIpcMemHandle_t handle, nint devPtr)
+        => GpuIpc.Export(out handle, devPtr);
+
+    public static int cudaIpcOpenMemHandle(out nint devPtr, cudaIpcMemHandle_t handle, uint flags)
+        => GpuIpc.Import(out devPtr, handle, flags);
+
+    public static int cudaIpcCloseMemHandle(nint devPtr) => GpuIpc.Close(devPtr, false);
+#else
+    public static unsafe int cudaIpcGetEventHandle(out cudaIpcEventHandle_t handle, nint evt)
+    {
+        cudaIpcEventHandle_t value = default;
+        int rc = CpuIpc.Export(evt,(byte*)(&value),true);
+        handle = value;
+        return rc;
+    }
+
+    public static unsafe int cudaIpcOpenEventHandle(out nint evt, cudaIpcEventHandle_t handle)
+        => CpuIpc.Open(out evt,(byte*)(&handle),true);
+
+    public static unsafe int cudaIpcGetMemHandle(out cudaIpcMemHandle_t handle, nint devPtr)
+    {
+        cudaIpcMemHandle_t value = default;
+        int rc = CpuIpc.Export(devPtr,(byte*)(&value),false);
+        handle = value;
+        return rc;
+    }
+
+    public static unsafe int cudaIpcOpenMemHandle(out nint devPtr, cudaIpcMemHandle_t handle, uint flags)
+    {
+        devPtr = IntPtr.Zero;
+        if (flags != cudaIpcMemLazyEnablePeerAccess) return cudaErrorInvalidValue;
+        return CpuIpc.Open(out devPtr,(byte*)(&handle),false);
+    }
+
+    public static int cudaIpcCloseMemHandle(nint devPtr) => CpuIpc.Close(devPtr,false,false);
+#endif
+
+    // CANN requires an explicit importer trust list. The importing process
+    // sends its physical PID to the exporting process over the application's
+    // own trusted channel. Never opt out of PID checks to mimic another ABI.
+#if CSXX_ASCEND
+    public static bool IpcRequiresProcessId => true;
+    [DllImport("ascendcl", EntryPoint = "aclrtDeviceGetBareTgid")]
+    public static extern int cudaIpcGetProcessId(out int pid);
+    public static int cudaIpcSetImportPid(cudaIpcMemHandle_t handle, int pid) => GpuIpc.Allow(handle, pid);
+#else
+    public static bool IpcRequiresProcessId => false;
+    public static int cudaIpcGetProcessId(out int pid)
+    {
+        pid = 0;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaIpcSetImportPid(cudaIpcMemHandle_t handle, int pid) => cudaErrorNotSupported;
+#endif
+}
+
+#if CSXX_ASCEND
+// A CANN export and all imports close by key. A CUDA import closes by
+// pointer. Keep these ownership roles distinct even across repeated opens.
+internal static unsafe class GpuIpc
+{
+    private struct Mapping
+    {
+        internal nint Next;
+        internal nint Address;
+        internal cudaIpcMemHandle_t Key;
+        internal int Device;
+        internal int References;
+        internal bool Exported;
+        internal bool Pooled;
+        internal bool Busy;
+    }
+
+    private static nint head;
+    private static int gate;
+
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemGetAddressRange(nint ptr, out nint start, out ulong size);
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcMemGetExportKey(nint devPtr, ulong size, nint key, ulong length, ulong flags);
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcMemSetImportPid(nint key, ref int pid, ulong count);
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcMemImportByKey(out nint devPtr, nint key, ulong flags);
+    [DllImport("ascendcl")]
+    private static extern int aclrtIpcMemClose(nint key);
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+
+    private static void Exit() => Interlocked.Exchange(ref gate, 0);
+
+    private static bool Same(cudaIpcMemHandle_t a, cudaIpcMemHandle_t b)
+    {
+        for (int i = 0; i < 64; i++) if (a.reserved[i] != b.reserved[i]) return false;
+        return true;
+    }
+
+    private static bool Unpack(byte* key, cudaIpcMemHandle_t handle)
+    {
+        // CANN requires a 65-byte C string. The terminator does not travel
+        // in the 64-byte CUDA handle. Reject alternate encodings of one key.
+        *(cudaIpcMemHandle_t*)key = handle;
+        key[64] = 0;
+        if (key[0] == 0) return false;
+        bool end = false;
+        for (int i = 0; i < 64; i++)
+        {
+            if (key[i] == 0) end = true;
+            else if (end) return false;
+        }
+        return true;
+    }
+
+    // Call with the gate held. The reserved node stays linked until the
+    // native operation finishes. Other threads never read unpublished data.
+    private static void Link(Mapping* entry, int device, bool exported)
+    {
+        entry->Device = device;
+        entry->Exported = exported;
+        entry->Busy = true;
+        entry->References = 1;
+        entry->Next = head;
+        head = (nint)entry;
+    }
+
+    private static void Finish(Mapping* entry, bool remove)
+    {
+        Enter();
+        if (remove)
+        {
+            Mapping* previous = null;
+            nint at = head;
+            while (at != (nint)entry)
+            {
+                previous = (Mapping*)at;
+                at = previous->Next;
+            }
+            if (previous == null) head = entry->Next;
+            else previous->Next = entry->Next;
+        }
+        else entry->Busy = false;
+        Exit();
+        if (remove) NativeMemory.Free(entry);
+    }
+
+    internal static int Export(out cudaIpcMemHandle_t handle, nint ptr, bool pool = false)
+    {
+        handle = default;
+        if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        // Registered host and graph allocations already have an owner.
+        rc = GpuRanges.Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
+        if (rc != 0) return rc;
+        if (info.kind != 0 || GpuPools.OwnsBlock(ptr) != pool) return cudaErrorInvalidValue;
+        Mapping* entry = (Mapping*)NativeMemory.AllocZeroed((nuint)sizeof(Mapping));
+        Enter();
+        for (Mapping* p = (Mapping*)head; p != null; p = (Mapping*)p->Next)
+        {
+            if (p->Address != ptr) continue;
+            if (p->Busy) rc = cudaErrorNotReady;
+            else if (!p->Exported || p->Pooled != pool || p->Device != device) rc = cudaErrorInvalidValue;
+            else handle = p->Key;
+            Exit();
+            NativeMemory.Free(entry);
+            return rc;
+        }
+        entry->Address = ptr;
+        entry->Pooled = pool;
+        Link(entry, device, true);
+        Exit();
+        bool published = false;
+        try
+        {
+            rc = cudaPointerGetAttributes(out cudaPointerAttributes attributes, ptr);
+            if (rc != 0) return rc;
+            if (attributes.type != cudaMemoryTypeDevice || attributes.device != device) return cudaErrorInvalidValue;
+            rc = aclrtMemGetAddressRange(ptr, out nint start, out ulong size);
+            if (rc != 0) return rc;
+            if (start != ptr || size == 0UL) return cudaErrorInvalidValue;
+            byte* key = stackalloc byte[65];
+            for (int i = 0; i < 65; i++) key[i] = 0;
+            rc = aclrtIpcMemGetExportKey(ptr, size, (nint)key, 65UL, 0UL);
+            if (rc != 0) return rc;
+            handle = *(cudaIpcMemHandle_t*)key;
+            Enter();
+            entry->Key = handle;
+            Exit();
+            published = true;
+            return cudaSuccess;
+        }
+        finally { Finish(entry, !published); }
+    }
+
+    internal static int Allow(cudaIpcMemHandle_t handle, int pid)
+    {
+        byte* key = stackalloc byte[65];
+        if (pid <= 0 || !Unpack(key, handle)) return cudaErrorInvalidValue;
+        int rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        Enter();
+        Mapping* entry = (Mapping*)head;
+        while (entry != null && (!entry->Exported || entry->Device != device || !Same(entry->Key, handle)))
+            entry = (Mapping*)entry->Next;
+        if (entry == null || entry->Busy)
+        {
+            Exit();
+            return entry == null ? cudaErrorInvalidValue : cudaErrorNotReady;
+        }
+        entry->Busy = true;
+        Exit();
+        try { return aclrtIpcMemSetImportPid((nint)key, ref pid, 1UL); }
+        finally { Finish(entry, false); }
+    }
+
+    internal static int Import(out nint ptr, cudaIpcMemHandle_t handle, uint flags, bool pool = false)
+    {
+        ptr = IntPtr.Zero;
+        byte* key = stackalloc byte[65];
+        if (flags != cudaIpcMemLazyEnablePeerAccess || !Unpack(key, handle)) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != 0) return rc;
+        Mapping* entry = (Mapping*)NativeMemory.AllocZeroed((nuint)sizeof(Mapping));
+        Enter();
+        for (Mapping* p = (Mapping*)head; p != null; p = (Mapping*)p->Next)
+        {
+            if (p->Device != device || !Same(p->Key, handle)) continue;
+            if (p->Busy) rc = cudaErrorNotReady;
+            else if (p->Pooled != pool || p->Exported || p->References == int.MaxValue) rc = cudaErrorInvalidValue;
+            else
+            {
+                p->References++;
+                ptr = p->Address;
+            }
+            Exit();
+            NativeMemory.Free(entry);
+            return rc;
+        }
+        entry->Key = handle;
+        entry->Pooled = pool;
+        Link(entry, device, false);
+        Exit();
+        bool published = false;
+        try
+        {
+            rc = aclrtIpcMemImportByKey(out nint address, (nint)key, 1UL);
+            if (rc != 0) return rc;
+            Enter();
+            entry->Address = address;
+            Exit();
+            ptr = address;
+            published = true;
+            return cudaSuccess;
+        }
+        finally { Finish(entry, !published); }
+    }
+
+    internal static int Close(nint ptr, bool freeing, bool pool = false)
+    {
+        if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (!freeing)
+        {
+            int conflict = GpuGraphs.Conflict(false);
+            if (conflict != 0) return conflict;
+            if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
+        }
+        Enter();
+        Mapping* entry = (Mapping*)head;
+        while (entry != null && entry->Address != ptr) entry = (Mapping*)entry->Next;
+        if (entry == null)
+        {
+            Exit();
+            return freeing ? cudaSuccess : cudaErrorInvalidValue;
+        }
+        if (entry->Busy || entry->Exported != freeing || entry->Pooled != pool)
+        {
+            int error = entry->Busy ? cudaErrorNotReady : cudaErrorInvalidValue;
+            Exit();
+            return error;
+        }
+        entry->Busy = true;
+        Exit();
+        bool closed = false;
+        try
+        {
+            int rc = cudaGetDevice(out int device);
+            if (rc != 0) return rc;
+            if (device != entry->Device) return cudaErrorInvalidDevice;
+            if (entry->References > 1)
+            {
+                entry->References--;
+                return cudaSuccess;
+            }
+            byte* key = stackalloc byte[65];
+            if (!Unpack(key, entry->Key)) return cudaErrorInvalidValue;
+            rc = aclrtIpcMemClose((nint)key);
+            closed = rc == 0;
+            return rc;
+        }
+        finally { Finish(entry, closed); }
+    }
+
+    internal static int BeforeReset(int device)
+    {
+        Enter();
+        for (Mapping* p = (Mapping*)head; p != null; p = (Mapping*)p->Next)
+        {
+            if (p->Device != device) continue;
+            Exit();
+            return cudaErrorNotReady;
+        }
+        Exit();
+        return cudaSuccess;
+    }
+}
+#endif

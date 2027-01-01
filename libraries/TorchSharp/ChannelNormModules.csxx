@@ -1,0 +1,287 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public abstract class NormBase : Module
+{
+    public long num_features { get; }
+    public double eps { get; set; }
+    public double? momentum { get; set; }
+    public bool affine { get; }
+    public bool track_running_stats { get; }
+
+    private Parameter scale;
+    private Parameter offset;
+
+    public Parameter weight
+    {
+        get => scale;
+        set
+        {
+            SetParameter("weight",value);
+            scale = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    public Parameter? bias
+    {
+        get => offset;
+        set
+        {
+            SetParameter("bias",value);
+            offset = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    private Tensor runningMean;
+    public Tensor? running_mean
+    {
+        get => runningMean;
+        set
+        {
+            SetBuffer("running_mean",value);
+            runningMean = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    private Tensor runningVar;
+    public Tensor? running_var
+    {
+        get => runningVar;
+        set
+        {
+            SetBuffer("running_var",value);
+            runningVar = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    private Tensor count;
+    public Tensor? num_batches_tracked
+    {
+        get => count;
+        set
+        {
+            SetBuffer("num_batches_tracked",value);
+            count = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    protected NormBase(string name, long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype) : base(name)
+    {
+        if (features < 0 || !torch.is_floating_point(dtype ?? float32))
+            throw new ArgumentException("Expected nonnegative features and floating normalization parameters.");
+        num_features = features;
+        this.eps = eps;
+        this.momentum = momentum;
+        this.affine = affine;
+        track_running_stats = track;
+        if (affine)
+        {
+            weight = new Parameter(torch.ones(features,dtype,device));
+            bias = new Parameter(torch.zeros(features,dtype,device));
+        }
+        if (track)
+        {
+            running_mean = torch.zeros(features,dtype,device);
+            running_var = torch.ones(features,dtype,device);
+            num_batches_tracked = torch.tensor(0L,device:device);
+        }
+    }
+
+    public void reset_running_stats()
+    {
+        if (!track_running_stats) return;
+        using var guard = torch.no_grad();
+        if (running_mean is not null) running_mean.zero_();
+        if (running_var is not null) running_var.fill_(1L);
+        if (num_batches_tracked is not null) num_batches_tracked.zero_();
+    }
+
+    public void reset_parameters()
+    {
+        reset_running_stats();
+        if (!affine) return;
+        using var guard = torch.no_grad();
+        if (weight is not null) weight.fill_(1L);
+        if (bias is not null) bias.zero_();
+    }
+}
+
+public abstract class BatchNorm : NormBase
+{
+    private readonly int rank;
+
+    protected BatchNorm(string name, int rank, long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base(name,features,eps,momentum,affine,track,device,dtype)
+        => this.rank = rank;
+
+    public override Tensor forward(Tensor input)
+    {
+        if ((input.dim() != rank + 2 && !(rank == 1 && input.dim() == 2)) || input.size(1) != num_features)
+            throw new ArgumentException("Expected a batched input matching the BatchNorm feature count.");
+        double factor = momentum ?? 0.0;
+        if (training && track_running_stats && num_batches_tracked is not null)
+        {
+            num_batches_tracked.AdvanceBatch();
+            if (!momentum.HasValue) factor = 1.0 / num_batches_tracked.item<long>();
+        }
+        bool useInput = training || (running_mean is null && running_var is null);
+        bool useBuffers = !training || track_running_stats;
+        return torch.nn.functional.batch_norm(input,useBuffers ? running_mean : null,
+            useBuffers ? running_var : null,weight,bias,useInput,factor,eps);
+    }
+}
+
+public abstract class InstanceNorm : NormBase
+{
+    private readonly int rank;
+
+    protected InstanceNorm(string name, int rank, long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base(name,features,eps,momentum,affine,track,device,dtype)
+        => this.rank = rank;
+
+    public override Tensor forward(Tensor input)
+    {
+        bool single = input.dim() == rank + 1;
+        if ((!single && input.dim() != rank + 2) || input.size(single ? 0 : 1) != num_features)
+            throw new ArgumentException("Expected a batched or unbatched input matching the InstanceNorm feature count.");
+        Tensor x = single ? input.unsqueeze(0) : input;
+        Tensor y = torch.nn.functional.instance_norm(x,running_mean,running_var,weight,bias,
+            training || !track_running_stats,momentum ?? 0.1,eps);
+        return single ? y.squeeze(0) : y;
+    }
+}
+
+public sealed class BatchNorm1d : BatchNorm
+{
+    internal BatchNorm1d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("BatchNorm1d",1,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class BatchNorm2d : BatchNorm
+{
+    internal BatchNorm2d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("BatchNorm2d",2,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class BatchNorm3d : BatchNorm
+{
+    internal BatchNorm3d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("BatchNorm3d",3,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class InstanceNorm1d : InstanceNorm
+{
+    internal InstanceNorm1d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("InstanceNorm1d",1,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class InstanceNorm2d : InstanceNorm
+{
+    internal InstanceNorm2d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("InstanceNorm2d",2,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class InstanceNorm3d : InstanceNorm
+{
+    internal InstanceNorm3d(long features, double eps, double momentum, bool affine,
+        bool track, Device? device, ScalarType? dtype)
+        : base("InstanceNorm3d",3,features,eps,momentum,affine,track,device,dtype) { }
+}
+
+public sealed class GroupNorm : Module
+{
+    public long num_groups { get; set; }
+    public long num_channels { get; }
+    public double eps { get; set; }
+    public bool affine { get; set; }
+
+    private Parameter scale;
+    private Parameter offset;
+
+    public Parameter weight
+    {
+        get => scale;
+        set
+        {
+            SetParameter("weight",value);
+            scale = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    public Parameter? bias
+    {
+        get => offset;
+        set
+        {
+            SetParameter("bias",value);
+            offset = value;
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
+        }
+    }
+
+    internal GroupNorm(long groups, long channels, double eps, bool affine, Device? device, ScalarType? dtype)
+        : base("GroupNorm")
+    {
+        if (groups < 1 || channels < 0 || channels % groups != 0 || !torch.is_floating_point(dtype ?? float32))
+            throw new ArgumentException("Expected floating parameters and channels divisible by num_groups.");
+        num_groups = groups;
+        num_channels = channels;
+        this.eps = eps;
+        this.affine = affine;
+        if (affine)
+        {
+            weight = new Parameter(torch.ones(channels,dtype,device));
+            bias = new Parameter(torch.zeros(channels,dtype,device));
+        }
+    }
+
+    public void reset_parameters()
+    {
+        if (!affine) return;
+        using var guard = torch.no_grad();
+        if (weight is not null) weight.fill_(1L);
+        if (bias is not null) bias.zero_();
+    }
+
+    public override Tensor forward(Tensor input)
+    {
+        if (input.dim() < 3 || input.size(1) != num_channels)
+            throw new ArgumentException("Expected [N,C,...] matching the GroupNorm channel count.");
+        return torch.nn.functional.group_norm(input,num_groups,weight,bias,eps);
+    }
+}
+
+public sealed class LocalResponseNorm : Module
+{
+    public long size { get; set; }
+    public double alpha { get; set; }
+    public double beta { get; set; }
+    public double k { get; set; }
+
+    internal LocalResponseNorm(long size, double alpha, double beta, double k) : base("LocalResponseNorm")
+    {
+        this.size = size;
+        this.alpha = alpha;
+        this.beta = beta;
+        this.k = k;
+    }
+
+    public override Tensor forward(Tensor input)
+        => torch.nn.functional.local_response_norm(input,size,alpha,beta,k);
+}

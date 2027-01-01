@@ -11,18 +11,18 @@ use std::time::Instant;
 type Stamp = [u8; 32];
 
 #[derive(Serialize, Deserialize)]
-struct SavedEntry {
+struct SavedEntry<F = Function> {
     method_key: Stamp,
     body_stamp: Stamp,
     base_line: usize,
     local_line_deltas: Vec<isize>,
-    function: Function,
+    function: F,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct SavedBodies {
+#[derive(Serialize, Deserialize)]
+struct SavedBodies<F = Function> {
     fn_table: Vec<(Stamp, Option<usize>)>,
-    entries: Vec<SavedEntry>,
+    entries: Vec<SavedEntry<F>>,
 }
 
 pub(super) struct Bodies {
@@ -32,7 +32,7 @@ pub(super) struct Bodies {
     current_fn_table: Vec<(Stamp, Option<usize>)>,
     fn_remap: HashMap<usize, usize>,
     needs_fn_remap: bool,
-    recorded: Vec<(Stamp, Stamp, usize)>,
+    recorded: Vec<Option<Stamp>>,
     hits: usize,
     start: Instant,
 }
@@ -100,7 +100,13 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
             normalize_expr_locs(a, base_line);
             normalize_expr_locs(b, base_line);
         }
-        E::Choice(a, b, c) | E::Cell(a, b, c) => {
+        E::Cell(base, indices) => {
+            normalize_expr_locs(base, base_line);
+            for index in indices {
+                normalize_expr_locs(index, base_line);
+            }
+        }
+        E::Choice(a, b, c) => {
             normalize_expr_locs(a, base_line);
             normalize_expr_locs(b, base_line);
             normalize_expr_locs(c, base_line);
@@ -120,11 +126,9 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
             }
             normalize_expr_locs(term, base_line);
         }
-        E::NewMatrix(_, r, c, items) => {
-            normalize_expr_locs(r, base_line);
-            normalize_expr_locs(c, base_line);
-            for item in items {
-                normalize_expr_locs(item, base_line);
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
+            for v in extents.iter_mut().chain(values) {
+                normalize_expr_locs(v, base_line);
             }
         }
         E::NewArray(_, len, items) => {
@@ -181,6 +185,7 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
         | E::Base
         | E::OutVar(_, _)
         | E::TypeName(_)
+        | E::TypeEqual(..)
         | E::SizeOf(_) => {}
     }
 }
@@ -261,6 +266,9 @@ fn canonicalize_file_for_graph(file: &mut ast::File) {
     zero_loc(&mut file.loc);
     for imp in &mut file.imports {
         zero_loc(&mut imp.loc);
+    }
+    for alias in &mut file.aliases {
+        zero_loc(&mut alias.loc);
     }
     for en in &mut file.enums {
         zero_loc(&mut en.loc);
@@ -371,8 +379,6 @@ fn body_stamp(def: &Definition) -> Option<Stamp> {
         &def.method.param_in,
         &def.method.param_scoped,
         def.method.is_params,
-        def.using_system,
-        def.using_io,
     ))
     .ok()?;
     Some(cache::digest(&[&payload]))
@@ -442,7 +448,9 @@ fn remap_expr_fns(expr: &mut Expr, map: &HashMap<usize, usize>) {
         }
         E::Builtin(b, args) => {
             match b {
-                crate::hir::Builtin::Spawn { id, .. } | crate::hir::Builtin::CallbackPtr(id) => {
+                crate::hir::Builtin::Spawn { id, .. }
+                | crate::hir::Builtin::CallbackPtr(id)
+                | crate::hir::Builtin::DelegatePtr(Some(id)) => {
                     if let Some(&new_id) = map.get(id) {
                         *id = new_id;
                     }
@@ -480,16 +488,15 @@ fn remap_expr_fns(expr: &mut Expr, map: &HashMap<usize, usize>) {
                 remap_expr_fns(alt, map);
             }
         }
-        E::Cell(a, b, c) => {
-            remap_expr_fns(a, map);
-            remap_expr_fns(b, map);
-            remap_expr_fns(c, map);
+        E::Cell(base, indices) => {
+            remap_expr_fns(base, map);
+            for index in indices {
+                remap_expr_fns(index, map);
+            }
         }
-        E::Matrix(r, c, items) => {
-            remap_expr_fns(r, map);
-            remap_expr_fns(c, map);
-            for item in items {
-                remap_expr_fns(item, map);
+        E::Matrix(extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                remap_expr_fns(v, map);
             }
         }
         E::Array(len, items) => {
@@ -651,7 +658,10 @@ impl Bodies {
             &expansion.dependencies()?,
             &profile_byte,
         ]);
-        let saved = cache::read::<SavedBodies>("bodies", &key).unwrap_or_default();
+        let saved = cache::read::<SavedBodies>("bodies", &key).unwrap_or_else(|| SavedBodies {
+            fn_table: Vec::new(),
+            entries: Vec::new(),
+        });
         let mut saved_entries = HashMap::with_capacity(saved.entries.len());
         for entry in saved.entries {
             saved_entries.insert(entry.method_key, entry);
@@ -716,11 +726,15 @@ impl Bodies {
     }
 
     pub fn lookup(&mut self, def: &Definition) -> Option<Function> {
-        let mkey = method_key(def)?;
-        let bstamp = body_stamp(def)?;
-        let cur_line = def.method.loc.line;
-        self.recorded.push((mkey, bstamp, cur_line));
+        // prepare() already computed the signature in definition order.
+        // Cold rounds can request more specializations and restart. Avoid
+        // cloning, normalizing and hashing every body until it is needed.
+        let (mkey, _) = *self.current_fn_table.get(self.recorded.len())?;
+        self.recorded.push(None);
         let mut entry = self.saved_entries.remove(&mkey)?;
+        let bstamp = body_stamp(def)?;
+        *self.recorded.last_mut()? = Some(bstamp);
+        let cur_line = def.method.loc.line;
         if entry.body_stamp != bstamp {
             return None;
         }
@@ -751,31 +765,33 @@ impl Bodies {
         Some(entry.function)
     }
 
-    pub fn save(self, functions: &[Function]) {
+    pub fn save(self, defs: &[Definition], functions: &[Function]) {
         if self.recorded.len() != functions.len() || self.current_fn_table.len() != functions.len()
         {
             return;
         }
         if self.hits != functions.len() || self.needs_fn_remap {
-            let entries: Vec<SavedEntry> = self
-                .recorded
-                .into_iter()
-                .zip(functions)
-                .map(|((mkey, bstamp, base_line), f)| {
-                    let local_line_deltas = f
-                        .local_names
-                        .iter()
-                        .map(|&(_, _, line)| line as isize - base_line as isize)
-                        .collect();
-                    SavedEntry {
-                        method_key: mkey,
-                        body_stamp: bstamp,
-                        base_line,
-                        local_line_deltas,
-                        function: clone_function(f),
-                    }
-                })
-                .collect();
+            // Serialize HIR by reference. The on-disk schema is identical
+            // to SavedBodies<Function>, without a postcard round trip per body.
+            let mut entries = Vec::with_capacity(functions.len());
+            for (i, (def, f)) in defs.iter().zip(functions).enumerate() {
+                let Some(stamp) = self.recorded[i].or_else(|| body_stamp(def)) else {
+                    return;
+                };
+                let base_line = def.method.loc.line;
+                let local_line_deltas = f
+                    .local_names
+                    .iter()
+                    .map(|&(_, _, line)| line as isize - base_line as isize)
+                    .collect();
+                entries.push(SavedEntry {
+                    method_key: self.current_fn_table[i].0,
+                    body_stamp: stamp,
+                    base_line,
+                    local_line_deltas,
+                    function: f,
+                });
+            }
             let payload = SavedBodies {
                 fn_table: self.current_fn_table,
                 entries,
@@ -784,9 +800,4 @@ impl Bodies {
         }
         cache::trace_bodies(self.hits, functions.len(), self.start);
     }
-}
-
-fn clone_function(f: &Function) -> Function {
-    let bytes = postcard::to_allocvec(f).expect("serializable HIR function");
-    postcard::from_bytes(&bytes).expect("deserializable HIR function")
 }

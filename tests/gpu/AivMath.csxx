@@ -1,0 +1,63 @@
+static unsafe class Kernels
+{
+    static float Nested(float x) => log1pf(expm1f(x < -0.5f ? -0.5f : x));
+    static float Eval(float x, float y, int id)
+    {
+        if (id == 0) return fabsf(x);
+        if (id == 1) return copysignf(x, y);
+        if (id == 2) return fminf(x, y);
+        if (id == 3) return fmaxf(x, y);
+        if (id == 4) return fdimf(x, y);
+        if (id == 5) return nextafterf(x, y);
+        if (id == 6) return roundf(x);
+        if (id == 7) return rintf(x);
+        if (id == 8) return nearbyintf(x);
+        if (id == 9) return expf(x);
+        if (id == 10) return logf(x);
+        if (id == 11) return sqrtf(x);
+        if (id == 12) return rsqrtf(x);
+        if (id == 13) return log1pf(x);
+        if (id == 14) return expm1f(x);
+        if (id == 15) return log2f(x);
+        if (id == 16) return log10f(x);
+        if (id == 17) return hypotf(x, y);
+        if (id == 18) return erff(x);
+        if (id == 19) return erfcf(x);
+        if (id == 20) return tanhf(x);
+        if (id == 21) return sinf(x);
+        if (id == 22) return cosf(x);
+        if (id == 23) return floorf(x);
+        if (id == 24) return ceilf(x);
+        if (id == 25) return truncf(x);
+        if (id == 27) return fmodf(x,y);
+        if (id == 28) return remainderf(x,y);
+        if (id == 29) return x % y;
+        if (id == 30) { x %= y; return x; }
+        if (id == 31) return powf(x,y);
+        if (id == 32) return asinf(x);
+        if (id == 33) return acosf(x);
+        if (id == 34) return atanf(x);
+        if (id == 35) return atan2f(x,y);
+        if (id == 36) return tanf(x);
+        if (id == 37) return sinhf(x);
+        if (id == 38) return coshf(x);
+        if (id == 39) return asinhf(x);
+        if (id == 40) return acoshf(x);
+        if (id == 41) return atanhf(x);
+        if (id == 42) return exp2f(x);
+        if (id == 43) return cbrtf(x);
+        if (id == 44) return logbf(x);
+        if (id == 45) return ldexpf(x,17);
+        if (id == 46) return scalbnf(x,-37);
+        return Nested(x);
+    }
+
+    public static void Math(float* x, float* y, float* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        for (int op = 0; op < 47; op++) dst[47 * i + op] = Eval(x[i], y[i], op);
+    }
+
+    public static void Copy(float* input, float* output) { output[0] = input[0]; }
+}

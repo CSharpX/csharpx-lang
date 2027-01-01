@@ -1,0 +1,103 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // The streaming plan expects equal leading batch extents. More general
+        // broadcasting, masks, dropout and differentiable calls use the graph.
+        internal static Tensor TryOnlineAttention(Tensor q, Tensor k, Tensor v, int mode, bool grouped, float scale)
+        {
+            int rank = (int)q.dim();
+            if (k.dim() != rank || v.dim() != rank) return null;
+            for (int d = 0; d < rank - 3; d++)
+                if (q.size(d) != k.size(d) || q.size(d) != v.size(d)) return null;
+            int groups = 1;
+            if (rank >= 3)
+            {
+                long kv = k.size(-3);
+                if (kv < 1 || kv != v.size(-3) || q.size(-3) < 1 || q.size(-3) % kv != 0 ||
+                    (!grouped && kv != 1 && kv != q.size(-3))) return null;
+                groups = (int)(q.size(-3) / kv);
+            }
+            int depth = (int)q.size(-1);
+            int width = (int)v.size(-1);
+            if (depth == 0 || depth > 256 || width == 0 || width > 256) return null;
+            int rows = (int)q.size(-2);
+            int keys = (int)k.size(-2);
+            int placement = ResolvePlacement(q, k);
+            int other = ResolvePlacement(q, v);
+            ResolvePlacement(k, v);
+            if (placement == 0) placement = other;
+            long[] dims = q.shape;
+            dims[rank - 1] = width;
+            Tensor output = new Tensor(dims, ScalarType.Float32);
+            output.version.Placement = placement;
+            if (output.count == 0 || keys == 0) return output.CastData(q.dtype);
+            int heads = q.count / rows / depth;
+#if CSXX_GPU_HOST
+            if (placement >= 0)
+            {
+                // A private scope implements an ordinary synchronous call.
+                // A caller-owned scope retains the result on the same stream.
+                bool own = !DisposeScope.Active;
+                DisposeScope scope = own ? torch.NewDisposeScope() : null;
+                try
+                {
+                    Tensor query = q.CastData(ScalarType.Float32);
+                    Tensor key = object.ReferenceEquals(q, k) ? query : k.CastData(ScalarType.Float32);
+                    Tensor value = object.ReferenceEquals(v, k) ? key : (object.ReferenceEquals(v, q) ? query : v.CastData(ScalarType.Float32));
+                    TorchDevice.Attention(query, key, value, output, heads, groups,
+                                          rows, keys, depth, width, mode, scale);
+                    Tensor result = output.CastData(q.dtype);
+                    return own ? result.DetachFromDisposeScope() : result;
+                }
+                finally
+                {
+                    if (own) scope.Dispose();
+                }
+            }
+#endif
+            OnlineRows(q.values, k.values, v.values, output.values, heads, groups,
+                       rows, keys, depth, width, mode, scale);
+            return output.CastData(q.dtype);
+        }
+
+        private static void OnlineRows(float[] q, float[] k, float[] v, float[] y, int heads, int groups,
+                                       int rows, int keys, int depth, int width, int mode, float scale)
+        {
+            for (int row = 0; row < heads * rows; row++)
+            {
+                int start = row / rows / groups * keys;
+                int count = mode == 2 ? keys - rows + row % rows + 1 :
+                            (mode == 1 ? Math.Min(row % rows + 1, keys) : keys);
+                float peak = float.MinValue;
+                float total = 0;
+                for (int j = 0; j < count; j++)
+                {
+                    float score = 0;
+                    for (int d = 0; d < depth; d++)
+                        score += q[row * depth + d] * k[(start + j) * depth + d];
+                    score *= scale;
+                    float hi = score > peak ? score : peak;
+                    float prior = MathF.Exp(peak - hi);
+                    float weight = MathF.Exp(score - hi);
+                    total = total * prior + weight;
+                    for (int d = 0; d < width; d++)
+                    {
+                        int i = row * width + d;
+                        y[i] = y[i] * prior + weight * v[(start + j) * width + d];
+                    }
+                    peak = hi;
+                }
+                for (int d = 0; d < width; d++)
+                {
+                    int i = row * width + d;
+                    y[i] = total == 0 ? 0 : y[i] / total;
+                }
+            }
+        }
+    }
+}

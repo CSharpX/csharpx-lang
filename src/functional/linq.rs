@@ -6,11 +6,18 @@ fn sequence(item: &Type) -> Type {
     named(stdlib::SEQUENCE, vec![item.clone()])
 }
 
-pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Expr> {
+pub(super) fn source(at: &Loc, mut value: Expr, ty: &Type, item: &Type) -> Result<Expr> {
     if matches!(
         parts(ty),
         Some((
-            stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP,
+            stdlib::SEQUENCE
+                | stdlib::GROUPING
+                | stdlib::ORDERED
+                | stdlib::LOOKUP
+                | stdlib::ILIST
+                | stdlib::ICOLLECTION
+                | stdlib::READONLY_LIST
+                | stdlib::READONLY_COLLECTION,
             _
         ))
     ) {
@@ -31,7 +38,12 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
             "{at}: error CSXX2026: expected a vector, List<T>, HashSet<T> or IEnumerable<T> source"
         )
     };
-    Ok(call(at, adapter, vec![item.clone()], vec![value]))
+    // An argument name belongs to the outer call, never to the synthetic
+    // FromList/FromArray/etc. method used to adapt its value.
+    let label = value.label.take();
+    let mut adapted = call(at, adapter, vec![item.clone()], vec![value]);
+    adapted.label = label;
+    Ok(adapted)
 }
 
 pub(crate) fn is_linq_method(method: &str) -> bool {
@@ -423,13 +435,17 @@ impl Context<'_> {
         let actual = self
             .expr(right, None)?
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: cannot infer {method} inner sequence"))?;
-        let inner = element(&actual)
+        let inner = self
+            .catalog
+            .sequence_element(&actual)
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: {method} expects an inner sequence"))?;
         ensure!(
             explicit.get(1).is_none_or(|ty| plain(ty) == plain(&inner)),
             "{at}: error CSXX2026: incompatible {method} inner type '{inner}'"
         );
-        *right = source(at, right.clone(), &actual, &inner)?;
+        if element(&actual).is_some() {
+            *right = source(at, right.clone(), &actual, &inner)?;
+        }
         let mut params = vec![item.clone(), inner.clone()];
         if !zipped {
             let key = self.selector_type(&mut args[1], &item, explicit.get(2), method)?;
@@ -525,7 +541,8 @@ impl Context<'_> {
             }
             Type::Generic(name, params)
                 if params.len() == 1
-                    && matches!(name.as_str(), stdlib::SEQUENCE | stdlib::ORDERED) =>
+                    && (matches!(name.as_str(), stdlib::SEQUENCE | stdlib::ORDERED)
+                        || stdlib::list_interface(name)) =>
             {
                 (3, &params[0])
             }
@@ -696,7 +713,9 @@ impl Context<'_> {
         method: &str,
         mut args: Vec<Expr>,
     ) -> Result<(Expr, Type)> {
-        let mut item = element(ty)
+        let mut item = self
+            .catalog
+            .sequence_element(ty)
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: expected an enumerable source"))?;
         if let Some(first) = explicit.first() {
             let arity = match method {
@@ -720,7 +739,13 @@ impl Context<'_> {
                 "{at}: error CSXX2026: {method} expects a source of '{first}', found '{item}'"
             );
         }
-        let mut input = source(at, receiver, ty, &item)?;
+        // Custom classes already implement the projected IEnumerable<T>.
+        // Let the binder convert it directly, with no array/list wrapper.
+        let mut input = if element(ty).is_some() {
+            source(at, receiver, ty, &item)?
+        } else {
+            receiver
+        };
         if matches!(
             method,
             "Join" | "LeftJoin" | "RightJoin" | "GroupJoin" | "Zip"

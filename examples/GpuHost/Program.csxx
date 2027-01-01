@@ -1,0 +1,89 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint stream = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+bool recording = false;
+nint finish = Marshal.GetFunctionPointer(Callbacks.Finish);
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreateWithFlags(out stream, cudaStreamNonBlocking));
+    Check(cudaMallocHost(out host,64UL));
+    Check(cudaMalloc(out data,64UL));
+    Marshal.WriteInt32(host,0,4);
+    Marshal.WriteInt32(host,4,0);
+    if (cudaLaunchHostFunc(stream,IntPtr.Zero,host) != cudaErrorInvalidValue)
+        throw new Exception("Null callback accepted");
+
+    Check(cudaMemcpyAsync(data,host,4UL,cudaMemcpyHostToDevice,stream));
+    Check(Kernels.Increment(1,1,data,stream));
+    Check(cudaMemcpyAsync(host,data,4UL,cudaMemcpyDeviceToHost,stream));
+    Check(cudaLaunchHostFunc(stream,finish,host));
+    Check(cudaMemcpyAsync(data,host,4UL,cudaMemcpyHostToDevice,stream));
+    Check(Kernels.Increment(1,1,data,stream));
+    Check(cudaMemcpyAsync(host,data,4UL,cudaMemcpyDeviceToHost,stream));
+    Check(cudaStreamSynchronize(stream));
+    if (Marshal.ReadInt32(host,0) != 40 || Marshal.ReadInt32(host,4) != 1)
+        throw new Exception("Host function must run between the copies");
+
+#if CSXX_CPU || CSXX_NVIDIA
+    // The graph stores the argument address, so both launches see the
+    // current contents of the allocation and the same completion counter.
+    Check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+    recording = true;
+    Check(cudaLaunchHostFunc(stream,finish,host));
+    int rc = cudaStreamEndCapture(stream,out graph);
+    recording = false;
+    Check(rc);
+    Check(cudaGraphInstantiate(out exec,graph));
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    if (Marshal.ReadInt32(host,4) != 1) throw new Exception("Capture executed the callback");
+    Check(cudaGraphLaunch(exec,stream));
+    Check(cudaGraphLaunch(exec,stream));
+    Check(cudaStreamSynchronize(stream));
+    if (Marshal.ReadInt32(host,0) != 360 || Marshal.ReadInt32(host,4) != 3)
+        throw new Exception("Host function replay");
+    var notify = Marshal.GetFunctionPointer(Callbacks.Notify);
+    Check(cudaStreamAddCallback(stream,notify,host,0U));
+    Check(cudaStreamSynchronize(stream));
+    if (Marshal.ReadInt32(host,4) != 4) throw new Exception("Stream callback status");
+#endif
+    Console.WriteLine("Host function ordering passed");
+}
+finally
+{
+    if (recording) cudaStreamEndCapture(stream,out graph);
+    if (stream != IntPtr.Zero) cudaStreamSynchronize(stream);
+    if (exec != IntPtr.Zero) cudaGraphExecDestroy(exec);
+    if (graph != IntPtr.Zero) cudaGraphDestroy(graph);
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    Check(cudaShutdown(0));
+}
+
+static class Callbacks
+{
+    // Executed by the backend. Only touch the unmanaged payload and keep
+    // this code allocation-free, exception-free and independent of Cuda.
+    [UnmanagedCallersOnly]
+    public static unsafe void Finish(nint state)
+    {
+        int* p = (int*)state;
+        p[0] *= 3;
+        p[1] += 1;
+    }
+
+    [UnmanagedCallersOnly]
+    public static unsafe void Notify(nint stream, int status, nint state)
+    {
+        int* p = (int*)state;
+        if (status == 0 && stream != IntPtr.Zero) p[1] += 1;
+    }
+}

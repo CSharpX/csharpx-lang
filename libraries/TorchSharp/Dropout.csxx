@@ -1,0 +1,97 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static Dropout Dropout(double p = 0.5, bool inplace = false)
+            => new Dropout(p,inplace);
+        public static Dropout1d Dropout1d(double p = 0.5, bool inplace = false)
+            => new Dropout1d(p,inplace);
+        public static Dropout2d Dropout2d(double p = 0.5, bool inplace = false)
+            => new Dropout2d(p,inplace);
+        public static Dropout3d Dropout3d(double p = 0.5, bool inplace = false)
+            => new Dropout3d(p,inplace);
+        public static AlphaDropout AlphaDropout(double p = 0.5, bool inplace = false)
+            => new AlphaDropout(p,inplace);
+        public static FeatureAlphaDropout FeatureAlphaDropout(double p = 0.5) => new FeatureAlphaDropout(p,false);
+        public static FeatureAlphaDropout FeatureAlphaDropout(double p, bool inplace)
+            => new FeatureAlphaDropout(p,inplace);
+
+        public static partial class functional
+        {
+            public static Tensor dropout(Tensor input, double p = 0.5, bool training = true, bool inplace = false)
+                => input.Dropout(p,training,inplace,-1,false);
+            public static Tensor dropout1d(Tensor input, double p = 0.5, bool training = true, bool inplace = false)
+                => input.Dropout(p,training,inplace,1,false);
+            public static Tensor dropout2d(Tensor input, double p = 0.5, bool training = true, bool inplace = false)
+                => input.Dropout(p,training,inplace,2,false);
+            public static Tensor dropout3d(Tensor input, double p = 0.5, bool training = true, bool inplace = false)
+                => input.Dropout(p,training,inplace,3,false);
+            public static Tensor alpha_dropout(Tensor input, double p = 0.5, bool training = false, bool inplace = false)
+                => input.Dropout(p,training,inplace,-1,true);
+            public static Tensor feature_alpha_dropout(Tensor input, double p = 0.5, bool training = false, bool inplace = false)
+                => input.Dropout(p,training,inplace,0,true);
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor Dropout(double p, bool training, bool inplace, int spatial, bool alpha)
+        {
+            ResolvePlacement(this);
+            if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+            int rank = dimensions.Length;
+            if ((spatial == 1 && rank != 2 && rank != 3) || (spatial >= 0 && rank < 2))
+                throw new ArgumentException("Invalid feature dropout dimensions.");
+            if (!training || p == 0.0 || count == 0) return alias();
+            if (!is_floating_point()) throw new ArgumentException("Dropout requires floating input.");
+            if (inplace)
+            {
+                if (GradMode.Enabled && tracking)
+                    throw new InvalidOperationException("Use no_grad() before modifying a tracked tensor.");
+                ValidateWrite();
+            }
+            Tensor output;
+            if (p == 1.0) output = mul(0.0f);
+            else
+            {
+                // Store one multiplier per element or per channel. Do not
+                // fetch the input tensor to generate the mask.
+                long[] size = shape;
+                if (spatial >= 0)
+                {
+                    bool unbatched = (spatial == 1 && rank == 2) || (spatial == 3 && rank != 5);
+                    for (int d = unbatched ? 1 : 2; d < rank; d++) size[d] = 1;
+                }
+                Tensor weights = new Tensor(size,dtype);
+                Tensor offsets = alpha ? new Tensor(size,dtype) : null;
+                int[] order = spatial < 0 ? DrawOrder() : null;
+                double keep = 1.0-p;
+                const double saturation = 1.7580993408473766;
+                double scale = alpha ? 1.0 / Math.Sqrt((1.0 + p*saturation*saturation)*keep) : 1.0/keep;
+                double shift = saturation*scale;
+                uint[] words = Generator.Default.DrawWords(2L*weights.count);
+                for (int i = 0; i < weights.count; i++)
+                {
+                    bool active = Unit64(words,i) < keep;
+                    int pos = order == null ? i : DrawIndex(i,order);
+                    weights.WriteDouble(pos,active ? scale : 0.0);
+                    if (alpha)
+                    {
+                        double add = active ? 0.0 : RoundStorage(-shift);
+                        offsets.WriteDouble(pos,add + RoundStorage(shift*p));
+                    }
+                }
+                output = mul(weights.Place(PreferredDevice));
+                if (alpha) output = output.add(offsets.Place(PreferredDevice));
+            }
+            if (!inplace) return output;
+            copy_(output);
+            return alias();
+        }
+    }
+}

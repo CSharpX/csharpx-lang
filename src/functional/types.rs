@@ -21,18 +21,22 @@ pub(super) fn named(id: &str, args: Vec<Type>) -> Type {
 pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
     match plain(ty) {
         Type::Struct(s) | Type::Class(s) => Some((s, &[])),
-        Type::Generic(s, args) => Some((s, args)),
+        Type::Generic(s, args) => Some((crate::tuples::storage(s), args)),
         _ => None,
     }
 }
 
 pub(super) fn element(ty: &Type) -> Option<Type> {
     match plain(ty) {
-        Type::Matrix(t) | Type::Array(t) => Some(*t.clone()),
+        Type::Matrix(t, _) | Type::Array(t) => Some(*t.clone()),
         Type::Generic(n, p)
             if matches!(
                 n.as_str(),
                 stdlib::LIST
+                    | stdlib::ILIST
+                    | stdlib::ICOLLECTION
+                    | stdlib::READONLY_LIST
+                    | stdlib::READONLY_COLLECTION
                     | stdlib::HASH_SET
                     | stdlib::GENERIC_QUEUE
                     | stdlib::STACK
@@ -84,7 +88,8 @@ pub(crate) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Struct(n) if map.contains_key(n) => map[n].clone(),
         Type::Generic(n, args) => named(n, args.iter().map(|t| substitute(t, map)).collect()),
         Type::Array(item) => Type::Array(Box::new(substitute(item, map))),
-        Type::Matrix(item) => Type::Matrix(Box::new(substitute(item, map))),
+        Type::Pointer(item) => Type::Pointer(Box::new(substitute(item, map))),
+        Type::Matrix(item, rank) => Type::Matrix(Box::new(substitute(item, map)), *rank),
         Type::Task(item) => Type::Task(Box::new(substitute(item, map))),
         Type::Annotated(item) => Type::Annotated(Box::new(substitute(item, map))),
         Type::ByRef(item, out) => Type::ByRef(Box::new(substitute(item, map)), *out),
@@ -127,7 +132,7 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
         Type::Struct(n) => params.contains(n) && !map.contains_key(n),
         Type::Generic(_, args) => args.iter().any(|t| unresolved(t, params, map)),
         Type::Array(t)
-        | Type::Matrix(t)
+        | Type::Matrix(t, _)
         | Type::Task(t)
         | Type::Annotated(t)
         | Type::ByRef(t, _) => unresolved(t, params, map),
@@ -137,6 +142,9 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
 
 #[derive(Clone)]
 pub(super) struct Signature {
+    pub declaration_group: usize,
+    pub is_override: bool,
+    pub overload_priority: i32,
     pub params: Vec<Type>,
     pub param_names: Vec<String>,
     pub has_default: Vec<bool>,
@@ -147,6 +155,7 @@ pub(super) struct Signature {
     pub generics: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub instance: bool,
+    pub extension: bool,
     pub depth: usize,
     pub access: Access,
 }
@@ -219,14 +228,32 @@ impl std::ops::Deref for SourceBounds {
 #[derive(Default)]
 pub(super) struct Catalog {
     classes: HashMap<String, Shape>,
+    linq_sites: HashMap<std::path::PathBuf, HashSet<(usize, usize)>>,
 }
 
 impl Catalog {
+    pub(super) fn imports_linq(&self, loc: &Loc) -> bool {
+        self.linq_sites
+            .get(&loc.file)
+            .is_some_and(|sites| sites.contains(&(loc.line, loc.column)))
+    }
+
     pub fn new(files: &[File]) -> Self {
         let mut catalog = Self::default();
         let required = crate::ast::Class::required_types(files);
+        // Classes are merged before the catalog is built. Number each
+        // type once instead of cloning its name with every candidate.
+        let mut declaration_group = 0;
         for f in files {
+            if !f.linq_sites.is_empty() {
+                catalog
+                    .linq_sites
+                    .entry(f.loc.file.clone())
+                    .or_default()
+                    .extend(f.linq_sites.iter().copied());
+            }
             for s in &f.structs {
+                declaration_group += 1;
                 let mut methods: HashMap<_, Vec<_>> = HashMap::new();
                 for member in s.record_members() {
                     let (params, param_names): (Vec<_>, Vec<_>) = member.params.into_iter().unzip();
@@ -234,6 +261,9 @@ impl Catalog {
                         .entry(member.name.to_owned())
                         .or_default()
                         .push(Signature {
+                            declaration_group,
+                            is_override: false,
+                            overload_priority: 0,
                             params,
                             param_names,
                             has_default: vec![],
@@ -244,6 +274,7 @@ impl Catalog {
                             generics: vec![],
                             rules: vec![],
                             instance: true,
+                            extension: false,
                             depth: 0,
                             access: Access::Public,
                         });
@@ -269,6 +300,9 @@ impl Catalog {
                         ("ToString", vec![], vec![], Type::String),
                     ] {
                         methods.entry(name.to_owned()).or_default().push(Signature {
+                            declaration_group,
+                            is_override: false,
+                            overload_priority: 0,
                             params,
                             param_names,
                             has_default: vec![],
@@ -279,6 +313,7 @@ impl Catalog {
                             generics: vec![],
                             rules: vec![],
                             instance: true,
+                            extension: false,
                             depth: 0,
                             access: Access::Public,
                         });
@@ -303,6 +338,7 @@ impl Catalog {
                 );
             }
             for c in &f.classes {
+                declaration_group += 1;
                 let mut shape = Shape {
                     variance: c.declared_variance(),
                     reference: true,
@@ -352,16 +388,17 @@ impl Catalog {
                     if m.computed_setter().is_some() {
                         continue;
                     }
-                    // The original slot participates in overload resolution.
-                    // Dispatch to the override happens after selecting it.
-                    if matches!(m.dispatch, Dispatch::Override | Dispatch::SealedOverride) {
-                        continue;
-                    }
                     shape
                         .methods
                         .entry(m.name.clone())
                         .or_default()
                         .push(Signature {
+                            declaration_group,
+                            is_override: matches!(
+                                m.dispatch,
+                                Dispatch::Override | Dispatch::SealedOverride
+                            ),
+                            overload_priority: m.overload_priority,
                             params: m.params.iter().map(|p| p.1.clone()).collect(),
                             param_names: (0..m.params.len())
                                 .map(|idx| {
@@ -380,6 +417,7 @@ impl Catalog {
                             generics: m.type_params.clone(),
                             rules: m.rules.clone(),
                             instance: m.instance,
+                            extension: m.extension,
                             depth: 0,
                             access: m.access,
                         });
@@ -518,12 +556,36 @@ impl Catalog {
         })
     }
 
+    pub fn sequence_element(&self, ty: &Type) -> Option<Type> {
+        element(ty).or_else(|| element(&self.projection(ty, stdlib::SEQUENCE)?))
+    }
+
     fn projection(&self, ty: &Type, target: &str) -> Option<Type> {
         let mut found = None;
-        for (_, shape, map) in self.hierarchy(ty) {
-            for parent in &shape.bases {
-                if parts(parent).is_some_and(|(n, _)| n == target) {
+        // Follow inherited interfaces as well as the ordinary class chain.
+        // IList<T> -> ICollection<T> -> IEnumerable<T> is one conversion.
+        // Distinct instantiations in a diamond cannot supply a unique bound.
+        let mut pending = vec![ty.clone()];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            for (_, shape, map) in self.hierarchy(&current) {
+                for parent in &shape.bases {
+                    let Some((owner, _)) = parts(parent) else {
+                        continue;
+                    };
+                    if owner != target && !self.classes.get(owner).is_some_and(|s| s.interface) {
+                        continue;
+                    }
                     let concrete = substitute(parent, &map);
+                    if owner != target {
+                        if concrete.to_string().len() >= 4096 || visited.len() >= 128 {
+                            return None;
+                        }
+                        if visited.insert(concrete.clone()) {
+                            pending.push(concrete);
+                        }
+                        continue;
+                    }
                     if found.as_ref().is_some_and(|other| other != &concrete) {
                         return None;
                     }
@@ -550,6 +612,9 @@ impl Catalog {
     // The source catalog precedes specialization. Compare nominal types
     // through their declared bases while keeping value arguments invariant.
     pub fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
+        if *to == Type::ArrayBase && matches!(plain(from), Type::Array(_) | Type::Matrix(..)) {
+            return true;
+        }
         if from == to || to.view_of(from) || to.memory_of(from) {
             return true;
         }
@@ -560,10 +625,24 @@ impl Catalog {
             return false;
         }
         if let Some((stdlib::NULLABLE, [inner])) = parts(to) {
-            if let Some((stdlib::NULLABLE, [from_inner])) = parts(from) {
-                return from_inner == inner || crate::sema::widens(from_inner, inner);
-            }
-            return from == inner || crate::sema::widens(from, inner);
+            let src = match parts(from) {
+                Some((stdlib::NULLABLE, [from_inner])) => from_inner,
+                _ => from,
+            };
+            return src == inner
+                || crate::sema::widens(src, inner)
+                || matches!(parts(inner), Some((name,_)) if crate::tuples::is_tuple(name))
+                    && self.implicit(src, inner, depth + 1);
+        }
+        if let Some((target, [item])) = parts(to)
+            && stdlib::list_interface(target)
+            && let Type::Array(source) = plain(from)
+        {
+            return source.as_ref() == item
+                || matches!(target, stdlib::READONLY_LIST | stdlib::READONLY_COLLECTION)
+                    && self.reference(source)
+                    && self.reference(item)
+                    && self.implicit(source, item, depth + 1);
         }
         if let Some((stdlib::SEQUENCE, [item])) = parts(to)
             && let Some(source) = arguments::adapted_item(from)
@@ -579,6 +658,13 @@ impl Catalog {
         let Some((target, args)) = parts(to) else {
             return false;
         };
+        if crate::tuples::is_tuple(source) && crate::tuples::is_tuple(target) {
+            return original.len() == args.len()
+                && original
+                    .iter()
+                    .zip(args)
+                    .all(|(a, b)| self.implicit(a, b, depth + 1));
+        }
         if source != target {
             return self
                 .projection(from, target)
@@ -648,9 +734,12 @@ impl Catalog {
                     map.fixed.remove(n);
                 }
             }
-            (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map, Variance::Invariant),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => {
+                self.bind(a, b, params, map, Variance::Invariant)
+            }
+            (Type::Array(a), Type::Array(b)) | (Type::Task(a), Type::Task(b)) => {
+                self.bind(a, b, params, map, Variance::Invariant)
+            }
             (Type::ByRef(a, _), b) => self.bind(a, b, params, map, Variance::Invariant),
             (a @ Type::Generic(_, left), b) if a.span_view() => {
                 if let Some(element) = a.infer_view_element(b, direction == Variance::Out) {
@@ -662,7 +751,7 @@ impl Catalog {
                     return;
                 };
                 let projected;
-                let cand = if name == a {
+                let cand = if name == crate::tuples::storage(a) {
                     b
                 } else if direction == Variance::Out {
                     projected = self.projection(b, a);
@@ -770,11 +859,12 @@ impl Catalog {
         {
             return Some(ty);
         }
-        if id == "Length"
-            && matches!(
-                plain(owner),
-                Type::Array(_) | Type::Matrix(_) | Type::String
-            )
+        if (id == "Length" && *plain(owner) == Type::String)
+            || (matches!(id, "Length" | "Rank")
+                && matches!(
+                    plain(owner),
+                    Type::Array(_) | Type::Matrix(..) | Type::ArrayBase
+                ))
         {
             return Some(Type::Int);
         }
@@ -825,6 +915,7 @@ impl Catalog {
     // arity, constraints, argument conversions and lambda bodies are known.
     pub fn overloads(&self, owner: &Type, id: &str, caller: Option<&str>) -> Vec<Signature> {
         let mut result = vec![];
+        let mut overrides: Vec<Signature> = vec![];
         for (depth, (decl, shape, map)) in self.hierarchy(owner).enumerate() {
             if depth > 0 && id == "<ctor>" {
                 break;
@@ -857,6 +948,28 @@ impl Catalog {
                             *bound = substitute(bound, &map);
                         }
                     }
+                }
+                // Associate overrides after substitution so Base<T>.F(T)
+                // and Derived : Base<int>.F(int) identify the same slot.
+                let same_slot = |other: &Signature| {
+                    sig.instance == other.instance
+                        && sig.params == other.params
+                        && sig.generics.len() == other.generics.len()
+                        && (0..sig.params.len()).all(|p| {
+                            (sig.in_flags.get(p) == Some(&true))
+                                == (other.in_flags.get(p) == Some(&true))
+                        })
+                };
+                if sig.is_override {
+                    if !overrides.iter().any(same_slot) {
+                        overrides.push(sig);
+                    }
+                    continue;
+                }
+                if let Some(idx) = overrides.iter().position(same_slot) {
+                    let visible = overrides.remove(idx);
+                    sig.param_names = visible.param_names;
+                    sig.has_default = visible.has_default;
                 }
                 result.push(sig);
             }

@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using TorchSharp;
+using static TorchSharp.torch;
+
+if (CurrentDisposeScope != null) throw new Exception("Scope at entry");
+var stats = DisposeScopeManager.Statistics;
+stats.Reset();
+var before = ones(3);
+var outer = NewDisposeScope();
+if (!object.ReferenceEquals(outer, CurrentDisposeScope) || outer.DisposablesCount != 0)
+    throw new Exception("Current scope");
+outer.Attach(before);
+outer.Attach(before);
+var one = ones(3);
+var two = ones(3);
+var view = one.narrow(0, 1, 2);
+if (outer.DisposablesCount != 4 || !outer.Contains(one) || !outer.Contains(two) ||
+    !outer.Contains(view) || stats.CreatedInScopeCount != 3 || stats.CreatedOutsideScopeCount != 1 ||
+    stats.AttachedToScopeCount != 1 || stats.ThreadTotalLiveCount != 4)
+    throw new Exception("Registration or double attachment");
+var snapshot = outer.DisposablesView;
+one.Dispose();
+one.Dispose();
+if (!one.IsInvalid || outer.Contains(one) || snapshot.Length != 4 || outer.DisposablesCount != 3 ||
+    view[0].item() != 1) throw new Exception("Shared storage was disposed");
+int errors = 0;
+try { one.sum(); } catch (ObjectDisposedException) { errors++; }
+var held = outer.DisposeEverythingBut(before, view);
+if (!object.ReferenceEquals(held.first, before) || !object.ReferenceEquals(held.second, view) ||
+    !two.IsInvalid || view.IsInvalid || outer.DisposablesCount != 2)
+    throw new Exception("DisposeEverythingBut");
+
+Tensor kept;
+Tensor alias;
+Tensor detached;
+var inner = NewDisposeScope();
+using (inner)
+{
+    var x = tensor(new float[] { 3, 4, 5 });
+#if CSXX_GPU_HOST
+    x = x.cuda();
+#endif
+    var y = x.square();
+    alias = y.narrow(0, 1, 2);
+    kept = alias.MoveToOuterDisposeScope();
+    if (!object.ReferenceEquals(kept, alias) || inner.Contains(kept) || !outer.Contains(kept))
+        throw new Exception("Promotion");
+#if CSXX_GPU_HOST
+    if (inner.Downloads != 0 || !kept.is_device_resident) throw new Exception("Promotion downloaded");
+#endif
+    var z = before.MoveToOtherDisposeScope(inner);
+    if (!inner.Contains(z) || outer.Contains(z)) throw new Exception("Adoption");
+    z.MoveToOtherDisposeScope(kept);
+    if (!outer.Contains(z)) throw new Exception("Owner tensor");
+    detached = inner.Detach(ones(1));
+    if (inner.Contains(detached)) throw new Exception("Detach");
+    var pair = inner.MoveToOuter(ones(1), ones(1));
+    if (!outer.Contains(pair.first) || !outer.Contains(pair.second)) throw new Exception("Move pair");
+}
+if (alias.IsInvalid || kept[0].item() != 16 || kept[1].item() != 25 || detached.item() != 1)
+    throw new Exception("Scope promoted a dangling buffer");
+try { inner.Attach(before); } catch (ObjectDisposedException) { errors++; }
+var wrapped = WrappedTensorDisposeScope(() => tensor(5.0f).square());
+if (!outer.Contains(wrapped) || wrapped.item() != 25) throw new Exception("Wrapped scope");
+var c = zeros(1);
+var changed = c.to_type(float64, disposeAfter:true);
+if (!c.IsInvalid || changed.IsInvalid || changed.dtype != float64) throw new Exception("disposeAfter");
+var same = changed.to_type(float64, disposeAfter:true);
+if (!changed.IsInvalid || same.IsInvalid || same.item<double>() != 0)
+    throw new Exception("Same dtype disposeAfter");
+var child = Task.Run(() => Child.Test());
+if (!child.Result || !object.ReferenceEquals(CurrentDisposeScope, outer)) throw new Exception("Worker isolation");
+var custom = new Resource();
+var add = new List<IDisposable>();
+add.Add(custom);
+var attached = outer.Attach(add);
+if (!object.ReferenceEquals(attached[0], custom)) throw new Exception("IEnumerable attachments");
+outer.Attach(custom);
+var forgotten = new Resource();
+outer.Attach(forgotten);
+outer.MarkAsDisposed(forgotten);
+outer.DisposeEverything();
+if (custom.Count != 1 || forgotten.Count != 0 || !kept.IsInvalid || outer.DisposablesCount != 0 ||
+    !wrapped.IsInvalid) throw new Exception("Explicit cleanup");
+var last = tensor(2.0f);
+outer.Dispose();
+outer.Dispose();
+if (!last.IsInvalid || CurrentDisposeScope != null || detached.item() != 1) throw new Exception("Exit");
+detached.Dispose();
+if (stats.ThreadTotalLiveCount != 0 || stats.DetachedFromScopeCount != 1 ||
+    stats.DisposedOutsideScopeCount != 1 || !stats.ToString().StartsWith("ThreadTotalLiveCount: 0")) throw new Exception("Statistics");
+var fault = NewDisposeScope();
+var resource = new Resource();
+fault.Attach(resource);
+fault.Attach(new Throwing());
+var doomed = ones(1);
+try { fault.Dispose(); } catch (ArgumentException) { errors++; }
+if (errors != 3 || !doomed.IsInvalid || CurrentDisposeScope != null || resource.Count != 1)
+    throw new Exception("Exception cleanup");
+using (var life = NewDisposeScope())
+{
+#if CSXX_GPU_HOST
+    var shared = ones(9, device:CUDA);
+    var heldView = shared.narrow(0, 2, 4);
+    shared.Dispose();
+    var finalRef = heldView[0];
+    if (life.LiveDeviceBytes != 36 || life.LiveDeviceAllocations != 1 || finalRef.item() != 1)
+        throw new Exception("Disposed backing store still in use");
+    heldView.Dispose();
+    if (life.LiveDeviceBytes != 36 || finalRef.item() != 1) throw new Exception("Lost scalar view");
+    finalRef.Dispose();
+    if (life.LiveDeviceBytes != 0) throw new Exception("Unreferenced allocation kept alive");
+    var temp = ones(3, device:CUDA).square().relu();
+    life.DisposeEverythingBut(temp);
+    if (life.LiveDeviceAllocations != 1 || life.LiveDeviceBytes != 12 || temp[1].item() != 1)
+        throw new Exception("Retained allocation");
+    life.DisposeEverything();
+    if (life.LiveDeviceAllocations != 0) throw new Exception("Native cleanup");
+#endif
+    var leaf = tensor(new float[] { -3, 2, 4 }, requires_grad:true);
+    Tensor loss;
+    Tensor hidden;
+    using (var nested = NewDisposeScope())
+    {
+        hidden = leaf.square();
+        var masked = hidden.masked_fill(hidden < 6, 0.0f);
+        loss = masked.sum().MoveToOuterDisposeScope();
+#if CSXX_GPU_HOST
+        if (nested.Downloads != 0) throw new Exception("Gradient promotion downloaded intermediates");
+#endif
+    }
+    if (!hidden.IsInvalid || loss.IsInvalid) throw new Exception("Handle lifetime");
+    using (NewDisposeScope()) loss.backward();
+    if (leaf.grad.IsInvalid || leaf.grad[0].item() != -6 || leaf.grad[1].item() != 0 ||
+        leaf.grad[2].item() != 8) throw new Exception("Saved tensors did not survive scope exit");
+    try { hidden.sum(); } catch (ObjectDisposedException) { errors++; }
+    if (errors != 4) throw new Exception("Internal graph access leaked");
+}
+Console.WriteLine("TorchSharp dispose scopes passed");
+
+sealed class Resource : IDisposable
+{
+    public int Count;
+    public void Dispose() { Count++; }
+}
+sealed class Throwing : IDisposable
+{
+    public void Dispose() { throw new ArgumentException("failure"); }
+}
+static class Child
+{
+    public static bool Test()
+    {
+        if (CurrentDisposeScope != null || DisposeScopeManager.Statistics.ThreadTotalLiveCount != 0) return false;
+        using var nested = NewDisposeScope();
+        var t = tensor(17);
+        return nested.Contains(t) && t.item<int>() == 17;
+    }
+}

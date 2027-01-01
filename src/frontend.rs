@@ -39,12 +39,18 @@ fn read<'a>(
     implicit: &HashSet<PathBuf>,
     owners: &HashMap<PathBuf, usize>,
     configs: &Symbols,
+    generated: &[(&Path, &str)],
 ) -> Result<Vec<Source<'a>>> {
     paths
         .iter()
         .map(|path| {
-            let text =
-                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            // Generated bindings are compiler-owned. Their stable diagnostic
+            // paths are cache identities, never files to trust on disk.
+            let text = match generated.iter().find(|(p, _)| *p == path) {
+                Some((_, text)) => (*text).to_owned(),
+                None => fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            };
             let owner_id = owners.get(path).copied().unwrap_or(0);
             // Source packages use only the platform symbols. Project-defined
             // constants never flow into an imported compilation unit.
@@ -134,6 +140,14 @@ impl<'a> Snapshot<'a> {
         project: &'a Project,
         target: Option<crate::target::TargetSpec>,
     ) -> Result<Self> {
+        Self::load_with_generated(project, target, &[])
+    }
+
+    pub fn load_with_generated(
+        project: &'a Project,
+        target: Option<crate::target::TargetSpec>,
+        generated: &[(&Path, &str)],
+    ) -> Result<Self> {
         cache::measured("sources", || {
             let effective_target = target.unwrap_or_else(crate::target::TargetSpec::host);
             let platform: Vec<String> = effective_target
@@ -177,14 +191,17 @@ impl<'a> Snapshot<'a> {
             let owners = &project.file_owners;
             let paths = &project.files;
             let sources = if paths.len() < 128 {
-                read(paths, &owned, implicit, owners, &configs)?
+                read(paths, &owned, implicit, owners, &configs, generated)?
             } else {
                 // Bound parallel I/O. Join in discovery order so scheduling
                 // never determines source positions or diagnostic priority.
                 thread::scope(|scope| -> Result<Vec<_>> {
                     let workers: Vec<_> = paths
                         .chunks(paths.len().div_ceil(4))
-                        .map(|part| scope.spawn(|| read(part, &owned, implicit, owners, &configs)))
+                        .map(|part| {
+                            scope
+                                .spawn(|| read(part, &owned, implicit, owners, &configs, generated))
+                        })
                         .collect();
                     let mut sources = Vec::with_capacity(paths.len());
                     for worker in workers {
@@ -272,6 +289,7 @@ impl<'a> Snapshot<'a> {
     pub fn resolve(&self) -> Result<Vec<ast::File>> {
         let mut parsed = Vec::with_capacity(self.sources.len());
         let mut globals_by_owner: HashMap<usize, Vec<ast::Import>> = HashMap::new();
+        let mut aliases_by_owner: HashMap<usize, Vec<ast::UsingAlias>> = HashMap::new();
         for (source, units) in self.sources.iter().zip(self.trees()) {
             let units = units?;
             for file in &units {
@@ -287,9 +305,23 @@ impl<'a> Snapshot<'a> {
                         file.loc
                     );
                 }
+                for alias in file.aliases.iter().filter(|a| a.global) {
+                    let entry = aliases_by_owner.entry(source.owner_id).or_default();
+                    // A namespace scope inherits its compilation-unit aliases.
+                    // Repeated declarations at different locations must be diagnosed.
+                    if !entry.iter().any(|a| {
+                        a.loc.file == alias.loc.file
+                            && a.loc.line == alias.loc.line
+                            && a.loc.column == alias.loc.column
+                    }) {
+                        entry.push(alias.clone());
+                    }
+                }
                 for import in file.imports.iter().filter(|i| i.global) {
                     let entry = globals_by_owner.entry(source.owner_id).or_default();
-                    if !entry.iter().any(|existing| existing.path == import.path) {
+                    if !entry.iter().any(|existing| {
+                        existing.path == import.path && existing.is_static == import.is_static
+                    }) {
                         entry.push(import.clone());
                     }
                 }
@@ -300,17 +332,20 @@ impl<'a> Snapshot<'a> {
         for (source, units) in parsed {
             let shared_globals = globals_by_owner.get(&source.owner_id);
             for mut file in units {
+                if let Some(aliases) = aliases_by_owner.get(&source.owner_id) {
+                    file.aliases.retain(|a| !a.global);
+                    file.aliases.extend(aliases.iter().cloned());
+                }
                 if let Some(globals) = shared_globals {
                     for g in globals {
-                        if !file
-                            .imports
-                            .iter()
-                            .any(|i| i.scope.is_empty() && i.path == g.path)
-                        {
+                        if !file.imports.iter().any(|i| {
+                            i.scope.is_empty() && i.path == g.path && i.is_static == g.is_static
+                        }) {
                             file.imports.push(ast::Import {
                                 loc: g.loc.clone(),
                                 scope: String::new(),
                                 path: g.path.clone(),
+                                is_static: g.is_static,
                                 global: true,
                                 implicit: false,
                             });
@@ -322,20 +357,19 @@ impl<'a> Snapshot<'a> {
                         if !file
                             .imports
                             .iter()
-                            .any(|i| i.scope.is_empty() && i.path == ns)
+                            .any(|i| i.scope.is_empty() && !i.is_static && i.path == ns)
                         {
                             file.imports.push(ast::Import {
                                 loc: file.loc.clone(),
                                 scope: String::new(),
                                 path: ns.to_owned(),
+                                is_static: false,
                                 global: true,
                                 implicit: true,
                             });
                         }
                     }
                 }
-                file.using_system = file.imports.iter().any(|i| i.path == "System");
-                file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
                 files.push(file);
             }
         }
@@ -348,17 +382,23 @@ impl<'a> Snapshot<'a> {
     }
 
     pub fn check(&self, library: bool) -> Result<()> {
+        self.check_using(|| {
+            self.analyze(if library {
+                sema::Mode::Library
+            } else {
+                sema::Mode::Application
+            })
+        })
+    }
+
+    pub(crate) fn check_using(&self, analyze: impl FnOnce() -> Result<hir::Program>) -> Result<()> {
         let start = Instant::now();
         if cache::get("checked", &self.id).as_deref() == Some(b"ok") {
             cache::trace("frontend", "hit", start);
             return Ok(());
         }
         cache::trace("frontend", miss(), start);
-        self.analyze(if library {
-            sema::Mode::Library
-        } else {
-            sema::Mode::Application
-        })?;
+        analyze()?;
         cache::put("checked", &self.id, b"ok");
         Ok(())
     }
@@ -375,6 +415,17 @@ impl<'a> Snapshot<'a> {
         native: bool,
         target: Option<crate::target::TargetSpec>,
     ) -> Result<Product> {
+        self.product_using(mode, release, native, target, || self.analyze(mode))
+    }
+
+    pub(crate) fn product_using(
+        &self,
+        mode: sema::Mode,
+        release: bool,
+        native: bool,
+        target: Option<crate::target::TargetSpec>,
+        analyze: impl FnOnce() -> Result<hir::Program>,
+    ) -> Result<Product> {
         let start = Instant::now();
         let tests = matches!(mode, sema::Mode::Tests(_));
         let options = [tests, release, native].map(u8::from);
@@ -385,7 +436,7 @@ impl<'a> Snapshot<'a> {
             return Ok(product);
         }
         cache::trace("frontend", miss(), start);
-        let program = self.analyze(mode)?;
+        let program = analyze()?;
         let product = lower_product_for_target(&program, release, native, target)?;
         cache::write("frontend", &key, &product);
         if !tests {
@@ -477,7 +528,7 @@ fn program_uses_os_sys(program: &hir::Program) -> bool {
                 expr_uses(recv) || entries.iter().any(|(_, xs)| xs.iter().any(expr_uses))
             }
             E::Array(len, items) => expr_uses(len) || items.iter().any(expr_uses),
-            E::Matrix(r, c, items) => expr_uses(r) || expr_uses(c) || items.iter().any(expr_uses),
+            E::Matrix(dims, items) => dims.iter().chain(items).any(expr_uses),
             E::RecordCopy(base, updates) => {
                 expr_uses(base) || updates.iter().any(|(_, v)| expr_uses(v))
             }
@@ -498,7 +549,7 @@ fn program_uses_os_sys(program: &hir::Program) -> bool {
                 value: b,
                 ..
             } => expr_uses(a) || expr_uses(b),
-            E::Cell(a, b, c) => expr_uses(a) || expr_uses(b) || expr_uses(c),
+            E::Cell(a, indices) => expr_uses(a) || indices.iter().any(expr_uses),
             E::Choice(a, b, c) => {
                 expr_uses(a) || expr_uses(b) || c.as_deref().is_some_and(expr_uses)
             }
@@ -563,6 +614,7 @@ pub fn lower_product_for_target(
         http: used(stdlib::HTTP_CLIENT),
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
+        array_views: program.array_views,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
         ffi: used(stdlib::INT_PTR)
@@ -617,6 +669,7 @@ pub fn lower_product_for_fuzz(
         http: used(stdlib::HTTP_CLIENT),
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
+        array_views: program.array_views,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
         ffi: used(stdlib::INT_PTR)

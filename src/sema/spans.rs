@@ -11,6 +11,7 @@ impl Type {
     // validating open method bodies. Concrete instantiations are rechecked.
     pub(crate) fn span_scalar(&self) -> bool {
         self.numeric()
+            || self.reduced_float()
             || matches!(self, Bool | Char)
             || (matches!(self, Self::Struct(_)) && self.validation_witness())
     }
@@ -18,7 +19,7 @@ impl Type {
     pub(crate) fn span_width(&self) -> u32 {
         match self {
             Byte | SByte | Bool => 1,
-            Short | UShort | Char => 2,
+            Short | UShort | Char | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
@@ -64,6 +65,8 @@ impl Type {
                 "long" => Long,
                 "ulong" => ULong,
                 "float" => Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" => Double,
                 "decimal" => Decimal,
                 witness if witness.starts_with('<') => Type::Struct(witness.into()),
@@ -91,7 +94,7 @@ impl Type {
             | Self::Pointer(t)
             | Self::Annotated(t)
             | Self::Task(t)
-            | Self::Matrix(t)
+            | Self::Matrix(t, _)
             | Self::Array(t) => t.contains_span_view(),
             Self::Generic(_, args) => self.span_view() || args.iter().any(Self::contains_span_view),
             _ => self.span_view(),
@@ -160,7 +163,7 @@ pub(super) fn contains_ref_like_type(ty: &Type, layouts: &aggregates::Layouts) -
         | Type::Pointer(t)
         | Type::Annotated(t)
         | Type::Task(t)
-        | Type::Matrix(t)
+        | Type::Matrix(t, _)
         | Type::Array(t) => contains_ref_like_type(t, layouts),
         Type::Generic(_, args) => {
             is_ref_like_type(ty, layouts) || args.iter().any(|a| contains_ref_like_type(a, layouts))
@@ -205,54 +208,6 @@ pub(super) fn validate_signature(
         );
     }
     Ok(())
-}
-
-fn estimate_element_bytes(
-    ty: &Type,
-    layouts: &aggregates::Layouts,
-    visited: &mut HashSet<String>,
-) -> u32 {
-    match ty {
-        Byte | SByte | Bool => 1,
-        Short | UShort | Char => 2,
-        Int | UInt | Float => 4,
-        Long | ULong | Double | Type::Pointer(_) => 8,
-        Decimal => 16,
-        Type::Enum(def) => {
-            if def.wide {
-                8
-            } else {
-                4
-            }
-        }
-        Type::Struct(name) => {
-            if stdlib::is_vector128(name) {
-                return 16;
-            }
-            if stdlib::is_vector256(name) {
-                return 32;
-            }
-            let Some(s) = layouts.get(name.as_str()) else {
-                return 8;
-            };
-            if !visited.insert(name.clone()) {
-                return 8;
-            }
-            if let Some(count) = s.inline_array {
-                let elem_sz = estimate_element_bytes(&s.fields[0].1, layouts, visited);
-                visited.remove(name);
-                return elem_sz.saturating_mul(count).max(1);
-            }
-            let sum: u32 = s
-                .fields
-                .iter()
-                .map(|(_, ft, _)| estimate_element_bytes(ft, layouts, visited))
-                .fold(0u32, u32::saturating_add);
-            visited.remove(name);
-            sum.max(s.layout.and_then(|l| l.size).unwrap_or(0)).max(1)
-        }
-        _ => 8,
-    }
 }
 
 pub(super) mod prefix;
@@ -598,8 +553,18 @@ impl Checker<'_> {
             unreachable!()
         };
         let loc = &node.loc;
+        let matches_element = match &ty {
+            Type::Pointer(inner) => {
+                ensure!(
+                    self.unsafe_depth > 0,
+                    "{loc}: error CSXX2015: pointer stackalloc requires unsafe context"
+                );
+                inner.as_ref() == element
+            }
+            _ => !element.validation_witness() && self.span_element(&ty).as_ref() == Some(element),
+        };
         ensure!(
-            !element.validation_witness() && self.span_element(&ty).as_ref() == Some(element),
+            matches_element,
             "{loc}: error CSXX2029: use the same concrete value type on both sides, for example Span<int> data = stackalloc int[8]"
         );
         ensure!(
@@ -617,8 +582,8 @@ impl Checker<'_> {
                 bail!("{loc}: error CSXX2029: stackalloc length must be a nonnegative int constant")
             }
         };
-        let elem_bytes = estimate_element_bytes(element, self.layouts, &mut HashSet::new());
-        let _bytes = self.stack_budget.reserve(loc, n, elem_bytes)?;
+        let elem_bytes = crate::llvm::ffi::stack_stride(element, self.layouts);
+        self.stack_budget.reserve(loc, n, elem_bytes)?;
         Ok(Expr {
             ty,
             kind: E::Builtin(Builtin::StackBytes(n as u32), vec![]),
@@ -664,7 +629,7 @@ pub(super) enum EscapeKind {
 
 // A conservative sum across branches prevents lowering many small sites
 // into one oversized frame. Charge one aligned slot even for an empty view.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct StackBudget {
     bytes: u64,
     sites: u32,

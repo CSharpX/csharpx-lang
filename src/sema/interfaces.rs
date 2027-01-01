@@ -5,6 +5,8 @@ use crate::stdlib;
 
 #[derive(Default)]
 pub(super) struct Contracts {
+    pub(super) delegates: HashSet<String>,
+    pub(super) conversions: HashMap<String, Vec<usize>>,
     pub(super) records: HashSet<String>,
     // A variant interface reuses the source implementation for the same
     // declaration slot. Do not add these edges to the nominal inference graph.
@@ -17,6 +19,7 @@ pub(super) struct Contracts {
     pub(super) struct_interfaces: HashMap<String, HashSet<String>>,
     pub(super) concrete: Vec<(Loc, String)>,
     pub(super) parents: HashMap<String, String>,
+    pub(super) declared_interfaces: HashMap<String, Vec<String>>,
     pub(super) bases: HashMap<String, HashSet<String>>,
     pub(super) abstracts: HashSet<String>,
     pub(super) sealed_classes: HashSet<String>,
@@ -93,6 +96,16 @@ impl Contracts {
     }
 
     pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
+        if target.object_root() {
+            return match source {
+                Type::String | Type::Array(_) | Type::Matrix(..) | Type::ArrayBase => true,
+                Type::Class(name) => !self.is_com_type(name) && !name.starts_with('<'),
+                _ => false,
+            };
+        }
+        if *target == Type::ArrayBase && matches!(source, Type::Array(_) | Type::Matrix(..)) {
+            return true;
+        }
         // Task<T> carries the same handle as Task. Dropping its result
         // preserves identity and faults. Arrays and type arguments remain
         // invariant so a typed array can never receive a different task.
@@ -119,7 +132,82 @@ impl Contracts {
 }
 
 impl Checker<'_> {
-    pub(super) fn convert(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+    pub(super) fn convert(&mut self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+        if let Some(plan) = self.user_conversion(loc, &value, &ty, false)? {
+            return self.apply_conversion(loc, value, ty, plan);
+        }
+        if let (Type::Struct(from), Type::Struct(to)) = (&value.ty, &ty)
+            && from != to
+            && crate::tuples::is_tuple(from)
+            && crate::tuples::is_tuple(to)
+        {
+            let src = &self.layouts[from.as_str()].fields;
+            let dst = &self.layouts[to.as_str()].fields;
+            ensure!(
+                src.len() == dst.len(),
+                "{loc}: error CSXX2003: tuple arity mismatch"
+            );
+            let slot = self.locals.len();
+            self.locals.push(value.ty.clone());
+            let mut fields = Vec::with_capacity(src.len());
+            for (i, ((_, a, _), (_, b, _))) in src.iter().zip(dst).enumerate() {
+                let item = Expr {
+                    ty: a.clone(),
+                    kind: E::Field(Box::new(local(slot, value.ty.clone())), i),
+                };
+                fields.push((i, self.convert(loc, item, b.clone())?));
+            }
+            return Ok(choices::sequence(
+                slot,
+                value,
+                Expr {
+                    ty,
+                    kind: E::Struct(None, fields),
+                },
+            ));
+        }
+        if value.ty != ty
+            && value.ty != Null
+            && let Some(inner) = self.nullable_inner(&ty)
+            && crate::tuples::value(&inner)
+        {
+            // Nullable tuple conversions are fieldwise conversions, not a
+            // numeric widen of the aggregate. Evaluate the source once and
+            // never project its payload when HasValue is false.
+            let wrap = |v: Expr| Expr {
+                ty: ty.clone(),
+                kind: E::Struct(None, vec![(0, v), (1, constant(Bool, 1))]),
+            };
+            if let Some(src) = self.nullable_inner(&value.ty) {
+                let input = value.ty.clone();
+                let slot = self.locals.len();
+                self.locals.push(input.clone());
+                let field = |index, kind| Expr {
+                    ty: kind,
+                    kind: E::Field(Box::new(local(slot, input.clone())), index),
+                };
+                let present = field(1, Bool);
+                let converted = self.convert(loc, field(0, src), inner)?;
+                let empty = Expr {
+                    ty: ty.clone(),
+                    kind: E::Struct(None, vec![]),
+                };
+                let choice = Expr {
+                    ty: ty.clone(),
+                    kind: E::Choice(
+                        Box::new(present),
+                        Box::new(wrap(converted)),
+                        Some(Box::new(empty)),
+                    ),
+                };
+                return Ok(choices::sequence(slot, value, choice));
+            }
+            return Ok(wrap(self.convert(loc, value, inner)?));
+        }
+        self.convert_scalar(loc, value, ty)
+    }
+
+    pub(super) fn convert_scalar(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
         if ty.memory_of(&value.ty) {
             return self.convert_memory(loc, value, ty);
         }
@@ -142,13 +230,24 @@ impl Checker<'_> {
                 self.unsafe_depth > 0,
                 "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an unsafe block"
             );
-            ensure!(
-                self.is_addressable_for_in(&value),
-                "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an addressable variable"
-            );
+            self.check_unmanaged_address(loc, &value, true)?;
             return Ok(Expr {
                 ty,
                 kind: E::Borrow(Box::new(value)),
+            });
+        }
+        if ty.object_root() && self.boxable(&value.ty) {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::BoxValue, vec![value]),
+            });
+        }
+        if (ty == Type::ArrayBase || ty.object_root())
+            && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+        {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::EraseArray, vec![value]),
             });
         }
         if self.contracts.accepts(&ty, &value.ty) {
@@ -256,8 +355,8 @@ impl Checker<'_> {
             }
             if matches!(op, "==" | "!=") {
                 let target = self.result_type(loc, &lhs.ty, &rhs.ty)?;
-                let left = self.convert(loc, lhs, target.clone())?;
-                let right = self.convert(loc, rhs, target)?;
+                let left = self.convert_scalar(loc, lhs, target.clone())?;
+                let right = self.convert_scalar(loc, rhs, target)?;
                 let equal = Expr {
                     ty: Bool,
                     kind: E::Builtin(crate::hir::Builtin::Equal, vec![left, right]),
@@ -288,8 +387,8 @@ impl Checker<'_> {
             return binary_with(loc, op, addr, constant(ULong, 0), self.overflow);
         }
         if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
-            && lhs.ty == rhs.ty
-            && let Type::Pointer(_) = &lhs.ty
+            && matches!(lhs.ty, Type::Pointer(_))
+            && matches!(rhs.ty, Type::Pointer(_))
         {
             ensure!(
                 self.unsafe_depth > 0,
@@ -417,9 +516,9 @@ impl Checker<'_> {
                 });
             }
             if self.contracts.accepts(&lhs.ty, &rhs.ty) {
-                rhs = self.convert(loc, rhs, lhs.ty.clone())?;
+                rhs = self.convert_scalar(loc, rhs, lhs.ty.clone())?;
             } else if self.contracts.accepts(&rhs.ty, &lhs.ty) {
-                lhs = self.convert(loc, lhs, rhs.ty.clone())?;
+                lhs = self.convert_scalar(loc, lhs, rhs.ty.clone())?;
             }
         }
         binary_with(loc, op, lhs, rhs, self.overflow)
@@ -534,7 +633,7 @@ impl Checker<'_> {
             if class.starts_with('<') {
                 continue;
             }
-            let source = if let Some(owner) = self
+            let (source, contract) = if let Some(owner) = self
                 .contracts
                 .adapted
                 .get(interface)
@@ -561,12 +660,27 @@ impl Checker<'_> {
                     "{loc}: error CSXX2018: incompatible variant slot for '{}'",
                     overloads::signature(interface, method)
                 );
-                source
+                (source, owner)
             } else {
-                method
+                (method, interface)
             };
+            // A hidden member does not remap an interface unless the derived
+            // class explicitly reimplements the contract (or a subinterface).
+            let owner = self
+                .contracts
+                .chain(class)
+                .find(|name| {
+                    self.contracts
+                        .declared_interfaces
+                        .get(*name)
+                        .is_some_and(|list| {
+                            list.iter().any(|i| self.contracts.derives(i, contract))
+                        })
+                })
+                .unwrap_or(class);
             let Some((id, implementation)) =
-                self.contracts.implementation(self.symbols, class, source)
+                self.contracts
+                    .slot_implementation(self.symbols, class, owner, source)
             else {
                 bail!(
                     "{loc}: error CSXX2018: '{class}' does not implement '{}'",

@@ -1,0 +1,22 @@
+using System;
+Console.WriteLine(X.F(0));
+Console.WriteLine(X.G(0));
+Console.WriteLine(X.H(null));
+Console.WriteLine(X.I(0));
+Console.WriteLine(X.J(default));
+Console.WriteLine(X.K(0));
+enum Kind : sbyte { Zero }
+static class X {
+ public static int F(Kind? e) => 1;
+ public static int F(long l, bool b = false) => 2;
+ public static int G(Kind e) => 3;
+ public static int G(long l, bool b = false) => 4;
+ public static int H(string value, int b = 0) => 5;
+ public static int H(int? value) => 6;
+ public static int I(Kind? e, int b = 0) => 7;
+ public static int I(long l) => 8;
+ public static int J(Kind? e) => 9;
+ public static int J(long? l, int b = 0) => 10;
+ public static int K(Kind? e) => 11;
+ public static int K(int i, bool keepdim = false) => 12;
+}

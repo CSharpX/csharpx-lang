@@ -89,6 +89,8 @@ def compare(root, source, group, case, csc, csxx):
         (oracle / "Program.cs").write_bytes(data)
         (oracle / "Program.runtimeconfig.json").write_text(json.dumps(config), encoding="utf-8")
         compiler = f"Roslyn {profile}"
+        if case.get("unsafe"):
+            options = [*options, "-unsafe"]
         compile_source(compiler, [*csc, *options, "Program.cs"], oracle,
                        case["roslyn"] if group == "reject" else None)
         if group == "reject":

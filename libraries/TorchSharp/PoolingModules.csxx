@@ -1,0 +1,167 @@
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class AvgPool1d : Module
+{
+    public long kernel_size { get; set; }
+    public long? stride { get; set; }
+    public long? padding { get; set; }
+    public bool ceil_mode { get; set; }
+    public bool count_include_pad { get; set; }
+
+    internal AvgPool1d() : base("AvgPool1d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.avg_pool1d(input, kernel_size, stride, padding, ceil_mode, count_include_pad);
+}
+
+public sealed class AvgPool2d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    public bool ceil_mode { get; set; }
+    public bool count_include_pad { get; set; }
+    public long? divisor_override { get; set; }
+
+    internal AvgPool2d() : base("AvgPool2d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.avg_pool2d(input, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override);
+}
+
+public sealed class AvgPool3d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    public bool ceil_mode { get; set; }
+    public bool count_include_pad { get; set; }
+    public long? divisor_override { get; set; }
+
+    internal AvgPool3d() : base("AvgPool3d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.avg_pool3d(input, kernel_size, stride, padding, ceil_mode, count_include_pad, divisor_override);
+}
+
+public sealed class MaxPool1d : Module
+{
+    public long kernel_size { get; set; }
+    public long? stride { get; set; }
+    public long? padding { get; set; }
+    public long? dilation { get; set; }
+    public bool ceil_mode { get; set; }
+
+    internal MaxPool1d() : base("MaxPool1d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.max_pool1d(input, kernel_size, stride, padding, dilation, ceil_mode);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+        => nn.functional.max_pool1d_with_indices(input, kernel_size, stride, padding, dilation, ceil_mode);
+}
+
+public sealed class MaxPool2d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    public long[] dilation { get; set; }
+    public bool ceil_mode { get; set; }
+
+    internal MaxPool2d() : base("MaxPool2d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.max_pool2d(input, kernel_size, stride, padding, dilation, ceil_mode);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+        => nn.functional.max_pool2d_with_indices(input, kernel_size, stride, padding, dilation, ceil_mode);
+}
+
+public sealed class MaxPool3d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] stride { get; set; }
+    public long[] padding { get; set; }
+    public long[] dilation { get; set; }
+    public bool ceil_mode { get; set; }
+
+    internal MaxPool3d() : base("MaxPool3d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.max_pool3d(input, kernel_size, stride, padding, dilation, ceil_mode);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+        => nn.functional.max_pool3d_with_indices(input, kernel_size, stride, padding, dilation, ceil_mode);
+}
+
+public sealed class AdaptiveAvgPool1d : Module
+{
+    public long output_size { get; set; }
+
+    internal AdaptiveAvgPool1d() : base("AdaptiveAvgPool1d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_avg_pool1d(input, output_size);
+}
+
+public sealed class AdaptiveAvgPool2d : Module
+{
+    public long[] output_size { get; set; }
+
+    internal AdaptiveAvgPool2d() : base("AdaptiveAvgPool2d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_avg_pool2d(input, output_size);
+}
+
+public sealed class AdaptiveAvgPool3d : Module
+{
+    public long[] output_size { get; set; }
+
+    internal AdaptiveAvgPool3d() : base("AdaptiveAvgPool3d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_avg_pool3d(input, output_size);
+}
+
+public sealed class AdaptiveMaxPool1d : Module
+{
+    public long output_size { get; set; }
+
+    internal AdaptiveMaxPool1d() : base("AdaptiveMaxPool1d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_max_pool1d(input, output_size);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+        => nn.functional.adaptive_max_pool1d_with_indices(input, output_size);
+}
+
+public sealed class AdaptiveMaxPool2d : Module
+{
+    public long[] output_size { get; set; }
+
+    internal AdaptiveMaxPool2d() : base("AdaptiveMaxPool2d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_max_pool2d(input, output_size);
+
+    public (Tensor output, Tensor indices) forward_with_indices(Tensor input)
+        => nn.functional.adaptive_max_pool2d_with_indices(input, output_size);
+}
+
+public sealed class AdaptiveMaxPool3d : Module
+{
+    public long[] output_size { get; set; }
+
+    internal AdaptiveMaxPool3d() : base("AdaptiveMaxPool3d") { }
+
+    public override Tensor forward(Tensor input)
+        => nn.functional.adaptive_max_pool3d(input, output_size);
+
+    public (Tensor output, Tensor indices) forward_with_indices(Tensor input)
+        => nn.functional.adaptive_max_pool3d_with_indices(input, output_size);
+}

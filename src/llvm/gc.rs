@@ -3,7 +3,10 @@
 //! in an explicit frame to any method that can reach a poll. LLVM moves live
 //! frames into the coroutine allocation when a caller can suspend.
 use super::{Emitter, Expr, ExprKind, Function, Program, Stmt, Type, ty};
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Effects {
@@ -35,6 +38,8 @@ impl Effects {
 // Collect the direct call graph on the first effects pass. Async arguments
 // run in the caller, but a spawned body begins a new native stack.
 struct Calls<'a> {
+    delegates: Option<&'a mut BTreeSet<usize>>,
+    addressed: Option<&'a mut BTreeSet<(usize, usize)>>,
     effects: &'a [Effects],
     static_cctors: &'a [Option<usize>],
     com_calls: &'a [crate::hir::ComCallSpec],
@@ -62,12 +67,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
     use crate::hir::Builtin as Op;
     use ExprKind::*;
     let mut effects = match &e.kind {
-        Cell(a, r, c) => expression(a, calls)
-            .combine(expression(r, calls))
-            .combine(expression(c, calls)),
-        Matrix(r, c, values) => expression(r, calls)
-            .combine(expression(c, calls))
-            .combine(expressions(values, calls)),
+        Cell(a, indices) => expression(a, calls).combine(expressions(indices, calls)),
+        Matrix(extents, values) => expressions(extents, calls).combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
         ObjectField(obj, _) | Length(obj) | Unary(_, obj) => expression(obj, calls),
         Field(obj, _)
@@ -168,7 +169,13 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             }
             return Effects::default();
         }
-        String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) | Address(_) => {
+        Address(slot) => {
+            if let (Some(addressed), Some(id)) = (&mut calls.addressed, calls.current_fn) {
+                addressed.insert((id, *slot));
+            }
+            return Effects::default();
+        }
+        String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) => {
             return Effects::default();
         }
     };
@@ -179,6 +186,11 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         if let Some((_, workers)) = &mut calls.record {
             workers.push(*id);
         }
+    }
+    if let Builtin(Op::DelegatePtr(Some(id)), _) = &e.kind
+        && let Some(set) = &mut calls.delegates
+    {
+        set.insert(*id);
     }
     effects.transfers_bytes |= matches!(&e.kind, Builtin(Op::StreamTransfer, _));
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
@@ -231,6 +243,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 || matches!(op.as_str(), "/" | "%")
                 || (target.ty == Type::Decimal && matches!(op.as_str(), "+" | "-" | "*"))
         }
+        Builtin(Op::DelegatePtr(_), _) => true,
         Builtin(Op::ScalarText, args) => {
             args.len() == 2
                 || args
@@ -280,6 +293,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::ThrowValue
                 | Op::Require(_)
                 | Op::Rank
+                | Op::RectangularCopy
                 | Op::Dimension
                 | Op::Abs
                 | Op::CheckedNumericCast
@@ -299,6 +313,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::StreamSync
                 | Op::StreamClose
                 | Op::CopyBytes
+                | Op::BufferByteLength
+                | Op::BufferBlockCopy
                 | Op::ReadFile
                 | Op::WriteFile { .. }
                 | Op::Trim
@@ -341,6 +357,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::MarshalWrite { .. }
                 | Op::MarshalCopyToPtr
                 | Op::MarshalCopyFromPtr
+                | Op::UnboxValue
                 | Op::InvalidCast
                 | Op::ComCreate { .. }
                 | Op::ComQueryInterface { .. }
@@ -450,6 +467,9 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
             Op::ScalarText
+            | Op::RectangularCopy
+            | Op::BoxValue
+            | Op::FlatArrayView
             | Op::TaskCompleted
             | Op::TaskFaulted
             | Op::PoolRent
@@ -560,6 +580,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                     | Type::Byte
                     | Type::Short
                     | Type::UShort
+                    | Type::Half
+                    | Type::BFloat16
                     | Type::Int
                     | Type::Long
                     | Type::UInt
@@ -638,6 +660,7 @@ fn statement(s: &Stmt, calls: &mut Calls<'_>) -> Effects {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    pub(super) delegates: BTreeSet<usize>,
     pub(super) recover: bool,
     export_effects: Effects,
     effects: Vec<Effects>,
@@ -650,6 +673,12 @@ pub(super) struct Collector {
     fields: HashMap<String, Vec<Vec<usize>>>,
     layouts: HashMap<Type, String>,
     active: bool,
+    addressed: BTreeSet<(usize, usize)>,
+    // Direct reference locals can live in the frame itself. Its prefix is
+    // fixed for a function, while expression temporaries and indirect roots
+    // are still written at the safepoint that needs them.
+    frame_slots: Vec<Option<usize>>,
+    fixed_roots: usize,
     locals: Vec<(usize, Type)>,
     pub(super) temporaries: Vec<(Type, String)>,
     // An outer exception can be suspended while a finally runs nested code.
@@ -676,11 +705,14 @@ impl Collector {
         };
         let mut edges = vec![Vec::new(); count];
         let mut record = program.tasks;
+        let mut discover_callbacks = true;
         loop {
             let mut changed = false;
             let mut export_effects = Effects::default();
             for (i, function) in program.functions.iter().enumerate() {
-                if matches!(function.ffi, Some(crate::ast::FfiAttr::Export { .. })) {
+                if matches!(function.ffi, Some(crate::ast::FfiAttr::Export { .. }))
+                    || self.delegates.contains(&i)
+                {
                     export_effects = export_effects.combine(self.effects[i]);
                 }
             }
@@ -689,6 +721,8 @@ impl Collector {
                 let mut effects = statement(
                     &function.body,
                     &mut Calls {
+                        delegates: discover_callbacks.then_some(&mut self.delegates),
+                        addressed: discover_callbacks.then_some(&mut self.addressed),
                         effects: &self.effects,
                         static_cctors: &self.static_cctors,
                         com_calls: &program.com_calls,
@@ -703,6 +737,7 @@ impl Collector {
                         effects.allocates = true;
                     }
                     effects.allocates |= export_effects.allocates;
+                    effects.polls |= export_effects.polls;
                     effects.throws |= export_effects.throws;
                     effects.faults |= export_effects.faults;
                 }
@@ -710,6 +745,8 @@ impl Collector {
                 self.effects[i] = effects;
             }
             record = false;
+            changed |= discover_callbacks && !self.delegates.is_empty();
+            discover_callbacks = false;
             if !changed {
                 break;
             }
@@ -725,7 +762,7 @@ impl Collector {
             let f = &program.functions[id];
             f.locals[..f.param_count]
                 .iter()
-                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase))
         });
         if !workers.is_empty() {
             self.worker_tls = self.stable_regions(&edges, workers);
@@ -781,12 +818,21 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Task(_) | Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) => {
-                DIRECT
-            }
+            Type::Task(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase
+            | Type::Array(_)
+            | Type::String
+            | Type::Class(_) => DIRECT,
             Type::Struct(name) => &self.fields[name],
             _ => &[],
         }
+    }
+
+    fn direct_root(&self, id: usize, slot: usize, t: &Type) -> bool {
+        // Keep caller-owned ref/out storage independent of the frame seen by
+        // nested calls. A struct with one reference still needs extractvalue.
+        matches!(self.paths(t), [path] if path.is_empty()) && !self.addressed.contains(&(id, slot))
     }
 
     // All non-entry coroutines are invoked through Spawn. Unreferenced
@@ -823,12 +869,36 @@ impl Collector {
     }
 
     pub(super) fn begin(&mut self, id: usize, f: &Function) {
-        self.capacity = 0;
         self.active = self.polls(id);
         self.locals.clear();
-        for (i, t) in f.locals.iter().enumerate() {
-            self.track(i, t);
+        self.frame_slots.clear();
+        self.fixed_roots = 0;
+        // Preserve mem2reg for small methods. Wide functions otherwise emit
+        // O(locals * safepoints) reloads, GEPs and stores before optimization.
+        const MIN_DIRECT_ROOTS: usize = 8;
+        if self.active
+            && f.locals
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| self.direct_root(id, *i, t))
+                .nth(MIN_DIRECT_ROOTS - 1)
+                .is_some()
+        {
+            self.frame_slots.resize(f.locals.len(), None);
         }
+        for (i, t) in f.locals.iter().enumerate() {
+            if !self.frame_slots.is_empty() && self.direct_root(id, i, t) {
+                self.frame_slots[i] = Some(self.fixed_roots + 2);
+                self.fixed_roots += 1;
+            } else {
+                self.track(i, t);
+            }
+        }
+        self.capacity = self.fixed_roots;
+    }
+
+    pub(super) fn frame_slot(&self, slot: usize) -> Option<usize> {
+        self.frame_slots.get(slot).copied().flatten()
     }
 
     pub(super) fn hold(&mut self, t: &Type, operand: &str) {
@@ -900,7 +970,8 @@ impl Emitter {
 
     pub(super) fn frame(&mut self) -> &'static str {
         debug_assert!(self.gc.active);
-        if self.gc.locals.is_empty()
+        if self.gc.fixed_roots == 0
+            && self.gc.locals.is_empty()
             && self.gc.temporaries.is_empty()
             && self.gc.suspended.is_empty()
         {
@@ -927,7 +998,7 @@ impl Emitter {
             let operand = self.value(format_args!("load {}, ptr {address}", ty(&t)));
             roots.push((t, operand));
         }
-        let mut count = 0;
+        let mut count = self.gc.fixed_roots;
         for (t, operand) in roots {
             for path in self.gc.paths(&t).to_owned() {
                 let value = if path.is_empty() {
@@ -960,6 +1031,8 @@ impl Emitter {
 
     pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
         let mut calls = Calls {
+            delegates: None,
+            addressed: None,
             effects: &self.gc.effects,
             static_cctors: &self.gc.static_cctors,
             com_calls: &self.com_calls,

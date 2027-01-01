@@ -2579,7 +2579,12 @@ int32_t csxx_fs_stat(void *path_obj, int64_t *out_size, int64_t *out_mtime_ticks
     return 1;
 #else
     struct stat st;
-    if (stat(path->data, &st) != 0 || S_ISDIR(st.st_mode)) return 0;
+    if (stat(path->data, &st) != 0) return 0;
+    // A directory has Unix permissions, but is not a regular FileInfo.
+    if (S_ISDIR(st.st_mode)) {
+        *out_mode = (int32_t)(st.st_mode & 07777);
+        return 2;
+    }
     *out_size = (int64_t)st.st_size;
 #ifdef __APPLE__
     int64_t sec = (int64_t)st.st_mtimespec.tv_sec;

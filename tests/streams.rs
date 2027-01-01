@@ -271,3 +271,108 @@ fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
         assert!(err.contains(expected), "{program}\n{err}");
     }
 }
+
+#[test]
+fn binary_io_matches_primitive_bits_utf8_length_prefixes_and_eof() {
+    run(
+        include_str!("compatibility/match/binary_io.csxx"),
+        "91\n8001FFFFFFFF0F80808080808080808001FFFFFFFFFFFFFFFF7F10E299A3E299A62EE284AACEB1F09F91A800F0FEFEFFFFFFE8030000FFFFFFFF52B8443BB0E03AF2FFFFFFFFFFFFFFFF0101FF000000801000E0CDAB91F87F0C0D\n128\n-1\n-9223372036854775808\n9223372036854775807\n♣♦.Kα👨\n0\n240\n-2\n-2\n65535\n1000\n4294967295\n-992233720368547758\n18446744073709551615\nTrue\n65281\n-2147483648\n9221280404120535056\n2\n13\nend\nTrue\noverflow\ntext\nFalse\nTrue\n258\nshort\noverflow64\n",
+    );
+}
+
+#[test]
+fn partial_binary_reads_resume_and_leave_open_is_explicit() {
+    run(
+        r#"
+using System;
+using System.IO;
+using System.Text;
+
+var shortReads = new Fragments();
+var reader = new BinaryReader(shortReads, Encoding.UTF8, true);
+Console.WriteLine(reader.ReadInt32());
+Console.WriteLine(reader.ReadString());
+Console.WriteLine(reader.ReadBytes(2100000000).Length);
+reader.Dispose();
+try { reader.ReadBytes(1); }
+catch (ObjectDisposedException error) { Console.WriteLine("disposed"); }
+Console.WriteLine(shortReads.CanRead);
+shortReads.Dispose();
+
+using (var f = File.Create("data.bin"))
+{
+    using (var w = new BinaryWriter(f, Encoding.UTF8, true))
+    {
+        w.Write(1.25);
+        w.Write("✓");
+    }
+    f.Position = 0;
+    using (var r = new BinaryReader(f))
+    {
+        Console.WriteLine(r.ReadDouble());
+        Console.WriteLine(r.ReadString());
+    }
+    Console.WriteLine(f.CanRead);
+}
+class Fragments : Stream
+{
+    private byte[] raw = new byte[] { 1,2,3,4,3,0xe2,0x9c,0x93,5,6,7 };
+    private int index;
+    public Fragments() { CanRead = true; }
+    public override int Read(byte[] buffer, int offset, int count) {
+        if (index == raw.Length || count == 0) return 0;
+        buffer[offset] = raw[index++];
+        return 1;
+    }
+    public override void Write(byte[] buffer, int offset, int count) {
+        throw new NotSupportedException();
+    }
+    public override void Flush() {}
+}
+"#,
+        "67305985\n✓\n3\ndisposed\nTrue\n1.25\n✓\nFalse\n",
+    );
+}
+
+#[test]
+fn buffer_offsets_are_bytes_and_overlaps_use_memmove() {
+    run(
+        include_str!("compatibility/match/buffer_blit.csxx"),
+        "True\nTrue\n2\n255\n444433221100776655FFFFFF\n44332211008B6655FFFFFFFF\n13124\n-29952\n-1\n44332211008B6655FFFF13FF\n12\n14\n10\n16\n3500C07F0000008000005040\nnull\nrange\nnegative\nlength\ntoo long\nHalf\ndecimal\nmanaged\nstruct\n3500C07F0000008000005040\n",
+    );
+}
+
+#[test]
+fn wide_byte_offsets_preserve_reduced_bits_and_check_both_pool_owners() {
+    run(
+        r#"
+using System;
+using System.Buffers;
+using CSharpX;
+
+byte[] payload = { 0,128,1,124,85,255,1,0 };
+var halves = new Half[4];
+var bf = new BFloat16[4];
+Buffer.BlockCopy64(payload, 0L, halves, 0L, 8);
+Buffer.BlockCopy64(halves, 0L, bf, 0L, 8);
+byte[] result = new byte[8];
+Buffer.BlockCopy64(bf, 0L, result, 0L, 8);
+Console.WriteLine(Convert.ToHexString(result));
+try { Buffer.BlockCopy64(payload, long.MaxValue, halves, 0L, 1); }
+catch (ArgumentException error) { Console.WriteLine("source"); }
+try { Buffer.BlockCopy64(halves, 0L, result, 4294967297L, 1); }
+catch (ArgumentException error) { Console.WriteLine("destination"); }
+try { Buffer.BlockCopy64(halves, 0L, result, -1L, 0); }
+catch (ArgumentOutOfRangeException error) { Console.WriteLine("negative"); }
+var pool = ArrayPool<byte>.Shared;
+var lease = pool.Rent(8);
+pool.Return(lease);
+try { Buffer.BlockCopy64(lease, 0L, result, 0L, 1); }
+catch (ObjectDisposedException error) { Console.WriteLine("read"); }
+try { Buffer.BlockCopy64(result, 0L, lease, 0L, 1); }
+catch (ObjectDisposedException error) { Console.WriteLine("write"); }
+Console.WriteLine(Convert.ToHexString(result));
+"#,
+        "0080017C55FF0100\nsource\ndestination\nnegative\nread\nwrite\n0080017C55FF0100\n",
+    );
+}

@@ -1,0 +1,173 @@
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA 12.x 64-bit host layouts. Width, X and pitch are bytes for linear
+// storage. Y and height count rows. Z and depth count slices.
+public struct cudaExtent
+{
+    public ulong width;
+    public ulong height;
+    public ulong depth;
+}
+
+public struct cudaPos
+{
+    public ulong x;
+    public ulong y;
+    public ulong z;
+}
+
+public struct cudaPitchedPtr
+{
+    public nint ptr;
+    public ulong pitch;
+    public ulong xsize;
+    public ulong ysize;
+}
+
+public struct cudaMemcpy3DParms
+{
+    public nint srcArray;
+    public cudaPos srcPos;
+    public cudaPitchedPtr srcPtr;
+    public nint dstArray;
+    public cudaPos dstPos;
+    public cudaPitchedPtr dstPtr;
+    public cudaExtent extent;
+    public int kind;
+}
+
+public static partial class Cuda
+{
+    public static cudaExtent make_cudaExtent(ulong w, ulong h, ulong d)
+        => new cudaExtent { width = w, height = h, depth = d };
+
+    public static cudaPos make_cudaPos(ulong x, ulong y, ulong z)
+        => new cudaPos { x = x, y = y, z = z };
+
+    public static cudaPitchedPtr make_cudaPitchedPtr(nint d, ulong p, ulong xsz, ulong ysz)
+        => new cudaPitchedPtr { ptr = d, pitch = p, xsize = xsz, ysize = ysz };
+
+    public static int cudaMemcpy3D(cudaMemcpy3DParms p) => cudaMemcpy3D(ref p);
+    public static int cudaMemcpy3DAsync(cudaMemcpy3DParms p, nint stream)
+        => cudaMemcpy3DAsync(ref p, stream);
+    public static int cudaMemcpy3DAsync(cudaMemcpy3DParms p)
+        => cudaMemcpy3DAsync(ref p, IntPtr.Zero);
+    public static int cudaMemcpy3DAsync(ref cudaMemcpy3DParms p)
+        => cudaMemcpy3DAsync(ref p, IntPtr.Zero);
+    public static int cudaMemset3DAsync(cudaPitchedPtr pitchedDevPtr, int value, cudaExtent extent)
+        => cudaMemset3DAsync(pitchedDevPtr, value, extent, IntPtr.Zero);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaMalloc3D(out cudaPitchedPtr pitchedDevPtr, cudaExtent extent);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy3D(ref cudaMemcpy3DParms p);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy3DAsync(ref cudaMemcpy3DParms p, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemset3D(cudaPitchedPtr pitchedDevPtr, int value, cudaExtent extent);
+    [DllImport("cudart")]
+    public static extern int cudaMemset3DAsync(cudaPitchedPtr pitchedDevPtr, int value, cudaExtent extent, nint stream);
+#else
+    private static bool EmptyVolume(cudaExtent e) => e.width == 0UL || e.height == 0UL || e.depth == 0UL;
+
+    public static int cudaMalloc3D(out cudaPitchedPtr pitchedDevPtr, cudaExtent extent)
+    {
+        pitchedDevPtr = new cudaPitchedPtr();
+        if (EmptyVolume(extent) || extent.depth > (ulong)long.MaxValue / extent.height)
+            return cudaErrorInvalidValue;
+        int status = cudaMallocPitch(out nint ptr, out ulong pitch, extent.width, extent.height * extent.depth);
+        if (status == cudaSuccess)
+            pitchedDevPtr = make_cudaPitchedPtr(ptr, pitch, extent.width, extent.height);
+        return status;
+    }
+
+    // Validate the final byte of the final slice before queuing the first
+    // copy. cudaPitchedPtr has no depth field. Allocation depth is supplied by
+    // the caller's contract, never inferred from a pointer.
+    private static int VolumeRegion(cudaPitchedPtr p, cudaPos pos, cudaExtent e,
+                                    out nint first, out ulong stride)
+    {
+        first = IntPtr.Zero;
+        stride = 0UL;
+        if (p.ptr == IntPtr.Zero || p.ysize == 0UL) return cudaErrorInvalidValue;
+        if (p.pitch < p.xsize || p.pitch == 0UL || p.pitch < e.width) return cudaErrorInvalidPitchValue;
+        if (pos.x > p.xsize || e.width > p.xsize - pos.x ||
+            pos.y > p.ysize || e.height > p.ysize - pos.y)
+            return cudaErrorInvalidValue;
+        ulong limit = (ulong)long.MaxValue;
+        if (p.ysize > limit / p.pitch) return cudaErrorInvalidValue;
+        stride = p.pitch * p.ysize;
+        ulong end = (pos.y + e.height - 1UL) * p.pitch + pos.x + e.width - 1UL;
+        ulong available = (limit - end) / stride;
+        if (pos.z > available || e.depth - 1UL > available - pos.z)
+            return cudaErrorInvalidValue;
+        ulong last = (pos.z + e.depth - 1UL) * stride + end;
+        if ((ulong)p.ptr.ToInt64() > ulong.MaxValue - last) return cudaErrorInvalidValue;
+        int status = GpuRanges.CheckSpan(p.ptr, last + 1UL);
+        if (status != cudaSuccess) return status;
+        first = new IntPtr(p.ptr.ToInt64() + (long)(pos.z * stride + pos.y * p.pitch + pos.x));
+        return cudaSuccess;
+    }
+
+    public static int cudaMemcpy3D(ref cudaMemcpy3DParms p) => CopyVolume(p, false, IntPtr.Zero);
+    public static int cudaMemcpy3DAsync(ref cudaMemcpy3DParms p, nint stream) => CopyVolume(p, true, stream);
+
+    private static int CopyVolume(cudaMemcpy3DParms p, bool queued, nint stream)
+    {
+        if ((p.srcArray != IntPtr.Zero && p.srcPtr.ptr != IntPtr.Zero) ||
+            (p.dstArray != IntPtr.Zero && p.dstPtr.ptr != IntPtr.Zero)) return cudaErrorInvalidValue;
+        if (p.kind < cudaMemcpyHostToHost || p.kind > cudaMemcpyDefault)
+            return cudaErrorInvalidMemcpyDirection;
+        if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero)
+            return GpuArrays.Volume(p, queued, stream);
+        return CopyLinearVolume(p,queued,stream,p);
+    }
+
+    internal static int CopyLinearVolume(cudaMemcpy3DParms p, bool queued, nint stream, cudaMemcpy3DParms recorded)
+    {
+        cudaExtent e = p.extent;
+        if (EmptyVolume(e)) return cudaSuccess;
+        int status = VolumeRegion(p.srcPtr, p.srcPos, e, out nint src, out ulong sstride);
+        if (status != 0) return status;
+        status = VolumeRegion(p.dstPtr, p.dstPos, e, out nint dst, out ulong dstride);
+        if (status != 0) return status;
+        int kind = p.kind;
+        status = PrepareCopy(dst, (e.depth - 1UL) * dstride + (e.height - 1UL) * p.dstPtr.pitch + e.width,
+                             src, (e.depth - 1UL) * sstride + (e.height - 1UL) * p.srcPtr.pitch + e.width, ref kind);
+        if (status != 0) return status;
+        // Keep the original array handles and element units, not temporary
+        // linear aliases. Replay resolves and validates their current lifetime.
+        if (queued && GpuGraphs.Capturing(stream)) return GpuGraphs.CaptureCopy(stream,recorded);
+        for (ulong i = 0UL; i < e.depth; i++)
+        {
+            nint d = new IntPtr(dst.ToInt64() + (long)(i * dstride));
+            nint s = new IntPtr(src.ToInt64() + (long)(i * sstride));
+            status = CopyRows(d, p.dstPtr.pitch, s, p.srcPtr.pitch, e.width, e.height, kind, queued, stream);
+            if (status != 0) return status;
+        }
+        return cudaSuccess;
+    }
+
+    public static int cudaMemset3D(cudaPitchedPtr pitchedDevPtr, int value, cudaExtent extent)
+        => FillVolume(pitchedDevPtr, value, extent, false, IntPtr.Zero);
+
+    public static int cudaMemset3DAsync(cudaPitchedPtr pitchedDevPtr, int value, cudaExtent extent, nint stream)
+        => FillVolume(pitchedDevPtr, value, extent, true, stream);
+
+    private static int FillVolume(cudaPitchedPtr p, int value, cudaExtent e, bool queued, nint stream)
+    {
+        if (EmptyVolume(e)) return cudaSuccess;
+        int status = VolumeRegion(p, new cudaPos(), e, out nint first, out ulong stride);
+        if (status != 0) return status;
+        for (ulong i = 0UL; i < e.depth; i++)
+        {
+            nint d = new IntPtr(first.ToInt64() + (long)(i * stride));
+            status = FillRows(d, p.pitch, value, e.width, e.height, queued, stream);
+            if (status != 0) return status;
+        }
+        return cudaSuccess;
+    }
+#endif
+}

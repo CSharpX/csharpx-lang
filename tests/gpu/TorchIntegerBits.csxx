@@ -1,0 +1,63 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target=CPU;
+#if CSXX_GPU_HOST
+target=CUDA;
+#endif
+using var scope=NewDisposeScope();
+var x=tensor(new long[]{-9,0,7,1,9007199254740993L,long.MinValue},new long[]{2,3},device:target);
+var shifts=tensor(new long[]{-1,63,64},device:target);
+var factors=tensor(new long[]{6,12,9},device:target);
+var shifted=bitwise_left_shift(x,shifts);
+var signed=x.bitwise_right_shift(shifts);
+var common=gcd(x,factors);
+var multiple=x.lcm(factors);
+var restored=(x^factors)^factors;
+var invert=~x;
+var narrowed=x.bitwise_and(factors).bitwise_or(x);
+#if CSXX_GPU_HOST
+if (!shifted.is_device_resident || !signed.is_device_resident || !common.is_device_resident ||
+    !multiple.is_device_resident || !restored.is_device_resident || !invert.is_device_resident ||
+    !narrowed.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Integral operations returned to host");
+#endif
+if (shifted.ReadCpuInt64(0)!=0 || shifted.ReadCpuInt64(4)!=long.MinValue ||
+    signed.ReadCpuInt64(0)!=-1 || signed.ReadCpuInt64(2)!=0 || signed.ReadCpuInt64(5)!=-1)
+    throw new Exception("Out of range shift counts");
+if (common.ReadCpuInt64(0)!=3 || common.ReadCpuInt64(1)!=12 || common.ReadCpuInt64(4)!=3 ||
+    multiple.ReadCpuInt64(0)!=18 || multiple.ReadCpuInt64(4)!=36028797018963972L ||
+    multiple.ReadCpuInt64(5)!=long.MinValue || invert.ReadCpuInt64(5)!=long.MaxValue)
+    throw new Exception("Wide integer arithmetic");
+for (int i=0;i<6;i++)
+    if (restored.ReadCpuInt64(i)!=x.ReadCpuInt64(i) || narrowed.ReadCpuInt64(i)!=x.ReadCpuInt64(i))
+        throw new Exception("High bit retention");
+
+var pair=tensor(new sbyte[]{-128,-128,-128,127},device:target);
+var right=tensor(new sbyte[]{127,5,6,2},device:target);
+var divisor=pair.gcd(right);
+if (divisor.ReadCpuSByte(0)!=-1 || divisor.ReadCpuSByte(1)!=-1 || divisor.ReadCpuSByte(2)!=-2 ||
+    !object.ReferenceEquals(lcm_(pair,right),pair) || pair.ReadCpuSByte(3)!=-2)
+    throw new Exception("Int8 minimum and wrap");
+var rows=tensor(new int[]{7,11,9,13,-6,17},new long[]{3,2},device:target);
+var first=rows.select(1,0);
+var second=rows.select(1,1);
+if (!object.ReferenceEquals(first.gcd_(second),first) || rows.ReadCpuInt32(4)!=1 || rows.ReadCpuInt32(5)!=17)
+    throw new Exception("Disjoint in-place views");
+var same=rows.clone();
+same.bitwise_xor_(same);
+if (same.ReadCpuInt32(5)!=0) throw new Exception("Self alias");
+var emptyResult=gcd(empty(0,1,dtype:int16,device:target),factors);
+if (emptyResult.numel()!=0 || emptyResult.size(1)!=3 || emptyResult.dtype!=int64)
+    throw new Exception("Empty broadcast");
+int errors=0;
+var mask=tensor(new bool[]{true,false},device:target);
+try { gcd(mask,mask); } catch (ArgumentException) { errors++; }
+try { mask.bitwise_left_shift_(tensor(1L,device:target)); } catch (ArgumentException) { errors++; }
+try { factors.lcm_(x); } catch (ArgumentException) { errors++; }
+try { x.bitwise_right_shift(ones(3,device:target)); } catch (ArgumentException) { errors++; }
+try { rows.narrow(0,0,2).gcd_(rows.narrow(0,1,2)); } catch (InvalidOperationException) { errors++; }
+if (errors!=5 || factors.ReadCpuInt64(0)!=6 || rows.ReadCpuInt32(1)!=11)
+    throw new Exception("Integer validation before mutation");
+Console.WriteLine("Torch integer bits passed");

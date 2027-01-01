@@ -1,0 +1,108 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Tensor ExpertOutput(long[] size, ScalarType dtype, int placement)
+        {
+            var output = new Tensor(size, dtype);
+            output.version.Placement = placement;
+            nint address = DisposeScope.Output((ulong)output.nbytes, out long owner);
+            output.AttachDevice(address, owner);
+            return output;
+        }
+
+        private static (Tensor tokens, Tensor restore, Tensor offsets) DevicePack(Tensor x, Tensor ids, int experts)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int width = (int)x.size(1);
+                int k = (int)ids.size(1);
+                int placement = ResolvePlacement(x);
+                var restore = ExpertOutput(ids.shape, int64, placement);
+                var offsets = ExpertOutput(new long[] { experts + 1 }, int64, placement);
+                var packed = ExpertOutput(new long[] { ids.count, width }, float32, placement);
+                nint indices = DisposeScope.Input(ids, 0);
+                nint data = DisposeScope.Input(x, 1);
+                nint positions = restore.BorrowDevice();
+                Cuda.Check(Kernels.ExpertBins(1 + (experts - 1) / 32, 32, indices, positions,
+                                              offsets.BorrowDevice(), experts, ids.count, false, DisposeScope.BeginDispatch()));
+                Cuda.Check(Kernels.ExpertPack(1 + (packed.count - 1) / 256, 256, data, positions, packed.BorrowDevice(),
+                                              k, width, packed.count, DisposeScope.BeginDispatch()));
+                restore.version.IndexLimit = ids.count;
+                if (own)
+                {
+                    packed.DetachFromDisposeScope();
+                    restore.DetachFromDisposeScope();
+                    offsets.DetachFromDisposeScope();
+                }
+                return (packed, restore, offsets);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private static Tensor DeviceMix(Tensor packed, Tensor restore, Tensor weights, int placement)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int width = (int)packed.size(1);
+                var result = ExpertOutput(new long[] { weights.size(0), width }, float32, placement);
+                nint data = DisposeScope.Input(packed, 0);
+                nint ids = DisposeScope.Input(restore, 1);
+                nint w = DisposeScope.Input(weights, 2);
+                Cuda.Check(Kernels.ExpertMix(1 + (result.count - 1) / 256, 256, data, ids, w, result.BorrowDevice(),
+                                             (int)weights.size(1), width, result.count, DisposeScope.BeginDispatch()));
+                if (own) result.DetachFromDisposeScope();
+                return result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private static Tensor DeviceExperts(Tensor x, Tensor weights, Tensor ids, Tensor gate, Tensor up, Tensor down,
+                                            int placement)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int experts = (int)gate.size(0);
+                int inner = (int)gate.size(2);
+                int width = (int)down.size(2);
+                // The inverse map, order and hidden rows are consumed
+                // only on this stream. Slot 4 stays disjoint from all inputs.
+                int k = (int)ids.size(1);
+                int elements = ids.count * inner;
+                long table = ((long)ids.count * 8 + 511) / 512 * 512;
+                nint inverse = DisposeScope.Workspace(4, (ulong)(table * 2 + (long)elements * 4));
+                nint order = new IntPtr(inverse.ToInt64() + table);
+                nint active = new IntPtr(inverse.ToInt64() + table * 2);
+                nint indices = DisposeScope.Input(ids, 0);
+                nint data = DisposeScope.Input(x, 1);
+                nint g = DisposeScope.Input(gate, 2);
+                nint u = DisposeScope.Input(up, 3);
+                Cuda.Check(Kernels.ExpertBins(1 + (experts - 1) / 32, 32, indices, inverse, order,
+                                              experts, ids.count, true, DisposeScope.BeginDispatch()));
+                Cuda.Check(Kernels.ExpertGateUp(1 + (elements - 1) / 256, 256, data, indices, order, g, u, active,
+                                                k, (int)x.size(1), inner, elements, DisposeScope.BeginDispatch()));
+                var result = ExpertOutput(new long[] { x.size(0), width }, float32, placement);
+                nint scores = DisposeScope.Input(weights, 1);
+                nint w = DisposeScope.Input(down, 2);
+                Cuda.Check(Kernels.ExpertDownMix(1 + (result.count - 1) / 256, 256, active, indices,
+                                                 inverse, scores, w, result.BorrowDevice(), k, inner, width,
+                                                 result.count, DisposeScope.BeginDispatch()));
+                if (own) result.DetachFromDisposeScope();
+                return result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

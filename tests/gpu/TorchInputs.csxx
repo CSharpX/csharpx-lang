@@ -1,0 +1,106 @@
+using System;
+using System.Collections.Generic;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+
+long[] source = { 9007199254740993L, 2, 3, -9007199254740995L };
+var shared = as_tensor(rawArray:source);
+var copied = tensor(dataArray:source, device:target, names:new string[] {"X"});
+IList<long> list = source;
+var named = tensor(rawArray:list, columns:2, rows:2, names:new string[] {"N","C"}, device:target);
+var snapshot = as_tensor(list);
+var converted = as_tensor(source, dtype:float32, device:target);
+list[0] = 5;
+if (shared[0].item<long>()!=5 || copied.ReadCpuValue<long>(0)!=9007199254740993L ||
+    snapshot.ReadCpuValue<long>(0)!=9007199254740993L || named.ReadCpuValue<long>(0)!=9007199254740993L ||
+    named.names[0]!="N" || named.names[1]!="C" || copied.names[0]!="X" ||
+    converted.dtype!=float32 || converted.ReadCpuSingle(0)<1e15f)
+    throw new Exception("Array sharing or snapshot");
+shared[3].fill_(long.MaxValue);
+if (source[3]!=long.MaxValue || named.ReadCpuValue<long>(3)!=-9007199254740995L)
+    throw new Exception("Reverse sharing");
+var matrix = new double[,] { {1.0000000000000002,3}, {5,7} };
+var exact = tensor(matrix,device:target,names:new string[]{"H","W"});
+matrix[0,0] = 0;
+if (exact.size(1)!=2 || exact.ReadCpuValue<double>(0)!=1.0000000000000002 ||
+    exact.ReadCpuValue<double>(2)!=5 || exact.names[1]!="W")
+    throw new Exception("Matrix copy");
+var zero = tensor(new int[2,0],device:target);
+if (zero.size(0)!=2 || zero.size(1)!=0 || zero.dtype!=int32) throw new Exception("Empty matrix");
+
+IList<float> values = new List<float> {1,2,3,4};
+ReadOnlySpan<long> dims = new long[] { 2L,2L };
+var leaf = tensor(values,dimensions:dims,device:target,requires_grad:true);
+values[0] = 21;
+var alias = as_tensor(data:leaf);
+if (object.ReferenceEquals(alias,leaf) || alias.ReadCpuSingle(0)!=1 || !alias.requires_grad)
+    throw new Exception("Alias handle");
+alias.square().sum().backward();
+if (leaf.grad.ReadCpuSingle(1)!=4) throw new Exception("Alias gradient");
+alias.Dispose();
+if (leaf.IsInvalid || leaf.ReadCpuSingle(3)!=4) throw new Exception("Alias lifetime");
+
+var rank3 = tensor(values,dim0:1L,dim1:2L,dim2:2L,dtype:float16,device:target);
+long[,,] volume = {{{9007199254740993L,-7},{4,5}},{{1,2},{3,-9007199254740995L}}};
+var tensor3 = tensor(rawArray:volume,names:new string[]{"B","M","N"},device:target);
+volume[0,0,0]=0;
+using var volumeReader = tensor3.data<long>();
+var restored = (long[,,])volumeReader.ToNDArray();
+if (tensor3.dim()!=3 || tensor3.names[2]!="N" || tensor3.size(1)!=2 ||
+    restored[0,0,0]!=9007199254740993L || restored[1,1,1]!=-9007199254740995L ||
+    restored[0,1,0]!=4 || restored[1,0,1]!=2)
+    throw new Exception("Rank-three precision, shape or order");
+var image = new float[2,1,3,4];
+image[1,0,1,3]=2.5f;
+var tensor4 = tensor(image,device:target,requires_grad:true);
+image[1,0,1,3]=42;
+tensor4.square().sum().backward();
+if (tensor4.dim()!=4 || tensor4.dtype!=float32 || tensor4.grad.ReadCpuSingle(19)!=5)
+    throw new Exception("Rank-four copy or gradient");
+var noChannels = tensor(new byte[2,0,3,4],device:target);
+if (noChannels.size(3)!=4 || noChannels.dtype!=uint8 || noChannels.numel()!=0)
+    throw new Exception("Rank-four empty channel axis");
+var narrow = new BFloat16[1,1,2];
+narrow[0,0,1]=(BFloat16)2.75f;
+if (tensor(narrow,dtype:float32,device:target).ReadCpuSingle(1)!=2.75f ||
+    !tensor(new bool[,,,]{{{{true}}}},device:target).item<bool>())
+    throw new Exception("Rectangular conversion");
+var rank4 = tensor(new int[]{1,2,3,4},1L,2L,1L,2L,device:target);
+if (rank3.dim()!=3 || rank4.dim()!=4 || rank3.dtype!=float16 || rank4.ReadCpuValue<int>(2)!=3)
+    throw new Exception("Shape overload");
+var halves = new Half[]{(Half)1.5f,(Half)2.0f};
+var reduced = as_tensor(halves);
+var independent = tensor(halves,dtype:float32,device:target);
+halves[0] = (Half)2.5f;
+if ((float)reduced.ReadCpuValue<Half>(0)!=2.5f || independent.ReadCpuSingle(0)!=1.5f)
+    throw new Exception("Reduced precision storage");
+var bf = tensor(new BFloat16[,]{{(BFloat16)3.5f}},device:target);
+if (bf.dtype!=bfloat16 || (float)bf.item<BFloat16>()!=3.5f) throw new Exception("BFloat16 matrix");
+IList<bool> flags = [true,false];
+if (as_tensor(flags).ReadCpuValue<bool>(1) || !tensor(flags,device:target).ReadCpuValue<bool>(0))
+    throw new Exception("Bool list");
+int before = scope.DisposablesCount;
+using (var only = NewDisposeScope())
+{
+    var a = tensor(new short[]{(short)1,(short)2},dtype:float64);
+    var b = tensor(new byte[]{(byte)1},dtype:uint8);
+    var c = as_tensor(new sbyte[]{(sbyte)3},dtype:int32);
+    if (only.DisposablesCount!=3 || a.ReadCpuValue<double>(1)!=2 || b.item<byte>()!=1 || c.item<int>()!=3)
+        throw new Exception("Temporary headers");
+}
+if (before!=scope.DisposablesCount) throw new Exception("Child input scope");
+int errors = 0;
+try { tensor(list,2L,3L); } catch (ArgumentException) { errors++; }
+try { tensor(new int[2,2],names:new string[]{"N","N"}); } catch (ArgumentException) { errors++; }
+try { tensor(values,requires_grad:true,dtype:int32); } catch (ArgumentException) { errors++; }
+try { IList<int> none = null; as_tensor(none); } catch (ArgumentNullException) { errors++; }
+try { tensor(new float[]{1},device:target,names:new string[]{"1Bad"}); } catch (ArgumentException) { errors++; }
+if (errors != 5 || scope.DisposablesCount != before) throw new Exception("Invalid inputs");
+Console.WriteLine("Typed input factories passed");

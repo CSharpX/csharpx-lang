@@ -1,0 +1,15 @@
+using System;
+using static Cuda;
+
+Check(cudaIpcGetMemHandle(out cudaIpcMemHandle_t mem,new IntPtr(4294967297L)));
+Check(cudaIpcOpenMemHandle(out nint opened,mem,cudaIpcMemLazyEnablePeerAccess));
+Check(cudaIpcGetEventHandle(out cudaIpcEventHandle_t handle,opened));
+Check(cudaIpcOpenEventHandle(out nint evt,handle));
+unsafe
+{
+    if (mem.reserved[0] != 255 || mem.reserved[63] != 192 || handle.reserved[63] != 190 ||
+        evt.ToInt64() != 12884901891L) throw new Exception("IPC aggregate by value");
+}
+if (cudaIpcCloseMemHandle(opened) != 987 || IpcRequiresProcessId)
+    throw new Exception("IPC close status");
+Console.WriteLine("CUDA ipc ABI passed");

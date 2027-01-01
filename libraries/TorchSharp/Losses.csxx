@@ -1,0 +1,116 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class nn
+        {
+            public enum Reduction : long { None = 0, Mean = 1, Sum = 2 }
+
+            public static partial class functional
+            {
+                private static Tensor Finish(Tensor losses, Reduction reduction)
+                {
+                    if (reduction == Reduction.None) return losses;
+                    if (reduction == Reduction.Sum) return losses.sum();
+                    if (reduction == Reduction.Mean) return losses.mean();
+                    throw new ArgumentException("Invalid loss reduction.");
+                }
+
+                public static Tensor mse_loss(Tensor input, Tensor target, Reduction reduction = Reduction.Mean)
+                    => Finish(input.sub(target).square(), reduction);
+
+                public static Tensor l1_loss(Tensor input, Tensor target, Reduction reduction = Reduction.Mean)
+                    => Finish(input.sub(target).abs(), reduction);
+
+                public static Tensor nll_loss(Tensor input, Tensor target, Tensor? weight = null,
+                    Reduction reduction = Reduction.Mean)
+                    => IndexedLoss(input,target,weight,-100,reduction,0.0,false);
+
+                public static Tensor cross_entropy(Tensor input, Tensor target, Tensor? weight = null,
+                    long ignore_index = -100, Reduction reduction = Reduction.Mean, double label_smoothing = 0.0)
+                {
+                    if (!(label_smoothing >= 0.0 && label_smoothing <= 1.0))
+                        throw new ArgumentOutOfRangeException("label_smoothing");
+                    if (!Tensor.SameShape(input.shape, target.shape))
+                        return IndexedLoss(input,target,weight,ignore_index,reduction,label_smoothing,true);
+                    int axis = CheckClasses(input,target,weight);
+                    if (ignore_index >= 0 || !target.is_floating_point())
+                        throw new ArgumentException("Expected floating class probabilities without ignore_index.");
+                    Tensor labels = target;
+                    if (label_smoothing != 0.0)
+                        labels = labels.mul(torch.tensor(1.0-label_smoothing,dtype:target.dtype))
+                                       .add(torch.tensor(label_smoothing/input.size(axis),dtype:target.dtype));
+                    if (weight is not null)
+                    {
+                        long[] shape = input.shape;
+                        for (int d = 0; d < shape.Length; d++) if (d != axis) shape[d] = 1;
+                        labels = labels.mul(weight.reshape(shape));
+                    }
+                    return Finish(input.log_softmax(axis).mul(labels).sum(axis).neg(),reduction);
+                }
+
+                private static int CheckClasses(Tensor input, Tensor target, Tensor weight)
+                {
+                    if (input.dim() == 0 || !input.is_floating_point())
+                        throw new ArgumentException("Expected floating scores with a class axis.");
+                    Tensor.ResolvePlacement(input,target);
+                    Tensor.ResolvePlacement(input,weight);
+                    int axis = input.dim() == 1 ? 0 : 1;
+                    if (input.size(axis) == 0 || (weight is not null &&
+                        (weight.dim() != 1 || weight.numel() != input.size(axis) ||
+                        weight.requires_grad || weight.dtype != input.dtype)))
+                        throw new ArgumentException("Expected one fixed weight per class in the score dtype.");
+                    return axis;
+                }
+
+                private static Tensor IndexedLoss(Tensor input, Tensor target, Tensor weight, long ignore,
+                                                   Reduction reduction, double smooth, bool logits)
+                {
+                    int axis = CheckClasses(input,target,weight);
+                    var plan = new ReductionPlan(input.shape,new long[] {axis},false);
+                    if (!Tensor.SameShape(plan.Output,target.shape))
+                        throw new ArgumentException("Expected indices with the class dimension removed.");
+                    bool fused = logits && smooth == 0.0 && (input.dtype == float32 || input.dtype == float64);
+                    var labels = target.ClassIndices(plan.Width,ignore,weight,fused && input.dtype == float32,
+                                                     out int valid,out double divisor);
+                    Tensor matrix = plan.Matrix(input);
+                    Tensor safe = null;
+                    Tensor ignored = null;
+                    if (weight is not null || !fused)
+                    {
+                        ignored = labels.lt(0L);
+                        safe = labels.masked_fill(ignored,0L);
+                    }
+                    Tensor loss;
+                    if (fused)
+                    {
+                        // One loss per row. Never materialize a [N,C] one-hot
+                        // target or a log-softmax matrix on this forward path.
+                        loss = matrix.LogRows(labels,target);
+                        if (weight is not null)
+                            loss = loss.mul(weight.index_select(0,safe)).masked_fill(ignored,0L);
+                    }
+                    else
+                    {
+                        Tensor logp = logits ? matrix.log_softmax(1) : matrix;
+                        loss = logp.gather(1,safe.unsqueeze(1)).squeeze(1).neg();
+                        if (weight is not null) loss = loss.mul(weight.index_select(0,safe));
+                        if (smooth != 0.0)
+                        {
+                            Tensor all = weight is null ? logp : logp.mul(weight);
+                            loss = loss.mul(torch.tensor(1.0-smooth,dtype:input.dtype))
+                                       .sub(all.sum(1).mul(torch.tensor(smooth/plan.Width,dtype:input.dtype)));
+                        }
+                        loss = loss.masked_fill(ignored,0L);
+                    }
+                    if (reduction != Reduction.Mean) return Finish(loss.reshape(plan.Output),reduction);
+                    if (valid == 0) return loss.sum().add(torch.tensor(double.NaN,dtype:input.dtype));
+                    return loss.sum().div(torch.tensor(divisor,dtype:input.dtype));
+                }
+            }
+        }
+    }
+}

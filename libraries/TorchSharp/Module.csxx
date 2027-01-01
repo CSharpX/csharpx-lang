@@ -1,0 +1,485 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public sealed class NamedModule
+        {
+            public string name { get; }
+            public Module module { get; }
+            public string Item1 => name;
+            public Module Item2 => module;
+            internal NamedModule(string n, Module value)
+            {
+                name = n;
+                module = value;
+            }
+            public void Deconstruct(out string name, out Module module)
+            {
+                name = this.name;
+                module = this.module;
+            }
+        }
+
+        public sealed class NamedParameter
+        {
+            public string name { get; }
+            public Tensor parameter { get; }
+            public string Item1 => name;
+            public Tensor Item2 => parameter;
+            internal NamedParameter(string n, Tensor value)
+            {
+                name = n;
+                parameter = value;
+            }
+            public void Deconstruct(out string name, out Tensor parameter)
+            {
+                name = this.name;
+                parameter = this.parameter;
+            }
+        }
+
+        public sealed class NamedBuffer
+        {
+            public string name { get; }
+            public Tensor buffer { get; }
+            public string Item1 => name;
+            public Tensor Item2 => buffer;
+            internal bool persistent { get; }
+            internal NamedBuffer(string n, Tensor value, bool keep)
+            {
+                name = n;
+                buffer = value;
+                persistent = keep;
+            }
+            public void Deconstruct(out string name, out Tensor buffer)
+            {
+                name = this.name;
+                buffer = this.buffer;
+            }
+        }
+
+        public sealed class StateDictResult
+        {
+            public List<string> missing_keys { get; }
+            // Preserve the public TorchSharp spelling as well as PyTorch's.
+            public List<string> unexpected_keyes { get; }
+            public List<string> unexpected_keys => unexpected_keyes;
+            public List<string> Item1 => missing_keys;
+            public List<string> Item2 => unexpected_keyes;
+            internal StateDictResult(List<string> missing, List<string> unexpected)
+            {
+                missing_keys = missing;
+                unexpected_keyes = unexpected;
+            }
+            public void Deconstruct(out List<string> missing, out List<string> unexpected)
+            {
+                missing = missing_keys;
+                unexpected = unexpected_keyes;
+            }
+        }
+
+        public partial class Module : IDisposable
+        {
+            private readonly string moduleName;
+            private readonly List<NamedModule> submodules = new List<NamedModule>();
+            private readonly List<NamedParameter> weights = new List<NamedParameter>();
+            private readonly List<NamedBuffer> state = new List<NamedBuffer>();
+            private bool registered;
+            private bool visiting;
+            private bool disposed;
+            public bool training { get; private set; } = true;
+
+            protected Module(string name) { moduleName = name; }
+            public virtual string GetName() => moduleName;
+            protected void EnsureActive()
+            {
+                if (disposed) throw new InvalidOperationException("The module has been disposed.");
+            }
+
+            // The compiler visits private instance fields in their declaring
+            // classes after specialization. Properties and static data are skipped.
+            [CSharpX.VisitFields("CollectComponent")]
+            protected virtual void VisitComponents() { }
+            protected void CollectComponent(string name, Module module)
+            {
+                if (module == null) return;
+                foreach (var child in submodules)
+                    if (child.name == name && object.ReferenceEquals(child.module, module)) return;
+                register_module(name, module);
+            }
+            protected void CollectComponent(string name, Parameter parameter)
+            {
+                if (parameter is null) return;
+                foreach (var p in weights)
+                    if (p.name == name && object.ReferenceEquals(p.parameter, parameter)) return;
+                register_parameter(name, parameter);
+            }
+
+            protected virtual void RegisterComponents()
+            {
+                EnsureActive();
+                if (registered) return;
+                if (visiting) throw new InvalidOperationException("Cyclic module registration.");
+                visiting = true;
+                try
+                {
+                    VisitComponents();
+                    registered = true;
+                }
+                finally { visiting = false; }
+            }
+
+            private void CheckName(string name)
+            {
+                EnsureActive();
+                if (string.IsNullOrEmpty(name) || name.Contains("."))
+                    throw new ArgumentException("A component name cannot be empty or contain a dot.");
+                foreach (var child in submodules)
+                    if (child.name == name) throw new InvalidOperationException("Module already registered.");
+                foreach (var p in weights)
+                    if (p.name == name) throw new InvalidOperationException("Parameter already registered.");
+                foreach (var b in state)
+                    if (b.name == name) throw new InvalidOperationException("Buffer already registered.");
+            }
+
+            private bool ContainsModule(Module target)
+            {
+                if (object.ReferenceEquals(this, target)) return true;
+                foreach (var child in submodules)
+                    if (child.module.ContainsModule(target)) return true;
+                return false;
+            }
+
+            public virtual void register_module(string name, Module submodule)
+            {
+                if (submodule == null)
+                {
+                    EnsureActive();
+                    for (int i = 0; i < submodules.Count; i++)
+                        if (submodules[i].name == name) { submodules.RemoveAt(i); break; }
+                    return;
+                }
+                CheckName(name);
+                ValidateChild(submodule);
+                submodules.Add(new NamedModule(name, submodule));
+            }
+
+            private void ValidateChild(Module submodule)
+            {
+                if (submodule == null) throw new ArgumentNullException("submodule");
+                if (submodule.ContainsModule(this)) throw new InvalidOperationException("Cyclic module registration.");
+                submodule.RegisterComponents();
+                // Collecting fields may have registered a path back to this owner.
+                if (submodule.ContainsModule(this)) throw new InvalidOperationException("Cyclic module registration.");
+            }
+
+            public void add_module(string name, Module module) => register_module(name, module);
+
+            public virtual void register_parameter(string name, Parameter param)
+            {
+                if (param is null) throw new ArgumentNullException("param");
+                CheckName(name);
+                weights.Add(new NamedParameter(name, param));
+            }
+
+            // Some existing CSharpX layers accept an ordinary trainable
+            // tensor. Do not detach it or replace its gradient identity.
+            protected void SetParameter(string name, Tensor value)
+            {
+                EnsureActive();
+                for (int i = 0; i < weights.Count; i++)
+                    if (weights[i].name == name)
+                    {
+                        if (value is null) weights.RemoveAt(i);
+                        else weights[i] = new NamedParameter(name, value);
+                        return;
+                    }
+                if (value is null) return;
+                CheckName(name);
+                weights.Add(new NamedParameter(name, value));
+            }
+
+            public virtual void register_buffer(string name, Tensor tensor, bool persistent = true)
+            {
+                if (tensor is null) throw new ArgumentNullException("tensor");
+                CheckName(name);
+                state.Add(new NamedBuffer(name, tensor, persistent));
+            }
+
+            // A mutable module buffer must keep its state_dict key and
+            // its position when an application replaces the tensor.
+            protected void SetBuffer(string name, Tensor value)
+            {
+                EnsureActive();
+                for (int i = 0; i < state.Count; i++)
+                    if (state[i].name == name)
+                    {
+                        if (value is null) state.RemoveAt(i);
+                        else state[i] = new NamedBuffer(name, value, state[i].persistent);
+                        return;
+                    }
+                if (value is not null) register_buffer(name,value);
+            }
+
+            public virtual NamedModule[] named_children()
+            {
+                EnsureActive();
+                return submodules.ToArray();
+            }
+
+            public virtual Module[] children()
+            {
+                var names = named_children();
+                Module[] result = new Module[names.Length];
+                for (int i = 0; i < names.Length; i++) result[i] = names[i].module;
+                return result;
+            }
+
+            private void WalkModules(List<NamedModule> result, string prefix)
+            {
+                foreach (var child in submodules) result.Add(new NamedModule(prefix + child.name, child.module));
+                foreach (var child in submodules) child.module.WalkModules(result, prefix + child.name + ".");
+            }
+
+            public virtual NamedModule[] named_modules()
+            {
+                EnsureActive();
+                var result = new List<NamedModule>();
+                WalkModules(result, "");
+                return result.ToArray();
+            }
+
+            public virtual Module[] modules()
+            {
+                var names = named_modules();
+                Module[] result = new Module[names.Length];
+                for (int i = 0; i < names.Length; i++) result[i] = names[i].module;
+                return result;
+            }
+
+            private void WalkParameters(List<NamedParameter> result, string prefix, bool recurse)
+            {
+                foreach (var p in weights)
+                {
+                    bool seen = false;
+                    foreach (var entry in result)
+                        if (object.ReferenceEquals(entry.parameter, p.parameter)) { seen = true; break; }
+                    if (!seen) result.Add(new NamedParameter(prefix + p.name, p.parameter));
+                }
+                if (recurse)
+                    foreach (var child in submodules)
+                        child.module.WalkParameters(result, prefix + child.name + ".", true);
+            }
+
+            public virtual NamedParameter[] named_parameters(bool recurse = true)
+            {
+                EnsureActive();
+                var result = new List<NamedParameter>();
+                WalkParameters(result, "", recurse);
+                return result.ToArray();
+            }
+
+            public virtual Tensor[] parameters(bool recurse = true)
+            {
+                var names = named_parameters(recurse);
+                Tensor[] result = new Tensor[names.Length];
+                for (int i = 0; i < names.Length; i++) result[i] = names[i].parameter;
+                return result;
+            }
+
+            private void WalkBuffers(List<NamedBuffer> result, string prefix, bool recurse, bool includeAll)
+            {
+                foreach (var entry in state)
+                    if (entry.persistent || includeAll)
+                        result.Add(new NamedBuffer(prefix + entry.name, entry.buffer, entry.persistent));
+                if (recurse)
+                    foreach (var child in submodules)
+                        child.module.WalkBuffers(result, prefix + child.name + ".", true, includeAll);
+            }
+
+            public virtual NamedBuffer[] named_buffers(bool recurse = true, bool include_nonpersistent = true)
+            {
+                EnsureActive();
+                var result = new List<NamedBuffer>();
+                WalkBuffers(result, "", recurse, include_nonpersistent);
+                return result.ToArray();
+            }
+
+            public virtual Tensor[] buffers(bool recurse = true, bool include_nonpersistent = true)
+            {
+                var names = named_buffers(recurse, include_nonpersistent);
+                Tensor[] result = new Tensor[names.Length];
+                for (int i = 0; i < names.Length; i++) result[i] = names[i].buffer;
+                return result;
+            }
+
+            public virtual Tensor get_parameter(string target)
+            {
+                EnsureActive();
+                int dot = target.IndexOf('.');
+                if (dot < 0)
+                {
+                    foreach (var p in weights) if (p.name == target) return p.parameter;
+                    return null;
+                }
+                foreach (var child in submodules)
+                    if (child.name == target.Substring(0, dot)) return child.module.get_parameter(target.Substring(dot+1));
+                return null;
+            }
+
+            public virtual Tensor get_buffer(string target)
+            {
+                foreach (var b in named_buffers()) if (b.name == target) return b.buffer;
+                return null;
+            }
+
+            public virtual bool has_buffer(string target) => get_buffer(target) is not null;
+            public virtual bool has_parameter(string target) => get_parameter(target) is not null;
+
+            public virtual Module apply(Action<Module> fn)
+            {
+                EnsureActive();
+                if (fn == null) throw new ArgumentNullException("fn");
+                foreach (var child in submodules) child.module.apply(fn);
+                fn(this);
+                return this;
+            }
+
+            public virtual void train(bool train = true)
+            {
+                EnsureActive();
+                training = train;
+                foreach (var child in submodules) child.module.train(train);
+            }
+            public virtual void eval() { train(false); }
+            public virtual void zero_grad(bool set_to_none = true)
+            {
+                foreach (Tensor p in parameters()) p.zero_grad(set_to_none);
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                // The device scope owns storage. Registered children and
+                // parameters may still be referenced by another module.
+                disposed = true;
+                submodules.Clear();
+                weights.Clear();
+                state.Clear();
+            }
+        }
+
+        public interface IModule<T, TResult>
+        {
+            public TResult call(T input1);
+        }
+
+        public abstract class Module<T1, TResult> : Module, IModule<T1, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1);
+            public TResult call(T1 input1)
+            {
+                EnsureActive();
+                return forward(input1);
+            }
+        }
+
+        public interface IModule<T1, T2, TResult>
+        {
+            public TResult call(T1 input1, T2 input2);
+        }
+
+        public abstract class Module<T1, T2, TResult> : Module, IModule<T1, T2, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1, T2 input2);
+            public TResult call(T1 input1, T2 input2)
+            {
+                EnsureActive();
+                return forward(input1, input2);
+            }
+        }
+
+        public interface IModule<T1, T2, T3, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3);
+        }
+
+        public abstract class Module<T1, T2, T3, TResult> : Module, IModule<T1, T2, T3, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1, T2 input2, T3 input3);
+            public TResult call(T1 input1, T2 input2, T3 input3)
+            {
+                EnsureActive();
+                return forward(input1, input2, input3);
+            }
+        }
+
+        public interface IModule<T1, T2, T3, T4, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, TResult> : Module, IModule<T1, T2, T3, T4, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4);
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4)
+            {
+                EnsureActive();
+                return forward(input1, input2, input3, input4);
+            }
+        }
+
+        public interface IModule<T1, T2, T3, T4, T5, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, T5, TResult> : Module, IModule<T1, T2, T3, T4, T5, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5);
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5)
+            {
+                EnsureActive();
+                return forward(input1, input2, input3, input4, input5);
+            }
+        }
+
+        public interface IModule<T1, T2, T3, T4, T5, T6, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5, T6 input6);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, T5, T6, TResult> : Module, IModule<T1, T2, T3, T4, T5, T6, TResult>
+        {
+            protected Module(string name) : base(name) { }
+            public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5, T6 input6);
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5, T6 input6)
+            {
+                EnsureActive();
+                return forward(input1, input2, input3, input4, input5, input6);
+            }
+        }
+    }
+}
+
+// Sequential exposes the upstream call-only interface. Its entries are
+// registered Modules, so older callers can still query their display name.
+public static class ModuleExtensions
+{
+    public static string GetName(this torch.nn.IModule<torch.Tensor,torch.Tensor> layer)
+    {
+        if (layer is torch.nn.Module module) return module.GetName();
+        throw new ArgumentException("Expected a registered module.");
+    }
+}

@@ -1,0 +1,51 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var pixels = new float[2 * 3 * 5 * 7];
+for (int i = 0; i < pixels.Length; i++) pixels[i] = i;
+var x = tensor(pixels, new long[] { 2, 3, 5, 7 }, device: target, requires_grad: true);
+using var pool = nn.MaxPool2d(2);
+using var average = nn.AdaptiveAvgPool2d((1,1));
+
+#if CSXX_GPU_HOST
+long before = scope.Dispatches;
+long waits = scope.StreamSynchronizations;
+#endif
+var (features, indices) = pool.forward_with_indices(x);
+var summary = average.call(features);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != before + 2 || scope.Downloads != 0 || scope.StreamSynchronizations != waits ||
+    !features.is_device_resident || !indices.is_device_resident || !summary.is_device_resident)
+    throw new Exception("Forward pooling left the device.");
+#endif
+
+// Average over six winning positions per channel. Indices are relative
+// to each 5 x 7 plane. Supply the odd original dimensions to unpool.
+summary.backward(ones_like(summary));
+using var unpool = nn.MaxUnpool2d(2);
+var expanded = unpool.call(features, indices, x.shape);
+var grad = x.grad.values;
+var output = expanded.values;
+for (int plane = 0; plane < 6; plane++)
+{
+    if (summary.ReadCpuSingle(plane) != plane * 35 + 17) throw new Exception("Adaptive average.");
+    for (int i = 0; i < 6; i++)
+    {
+        int winner = (2 * (i / 3) + 1) * 7 + (2 * (i % 3) + 1);
+        if (indices.ReadCpuInt64(plane * 6 + i) != winner) throw new Exception("Channel-relative index.");
+    }
+    for (int p = 0; p < 35; p++)
+    {
+        int at = plane * 35 + p;
+        bool picked = (p / 7) % 2 == 1 && (p % 7) % 2 == 1;
+        if (output[at] != (picked ? pixels[at] : 0f) || grad[at] != (picked ? 1f/6f : 0f))
+            throw new Exception("Unpool value or pool gradient.");
+    }
+}
+Console.WriteLine("Pool, adaptive average and unpool passed for 210 pixels");

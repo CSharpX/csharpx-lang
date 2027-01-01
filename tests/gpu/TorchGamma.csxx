@@ -1,0 +1,56 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var device=CPU;
+#if CSXX_GPU_HOST
+device=CUDA;
+#endif
+var x=tensor(new float[]{.5f,1,2,3,4},device:device,requires_grad:true);
+var w=special.gammaln(x);
+var d=special.digamma(x);
+var p=special.polygamma(1,x);
+var y=special.gammainc(x.detach(),x);
+var q=special.gammaincc(x.detach(),x);
+#if CSXX_GPU_HOST
+if (!w.is_device_resident || !d.is_device_resident || !p.is_device_resident ||
+    !y.is_device_resident || !q.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Resident gamma and psi");
+#endif
+if (!y.add(q).allclose(ones_like(x),atol:1e-6) ||
+    !w.allclose(tensor(new float[]{.57236494f,0,0,.69314718f,1.7917595f},device:device),atol:1e-6))
+    throw new Exception("Gamma identities");
+var g=autograd.grad(new Tensor[]{w.sum()},new Tensor[]{x},create_graph:true)[0];
+var h=autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!g.allclose(d,atol:1e-6) || !h.allclose(p,atol:1e-6))
+    throw new Exception("Gamma higher derivatives");
+var copy=x.mul(1L);
+var before=copy.digamma().detach();
+var after=copy.lgamma_();
+if (!object.ReferenceEquals(after,copy)) throw new Exception("In-place identity");
+copy.sum().backward();
+if (!x.grad.allclose(before,atol:1e-6)) throw new Exception("In-place gradient");
+var a=tensor(new double[]{.25,1e-8,1e5,1e8},device:device);
+var b=special.gammaincc(a,a);
+// Rounded from mpmath at 46+ digits, gammainc(a,a,inf,regularized=True).
+// The separate PyTorch comparison covers framework roundoff.
+if (Math.Abs(b.ReadCpuDouble(1)-1.78434635053293644e-7)>1e-19 ||
+    Math.Abs(b.ReadCpuDouble(2)-.499579477889634823)>2e-14 ||
+    Math.Abs(b.ReadCpuDouble(3)-.49998670192398588)>2e-14)
+    throw new Exception("Small tail and uniform expansion");
+var rare=tensor(new double[]{-1e-35,-2.5,-2,-0.0,0.0},device:device);
+var l=rare.lgamma();
+var psi=rare.digamma();
+if (Math.Abs(l.ReadCpuDouble(0)-35*Math.Log(10.0))>1e-12 ||
+    Math.Abs(psi.ReadCpuDouble(0)*1e-35-1.0)>1e-13 ||
+    !double.IsNaN(psi.ReadCpuDouble(2)) || !double.IsPositiveInfinity(psi.ReadCpuDouble(3)) ||
+    !double.IsNegativeInfinity(psi.ReadCpuDouble(4))) throw new Exception("Reflection and poles");
+int bad=0;
+try { x.mvlgamma(0); } catch (ArgumentOutOfRangeException) { bad++; }
+try { x.polygamma(-1); } catch (ArgumentOutOfRangeException) { bad++; }
+try { ones(2,dtype:int32).lgamma_(); } catch (ArgumentException) { bad++; }
+try { x.igamma(x.detach()).sum().backward(); } catch (InvalidOperationException) { bad++; }
+try { special.zeta(x,x.detach()).sum().backward(); } catch (InvalidOperationException) { bad++; }
+if (bad!=5) throw new Exception($"Gamma validation {bad}");
+Console.WriteLine("Torch gamma functions passed");

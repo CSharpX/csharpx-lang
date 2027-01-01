@@ -39,7 +39,7 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
                 );
             }
         }
-        Type::Array(element) | Type::Matrix(element) => {
+        Type::Array(element) | Type::Matrix(element, _) => {
             ensure!(
                 !matches!(**element, Type::Pointer(_)),
                 "{loc}: error CSXX2015: pointers cannot escape into arrays"
@@ -130,23 +130,18 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
         let unmanaged = crate::native_abi::is_unmanaged_value(ty, layouts, &mut HashSet::new());
         let size = match ty {
             Bool | Byte | SByte => 1,
-            Short | UShort | Char => 2,
+            Short | UShort | Char | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
-            Type::Enum(def) => {
-                if def.wide {
-                    8
-                } else {
-                    4
-                }
-            }
+            Type::Enum(def) => def.repr.bytes() as usize,
             Type::Pointer(_)
             | Type::ByRef(..)
             | Type::Class(_)
             | Type::String
             | Type::Array(_)
-            | Type::Matrix(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase
             | Type::Task(_) => 8,
             Type::Struct(name) if stdlib::is_vector128(name) => 16,
             Type::Struct(name) if stdlib::is_vector256(name) => 32,
@@ -230,6 +225,75 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
 }
 
 impl Checker<'_> {
+    // Field projections and embedded arrays preserve their owner's storage.
+    // Movable objects, managed array cells, properties, temporaries and
+    // byrefs require a different lifetime contract (e.g. a fixed statement).
+    pub(super) fn check_unmanaged_address(
+        &self,
+        loc: &Loc,
+        value: &Expr,
+        fixed_buffer_decay: bool,
+    ) -> Result<()> {
+        let mut base = value;
+        loop {
+            match &base.kind {
+                E::Field(owner, index) => {
+                    let Type::Struct(key) = &owner.ty else { break };
+                    let Some(layout) = self.layouts.get(key.as_str()) else {
+                        break;
+                    };
+                    let field = &layout.fields[*index].2;
+                    ensure!(
+                        !layout.readonly
+                            && !layout.auto_properties.contains(field)
+                            && !(layout.record.is_some() && layout.stored_field(*index).is_none())
+                            && !matches!(
+                                layout.stored_field(*index),
+                                Some((_, ast::Setter::Constructor | ast::Setter::Init))
+                            ),
+                        "{loc}: error CSXX2015: '{key}.{field}' must be a mutable field, not a property"
+                    );
+                    base = owner;
+                }
+                E::Index(owner, _) if self.inline_array_info(&owner.ty).is_some() => {
+                    base = owner;
+                }
+                E::Load(slot) if !self.readonly.contains_key(slot) => {
+                    if crate::native_abi::is_unmanaged_value(
+                        &base.ty,
+                        self.layouts,
+                        &mut HashSet::new(),
+                    ) {
+                        return Ok(());
+                    }
+                    break;
+                }
+                // Kernel mode uses static fixed buffers as allocator arenas.
+                // Preserve their existing decay, without making &Class.Field
+                // generally valid or allowing readonly/thread-local escapes.
+                E::Static(id) if fixed_buffer_decay => {
+                    let entry = &self.static_entries[*id];
+                    if !entry.readonly
+                        && !entry.thread_local
+                        && crate::native_abi::is_unmanaged_value(
+                            &base.ty,
+                            self.layouts,
+                            &mut HashSet::new(),
+                        )
+                    {
+                        return Ok(());
+                    }
+                    break;
+                }
+                E::Deref(pointer) if matches!(pointer.ty, Type::Pointer(_)) => return Ok(()),
+                _ => break,
+            }
+        }
+        bail!(
+            "{loc}: error CSXX2015: field address requires a mutable unmanaged local or raw pointer"
+        );
+    }
+
     pub(super) fn inline_array_info(&self, ty: &Type) -> Option<(Type, u32, bool)> {
         let Type::Struct(name) = ty else {
             return None;
@@ -274,6 +338,16 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&mut self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        self.member_access(loc, base, name, false)
+    }
+
+    pub(super) fn member_access(
+        &mut self,
+        loc: &Loc,
+        base: Expr,
+        name: &str,
+        is_base: bool,
+    ) -> Result<Expr> {
         if let Some(simd_prop) = self.simd_instance_property(loc, base.clone(), name)? {
             return Ok(simd_prop);
         }
@@ -356,19 +430,22 @@ impl Checker<'_> {
         };
         if let Some(prop_owner) = prop_owner {
             let getter_id = ast::getter_name(name);
+            if let Some(parent) = self.inherited_member(loc, &prop_owner, &getter_id)? {
+                let receiver = self.convert(loc, base, Type::Class(parent))?;
+                return self.member_access(loc, receiver, name, is_base);
+            }
             if name == "Current"
-                && !self
-                    .symbols
-                    .contains_key(&(prop_owner.as_str(), getter_id.as_str()))
-                && self.symbols.contains_key(&(prop_owner.as_str(), "Current"))
+                && self.contracts.chain(&prop_owner).find_map(|decl| {
+                    if self.symbols.contains_key(&(decl, getter_id.as_str())) {
+                        return Some(false);
+                    }
+                    self.symbols
+                        .contains_key(&(decl, "Current"))
+                        .then_some(true)
+                }) == Some(true)
             {
                 return self.invoke(loc, base, "Current", &[], false, None);
             }
-            let is_base = matches!(
-                &base.kind,
-                E::AsInterface(inner)
-                    if matches!(inner.kind, E::Load(0)) && self.definition.method.instance
-            );
             let found = self
                 .contracts
                 .chain(&prop_owner)
@@ -393,6 +470,7 @@ impl Checker<'_> {
                     "{loc}: error CSXX2017: '{}.{name}' is private",
                     base.ty
                 );
+                let index = self.accessor_dispatch(loc, index, getter, is_base)?;
                 return Ok(self.instance_call(base, index, getter, vec![]));
             }
         }
@@ -415,23 +493,39 @@ impl Checker<'_> {
                     "{loc}: error CSXX2017: static member '{class}.{name}' cannot be accessed with an instance reference; qualify it with a type name"
                 );
             }
-            let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
+            let (index, field) = self.object_field(loc, class, name, is_base)?;
             return Ok(Expr {
                 ty: field.ty.clone(),
                 kind: E::ObjectField(Box::new(base), index),
             });
         }
-        if name == "Rank" && matches!(base.ty, Type::Matrix(_) | Type::Array(_)) {
+        if name == "Rank"
+            && matches!(
+                base.ty,
+                Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_)
+            )
+        {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Builtin(crate::hir::Builtin::Rank, vec![base]),
             });
         }
-        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_) | Type::Matrix(_)) {
-            return Ok(Expr {
+        if (name == "Length" && base.ty == Type::String)
+            || (matches!(name, "Length" | "LongLength")
+                && matches!(
+                    base.ty,
+                    Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase
+                ))
+        {
+            let length = Expr {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
-            });
+            };
+            return if name == "LongLength" {
+                convert(loc, length, Long)
+            } else {
+                Ok(length)
+            };
         }
         if let Type::Struct(s) = &base.ty
             && !self
@@ -537,12 +631,17 @@ impl Checker<'_> {
                 },
             ));
         }
-        if layout.record.is_some() || stdlib::is_pair(name) {
+        let tuple = crate::tuples::is_tuple(name);
+        if layout.record.is_some() || stdlib::is_pair(name) || tuple {
             ensure!(
-                layout.record.is_some() || fields.is_empty(),
+                tuple || layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
-            let pos_fields = layout.positional_fields();
+            let pos_fields = if tuple {
+                &layout.fields[..]
+            } else {
+                layout.positional_fields()
+            };
             ensure!(
                 args.is_empty() || args.len() == pos_fields.len(),
                 "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
@@ -626,39 +725,6 @@ impl Checker<'_> {
 
     // C# prints arrays using the element type's metadata name, even when
     // that type is itself a closed generic. Keep compiler markers private.
-    fn record_type_name(&self, ty: &Type) -> String {
-        match ty {
-            Char => "System.Char".into(),
-            SByte => "System.SByte".into(),
-            Byte => "System.Byte".into(),
-            Short => "System.Int16".into(),
-            UShort => "System.UInt16".into(),
-            Int => "System.Int32".into(),
-            UInt => "System.UInt32".into(),
-            Long => "System.Int64".into(),
-            ULong => "System.UInt64".into(),
-            Float => "System.Single".into(),
-            Double => "System.Double".into(),
-            Decimal => "System.Decimal".into(),
-            Bool => "System.Boolean".into(),
-            Type::String => "System.String".into(),
-            Type::Array(inner) => format!("{}[]", self.record_type_name(inner)),
-            Type::Class(name) | Type::Struct(name)
-                if !self.expansion.closed_args(name).is_empty() =>
-            {
-                let args = self.expansion.closed_args(name);
-                let base = name.split('<').next().unwrap();
-                let arguments = args
-                    .iter()
-                    .map(|ty| self.record_type_name(ty))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("{base}`{}[{arguments}]", args.len())
-            }
-            _ => ty.to_string(),
-        }
-    }
-
     // Generated printers are also checked for unused generic records. A
     // validation-only witness cannot be formatted and never reaches LLVM.
     pub(super) fn record_value(&mut self, loc: &Loc, field: Expr) -> Result<Expr> {
@@ -674,12 +740,51 @@ impl Checker<'_> {
         {
             return self.invoke(loc, field, "ToString", &[], false, None);
         }
+        // A tuple inside Nullable<T> is formatted even when user code never
+        // calls ToString. A plain reference must not reach string + object.
+        if let Type::Class(owner) = &field.ty
+            && !self.contracts.records.contains(owner)
+        {
+            let slot = self.locals.len();
+            self.locals.push(field.ty.clone());
+            let get = || local(slot, field.ty.clone());
+            let mut value = match self.format_to_string(loc, get())? {
+                Ok(custom) => custom,
+                Err(_) => text(self.expansion.runtime_type_name(&field.ty)),
+            };
+            // The tag check guards the type refinement. Interfaces and
+            // references to a base class print the concrete type.
+            for (_, name) in &self.contracts.concrete {
+                if name == owner || name.starts_with('<') {
+                    continue;
+                }
+                let actual = Type::Class(name.clone());
+                if !self.contracts.accepts(&field.ty, &actual) {
+                    continue;
+                }
+                let test = Expr {
+                    ty: Bool,
+                    kind: E::IsInstance(Box::new(get()), name.clone()),
+                };
+                let cast = Expr {
+                    ty: actual.clone(),
+                    kind: E::AsInterface(Box::new(get())),
+                };
+                let desc = match self.format_to_string(loc, cast)? {
+                    Ok(custom) => custom,
+                    Err(_) => text(self.expansion.runtime_type_name(&actual)),
+                };
+                value = self.choice(loc, test, desc, value)?;
+            }
+            let result = self.choice(loc, null_test(get(), false), value, text(String::new()))?;
+            return Ok(choices::sequence(slot, field, result));
+        }
         // Record references and arrays render null as an empty member.
         // Capture getters once, including when only an array name is printed.
         let slot = self.locals.len();
         let array = match &field.ty {
             Type::Class(owner) if self.contracts.records.contains(owner) => None,
-            Type::Array(_) => Some(text(self.record_type_name(&field.ty))),
+            Type::Array(_) => Some(text(self.expansion.runtime_type_name(&field.ty))),
             _ => return Ok(field),
         };
         self.locals.push(field.ty.clone());
@@ -709,22 +814,46 @@ impl Checker<'_> {
         };
         let base = layout.name.split('<').next().unwrap();
         let name = base.rsplit('.').next().unwrap();
-        let mut parts = vec![text(format!("{name} {{ "))];
+        let tuple = crate::tuples::is_tuple(base);
+        let mut parts = vec![text(if tuple {
+            "(".into()
+        } else {
+            format!("{name} {{ ")
+        })];
         for (index, (_, ty, name)) in layout.fields.iter().enumerate() {
             let separator = if index == 0 { "" } else { ", " };
             let field = Expr {
                 ty: ty.clone(),
                 kind: E::Field(Box::new(local(slot, receiver.ty.clone())), index),
             };
+            let value = if tuple {
+                match self.format_to_string(loc, field)? {
+                    Ok(text) => text,
+                    Err(field) => self.record_value(loc, field)?,
+                }
+            } else {
+                self.record_value(loc, field)?
+            };
             parts.push(binary(
                 loc,
                 "+",
-                text(format!("{separator}{name} = ")),
-                self.record_value(loc, field)?,
+                text(if tuple {
+                    separator.to_owned()
+                } else {
+                    format!("{separator}{name} = ")
+                }),
+                value,
             )?);
         }
         parts.push(text(
-            if layout.fields.is_empty() { "}" } else { " }" }.into(),
+            if tuple {
+                ")"
+            } else if layout.fields.is_empty() {
+                "}"
+            } else {
+                " }"
+            }
+            .into(),
         ));
         // Avoid a deep expression tree for wide records.
         while parts.len() > 1 {
@@ -742,6 +871,75 @@ impl Checker<'_> {
         Ok(choices::sequence(slot, receiver, parts.pop().unwrap()))
     }
 
+    // C# array dimensions and indices accept four integral targets, in
+    // order. Do not widen the rules for spans, strings or indexer methods.
+    // Keep the runtime's i32 ABI: a negative sentinel lets the array access
+    // check bounds only after the receiver and *all* indices were evaluated.
+    pub(super) fn array_operand(&mut self, node: &ast::Expr, length: bool) -> Result<Expr> {
+        use crate::hir::Builtin::{CheckedNumericCast, NumericCast};
+        let loc = &node.loc;
+        let mut value = match &node.kind {
+            A::Default(None) | A::TargetNew(..) => self.value_as(node, Int)?,
+            A::Choice(_, a, b)
+                if matches!(a.kind, A::Throw(_)) && matches!(b.kind, A::Throw(_)) =>
+            {
+                self.value_as(node, Int)?
+            }
+            _ => self.expr(node)?,
+        };
+        if !matches!(value.ty, Int | UInt | Long | ULong) {
+            let ty = [Int, UInt, Long, ULong]
+                .into_iter()
+                .find(|t| {
+                    self.standard_value(&value, t)
+                        || self.has_user_conversion(&value.ty, t, Some(&value))
+                })
+                .unwrap_or(Int);
+            value = self.convert(loc, value, ty)?;
+        }
+        if let E::Const(bits) = value.kind {
+            let n = numbers::decode(&value.ty, bits);
+            ensure!(
+                !length || n >= 0,
+                "{loc}: error CSXX2010: negative array length"
+            );
+            if let Ok(i) = i32::try_from(n) {
+                return Ok(constant(Int, i.into()));
+            }
+            if n <= i64::MAX.into() {
+                return Ok(constant(Int, -1));
+            }
+        }
+        let narrow = |v| Expr {
+            ty: Int,
+            kind: E::Builtin(NumericCast, vec![v]),
+        };
+        match value.ty {
+            Int => return Ok(value),
+            // A high bit already becomes a negative bound, never a valid index.
+            UInt => return Ok(narrow(value)),
+            // An unsigned index must first fit the native signed address
+            // width, including inside unchecked source expressions.
+            ULong => {
+                value = Expr {
+                    ty: Long,
+                    kind: E::Builtin(CheckedNumericCast, vec![value]),
+                }
+            }
+            Long => {}
+            _ => unreachable!(),
+        }
+        let slot = self.locals.len();
+        self.locals.push(Long);
+        let unsigned = Expr {
+            ty: ULong,
+            kind: E::Builtin(NumericCast, vec![local(slot, Long)]),
+        };
+        let fits = binary(loc, "<=", unsigned, constant(ULong, i32::MAX.into()))?;
+        let offset = self.choice(loc, fits, narrow(local(slot, Long)), constant(Int, -1))?;
+        Ok(choices::sequence(slot, value, offset))
+    }
+
     pub(super) fn array(
         &mut self,
         loc: &Loc,
@@ -750,20 +948,16 @@ impl Checker<'_> {
         values: &[ast::Expr],
     ) -> Result<Expr> {
         let length = match length {
-            Some(n) => {
-                let n = self.value_as(n, Int)?;
-                ensure!(
-                    !matches!(n.kind,E::Const(v) if v<0),
-                    "{loc}: error CSXX2010: negative array length"
-                );
-                n
-            }
+            Some(n) => self.array_operand(n, true)?,
             None => constant(Int, values.len() as i64),
         };
         let values = values
             .iter()
             .map(|v| match (element, &v.kind) {
-                (Some(t), A::Default(None)) => self.value_as(v, t.clone()),
+                (Some(t), _) if matches!(v.qualifier, Some(ast::Qualifier::Collection)) => {
+                    self.value_as(v, t.clone())
+                }
+                (Some(t), A::Default(None) | A::TargetNew(..)) => self.value_as(v, t.clone()),
                 _ => self.expr(v),
             })
             .collect::<Result<Vec<_>>>()?;
@@ -836,6 +1030,16 @@ impl Checker<'_> {
 
     pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
+        if self.has_indexer(&base.ty) {
+            return self.invoke(
+                loc,
+                base,
+                ast::INDEX_GET,
+                std::slice::from_ref(index),
+                false,
+                None,
+            );
+        }
         if let Some(simd_elem) = self.simd_index(loc, base.clone(), index)? {
             return Ok(simd_elem);
         }
@@ -942,7 +1146,7 @@ impl Checker<'_> {
             }
             return self.item(loc, base, index);
         };
-        let ix = self.value_as(index, Int)?;
+        let ix = self.array_operand(index, false)?;
         Ok(Expr {
             ty: *elem.clone(),
             kind: E::Index(Box::new(base), Box::new(ix)),
@@ -950,7 +1154,34 @@ impl Checker<'_> {
     }
 
     pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
-        let target = self.expr(expr)?;
+        self.assignment_target(expr, false)
+    }
+
+    pub(super) fn assignment_target(&mut self, expr: &ast::Expr, indexers: bool) -> Result<Expr> {
+        let target = match &expr.kind {
+            A::Name(name) => self.named_binding(&expr.loc, name, true)?,
+            _ => self.expr(expr)?,
+        };
+        self.checked_storage(expr, target, indexers)
+    }
+
+    pub(super) fn checked_storage(
+        &mut self,
+        expr: &ast::Expr,
+        target: Expr,
+        indexers: bool,
+    ) -> Result<Expr> {
+        if indexers && self.is_index_read(&target) {
+            if let E::Call(_, args) = &target.kind
+                && let Some(Expr {
+                    kind: E::Borrow(place),
+                    ..
+                }) = args.first()
+            {
+                self.checked_storage(expr, (**place).clone(), false)?;
+            }
+            return Ok(target);
+        }
         if let E::Deref(reference) = &target.kind
             && matches!(reference.kind, E::Load(0))
             && self.definition.method.instance
@@ -1075,10 +1306,15 @@ impl Checker<'_> {
                     self.readonly[&slot]
                 )
             }
-            E::Load(_) if matches!(target.ty, Type::Pointer(_)) => bail!(
-                "{}: error CSXX2015: pointer locals cannot be reassigned",
-                expr.loc
-            ),
+            E::Load(_)
+                if matches!(target.ty, Type::Pointer(_))
+                    && (!indexers || self.unsafe_depth == 0) =>
+            {
+                bail!(
+                    "{}: error CSXX2015: pointer variables can only be assigned directly in unsafe code",
+                    expr.loc
+                )
+            }
             E::Static(id) => {
                 self.check_static_write(&expr.loc, *id)?;
                 Ok(target)
@@ -1187,7 +1423,7 @@ impl Checker<'_> {
                 };
                 indexed(item, length)?
             }
-            Type::Array(elem) | Type::Matrix(elem) => {
+            Type::Array(elem) | Type::Matrix(elem, _) => {
                 let item = Expr {
                     ty: *elem.clone(),
                     kind: E::Index(Box::new(receiver()), Box::new(index())),
@@ -1198,11 +1434,16 @@ impl Checker<'_> {
                 };
                 indexed(item, length)?
             }
-            Type::Class(name)
+            Type::Class(name) | Type::Struct(name)
                 if matches!(
                     name.split('<').next(),
                     Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
-                ) || self.symbols.contains_key(&(name.as_str(), "GetEnumerator")) =>
+                ) || self.has_member(name, "GetEnumerator")
+                    || matches!(ty_source, Type::Struct(_))
+                        && self.symbols.contains_key(&(
+                            ast::struct_members(name).as_str(),
+                            "GetEnumerator",
+                        )) =>
             {
                 let iter = self.invoke(loc, receiver(), "GetEnumerator", &[], false, None)?;
                 let slot = self.locals.len();
@@ -1212,17 +1453,15 @@ impl Checker<'_> {
                 iter_disposable_slot = Some((slot, iter_type.clone()));
                 let iter = || local(slot, iter_type.clone());
                 let cond = self.invoke(loc, iter(), "MoveNext", &[], false, None)?;
-                let item = if self.symbols.contains_key(&(
-                    match &iter_type {
-                        Type::Class(c) => c.as_str(),
-                        _ => "",
-                    },
-                    "#get_Current",
-                )) {
-                    self.invoke(loc, iter(), "#get_Current", &[], false, None)?
-                } else {
-                    self.invoke(loc, iter(), "Current", &[], false, None)?
-                };
+                ensure!(
+                    cond.ty == Bool,
+                    "{loc}: error CSXX2010: MoveNext must return bool"
+                );
+                ensure!(
+                    matches!(iter_type, Type::Class(_) | Type::Struct(_)),
+                    "{loc}: error CSXX2010: invalid enumerator '{iter_type}'"
+                );
+                let item = self.member(loc, iter(), "Current")?;
                 (item, 0, cond, None)
             }
             Type::Class(name) if stdlib::collection(name) => {
@@ -1257,7 +1496,23 @@ impl Checker<'_> {
             step,
             Box::new(block),
         );
-        if let Some((iter_slot, Type::Class(src_cls))) = iter_disposable_slot
+        // A value-type enumerator occupies one mutable slot. MoveNext,
+        // Current and Dispose must all see that slot rather than copies.
+        if let Some((slot, Type::Struct(name))) = &iter_disposable_slot
+            && self
+                .contracts
+                .struct_interfaces
+                .get(name)
+                .is_some_and(|set| set.contains(stdlib::DISPOSABLE))
+        {
+            let iterator = local(*slot, Type::Struct(name.clone()));
+            let cleanup = self.invoke(loc, iterator, "Dispose", &[], false, None)?;
+            statements.push(Stmt::Try {
+                body: Box::new(for_stmt),
+                catches: vec![],
+                finally: Some(Box::new(Stmt::Expr(cleanup))),
+            });
+        } else if let Some((iter_slot, Type::Class(src_cls))) = iter_disposable_slot
             && let Some(&[(disp_idx, _)]) = self
                 .symbols
                 .get(&(stdlib::DISPOSABLE, "Dispose"))
@@ -1265,6 +1520,20 @@ impl Checker<'_> {
         {
             let iter_ty = Type::Class(src_cls.clone());
             let disp_ty = Type::Class(stdlib::DISPOSABLE.into());
+            if iter_ty == disp_ty || self.contracts.accepts(&disp_ty, &iter_ty) {
+                // IEnumerator<T> inherits IDisposable. The static contract
+                // eliminates the per-loop chain of concrete type tests.
+                let present = null_test(local(iter_slot, iter_ty.clone()), false);
+                let dispose =
+                    self.invoke(loc, local(iter_slot, iter_ty), "Dispose", &[], false, None)?;
+                let cleanup = Stmt::If(present, Box::new(Stmt::Expr(dispose)), None);
+                statements.push(Stmt::Try {
+                    body: Box::new(for_stmt),
+                    catches: vec![],
+                    finally: Some(Box::new(cleanup)),
+                });
+                return Ok(Stmt::Block(statements));
+            }
             let mut matching = Vec::new();
             for (_, concrete) in &self.contracts.concrete {
                 let concrete_ty = Type::Class(concrete.clone());
@@ -1314,5 +1583,45 @@ impl Checker<'_> {
             statements.push(for_stmt);
         }
         Ok(Stmt::Block(statements))
+    }
+}
+
+impl crate::generics::Expansion {
+    pub(super) fn runtime_type_name(&self, ty: &Type) -> String {
+        match ty {
+            Char => "System.Char".into(),
+            SByte => "System.SByte".into(),
+            Byte => "System.Byte".into(),
+            Short => "System.Int16".into(),
+            UShort => "System.UInt16".into(),
+            Type::Half => "System.Half".into(),
+            Type::BFloat16 => "CSharpX.BFloat16".into(),
+            Int => "System.Int32".into(),
+            UInt => "System.UInt32".into(),
+            Long => "System.Int64".into(),
+            ULong => "System.UInt64".into(),
+            Float => "System.Single".into(),
+            Double => "System.Double".into(),
+            Decimal => "System.Decimal".into(),
+            Bool => "System.Boolean".into(),
+            Type::String => "System.String".into(),
+            Type::Array(inner) => format!("{}[]", self.runtime_type_name(inner)),
+            Type::Matrix(inner, rank) => format!(
+                "{}[{}]",
+                self.runtime_type_name(inner),
+                ",".repeat(rank - 1)
+            ),
+            Type::Class(name) | Type::Struct(name) if !self.closed_args(name).is_empty() => {
+                let args = self.closed_args(name);
+                let base = name.split('<').next().unwrap();
+                let arguments = args
+                    .iter()
+                    .map(|ty| self.runtime_type_name(ty))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{base}`{}[{arguments}]", args.len())
+            }
+            _ => ty.to_string(),
+        }
     }
 }

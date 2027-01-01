@@ -1,0 +1,3 @@
+using static Outer;
+System.Console.WriteLine(nameof(Item<,>));
+static class Outer { public class Item<T> {} }

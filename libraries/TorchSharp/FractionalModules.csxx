@@ -1,0 +1,37 @@
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class FractionalMaxPool2d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] output_size { get; set; }
+    public double[] output_ratio { get; set; }
+
+    internal FractionalMaxPool2d() : base("FractionalMaxPool2d") { }
+    public override Tensor forward(Tensor input)
+        => nn.functional.fractional_max_pool2d(input, kernel_size, output_size, output_ratio);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.fractional_max_pool2d_with_indices(input, kernel_size, output_size, output_ratio);
+    }
+}
+
+public sealed class FractionalMaxPool3d : Module
+{
+    public long[] kernel_size { get; set; }
+    public long[] output_size { get; set; }
+    public double[] output_ratio { get; set; }
+
+    internal FractionalMaxPool3d() : base("FractionalMaxPool3d") { }
+    public override Tensor forward(Tensor input)
+        => nn.functional.fractional_max_pool3d(input, kernel_size, output_size, output_ratio);
+
+    public (Tensor Values, Tensor Indices) forward_with_indices(Tensor input)
+    {
+        EnsureActive();
+        return nn.functional.fractional_max_pool3d_with_indices(input, kernel_size, output_size, output_ratio);
+    }
+}

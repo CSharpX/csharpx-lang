@@ -1,0 +1,23 @@
+using System;
+using System.Numerics;
+
+Complex a = new Complex(3.0,-4.0);
+var b = Complex.Conjugate(a);
+Console.WriteLine(a.Magnitude == 5.0 && a.Real == 3.0 && b.Imaginary == 4.0);
+Console.WriteLine(a*b == new Complex(25.0,0.0));
+Console.WriteLine(a/b == new Complex(-0.28,-0.96));
+Console.WriteLine(+a == -(-a) && a != b);
+Console.WriteLine(Complex.Reciprocal(Complex.Zero) == Complex.Zero);
+var data = new Complex[]{a,b,Complex.ImaginaryOne};
+Console.WriteLine(2.0*data[1] == data[1]*2.0 && data[1]/2.0 == new Complex(1.5,2.0));
+Console.WriteLine(Complex.Abs(Complex.Sqrt(a)-new Complex(2.0,-1.0))<1e-12);
+Console.WriteLine(Complex.Abs(Complex.Exp(Complex.Log(a))-a)<1e-12);
+Console.WriteLine(Complex.Abs(Complex.Pow(a,2.0)-a*a)<1e-12);
+Console.WriteLine(Complex.Abs(Complex.Sin(a)/Complex.Cos(a)-Complex.Tan(a))<1e-12);
+Console.WriteLine(Complex.Abs(Complex.Sinh(a)/Complex.Cosh(a)-Complex.Tanh(a))<1e-12);
+Console.WriteLine(Complex.IsNaN(Complex.NaN) && Complex.IsInfinity(Complex.Infinity));
+Console.WriteLine(Complex.IsFinite(a) && Complex.NaN.Equals(Complex.NaN));
+Console.WriteLine(Complex.Abs(new Complex(3e180,4e180))/1e180>4.9999999999);
+Console.WriteLine(Complex.Abs(new Complex(3e-180,4e-180))/1e-180>4.9999999999);
+Complex converted = 2.0;
+Console.WriteLine(converted == new Complex(2.0,0.0) && a+1.0 == new Complex(4.0,-4.0));

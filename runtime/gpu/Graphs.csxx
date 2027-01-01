@@ -1,0 +1,657 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// CUDA 12.6 capture ABI. Size_t, capture IDs and instantiation flags are
+// 64-bit quantities. A captured graph and every executable have independent
+// lifetimes, even if the target already produces an executable at capture end.
+public static partial class Cuda
+{
+    public const int cudaStreamCaptureModeGlobal = 0;
+    public const int cudaStreamCaptureModeThreadLocal = 1;
+    public const int cudaStreamCaptureModeRelaxed = 2;
+    public const int cudaStreamCaptureStatusNone = 0;
+    public const int cudaStreamCaptureStatusActive = 1;
+    public const int cudaStreamCaptureStatusInvalidated = 2;
+    public const int cudaErrorIllegalState = 401;
+    public const uint cudaStreamAddCaptureDependencies = 0U;
+    public const uint cudaStreamSetCaptureDependencies = 1U;
+    public const int cudaErrorStreamCaptureUnsupported = 900;
+    public const int cudaErrorStreamCaptureInvalidated = 901;
+    public const int cudaErrorStreamCaptureMerge = 902;
+    public const int cudaErrorStreamCaptureUnmatched = 903;
+    public const int cudaErrorStreamCaptureUnjoined = 904;
+    public const int cudaErrorStreamCaptureIsolation = 905;
+    public const int cudaErrorStreamCaptureImplicit = 906;
+    public const int cudaErrorCapturedEvent = 907;
+    public const int cudaErrorStreamCaptureWrongThread = 908;
+    public const ulong cudaGraphInstantiateFlagAutoFreeOnLaunch = 1UL;
+    public const ulong cudaGraphInstantiateFlagUpload = 2UL;
+    public const ulong cudaGraphInstantiateFlagDeviceLaunch = 4UL;
+    public const ulong cudaGraphInstantiateFlagUseNodePriority = 8UL;
+
+    public static int cudaGraphInstantiate(out nint exec, nint graph)
+        => cudaGraphInstantiate(out exec, graph, 0UL);
+    public static int cudaGraphLaunch(nint exec) => cudaGraphLaunch(exec, IntPtr.Zero);
+    public static int cudaGraphUpload(nint exec) => cudaGraphUpload(exec, IntPtr.Zero);
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status)
+        => cudaStreamIsCapturing(stream, out status);
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id)
+        => cudaStreamGetCaptureInfo(stream, out status, out id, out nint graph);
+    public static int cudaStreamGetCaptureInfo_v3(nint stream, out int status, out ulong id, out nint graph)
+        => cudaStreamGetCaptureInfo(stream, out status, out id, out graph);
+
+    public static int cudaStreamUpdateCaptureDependencies(nint stream, nint dependencies, ulong numDependencies)
+        => cudaStreamUpdateCaptureDependencies(stream,dependencies,numDependencies,cudaStreamAddCaptureDependencies);
+    public static int cudaStreamUpdateCaptureDependencies_v2(nint stream, nint dependencies,
+        nint dependencyData, ulong numDependencies)
+        => cudaStreamUpdateCaptureDependencies_v2(stream,dependencies,dependencyData,numDependencies,cudaStreamAddCaptureDependencies);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaStreamBeginCaptureToGraph(nint stream, nint graph, nint dependencies,
+        nint dependencyData, ulong numDependencies, int mode);
+    [DllImport("cudart")]
+    public static extern int cudaStreamUpdateCaptureDependencies(nint stream, nint dependencies,
+        ulong numDependencies, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaStreamUpdateCaptureDependencies_v2(nint stream, nint dependencies,
+        nint dependencyData, ulong numDependencies, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaStreamBeginCapture(nint stream, int mode);
+    [DllImport("cudart")]
+    public static extern int cudaStreamEndCapture(nint stream, out nint graph);
+    [DllImport("cudart")]
+    public static extern int cudaThreadExchangeStreamCaptureMode(ref int mode);
+    [DllImport("cudart")]
+    public static extern int cudaStreamIsCapturing(nint stream, out int status);
+    [DllImport("cudart", EntryPoint = "cudaStreamGetCaptureInfo_v2")]
+    public static extern int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id,
+        out nint graph, out nint dependencies, out ulong count);
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id, out nint graph)
+        => cudaStreamGetCaptureInfo(stream, out status, out id, out graph, out nint dependencies, out ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaStreamGetCaptureInfo_v3(nint stream, out int status, out ulong id,
+        out nint graph, out nint dependencies, out nint edgeData, out ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphInstantiate(out nint exec, nint graph, ulong flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphInstantiateWithFlags(out nint exec, nint graph, ulong flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecGetFlags(nint exec, out ulong flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphLaunch(nint exec, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaGraphUpload(nint exec, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecDestroy(nint exec);
+    [DllImport("cudart")]
+    public static extern int cudaGraphDestroy(nint graph);
+#else
+    public static int cudaStreamBeginCaptureToGraph(nint stream, nint graph, nint dependencies,
+        nint dependencyData, ulong numDependencies, int mode)
+    {
+        if (graph == IntPtr.Zero) return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        if (stream == IntPtr.Zero) return cudaErrorStreamCaptureUnsupported;
+        int rc = aclmdlRICaptureGetInfo(stream,out int status,out nint model);
+        if (rc != 0) return rc;
+        if (status != cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+#endif
+        return GpuGraphs.Begin(stream,mode,graph,dependencies,dependencyData,numDependencies);
+    }
+
+    public static int cudaStreamUpdateCaptureDependencies(nint stream, nint dependencies,
+        ulong numDependencies, uint flags)
+        => cudaStreamUpdateCaptureDependencies_v2(stream,dependencies,IntPtr.Zero,numDependencies,flags);
+
+    public static int cudaStreamUpdateCaptureDependencies_v2(nint stream, nint dependencies,
+        nint dependencyData, ulong numDependencies, uint flags)
+    {
+#if CSXX_ASCEND
+        if (!GpuGraphs.Capturing(stream))
+        {
+            int rc = aclmdlRICaptureGetInfo(stream,out int status,out nint model);
+            if (rc != 0) return rc;
+            return status == cudaStreamCaptureStatusNone ? cudaErrorIllegalState : cudaErrorNotSupported;
+        }
+#endif
+        return GpuGraphs.UpdateFrontier(stream,dependencies,dependencyData,numDependencies,flags);
+    }
+
+    public static int cudaStreamIsCapturing(nint stream, out int status)
+    {
+#if CSXX_ASCEND
+        if (GpuGraphs.Legacy(stream,false) != 0)
+        {
+            status = cudaStreamCaptureStatusNone;
+            return cudaErrorStreamCaptureImplicit;
+        }
+        if (!GpuGraphs.Capturing(stream)) return aclmdlRICaptureGetInfo(stream,out status,out nint model);
+#endif
+        return GpuGraphs.Info(stream,out status,out ulong id,out nint graph);
+    }
+
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id,
+        out nint graph, out nint dependencies, out ulong count)
+        => cudaStreamGetCaptureInfo_v3(stream,out status,out id,out graph,out dependencies,out nint edgeData,out count);
+
+    public static int cudaStreamGetCaptureInfo_v3(nint stream, out int status, out ulong id,
+        out nint graph, out nint dependencies, out nint edgeData, out ulong count)
+    {
+#if CSXX_ASCEND
+        // A native CANN model has no publicly addressable CUDA graph nodes.
+        if (!GpuGraphs.Capturing(stream))
+        {
+            dependencies = IntPtr.Zero;
+            count = 0UL;
+            edgeData = IntPtr.Zero;
+            int rc = cudaStreamGetCaptureInfo(stream,out status,out id,out graph);
+            return rc == cudaSuccess && status == cudaStreamCaptureStatusActive ? cudaErrorNotSupported : rc;
+        }
+#endif
+        return GpuGraphs.Info(stream,out status,out id,out graph,out dependencies,out edgeData,out count);
+    }
+
+    public static int cudaGraphInstantiate(out nint exec, nint graph, ulong flags)
+        => GpuGraphs.Instantiate(out exec, graph, flags);
+    public static int cudaGraphInstantiateWithFlags(out nint exec, nint graph, ulong flags)
+        => GpuGraphs.Instantiate(out exec, graph, flags);
+    public static int cudaGraphExecGetFlags(nint exec, out ulong flags)
+        => GpuGraphs.Flags(exec, out flags);
+    public static int cudaGraphLaunch(nint exec, nint stream) => GpuGraphs.Submit(exec, stream, false);
+    public static int cudaGraphUpload(nint exec, nint stream) => GpuGraphs.Submit(exec, stream, true);
+    public static int cudaGraphExecDestroy(nint exec) => GpuGraphs.Destroy(exec, true);
+    public static int cudaGraphDestroy(nint graph) => GpuGraphs.Destroy(graph, false);
+
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRICaptureBegin(nint stream, int mode);
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRICaptureThreadExchangeMode(ref int mode);
+    public static int cudaStreamBeginCapture(nint stream, int mode)
+    {
+        if (GpuGraphs.Capturing(stream)) return cudaErrorStreamCaptureUnsupported;
+        return aclmdlRICaptureBegin(stream,mode);
+    }
+
+    public static int cudaThreadExchangeStreamCaptureMode(ref int mode)
+    {
+        int requested = mode;
+        int rc = aclmdlRICaptureThreadExchangeMode(ref mode);
+        if (rc == 0) GpuGraphs.Exchange(ref requested);
+        return rc;
+    }
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRICaptureGetInfo(nint stream, out int status, out nint model);
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRIGetId(nint model, out uint id);
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRICaptureEnd(nint stream, out nint model);
+
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id, out nint graph)
+    {
+        if (GpuGraphs.Capturing(stream)) return GpuGraphs.Info(stream,out status,out id,out graph);
+        id = 0UL;
+        graph = IntPtr.Zero;
+        status = cudaStreamCaptureStatusNone;
+        int rc = GpuGraphs.Legacy(stream,false);
+        if (rc != 0) return rc;
+        rc = aclmdlRICaptureGetInfo(stream, out status, out nint model);
+        if (rc != 0 || status != cudaStreamCaptureStatusActive) return rc;
+        rc = aclmdlRIGetId(model, out uint nativeId);
+        if (rc != 0) return rc;
+        id = nativeId;
+        graph = model;
+        return cudaSuccess;
+    }
+
+    public static int cudaStreamEndCapture(nint stream, out nint graph)
+    {
+        if (GpuGraphs.Capturing(stream)) return GpuGraphs.End(stream,out graph);
+        graph = IntPtr.Zero;
+        int rc = aclmdlRICaptureEnd(stream, out nint model);
+        if (rc != 0) return rc;
+        if (model == IntPtr.Zero) return cudaErrorStreamCaptureInvalidated;
+        graph = GpuGraphs.Adopt(model);
+        return cudaSuccess;
+    }
+#else
+    public static int cudaStreamBeginCapture(nint stream, int mode) => GpuGraphs.Begin(stream,mode,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,0UL);
+    public static int cudaStreamEndCapture(nint stream, out nint graph) => GpuGraphs.End(stream, out graph);
+    public static int cudaThreadExchangeStreamCaptureMode(ref int mode) => GpuGraphs.Exchange(ref mode);
+    public static int cudaStreamGetCaptureInfo(nint stream, out int status, out ulong id, out nint graph)
+        => GpuGraphs.Info(stream, out status, out id, out graph);
+#endif
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+// Register opaque handles separately from their backing storage. Looking up a
+// stale handle must never dereference application-provided memory. The original
+// graph owns one reference, and each Exec owns one more until it is destroyed.
+internal struct GpuGraphHandle
+{
+    internal nint Next;
+    internal nint Handle;
+    internal nint Storage;
+    internal nint NativeUsers;
+    internal ulong Flags;
+    internal bool Exec;
+}
+
+internal struct GpuGraphStorage
+{
+    internal int References;
+    internal bool Busy;
+    internal bool Explicit;
+    internal bool HasMemory;
+    internal long MemoryId;
+    internal nint Parent;
+    internal nint EmbeddedHandle;
+    internal bool InsideCondition;
+    internal nint ConditionalBody;
+    internal int ActiveBodies;
+    internal nint Conditions;
+    internal int ConditionCount;
+    internal int ConditionDevice;
+    internal nint ConditionData;
+    internal nint ConditionHost;
+    internal int VertexCount;
+    internal nint Vertices;
+    internal nint Tail;
+    internal nint Order;
+    internal nint Users;
+#if CSXX_ASCEND
+    internal nint Model;
+    internal nint Done;
+    internal nint LastStream;
+    internal nint DeferredUsers;
+    internal long Submission;
+    internal int Device;
+    internal bool Pending;
+    internal bool Unfenced;
+#endif
+    internal nint Lanes;
+    internal nint Events;
+    internal ulong CaptureId;
+    internal bool OwnCapture;
+    internal nint Stream;
+    internal long Owner;
+    internal int Mode;
+    internal int Status;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private static nint first;
+    private static long sequence;
+    private static int gate;
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+
+    private static GpuGraphHandle* Make(nint storage, bool exec)
+    {
+        GpuGraphHandle* p = (GpuGraphHandle*)NativeMemory.AllocZeroed((nuint)sizeof(GpuGraphHandle));
+        p->Storage = storage;
+        p->Exec = exec;
+        p->Handle = new IntPtr(0x4000000000000000L + Interlocked.Increment(ref sequence));
+        return p;
+    }
+
+    private static void Link(GpuGraphHandle* p)
+    {
+        p->Next = first;
+        first = (nint)p;
+    }
+
+    private static void Unlink(GpuGraphHandle* p)
+    {
+        nint previous = IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* item = (GpuGraphHandle*)cursor;
+            if (cursor == (nint)p)
+            {
+                if (previous == IntPtr.Zero) first = p->Next;
+                else
+                {
+                    GpuGraphHandle* prior = (GpuGraphHandle*)previous;
+                    prior->Next = p->Next;
+                }
+                return;
+            }
+            previous = cursor;
+            cursor = item->Next;
+        }
+    }
+
+    private static GpuGraphHandle* Find(nint handle, bool exec)
+    {
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* p = (GpuGraphHandle*)cursor;
+            if (p->Handle == handle && p->Exec == exec)
+                return p;
+            cursor = p->Next;
+        }
+        return (GpuGraphHandle*)IntPtr.Zero;
+    }
+
+    internal static int Instantiate(out nint exec, nint graph, ulong flags)
+        => Instantiate(out exec,graph,flags,out nint problem);
+
+    private static int Instantiate(out nint exec, nint graph, ulong flags, out nint problem)
+    {
+        exec = IntPtr.Zero;
+        problem = IntPtr.Zero;
+        if ((flags & ~15UL) != 0UL || (flags & Cuda.cudaGraphInstantiateFlagUpload) != 0UL)
+            return Cuda.cudaErrorInvalidValue;
+        if ((flags & Cuda.cudaGraphInstantiateFlagAutoFreeOnLaunch) != 0UL &&
+            (flags & Cuda.cudaGraphInstantiateFlagDeviceLaunch) != 0UL) return Cuda.cudaErrorInvalidValue;
+        if ((flags & ~Cuda.cudaGraphInstantiateFlagAutoFreeOnLaunch) != 0UL) return Cuda.cudaErrorNotSupported;
+        GpuGraphHandle* item = Make(IntPtr.Zero, true);
+        item->Flags = flags;
+        int rc = Cuda.cudaErrorInvalidResourceHandle;
+        Enter();
+        try
+        {
+            GpuGraphHandle* source = Find(graph, false);
+            if ((nint)source != IntPtr.Zero)
+            {
+                GpuGraphStorage* body = (GpuGraphStorage*)source->Storage;
+                if (body->Busy) rc = Cuda.cudaErrorNotReady;
+                else if (body->ActiveBodies != 0 || body->InsideCondition ||
+                         ((body->HasMemory || body->ConditionCount != 0) && InstanceCount(body) != 0))
+                    rc = Cuda.cudaErrorInvalidValue;
+                else
+                {
+                    if (body->Explicit)
+                    {
+                        rc = Duplicate(body, true, out nint snapshot, out problem);
+                        item->Storage = snapshot;
+                    }
+                    else
+                    {
+                        rc = CopyUsers(body->Users,out nint retained);
+                        if (rc == 0)
+                        {
+                            body->References++;
+                            item->Storage = source->Storage;
+                            item->NativeUsers = retained;
+                        }
+                    }
+                    if (rc == Cuda.cudaSuccess)
+                    {
+                        exec = item->Handle;
+                        Link(item);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Exit();
+            if (rc != 0) NativeMemory.Free((void*)item);
+        }
+        return rc;
+    }
+
+    internal static int Flags(nint exec, out ulong flags)
+    {
+        flags = 0UL;
+        Enter();
+        GpuGraphHandle* item = Find(exec,true);
+        bool found = (nint)item != IntPtr.Zero;
+        if (found) flags = item->Flags;
+        Exit();
+        return found ? Cuda.cudaSuccess : Cuda.cudaErrorInvalidResourceHandle;
+    }
+
+    internal static int Submit(nint exec, nint stream, bool upload)
+    {
+#if CSXX_CPU
+        int rc = Cuda.cudaStreamGetFlags(stream, out uint flags);
+        if (rc != 0) return rc;
+#else
+        int rc = 0;
+        if (upload && stream != IntPtr.Zero)
+        {
+            rc = Cuda.cudaStreamGetPriority(stream, out int priority);
+            if (rc != 0) return rc;
+        }
+#endif
+        rc = Invalidate(stream);
+        if (rc != 0) return rc;
+        Enter();
+        GpuGraphHandle* item = Find(exec, true);
+        if ((nint)item == IntPtr.Zero)
+        {
+            Exit();
+            return Cuda.cudaErrorInvalidResourceHandle;
+        }
+        GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+        if (body->Busy)
+        {
+            Exit();
+            return Cuda.cudaErrorNotReady;
+        }
+        // CPU commands and CANN model instances are ready at capture end.
+        if (upload)
+        {
+            Exit();
+            return Cuda.cudaSuccess;
+        }
+        if (body->HasMemory)
+        {
+            rc = PlanMemory(body,item->Flags);
+            if (rc != 0)
+            {
+                FinishMemory(body,false);
+                Exit();
+                return rc;
+            }
+        }
+        body->Busy = true;
+        Exit();
+        // Never hold the registry lock around device calls or CPU kernels.
+        bool success = false;
+        try
+        {
+            rc = Execute(body, stream);
+            success = rc == Cuda.cudaSuccess;
+        }
+        finally
+        {
+            Enter();
+#if CSXX_ASCEND
+            if (body->Pending) body->Submission = Interlocked.Increment(ref submissions);
+#endif
+            if (body->HasMemory) FinishMemory(body,success);
+            body->Busy = false;
+            Exit();
+        }
+        return rc;
+    }
+
+    internal static int Destroy(nint handle, bool exec)
+    {
+        Enter();
+        GpuGraphHandle* item = Find(handle, exec);
+        if ((nint)item == IntPtr.Zero)
+        {
+            Exit();
+            return Cuda.cudaErrorInvalidResourceHandle;
+        }
+        GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+        if (body->Parent != IntPtr.Zero || body->Status != Cuda.cudaStreamCaptureStatusNone || body->ActiveBodies != 0)
+        {
+            Exit();
+            return Cuda.cudaErrorInvalidValue;
+        }
+        if (body->Busy)
+        {
+            Exit();
+            return Cuda.cudaErrorNotReady;
+        }
+        if (body->References == 1)
+        {
+            body->Busy = true;
+            Exit();
+            int rc = Release(body);
+            Enter();
+            if (rc != 0)
+            {
+                body->Busy = false;
+                Exit();
+                return rc;
+            }
+        }
+        Unlink(item);
+        if (!body->Explicit)
+        {
+            if (exec) RetireUsers(body,item->NativeUsers);
+            else
+            {
+                DropUsers(body->Users);
+                body->Users = IntPtr.Zero;
+            }
+        }
+        body->References--;
+        bool last = body->References == 0;
+        if (last)
+        {
+            // Removing borrowed graph handles must be atomic with removal
+            // of their parent. All device work is already drained above.
+            if (body->Explicit) DropDag(body);
+            NativeMemory.Free((void*)body);
+        }
+        Exit();
+        NativeMemory.Free((void*)item);
+        return Cuda.cudaSuccess;
+    }
+
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRIExecuteAsync(nint model, nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclmdlRIDestroy(nint model);
+
+    internal static nint Adopt(nint model)
+    {
+        GpuGraphStorage* body = (GpuGraphStorage*)NativeMemory.AllocZeroed((nuint)sizeof(GpuGraphStorage));
+        body->Model = model;
+        body->References = 1;
+        GpuGraphHandle* item = Make((nint)body, false);
+        item->Handle = model;
+        Enter();
+        Link(item);
+        Exit();
+        return model;
+    }
+
+    private static long submissions;
+    internal static long BeforeSync() => Interlocked.CompareExchange(ref submissions,0L,0L);
+
+    private static void Complete(GpuGraphStorage* body)
+    {
+        body->Pending = false;
+        DropUsers(body->DeferredUsers);
+        body->DeferredUsers = IntPtr.Zero;
+    }
+
+    // A concurrent launch after the synchronization started is not covered
+    // by that wait. Retain its resources for the next fence.
+    internal static int AfterSync(int rc, nint stream, bool deviceWide, long through)
+    {
+        if (rc != 0 || through == 0L) return rc;
+        if (Cuda.cudaGetDevice(out int device) != 0) return rc;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* h = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            if (!body->Busy && body->Pending && body->Submission <= through && body->Device == device &&
+                (deviceWide || body->LastStream == stream)) Complete(body);
+            cursor = h->Next;
+        }
+        Exit();
+        return rc;
+    }
+
+    private static int Drain(GpuGraphStorage* body)
+    {
+        if (!body->Pending) return Cuda.cudaSuccess;
+        int rc = body->Unfenced ? Cuda.cudaStreamSynchronize(body->LastStream)
+                                : Cuda.cudaEventSynchronize(body->Done);
+        if (rc == 0)
+        {
+            Enter();
+            Complete(body);
+            Exit();
+        }
+        return rc;
+    }
+
+    private static int Execute(GpuGraphStorage* body, nint stream)
+    {
+        // Reuse one event for same-stream replay. A different stream may not
+        // race the same CANN model. The event remains valid if the old stream
+        // was destroyed after submission.
+        int rc;
+        if (body->Submission == 0L || body->ConditionCount != 0)
+        {
+            rc = Cuda.cudaGetDevice(out int device);
+            if (rc != 0) return rc;
+            if (body->Submission != 0L && device != body->Device) return Cuda.cudaErrorInvalidDevice;
+            body->Device = device;
+        }
+        if (body->Pending && (stream != body->LastStream || body->Unfenced || body->ConditionCount != 0))
+        {
+            rc = Drain(body);
+            if (rc != 0) return rc;
+        }
+        if (body->Done == IntPtr.Zero)
+        {
+            rc = Cuda.cudaEventCreateWithFlags(out nint done, Cuda.cudaEventDisableTiming);
+            if (rc != 0) return rc;
+            body->Done = done;
+        }
+        // An explicit graph can fail after submitting a prefix. Fence
+        // that prefix before allowing destruction or cross-stream reuse.
+        int submitted = body->Explicit ? RunGraph(body,stream) : aclmdlRIExecuteAsync(body->Model, stream);
+        if (submitted != 0 && !body->Explicit) return submitted;
+        body->LastStream = stream;
+        body->Pending = true;
+        rc = Cuda.cudaEventRecord(body->Done, stream);
+        body->Unfenced = rc != 0;
+        return submitted != 0 ? submitted : rc;
+    }
+
+    private static int Release(GpuGraphStorage* body)
+    {
+        if (body->ConditionCount != 0 && (body->Done != IntPtr.Zero || body->ConditionData != IntPtr.Zero))
+        {
+            int status = Cuda.cudaGetDevice(out int device);
+            if (status != 0) return status;
+            if (device != body->Device) return Cuda.cudaErrorInvalidDevice;
+        }
+        int rc = Drain(body);
+        if (rc != 0) return rc;
+        if (body->Done != IntPtr.Zero)
+        {
+            rc = Cuda.cudaEventDestroy(body->Done);
+            if (rc != 0) return rc;
+            body->Done = IntPtr.Zero;
+        }
+        return body->Explicit ? ReleaseConditions(body) : aclmdlRIDestroy(body->Model);
+    }
+#endif
+}
+#endif

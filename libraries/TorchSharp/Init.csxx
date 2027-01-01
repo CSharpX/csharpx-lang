@@ -1,0 +1,287 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static class init
+        {
+            public enum NonlinearityType
+            {
+                Linear, Conv1D, Conv2D, Conv3D, ConvTranspose1D, ConvTranspose2D,
+                ConvTranspose3D, Sigmoid, Tanh, ReLU, LeakyReLU
+            }
+            public enum FanInOut { FanIn, FanOut }
+
+            public static double calculate_gain(NonlinearityType nonlinearity, double param = 0.0)
+            {
+                if (nonlinearity == NonlinearityType.Tanh) return 5.0 / 3.0;
+                if (nonlinearity == NonlinearityType.ReLU) return Math.Sqrt(2.0);
+                if (nonlinearity == NonlinearityType.LeakyReLU) return Math.Sqrt(2.0 / (1.0 + param*param));
+                if ((int)nonlinearity >= 0 && (int)nonlinearity <= (int)NonlinearityType.Sigmoid) return 1.0;
+                throw new ArgumentOutOfRangeException("nonlinearity");
+            }
+
+            public static (long fanIn, long fanOut) CalculateFanInAndFanOut(Tensor tensor)
+            {
+                long[] size = tensor.shape;
+                if (size.Length < 2) throw new ArgumentException("Fan calculation requires at least two dimensions.");
+                long spatial = 1L;
+                for (int d = 2; d < size.Length; d++) spatial = checked(spatial * size[d]);
+                return (checked(size[1]*spatial),checked(size[0]*spatial));
+            }
+
+            public static Tensor ones_(Tensor tensor) => constant_(tensor,1);
+            public static Tensor zeros_(Tensor tensor) => constant_(tensor,0);
+            public static Tensor constant_(Tensor tensor, Scalar val)
+            {
+                using var guard = no_grad();
+                return tensor.fill_(val);
+            }
+
+            public static Tensor eye_(Tensor tensor)
+            {
+                if (tensor.dim() != 2) throw new ArgumentException("eye_ requires a matrix.");
+                using var guard = no_grad();
+                return tensor.InitialIdentity(1L);
+            }
+
+            public static Tensor dirac_(Tensor tensor) => dirac_(tensor,1L);
+            public static Tensor dirac_(Tensor tensor, long groups)
+            {
+                if (tensor.dim() < 3 || tensor.dim() > 5) throw new ArgumentException("Expected 3D, 4D or 5D filters.");
+                if (groups < 1 || tensor.size(0) % groups != 0) throw new ArgumentOutOfRangeException("groups");
+                using var guard = no_grad();
+                return tensor.InitialIdentity(groups);
+            }
+
+            public static Tensor uniform_(Tensor tensor, double low = 0, double high = 1, Generator generator = null)
+            {
+                using var guard = no_grad();
+                return tensor.uniform_(low,high,generator);
+            }
+
+            public static Tensor normal_(Tensor tensor, double mean = 0, double std = 1, Generator generator = null)
+            {
+                using var guard = no_grad();
+                return tensor.normal_(mean,std,generator);
+            }
+
+            public static Tensor trunc_normal_(Tensor tensor, double mean = 0.0, double std = 1.0,
+                                                double a = -2.0, double b = 2.0, Generator generator = null)
+            {
+                if (!(a <= b) || !(std > 0.0) || double.IsInfinity(std) ||
+                    double.IsNaN(mean) || double.IsInfinity(mean)) throw new ArgumentException("Invalid truncated normal.");
+                using var guard = no_grad();
+                return tensor.InitialTruncated(mean,std,a,b,generator);
+            }
+
+            public static Tensor sparse_(Tensor tensor, double sparsity, double std = 0.01)
+            {
+                if (tensor.dim() != 2) throw new ArgumentException("sparse_ requires a matrix.");
+                if (!(sparsity >= 0.0 && sparsity <= 1.0)) throw new ArgumentOutOfRangeException("sparsity");
+                using var guard = no_grad();
+                return tensor.InitialSparse(sparsity,std);
+            }
+
+            public static Tensor orthogonal_(Tensor tensor, double gain = 1.0)
+            {
+                if (tensor.dim() < 2) throw new ArgumentException("orthogonal_ needs at least two dimensions.");
+                using var guard = no_grad();
+                return tensor.InitialOrthogonal(gain);
+            }
+
+            private static double FanScale(Tensor tensor, double a, FanInOut mode, NonlinearityType nonlinearity)
+            {
+                var fans = CalculateFanInAndFanOut(tensor);
+                if (mode != FanInOut.FanIn && mode != FanInOut.FanOut) throw new ArgumentOutOfRangeException("mode");
+                long fan = mode == FanInOut.FanIn ? fans.fanIn : fans.fanOut;
+                return fan == 0 ? 0.0 : calculate_gain(nonlinearity,a)/Math.Sqrt((double)fan);
+            }
+
+            public static Tensor kaiming_uniform_(Tensor tensor, double a = 0, FanInOut mode = FanInOut.FanIn,
+                                                   NonlinearityType nonlinearity = NonlinearityType.LeakyReLU)
+            {
+                double bound = Math.Sqrt(3.0)*FanScale(tensor,a,mode,nonlinearity);
+                return uniform_(tensor,-bound,bound);
+            }
+
+            public static Tensor kaiming_normal_(Tensor tensor, double a = 0, FanInOut mode = FanInOut.FanIn,
+                                                  NonlinearityType nonlinearity = NonlinearityType.LeakyReLU)
+                => normal_(tensor,0.0,FanScale(tensor,a,mode,nonlinearity));
+
+            private static double XavierScale(Tensor tensor, double gain)
+            {
+                var fans = CalculateFanInAndFanOut(tensor);
+                double sum = (double)fans.fanIn + (double)fans.fanOut;
+                return sum == 0.0 ? 0.0 : gain*Math.Sqrt(2.0/sum);
+            }
+
+            public static Tensor xavier_uniform_(Tensor tensor, double gain = 1.0)
+            {
+                double bound = Math.Sqrt(3.0)*XavierScale(tensor,gain);
+                return uniform_(tensor,-bound,bound);
+            }
+
+            public static Tensor xavier_normal_(Tensor tensor, double gain = 1.0)
+                => normal_(tensor,0.0,XavierScale(tensor,gain));
+            public static Tensor glorot_uniform_(Tensor tensor, double gain = 1.0) => xavier_uniform_(tensor,gain);
+            public static Tensor glorot_normal_(Tensor tensor, double gain = 1.0) => xavier_normal_(tensor,gain);
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor InitialIdentity(long groups)
+        {
+            if (quantizer != null) throw new ArgumentException("Cannot initialize quantized weights.");
+            ValidateWrite();
+            zero_();
+            if (count == 0) return this;
+            int inputs = (int)dimensions[1];
+            int outputs = (int)(dimensions[0]/groups);
+            int center = 0;
+            int spatial = 1;
+            for (int d = 2; d < dimensions.Length; d++)
+            {
+                int width = (int)dimensions[d];
+                center = center * width + width/2;
+                spatial *= width;
+            }
+            for (int group = 0; group < (int)groups; group++)
+                for (int i = 0; i < Math.Min(inputs,outputs); i++)
+                    WriteInteger(Address(((group*outputs+i)*inputs+i)*spatial+center),1L);
+            return this;
+        }
+
+        private double RoundStorage(double x)
+        {
+            if (dtype == float64) return x;
+            if (dtype == float16) return (double)(Half)x;
+            if (dtype == torch.bfloat16) return (double)(float)(CSharpX.BFloat16)(float)x;
+            return (double)(float)x;
+        }
+
+        private Tensor InitWorkspace(Tensor buffer)
+        {
+            int[] order = DrawOrder();
+            if (order == null) return new Tensor(buffer);
+            long[] layout = new long[dimensions.Length];
+            long stride = 1L;
+            for (int d = 0; d < dimensions.Length; d++)
+            {
+                int axis = order[d];
+                layout[axis] = stride;
+                stride *= dimensions[axis];
+            }
+            return new Tensor(buffer,dimensions,layout,0);
+        }
+
+        internal Tensor InitialTruncated(double mean, double std, double lo, double hi, Generator generator)
+        {
+            CheckRandomWrite();
+            if (!is_floating_point()) throw new ArgumentException("Expected floating storage.");
+            Generator g = StreamFor(generator,PreferredDevice);
+            double low = RoundStorage(lo);
+            double high = RoundStorage(hi);
+            double scale = Math.Sqrt(2.0)*std;
+            double mass = 0.5*(ErrorIntegral((hi-mean)/scale)-ErrorIntegral((lo-mean)/scale));
+            bool normal = mass > 0.3;
+            if (!normal && (double.IsInfinity(lo) || double.IsInfinity(hi)))
+                throw new ArgumentException("Uniform rejection sampling requires finite bounds.");
+            double mode = Math.Max(lo,Math.Min(hi,mean));
+            double peak = (mode-mean)/std;
+            double logPeak = -0.5*peak*peak;
+            // PyTorch CPU 2.14 resamples full buffers until the last pending
+            // element is accepted. Sampling just the rejected subarray would
+            // change both the sequence and the generator's final state.
+            using var pool = new Tensor(dimensions,dtype);
+            using var spare = InitWorkspace(pool);
+            using var other = normal ? null : new Tensor(dimensions,dtype);
+            using var uniforms = normal ? null : InitWorkspace(other);
+            bool[] accepted = new bool[count];
+            int pending = count;
+            bool first = true;
+            while (pending > 0)
+            {
+                Tensor proposals = first ? this : spare;
+                if (normal) proposals.FillNormal(mean,std,g);
+                else
+                {
+                    proposals.FillUniform(lo,hi,g);
+                    uniforms.FillUniform(0.0,1.0,g);
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    if (accepted[i]) continue;
+                    double candidate = proposals.ReadDouble(proposals.Address(i));
+                    if (normal)
+                    {
+                        if (candidate < low || candidate > high) continue;
+                    }
+                    else
+                    {
+                        double z = RoundStorage(RoundStorage(candidate - mean)/std);
+                        double target = RoundStorage(RoundStorage(-0.5 * RoundStorage(z*z)) - logPeak);
+                        double test = RoundStorage(Math.Log(uniforms.ReadDouble(uniforms.Address(i))));
+                        if (test > target) continue;
+                    }
+                    if (!first) WriteDouble(Address(i),candidate);
+                    accepted[i] = true;
+                    pending--;
+                }
+                first = false;
+            }
+            Changed();
+            return this;
+        }
+
+        internal Tensor InitialSparse(double sparsity, double std)
+        {
+            CheckRandomWrite();
+            Generator gen = Generator.Default;
+            FillNormal(0.0,std,gen);
+            if (count == 0) { Changed(); return this; }
+            int rows = (int)dimensions[0];
+            int columns = (int)dimensions[1];
+            int zeros = (int)Math.Ceiling(sparsity*rows);
+            int[] order = new int[rows];
+            for (int col = 0; col < columns; col++)
+            {
+                for (int i = 0; i < rows; i++) order[i] = i;
+                uint[] words = gen.DrawWords(rows > 0 ? rows-1 : 0);
+                for (int i = 0; i < zeros; i++)
+                {
+                    int j = i == rows-1 ? i : i + (int)(words[i] % (uint)(rows-i));
+                    int index = order[j];
+                    order[j] = order[i];
+                    WriteDouble(Address(index*columns+col),0.0);
+                }
+            }
+            Changed();
+            return this;
+        }
+
+        internal Tensor InitialOrthogonal(double gain)
+        {
+            CheckRandomWrite();
+            if (!is_floating_point()) throw new ArgumentException("Expected floating point storage.");
+            if (count == 0) return this;
+            int rows = (int)dimensions[0];
+            int cols = count / rows;
+            using var normal = new Tensor(new long[] {rows,cols},dtype);
+            normal.FillNormal(0.0,1.0,Generator.Default);
+            var qr = new Householder(Math.Max(rows,cols), Math.Min(rows,cols));
+            for (int i = 0; i < count; i++)
+                qr.Values[rows < cols ? (i%cols)*rows+i/cols : i] = normal.ReadDouble(i);
+            qr.Factor();
+            double[] q = qr.FormQ(qr.Columns,true);
+            for (int i = 0; i < count; i++)
+                WriteDouble(Address(i),gain*q[rows < cols ? (i%cols)*rows+i/cols : i]);
+            Changed();
+            return this;
+        }
+    }
+}

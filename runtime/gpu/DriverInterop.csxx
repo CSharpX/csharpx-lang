@@ -1,0 +1,125 @@
+using System;
+using System.Runtime.InteropServices;
+
+public struct cudaAsyncOverBudget
+{
+    public ulong bytesOverBudget;
+}
+
+// CUDART 12.6 declares a union whose only member is overBudget.
+public struct cudaAsyncNotificationData
+{
+    public cudaAsyncOverBudget overBudget;
+}
+
+public struct cudaAsyncNotificationInfo_t
+{
+    public int type;
+    public cudaAsyncNotificationData info;
+}
+
+public static partial class Cuda
+{
+    public const ulong cudaEnableDefault = 0UL;
+    public const ulong cudaEnableLegacyStream = 1UL;
+    public const ulong cudaEnablePerThreadDefaultStream = 2UL;
+
+    public const int cudaDriverEntryPointSuccess = 0;
+    public const int cudaDriverEntryPointSymbolNotFound = 1;
+    // The spelling in driver_types.h is part of the public API.
+    public const int cudaDriverEntryPointVersionNotSufficent = 2;
+    public const int cudaAsyncNotificationTypeOverBudget = 1;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGetDriverEntryPoint(nint symbol, out nint funcPtr, ulong flags,
+                                                      out int driverStatus);
+    [DllImport("cudart")]
+    public static extern int cudaGetDriverEntryPointByVersion(nint symbol, out nint funcPtr, uint cudaVersion,
+                                                               ulong flags, out int driverStatus);
+    [DllImport("cudart")]
+    public static extern int cudaGetExportTable(out nint ppExportTable, ref cudaUUID_t pExportTableId);
+    [DllImport("cudart", EntryPoint = "cudaDeviceRegisterAsyncNotification")]
+    private static extern int RegisterNotification(int device, nint callbackFunc, nint userData, out nint callback);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceUnregisterAsyncNotification(int device, nint callback);
+    [DllImport("cudart")]
+    public static extern int cudaSetDoubleForDevice(ref double d);
+    [DllImport("cudart")]
+    public static extern int cudaSetDoubleForHost(ref double d);
+#else
+    public static int cudaGetDriverEntryPoint(nint symbol, out nint funcPtr, ulong flags, out int driverStatus)
+    {
+        funcPtr = IntPtr.Zero;
+        driverStatus = cudaDriverEntryPointSymbolNotFound;
+        return symbol == IntPtr.Zero ? cudaErrorInvalidValue : cudaErrorNotSupported;
+    }
+
+    public static int cudaGetDriverEntryPointByVersion(nint symbol, out nint funcPtr, uint cudaVersion,
+                                                        ulong flags, out int driverStatus)
+        => cudaGetDriverEntryPoint(symbol, out funcPtr, flags, out driverStatus);
+
+    public static int cudaGetExportTable(out nint ppExportTable, ref cudaUUID_t pExportTableId)
+    {
+        ppExportTable = IntPtr.Zero;
+        return cudaErrorNotSupported;
+    }
+
+    public static int cudaDeviceUnregisterAsyncNotification(int device, nint callback)
+        => callback == IntPtr.Zero ? cudaErrorInvalidValue : cudaErrorNotSupported;
+
+    // CPU and Ascend both keep the host IEEE binary64 representation.
+    // Ascend performs arithmetic on those bits in software.
+    public static int cudaSetDoubleForDevice(ref double d) => cudaSuccess;
+    public static int cudaSetDoubleForHost(ref double d) => cudaSuccess;
+#endif
+
+    public static int cudaGetDriverEntryPoint(nint symbol, out nint funcPtr, ulong flags)
+        => cudaGetDriverEntryPoint(symbol, out funcPtr, flags, out int result);
+
+    public static int cudaGetDriverEntryPointByVersion(nint symbol, out nint funcPtr, uint cudaVersion, ulong flags)
+        => cudaGetDriverEntryPointByVersion(symbol, out funcPtr, cudaVersion, flags, out int result);
+
+    public static int cudaGetDriverEntryPoint(string symbol, out nint funcPtr, ulong flags)
+        => cudaGetDriverEntryPoint(symbol, out funcPtr, flags, out int result);
+
+    public static int cudaGetDriverEntryPointByVersion(string symbol, out nint funcPtr, uint cudaVersion, ulong flags)
+        => cudaGetDriverEntryPointByVersion(symbol, out funcPtr, cudaVersion, flags, out int result);
+
+    public static int cudaGetDriverEntryPoint(string symbol, out nint funcPtr, ulong flags, out int driverStatus)
+        => DriverSymbol(symbol, out funcPtr, false, 0U, flags, out driverStatus);
+
+    public static int cudaGetDriverEntryPointByVersion(string symbol, out nint funcPtr, uint cudaVersion,
+                                                        ulong flags, out int driverStatus)
+        => DriverSymbol(symbol, out funcPtr, true, cudaVersion, flags, out driverStatus);
+
+    private static int DriverSymbol(string symbol, out nint funcPtr, bool versioned, uint version,
+                                    ulong flags, out int driverStatus)
+    {
+        funcPtr = IntPtr.Zero;
+        driverStatus = cudaDriverEntryPointSymbolNotFound;
+        if (string.IsNullOrEmpty(symbol) || symbol.IndexOf('\0') >= 0) return cudaErrorInvalidValue;
+        nint name = Marshal.StringToCoTaskMemUTF8(symbol);
+        try
+        {
+            if (versioned)
+                return cudaGetDriverEntryPointByVersion(name, out funcPtr, version, flags, out driverStatus);
+            return cudaGetDriverEntryPoint(name, out funcPtr, flags, out driverStatus);
+        }
+        finally { Marshal.FreeCoTaskMem(name); }
+    }
+
+    // The driver invokes this pointer asynchronously, including on foreign
+    // threads. Never retain a thread-local managed callback trampoline here.
+    public static int cudaDeviceRegisterAsyncNotification(int device, nint callbackFunc, nint userData, out nint callback)
+    {
+        callback = IntPtr.Zero;
+        if (callbackFunc == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (Marshal.IsLocalDelegatePointer(callbackFunc)) return cudaErrorNotSupported;
+#if CSXX_NVIDIA
+        return RegisterNotification(device, callbackFunc, userData, out callback);
+#else
+        return cudaErrorNotSupported;
+#endif
+    }
+}

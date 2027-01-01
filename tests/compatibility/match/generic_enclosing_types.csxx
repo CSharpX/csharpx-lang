@@ -1,0 +1,81 @@
+using System;
+using Values;
+using Cache32 = Values.Cache<int>;
+using Entry64 = Values.Cache<long>.Entry;
+using Weight = Values.Cache<int>.Map<double>;
+
+var a = Cache32.Create(21);
+var b = new Entry64(43);
+Console.WriteLine(a.Read());
+Console.WriteLine(b.Read());
+Console.WriteLine(Cache<int>.Entry.Count);
+Console.WriteLine(Cache<long>.Entry.Count);
+Console.WriteLine(new Cache32.Entry(42).Read());
+Console.WriteLine(Cache32.Entry.Total());
+Console.WriteLine(Entry64.Total());
+Console.WriteLine(a.Read());
+var test = new Weight();
+test.Value = 17;
+test.Other = 2.5;
+Console.WriteLine(Weight.Get(test));
+Console.WriteLine(test.Other);
+var p = Cache32.MakePair(33);
+Console.WriteLine(p.Item);
+var q = new Cache<int>.Pair<string>();
+q.Item = 91;
+q.Tag = "tag";
+Console.WriteLine(q.Tag);
+Console.WriteLine(q.Item);
+var leaf = new Cache32.Map<string>.Leaf<long>();
+leaf.Left = 17;
+leaf.Right = "nested";
+leaf.Next = 19;
+Console.WriteLine(leaf.Left);
+Console.WriteLine(leaf.Right);
+Console.WriteLine(leaf.Next);
+Console.WriteLine(Cache<int>.Map<string>.Leaf<long>.Total());
+Console.WriteLine(Cache<string, int>.Map.Value);
+Console.WriteLine(Cache.Map.Value);
+Console.WriteLine(new Cache<int>.Shadow().Read());
+Console.WriteLine(Cache32.Factories());
+
+namespace Values {
+    public class Cache {
+        public class Map { public static int Value = 7; }
+    }
+    public class Cache<T,U> {
+        public class Map { public static int Value = 11; }
+    }
+    public class Cache<T> where T : struct {
+        private static int active;
+        private static T ReadValue(T value) => value;
+        private static int TotalCount() => active;
+        public static Entry Create(T value) => new Entry(value);
+        public static int Factories() => Entry.Total();
+        public static Pair MakePair(T value) => new Pair { Item = value };
+        public class Entry {
+            public static int Count;
+            private T value;
+            public Entry(T value) { this.value = value; Count++; active += 2; }
+            public T Read() => ReadValue(value);
+            public static int Total() => TotalCount();
+        }
+        public struct Pair { public T Item; }
+        public struct Pair<S> { public T Item; public S Tag; }
+        public class Map<S> {
+            public T Value;
+            public S Other;
+            public static T Get(Map<S> arg) => arg.Value;
+            public class Leaf<V> {
+                public T Left;
+                public S Right;
+                public V Next;
+                public static int Total() => TotalCount();
+            }
+        }
+        public class Shadow {
+            private static int TotalCount() => 300;
+            public int Read() => TotalCount();
+        }
+    }
+}

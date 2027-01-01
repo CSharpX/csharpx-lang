@@ -148,6 +148,104 @@ fn preserve_frame_chains_aliases_and_expression_temporaries() {
 }
 
 #[test]
+fn wide_methods_keep_direct_references_in_a_fixed_frame_prefix() {
+    let mut source = String::from(
+        r#"using System;
+Console.WriteLine(Probe.Run("arg" + args.Length));
+struct Box { public string Value; }
+static class Probe {
+    public static void Tick() {
+        for (int i=0;i<3;i++) {
+            var junk=new string[8];
+            junk[0]="temp" + i;
+        }
+    }
+    public static void Refresh(ref string slot, out string other) {
+        slot="ref" + slot.Length;
+        other="out" + slot.Length;
+        Tick();
+    }
+    public static string Run(string arg) {
+        string addressable = "a" + arg;
+        Box box = new Box { Value = "box" + arg };
+        string[] array = new string[] { "array" + arg };
+"#,
+    );
+    for i in 0..32 {
+        source.push_str(&format!("string s{i} = \"{i}:\" + arg; Tick();\n"));
+    }
+    source.push_str(
+        r#"
+        Refresh(ref addressable, out string produced);
+        try {
+            s15 = "new" + s15;
+            Tick();
+            return arg + s0 + s15 + s31 + array[0] + box.Value + addressable + produced;
+        } finally { Tick(); }
+    }
+}"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Wide.csxx"), &source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(dir.path())
+        .args(["emit-ir", "Wide.csxx"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ir = String::from_utf8(output.stdout).unwrap();
+    let direct = ir
+        .lines()
+        .filter(|l| l.starts_with("  %slot") && l.contains("getelementptr ptr, ptr %gc.frame"))
+        .count();
+    assert!(direct >= 34, "only {direct} frame slots");
+    // Spilling every direct local at each Tick would need over 1,000 entries.
+    assert!(ir.matches("getelementptr ptr, ptr %gc.frame").count() < 500);
+    for release in [false, true] {
+        let stats = run(
+            &source,
+            release,
+            true,
+            "arg10:arg1new15:arg131:arg1arrayarg1boxarg1ref5out4\n",
+        );
+        assert!(stats["collections"] >= 32, "{stats:?}");
+    }
+}
+
+#[test]
+fn direct_roots_survive_coroutine_suspension_and_exception_cleanup() {
+    let source = r#"using System;
+using System.Threading.Tasks;
+string a = "a" + args.Length;
+string b = "b" + args.Length;
+string c = "c" + args.Length;
+string d = "d" + args.Length;
+string e = "e" + args.Length;
+string f = "f" + args.Length;
+string g = "g" + args.Length;
+string h = "h" + args.Length;
+string i = "i" + args.Length;
+try {
+    try {
+        await Task.Delay(1);
+        throw new Exception("thrown" + args.Length);
+    } finally {
+        for (int n = 0; n < 5; n++) {
+            var scratch = new int[24];
+            scratch[0] = n;
+        }
+        Console.WriteLine(a+b+c+d);
+    }
+} catch (Exception error) { Console.WriteLine(error.Message); }
+await Task.Delay(1);
+Console.WriteLine(e+f+g+h+i);
+"#;
+    for release in [false, true] {
+        run(source, release, true, "a1b1c1d1\nthrown1\ne1f1g1h1i1\n");
+    }
+}
+
+#[test]
 fn nonallocating_loops_skip_safepoints() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

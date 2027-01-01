@@ -73,7 +73,7 @@ impl Manifest {
 
     pub fn current(&self, installed: &Path) -> bool {
         cache::read::<Record>("link", &self.key).is_some_and(|r| {
-            signature(&r.paths).as_ref() == Some(&r.signature)
+            cache::file_signature(&r.paths).as_ref() == Some(&r.signature)
                 && output(installed, self.symbols).as_ref() == Some(&r.output)
         })
     }
@@ -111,33 +111,11 @@ impl Manifest {
         paths.sort();
         paths.dedup();
         Some(Record {
-            signature: signature(&paths)?,
+            signature: cache::file_signature(&paths)?,
             paths,
             output: output(staged, self.symbols)?,
         })
     }
-}
-
-// Host libraries can be very large. Include replacement identity, status
-// change time and nanosecond precision, including negative search probes.
-fn signature(paths: &[PathBuf]) -> Option<String> {
-    let mut snapshot = Vec::new();
-    for path in paths {
-        match fs::metadata(path) {
-            Ok(m) => snapshot.push(Some((
-                m.dev(),
-                m.ino(),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec(),
-                m.ctime(),
-                m.ctime_nsec(),
-            ))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => snapshot.push(None),
-            Err(_) => return None,
-        }
-    }
-    Some(cache::key(&[&postcard::to_allocvec(&snapshot).ok()?]))
 }
 
 fn output(path: &Path, symbols: bool) -> Option<String> {

@@ -1,0 +1,82 @@
+using System;
+using CSharpX;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // TryGetFlatView matches the declared type, including signedness.
+    // Rectangular arrays acquire a vector header, never a second payload.
+    private static Tensor SharedHeader(Array data, long[] size)
+    {
+        var pairs = Array.TryGetFlatView<(float,float)>(data);
+        if (pairs is not null) return BufferHeader(pairs,size).BorrowInput();
+        var complexValues = Array.TryGetFlatView<System.Numerics.Complex>(data);
+        if (complexValues is not null) return BufferHeader(complexValues,size).BorrowInput();
+        var floats = Array.TryGetFlatView<float>(data);
+        if (floats is not null) return BufferHeader(floats,size).BorrowInput();
+        var doubles = Array.TryGetFlatView<double>(data);
+        if (doubles is not null) return BufferHeader(doubles,size).BorrowInput();
+        var halves = Array.TryGetFlatView<Half>(data);
+        if (halves is not null) return BufferHeader(halves,size).BorrowInput();
+        var bfloatValues = Array.TryGetFlatView<BFloat16>(data);
+        if (bfloatValues is not null) return BufferHeader(bfloatValues,size).BorrowInput();
+        var longs = Array.TryGetFlatView<long>(data);
+        if (longs is not null) return BufferHeader(longs,size).BorrowInput();
+        var integers = Array.TryGetFlatView<int>(data);
+        if (integers is not null) return BufferHeader(integers,size).BorrowInput();
+        var shorts = Array.TryGetFlatView<short>(data);
+        if (shorts is not null) return BufferHeader(shorts,size).BorrowInput();
+        var bytes = Array.TryGetFlatView<byte>(data);
+        if (bytes is not null) return BufferHeader(bytes,size).BorrowInput();
+        var signed = Array.TryGetFlatView<sbyte>(data);
+        if (signed is not null) return BufferHeader(signed,size).BorrowInput();
+        var flags = Array.TryGetFlatView<bool>(data);
+        if (flags is not null) return BufferHeader(flags,size).BorrowInput();
+        throw new NotSupportedException("Expected a rectangular array with a supported real element type.");
+    }
+
+    public static Tensor from_array(Array rawArray, Device? device = null)
+        => from_array(rawArray, null, device ?? CPU);
+
+    public static Tensor from_array(Array rawArray, ScalarType? dtype, Device? device = null,
+                                    bool requires_grad = false, string[]? names = null)
+    {
+        if (rawArray is null) throw new ArgumentNullException("rawArray");
+        var header = SharedHeader(rawArray,MatrixSize(rawArray));
+        return BuildInput(header,dtype,device ?? CPU,requires_grad,names,
+                          device != null && device.type != DeviceType.CPU);
+    }
+
+    public static Tensor as_tensor(Array data, ScalarType? dtype = null, Device? device = null)
+        => from_array(data,dtype,device);
+
+    // TorchSharp validates count and offset in source elements, then uses
+    // from_blob at the selected address. The visible storage starts there.
+    public static Tensor frombuffer(Array rawArray, ScalarType dtype, long count = -1, long offset = 0,
+                                    bool requires_grad = false)
+    {
+        if (rawArray is null) throw new ArgumentNullException("rawArray");
+        long length = rawArray.LongLength;
+        if (offset < 0 || offset >= length) throw new ArgumentException("Invalid offset.");
+        if (count < 0) count = length-offset;
+        if (count > length-offset) throw new IndexOutOfRangeException("Element count is too large.");
+        Tensor header = SharedHeader(rawArray,null);
+        header.BindBuffer((int)offset,(int)count);
+        return BuildInput(header,dtype,CPU,requires_grad,null,false);
+    }
+
+    public partial class Tensor
+    {
+        // Only called on the private dense header before any view escapes.
+        internal void BindBuffer(int start, int length)
+        {
+            int width = complexLayout ? 2 : 1;
+            version.First = checked(width * start);
+            version.Length = checked(width * (start + length));
+            origin = start;
+            count = length;
+            dimensions[0] = length;
+        }
+    }
+}

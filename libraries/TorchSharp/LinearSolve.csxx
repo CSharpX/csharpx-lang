@@ -1,0 +1,127 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor inverse(Tensor input) => input.inverse();
+    public static Tensor matrix_power(Tensor input, int n) => input.matrix_power(n);
+
+    public static partial class linalg
+    {
+        public static Tensor solve(Tensor A, Tensor B, bool left = true)
+        {
+            var pair = solve_ex(A,B,left,true);
+            pair.info.Dispose();
+            return pair.result;
+        }
+
+        public static (Tensor result, Tensor info) solve_ex(Tensor A, Tensor B, bool left = true,
+                                                            bool check_errors = false)
+        {
+            int n = A.SquareOrder();
+            // A batched vector is unambiguous only if its whole shape is
+            // A.shape[:-1]. A shared vector has exactly one dimension.
+            bool vector = left && B.dim()==1;
+            if (left && B.dim()==A.dim()-1 && B.dim()>1)
+            {
+                vector = true;
+                for (int i=0;i<B.dim();i++) if (B.size(i)!=A.size(i)) vector = false;
+            }
+            Tensor rhs = vector ? B.unsqueeze(-1) : B;
+            if (rhs.dim()<2 || rhs.size(left ? -2 : -1)!=n || rhs.dtype!=A.dtype)
+                throw new ArgumentException("Incompatible matrix and right hand side.");
+            Tensor.ResolvePlacement(A,rhs);
+            Broadcast(BatchShape(A),BatchShape(rhs));
+            var f = A.LUFactor(true,check_errors);
+            Tensor result = f.LU.SolveLU(f.pivots,rhs,left,false,true);
+            return (vector ? result.squeeze(-1L) : result,f.info);
+        }
+
+        public static Tensor inv(Tensor input) => input.inverse();
+        public static (Tensor L, Tensor info) inv_ex(Tensor input, bool check_errors = false)
+        {
+            int n = input.SquareOrder();
+            Tensor eye = torch.eye(n,dtype:input.dtype,device:input.PreferredDevice);
+            var f = input.LUFactor(true,check_errors);
+            return (f.LU.SolveLU(f.pivots,eye,true,false,true),f.info);
+        }
+
+        public static Tensor tensorinv(Tensor input, long ind)
+        {
+            if (ind<=0 || ind>input.dim()) throw new ArgumentOutOfRangeException("ind");
+            long[] before = new long[ind];
+            long[] after = new long[input.dim()-ind];
+            long[] output = new long[input.dim()];
+            for (int i=0;i<before.Length;i++) output[after.Length+i] = before[i] = input.size(i);
+            for (int i=0;i<after.Length;i++) output[i] = after[i] = input.size(ind+i);
+            int n = Tensor.Count(before);
+            if (n!=Tensor.Count(after)) throw new ArgumentException("tensorinv requires equal dimension products.");
+            return inv(input.reshape(n,n)).reshape(output);
+        }
+
+        public static Tensor tensorsolve(Tensor A, Tensor B, long[] dims)
+        {
+            if (B.dim()>A.dim()) throw new ArgumentException("Right hand side has too many dimensions.");
+            Tensor coefficients = A;
+            if (dims!=null && dims.Length!=0)
+            {
+                long[] dest = new long[dims.Length];
+                for (int i=0;i<dest.Length;i++) dest[i]=A.dim()-dims.Length+i;
+                coefficients = A.movedim(dims,dest);
+            }
+            long[] output = new long[A.dim()-B.dim()];
+            for (int i=0;i<output.Length;i++) output[i]=coefficients.size(B.dim()+i);
+            int n = Tensor.Count(output);
+            if (B.numel()!=n || A.numel()!=(long)n*n)
+                throw new ArgumentException("tensorsolve needs a square flattened system.");
+            return solve(coefficients.reshape(n,n),B.reshape(n)).reshape(output);
+        }
+    }
+
+    public partial class Tensor
+    {
+#if CSXX_GPU_HOST
+        // A2/A3 execute lanes sequentially within a block. Expose each
+        // independent matrix or RHS column to the AIV block partitioner.
+        private static int FactorLanes(int threads)
+        {
+#if CSXX_ASCEND_A2
+            return 1;
+#else
+            return threads;
+#endif
+        }
+#endif
+
+        public Tensor inverse()
+        {
+            var pair = linalg.inv_ex(this,true);
+            pair.info.Dispose();
+            return pair.L;
+        }
+
+        public Tensor matrix_power(int n)
+        {
+            if (dim()<2 || size(-2)!=size(-1) || dtype==ScalarType.Bool || is_quantized())
+                throw new ArgumentException("matrix_power requires square numerical matrices.");
+            if (n==0)
+            {
+                Tensor identity = torch.eye(size(-1),dtype:dtype,device:PreferredDevice);
+                if (dim()>2) identity = identity.broadcast_to(dimensions).clone();
+                return Track(identity,Op.Ignored,this);
+            }
+            if (n==1) return clone();
+            Tensor factor = n<0 ? inverse() : this;
+            long exponent = n<0 ? -(long)n : n;
+            Tensor product = null;
+            while (exponent>0)
+            {
+                if ((exponent&1L)!=0) product = product is null ? factor : product.matmul(factor);
+                exponent >>= 1;
+                if (exponent!=0) factor = factor.matmul(factor);
+            }
+            return product;
+        }
+    }
+}

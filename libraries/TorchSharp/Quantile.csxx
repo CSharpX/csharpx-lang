@@ -1,0 +1,133 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor quantile(Tensor input, Tensor q, long dim = -1, bool keepdim = false)
+        => input.quantile(q, dim, keepdim);
+    public static Tensor nanquantile(Tensor input, Tensor q, long dim = -1, bool keepdim = false)
+        => input.nanquantile(q, dim, keepdim);
+
+    public partial class Tensor
+    {
+        public Tensor quantile(Tensor q, long dim = -1, bool keepdim = false)
+            => Quantiles(q, dim, keepdim, false);
+        public Tensor nanquantile(Tensor q, long dim = -1, bool keepdim = false)
+            => Quantiles(q, dim, keepdim, true);
+
+        private Tensor Quantiles(Tensor q, long dim, bool keepdim, bool ignoreNaN)
+        {
+            if ((dtype != float32 && dtype != float64) || q.dtype != dtype)
+                throw new ArgumentException("Quantiles require matching Float32 or Float64 tensors.");
+            if (count == 0 || q.dim() > 1) throw new ArgumentException("Expected nonempty input and scalar or vector q.");
+            int placement = ResolvePlacement(this, q);
+            var plan = new ReductionPlan(dimensions, new long[] { dim }, keepdim);
+            if (plan.Width > 16777216) throw new ArgumentException("The reduction axis exceeds 2^24 elements.");
+            q.EnsureHost(false);
+            for (int i = 0; i < q.count; i++)
+            {
+                double p = q.ReadDouble(q.Address(i));
+                if (!(p >= 0.0 && p <= 1.0)) throw new ArgumentOutOfRangeException("q");
+            }
+            Tensor sorted = plan.Matrix(this).sort(1, stable: true).Values;
+            Tensor result = new Tensor(new long[] { q.count, plan.Rows }, dtype);
+            result.version.Placement = placement;
+#if CSXX_GPU_HOST
+            if (result.count > 0 && dtype == float32 && placement >= 0)
+                TorchDevice.Quantiles(sorted, q, null, result, ignoreNaN, 0);
+            else
+#endif
+            {
+                sorted.EnsureHost(false);
+                for (int row = 0; row < plan.Rows; row++)
+                {
+                    int start = row * plan.Width;
+                    int valid = sorted.OrderedLength(start, plan.Width);
+                    for (int i = 0; i < q.count; i++)
+                    {
+                        double p = q.ReadDouble(q.Address(i));
+                        double rank = QuantileRank(p, valid, plan.Width, ignoreNaN, dtype);
+                        int lo = (int)rank;
+                        int hi = rank == lo ? lo : lo + 1;
+                        double left = sorted.ReadDouble(start + lo);
+                        double right = sorted.ReadDouble(start + hi);
+                        double f = rank - lo;
+                        double sample = f < 0.5 ? left + f * (right - left) : right - (1.0 - f) * (right - left);
+                        result.WriteDouble(i * plan.Rows + row, sample);
+                    }
+                }
+            }
+            result = Track(result, Op.Quantile, sorted, q, 1.0f, ignoreNaN ? 1 : 0);
+            if (q.dim() == 0) return result.reshape(plan.Output);
+            long[] shape = new long[plan.Output.Length + 1];
+            shape[0] = q.count;
+            for (int i = 0; i < plan.Output.Length; i++) shape[i + 1] = plan.Output[i];
+            return result.reshape(shape);
+        }
+
+        private static double QuantileRank(double q, int valid, int width, bool ignoreNaN, ScalarType type)
+        {
+            if (!ignoreNaN && valid != width) return width - 1;
+            if (valid <= 1) return 0.0;
+            double rank = q * (valid - 1);
+            return type == float32 ? (double)(float)rank : rank;
+        }
+
+        private static Tensor QuantileGradient(Tensor g, Tensor sorted, Tensor q, bool ignoreNaN, bool right)
+        {
+            if (q.count == 0) return torch.zeros_like(right ? q : sorted);
+            int rows = (int)sorted.size(0);
+            int width = (int)sorted.size(1);
+#if CSXX_GPU_HOST
+            if (!GradMode.Enabled && sorted.dtype == float32 && Accelerate(sorted, q))
+            {
+                Tensor delta = new Tensor(right ? g.dimensions : sorted.dimensions, float32);
+                delta.version.Placement = ResolvePlacement(sorted, q);
+                TorchDevice.Quantiles(sorted, q, g, delta, ignoreNaN, right ? 2 : 1);
+                return right ? delta.sum(1).reshape(q.shape) : delta;
+            }
+#endif
+            // Keep interpolation in the graph for create_graph. The piecewise
+            // constant endpoints are determined by the rank in each row.
+            int[] lo = new int[g.count];
+            int[] hi = new int[g.count];
+            Tensor span = new Tensor(g.dimensions, sorted.dtype);
+            Tensor floor = new Tensor(g.dimensions, sorted.dtype);
+            span.version.Placement = g.version.Placement;
+            floor.version.Placement = g.version.Placement;
+            sorted.EnsureHost(false);
+            q.EnsureHost(false);
+            for (int row = 0; row < rows; row++)
+            {
+                int start = row * width;
+                int valid = sorted.OrderedLength(start, width);
+                for (int i = 0; i < q.count; i++)
+                {
+                    double p = q.ReadDouble(q.Address(i));
+                    double rank = QuantileRank(p, valid, width, ignoreNaN, sorted.dtype);
+                    int j = i * rows + row;
+                    lo[j] = start + (int)rank;
+                    hi[j] = rank == (int)rank ? lo[j] : lo[j] + 1;
+                    if (ignoreNaN && valid == 0 && p == 0.0) span.WriteDouble(j, -1.0);
+                    if (valid > 1 && (valid == width || ignoreNaN))
+                    {
+                        span.WriteDouble(j, valid - 1);
+                        floor.WriteDouble(j, (int)rank);
+                    }
+                }
+            }
+            if (right)
+            {
+                Tensor a = sorted.GatherBlocks(null, g.shape, lo, 1);
+                Tensor b = sorted.GatherBlocks(null, g.shape, hi, 1);
+                Tensor slope = b.sub(a).mul(span).masked_fill(span.eq(0L), 0L);
+                return g.mul(slope).sum(1).reshape(q.shape);
+            }
+            Tensor weight = q.reshape(q.count, 1).mul(span).sub(floor);
+            Tensor upper = g.mul(weight);
+            return GatherGradient(g.sub(upper), sorted, lo, 1, null)
+                .add(GatherGradient(upper, sorted, hi, 1, null));
+        }
+    }
+}

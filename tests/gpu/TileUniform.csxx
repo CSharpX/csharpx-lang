@@ -1,0 +1,19 @@
+static unsafe class Kernels
+{
+    public static void Choose(float* x, float* y, float* output, bool first, int n)
+    {
+        TileStore(output,first ? TileLoad(x) : TileLoad(y),n);
+    }
+
+    public static void Mixed(float* x, float* y, float* output, float* other, bool first, bool clamp, int n)
+    {
+        float a=TileLoad(x);
+        float b=TileLoad(y);
+        float src=first ? a : b;
+        float limited=src<0.0f ? 0.0f : src;
+        float chosen=!clamp ? src : limited;
+        float late=first ? b+1.0f : a-1.0f;
+        TileStore(output,chosen,n);
+        TileStore(other,late,n);
+    }
+}

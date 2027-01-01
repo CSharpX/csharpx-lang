@@ -1,0 +1,79 @@
+using System;
+using Buffers;
+
+int x = 1;
+x.Increment();
+Console.WriteLine(x);
+Methods.Increment(ref x, 3);
+Console.WriteLine(x);
+int[] a = new int[] { 3, 9 };
+int k = 0;
+a[k++].Increment(a[k]);
+Console.WriteLine(a[0]);
+Console.WriteLine(k);
+var box = new Box();
+box.Item.Offset = 3;
+box.Item.Advance(stride: 4, count: 5);
+box.Item.Offset.Increment();
+Console.WriteLine(box.Item.Read());
+Console.WriteLine(box.Item.Exchange(new Descriptor { Offset = 12 }).Read());
+Console.WriteLine(box.Item.Read());
+Console.WriteLine((new Descriptor { Offset = 9 }).Read());
+var d = new Descriptor { Offset = 20 };
+d.Edit(v => new Descriptor { Offset = v.Offset + 7 });
+Console.WriteLine(d.Read());
+Console.WriteLine(d.Exchange<Descriptor>(box.Item).Read());
+Console.WriteLine(d.Read());
+Console.WriteLine(Methods.Move(ref a[1]));
+Console.WriteLine(a[1]);
+Box.Global.Increment();
+Console.WriteLine(Box.Global);
+Console.WriteLine(d.Sum(1, 2, 3));
+Console.WriteLine(d.Read());
+
+var slots = new Descriptor[2];
+int index = 0;
+slots[index++].Advance(stride: ++index, count: ++index);
+Console.WriteLine(index);
+Console.WriteLine(slots[0].Read());
+Console.WriteLine(Methods.Read(in slots[0]));
+Console.WriteLine(slots[1].Read());
+int? pending = null;
+pending.Set(42);
+Console.WriteLine(pending.Value);
+Console.WriteLine(x.Choose());
+
+namespace Buffers
+{
+    public struct Descriptor { public int Offset; }
+    public class Box
+    {
+        public Descriptor Item;
+        public static int Global;
+    }
+    public static class Methods
+    {
+        public static void Set(this ref int? value, int n) { value = n; }
+        public static int Choose(this int n) => 5;
+        public static int Choose(this in int n) => 3;
+        public static void Increment(this ref int value, int delta = 1) { value += delta; }
+        public static int Move(ref int value) { value.Increment(); return value; }
+        public static void Advance(ref this Descriptor d, int count, int stride)
+        {
+            d.Offset += count * stride;
+        }
+        public static int Read(this in Descriptor d) => d.Offset;
+        public static T Exchange<T>(this ref T d, T replacement) where T : unmanaged
+        {
+            T old = d;
+            d = replacement;
+            return old;
+        }
+        public static void Edit<T>(this ref T d, Func<T,T> f) where T : struct { d = f(d); }
+        public static int Sum(this ref Descriptor d, params int[] values)
+        {
+            foreach (int i in values) d.Offset += i;
+            return d.Offset;
+        }
+    }
+}

@@ -1,0 +1,242 @@
+using System;
+using static Cuda;
+using System.Threading.Tasks;
+
+nint z = IntPtr.Zero;
+Check(cudaInit(0));
+Check(cudaGraphCreate(out nint owner));
+Check(cudaGraphCreate(out nint other));
+Check(cudaGraphAddEmptyNode(out nint root,owner,z,0UL));
+var request = new cudaMemAllocNodeParams {
+    poolProps = new cudaMemPoolProps {
+        allocType = cudaMemAllocationTypePinned,
+        location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 }
+    },
+    bytesize = 64UL
+};
+unsafe
+{
+    ulong bytes = 0UL;
+    nint value = (nint)(&bytes);
+    Check(cudaDeviceSetGraphMemAttribute(0,cudaGraphMemAttrUsedMemHigh,value));
+    Check(cudaDeviceSetGraphMemAttribute(0,cudaGraphMemAttrReservedMemHigh,value));
+    if (cudaDeviceGraphMemTrim(1) != cudaErrorInvalidDevice ||
+        cudaDeviceSetGraphMemAttribute(0,cudaGraphMemAttrUsedMemCurrent,value) != cudaErrorInvalidValue ||
+        cudaDeviceGetGraphMemAttribute(0,4,value) != cudaErrorInvalidValue ||
+        cudaDeviceGetGraphMemAttribute(0,0,z) != cudaErrorInvalidValue)
+        throw new Exception("Graph memory attribute validation.");
+    bytes = 17UL;
+    if (cudaDeviceSetGraphMemAttribute(0,cudaGraphMemAttrUsedMemHigh,value) != cudaErrorInvalidValue)
+        throw new Exception("Only zero resets a high watermark.");
+    cudaMemAccessDesc desc = default;
+    desc.location = request.poolProps.location;
+    desc.flags = cudaMemAccessFlagsProtReadWrite;
+    request.accessDescs = (nint)(&desc);
+    request.accessDescCount = 2UL;
+    if (cudaGraphAddMemAllocNode(out nint failed,owner,z,0UL,ref request) == 0 || failed != z)
+        throw new Exception("Too many descriptors.");
+    request.accessDescCount = 1UL;
+    request.poolProps.handleTypes = cudaMemHandleTypePosixFileDescriptor;
+    if (cudaGraphAddMemAllocNode(out failed,owner,z,0UL,ref request) == 0)
+        throw new Exception("Graph allocation cannot be exported.");
+    request.poolProps.handleTypes = 0;
+    if (cudaGraphAddMemAllocNode(out failed,owner,z,1UL,ref request) == 0 ||
+        request.dptr != z || failed != z)
+        throw new Exception("Invalid dependency changed output.");
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemCurrent,value));
+    if (bytes != 0UL) throw new Exception("Rejected node leaked a reservation.");
+    if (cudaGraphAddMemAllocNode(out failed,other,(nint)(&root),1UL,ref request) == 0)
+        throw new Exception("A foreign parent was accepted.");
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemHigh,value));
+    if (bytes != 0UL) throw new Exception("Invalid parent changed the high watermark.");
+    Check(cudaGraphAddMemAllocNode(out nint alloc,owner,(nint)(&root),1UL,ref request));
+    desc.flags = 0;
+    Check(cudaGraphMemAllocNodeGetParams(alloc,out var queried));
+    if (queried.dptr != request.dptr || queried.bytesize != 64UL ||
+        queried.accessDescs == request.accessDescs || queried.accessDescCount != 1UL ||
+        ((cudaMemAccessDesc*)queried.accessDescs)->flags != cudaMemAccessFlagsProtReadWrite)
+        throw new Exception("Allocation descriptor ownership.");
+    if (cudaGraphMemFreeNodeGetParams(alloc,out nint invalid) == 0 ||
+        cudaFree(queried.dptr) == 0 ||
+        cudaMemset(queried.dptr,47,1UL) == 0 ||
+        cudaMemset(IntPtr.Add(queried.dptr,60),47,8UL) == 0 ||
+        cudaGraphAddMemFreeNode(out failed,owner,z,0UL,IntPtr.Add(queried.dptr,1)) == 0 ||
+        cudaGraphClone(out invalid,owner) == 0 ||
+        cudaGraphDestroyNode(root) == 0 ||
+        cudaGraphRemoveDependencies(owner,(nint)(&root),(nint)(&alloc),1UL) == 0 ||
+        cudaGraphAddChildGraphNode(out invalid,other,z,0UL,owner) == 0)
+        throw new Exception("Restricted graph operation.");
+    Check(cudaGraphAddMemFreeNode(out nint free,owner,z,0UL,request.dptr));
+    if (cudaGraphAddMemFreeNode(out invalid,owner,z,0UL,request.dptr) == 0 ||
+        cudaGraphAddMemFreeNode(out invalid,other,z,0UL,request.dptr) == 0 ||
+        cudaGraphInstantiate(out invalid,owner) == 0)
+        throw new Exception("Duplicate or unordered release.");
+    Check(cudaGraphAddDependencies(owner,(nint)(&alloc),(nint)(&free),1UL));
+    Check(cudaGraphInstantiate(out nint exec,owner));
+    if (cudaGraphInstantiate(out invalid,owner) == 0 || invalid != z ||
+        cudaGraphNodeSetEnabled(exec,alloc,0U) == 0)
+        throw new Exception("Memory graphs have a single live executable.");
+    Check(cudaGraphLaunch(exec));
+    Check(cudaGraphLaunch(exec));
+    if (cudaFree(request.dptr) == 0) throw new Exception("Cannot externally free a paired address.");
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrUsedMemHigh,value));
+    if (bytes != 64UL) throw new Exception("Used high.");
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrUsedMemCurrent,value));
+    if (bytes != 0UL) throw new Exception("Used current.");
+    Check(cudaGraphExecDestroy(exec));
+    Check(cudaGraphInstantiate(out exec,owner));
+    Check(cudaGraphDestroy(owner));
+    Check(cudaDeviceGraphMemTrim(0));
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemCurrent,value));
+    if (bytes != 64UL) throw new Exception("Executable lost its address.");
+    Check(cudaGraphLaunch(exec));
+    Check(cudaGraphExecDestroy(exec));
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemCurrent,value));
+    if (bytes != 0UL) throw new Exception("Leaked memory on last destroy.");
+    Check(cudaGraphDestroy(other));
+}
+
+// Unpaired memory may outlive the graph, or be released by another
+// graph. Preflight must fail before touching an earlier unrelated fill.
+request.accessDescs = z;
+request.accessDescCount = 0UL;
+request.dptr = z;
+Check(cudaGraphCreate(out owner));
+Check(cudaGraphCreate(out other));
+Check(cudaMalloc(out nint sentinel,8UL));
+Check(cudaMemset(sentinel,0,8UL));
+unsafe
+{
+    Check(cudaGraphAddMemAllocNode(out nint alloc,owner,z,0UL,ref request));
+    var touch = new cudaMemsetParams { dst = sentinel, value = 42U, elementSize = 1U, width = 8UL, height = 1UL };
+    Check(cudaGraphAddMemsetNode(out nint set,other,z,0UL,ref touch));
+    Check(cudaGraphAddMemFreeNode(out nint free,other,(nint)(&set),1UL,request.dptr));
+    if (cudaGraphAddMemFreeNode(out nint ignored,owner,(nint)(&alloc),1UL,request.dptr) == 0 ||
+        cudaGraphAddMemFreeNode(out ignored,other,z,0UL,sentinel) == 0)
+        throw new Exception("Conflicting free graph or ordinary device memory.");
+    Check(cudaGraphInstantiate(out nint maker,owner));
+    Check(cudaGraphInstantiate(out nint consumer,other));
+    Check(cudaGraphDestroy(other));
+    if (cudaGraphLaunch(consumer) != cudaErrorInvalidValue || ((byte*)sentinel)[0] != 0)
+        throw new Exception("A failed preflight ran a prefix.");
+    Check(cudaGraphLaunch(maker));
+    if (cudaGraphLaunch(maker) != cudaErrorInvalidValue)
+        throw new Exception("Cannot allocate twice without auto-free.");
+    if (cudaFree(IntPtr.Add(request.dptr,1)) == 0 ||
+        cudaMemset(IntPtr.Add(request.dptr,63),1,2UL) == 0)
+        throw new Exception("Interior release or overrun.");
+    Check(cudaMemset(request.dptr,0x5a,64UL));
+    Check(cudaGraphLaunch(consumer));
+    if (cudaMemcpy(sentinel,IntPtr.Add(request.dptr,3),1UL,cudaMemcpyDeviceToDevice) == 0 ||
+        ((byte*)sentinel)[0] != 42 || cudaGraphLaunch(consumer) == 0)
+        throw new Exception("Cross-graph release.");
+    Check(cudaGraphLaunch(maker));
+    Check(cudaFreeAsync(request.dptr,z));
+    Check(cudaGraphLaunch(maker));
+    Check(cudaFree(request.dptr));
+    Check(cudaGraphExecDestroy(consumer));
+    Check(cudaGraphExecDestroy(maker));
+    Check(cudaGraphInstantiateWithFlags(out maker,owner,cudaGraphInstantiateFlagAutoFreeOnLaunch));
+    Check(cudaGraphExecGetFlags(maker,out ulong flags));
+    if (flags != cudaGraphInstantiateFlagAutoFreeOnLaunch) throw new Exception("Auto-free flag lost.");
+    Check(cudaGraphDestroy(owner));
+    for (int i = 0; i < 5; i++) Check(cudaGraphLaunch(maker));
+    Check(cudaGraphExecDestroy(maker));
+    ulong live = 0UL;
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrUsedMemCurrent,(nint)(&live)));
+    if (live != 64UL) throw new Exception("Unpaired allocation must stay alive.");
+    Check(cudaGraphCreate(out nint busy));
+    var held = request;
+    Check(cudaGraphAddMemAllocNode(out nint busyNode,busy,z,0UL,ref held));
+    if (cudaShutdown(0) != cudaErrorNotReady) throw new Exception("Busy shutdown succeeded.");
+    Check(cudaGraphDestroy(busy));
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrUsedMemCurrent,(nint)(&live)));
+    if (live != 64UL) throw new Exception("Busy shutdown revoked a caller allocation.");
+    Check(cudaMemset(request.dptr,33,64UL));
+    if (((byte*)request.dptr)[63] != 33) throw new Exception("Unpaired memory contents.");
+    Check(cudaFree(request.dptr));
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemCurrent,(nint)(&live)));
+    if (live != 0UL) throw new Exception("Unpaired reservation survived cudaFree.");
+}
+Check(cudaFree(sentinel));
+
+// Two independent free graphs race for one live address. Whichever wins,
+// only one release can succeed before the next producer replay.
+Check(cudaGraphCreate(out owner));
+Check(cudaGraphCreate(out other));
+Check(cudaGraphCreate(out nint third));
+Check(cudaGraphAddMemAllocNode(out nint firstNode,owner,z,0UL,ref request));
+Check(cudaGraphAddMemFreeNode(out nint f1,other,z,0UL,request.dptr));
+Check(cudaGraphAddMemFreeNode(out nint f2,third,z,0UL,request.dptr));
+Check(cudaGraphInstantiate(out nint producer,owner));
+Check(cudaGraphInstantiate(out nint left,other));
+Check(cudaGraphInstantiate(out nint right,third));
+Check(cudaGraphDestroy(owner));
+Check(cudaGraphDestroy(other));
+Check(cudaGraphDestroy(third));
+for (int trial = 0; trial < 48; trial++)
+{
+    Check(cudaGraphLaunch(producer));
+    var task = Task.Run(() => cudaGraphLaunch(left));
+    int second = cudaGraphLaunch(right);
+    int first = task.Result;
+    if ((first == 0) == (second == 0) ||
+        (first != 0 && first != cudaErrorNotReady && first != cudaErrorInvalidValue) ||
+        (second != 0 && second != cudaErrorNotReady && second != cudaErrorInvalidValue))
+        throw new Exception("Competing graph releases need one winner.");
+}
+Check(cudaGraphExecDestroy(producer));
+Check(cudaGraphExecDestroy(left));
+Check(cudaGraphExecDestroy(right));
+
+Check(cudaGraphCreate(out owner));
+unsafe
+{
+    cudaGraphNodeParams a = default;
+    a.type = cudaGraphNodeTypeMemAlloc;
+    a.alloc.poolProps = request.poolProps;
+    a.alloc.bytesize = 128UL;
+    Check(cudaGraphAddNode(out nint start,owner,z,0UL,ref a));
+    if (a.alloc.dptr == z || cudaGraphNodeSetParams(start,ref a) == 0)
+        throw new Exception("Generic allocation must publish a stable pointer.");
+    cudaGraphNodeParams f = default;
+    f.type = cudaGraphNodeTypeMemFree;
+    f.free.dptr = a.alloc.dptr;
+    Check(cudaGraphAddNode_v2(out nint end,owner,(nint)(&start),z,1UL,ref f));
+    Check(cudaGraphMemFreeNodeGetParams(end,out nint ptr));
+    if (ptr != a.alloc.dptr) throw new Exception("Generic free node did not round-trip.");
+    Check(cudaGraphInstantiate(out nint graphExec,owner));
+    Check(cudaGraphLaunch(graphExec));
+    Check(cudaGraphExecDestroy(graphExec));
+}
+Check(cudaGraphDestroy(owner));
+
+// A pool supplies capture properties, never storage. Destroy it between
+// capture and replay to check that no dangling pool handle remains.
+Check(cudaMemPoolCreate(out nint pool,ref request.poolProps));
+Check(cudaStreamCreate(out nint stream));
+Check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+Check(cudaMallocFromPoolAsync(out nint memory,32UL,pool,stream));
+Check(cudaFreeAsync(memory,stream));
+Check(cudaStreamEndCapture(stream,out owner));
+Check(cudaMemPoolDestroy(pool));
+Check(cudaGraphInstantiate(out nint replay,owner));
+Check(cudaGraphLaunch(replay,stream));
+Check(cudaGraphDestroy(owner));
+Check(cudaGraphExecDestroy(replay));
+Check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+Check(cudaMallocAsync(out nint abandoned,32UL,stream));
+if (cudaStreamSynchronize(stream) != cudaErrorStreamCaptureUnsupported ||
+    cudaStreamEndCapture(stream,out nint invalid) != cudaErrorStreamCaptureInvalidated ||
+    invalid != z || cudaFree(abandoned) == 0)
+    throw new Exception("Invalidated capture published storage.");
+Check(cudaStreamDestroy(stream));
+Check(cudaDeviceGraphMemTrim(0));
+unsafe
+{
+    ulong reserved = 1UL;
+    Check(cudaDeviceGetGraphMemAttribute(0,cudaGraphMemAttrReservedMemCurrent,(nint)(&reserved)));
+    if (reserved != 0UL) throw new Exception("Capture leaked a reservation.");
+}
+Check(cudaShutdown(0));
+Console.WriteLine("Graph reservation tests passed");

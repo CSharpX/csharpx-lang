@@ -1,0 +1,17 @@
+static unsafe class Kernels
+{
+    // Explicitly select the two ordered pairs when building this example.
+    public static void Convert<T, U>(T* input, U* output, T first, U second, int count)
+        where T : unmanaged where U : unmanaged
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            T value = i == 0 ? first : Load(input, i);
+            Store<U>(output, i, i == 1 ? second : (U)value);
+        }
+    }
+
+    static T Load<T>(T* data, int i) where T : unmanaged => data[i];
+    static void Store<T>(T* data, int i, T value) where T : unmanaged => data[i] = value;
+}

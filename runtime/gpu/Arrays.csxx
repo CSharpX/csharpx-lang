@@ -1,0 +1,219 @@
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA 12.6. A cudaArray_t is an opaque handle, never a data pointer.
+public struct cudaChannelFormatDesc
+{
+    public int x;
+    public int y;
+    public int z;
+    public int w;
+    public int f;
+}
+
+public struct cudaArrayTileExtent
+{
+    public uint width;
+    public uint height;
+    public uint depth;
+}
+
+public unsafe struct cudaArraySparseProperties
+{
+    public cudaArrayTileExtent tileExtent;
+    public uint miptailFirstLevel;
+    public ulong miptailSize;
+    public uint flags;
+    public fixed uint reserved[4];
+}
+
+public unsafe struct cudaArrayMemoryRequirements
+{
+    public ulong size;
+    public ulong alignment;
+    public fixed uint reserved[4];
+}
+
+public static partial class Cuda
+{
+    public const int cudaErrorInvalidChannelDescriptor = 20;
+    public const uint cudaArrayDefault = 0U;
+    public const uint cudaArrayLayered = 1U;
+    public const uint cudaArraySurfaceLoadStore = 2U;
+    public const uint cudaArrayCubemap = 4U;
+    public const uint cudaArrayTextureGather = 8U;
+    public const uint cudaArrayColorAttachment = 32U;
+    public const uint cudaArraySparse = 64U;
+    public const uint cudaArrayDeferredMapping = 128U;
+    public const uint cudaArraySparsePropertiesSingleMipTail = 1U;
+    public const int cudaChannelFormatKindSigned = 0;
+    public const int cudaChannelFormatKindUnsigned = 1;
+    public const int cudaChannelFormatKindFloat = 2;
+    public const int cudaChannelFormatKindNone = 3;
+    public const int cudaChannelFormatKindNV12 = 4;
+    public const int cudaChannelFormatKindUnsignedNormalized8X1 = 5;
+    public const int cudaChannelFormatKindUnsignedNormalized8X2 = 6;
+    public const int cudaChannelFormatKindUnsignedNormalized8X4 = 7;
+    public const int cudaChannelFormatKindUnsignedNormalized16X1 = 8;
+    public const int cudaChannelFormatKindUnsignedNormalized16X2 = 9;
+    public const int cudaChannelFormatKindUnsignedNormalized16X4 = 10;
+    public const int cudaChannelFormatKindSignedNormalized8X1 = 11;
+    public const int cudaChannelFormatKindSignedNormalized8X2 = 12;
+    public const int cudaChannelFormatKindSignedNormalized8X4 = 13;
+    public const int cudaChannelFormatKindSignedNormalized16X1 = 14;
+    public const int cudaChannelFormatKindSignedNormalized16X2 = 15;
+    public const int cudaChannelFormatKindSignedNormalized16X4 = 16;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed1 = 17;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed1SRGB = 18;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed2 = 19;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed2SRGB = 20;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed3 = 21;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed3SRGB = 22;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed4 = 23;
+    public const int cudaChannelFormatKindSignedBlockCompressed4 = 24;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed5 = 25;
+    public const int cudaChannelFormatKindSignedBlockCompressed5 = 26;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed6H = 27;
+    public const int cudaChannelFormatKindSignedBlockCompressed6H = 28;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed7 = 29;
+    public const int cudaChannelFormatKindUnsignedBlockCompressed7SRGB = 30;
+
+    public static cudaChannelFormatDesc cudaCreateChannelDesc(int x, int y, int z, int w, int f)
+        => new cudaChannelFormatDesc { x = x, y = y, z = z, w = w, f = f };
+
+    public static int cudaMallocArray(out nint array, cudaChannelFormatDesc desc, ulong width, ulong height = 0UL, uint flags = 0U)
+        => cudaMallocArray(out array, ref desc, width, height, flags);
+    public static int cudaMallocArray(out nint array, ref cudaChannelFormatDesc desc, ulong width)
+        => cudaMallocArray(out array, ref desc, width, 0UL, 0U);
+    public static int cudaMallocArray(out nint array, ref cudaChannelFormatDesc desc, ulong width, ulong height)
+        => cudaMallocArray(out array, ref desc, width, height, 0U);
+    public static int cudaMalloc3DArray(out nint array, cudaChannelFormatDesc desc, cudaExtent extent, uint flags = 0U)
+        => cudaMalloc3DArray(out array, ref desc, extent, flags);
+    public static int cudaMalloc3DArray(out nint array, ref cudaChannelFormatDesc desc, cudaExtent extent)
+        => cudaMalloc3DArray(out array, ref desc, extent, 0U);
+    public static int cudaMallocMipmappedArray(out nint mipmappedArray, cudaChannelFormatDesc desc, cudaExtent extent,
+                                               uint numLevels, uint flags = 0U)
+        => cudaMallocMipmappedArray(out mipmappedArray, ref desc, extent, numLevels, flags);
+    public static int cudaMallocMipmappedArray(out nint mipmappedArray, ref cudaChannelFormatDesc desc,
+                                               cudaExtent extent, uint numLevels)
+        => cudaMallocMipmappedArray(out mipmappedArray, ref desc, extent, numLevels, 0U);
+
+    public static int cudaMemcpy2DToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong spitch, ulong width, ulong height, int kind)
+        => cudaMemcpy2DToArrayAsync(dst, wOffset, hOffset, src, spitch, width, height, kind, IntPtr.Zero);
+    public static int cudaMemcpy2DFromArrayAsync(nint dst, ulong dpitch, nint src, ulong wOffset, ulong hOffset, ulong width, ulong height, int kind)
+        => cudaMemcpy2DFromArrayAsync(dst, dpitch, src, wOffset, hOffset, width, height, kind, IntPtr.Zero);
+    public static int cudaMemcpy2DArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong width, ulong height)
+        => cudaMemcpy2DArrayToArray(dst, wOffsetDst, hOffsetDst, src, wOffsetSrc, hOffsetSrc, width, height, cudaMemcpyDeviceToDevice);
+    public static int cudaMemcpyToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong count, int kind)
+        => cudaMemcpyToArrayAsync(dst, wOffset, hOffset, src, count, kind, IntPtr.Zero);
+    public static int cudaMemcpyFromArrayAsync(nint dst, nint src, ulong wOffset, ulong hOffset, ulong count, int kind)
+        => cudaMemcpyFromArrayAsync(dst, src, wOffset, hOffset, count, kind, IntPtr.Zero);
+    public static int cudaMemcpyArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong count)
+        => cudaMemcpyArrayToArray(dst, wOffsetDst, hOffsetDst, src, wOffsetSrc, hOffsetSrc, count, cudaMemcpyDeviceToDevice);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaMallocArray(out nint array, ref cudaChannelFormatDesc desc, ulong width, ulong height, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaMalloc3DArray(out nint array, ref cudaChannelFormatDesc desc, cudaExtent extent, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaMallocMipmappedArray(out nint mipmappedArray, ref cudaChannelFormatDesc desc, cudaExtent extent, uint numLevels, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaGetMipmappedArrayLevel(out nint levelArray, nint mipmappedArray, uint level);
+    [DllImport("cudart")]
+    public static extern int cudaFreeArray(nint array);
+    [DllImport("cudart")]
+    public static extern int cudaFreeMipmappedArray(nint mipmappedArray);
+    [DllImport("cudart")]
+    public static extern int cudaArrayGetInfo(out cudaChannelFormatDesc desc, out cudaExtent extent, out uint flags, nint array);
+    [DllImport("cudart")]
+    public static extern int cudaGetChannelDesc(out cudaChannelFormatDesc desc, nint array);
+    [DllImport("cudart")]
+    public static extern int cudaArrayGetPlane(out nint plane, nint array, uint planeIdx);
+    [DllImport("cudart")]
+    public static extern int cudaArrayGetMemoryRequirements(out cudaArrayMemoryRequirements memoryRequirements, nint array, int device);
+    [DllImport("cudart")]
+    public static extern int cudaMipmappedArrayGetMemoryRequirements(out cudaArrayMemoryRequirements memoryRequirements, nint mipmap, int device);
+    [DllImport("cudart")]
+    public static extern int cudaArrayGetSparseProperties(out cudaArraySparseProperties sparseProperties, nint array);
+    [DllImport("cudart")]
+    public static extern int cudaMipmappedArrayGetSparseProperties(out cudaArraySparseProperties sparseProperties, nint mipmap);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DToArray(nint dst, ulong wOffset, ulong hOffset, nint src, ulong spitch, ulong width, ulong height, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong spitch, ulong width, ulong height, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DFromArray(nint dst, ulong dpitch, nint src, ulong wOffset, ulong hOffset, ulong width, ulong height, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DFromArrayAsync(nint dst, ulong dpitch, nint src, ulong wOffset, ulong hOffset, ulong width, ulong height, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpy2DArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong width, ulong height, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyToArray(nint dst, ulong wOffset, ulong hOffset, nint src, ulong count, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong count, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyFromArray(nint dst, nint src, ulong wOffset, ulong hOffset, ulong count, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyFromArrayAsync(nint dst, nint src, ulong wOffset, ulong hOffset, ulong count, int kind, nint stream);
+    [DllImport("cudart")]
+    public static extern int cudaMemcpyArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong count, int kind);
+#else
+    public static int cudaMallocArray(out nint array, ref cudaChannelFormatDesc desc, ulong width, ulong height, uint flags)
+        => GpuArrays.Allocate(out array, desc, make_cudaExtent(width, height, 0UL), flags, false, 1U);
+    public static int cudaMalloc3DArray(out nint array, ref cudaChannelFormatDesc desc, cudaExtent extent, uint flags)
+        => GpuArrays.Allocate(out array, desc, extent, flags, false, 1U);
+    public static int cudaMallocMipmappedArray(out nint mipmappedArray, ref cudaChannelFormatDesc desc, cudaExtent extent, uint numLevels, uint flags)
+        => GpuArrays.Allocate(out mipmappedArray, desc, extent, flags, true, numLevels);
+    public static int cudaGetMipmappedArrayLevel(out nint levelArray, nint mipmappedArray, uint level)
+        => GpuArrays.Level(out levelArray, mipmappedArray, level);
+    public static int cudaFreeArray(nint array)
+        => GpuArrays.Free(array, false);
+    public static int cudaFreeMipmappedArray(nint mipmappedArray)
+        => GpuArrays.Free(mipmappedArray, true);
+    public static int cudaArrayGetInfo(out cudaChannelFormatDesc desc, out cudaExtent extent, out uint flags, nint array)
+        => GpuArrays.Info(out desc, out extent, out flags, array);
+    public static int cudaGetChannelDesc(out cudaChannelFormatDesc desc, nint array)
+        => cudaArrayGetInfo(out desc, out cudaExtent extent, out uint flags, array);
+    public static int cudaArrayGetPlane(out nint plane, nint array, uint planeIdx)
+        { plane = IntPtr.Zero; return GpuArrays.Special(array, false, false); }
+    public static int cudaArrayGetMemoryRequirements(out cudaArrayMemoryRequirements memoryRequirements, nint array, int device)
+        { memoryRequirements = default; return GpuArrays.Special(array, false, true); }
+    public static int cudaMipmappedArrayGetMemoryRequirements(out cudaArrayMemoryRequirements memoryRequirements, nint mipmap, int device)
+        { memoryRequirements = default; return GpuArrays.Special(mipmap, true, true); }
+    public static int cudaArrayGetSparseProperties(out cudaArraySparseProperties sparseProperties, nint array)
+        { sparseProperties = default; return GpuArrays.Special(array, false, true); }
+    public static int cudaMipmappedArrayGetSparseProperties(out cudaArraySparseProperties sparseProperties, nint mipmap)
+        { sparseProperties = default; return GpuArrays.Special(mipmap, true, true); }
+    public static int cudaMemcpy2DToArray(nint dst, ulong wOffset, ulong hOffset, nint src, ulong spitch, ulong width, ulong height, int kind)
+        => GpuArrays.Copy(dst, true, wOffset, hOffset, 0UL, src, false, 0UL, 0UL, spitch,
+                          width, height, kind, false, IntPtr.Zero, false);
+    public static int cudaMemcpy2DToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong spitch, ulong width, ulong height, int kind, nint stream)
+        => GpuArrays.Copy(dst, true, wOffset, hOffset, 0UL, src, false, 0UL, 0UL, spitch,
+                          width, height, kind, true, stream, false);
+    public static int cudaMemcpy2DFromArray(nint dst, ulong dpitch, nint src, ulong wOffset, ulong hOffset, ulong width, ulong height, int kind)
+        => GpuArrays.Copy(dst, false, 0UL, 0UL, dpitch, src, true, wOffset, hOffset, 0UL,
+                          width, height, kind, false, IntPtr.Zero, false);
+    public static int cudaMemcpy2DFromArrayAsync(nint dst, ulong dpitch, nint src, ulong wOffset, ulong hOffset, ulong width, ulong height, int kind, nint stream)
+        => GpuArrays.Copy(dst, false, 0UL, 0UL, dpitch, src, true, wOffset, hOffset, 0UL,
+                          width, height, kind, true, stream, false);
+    public static int cudaMemcpy2DArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong width, ulong height, int kind)
+        => GpuArrays.Copy(dst, true, wOffsetDst, hOffsetDst, 0UL, src, true, wOffsetSrc, hOffsetSrc, 0UL,
+                          width, height, kind, false, IntPtr.Zero, false);
+    public static int cudaMemcpyToArray(nint dst, ulong wOffset, ulong hOffset, nint src, ulong count, int kind)
+        => GpuArrays.Copy(dst, true, wOffset, hOffset, 0UL, src, false, 0UL, 0UL, count,
+                          count, 1UL, kind, false, IntPtr.Zero, true);
+    public static int cudaMemcpyToArrayAsync(nint dst, ulong wOffset, ulong hOffset, nint src, ulong count, int kind, nint stream)
+        => GpuArrays.Copy(dst, true, wOffset, hOffset, 0UL, src, false, 0UL, 0UL, count,
+                          count, 1UL, kind, true, stream, true);
+    public static int cudaMemcpyFromArray(nint dst, nint src, ulong wOffset, ulong hOffset, ulong count, int kind)
+        => GpuArrays.Copy(dst, false, 0UL, 0UL, count, src, true, wOffset, hOffset, 0UL,
+                          count, 1UL, kind, false, IntPtr.Zero, true);
+    public static int cudaMemcpyFromArrayAsync(nint dst, nint src, ulong wOffset, ulong hOffset, ulong count, int kind, nint stream)
+        => GpuArrays.Copy(dst, false, 0UL, 0UL, count, src, true, wOffset, hOffset, 0UL,
+                          count, 1UL, kind, true, stream, true);
+    public static int cudaMemcpyArrayToArray(nint dst, ulong wOffsetDst, ulong hOffsetDst, nint src, ulong wOffsetSrc, ulong hOffsetSrc, ulong count, int kind)
+        => GpuArrays.Copy(dst, true, wOffsetDst, hOffsetDst, 0UL, src, true, wOffsetSrc, hOffsetSrc, 0UL,
+                          count, 1UL, kind, false, IntPtr.Zero, true);
+#endif
+}

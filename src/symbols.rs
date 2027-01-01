@@ -58,7 +58,7 @@ pub fn print(project: &Project) -> Result<()> {
             };
             for decl in unit.enums {
                 let mut item = symbol(&decl.name, "enum", "", &decl.loc);
-                item["type"] = json!(if decl.wide { "long" } else { "int" });
+                item["type"] = json!(decl.repr.ty().to_string());
                 entries.push(item);
                 for (loc, name, _) in decl.members {
                     let mut field = symbol(&name, "field", &decl.name, &loc);
@@ -192,6 +192,7 @@ pub fn print(project: &Project) -> Result<()> {
                             crate::ast::Setter::Private => "private",
                             crate::ast::Setter::Protected => "protected",
                             crate::ast::Setter::Public => "public",
+                            crate::ast::Setter::Internal => "internal",
                         }
                     });
                     entries.push(item);

@@ -752,7 +752,16 @@ class Program
             UnixFileMode desired = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead;
             File.SetUnixFileMode(origPath, desired);
             UnixFileMode actual = File.GetUnixFileMode(origPath);
-            modeOk = actual == desired;
+            string folder = Path.Combine(dir, "private-mapping");
+            Directory.CreateDirectory(folder);
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var directoryAsFile = new FileInfo(folder);
+            bool refused = false;
+            try {{ var _ = directoryAsFile.Length; }}
+            catch (FileNotFoundException) {{ refused = true; }}
+            modeOk = actual == desired && (int)File.GetUnixFileMode(folder) == 448 &&
+                refused && !directoryAsFile.Exists && !File.Exists(folder);
+            Directory.Delete(folder);
         }}
         Console.WriteLine($"FS={{fiOk}}:{{hardOk}}:{{symOk}}:{{modeOk}}");
 

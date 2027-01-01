@@ -1,0 +1,148 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var layer = nn.Linear(nn.Parameter(tensor(new float[] {1,2,3,4}, device:target).view(2,2)),
+                      nn.Parameter(tensor(new float[] {5,6}, device:target)));
+layer.register_buffer("∆∑", tensor(9007199254740993L));
+layer.register_buffer("private", ones(1), persistent:false);
+var weight = layer.weight;
+var alias = weight.T;
+var input = ones(2, device:target);
+var original = layer.call(input);
+using var archive = new MemoryStream();
+using (var writer = new BinaryWriter(archive, Encoding.UTF8, true))
+{
+    layer.save(writer);
+    original.Save(writer);
+}
+if (!archive.CanRead || archive.Length != 72L) throw new Exception($"Archive length {archive.Length}");
+byte[] bytes = archive.ToArray();
+using (var stop = no_grad())
+{
+    weight.zero_();
+    layer.bias.fill_(9.0f);
+    layer.get_buffer("∆∑").zero_();
+}
+int errors = 0;
+using (var reader = new BinaryReader(new MemoryStream(new byte[] {3, 6, 119,101,105,103,104,116, 6,2,2,2, 0,0})))
+{
+    try { layer.load(reader); } catch (EndOfStreamException) { errors++; }
+}
+using (var cropped = new MemoryStream())
+{
+    cropped.Write(bytes,0,bytes.Length-12);
+    cropped.Position = 0;
+    try { layer.load(cropped); } catch (EndOfStreamException) { errors++; }
+}
+if (errors != 2 || weight[0,0].item() != 0 || layer.bias[1].item() != 9)
+    throw new Exception("A truncated record changed an earlier parameter");
+archive.Position = 0;
+var flags = new Dictionary<string,bool>();
+using (var reader = new BinaryReader(archive, Encoding.UTF8, true))
+{
+    if (!object.ReferenceEquals(layer,layer.load(reader,skip:new string[] {"bias"},loadedParameters:flags)))
+        throw new Exception("Module identity");
+    Tensor expected = null;
+    TensorExtensionMethods.Load(ref expected, reader);
+    if (expected[0].item() != 8 || expected[1].item() != 13 || archive.Position != archive.Length)
+        throw new Exception("Reader cursor or extension overload");
+}
+if (flags.Count != 3 || !flags["bias"] || !flags["∆∑"] || !flags["weight"] ||
+    !object.ReferenceEquals(weight,layer.weight) || !weight.requires_grad || !is_grad_enabled() ||
+    alias[1,0].item() != 2 || layer.bias[1].item() != 9 ||
+    layer.get_buffer("∆∑").item<long>() != 9007199254740993L)
+    throw new Exception("Identity, aliases, integer precision or skip");
+archive.Position = 0;
+using (var reader = new BinaryReader(archive, Encoding.UTF8, true)) layer.load(reader);
+if (layer.call(input)[1].item() != 13) throw new Exception("Device copy was stale");
+
+var subset = new Dictionary<string,Tensor>();
+subset.Add("unrelated", ones(129,dtype:float16));
+subset.Add("bias", tensor(new float[] {11,12}));
+using var small = new MemoryStream();
+using (var writer = new BinaryWriter(small, Encoding.UTF8, true)) nn.Module.save_state_dict(writer, subset);
+small.Position = 0;
+try { using var r = new BinaryReader(small, Encoding.UTF8, true); layer.load(r); }
+catch (ArgumentException) { errors++; }
+small.Position = 0;
+var seen = new Dictionary<string,bool>();
+layer.load(small,strict:false,loadedParameters:seen);
+if (small.CanRead || errors != 3 || seen["unrelated"] || !seen["bias"] || layer.bias[0].item() != 11)
+    throw new Exception("Strict, skipped payload or stream lifetime");
+
+Tensor x = tensor(new long[] {1L, 9007199254740993L, -2L, long.MaxValue, long.MinValue, 4L}).view(2,3);
+var owned = new MemoryStream();
+x.T.Save(owned);
+if (owned.CanWrite) throw new Exception("Tensor Save stream ownership");
+using (var reader = new BinaryReader(new MemoryStream(owned.ToArray())))
+{
+    var y = TensorExtensionMethods.Load(reader);
+    if (y.size(0) != 3 || y.size(1) != 2 || y[1,0].item<long>() != 9007199254740993L ||
+        y[1,1].item<long>() != long.MinValue || y[0,1].item<long>() != long.MaxValue)
+        throw new Exception("Noncontiguous checkpoint");
+}
+var storage = zeros(2,5,dtype:int64);
+var view = storage.narrow(1,1,3);
+using (var raw = new MemoryStream())
+{
+    x.WriteBytesToStream(raw, 3);
+    raw.Position = 0;
+    view.ReadBytesFromStream(raw, 5);
+    if (storage[0,2].item<long>() != 9007199254740993L ||
+        storage[1,2].item<long>() != long.MinValue || storage[1,4].item<long>() != 0L)
+        throw new Exception("Partial-element chunks or strided load");
+}
+using (var bad = new BinaryReader(new MemoryStream(new byte[] {6,1,255,255,255,255,7})))
+{
+    try { TensorExtensionMethods.Load(bad); } catch(EndOfStreamException) { errors++; }
+}
+using (var bad = new BinaryReader(new MemoryStream(new byte[] {255,2,0})))
+{
+    try { TensorExtensionMethods.Load(bad); } catch(InvalidDataException) { errors++; }
+}
+if (errors != 5) throw new Exception("Invalid tensor headers");
+// Two tensor wrappers may share the same managed array without sharing
+// a StorageVersion. A plain element loop would destroy the next source.
+long[] tied = {1,2,3,4,5};
+from_array(tied).narrow(0,1,4).copy_(from_array(tied).narrow(0,0,4));
+if (tied[1] != 1 || tied[4] != 4) throw new Exception("Overlapping dense right shift");
+from_array(tied).narrow(0,0,4).copy_(from_array(tied).narrow(0,1,4));
+if (tied[1] != 2 || tied[3] != 4) throw new Exception("Overlapping dense left shift");
+using (var invalid = new MemoryStream())
+{
+    using (var writer = new BinaryWriter(invalid, Encoding.UTF8, true))
+    {
+        writer.Write7BitEncodedInt(2);
+        writer.Write("weight");
+        ones(2,2).Save(writer);
+        writer.Write("bias");
+        ones(2,dtype:float64).Save(writer);
+    }
+    invalid.Position = 0;
+    try { layer.load(invalid, strict:false); } catch (ArgumentException) { errors++; }
+    if (weight[1,1].item() != 4 || errors != 6) throw new Exception("Late dtype mismatch changed weights");
+}
+using (var repeated = new MemoryStream())
+{
+    using (var writer = new BinaryWriter(repeated, Encoding.UTF8, true))
+    {
+        writer.Write7BitEncodedInt(2);
+        writer.Write("bias");
+        zeros(2).Save(writer);
+        writer.Write("bias");
+        ones(2).Save(writer);
+    }
+    repeated.Position = 0;
+    try { layer.load(repeated, strict:false); } catch (ArgumentException) { errors++; }
+    if (layer.bias[0].item() != 11 || errors != 7) throw new Exception("Duplicate parameter");
+}
+Console.WriteLine("TorchSharp binary checkpoints passed");

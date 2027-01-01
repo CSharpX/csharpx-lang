@@ -1,0 +1,79 @@
+// Inserted as a private device helper on A2 and A3 only. Keep the full
+// 48-bit product and one sticky bit through alignment and cancellation.
+// Rounding happens once, to nearest with even ties, including subnormals.
+private static float fmaf(float x, float y, float z)
+{
+    uint ux=__float_as_uint(x);
+    uint uy=__float_as_uint(y);
+    uint uz=__float_as_uint(z);
+    uint ax=ux&0x7fffffffU;
+    uint ay=uy&0x7fffffffU;
+    uint az=uz&0x7fffffffU;
+    uint inf=0x7f800000U;
+    uint sign=(ux^uy)&0x80000000U;
+    uint other=uz&0x80000000U;
+    if (ax>inf || ay>inf || az>inf) return __uint_as_float(0x7fc00000U);
+    if (ax==inf || ay==inf)
+    {
+        if (ax==0U || ay==0U || (az==inf && sign!=other))
+            return __uint_as_float(0x7fc00000U);
+        return __uint_as_float(sign|inf);
+    }
+    if (az==inf) return z;
+    if (ax==0U || ay==0U)
+    {
+        if (az!=0U) return z;
+        return __uint_as_float(sign&other);
+    }
+
+    int ex=(int)(ax>>23);
+    int ey=(int)(ay>>23);
+    int ez=(int)(az>>23);
+    ulong mx=ax&0x7fffffU;
+    ulong my=ay&0x7fffffU;
+    ulong mz=az&0x7fffffU;
+    if (ex==0) ex=1; else mx|=0x800000UL;
+    if (ey==0) ey=1; else my|=0x800000UL;
+    if (ez==0) ez=1; else mz|=0x800000UL;
+
+    // Both significands have their leading one at bit 62, leaving
+    // space for the carry. Exponents are unbiased from here on.
+    ulong a=mx*my;
+    int shift=__clzll((long)a)-1;
+    int e=ex+ey-238-shift;
+    a<<=shift;
+    if (az!=0U)
+    {
+        int offset=__clzll((long)mz)-1;
+        int f=ez-88-offset;
+        ulong b=mz<<offset;
+        if (f>e || (f==e && b>a))
+        {
+            int tmp=e; e=f; f=tmp;
+            ulong swap=a; a=b; b=swap;
+            uint s=sign; sign=other; other=s;
+        }
+        int gap=e-f;
+        if (gap>=64) b=1UL;
+        else if (gap>0)
+        {
+            ulong sticky=(b<<(64-gap))!=0UL ? 1UL : 0UL;
+            b=(b>>gap)|sticky;
+        }
+        a=sign==other ? a+b : a-b;
+        if (a==0UL) return __uint_as_float(0U);
+        shift=__clzll((long)a)-1;
+        if (shift<0) a=(a>>1)|(a&1UL);
+        else a<<=shift;
+        e-=shift;
+    }
+    if (e>127) return __uint_as_float(sign|inf);
+    if (e< -150) return __uint_as_float(sign);
+    int cut=e< -126 ? 39+(-126-e) : 39;
+    ulong half=1UL<<(cut-1);
+    ulong tail=a&((half<<1)-1UL);
+    uint kept=(uint)(a>>cut);
+    if (tail>half || (tail==half && (kept&1U)!=0U)) kept++;
+    uint field=e< -126 ? 0U : (uint)(e+126)<<23;
+    return __uint_as_float(sign|(field+kept));
+}

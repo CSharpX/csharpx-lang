@@ -1,0 +1,189 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// See docs/gpu-tile-rs.md for the formula and shape of every case.
+// --trace is consumed by tools/verify_gpu_tiles.py. No Python library is
+// needed to build or run this CSharpX program.
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+if (args.Length > 1 || (args.Length == 1 && args[0] != "--trace"))
+    throw new ArgumentException("Expected --trace or no arguments.");
+using var inference = no_grad();
+var examples = new TileExamples(device,args.Length == 1);
+examples.Basics();
+examples.Tokens();
+examples.LatentAttention();
+examples.Experts();
+examples.Prediction();
+examples.Finish();
+
+sealed class TileExamples
+{
+    private readonly Device device;
+    private readonly bool trace;
+    private int example;
+    private int outputs;
+
+    public TileExamples(Device target, bool verbose)
+    {
+        device = target;
+        trace = verbose;
+    }
+
+    // A distinct deterministic stream per input makes each example
+    // independent. Power-of-two scaling keeps the shared inputs exact.
+    private Tensor Sample(ulong seed, int rows, int cols, int divisor = 4096)
+    {
+        using var g = new Generator(seed);
+        return randint(-4096,4096,new int[] {rows,cols},dtype:float32,device:CPU,generator:g)
+            .mul(1.0f/divisor).to(device);
+    }
+
+    private void Check(int id, string name, Tensor value)
+    {
+        if (id < 1 || id > 33 || (id != example && id != example+1))
+            throw new Exception("Missing or reordered example.");
+        string shape = "";
+        for (int d = 0; d < value.dim(); d++)
+            shape += (d == 0 ? "" : "x") + value.size(d).ToString();
+        if (trace) Console.WriteLine(id.ToString()+"|"+name+"|"+((int)value.dtype).ToString()+"|"+shape);
+        else if (id != example) Console.WriteLine(id.ToString()+"  "+name+"  "+shape);
+        example = id;
+        outputs++;
+        float[] values = value.values;
+        if (values.Length == 0) throw new Exception("Empty output in "+name);
+        for (int i = 0; i < values.Length; i++)
+        {
+            float v = values[i];
+            if (!float.IsFinite(v) && !(id == 11 && float.IsNegativeInfinity(v)))
+                throw new Exception("Unexpected non-finite value in "+name);
+            if (trace) Console.WriteLine(v);
+        }
+#if CSXX_GPU_TRACE
+        Console.Error.WriteLine("CSXX_TILE_RESULT|"+id.ToString()+"|"+name);
+#endif
+    }
+
+    public void Basics()
+    {
+        using var scope = NewDisposeScope();
+        Check(1,"quick_gelu",quick_gelu(Sample(1,1,4096,1024)));
+        Check(2,"softmax",Sample(2,1,1024).softmax(-1));
+        Check(3,"layer_norm",layer_norm(Sample(3,1,768),new long[] {768}));
+        Check(4,"rms_norm",rms_norm(Sample(4,1,4096),new long[] {4096},Sample(104,1,4096).flatten(),1e-5));
+        Check(5,"matmul",matmul(Sample(5,32,32),Sample(105,32,32)));
+        Check(6,"attention",scaled_dot_product_attention(Sample(6,64,128),Sample(106,64,128),Sample(206,64,128)));
+        var x = Sample(7,32,64);
+        var codes = Sample(107,32,64);
+        Check(7,"vq_dot",x.matmul(codes.t()).mul(-2.0f));
+        var distances = vq_distance(x,codes);
+        Check(7,"vq_distance",distances);
+        Check(7,"nearest",distances.argmin(-1));
+        var signal = Sample(8,32,64).view(4,8,64).transpose(1,2);
+        var kernel = Sample(108,64,64).t().unsqueeze(2);
+        Check(8,"conv1d",conv1d(signal,kernel).transpose(1,2).reshape(32,64));
+        Check(9,"silu",silu(Sample(9,1,4096,1024)));
+        rotary_tables(8,128,out Tensor c,out Tensor s,device:device);
+        var row = Sample(10,1,128);
+        Check(10,"rope",rotary_embedding(row,c,s,interleaved:true));
+        Check(10,"rope_position_7",rotary_embedding(row,c,s,7,interleaved:true));
+        Check(11,"causal_mask",causal_mask(Sample(11,64,64)));
+    }
+
+    public void Tokens()
+    {
+        using var scope = NewDisposeScope();
+        long[] ids = new long[32];
+        for (int i = 0; i < ids.Length; i++) ids[i] = i == 31 ? 31999 : i*997;
+        var tokens = tensor(ids,device:device);
+        Check(12,"embedding",embedding(tokens,Sample(12,32000,128)));
+        var loss = cross_entropy(Sample(13,32,32000),tokens,reduction:nn.Reduction.None);
+        Check(13,"cross_entropy",loss.view(32,1));
+        Check(14,"transpose",Sample(14,32,64).t());
+        Check(15,"rms_affine",rms_norm(Sample(15,1,4096),new long[] {4096},Sample(115,1,4096).flatten(),1e-6));
+        var route = topk_softmax(Sample(16,32,256),8);
+        Check(16,"topk_softmax",route.weights);
+        Check(16,"indices",route.indices);
+        for (int i = 0; i < ids.Length; i++) ids[i] = (i*37+3)%256;
+        var positions = tensor(ids,device:device);
+        var input = Sample(17,32,128);
+        var permuted = zeros(256,128,device:device).index_copy(0,positions,input);
+        Check(17,"scatter",permuted);
+        var restored = permuted.index_select(0,positions);
+        if (!restored.allclose(input,0,0)) throw new Exception("Scatter round trip");
+        Check(17,"gather",restored);
+        var rounded = Sample(18,1,1024).half();
+        Check(18,"cast_half",rounded);
+        Check(18,"cast_float",rounded.@float());
+    }
+
+    public void LatentAttention()
+    {
+        using var scope = NewDisposeScope();
+        var hidden = Sample(19,32,128);
+        var latent = mla_compress_q(hidden,Sample(119,128,64,32768));
+        Check(19,"mla_compress_q",latent);
+        rotary_tables(32,8,out Tensor c,out Tensor s,device:device);
+        var q = mla_decompress_q(latent,Sample(20,64,40,32768),c,s,interleaved:true);
+        Check(20,"mla_query_content",q.narrow(-1,0,32));
+        Check(20,"mla_query_rotary",q.narrow(-1,32,8));
+        var key = mla_compress_kv(hidden,Sample(21,128,40,32768),c,s,interleaved:true);
+        Check(21,"mla_key_content",key.narrow(-1,0,32));
+        Check(21,"mla_key_rotary",key.narrow(-1,32,8));
+        var values = Sample(22,32,32);
+        Check(22,"mla_attention",mla_attention_packed(q,key,8,values));
+        Check(22,"mla_rounded_scale",mla_attention_packed(q,key,8,values,scale:1.0/5.657));
+    }
+
+    public void Experts()
+    {
+        using var scope = NewDisposeScope();
+        var x = Sample(23,32,64);
+        var route = moe_routing(x,Sample(123,64,32,16384),8);
+        Check(23,"moe_gate",route.weights);
+        Check(23,"experts",route.indices);
+        Check(24,"moe_expert_ffn",moe_expert_ffn(x,Sample(24,64,128,32768),
+              Sample(124,64,128,32768),Sample(224,128,64,32768)));
+        var bins = moe_token_permute(x,route.indices,32);
+        Check(25,"moe_token_permute",bins.tokens);
+        Check(25,"restore",bins.restore);
+        Check(25,"offsets",bins.offsets);
+        Check(25,"moe_token_unpermute",moe_token_unpermute(bins.tokens,bins.restore,route.weights));
+        Check(26,"online_attention",scaled_dot_product_attention(Sample(26,32,64),Sample(126,32,64),Sample(226,32,64)));
+        Check(27,"rms_batch",rms_norm(Sample(27,32,128),new long[] {128},eps:1e-6));
+    }
+
+    public void Prediction()
+    {
+        using var scope = NewDisposeScope();
+        var packed = quantize_weights(Sample(28,32,128));
+        Check(28,"int8",packed.weights);
+        Check(28,"scales",packed.scales);
+        var linear = quantize_weights(Sample(129,32,64));
+        Check(29,"dequant_linear",dequant_linear(Sample(29,32,64),linear.weights,linear.scales));
+        var scores = Sample(30,8,256,1024);
+        Check(30,"greedy",scores.argmax(-1,true));
+        using var random = new Generator(42);
+        Check(31,"nucleus",sample_top_p(scores,temperature:0.7,top_p:0.9,generator:random));
+        var teacher = Sample(32,4,256);
+        teacher.SetValue(10.0f,0,7);
+        teacher.SetValue(9.0f,2,3);
+        var draft = tensor(new long[] {7,2,4,255},new long[] {4,1},device:device);
+        var decision = draft_verify(draft,teacher,0.5);
+        Check(32,"speculative_decode",speculative_decode(draft,teacher,0.5));
+        Check(32,"accept_probability",decision.probabilities);
+        Check(32,"accepted",decision.accepted);
+        var projection = Sample(133,4*64,256,32768).view(4,64,256);
+        Check(33,"mtp_draft_head",mtp_draft_head(Sample(33,1,64),projection).view(4,256));
+    }
+
+    public void Finish()
+    {
+        if (example != 33) throw new Exception("Incomplete tile set");
+        if (!trace) Console.WriteLine("Verified 33 tile examples across "+outputs.ToString()+" outputs");
+    }
+}

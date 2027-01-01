@@ -84,11 +84,14 @@ pub enum Type {
     Generic(String, Vec<Type>),
     Task(Box<Type>),
     Annotated(Box<Type>),
-    Matrix(Box<Type>),
+    ArrayBase,
+    Matrix(Box<Type>, usize),
     Array(Box<Type>),
     Pointer(Box<Type>),
     ByRef(Box<Type>, bool), // true for out parameters
     Null,
+    Half,
+    BFloat16,
 }
 
 pub const TOP_LEVEL_CLASS: &str = "#top";
@@ -99,9 +102,23 @@ pub struct Import {
     pub scope: String,
     pub path: String,
     #[serde(default)]
+    pub is_static: bool,
+    #[serde(default)]
     pub global: bool,
     #[serde(default)]
     pub implicit: bool,
+}
+
+/// An alias is local to this declaration space. Its right-hand side is
+/// resolved without the other using directives at the same lexical level.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct UsingAlias {
+    pub loc: Loc,
+    pub scope: String,
+    pub name: String,
+    pub target: Type,
+    pub global: bool,
+    pub namespace: bool,
 }
 
 /// A source unit represents one lexical namespace scope within a file.
@@ -110,19 +127,64 @@ pub struct File {
     pub loc: Loc,
     pub namespace: String,
     pub imports: Vec<Import>,
-    pub using_system: bool,
-    pub using_io: bool,
+    #[serde(default)]
+    pub aliases: Vec<UsingAlias>,
+    // Filled at namespace resolution before partial classes (including
+    // instance and static initializers) move between source units.
+    #[serde(skip)]
+    pub linq_sites: Vec<(usize, usize)>,
     pub top_level: Vec<Stmt>,
     pub classes: Vec<Class>,
     pub structs: Vec<Struct>,
     pub enums: Vec<EnumDecl>,
 }
 
+/// An enum has the exact storage, ABI and ordering of its integral base.
+/// Keep this closed set separate from Type to avoid invalid or recursive bases.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EnumRepr {
+    SByte,
+    Byte,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    Long,
+    ULong,
+}
+
+impl EnumRepr {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::SByte => Type::SByte,
+            Self::Byte => Type::Byte,
+            Self::Short => Type::Short,
+            Self::UShort => Type::UShort,
+            Self::Int => Type::Int,
+            Self::UInt => Type::UInt,
+            Self::Long => Type::Long,
+            Self::ULong => Type::ULong,
+        }
+    }
+
+    pub fn bytes(self) -> u32 {
+        self.ty().integer_width() / 8
+    }
+}
+
+impl EnumType {
+    pub(crate) fn underlying(&self) -> Type {
+        self.repr.ty()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EnumDecl {
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub loc: Loc,
     pub name: String,
-    pub wide: bool,
+    pub repr: EnumRepr,
     pub flags: bool,
     pub members: Vec<(Loc, String, Option<Expr>)>,
 }
@@ -130,7 +192,7 @@ pub struct EnumDecl {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnumType {
     pub name: String,
-    pub wide: bool,
+    pub repr: EnumRepr,
     pub flags: bool,
     pub members: Vec<(String, i64)>,
 }
@@ -148,6 +210,8 @@ pub struct ParameterRule {
     pub name: String,
     pub variance: Variance,
     pub reference: Option<bool>,
+    #[serde(default)]
+    pub unmanaged: bool,
     pub constructor: bool,
     pub bounds: Vec<Type>,
 }
@@ -167,6 +231,8 @@ pub struct StructLayoutAttr {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Struct {
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub loc: Loc,
     pub name: String,
     #[serde(default)]
@@ -192,15 +258,55 @@ pub struct Struct {
     pub record: Option<RecordStruct>,
     // Explicit fields follow positional properties in the native layout.
     pub stored_fields: Vec<(Access, Setter)>,
+    // Stored auto-properties share the field layout but have no address
+    // accessible to user code. Names survive partial-struct concatenation.
+    #[serde(default)]
+    pub auto_properties: Vec<String>,
     pub type_params: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,
+    // Only compiler-created validation types can carry this evidence.
+    #[serde(default)]
+    pub unmanaged_witness: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordStruct {
     Mutable,
     ReadOnly,
+}
+
+pub const IMPLICIT_CONVERSION: &str = "#op_Implicit";
+pub const EXPLICIT_CONVERSION: &str = "#op_Explicit";
+
+pub fn conversion_operator(name: &str) -> bool {
+    matches!(name, IMPLICIT_CONVERSION | EXPLICIT_CONVERSION)
+}
+
+// These names cannot be spelled by a source identifier. Sharing names with
+// ordinary methods named op_Addition would accidentally make them operators.
+pub fn user_operator(token: &str, arity: usize) -> Option<&'static str> {
+    Some(match (token, arity) {
+        ("+", 1) => "#op_UnaryPlus",
+        ("-", 1) => "#op_UnaryNegation",
+        ("+", 2) => "#op_Addition",
+        ("-", 2) => "#op_Subtraction",
+        ("*", 2) => "#op_Multiply",
+        ("/", 2) => "#op_Division",
+        ("%", 2) => "#op_Modulus",
+        ("!", 1) => "#op_LogicalNot",
+        ("~", 1) => "#op_OnesComplement",
+        ("&", 2) => "#op_BitwiseAnd",
+        ("|", 2) => "#op_BitwiseOr",
+        ("^", 2) => "#op_ExclusiveOr",
+        ("==", 2) => "#op_Equality",
+        ("!=", 2) => "#op_Inequality",
+        ("<", 2) => "#op_LessThan",
+        (">", 2) => "#op_GreaterThan",
+        ("<=", 2) => "#op_LessThanOrEqual",
+        (">=", 2) => "#op_GreaterThanOrEqual",
+        _ => return None,
+    })
 }
 
 // Record structs use a private method table so they share method binding,
@@ -210,6 +316,17 @@ pub fn struct_members(owner: &str) -> String {
     let mut name = owner.to_owned();
     name.insert_str(owner.find('<').unwrap_or(owner.len()), "#members");
     name
+}
+
+/// A type used as a lexical owner carries the cumulative arity at this
+/// segment. This distinguishes A<T>.B<U> from A<T,U>.B without inventing
+/// a second representation for closed types in the generic expander.
+pub fn type_owner(name: &str, arity: usize) -> String {
+    if arity == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}#arity{arity}")
+    }
 }
 
 pub fn struct_owner(table: &str) -> Option<String> {
@@ -372,6 +489,10 @@ pub fn parse_guid_bytes(input: &str) -> Option<[u8; 16]> {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Class {
+    // A missing access modifier on one partial declaration inherits the
+    // explicit modifier (if any) on the remaining declarations.
+    #[serde(default)]
+    pub declared_access: Option<Access>,
     pub delegate: bool,
     pub record: bool,
     #[serde(default)]
@@ -401,6 +522,7 @@ pub enum Setter {
     Private,
     Constructor,
     Init,
+    Internal,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -419,6 +541,15 @@ impl Access {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaticStorage {
+    #[default]
+    Global,
+    Thread,
+    // Requires namespace lookup, including global imports, before binding.
+    UnqualifiedThread,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct ClassField {
     pub loc: Loc,
@@ -429,6 +560,8 @@ pub struct ClassField {
     pub required: bool,
     #[serde(default)]
     pub is_static: bool,
+    #[serde(default)]
+    pub storage: StaticStorage,
     #[serde(default)]
     pub is_const: bool,
     #[serde(default)]
@@ -483,7 +616,13 @@ pub enum FfiAttr {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Method {
+    #[serde(default)]
+    pub hides_base: bool,
+    #[serde(default)]
+    pub overload_priority: i32,
     pub contracts: Vec<Contract>,
+    #[serde(default)]
+    pub extension: bool,
     pub is_async: bool,
     #[serde(default)]
     pub is_partial: bool,
@@ -516,12 +655,16 @@ pub struct Method {
     pub is_panic_handler: bool,
     #[serde(default)]
     pub is_fuzz_target: bool,
+    #[serde(default)]
+    pub visit_fields: Option<String>,
     pub body: Stmt,
 }
 
 // Computed properties are zero-argument instance methods with an internal
 // name that cannot collide with a user-callable identifier.
 const GETTER_PREFIX: &str = "#get_";
+pub const INDEX_GET: &str = "#index_get";
+pub const INDEX_SET: &str = "#index_set";
 const SETTER_PREFIX: &str = "#set_";
 
 pub fn getter_name(property: &str) -> String {
@@ -572,6 +715,14 @@ impl Method {
                     && matches!(self.params.as_slice(),
                     [(_, Type::Array(inner), _)] if **inner == Type::String)))
             && matches!(self.result(), Type::Int | Type::Void)
+    }
+
+    pub fn conversion_source(&self) -> &Type {
+        debug_assert!(conversion_operator(&self.name));
+        match &self.params[0].1 {
+            Type::ByRef(inner, false) if self.is_in_param(0) => inner,
+            source => source,
+        }
     }
 
     pub fn is_in_param(&self, index: usize) -> bool {
@@ -663,7 +814,14 @@ pub enum Qualifier {
     SharedPool,
     SpanExtension, // The receiver is a value and System is in scope here.
     Predefined,
-    Type(Box<str>), // Original spelling before namespace expansion.
+    Type(Box<str>),                // Original spelling before namespace expansion.
+    StaticImport(Box<[String]>),   // Declaring types in the nearest using-static scope.
+    Extension(Box<[Vec<String>]>), // Declaring types, grouped in lexical lookup order.
+    #[serde(alias = "ValueTypePattern")]
+    OpenTypePattern, // Source or target was open before specialization.
+    ArrayTypePattern,              // Test involved an array with an open element type.
+    ImportedIntrinsic, // Unqualified System or System.IO call bound before merging partials.
+    OutCell(Box<Type>), // Synthesized storage for an out local captured by a closure.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -729,8 +887,11 @@ pub enum ExprKind {
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
-    Cell(Box<Expr>, Box<Expr>, Box<Expr>),
-    NewMatrix(Type, Box<Expr>, Box<Expr>, Vec<Expr>),
+    Cell(Box<Expr>, Vec<Expr>),
+    NewMatrix(Type, Vec<Expr>, Vec<Expr>),
+    // Explicit lengths with an initializer. An axis below an empty row
+    // has no observed length, so its declared size must survive lowering.
+    SizedInit(Type, Vec<Expr>, Vec<Expr>, Vec<Option<usize>>),
     StackAlloc(Type, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
@@ -746,6 +907,8 @@ pub enum ExprKind {
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified
     GenericCall(String, Vec<Type>, Vec<Expr>),
+    // Identity after name resolution and specialization. The flag selects == vs !=.
+    TypeEqual(Type, Type, bool),
 }
 
 // A source identifier cannot collide with this per-match readiness flag.
@@ -868,12 +1031,18 @@ impl Type {
             Some(match name {
                 "bool" | "System.Boolean" => Type::Bool,
                 "float" | "System.Single" => Type::Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" | "System.Double" => Type::Double,
                 "decimal" | "System.Decimal" => Type::Decimal,
                 "string" | "System.String" => Type::String,
                 _ => return None,
             })
         })
+    }
+
+    pub(crate) fn reduced_float(&self) -> bool {
+        matches!(self, Self::Half | Self::BFloat16)
     }
 
     pub fn integer_width(&self) -> u32 {
@@ -883,18 +1052,15 @@ impl Type {
             Type::Short | Type::UShort | Type::Char => 16,
             Type::Int | Type::UInt => 32,
             Type::Long | Type::ULong => 64,
-            Type::Enum(def) => {
-                if def.wide {
-                    64
-                } else {
-                    32
-                }
-            }
+            Type::Enum(def) => def.underlying().integer_width(),
             _ => unreachable!("expected an integer, found {self}"),
         }
     }
 
     pub fn unsigned(&self) -> bool {
+        if let Type::Enum(def) = self {
+            return def.underlying().unsigned();
+        }
         matches!(
             self,
             Type::Byte | Type::UShort | Type::Char | Type::UInt | Type::ULong
@@ -955,6 +1121,8 @@ impl Type {
                 "long" => Type::Long,
                 "ulong" => Type::ULong,
                 "float" => Type::Float,
+                "System.Half" => Type::Half,
+                "CSharpX.BFloat16" => Type::BFloat16,
                 "double" => Type::Double,
                 "decimal" => Type::Decimal,
                 witness if witness.starts_with('<') => Type::Struct(witness.into()),
@@ -971,6 +1139,8 @@ impl Type {
                 | Type::Byte
                 | Type::Short
                 | Type::UShort
+                | Type::Half
+                | Type::BFloat16
                 | Type::Int
                 | Type::UInt
                 | Type::Long

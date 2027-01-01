@@ -1,0 +1,145 @@
+using System;
+using System.Threading.Tasks;
+using static Cuda;
+
+Check(cudaInit(0));
+Check(cudaDeviceGetAttribute(out int supported, cudaDevAttrMemoryPoolsSupported, 0));
+Check(cudaDeviceGetAttribute(out int handles, cudaDevAttrMemoryPoolSupportedHandleTypes, 0));
+Check(cudaGetDeviceProperties(out var props, 0));
+if (supported != 1 || props.memoryPoolsSupported != 1 || handles != 0) throw new Exception("Pool attributes");
+Check(cudaDeviceGetDefaultMemPool(out nint builtin, 0));
+Check(cudaDeviceGetMemPool(out nint selected, 0));
+if (selected != builtin || cudaMemPoolDestroy(builtin) != cudaErrorInvalidValue ||
+    cudaDeviceGetMemPool(out nint invalid, 1) != cudaErrorInvalidDevice || invalid != IntPtr.Zero)
+    throw new Exception("Default pool");
+var location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+var options = new cudaMemPoolProps { location = location, maxSize = 128UL };
+if (cudaMemPoolCreate(out nint pool, options) != cudaErrorInvalidValue || pool != IntPtr.Zero)
+    throw new Exception("Allocation type");
+options.allocType = cudaMemAllocationTypePinned;
+options.handleTypes = cudaMemHandleTypePosixFileDescriptor;
+if (cudaMemPoolCreate(out pool, options) != cudaErrorNotSupported) throw new Exception("External handles");
+options.handleTypes = cudaMemHandleTypeNone;
+unsafe { options.reserved[53] = 1; }
+if (cudaMemPoolCreate(out pool, options) != cudaErrorInvalidValue) throw new Exception("Reserved bytes");
+unsafe { options.reserved[53] = 0; }
+Check(cudaMemPoolCreate(out pool, options));
+Check(cudaDeviceSetMemPool(0, pool));
+Check(cudaDeviceGetMemPool(out selected, 0));
+Check(cudaDeviceGetDefaultMemPool(out nint same, 0));
+if (selected != pool || same != builtin || pool == builtin) throw new Exception("Selection");
+var desc = new cudaMemAccessDesc { location = location, flags = cudaMemAccessFlagsProtReadWrite };
+Check(cudaMemPoolSetAccess(pool, desc));
+desc.flags = cudaMemAccessFlagsProtNone;
+if (cudaMemPoolSetAccess(pool, desc) != 1 || cudaMemPoolSetAccess(pool, IntPtr.Zero, 1UL) != 1)
+    throw new Exception("Owner access");
+Check(cudaMemPoolGetAccess(out int access, pool, location));
+if (access != 3) throw new Exception("Owner lost access");
+int toggle = 0;
+for (int attr = 1; attr <= 3; attr++)
+{
+    Check(cudaMemPoolGetAttribute(pool, attr, out int flag));
+    if (flag != 1) throw new Exception("Default reuse");
+    Check(cudaMemPoolSetAttribute(pool, attr, ref toggle));
+    Check(cudaMemPoolGetAttribute(pool, attr, out flag));
+    if (flag != 0) throw new Exception("Disable reuse");
+}
+toggle = 2;
+ulong limit = 8589934593UL;
+if (cudaMemPoolSetAttribute(pool, 3, ref toggle) != 1 ||
+    cudaMemPoolGetAttribute(pool, 4, out toggle) != 1 ||
+    cudaMemPoolSetAttribute(pool, 3, ref limit) != 1 ||
+    cudaMemPoolSetAttribute(pool, 6, ref limit) != 1 ||
+    cudaMemPoolSetAttribute(pool, 7, ref limit) != 1 ||
+    cudaMemPoolGetAttribute(pool, 5, IntPtr.Zero) != 1)
+    throw new Exception("Attribute validation");
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, ref limit));
+Check(cudaStreamCreateWithFlags(out nint s, cudaStreamNonBlocking));
+Check(cudaStreamCreate(out nint t));
+if (cudaMallocFromPoolAsync(out nint a, 1UL, pool, new IntPtr(31337)) != 400 ||
+    cudaMallocFromPoolAsync(out a, 0UL, pool, s) != 1 || a != IntPtr.Zero)
+    throw new Exception("Invalid allocation");
+Check(cudaStreamBeginCapture(s, 0));
+Check(cudaMallocFromPoolAsync(out a, 1UL, pool, s));
+Check(cudaFreeAsync(a, s));
+Check(cudaStreamEndCapture(s, out nint graph));
+Check(cudaGraphInstantiate(out nint exec, graph));
+Check(cudaGraphLaunch(exec, s));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphExecDestroy(exec));
+PoolTest.Expect(pool, 0UL, 0UL, 0UL, 0UL);
+Check(cudaMallocAsync(out a, 48UL, s));
+Check(cudaMallocFromPoolAsync(out nint b, 80UL, pool, t));
+if (cudaMallocAsync(out nint extra, 1UL, t) != cudaErrorMemoryAllocation || extra != IntPtr.Zero ||
+    cudaShutdown(0) != cudaErrorNotReady) throw new Exception("Capacity and lifetime");
+Check(cudaFreeAsync(a, s));
+if (cudaFree(a) != 1 || cudaMemset(a, 0, 48UL) == 0)
+    throw new Exception("Idle storage remained accessible");
+Check(cudaMallocFromPoolAsync(out nint reused, 48UL, pool, t));
+if (reused != a) throw new Exception("Completed block reuse");
+Check(cudaMemset(reused, 31, 48UL));
+Check(cudaFree(reused));
+Check(cudaFreeAsync(b, t));
+Check(cudaMemPoolTrimTo(pool, 48UL));
+PoolTest.Expect(pool, 48UL, 0UL, 128UL, 128UL);
+ulong zero = 0UL;
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrUsedMemHigh, ref zero));
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReservedMemHigh, ref zero));
+PoolTest.Expect(pool, 48UL, 0UL, 48UL, 0UL);
+Check(cudaMallocAsync(out a, 112UL, s));
+PoolTest.Expect(pool, 112UL, 112UL, 112UL, 112UL);
+Check(cudaFreeAsync(a, t));
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, ref zero));
+Check(cudaStreamQuery(s));
+PoolTest.Expect(pool, 112UL, 0UL, 112UL, 112UL);
+Check(cudaStreamSynchronize(t));
+PoolTest.Expect(pool, 0UL, 0UL, 112UL, 112UL);
+Check(cudaMallocFromPoolAsync(out a, 64UL, pool));
+Check(cudaMemPoolDestroy(pool));
+Check(cudaDeviceGetMemPool(out selected, 0));
+if (selected != builtin || cudaDeviceSetMemPool(0, pool) != 400 ||
+    cudaMemPoolDestroy(pool) != 400 || cudaMallocFromPoolAsync(out b, 8UL, pool) != 400)
+    throw new Exception("Retired handle");
+Check(cudaMemset(a, 1, 64UL));
+Check(cudaFreeAsync(a, t));
+Check(cudaStreamDestroy(s));
+Check(cudaStreamDestroy(t));
+Check(cudaMemPoolSetAttribute(builtin, cudaMemPoolAttrReleaseThreshold, ref limit));
+PoolTest.pool = builtin;
+var first = Task.Run(() => PoolTest.Worker(11));
+var second = Task.Run(() => PoolTest.Worker(29));
+var third = Task.Run(() => PoolTest.Worker(83));
+if (first.Result + second.Result + third.Result != 123) throw new Exception("Pool concurrency");
+Check(cudaMemPoolGetAttribute(builtin, cudaMemPoolAttrUsedMemCurrent, out ulong active));
+if (active != 0UL) throw new Exception("Concurrent leak");
+Check(cudaShutdown(0));
+Check(cudaMemPoolGetAttribute(builtin, cudaMemPoolAttrReservedMemCurrent, out ulong rest));
+if (rest != 0UL) throw new Exception("Shutdown cache");
+Console.WriteLine("Memory pool state passed");
+
+static class PoolTest
+{
+    public static nint pool;
+    public static void Expect(nint handle, ulong reserved, ulong used, ulong reservedHigh, ulong usedHigh)
+    {
+        Check(cudaMemPoolGetAttribute(handle, cudaMemPoolAttrReservedMemCurrent, out ulong a));
+        Check(cudaMemPoolGetAttribute(handle, cudaMemPoolAttrUsedMemCurrent, out ulong b));
+        Check(cudaMemPoolGetAttribute(handle, cudaMemPoolAttrReservedMemHigh, out ulong c));
+        Check(cudaMemPoolGetAttribute(handle, cudaMemPoolAttrUsedMemHigh, out ulong d));
+        if (a != reserved || b != used || c != reservedHigh || d != usedHigh)
+            throw new Exception("Accounting");
+    }
+    public static int Worker(int tag)
+    {
+        for (int i = 0; i < 128; i++)
+        {
+            Check(cudaMallocFromPoolAsync(out nint block, 16UL, pool));
+            Check(cudaMemset(block, tag, 16UL));
+            if (System.Runtime.InteropServices.Marshal.ReadByte(block) != tag)
+                throw new Exception("Duplicate lease");
+            Check(cudaFree(block));
+            if ((i % 5) == 0) Check(cudaMemPoolTrimTo(pool, 0UL));
+        }
+        return tag;
+    }
+}

@@ -1,0 +1,98 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal sealed partial class ActivationRule
+{
+    internal int Launch(nint x, nint grad, nint y, int n, bool backward)
+    {
+        float a = (float)A;
+        float b = (float)B;
+        float c = (float)C;
+        nint stream = DisposeScope.BeginDispatch();
+        if (Kind == ActivationKind.Logit) return backward
+            ? Kernels.LogitGrad(x,grad,y,a,b,c == 0.0f ? float.NaN : 0.0f,n,stream)
+            : Kernels.Logit(x,y,a,b,c,n,stream);
+        if (Kind == ActivationKind.Log1p) return backward
+            ? Kernels.Log1pGrad(x, grad, y, n, stream)
+            : Kernels.Log1p(x, y, n, stream);
+        if (Kind == ActivationKind.Expm1) return backward
+            ? Kernels.Expm1Grad(x, grad, y, n, stream)
+            : Kernels.Expm1(x, y, n, stream);
+        if (Kind == ActivationKind.Elu) return backward
+            ? Kernels.EluGrad(x, grad, y, a, b, c, n, stream)
+            : Kernels.Elu(x, y, a, b, c, n, stream);
+        if (Kind == ActivationKind.HardSigmoid) return backward
+            ? Kernels.HardSigmoidGrad(x, grad, y, n, stream)
+            : Kernels.HardSigmoid(x, y, n, stream);
+        if (Kind == ActivationKind.HardSwish) return backward
+            ? Kernels.HardSwishGrad(x, grad, y, n, stream)
+            : Kernels.HardSwish(x, y, n, stream);
+        if (Kind == ActivationKind.HardTanh) return backward
+            ? Kernels.HardTanhGrad(x, grad, y, a, b, n, stream)
+            : Kernels.HardTanh(x, y, a, b, n, stream);
+        if (Kind == ActivationKind.Clamp) return backward
+            ? Kernels.ClampGrad(x, grad, y, a, b, c, n, stream)
+            : Kernels.HardTanh(x, y, a, b, n, stream);
+        if (Kind == ActivationKind.LeakyRelu) return backward
+            ? Kernels.LeakyReluGrad(x, grad, y, a, n, stream)
+            : Kernels.LeakyRelu(x, y, a, n, stream);
+        if (Kind == ActivationKind.Threshold) return backward
+            ? Kernels.ThresholdGrad(x, grad, y, a, n, stream)
+            : Kernels.Threshold(x, y, a, b, n, stream);
+        if (Kind == ActivationKind.SoftSign) return backward
+            ? Kernels.SoftSignGrad(x, grad, y, n, stream)
+            : Kernels.SoftSign(x, y, n, stream);
+        if (Kind == ActivationKind.SoftPlus) return backward
+            ? Kernels.SoftPlusGrad(x, grad, y, a, b, n, stream)
+            : Kernels.SoftPlus(x, y, a, b, n, stream);
+        if (Kind == ActivationKind.TanhShrink) return backward
+            ? Kernels.TanhShrinkGrad(x, grad, y, n, stream)
+            : Kernels.TanhShrink(x, y, n, stream);
+        if (Kind == ActivationKind.HardShrink) return backward
+            ? Kernels.ShrinkGrad(x, grad, y, a, n, stream)
+            : Kernels.HardShrink(x, y, a, n, stream);
+        if (Kind == ActivationKind.SoftShrink) return backward
+            ? Kernels.ShrinkGrad(x, grad, y, a, n, stream)
+            : Kernels.SoftShrink(x, y, a, n, stream);
+        if (Kind == ActivationKind.Mish) return backward
+            ? Kernels.MishGrad(x, grad, y, n, stream)
+            : Kernels.Mish(x, y, n, stream);
+        throw new InvalidOperationException("Unknown activation.");
+    }
+
+    internal void InPlace(nint data, int count)
+        => Cuda.Check(Launch(data, IntPtr.Zero, data, count, false));
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor DeviceActivation(ActivationRule rule, Tensor gradient)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor output = new Tensor(dimensions, torch.float32);
+                nint x = DisposeScope.Input(CastData(torch.float32), 0);
+                nint g = gradient is null ? IntPtr.Zero : DisposeScope.Input(gradient.CastData(torch.float32), 1);
+                nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
+                Cuda.Check(rule.Launch(x, g, y, count, gradient is not null));
+                output.AttachDevice(y, owner);
+                output = output.CastData(dtype);
+                output.version.Placement = version.Placement;
+                if (own) output.EnsureHost(true);
+                return output;
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

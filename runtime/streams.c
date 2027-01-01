@@ -181,7 +181,9 @@ void csxx_stream_write(void *value, Array *array, int32_t offset, int32_t count,
 void csxx_copy_bytes(Array *source, int32_t start, Array *target, int32_t offset, int32_t count) {
     if (!byte_range(source, start, count) || !byte_range(target, offset, count) || !count) return;
     Array *src = byte_storage(source), *dst = byte_storage(target);
-    csxx_span_move(src, src->data + start, dst, dst->data + offset, count);
+    // Keep rank-one owners for range validation. Their physical storage
+    // may be a rectangular array with a separate vector header.
+    csxx_span_move(source, src->data + start, target, dst->data + offset, count);
 }
 
 void csxx_stream_lock(void *value, int64_t pos, int64_t len, int32_t unlock) {

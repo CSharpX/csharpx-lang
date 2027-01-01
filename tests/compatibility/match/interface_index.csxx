@@ -1,0 +1,40 @@
+using System;
+
+IChild<int> values = new Values<int>();
+Console.WriteLine(values.Count);
+values[0] = 23;
+Console.WriteLine(values[0]);
+Console.WriteLine(values[Probe.Offset()]++);
+Console.WriteLine(values[Probe.Offset()] += 6);
+Console.WriteLine(values[0]);
+Console.WriteLine(Probe.Hits);
+Console.WriteLine(values.Calls);
+IView<int> view = new View<int>();
+Console.WriteLine(view[4, 5]);
+
+interface ICount { int Count { get; } }
+interface IValues<T> : ICount {
+    T this[int index] { get; set; }
+    int Calls { get; }
+}
+interface IMiddle<T> : IValues<T> {}
+interface IChild<T> : IValues<T>, IMiddle<T> {}
+
+class Values<T> : IChild<T> {
+    public int Count => 1;
+    int calls;
+    public int Calls => calls;
+    T item;
+    public T this[int index] {
+        get { calls++; return item; }
+        set { calls++; item = value; }
+    }
+}
+interface IView<T> { int this[int a, T b] { get; } }
+class View<T> : IView<T> {
+    public int this[int a, T b] => a + 40;
+}
+static class Probe {
+    public static int Hits;
+    public static int Offset() { Hits++; return 0; }
+}

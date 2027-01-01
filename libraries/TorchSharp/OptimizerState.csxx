@@ -1,0 +1,166 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public partial class Tensor
+        {
+            internal void PrepareHostUpdate() => EnsureHost(false);
+            internal double UpdateValue(int i) => ReadDouble(Address(i));
+
+            // Return the value actually stored. Subsequent calculations must
+            // observe the rounding of mutable state, including reduced dtypes.
+            internal double StoreUpdate(int i, double value)
+            {
+                int at = Address(i);
+                WriteDouble(at, value);
+                return ReadDouble(at);
+            }
+
+            internal Tensor OptimizerBuffer(Tensor buffer, double initial)
+            {
+                if (buffer is null || buffer.dtype != dtype || buffer.version.Placement != version.Placement)
+                {
+                    Tensor fresh = new Tensor(dimensions, dtype);
+                    if (buffer is not null)
+                    {
+                        buffer.EnsureHost(false);
+                        for (int i = 0; i < count; i++) fresh.WriteDouble(i, buffer.ReadDouble(i));
+                        buffer.Dispose();
+                    }
+                    else if (initial != 0.0) fresh.fill_(initial);
+                    fresh.version.Placement = version.Placement;
+                    buffer = fresh;
+                }
+#if CSXX_GPU_HOST
+                if (is_device_resident && dense && dtype == float32 && count != 0 && !buffer.is_device_resident)
+                {
+                    CheckDeviceOwner();
+                    nint address = DisposeScope.Persist(buffer, out long owner);
+                    // A training iteration can own a shorter scope than the parameter.
+                    while (owner != version.Owner)
+                    {
+                        owner = DisposeScope.Promote(owner, address);
+                        if (owner == 0) throw new InvalidOperationException("Optimizer state has no matching device scope.");
+                    }
+                    buffer.AttachDevice(address, owner);
+                    buffer.version.Pending = false;
+                }
+#endif
+                DisposeScope.OwnModuleLeaf(buffer);
+                return buffer;
+            }
+
+            internal void PublishUpdate(bool device)
+            {
+#if CSXX_GPU_HOST
+                if (device)
+                {
+                    MarkDeviceWrite();
+                    return;
+                }
+#endif
+                Changed();
+            }
+        }
+    }
+
+    // State belongs to the optimizer. Neither zero_grad nor closing a short
+    // gradient scope is allowed to discard a parameter's accumulated history.
+    internal sealed class OptimizerState
+    {
+        internal Tensor First;
+        internal Tensor Second;
+        internal Tensor Third;
+        internal long Steps;
+        internal double Schedule = 1.0;
+
+        internal void Release()
+        {
+            if (First is not null) First.Dispose();
+            if (Second is not null) Second.Dispose();
+            if (Third is not null) Third.Dispose();
+            First = null;
+            Second = null;
+            Third = null;
+        }
+    }
+
+    internal sealed class OptimizerUpdate
+    {
+        internal readonly Tensor Param;
+        internal readonly Tensor Grad;
+        internal readonly Tensor First;
+        internal readonly Tensor Second;
+        internal readonly Tensor Third;
+        internal readonly double Rate;
+        internal readonly long Step;
+        internal readonly int Count;
+        internal double Schedule;
+        private readonly double[] snapshot;
+        internal readonly bool Device;
+#if CSXX_GPU_HOST
+        internal readonly nint P;
+        internal readonly nint G;
+        internal readonly nint A;
+        internal readonly nint B;
+        internal readonly nint C;
+        internal nint Stream => DisposeScope.BeginDispatch();
+#endif
+
+        internal OptimizerUpdate(Tensor param, Tensor grad, double lr, OptimizerState state, int slots,
+                                 double firstValue, double secondValue)
+        {
+            Param = param;
+            Grad = grad;
+            Rate = lr;
+            Step = state.Steps + 1;
+            Schedule = state.Schedule;
+            Count = (int)param.numel();
+            if (slots > 0) state.First = param.OptimizerBuffer(state.First,firstValue);
+            if (slots > 1) state.Second = param.OptimizerBuffer(state.Second,secondValue);
+            if (slots > 2) state.Third = param.OptimizerBuffer(state.Third,0.0);
+            First = state.First;
+            Second = state.Second;
+            Third = state.Third;
+            bool aliased = object.ReferenceEquals(param.BackingStorage,grad.BackingStorage);
+#if CSXX_GPU_HOST
+            if (Count != 0 && !aliased && param.dtype == float32 && param.is_device_resident &&
+                DisposeScope.Active && param.is_contiguous() && !param.is_neg())
+            {
+                P = param.BorrowDevice();
+                G = DisposeScope.Input(grad,0);
+                if (slots > 0) A = First.BorrowDevice();
+                if (slots > 1) B = Second.BorrowDevice();
+                if (slots > 2) C = Third.BorrowDevice();
+                Device = true;
+                return;
+            }
+#endif
+            param.PrepareHostUpdate();
+            grad.PrepareHostUpdate();
+            if (First is not null) First.PrepareHostUpdate();
+            if (Second is not null) Second.PrepareHostUpdate();
+            if (Third is not null) Third.PrepareHostUpdate();
+            if (aliased)
+            {
+                snapshot = new double[Count];
+                for (int i = 0; i < Count; i++) snapshot[i] = grad.UpdateValue(i);
+            }
+        }
+
+        internal double Gradient(int i) => snapshot == null ? Grad.UpdateValue(i) : snapshot[i];
+
+        internal void Publish(OptimizerState state)
+        {
+            Param.PublishUpdate(Device);
+            if (First is not null) First.PublishUpdate(Device);
+            if (Second is not null) Second.PublishUpdate(Device);
+            if (Third is not null) Third.PublishUpdate(Device);
+            state.Schedule = Schedule;
+            state.Steps = Step;
+        }
+    }
+}

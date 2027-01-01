@@ -24,6 +24,99 @@ fn balanced(mut steps: Vec<Expr>, combine: fn(Expr, Expr) -> Expr) -> Expr {
 }
 
 impl Checker<'_> {
+    pub(super) fn tuple_operand(&self, ty: &Type) -> bool {
+        crate::tuples::value(ty)
+            || self
+                .nullable_inner(ty)
+                .as_ref()
+                .is_some_and(crate::tuples::value)
+    }
+
+    // Lift tuple equality over each operand independently. Do not read a
+    // missing payload or invoke its element operators, even for nested tuples.
+    fn compare_lifted_tuples(&mut self, loc: &Loc, op: &str, a: Expr, b: Expr) -> Result<Expr> {
+        let slot = self.locals.len();
+        self.locals.extend([a.ty.clone(), b.ty.clone()]);
+        let split = |id, ty: &Type| {
+            let value = || local(id, ty.clone());
+            if let Some(inner) = self.nullable_inner(ty) {
+                let field = |i, ty| Expr {
+                    ty,
+                    kind: E::Field(Box::new(value()), i),
+                };
+                (field(1, Bool), field(0, inner))
+            } else {
+                (constant(Bool, 1), value())
+            }
+        };
+        let (left, x) = split(slot, &a.ty);
+        let (right, y) = split(slot + 1, &b.ty);
+        let same = self.binary(loc, "==", left.clone(), right)?;
+        let test = self.compare_tuples(loc, op, x, y)?;
+        let select = |condition, yes, fallback| Expr {
+            ty: Bool,
+            kind: E::Choice(
+                Box::new(condition),
+                Box::new(yes),
+                Some(Box::new(constant(Bool, i64::from(fallback)))),
+            ),
+        };
+        let result = select(same, select(left, test, op == "=="), op == "!=");
+        Ok(sequence(slot, a, sequence(slot + 1, b, result)))
+    }
+
+    // Evaluate both operands in full before comparing any element. Only
+    // the comparisons short-circuit, including overloaded element operators.
+    pub(super) fn compare_tuples(&mut self, loc: &Loc, op: &str, a: Expr, b: Expr) -> Result<Expr> {
+        if self.nullable_inner(&a.ty).is_some() || self.nullable_inner(&b.ty).is_some() {
+            return self.compare_lifted_tuples(loc, op, a, b);
+        }
+        let (Type::Struct(left), Type::Struct(right)) = (&a.ty, &b.ty) else {
+            unreachable!()
+        };
+        let lhs = &self.layouts[left.as_str()].fields;
+        let rhs = &self.layouts[right.as_str()].fields;
+        ensure!(
+            lhs.len() == rhs.len(),
+            "{loc}: error CSXX2007: tuple arity mismatch"
+        );
+        let slot = self.locals.len();
+        self.locals.extend([a.ty.clone(), b.ty.clone()]);
+        let mut results = Vec::with_capacity(lhs.len());
+        for (i, ((_, l, _), (_, r, _))) in lhs.iter().zip(rhs).enumerate() {
+            let field = |id, owner: &Type, ty: &Type| Expr {
+                ty: ty.clone(),
+                kind: E::Field(Box::new(local(id, owner.clone())), i),
+            };
+            let x = field(slot, &a.ty, l);
+            let y = field(slot + 1, &b.ty, r);
+            let test = if self.tuple_operand(l) && self.tuple_operand(r) {
+                self.compare_tuples(loc, op, x, y)?
+            } else if let Some(method) = self.operator_candidate(loc, op, &[&x, &y])? {
+                self.operator_call(loc, method, vec![x, y])?
+            } else {
+                self.binary(loc, op, x, y)?
+            };
+            ensure!(
+                test.ty == Bool,
+                "{loc}: error CSXX2007: tuple element comparison must return bool"
+            );
+            results.push(test);
+        }
+        let test = if op == "==" {
+            balanced(results, |x, y| Expr {
+                ty: Bool,
+                kind: E::Binary("&&".into(), Box::new(x), Box::new(y)),
+            })
+        } else {
+            balanced(results, |x, y| Expr {
+                ty: Bool,
+                kind: E::Binary("||".into(), Box::new(x), Box::new(y)),
+            })
+        };
+        Ok(sequence(slot, a, sequence(slot + 1, b, test)))
+    }
+
     pub(super) fn bind_temp(
         &mut self,
         loc: &Loc,
@@ -100,6 +193,10 @@ impl Checker<'_> {
                 let members = &self.objects[owner];
                 let n = members.iter().take_while(|f| f.property).count();
                 (n, members.get(index).map(|f| f.name.clone()))
+            }
+            Type::Struct(owner) if crate::tuples::is_tuple(owner) => {
+                let fields = &self.layouts[owner.as_str()].fields;
+                (fields.len(), fields.get(index).map(|f| f.2.clone()))
             }
             Type::Struct(owner) if self.record_struct(&value.ty).is_some() => {
                 let fields = self.layouts[owner.as_str()].positional_fields();
@@ -218,6 +315,19 @@ impl Checker<'_> {
         if self.contracts.accepts(b, a) {
             return Ok(b.clone());
         }
+        for (target, source) in [(a, b), (b, a)] {
+            if (target.object_root() || self.tuple_operand(target)) && self.implicit(source, target)
+            {
+                return Ok(target.clone());
+            }
+        }
+        if !self.contracts.conversions.is_empty() && a != b {
+            let ab = self.has_user_conversion(a, b, None);
+            let ba = self.has_user_conversion(b, a, None);
+            if ab != ba {
+                return Ok(if ab { b } else { a }.clone());
+            }
+        }
         if *a == Null && self.nullable_inner(b).is_some() {
             return Ok(b.clone());
         }
@@ -246,7 +356,18 @@ impl Checker<'_> {
     }
 
     // Unlike ??, a conditional can convert its selected array to a view.
-    fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+    pub(super) fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+        if self.unsafe_depth > 0 {
+            for (target, source) in [(a, b), (b, a)] {
+                if let Type::Pointer(inner) = target
+                    && (*source == Null
+                        || source == target
+                        || (**inner == Void && matches!(source, Type::Pointer(_))))
+                {
+                    return Ok(target.clone());
+                }
+            }
+        }
         if self.view_of(a, b) || a.memory_of(b) {
             return Ok(a.clone());
         }
@@ -256,7 +377,7 @@ impl Checker<'_> {
         self.result_type(loc, a, b)
     }
 
-    pub(super) fn choice(&self, loc: &Loc, test: Expr, yes: Expr, no: Expr) -> Result<Expr> {
+    pub(super) fn choice(&mut self, loc: &Loc, test: Expr, yes: Expr, no: Expr) -> Result<Expr> {
         // Conditional expressions allow constant conversions when neither
         // branch type widens to the other. Best-common-type inference for
         // switch arms and implicitly typed arrays does not.
@@ -389,7 +510,15 @@ impl Checker<'_> {
                 "{loc}: error CSXX2036: non-exhaustive switch expression (add a discard arm '_ => ...')"
             );
         };
-        let is_subj = |e: &ast::Expr| matches!(&e.kind, A::Name(n) if n == subject_name);
+        fn subject_ref(e: &ast::Expr, name: &str) -> bool {
+            let receiver = match &e.kind {
+                // The accompanying Present is checked separately.
+                A::Cast(_, original) => original.as_ref(),
+                _ => e,
+            };
+            matches!(&receiver.kind, A::Name(n) if n == name)
+        }
+        let is_subj = |e: &ast::Expr| subject_ref(e, subject_name);
         let is_non_null_val =
             |t: &Type| !t.reference() && self.nullable_inner(t).is_none() && *t != Null;
 
@@ -425,9 +554,7 @@ impl Checker<'_> {
                     A::Property(path, inner, _) if non_null_val && path.len() == 1 => {
                         let (_, access) = &path[0];
                         let direct = match &access.kind {
-                            A::Member(b, _) | A::Position(b, ..) => {
-                                matches!(&b.kind, A::Name(n) if n == subject_name)
-                            }
+                            A::Member(b, _) | A::Position(b, ..) => subject_ref(b, subject_name),
                             _ => false,
                         };
                         direct && is_total_subpattern(inner)
@@ -1066,7 +1193,7 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn coalesce(&self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {
+    pub(super) fn coalesce(&mut self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {
         if let Some(inner) = self.nullable_inner(&lhs.ty) {
             if rhs.ty != Null && self.nullable_inner(&rhs.ty).is_none() {
                 let ty = if numbers::implicit_constant(&rhs, &inner) && !widens(&inner, &rhs.ty) {

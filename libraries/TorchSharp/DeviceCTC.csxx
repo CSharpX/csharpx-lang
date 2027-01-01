@@ -1,0 +1,98 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void CtcDevice(Tensor meta, Tensor alpha, Tensor costs, Tensor gradient, Tensor result, bool zero)
+        {
+            bool reverse = gradient is not null;
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int frames = (int)size(0);
+                int batch = costs.count;
+                int classes = (int)size(-1);
+                int states = (int)alpha.size(-1);
+                int pitch = meta.count / batch;
+                Tensor upstream = reverse ? gradient.CastData(float32) : null;
+                nint scores = DisposeScope.Input(this,0);
+                nint map = DisposeScope.Input(meta,1);
+                nint forward = reverse ? DisposeScope.Input(alpha,2) : IntPtr.Zero;
+                nint raw = reverse ? DisposeScope.Input(costs,3) : IntPtr.Zero;
+                nint g = reverse ? DisposeScope.Input(upstream,4) : IntPtr.Zero;
+                bool save = !reverse && GradMode.Enabled && requires_grad;
+                long tableOwner = 0;
+                nint lattice = save ? DisposeScope.Output((ulong)alpha.nbytes,out tableOwner)
+                                    : DisposeScope.Workspace(5,(ulong)alpha.nbytes);
+                Tensor target = reverse ? result : costs;
+                nint dst = DisposeScope.Output((ulong)target.nbytes,out long owner);
+                if (states <= 129)
+                {
+                    int offset = 0;
+                    while (offset < batch)
+                    {
+                        int chunk = Math.Min(batch-offset,65535*256);
+                        int lanes = Math.Min(256,(chunk+31)/32);
+                        Cuda.Check(Kernels.CtcScan((chunk+lanes-1)/lanes,lanes,scores,map,lattice,frames,batch,classes,
+                            states,pitch,reverse,float.NegativeInfinity,offset,DisposeScope.BeginDispatch()));
+                        offset += chunk;
+                    }
+                }
+                else
+                {
+                    int tiles = (states+63)/64;
+                    int work = batch*tiles;
+                    int row = batch*states;
+                    int done = 0;
+                    while (done < frames)
+                    {
+                        int width = Math.Min(32,frames-done);
+                        int t = reverse ? frames-done-width : done;
+                        nint frame = new IntPtr(scores.ToInt64()+(long)t*batch*classes*4L);
+                        nint current = new IntPtr(lattice.ToInt64()+(long)t*row*4L);
+                        nint previous = done == 0 ? IntPtr.Zero
+                            : new IntPtr(current.ToInt64()+(reverse ? width*4L : -4L)*row);
+                        int offset = 0;
+                        while (offset < work)
+                        {
+                            int chunk = Math.Min(work-offset,65535*256);
+                            int lanes = Math.Min(256,(chunk+31)/32);
+                            Cuda.Check(Kernels.CtcWindow((chunk+lanes-1)/lanes,lanes,frame,map,previous,current,
+                                t,width,batch,classes,states,pitch,tiles,reverse,done == 0,float.NegativeInfinity,
+                                offset,DisposeScope.BeginDispatch()));
+                            offset += chunk;
+                        }
+                        done += width;
+                    }
+                }
+                int start = 0;
+                while (start < target.count)
+                {
+                    int chunk = Math.Min(target.count-start,65535*256);
+                    if (reverse)
+                        Cuda.Check(Kernels.CtcGrad((chunk+255)/256,256,scores,map,forward,lattice,raw,g,dst,
+                            count,alpha.count,batch,classes,states,pitch,zero,float.NegativeInfinity,start,
+                            DisposeScope.BeginDispatch()));
+                    else
+                        Cuda.Check(Kernels.CtcCosts((chunk+255)/256,256,lattice,map,dst,alpha.count,
+                            batch,states,pitch,float.NegativeInfinity,start,DisposeScope.BeginDispatch()));
+                    start += chunk;
+                }
+                if (save) alpha.AttachDevice(lattice,tableOwner);
+                target.AttachDevice(dst,owner);
+                if (own)
+                {
+                    if (save) alpha.EnsureHost(true);
+                    target.EnsureHost(true);
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

@@ -54,6 +54,9 @@ public static class MathF
     public static float Sinh(float x) => (float)System.Math.Sinh((double)x);
     public static float Cosh(float x) => (float)System.Math.Cosh((double)x);
     public static float Tanh(float x) => (float)System.Math.Tanh((double)x);
+    public static float Asinh(float x) => (float)System.Math.Asinh((double)x);
+    public static float Acosh(float x) => (float)System.Math.Acosh((double)x);
+    public static float Atanh(float x) => (float)System.Math.Atanh((double)x);
     public static float Floor(float x) => (float)System.Math.Floor((double)x);
     public static float Ceiling(float x) => (float)System.Math.Ceiling((double)x);
     public static float Truncate(float x) => (float)System.Math.Truncate((double)x);
@@ -88,6 +91,12 @@ public static class BitConverter
     public static ulong DoubleToUInt64Bits(double value) => (ulong)Intrinsic.F64ToBits(value);
     public static double Int64BitsToDouble(long value) => Intrinsic.BitsToF64(value);
     public static double UInt64BitsToDouble(ulong value) => Intrinsic.BitsToF64((long)value);
+    public static ushort HalfToUInt16Bits(Half value) => Intrinsic.HalfToBits(value);
+    public static short HalfToInt16Bits(Half value) => (short)Intrinsic.HalfToBits(value);
+    public static Half UInt16BitsToHalf(ushort value) => Intrinsic.BitsToHalf(value);
+    public static Half Int16BitsToHalf(short value) => Intrinsic.BitsToHalf((ushort)value);
+    public static ushort BFloat16ToUInt16Bits(CSharpX.BFloat16 value) => Intrinsic.BFloatToBits(value);
+    public static CSharpX.BFloat16 UInt16BitsToBFloat16(ushort value) => Intrinsic.BitsToBFloat(value);
     public static int SingleToInt32Bits(float value) => Intrinsic.F32ToBits(value);
     public static uint SingleToUInt32Bits(float value) => (uint)Intrinsic.F32ToBits(value);
     public static float Int32BitsToSingle(int value) => Intrinsic.BitsToF32(value);

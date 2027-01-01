@@ -1,0 +1,3783 @@
+#if CSXX_GPU
+using System;
+using CSharpX;
+
+static unsafe partial class Kernels
+{
+    // One lane per hidden feature. Projections remain [batch,gates*hidden].
+    public static void GruGate(float* x, float* h, float* previous, float* output, int width, int n)
+    {
+        float r = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,0)+TileLoadGroup(h,width,3,0))));
+        float z = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,1)+TileLoadGroup(h,width,3,1))));
+        float v = tanhf(TileLoadGroup(x,width,3,2)+r*TileLoadGroup(h,width,3,2));
+        TileStore(output,v+z*(TileLoad(previous)-v),n);
+    }
+
+    public static void GruGateGrad(float* x, float* h, float* previous, float* grad,
+        float* dx, float* dh, float* dprevious, int width, int n)
+    {
+        float r = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,0)+TileLoadGroup(h,width,3,0))));
+        float z = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,1)+TileLoadGroup(h,width,3,1))));
+        float hn = TileLoadGroup(h,width,3,2);
+        float v = tanhf(TileLoadGroup(x,width,3,2)+r*hn);
+        float g = TileLoad(grad);
+        float dv = g*(1.0f-z)*(1.0f-v*v);
+        float dr = dv*hn*r*(1.0f-r);
+        float dz = g*(TileLoad(previous)-v)*z*(1.0f-z);
+        TileStoreGroup(dx,dr,n,width,3,0);
+        TileStoreGroup(dx,dz,n,width,3,1);
+        TileStoreGroup(dx,dv,n,width,3,2);
+        TileStoreGroup(dh,dr,n,width,3,0);
+        TileStoreGroup(dh,dz,n,width,3,1);
+        TileStoreGroup(dh,dv*r,n,width,3,2);
+        TileStore(dprevious,g*z,n);
+    }
+
+    public static void LstmGate(float* x, float* h, float* old, float* output, float* cell, int width, int n)
+    {
+        float i = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,0)+TileLoadGroup(h,width,4,0))));
+        float f = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,1)+TileLoadGroup(h,width,4,1))));
+        float v = tanhf(TileLoadGroup(x,width,4,2)+TileLoadGroup(h,width,4,2));
+        float o = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,3)+TileLoadGroup(h,width,4,3))));
+        float c = f*TileLoad(old)+i*v;
+        TileStore(output,o*tanhf(c),n);
+        TileStore(cell,c,n);
+    }
+
+    public static void LstmGateGrad(float* x, float* h, float* old, float* grad, float* gradCell,
+        float* projection, float* dprevious, int width, int n)
+    {
+        float i = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,0)+TileLoadGroup(h,width,4,0))));
+        float f = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,1)+TileLoadGroup(h,width,4,1))));
+        float v = tanhf(TileLoadGroup(x,width,4,2)+TileLoadGroup(h,width,4,2));
+        float o = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,3)+TileLoadGroup(h,width,4,3))));
+        float prev = TileLoad(old);
+        float c = tanhf(f*prev+i*v);
+        float g = TileLoad(grad);
+        float dc = TileLoad(gradCell)+g*o*(1.0f-c*c);
+        TileStoreGroup(projection,dc*v*i*(1.0f-i),n,width,4,0);
+        TileStoreGroup(projection,dc*prev*f*(1.0f-f),n,width,4,1);
+        TileStoreGroup(projection,dc*i*(1.0f-v*v),n,width,4,2);
+        TileStoreGroup(projection,g*c*o*(1.0f-o),n,width,4,3);
+        TileStore(dprevious,dc*f,n);
+    }
+
+    // Evaluate both projected biases inside the gate. In a GRU the hidden
+    // candidate bias is included before multiplying by the reset gate.
+    public static void GruBiasGate(float* x, float* h, float* previous,
+        float* bx, float* bh, float* output, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,3,0)+TileLoadGroupRow(bx,width,3,0);
+        float h0 = TileLoadGroup(h,width,3,0)+TileLoadGroupRow(bh,width,3,0);
+        float x1 = TileLoadGroup(x,width,3,1)+TileLoadGroupRow(bx,width,3,1);
+        float h1 = TileLoadGroup(h,width,3,1)+TileLoadGroupRow(bh,width,3,1);
+        float x2 = TileLoadGroup(x,width,3,2)+TileLoadGroupRow(bx,width,3,2);
+        float h2 = TileLoadGroup(h,width,3,2)+TileLoadGroupRow(bh,width,3,2);
+        float r = 1.0f / (1.0f + expf(-(x0+h0)));
+        float z = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+r*h2);
+        TileStore(output,v+z*(TileLoad(previous)-v),n);
+    }
+
+    public static void GruBiasGateGrad(float* x, float* h, float* previous,
+        float* bx, float* bh, float* grad,
+        float* dx, float* dh, float* dprevious, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,3,0)+TileLoadGroupRow(bx,width,3,0);
+        float h0 = TileLoadGroup(h,width,3,0)+TileLoadGroupRow(bh,width,3,0);
+        float x1 = TileLoadGroup(x,width,3,1)+TileLoadGroupRow(bx,width,3,1);
+        float h1 = TileLoadGroup(h,width,3,1)+TileLoadGroupRow(bh,width,3,1);
+        float x2 = TileLoadGroup(x,width,3,2)+TileLoadGroupRow(bx,width,3,2);
+        float h2 = TileLoadGroup(h,width,3,2)+TileLoadGroupRow(bh,width,3,2);
+        float r = 1.0f / (1.0f + expf(-(x0+h0)));
+        float z = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+r*h2);
+        float g = TileLoad(grad);
+        float dv = g*(1.0f-z)*(1.0f-v*v);
+        float dr = dv*h2*r*(1.0f-r);
+        float dz = g*(TileLoad(previous)-v)*z*(1.0f-z);
+        TileStoreGroup(dx,dr,n,width,3,0);
+        TileStoreGroup(dx,dz,n,width,3,1);
+        TileStoreGroup(dx,dv,n,width,3,2);
+        TileStoreGroup(dh,dr,n,width,3,0);
+        TileStoreGroup(dh,dz,n,width,3,1);
+        TileStoreGroup(dh,dv*r,n,width,3,2);
+        TileStore(dprevious,g*z,n);
+    }
+
+    public static void LstmBiasGate(float* x, float* h, float* old,
+        float* bx, float* bh, float* output, float* cell, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,4,0)+TileLoadGroupRow(bx,width,4,0);
+        float h0 = TileLoadGroup(h,width,4,0)+TileLoadGroupRow(bh,width,4,0);
+        float x1 = TileLoadGroup(x,width,4,1)+TileLoadGroupRow(bx,width,4,1);
+        float h1 = TileLoadGroup(h,width,4,1)+TileLoadGroupRow(bh,width,4,1);
+        float x2 = TileLoadGroup(x,width,4,2)+TileLoadGroupRow(bx,width,4,2);
+        float h2 = TileLoadGroup(h,width,4,2)+TileLoadGroupRow(bh,width,4,2);
+        float x3 = TileLoadGroup(x,width,4,3)+TileLoadGroupRow(bx,width,4,3);
+        float h3 = TileLoadGroup(h,width,4,3)+TileLoadGroupRow(bh,width,4,3);
+        float i = 1.0f / (1.0f + expf(-(x0+h0)));
+        float f = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+h2);
+        float o = 1.0f / (1.0f + expf(-(x3+h3)));
+        float c = f*TileLoad(old)+i*v;
+        TileStore(output,o*tanhf(c),n);
+        TileStore(cell,c,n);
+    }
+
+    public static void LstmBiasGateGrad(float* x, float* h, float* old,
+        float* bx, float* bh, float* grad, float* gradCell,
+        float* projection, float* dprevious, int width, int n)
+    {
+        float x0 = TileLoadGroup(x,width,4,0)+TileLoadGroupRow(bx,width,4,0);
+        float h0 = TileLoadGroup(h,width,4,0)+TileLoadGroupRow(bh,width,4,0);
+        float x1 = TileLoadGroup(x,width,4,1)+TileLoadGroupRow(bx,width,4,1);
+        float h1 = TileLoadGroup(h,width,4,1)+TileLoadGroupRow(bh,width,4,1);
+        float x2 = TileLoadGroup(x,width,4,2)+TileLoadGroupRow(bx,width,4,2);
+        float h2 = TileLoadGroup(h,width,4,2)+TileLoadGroupRow(bh,width,4,2);
+        float x3 = TileLoadGroup(x,width,4,3)+TileLoadGroupRow(bx,width,4,3);
+        float h3 = TileLoadGroup(h,width,4,3)+TileLoadGroupRow(bh,width,4,3);
+        float i = 1.0f / (1.0f + expf(-(x0+h0)));
+        float f = 1.0f / (1.0f + expf(-(x1+h1)));
+        float v = tanhf(x2+h2);
+        float o = 1.0f / (1.0f + expf(-(x3+h3)));
+        float prev = TileLoad(old);
+        float c = tanhf(f*prev+i*v);
+        float g = TileLoad(grad);
+        float dc = TileLoad(gradCell)+g*o*(1.0f-c*c);
+        TileStoreGroup(projection,dc*v*i*(1.0f-i),n,width,4,0);
+        TileStoreGroup(projection,dc*prev*f*(1.0f-f),n,width,4,1);
+        TileStoreGroup(projection,dc*i*(1.0f-v*v),n,width,4,2);
+        TileStoreGroup(projection,g*c*o*(1.0f-o),n,width,4,3);
+        TileStore(dprevious,dc*f,n);
+    }
+
+    public struct BagShape
+    {
+        public int rows;
+        public int width;
+        public int bags;
+        public int length;
+        public int pad;
+        public int mode;
+        public int stride;
+        public int precision;
+        public bool narrow;
+        public bool weighted;
+        public bool scale;
+        public bool save;
+    }
+
+    // Keep staged pointer accesses in the entry. Helpers only take values.
+    private static int BagIndex(long value, int rows)
+        => value<0L || value>=(long)rows ? -1 : (int)value;
+
+    private static int BagBoundary(long value, int length)
+        => value<0L ? 0 : value>(long)length ? length : (int)value;
+
+    private static float BagLow(ushort word, int precision)
+        => precision==1 ? (float)__ushort_as_half(word) : (float)__ushort_as_bfloat16(word);
+
+    // Each output lane walks one bag. Read only selected vocabulary rows,
+    // including for 16-bit tables. Empty and padding-only bags return zero.
+    public static void BagReduce(float* table, ushort* packed, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* samples, float* output, int* winners, BagShape p, int first)
+    {
+        BlockRead(table,p.precision == 0 ? p.rows*p.width : 0);
+        BlockRead(packed,p.precision == 0 ? 0 : p.rows*p.width);
+        BlockRead(ids,p.narrow ? 0 : p.length);
+        BlockRead(shortIds,p.narrow ? p.length : 0);
+        BlockRead(offsets,p.stride == 0 && !p.narrow ? p.bags : 0);
+        BlockRead(shortOffsets,p.stride == 0 && p.narrow ? p.bags : 0);
+        BlockRead(samples,p.weighted ? p.length : 0);
+        BlockWrite(output,p.bags*p.width);
+        BlockWrite(winners,p.save ? p.bags*p.width : 0);
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= p.bags*p.width-first) return;
+        i += first;
+        int b = i/p.width;
+        int start = p.stride>0 ? b*p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b] : offsets[b],p.length);
+        int stop = b+1==p.bags ? p.length : p.stride>0 ? start+p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b+1] : offsets[b+1],p.length);
+        float value = 0.0f;
+        int valid = 0;
+        int winner = -1;
+        for (int t=start; t<stop; t++)
+        {
+            int r = BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows);
+            if (r<0 || r==p.pad) continue;
+            int pos = r*p.width+i%p.width;
+            float x = p.precision==0 ? table[pos] : BagLow(packed[pos],p.precision);
+            if (p.mode==2)
+            {
+                if (valid==0 || x>value) { value=x; winner=r; }
+            }
+            else value += p.weighted ? x*samples[t] : x;
+            valid++;
+        }
+        if (p.save) winners[i] = winner;
+        output[i] = p.mode==1 && valid>0 ? value/(float)valid : value;
+    }
+
+    public static void BagFrequency(long* ids, int* shortIds, int* counts, BagShape p, int first)
+    {
+        GridExclusive();
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.length-first) return;
+        int r = BagIndex(p.narrow ? (long)shortIds[i+first] : ids[i+first],p.rows);
+        if (r>=0 && r!=p.pad) atomicAdd(&counts[r],1);
+    }
+
+    public static void BagScatter(int* winners, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* samples, int* counts, float* grad, float* output,
+        BagShape p, int first)
+    {
+        GridExclusive();
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.bags*p.width-first) return;
+        i += first;
+        int b = i/p.width;
+        float g = grad[i];
+        int d = i%p.width;
+        if (p.mode==2)
+        {
+            int winner = winners[i];
+            if (winner>=0 && winner<p.rows) atomicAdd(&output[winner*p.width+d],g);
+            return;
+        }
+        int start = p.stride>0 ? b*p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b] : offsets[b],p.length);
+        int stop = b+1==p.bags ? p.length : p.stride>0 ? start+p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b+1] : offsets[b+1],p.length);
+        if (p.mode==1)
+        {
+            int n = stop-start;
+            if (p.pad>=0)
+                for (int t=start; t<stop; t++)
+                    if (BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows)==p.pad) n--;
+            if (n<=0) return;
+            g /= (float)n;
+        }
+        for (int t=start; t<stop; t++)
+        {
+            int r = BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows);
+            if (r<0 || r==p.pad) continue;
+            float delta = p.weighted ? g*samples[t] : g;
+            if (p.scale) delta /= (float)counts[r];
+            atomicAdd(&output[r*p.width+d],delta);
+        }
+    }
+
+    public static void BagSampleGrad(float* table, ushort* packed, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* grad, float* output, BagShape p, int first)
+    {
+        BlockRead(table,p.precision == 0 ? p.rows*p.width : 0);
+        BlockRead(packed,p.precision == 0 ? 0 : p.rows*p.width);
+        BlockRead(ids,p.narrow ? 0 : p.length);
+        BlockRead(shortIds,p.narrow ? p.length : 0);
+        BlockRead(offsets,p.stride == 0 && !p.narrow ? p.bags : 0);
+        BlockRead(shortOffsets,p.stride == 0 && p.narrow ? p.bags : 0);
+        BlockRead(grad,p.bags*p.width);
+        BlockWrite(output,p.length);
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.length-first) return;
+        i += first;
+        int b = 0;
+        if (p.stride>0) b = i/p.stride;
+        else
+        {
+            int hi = p.bags;
+            while (hi-b>1)
+            {
+                int mid = b+(hi-b)/2;
+                if (BagBoundary(p.narrow ? (long)shortOffsets[mid] : offsets[mid],p.length)<=i) b=mid;
+                else hi=mid;
+            }
+        }
+        int r = BagIndex(p.narrow ? (long)shortIds[i] : ids[i],p.rows);
+        float sum = 0.0f;
+        if (r>=0 && r!=p.pad)
+            for (int d=0; d<p.width; d++)
+            {
+                int pos = r*p.width+d;
+                float x = p.precision==0 ? table[pos] : BagLow(packed[pos],p.precision);
+                sum += x*grad[b*p.width+d];
+            }
+        output[i] = sum;
+    }
+
+    public struct SampleGrid
+    {
+        public int rank;
+        public int channels;
+        public int points;
+        public int width;
+        public int height;
+        public int depth;
+        public int mode;
+        public int pad;
+        public bool align;
+    }
+
+    private static float GridLine(int i,int n,bool align,int precision)
+    {
+        if (n == 1) return 0.0f;
+        float step = PoolRound(2.0f/PoolRound((float)(n-1),precision),precision);
+        float v = i < n/2 ? -1.0f+PoolRound(step*(float)i,precision) :
+                             1.0f-PoolRound(step*(float)(n-1-i),precision);
+        v = PoolRound(v,precision);
+        return align ? v : PoolRound(PoolRound(v*(float)(n-1),precision)/(float)n,precision);
+    }
+
+    public static void GridBasis(float* output,int rank,int depth,int height,int width,bool align,
+                                 int precision,int length,int offset)
+    {
+        BlockWrite(output,length);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= length-offset) return;
+        at += offset;
+        int point = at/(rank+1);
+        int axis = at%(rank+1);
+        if (axis == rank) output[at] = 1.0f;
+        else if (axis == 0) output[at] = GridLine(point%width,width,align,precision);
+        else if (axis == 1) output[at] = GridLine(point/width%height,height,align,precision);
+        else output[at] = GridLine(point/(width*height),depth,align,precision);
+    }
+
+    private static float GridPad(float pixel,int n,SampleGrid p,bool slope)
+    {
+        if (p.pad == 0) return slope ? 1.0f : pixel;
+        float sign = 1.0f;
+        if (p.pad == 1)
+        {
+            if (n == 1) return 0.0f;
+            float low = p.align ? 0.0f : -0.5f;
+            float span = p.align ? (float)(n-1) : (float)n;
+            float d = pixel-low;
+            if (d < 0.0f) sign = -1.0f;
+            float m = fmodf(fabsf(d),2.0f*span);
+            if (m != m) return 0.0f;
+            if (m > span) { m = 2.0f*span-m; sign = -sign; }
+            pixel = low+m;
+        }
+        if (pixel <= 0.0f) return 0.0f;
+        if (pixel >= (float)(n-1)) return slope ? 0.0f : (float)(n-1);
+        return slope ? sign : pixel;
+    }
+
+    private static float GridPoint(float v,int n,SampleGrid p,bool slope)
+    {
+        if (v != v) v = -1.0f;
+        float scale = p.align ? (float)(n-1) : (float)n;
+        float raw = (v+1.0f)*scale;
+        raw = p.align ? raw*0.5f : (raw-1.0f)*0.5f;
+        if (p.mode == 3 && raw > -1073741824.0f && raw < 1073741824.0f)
+            return slope ? scale*0.5f : raw;
+        if (slope) return scale*0.5f*GridPad(raw,n,p,true);
+        float value = GridPad(raw,n,p,false);
+        if (!(value >= -2.0f && value <= (float)n+1.0f) || value >= 2147483648.0f) return -4.0f;
+        return p.mode == 0 ? nearbyintf(value) : value;
+    }
+
+    private static int GridIndex(int pos,int n,SampleGrid p)
+        => p.mode == 3 ? (int)GridPad((float)pos,n,p,false) : pos;
+
+    private static float GridWeight(int mode,float delta,int tap,bool slope)
+    {
+        if (mode == 0) return slope ? 0.0f : 1.0f;
+        if (mode == 2) return slope ? (tap == 0 ? -1.0f : 1.0f) : (tap == 0 ? 1.0f-delta : delta+1.0f);
+        if (!slope) return ResizeBasis(delta,3);
+        float x = fabsf(delta);
+        float d = x < 1.0f ? (3.75f*x-4.5f)*x : x < 2.0f ? (-2.25f*x+7.5f)*x-6.0f : 0.0f;
+        return delta < 0.0f ? -d : d;
+    }
+
+    // One thread owns each output value.
+    public static void GridValues(float* input,float* grid,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        BlockRead(input,inputLength);
+        BlockRead(grid,gridLength);
+        BlockWrite(output,n);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/p.points;
+        int q = (plane/p.channels*p.points+at%p.points)*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float value = 0.0f;
+        for (int k = 0; k < layers; k++)
+        for (int j = 0; j < taps; j++)
+        for (int i = 0; i < taps; i++)
+        {
+            int ix = GridIndex(x0+i,p.width,p);
+            int iy = GridIndex(y0+j,p.height,p);
+            int iz = z0+k;
+            if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+            int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+            float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+            float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+            float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+            value += input[pos]*wx*wy*wz;
+        }
+        output[at] = value;
+    }
+
+    // Several grid points may contribute to the same source pixel.
+    public static void GridImageGradient(float* gradient,float* grid,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        GridExclusive();
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/p.points;
+        int q = (plane/p.channels*p.points+at%p.points)*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float d = gradient[at];
+        for (int k = 0; k < layers; k++)
+        for (int j = 0; j < taps; j++)
+        for (int i = 0; i < taps; i++)
+        {
+            int ix = GridIndex(x0+i,p.width,p);
+            int iy = GridIndex(y0+j,p.height,p);
+            int iz = z0+k;
+            if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+            int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+            float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+            float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+            float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+            if (pos >= 0 && pos < inputLength) atomicAdd(output+pos,d*wx*wy*wz);
+        }
+    }
+
+    // One thread owns a complete coordinate tuple across all channels.
+    public static void GridCoordinateGradient(float* input,float* grid,float* gradient,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        BlockRead(input,inputLength);
+        BlockRead(grid,gridLength);
+        BlockRead(gradient,n);
+        BlockWrite(output,gridLength);
+        int point = blockIdx.x*blockDim.x+threadIdx.x;
+        if (point >= gridLength/p.rank-offset) return;
+        point += offset;
+        int q = point*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float dx = 0.0f;
+        float dy = 0.0f;
+        float dz = 0.0f;
+        for (int c = 0; c < p.channels && p.mode != 0; c++)
+        {
+            int plane = point/p.points*p.channels+c;
+            float incoming = gradient[plane*p.points+point%p.points];
+            for (int k = 0; k < layers; k++)
+            for (int j = 0; j < taps; j++)
+            for (int i = 0; i < taps; i++)
+            {
+                int ix = GridIndex(x0+i,p.width,p);
+                int iy = GridIndex(y0+j,p.height,p);
+                int iz = z0+k;
+                if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+                int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+                float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+                float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+                float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+                float d = input[pos]*incoming;
+                dx += d*GridWeight(p.mode,x-(float)(x0+i),i,true)*wy*wz;
+                dy += d*wx*GridWeight(p.mode,y-(float)(y0+j),j,true)*wz;
+                if (p.rank == 3) dz += d*wx*wy*GridWeight(p.mode,z-(float)iz,k,true);
+            }
+        }
+        output[q] = dx*GridPoint(gx,p.width,p,true);
+        output[q+1] = dy*GridPoint(gy,p.height,p,true);
+        if (p.rank == 3) output[q+2] = dz*GridPoint(gz,p.depth,p,true);
+    }
+
+    public static void ClassPeak(long* input,long* peaks,int n,int lanes)
+    {
+        int lane = blockIdx.x*blockDim.x+threadIdx.x;
+        if (lane >= lanes) return;
+        long peak = 0L;
+        for (long position = lane; position < n; position += lanes)
+        {
+            long label = input[(int)position];
+            if (label < 0L) { peak = -1L; break; }
+            if (label > peak) peak = label;
+        }
+        peaks[lane] = peak;
+    }
+
+    // Unsigned arithmetic defines the low bits even for descending ranges
+    // and for large strides that cross zero before reaching the last item.
+    public static void ArangeLong(ulong* output,ulong first,ulong step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = first + (ulong)i*step;
+    }
+
+    public static void ArangeInt(uint* output,uint first,uint step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = first + (uint)i*step;
+    }
+
+    public static void ArangeFloat(float* output,int first,int step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = (float)(first + i*step);
+    }
+
+    public static void ClassEncode(long* input,long* output,int width,int count,int offset)
+    {
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= count-offset) return;
+        at += offset;
+        output[at] = input[at/width] == at%width ? 1L : 0L;
+    }
+
+    // A resize has separable, monotone support on each spatial axis.
+    // The same metadata describes the forward map and its transpose.
+    public struct ResizeDim
+    {
+        public int pixels;
+        public int grid;
+        public int filter;
+        public float ratio;
+        public bool corners;
+    }
+
+    private static int ResizePoint(ResizeDim a,int at)
+    {
+        float shift = a.filter == 1 ? 0.5f : 0.0f;
+        float v = ((float)at + shift)*a.ratio;
+        if (v >= (float)a.pixels) return a.pixels-1;
+        return (int)v;
+    }
+
+    private static float ResizeCenter(ResizeDim a,int at)
+    {
+        if (a.corners && a.filter < 4) return (float)at*a.ratio;
+        float center = ((float)at+0.5f)*a.ratio - 0.5f;
+        return a.filter == 2 && center < 0.0f ? 0.0f : center;
+    }
+
+    private static int ResizeSupport(ResizeDim a,int at,bool end)
+    {
+        if (a.filter < 2) return ResizePoint(a,at) + (end ? 1 : 0);
+        float point = ResizeCenter(a,at);
+        if (a.filter >= 4)
+        {
+            float radius = (a.filter == 4 ? 1.0f : 2.0f)*(a.ratio > 1.0f ? a.ratio : 1.0f);
+            float bound = point + (end ? radius : -radius) + 1.0f;
+            if (bound <= 0.0f) return 0;
+            return bound >= (float)a.pixels ? a.pixels : (int)bound;
+        }
+        int baseIndex = (int)floorf(point);
+        if (end)
+        {
+            int extent = a.filter == 2 ? 2 : 3;
+            return baseIndex >= a.pixels-extent ? a.pixels : baseIndex+extent;
+        }
+        int first = baseIndex - (a.filter == 3 ? 1 : 0);
+        return first < 0 ? 0 : first;
+    }
+
+    // The first destination whose exclusive upper bound passes a pixel
+    // starts the inverse row. The first lower bound past it ends the row.
+    // This also handles empty rows, fractional scales and folded borders.
+    private static int ResizeBound(ResizeDim a,int at,bool inverse,bool end)
+    {
+        if (!inverse) return ResizeSupport(a,at,end);
+        if (a.pixels == 1) return end ? a.grid : 0;
+        int lo = 0;
+        int hi = a.grid;
+        while (lo < hi)
+        {
+            int middle = lo + (hi-lo)/2;
+            if (ResizeSupport(a,middle,!end) > at) hi = middle;
+            else lo = middle+1;
+        }
+        return lo;
+    }
+
+    private static float ResizeBasis(float delta,int filter)
+    {
+        float x = fabsf(delta);
+        if (filter == 2 || filter == 4) return x < 1.0f ? 1.0f-x : 0.0f;
+        float a = filter == 3 ? -0.75f : -0.5f;
+        if (x < 1.0f) return ((a+2.0f)*x-(a+3.0f))*x*x + 1.0f;
+        if (x < 2.0f) return ((a*x-5.0f*a)*x+8.0f*a)*x-4.0f*a;
+        return 0.0f;
+    }
+
+    private static float ResizeTap(ResizeDim a,int at,int sample,bool inverse)
+    {
+        if (a.filter < 2) return 1.0f;
+        int pixel = inverse ? at : sample;
+        int dest = inverse ? sample : at;
+        float center = ResizeCenter(a,dest);
+        float delta = (float)pixel-center;
+        if (a.filter >= 4)
+            return ResizeBasis(a.ratio > 1.0f ? delta/a.ratio : delta,a.filter);
+        if (a.pixels == 1) return 1.0f;
+        float value = ResizeBasis(delta,a.filter);
+        // Fold taps outside the image into the nearest border pixel.
+        if (pixel == 0)
+        {
+            value += ResizeBasis(delta-1.0f,a.filter);
+            if (a.filter == 3) value += ResizeBasis(delta-2.0f,a.filter);
+        }
+        if (pixel == a.pixels-1)
+        {
+            value += ResizeBasis(delta+1.0f,a.filter);
+            if (a.filter == 3) value += ResizeBasis(delta+2.0f,a.filter);
+        }
+        return value;
+    }
+
+    private static float ResizeDenominator(ResizeDim a,int at)
+    {
+        int first = ResizeSupport(a,at,false);
+        int end = ResizeSupport(a,at,true);
+        float total = 0.0f;
+        for (int i = first; i < end; i++) total += ResizeTap(a,at,i,false);
+        return total == 0.0f ? 0.0f : 1.0f/total;
+    }
+
+    // One normalization per output coordinate, shared across all rows,
+    // channels and images. Required only for antialiasing.
+    public static void ResizeNormalize(float* table,ResizeDim y,ResizeDim x,int n,int offset)
+    {
+        BlockWrite(table,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int i = local+offset;
+        table[i] = i < x.grid ? ResizeDenominator(x,i) : ResizeDenominator(y,i-x.grid);
+    }
+
+    private static int ResizeNearestIndex(ResizeDim z,ResizeDim y,ResizeDim x,int at)
+    {
+        int i = ResizePoint(x,at%x.grid);
+        int j = ResizePoint(y,(at/x.grid)%y.grid);
+        int k = ResizePoint(z,(at/x.grid/y.grid)%z.grid);
+        int plane = at/x.grid/y.grid/z.grid;
+        return ((plane*z.pixels+k)*y.pixels+j)*x.pixels+i;
+    }
+
+    public static void ResizeNearest(float* input,float* output,ResizeDim z,ResizeDim y,ResizeDim x,
+                                     int length,int n,int offset)
+    {
+        BlockRead(input,length);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        output[at] = input[ResizeNearestIndex(z,y,x,at)];
+    }
+
+    private static int ResizeBytePass(int total,int shift)
+    {
+        int value = (total + (1 << (shift-1))) >> shift;
+        return value < 0 ? 0 : value > 255 ? 255 : value;
+    }
+
+    // Each coefficient row has a source position and two offsets into
+    // the packed int table. No intermediate image or floating point
+    // conversion is needed. Preserve the per-axis byte rounding.
+    public static void ResizeBytes(byte* input,byte* output,int* table,ResizeDim z,ResizeDim y,ResizeDim x,
+                                   int length,int n,int entries,int shiftY,int shiftX,int offset)
+    {
+        BlockRead(input,length);
+        BlockRead(table,entries);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        if (entries == 0)
+        {
+            output[at] = input[ResizeNearestIndex(z,y,x,at)];
+            return;
+        }
+        int ix = (at%x.grid)*3;
+        int iy = (x.grid+at/x.grid%y.grid)*3;
+        int baseX = table[ix];
+        int baseY = table[iy];
+        int x0 = table[ix+1];
+        int x1 = table[ix+2];
+        int y0 = table[iy+1];
+        int y1 = table[iy+2];
+        int top = at/x.grid/y.grid*y.pixels+baseY;
+        int sum = 0;
+        for (int b = y0; b < y1; b++)
+        {
+            int row = (top+(b-y0))*x.pixels + baseX;
+            int horizontal = 0;
+            for (int a = x0; a < x1; a++) horizontal += (int)input[row+(a-x0)]*table[a];
+            sum += ResizeBytePass(horizontal,shiftX)*table[b];
+        }
+        output[at] = (byte)ResizeBytePass(sum,shiftY);
+    }
+
+    public static void ResizeWindows(float* input,float* output,float* table,ResizeDim z,ResizeDim y,ResizeDim x,
+                                     int length,int n,int weights,bool inverse,int offset)
+    {
+        BlockRead(input,length);
+        BlockRead(table,weights);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        int nx = inverse ? x.pixels : x.grid;
+        int ny = inverse ? y.pixels : y.grid;
+        int nz = inverse ? z.pixels : z.grid;
+        int w = inverse ? x.grid : x.pixels;
+        int h = inverse ? y.grid : y.pixels;
+        int d = inverse ? z.grid : z.pixels;
+        int i = at%nx;
+        int j = at/nx%ny;
+        int k = at/nx/ny%nz;
+        int origin = at/nx/ny/nz*d;
+        int x0 = ResizeBound(x,i,inverse,false);
+        int x1 = ResizeBound(x,i,inverse,true);
+        int y0 = ResizeBound(y,j,inverse,false);
+        int y1 = ResizeBound(y,j,inverse,true);
+        int z0 = ResizeBound(z,k,inverse,false);
+        int z1 = ResizeBound(z,k,inverse,true);
+        float result = 0.0f;
+        for (int a = z0; a < z1; a++)
+        {
+            float vertical = 0.0f;
+            for (int b = y0; b < y1; b++)
+            {
+                int row = ((origin+a)*h+b)*w;
+                float horizontal = 0.0f;
+                for (int c = x0; c < x1; c++)
+                {
+                    float wx = ResizeTap(x,i,c,inverse);
+                    if (weights > 0) wx *= table[inverse ? c : i];
+                    horizontal += input[row+c]*wx;
+                }
+                float wy = ResizeTap(y,j,b,inverse);
+                if (weights > 0) wy *= table[x.grid+(inverse ? b : j)];
+                vertical += horizontal*wy;
+            }
+            result += vertical*ResizeTap(z,k,a,inverse);
+        }
+        output[at] = result;
+    }
+
+    public struct WindowAxis
+    {
+        public int pixels;
+        public int grid;
+        public int taps;
+        public int stride;
+        public int dilation;
+        public int pad;
+    }
+
+    // Spatial window coordinates are independent of batch and channel.
+    // Adaptive bins overlap when pixels is not a multiple of grid.
+    private static int PoolBegin(WindowAxis a, int o)
+    {
+        if (a.taps == 0) return (int)((long)o * a.pixels / a.grid);
+        int s = o * a.stride - a.pad;
+        if (s < 0) s += ((-s - 1) / a.dilation + 1) * a.dilation;
+        return s;
+    }
+
+    private static int PoolLimit(WindowAxis a, int o)
+    {
+        if (a.taps == 0) return (int)(((long)(o + 1) * a.pixels + a.grid - 1) / a.grid);
+        int end = o * a.stride - a.pad + (a.taps - 1) * a.dilation + 1;
+        return end < a.pixels ? end : a.pixels;
+    }
+
+    private static int PoolCount(WindowAxis a, int o, bool include)
+    {
+        if (a.taps == 0 || !include) return PoolLimit(a,o) - PoolBegin(a,o);
+        int n = a.pixels + 2 * a.pad - o * a.stride;
+        return n < a.taps ? n : a.taps;
+    }
+
+    // A sample lies in [0,1). For the transpose, bound the two rounded
+    // products independently. No RNG state or per-patch table survives.
+    private static int FractionalOrigin(WindowAxis a, int t, float sample, int precision, int bound)
+    {
+        int span = a.pixels-a.taps;
+        if (t == a.grid-1) return span;
+        float alpha = PoolRound(PoolRound((float)span,precision)/PoolRound((float)(a.grid-1),precision),precision);
+        float basePoint = bound < 0 ? 1.0f : bound > 0 ? 0.0f : sample;
+        float offset = bound < 0 ? 0.0f : bound > 0 ? 1.0f : sample;
+        float point = PoolRound(PoolRound((float)t,precision)+offset,precision);
+        float left = PoolRound(point*alpha,precision);
+        float first = PoolRound(basePoint*alpha,precision);
+        if (!(left >= 0.0f) || !(first >= 0.0f)) return bound > 0 ? span : 0;
+        if (left >= 2147483648.0f || first >= 2147483648.0f) return bound < 0 ? 0 : span;
+        int start = (int)left-(int)first;
+        return start < 0 ? 0 : start > span ? span : start;
+    }
+
+    private static int FractionalBound(WindowAxis a, int i, int precision, bool end)
+    {
+        // FP16 products can overflow for very long spatial axes.
+        if (precision == 1 && a.pixels > 32752) return end ? a.grid : 0;
+        int lo = 0;
+        int hi = a.grid;
+        int target = end ? i : i-a.taps;
+        while (lo < hi)
+        {
+            int mid = lo+(hi-lo)/2;
+            if (FractionalOrigin(a,mid,0.0f,precision,end ? -1 : 1) > target) hi = mid;
+            else lo = mid+1;
+        }
+        return lo;
+    }
+
+    private static int PoolFirstOutput(WindowAxis a, int i, int precision)
+    {
+        if (a.taps == 0) return (int)((long)i * a.grid / a.pixels);
+        if (a.stride == 0) return FractionalBound(a,i,precision,false);
+        int left = i + a.pad - (a.taps - 1) * a.dilation;
+        return left <= 0 ? 0 : (left - 1) / a.stride + 1;
+    }
+
+    private static int PoolOutputEnd(WindowAxis a, int i, int precision)
+    {
+        if (a.taps == 0) return (int)(((long)(i + 1) * a.grid + a.pixels - 1) / a.pixels);
+        if (a.stride == 0) return FractionalBound(a,i,precision,true);
+        int last = (i + a.pad) / a.stride + 1;
+        return last < a.grid ? last : a.grid;
+    }
+
+    public static void PoolWindows(float* input, float* output, long* indices, WindowAxis z, WindowAxis y, WindowAxis x,
+                                   int length, int n, int divisor, bool include, bool maximum, int offset, float empty)
+    {
+        BlockRead(input,length);
+        BlockWrite(output,n);
+        BlockWrite(indices,maximum ? n : 0);
+        int at = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (at >= n) return;
+        int i = at % x.grid;
+        int j = (at / x.grid) % y.grid;
+        int k = (at / (x.grid * y.grid)) % z.grid;
+        int origin = at / (x.grid * y.grid * z.grid) * (x.pixels * y.pixels * z.pixels);
+        int left = PoolBegin(x,i);
+        int top = PoolBegin(y,j);
+        int front = PoolBegin(z,k);
+        int right = PoolLimit(x,i);
+        int bottom = PoolLimit(y,j);
+        int back = PoolLimit(z,k);
+        int index = (front * y.pixels + top) * x.pixels + left;
+        float result = maximum ? empty : 0.0f;
+        for (int a = front; a < back; a += z.dilation)
+        for (int b = top; b < bottom; b += y.dilation)
+        for (int c = left; c < right; c += x.dilation)
+        {
+            int pos = (a * y.pixels + b) * x.pixels + c;
+            float value = input[origin + pos];
+            if (!maximum) result += value;
+            else if (value > result || value != value)
+            {
+                result = value;
+                index = pos;
+            }
+        }
+        if (maximum) indices[at] = index;
+        else
+        {
+            int d = divisor == 0 ? PoolCount(z,k,include) * PoolCount(y,j,include) * PoolCount(x,i,include) : divisor;
+            result /= (float)d;
+        }
+        output[at] = result;
+    }
+
+    public static void FractionalWindows(float* input, float* output, long* indices, float* samples,
+                                         WindowAxis z, WindowAxis y, WindowAxis x, int length, int n,
+                                         int rank, int precision, int offset, float empty)
+    {
+        BlockRead(input,length);
+        BlockRead(samples,n/(x.grid*y.grid*z.grid)*rank);
+        BlockWrite(output,n);
+        BlockWrite(indices,n);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/(x.grid*y.grid*z.grid);
+        int origin = plane*(x.pixels*y.pixels*z.pixels);
+        int seed = plane*rank;
+        int left = FractionalOrigin(x,at%x.grid,samples[seed+(rank == 2 ? 0 : 2)],precision,0);
+        int top = FractionalOrigin(y,(at/x.grid)%y.grid,samples[seed+1],precision,0);
+        int front = rank == 2 ? 0 : FractionalOrigin(z,(at/(x.grid*y.grid))%z.grid,samples[seed],precision,0);
+        int winner = (front*y.pixels+top)*x.pixels+left;
+        float best = empty;
+        for (int a = front; a < front+z.taps; a++)
+        for (int b = top; b < top+y.taps; b++)
+        for (int c = left; c < left+x.taps; c++)
+        {
+            int pos = (a*y.pixels+b)*x.pixels+c;
+            float v = input[origin+pos];
+            if (v > best || v != v) { best = v; winner = pos; }
+        }
+        output[at] = best;
+        indices[at] = winner;
+    }
+
+    // Match the scalar storage of the gradient update, even though the
+    // input and output bridges use FP32 for all three precisions.
+    private static float PoolRound(float v, int precision)
+    {
+        if (precision == 1) return (float)(Half)v;
+        if (precision == 2) return (float)(BFloat16)v;
+        return v;
+    }
+
+    // Each input pixel owns its gradient. Enumerate only windows whose
+    // bounds contain the pixel. Overlaps never require atomic additions.
+    public static void PoolTranspose(float* gradient, long* indices, float* output, WindowAxis z, WindowAxis y, WindowAxis x,
+                                     int length, int n, int divisor, bool include, bool maximum, int offset, int precision)
+    {
+        BlockRead(gradient,length);
+        BlockRead(indices,maximum ? length : 0);
+        BlockWrite(output,n);
+        int at = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (at >= n) return;
+        int pixels = x.pixels * y.pixels * z.pixels;
+        int local = at % pixels;
+        int i = local % x.pixels;
+        int j = (local / x.pixels) % y.pixels;
+        int k = local / (x.pixels * y.pixels);
+        int first = at / pixels * (z.grid * y.grid * x.grid);
+        int startX = PoolFirstOutput(x,i,precision);
+        int startY = PoolFirstOutput(y,j,precision);
+        int startZ = PoolFirstOutput(z,k,precision);
+        int endX = PoolOutputEnd(x,i,precision);
+        int endY = PoolOutputEnd(y,j,precision);
+        int endZ = PoolOutputEnd(z,k,precision);
+        float sum = 0.0f;
+        for (int a = startZ; a < endZ; a++)
+        for (int b = startY; b < endY; b++)
+        for (int c = startX; c < endX; c++)
+        {
+            int pos = first + (a * y.grid + b) * x.grid + c;
+            if (maximum)
+            {
+                if (indices[pos] == local) sum = PoolRound(sum + gradient[pos],precision);
+            }
+            else
+            {
+                int d = divisor == 0 ? PoolCount(z,a,include) * PoolCount(y,b,include) * PoolCount(x,c,include) : divisor;
+                float delta = PoolRound(gradient[pos] / (float)d,precision);
+                sum = PoolRound(sum + delta,precision);
+            }
+        }
+        output[at] = sum;
+    }
+
+    public static void PoolSelect(float* image, long* indices, float* result, int pixels, int patches, int length, int n, int offset)
+    {
+        BlockRead(image,length);
+        BlockRead(indices,n);
+        BlockWrite(result,n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= n) return;
+        long p = indices[i];
+        result[i] = p >= 0 && p < pixels ? image[(i / patches) * pixels + (int)p] : 0.0f;
+    }
+
+    private static int WindowCoordinate(WindowAxis a, int tap, int patch)
+    {
+        return (patch % a.grid) * a.stride + (tap % a.taps) * a.dilation - a.pad;
+    }
+
+    private static int WindowPixel(WindowAxis z, WindowAxis y, WindowAxis x, int i)
+    {
+        int row = i / (x.grid * y.grid * z.grid);
+        int u = WindowCoordinate(x, row, i);
+        int v = WindowCoordinate(y, row / x.taps, i / x.grid);
+        int w = WindowCoordinate(z, row / (x.taps * y.taps), i / (x.grid * y.grid));
+        if (u < 0 || u >= x.pixels || v < 0 || v >= y.pixels || w < 0 || w >= z.pixels)
+            return -1;
+        int plane = row / (x.taps * y.taps * z.taps);
+        return ((plane * z.pixels + w) * y.pixels + v) * x.pixels + u;
+    }
+
+    public static void Unfold32(uint* image, uint* columns, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int p = WindowPixel(z, y, x, i);
+            columns[i] = p < 0 ? 0u : image[p];
+        }
+    }
+
+    public static void Unfold16(ushort* image, ushort* columns, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int p = WindowPixel(z, y, x, i);
+            columns[i] = p < 0 ? (ushort)0 : image[p];
+        }
+    }
+
+    // One owner per output pixel. Resolve the inverse affine map in a
+    // fixed order, so overlapping windows require no inter-block atomics.
+    private static int WindowOrigin(WindowAxis a, int k, int i)
+    {
+        int shifted = i % a.pixels + a.pad - (k % a.taps) * a.dilation;
+        if (shifted < 0 || shifted % a.stride != 0) return -1;
+        int p = shifted / a.stride;
+        return p < a.grid ? p : -1;
+    }
+
+    private static int WindowColumn(WindowAxis z, WindowAxis y, WindowAxis x, int i, int k)
+    {
+        int u = WindowOrigin(x, k, i);
+        int v = WindowOrigin(y, k / x.taps, i / x.pixels);
+        int w = WindowOrigin(z, k / (x.taps * y.taps), i / (x.pixels * y.pixels));
+        if (u < 0 || v < 0 || w < 0) return -1;
+        int plane = i / (x.pixels * y.pixels * z.pixels);
+        int row = plane * (x.taps * y.taps * z.taps) + k;
+        return ((row * z.grid + w) * y.grid + v) * x.grid + u;
+    }
+
+    public static void Fold32(float* columns, float* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += columns[p];
+            }
+            image[i] = sum;
+        }
+    }
+
+    public static void FoldHalf(Half* columns, Half* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += (float)columns[p];
+            }
+            image[i] = (Half)sum;
+        }
+    }
+
+    public static void FoldBFloat(BFloat16* columns, BFloat16* image, WindowAxis z, WindowAxis y, WindowAxis x, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            float sum = 0.0f;
+            int taps = x.taps * y.taps * z.taps;
+            for (int k = 0; k < taps; k++)
+            {
+                int p = WindowColumn(z, y, x, i, k);
+                if (p >= 0) sum += (float)columns[p];
+            }
+            image[i] = (BFloat16)sum;
+        }
+    }
+
+    public static void Triangle8(byte* x, byte* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
+
+    public static void Triangle16(ushort* x, ushort* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
+
+    public static void Triangle32(uint* x, uint* dst, int rows, int width, int height, int edge, int upper, uint fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
+
+    public static void Triangle64(ulong* x, ulong* dst, int rows, int width, int height, int edge, int upper, ulong fill)
+        => TileTriangle(x, dst, rows, width, height, edge, upper, fill);
+
+    private static byte TestFloat(float x, float y, int op)
+    {
+        bool keep;
+        if (op == 0) keep = x == y;
+        else if (op == 1) keep = x != y;
+        else if (op == 2) keep = x < y;
+        else if (op == 3) keep = x <= y;
+        else if (op == 4) keep = x > y;
+        else if (op == 5) keep = x >= y;
+        else if (op == 6) keep = x != 0 && y != 0;
+        else if (op == 7) keep = x != 0 || y != 0;
+        else if (op == 8) keep = (x != 0) != (y != 0);
+        else if (op == 9) keep = x == 0;
+        else
+        {
+            uint bits = __float_as_uint(x);
+            uint value = bits & 0x7fffffffU;
+            if (op == 10) keep = value < 0x7f800000U;
+            else if (op == 11) keep = value == 0x7f800000U;
+            else if (op == 12) keep = bits == 0x7f800000U;
+            else if (op == 13) keep = bits == 0xff800000U;
+            else if (op == 14) keep = value > 0x7f800000U;
+            else if (op == 15) keep = true;
+            else keep = (bits >> 31) != 0U;
+        }
+        return (byte)(keep ? 1 : 0);
+    }
+
+    private static byte TestInteger(long x, long y, int op)
+    {
+        bool keep;
+        if (op == 0) keep = x == y;
+        else if (op == 1) keep = x != y;
+        else if (op == 2) keep = x < y;
+        else if (op == 3) keep = x <= y;
+        else if (op == 4) keep = x > y;
+        else if (op == 5) keep = x >= y;
+        else if (op == 6) keep = x != 0 && y != 0;
+        else if (op == 7) keep = x != 0 || y != 0;
+        else if (op == 8) keep = (x != 0) != (y != 0);
+        else if (op == 9) keep = x == 0;
+        else keep = op == 10 || op == 15 || (op == 16 && x < 0);
+        return (byte)(keep ? 1 : 0);
+    }
+
+    public static void CompareLong(long* a, long* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareInt(int* a, int* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareShort(short* a, short* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareSigned(sbyte* a, sbyte* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareByte(byte* a, byte* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestInteger(a[i], b[i], op);
+    }
+
+    public static void CompareFloat(float* a, float* b, byte* dst, int op, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = TestFloat(a[i], b[i], op);
+    }
+
+    public static void Where8(byte* mask, byte* x, byte* y, byte* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where16(byte* mask, ushort* x, ushort* y, ushort* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where32(byte* mask, uint* x, uint* y, uint* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    public static void Where64(byte* mask, ulong* x, ulong* y, ulong* dst, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = mask[i] != 0 ? x[i] : y[i];
+    }
+
+    // The host keeps the final source offset for each row, or -1 to retain x.
+    public static void Write8(byte* x, byte* src, int* map, byte* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write16(ushort* x, ushort* src, int* map, ushort* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write32(uint* x, uint* src, int* map, uint* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    public static void Write64(ulong* x, ulong* src, int* map, ulong* dst, int available, int rows, int width)
+        => TileReplaceRows(x, src, map, dst, available, rows, width);
+
+    // runs[0..rows] points to stable lists of source element offsets.
+    public static void AddBlocks(float* x, float* src, int* runs, float* dst, int width, int n, float scale)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++) value += scale * src[runs[j] + column];
+            dst[i] = value;
+        }
+    }
+
+    public static void AddBlocksHalf(Half* x, Half* src, int* runs, Half* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            Half value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+                value = (Half)((float)value + (float)src[runs[j] + column]);
+            dst[i] = value;
+        }
+    }
+
+    public static void AddBlocksBFloat(BFloat16* x, BFloat16* src, int* runs, BFloat16* dst, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            BFloat16 value = x[i];
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+                value = (BFloat16)((float)value + (float)src[runs[j] + column]);
+            dst[i] = value;
+        }
+    }
+
+    public static void BlockGradient(float* src, int* runs, int* divisors, float* dst,
+                                     int width, int n, bool weighted)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float total = 0.0f;
+            int end = runs[row + 1];
+            for (int j = runs[row]; j < end; j++)
+            {
+                int start = runs[j];
+                int d = weighted ? divisors[start / width] : 1;
+                if (d != 0) total += src[start + column] / (float)d;
+            }
+            dst[i] = total;
+        }
+    }
+
+    public static void Index8(byte* src, int* map, byte* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index16(ushort* src, int* map, ushort* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index32(uint* src, int* map, uint* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    public static void Index64(ulong* src, int* map, ulong* dst, int available, int rows, int width)
+        => TileGatherRows(src, map, dst, available, rows, width);
+
+    // Copy the original storage bits. Only proven-bounded Int64 indices reach this path.
+    public static void Token16(ushort* src, long* map, ushort* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
+
+    public static void Token32(uint* src, long* map, uint* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
+
+    public static void Token64(ulong* src, long* map, ulong* dst, int available, int rows, int width)
+        => TileGatherTokens(src, map, dst, available, rows, width);
+
+    public static void PackHalf(float* input, Half* output, int count)
+        => TileCast(input, output, count);
+
+    public static void PackBFloat(float* input, BFloat16* output, int count)
+        => TileCast(input, output, count);
+
+    public struct AffineMap
+    {
+        public int low;
+        public int high;
+        public int channels;
+        public int stride;
+        public int offset;
+        public int floating;
+        public int saveMask;
+        public float scale;
+        public float reciprocal;
+        public float zero;
+        public float nanCode;
+    }
+
+    private static int QuantIndex(int i, AffineMap q)
+    {
+        if (q.channels == 0) return 0;
+        return (i / q.stride % q.channels) * 3;
+    }
+
+    private static float QuantCode(float value, float* parameters, int c, AffineMap q)
+    {
+        float inv = q.channels == 0 ? q.reciprocal : parameters[c + 1];
+        float z = q.channels == 0 ? q.zero : parameters[c + 2];
+        float scaled = value * inv;
+        if (scaled != scaled) return q.nanCode;
+        if (q.floating != 0) return nearbyintf(scaled + z);
+        return nearbyintf(scaled) + z;
+    }
+
+    private static int QuantClip(float v, AffineMap q)
+    {
+        if (v <= (float)q.low) return q.low;
+        if (v >= (float)q.high) return q.high;
+        return (int)v;
+    }
+
+    private static float QuantRestore(int code, float* parameters, int c, AffineMap q)
+    {
+        float step = q.channels == 0 ? q.scale : parameters[c];
+        float z = q.channels == 0 ? q.zero : parameters[c + 2];
+        return ((float)code - z) * step;
+    }
+
+    public static void QuantByte(float* x, float* parameters, sbyte* codes, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int code = QuantClip(QuantCode(x[i], parameters, QuantIndex(i, q), q), q);
+        codes[i] = (sbyte)(code > 127 ? code - 256 : code);
+    }
+
+    public static void QuantInt(float* x, float* parameters, int* codes, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) codes[i] = QuantClip(QuantCode(x[i], parameters, QuantIndex(i, q), q), q);
+    }
+
+    public static void RestoreByte(sbyte* codes, float* parameters, float* y, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int code = (int)codes[i];
+        if (q.low == 0 && code < 0) code += 256;
+        y[i] = QuantRestore(code, parameters, QuantIndex(i, q), q);
+    }
+
+    public static void RestoreInt(int* codes, float* parameters, float* y, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        if (q.channels == 0) y[i] = (float)(int)((uint)codes[i] - (uint)q.offset) * q.scale;
+        else y[i] = QuantRestore(codes[i], parameters, QuantIndex(i, q), q);
+    }
+
+    public static void FakeQuant(float* input, float* parameters, float* y, float* mask, int count, AffineMap q)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int c = QuantIndex(i, q);
+        float v = QuantCode(input[i], parameters, c, q);
+        y[i] = QuantRestore(QuantClip(v, q), parameters, c, q);
+        if (q.saveMask != 0) mask[i] = v >= (float)q.low && v <= (float)q.high ? 1.0f : 0.0f;
+    }
+
+    public static void Rounding(float* input, float* output, int count, int mode, float factor)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        float x = input[i];
+        if (mode == 1) output[i] = ceilf(x);
+        else if (mode == 2) output[i] = floorf(x);
+        else if (mode == 3) output[i] = truncf(x);
+        else if (mode == 4) output[i] = x - truncf(x);
+        else if (mode == 5) output[i] = nearbyintf(x / factor) * factor;
+        else output[i] = nearbyintf(x * factor) / factor;
+    }
+
+    public static void UnpackInt8(sbyte* input, float* output, int count)
+        => TileCast(input, output, count);
+
+    public static void UnpackHalf(Half* input, float* output, int count)
+        => TileCast(input, output, count);
+
+    public static void UnpackBFloat(BFloat16* input, float* output, int count)
+        => TileCast(input, output, count);
+
+    public static void SiluProjection(float* input, float* gate, float* up, float* output,
+                                      int rows, int inner, int columns)
+        => TileSiluProjection(input, gate, up, output, rows, inner, columns);
+
+    public static void Attention(float* query, float* key, float* value, float* output,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale)
+    {
+        TileAttention(query, key, value, output, heads, groups, rows, keys, depth, width, causal, scale);
+    }
+
+    public static void AttentionStrided(float* query, float* key, float* value, float* output,
+        int heads, int groups, int rows, int keys, int depth, int width, int causal, float scale,
+        int kvHeads, int qOffset, int qBatch, int qHead, int qRow, int qCapacity,
+        int kOffset, int kBatch, int kHead, int kRow, int kCapacity,
+        int vOffset, int vBatch, int vHead, int vRow, int vCapacity)
+    {
+        TileAttentionStrided(query, key, value, output, heads, groups, rows, keys, depth, width, causal, scale,
+            kvHeads, qOffset, qBatch, qHead, qRow, qCapacity, kOffset, kBatch, kHead, kRow, kCapacity,
+            vOffset, vBatch, vHead, vRow, vCapacity);
+    }
+
+    public static void Rotary(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width)
+        => TileRotary(x, cos, sin, y, rows, sequence, width);
+
+    public static void RotaryInterleaved(float* x, float* cos, float* sin, float* y, int rows, int sequence, int width)
+        => TileRotaryInterleaved(x, cos, sin, y, rows, sequence, width);
+
+    public static void MlaPrepare(float* x, float* cos, float* sin, float* y,
+                                  int rows, int sequence, int rotaryWidth, int content, int normalize, float eps)
+        => TileMlaPrepare(x, cos, sin, y, rows, sequence, rotaryWidth, content, normalize, eps);
+
+    public static void MlaPrepareInterleaved(float* x, float* cos, float* sin, float* y,
+                                            int rows, int sequence, int rotaryWidth, int content, int normalize, float eps)
+        => TileMlaPrepareInterleaved(x, cos, sin, y, rows, sequence, rotaryWidth, content, normalize, eps);
+
+    public static void RowArgMax(float* x, long* y, int rows, int columns)
+        => TileRowArgMax(x, y, rows, columns);
+
+    public static void RowArgMin(float* x, long* y, int rows, int columns)
+        => TileRowArgMin(x, y, rows, columns);
+
+    public static void RowProd(float* x, float* y, int rows, int columns)
+        => TileRowProd(x, y, rows, columns);
+
+    // Strict total order for stable ranking. NaNs follow all finite values
+    // in ascending order. -1 denotes a lane with no candidate.
+    private static bool Earlier(float x, int i, float y, int j, bool descending)
+    {
+        if (i < 0) return false;
+        if (j < 0) return true;
+        bool a = x != x;
+        bool b = y != y;
+        if (a != b) return descending ? a : b;
+        if (!a && x != y) return descending ? x > y : x < y;
+        return i < j;
+    }
+
+    private static int InsertTop(float* values, int* ids, int used, int capacity,
+                                 float v, int index, bool descending)
+    {
+        int pos = used;
+        if (used == capacity)
+        {
+            pos--;
+            if (!Earlier(v, index, values[pos], ids[pos], descending)) return used;
+        }
+        else used++;
+        while (pos > 0 && Earlier(v, index, values[pos - 1], ids[pos - 1], descending))
+        {
+            values[pos] = values[pos - 1];
+            ids[pos] = ids[pos - 1];
+            pos--;
+        }
+        values[pos] = v;
+        ids[pos] = index;
+        return used;
+    }
+
+    // A warp retains eight candidates per lane. Emit up to eight winners
+    // before scanning the row again, excluding the previous prefix by its
+    // last (value, column) pair. AIV runs the same selection on one lane.
+    public static void RowTop(float* x, float* values, long* indices, int width,
+                               int take, int skip, bool descending, int offset)
+    {
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        float* localValues = stackalloc float[8];
+        int* localIds = stackalloc int[8];
+        float threshold = 0.0f;
+        int last = -1;
+        int end = skip + take;
+        for (int first = 0; first < end; first += 8)
+        {
+            int capacity = end - first < 8 ? end - first : 8;
+            int used = 0;
+            for (long j = lane; j < width; j += step)
+            {
+                int index = (int)j;
+                float v = x[start + index];
+                if (last >= 0 && !Earlier(threshold, last, v, index, descending)) continue;
+                used = InsertTop(localValues, localIds, used, capacity, v, index, descending);
+            }
+            int cursor = 0;
+            for (int j = 0; j < capacity; j++)
+            {
+                int best = cursor < used ? localIds[cursor] : -1;
+                float value = cursor < used ? localValues[cursor] : 0.0f;
+#if CSXX_SIMT
+                for (int delta = 16; delta > 0; delta /= 2)
+                {
+                    int other = __shfl_xor_sync(0xffffffffu, best, delta);
+                    float candidate = __shfl_xor_sync(0xffffffffu, value, delta);
+                    if (Earlier(candidate, other, value, best, descending))
+                    {
+                        best = other;
+                        value = candidate;
+                    }
+                }
+#endif
+                if (cursor < used && localIds[cursor] == best) cursor++;
+                threshold = value;
+                last = best;
+                if (lane == 0 && first + j >= skip)
+                {
+                    int dst = row * take + (first + j - skip);
+                    values[dst] = value;
+                    indices[dst] = best;
+                }
+            }
+        }
+    }
+
+    // With depth zero the input is already [rows,experts]. Otherwise score
+    // each expert directly from [rows,depth] x [depth,experts] and keep
+    // logits private. Only the normalized k weights and column IDs reach GM.
+    public static void Route(float* input, float* gate, float* weights, long* indices,
+                             int depth, int experts, int k, int offset)
+    {
+        BlockRead(input, (gridDim.x + offset) * (depth == 0 ? experts : depth));
+        BlockRead(gate, depth * experts);
+        BlockWrite(weights, (gridDim.x + offset) * k);
+        BlockWrite(indices, (gridDim.x + offset) * k);
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        float* kept = stackalloc float[8];
+        int* ids = stackalloc int[8];
+        int used = 0;
+#if !CSXX_SIMT
+        // Read each gate page in row-major order. Each expert still
+        // accumulates in increasing depth order before the stable top-k.
+        if (depth != 0 && experts <= 256)
+        {
+            float* scores = stackalloc float[256];
+            for (int e = 0; e < experts; e++) scores[e] = 0.0f;
+            for (int d = 0; d < depth; d++)
+            {
+                float token = input[row * depth + d];
+                for (int e = 0; e < experts; e++)
+                    scores[e] += token * gate[d * experts + e];
+            }
+            for (int e = 0; e < experts; e++)
+                used = InsertTop(kept, ids, used, k, scores[e], e, true);
+        }
+        else
+#endif
+        for (long j = lane; j < experts; j += step)
+        {
+            int expert = (int)j;
+            float v = 0.0f;
+            if (depth == 0) v = input[row * experts + expert];
+            else
+                for (int d = 0; d < depth; d++)
+                    v += input[row * depth + d] * gate[d * experts + expert];
+            used = InsertTop(kept, ids, used, k, v, expert, true);
+        }
+        int start = row * k;
+        float sum = 0.0f;
+#if CSXX_SIMT
+        float picked = 0.0f;
+        float peak = 0.0f;
+        int cursor = 0;
+        for (int j = 0; j < k; j++)
+        {
+            int best = cursor < used ? ids[cursor] : -1;
+            float v = cursor < used ? kept[cursor] : 0.0f;
+            for (int delta = 16; delta > 0; delta /= 2)
+            {
+                int other = __shfl_xor_sync(0xffffffffu, best, delta);
+                float value = __shfl_xor_sync(0xffffffffu, v, delta);
+                if (Earlier(value, other, v, best, true))
+                {
+                    v = value;
+                    best = other;
+                }
+            }
+            if (cursor < used && ids[cursor] == best) cursor++;
+            if (j == 0) peak = v;
+            if (lane == j)
+            {
+                picked = v;
+                indices[start + j] = best;
+            }
+        }
+        float numerator = lane < k ? expf(picked - peak) : 0.0f;
+        sum = numerator;
+        for (int delta = 16; delta > 0; delta /= 2)
+            sum += __shfl_xor_sync(0xffffffffu, sum, delta);
+        if (lane < k) weights[start + lane] = numerator / sum;
+#else
+        float peak = kept[0];
+        for (int j = 0; j < k; j++)
+        {
+            kept[j] = expf(kept[j] - peak);
+            sum += kept[j];
+            indices[start + j] = ids[j];
+        }
+        for (int j = 0; j < k; j++) weights[start + j] = kept[j] / sum;
+#endif
+    }
+
+    // tile-rs #31. A group owns one distribution. For up to 256
+    // categories, keep the stable ordering and the CDF off global memory.
+    // Every lane executes the same shuffles, even for a partial last row.
+    public static void SampleTopP(float* logits, float* draws, long* tokens,
+                                  int width, float temperature, float p, int offset)
+    {
+        BlockRead(logits, (gridDim.x + offset) * width);
+        BlockRead(draws, gridDim.x + offset);
+        BlockWrite(tokens, gridDim.x + offset);
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+        float* values = stackalloc float[8];
+        int* ids = stackalloc int[8];
+#else
+        if (lane != 0) return;
+        int step = 1;
+        float* values = stackalloc float[256];
+        int* ids = stackalloc int[256];
+#endif
+        int padded = step;
+        while (padded < width) padded *= 2;
+        int slots = padded / step;
+        for (int j = 0; j < slots; j++)
+        {
+            int col = j * step + lane;
+            values[j] = col < width ? logits[start + col] : 0.0f;
+            ids[j] = col < width ? col : -1;
+        }
+        // Bitonic merge. Compare within one lane for large strides and
+        // exchange across lanes for the five low bits of a SIMT row.
+        for (int span = 2; span <= padded; span *= 2)
+        {
+            for (int gap = span / 2; gap > 0; gap /= 2)
+            {
+                for (int j = 0; j < slots; j++)
+                {
+                    int at = j * step + lane;
+                    bool descending = (at & span) == 0;
+                    int other = j ^ (gap / step);
+                    float v = values[j];
+                    int id = ids[j];
+#if CSXX_SIMT
+                    if (gap < step)
+                    {
+                        float peer = __shfl_xor_sync(0xffffffffu, v, gap);
+                        int peerId = __shfl_xor_sync(0xffffffffu, id, gap);
+                        bool first = descending == ((at & gap) == 0);
+                        if (first ? Earlier(peer, peerId, v, id, true) : Earlier(v, id, peer, peerId, true))
+                        {
+                            values[j] = peer;
+                            ids[j] = peerId;
+                        }
+                        continue;
+                    }
+#endif
+                    if (other <= j) continue;
+                    float x = values[other];
+                    int ix = ids[other];
+                    if (descending ? Earlier(x, ix, v, id, true) : Earlier(v, id, x, ix, true))
+                    {
+                        values[j] = x;
+                        ids[j] = ix;
+                        values[other] = v;
+                        ids[other] = id;
+                    }
+                }
+            }
+        }
+        float peak = values[0];
+#if CSXX_SIMT
+        peak = __shfl_sync(0xffffffffu, peak, 0);
+#endif
+        float total = 0.0f;
+        for (int j = 0; j < slots; j++)
+        {
+            float x = values[j];
+            float v = ids[j] < 0 ? 0.0f : (x == peak ? 1.0f : expf((x - peak) / temperature));
+#if CSXX_SIMT
+            for (int gap = 1; gap < step; gap *= 2)
+            {
+                float previous = __shfl_up_sync(0xffffffffu, v, gap);
+                if (lane >= gap) v += previous;
+            }
+#endif
+            values[j] = total + v;
+#if CSXX_SIMT
+            total = __shfl_sync(0xffffffffu, values[j], 31);
+#else
+            total = values[j];
+#endif
+        }
+        float boundary = p * total;
+        float kept = total;
+        for (int j = 0; j < slots; j++)
+            if (ids[j] >= 0 && values[j] >= boundary && values[j] < kept) kept = values[j];
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            float candidate = __shfl_xor_sync(0xffffffffu, kept, gap);
+            if (candidate < kept) kept = candidate;
+        }
+#endif
+        float draw = draws[row] * kept;
+        int winner = padded;
+        int token = ids[0];
+        for (int j = 0; j < slots; j++)
+        {
+            if (ids[j] >= 0 && (values[j] > draw || values[j] >= kept))
+            {
+                winner = j * step + lane;
+                token = ids[j];
+                break;
+            }
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            int pos = __shfl_xor_sync(0xffffffffu, winner, gap);
+            int other = __shfl_xor_sync(0xffffffffu, token, gap);
+            if (pos < winner) { winner = pos; token = other; }
+        }
+#endif
+        if (lane == 0) tokens[row] = token;
+    }
+
+    // Large vocabularies reuse RankMerge's two int32 workspaces. Replace
+    // the unused one with a row CDF and select from the retained mass.
+    public static void SampleOrdered(float* x, int* order, float* cdf, float* draws, long* tokens,
+                                     int width, float temperature, float p, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int start = row * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        float peak = x[start + order[start]];
+        float total = 0.0f;
+        float error = 0.0f;
+        for (long first = 0; first < width; first += step)
+        {
+            long at = first + lane;
+            float v = 0.0f;
+            if (at < width)
+            {
+                float value = x[start + order[start + (int)at]];
+                v = value == peak ? 1.0f : expf((value - peak) / temperature);
+            }
+#if CSXX_SIMT
+            for (int gap = 1; gap < step; gap *= 2)
+            {
+                float prev = __shfl_up_sync(0xffffffffu, v, gap);
+                if (lane >= gap) v += prev;
+            }
+#endif
+            // Carry the low part across chunks. Plain FP32 accumulation can
+            // move a draw across token boundaries in a wide vocabulary.
+            float corrected = v - error;
+            float next = total + corrected;
+            error = (next - total) - corrected;
+            if (at < width) cdf[start + (int)at] = next;
+#if CSXX_SIMT
+            total = __shfl_sync(0xffffffffu, next, 31);
+            error = __shfl_sync(0xffffffffu, error, 31);
+#else
+            total = next;
+#endif
+        }
+#if CSXX_SIMT
+        __syncthreads();
+#endif
+        if (lane != 0) return;
+        int low = 0;
+        int high = width - 1;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (cdf[start + mid] < p * total) low = mid + 1;
+            else high = mid;
+        }
+        float draw = draws[row] * cdf[start + low];
+        high = low;
+        low = 0;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (cdf[start + mid] <= draw) low = mid + 1;
+            else high = mid;
+        }
+        tokens[row] = order[start + low];
+    }
+
+    // tile-rs #32. Reduce the argmax once and keep only the probability
+    // at the proposed ID. An invalid ID is always rejected before indexing.
+    public static void VerifyDraft(float* x, long* draft, long* tokens, float* probability, byte* accepted,
+                                    int width, float threshold, bool details, int offset)
+    {
+        BlockRead(x, (gridDim.x + offset) * width);
+        BlockRead(draft, gridDim.x + offset);
+        BlockWrite(tokens, gridDim.x + offset);
+        BlockWrite(probability, details ? gridDim.x + offset : 0);
+        BlockWrite(accepted, details ? gridDim.x + offset : 0);
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        int step = 32;
+#else
+        if (lane != 0) return;
+        int step = 1;
+#endif
+        int start = row * width;
+        int best = -1;
+        float peak = 0.0f;
+        for (long j = lane; j < width; j += step)
+        {
+            float value = x[start + (int)j];
+            if (Earlier(value, (int)j, peak, best, true)) { peak = value; best = (int)j; }
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+        {
+            float v = __shfl_xor_sync(0xffffffffu, peak, gap);
+            int id = __shfl_xor_sync(0xffffffffu, best, gap);
+            if (Earlier(v, id, peak, best, true)) { peak = v; best = id; }
+        }
+#endif
+        float sum = 0.0f;
+        float error = 0.0f;
+        for (long j = lane; j < width; j += step)
+        {
+            float value = x[start + (int)j];
+            float weight = value == peak ? 1.0f : expf(value - peak);
+            float part = weight - error;
+            float next = sum + part;
+            error = (next - sum) - part;
+            sum = next;
+        }
+#if CSXX_SIMT
+        for (int gap = 16; gap > 0; gap /= 2)
+            sum += __shfl_xor_sync(0xffffffffu, sum, gap);
+#endif
+        if (lane != 0) return;
+        long id64 = draft[row];
+        bool valid = id64 >= 0L && id64 < (long)width;
+        float prob = 0.0f;
+        if (valid)
+        {
+            float value = x[start + (int)id64];
+            prob = (value == peak ? 1.0f : expf(value - peak)) / sum;
+        }
+        bool accept = valid && prob >= threshold;
+        tokens[row] = accept ? id64 : (long)best;
+        if (details)
+        {
+            probability[row] = prob;
+            accepted[row] = (byte)(accept ? 1 : 0);
+        }
+    }
+
+    // Stable expert-major ordering. Every assignment slot belongs to
+    // exactly one expert, so no global write races or atomics are needed.
+    public static void ExpertBins(long* ids, long* restore, long* layout, int experts, int assignments, bool sortedSlots)
+    {
+        BlockRead(ids, assignments);
+        BlockWrite(restore, assignments);
+        BlockWrite(layout, sortedSlots ? assignments : experts + 1);
+        int expert = blockIdx.x * blockDim.x + threadIdx.x;
+        if (expert < experts)
+        {
+            int start = 0;
+            for (int i = 0; i < assignments; i++)
+                if (ids[i] < (long)expert) start++;
+            if (!sortedSlots)
+            {
+                layout[expert] = (long)start;
+                if (expert == 0) layout[experts] = (long)assignments;
+            }
+            for (int i = 0; i < assignments; i++)
+            {
+                if (ids[i] == (long)expert)
+                {
+                    restore[i] = (long)start;
+                    if (sortedSlots) layout[start] = (long)i;
+                    start++;
+                }
+            }
+        }
+    }
+
+    public static void ExpertPack(float* tokens, long* restore, float* packed, int k, int width, int n)
+    {
+        BlockRead(tokens, n / k);
+        BlockRead(restore, n / width);
+        BlockWrite(packed, n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int route = i / width;
+            int column = i - route * width;
+            packed[(int)restore[route] * width + column] = tokens[route / k * width + column];
+        }
+    }
+
+    public static void ExpertMix(float* packed, long* restore, float* weights, float* dst, int k, int width, int n)
+    {
+        BlockRead(packed, n * k);
+        BlockRead(restore, n / width * k);
+        BlockRead(weights, n / width * k);
+        BlockWrite(dst, n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+#if CSXX_SIMT
+            float sum = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                sum += weights[route] * packed[(int)restore[route] * width + column];
+            }
+            dst[i] = sum;
+#else
+            // Reuse a route's page for a strip of columns. The strip is
+            // owned by its first logical lane even at a block boundary.
+            if (column % 128 != 0) return;
+            int count = width - column < 128 ? width - column : 128;
+            float* strip = stackalloc float[128];
+            for (int t = 0; t < count; t++) strip[t] = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                int start = (int)restore[route] * width + column;
+                float weight = weights[route];
+                for (int t = 0; t < count; t++) strip[t] += weight * packed[start+t];
+            }
+            for (int t = 0; t < count; t++) dst[i+t] = strip[t];
+#endif
+        }
+    }
+
+    // Each sorted position identifies an original assignment. Fuse the
+    // token gather into both projections without storing packed activations.
+    public static void ExpertGateUp(float* tokens, long* ids, long* order, float* gate, float* up, float* dst,
+                                    int k, int hidden, int intermediate, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / intermediate;
+            int channel = i - row * intermediate;
+            int route = (int)order[row];
+            int expert = (int)ids[route];
+            int token = route / k;
+            int start = expert * hidden;
+            float g = 0.0f;
+            float u = 0.0f;
+            for (int j = 0; j < hidden; j++)
+            {
+                float x = tokens[token * hidden + j];
+                int w = (start + j) * intermediate + channel;
+                g += x * gate[w];
+                u += x * up[w];
+            }
+            dst[i] = (g / (1.0f + expf(-g))) * u;
+        }
+    }
+
+    // Fuse the down projection with inverse permutation and weighted
+    // mixing. There is no [assignments, output_width] device temporary.
+    public static void ExpertDownMix(float* input, long* ids, long* restore, float* weights, float* down,
+                                     float* dst, int k, int intermediate, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            int column = i - row * width;
+            float total = 0.0f;
+            for (int j = 0; j < k; j++)
+            {
+                int route = row * k + j;
+                int expert = (int)ids[route];
+                int source = (int)restore[route] * intermediate;
+                float dot = 0.0f;
+                for (int t = 0; t < intermediate; t++)
+                    dot += input[source + t] * down[(expert * intermediate + t) * width + column];
+                total += weights[route] * dot;
+            }
+            dst[i] = total;
+        }
+    }
+
+    // Merge adjacent sorted runs of column IDs. Each thread binary searches
+    // in the opposite run. A distinct source index breaks every tie, so each
+    // element owns a unique output location and needs no atomic operation.
+    public static void RankMerge(float* x, int* source, int* target, int count,
+                                 int width, int run, bool descending, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        int column = i % width;
+        int start = i - column;
+        int index = run == 1 ? column : source[i];
+        float value = x[start + index];
+        int part = column / run;
+        int begin = part * run;
+        bool right = (part & 1) != 0;
+        int left = right ? begin - run : begin;
+        int peer = right ? left : (run > width - begin ? width : begin + run);
+        int low = 0;
+        int high = width - peer < run ? width - peer : run;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            int other = run == 1 ? peer + mid : source[start + peer + mid];
+            if (Earlier(x[start + other], other, value, index, descending)) low = mid + 1;
+            else high = mid;
+        }
+        target[start + left + (column - begin) + low] = index;
+    }
+
+    public static void RankPick(float* x, int* order, float* values, long* indices,
+                                int count, int width, int take, int skip, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        int start = i / take * width;
+        int index = order[start + skip + i % take];
+        values[i] = x[start + index];
+        indices[i] = index;
+    }
+
+    public static void RankScatter(float* gradient, long* indices, float* delta,
+                                   int count, int width, int take, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= count - offset) return;
+        int i = offset + local;
+        long index = indices[i];
+        if (index >= 0 && index < width) delta[i / take * width + index] = gradient[i];
+    }
+
+    private static int OrderedCount(float* x, int start, int width)
+    {
+        int lo = 0;
+        int hi = width;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            float candidate = x[start + mid];
+            if (candidate != candidate) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    public static void RowStatistic(float* sorted, long* order, float* values, long* indices,
+                                    int rows, int width, int kind, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        int best = start;
+        if (kind == 2)
+        {
+            int longest = 1;
+            int run = 1;
+            float previous = sorted[start];
+            for (int j = 1; j < width; j++)
+            {
+                float v = sorted[start + j];
+                run = v == previous ? run + 1 : 1;
+                if (run > longest)
+                {
+                    best = start + j;
+                    longest = run;
+                }
+                previous = v;
+            }
+        }
+        else
+        {
+            int valid = OrderedCount(sorted, start, width);
+            if (kind == 0 && valid < width) best += valid;
+            else if (valid != 0) best += (valid - 1) / 2;
+        }
+        values[row] = sorted[best];
+        indices[row] = order[best];
+    }
+
+    // Operation 0 interpolates, 1 accumulates into sorted values and 2
+    // computes one q derivative per (q,row). Each lane owns a complete
+    // row, including repeated quantiles, so there are no scatter races.
+    public static void RowQuantile(float* sorted, float* q, float* grad, float* output, int rows,
+                                   int width, int samples, bool ignore, int operation, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        int valid = OrderedCount(sorted, start, width);
+        bool poison = !ignore && valid < width;
+        for (int i = 0; i < samples; i++)
+        {
+            int j = i * rows + row;
+            float p = q[i];
+            float rank = poison ? (float)(width - 1) : (valid > 1 ? p * (valid - 1) : 0.0f);
+            int lo = (int)rank;
+            int hi = rank == (float)lo ? lo : lo + 1;
+            float f = rank - lo;
+            if (operation == 1)
+            {
+                float g = grad[j];
+                if (lo == hi) output[start + lo] += g;
+                else
+                {
+                    float upper = g * f;
+                    output[start + lo] += g - upper;
+                    output[start + hi] += upper;
+                }
+            }
+            else
+            {
+                float a = sorted[start + lo];
+                float b = sorted[start + hi];
+                if (operation == 0)
+                    output[j] = f < 0.5f ? a + f * (b - a) : b - (1.0f - f) * (b - a);
+                else
+                {
+                    bool constant = poison || (valid == 0 && p > 0.0f);
+                    output[j] = constant ? 0.0f : grad[j] * (b - a) * (valid - 1);
+                }
+            }
+        }
+    }
+
+    // RowTruth and RowScan launch one warp per row. The AIV fallback
+    // uses the same host signature and a single lane per row.
+    public static void RowTruth(byte* x, long* counts, byte* flags, int width, int mode, int offset)
+    {
+        int row = blockIdx.x + offset;
+        int lane = threadIdx.x;
+        int total = 0;
+#if CSXX_SIMT
+        for (long i = lane; i < width; i += 32)
+            if (x[row * width + i] != 0) total++;
+        for (int step = 16; step > 0; step /= 2)
+            total += __shfl_xor_sync(0xffffffffu, total, step);
+#else
+        if (lane != 0) return;
+        for (int i = 0; i < width; i++)
+            if (x[row * width + i] != 0) total++;
+#endif
+        if (lane == 0)
+        {
+            if (mode == 0) counts[row] = total;
+            else flags[row] = (byte)((mode == 1 ? total == width : total != 0) ? 1 : 0);
+        }
+    }
+
+    private static float CombineScan(float a, float b, int mode)
+    {
+        if (mode == 1) return a * b;
+        if (mode != 3) return a + b;
+        if (a == b) return a + 0.6931471805599453f;
+        return (a > b ? a : b) + log1pf(expf(-fabsf(a - b)));
+    }
+
+    public static void RowScan(float* x, float* y, int width, int mode, int offset)
+    {
+        int start = (blockIdx.x + offset) * width;
+        int lane = threadIdx.x;
+#if CSXX_SIMT
+        float carry = 0.0f;
+        for (long first = 0; first < width; first += 32)
+        {
+            long j = first + lane;
+            long at = start + (mode == 2 ? width - 1 - j : j);
+            float v = j < width ? x[at] : 0.0f;
+            for (int step = 1; step < 32; step *= 2)
+            {
+                float prev = __shfl_up_sync(0xffffffffu, v, step);
+                if (lane >= step) v = CombineScan(prev, v, mode);
+            }
+            if (first > 0) v = CombineScan(carry, v, mode);
+            if (j < width) y[at] = v;
+            carry = __shfl_sync(0xffffffffu, v, 31);
+        }
+#else
+        if (lane != 0) return;
+        float v = 0.0f;
+        for (int j = 0; j < width; j++)
+        {
+            int at = start + (mode == 2 ? width - 1 - j : j);
+            v = j == 0 ? x[at] : CombineScan(v, x[at], mode);
+            y[at] = v;
+        }
+#endif
+    }
+
+    // Prefix-exclusive products and a reverse recurrence avoid division.
+    // They cover any number of zeros, including a zero at the first column.
+    public static void RowProductBackward(float* x, float* grad, float* output, int rows, int width, bool scan, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int row = local + offset;
+        int start = row * width;
+        float prefix = 1.0f;
+        for (int j = 0; j < width; j++)
+        {
+            output[start + j] = prefix;
+            prefix *= x[start + j];
+        }
+        float suffix = scan ? 0.0f : grad[row];
+        for (int j = width - 1; j >= 0; j--)
+        {
+            if (scan) suffix += grad[start + j];
+            output[start + j] *= suffix;
+            suffix *= x[start + j];
+        }
+    }
+
+    public static void RowLogBackward(float* x, float* grad, float* values, float* output, int rows, int width, int offset)
+    {
+        int local = blockIdx.x * blockDim.x + threadIdx.x;
+        if (local >= rows - offset) return;
+        int start = (local + offset) * width;
+        float carry = 0.0f;
+        for (int j = width - 1; j >= 0; j--)
+        {
+            int i = start + j;
+            float incoming = grad[i] + carry;
+            output[i] = incoming * expf(x[i] - values[i]);
+            if (j > 0)
+            {
+                float previous = values[i - 1];
+                carry = previous == values[i] ? incoming : incoming * expf(previous - values[i]);
+            }
+        }
+    }
+
+    public static void RowMax(float* x, float* y, int rows, int columns)
+        => TileRowMax(x, y, rows, columns);
+
+    public static void RowMin(float* x, float* y, int rows, int columns)
+        => TileRowMin(x, y, rows, columns);
+
+    public static void RowMaxWithIndex(float* x, long* indices, int rows, int columns, float* values)
+        => TileRowMaxWithIndex(x, indices, rows, columns, values);
+
+    public static void RowMinWithIndex(float* x, long* indices, int rows, int columns, float* values)
+        => TileRowMinWithIndex(x, indices, rows, columns, values);
+
+    public static void Minkowski(float* left, float* right, float* output, int rows, int cols, int width,
+                                int count, float p, int mode, bool norm)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int a = i / cols;
+        int b = a / rows * cols + i % cols;
+        float sum = 0.0f;
+        for (int j = 0; j < width; j++)
+        {
+            float v = left[a*width+j];
+            if (!norm) v -= right[b*width+j];
+            v = fabsf(v);
+            if (mode == 0) sum += v != 0.0f ? 1.0f : 0.0f;
+            else if (mode == 1) sum += v;
+            else if (mode == 3)
+            {
+                if (v > sum || v != v) sum = v;
+            }
+            else if (mode == 4)
+            {
+                if (j == 0 || v < sum || v != v) sum = v;
+            }
+            else sum += expf(logf(v) * p);
+        }
+        output[i] = mode == 5 ? expf(logf(sum) / p) : sum;
+    }
+
+    public static void QuantizeWeights(float* x, sbyte* codes, float* scales, int rows, int depth)
+        => TileQuantizeWeights(x, codes, scales, rows, depth);
+
+    public static void DequantLinear(float* x, sbyte* codes, float* scales, float* output, int rows, int depth, int columns)
+        => TileDequantLinear(x, codes, scales, output, rows, depth, columns);
+
+    public static void L2Distance(float* x, float* y, float* z, int batches, int rows, int cols, int depth)
+        => TileL2Distance(x, y, z, batches, rows, cols, depth);
+
+    public static void L2Finish(float* nx, float* ny, float* product, int batches, int rows, int cols, int squared)
+        => TileL2Finish(nx, ny, product, batches, rows, cols, squared);
+
+    public static void RowSumSquares(float* x, float* y, int rows, int columns)
+        => TileRowSumSquares(x, y, rows, columns);
+
+    public static void ColumnSum(float* x, float* y, int columns, int rows)
+        => TileColumnSum(x,y,columns,rows);
+
+    public static void ColumnMean(float* x, float* y, int columns, int rows)
+        => TileColumnMean(x,y,columns,rows);
+
+    public static void RowSum(float* x, float* y, int rows, int columns)
+    {
+        TileRowSum(x, y, rows, columns);
+    }
+
+    public static void RowMean(float* x, float* y, int rows, int columns)
+    {
+        TileRowMean(x, y, rows, columns);
+    }
+
+    public static void RowSoftmax(float* x, float* y, int rows, int columns)
+    {
+        TileSoftmax(x, y, rows, columns);
+    }
+
+    public static void RowSafeSoftmax(float* x, float* y, int rows, int columns)
+        => TileSafeSoftmax(x, y, rows, columns);
+
+    public static void RowLogSoftmax(float* x, float* y, int rows, int columns)
+    {
+        TileLogSoftmax(x, y, rows, columns);
+    }
+
+    public static void RowLogSumExp(float* x, float* y, int rows, int columns)
+        => TileLogSumExp(x, y, rows, columns);
+
+    public static void RowCrossEntropy(float* x, float* y, int rows, int columns, int* targets)
+        => TileCrossEntropy(x, y, rows, columns, targets);
+
+    public static void NarrowClassIndices(long* ids, int* labels, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) labels[i] = (int)ids[i];
+    }
+
+    // probabilities is a fresh softmax result, reused as the gradient.
+    public static void ClassGradient(float* probabilities, int* labels, float* grad, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        int r = i / width;
+        int label = labels[r];
+        float hit = i - r*width == label ? 1.0f : 0.0f;
+        probabilities[i] = label >= 0 ? (probabilities[i] - hit) * grad[r] : 0.0f;
+    }
+
+    public static void LogSumGradient(float* x, float* values, float* grad, float* output, int width, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            int row = i / width;
+            output[i] = grad[row] * expf(x[i] - values[row]);
+        }
+    }
+
+    // Optimizer state is updated on the same stream as its parameter.
+    // All reads precede the first store so the map sees one consistent step.
+    public static void OptimSGD(float* param, float* grad, float lr, float sign, float decay, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        TileStore(param, p - lr * d, n);
+    }
+
+    public static void OptimMomentum(float* param, float* grad, float* buffer, float lr, float sign,
+                                     float decay, float momentum, float scale, float nesterov, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float m = momentum * TileLoad(buffer) + scale * d;
+        float direction = nesterov == 0.0f ? m : d + momentum * m;
+        TileStore(buffer, m, n);
+        TileStore(param, p - lr * direction, n);
+    }
+
+    public static void OptimAdam(float* param, float* grad, float* mean, float* variance,
+                                 float scale, float sign, float decay, float shrink, float delta,
+                                 float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (d - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * d * d;
+        float updated = shrink * p - scale * m / (sqrtf(v) / correction + eps);
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, updated, n);
+    }
+
+    public static void OptimAmsgrad(float* param, float* grad, float* mean, float* variance, float* peak,
+                                 float scale, float sign, float decay, float shrink, float delta,
+                                 float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float d = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (d - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * d * d;
+        float prev = TileLoad(peak);
+        float high = prev != prev ? prev : prev > v ? prev : v;
+        float updated = shrink * p - scale * m / (sqrtf(high) / correction + eps);
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(peak, high, n);
+        TileStore(param, updated, n);
+    }
+
+    public static void OptimAdagrad(float* param, float* grad, float* sum, float rate, float decay,
+                                    float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float acc = TileLoad(sum) + g * g;
+        float next = p - rate * g / (sqrtf(acc) + eps);
+        TileStore(sum, acc, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimAdadelta(float* param, float* grad, float* avg, float* acc, float lr,
+                                     float sign, float decay, float rho, float alpha, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = rho * TileLoad(avg) + alpha * g * g;
+        float old = TileLoad(acc);
+        float delta = sqrtf(old + eps) / sqrtf(square + eps) * g;
+        float updated = rho * old + alpha * delta * delta;
+        TileStore(avg, square, n);
+        TileStore(acc, updated, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMS(float* param, float* grad, float* avg,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float delta = g / (sqrtf(square) + eps);
+        TileStore(avg, square, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMSCentered(float* param, float* grad, float* avg, float* mean,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float old = TileLoad(mean);
+        float m = old + beta * (g - old);
+        float delta = g / (sqrtf(square - m * m) + eps);
+        TileStore(avg, square, n);
+        TileStore(mean, m, n);
+        TileStore(param, p - lr * delta, n);
+    }
+
+    public static void OptimRMSMomentum(float* param, float* grad, float* avg, float* buf,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, float momentum, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float delta = g / (sqrtf(square) + eps);
+        float v = momentum * TileLoad(buf) + delta;
+        TileStore(avg, square, n);
+        TileStore(buf, v, n);
+        TileStore(param, p - lr * v, n);
+    }
+
+    public static void OptimRMSCenteredMomentum(float* param, float* grad, float* avg, float* mean, float* buf,
+                                float lr, float sign, float decay, float alpha, float beta, float eps, float momentum, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float square = alpha * TileLoad(avg) + beta * g * g;
+        float old = TileLoad(mean);
+        float m = old + beta * (g - old);
+        float delta = g / (sqrtf(square - m * m) + eps);
+        float v = momentum * TileLoad(buf) + delta;
+        TileStore(avg, square, n);
+        TileStore(mean, m, n);
+        TileStore(buf, v, n);
+        TileStore(param, p - lr * v, n);
+    }
+
+    public static void OptimASGD(float* param, float* grad, float* avg, float eta, float mu, float shrink,
+                                 float sign, float decay, int n)
+    {
+        float p = TileLoad(param);
+        float g = sign * TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float next = shrink * p - eta * g;
+        float old = TileLoad(avg);
+        float mean = mu == 1.0f ? next : old + (next - old) * mu;
+        TileStore(avg, mean, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimRprop(float* param, float* grad, float* prev, float* sizes,
+                                  float sign, float decrease, float increase, float lower, float upper, int n)
+    {
+        float g = sign * TileLoad(grad);
+        float product = g * TileLoad(prev);
+        float factor = product < 0.0f ? decrease : product > 0.0f ? increase : 1.0f;
+        float raw = TileLoad(sizes) * factor;
+        float step = raw < lower ? lower : raw > upper ? upper : raw;
+        float kept = product < 0.0f ? 0.0f : g;
+        float direction = kept < 0.0f ? -1.0f : kept > 0.0f ? 1.0f : 0.0f;
+        float next = TileLoad(param) - direction * step;
+        TileStore(prev, kept, n);
+        TileStore(sizes, step, n);
+        TileStore(param, next, n);
+    }
+
+    public static void OptimAdamax(float* param, float* grad, float* mean, float* norm,
+                                   float scale, float decay, float delta, float beta2, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float a = beta2 * TileLoad(norm);
+        float b = fabsf(g) + eps;
+        float inf = a != a ? a : a > b ? a : b;
+        TileStore(mean, m, n);
+        TileStore(norm, inf, n);
+        TileStore(param, p - scale * m / inf, n);
+    }
+
+    public static void OptimRAdam(float* param, float* grad, float* mean, float* variance, float scale,
+                                  float decay, float delta, float beta2, float alpha2, float eps, float rect, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * g * g;
+        float denom = rect == 0.0f ? 1.0f : sqrtf(v) + eps;
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, p - scale * m / denom, n);
+    }
+
+    public static void OptimNAdam(float* param, float* grad, float* mean, float* variance, float gs, float ms,
+                                  float decay, float delta, float beta2, float alpha2, float correction, float eps, int n)
+    {
+        float p = TileLoad(param);
+        float g = TileLoad(grad) + (decay == 0.0f ? 0.0f : decay * p);
+        float old = TileLoad(mean);
+        float m = old + delta * (g - old);
+        float v = beta2 * TileLoad(variance) + alpha2 * g * g;
+        float denom = sqrtf(v / correction) + eps;
+        float updated = p - gs * g / denom - ms * m / denom;
+        TileStore(mean, m, n);
+        TileStore(variance, v, n);
+        TileStore(param, updated, n);
+    }
+
+    // The full tensor is x. Preserve the operand order for reverse
+    // subtraction, division and for the scale on the second argument.
+    public static void AddRow(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoad(x)+alpha*TileLoadRow(row,width),n);
+
+    public static void RowAdd(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)+alpha*TileLoad(x),n);
+
+    public static void SubRow(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoad(x)-alpha*TileLoadRow(row,width),n);
+
+    public static void RowSub(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)-alpha*TileLoad(x),n);
+
+    public static void MulRow(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoad(x)*TileLoadRow(row,width),n);
+
+    public static void DivRow(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoad(x)/TileLoadRow(row,width),n);
+
+    public static void RowDiv(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)/TileLoad(x),n);
+
+    public static void Add(float* x, float* y, float* z, float alpha, int n)
+    {
+        TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);
+    }
+
+    public static void Sub(float* x, float* y, float* z, float alpha, int n)
+    {
+        TileStore(z, TileLoad(x) - alpha * TileLoad(y), n);
+    }
+
+    public static void Mul(float* x, float* y, float* z, int n)
+    {
+        TileStore(z, TileLoad(x) * TileLoad(y), n);
+    }
+
+    public static void AddCMul(float* x, float* a, float* b, float* output, float scale, int n)
+        => TileStore(output,TileLoad(x)+scale*TileLoad(a)*TileLoad(b),n);
+
+    public static void AddCDiv(float* x, float* a, float* b, float* output, float scale, int n)
+        => TileStore(output,TileLoad(x)+scale*TileLoad(a)/TileLoad(b),n);
+
+    // Evaluated inside the same Tile IR as its operands or called from
+    // the scalar broadcast kernel when row widths differ.
+    private static float LerpValue(float start, float end, float w)
+    {
+        float diff = end-start;
+        return fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w);
+    }
+
+    public static void Lerp(float* x, float* a, float* b, float* output, int n)
+        => TileStore(output,LerpValue(TileLoad(x),TileLoad(a),TileLoad(b)),n);
+
+    public static void LerpRow(float* x, float* a, float* b, float* output, int width, int n)
+        => TileStore(output,LerpValue(TileLoad(x),TileLoad(a),TileLoadRow(b,width)),n);
+
+    public static void CompoundRows(float* x, float* a, float* b, float* output, float scale,
+                                    int mode, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float start = x[nx == n ? i : i % nx];
+        float end = a[na == n ? i : i % na];
+        float w = b[nb == n ? i : i % nb];
+        if (mode == 0) output[i] = start+scale*end*w;
+        else if (mode == 1) output[i] = start+scale*end/w;
+        else output[i] = LerpValue(start,end,w);
+    }
+
+    public static void AddCMulLong(long* x, long* a, long* b, long* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (long)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulInt(int* x, int* a, int* b, int* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (int)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulShort(short* x, short* a, short* b, short* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (short)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulSigned(sbyte* x, sbyte* a, sbyte* b, sbyte* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (sbyte)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulByte(byte* x, byte* a, byte* b, byte* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (byte)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void RealPower(float* input, float* row, float* output, float exponent, int width, bool reverse, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float x = input[i];
+        if (width < 0)
+        {
+            if (exponent == 0.5f) output[i] = sqrtf(x);
+            else if (exponent == -0.5f) output[i] = 1.0f / sqrtf(x);
+            else output[i] = powf(x,exponent);
+        }
+        else
+        {
+            float y = row[width == 0 ? i : i % width];
+            output[i] = reverse ? powf(y,x) : powf(x,y);
+        }
+    }
+
+    static long IntegerPower(long x, long y)
+    {
+        if (y < 0L)
+        {
+            if (x == 1L) return 1L;
+            if (x == -1L) return (y & 1L) == 0L ? 1L : -1L;
+            return 0L;
+        }
+        // A signed overflowing multiply in generated C++ is undefined.
+        // Compute in the unsigned ring before interpreting the low bits.
+        ulong factor = (ulong)x;
+        ulong product = 1UL;
+        while (y != 0L)
+        {
+            if ((y & 1L) != 0L) product = product * factor;
+            y = y >> 1;
+            if (y != 0L) factor = factor * factor;
+        }
+        return (long)product;
+    }
+
+    // A launch-local error word is the only shared mutation. The host
+    // publishes the result only after checking it, even for div_ and fmod_.
+    static long IntegerBinary(long x, long y, int op, int* error)
+    {
+        if (op == 5) return IntegerPower(x,y);
+        if (y == 0L)
+        {
+            atomicMax(error, 2);
+            return 0L;
+        }
+        if (y == -1L && x == -9223372036854775807L - 1L)
+        {
+            if (op <= 2) atomicMax(error, 1);
+            return 0L;
+        }
+        long rem = x % y;
+        if (op == 3) return rem;
+        bool adjust = rem != 0L && ((rem < 0L) != (y < 0L));
+        if (op == 4) return adjust ? rem + y : rem;
+        long q = x / y;
+        return op == 2 && adjust ? q - 1L : q;
+    }
+
+    public static void IntegerMapLong(long* a, long* b, long* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = IntegerBinary(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void IntegerMapInt(int* a, int* b, int* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (int)IntegerBinary(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void IntegerMapShort(short* a, short* b, short* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (short)IntegerBinary(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void IntegerMapSigned(sbyte* a, sbyte* b, sbyte* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (sbyte)IntegerBinary(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    public static void IntegerMapByte(byte* a, byte* b, byte* dst, int* error, long divisor, int op, int nx, int ny, int n)
+    {
+        GridExclusive();
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) dst[i] = (byte)IntegerBinary(a[nx == n ? i : i % nx], ny == 0 ? divisor : (long)b[ny == n ? i : i % ny], op, error);
+    }
+
+    // A shared row may occur on either side. Read both operands before
+    // writing an in-place result. Use the actual remainder for floor.
+    public static void FloatDivRem(float* input, float* row, float* output, int n, int width, bool reverse, int mode)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float a = input[i];
+        float b = row[width == 0 ? i : i % width];
+        float x = reverse ? b : a;
+        float y = reverse ? a : b;
+        if (mode == 1) { output[i] = truncf(x / y); return; }
+        float rem = fmodf(x, y);
+        if (mode == 3) { output[i] = rem; return; }
+        bool adjust = rem != 0.0f && ((rem < 0.0f) != (y < 0.0f));
+        if (mode == 4) { output[i] = adjust ? rem + y : rem; return; }
+        if (y == 0.0f) { output[i] = x / y; return; }
+        float q = (x - rem) / y;
+        if (adjust) q -= 1.0f;
+        if (q == 0.0f) { output[i] = copysignf(0.0f, x / y); return; }
+        float down = floorf(q);
+        output[i] = q - down > 0.5f ? down + 1.0f : down;
+    }
+
+    public static void Div(float* x, float* y, float* z, int n)
+    {
+        TileStore(z, TileLoad(x) / TileLoad(y), n);
+    }
+
+    public static void Neg(float* x, float* y, int n) => TileStore(y, -TileLoad(x), n);
+    public static void Relu(float* x, float* y, int n) => TileStore(y, TileRelu(TileLoad(x)), n);
+    public static void Abs(float* x, float* y, int n) => TileStore(y, fabsf(TileLoad(x)), n);
+    public static void Exp(float* x, float* y, int n) => TileStore(y, expf(TileLoad(x)), n);
+    public static void Log(float* x, float* y, int n) => TileStore(y, logf(TileLoad(x)), n);
+    public static void Sqrt(float* x, float* y, int n) => TileStore(y, sqrtf(TileLoad(x)), n);
+    public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
+    public static void Sin(float* x, float* y, int n) => TileStore(y, sinf(TileLoad(x)), n);
+    public static void Cos(float* x, float* y, int n) => TileStore(y, cosf(TileLoad(x)), n);
+    public static void Asin(float* x, float* y, int n) => TileStore(y, asinf(TileLoad(x)), n);
+    public static void Acos(float* x, float* y, int n) => TileStore(y, acosf(TileLoad(x)), n);
+    public static void Atan(float* x, float* y, int n) => TileStore(y, atanf(TileLoad(x)), n);
+    public static void Asinh(float* x, float* y, int n) => TileStore(y, asinhf(TileLoad(x)), n);
+    public static void Acosh(float* x, float* y, int n) => TileStore(y, acoshf(TileLoad(x)), n);
+    public static void Atanh(float* x, float* y, int n) => TileStore(y, atanhf(TileLoad(x)), n);
+    public static void Sinh(float* x, float* y, int n) => TileStore(y, sinhf(TileLoad(x)), n);
+    public static void Cosh(float* x, float* y, int n) => TileStore(y, coshf(TileLoad(x)), n);
+    public static void Tan(float* x, float* y, int n) => TileStore(y, tanf(TileLoad(x)), n);
+    public static void Exp2(float* x, float* y, int n) => TileStore(y, exp2f(TileLoad(x)), n);
+    public static void Log2(float* x, float* y, int n) => TileStore(y, log2f(TileLoad(x)), n);
+    public static void Log10(float* x, float* y, int n) => TileStore(y, log10f(TileLoad(x)), n);
+    public static void Rsqrt(float* x, float* y, int n) => TileStore(y, rsqrtf(TileLoad(x)), n);
+    public static void Reciprocal(float* x, float* y, int n) => TileStore(y, 1.0f / TileLoad(x), n);
+    public static void Sinc(float* x, float* y, int n)
+    {
+        float v = TileLoad(x) * 3.141592653589793f;
+        TileStore(y,v == 0.0f ? 1.0f : sinf(v) / v,n);
+    }
+    public static void Deg2Rad(float* x, float* y, int n) => TileStore(y, TileLoad(x) * 0.017453292519943295f, n);
+    public static void Rad2Deg(float* x, float* y, int n) => TileStore(y, TileLoad(x) * 57.29577951308232f, n);
+    public static void Sign(float* x, float* y, int n)
+    {
+        float v = TileLoad(x);
+        TileStore(y,v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : 0.0f,n);
+    }
+    public static void Atan2(float* x, float* other, float* y, int n)
+        => TileStore(y,atan2f(TileLoad(x),TileLoad(other)),n);
+    public static void RowAtan2(float* x, float* row, float* y, int width, int n)
+        => TileStore(y,atan2f(TileLoadRow(row,width),TileLoad(x)),n);
+    public static void Atan2Row(float* x, float* row, float* y, int width, int n)
+        => TileStore(y,atan2f(TileLoad(x),TileLoadRow(row,width)),n);
+
+    public static void Tanh(float* x, float* y, int n) => TileStore(y, tanhf(TileLoad(x)), n);
+    public static void Erf(float* x, float* y, int n) => TileStore(y, erff(TileLoad(x)), n);
+    public static void Erfc(float* x, float* y, int n) => TileStore(y, erfcf(TileLoad(x)), n);
+    public static void Ndtr(float* x, float* y, int n)
+        => TileStore(y, 0.5f * erfcf(-0.70710678118f * TileLoad(x)), n);
+    public static void Gelu(float* x, float* y, int n)
+        => TileStore(y, 0.5f * TileLoad(x) * (1.0f + erff(0.70710678118f * TileLoad(x))), n);
+    public static void GeluTanh(float* x, float* y, int n)
+        => TileStore(y, 0.5f * TileLoad(x) * (1.0f + tanhf(0.7978845608f *
+            (TileLoad(x) + 0.044715f * TileLoad(x) * TileLoad(x) * TileLoad(x)))), n);
+    public static void QuickGelu(float* x, float* y, int n)
+        => TileStore(y, TileLoad(x) / (1.0f + expf(-1.702f * TileLoad(x))), n);
+
+    private static float ScaledTail(float x)
+    {
+        if (x < 3.0f) return expf(x * x) * erfcf(x);
+        float fraction = 0.0f;
+        for (int i = 16; i > 0; i--) fraction = (0.5f * i) / (x + fraction);
+        return 0.56418958355f / (x + fraction);
+    }
+
+    private static float InverseError(float a, float q)
+    {
+        if (q <= 0.0f) return -logf(q);
+        if (a < 0.5f)
+        {
+            float x = a * 0.88622692545f;
+            for (int i = 0; i < 4; i++)
+                x += (a - erff(x)) * 0.88622692545f * expf(x * x);
+            return x;
+        }
+        float logQ = logf(q);
+        float value = sqrtf(-logQ);
+        for (int i = 0; i < 5; i++)
+        {
+            float f = ScaledTail(value);
+            value += (logf(f) - value * value - logQ) * f * 0.88622692545f;
+        }
+        return value;
+    }
+
+    public static void Erfcx(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n) y[i] = ScaledTail(x[i]);
+    }
+
+    public static void ErfInv(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float a = fabsf(x[i]);
+        y[i] = copysignf(InverseError(a, 1.0f - a), x[i]);
+    }
+
+    public static void Ndtri(float* x, float* y, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float p = x[i];
+        float q = (p < 0.5f ? p : 1.0f - p) * 2.0f;
+        float z = 1.41421356237f * InverseError(fabsf(2.0f * p - 1.0f), q);
+        y[i] = p < 0.5f ? -z : z;
+    }
+
+    // Each branch is a pure value select. Never guard an address or an
+    // effect with a tile condition. The two arms can run in every lane.
+    public static void LeakyRelu(float* x, float* y, float slope, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t > 0.0f ? t : slope * t, n);
+    }
+
+    public static void LeakyReluGrad(float* x, float* grad, float* y, float slope, int n)
+    {
+        float g = TileLoad(grad);
+        TileStore(y, TileLoad(x) > 0.0f ? g : slope * g, n);
+    }
+
+    private static float CtcPaths(float a, float b, float c, float absent)
+    {
+        float m = a > b ? a : b;
+        m = m > c ? m : c;
+        if (m == absent) return absent;
+        return m + logf(expf(a-m) + expf(b-m) + expf(c-m));
+    }
+
+    // Each work item scans a short sequence. The update order protects
+    // frontier[k +/- 1] and frontier[k +/- 2] until their last use.
+    public static void CtcScan(float* scores, int* map, float* table, int frames, int batch, int classes,
+                               int states, int pitch, bool reverse, float absent, int offset)
+    {
+        BlockRead(scores,frames*batch*classes);
+        BlockRead(map,batch*pitch);
+        BlockWrite(table,frames*batch*states);
+        int b = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (b >= batch || states > 129) return;
+        int row = b*pitch;
+        int length = map[row];
+        int end = map[row+1];
+        int labels = row+2;
+        int step = reverse ? 1 : -1;
+        float* frontier = stackalloc float[129];
+        for (int j = 0; j < frames; j++)
+        {
+            int t = reverse && j < length ? length-1-j : j;
+            int start = (t*batch+b)*classes;
+            int baseState = (t*batch+b)*states;
+            if (j < length)
+            {
+                for (int part = 0; part < end; part++)
+                {
+                    int k = reverse ? part : end-1-part;
+                    int symbol = map[labels+k];
+                    float paths;
+                    if (j == 0) paths = (reverse ? k >= end-2 : k < 2) ? 0.0f : absent;
+                    else
+                    {
+                        int prev = k+step;
+                        int skip = prev+step;
+                        float move = prev >= 0 && prev < end ? frontier[prev] : absent;
+                        float jump = skip >= 0 && skip < end && map[labels+skip] != symbol ? frontier[skip] : absent;
+                        paths = CtcPaths(frontier[k],move,jump,absent);
+                    }
+                    frontier[k] = paths + scores[start+symbol];
+                }
+            }
+            for (int k = 0; k < states; k++)
+                table[baseState+k] = j < length && k < end ? frontier[k] : absent;
+        }
+    }
+
+    // A state moves at most two positions per frame. Start with 2*w
+    // additional states on the incoming side, then discard two per step.
+    // Only the central 64 states are stored. This keeps writes disjoint
+    // across blocks and uses a fixed 128 floats for any target length.
+    public static void CtcWindow(float* scores, int* map, float* previous, float* current,
+                                 int start, int width, int batch, int classes, int states, int pitch,
+                                 int tiles, bool reverse, bool first, float absent, int offset)
+    {
+        BlockRead(scores,width*batch*classes);
+        BlockRead(map,batch*pitch);
+        BlockRead(previous,first ? 0 : batch*states);
+        BlockWrite(current,width*batch*states);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= batch*tiles || width > 32) return;
+        int b = i / tiles;
+        int row = b*pitch;
+        int length = map[row];
+        int end = map[row+1];
+        int labels = row+2;
+        int left = (i-b*tiles)*64;
+        int right = left+64 > states ? states : left+64;
+        int low = reverse || left < 2*width ? (reverse ? left : 0) : left-2*width;
+        int high = reverse ? (right+2*width < states ? right+2*width : states) : right;
+        int step = reverse ? 1 : -1;
+        float* frontier = stackalloc float[128];
+        for (int k = low; k < high; k++)
+            frontier[k-low] = first ? absent : previous[b*states+k];
+        for (int j = 0; j < width; j++)
+        {
+            int t = reverse ? width-1-j : j;
+            int time = start+t;
+            int sample = t*batch+b;
+            int extra = 2*(width-j-1);
+            int a = reverse ? left : (left < extra ? 0 : left-extra);
+            int z = reverse ? (right+extra < states ? right+extra : states) : right;
+            for (int part = 0; part < z-a; part++)
+            {
+                int k = reverse ? a+part : z-1-part;
+                if (k >= end || time >= length) frontier[k-low] = absent;
+                else
+                {
+                    int symbol = map[labels+k];
+                    float paths;
+                    if ((first && j == 0) || (reverse && time == length-1))
+                        paths = (reverse ? k >= end-2 : k < 2) ? 0.0f : absent;
+                    else
+                    {
+                        int prev = k+step;
+                        int skip = prev+step;
+                        float move = prev >= 0 && prev < end ? frontier[prev-low] : absent;
+                        float jump = skip >= 0 && skip < end && map[labels+skip] != symbol
+                            ? frontier[skip-low] : absent;
+                        paths = CtcPaths(frontier[k-low],move,jump,absent);
+                    }
+                    frontier[k-low] = paths + scores[sample*classes+symbol];
+                }
+            }
+            for (int k = left; k < right; k++) current[sample*states+k] = frontier[k-low];
+        }
+    }
+
+    public static void CtcCosts(float* alpha, int* map, float* costs, int total, int batch,
+                                int states, int pitch, float absent, int offset)
+    {
+        BlockRead(alpha,total);
+        BlockRead(map,batch*pitch);
+        BlockWrite(costs,batch);
+        int b = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (b >= batch) return;
+        int length = map[b*pitch];
+        int end = map[b*pitch+1];
+        int pos = ((length-1)*batch+b)*states + end-1;
+        if (length == 0) costs[b] = end == 1 ? -0.0f : -absent;
+        else costs[b] = end == 1 ? -alpha[pos] : -CtcPaths(alpha[pos],alpha[pos-1],absent,absent);
+    }
+
+    public static void CtcGrad(float* scores, int* map, float* alpha, float* beta, float* costs,
+                               float* grad, float* dx, int n, int total, int batch, int classes, int states,
+                               int pitch, bool zero, float absent, int offset)
+    {
+        BlockRead(scores,n);
+        BlockRead(map,batch*pitch);
+        BlockRead(alpha,total);
+        BlockRead(beta,total);
+        BlockRead(costs,batch);
+        BlockRead(grad,batch);
+        BlockWrite(dx,n);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= n) return;
+        int sample = i/classes;
+        int b = sample % batch;
+        int row = b*pitch;
+        float cost = costs[b];
+        if (sample / batch >= map[row] || (zero && cost == -absent))
+        {
+            dx[i] = 0.0f;
+            return;
+        }
+        int labels = row+2;
+        int k = map[labels + 2*states + i%classes];
+        float paths = absent;
+        while (k >= 0)
+        {
+            int j = sample*states+k;
+            paths = CtcPaths(paths,alpha[j]+beta[j],absent,absent);
+            k = map[labels+states+k];
+        }
+        float lp = scores[i];
+        dx[i] = (expf(lp) - expf(paths + cost - lp)) * grad[b];
+    }
+
+    // mode 0 uses a padded list and per-class multiplicities. Single
+    // label modes read one id per row. One writer per score in reverse.
+    public static void ClassMargin(float* x, int* ids, float* grad, float* y, int rows, int width,
+                                   int n, int mode, float margin, bool reverse, int offset)
+    {
+        BlockRead(x,n);
+        BlockRead(ids,mode == 0 ? 2*n : rows);
+        BlockRead(grad,reverse ? rows : 0);
+        BlockWrite(y,reverse ? n : rows);
+        int i = blockIdx.x * blockDim.x + threadIdx.x + offset;
+        if (i >= (reverse ? n : rows)) return;
+        int row = reverse ? i / width : i;
+        int start = row * width;
+        int limit = mode == 0 ? width : 1;
+        float sum = 0.0f;
+        if (!reverse)
+        {
+            for (int j = 0; j < limit; j++)
+            {
+                int label = ids[mode == 0 ? start+j : row];
+                if (label < 0 || label >= width) break;
+                float baseScore = margin - x[start+label];
+                for (int k = 0; k < width; k++)
+                {
+                    if (mode == 0 ? ids[n+start+k] != 0 : k == label) continue;
+                    float d = baseScore + x[start+k];
+                    if (d > 0.0f) sum += mode == 2 ? d*d : d;
+                }
+            }
+            y[i] = sum / (float)width;
+            return;
+        }
+        int occurrences = mode == 0 ? ids[n+i] : (ids[row] == i-start ? 1 : 0);
+        if (occurrences == 0)
+        {
+            for (int j = 0; j < limit; j++)
+            {
+                int label = ids[mode == 0 ? start+j : row];
+                if (label < 0 || label >= width) break;
+                float d = margin - x[start+label] + x[i];
+                if (d > 0.0f) sum += mode == 2 ? 2.0f*d : 1.0f;
+            }
+        }
+        else
+        {
+            float baseScore = margin - x[i];
+            for (int k = 0; k < width; k++)
+            {
+                if (mode == 0 ? ids[n+start+k] != 0 : k == i-start) continue;
+                float d = baseScore + x[start+k];
+                if (d > 0.0f) sum -= mode == 2 ? 2.0f*d : 1.0f;
+            }
+            sum *= (float)occurrences;
+        }
+        y[i] = sum * (grad[row] / (float)width);
+    }
+
+    // A single VJP tile for each requested edge. Use separate entry points
+    // for target derivatives so an unused logarithm or division is never
+    // introduced on the input path. Higher-order AD retains the tensor graph.
+    public static void XLogYGrad(float* x, float* other, float* grad, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        float value = a == 0.0f ? (b <= 0.0f ? 0.0f : logf(b)) : logf(b);
+        TileStore(y,TileLoad(grad)*value,n);
+    }
+
+    public static void LogAddExp(float* x, float* other, float* y, bool binary, int n)
+    {
+        float a=TileLoad(x);
+        float b=TileLoad(other);
+        float d=-fabsf(a-b);
+        float tail=log1pf(binary ? exp2f(d) : expf(d));
+        float value=(a>b ? a : b)+(binary ? tail*1.44269504089f : tail);
+        TileStore(y,a==b ? a+(binary ? 1.0f : 0.69314718056f) : value,n);
+    }
+
+    public static void LogAddExpGrad(float* x, float* other, float* g, float* y, bool binary, int n)
+    {
+        float d=TileLoad(other)-TileLoad(x);
+        TileStore(y,TileLoad(g)/(1.0f+(binary ? exp2f(d) : expf(d))),n);
+    }
+
+    public static void XLog1pYGrad(float* x, float* other, float* grad, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        float value = a == 0.0f ? (b <= -1.0f ? 0.0f : log1pf(b)) : log1pf(b);
+        TileStore(y,TileLoad(grad)*value,n);
+    }
+
+    public static void XLogTargetGrad(float* x, float* other, float* grad, float* y, float shift, int n)
+    {
+        float t = TileLoad(other);
+        TileStore(y,TileLoad(grad)*TileLoad(x)/(shift == 0.0f ? t : t+1.0f),n);
+    }
+
+    public static void HuberGrad(float* x, float* target, float* grad, float* y, float delta, float sign, int n)
+    {
+        float d = TileLoad(x)-TileLoad(target);
+        float v = d < -delta ? -delta : d > delta ? delta : d;
+        TileStore(y,sign*TileLoad(grad)*v,n);
+    }
+
+    public static void SmoothL1Grad(float* x, float* target, float* grad, float* y, float beta, float sign, int n)
+    {
+        float d = TileLoad(x)-TileLoad(target);
+        float v = d <= -beta ? -1.0f : d >= beta ? 1.0f : d/beta;
+        TileStore(y,sign*TileLoad(grad)*v,n);
+    }
+
+    public static void BinaryEntropyGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float p = TileLoad(x);
+        float d = p*(1.0f-p);
+        TileStore(y,TileLoad(grad)*(p-TileLoad(target))/(d < 1e-12f ? 1e-12f : d),n);
+    }
+
+    public static void BinaryEntropyTargetGrad(float* x, float* grad, float* y, int n)
+    {
+        float p = TileLoad(x);
+        TileStore(y,TileLoad(grad)*(log1pf(-p)-logf(p)),n);
+    }
+
+    public static void LogitEntropyGrad(float* x, float* target, float* grad, float* y, int n)
+        => TileStore(y,TileLoad(grad)*(1.0f/(1.0f+expf(-TileLoad(x)))-TileLoad(target)),n);
+
+    public static void NegativeProductGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y,-TileLoad(x)*TileLoad(grad),n);
+
+    public static void HingeGrad(float* x, float* target, float* grad, float* y, float margin, int n)
+    {
+        float t = TileLoad(target);
+        float g = TileLoad(grad);
+        float left = t != -1.0f ? g : 0.0f;
+        float right = t != 1.0f ? (TileLoad(x) < margin ? g : 0.0f) : 0.0f;
+        TileStore(y,left-right,n);
+    }
+
+    public static void SoftMarginGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        float e = expf(-TileLoad(x)*t);
+        TileStore(y,TileLoad(grad)*(-t*e/(1.0f+e)),n);
+    }
+
+    public static void LogKLGrad(float* target, float* grad, float* y, int n)
+        => TileStore(y,-expf(TileLoad(target))*TileLoad(grad),n);
+
+    public static void KLTargetGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y,TileLoad(grad)*((logf(t)+t/t)-TileLoad(x)),n);
+    }
+
+    public static void LogKLTargetGrad(float* x, float* target, float* grad, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y,TileLoad(grad)*expf(t)*(t-TileLoad(x)+1.0f),n);
+    }
+
+    public static void XLogY(float* x, float* other, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        TileStore(y, b != b ? b : a == 0.0f ? 0.0f : a * logf(b), n);
+    }
+
+    public static void XLog1pY(float* x, float* other, float* y, int n)
+    {
+        float a = TileLoad(x);
+        float b = TileLoad(other);
+        TileStore(y, b != b ? b : a == 0.0f ? 0.0f : a * log1pf(b), n);
+    }
+
+    public static void Huber(float* x, float* target, float* y, float delta, int n)
+    {
+        float d = fabsf(TileLoad(x) - TileLoad(target));
+        TileStore(y, d < delta ? 0.5f * d * d : delta * (d - 0.5f * delta), n);
+    }
+
+    public static void SmoothL1(float* x, float* target, float* y, float beta, int n)
+    {
+        float d = fabsf(TileLoad(x) - TileLoad(target));
+        TileStore(y, d < beta ? 0.5f * d * d / beta : d - 0.5f * beta, n);
+    }
+
+    public static void BinaryEntropy(float* x, float* target, float* y, int n)
+    {
+        float p = TileLoad(x);
+        float t = TileLoad(target);
+        float a = logf(p);
+        float b = log1pf(-p);
+        TileStore(y, (t-1.0f) * (b < -100.0f ? -100.0f : b) - t * (a < -100.0f ? -100.0f : a), n);
+    }
+
+    public static void LogitEntropy(float* x, float* target, float* y, int n)
+    {
+        float v = TileLoad(x);
+        float tail = log1pf(expf(-fabsf(v)));
+        TileStore(y, (1.0f-TileLoad(target)) * v + ((v < 0.0f ? -v : 0.0f) + tail), n);
+    }
+
+    public static void Hinge(float* x, float* target, float* y, float margin, int n)
+    {
+        float v = TileLoad(x);
+        float t = TileLoad(target);
+        float d = margin - v;
+        float loss = d < 0.0f ? 0.0f : d;
+        TileStore(y, (t != 1.0f ? loss : 0.0f) + (t != -1.0f ? v : 0.0f), n);
+    }
+
+    public static void SoftMargin(float* x, float* target, float* y, int n)
+        => TileStore(y, log1pf(expf(-TileLoad(x)*TileLoad(target))), n);
+
+    public static void KLDivergence(float* x, float* target, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y, (t == 0.0f ? 0.0f : t * logf(t)) - t * TileLoad(x), n);
+    }
+
+    public static void LogKLDivergence(float* x, float* target, float* y, int n)
+    {
+        float t = TileLoad(target);
+        TileStore(y, expf(t) * (t - TileLoad(x)), n);
+    }
+
+    public static void Log1p(float* x, float* y, int n) => TileStore(y, log1pf(TileLoad(x)), n);
+    public static void Logit(float* x, float* y, float lo, float hi, float clip, int n)
+    {
+        float v = TileLoad(x);
+        float p = clip == 0.0f ? v : v < lo ? lo : v > hi ? hi : v;
+        TileStore(y,logf(p/(1.0f-p)),n);
+    }
+
+    public static void LogitGrad(float* x, float* grad, float* y, float lo, float hi, float invalid, int n)
+    {
+        float v = TileLoad(x);
+        float d = TileLoad(grad)/(v*(1.0f-v));
+        TileStore(y,v >= lo ? (v <= hi ? d : invalid) : invalid,n);
+    }
+
+    public static void Log1pGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y, TileLoad(grad) / (1.0f + TileLoad(x)), n);
+    public static void Expm1(float* x, float* y, int n) => TileStore(y, expm1f(TileLoad(x)), n);
+    public static void Expm1Grad(float* result, float* grad, float* y, int n)
+        => TileStore(y, TileLoad(grad) * (TileLoad(result) + 1.0f), n);
+
+    public static void Elu(float* x, float* y, float alpha, float scale, float inputScale, int n)
+    {
+        float t = TileLoad(x);
+        float u = t <= 0.0f ? t * inputScale : 0.0f;
+        float v = expm1f(u);
+        TileStore(y, t <= 0.0f ? v * (alpha * scale) : scale * t, n);
+    }
+
+    public static void EluGrad(float* x, float* grad, float* y, float alpha, float scale, float inputScale, int n)
+    {
+        float t = TileLoad(x);
+        float u = t <= 0.0f ? t * inputScale : 0.0f;
+        TileStore(y, TileLoad(grad) * (t <= 0.0f ? expf(u) * (alpha * scale * inputScale) : scale), n);
+    }
+
+    public static void HardSigmoid(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= -3.0f ? 0.0f : t >= 3.0f ? 1.0f : (t + 3.0f) / 6.0f, n);
+    }
+
+    public static void HardSigmoidGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y, fabsf(TileLoad(x)) < 3.0f ? TileLoad(grad) / 6.0f : 0.0f, n);
+
+    public static void HardSwish(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float clipped = t <= -3.0f ? 0.0f : t >= 3.0f ? 6.0f : t + 3.0f;
+        TileStore(y, t * clipped / 6.0f, n);
+    }
+
+    public static void HardSwishGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float g = TileLoad(grad);
+        TileStore(y, t <= -3.0f ? 0.0f : t < 3.0f ? g * (t / 3.0f + 0.5f) : g, n);
+    }
+
+    public static void HardTanh(float* x, float* y, float low, float high, int n)
+    {
+        float t = TileLoad(x);
+        float raised = t < low ? low : t;
+        float value = raised > high ? high : raised;
+        TileStore(y, low != low ? low : high != high ? high : value, n);
+    }
+
+    public static void HardTanhGrad(float* x, float* grad, float* y, float low, float high, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= low ? 0.0f : t >= high ? 0.0f : TileLoad(grad), n);
+    }
+
+    public static void ClampGrad(float* x, float* grad, float* y, float low, float high, float bounds, int n)
+    {
+        float t = TileLoad(x);
+        float g = TileLoad(grad);
+        float lower = bounds == 2.0f ? g : t > low ? g : 0.0f;
+        TileStore(y, bounds == 1.0f ? lower : t < high ? lower : 0.0f, n);
+    }
+
+    public static void Threshold(float* x, float* y, float threshold, float value, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t <= threshold ? value : t, n);
+    }
+
+    public static void ThresholdGrad(float* x, float* grad, float* y, float threshold, int n)
+        => TileStore(y, TileLoad(x) <= threshold ? 0.0f : TileLoad(grad), n);
+
+    public static void HardShrink(float* x, float* y, float lambda, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, fabsf(t) <= lambda ? 0.0f : t, n);
+    }
+
+    public static void SoftShrink(float* x, float* y, float lambda, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, fabsf(t) <= lambda ? 0.0f : t < 0.0f ? t + lambda : t - lambda, n);
+    }
+
+    public static void ShrinkGrad(float* x, float* grad, float* y, float lambda, int n)
+        => TileStore(y, fabsf(TileLoad(x)) <= lambda ? 0.0f : TileLoad(grad), n);
+
+    public static void SoftSign(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t / (1.0f + fabsf(t)), n);
+    }
+
+    public static void SoftSignGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float d = 1.0f + fabsf(t);
+        float g = TileLoad(grad) / d;
+        TileStore(y, g - (fabsf(t) / d) * g, n);
+    }
+
+    public static void TanhShrink(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, t - tanhf(t), n);
+    }
+
+    public static void TanhShrinkGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = tanhf(TileLoad(x));
+        TileStore(y, TileLoad(grad) * t * t, n);
+    }
+
+    public static void SoftPlus(float* x, float* y, float beta, float threshold, int n)
+    {
+        float t = TileLoad(x);
+        float u = beta * t;
+        float e = expf(-fabsf(u));
+        float tail = log1pf(e);
+        TileStore(y, u > threshold ? t : ((u > 0.0f ? u : 0.0f) + tail) / beta, n);
+    }
+
+    public static void SoftPlusGrad(float* x, float* grad, float* y, float beta, float threshold, int n)
+    {
+        float u = beta * TileLoad(x);
+        float g = TileLoad(grad);
+        float e = expf(-fabsf(u));
+        TileStore(y, u > threshold ? g : g * (u < 0.0f ? e : 1.0f) / (1.0f + e), n);
+    }
+
+    public static void Mish(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float e = expf(-fabsf(t));
+        float tail = log1pf(e);
+        TileStore(y, t * tanhf((t > 0.0f ? t : 0.0f) + tail), n);
+    }
+
+    public static void MishGrad(float* x, float* grad, float* y, int n)
+    {
+        float t = TileLoad(x);
+        float e = expf(-fabsf(t));
+        float tail = log1pf(e);
+        float z = tanhf((t > 0.0f ? t : 0.0f) + tail);
+        float s = (t < 0.0f ? e : 1.0f) / (1.0f + e);
+        TileStore(y, TileLoad(grad) * (z + t * s * (1.0f - z * z)), n);
+    }
+
+    public static void Silu(float* x, float* y, int n) => TileStore(y, TileLoad(x) / (1.0f + expf(-TileLoad(x))), n);
+    public static void SiluMul(float* gate, float* up, float* output, int n)
+        => TileStore(output, TileLoad(gate) / (1.0f + expf(-TileLoad(gate))) * TileLoad(up), n);
+    public static void Sigmoid(float* x, float* y, int n) => TileStore(y, 1.0f / (1.0f + expf(-TileLoad(x))), n);
+
+    public static void RmsNormPlain(float* x, float* y, int rows, int columns, float eps)
+        => TileRmsNorm(x, y, rows, columns, eps);
+
+    public static void RmsNorm(float* x, float* weight, float* y, int rows, int columns, float eps)
+        => TileRmsNorm(x, weight, y, rows, columns, eps);
+
+    public static void AdvanceBatch(long* counter)
+    {
+        if (threadIdx.x == 0 && blockIdx.x == 0) counter[0] = counter[0] + 1L;
+    }
+
+    // Each channel has a single writer. InstanceNorm averages corrected
+    // within-instance variances, without the between-instance component.
+    public static void ChannelUpdate(float* avg, float* variance, float* runningMean, float* runningVar,
+        int channels, int instances, float retain, float update, float corrected)
+    {
+        int c = blockIdx.x * blockDim.x + threadIdx.x;
+        if (c >= channels) return;
+        float m = 0.0f;
+        float v = 0.0f;
+        for (int n = 0; n < instances; n++)
+        {
+            m += avg[n * channels + c];
+            v += variance[n * channels + c];
+        }
+        runningMean[c] = retain * runningMean[c] + update * m;
+        runningVar[c] = retain * runningVar[c] + corrected * v;
+    }
+
+    // [N,C,S]. groups == 0 reduces N*S for each C. Otherwise a row
+    // spans C/groups consecutive channels in one sample. Flags 1 and 2
+    // select weight and bias, 4 handles constant InstanceNorm rows with
+    // eps == 0, 8 differentiates evaluation with fixed statistics.
+    public static void ChannelNorm(float* x, float* weight, float* bias, float* avg, float* variance, float* y,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelNorm(x, weight, bias, avg, variance, y,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelEval(float* x, float* weight, float* bias, float* avg, float* variance, float* y,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelEval(x, weight, bias, avg, variance, y,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelGrad(float* x, float* grad, float* weight, float* avg, float* variance, float* dx,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelGrad(x, grad, weight, avg, variance, dx,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelParamGrad(float* x, float* grad, float* avg, float* variance, float* dw, float* db,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelParamGrad(x, grad, avg, variance, dw, db,batch,channels,spatial,groups,flags,eps);
+
+    public static void RowVarMean(float* x, float* variance, float* mean, int rows, int columns, int correction)
+        => TileRowVarMean(x, variance, mean, rows, columns, correction);
+
+    public static void RowStdMean(float* x, float* std, float* mean, int rows, int columns, int correction)
+        => TileRowStdMean(x, std, mean, rows, columns, correction);
+
+    public static void LayerNormPlain(float* x, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, y, rows, columns, eps);
+
+    public static void LayerNormWeight(float* x, float* weight, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, weight, y, rows, columns, eps);
+
+    public static void LayerNorm(float* x, float* weight, float* bias, float* y, int rows, int columns, float eps)
+        => TileLayerNorm(x, weight, bias, y, rows, columns, eps);
+
+    public static void AddRmsNorm(float* x, float* residual, float* weight, float* sum, float* y, int rows, int columns, float eps)
+        => TileAddRmsNorm(x, residual, weight, sum, y, rows, columns, eps);
+
+    public static void BatchMatmul(float* left, float* right, float* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulHalf(Half* left, Half* right, Half* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulBFloat(BFloat16* left, BFloat16* right, BFloat16* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmul(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulT(float* left, float* right, float* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulTHalf(Half* left, Half* right, Half* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void BatchMatmulTBFloat(BFloat16* left, BFloat16* right, BFloat16* output,
+                                      int rows, int depth, int columns, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(left, right, output, rows, depth, columns, leftBatches, rightBatches);
+
+    public static void MatmulHalf(Half* left, Half* right, Half* result, int rows, int depth, int cols)
+    {
+        TileMatmul(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulBFloat(BFloat16* left, BFloat16* right, BFloat16* result, int rows, int depth, int cols)
+    {
+        TileMatmul(left, right, result, rows, depth, cols);
+    }
+
+    public static void Matmul(float* left, float* right, float* result,
+                              int rows, int depth, int cols)
+    {
+        TileMatmul(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulTHalf(Half* left, Half* right, Half* result, int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulTBFloat(BFloat16* left, BFloat16* right, BFloat16* result, int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulT(float* left, float* right, float* result,
+                              int rows, int depth, int cols)
+    {
+        TileMatmulT(left, right, result, rows, depth, cols);
+    }
+
+    public static void MatmulLeftT(float* a, float* b, float* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulLeftTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulLeftTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulBothT(float* a, float* b, float* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void MatmulBothTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void MatmulBothTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void BatchMatmulLeftT(float* a, float* b, float* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulLeftT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulLeftTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulLeftT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulLeftTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulLeftT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulBothT(float* a, float* b, float* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulBothT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulBothTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulBothT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulBothTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulBothT(a, b, c, m, k, n, leftBatches, rightBatches);
+}
+#endif

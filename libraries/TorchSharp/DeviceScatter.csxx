@@ -1,0 +1,58 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal static partial class TorchDevice
+{
+    internal static void BlockGradient(Tensor incoming, Tensor delta, int[] runs, int[] divisors, int width)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int n = (int)delta.numel();
+            nint src = DisposeScope.Input(incoming.CastData(float32), 0);
+            nint map = DisposeScope.Input(torch.from_array(runs), 1);
+            nint weights = divisors == null ? map : DisposeScope.Input(torch.from_array(divisors), 2);
+            nint dst = DisposeScope.Output((ulong)delta.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            Cuda.Check(Kernels.BlockGradient(1 + (n - 1) / 256, 256, src, map, weights, dst,
+                                             width, n, divisors != null, stream));
+            delta.AttachDevice(dst, owner);
+            if (own) delta.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static void WriteBlocks(Tensor input, Tensor source, Tensor result, int[] runs, int width, bool add, float scale)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int n = (int)result.numel();
+            int blocks = 1 + (n - 1) / 256;
+            nint x = DisposeScope.Input(input, 0);
+            nint src = DisposeScope.Input(source, 1);
+            nint map = DisposeScope.Input(torch.from_array(runs), 2);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int rc;
+            if (add && input.dtype == float16) rc = Kernels.AddBlocksHalf(blocks, 256, x, src, map, dst, width, n, stream);
+            else if (add && input.dtype == bfloat16) rc = Kernels.AddBlocksBFloat(blocks, 256, x, src, map, dst, width, n, stream);
+            else if (add) rc = Kernels.AddBlocks(blocks, 256, x, src, map, dst, width, n, scale, stream);
+            else if (input.ElementSize == 1) rc = Kernels.Write8(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 2) rc = Kernels.Write16(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 4) rc = Kernels.Write32(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else if (input.ElementSize == 8) rc = Kernels.Write64(x, src, map, dst, (int)source.numel(), n / width, width, stream);
+            else throw new ArgumentException("Unsupported scatter storage width.");
+            Cuda.Check(rc);
+            result.AttachDevice(dst, owner);
+            if (own) result.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

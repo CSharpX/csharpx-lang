@@ -1,0 +1,116 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Tensor this[params long[] indices]
+        {
+            get => Prefix(indices);
+            set => Prefix(indices).copy_(value);
+        }
+
+        private Tensor Prefix(long[] indices)
+        {
+            if (indices == null || indices.Length == 0 || indices.Length > dimensions.Length)
+                throw new ArgumentException("Expected between one and rank integer indices.");
+            Tensor result = this;
+            for (int i = 0; i < indices.Length; i++) result = result.select(0, indices[i]);
+            return result;
+        }
+
+        public Tensor select(long dim, long index)
+        {
+            int axis = Axis(dim, dimensions.Length);
+            long width = dimensions[axis];
+            if (index < 0) index += width;
+            if (index < 0 || index >= width) throw new ArgumentOutOfRangeException("Index outside dimension.");
+            return Window(axis, (int)index, 1, 1, true);
+        }
+
+        public Tensor narrow(long dim, long start, long length)
+        {
+            int axis = Axis(dim, dimensions.Length);
+            long width = dimensions[axis];
+            if (start < 0) start += width;
+            if (start < 0 || start > width || length < 0 || length > width - start)
+                throw new ArgumentOutOfRangeException("Invalid narrow interval.");
+            return Window(axis, (int)start, (int)length, 1, false);
+        }
+
+        public Tensor slice(long dim, long start, long finish, long step = 1)
+        {
+            int axis = Axis(dim, dimensions.Length);
+            if (step <= 0) throw new ArgumentOutOfRangeException("Expected a positive slice step.");
+            long width = dimensions[axis];
+            start = start < 0 ? Math.Max(0L, start + width) : Math.Min(start, width);
+            finish = finish < 0 ? Math.Max(0L, finish + width) : Math.Min(finish, width);
+            long length = finish <= start ? 0L : 1L + (finish - start - 1) / step;
+            return Window(axis, (int)start, (int)length, step, false);
+        }
+
+        private Tensor Window(int axis, int start, int length, long step, bool remove)
+        {
+            long[] size = new long[dimensions.Length - (remove ? 1 : 0)];
+            long[] layout = new long[size.Length];
+            int dst = 0;
+            for (int i = 0; i < dimensions.Length; i++)
+            {
+                if (i == axis && remove) continue;
+                size[dst] = i == axis ? length : dimensions[i];
+                layout[dst++] = i == axis ? ProductStride(steps[i], step) : steps[i];
+            }
+            long offset = ProductStride(steps[axis], start);
+            if (offset > int.MaxValue - origin) throw new ArgumentOutOfRangeException("Invalid storage offset.");
+            AffineParameters q = quantizer;
+            if (HasChannels)
+            {
+                if (axis == q.Axis) q = MoveChannel(size, remove ? -1 : axis, start, step);
+                else q = MoveChannel(size, remove && axis < q.Axis ? q.Axis - 1 : q.Axis);
+            }
+            Tensor output = new Tensor(this, size, layout, origin + (int)offset);
+            output.quantizer = q;
+            if (dimensionNames != null)
+                output.dimensionNames = remove ? WithoutName(axis) : dimensionNames;
+            Track(output, Op.Slice, this, null, 1.0f, axis, start);
+            if (output.history != null) output.history.Step = step;
+            return output;
+        }
+
+        // A select is a one-element slice with the selected dimension removed.
+        // Scatter by logical coordinates, independent of the input's physical layout.
+        private static Tensor SliceGradient(GradNode node, Tensor g, Tensor x)
+        {
+            Tensor result = new Tensor(x.dimensions, g.dtype);
+            Track(result, Op.SliceScatter, g, null, 1.0f, node.Axis, node.Second);
+            if (result.history != null) result.history.Step = node.Step;
+            if (g.numel() == 0) return result;
+            int axis = node.Axis;
+            int width = (int)x.size(axis);
+            int length = g.dim() < x.dim() ? 1 : (int)g.size(axis);
+            int inner = 1;
+            for (int i = axis + 1; i < x.dim(); i++) inner *= (int)x.size(i);
+#if CSXX_GPU_HOST
+            if (result.RestoreSlice(g,axis,node.Second,length,inner,node.Step)) return result;
+#endif
+            g.EnsureHost(false);
+            for (int i = 0; i < g.count; i++)
+            {
+                int row = i / inner;
+                int at = node.Second + (int)((row % length) * node.Step);
+                result.CopyElement(g, g.Address(i), (row / length * width + at) * inner + i % inner);
+            }
+            return result;
+        }
+    }
+}
+
+public static partial class torch
+{
+    public static Tensor select(Tensor input, long dim, long index) => input.select(dim, index);
+    public static Tensor narrow(Tensor input, long dim, long start, long length) => input.narrow(dim, start, length);
+    public static Tensor slice(Tensor input, long dim, long start, long finish, long step = 1)
+        => input.slice(dim, start, finish, step);
+}

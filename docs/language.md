@@ -178,8 +178,9 @@ positional property. Labels are optional at each position and must match
 the corresponding parameter name exactly. For `record Point(int X, int Y)`,
 `Point(X: var x, Y: 0)` and `Point(var x, Y: 0)` are equivalent.
 `Point(Y: 0, X: var x)` is an error because labels cannot reorder positions.
-Extra fields and computed getters do not add positions. Custom deconstructors
-and tuple values are unsupported. Use a final unguarded `_` in a switch expression.
+Extra fields and computed getters do not add positions. Tuple values support
+positional patterns. Custom deconstructors in positional patterns are unsupported.
+Use a final unguarded `_` in a switch expression.
 The limits are 64 positions per clause and 64 bindings per pattern.
 Each positional slot counts toward the 64 distinct paths per match.
 
@@ -224,7 +225,8 @@ or collection local can supply the type to `new`, for example
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
-| `T[,]` | Rectangular, zero-based array with checked row and column indexes. |
+| `T[][]` | Jagged array. `new T[n][]` allocates n null row references. Rows can have different lengths. `int[][] a = [[1], [], [2, 3]];` supplies a type for every collection. |
+| `T[,]`, `T[,,]`, … | Rectangular, zero-based arrays of rank 2 through 32 with checked coordinates. |
 | `class` | A reference to a managed object. Assignment copies the reference. |
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
@@ -239,7 +241,11 @@ order. `Rank`, `Length` and `GetLength(axis)` return the number of axes,
 total element count and size along a zero-based axis. These members also
 work on `T[]`. Empty dimensions retain their sizes. Negative lengths,
 an element count above `int.MaxValue` and invalid coordinates fail before
-access. Jagged arrays and higher ranks are outside the subset.
+access. The compiler also accepts `int[,,] volume = {{{1, 2}}, {{3, 4}}};`
+and `new float[batch, channels, height, width]`. Each level of a nested
+rectangular initializer must have a consistent extent. Specify the
+element type explicitly. A jagged array such as `int[][]` is a different
+type. Mixed jagged and rectangular rank specifiers remain unsupported.
 
 Strings, arrays, classes and interfaces can be `null`. Arrays and ordinary class instances compare by identity. [Positional records](#positional-record-classes) compare by value. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
 
@@ -459,7 +465,28 @@ record Reading(string Name, int Count);
 
 Iteration variables are read-only. Both `var (_, n)` and `(int _, int n)` discard the first position even when a variable named `_` exists. In `(_, var n) = row`, a bare `_` writes to that variable when present. A `foreach ((_, var n) in rows)` loop therefore requires an unbound `_`, since it cannot assign an existing variable.
 
-A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested deconstruction, tuple values, extension deconstructors and member or index destinations are outside the preview.
+A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested deconstruction, extension deconstructors and member or index destinations are outside the preview.
+
+## Tuple values
+
+```csharp
+using System;
+var result = Pick(7);
+var (value, index) = result;
+(int number, long position) copy = result;
+copy.number++;
+Console.WriteLine(result.values + copy.Item1); // 15
+static (int values, int indexes) Pick(int x) => (x, 0);
+```
+
+Use names or `Item1`, `Item2` and subsequent positions. The compiler can infer
+names from simple names and member accesses. Assignment to a declared type uses
+the destination names. Tuples are mutable values. Equal sequences of element
+types share the same storage type. Names alone cannot distinguish overloads.
+Tuple literals, positional equality, common implicit element conversions, flat
+deconstruction and nested values are supported. Explicit `System.ValueTuple`
+metadata, general nested deconstruction and arbitrary target-typed tuple literals
+in overload resolution remain outside this preview.
 
 ## Inheritance
 
@@ -617,6 +644,12 @@ static class Printer
 ```
 
 Overloads work in ordinary classes, generic classes and interfaces. Two declarations that produce the same signature after specialization are rejected. Generic and non-generic methods can share a name. See [generic overload selection](generic-inference.md#rules-in-the-preview). Named arguments, optional arguments and `params` are outside the subset.
+
+The accelerator experiment also recognizes a scalar `value is T result`
+when `T` has the `struct` constraint. The specialization checks exact type
+identity and evaluates the subject once. A `float` fails an `int` pattern
+even when the value could be converted exactly. This supports
+`Tensor.item<float>()` without boxing.
 
 ## Namespaces and generic types
 
@@ -897,7 +930,7 @@ unsafe
 System.Console.WriteLine(count);
 ```
 
-Inside an `unsafe` block, a pointer local can take the address of a mutable `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float` or `double` local or value parameter. Its type must be explicit and match the target. The pointer can read and write the target. Rebinding, arithmetic on addresses, pointer fields, returning pointers and passing them across the C boundary are unsupported.
+Inside an `unsafe` block, an explicitly typed pointer local can hold `null`, an unmanaged address or typed `stackalloc` storage. A declaration such as `int* p;` requires assignment on every reachable path before a read, including an indirect store through `*p`. Use `p = q`, `p += n`, `*p++` and `end - p` on typed pointers. Pointer subtraction requires identical element types and returns a signed `long` count of elements. `void*` has no element stride. A local address may not escape its declaring block through pointer assignment or return. The conservative origin analysis combines branches and loop iterations. Raw pointer casts, external calls and memory reached indirectly remain the programmer's responsibility. See [native ABI](native-abi.md) and [stack storage](byte-views.md#stack-storage-and-lifetimes).
 
 The [Native example](../examples/Native) binds `[DllImport("__Internal")] public static extern double Scale(double value, int factor);` to a linked C function. Import `System.Runtime.InteropServices` and list the C file in `NativeCompile`. The C implementation must match the declaration. Use `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float` and `double` for numeric arguments and results, or `void` for a function with no result. Include `<csxx.h>` in the C implementation so Clang checks its signature. Use `csxx emit-header` to inspect the declarations and `csxx abi --struct Name` for a separate [C and LLVM record layout check](native-abi.md). Definitions without the header still require independent verification. Only build and run trusted native code. This preview does not load dynamic libraries.
 
@@ -922,6 +955,15 @@ The [Native example](../examples/Native) binds `[DllImport("__Internal")] public
 ```
 
 The property and item groups are optional (`<RuntimeProfile>` is an alias for `<MemoryProfile>Managed|Hybrid|Freestanding|Kernel</MemoryProfile>`, and bare-metal projects may also set `<LinkerScript>kernel.ld</LinkerScript>`). A project defaults to an executable named after the manifest. The compiler discovers `.csxx` files recursively, excluding hidden directories, symlinks, `bin`, `obj` and nested project directories. `<SourceGenerator>` items run deterministically during compilation (from `.csxx` source or sandboxed `wasm32-wasip1` `.wasm` modules) and emit SHA-256-cached `obj/generated/*.g.csxx` files, while `<CsxxLibReference>` loads embedded sources and their compilation options from [preview bundles](packages.md#preview-library-bundles-csxxlib) produced by `csxx build --emit-csxxlib`. Local item paths are relative to the declaring manifest. The loader does not run MSBuild. [Source packages](packages.md) use an exact version and SHA-256. Only explicit `add` and `restore` operations can fetch remote content.
+
+The accelerator experiment supports `using static` and `global using static` for
+visible static methods on source-defined, non-generic classes and structs.
+For example, `using static TorchSharp.torch;` brings `randn` and `matmul` into
+scope. Overload resolution considers imported methods in the nearest matching
+scope. Locals and enclosing members take precedence. A non-generic class can
+declare public non-generic static classes. Access them as `torch.nn` or import
+`torch` statically to use `nn` directly. Nested instance types, private types,
+static fields and compiler built-ins such as `System.Math` remain outside this subset.
 
 `csxx new classlib -o MathKit` (or `csxx new --lib MathKit`) creates a source library, while `csxx new console` creates a console application (`--use-program-main` generates an explicit `Program.Main` class instead of top-level statements). Projects created with `csxx new` enable `<ImplicitUsings>enable</ImplicitUsings>` and `<Nullable>enable</Nullable>`, and source files also support `global using` directives and top-level helper functions. Use `csxx add App reference MathKit/MathKit.csxxproj` (or `csxx add MathKit/MathKit.csxxproj --project App`) to insert a reference, `csxx publish` to stage a release binary, and `csxx watch` to rebuild on file changes. The CLI resolves arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 

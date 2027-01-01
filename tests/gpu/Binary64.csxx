@@ -1,0 +1,24 @@
+static unsafe class Kernels
+{
+    public static void Binary64(double* source, double* target, int count, int readElements,
+                                int writeElements, double offset)
+    {
+        BlockRead(source, readElements);
+        BlockWrite(target, writeElements);
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        double a = source[2*i];
+        double b = source[2*i+1];
+        int o = 8*i;
+        target[o] = a + b;
+        target[o+1] = a - b;
+        target[o+2] = a * b;
+        target[o+3] = a / b;
+        target[o+4] = a % b;
+        target[o+5] = -a;
+        target[o+6] = a + offset;
+        target[o+7] = (double)((a == b ? 1 : 0) | (a != b ? 2 : 0)
+            | (a < b ? 4 : 0) | (a <= b ? 8 : 0)
+            | (a > b ? 16 : 0) | (a >= b ? 32 : 0));
+    }
+}

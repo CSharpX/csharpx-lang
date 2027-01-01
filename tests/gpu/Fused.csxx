@@ -1,0 +1,10 @@
+static unsafe class Kernels
+{
+    private static float Eval(float a, float b, float c) => fmaf(a,b,c);
+
+    public static void Fused(float* x, float* y, float* z, float* output, int n)
+    {
+        int i=blockDim.x*blockIdx.x+threadIdx.x;
+        if (i<n) output[i]=Eval(x[i],y[i],z[i]);
+    }
+}

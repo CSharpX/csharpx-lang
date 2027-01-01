@@ -1,0 +1,232 @@
+using System;
+using System.Collections.Generic;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public class LifetimeStatistics
+{
+    public long CreatedOutsideScopeCount { get; internal set; }
+    public long DisposedOutsideScopeCount { get; internal set; }
+    public long CreatedInScopeCount { get; internal set; }
+    public long DisposedInScopeCount { get; internal set; }
+    public long AttachedToScopeCount { get; internal set; }
+    public long DetachedFromScopeCount { get; internal set; }
+    public long ThreadTotalLiveCount =>
+        CreatedInScopeCount + CreatedOutsideScopeCount - DisposedInScopeCount - DisposedOutsideScopeCount;
+
+    public string ToString()
+        => "ThreadTotalLiveCount: " + ThreadTotalLiveCount
+            + "; CreatedOutsideScopeCount: " + CreatedOutsideScopeCount
+            + "; DisposedOutsideScopeCount: " + DisposedOutsideScopeCount
+            + "; CreatedInScopeCount: " + CreatedInScopeCount
+            + "; DisposedInScopeCount: " + DisposedInScopeCount
+            + "; AttachedToScopeCount: " + AttachedToScopeCount
+            + "; DetachedFromScopeCount: " + DetachedFromScopeCount;
+
+    public void Reset()
+    {
+        CreatedOutsideScopeCount = 0;
+        DisposedOutsideScopeCount = 0;
+        CreatedInScopeCount = 0;
+        DisposedInScopeCount = 0;
+        AttachedToScopeCount = 0;
+        DetachedFromScopeCount = 0;
+    }
+}
+
+public class ThreadDisposeScopeStatistics
+{
+    public LifetimeStatistics TensorStatistics { get; } = new LifetimeStatistics();
+    public LifetimeStatistics PackedSequenceStatistics { get; } = new LifetimeStatistics();
+    public long CreatedOutsideScopeCount =>
+        TensorStatistics.CreatedOutsideScopeCount + PackedSequenceStatistics.CreatedOutsideScopeCount;
+    public long DisposedOutsideScopeCount =>
+        TensorStatistics.DisposedOutsideScopeCount + PackedSequenceStatistics.DisposedOutsideScopeCount;
+    public long CreatedInScopeCount =>
+        TensorStatistics.CreatedInScopeCount + PackedSequenceStatistics.CreatedInScopeCount;
+    public long DisposedInScopeCount =>
+        TensorStatistics.DisposedInScopeCount + PackedSequenceStatistics.DisposedInScopeCount;
+    public long AttachedToScopeCount =>
+        TensorStatistics.AttachedToScopeCount + PackedSequenceStatistics.AttachedToScopeCount;
+    public long DetachedFromScopeCount =>
+        TensorStatistics.DetachedFromScopeCount + PackedSequenceStatistics.DetachedFromScopeCount;
+    public long ThreadTotalLiveCount =>
+        TensorStatistics.ThreadTotalLiveCount + PackedSequenceStatistics.ThreadTotalLiveCount;
+
+    public string ToString()
+        => "ThreadTotalLiveCount: " + ThreadTotalLiveCount
+            + "; CreatedOutsideScopeCount: " + CreatedOutsideScopeCount
+            + "; DisposedOutsideScopeCount: " + DisposedOutsideScopeCount
+            + "; CreatedInScopeCount: " + CreatedInScopeCount
+            + "; DisposedInScopeCount: " + DisposedInScopeCount
+            + "; AttachedToScopeCount: " + AttachedToScopeCount
+            + "; DetachedFromScopeCount: " + DetachedFromScopeCount;
+
+    public void Reset()
+    {
+        TensorStatistics.Reset();
+        PackedSequenceStatistics.Reset();
+    }
+}
+
+public class DisposeScopeManager
+{
+    [ThreadStatic] private static ThreadDisposeScopeStatistics counters;
+    public static ThreadDisposeScopeStatistics Statistics
+    {
+        get
+        {
+            if (counters == null) counters = new ThreadDisposeScopeStatistics();
+            return counters;
+        }
+    }
+}
+
+internal sealed class ScopeItem
+{
+    internal IDisposable Item;
+    internal DisposeScope Owner;
+    internal ScopeItem Previous;
+    internal ScopeItem Next;
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        internal ScopeItem registration;
+        private bool disposed;
+        [ThreadStatic] private static int savedReads;
+        public bool IsInvalid => disposed;
+        public string name { get; set; }
+        internal DisposeScope OwningDisposeScope => registration == null ? null : registration.Owner;
+
+        private void RegisterLifetime()
+        {
+#if CSXX_GPU_HOST
+            version.Handles++;
+#endif
+            var scope = DisposeScope.Current;
+            var stats = DisposeScopeManager.Statistics.TensorStatistics;
+            if (scope == null) stats.CreatedOutsideScopeCount++;
+            else
+            {
+                scope.Register(this);
+                stats.CreatedInScopeCount++;
+            }
+        }
+
+        internal void RequireValid()
+        {
+            if (disposed && savedReads == 0) throw new ObjectDisposedException("Tensor");
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+#if CSXX_GPU_HOST
+            if (version.Handles == 1 && !version.Saved) DisposeScope.ReleaseStorage(version);
+            version.Handles--;
+#endif
+            var stats = DisposeScopeManager.Statistics.TensorStatistics;
+            if (registration != null)
+            {
+                registration.Owner.MarkAsDisposed(this);
+                stats.DisposedInScopeCount++;
+            }
+            else stats.DisposedOutsideScopeCount++;
+            disposed = true;
+        }
+
+        private void SaveForBackward()
+        {
+#if CSXX_GPU_HOST
+            version.Saved = true;
+#endif
+        }
+
+        internal void KeepStorage(DisposeScope target)
+        {
+            RequireValid();
+#if CSXX_GPU_HOST
+            if (history == null && gradientValue is null)
+            {
+                KeepAllocation(target);
+                return;
+            }
+            // A moved output can still need intermediate values and masks
+            // after their public tensor handles have left the inner scope.
+            var seen = new HashSet<long>();
+            var stack = new Stack<Tensor>();
+            stack.Push(this);
+            savedReads++;
+            try
+            {
+                while (stack.Count != 0)
+                {
+                    var t = stack.Pop();
+                    if (!seen.Add(t.id)) continue;
+                    t.KeepAllocation(target);
+                    if (t.gradientValue is not null) stack.Push(t.gradientValue);
+                    var node = t.history;
+                    if (node == null) continue;
+                    if (node.Left is not null) stack.Push(node.Left);
+                    if (node.Right is not null) stack.Push(node.Right);
+                    if (node.Auxiliary is not null) stack.Push(node.Auxiliary);
+                    if (node.Parents != null)
+                        foreach (Tensor parent in node.Parents) stack.Push(parent);
+                    if (node.SavedTensors != null)
+                        foreach (Tensor index in node.SavedTensors) stack.Push(index);
+                }
+            }
+            finally { savedReads--; }
+#endif
+        }
+
+        private void KeepAllocation(DisposeScope target)
+        {
+#if CSXX_GPU_HOST
+            if (!is_device_resident) return;
+            if (target == null)
+            {
+                EnsureHost(true);
+                return;
+            }
+            // Never shorten the lifetime of storage shared with another view.
+            // Only transfer ownership when the allocation belongs to a child.
+            while (!target.Includes(version.Owner))
+            {
+                long parent = DisposeScope.Promote(version.Owner, version.Device);
+                if (parent == 0) throw new InvalidOperationException("Unrelated scope.");
+                version.Owner = parent;
+            }
+#endif
+        }
+
+        public Tensor MoveToOtherDisposeScope(DisposeScope? other)
+        {
+            RequireValid();
+            if (registration != null) registration.Owner.MoveToOther(other, this);
+            else if (other != null) other.Attach(this);
+            else KeepStorage(null);
+            return this;
+        }
+
+        public Tensor MoveToOtherDisposeScope(Tensor other)
+            => MoveToOtherDisposeScope(other.OwningDisposeScope);
+
+        public Tensor DetatchFromDisposeScope() => DetachFromDisposeScope();
+
+        private Tensor FinishConversion(Tensor result, bool disposeAfter)
+        {
+            if (disposeAfter)
+            {
+                if (object.ReferenceEquals(result, this))
+                    result = Track(new Tensor(this, dimensions, steps, origin), Op.Transfer, this);
+                Dispose();
+            }
+            return result;
+        }
+    }
+}

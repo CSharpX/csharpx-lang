@@ -1,0 +1,232 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Keep both operands in the promoted real precision. None of the
+    // arithmetic below treats an interleaved buffer as a flat real tensor.
+    private static Tensor ComponentOf(Tensor x, ScalarType lane, bool imaginary)
+    {
+        if (x.is_complex()) return (imaginary ? x.imag : x.real).to_type(lane);
+        return imaginary ? zeros_like(x,dtype:lane) : x.to_type(lane);
+    }
+
+    private static Tensor ComplexProduct(Tensor x, Tensor y)
+    {
+        if (x.dtype != y.dtype) throw new ArgumentException("matmul requires matching dtypes.");
+        Tensor a=x.real;
+        Tensor b=x.imag;
+        Tensor c=y.real;
+        Tensor d=y.imag;
+        // Each product goes through the normal broadcast/GEMM planner.
+        return complex(matmul(a,c)-matmul(b,d),matmul(a,d)+matmul(b,c));
+    }
+
+    private static Tensor ComplexBinary(Tensor left, Tensor right, Op op, ScalarType type,
+                                        float alpha, Scalar exact)
+    {
+        Tensor.ResolvePlacement(left,right);
+        ScalarType lane = type == complex128 ? float64 : float32;
+        Tensor a = ComponentOf(left,lane,false);
+        Tensor b = ComponentOf(left,lane,true);
+        Tensor c = ComponentOf(right,lane,false);
+        Tensor d = ComponentOf(right,lane,true);
+        if (op == Op.Add || op == Op.Sub)
+        {
+            if (exact != null && exact.Type == ScalarType.Bool)
+                throw new ArgumentException("Boolean alpha requires a boolean result.");
+            double re = exact == null ? (double)alpha : exact.RealPart();
+            double im = exact == null ? 0.0 : exact.ImaginaryPart();
+            if (im != 0.0)
+            {
+                Tensor rotated = c*re-d*im;
+                d = c*im+d*re;
+                c = rotated;
+            }
+            else if (re != 1.0) { c=c*re; d=d*re; }
+            return op == Op.Add ? complex(a+c,b+d) : complex(a-c,b-d);
+        }
+        if (op == Op.Mul)
+        {
+            if (!right.is_complex()) return complex(a*c,b*c);
+            if (!left.is_complex()) return complex(a*c,a*d);
+            return complex(a*c-b*d,a*d+b*c);
+        }
+        if (op == Op.Div)
+        {
+            if (!right.is_complex()) return complex(a/c,b/c);
+            // Scale by the larger component before squaring. Preserve
+            // the two independent signed infinities for a zero divisor.
+            Tensor scale = c.abs().maximum(d.abs());
+            Tensor zero = scale.eq(0L);
+            Tensor safe = scale.where(zero.logical_not(),1L);
+            Tensor u = c/safe;
+            Tensor v = d/safe;
+            Tensor den = u.square()+v.square();
+            Tensor ar = a/safe;
+            Tensor br = b/safe;
+            Tensor x = (ar*u+br*v).where(zero.logical_not(),a);
+            Tensor y = (br*u-ar*v).where(zero.logical_not(),b);
+            return complex(x/den,y/den);
+        }
+        if (op == Op.TensorPow)
+        {
+            Tensor basis = left.is_complex() && left.dtype==type ? left : complex(a,b);
+            Tensor power = right.is_complex() && right.dtype==type ? right : complex(c,d);
+            return Tensor.ComplexTensorPower(basis,power);
+        }
+        throw new ArgumentException("Operation does not accept complex operands.");
+    }
+
+    public static Tensor hypot(Tensor left, Tensor right)
+    {
+        ScalarType kind = result_type(left,right);
+        if (!is_floating_point(kind)) throw new ArgumentException("hypot requires real floating inputs.");
+        if (kind == float16 || kind == bfloat16)
+            return hypot(left.@float(),right.@float()).to_type(kind);
+        Tensor a = left.to_type(kind).abs();
+        Tensor b = right.to_type(kind).abs();
+        Tensor scale = a.maximum(b);
+        Tensor active = scale.ne(0L);
+        Tensor divisor = scale.where(active,1L);
+        Tensor sum = (a/divisor).square() + (b/divisor).square();
+        Tensor result = scale*sum.where(active,1L).sqrt();
+        Tensor infinite = a.isinf().logical_or(b.isinf());
+        return result.where(infinite.logical_not(),double.PositiveInfinity);
+    }
+
+    public static Tensor angle(Tensor input) => input.angle();
+
+    private static Tensor ComplexRoot(Tensor x, Tensor y)
+    {
+        Tensor radius = hypot(x,y);
+        Tensor active = radius.ne(0L);
+        Tensor safe = radius.where(active,1L);
+        Tensor large = safe.sqrt()*((x.abs()/safe+1.0)*0.5).sqrt();
+        Tensor small = y.abs()/(large*2.0);
+        Tensor positive = x.ge(0L);
+        Tensor u = large.where(positive,small).where(active,0L);
+        Tensor v = small.where(positive,large).where(active,0L);
+        // Correct the indeterminate inf/inf terms in a scaled root.
+        Tensor ix = x.isinf();
+        Tensor iy = y.isinf();
+        Tensor specialU = x.abs().where(positive,0L);
+        Tensor specialV = x.abs().where(positive.logical_not(),0L);
+        u = specialU.where(ix,u).where(iy.logical_not(),double.PositiveInfinity);
+        v = specialV.where(ix,v).where(iy.logical_not(),double.PositiveInfinity);
+        return complex(u,v.neg().where(y.signbit(),v));
+    }
+
+    private static Tensor ComplexPower(Tensor input, double exponent)
+    {
+        if (exponent==1.0) return input.clone();
+        if (exponent==2.0) return input*input;
+        if (exponent==0.5) return input.sqrt();
+        if (exponent==-1.0) return 1.0/input;
+        if (exponent==0.0) return input.where(zeros_like(input,dtype:ScalarType.Bool),1L);
+        return polar(input.abs().pow(exponent),input.angle()*exponent);
+    }
+
+    // Use exp(-2|x|) to avoid forming overflowing sinh and cosh terms.
+    private static Tensor ComplexTanh(Tensor x, Tensor y)
+    {
+        Tensor neg = x.signbit();
+        Tensor u = x.neg().where(neg,x)*(-2.0);
+        Tensor e = u.exp();
+        Tensor oneMinus = -u.expm1();
+        Tensor c = y.cos();
+        Tensor denominator = oneMinus.square()+4.0*e*c.square();
+        Tensor a = oneMinus*(1.0+e)/denominator;
+        return complex((-a).where(neg,a),4.0*e*c*y.sin()/denominator);
+    }
+
+    // Reflect into the upper half-plane, where sqrt(1-z^2)-i*z
+    // adds terms of like sign. Restore the side of each branch cut.
+    private static Tensor CircularInverse(Tensor x, Tensor imaginary, Op op)
+    {
+        Tensor below = imaginary.signbit();
+        Tensor y = (-imaginary).where(below,imaginary);
+        Tensor root = ComplexRoot(1.0-(x-y)*(x+y),(-2.0*x)*y);
+        Tensor a = root.real+y;
+        Tensor b = x-root.imag;
+        Tensor phase = b.atan2(a);
+        Tensor height = hypot(a,b).log();
+        Tensor v = (-height).where(below,height);
+        if (op == Op.Asin) return complex(phase,v);
+        Tensor complement = Math.PI*0.5-phase;
+        if (op == Op.Acos) return complex(complement,-v);
+        return complex(height,(-complement).where(below,complement));
+    }
+
+    private static Tensor ComplexUnary(Tensor z, Op op, double parameter)
+    {
+        Tensor a = z.real;
+        Tensor b = z.imag;
+        if (op == Op.Neg) return complex(-a,-b);
+        if (op == Op.Abs) return hypot(a,b);
+        if (op == Op.Square) return complex(a.square()-b.square(),(a*b)*2.0);
+        if (op == Op.Sqrt) return ComplexRoot(a,b);
+        if (op == Op.Rsqrt) return 1.0/z.sqrt();
+        if (op == Op.Reciprocal) return 1.0/z;
+        if (op == Op.Pow) return ComplexPower(z,parameter);
+        if (op == Op.Exp) return polar(a.exp(),b);
+        if (op == Op.Exp2) return (z*Math.Log(2.0)).exp();
+        if (op == Op.Log) return complex(hypot(a,b).log(),z.angle());
+        if (op == Op.Log2) return z.log()/Math.Log(2.0);
+        if (op == Op.Log10) return z.log()/Math.Log(10.0);
+        if (op == Op.Sin) return complex(a.sin()*b.cosh(),a.cos()*b.sinh());
+        if (op == Op.Cos) return complex(a.cos()*b.cosh(),-(a.sin()*b.sinh()));
+        if (op == Op.Sinh) return complex(a.sinh()*b.cos(),a.cosh()*b.sin());
+        if (op == Op.Cosh) return complex(a.cosh()*b.cos(),a.sinh()*b.sin());
+        if (op == Op.Tanh) return ComplexTanh(a,b);
+        if (op == Op.Tan)
+        {
+            Tensor t = ComplexTanh(-b,a);
+            return complex(t.imag,-t.real);
+        }
+        if (op == Op.Asin || op == Op.Acos || op == Op.Acosh) return CircularInverse(a,b,op);
+        if (op == Op.Asinh)
+        {
+            Tensor t = CircularInverse(-b,a,Op.Asin);
+            return complex(t.imag,-t.real);
+        }
+        if (op == Op.Atanh) return (z.log1p()-(-z).log1p())*0.5;
+        if (op == Op.Atan)
+        {
+            Tensor t = complex(-b,a).atanh();
+            return complex(t.imag,-t.real);
+        }
+        if (op == Op.Sigmoid) return 1.0/(1.0+(-z).exp());
+        if (op == Op.Silu) return z*z.sigmoid();
+        throw new ArgumentException("Operation does not accept complex input.");
+    }
+
+    public partial class Tensor
+    {
+        public Tensor hypot(Tensor other) => torch.hypot(this,other);
+
+        public Tensor angle()
+        {
+            if (!is_complex())
+            {
+                var value = is_integral() ? this.to_type(float32) : this;
+                return value.where(value.isnan(),torch.zeros_like(value)).where(value.lt(0L).logical_not(),Math.PI);
+            }
+            Tensor x = real;
+            Tensor y = imag;
+            // At the origin atan2 would give a 0/0 derivative. Keep the
+            // sign bits of both operands and make the derivative zero.
+            Tensor active = x.ne(0L).logical_or(y.ne(0L));
+            Tensor safe = x.where(active,x.signbit().to_type(x.dtype)*(-2.0)+1.0);
+            return y.where(active,y.detach()).atan2(safe);
+        }
+
+        private Tensor ComplexSign()
+        {
+            Tensor magnitude = abs();
+            Tensor nonzero = magnitude.ne(0L);
+            return (this / magnitude.where(nonzero,1L)).where(nonzero,0L);
+        }
+    }
+}

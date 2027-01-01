@@ -1,0 +1,129 @@
+using System;
+
+namespace System.Numerics;
+
+public readonly struct Complex
+{
+    private readonly double re;
+    private readonly double im;
+
+    public Complex(double real, double imaginary)
+    {
+        re = real;
+        im = imaginary;
+    }
+
+    public double Real => re;
+    public double Imaginary => im;
+    public double Magnitude => Abs(this);
+    public double Phase => Math.Atan2(im,re);
+    public static Complex Zero => new Complex(0.0,0.0);
+    public static Complex One => new Complex(1.0,0.0);
+    public static Complex ImaginaryOne => new Complex(0.0,1.0);
+    public static Complex NaN => new Complex(double.NaN,double.NaN);
+    public static Complex Infinity => new Complex(double.PositiveInfinity,double.PositiveInfinity);
+
+    public static double Abs(Complex value)
+    {
+        double x = Math.Abs(value.re);
+        double y = Math.Abs(value.im);
+        if (double.IsInfinity(x) || double.IsInfinity(y)) return double.PositiveInfinity;
+        if (double.IsNaN(x) || double.IsNaN(y)) return double.NaN;
+        double hi = Math.Max(x,y);
+        if (hi == 0.0) return 0.0;
+        double ratio = Math.Min(x,y) / hi;
+        return hi * Math.Sqrt(1.0 + ratio * ratio);
+    }
+
+    public static bool IsFinite(Complex value) => double.IsFinite(value.re) && double.IsFinite(value.im);
+    public static bool IsInfinity(Complex value) => double.IsInfinity(value.re) || double.IsInfinity(value.im);
+    public static bool IsNaN(Complex value) => !IsInfinity(value) && !IsFinite(value);
+    public static bool IsRealNumber(Complex value) => value.im == 0.0 && !double.IsNaN(value.re);
+    public static bool IsImaginaryNumber(Complex value) => value.re == 0.0 && !double.IsNaN(value.im);
+
+    public static Complex FromPolarCoordinates(double magnitude, double phase)
+        => new Complex(magnitude*Math.Cos(phase),magnitude*Math.Sin(phase));
+    public static Complex Conjugate(Complex value) => new Complex(value.re,-value.im);
+    public static Complex Negate(Complex value) => new Complex(-value.re,-value.im);
+    public static Complex Add(Complex left, Complex right) => new Complex(left.re+right.re,left.im+right.im);
+    public static Complex Subtract(Complex left, Complex right) => new Complex(left.re-right.re,left.im-right.im);
+    public static Complex Multiply(Complex left, Complex right)
+        => new Complex(left.re*right.re-left.im*right.im,left.re*right.im+left.im*right.re);
+
+    public static Complex Divide(Complex dividend, Complex divisor)
+    {
+        // Choose the dominant denominator component before forming a
+        // ratio. Squaring an unscaled denominator needlessly overflows.
+        if (Math.Abs(divisor.re) > Math.Abs(divisor.im))
+        {
+            double ratio = divisor.im/divisor.re;
+            double d = divisor.re+divisor.im*ratio;
+            return new Complex((dividend.re+dividend.im*ratio)/d,(dividend.im-dividend.re*ratio)/d);
+        }
+        else
+        {
+            double ratio = divisor.re/divisor.im;
+            double d = divisor.im+divisor.re*ratio;
+            return new Complex((dividend.im+dividend.re*ratio)/d,(-dividend.re+dividend.im*ratio)/d);
+        }
+    }
+
+    public static Complex Reciprocal(Complex value)
+        => value.re==0.0 && value.im==0.0 ? Zero : Divide(One,value);
+
+    public static Complex Sqrt(Complex value)
+    {
+        double x = value.re;
+        double y = value.im;
+        if (y==0.0)
+            return x<0.0 ? new Complex(0.0,Math.Sqrt(-x)) : new Complex(Math.Sqrt(x),0.0);
+        if (double.IsInfinity(y)) return new Complex(double.PositiveInfinity,y);
+        if (double.IsNegativeInfinity(x)) return new Complex(0.0,Math.CopySign(double.PositiveInfinity,y));
+        if (double.IsPositiveInfinity(x)) return new Complex(x,Math.CopySign(0.0,y));
+        double scale = Math.Max(Math.Abs(x),Math.Abs(y));
+        double root = Math.Sqrt(scale)*Math.Sqrt(0.5*(Abs(new Complex(x/scale,y/scale))+Math.Abs(x/scale)));
+        if (x>=0.0) return new Complex(root,y/(2.0*root));
+        return new Complex(Math.Abs(y)/(2.0*root),Math.CopySign(root,y));
+    }
+
+    public static Complex Exp(Complex value) => FromPolarCoordinates(Math.Exp(value.re),value.im);
+    public static Complex Log(Complex value) => new Complex(Math.Log(Abs(value)),value.Phase);
+    public static Complex Log(Complex value, double baseValue)
+        => Divide(Log(value),Log(new Complex(baseValue,0.0)));
+    public static Complex Log10(Complex value) => Log(value,10.0);
+    public static Complex Pow(Complex value, Complex power)
+    {
+        if (power.re==0.0 && power.im==0.0) return One;
+        if (value.re==0.0 && value.im==0.0) return Zero;
+        return Exp(Multiply(power,Log(value)));
+    }
+    public static Complex Pow(Complex value, double power) => Pow(value,new Complex(power,0.0));
+
+    public static Complex Sin(Complex value)
+        => new Complex(Math.Sin(value.re)*Math.Cosh(value.im),Math.Cos(value.re)*Math.Sinh(value.im));
+    public static Complex Cos(Complex value)
+        => new Complex(Math.Cos(value.re)*Math.Cosh(value.im),-Math.Sin(value.re)*Math.Sinh(value.im));
+    public static Complex Tan(Complex value) => Divide(Sin(value),Cos(value));
+    public static Complex Sinh(Complex value)
+        => new Complex(Math.Sinh(value.re)*Math.Cos(value.im),Math.Cosh(value.re)*Math.Sin(value.im));
+    public static Complex Cosh(Complex value)
+        => new Complex(Math.Cosh(value.re)*Math.Cos(value.im),Math.Sinh(value.re)*Math.Sin(value.im));
+    public static Complex Tanh(Complex value) => Divide(Sinh(value),Cosh(value));
+
+    public static Complex operator +(Complex value) => value;
+    public static Complex operator -(Complex value) => Negate(value);
+    public static Complex operator +(Complex left, Complex right) => Add(left,right);
+    public static Complex operator -(Complex left, Complex right) => Subtract(left,right);
+    public static Complex operator *(Complex left, Complex right) => Multiply(left,right);
+    public static Complex operator /(Complex left, Complex right) => Divide(left,right);
+    public static Complex operator *(Complex left, double right) => new Complex(left.re*right,left.im*right);
+    public static Complex operator *(double left, Complex right) => new Complex(left*right.re,left*right.im);
+    public static Complex operator /(Complex left, double right) => new Complex(left.re/right,left.im/right);
+    public static bool operator ==(Complex left, Complex right) => left.re==right.re && left.im==right.im;
+    public static bool operator !=(Complex left, Complex right) => left.re!=right.re || left.im!=right.im;
+    public static implicit operator Complex(double value) => new Complex(value,0.0);
+
+    public bool Equals(Complex value)
+        => (re==value.re || (double.IsNaN(re) && double.IsNaN(value.re))) &&
+           (im==value.im || (double.IsNaN(im) && double.IsNaN(value.im)));
+}

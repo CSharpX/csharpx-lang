@@ -1,0 +1,130 @@
+using System;
+
+namespace System.Collections.Generic;
+
+public interface ICollection<T> : IEnumerable<T>
+{
+    int Count { get; }
+    bool IsReadOnly { get; }
+    void Add(T item);
+    void Clear();
+    bool Contains(T item);
+    void CopyTo(T[] array, int arrayIndex);
+    bool Remove(T item);
+}
+
+public interface IList<T> : ICollection<T>
+{
+    T this[int index] { get; set; }
+    int IndexOf(T item);
+    void Insert(int index, T item);
+    void RemoveAt(int index);
+}
+
+public interface IReadOnlyCollection<out T> : IEnumerable<T>
+{
+    int Count { get; }
+}
+
+public interface IReadOnlyList<out T> : IReadOnlyCollection<T>
+{
+    T this[int index] { get; }
+}
+
+// A List<T> remains the same object when used through any of these interfaces.
+public partial class List<T> : IList<T>, IReadOnlyList<T>
+{
+    public bool IsReadOnly => false;
+    public T this[int index]
+    {
+        get => GetItem(index);
+        set => SetItem(index, value);
+    }
+
+    public void CopyTo(T[] array, int arrayIndex)
+        => ArrayListView<T>.Copy(items, Count, array, arrayIndex);
+
+    internal int EnumerationVersion => version;
+    public IEnumerator<T> GetEnumerator() => new ListCursor<T>(this);
+}
+
+internal sealed class ListCursor<T> : IEnumerator<T>
+{
+    private List<T> source;
+    private int version;
+    private int index;
+    private T current;
+
+    public ListCursor(List<T> list)
+    {
+        source = list;
+        version = list.EnumerationVersion;
+    }
+
+    public bool MoveNext()
+    {
+        if (version != source.EnumerationVersion)
+            throw new InvalidOperationException("list modified during enumeration");
+        if (index >= source.Count)
+        {
+            current = default(T);
+            return false;
+        }
+        current = source[index++];
+        return true;
+    }
+
+    public T Current() => current;
+    public void Dispose() { }
+}
+
+// Arrays have a fixed size but the elements remain writable. No element
+// buffer is allocated or copied when adapting a vector to a list interface.
+internal sealed class ArrayListView<T> : IList<T>, IReadOnlyList<T>
+{
+    private T[] items;
+
+    private ArrayListView(T[] source) { items = source; }
+    internal static ArrayListView<T> Wrap(T[] source)
+    {
+        if (source == null) return null;
+        return new ArrayListView<T>(source);
+    }
+
+    public int Count => items.Length;
+    public bool IsReadOnly => true;
+    public T this[int index]
+    {
+        get { Validate(index); return items[index]; }
+        set { Validate(index); items[index] = value; }
+    }
+
+    private void Validate(int index)
+    {
+        if (index < 0 || index >= items.Length) throw new ArgumentOutOfRangeException("index");
+    }
+
+    public int IndexOf(T item)
+    {
+        for (int i = 0; i < items.Length; ++i)
+            if (Intrinsic.Equal(items[i],item)) return i;
+        return -1;
+    }
+
+    public bool Contains(T item) => IndexOf(item) >= 0;
+    public void CopyTo(T[] array, int arrayIndex) => Copy(items, items.Length, array, arrayIndex);
+    internal static void Copy(T[] source, int count, T[] array, int arrayIndex)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        if (arrayIndex < 0) throw new ArgumentOutOfRangeException("arrayIndex");
+        if (arrayIndex > array.Length - count) throw new ArgumentException("Destination too short.");
+        for (int i = 0; i < count; ++i) array[arrayIndex+i] = source[i];
+    }
+
+    public IEnumerator<T> GetEnumerator() => new System.Linq.Source<T>(items);
+    public void Add(T item) { throw new NotSupportedException(); }
+    public void Insert(int index, T item) { throw new NotSupportedException(); }
+    public void Clear() { throw new NotSupportedException(); }
+    public bool Remove(T item) { throw new NotSupportedException(); }
+    public void RemoveAt(int index) { throw new NotSupportedException(); }
+}

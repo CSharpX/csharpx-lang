@@ -86,10 +86,18 @@ number:
 "#
             )
         };
-        let numeric = if def.wide {
-            "  %text = call ptr @csxx_from_i64(i64 %value)"
-        } else {
-            "  %wide = sext i32 %value to i64\n  %text = call ptr @csxx_from_i64(i64 %wide)"
+        let base = def.underlying();
+        let numeric = match base {
+            Type::Long => "  %text = call ptr @csxx_from_i64(i64 %value)".to_owned(),
+            Type::ULong => {
+                "  %text = call ptr @csxx_format_integer(i64 %value, i32 -64, ptr null)".to_owned()
+            }
+            _ => {
+                let extend = if base.unsigned() { "zext" } else { "sext" };
+                format!(
+                    "  %wide = {extend} {t} %value to i64\n  %text = call ptr @csxx_from_i64(i64 %wide)"
+                )
+            }
         };
         writeln!(self.globals, "define internal ptr @csxx.enum.{id}({t} %value) {{\nentry:\n  switch {t} %value, label %other [\n{targets}  ]\n{returns}other:\n{flags}{numeric}\n  ret ptr %text\n}}").unwrap();
     }

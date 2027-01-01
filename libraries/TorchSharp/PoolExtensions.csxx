@@ -1,0 +1,142 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static LPPool1d LPPool1d(double norm_type, long kernel_size, long? stride = null, bool ceil_mode = false)
+            => new LPPool1d { norm_type=norm_type, kernel_size=kernel_size, stride=stride, ceil_mode=ceil_mode };
+
+        public static LPPool2d LPPool2d(double norm_type, long[] kernel_size, long[] stride = null, bool ceil_mode = false)
+            => new LPPool2d { norm_type=norm_type, kernel_size=kernel_size, stride=stride, ceil_mode=ceil_mode };
+
+        public static LPPool2d LPPool2d(double norm_type, long kernel_size, long? stride = null, bool ceil_mode = false)
+            => LPPool2d(norm_type,WindowPlan.Repeat(2,kernel_size),PoolSize(2,stride),ceil_mode);
+
+        public static LPPool2d LPPool2d(double norm_type, (long,long) kernel_size, (long,long)? stride = null, bool ceil_mode = false)
+            => LPPool2d(norm_type,Pair(kernel_size),stride.HasValue ? Pair(stride.Value) : null,ceil_mode);
+
+        public static MaxUnpool1d MaxUnpool1d(long kernel_size, long? stride = null, long? padding = null)
+            => new MaxUnpool1d { kernel_size=kernel_size, stride=stride, padding=padding };
+
+        public static MaxUnpool2d MaxUnpool2d(long[] kernel_size, long[] stride = null, long[] padding = null)
+            => new MaxUnpool2d { kernel_size=kernel_size, stride=stride, padding=padding };
+
+        public static MaxUnpool2d MaxUnpool2d(long kernel_size, long? stride = null, long? padding = null)
+            => MaxUnpool2d(WindowPlan.Repeat(2,kernel_size),PoolSize(2,stride),PoolSize(2,padding));
+
+        public static MaxUnpool2d MaxUnpool2d((long,long) kernel_size, (long,long)? stride = null, (long,long)? padding = null)
+            => MaxUnpool2d(nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                    padding.HasValue ? nn.Pair(padding.Value) : null);
+
+        public static MaxUnpool3d MaxUnpool3d(long[] kernel_size, long[] stride = null, long[] padding = null)
+            => new MaxUnpool3d { kernel_size=kernel_size, stride=stride, padding=padding };
+
+        public static MaxUnpool3d MaxUnpool3d(long kernel_size, long? stride = null, long? padding = null)
+            => MaxUnpool3d(WindowPlan.Repeat(3,kernel_size),PoolSize(3,stride),PoolSize(3,padding));
+
+        public static MaxUnpool3d MaxUnpool3d((long,long,long) kernel_size, (long,long,long)? stride = null, (long,long,long)? padding = null)
+            => MaxUnpool3d(nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                    padding.HasValue ? nn.Triple(padding.Value) : null);
+
+        public static partial class functional
+        {
+            public static Tensor lp_pool1d(Tensor input, double norm_type, long kernel_size, long? stride = null, bool ceil_mode = false)
+                => PowerPool(input,1,norm_type,new long[] { kernel_size },PoolSize(1,stride),ceil_mode);
+
+            public static Tensor lp_pool2d(Tensor input, double norm_type, long[] kernel_size, long[] stride = null, bool ceil_mode = false)
+                => PowerPool(input,2,norm_type,kernel_size,stride,ceil_mode);
+
+            public static Tensor lp_pool2d(Tensor input, double norm_type, long kernel_size, long? stride = null, bool ceil_mode = false)
+                => lp_pool2d(input,norm_type,WindowPlan.Repeat(2,kernel_size),PoolSize(2,stride),ceil_mode);
+
+            public static Tensor lp_pool2d(Tensor input, double norm_type, (long,long) kernel_size, (long,long)? stride = null, bool ceil_mode = false)
+                => lp_pool2d(input,norm_type,nn.Pair(kernel_size),stride.HasValue ? nn.Pair(stride.Value) : null,ceil_mode);
+
+            private static Tensor PowerPool(Tensor input, int rank, double exponent, long[] kernel, long[] stride, bool ceil)
+            {
+                if (exponent == 0 || double.IsNaN(exponent)) throw new ArgumentOutOfRangeException("norm_type");
+                if (double.IsInfinity(exponent))
+                {
+                    Tensor magnitudes = input.abs();
+                    Tensor selected = Pool(exponent < 0 ? magnitudes.neg() : magnitudes,rank,true,kernel,stride,
+                                           null,null,ceil,false,null,null,out Tensor ids);
+                    return exponent < 0 ? selected.neg() : selected;
+                }
+                int area = Tensor.Count(WindowPlan.Vector(kernel,rank,0,1,"kernel_size"));
+                Tensor mean = Pool(input.pow((float)exponent),rank,false,kernel,stride,null,null,
+                                   ceil,true,null,null,out Tensor unused);
+                Tensor power = mean.mul((float)area);
+                Tensor zero = power.eq(0L);
+                // A zero window has zero derivative, including sqrt at 0.
+                Tensor safe = power.masked_fill(zero,1L);
+                return safe.pow((float)(1.0/exponent)).masked_fill(zero,exponent < 0 ? double.PositiveInfinity : 0.0);
+            }
+
+            public static Tensor max_unpool1d(Tensor input, Tensor indices, long kernel_size,
+                long? stride = null, long? padding = null, long[] output_size = null)
+                => Unpool(input,indices,1,WindowPlan.Repeat(1,kernel_size),PoolSize(1,stride),PoolSize(1,padding),output_size);
+
+            public static Tensor max_unpool2d(Tensor input, Tensor indices, long[] kernel_size,
+                long[] stride = null, long[] padding = null, long[] output_size = null)
+                => Unpool(input,indices,2,kernel_size,stride,padding,output_size);
+
+            public static Tensor max_unpool2d(Tensor input, Tensor indices, long kernel_size,
+                long? stride = null, long? padding = null, long[] output_size = null)
+                => max_unpool2d(input,indices,WindowPlan.Repeat(2,kernel_size),PoolSize(2,stride),PoolSize(2,padding),output_size);
+
+            public static Tensor max_unpool2d(Tensor input, Tensor indices, (long,long) kernel_size,
+                (long,long)? stride = null, (long,long)? padding = null, long[] output_size = null)
+                => max_unpool2d(input,indices,nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                    padding.HasValue ? nn.Pair(padding.Value) : null,output_size);
+
+            public static Tensor max_unpool3d(Tensor input, Tensor indices, long[] kernel_size,
+                long[] stride = null, long[] padding = null, long[] output_size = null)
+                => Unpool(input,indices,3,kernel_size,stride,padding,output_size);
+
+            public static Tensor max_unpool3d(Tensor input, Tensor indices, long kernel_size,
+                long? stride = null, long? padding = null, long[] output_size = null)
+                => max_unpool3d(input,indices,WindowPlan.Repeat(3,kernel_size),PoolSize(3,stride),PoolSize(3,padding),output_size);
+
+            public static Tensor max_unpool3d(Tensor input, Tensor indices, (long,long,long) kernel_size,
+                (long,long,long)? stride = null, (long,long,long)? padding = null, long[] output_size = null)
+                => max_unpool3d(input,indices,nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                    padding.HasValue ? nn.Triple(padding.Value) : null,output_size);
+
+            private static Tensor Unpool(Tensor input, Tensor indices, int rank, long[] kernel,
+                                         long[] stride, long[] padding, long[] output)
+            {
+                if (!input.is_floating_point() || indices.dtype != int64 || !Tensor.SameShape(input.shape,indices.shape))
+                    throw new ArgumentException("Unpooling needs one Int64 index per floating-point input value.");
+                if (input.dim() != rank+1 && input.dim() != rank+2)
+                    throw new ArgumentException("Unpooling expects channels and spatial dimensions with an optional batch.");
+                if (output != null && output.Length != rank && output.Length != rank+2)
+                    throw new ArgumentException("Expected spatial sizes or a full batched output shape.");
+                long[] k = WindowPlan.Vector(kernel,rank,0,1,"kernel_size");
+                long[] s = WindowPlan.Vector(stride ?? k,rank,1,1,"stride");
+                long[] p = WindowPlan.Vector(padding,rank,0,0,"padding");
+                long[] source = WindowPlan.Sizes(input,rank);
+                long[] destination = new long[rank];
+                long[] size = input.shape;
+                for (int i = 0; i < rank; i++)
+                {
+                    if (source[i] <= 0) throw new ArgumentException("Empty spatial input to unpool.");
+                    long normal = (source[i]-1)*s[i]+k[i]-2*p[i];
+                    long target = output == null ? normal : output[output.Length-rank+i];
+                    if (target <= 0 || target <= normal-s[i] || target >= normal+s[i])
+                        throw new ArgumentOutOfRangeException("output_size");
+                    destination[i] = target;
+                    size[size.Length-rank+i] = target;
+                }
+                int patches = Tensor.Count(source);
+                int pixels = Tensor.Count(destination);
+                long planes = input.numel()/patches;
+                Tensor blank = torch.zeros(planes,(long)pixels,dtype:input.dtype,device:input.device);
+                return blank.scatter(1,indices.reshape(planes,patches),input.reshape(planes,patches)).reshape(size);
+            }
+        }
+    }
+}

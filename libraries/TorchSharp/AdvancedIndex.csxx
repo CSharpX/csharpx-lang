@@ -1,0 +1,120 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Tensor this[params Tensor[] indices]
+        {
+            get => index(indices);
+            set => index_put_(value, indices, false);
+        }
+
+        // Work entirely in logical coordinates. Each mask consumes its own
+        // prefix of input axes and contributes one vector of flat coordinates.
+        // Broadcast all coordinates before appending the untouched suffix.
+        private int[] MapIndices(Tensor[] indices, out long[] size, out int width)
+        {
+            if (indices == null || indices.Length == 0) throw new ArgumentException("Missing tensor indices.");
+            Tensor[] maps = new Tensor[indices.Length];
+            int[] extents = new int[indices.Length];
+            int axis = 0;
+            long[] prefix = new long[0];
+            for (int i = 0; i < indices.Length; i++)
+            {
+                Tensor index = indices[i];
+                if (index is null) throw new ArgumentNullException("index");
+                if (index.version.Placement > 0) ResolvePlacement(this, index);
+                if (index.dtype == ScalarType.Bool)
+                {
+                    for (int j = 0; j < index.dimensions.Length; j++)
+                        if (axis >= dimensions.Length || index.dimensions[j] != dimensions[axis++])
+                            throw new ArgumentException("Boolean mask must match the indexed dimensions.");
+                    maps[i] = torch.from_array(index.NonzeroFlat());
+                    extents[i] = index.count;
+                }
+                else
+                {
+                    if (axis >= dimensions.Length) throw new ArgumentException("Too many tensor indices.");
+                    index.RequireIndices(true);
+                    maps[i] = index;
+                    extents[i] = (int)dimensions[axis++];
+                }
+                prefix = torch.Broadcast(prefix, maps[i].dimensions);
+            }
+            size = new long[prefix.Length + dimensions.Length - axis];
+            for (int j = 0; j < prefix.Length; j++) size[j] = prefix[j];
+            for (int j = axis; j < dimensions.Length; j++) size[prefix.Length + j - axis] = dimensions[j];
+            width = 1;
+            if (Count(size) == 0) return new int[0];
+            for (int j = axis; j < dimensions.Length; j++) width *= (int)dimensions[j];
+            int[] starts = new int[Count(prefix)];
+            for (int i = 0; i < maps.Length; i++)
+            {
+                Tensor map = maps[i].Expanded(prefix);
+                for (int j = 0; j < starts.Length; j++)
+                    starts[j] = starts[j] * extents[i] + map.CheckedIndex(j, extents[i], true);
+            }
+            for (int j = 0; j < starts.Length; j++) starts[j] *= width;
+            return starts;
+        }
+
+        public Tensor index(params Tensor[] indices)
+        {
+            int[] starts = MapIndices(indices, out long[] size, out int width);
+            bool scalar = true;
+            for (int i = 0; i < indices.Length; i++)
+                if (indices[i].dim() != 0 || indices[i].dtype == ScalarType.Bool) scalar = false;
+            if (scalar)
+            {
+                Tensor view = this;
+                for (int i = 0; i < indices.Length; i++)
+                    view = view.select(0, indices[i].ReadInteger(indices[i].origin));
+                return view;
+            }
+            Tensor result = GatherBlocks(indices[0], size, starts, width);
+            if (result.history != null && indices.Length > 1)
+            {
+                GradNode node = result.history;
+                node.SavedTensors = new Tensor[indices.Length];
+                node.SavedVersions = new long[indices.Length];
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    indices[i].SaveForBackward();
+                    node.SavedTensors[i] = indices[i];
+                    node.SavedVersions[i] = indices[i].Revision;
+                }
+            }
+            return result;
+        }
+
+        public Tensor index_put_(Tensor value, params Tensor[] indices) => index_put_(value, indices, false);
+
+        public Tensor index_put_(Tensor value, Tensor[] indices, bool accumulate)
+        {
+            if (GradMode.Enabled && (tracking || value.tracking))
+                throw new InvalidOperationException("Use detach() before updating a tracked tensor.");
+            if (value.dtype != dtype && value.dim() != 0)
+                throw new ArgumentException("Indexed assignment expects the destination dtype.");
+            ValidateWrite();
+            int[] starts = MapIndices(indices, out long[] size, out int width);
+            Tensor source = value.CastData(dtype).broadcast_to(size);
+            if (source.version == version) source = source.detach().clone();
+            source.EnsureHost(false);
+            EnsureHost(false);
+            for (int i = 0; i < starts.Length; i++)
+                for (int j = 0; j < width; j++)
+                {
+                    int src = source.Address(i * width + j);
+                    int dst = Address(starts[i] + j);
+                    if (!accumulate) CopyElement(source, src, dst);
+                    else if (is_integral()) WriteInteger(dst, ReadInteger(dst) + source.ReadInteger(src));
+                    else WriteDouble(dst, ReadDouble(dst) + source.ReadDouble(src));
+                }
+            Changed();
+            return this;
+        }
+    }
+}

@@ -12,6 +12,7 @@ mod deconstruction;
 mod enums;
 mod exceptions;
 mod functional;
+mod pointers;
 mod preproc;
 mod records;
 mod strings;
@@ -61,6 +62,10 @@ pub(super) fn parse_uncached_with_defines(
         source,
         ascii: source.is_ascii(),
         grouped: HashMap::new(),
+        pointer_updates: HashMap::new(),
+        pointer_targets: HashMap::new(),
+        call_types: HashMap::new(),
+        tuple_names: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
     preproc::preprocess(path, source, &mut input, defines)?;
@@ -71,15 +76,36 @@ pub(super) fn parse_uncached_with_defines(
             .parse(input.as_ref(), None)
             .ok_or_else(|| anyhow!("{}:1:1: error CSXX1001: C# parsing failed", path.display()))?;
         let root = tree.root_node();
-        let known = reader.grouped.len();
+        if recover_required(root, &mut input)
+            || reader.recover_pointer_updates(root, &mut input)
+            || reader.recover_pointer_targets(root, &mut input)
+        {
+            continue;
+        }
+        let known = reader.grouped.len() + reader.call_types.len() + reader.tuple_names.len();
         reader.validate(root, 0)?;
+        reader.validate_pointer_updates(root)?;
+        reader.validate_pointer_targets(root)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Other casts reach the checker.
-        if reader.grouped.len() == known || reparses == 2 {
+        if reader.grouped.len() + reader.call_types.len() + reader.tuple_names.len() == known
+            || reparses == 2
+        {
+            reader.validate_tuple_names(root)?;
             return reader.units(root);
         }
         for range in reader.grouped.keys() {
             input.to_mut()[range.clone()].fill(b'0');
+        }
+        for (range, _) in reader.tuple_names.values() {
+            input.to_mut()[range.clone()].fill(b' ');
+        }
+        for (range, _) in reader.call_types.values() {
+            for byte in &mut input.to_mut()[range.clone()] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
         }
         reparses += 1;
     }
@@ -90,6 +116,12 @@ struct Reader<'a> {
     source: &'a str,
     ascii: bool,
     grouped: HashMap<Range<usize>, String>,
+    pointer_updates: HashMap<usize, pointers::Update>,
+    pointer_targets: HashMap<Range<usize>, bool>,
+    // End of the method identifier -> ambiguous <T> span and recovered type.
+    call_types: HashMap<usize, (Range<usize>, Type)>,
+    // Type start -> original label span and name in a tuple type argument.
+    tuple_names: HashMap<usize, (Range<usize>, String)>,
 }
 
 // Keep punctuation for constructs where named children alone are ambiguous
@@ -98,6 +130,48 @@ fn parts(node: Node) -> Vec<Node> {
     node.children(&mut node.walk())
         .filter(|n| n.kind() != "comment")
         .collect()
+}
+
+fn tokens<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>, depth: u32) {
+    if depth > 128 || node.is_missing() || node.kind() == "comment" {
+        return;
+    }
+    if node.child_count() == 0 {
+        out.push(node);
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        tokens(child, out, depth + 1);
+    }
+}
+
+// The grammar can consume an assignment to a local called 'required' as
+// a member modifier inside a block. Change the first byte in the parsing
+// copy only. All identifiers and diagnostics still read the original text.
+fn recover_required(root: Node, input: &mut Cow<[u8]>) -> bool {
+    if !root.has_error() || !input.windows(8).any(|w| w == b"required") {
+        return false;
+    }
+    let mut leaves = Vec::new();
+    tokens(root, &mut leaves, 0);
+    let mut changed = false;
+    for pair in leaves.windows(2) {
+        let word = pair[0];
+        if word.kind() != "required" || &input[word.byte_range()] != b"required" {
+            continue;
+        }
+        let tail = &input[pair[1].start_byte()..];
+        if [
+            "=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??=",
+        ]
+        .iter()
+        .any(|op| tail.starts_with(op.as_bytes()))
+        {
+            input.to_mut()[word.start_byte()] = b'_';
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn named(node: Node) -> impl Iterator<Item = Node> {
@@ -140,12 +214,11 @@ impl<'a> Reader<'a> {
                 "expected a using declaration with one initialized resource"
             }
             "using_statement" => "expected a using statement with one disposable resource",
-            "array_rank_specifier" => "only rank one and two arrays are supported",
+            "array_rank_specifier" => {
+                "use one length per axis or omit all lengths for a rectangular initializer"
+            }
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
-            }
-            "tuple_expression" | "tuple_type" => {
-                "tuples are unsupported. Use a struct with named fields"
             }
             "query_expression" => "expected a from clause followed by where, orderby or select",
             kind => {
@@ -190,6 +263,69 @@ impl<'a> Reader<'a> {
         for child in node.children(&mut node.walk()) {
             self.validate(child, depth + 1)?;
         }
+        // new List<(A key, B value)> { ... } can be parsed as
+        // ((new List) < (A key, B value)) > { ... }. Mask only names in
+        // declaration expressions. Reparse the initializer and any postfixes
+        // normally, then restore names on the matching tuple elements.
+        if node.kind() == "binary_expression"
+            && node
+                .child_by_field_name("operator")
+                .is_some_and(|n| n.kind() == ">")
+            && self.text(self.field(node, "right")?).starts_with('{')
+            && let left = self.field(node, "left")?
+            && left.kind() == "binary_expression"
+            && left
+                .child_by_field_name("operator")
+                .is_some_and(|n| n.kind() == "<")
+            && let creation = self.field(left, "left")?
+            && creation.kind() == "object_creation_expression"
+            && !named(creation)
+                .any(|n| matches!(n.kind(), "argument_list" | "initializer_expression"))
+            && let tuple = self.field(left, "right")?
+            && tuple.kind() == "tuple_expression"
+        {
+            for arg in named(tuple) {
+                if let [decl] = parts(arg).as_slice()
+                    && decl.kind() == "declaration_expression"
+                    && let Some(label) = decl.child_by_field_name("name")
+                    && label.kind() == "identifier"
+                {
+                    self.tuple_names
+                        .insert(decl.start_byte(), (label.byte_range(), self.ident(label)?));
+                }
+            }
+        }
+        // C# generic disambiguation: when a valid type argument list is
+        // followed by '(', the invocation wins. In particular the grammar
+        // can parse (float)x.Read<Half>(i) as two comparisons. Mask only
+        // the angle list and reparse so postfixes and casts bind normally.
+        if node.kind() == "binary_expression"
+            && let Some(gt) = node
+                .child_by_field_name("operator")
+                .filter(|t| t.kind() == ">")
+            && self.text(self.field(node, "right")?).starts_with('(')
+            && let left = self.field(node, "left")?
+            && left.kind() == "binary_expression"
+            && let Some(lt) = left
+                .child_by_field_name("operator")
+                .filter(|t| t.kind() == "<")
+        {
+            let arg = self.field(left, "right")?;
+            let mut last = self.field(left, "left")?;
+            while last.kind() != "identifier" && last.child_count() > 0 {
+                last = last.child(last.child_count() as u32 - 1).unwrap();
+            }
+            if last.kind() == "identifier"
+                && matches!(
+                    arg.kind(),
+                    "identifier" | "member_access_expression" | "qualified_name"
+                )
+                && let Ok(ty) = self.named_type(arg)
+            {
+                self.call_types
+                    .insert(last.end_byte(), (lt.start_byte()..gt.end_byte(), ty));
+            }
+        }
         // C# §12.9.8: (id) followed by + - * & is grouping, not a cast.
         // A same-width integer token forces this interpretation in tree-sitter.
         // Only mask the identifier node, restoring its name at that exact span.
@@ -233,7 +369,50 @@ impl<'a> Reader<'a> {
         Ok(text.strip_prefix('@').unwrap_or(text).to_owned())
     }
 
+    fn validate_tuple_names(&self, root: Node) -> Result<()> {
+        for &start in self.tuple_names.keys() {
+            let mut current = root.descendant_for_byte_range(start, start + 1);
+            while let Some(n) = current {
+                if n.kind() == "tuple_element" || n.start_byte() != start {
+                    break;
+                }
+                current = n.parent();
+            }
+            ensure!(
+                current.is_some_and(|n| n.kind() == "tuple_element"
+                    && n.start_byte() == start
+                    && n.child_by_field_name("name").is_none()),
+                "{}: error CSXX1001: expected a named tuple type argument",
+                self.loc(current.unwrap_or(root))
+            );
+        }
+        Ok(())
+    }
+
     fn ty(&self, node: Node, allow_void: bool) -> Result<Type> {
+        if node.kind() == "tuple_type" {
+            let mut fields = Vec::new();
+            let mut types = Vec::new();
+            for element in named(node) {
+                types.push(self.ty(self.field(element, "type")?, false)?);
+                fields.push((
+                    element
+                        .child_by_field_name("name")
+                        .map(|n| self.ident(n))
+                        .transpose()?
+                        .or_else(|| {
+                            self.tuple_names
+                                .get(&element.start_byte())
+                                .map(|(_, s)| s.clone())
+                        }),
+                    true,
+                ));
+            }
+            return Ok(Type::Generic(
+                crate::tuples::signature(&self.loc(node), &fields)?,
+                types,
+            ));
+        }
         if node.kind() == "nullable_type" {
             return Ok(Type::Annotated(Box::new(
                 self.ty(self.field(node, "type")?, false)?,
@@ -242,12 +421,14 @@ impl<'a> Reader<'a> {
         if node.kind() == "array_type" {
             if self.matrix_rank(node)? {
                 let rank = self.field(node, "rank")?;
-                if parts(rank).len() != 3 {
+                let arity = self.rectangular_arity(rank)?;
+                if named(rank).next().is_some() {
                     return Err(self.unsupported(rank));
                 }
-                return Ok(Type::Matrix(Box::new(
-                    self.ty(self.field(node, "type")?, false)?,
-                )));
+                return Ok(Type::Matrix(
+                    Box::new(self.ty(self.field(node, "type")?, false)?),
+                    arity,
+                ));
             }
             let (element, size) = self.array_type(node)?;
             if size.is_some() {
@@ -276,9 +457,10 @@ impl<'a> Reader<'a> {
             "nint" => Ok(Type::Struct(crate::stdlib::INT_PTR.into())),
             "nuint" => Ok(Type::Struct(crate::stdlib::UINT_PTR.into())),
             "string" => Ok(Type::String),
+            "object" => Ok(Type::Struct(crate::stdlib::OBJECT.into())),
             _ if matches!(
                 node.kind(),
-                "identifier" | "qualified_name" | "generic_name"
+                "identifier" | "qualified_name" | "alias_qualified_name" | "generic_name"
             ) =>
             {
                 self.named_type(node)
@@ -351,6 +533,7 @@ impl<'a> Reader<'a> {
                     "class_declaration"
                         | "struct_declaration"
                         | "method_declaration"
+                        | "local_function_statement"
                         | "constructor_declaration"
                         | "field_declaration"
                 ) && parts(p)
@@ -513,19 +696,19 @@ impl<'a> Reader<'a> {
                         loc: self.loc(*value),
                         kind: self.array_init(Some(element.as_ref().clone()), *value)?,
                     },
-                    (Some(Type::Matrix(element)), "initializer_expression") => Expr {
+                    (Some(Type::Matrix(element, rank)), "initializer_expression") => Expr {
                         label: None,
                         qualifier: None,
                         loc: self.loc(*value),
-                        kind: self.matrix_init(element.as_ref().clone(), *value)?,
+                        kind: self.matrix_init(element.as_ref().clone(), *rank, *value)?,
                     },
                     _ => self.expr(*value)?,
                 };
                 Ok(StmtKind::Local(ty, name, init))
             }
             [id] => match ty {
-                None | Some(Type::Pointer(_)) => bail!(
-                    "{}: error CSXX1002: inferred and pointer locals require an initializer",
+                None => bail!(
+                    "{}: error CSXX1002: inferred locals require an initializer",
                     self.loc(var)
                 ),
                 Some(ty) => Ok(StmtKind::Uninitialized(ty, self.local_name(*id)?)),
@@ -960,6 +1143,9 @@ impl<'a> Reader<'a> {
                 Ok(Box::new(expr))
             }
             ExprKind::Unary(ref op, _) if op == "*" => Ok(Box::new(expr)),
+            ExprKind::Invoke(_, ref method, _) if method == crate::ast::INDEX_GET => {
+                Ok(Box::new(expr))
+            }
             _ => bail!(
                 "{}: error CSXX1002: expected a writable variable",
                 self.loc(node)
@@ -1014,6 +1200,10 @@ impl<'a> Reader<'a> {
                 Ok(self.text(node).to_owned())
             }
             "identifier" => self.ident(node),
+            "alias_qualified_name" => match parts(node).as_slice() {
+                [alias, _, name] => Ok(format!("{}::{}", self.ident(*alias)?, self.ident(*name)?)),
+                _ => Err(self.unsupported(node)),
+            },
             "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
                 [base, dot, id] if dot.kind() == "." => {
                     Ok(format!("{}.{}", self.callee(*base)?, self.ident(*id)?))
@@ -1028,16 +1218,16 @@ impl<'a> Reader<'a> {
         named(args).map(|arg| self.argument(arg, true)).collect()
     }
 
-    fn argument(&self, arg: Node, allow_named: bool) -> Result<Expr> {
+    fn argument(&self, arg: Node, method_call: bool) -> Result<Expr> {
         if arg.kind() != "argument" {
             return Err(self.unsupported(arg));
         }
         let children = parts(arg);
         let (label, rest) = match children.as_slice() {
-            [key, colon, rest @ ..] if allow_named && colon.kind() == ":" => {
+            [key, colon, rest @ ..] if method_call && colon.kind() == ":" => {
                 (Some(self.ident(*key)?.into_boxed_str()), rest)
             }
-            [nc, rest @ ..] if allow_named && nc.kind() == "name_colon" => {
+            [nc, rest @ ..] if method_call && nc.kind() == "name_colon" => {
                 let [key, colon] = parts(*nc)[..] else {
                     return Err(self.unsupported(*nc));
                 };
@@ -1065,8 +1255,20 @@ impl<'a> Reader<'a> {
                 if ty.kind() != "pointer_type" {
                     return Err(self.unsupported(*value));
                 }
-                let left = self.field(ty, "type")?;
-                let right = self.field(*value, "name")?;
+                let mut left = self.field(ty, "type")?;
+                let mut right = self.operand(self.field(*value, "name")?)?;
+                // In a value argument x **p is multiplication by *p.
+                // Every extra star still requires an unsafe context.
+                while left.kind() == "pointer_type" {
+                    self.require_unsafe(left)?;
+                    right = Box::new(Expr {
+                        label: None,
+                        qualifier: None,
+                        loc: self.loc(left),
+                        kind: ExprKind::Unary("*".into(), right),
+                    });
+                    left = self.field(left, "type")?;
+                }
                 if !matches!(left.kind(), "identifier" | "qualified_name") {
                     return Err(self.unsupported(*value));
                 }
@@ -1074,7 +1276,7 @@ impl<'a> Reader<'a> {
                     label,
                     qualifier: None,
                     loc: self.loc(*value),
-                    kind: choices::binary("*".into(), self.operand(left)?, self.operand(right)?),
+                    kind: choices::binary("*".into(), self.operand(left)?, right),
                 });
             }
             [value] => {
@@ -1082,7 +1284,7 @@ impl<'a> Reader<'a> {
                 expr.label = label;
                 return Ok(expr);
             }
-            [modifier, value] if modifier.kind() == "in" => {
+            [modifier, value] if method_call && modifier.kind() == "in" => {
                 if value.kind() == "declaration_expression" {
                     return Err(self.unsupported(*value));
                 }
@@ -1093,7 +1295,7 @@ impl<'a> Reader<'a> {
                     kind: ExprKind::InRef(Box::new(self.expr(*value)?)),
                 });
             }
-            [modifier, value] if matches!(modifier.kind(), "ref" | "out") => {
+            [modifier, value] if method_call && matches!(modifier.kind(), "ref" | "out") => {
                 (modifier.kind() == "out", *value)
             }
             _ => return Err(self.unsupported(arg)),
@@ -1131,13 +1333,56 @@ impl<'a> Reader<'a> {
     }
 
     fn constructed_receiver(&self, node: Node) -> Result<bool> {
-        Ok(node.kind() == "generic_name"
-            || (node.kind() == "member_access_expression"
-                && self.field(node, "name")?.kind() == "generic_name"))
+        let mut current = node;
+        while current.kind() == "member_access_expression" {
+            if self.field(current, "name")?.kind() == "generic_name" {
+                return Ok(true);
+            }
+            current = self.field(current, "expression")?;
+        }
+        Ok(current.kind() == "generic_name")
     }
 
     // The grammar allows bare base expressions. C# only permits base here
     // as the immediate receiver of a member access or invocation.
+    // Tree-sitter can group *(T*)argv[i] as (*(T*)argv)[i]. Primary
+    // expressions bind before the unary operators and casts. A Group
+    // keeps an explicitly parenthesized receiver such as (*p)[i] intact.
+    fn projection(
+        &self,
+        node: Node,
+        base: Expr,
+        project: impl FnOnce(Box<Expr>) -> ExprKind,
+    ) -> ExprKind {
+        match base {
+            Expr {
+                kind: ExprKind::Unary(op, target),
+                ..
+            } if op == "&" || op == "*" => ExprKind::Unary(
+                op,
+                Box::new(Expr {
+                    loc: self.loc(node),
+                    label: None,
+                    qualifier: None,
+                    kind: self.projection(node, *target, project),
+                }),
+            ),
+            Expr {
+                kind: ExprKind::Cast(ty, target),
+                ..
+            } => ExprKind::Cast(
+                ty,
+                Box::new(Expr {
+                    loc: self.loc(node),
+                    label: None,
+                    qualifier: None,
+                    kind: self.projection(node, *target, project),
+                }),
+            ),
+            other => project(Box::new(other)),
+        }
+    }
+
     fn receiver(&self, node: Node) -> Result<Box<Expr>> {
         let expr = if node.kind() == "base" {
             Expr {
@@ -1146,7 +1391,10 @@ impl<'a> Reader<'a> {
                 qualifier: None,
                 kind: ExprKind::Base,
             }
-        } else if self.constructed_receiver(node)? {
+        } else if node.kind() == "generic_name"
+            || (node.kind() == "member_access_expression"
+                && self.field(node, "name")?.kind() == "generic_name")
+        {
             // A closed type can qualify a static call or a method group.
             Expr {
                 loc: self.loc(node),
@@ -1174,7 +1422,7 @@ impl<'a> Reader<'a> {
         }
         matches!(
             node.kind(),
-            "identifier" | "predefined_type" | "qualified_name"
+            "identifier" | "predefined_type" | "qualified_name" | "alias_qualified_name"
         )
     }
 
@@ -1193,28 +1441,86 @@ impl<'a> Reader<'a> {
         Ok((self.ident(id)?, types))
     }
 
-    fn call_member(&self, receiver: Box<Expr>, id: Node, args: Vec<Expr>) -> Result<ExprKind> {
+    fn call_member(&self, receiver: Expr, id: Node, args: Vec<Expr>) -> Result<ExprKind> {
         if id.kind() == "generic_name" {
             let (name, types) = self.generic_name(id)?;
-            Ok(ExprKind::GenericInvoke(receiver, name, types, args))
+            Ok(self.projection(id, receiver, |target| {
+                ExprKind::GenericInvoke(target, name, types, args)
+            }))
         } else {
-            Ok(ExprKind::Invoke(receiver, self.ident(id)?, args))
+            let name = self.ident(id)?;
+            Ok(self.projection(id, receiver, |target| ExprKind::Invoke(target, name, args)))
         }
     }
 
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
-        let arguments = self.field(node, "arguments")?;
-        if function.kind() == "is_pattern_expression" {
+        self.invocation_target(node, function, Some(self.field(node, "arguments")?))
+    }
+
+    fn invocation_target(
+        &self,
+        node: Node,
+        function: Node,
+        arguments: Option<Node>,
+    ) -> Result<ExprKind> {
+        // Handle *GetPointer() and *(int*)Native.Get() before processing
+        // the argument list. Bind the call once, inside the prefixes.
+        let invoked = |inner| -> Result<Box<Expr>> {
+            Ok(Box::new(Expr {
+                loc: self.loc(inner),
+                label: None,
+                qualifier: None,
+                kind: self.invocation_target(node, inner, arguments)?,
+            }))
+        };
+        if function.kind() == "prefix_unary_expression"
+            && let [op, value] = parts(function)[..]
+            && matches!(op.kind(), "*" | "&")
+        {
+            self.require_unsafe(function)?;
+            return Ok(ExprKind::Unary(op.kind().into(), invoked(value)?));
+        }
+        if function.kind() == "cast_expression" {
+            return Ok(ExprKind::Cast(
+                self.ty_or_ptr(self.field(function, "type")?, false)?,
+                invoked(self.field(function, "value")?)?,
+            ));
+        }
+        let call_args = || arguments.map_or_else(|| Ok(Vec::new()), |args| self.arguments(args));
+        if let Some((_, ty)) = self.call_types.get(&function.end_byte()) {
+            let args = call_args()?;
+            let types = vec![ty.clone()];
+            if function.kind() == "member_access_expression"
+                && let [base, dot, id] = parts(function)[..]
+                && dot.kind() == "."
+                && (!Self::dotted_receiver(base) || self.constructed_receiver(base)?)
+            {
+                return Ok(ExprKind::GenericInvoke(
+                    self.receiver(base)?,
+                    self.ident(id)?,
+                    types,
+                    args,
+                ));
+            }
+            return Ok(ExprKind::GenericCall(self.callee(function)?, types, args));
+        }
+        if function.kind() == "is_pattern_expression"
+            && let Some(arguments) = arguments
+        {
             return self.positional_is(node, function, arguments);
         }
         if function.kind() == "member_access_expression"
             && self.text(function).ends_with("Run")
+            && let Some(arguments) = arguments
             && let Some(call) = self.worker_lambda(function, arguments)?
         {
             return Ok(call);
         }
-        if function.kind() == "identifier" && self.text(function) == "nameof" {
+        if function.kind() == "identifier"
+            && self.text(function) == "nameof"
+            && let Some(arguments) = arguments
+        {
             let arg_nodes: Vec<Node> = named(arguments).collect();
             if let [arg] = arg_nodes.as_slice()
                 && let [target] = parts(*arg).as_slice()
@@ -1223,7 +1529,30 @@ impl<'a> Reader<'a> {
                 return Ok(ExprKind::NameOf(Box::new(expr), simple));
             }
         }
-        let args = self.arguments(arguments)?;
+        // Resolve a static typeof(T) during generic specialization.
+        if function.kind() == "member_access_expression"
+            && let Some(arguments) = arguments
+            && let [base, _, id] = parts(function).as_slice()
+            && self.text(*id) == "CreateInstance"
+            && matches!(
+                self.text(*base),
+                "Array" | "System.Array" | "global::System.Array"
+            )
+            && let [first, rest @ ..] = named(arguments).collect::<Vec<_>>().as_slice()
+            && let [first] = parts(*first).as_slice()
+            && let Some(element) = self.compared_type(*first)?
+        {
+            let args = rest
+                .iter()
+                .map(|a| self.argument(*a, true))
+                .collect::<Result<_>>()?;
+            return Ok(ExprKind::GenericCall(
+                self.callee(function)?,
+                vec![element],
+                args,
+            ));
+        }
+        let args = call_args()?;
         if matches!(
             function.kind(),
             "element_access_expression" | "invocation_expression" | "parenthesized_expression"
@@ -1238,8 +1567,16 @@ impl<'a> Reader<'a> {
             [base, dot, id]
                 if function.kind() == "member_access_expression" && dot.kind() == "." =>
             {
+                if base.kind() == "predefined_type" && self.text(*base) == "object" {
+                    if self.text(*id) == "ReferenceEquals" {
+                        return Ok(ExprKind::Call("#referenceEquals".into(), args));
+                    }
+                    if self.text(*id) == "Equals" {
+                        return Ok(ExprKind::Call("System.Object.Equals".into(), args));
+                    }
+                }
                 if !Self::dotted_receiver(*base) || self.constructed_receiver(*base)? {
-                    return self.call_member(self.receiver(*base)?, *id, args);
+                    return self.call_member(*self.receiver(*base)?, *id, args);
                 }
                 if id.kind() != "generic_name" {
                     return Ok(ExprKind::Call(self.callee(function)?, args));
@@ -1267,10 +1604,28 @@ impl<'a> Reader<'a> {
         Ok(Box::new(self.expr(node)?))
     }
 
+    fn compared_type(&self, mut node: Node) -> Result<Option<Type>> {
+        while node.kind() == "parenthesized_expression" {
+            let [_, inner, _] = parts(node)[..] else {
+                return Err(self.unsupported(node));
+            };
+            node = inner;
+        }
+        if node.kind() != "typeof_expression" {
+            return Ok(None);
+        }
+        Ok(Some(self.ty_or_ptr(self.field(node, "type")?, true)?))
+    }
+
     fn expr(&self, node: Node) -> Result<Expr> {
         use ExprKind as E;
         let loc = self.loc(node);
         let kind = match node.kind() {
+            _ if !self.pointer_targets.is_empty()
+                && self.pointer_targets.contains_key(&node.byte_range()) =>
+            {
+                self.pointer_target(node, self.pointer_targets[&node.byte_range()])?
+            }
             "identifier" => E::Name(self.ident(node)?),
             "this" => E::This,
             "character_literal" => self.character_expression(node)?,
@@ -1299,6 +1654,9 @@ impl<'a> Reader<'a> {
                     .transpose()?,
             ),
             "sizeof_expression" => E::SizeOf(self.ty_or_ptr(self.field(node, "type")?, false)?),
+            "typeof_expression" => bail!(
+                "{loc}: error CSXX1002: typeof is supported only in typeof(A) == typeof(B) or != comparisons"
+            ),
             "checked_expression" => match parts(node).as_slice() {
                 [mode, _, inner, _] => {
                     E::Unary(mode.kind().to_owned(), Box::new(self.expr(*inner)?))
@@ -1329,6 +1687,8 @@ impl<'a> Reader<'a> {
                 [_, inner, _] => E::Group(Box::new(self.expr(*inner)?)),
                 _ => return Err(self.unsupported(node)),
             },
+            "alias_qualified_name" => E::Name(self.callee(node)?),
+            "member_access_expression" if let Some(test) = self.qualified_is(node)? => test,
             "member_access_expression" | "pointer_member_access_expression" | "qualified_name" => {
                 match parts(node).as_slice() {
                     [base, dot, id]
@@ -1378,35 +1738,24 @@ impl<'a> Reader<'a> {
                         );
                         E::String(String::new())
                     }
-                    [base, dot, id]
-                        if dot.kind() == "."
-                            && base.kind() == "prefix_unary_expression"
-                            && matches!(parts(*base).as_slice(), [op, _] if op.kind() == "&") =>
-                    {
-                        self.require_unsafe(node)?;
-                        let [_, inner] = parts(*base)[..] else {
-                            unreachable!()
-                        };
-                        let member_expr = Expr {
-                            loc: self.loc(node),
-                            label: None,
-                            qualifier: None,
-                            kind: E::Member(self.receiver(inner)?, self.ident(*id)?),
-                        };
-                        E::Unary("&".into(), Box::new(member_expr))
-                    }
                     [base, dot, id] if dot.kind() == "." => {
-                        E::Member(self.receiver(*base)?, self.ident(*id)?)
+                        let name = self.ident(*id)?;
+                        self.projection(node, *self.receiver(*base)?, |owner| {
+                            E::Member(owner, name)
+                        })
                     }
                     [base, arrow, id] if arrow.kind() == "->" => {
                         self.require_unsafe(node)?;
-                        let deref = Expr {
-                            loc: self.loc(*base),
-                            label: None,
-                            qualifier: None,
-                            kind: E::Unary("*".into(), self.operand(*base)?),
-                        };
-                        E::Member(Box::new(deref), self.ident(*id)?)
+                        let name = self.ident(*id)?;
+                        self.projection(node, *self.operand(*base)?, |pointer| {
+                            let deref = Expr {
+                                loc: self.loc(*base),
+                                label: None,
+                                qualifier: None,
+                                kind: E::Unary("*".into(), pointer),
+                            };
+                            E::Member(Box::new(deref), name)
+                        })
                     }
                     _ => return Err(self.unsupported(node)),
                 }
@@ -1437,6 +1786,28 @@ impl<'a> Reader<'a> {
                     qualifier: Some(Qualifier::Collection),
                     kind: self.array_init(None, node)?,
                 });
+            }
+            "tuple_expression" => {
+                let mut values = self.arguments(node)?;
+                let mut fields = Vec::with_capacity(values.len());
+                for value in &mut values {
+                    ensure!(
+                        !matches!(value.kind, E::ByRef(..) | E::InRef(_) | E::OutVar(..)),
+                        "{}: error CSXX1003: a tuple needs a value at each position",
+                        value.loc
+                    );
+                    fields.push(if let Some(label) = value.label.take() {
+                        (Some(label.into_string()), true)
+                    } else {
+                        let inferred = match &value.kind {
+                            E::Name(id) | E::Member(_, id) => Some(id.clone()),
+                            _ => None,
+                        };
+                        (inferred, false)
+                    });
+                }
+                let name = crate::tuples::signature(&loc, &fields)?;
+                E::NewInstance(Type::Generic(name, vec![]), values, vec![])
             }
             "object_creation_expression" => self.new_struct(node)?,
             "implicit_object_creation_expression" => self.new_implicit(node)?,
@@ -1490,15 +1861,31 @@ impl<'a> Reader<'a> {
                 };
                 let (op, value) = if prefix { (a, b) } else { (b, a) };
                 match op.kind() {
-                    // Tree-sitter groups *p++ as (*p)++. The former would
-                    // increment a pointer in C#, which is unsupported.
+                    // Tree-sitter groups *p++ as (*p)++. Explicit grouping
+                    // has a parenthesized_expression and stays untouched.
                     "++" | "--" if !prefix && value.kind() == "prefix_unary_expression" => {
+                        if let [star, id] = parts(value)[..]
+                            && star.kind() == "*"
+                        {
+                            return Ok(Expr {
+                                loc: self.loc(node),
+                                label: None,
+                                qualifier: None,
+                                kind: self.updated_pointer(star, id, op.kind() == "++", false)?,
+                            });
+                        }
                         return Err(self.unsupported(node));
                     }
                     "++" | "--" => E::Increment(self.target(value)?, op.kind() == "++", prefix),
                     "*" | "&" if prefix => {
                         self.require_unsafe(node)?;
-                        E::Unary(op.kind().to_owned(), self.operand(value)?)
+                        if op.kind() == "*"
+                            && let Some(update) = self.recovered_pointer(op, value)?
+                        {
+                            update
+                        } else {
+                            E::Unary(op.kind().to_owned(), self.operand(value)?)
+                        }
                     }
                     "+" | "-" | "~" | "!" if prefix => {
                         E::Unary(op.kind().to_owned(), self.operand(value)?)
@@ -1544,6 +1931,11 @@ impl<'a> Reader<'a> {
                         self.target(left)?
                     };
                     E::Assign(target, op, Box::new(self.expr(right)?))
+                } else if matches!(op.as_str(), "==" | "!=")
+                    && let Some(a) = self.compared_type(left)?
+                    && let Some(b) = self.compared_type(right)?
+                {
+                    E::TypeEqual(a, b, op == "==")
                 } else {
                     choices::binary(op, self.operand(left)?, self.operand(right)?)
                 }
@@ -1576,7 +1968,7 @@ mod tests {
             System /*x*/ . Console.WriteLine(/*note*/"A\n\x42\uD83D\uDE80\u2713\U0001F600\\\"");"#,
         )
         .unwrap();
-        assert!(file.using_system);
+        assert!(file.imports.iter().any(|i| i.path == "System"));
         let StmtKind::Local(None, name, value) = &file.top_level[0].kind else {
             panic!()
         };
@@ -1713,7 +2105,8 @@ mod tests {
             }",
         )
         .unwrap();
-        assert!(file.using_io && !file.using_system);
+        assert!(file.imports.iter().any(|i| i.path == "System.IO"));
+        assert!(!file.imports.iter().any(|i| i.path == "System"));
         let main = &file.classes[0].methods[0];
         assert_eq!(main.params[0].1, Type::Array(Box::new(Type::String)));
         let StmtKind::Block(body) = &main.body.kind else {
@@ -1864,6 +2257,21 @@ mod tests {
     }
 
     #[test]
+    fn pointer_call_targets_require_unsafe_and_cannot_turn_a_call_into_a_variable() {
+        for source in [
+            "*Get() = 2;",
+            "*Get(p) += 3;",
+            "unsafe { Get(p) += 1; }",
+            "unsafe { a * Get(b) = 2; }",
+            "unsafe { *Get(p) == 2; }",
+            "unsafe { *Get()() = 2; }",
+            "unsafe { x + *Get(p) = 1; }",
+        ] {
+            assert!(read(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn pointer_syntax_requires_unsafe_and_explicit_local_types() {
         let file = read(
             "unsafe {
@@ -1893,6 +2301,13 @@ mod tests {
         assert!(matches!(&stmt.kind, ExprKind::Assign(target, op, _)
             if op == "+=" && matches!(&target.kind, ExprKind::Unary(deref, _) if deref == "*")));
         read("unsafe { void* p = (void*)0; S* sp = (S*)p; sp->X = 1; }").unwrap();
+        let file = read("unsafe { int* p; }").unwrap();
+        let StmtKind::Unsafe(body) = &file.top_level[0].kind else {
+            panic!()
+        };
+        assert!(matches!(&body.kind, StmtKind::Block(items)
+            if matches!(&items[0].kind, StmtKind::Uninitialized(Type::Pointer(t), id)
+                if **t == Type::Int && id == "p")));
         for source in [
             "int* p = &x;",
             "var x = *p;",
@@ -1915,16 +2330,13 @@ mod tests {
         for source in [
             "var a = new int[];",
             "int[2] x = {1,2};",
-            "int[,,] x = new int[1,2,3];",
-            "var x = new int[2][];",
+            "var x = new int[][2];",
             "var x = new int[2][1];",
-            "var a = new int[2] {1,2};",
             "var a = new[] {};",
             "var a = {1,2};",
             "int[] x = [..arr];",
             "a[ref i]++;",
             "a[1,] = 0;",
-            "a[i,j,k] = 0;",
             "foreach (ref int v in a) v++;",
             "struct S { protected int X; }",
             "struct S { public required int X; }",
@@ -1940,6 +2352,13 @@ mod tests {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
+        read("var x = new int[2][]; int[][][] y = new int[3][][];").unwrap();
+        read("int[,,] x = new int[1,2,3]; x[0,1,2] = 42;").unwrap();
+        read("int[,,] x = new int[1,2,3] {{{1,2,3},{4,5,6}}};").unwrap();
+        read("int[,,] values = new int[1,1,1] {{{0}}};").unwrap();
+        read("var a = new int[2] {1,2};").unwrap();
+        // The binder distinguishes user indexers from arrays and matrices.
+        read("a[i,j,k] = 0;").unwrap();
         read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();
     }
 
@@ -1957,7 +2376,6 @@ mod tests {
                 "positional record properties",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
-            ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:C2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
             (
@@ -1999,7 +2417,7 @@ mod tests {
             "for (;; i + 1) ;",
             "for (;; i++, ) ;",
             "class C {} return;",
-            "using static System;",
+            "using static;",
             "return; using System;",
             "class while {}",
             "private class C {}",

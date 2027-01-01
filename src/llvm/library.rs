@@ -70,6 +70,10 @@ declare i32 @csxx_process_run(ptr, ptr, ptr, ptr, ptr)
 declare ptr @csxx_ffi_enter(ptr) nounwind
 declare void @csxx_ffi_leave(ptr) nounwind
 declare ptr @csxx_ffi_current() nounwind
+declare ptr @csxx_ffi_bind_delegate(ptr, ptr, ptr, i32) nounwind
+declare ptr @csxx_ffi_delegate_target(ptr) nounwind
+declare i32 @csxx_ffi_local_delegate(ptr) nounwind
+declare void @csxx_keep_alive(ptr) nounwind
 declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
 declare void @csxx_capture_last_error() nounwind
 declare i32 @csxx_get_last_error() nounwind
@@ -147,6 +151,8 @@ declare i64 @csxx_marshal_read(i64, i32, i32)
 declare void @csxx_marshal_write(i64, i32, i32, i64)
 declare void @csxx_marshal_copy_to_ptr(ptr, i32, i64, i32)
 declare void @csxx_marshal_copy_from_ptr(i64, ptr, i32, i32)
+declare i32 @csxx_buffer_byte_length(ptr, i32)
+declare void @csxx_buffer_block_copy(ptr, i64, ptr, i64, i32, i32)
 declare i64 @csxx_marshal_str_to_utf16(ptr, i32)
 declare ptr @csxx_marshal_utf16_to_str(i64, i32, i32)
 declare void @csxx_free_cotaskmem(i64)
@@ -353,6 +359,13 @@ declare void @csxx_write_lines(ptr, ptr, i32)
 declare ptr @csxx_object(i64, ptr, i64)
 declare ptr @csxx_matrix(i32,i32,i64,ptr)
 declare ptr @csxx_at2(ptr,i32,i32,i64)
+declare ptr @csxx_rectangular(i32,ptr,i64,ptr)
+declare ptr @csxx_at_rank(ptr,i32,ptr,i64)
+declare ptr @csxx_erase_array(ptr,i32)
+declare ptr @csxx_try_array(ptr,i32,i32)
+declare i64 @csxx_object_tag(ptr)
+declare ptr @csxx_flat_array_view(ptr, i32, i64)
+declare ptr @csxx_rectangular_copy(ptr,ptr,i64,ptr,i32)
 declare i32 @csxx_rank(ptr)
 declare i32 @csxx_dimension(ptr,i32)
 declare ptr @csxx_array(i32, i64, ptr)
@@ -418,6 +431,9 @@ declare double @atan2(double, double) nounwind
 declare double @sinh(double) nounwind
 declare double @cosh(double) nounwind
 declare double @tanh(double) nounwind
+declare double @asinh(double) nounwind
+declare double @acosh(double) nounwind
+declare double @atanh(double) nounwind
 declare double @exp(double) nounwind
 declare double @log(double) nounwind
 declare double @log2(double) nounwind
@@ -575,6 +591,9 @@ declare double @atan2(double, double) nounwind
 declare double @sinh(double) nounwind
 declare double @cosh(double) nounwind
 declare double @tanh(double) nounwind
+declare double @asinh(double) nounwind
+declare double @acosh(double) nounwind
+declare double @atanh(double) nounwind
 declare double @exp(double) nounwind
 declare double @log(double) nounwind
 declare double @log2(double) nounwind
@@ -691,12 +710,12 @@ declare i64 @llvm.ctpop.i64(i64) nounwind willreturn
 
 // Retain the original C ABI for byte, int and long. A negative code
 // selects the unsigned range at that width for parsing and formatting.
-fn integer_code(kind: &Type) -> i32 {
+pub(super) fn integer_code(kind: &Type) -> i32 {
     match kind {
         Type::Byte => 8,
         Type::SByte => 108,
         Type::Short => 16,
-        Type::UShort => -16,
+        Type::UShort | Type::Half | Type::BFloat16 => -16,
         Type::Int => 32,
         Type::Long => 64,
         Type::UInt => -32,
@@ -712,6 +731,23 @@ impl Emitter {
         self.value(format_args!(
             "call ptr @csxx_format_integer(i64 {n}, i32 {code}, ptr {format})"
         ))
+    }
+
+    // Match the runtime's round-trip precision tags. Widen the numeric
+    // value, not the unsigned storage representation used for the ABI.
+    fn display_float(&mut self, t: &Type, v: String) -> (String, i32) {
+        let kind = match t {
+            Type::Double => return (v, 0),
+            Type::Float => 1,
+            Type::Half => 2,
+            Type::BFloat16 => 3,
+            _ => unreachable!("non-floating display"),
+        };
+        let f32 = self.numeric_cast(t, &Type::Float, v, false);
+        (
+            self.value(format_args!("fpext float {f32} to double")),
+            kind,
+        )
     }
 
     pub(super) fn stringify(&mut self, t: &Type, v: String) -> String {
@@ -748,16 +784,10 @@ impl Emitter {
                 self.checked_pointer(&s);
                 s
             }
-            Type::Double | Type::Float => {
-                let single = t == &Type::Float;
-                let value = if single {
-                    self.value(format_args!("fpext float {v} to double"))
-                } else {
-                    v
-                };
+            Type::Double | Type::Float | Type::Half | Type::BFloat16 => {
+                let (value, kind) = self.display_float(t, v);
                 self.value(format_args!(
-                    "call ptr @csxx_from_double(double {value}, i32 {})",
-                    i32::from(single)
+                    "call ptr @csxx_from_double(double {value}, i32 {kind})"
                 ))
             }
             _ => unreachable!("non-printable type"),
@@ -826,6 +856,23 @@ impl Emitter {
         let len = self.value(format_args!("extractvalue %csxx.span {span}, 2"));
         let data = self.span_address(span, None, &Type::Byte);
         format!("ptr {owner}, ptr {data}, i32 {len}")
+    }
+
+    fn array_element_tag(&mut self, element: &Type) -> u32 {
+        // Match the signed / unsigned CLI vector pairs admitted by array_pattern.
+        // Bool, Char, enums and user structs retain distinct nominal identities.
+        let key = match element {
+            Type::SByte => Type::Byte,
+            Type::UShort => Type::Short,
+            Type::UInt => Type::Int,
+            Type::ULong => Type::Long,
+            _ => element.clone(),
+        };
+        let next = u32::try_from(self.array_tags.len() + 1).expect("too many array element types");
+        // CLI casts compare the low 31 bits. Interop also needs the
+        // original declared signedness to infer a buffer's numeric dtype.
+        let sign = if &key == element { 0 } else { 1 << 31 };
+        *self.array_tags.entry(key).or_insert(next) | sign
     }
 
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
@@ -1018,11 +1065,10 @@ impl Emitter {
                         "call ptr @csxx_decimal_format(i64 {lo}, i64 {hi}, ptr {})",
                         values[1]
                     ))
-                } else if t.floating() {
-                    let n = self.numeric_cast(t, &Type::Double, values[0].clone(), false);
+                } else if t.floating() || t.reduced_float() {
+                    let (n, kind) = self.display_float(t, values[0].clone());
                     self.value(format_args!(
-                        "call ptr @csxx_format_double(double {n}, i32 {}, ptr {})",
-                        i32::from(t == &Type::Float),
+                        "call ptr @csxx_format_double(double {n}, i32 {kind}, ptr {})",
                         values[1]
                     ))
                 } else {
@@ -1036,6 +1082,41 @@ impl Emitter {
                 let source = ty(&args[0].ty);
                 let bits = self.value(format_args!("and {source} {}, {}", values[0], values[1]));
                 self.value(format_args!("icmp eq {source} {bits}, {}", values[1]))
+            }
+            FlatArrayView => {
+                let Type::Array(element) = result else { unreachable!() };
+                let tag = self.array_element_tag(element);
+                let stride = super::stride(element);
+                self.value(format_args!(
+                    "call ptr @csxx_flat_array_view(ptr {}, i32 {tag}, i64 {stride})", values[0]))
+            }
+            RectangularCopy => {
+                let Type::Array(element)=&args[0].ty else {unreachable!()};
+                let tag=self.array_element_tag(element);
+                let layout=self.reference_layout(element);
+                let stride=super::stride(element);
+                let array=self.value(format_args!(
+                    "call ptr @csxx_rectangular_copy(ptr {}, ptr {}, i64 {stride}, ptr {layout}, i32 {tag})",
+                    values[0],values[1]));
+                self.checked_pointer(&array);
+                array
+            }
+            BoxValue => self.box_value(&args[0].ty, &values[0]),
+            UnboxValue => self.unbox_value(result, &values[0]),
+            ObjectIs => self.object_is(&args[1].ty, &values[0]),
+            EraseArray | TryArrayCast => {
+                let concrete=if matches!(op,EraseArray) { &args[0].ty } else { result };
+                let (element,rank)=match concrete {
+                    Type::Array(t)=>(t,1),
+                    Type::Matrix(t,n)=>(t,*n),
+                    _=>unreachable!(),
+                };
+                let tag=self.array_element_tag(element);
+                if matches!(op,EraseArray) {
+                    self.value(format_args!("call ptr @csxx_erase_array(ptr {}, i32 {tag})",values[0]))
+                } else {
+                    self.value(format_args!("call ptr @csxx_try_array(ptr {}, i32 {tag}, i32 {rank})",values[0]))
+                }
             }
             Rank => self.value(format_args!("call i32 @csxx_rank(ptr {})", values[0])),
             Dimension => self.value(format_args!(
@@ -1432,16 +1513,11 @@ impl Emitter {
                                 "call void @csxx_print_i64(i64 {wide}, i32 {nl}, i32 {err})"
                             ));
                         }
-                        Type::Float | Type::Double => {
-                            let single = arg.ty == Type::Float;
-                            let wide = if single {
-                                self.value(format_args!("fpext float {v} to double"))
-                            } else {
-                                v
-                            };
+                        Type::Float | Type::Double | Type::Half | Type::BFloat16 => {
+                            let (wide, kind) = self.display_float(&arg.ty, v);
                             self.line(format_args!(
                                 "call void @csxx_print_f64(double {wide}, i32 {}, i32 {nl}, i32 {err})",
-                                i32::from(single)
+                                i32::from(kind != 0)
                             ));
                         }
                         Type::Decimal => {
@@ -1624,13 +1700,17 @@ impl Emitter {
                 "call i32 @csxx_stream_read(ptr {}, ptr {}, i32 {}, i32 {}, i64 {})",
                 values[0], values[1], values[2], values[3], values[4]
             )),
-            StreamWrite | StreamFlush | StreamSync | StreamClose | CopyBytes | WriteBytes => {
+            BufferByteLength => self.value(format_args!(
+                "call i32 @csxx_buffer_byte_length(ptr {}, i32 {})", values[0], values[1]
+            )),
+            StreamWrite | StreamFlush | StreamSync | StreamClose | CopyBytes | WriteBytes | BufferBlockCopy => {
                 let function = match op {
                     StreamWrite => "csxx_stream_write",
                     StreamFlush => "csxx_stream_flush",
                     StreamSync => "csxx_stream_sync",
                     StreamClose => "csxx_stream_close",
                     CopyBytes => "csxx_copy_bytes",
+                    BufferBlockCopy => "csxx_buffer_block_copy",
                     WriteBytes => "csxx_write_bytes",
                     _ => unreachable!(),
                 };
@@ -1702,6 +1782,16 @@ impl Emitter {
                 );
                 self.value(format_args!("load {t}, ptr {src}, align 1"))
             }
+            IsLocalDelegatePointer => {
+                let ptr = self.ptr_cast(&args[0].ty,&Type::Pointer(Box::new(Type::Void)),values[0].clone());
+                let raw = self.value(format_args!("call i32 @csxx_ffi_local_delegate(ptr {ptr})"));
+                self.value(format_args!("icmp ne i32 {raw}, 0"))
+            }
+            KeepAlive => {
+                self.line(format_args!("call void @csxx_keep_alive(ptr {})",values[0]));
+                String::new()
+            }
+            DelegatePtr(invoke) => self.delegate_ptr(invoke,&values[0],&t),
             CallbackPtr(cb_id) => {
                 let sym = &self.ffi_exports[&cb_id].wrapper_symbol.clone();
                 if matches!(result, Type::Pointer(_)) {
@@ -2841,6 +2931,7 @@ impl Emitter {
                     values[0], values[1]
                 ))
             }
+            ReferenceEquals => self.value(format_args!("icmp eq ptr {}, {}", values[0], values[1])),
             DelegateTarget => self.value(format_args!("ptrtoint ptr {} to i64", values[0])),
             CompareOrdinal => self.value(format_args!(
                 "call i32 @csxx_compare_ordinal(ptr {}, ptr {})",
@@ -3001,7 +3092,11 @@ impl Emitter {
                         13 => "@cbrt",
                         14 => "@llvm.floor.f64",
                         15 => "@llvm.ceil.f64",
-                        _ => "@llvm.trunc.f64",
+                        16 => "@llvm.trunc.f64",
+                        17 => "@asinh",
+                        18 => "@acosh",
+                        19 => "@atanh",
+                        _ => unreachable!("unknown unary math operation {code}"),
                     };
                     self.value(format_args!("call double {callee}(double {})", values[0]))
                 }
@@ -3531,6 +3626,8 @@ impl Emitter {
                     | StreamSync
                     | StreamClose
                     | CopyBytes
+                    | BufferByteLength
+                    | BufferBlockCopy
                     | NatLibLoad {
                         throw_on_fail: true
                     }

@@ -1,0 +1,833 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+if (args.Length == 2 && args[0] == "--pool")
+{
+    Check(cudaInit(1));
+    PoolIpcProbe.Import(int.Parse(args[1]));
+    Check(cudaShutdown(1));
+    return 0;
+}
+Cuda.Check(Cuda.cudaProbeDeviceCount(out int before));
+if (before != 2) throw new Exception("Uninitialized device probe");
+if (cudaInit(1, (cudaLimitMallocHeapSize, 8192UL)) != cudaErrorUnsupportedLimit)
+    throw new Exception("Unsupported CUDA limit");
+#if CSXX_ASCEND_A2
+if (cudaInit(1, (cudaLimitStackSize, 1024UL)) != cudaErrorUnsupportedLimit ||
+    cudaDeviceGetLimit(out ulong aiv, cudaLimitPrintfFifoSize) != cudaErrorUnsupportedLimit || aiv != 0)
+    throw new Exception("AIV has no SIMT FIFO");
+Cuda.Check(Cuda.cudaInit(1));
+#else
+if (cudaInit(1, (cudaLimitStackSize, 333UL)) != 411) throw new Exception("Configuration failure");
+Check(cudaInit(1, (cudaLimitStackSize,8589934597UL), (cudaLimitPrintfFifoSize, 16384UL)));
+Check(cudaThreadGetLimit(out ulong stack, cudaLimitStackSize));
+Check(cudaDeviceGetLimit(out ulong fifo, cudaLimitPrintfFifoSize));
+if (stack != 8589934597UL || fifo != 16384UL) throw new Exception("SIMT limit mapping");
+#endif
+foreach (long bits in new long[] { 1L, long.MinValue, 0x7ff0000000000042L, 0x7ff8000012345678L })
+{
+    double value = BitConverter.Int64BitsToDouble(bits);
+    Check(cudaSetDoubleForDevice(ref value));
+    if (BitConverter.DoubleToInt64Bits(value) != bits) throw new Exception("Binary64 device storage");
+    Check(cudaSetDoubleForHost(ref value));
+    if (BitConverter.DoubleToInt64Bits(value) != bits) throw new Exception("Binary64 host storage");
+}
+Cuda.Check(Cuda.cudaProbeDeviceCount(out int during));
+if (during != 2) throw new Exception("Nested device probe");
+Cuda.Check(Cuda.cudaInit(1));
+if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
+IpcProbe.Run();
+PoolIpcProbe.Export();
+nint one = new IntPtr(1);
+nint two = new IntPtr(2);
+if (cudaHostAlloc(out nint host, 16UL, cudaHostAllocMapped) != 9001 || host != IntPtr.Zero ||
+    cudaHostAlloc(out host, 32UL, cudaHostAllocMapped) != 9002 || host != IntPtr.Zero ||
+    cudaHostAlloc(out host, 48UL, cudaHostAllocMapped) != 9002 || host == IntPtr.Zero)
+    throw new Exception("Host registration rollback");
+Check(cudaFreeHost(host));
+Check(cudaHostAlloc(out host, 64UL, cudaHostAllocMapped));
+Check(cudaHostGetDevicePointer(out nint alias, host, 0U));
+Check(cudaPointerGetAttributes(out cudaPointerAttributes info, new IntPtr(alias.ToInt64() + 9L)));
+if (info.type != cudaMemoryTypeHost || info.device != 1 || alias.ToInt64() != 12884901888L ||
+    info.hostPointer.ToInt64() != host.ToInt64() + 9L || info.devicePointer.ToInt64() != alias.ToInt64() + 9L ||
+    cudaMemcpy(alias, host, 8UL, cudaMemcpyDefault) != cudaErrorNotSupported ||
+    cudaMemset(alias, 0, 8UL) != cudaErrorNotSupported ||
+    cudaMemcpy2D(host, 8UL, alias, 8UL, 8UL, 2UL, cudaMemcpyDeviceToHost) != cudaErrorNotSupported ||
+    cudaFreeHost(host) != 9003 || cudaHostGetDevicePointer(out alias, host, 0U) != 0 ||
+    cudaFreeHost(host) != 9004 || cudaHostGetDevicePointer(out alias, host, 0U) != cudaErrorNotSupported)
+    throw new Exception("Mapped address or cleanup retry");
+Check(cudaFreeHost(host));
+Check(cudaMallocHost(out host, 128UL));
+nint device = new IntPtr(21474836480L);
+nint plain = new IntPtr(38654705664L);
+Check(cudaMallocManaged(out nint managed, 4294967808UL));
+Check(cudaPointerGetAttributes(out info, managed));
+if (info.type != cudaMemoryTypeManaged || info.hostPointer != managed || info.devicePointer != managed ||
+    cudaMemcpy(two, plain, 12UL, cudaMemcpyDefault) != 9005 ||
+    cudaMallocManaged(out nint unsupported, 32UL, cudaMemAttachHost) != cudaErrorNotSupported)
+    throw new Exception("Pointer attributes");
+Check(cudaMemcpy(plain, host, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpy(device, host, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpy(plain, device, 12UL, cudaMemcpyDefault));
+Check(cudaMemcpyAsync(managed, device, 12UL, cudaMemcpyDefault, one));
+const ulong managedBytes = 4294967296UL;
+var gpu = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 7 };
+for (int hint = 1; hint <= 6; hint++) Check(cudaMemAdvise_v2(managed, managedBytes, hint, gpu));
+Check(cudaMemPrefetchAsync_v2(managed, managedBytes, gpu, 0U, two));
+Check(cudaMemRangeGetAttribute(out int preferred, cudaMemRangeAttributePreferredLocationId, managed, managedBytes));
+if (preferred != 7 || cudaMemRangeGetAttribute(out int last, cudaMemRangeAttributeLastPrefetchLocation,
+    managed, managedBytes) != cudaErrorNotSupported) throw new Exception("UVM mapping");
+unsafe
+{
+    nint* targets = stackalloc nint[2];
+    ulong* sizes = stackalloc ulong[2];
+    int* attrs = stackalloc int[2];
+    int location = 0;
+    int ordinal = 0;
+    targets[0] = (nint)(&location);
+    targets[1] = (nint)(&ordinal);
+    sizes[0] = 4UL;
+    sizes[1] = 4UL;
+    attrs[0] = cudaMemRangeAttributePreferredLocationType;
+    attrs[1] = cudaMemRangeAttributePreferredLocationId;
+    Check(cudaMemRangeGetAttributes((nint)targets, (nint)sizes, (nint)attrs, 2UL, managed, managedBytes));
+    if (location != cudaMemLocationTypeDevice || ordinal != 7 || attrs[0] != 5 || attrs[1] != 6)
+        throw new Exception("Batch location attributes");
+}
+Check(cudaFree(managed));
+Check(cudaFreeHost(host));
+int registered = cudaHostRegister(plain, 4096UL, cudaHostRegisterMapped | cudaHostRegisterReadOnly);
+if (registered != cudaErrorNotSupported)
+{
+    Check(registered);
+    Check(cudaHostGetDevicePointer(out alias, plain, 0U));
+    if (cudaHostRegister(plain, 4096UL, 0U) != cudaErrorHostMemoryAlreadyRegistered ||
+        cudaFreeHost(plain) != cudaErrorInvalidValue) throw new Exception("External registration");
+    Check(cudaHostUnregister(plain));
+}
+Check(cudaDeviceGetPCIBusId(out string pci, 1));
+Check(cudaDeviceGetByPCIBusId(out int pciDevice, pci));
+Check(cudaDeviceGetByPCIBusId(out int shortDevice, "3E:0.1"));
+Check(cudaDeviceGetByPCIBusId(out int noFunction, "a:bd:F"));
+Check(cudaDeviceGetAttribute(out int domainId, cudaDevAttrPciDomainId, 1));
+Check(cudaDeviceGetAttribute(out int busId, cudaDevAttrPciBusId, 1));
+Check(cudaDeviceGetAttribute(out int slotId, cudaDevAttrPciDeviceId, 1));
+unsafe {
+    byte* id = stackalloc byte[13];
+    Check(cudaDeviceGetPCIBusId((nint)id,13,1));
+    Check(cudaDeviceGetByPCIBusId(out int fromRaw,(nint)id));
+    if (fromRaw != 1 || cudaDeviceGetPCIBusId((nint)id,12,1) != cudaErrorInvalidValue)
+        throw new Exception("PCI ID buffer");
+}
+if (pciDevice != 1 || shortDevice != 0 || noFunction != 2 || domainId != 10 || busId != 189 || slotId != 15 ||
+    cudaDeviceGetAttribute(out int noBus, cudaDevAttrPciBusId, 0) != 518 || noBus != 0 ||
+    cudaDeviceGetAttribute(out int malformed, cudaDevAttrPciBusId, 2) != cudaErrorInvalidValue || malformed != 0 ||
+    cudaDeviceGetByPCIBusId(out int lost, "0:000:") != cudaErrorInvalidValue ||
+    cudaDeviceGetByPCIBusId(out lost, "0:101:3.0") != cudaErrorInvalidValue ||
+    cudaDeviceGetByPCIBusId(out lost, "ff:00.0") != 512)
+    throw new Exception("PCI ID mapping");
+Check(cudaThreadSetCacheConfig(cudaFuncCachePreferShared));
+Check(cudaDeviceGetCacheConfig(out int cache));
+Check(cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte));
+// Graph handles are private and depend on the other kernels in the library.
+// Find the matrix tile by metadata, then verify the public lookup separately.
+nint tiled = IntPtr.Zero;
+for (long slot = 1; slot <= 4096; slot++)
+{
+    nint handle = new IntPtr(-slot);
+    if (KernelLayout(handle,out string name) == "888444" && name == "Matmul")
+    {
+        tiled = handle;
+        break;
+    }
+}
+if (tiled == IntPtr.Zero) throw new Exception("Missing matrix tile metadata");
+AscendUnsupported.Verify(tiled);
+Check(cudaFuncGetName(out string tileName, tiled));
+if (tileName != "Matmul" || Kernel(tileName) != IntPtr.Zero)
+    throw new Exception("Unexpected graph tile metadata");
+Check(cudaFuncSetCacheConfig(tiled, cudaFuncCachePreferL1));
+Check(cudaFuncSetSharedMemConfig(tiled, cudaSharedMemBankSizeFourByte));
+if (cache != cudaFuncCachePreferNone ||
+    cudaDeviceGetSharedMemConfig(out int bank) != cudaErrorNotSupported || bank != cudaSharedMemBankSizeDefault ||
+    cudaThreadSetCacheConfig(4) != cudaErrorInvalidValue ||
+    cudaFuncSetSharedMemConfig(IntPtr.Zero, 1) != cudaErrorInvalidDeviceFunction ||
+    cudaFuncSetSharedMemConfig(tiled, -1) != cudaErrorInvalidValue ||
+    cudaFuncSetCacheConfig(tiled, 4) != cudaErrorInvalidValue)
+    throw new Exception("Ascend fixed cache policy");
+Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 1));
+if (prop.pciDomainID != 10 || prop.pciBusID != 189 || prop.pciDeviceID != 15)
+    throw new Exception("PCI property fields");
+if (prop.Name != "Ascend test" || prop.totalGlobalMem != 34359738369UL ||
+    prop.multiProcessorCount != 21 || prop.l2CacheSize != 123456 ||
+    cudaDeviceGetAttribute(out int numa, cudaDevAttrHostNumaId, 1) != cudaErrorNotSupported || numa != 0 ||
+    cudaDeviceGetAttribute(out int bad, cudaDevAttrMultiProcessorCount, 2) != cudaErrorInvalidValue ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrMultiProcessorCount, 4) != 916 ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrComputeCapabilityMajor, 1) != cudaErrorNotSupported ||
+    cudaDriverGetVersion(out bad) != cudaErrorNotSupported || bad != 0)
+    throw new Exception("Device information mapping");
+#if CSXX_ASCEND_A2
+if (prop.warpSize != 0 || prop.maxThreadsPerBlock != 0 ||
+    cudaDeviceGetAttribute(out bad, cudaDevAttrWarpSize, 1) != cudaErrorNotSupported)
+    throw new Exception("AIV is not a SIMT warp");
+#else
+unsafe {
+    if (prop.maxThreadsPerBlock != 1024 || prop.warpSize != 32 ||
+        prop.sharedMemPerMultiprocessor != 196608UL || prop.maxThreadsPerMultiProcessor != 2048 ||
+        prop.maxGridSize[0] != 65535 || prop.maxGridSize[2] != 65533 || prop.maxThreadsDim[1] != 512 ||
+        cudaDeviceGetAttribute(out bad, cudaDevAttrWarpSize, 3) != cudaErrorNotSupported)
+        throw new Exception("950 limits");
+}
+#endif
+cudaDeviceProp request = default;
+request.multiProcessorCount = 21;
+Check(cudaChooseDevice(out int picked, ref request));
+if (picked != 1) throw new Exception("Device selection");
+request.multiProcessorCount = 22;
+if (cudaChooseDevice(out picked, ref request) != cudaErrorNoDevice || picked != -1)
+    throw new Exception("No matching device");
+Check(cudaDeviceCanAccessPeer(out int can, 1, 0));
+Check(cudaDeviceGetP2PAttribute(out int reverse, cudaDevP2PAttrAccessSupported, 0, 1));
+if (can != 1 || reverse != 0 || cudaDeviceEnablePeerAccess(0, 3U) != 357 ||
+    cudaMemcpyPeer(one, 1, two, 0, 8UL) != cudaErrorInvalidDevice ||
+    cudaMemcpyPeer(two, 0, one, 1, 8UL) != cudaErrorPeerAccessNotEnabled ||
+    cudaMemcpyPeer(two, 7, one, 1, 8UL) != 419)
+    throw new Exception("Directional peer capability or status");
+Check(cudaDeviceEnablePeerAccess(0, 0U));
+Check(cudaMemcpyPeer(two, 0, one, 1, 8589934601UL));
+Check(cudaMemcpyPeerAsync(two, 0, one, 1, 8589934601UL, two));
+nint peerSource = Marshal.AllocHGlobal(48);
+nint peerDest = Marshal.AllocHGlobal(64);
+try {
+    cudaMemcpy3DPeerParms p = new cudaMemcpy3DPeerParms {
+        srcDevice = 1, dstDevice = 0, extent = make_cudaExtent(8UL, 2UL, 2UL),
+        srcPtr = make_cudaPitchedPtr(peerSource, 12UL, 8UL, 2UL),
+        dstPtr = make_cudaPitchedPtr(peerDest, 16UL, 8UL, 2UL)
+    };
+    Marshal.WriteInt32(peerSource, 40, 9234);
+    Marshal.WriteInt32(peerDest, 56, 123);
+    Check(cudaMemcpy3DPeer(ref p));
+    if (Marshal.ReadInt32(peerDest, 52) != 9234) throw new Exception("Peer volume");
+    Marshal.WriteInt32(peerSource, 40, 729);
+    Check(cudaMemcpy3DPeerAsync(p, two));
+    if (Marshal.ReadInt32(peerDest, 52) != 729 || Marshal.ReadInt32(peerDest, 56) != 123)
+        throw new Exception("Queued peer volume");
+} finally {
+    Marshal.FreeHGlobal(peerSource);
+    Marshal.FreeHGlobal(peerDest);
+    Check(cudaDeviceDisablePeerAccess(0));
+}
+if (cudaMemcpyPeerAsync(two, 0, one, 1, 8UL, two) != cudaErrorPeerAccessNotEnabled)
+    throw new Exception("Peer access outlived disable");
+if (Cuda.cudaStreamQuery(one) != 0 || Cuda.cudaStreamQuery(two) != 600 ||
+    Cuda.cudaEventQuery(one) != 0 || Cuda.cudaEventQuery(two) != 600 ||
+    Cuda.cudaStreamQuery(IntPtr.Zero) != 78 || Cuda.cudaEventQuery(IntPtr.Zero) != 77)
+    throw new Exception("Wrong query status");
+if (Cuda.cudaPeekAtLastError() != 12345 || Cuda.cudaGetLastError() != 12345 ||
+    Cuda.cudaGetLastError() != 0) throw new Exception("Last error not cleared");
+Cuda.Check(Cuda.cudaMemGetInfo(out ulong available, out ulong total));
+if (available != 8589934594UL || total != 34359738368UL) throw new Exception("Size truncation");
+
+Cuda.Check(Cuda.cudaStreamCreateWithPriority(out nint ordered, Cuda.cudaStreamNonBlocking, 100));
+nint completion = Marshal.GetFunctionPointer(StreamHost.Finish);
+nint payload = Marshal.AllocHGlobal(4);
+try
+{
+    Cuda.Check(Cuda.cudaLaunchHostFunc(ordered,completion,payload));
+    if (Marshal.ReadInt32(payload,0) != 1234 ||
+        Cuda.cudaLaunchHostFunc(ordered,completion,IntPtr.Zero) != 783 ||
+        Cuda.cudaStreamAddCallback(ordered,completion,payload,0U) != Cuda.cudaErrorNotSupported)
+        throw new Exception("Ascend host function ABI");
+}
+finally { Marshal.FreeHGlobal(payload); }
+Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out uint streamFlags));
+Cuda.Check(Cuda.cudaStreamGetPriority(ordered, out int priority));
+Cuda.Check(Cuda.cudaStreamGetId(ordered, out ulong streamId));
+if (priority != 7 || streamFlags != 1U || streamId != 731UL) throw new Exception("Stream config");
+Check(cudaStreamGetAttribute(ordered,cudaStreamAttributePriority,out cudaStreamAttrValue attrPriority));
+if (attrPriority.priority != 7) throw new Exception("ACL priority mapping");
+Check(cudaStreamSetAttribute(ordered,cudaStreamAttributePriority,ref attrPriority));
+attrPriority.priority = 4;
+if (cudaStreamSetAttribute(ordered,cudaStreamAttributePriority,ref attrPriority) != cudaErrorNotSupported ||
+    cudaStreamAttachMemAsync(ordered,one) != cudaErrorNotSupported)
+    throw new Exception("Unmapped CANN stream policy");
+Check(cudaStreamCopyAttributes(ordered,ordered));
+Cuda.Check(Cuda.cudaEventCreateWithFlags(out nint evt, Cuda.cudaEventDisableTiming));
+Cuda.Check(Cuda.cudaEventDestroy(evt));
+Cuda.Check(Cuda.cudaEventCreateWithFlags(out evt, Cuda.cudaEventBlockingSync));
+Cuda.Check(Cuda.cudaEventDestroy(evt));
+Cuda.Check(Cuda.cudaMallocAsync(out nint storage, 192UL, ordered));
+if (Cuda.cudaFreeAsync(storage, ordered) != 781) throw new Exception("Stream wait failure");
+Cuda.Check(Cuda.cudaFreeAsync(storage, ordered));
+var localDevice = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 1 };
+var poolOptions = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, location = localDevice };
+Check(cudaMemPoolCreate(out nint pool, poolOptions));
+Check(cudaDeviceSetMemPool(1, pool));
+Check(cudaDeviceGetAttribute(out int supported, cudaDevAttrMemoryPoolsSupported, 1));
+if (supported != 1 || cudaDeviceSetMemPool(0, pool) != 1) throw new Exception("Cross-device pool");
+var peerLocation = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+var remote = new cudaMemAccessDesc { location = peerLocation, flags = cudaMemAccessFlagsProtReadWrite };
+Check(cudaMemPoolGetAccess(out int poolAccess, pool, peerLocation));
+if (poolAccess != 0 || cudaMemPoolSetAccess(pool, remote) != 801) throw new Exception("Peer access");
+ulong threshold = 192UL;
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, ref threshold));
+Check(cudaMallocAsync(out storage, 192UL, ordered));
+if (cudaDeviceReset() != cudaErrorNotReady || cudaShutdown(1) != cudaErrorNotReady)
+    throw new Exception("Reset with active pool storage");
+Check(cudaFreeAsync(storage, ordered));
+Check(cudaMallocFromPoolAsync(out nint recycled, 192UL, pool, ordered));
+if (storage != recycled) throw new Exception("Pooled ACL storage");
+Check(cudaFreeAsync(recycled, ordered));
+if (cudaMemPoolDestroy(pool) != 782) throw new Exception("Propagate aclrtFree error");
+Check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, out ulong held));
+Check(cudaDeviceGetMemPool(out nint retryPool, 1));
+if (held != 192UL || retryPool != pool) throw new Exception("Failed destroy rollback");
+Check(cudaMemPoolDestroy(pool));
+Cuda.Check(Cuda.cudaStreamDestroy(ordered));
+if (Cuda.cudaStreamGetFlags(ordered, out streamFlags) != 355) throw new Exception("Stale flags");
+Cuda.Check(Cuda.cudaStreamCreateWithPriority(out ordered, Cuda.cudaStreamDefault, -9));
+Cuda.Check(Cuda.cudaStreamGetFlags(ordered, out streamFlags));
+if (streamFlags != 0U) throw new Exception("Stream handle reuse");
+int captureMode = cudaStreamCaptureModeRelaxed;
+Check(cudaThreadExchangeStreamCaptureMode(ref captureMode));
+Check(cudaStreamBeginCapture(ordered, captureMode));
+Check(cudaStreamGetCaptureInfo(ordered, out int captureState, out ulong captureId, out nint current));
+if (captureState != 1 || captureId != 4026531841UL || current.ToInt64() != 8589935393L)
+    throw new Exception("CANN capture state");
+if (cudaStreamGetCaptureInfo_v3(ordered,out captureState,out captureId,out current,
+        out nint nativeDeps,out nint nativeEdges,out ulong nativeCount) != cudaErrorNotSupported ||
+    cudaStreamUpdateCaptureDependencies(ordered,IntPtr.Zero,0UL) != cudaErrorNotSupported)
+    throw new Exception("Opaque CANN model must not invent a dependency list");
+Check(cudaStreamEndCapture(ordered, out nint graph));
+Check(cudaStreamIsCapturing(ordered, out captureState));
+if (captureState != 0 || current != graph) throw new Exception("CANN capture handle");
+nint destructor = Marshal.GetFunctionPointer(StreamHost.Release);
+Check(cudaUserObjectCreate(out nint modelLife,new IntPtr(1),destructor,1U,1U));
+Check(cudaGraphRetainUserObject(graph,modelLife,1U,cudaGraphUserObjectMove));
+Check(cudaGraphInstantiateWithFlags(out nint firstExec, graph, 0UL));
+Check(cudaGraphInstantiate(out nint secondExec, graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphUpload(firstExec, ordered));
+if (cudaGraphLaunch(firstExec, ordered) != 771) throw new Exception("CANN launch error");
+Check(cudaGraphLaunch(firstExec, ordered));
+Check(cudaGraphExecDestroy(firstExec));
+Check(cudaGraphLaunch(secondExec, ordered));
+if (cudaGraphExecDestroy(secondExec) != 772 || cudaGraphExecDestroy(secondExec) != 773)
+    throw new Exception("Retry event synchronization and release");
+if (StreamHost.Seen() != 0) throw new Exception("CANN model released after failed destroy");
+Check(cudaGraphExecDestroy(secondExec));
+StreamHost.Expect(1);
+if (cudaGraphLaunch(firstExec, ordered) != cudaErrorInvalidResourceHandle ||
+    cudaGraphExecDestroy(secondExec) != cudaErrorInvalidResourceHandle)
+    throw new Exception("Released CANN graph");
+// Portable capture into an existing graph leaves ordinary RI capture intact.
+Check(cudaGraphCreate(out nint portable));
+Check(cudaGraphAddEmptyNode(out nint baseNode,portable,IntPtr.Zero,0UL));
+unsafe
+{
+    Check(cudaStreamBeginCaptureToGraph(ordered,portable,(nint)(&baseNode),IntPtr.Zero,1UL,0));
+    Check(cudaStreamGetCaptureInfo_v3(ordered,out captureState,out captureId,out current,
+        out nint incoming,out nint annotations,out ulong incomingCount));
+    if (captureState != 1 || captureId == 0UL || current != portable || incomingCount != 1UL ||
+        *(nint*)incoming != baseNode || *(ulong*)annotations != 0UL) throw new Exception("Editable CANN capture");
+    Check(cudaGraphAddEmptyNode(out nint inserted,portable,incoming,incomingCount));
+    Check(cudaStreamUpdateCaptureDependencies(ordered,(nint)(&inserted),1UL,cudaStreamSetCaptureDependencies));
+    int marker = 17;
+    Check(cudaMemsetAsync((nint)(&marker),31,4UL,ordered));
+    Check(cudaMemcpyAsync((nint)(&marker),(nint)(&marker),4UL,cudaMemcpyHostToHost,ordered));
+    Check(cudaStreamGetCaptureInfo(ordered,out captureState,out captureId,out current,out incoming,out incomingCount));
+    Check(cudaGraphMemcpyNodeGetParams(*(nint*)incoming,out var capturedCopy));
+    if (marker != 17 || capturedCopy.extent.width != 4UL || capturedCopy.kind != cudaMemcpyHostToHost)
+        throw new Exception("CANN submitted a recording early");
+    Check(cudaStreamEndCapture(ordered,out current));
+    if (current != portable) throw new Exception("CANN changed graph handle");
+    ulong vertices = 0UL;
+    Check(cudaGraphGetNodes(portable,IntPtr.Zero,ref vertices));
+    if (vertices != 4UL) throw new Exception("CANN portable graph topology");
+}
+Check(cudaGraphDestroy(portable));
+// Stop the second node after a successful prefix. Destruction must still
+// wait for that prefix and retain the handle when waiting fails.
+nint dagData = Marshal.AllocHGlobal(16);
+try
+{
+    for (int j = 0; j < 4; j++) Marshal.WriteInt32(dagData,j*4,0x77777777);
+    Check(cudaGraphCreate(out nint explicitGraph));
+    var rowFill = new cudaMemsetParams { dst = dagData, elementSize = 2U, width = 3UL,
+                                        height = 2UL, pitch = 8UL, value = 0x1234U };
+    Check(cudaGraphCreate(out nint nested));
+    Check(cudaGraphAddMemsetNode(out nint subnode,nested,IntPtr.Zero,0UL,ref rowFill));
+    Check(cudaGraphAddChildGraphNode(out nint prefix,explicitGraph,IntPtr.Zero,0UL,nested));
+    Check(cudaGraphDestroy(nested));
+    var failNode = new cudaMemsetParams { dst = dagData, elementSize = 4U, width = 1UL,
+                                         height = 1UL, value = 0xdeadbeefU };
+    unsafe {
+        Check(cudaGraphAddMemsetNode(out nint lastNode,explicitGraph,(nint)(&prefix),1UL,ref failNode));
+    }
+    var paramsGraph = new cudaGraphInstantiateParams { flags = cudaGraphInstantiateFlagUpload, uploadStream = ordered };
+    Check(cudaUserObjectCreate(out nint beforeUpdate,new IntPtr(2),destructor,1U,1U));
+    Check(cudaGraphRetainUserObject(explicitGraph,beforeUpdate,1U,cudaGraphUserObjectMove));
+    Check(cudaGraphInstantiateWithParams(out nint failing,explicitGraph,ref paramsGraph));
+    Check(cudaGraphExecUpdate(failing,explicitGraph,out var updateInfo));
+    if (paramsGraph.result_out != 0 || updateInfo.result != 0) throw new Exception("Explicit graph update");
+    Check(cudaGraphReleaseUserObject(explicitGraph,beforeUpdate));
+    if (cudaGraphLaunch(failing,ordered) != 775) throw new Exception("Lost failed submission");
+    Check(cudaUserObjectCreate(out nint afterUpdate,new IntPtr(4),destructor,1U,1U));
+    Check(cudaGraphRetainUserObject(explicitGraph,afterUpdate,1U,cudaGraphUserObjectMove));
+    Check(cudaGraphExecUpdate(failing,explicitGraph,out updateInfo));
+    Check(cudaGraphDestroy(explicitGraph));
+    if (cudaGraphExecDestroy(failing) != 774 || StreamHost.Seen() != 1 ||
+        cudaUserObjectRetain(beforeUpdate) != 0) throw new Exception("Lost prefix fence or old references");
+    Check(cudaUserObjectRelease(beforeUpdate));
+    Check(cudaStreamSynchronize(ordered));
+    StreamHost.Expect(3);
+    Check(cudaGraphExecDestroy(failing));
+    StreamHost.Expect(7);
+    for (int row=0; row < 2; row++)
+        if (Marshal.ReadInt32(dagData,row*8) != 0x12341234 || Marshal.ReadInt32(dagData,row*8+4) != 0x77771234)
+            throw new Exception("Graph halfword fill");
+}
+finally { Marshal.FreeHGlobal(dagData); }
+
+// A failed launch may have a pending prefix. Roll back logical ownership
+// but retain the reservation until the event drains and the driver frees it.
+unsafe
+{
+    Check(cudaGraphCreate(out nint allocating));
+    cudaMemAllocNodeParams req = default;
+    req.poolProps.allocType = cudaMemAllocationTypePinned;
+    req.poolProps.location.type = cudaMemLocationTypeDevice;
+    req.poolProps.location.id = 1;
+    req.bytesize = 320UL;
+    Check(cudaGraphAddMemAllocNode(out nint memNode,allocating,IntPtr.Zero,0UL,ref req));
+    if (cudaMemset(req.dptr,1,1UL) != cudaErrorInvalidValue ||
+        cudaFree(IntPtr.Add(req.dptr,1)) != cudaErrorInvalidValue)
+        throw new Exception("Invalid graph memory access reached the driver");
+    var write = new cudaMemsetParams { dst=req.dptr, width=1UL, height=1UL, elementSize=4U, value=0xdeadbeefU };
+    Check(cudaGraphAddMemsetNode(out nint writer,allocating,(nint)(&memNode),1UL,ref write));
+    Check(cudaGraphInstantiate(out nint job,allocating));
+    if (cudaGraphLaunch(job,ordered) != 790) throw new Exception("Memory graph submission failure");
+    ulong used = 1UL;
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrUsedMemCurrent,(nint)(&used)));
+    if (used != 0UL) throw new Exception("Failed launch left a live allocation");
+    write.value = 0x12345678U;
+    Check(cudaGraphExecMemsetNodeSetParams(job,writer,ref write));
+    Check(cudaGraphDestroy(allocating));
+    Check(cudaGraphLaunch(job,ordered));
+    if (cudaMemset(IntPtr.Add(req.dptr,319),33,2UL) != cudaErrorInvalidValue)
+        throw new Exception("Graph memory overrun reached the driver");
+    if (cudaGraphExecDestroy(job) != 791) throw new Exception("Memory graph fence failure");
+    Check(cudaGraphExecDestroy(job));
+    if (Marshal.ReadInt32(req.dptr) != 0x12345678 || cudaFree(req.dptr) != 792)
+        throw new Exception("Unpaired graph allocation or release failure");
+    Check(cudaFree(req.dptr));
+
+    Check(cudaGraphCreate(out allocating));
+    Check(cudaStreamBeginCaptureToGraph(ordered,allocating,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+    Check(cudaMallocAsync(out nint address,320UL,ordered));
+    Check(cudaFreeAsync(address,ordered));
+    Check(cudaStreamEndCapture(ordered,out nint doneAllocating));
+    Check(cudaGraphDestroy(doneAllocating));
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrReservedMemCurrent,(nint)(&used)));
+    if (used != 320UL) throw new Exception("Driver failure lost reservation");
+    Check(cudaDeviceGraphMemTrim(1));
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrReservedMemCurrent,(nint)(&used)));
+    if (used != 0UL) throw new Exception("Trim did not retry release");
+}
+Cuda.Check(Cuda.cudaStreamSynchronize(ordered));
+Cuda.Check(Cuda.cudaStreamDestroy(ordered));
+
+nint left = Marshal.AllocHGlobal(24);
+nint right = Marshal.AllocHGlobal(48);
+nint output = Marshal.AllocHGlobal(32);
+try
+{
+    Marshal.WriteInt32(left, 12, 7301);
+    Cuda.Check(Cuda.cudaMemcpy2D(output, 16UL, left, 12UL, 8UL, 2UL, Cuda.cudaMemcpyHostToDevice));
+    Marshal.WriteInt32(left, 12, 0);
+    Cuda.Check(Cuda.cudaMemcpy2DAsync(left, 12UL, output, 16UL, 8UL, 2UL, Cuda.cudaMemcpyDeviceToHost, one));
+    if (Marshal.ReadInt32(left, 12) != 7301) throw new Exception("2D copy arguments");
+    var rgba = cudaCreateChannelDesc(8,8,8,8,cudaChannelFormatKindUnsigned);
+    Check(cudaMalloc3DArray(out nint image,rgba,make_cudaExtent(4UL,4UL,4UL),cudaArrayLayered));
+    cudaResourceDesc sourceImage = default;
+    sourceImage.res.array.array = image;
+    cudaTextureDesc point = default;
+    var imageView = new cudaResourceViewDesc { format=cudaResViewFormatFloat1,width=4UL,height=4UL,
+                                              depth=4UL,firstLayer=1U,lastLayer=3U };
+    if (cudaCreateTextureObject(out ulong failedTex,sourceImage,point,imageView)!=979 || failedTex!=0UL)
+        throw new Exception("Texture upload rollback");
+    Check(cudaCreateTextureObject(out ulong tex,sourceImage,point,imageView));
+    Check(GpuImages.Bind(tex,false,2,true,cudaChannelFormatKindFloat,out ulong dataImage));
+    if (dataImage==0UL || dataImage==tex || cudaDestroyTextureObject(tex)!=cudaErrorNotReady ||
+        cudaFreeArray(image)!=cudaErrorNotReady) throw new Exception("Texture borrowed lifetime");
+    GpuImages.Unbind(tex,false);
+    if (cudaDestroyTextureObject(tex)!=980 || cudaDestroyTextureObject(tex)!=981)
+        throw new Exception("Texture device teardown");
+    Check(cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc copied,tex));
+    if (copied.firstLayer!=1U || copied.lastLayer!=3U) throw new Exception("Texture rollback");
+    Check(cudaDestroyTextureObject(tex));
+    var arrayCopy = new cudaMemcpy3DParms {
+        srcPtr = make_cudaPitchedPtr(left,12UL,8UL,2UL), dstArray = image,
+        dstPos = make_cudaPos(2UL,1UL,3UL), extent = make_cudaExtent(2UL,2UL,1UL), kind = 1
+    };
+    Check(cudaMemcpy3D(arrayCopy));
+    Marshal.WriteInt32(left,12,0);
+    arrayCopy.srcArray = image;
+    arrayCopy.srcPos = arrayCopy.dstPos;
+    arrayCopy.dstPtr = arrayCopy.srcPtr;
+    arrayCopy.dstArray = IntPtr.Zero;
+    arrayCopy.dstPos = default;
+    arrayCopy.srcPtr = default;
+    arrayCopy.kind = 2;
+    Check(cudaMemcpy3DAsync(arrayCopy, one));
+    if (Marshal.ReadInt32(left,12) != 7301 || cudaFreeArray(image) != 977 ||
+        cudaFreeArray(image) != 978) throw new Exception("Array copy or cleanup retry");
+    Check(cudaFreeArray(image));
+    Marshal.Copy(new float[] { 1, 2, 3, 4, 5, 6 }, 0, left, 6);
+    Marshal.Copy(new float[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, 0, right, 12);
+    float[] actual = new float[8];
+    for (int i = 0; i < 2; i++)
+    {
+        Cuda.Check(Kernels.Matmul(left, right, output, 2, 3, 4));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 38.0f || actual[7] != 128.0f) throw new Exception("ACLNN matrix layout");
+    }
+    if (Kernels.Matmul(left, right, output, 2, 3, 4) != 919)
+        throw new Exception("ACLNN execution failure was lost");
+    if (Kernels.Matmul(left, right, IntPtr.Add(left, 4), 2, 3, 4) != 1 ||
+        Kernels.Matmul(left, right, output, 2, int.MaxValue, 4) != 1)
+        throw new Exception("Invalid matrix region was accepted");
+    Cuda.Check(Cuda.cudaStreamCreate(out nint borrowed));
+    try
+    {
+        Cuda.Check(Kernels.MatmulT(left, right, output, 2, 3, 4, borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 14.0f || actual[7] != 167.0f) throw new Exception("ACLNN transposed weight strides");
+        Cuda.Check(Kernels.MatmulLeftT(left, right, output, 2, 3, 4, borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 61 || actual[7] != 112) throw new Exception("ACLNN transposed input strides");
+        Cuda.Check(Kernels.MatmulBothT(left, right, output, 2, 3, 4, borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 22 || actual[7] != 136) throw new Exception("ACLNN both transposed strides");
+        Cuda.Check(Kernels.Matmul(IntPtr.Zero, IntPtr.Zero, output, 2, 0, 4, borrowed));
+        if (Marshal.ReadInt32(output, 0) != 0 || Marshal.ReadInt32(output, 28) != 0)
+            throw new Exception("Empty matrix product");
+        Cuda.Check(Kernels.BatchMatmul(left,right,output,1,3,2,1,2,borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 22 || actual[1] != 28 || actual[2] != 58 || actual[3] != 64 || actual[4] != 0)
+            throw new Exception("Left broadcast or batch span");
+        Cuda.Check(Kernels.BatchMatmulT(left,right,output,1,3,2,2,1,borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 14 || actual[1] != 32 || actual[2] != 32 || actual[3] != 77)
+            throw new Exception("Transposed right broadcast");
+        Cuda.Check(Kernels.BatchMatmul(left,right,output,1,3,2,2,2,borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[2] != 139 || actual[3] != 154 ||
+            Kernels.BatchMatmul(left,right,output,1,3,2,2,3,borrowed) != 1 ||
+            Kernels.BatchMatmul(left,right,output,1,3,2,int.MaxValue,1,borrowed) != 1 ||
+            Kernels.BatchMatmul(left,right,IntPtr.Add(right,24),1,3,2,1,2,borrowed) != 1 ||
+            Kernels.BatchMatmul(IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,1,3,2,0,1,borrowed) != 0)
+            throw new Exception("Batch counts, overlap or empty output");
+        if (Kernels.BatchMatmul(left,right,output,1,3,2,2,2,borrowed) != 871)
+            throw new Exception("Batch workspace failure");
+        Cuda.Check(Kernels.BatchMatmulLeftT(left,right,output,2,3,2,1,2,borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 35 || actual[3] != 56 || actual[4] != 89 || actual[7] != 128)
+            throw new Exception("Left transpose broadcast");
+        Cuda.Check(Kernels.BatchMatmulBothT(left,right,output,2,3,2,1,2,borrowed));
+        Marshal.Copy(output, actual, 0, 8);
+        if (actual[0] != 22 || actual[3] != 64 || actual[4] != 76 || actual[7] != 136)
+            throw new Exception("Both transpose broadcast");
+        Cuda.Check(Kernels.BroadcastMatmul(left,right,output,1,3,2,2,1,1,2,borrowed));
+        Marshal.Copy(output,actual,0,8);
+        if (actual[0]!=22 || actual[2]!=58 || actual[4]!=49 || actual[7]!=154)
+            throw new Exception("Four-dimensional ACLNN broadcast offsets");
+        Cuda.Check(Kernels.BroadcastMatmulBothT(left,right,output,1,3,2,2,1,1,2,borrowed));
+        Marshal.Copy(output,actual,0,8);
+        if (actual[0]!=14 || actual[2]!=50 || actual[4]!=32 || actual[7]!=167)
+            throw new Exception("Four-dimensional ACLNN transpose strides");
+        if (Kernels.BroadcastMatmul(left,right,output,1,3,2,2,1,3,2,borrowed)!=1 ||
+            Kernels.BroadcastMatmul(left,right,output,1,3,2,2,3,1,2,borrowed)!=1 ||
+            Kernels.BroadcastMatmul(left,right,output,1,3,2,65536,1,1,65536,borrowed)!=1 ||
+            Kernels.BroadcastMatmul(left,right,IntPtr.Add(left,4),1,3,2,2,1,1,2,borrowed)!=1 ||
+            Kernels.BroadcastMatmul(left,right,output,1,3,2,2,1,1,-1,borrowed)!=1 ||
+            Kernels.BroadcastMatmul(IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,1,3,2,2,0,1,1,borrowed)!=0)
+            throw new Exception("Four-dimensional ACLNN validation");
+        if (Kernels.BroadcastMatmul(left,right,output,1,3,2,2,1,1,2,borrowed)!=872 ||
+            Kernels.BroadcastMatmul(left,right,output,1,3,2,2,1,1,2,borrowed)!=873)
+            throw new Exception("Four-dimensional ACLNN failure lost");
+        Cuda.Check(Kernels.BroadcastMatmul(IntPtr.Zero,IntPtr.Zero,output,1,0,2,2,1,1,2,borrowed));
+        if (Marshal.ReadInt32(output,0)!=0 || Marshal.ReadInt32(output,28)!=0)
+            throw new Exception("Empty broadcast product");
+        BroadcastLayouts.Verify(borrowed);
+        Marshal.WriteInt16(left, 10, 0x1234);
+        Marshal.WriteInt16(right, 22, 0x5678);
+        Marshal.WriteInt16(output, 16, 111);
+        Cuda.Check(Kernels.MatmulTHalf(left, right, output, 2, 3, 4, borrowed));
+        if (Marshal.ReadInt16(output, 14) != 1) throw new Exception("ACL_FLOAT16 type id");
+        Cuda.Check(Kernels.MatmulBFloat(left, right, output, 2, 3, 4, borrowed));
+        if (Marshal.ReadInt16(output, 14) != 27) throw new Exception("ACL_BF16 type id");
+        Cuda.Check(Kernels.MatmulBFloat(IntPtr.Zero, IntPtr.Zero, output, 2, 0, 4, borrowed));
+        if (Marshal.ReadInt16(output, 14) != 0 || Marshal.ReadInt16(output, 16) != 111)
+            throw new Exception("BF16 empty product extent");
+        Cuda.Check(Cuda.cudaStreamSynchronize(borrowed));
+    }
+    finally { Cuda.Check(Cuda.cudaStreamDestroy(borrowed)); }
+    Console.WriteLine("Ascend ABI passed");
+}
+finally
+{
+    Marshal.FreeHGlobal(left);
+    Marshal.FreeHGlobal(right);
+    Marshal.FreeHGlobal(output);
+    Cuda.Check(Cuda.cudaShutdown(1));
+    Cuda.Check(Cuda.cudaShutdown(1));
+}
+
+return 0;
+
+static class BroadcastLayouts
+{
+    private static int Invoke(int variant, nint a, nint b, nint c, nint stream)
+    {
+        if (variant == 0) return Kernels.BroadcastMatmul(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 1) return Kernels.BroadcastMatmulT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 2) return Kernels.BroadcastMatmulLeftT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 3) return Kernels.BroadcastMatmulBothT(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 4) return Kernels.BroadcastMatmulHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 5) return Kernels.BroadcastMatmulTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 6) return Kernels.BroadcastMatmulLeftTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 7) return Kernels.BroadcastMatmulBothTHalf(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 8) return Kernels.BroadcastMatmulBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 9) return Kernels.BroadcastMatmulTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 10) return Kernels.BroadcastMatmulLeftTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        if (variant == 11) return Kernels.BroadcastMatmulBothTBFloat(a,b,c,2,3,2,1,3,2,1,stream);
+        throw new ArgumentOutOfRangeException("variant");
+    }
+
+    private static int Bits(int type, float value)
+    {
+        if (type == 0) return BitConverter.SingleToInt32Bits(value);
+        if (type == 1) return BitConverter.HalfToUInt16Bits((Half)value);
+        return BitConverter.BFloat16ToUInt16Bits((CSharpX.BFloat16)value);
+    }
+
+    private static void Put(nint address, int index, int type, float value)
+    {
+        int bits = Bits(type,value);
+        if (type == 0) Marshal.WriteInt32(address,index*4,bits);
+        else Marshal.WriteInt16(address,index*2,(short)bits);
+    }
+
+    public static void Verify(nint stream)
+    {
+        // [1,3,2,3] @ [2,1,3,2], with space for a leading offset and a guard.
+        nint buffer = Marshal.AllocHGlobal(240);
+        try
+        {
+            nint a = IntPtr.Add(buffer,4);
+            nint b = IntPtr.Add(buffer,84);
+            nint c = IntPtr.Add(buffer,140);
+            for (int variant=0; variant<12; variant++)
+            {
+                int type = variant / 4;
+                int width = type == 0 ? 4 : 2;
+                bool leftT = (variant & 2) != 0;
+                bool rightT = (variant & 1) != 0;
+                for (int j=0; j<3; j++)
+                    for (int row=0; row<2; row++)
+                        for (int k=0; k<3; k++)
+                            Put(a,j*6+(leftT ? k*2+row : row*3+k),type,k == (j+row)%3 ? 1 : 0);
+                for (int i=0; i<2; i++)
+                    for (int k=0; k<3; k++)
+                        for (int col=0; col<2; col++)
+                            Put(b,i*6+(rightT ? col*3+k : k*2+col),type,1+i*6+k*2+col);
+                Marshal.WriteInt32(buffer,136,123456);
+                Marshal.WriteInt32(c,24*width,789012);
+                for (int q=0; q<24; q++) Put(c,q,type,0);
+                Cuda.Check(Invoke(variant,a,b,c,stream));
+                for (int q=0; q<24; q++)
+                {
+                    int k = (q/4%3+q/2%2)%3;
+                    int value = type == 0 ? Marshal.ReadInt32(c,q*4) : Marshal.ReadInt16(c,q*2);
+                    if (value != Bits(type,1+q/12*6+k*2+q%2))
+                        throw new Exception("Wrong rank-four layout at "+variant.ToString()+"/"+q.ToString());
+                }
+                if (Marshal.ReadInt32(buffer,136)!=123456 || Marshal.ReadInt32(c,24*width)!=789012)
+                    throw new Exception("Rank-four layout overran the output");
+            }
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+}
+
+static unsafe class PoolIpcProbe
+{
+    private const int Fd = cudaMemHandleTypePosixFileDescriptor;
+    [DllImport("__Internal")] private static extern int dup(int fd);
+    [DllImport("__Internal")] private static extern int close(int fd);
+
+    public static void Export()
+    {
+        var location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 1 };
+        var props = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, location = location, handleTypes = Fd };
+        Check(cudaMemPoolCreate(out nint pool,ref props));
+        Check(cudaMallocFromPoolAsync(out nint ptr,619UL,pool));
+        if (cudaIpcGetMemHandle(out _,ptr) != cudaErrorInvalidValue ||
+            cudaMemPoolSetImportPid(ptr,0) != cudaErrorInvalidValue)
+            throw new Exception("Pool ownership");
+        int fd = -1;
+        Check(cudaMemPoolExportToShareableHandle((nint)(&fd),pool,Fd,0U));
+        int pass = dup(fd);
+        close(fd);
+        if (pass < 0) throw new Exception("Pool descriptor");
+        var start = new ProcessStartInfo(Environment.ProcessPath);
+        start.ArgumentList.Add("--pool");
+        start.ArgumentList.Add(pass.ToString());
+        start.RedirectStandardInput = true;
+        start.RedirectStandardOutput = true;
+        using var child = Process.Start(start);
+        close(pass);
+        try
+        {
+            int pid = int.Parse(child.ReadOutputLine());
+            Check(cudaMemPoolExportPointer(out cudaMemPoolPtrExportData data,ptr));
+            if (cudaMemPoolSetImportPid(ptr,pid) != 893) throw new Exception("Import permission error lost");
+            Check(cudaMemPoolSetImportPid(ptr,pid));
+            byte[] bytes = new byte[64];
+            for (int i=0;i<64;i++) bytes[i] = data.reserved[i];
+            child.WriteInputLine(Convert.ToHexString(bytes));
+            child.CloseInput();
+            if (!child.WaitForExit(60000) || child.ExitCode != 0) throw new Exception("Pool receiver");
+        }
+        finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(); } }
+        if (cudaFree(ptr) != 894) throw new Exception("Export close error lost");
+        Check(cudaMemPoolGetAttribute(pool,cudaMemPoolAttrUsedMemCurrent,out ulong used));
+        if (used != 619UL) throw new Exception("Release accounting changed on failed close");
+        Check(cudaFree(ptr));
+        Check(cudaMemPoolDestroy(pool));
+    }
+
+    public static void Import(int fd)
+    {
+        Check(cudaIpcGetProcessId(out int pid));
+        Console.WriteLine(pid);
+        Check(cudaMemPoolImportFromShareableHandle(out nint pool,new IntPtr(fd),Fd,0U));
+        close(fd);
+        var bytes = Convert.FromHexString(Console.ReadLine());
+        cudaMemPoolPtrExportData data = default;
+        for (int i=0;i<64;i++) data.reserved[i] = bytes[i];
+        Check(cudaMemPoolImportPointer(out nint ptr,pool,ref data));
+        Check(cudaMemPoolImportPointer(out nint again,pool,ref data));
+        if (ptr != again || cudaIpcCloseMemHandle(again) != cudaErrorInvalidValue)
+            throw new Exception("Imported owner");
+        Check(cudaFree(again));
+        Check(cudaMemPoolDestroy(pool));
+        if (cudaFree(ptr) != 894) throw new Exception("Import close error lost");
+        Check(cudaFree(ptr));
+    }
+}
+
+static class StreamHost
+{
+    private static int retired;
+    [UnmanagedCallersOnly]
+    public static void Release(nint data) { Interlocked.Add(ref retired,(int)data.ToInt64()); }
+    public static int Seen() => Interlocked.CompareExchange(ref retired,0,0);
+    public static void Expect(int expected)
+    {
+        for (int i = 0; i < 10000 && Seen() < expected; i++) Thread.Sleep(1);
+        if (Seen() != expected) throw new Exception("CANN user-object lifetime");
+    }
+    [UnmanagedCallersOnly]
+    public static void Finish(nint data) { Marshal.WriteInt32(data,0,1234); }
+}
+
+static class IpcProbe
+{
+    public static unsafe void Run()
+    {
+        Check(cudaMalloc(out nint p,417UL));
+        if (!IpcRequiresProcessId || cudaIpcGetMemHandle(out cudaIpcMemHandle_t local,new IntPtr(p.ToInt64()+1)) != 1 ||
+            cudaIpcGetMemHandle(out local,p) != 888 || local.reserved[63] != 0)
+            throw new Exception("IPC export rollback");
+        Check(cudaIpcGetMemHandle(out local,p));
+        Check(cudaIpcGetMemHandle(out cudaIpcMemHandle_t same,p));
+        if (same.reserved[63] != 90 || local.reserved[0] != 88 || cudaDeviceReset() != cudaErrorNotReady ||
+            cudaIpcCloseMemHandle(p) != 1 || cudaIpcSetImportPid(local,0) != 1)
+            throw new Exception("IPC export lifetime");
+        Check(cudaIpcGetProcessId(out int pid));
+        Check(cudaIpcSetImportPid(local,pid));
+        cudaIpcMemHandle_t remote = local;
+        remote.reserved[0] = 89;
+        const uint lazy = cudaIpcMemLazyEnablePeerAccess;
+        if (cudaIpcOpenMemHandle(out nint q,local,lazy) != 1 || cudaIpcOpenMemHandle(out q,remote,0U) != 1 ||
+            cudaIpcOpenMemHandle(out q,remote,lazy) != 889 || q != IntPtr.Zero)
+            throw new Exception("IPC import rollback");
+        Check(cudaIpcOpenMemHandle(out q,remote,lazy));
+        Check(cudaIpcOpenMemHandle(out nint again,remote,lazy));
+        if (again != q || q == IntPtr.Zero || cudaFree(q) != 1 || cudaIpcSetImportPid(remote,pid) != 1)
+            throw new Exception("IPC import lifetime");
+        Check(cudaIpcCloseMemHandle(q));
+        if (cudaIpcCloseMemHandle(q) != 890) throw new Exception("IPC close failure");
+        Check(cudaIpcCloseMemHandle(q));
+        if (cudaIpcCloseMemHandle(q) != 1 || cudaFree(p) != 891) throw new Exception("IPC stale or failed close");
+        Check(cudaFree(p));
+        if (cudaEventCreateWithFlags(out nint evt,cudaEventInterprocess) != 1) throw new Exception("Timing on IPC");
+        Check(cudaEventCreateWithFlags(out evt,cudaEventInterprocess | cudaEventDisableTiming));
+        Check(cudaIpcGetEventHandle(out cudaIpcEventHandle_t data,evt));
+        Check(cudaIpcOpenEventHandle(out nint imported,data));
+        Check(cudaEventDestroy(imported));
+        Check(cudaEventDestroy(evt));
+    }
+}
+
+// Verify observable failure semantics without requiring a CUDA driver.
+// Only literal returns count as 801 in the route inventory, so the
+// two forwarding occupancy calls are checked separately here.
+static class AscendUnsupported
+{
+    private static void Rejected(int status, string name)
+    {
+        if (status != cudaErrorNotSupported)
+            throw new Exception(name+" returned "+status.ToString()+" instead of 801");
+    }
+
+    public static void Verify(nint f)
+    {
+        cudaUUID_t id = default;
+        var config = new cudaLaunchConfig_t { gridDim=new dim3(1), blockDim=new dim3(32) };
+        Rejected(cudaCtxResetPersistingL2Cache(),"L2 reset");
+        Rejected(cudaDeviceFlushGPUDirectRDMAWrites(cudaFlushGPUDirectRDMAWritesTargetCurrentDevice,
+            cudaFlushGPUDirectRDMAWritesToOwner),"RDMA");
+        Rejected(cudaDeviceGetNvSciSyncAttributes(IntPtr.Zero,1,0),"NvSciSync");
+        Rejected(cudaDeviceGetSharedMemConfig(out int bank),"shared memory config");
+        Rejected(cudaDriverGetVersion(out int driver),"driver version");
+        Rejected(cudaRuntimeGetVersion(out int runtime),"runtime version");
+        Rejected(cudaGetExportTable(out nint table,ref id),"export table");
+        Rejected(cudaFuncGetAttributes(out cudaFuncAttributes attr,f),"function attributes");
+        Rejected(cudaLaunchCooperativeKernelMultiDevice(IntPtr.Zero,2U,0U),"multi-device launch");
+        Rejected(cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int count,f,32,0UL),"block capacity");
+        Rejected(cudaOccupancyAvailableDynamicSMemPerBlock(out ulong bytes,f,1,32),"dynamic shared memory");
+        Rejected(cudaOccupancyMaxPotentialClusterSize(out int size,f,ref config),"cluster size");
+        Rejected(cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(out int flagged,f,32,0UL,0U),"block capacity with flags");
+        Rejected(cudaOccupancyMaxActiveClusters(out int clusters,f,ref config),"active clusters");
+        if (bank != cudaSharedMemBankSizeDefault || driver != 0 || runtime != 0 || table != IntPtr.Zero ||
+            attr.numRegs != 0 || attr.maxThreadsPerBlock != 0 || count != 0 || bytes != 0UL ||
+            size != 0 || flagged != 0 || clusters != 0)
+            throw new Exception("Unexpected CUDA metadata after rejection");
+        nint resource = IntPtr.Zero;
+        Rejected(cudaGraphicsResourceSetMapFlags(resource,cudaGraphicsMapFlagsReadOnly),"graphics map flags");
+        Rejected(cudaGraphicsMapResources(1,IntPtr.Zero),"graphics mapping");
+        Rejected(cudaGraphicsResourceGetMappedPointer(out nint pointer,out ulong length,resource),"graphics pointer");
+        Rejected(cudaGraphicsSubResourceGetMappedArray(out nint sub,resource,0U,0U),"graphics subresource");
+        Rejected(cudaGraphicsResourceGetMappedMipmappedArray(out nint mip,resource),"graphics mipmap");
+        Rejected(cudaGraphicsUnmapResources(1,IntPtr.Zero),"graphics unmapping");
+        Rejected(cudaGraphicsUnregisterResource(resource),"graphics unregister");
+        if (pointer != IntPtr.Zero || length != 0UL || sub != IntPtr.Zero || mip != IntPtr.Zero)
+            throw new Exception("Unsupported graphics returned a mapped resource");
+    }
+}

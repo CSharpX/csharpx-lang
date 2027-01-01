@@ -1354,7 +1354,7 @@ impl Engine<'_> {
                     len,
                 }
             }
-            E::Builtin(Builtin::StackBytes(count), args) if args.is_empty() => {
+            E::Builtin(Builtin::StackBytes(count), args) if args.is_empty() && x.ty.span_view() => {
                 let elem_ty =
                     x.ty.view_element()
                         .context("expected concrete Span<T> type in stackalloc")?;

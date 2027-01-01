@@ -13,16 +13,24 @@ use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
 mod aggregates;
+mod discovery;
+pub(crate) use discovery::Discovery;
+mod boxing;
+mod callbacks;
 mod choices;
 mod collections;
 mod com;
 mod consts;
+mod conversions;
 pub(crate) mod enums;
 mod exceptions;
+mod extensions;
+mod field_visitor;
 mod flow;
 mod freestanding;
 mod hierarchy;
 mod incremental;
+mod indexers;
 mod interfaces;
 mod library;
 pub(crate) mod linq;
@@ -31,6 +39,7 @@ pub(crate) mod numbers;
 use numbers::Overflow;
 mod objects;
 mod overloads;
+mod pointers;
 pub(crate) use overloads::effective_param_name;
 mod record_equality;
 mod references;
@@ -39,6 +48,21 @@ mod spans;
 mod tasks;
 mod test_runner;
 use overloads::Receiver;
+
+// Qualified type names cannot also be namespace names (see namespaces::resolve).
+// Private access is lexical and directional. An outer class cannot use the
+// private members of its children, nor can a sibling or a string-prefix match.
+fn inside_declaration(current: &str, owner: &str) -> bool {
+    let current = current.split('<').next().unwrap();
+    let owner = owner.split('<').next().unwrap();
+    // A generated iterator or closure is a declaration in its own right.
+    // It can access both its private helpers and its lexical ancestors.
+    current.strip_prefix(owner).is_some_and(|tail| {
+        tail.is_empty()
+            || tail.starts_with("#lambda")
+            || (!owner.is_empty() && tail.starts_with('.'))
+    })
+}
 
 impl Type {
     pub(crate) fn numeric(&self) -> bool {
@@ -56,11 +80,23 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
+            Type::Matrix(_, _)
+                | Type::ArrayBase
+                | Type::Array(_)
+                | Type::String
+                | Type::Class(_)
+                | Type::Task(_)
         )
     }
+    fn value_pattern_subject(&self) -> bool {
+        self.numeric()
+            || self.reduced_float()
+            || matches!(self, Bool | Char | Type::Enum(_) | Type::Struct(_))
+    }
     fn printable(&self) -> bool {
-        self.numeric() || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
+        self.numeric()
+            || self.reduced_float()
+            || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
     }
 }
 
@@ -82,6 +118,8 @@ impl std::fmt::Display for Type {
             ULong => "ulong",
             Type::String => "string",
             Float => "float",
+            Type::Half => "System.Half",
+            Type::BFloat16 => "CSharpX.BFloat16",
             Double => "double",
             Decimal => "decimal",
             Null => "null",
@@ -101,7 +139,8 @@ impl std::fmt::Display for Type {
                 );
             }
             Type::Annotated(inner) => return write!(f, "{inner}?"),
-            Type::Matrix(element) => return write!(f, "{element}[,]"),
+            Type::Matrix(element, rank) => return write!(f, "{element}[{}]", ",".repeat(rank - 1)),
+            Type::ArrayBase => "System.Array",
             Type::Array(element) => return write!(f, "{element}[]"),
             Type::Pointer(element) => return write!(f, "{element}*"),
             Type::ByRef(element, out) => {
@@ -113,8 +152,6 @@ impl std::fmt::Display for Type {
 
 struct Definition {
     class: String,
-    using_system: bool,
-    using_io: bool,
     method: Method,
 }
 
@@ -136,10 +173,26 @@ pub fn check(
 }
 
 pub fn check_with_profile(
+    files: Vec<ast::File>,
+    mode: Mode,
+    expansion: &crate::generics::Expansion,
+    memory_profile: ast::MemoryProfile,
+) -> Result<Program> {
+    check_round(
+        files,
+        mode,
+        expansion,
+        memory_profile,
+        &mut Discovery::default(),
+    )
+}
+
+pub(crate) fn check_round(
     mut files: Vec<ast::File>,
     mode: Mode,
     expansion: &crate::generics::Expansion,
     memory_profile: ast::MemoryProfile,
+    progress: &mut Discovery,
 ) -> Result<Program> {
     let mut bodies = incremental::Bodies::open(&mut files, mode, expansion, memory_profile);
     let mut definitions = Vec::new();
@@ -189,9 +242,9 @@ pub fn check_with_profile(
             };
             definitions.push(Definition {
                 class: top_class,
-                using_system: file.using_system,
-                using_io: file.using_io,
                 method: Method {
+                    hides_base: false,
+                    overload_priority: 0,
                     contracts: vec![],
                     is_async: false,
                     loc: file.loc.clone(),
@@ -258,8 +311,6 @@ pub fn check_with_profile(
                 );
                 definitions.push(Definition {
                     class: name.clone(),
-                    using_system: file.using_system,
-                    using_io: file.using_io,
                     method,
                 });
             }
@@ -271,6 +322,11 @@ pub fn check_with_profile(
     );
     let layouts = aggregates::validate_layouts(&structs)?;
     for entry in &static_entries {
+        ensure!(
+            !entry.thread_local || !memory_profile.is_no_gc(),
+            "{}: error CSXX2027: [ThreadStatic] requires a hosted thread runtime",
+            entry.loc
+        );
         ensure!(
             !spans::is_ref_like_type(&entry.ty, &layouts)
                 && !spans::contains_ref_like_type(&entry.ty, &layouts),
@@ -286,7 +342,7 @@ pub fn check_with_profile(
         );
         aggregates::validate_field_type(&entry.loc, &entry.ty, &layouts)?;
         ensure!(
-            is_gc_free_static_type(&entry.ty, &layouts, &mut HashSet::new()),
+            valid_static_type(&entry.ty, &layouts, &mut HashSet::new(), entry.thread_local),
             "{}: error CSXX2027: static field '{}.{}' of type '{}' cannot store managed heap references across thread-isolated heaps",
             entry.loc,
             ast::struct_owner(&entry.owner)
@@ -311,8 +367,32 @@ pub fn check_with_profile(
                 ty => (false, ty),
             })
             .collect::<Vec<_>>();
+        // The result participates in conversion signatures. Conversions
+        // with the same endpoints cannot differ only by implicit/explicit.
+        let result = if ast::conversion_operator(&m.name) {
+            let source = m.conversion_source();
+            let interface = |ty: &Type| matches!(ty, Type::Class(n) if contracts.is_interface(n));
+            ensure!(
+                !interface(source)
+                    && !interface(&m.ret)
+                    && !contracts.accepts(&m.ret, source)
+                    && !contracts.accepts(source, &m.ret),
+                "{}: error CSXX1003: conversion operators cannot convert interfaces or related base and derived types",
+                m.loc
+            );
+            let owner = ast::struct_owner(&def.class).unwrap_or_else(|| def.class.clone());
+            contracts.conversions.entry(owner).or_default().push(index);
+            Some(&m.ret)
+        } else {
+            None
+        };
+        let signature_key = if result.is_some() {
+            (key.0, ast::IMPLICIT_CONVERSION)
+        } else {
+            key
+        };
         ensure!(
-            signatures.insert((key, params)),
+            signatures.insert((signature_key, params, result)),
             "{}: error CSXX2002: duplicate method signature '{}'",
             m.loc,
             overloads::signature(&def.class, m)
@@ -432,9 +512,6 @@ pub fn check_with_profile(
         &const_table,
         &const_entries,
     )?;
-    if let Some(b) = bodies.as_mut() {
-        b.prepare(&definitions, &contracts.virtuals);
-    }
     let const_values = consts::validate_and_evaluate_all(
         &const_entries,
         &const_table,
@@ -458,11 +535,6 @@ pub fn check_with_profile(
             } else {
                 formal
             };
-            if matches!(def_expr.kind, A::Default(None))
-                || matches!(&def_expr.kind, A::Default(Some(t)) if t == value_ty)
-            {
-                continue;
-            }
             let mut env = consts::ConstEnv {
                 current_class: def.class.clone(),
                 entries: &const_entries,
@@ -480,7 +552,7 @@ pub fn check_with_profile(
                 symbols: &symbols,
                 expansion,
             };
-            env.eval_as(def_expr, value_ty, 0, Overflow::Default)?;
+            env.parameter_default(def_expr, value_ty)?;
         }
     }
     let mut cctors = Vec::new();
@@ -500,6 +572,7 @@ pub fn check_with_profile(
                 .get(&(entry.owner.as_str(), "#cctor"))
                 .and_then(|g| g.first().map(|&(id, _)| id)),
             linker_section: entry.linker_section.clone(),
+            thread_local: entry.thread_local,
         })
         .collect();
     let task_env = tasks::TaskEnv {
@@ -511,17 +584,8 @@ pub fn check_with_profile(
     for def in &definitions {
         tasks::validate_method(&task_env, &def.method, &def.class)?;
     }
-    // A failed call blocks its enclosing body, but other methods can request
-    // their own specializations in this round. Discard incomplete rounds.
-    // A later round will have a different ordered symbol table.
-    let mut functions = Vec::with_capacity(definitions.len());
-    let mut pending = crate::generics::Required::default();
-    for def in &definitions {
-        if let Some(function) = bodies.as_mut().and_then(|b| b.lookup(def)) {
-            functions.push(function);
-            continue;
-        }
-        match Checker::check_function(
+    let bind = |def| {
+        Checker::check_function(
             def,
             &definitions,
             &symbols,
@@ -534,32 +598,24 @@ pub fn check_with_profile(
             &const_values,
             &contracts,
             expansion,
-        ) {
-            Ok(f) => functions.push(f),
-            Err(error) => match error.downcast::<crate::generics::Required>() {
-                Ok(needed) => pending.0.extend(needed.0),
-                Err(error) if pending.0.is_empty() => return Err(error),
-                Err(_) => break, // Preserve diagnostic order on the next round.
-            },
-        }
+        )
+    };
+    progress.probe(&definitions, &bind)?;
+    if let Some(b) = bodies.as_mut() {
+        b.prepare(&definitions, &contracts.virtuals);
     }
-    if !pending.0.is_empty() {
-        return Err(pending.into());
-    }
+    let mut functions = progress.complete(&definitions, bodies.as_mut(), bind)?;
     hierarchy::check_delegations(&definitions, &functions)?;
     if let Some(bodies) = bodies {
-        bodies.save(&functions);
+        bodies.save(&definitions, &functions);
     }
     functions.extend(wrappers);
-    if layouts
-        .values()
-        .any(|s| Type::span_layout(&s.name) || s.is_ref)
-    {
-        for (i, def) in definitions.iter().enumerate() {
-            let id = functions.len();
-            if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id, &layouts)? {
-                functions.push(helper);
-            }
+    // Pointer-backed stackalloc does not load Span<T>. The outline pass
+    // must still inspect suspension points in async methods and the entry.
+    for (i, def) in definitions.iter().enumerate() {
+        let id = functions.len();
+        if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id, &layouts)? {
+            functions.push(helper);
         }
     }
     match mode {
@@ -576,6 +632,9 @@ pub fn check_with_profile(
             entry.is_none(),
             "error CSXX2012: libraries cannot define an entry point"
         ),
+    }
+    if classes.contains(crate::stdlib::OBJECT) {
+        boxing::lower(&definitions, &mut functions, &contracts, expansion);
     }
     record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
     if memory_profile.is_no_gc() && !matches!(mode, Mode::Validation) {
@@ -614,7 +673,21 @@ pub fn check_with_profile(
         init_stmts.push(prev_body);
         functions[entry_id].body = Stmt::Block(init_stmts);
     }
+    // A flat view uses the same backing allocation as an array worker
+    // proxy. Derive the layout from typed bodies, including cached ones.
+    let array_views = definitions
+        .iter()
+        .zip(&mut functions)
+        .filter(|(definition, _)| definition.class == crate::stdlib::ARRAY_CLASS)
+        .any(|(_, function)| {
+            let mut found = false;
+            crate::hir::walk::walk(&mut function.body, &mut |expr, _| {
+                found |= matches!(expr.kind, E::Builtin(crate::hir::Builtin::FlatArrayView, _));
+            });
+            found
+        });
     Ok(Program {
+        array_views,
         memory_profile,
         array_bounds: Vec::new(),
         stream_classes: classes
@@ -634,10 +707,11 @@ pub fn check_with_profile(
     })
 }
 
-fn is_gc_free_static_type(
+fn valid_static_type(
     ty: &Type,
     layouts: &aggregates::Layouts,
     visited: &mut HashSet<String>,
+    rooted: bool,
 ) -> bool {
     match ty {
         Bool
@@ -651,10 +725,20 @@ fn is_gc_free_static_type(
         | Long
         | ULong
         | Float
+        | Type::Half
+        | Type::BFloat16
         | Double
         | Decimal
         | Type::Enum(_) => true,
-        Type::Pointer(inner) => **inner == Void || is_gc_free_static_type(inner, layouts, visited),
+        Type::Pointer(inner) => {
+            **inner == Void || valid_static_type(inner, layouts, visited, false)
+        }
+        Type::Class(_)
+        | Type::String
+        | Type::Array(_)
+        | Type::Matrix(_, _)
+        | Type::ArrayBase
+        | Type::Task(_) => rooted,
         Type::Struct(name) => {
             if Type::span_layout(name)
                 || ty.byte_memory()
@@ -674,7 +758,7 @@ fn is_gc_free_static_type(
             let ok = s
                 .fields
                 .iter()
-                .all(|(_, ft, _)| is_gc_free_static_type(ft, layouts, visited));
+                .all(|(_, ft, _)| valid_static_type(ft, layouts, visited, rooted));
             visited.remove(name);
             ok
         }
@@ -704,7 +788,7 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
 type Candidate<'a> = (usize, &'a Method);
 type Symbols<'a> = HashMap<(&'a str, &'a str), Vec<Candidate<'a>>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scope {
     slots: HashMap<String, usize>,
     consts: HashMap<String, Expr>,
@@ -712,6 +796,7 @@ struct Scope {
     declared: HashSet<String>,
 }
 
+#[derive(Clone)]
 struct Checker<'a> {
     expansion: &'a crate::generics::Expansion,
     definition: &'a Definition,
@@ -726,6 +811,7 @@ struct Checker<'a> {
     const_values: &'a [Expr],
     contracts: &'a interfaces::Contracts,
     readonly: HashMap<usize, &'static str>,
+    pointer_flow: pointers::PointerFlow,
     locals: Vec<Type>,
     local_names: Vec<(usize, String, usize)>,
     scopes: Vec<Scope>,
@@ -772,6 +858,7 @@ impl<'a> Checker<'a> {
             const_values,
             contracts,
             readonly: HashMap::new(),
+            pointer_flow: pointers::PointerFlow::default(),
             locals: vec![],
             local_names: vec![],
             scopes: vec![Scope::default()],
@@ -848,6 +935,7 @@ impl<'a> Checker<'a> {
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
+        checker.pointer_flow.validate(checker.locals.len())?;
         let name = if def.class.is_empty() || def.class == ast::TOP_LEVEL_CLASS {
             if method.name == "<entry>" {
                 "Program.Main".to_owned()
@@ -1025,32 +1113,20 @@ impl<'a> Checker<'a> {
             }
             S::Uninitialized(ty, name) => {
                 ensure!(
-                    !matches!(ty, Type::Pointer(_) | Type::ByRef(..)),
-                    "{loc}: error CSXX2015: pointers require an initializer"
+                    !matches!(ty, Type::ByRef(..)),
+                    "{loc}: error CSXX2015: by-reference locals require an initializer"
                 );
+                ensure!(
+                    !matches!(ty, Type::Pointer(_)) || self.unsafe_depth > 0,
+                    "{loc}: error CSXX2015: a pointer local requires an explicit pointer type in unsafe code"
+                );
+                // A typed pointer is tracked like any other local. Writing
+                // through the pointer reads its current address first.
                 self.uninitialized(loc, name, ty.clone())?;
                 Stmt::Block(vec![])
             }
             S::Const(ty, name, init) => {
-                self.validate_nameofs_in_expr(init)?;
-                let mut env = consts::ConstEnv {
-                    current_class: self.definition.class.clone(),
-                    entries: self.const_entries,
-                    table: self.consts,
-                    evaluated: Some(self.const_values),
-                    cache: None,
-                    visiting: None,
-                    local_consts: Some(&self.scopes),
-                    fn_locals: Vec::new(),
-                    fuel: 10_000,
-                    contracts: self.contracts,
-                    layouts: self.layouts,
-                    objects: self.objects,
-                    statics: self.statics,
-                    symbols: self.symbols,
-                    expansion: self.expansion,
-                };
-                let folded = env.eval_as(init, ty, 0, self.overflow)?;
+                let folded = self.local_constant(init, ty)?;
                 self.declare_const(loc, name, ty, folded)?;
                 Stmt::Block(vec![])
             }
@@ -1071,12 +1147,17 @@ impl<'a> Checker<'a> {
                 let iteration = matches!(value.qualifier, Some(ast::Qualifier::IterationElement));
                 let initializer = &value.loc;
                 let value = match ty {
-                    Some(ty) if ty.span_view() && matches!(value.kind, A::StackAlloc(..)) => {
+                    Some(ty)
+                        if (ty.span_view() || matches!(ty, Type::Pointer(_)))
+                            && matches!(value.kind, A::StackAlloc(..)) =>
+                    {
                         self.stack_bytes(value, ty.clone())?
                     }
                     Some(ty)
                         if matches!(value.kind, A::Default(None) | A::TargetNew(..))
                             || matches!(value.qualifier, Some(ast::Qualifier::Collection))
+                            || (matches!(value.kind, A::Choice(..) | A::Group(_))
+                                && self.tuple_operand(ty))
                             || matches!(&value.kind, A::Choice(_, y, n) if matches!(y.kind, A::Throw(_)) && matches!(n.kind, A::Throw(_)))
                             || matches!(&value.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))
                             || matches!(&value.kind, A::Bind(_, _, b, _) if matches!(&b.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))) =>
@@ -1095,14 +1176,10 @@ impl<'a> Checker<'a> {
                     }
                     _ => value,
                 };
-                // A pointer always designates a scalar with at least the same
-                // lexical lifetime. Rebinding and storing it elsewhere are forbidden.
                 if matches!(value.ty, Type::Pointer(_)) || matches!(ty, Some(Type::Pointer(_))) {
                     ensure!(
-                        self.unsafe_depth > 0
-                            && ty.as_ref() == Some(&value.ty)
-                            && !matches!(value.kind, E::Null),
-                        "{loc}: error CSXX2015: a pointer local requires an explicit type and a valid pointer initializer"
+                        self.unsafe_depth > 0 && matches!(ty, Some(Type::Pointer(_))),
+                        "{loc}: error CSXX2015: a pointer local requires an explicit pointer type in unsafe code"
                     );
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
@@ -1163,6 +1240,7 @@ impl<'a> Checker<'a> {
                     self.stack_budget.mark_scoped(id, loc);
                 }
                 let value = self.convert(loc, value, ty)?;
+                self.pointer_store(loc, Some(id), &value);
                 if spans::is_ref_like_type(&value.ty, self.layouts) {
                     self.stack_budget.initialize(
                         id,
@@ -1276,10 +1354,6 @@ impl<'a> Checker<'a> {
                         self.definitions,
                         self.layouts,
                     )?;
-                    ensure!(
-                        !matches!(result.kind, E::Address(_)),
-                        "{loc}: error CSXX2015: cannot return the address of a local variable"
-                    );
                     return Ok((
                         Stmt::Located(loc.line, Box::new(Stmt::Return(Some(result)))),
                         true,
@@ -1287,10 +1361,7 @@ impl<'a> Checker<'a> {
                 }
                 let ret_expr = value.as_ref().map(|v| self.value_as(v, ret)).transpose()?;
                 if let Some(ref expr) = ret_expr {
-                    ensure!(
-                        !matches!(expr.kind, E::Address(_)),
-                        "{loc}: error CSXX2015: cannot return the address of a local variable"
-                    );
+                    self.pointer_store(loc, None, expr);
                 }
                 Stmt::Return(ret_expr)
             }
@@ -1375,7 +1446,7 @@ impl<'a> Checker<'a> {
         let loc = &node.loc;
         match &node.kind {
             A::StackAlloc(..) => bail!(
-                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T> or ReadOnlySpan<T> local initializer"
+                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T>, ReadOnlySpan<T> or unsafe T* local initializer"
             ),
             A::ScalarConstant(ty, n) => {
                 if ty.floating() {
@@ -1389,7 +1460,22 @@ impl<'a> Checker<'a> {
             }
             A::As(value, ty) => {
                 self.validate_type(loc, ty)?;
-                let v = self.expr(value)?;
+                let mut v = self.expr(value)?;
+                if let Some(ok) = array_pattern(node, &v.ty, ty) {
+                    if ok {
+                        v.ty = ty.clone();
+                        return Ok(v);
+                    }
+                    // An unsuccessful 'as' still evaluates its source once.
+                    let null = Expr {
+                        ty: ty.clone(),
+                        kind: E::Null,
+                    };
+                    return Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Sequence(Box::new(v), Box::new(null)),
+                    });
+                }
                 self.reference_cast_or_as(loc, v, ty, true)?.ok_or_else(|| {
                     anyhow!(
                         "{loc}: error CSXX2003: cannot convert '{}' to '{ty}' via 'as'",
@@ -1405,6 +1491,9 @@ impl<'a> Checker<'a> {
                 let v = self.expr(value)?;
                 if v.ty == *ty {
                     return Ok(v);
+                }
+                if let Some(plan) = self.user_conversion(loc, &v, ty, true)? {
+                    return self.apply_conversion(loc, v, ty.clone(), plan);
                 }
                 if let Some(casted) = self.reference_cast_or_as(loc, v.clone(), ty, false)? {
                     return Ok(casted);
@@ -1527,6 +1616,29 @@ impl<'a> Checker<'a> {
             }
             A::Present(expected, subject) => {
                 let value = self.expr(subject)?;
+                if let Some(target) = expected {
+                    if target.object_root()
+                        && (self.boxable(&value.ty) || self.contracts.accepts(target, &value.ty))
+                    {
+                        if self.nullable_inner(&value.ty).is_some() {
+                            return Ok(Expr {
+                                ty: Bool,
+                                kind: E::Field(Box::new(value), 1),
+                            });
+                        }
+                        return Ok(if value.ty.reference() {
+                            null_test(value, false)
+                        } else {
+                            constant(Bool, 1)
+                        });
+                    }
+                    if value.ty.object_root() {
+                        self.validate_type(loc, target)?;
+                        if let Some(test) = self.object_pattern(value.clone(), target) {
+                            return Ok(test);
+                        }
+                    }
+                }
                 if let Some(inner) = self.nullable_inner(&value.ty) {
                     if let Some(ty) = expected {
                         self.validate_type(loc, ty)?;
@@ -1543,9 +1655,60 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
+                    if let Some(ok) = array_pattern(node, &value.ty, ty) {
+                        return Ok(if ok {
+                            null_test(value, false)
+                        } else {
+                            constant(Bool, 0)
+                        });
+                    }
+                    if matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
+                        && value.ty.value_pattern_subject()
+                        && !spans::is_ref_like_type(&value.ty, self.layouts)
+                    {
+                        // The enclosing Bind evaluates the subject exactly once.
+                        // Value identity is known here, including a mismatch.
+                        return Ok(constant(Bool, i64::from(*ty == value.ty)));
+                    }
+                    if value.ty == Type::ArrayBase
+                        && matches!(ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        return Ok(null_test(
+                            Expr {
+                                ty: ty.clone(),
+                                kind: E::Builtin(crate::hir::Builtin::TryArrayCast, vec![value]),
+                            },
+                            false,
+                        ));
+                    }
+                    if *ty == Type::ArrayBase
+                        && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        return Ok(null_test(value, false));
+                    }
+                    if open_disjoint_pattern(node, &value.ty, ty) {
+                        return Ok(constant(Bool, 0));
+                    }
+                    if let (Type::Class(src), Type::Class(dst)) = (&value.ty, ty)
+                        && src != dst
+                        && !self.contracts.is_com_type(src)
+                        && !self.contracts.is_com_type(dst)
+                    {
+                        if self.contracts.accepts(ty, &value.ty) {
+                            return Ok(null_test(value, false));
+                        }
+                        let slot = self.locals.len();
+                        let open = matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern));
+                        let matches = self.instance_matches(loc, &value.ty, ty, slot, open)
+                            .map_err(|_| anyhow!(
+                                "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}' or a possible runtime subtype", value.ty
+                            ))?;
+                        self.locals.push(value.ty.clone());
+                        return Ok(choices::sequence(slot, value, matches));
+                    }
                     ensure!(
                         *ty == value.ty,
-                        "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'. Runtime type narrowing is unsupported",
+                        "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'",
                         value.ty
                     );
                 }
@@ -1562,6 +1725,63 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
+                    if expected.object_root()
+                        && (self.boxable(&value.ty) || self.contracts.accepts(expected, &value.ty))
+                    {
+                        value = self.convert_scalar(loc, value, expected.clone())?;
+                    } else if value.ty.object_root() && self.boxable(expected) {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::UnboxValue, vec![value]),
+                        };
+                    } else if value.ty.object_root()
+                        && matches!(
+                            expected,
+                            Type::Array(_) | Type::Matrix(..) | Type::ArrayBase | Type::String
+                        )
+                    {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::AsInterface(Box::new(value)),
+                        };
+                    } else if value.ty == Type::ArrayBase
+                        && matches!(expected, Type::Array(_) | Type::Matrix(..))
+                    {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::TryArrayCast, vec![value]),
+                        };
+                    } else if *expected == Type::ArrayBase
+                        && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        value = self.convert_scalar(loc, value, expected.clone())?;
+                    } else if let (Type::Class(_), Type::Class(_)) = (&value.ty, expected)
+                        && value.ty != *expected
+                    {
+                        // finish_pattern publishes bindings only on the successful
+                        // edge of Present. Class and interface values share a pointer.
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::AsInterface(Box::new(value)),
+                        };
+                    } else if let Some(ok) = array_pattern(node, &value.ty, expected) {
+                        value.ty = expected.clone();
+                        if !ok {
+                            value.kind = E::Null;
+                        }
+                    } else if open_disjoint_pattern(node, &value.ty, expected)
+                        || (matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
+                            && value.ty.value_pattern_subject()
+                            && !spans::is_ref_like_type(&value.ty, self.layouts)
+                            && value.ty != *expected)
+                    {
+                        // The preceding Present guard is false. Type-check the
+                        // unreachable binding as T without a cast or a bitcopy.
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+                        };
+                    }
                     if self.nullable_inner(&value.ty).as_ref() == Some(expected) {
                         value = Expr {
                             ty: expected.clone(),
@@ -1825,40 +2045,63 @@ impl<'a> Checker<'a> {
                     bail!("{loc}: error CSXX2003: '{ty}' has no static field or property '{name}'");
                 }
                 let receiver = self.expr(base)?;
-                self.member(loc, receiver, name)
+                self.member_access(loc, receiver, name, matches!(base.kind, A::Base))
             }
-            A::NewMatrix(item, rows, cols, values) => {
-                let ty = Type::Matrix(Box::new(item.clone()));
+            A::NewMatrix(item, dims, values) | A::SizedInit(item, dims, values, _) => {
+                let dims = dims.iter().enumerate().map(|(i, dim)| {
+                    let A::SizedInit(_, _, _, observed) = &node.kind else {
+                        return self.array_operand(dim, true);
+                    };
+                    let size = self.local_constant(dim, &Int)?;
+                    let E::Const(n) = size.kind else {
+                        bail!("{}: error CSXX2010: expected a constant int array length", dim.loc);
+                    };
+                    ensure!(n >= 0, "{}: error CSXX2010: negative array length", dim.loc);
+                    if let Some(actual) = observed[i] {
+                        ensure!(actual as i64 == n,
+                            "{}: error CSXX2010: expected {n} elements on axis {}, found {actual}", dim.loc, i + 1);
+                    }
+                    Ok(size)
+                }).collect::<Result<Vec<_>>>()?;
+                if dims.len() == 1 {
+                    return self.array(loc, Some(item), None, values);
+                }
+                let ty = Type::Matrix(Box::new(item.clone()), dims.len());
                 self.validate_type(loc, &ty)?;
-                let rows = self.value_as(rows, Int)?;
-                let cols = self.value_as(cols, Int)?;
-                ensure!(
-                    !matches!(rows.kind,E::Const(n) if n<0)
-                        && !matches!(cols.kind,E::Const(n) if n<0),
-                    "{loc}: error CSXX2010: negative array length"
-                );
                 let values = values
                     .iter()
                     .map(|v| self.value_as(v, item.clone()))
                     .collect::<Result<_>>()?;
                 Ok(Expr {
                     ty,
-                    kind: E::Matrix(Box::new(rows), Box::new(cols), values),
+                    kind: E::Matrix(dims, values),
                 })
             }
-            A::Cell(base, row, col) => {
+            A::Cell(base, indices) => {
                 let array = self.expr(base)?;
-                let Type::Matrix(item) = &array.ty else {
-                    bail!("{loc}: error CSXX2010: two indices require a rectangular array");
+                if self.has_indexer(&array.ty) {
+                    return self.invoke(loc, array, ast::INDEX_GET, indices, false, None);
+                }
+                let Type::Matrix(item, rank) = &array.ty else {
+                    bail!(
+                        "{loc}: error CSXX2010: {} indices require a rectangular array",
+                        indices.len()
+                    );
                 };
+                if indices.len() != *rank {
+                    bail!(
+                        "{loc}: error CSXX2010: expected {rank} array indices, got {} indices",
+                        indices.len()
+                    );
+                }
                 let ty = *item.clone();
+                let indices = indices
+                    .iter()
+                    .map(|i| self.array_operand(i, false))
+                    .collect::<Result<_>>()?;
                 Ok(Expr {
                     ty,
-                    kind: E::Cell(
-                        Box::new(array),
-                        Box::new(self.value_as(row, Int)?),
-                        Box::new(self.value_as(col, Int)?),
-                    ),
+                    kind: E::Cell(Box::new(array), indices),
                 })
             }
             A::Index(base, index) => self.index(loc, base, index),
@@ -1934,6 +2177,14 @@ impl<'a> Checker<'a> {
             }
             A::NameOf(target, simple) => self.check_nameof(loc, target, simple),
             A::SizeOf(ty) => self.check_sizeof(loc, ty),
+            A::TypeEqual(a, b, equal) => {
+                for ty in [a, b] {
+                    if *ty != Void {
+                        self.validate_type(loc, ty)?;
+                    }
+                }
+                Ok(constant(Bool, i64::from((a == b) == *equal)))
+            }
             A::Invoke(base, name, args) | A::GenericInvoke(base, name, _, args) => {
                 let explicit = if let A::GenericInvoke(_, _, types, _) = &node.kind {
                     Some(types.as_slice())
@@ -1974,7 +2225,17 @@ impl<'a> Checker<'a> {
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
                 }
                 let receiver = self.expr(base)?;
+                ensure!(
+                    name != ast::INDEX_GET || self.has_indexer(&receiver.ty),
+                    "{loc}: error CSXX2010: '{}' does not support {} indices",
+                    receiver.ty,
+                    args.len()
+                );
                 self.check_receiver(loc, &receiver, name, args, node.qualifier.as_ref())?;
+                if let Some(ast::Qualifier::Extension(groups)) = &node.qualifier {
+                    return self
+                        .invoke_with_extensions(loc, receiver, name, args, explicit, groups);
+                }
                 let call = self.invoke(
                     loc,
                     receiver,
@@ -2014,6 +2275,21 @@ impl<'a> Checker<'a> {
                     }
                     let value = self.expr(arg)?;
                     if op == "&" {
+                        // Pointer indexing is already *(p + i). Taking its
+                        // address must neither load memory nor evaluate i twice.
+                        // ByRef, managed array and span elements stay excluded.
+                        if let E::Deref(pointer) = &value.kind
+                            && matches!(pointer.ty, Type::Pointer(_))
+                        {
+                            return Ok(*pointer.clone());
+                        }
+                        if matches!(value.kind, E::Field(..) | E::Index(..)) {
+                            self.check_unmanaged_address(loc, &value, false)?;
+                            return Ok(Expr {
+                                ty: Type::Pointer(Box::new(value.ty.clone())),
+                                kind: E::Borrow(Box::new(value)),
+                            });
+                        }
                         let E::Load(slot) = value.kind else {
                             bail!("{loc}: error CSXX2015: expected an unmanaged local variable");
                         };
@@ -2054,6 +2330,9 @@ impl<'a> Checker<'a> {
                     return numbers::decimal(loc, &format!("-{text}"));
                 }
                 let mut value = promote_narrow(loc, self.expr(arg)?)?;
+                if let Some(candidate) = self.operator_candidate(loc, op, &[&value])? {
+                    return self.operator_call(loc, candidate, vec![value]);
+                }
                 if let Some(simd_val) = self.simd_unary(loc, op, value.clone())? {
                     return Ok(simd_val);
                 }
@@ -2070,6 +2349,17 @@ impl<'a> Checker<'a> {
                     value = convert(loc, value, Long)?;
                 }
                 let ty = value.ty.clone();
+                if ty.reduced_float() && matches!(op.as_str(), "-" | "+") {
+                    if op == "+" {
+                        return Ok(value);
+                    }
+                    let operand = enums::cast(loc, value, Float, self.overflow)?;
+                    let neg = Expr {
+                        ty: Float,
+                        kind: E::Unary("-".into(), Box::new(operand)),
+                    };
+                    return enums::cast(loc, neg, ty, self.overflow);
+                }
                 ensure!(
                     matches!(op.as_str(), "-" | "+") && ty.numeric() && (op != "-" || ty != ULong)
                         || op == "~" && (ty.integral() || matches!(ty, Type::Enum(_)))
@@ -2150,34 +2440,21 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(rhs)?
                 };
+                if matches!(op.as_str(), "==" | "!=")
+                    && self.tuple_operand(&lhs.ty)
+                    && self.tuple_operand(&rhs.ty)
+                {
+                    return self.compare_tuples(loc, op, lhs, rhs);
+                }
+                if let Some(candidate) = self.operator_candidate(loc, op, &[&lhs, &rhs])? {
+                    return self.operator_call(loc, candidate, vec![lhs, rhs]);
+                }
                 if let Some(simd_val) = self.simd_binary(loc, op, lhs.clone(), rhs.clone())? {
                     return Ok(simd_val);
                 }
                 if matches!(op.as_str(), "+" | "-") {
-                    if let Type::Pointer(elem) = &lhs.ty {
-                        ensure!(
-                            self.unsafe_depth > 0,
-                            "{loc}: error CSXX2015: pointer arithmetic requires an unsafe block"
-                        );
-                        ensure!(
-                            **elem != Void,
-                            "{loc}: error CSXX2015: pointer arithmetic requires a typed non-void pointer"
-                        );
-                        let step = promote_narrow(loc, rhs)?;
-                        ensure!(
-                            step.ty.integral(),
-                            "{loc}: error CSXX2007: pointer arithmetic requires an integer offset"
-                        );
-                        let offset = enums::cast(loc, step, Long, Overflow::Unchecked)?;
-                        let ptr_ty = lhs.ty.clone();
-                        return Ok(Expr {
-                            ty: ptr_ty,
-                            kind: E::Binary(
-                                if op == "+" { "ptr+" } else { "ptr-" }.into(),
-                                Box::new(lhs),
-                                Box::new(offset),
-                            ),
-                        });
+                    if matches!(lhs.ty, Type::Pointer(_)) || matches!(rhs.ty, Type::Pointer(_)) {
+                        return self.pointer_binary(loc, op, lhs, rhs);
                     }
                     if lhs.ty.is_native_int() && (rhs.ty.integral() || rhs.ty == lhs.ty) {
                         let res_ty = lhs.ty.clone();
@@ -2264,12 +2541,13 @@ impl<'a> Checker<'a> {
                     !iteration,
                     "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
                 );
-                if op == "="
-                    && let Some(expr) = self.try_property_setter(loc, target, rhs)?
-                {
+                if let Some(expr) = self.try_property_setter(loc, target, op, Some(rhs), false)? {
                     return Ok(expr);
                 }
-                let target = self.target(target)?;
+                let target = self.assignment_target(target, true)?;
+                if self.is_index_read(&target) {
+                    return self.store_index(loc, target, op, Some(rhs), false);
+                }
                 if op == "=" || op == "??=" {
                     let target_nullable = self.nullable_inner(&target.ty);
                     ensure!(
@@ -2316,6 +2594,9 @@ impl<'a> Checker<'a> {
                             self.layouts,
                         )?;
                     }
+                    if let E::Load(slot) = target.kind {
+                        self.pointer_store(loc, Some(slot), &value);
+                    }
                     let assigned = assign(target, (op == "??=").then(|| "??".into()), value, false);
                     if unwrap_result && let Some(inner) = target_nullable {
                         return Ok(Expr {
@@ -2327,6 +2608,22 @@ impl<'a> Checker<'a> {
                 } else {
                     let value = self.expr(rhs)?;
                     let trimmed = op.trim_end_matches('=');
+                    if matches!(target.ty, Type::Pointer(_)) {
+                        return self.pointer_update(loc, target, trimmed, value, false);
+                    }
+                    if let Some(candidate) =
+                        self.operator_candidate(loc, trimmed, &[&target, &value])?
+                    {
+                        let mut steps = vec![];
+                        let target = self.hoist_lvalue(loc, target, &mut steps);
+                        let computed =
+                            self.operator_call(loc, candidate, vec![target.clone(), value])?;
+                        let stored = self.convert(loc, computed, target.ty.clone())?;
+                        return Ok(Self::with_prefix(
+                            Self::chain_steps(steps),
+                            assign(target, None, stored, false),
+                        ));
+                    }
                     if matches!(trimmed, "+" | "-")
                         && let E::Load(slot) = target.kind
                         && let (Type::Struct(left), Type::Struct(right)) = (&target.ty, &value.ty)
@@ -2354,16 +2651,42 @@ impl<'a> Checker<'a> {
                 }
             }
             A::Increment(target, inc, prefix) => {
-                let target = self.target(target)?;
+                if let Some(expr) = self.try_property_setter(
+                    loc,
+                    target,
+                    if *inc { "+" } else { "-" },
+                    None,
+                    !*prefix,
+                )? {
+                    return Ok(expr);
+                }
+                let target = self.assignment_target(target, true)?;
+                if matches!(target.ty, Type::Pointer(_)) {
+                    return self.pointer_update(
+                        loc,
+                        target,
+                        if *inc { "+" } else { "-" },
+                        constant(Long, 1),
+                        !*prefix,
+                    );
+                }
                 ensure!(
-                    target.ty.numeric() || target.ty == Char || matches!(target.ty, Type::Enum(_)),
+                    target.ty.numeric()
+                        || target.ty.reduced_float()
+                        || target.ty == Char
+                        || matches!(target.ty, Type::Enum(_)),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
-                let step = if target.ty == Char {
-                    constant(Char, 1)
-                } else {
-                    constant(Int, 1)
-                };
+                if self.is_index_read(&target) {
+                    return self.store_index(
+                        loc,
+                        target,
+                        if *inc { "+" } else { "-" },
+                        None,
+                        !*prefix,
+                    );
+                }
+                let step = increment_step(&target.ty);
                 update(
                     loc,
                     target,
@@ -2415,7 +2738,7 @@ impl<'a> Checker<'a> {
         let spelling = match qualifier {
             Some(ast::Qualifier::Predefined) => {
                 return self
-                    .builtin(loc, name, args)?
+                    .builtin(loc, name, args, false)?
                     .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{name}'"));
             }
             Some(ast::Qualifier::Type(original)) => original.as_ref(),
@@ -2435,7 +2758,9 @@ impl<'a> Checker<'a> {
                 receiver.ty.span_view()
                     || receiver.ty.byte_memory()
                     || matches!(receiver.ty, Type::Struct(_))
-                    || (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+                    || (receiver.ty.numeric()
+                        || receiver.ty.reduced_float()
+                        || matches!(receiver.ty, Bool | Char))
                         && matches!(method, "ToString" | "GetHashCode" | "Equals")
                     || matches!(
                         receiver.ty,
@@ -2443,7 +2768,8 @@ impl<'a> Checker<'a> {
                             | Type::Enum(_)
                             | Type::String
                             | Type::Task(_)
-                            | Type::Matrix(_)
+                            | Type::Matrix(_, _)
+                            | Type::ArrayBase
                             | Type::Array(_)
                     ),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
@@ -2462,8 +2788,10 @@ impl<'a> Checker<'a> {
             explicit.is_none() || !self.has_method(first),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
+        let imported = matches!(qualifier, Some(ast::Qualifier::ImportedIntrinsic));
         if type_args.is_none()
             && (qualifier.is_none()
+                || imported
                 || matches!(
                     explicit,
                     Some((
@@ -2484,7 +2812,7 @@ impl<'a> Checker<'a> {
                         _
                     ))
                 ))
-            && let Some(result) = self.builtin(loc, name, args)?
+            && let Some(result) = self.builtin(loc, name, args, imported)?
         {
             return Ok(result);
         }
@@ -2514,6 +2842,39 @@ impl<'a> Checker<'a> {
         {
             return Ok(res);
         }
+        if name == "System.GC.KeepAlive" {
+            ensure!(
+                args.len() == 1 && type_args.is_none(),
+                "{loc}: error CSXX2008: GC.KeepAlive expects one reference"
+            );
+            let value = self.expr(&args[0])?;
+            ensure!(
+                value.ty.reference() || value.ty == Null,
+                "{loc}: error CSXX2003: GC.KeepAlive requires a reference"
+            );
+            return Ok(Expr {
+                ty: Void,
+                kind: E::Builtin(crate::hir::Builtin::KeepAlive, vec![value]),
+            });
+        }
+        if name == "System.Runtime.InteropServices.Marshal.IsLocalDelegatePointer" {
+            ensure!(
+                args.len() == 1 && type_args.is_none(),
+                "{loc}: error CSXX2011: expected one native entry point"
+            );
+            let value = self.expr(&args[0])?;
+            ensure!(
+                matches!(&value.ty,Type::Struct(t) if t == crate::stdlib::INT_PTR),
+                "{loc}: error CSXX2011: expected an IntPtr"
+            );
+            return Ok(Expr {
+                ty: Bool,
+                kind: E::Builtin(crate::hir::Builtin::IsLocalDelegatePointer, vec![value]),
+            });
+        }
+        if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate" {
+            return self.delegate_pointer(loc, args, type_args);
+        }
         if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointer" {
             ensure!(
                 type_args.is_none() && args.len() == 1,
@@ -2535,6 +2896,44 @@ impl<'a> Checker<'a> {
             && matches!(name, "Equals" | "GetHashCode" | "Deconstruct" | "ToString")
         {
             return self.invoke(loc, self.this(loc)?, name, args, false, type_args);
+        }
+        if explicit.is_none()
+            && (class.contains('.') || matches!(qualifier, Some(ast::Qualifier::StaticImport(_))))
+            && !self.has_method(name)
+            && !self.has_field(name)
+            && !self
+                .contracts
+                .chain(class)
+                .any(|owner| self.expansion.methods(owner, name).next().is_some())
+        {
+            // Search the nearest enclosing type after the current hierarchy
+            // and before imported groups. A nested type has no outer "this".
+            let mut scope = class.split('<').next().unwrap();
+            while let Some((outer, _)) = scope.rsplit_once('.') {
+                let parent = self.expansion.enclosing_instance(class, outer);
+                if self.contracts.chain(parent).any(|owner| {
+                    self.symbols.contains_key(&(owner, name))
+                        || self.expansion.methods(owner, name).next().is_some()
+                }) {
+                    return self.method_call(
+                        loc,
+                        (parent, name),
+                        Receiver::Static,
+                        args,
+                        type_args,
+                    );
+                }
+                scope = outer;
+            }
+            if let Some(ast::Qualifier::StaticImport(owners)) = qualifier {
+                return self.method_call(
+                    loc,
+                    ("", name),
+                    Receiver::Imported(owners),
+                    args,
+                    type_args,
+                );
+            }
         }
         let mut key = explicit.unwrap_or((class, name));
         let table;
@@ -2566,10 +2965,11 @@ impl<'a> Checker<'a> {
         &mut self,
         loc: &Loc,
         key: (&str, &str),
-        receiver: Receiver,
+        receiver: Receiver<'_>,
         args: &[ast::Expr],
         type_args: Option<&[Type]>,
     ) -> Result<Expr> {
+        let imported = matches!(receiver, Receiver::Imported(_) | Receiver::Extension(..));
         let (index, method, mut args, prefix) =
             self.resolve_generic_call_ordered(loc, key, receiver, args, type_args)?;
         if method.is_async {
@@ -2583,7 +2983,14 @@ impl<'a> Checker<'a> {
                 method.instance,
                 method.result().clone(),
                 args,
-                (key.0, &method.name),
+                (
+                    if imported {
+                        &self.definitions[index].class
+                    } else {
+                        key.0
+                    },
+                    &method.name,
+                ),
             )?;
             return Ok(Self::with_prefix(prefix, call));
         }
@@ -2601,7 +3008,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn predefined_sizeof(ty: &Type) -> Option<i64> {
         Some(match ty {
             Bool | Byte | SByte => 1,
-            Char | Short | UShort => 2,
+            Char | Short | UShort | Type::Half | Type::BFloat16 => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
             Decimal => 16,
@@ -2615,7 +3022,6 @@ impl<'a> Checker<'a> {
         }
         self.validate_type(loc, ty)?;
         let unmanaged = matches!(ty, Type::Pointer(_))
-            || ty.validation_witness()
             || crate::native_abi::is_unmanaged_value(ty, self.layouts, &mut HashSet::new());
         ensure!(
             unmanaged,
@@ -2632,7 +3038,7 @@ impl<'a> Checker<'a> {
             });
         }
         if let Type::Enum(def) = ty {
-            return Ok(constant(Int, if def.wide { 8 } else { 4 }));
+            return Ok(constant(Int, i64::from(def.repr.bytes())));
         }
         let sample = Expr {
             ty: ty.clone(),
@@ -2682,6 +3088,7 @@ impl<'a> Checker<'a> {
                             | "ToLowerInvariant"
                     ))
             }
+            Type::Half | Type::BFloat16 => matches!(member, "ToString" | "Equals" | "GetHashCode"),
             Float | Double => matches!(
                 member,
                 "Parse"
@@ -2750,8 +3157,17 @@ impl<'a> Checker<'a> {
                     | "GetHashCode"
                     | "ToString"
             ),
-            Type::Array(_) => matches!(member, "Length" | "AsSpan" | "AsMemory"),
-            Type::Matrix(_) => matches!(member, "Length" | "Rank" | "GetLength"),
+            Type::Array(_) if matches!(member, "AsSpan" | "AsMemory") => true,
+            Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_) => matches!(
+                member,
+                "Length"
+                    | "LongLength"
+                    | "Rank"
+                    | "GetLength"
+                    | "GetLongLength"
+                    | "GetLowerBound"
+                    | "GetUpperBound"
+            ),
             Type::Task(_) => matches!(
                 member,
                 "IsCompleted"
@@ -2882,7 +3298,11 @@ impl<'a> Checker<'a> {
         match &target.kind {
             A::TypeName(Type::Generic(_, args)) if args.iter().all(|a| *a == Void) => Ok(None),
             A::TypeName(ty) => {
-                self.validate_type(loc, ty)?;
+                // As in validate_nameof_entity, static classes are valid
+                // qualifiers even though they have no instance layout.
+                if !self.expansion.static_class_exists(ty) {
+                    self.validate_type(loc, ty)?;
+                }
                 Ok(Some(ty.clone()))
             }
             A::This => {
@@ -3034,6 +3454,28 @@ impl<'a> Checker<'a> {
         self.resolve_nameof_type(loc, target).map(|_| ())
     }
 
+    fn local_constant(&mut self, init: &ast::Expr, ty: &Type) -> Result<Expr> {
+        self.validate_nameofs_in_expr(init)?;
+        let mut env = consts::ConstEnv {
+            current_class: self.definition.class.clone(),
+            entries: self.const_entries,
+            table: self.consts,
+            evaluated: Some(self.const_values),
+            cache: None,
+            visiting: None,
+            local_consts: Some(&self.scopes),
+            fn_locals: Vec::new(),
+            fuel: 10_000,
+            contracts: self.contracts,
+            layouts: self.layouts,
+            objects: self.objects,
+            statics: self.statics,
+            symbols: self.symbols,
+            expansion: self.expansion,
+        };
+        env.eval_as(init, ty, 0, self.overflow)
+    }
+
     fn validate_nameofs_in_expr(&mut self, expr: &ast::Expr) -> Result<()> {
         match &expr.kind {
             A::NameOf(target, simple) => {
@@ -3084,6 +3526,47 @@ fn local(index: usize, ty: Type) -> Expr {
     }
 }
 
+fn open_disjoint_pattern(node: &ast::Expr, source: &Type, target: &Type) -> bool {
+    // String is a dedicated reference representation. No class or
+    // primitive scalar can become a string by testing its runtime type.
+    matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
+        && (matches!(
+            (source, target),
+            (Type::Class(_), Type::String) | (Type::String, Type::Class(_))
+        ) || (matches!(source, Type::Class(_) | Type::String)
+            && (target.numeric() || matches!(target, Bool | Char | Type::Enum(_)))))
+}
+
+// A closed generic value array has a known runtime element layout. The
+// CLR treats signed/unsigned integer array pairs as the same storage for
+// is/as. This does not grant an implicit conversion for assignment.
+fn array_pattern(node: &ast::Expr, source: &Type, target: &Type) -> Option<bool> {
+    if !matches!(node.qualifier, Some(ast::Qualifier::ArrayTypePattern)) {
+        return None;
+    }
+    let (Type::Array(a), Type::Array(b)) = (source, target) else {
+        return None;
+    };
+    if a == b {
+        return Some(true);
+    }
+    if a.reference() && b.reference() && !a.validation_witness() && !b.validation_witness() {
+        // Covariant reference arrays need runtime type checks.
+        return None;
+    }
+    Some(matches!(
+        (a.as_ref(), b.as_ref()),
+        (Byte, SByte)
+            | (SByte, Byte)
+            | (Short, UShort)
+            | (UShort, Short)
+            | (Int, UInt)
+            | (UInt, Int)
+            | (Long, ULong)
+            | (ULong, Long)
+    ))
+}
+
 // Compiler-generated null tests, patterns and conditional access must not
 // invoke a record's user-defined equality operator.
 fn null_test(value: Expr, equal: bool) -> Expr {
@@ -3117,6 +3600,15 @@ fn assign(target: Expr, op: Option<String>, value: Expr, postfix: bool) -> Expr 
     }
 }
 
+fn increment_step(ty: &Type) -> Expr {
+    match ty {
+        Char => constant(Char, 1),
+        Type::Half => constant(Type::Half, 0x3c00),
+        Type::BFloat16 => constant(Type::BFloat16, 0x3f80),
+        _ => constant(Int, 1),
+    }
+}
+
 // Use the ordinary binary promotion rules, but retain the target as an address.
 // In particular, a[i++] += f() must evaluate the index only once and before f().
 fn update(
@@ -3128,6 +3620,15 @@ fn update(
     mode: Overflow,
 ) -> Result<Expr> {
     let ty = target.ty.clone();
+    if ty.reduced_float() {
+        ensure!(
+            value.ty == ty && matches!(op, "+" | "-" | "*" | "/" | "%"),
+            "{loc}: error CSXX2007: cannot update '{ty}' with '{op}' and '{}'",
+            value.ty
+        );
+        let rhs = enums::cast(loc, value, Float, mode)?;
+        return Ok(assign(target, Some(op.to_owned()), rhs, postfix));
+    }
     // Compound narrow integer/char updates use promoted int arithmetic. Keep the
     // lvalue intact for a single address evaluation and narrow only at the store.
     if ty.narrow_promoted() {
@@ -3159,7 +3660,8 @@ fn update(
 pub(crate) fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
-        (SByte, Short | Int | Long | Float | Double | Decimal)
+        (Byte | SByte, Type::Half)
+            | (SByte, Short | Int | Long | Float | Double | Decimal)
             | (
                 Byte,
                 Short | UShort | Int | UInt | Long | ULong | Float | Double | Decimal
@@ -3244,7 +3746,10 @@ impl Checker<'_> {
         if value.ty.printable() {
             return Ok(Err(value));
         }
-        if self.nullable_inner(&value.ty).is_some() || self.record_struct(&value.ty).is_some() {
+        if self.nullable_inner(&value.ty).is_some()
+            || self.record_struct(&value.ty).is_some()
+            || crate::tuples::value(&value.ty)
+        {
             return self
                 .invoke(loc, value, "ToString", &[], false, None)
                 .map(Ok);
@@ -3305,8 +3810,11 @@ impl Checker<'_> {
         &mut self,
         loc: &Loc,
         target: &ast::Expr,
-        rhs: &ast::Expr,
+        op: &str,
+        rhs: Option<&ast::Expr>,
+        postfix: bool,
     ) -> Result<Option<Expr>> {
+        let is_base = matches!(&target.kind, A::Member(base, _) if matches!(base.kind, A::Base));
         let wrap_setter_value = |this: &mut Self,
                                  setter_owner: &str,
                                  setter_name: &str,
@@ -3323,28 +3831,57 @@ impl Checker<'_> {
                 return Ok(None);
             };
             ensure!(
-                this.accessible(m.access, decl_owner, setter_owner, false),
+                this.accessible(m.access, decl_owner, setter_owner, is_base),
                 "{loc}: error CSXX2017: setter on '{setter_owner}' is inaccessible"
             );
+            let id = this.accessor_dispatch(loc, id, m, is_base)?;
             let param_ty = m.params[0].1.clone();
-            let val = this.value_as(rhs, param_ty.clone())?;
-            let slot = this.locals.len();
-            this.locals.push(param_ty.clone());
+            if op != "=" {
+                let prop = m.computed_setter().expect("property setter");
+                let read = match recv {
+                    Some(r) => this.member_access(loc, r, prop, is_base)?,
+                    None => this.method_call(
+                        loc,
+                        (setter_owner, &ast::getter_name(prop)),
+                        Receiver::Static,
+                        &[],
+                        None,
+                    )?,
+                };
+                ensure!(
+                    read.ty == param_ty
+                        && (rhs.is_some()
+                            || read.ty.numeric()
+                            || read.ty.reduced_float()
+                            || read.ty == Char
+                            || matches!(read.ty, Type::Enum(_))),
+                    "{loc}: error CSXX2007: invalid property update"
+                );
+                return this
+                    .store_accessor(loc, read, id, op, rhs, postfix)
+                    .map(Some);
+            }
+            // The receiver is evaluated before the RHS, even when the RHS
+            // is itself an assignment that changes the receiver variable.
+            let mut steps = Vec::new();
+            let recv = recv.map(|r| {
+                if matches!(r.ty, Type::Struct(_)) {
+                    this.hoist_lvalue(loc, r, &mut steps)
+                } else {
+                    this.hoist_value(loc, r, &mut steps)
+                }
+            });
+            let val = this.value_as(rhs.unwrap(), param_ty)?;
+            let saved = this.hoist_value(loc, val, &mut steps);
             let call = match recv {
-                Some(r) => this.instance_call(r, id, m, vec![local(slot, param_ty.clone())]),
+                Some(r) => this.instance_call(r, id, m, vec![saved.clone()]),
                 None => Expr {
                     ty: Void,
-                    kind: E::Call(id, vec![local(slot, param_ty.clone())]),
+                    kind: E::Call(id, vec![saved.clone()]),
                 },
             };
-            Ok(Some(choices::sequence(
-                slot,
-                val,
-                Expr {
-                    ty: param_ty.clone(),
-                    kind: E::Sequence(Box::new(call), Box::new(local(slot, param_ty))),
-                },
-            )))
+            steps.push(call);
+            Ok(Some(Self::with_prefix(Self::chain_steps(steps), saved)))
         };
         match &target.kind {
             A::Member(base, name) => {
@@ -3409,6 +3946,9 @@ impl Checker<'_> {
 fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if value.ty == ty {
         return Ok(value);
+    }
+    if ty == Type::Half && matches!(value.ty, Byte | SByte) {
+        return enums::cast(loc, value, ty, Overflow::Default);
     }
     if enums::zero(&value, &ty) {
         return Ok(constant(ty, 0));
@@ -3491,6 +4031,17 @@ fn binary(loc: &Loc, op: &str, lhs: Expr, rhs: Expr) -> Result<Expr> {
 }
 
 fn binary_with(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr, mode: Overflow) -> Result<Expr> {
+    if lhs.ty == rhs.ty && lhs.ty.reduced_float() {
+        let result = lhs.ty.clone();
+        let lhs = enums::cast(loc, lhs, Float, mode)?;
+        let rhs = enums::cast(loc, rhs, Float, mode)?;
+        let value = binary_with(loc, op, lhs, rhs, mode)?;
+        return if value.ty == Bool {
+            Ok(value)
+        } else {
+            enums::cast(loc, value, result, mode)
+        };
+    }
     if (matches!(lhs.ty, Type::Enum(_)) || matches!(rhs.ty, Type::Enum(_)))
         && lhs.ty != Type::String
         && rhs.ty != Type::String

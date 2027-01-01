@@ -1,0 +1,44 @@
+using System;
+
+static unsafe class Kernels
+{
+    private static double Add(double x, double y) => x + y;
+
+    public static void SoftDouble(double* data, double y, ulong* result)
+    {
+        double x = data[0];
+        result[0] = (ulong)__double_as_longlong(Add(x, y));
+        result[1] = (ulong)__double_as_longlong(x - y);
+        result[2] = (ulong)__double_as_longlong(x * y);
+        result[3] = (ulong)__double_as_longlong(x / y);
+        result[4] = (ulong)__double_as_longlong(x % y);
+        result[5] = (ulong)((x == y ? 1 : 0) | (x != y ? 2 : 0)
+            | (x < y ? 4 : 0) | (x <= y ? 8 : 0)
+            | (x > y ? 16 : 0) | (x >= y ? 32 : 0));
+        result[6] = __float_as_uint((float)x);
+        result[7] = __half_as_ushort((Half)x);
+        result[8] = (ulong)(long)x;
+        result[9] = (ulong)x;
+        result[10] = (ulong)(int)x;
+        result[11] = (uint)x;
+        result[12] = (byte)x;
+        result[13] = (ulong)__double_as_longlong(-x);
+        result[14] = (ulong)__double_as_longlong(__hiloint2double(__double2hiint(x), __double2loint(x)));
+        long bits = __double_as_longlong(x);
+        result[15] = (ulong)__double_as_longlong((double)bits);
+        result[16] = (ulong)__double_as_longlong((double)(ulong)bits);
+        result[17] = (ulong)__double_as_longlong((double)__uint_as_float((uint)bits));
+        result[18] = (ulong)__double_as_longlong(__longlong_as_double(bits));
+        data[0] *= y;
+        result[19] = (ulong)__double_as_longlong(data[0]++);
+        result[20] = (ulong)__double_as_longlong(data[0]);
+        double p = x;
+        double a = p++ + p;
+        result[21] = (ulong)__double_as_longlong(a);
+        result[22] = (ulong)__double_as_longlong(--p);
+        result[23] = (ulong)__double_as_longlong(x + 16777217.0);
+        result[24] = (ulong)__double_as_longlong(x + 3);
+        double q = __uint_as_float((uint)bits);
+        result[25] = (ulong)__double_as_longlong(q);
+    }
+}

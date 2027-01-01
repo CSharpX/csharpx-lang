@@ -1,0 +1,15 @@
+static unsafe class Kernels
+{
+    // Read one snapshot of every input, then commit all three destinations.
+    public static void AdamStep(float* param, float* grad, float* mean, float* variance,
+                                float stepSize, float correction, int count)
+    {
+        float g = TileLoad(grad);
+        float m = 0.9f * TileLoad(mean) + 0.1f * g;
+        float v = 0.999f * TileLoad(variance) + 0.001f * g * g;
+        float p = TileLoad(param) - stepSize * m / (sqrtf(v / correction) + 1e-8f);
+        TileStore(mean, m, count);
+        TileStore(variance, v, count);
+        TileStore(param, p, count);
+    }
+}

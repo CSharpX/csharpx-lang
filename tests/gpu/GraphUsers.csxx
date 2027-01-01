@@ -1,0 +1,156 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint none = IntPtr.Zero;
+nint callback = Marshal.GetFunctionPointer(Ownership.Destroy);
+if (cudaUserObjectCreate(out nint bad,none,none,1U,1U) != 1 || bad != none ||
+    cudaUserObjectCreate(out bad,none,callback,0U,1U) != 1 || bad != none ||
+    cudaUserObjectCreate(out bad,none,callback,1U,0U) != 1 || bad != none ||
+    cudaUserObjectCreate(out bad,none,callback,2147483648U,1U) != 1 || bad != none)
+    throw new Exception("Object validation");
+Destructor local = p => { Marshal.WriteInt32(p,0,1); };
+if (cudaUserObjectCreate(out bad,none,Marshal.GetFunctionPointerForDelegate(local),1U,1U) != cudaErrorNotSupported)
+    throw new Exception("Owner heap callback");
+GC.KeepAlive(local);
+Check(cudaGraphCreate(out nint g));
+Check(cudaGraphAddEmptyNode(out nint empty,g,none,0UL));
+Check(cudaUserObjectCreate(out nint obj,new IntPtr(1),callback,2U,cudaUserObjectNoDestructorSync));
+Check(cudaUserObjectRetain(obj));
+Check(cudaUserObjectRetain(obj,2U));
+Check(cudaUserObjectRelease(obj,2U));
+if (cudaGraphRetainUserObject(g,obj,4U,cudaGraphUserObjectMove) != 1 ||
+    cudaGraphRetainUserObject(g,obj,1U,2U) != 1 || cudaUserObjectRelease(obj,0U) != 1 ||
+    cudaUserObjectRetain(obj,2147483648U) != 1 || cudaGraphReleaseUserObject(g,obj) != 1)
+    throw new Exception("Bad counts");
+Check(cudaGraphRetainUserObject(g,obj,2U,cudaGraphUserObjectMove));
+Check(cudaUserObjectRelease(obj));
+if (cudaUserObjectRelease(obj) != 1) throw new Exception("Stole graph reference");
+Check(cudaGraphRetainUserObject(g,obj));
+Check(cudaGraphClone(out nint clone,g));
+Check(cudaGraphReleaseUserObject(g,obj,3U));
+if (cudaGraphReleaseUserObject(g,obj) != 1) throw new Exception("Stole clone reference");
+Check(cudaGraphDestroy(g));
+Check(cudaGraphReleaseUserObject(clone,obj,2U));
+Check(cudaGraphInstantiate(out nint exec,clone));
+Check(cudaGraphReleaseUserObject(clone,obj));
+Check(cudaGraphDestroy(clone));
+Check(cudaGraphLaunch(exec));
+if (Ownership.Seen() != 0) throw new Exception("Executable lost its copy");
+Check(cudaGraphExecDestroy(exec));
+Ownership.Expect(1);
+if (cudaUserObjectRelease(obj) != 1 || cudaUserObjectRetain(obj) != 1) throw new Exception("Stale handle");
+
+// Graph updates replace references only when every topology check succeeds.
+Check(cudaGraphCreate(out nint original));
+Check(cudaGraphAddEmptyNode(out empty,original,none,0UL));
+Ownership.Attach(original,2);
+Check(cudaGraphInstantiate(out exec,original));
+Check(cudaGraphDestroy(original));
+Check(cudaGraphCreate(out nint changed));
+Ownership.Attach(changed,4);
+if (cudaGraphExecUpdate(exec,changed,out var info) != cudaErrorGraphExecUpdateFailure)
+    throw new Exception("Unmatched graph");
+Check(cudaGraphDestroy(changed));
+Ownership.Expect(5);
+Check(cudaGraphCreate(out nint replacement));
+Check(cudaGraphAddEmptyNode(out empty,replacement,none,0UL));
+Ownership.Attach(replacement,8);
+Check(cudaGraphExecUpdate(exec,replacement,out info));
+Check(cudaGraphDestroy(replacement));
+Ownership.Expect(7);
+Check(cudaGraphExecDestroy(exec));
+Ownership.Expect(15);
+
+// The borrowed child keeps its own references. Replacing the executable's
+// child does not alter the original graph or any sibling.
+Check(cudaGraphCreate(out nint parent));
+Check(cudaGraphCreate(out nint child));
+Check(cudaGraphAddEmptyNode(out empty,child,none,0UL));
+Ownership.Attach(child,16);
+Check(cudaGraphAddChildGraphNode(out nint node,parent,none,0UL,child));
+Check(cudaGraphDestroy(child));
+Check(cudaGraphChildGraphNodeGetGraph(node,out nint borrowed));
+Ownership.Attach(borrowed,32);
+Check(cudaGraphInstantiate(out exec,parent));
+Check(cudaGraphCreate(out nint fresh));
+Check(cudaGraphAddEmptyNode(out empty,fresh,none,0UL));
+Ownership.Attach(fresh,64);
+Check(cudaGraphExecChildGraphNodeSetParams(exec,node,fresh));
+Check(cudaGraphDestroy(fresh));
+Check(cudaGraphDestroyNode(node));
+Ownership.Expect(63);
+Check(cudaGraphDestroy(parent));
+Check(cudaGraphExecDestroy(exec));
+Ownership.Expect(127);
+
+// Failed construction discards temporary retains. Invalid capture
+// discards only the owned graph and its references.
+Check(cudaGraphCreate(out g));
+Ownership.Attach(g,128);
+Check(cudaGraphAddEmptyNode(out nint a,g,none,0UL));
+unsafe
+{
+    Check(cudaGraphAddEmptyNode(out nint b,g,(nint)(&a),1UL));
+    Check(cudaGraphAddDependencies(g,(nint)(&b),(nint)(&a),1UL));
+}
+if (cudaGraphInstantiate(out bad,g) != cudaErrorInvalidValue || bad != none)
+    throw new Exception("Expected cycle");
+Check(cudaGraphDestroy(g));
+Ownership.Expect(255);
+Check(cudaStreamCreateWithFlags(out nint stream,cudaStreamNonBlocking));
+Check(cudaStreamBeginCapture(stream,0));
+Check(cudaStreamGetCaptureInfo(stream,out int status,out ulong id,out g));
+Ownership.Attach(g,256);
+if (cudaStreamSynchronize(stream) != cudaErrorStreamCaptureUnsupported ||
+    cudaStreamEndCapture(stream,out bad) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Invalidated capture");
+Check(cudaStreamDestroy(stream));
+Ownership.Expect(511);
+
+Check(cudaUserObjectCreate(out obj,new IntPtr(512),callback,1U,1U));
+Ownership.Shared = obj;
+var first = Task.Run(() => Ownership.Stress(128));
+var second = Task.Run(() => Ownership.Stress(256));
+if (first.Result + second.Result != 384) throw new Exception("Retain race");
+Check(cudaUserObjectRelease(obj));
+Ownership.Expect(1023);
+for (int i = 0; i < 1000; i++)
+{
+    Check(cudaUserObjectCreate(out obj,new IntPtr(1),callback,1U,1U));
+    Check(cudaUserObjectRelease(obj));
+}
+Ownership.Expect(2023);
+Console.WriteLine("Graph user object lifetimes passed");
+
+delegate void Destructor(nint data);
+
+static class Ownership
+{
+    public static nint Shared;
+    private static int total;
+    [UnmanagedCallersOnly]
+    public static void Destroy(nint data) { Interlocked.Add(ref total,(int)data.ToInt64()); }
+    public static int Seen() => Interlocked.CompareExchange(ref total,0,0);
+    public static void Expect(int expected)
+    {
+        for (int i = 0; i < 10000 && Seen() < expected; i++) Thread.Sleep(1);
+        if (Seen() != expected) throw new Exception("Destructor count " + Seen() + " expected " + expected);
+    }
+    public static void Attach(nint g, int value)
+    {
+        Check(cudaUserObjectCreate(out nint obj,new IntPtr(value),Marshal.GetFunctionPointer(Destroy),1U,1U));
+        Check(cudaGraphRetainUserObject(g,obj,1U,cudaGraphUserObjectMove));
+    }
+    public static int Stress(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            Check(cudaUserObjectRetain(Shared,2U));
+            Check(cudaUserObjectRelease(Shared,2U));
+        }
+        return count;
+    }
+}

@@ -1,0 +1,39 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // In-place axpy for a verified floating-point destination and shape.
+        // Both L-BFGS and the public addition overloads use this path.
+        internal Tensor AddScaledInPlace(Tensor rhs, double scale)
+        {
+            ResolvePlacement(this,rhs);
+            ValidateWrite();
+#if CSXX_GPU_HOST
+            if (count != 0 && dense && !SignedView && is_device_resident && dtype == float32 && rhs.dtype == float32 &&
+                (rhs.version != version || (rhs.dense && origin == rhs.origin)))
+            {
+                nint p = BorrowDevice();
+                nint g = DisposeScope.Input(rhs,0);
+                Cuda.Check(Kernels.Add(p,g,p,(float)scale,count,DisposeScope.BeginDispatch()));
+                MarkDeviceWrite();
+                return this;
+            }
+#endif
+            if (rhs.version == version && !(rhs.dense && dense && origin == rhs.origin))
+                rhs = rhs.detach().clone();
+            EnsureHost(false);
+            rhs.EnsureHost(false);
+            for (int i = 0; i < count; i++)
+            {
+                int at = Address(i);
+                WriteDouble(at, ReadDouble(at) + scale * rhs.ReadDouble(rhs.Address(i)));
+            }
+            Changed();
+            return this;
+        }
+    }
+}

@@ -1,0 +1,72 @@
+using System;
+IDisposable first = new Special(8);
+IDisposable second = new Plain();
+IDisposable other = new Token();
+IDisposable empty = null;
+Test.Show(first);
+Test.Show(second);
+Test.Show(other);
+Test.Show(empty);
+Console.WriteLine(Test.Calls);
+Console.WriteLine(Test.Capture(first)());
+Console.WriteLine(Test.Capture(other)());
+Console.WriteLine(Test.ByBase(new Leaf()));
+Console.WriteLine(Test.ByBase(new Base()));
+Console.WriteLine(Test.ByBase(null));
+Console.WriteLine(Test.Mutable(first)());
+
+interface IValue { int Read(); }
+class Plain : IDisposable {
+    public void Dispose() { }
+}
+class Special : Plain, IValue {
+    public int Id;
+    public Special(int id) { Id = id; }
+    public int Read() => Id;
+}
+sealed class Token : IDisposable {
+    public string Id => "other";
+    public void Dispose() { }
+}
+class Base {}
+class Leaf : Base {
+    public int Value => 42;
+}
+static class Test {
+    public static int Calls;
+    static IDisposable Once(IDisposable item) {
+        Calls++;
+        return item;
+    }
+    public static void Show(IDisposable item) {
+        Console.WriteLine(Once(item) is Special s && s.Id == 8 && object.ReferenceEquals(s, item));
+        Console.WriteLine(item switch {
+            Special { Id: > 7 } detail => detail.Id,
+            Token { Id: "other" } => 9,
+            _ => 0
+        });
+        if (item is IValue v) Console.WriteLine(v.Read());
+        if (item is Plain p) Console.WriteLine(p is IDisposable);
+        Console.WriteLine(item switch {
+            Special detail => detail.Id,
+            Plain regular => 2,
+            Token token => 3,
+            _ => -1
+        });
+        if (item is not Special found) return;
+        Console.WriteLine(found.Read());
+    }
+    public static Func<int> Capture(IDisposable item) {
+        if (item is Special s) return () => s.Id;
+        return () => 0;
+    }
+    public static Func<int> Mutable(IDisposable item) {
+        if (item is Special s) {
+            Func<int> f = () => s.Id;
+            s = new Special(9);
+            return f;
+        }
+        return () => -1;
+    }
+    public static int ByBase(Base item) => item is Leaf value ? value.Value : -1;
+}

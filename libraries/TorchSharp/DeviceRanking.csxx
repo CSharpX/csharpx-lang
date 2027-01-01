@@ -1,0 +1,162 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal static partial class TorchDevice
+{
+    // The second allocation is available to the next operation on this
+    // stream after the last merge pass. All inputs must use other slots.
+    private static nint OrderColumns(nint x, int count, int width, bool descending, int slot, out nint spare)
+    {
+        nint a = DisposeScope.Workspace(slot, (ulong)count * 4UL);
+        nint b = DisposeScope.Workspace(slot + 1, (ulong)count * 4UL);
+        for (long run = 1; run < width; run *= 2)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = Math.Min(65535 * 256, count - offset);
+                Cuda.Check(Kernels.RankMerge((n + 255) / 256, 256, x, a, b, count,
+                                              width, (int)run, descending, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            nint temp = a;
+            a = b;
+            b = temp;
+        }
+        spare = b;
+        return a;
+    }
+
+    internal static void Rank(Tensor source, Tensor indices, Tensor values, int rows,
+                              int width, int take, int skip, bool descending)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(source, 0);
+            nint y = DisposeScope.Output((ulong)values.nbytes, out long ownerY);
+            nint ids = DisposeScope.Output((ulong)indices.nbytes, out long ownerI);
+            if (skip + take <= 32)
+            {
+                int offset = 0;
+                while (offset < rows)
+                {
+                    int blocks = Math.Min(65535, rows - offset);
+                    Cuda.Check(Kernels.RowTop(blocks, 32, x, y, ids, width, take, skip, descending,
+                                               offset, DisposeScope.BeginDispatch()));
+                    offset += blocks;
+                }
+            }
+            else
+            {
+                int count = (int)source.numel();
+                nint a = OrderColumns(x, count, width, descending, 1, out nint unused);
+                int total = (int)values.numel();
+                int first = 0;
+                while (first < total)
+                {
+                    int n = Math.Min(65535 * 256, total - first);
+                    Cuda.Check(Kernels.RankPick((n + 255) / 256, 256, x, a, y, ids,
+                                                total, width, take, skip, first, DisposeScope.BeginDispatch()));
+                    first += n;
+                }
+            }
+            indices.AttachDevice(ids, ownerI);
+            values.AttachDevice(y, ownerY);
+            if (own)
+            {
+                indices.DetachFromDisposeScope();
+                values.DetachFromDisposeScope();
+            }
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static void Statistic(Tensor sorted, Tensor order, Tensor values, Tensor indices,
+                                   int rows, int width, int kind)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(sorted, 0);
+            nint col = DisposeScope.Input(order, 1);
+            nint y = DisposeScope.Output((ulong)values.nbytes, out long ownerY);
+            nint ids = DisposeScope.Output((ulong)indices.nbytes, out long ownerI);
+            int offset = 0;
+            while (offset < rows)
+            {
+                int n = Math.Min(65535 * 128, rows - offset);
+                Cuda.Check(Kernels.RowStatistic((n + 127) / 128, 128, x, col, y, ids, rows,
+                                                 width, kind, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            indices.AttachDevice(ids, ownerI);
+            values.AttachDevice(y, ownerY);
+            if (own)
+            {
+                indices.DetachFromDisposeScope();
+                values.DetachFromDisposeScope();
+            }
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static void Quantiles(Tensor sorted, Tensor q, Tensor grad, Tensor output, bool ignore, int op)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int rows = (int)sorted.size(0);
+            int width = (int)sorted.size(1);
+            nint x = DisposeScope.Input(sorted, 0);
+            nint p = DisposeScope.Input(q, 1);
+            nint g = grad is null ? IntPtr.Zero : DisposeScope.Input(grad, 2);
+            nint y = DisposeScope.Output((ulong)output.nbytes, out long owner);
+            if (op == 1) Cuda.Check(Cuda.cudaMemsetAsync(y, 0, (ulong)output.nbytes, DisposeScope.BeginDispatch()));
+            int offset = 0;
+            while (offset < rows)
+            {
+                int n = Math.Min(65535 * 128, rows - offset);
+                Cuda.Check(Kernels.RowQuantile((n + 127) / 128, 128, x, p, g, y, rows, width,
+                                                (int)q.numel(), ignore, op, offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            output.AttachDevice(y, owner);
+            if (own) output.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+
+    internal static Tensor RankGradient(Tensor grad, Tensor indices, Tensor delta, int width, int take)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint g = DisposeScope.Input(grad, 0);
+            nint ids = DisposeScope.Input(indices, 1);
+            nint dst = DisposeScope.Output((ulong)delta.nbytes, out long owner);
+            if (take != width)
+                Cuda.Check(Cuda.cudaMemsetAsync(dst, 0, (ulong)delta.nbytes, DisposeScope.BeginDispatch()));
+            int total = (int)indices.numel();
+            int offset = 0;
+            while (offset < total)
+            {
+                int n = Math.Min(65535 * 256, total - offset);
+                Cuda.Check(Kernels.RankScatter((n + 255) / 256, 256, g, ids, dst, total, width, take,
+                                               offset, DisposeScope.BeginDispatch()));
+                offset += n;
+            }
+            delta.AttachDevice(dst, owner);
+            return own ? delta.DetachFromDisposeScope() : delta;
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

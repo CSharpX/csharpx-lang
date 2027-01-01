@@ -1,0 +1,15 @@
+using System;
+Array erased = new int[2,0,5];
+var grid = new int[2,3];
+var vector = new float[9];
+Console.WriteLine(erased.LongLength+":"+erased.GetLongLength(dimension:2)+":"+erased.GetUpperBound(1));
+Console.WriteLine(grid.LongLength+":"+grid.GetLongLength(0)+":"+grid.GetLowerBound(0)+":"+grid.GetUpperBound(1));
+Console.WriteLine(vector.LongLength+":"+vector.GetLowerBound(0)+":"+vector.GetUpperBound(0));
+int axis = 0;
+Console.WriteLine(erased.GetLowerBound(axis++)+":"+axis);
+try { var x=erased.GetLowerBound(3); }
+catch (IndexOutOfRangeException) { Console.WriteLine("lower"); }
+try { var x=vector.GetUpperBound(-1); }
+catch (IndexOutOfRangeException) { Console.WriteLine("upper"); }
+try { var x=grid.GetLongLength(2); }
+catch (IndexOutOfRangeException) { Console.WriteLine("length"); }

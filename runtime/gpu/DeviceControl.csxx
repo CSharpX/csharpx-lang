@@ -1,0 +1,380 @@
+using System;
+using System.Runtime.InteropServices;
+
+// Use 64-bit size_t at the runtime ABI. Public enum constants are int so
+// callers can combine them with values reported by the native runtime.
+public static partial class Cuda
+{
+    public const int cudaErrorUnsupportedLimit = 215;
+    public const int cudaLimitStackSize = 0;
+    public const int cudaLimitPrintfFifoSize = 1;
+    public const int cudaLimitMallocHeapSize = 2;
+    public const int cudaLimitDevRuntimeSyncDepth = 3;
+    public const int cudaLimitDevRuntimePendingLaunchCount = 4;
+    public const int cudaLimitMaxL2FetchGranularity = 5;
+    public const int cudaLimitPersistingL2CacheSize = 6;
+    public const int cudaFuncCachePreferNone = 0;
+    public const int cudaFuncCachePreferShared = 1;
+    public const int cudaFuncCachePreferL1 = 2;
+    public const int cudaFuncCachePreferEqual = 3;
+    public const int cudaSharedMemBankSizeDefault = 0;
+    public const int cudaSharedMemBankSizeFourByte = 1;
+    public const int cudaSharedMemBankSizeEightByte = 2;
+    public const int cudaGraphMemAttrUsedMemCurrent = 0;
+    public const int cudaGraphMemAttrUsedMemHigh = 1;
+    public const int cudaGraphMemAttrReservedMemCurrent = 2;
+    public const int cudaGraphMemAttrReservedMemHigh = 3;
+    public const int cudaFlushGPUDirectRDMAWritesTargetCurrentDevice = 0;
+    public const int cudaFlushGPUDirectRDMAWritesToOwner = 100;
+    public const int cudaFlushGPUDirectRDMAWritesToAllDevices = 200;
+    public const int cudaFlushGPUDirectRDMAWritesOptionHost = 1;
+    public const int cudaFlushGPUDirectRDMAWritesOptionMemOps = 2;
+    public const int cudaGPUDirectRDMAWritesOrderingNone = 0;
+    public const int cudaGPUDirectRDMAWritesOrderingOwner = 100;
+    public const int cudaGPUDirectRDMAWritesOrderingAllDevices = 200;
+    public const int cudaNvSciSyncAttrSignal = 1;
+    public const int cudaNvSciSyncAttrWait = 2;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetLimit(out ulong pValue, int limit);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSetLimit(int limit, ulong value);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetCacheConfig(out int pCacheConfig);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSetCacheConfig(int cacheConfig);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetSharedMemConfig(out int pConfig);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSetSharedMemConfig(int config);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetPCIBusId(nint pciBusId, int len, int device);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetByPCIBusId(out int device, nint pciBusId);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetTexture1DLinearMaxWidth(out ulong maxWidthInElements, ref cudaChannelFormatDesc fmtDesc, int device);
+    [DllImport("cudart")]
+    public static extern int cudaCtxResetPersistingL2Cache();
+    [DllImport("cudart")]
+    public static extern int cudaSetValidDevices(nint device_arr, int len);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetNvSciSyncAttributes(nint nvSciSyncAttrList, int device, int flags);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGraphMemTrim(int device);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetGraphMemAttribute(int device, int attr, nint value);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceSetGraphMemAttribute(int device, int attr, nint value);
+#else
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtDeviceGetPCIBusId(int deviceId, nint pciBusId, int len);
+    [DllImport("ascendcl")]
+    private static extern int aclrtDeviceGetByPCIBusId(nint pciBusId, out int deviceId);
+
+    // CANN accepts a full domain:bus:device.function identifier. CUDA
+    // also accepts an omitted domain or function and variable hex widths.
+    private static bool ParsePci(string id, out int domain, out int bus, out int slot, out int function)
+    {
+        domain = 0;
+        bus = 0;
+        slot = 0;
+        function = 0;
+        int value = 0;
+        int colons = 0;
+        int digits = 0;
+        bool suffix = false;
+        for (int i = 0; i < id.Length; i++)
+        {
+            char c = id[i];
+            if (c == ':' || c == '.')
+            {
+                if (digits == 0 || suffix) return false;
+                if (c == ':')
+                {
+                    if (colons >= 2) return false;
+                    domain = bus;
+                    bus = value;
+                    colons++;
+                }
+                else
+                {
+                    if (colons == 0) return false;
+                    suffix = true;
+                    slot = value;
+                }
+                digits = 0;
+                value = 0;
+                continue;
+            }
+            int digit = c >= '0' && c <= '9' ? c-'0' :
+                        c >= 'a' && c <= 'f' ? c-'a'+10 : c >= 'A' && c <= 'F' ? c-'A'+10 : -1;
+            if (digit < 0 || ++digits > 8 || value > 4095) return false;
+            value = value*16 + digit;
+        }
+        if (digits == 0 || (colons != 2 && !(colons == 1 && suffix))) return false;
+        if (suffix) function = value;
+        else slot = value;
+        return bus <= 255 && slot <= 255 && function <= 15;
+    }
+
+    private static string PciHex(int value, int width)
+    {
+        const string chars = "0123456789abcdef";
+        string text = "";
+        for (int i = 0; i < width; i++)
+        {
+            text = chars[value & 15].ToString() + text;
+            value >>= 4;
+        }
+        return text;
+    }
+
+    private static int PciFields(int device, out int domain, out int bus, out int slot)
+    {
+        domain = 0;
+        bus = 0;
+        slot = 0;
+        int status = cudaDeviceGetPCIBusId(out string id, device);
+        if (status != cudaSuccess) return status;
+        return ParsePci(id, out domain, out bus, out slot, out int function) ? cudaSuccess : cudaErrorInvalidValue;
+    }
+
+    public static int cudaDeviceGetPCIBusId(nint pciBusId, int len, int device)
+    {
+        if (device < 0) return cudaErrorInvalidDevice;
+        if (pciBusId == IntPtr.Zero || len < 13) return cudaErrorInvalidValue;
+        return aclrtDeviceGetPCIBusId(device, pciBusId, len);
+    }
+
+    public static int cudaDeviceGetByPCIBusId(out int device, nint pciBusId)
+    {
+        device = -1;
+        if (pciBusId == IntPtr.Zero) return cudaErrorInvalidValue;
+        return CanonicalDevice(out device, Marshal.PtrToStringUTF8(pciBusId));
+    }
+
+    private static int CanonicalDevice(out int device, string pciBusId)
+    {
+        device = -1;
+        if (!ParsePci(pciBusId, out int domain, out int bus, out int slot, out int function))
+            return cudaErrorInvalidValue;
+        string full = PciHex(domain,4) + ":" + PciHex(bus,2) + ":" + PciHex(slot,2) + "." + PciHex(function,1);
+        nint ptr = Marshal.StringToCoTaskMemUTF8(full);
+        try { return aclrtDeviceGetByPCIBusId(ptr, out device); }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+    }
+
+#if !CSXX_ASCEND_A2
+    [DllImport("ascendcl")]
+    private static extern int aclrtDeviceGetLimit(int limit, out ulong value);
+    [DllImport("ascendcl")]
+    private static extern int aclrtDeviceSetLimit(int limit, ulong value);
+
+    private static int SimtLimit(int limit)
+    {
+        if (limit == cudaLimitStackSize) return 0;
+        if (limit == cudaLimitPrintfFifoSize) return 4;
+        return -1;
+    }
+#endif
+#else
+    public static int cudaDeviceGetPCIBusId(nint pciBusId, int len, int device)
+        => device == 0 ? cudaErrorNotSupported : cudaErrorInvalidDevice;
+    public static int cudaDeviceGetByPCIBusId(out int device, nint pciBusId)
+    {
+        device = -1;
+        return cudaErrorNotSupported;
+    }
+#endif
+
+    public static int cudaDeviceGetLimit(out ulong pValue, int limit)
+    {
+        pValue = 0;
+#if CSXX_ASCEND && !CSXX_ASCEND_A2
+        int key = SimtLimit(limit);
+        if (key >= 0) return aclrtDeviceGetLimit(key, out pValue);
+#endif
+        return cudaErrorUnsupportedLimit;
+    }
+
+    public static int cudaDeviceSetLimit(int limit, ulong value)
+    {
+#if CSXX_ASCEND && !CSXX_ASCEND_A2
+        int key = SimtLimit(limit);
+        if (key >= 0) return aclrtDeviceSetLimit(key, value);
+#endif
+        return cudaErrorUnsupportedLimit;
+    }
+
+    // Only the kernel layout determines the shared allocation. The CPU
+    // and Ascend emitters expose no independent CUDA partition preference.
+    public static int cudaDeviceGetCacheConfig(out int pCacheConfig)
+    {
+        pCacheConfig = cudaFuncCachePreferNone;
+        return cudaSuccess;
+    }
+    public static int cudaDeviceSetCacheConfig(int cacheConfig)
+        => cacheConfig >= cudaFuncCachePreferNone && cacheConfig <= cudaFuncCachePreferEqual
+            ? cudaSuccess : cudaErrorInvalidValue;
+    public static int cudaDeviceGetSharedMemConfig(out int pConfig)
+    {
+#if CSXX_ASCEND
+        // The UB bank layout is not a CUDA four/eight-byte bank mode.
+        pConfig = cudaSharedMemBankSizeDefault;
+        return cudaErrorNotSupported;
+#else
+        // The reference backend models shared int, uint and float words.
+        pConfig = cudaSharedMemBankSizeFourByte;
+        return cudaSuccess;
+#endif
+    }
+    public static int cudaDeviceSetSharedMemConfig(int config)
+        => config >= cudaSharedMemBankSizeDefault && config <= cudaSharedMemBankSizeEightByte
+            ? cudaSuccess : cudaErrorInvalidValue;
+    public static int cudaDeviceGetTexture1DLinearMaxWidth(out ulong maxWidthInElements, ref cudaChannelFormatDesc fmtDesc, int device)
+    {
+        maxWidthInElements = 0;
+        int rc = GpuArrays.ElementBytes(fmtDesc,out _);
+        if (rc != 0) return rc;
+        rc = cudaDeviceGetAttribute(out int width,cudaDevAttrMaxTexture1DLinearWidth,device);
+        if (rc == 0) maxWidthInElements = (ulong)width;
+        return rc;
+    }
+    public static int cudaCtxResetPersistingL2Cache() => cudaErrorNotSupported;
+    // CUDART takes a borrowed array of int32 ordinals. Keep an immutable
+    // snapshot on the host thread and publish only after full validation.
+    [ThreadStatic] private static int[] preferredDevices;
+    public static unsafe int cudaSetValidDevices(nint device_arr, int len)
+    {
+        if (len == 0)
+        {
+            preferredDevices = null;
+            return cudaSuccess;
+        }
+        if (len < 0 || device_arr == IntPtr.Zero) return cudaErrorInvalidValue;
+        int rc = cudaProbeDeviceCount(out int count);
+        if (rc != cudaSuccess) return rc;
+        if (len > count) return cudaErrorInvalidValue;
+        int[] next = new int[len];
+        int* ids = (int*)device_arr;
+        for (int i = 0; i < len; i++)
+        {
+            int device = ids[i];
+            if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+            next[i] = device;
+        }
+        preferredDevices = next;
+        return cudaSuccess;
+    }
+    public static int cudaDeviceGetNvSciSyncAttributes(nint nvSciSyncAttrList, int device, int flags) => cudaErrorNotSupported;
+    public static int cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope) => cudaErrorNotSupported;
+    public static int cudaDeviceGraphMemTrim(int device) => GpuGraphs.TrimMemory(device,false);
+    public static int cudaDeviceGetGraphMemAttribute(int device, int attr, nint value)
+        => GpuGraphs.MemoryAttribute(device,attr,value,false);
+    public static int cudaDeviceSetGraphMemAttribute(int device, int attr, nint value)
+        => GpuGraphs.MemoryAttribute(device,attr,value,true);
+#endif
+
+    public static unsafe int cudaDeviceGetPCIBusId(out string pciBusId, int device)
+    {
+        pciBusId = "";
+        byte* buffer = stackalloc byte[32];
+        int status = cudaDeviceGetPCIBusId((nint)buffer, 32, device);
+        if (status == cudaSuccess)
+        {
+            buffer[31] = 0;
+            pciBusId = Marshal.PtrToStringUTF8((nint)buffer);
+        }
+        return status;
+    }
+
+    public static int cudaDeviceGetByPCIBusId(out int device, string pciBusId)
+    {
+        device = -1;
+        if (string.IsNullOrEmpty(pciBusId) || pciBusId.IndexOf('\0') >= 0) return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        return CanonicalDevice(out device, pciBusId);
+#else
+        nint ptr = Marshal.StringToCoTaskMemUTF8(pciBusId);
+        try { return cudaDeviceGetByPCIBusId(out device, ptr); }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+#endif
+    }
+
+    // Request automatic selection explicitly. An ordinal passed to
+    // cudaInit(int) or cudaSetDevice(int) always takes precedence.
+    public static int cudaInit() => cudaInit(out _);
+    public static int cudaInit(out int device)
+    {
+        device = -1;
+#if CSXX_NVIDIA
+        int status = cudaGetDevice(out int current);
+        if (status != cudaSuccess) return status;
+        status = cudaInit(current);
+        if (status == cudaSuccess) device = current;
+        return status;
+#else
+        int[] choices = preferredDevices;
+        int count = 0;
+        if (choices == null)
+        {
+            int status = cudaProbeDeviceCount(out count);
+            if (status != cudaSuccess) return status;
+        }
+        else count = choices.Length;
+        int result = cudaErrorNoDevice;
+        for (int i = 0; i < count; i++)
+        {
+            int candidate = choices == null ? i : choices[i];
+#if CSXX_ASCEND
+            result = StartAscend(candidate,null,out bool retry);
+            if (result != cudaSuccess && !retry) return result;
+#else
+            result = cudaInit(candidate);
+#endif
+            if (result == cudaSuccess)
+            {
+                device = candidate;
+                return cudaSuccess;
+            }
+        }
+        return result;
+#endif
+    }
+
+    // For CANN, configure SIMT resources between aclInit and the first
+    // aclrtSetDevice. CUDART limits apply to the selected context.
+    public static int cudaInit(int device, params (int limit, ulong value)[] limits)
+    {
+        if (limits == null) return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        return StartAscend(device, limits);
+#else
+        int status = cudaInit(device);
+        return status != cudaSuccess ? status : SetInitialLimits(limits);
+#endif
+    }
+
+    private static int SetInitialLimits((int limit, ulong value)[] limits)
+    {
+        for (int i = 0; i < limits.Length; i++)
+        {
+            int status = cudaDeviceSetLimit(limits[i].limit, limits[i].value);
+            if (status != cudaSuccess) return status;
+        }
+        return cudaSuccess;
+    }
+
+    // CUDART's deprecated thread calls have the same context semantics
+    // as the modern device calls, including the current-device reset.
+    public static int cudaThreadExit() => cudaDeviceReset();
+    public static int cudaThreadSynchronize() => cudaDeviceSynchronize();
+    public static int cudaThreadSetLimit(int limit, ulong value) => cudaDeviceSetLimit(limit, value);
+    public static int cudaThreadGetLimit(out ulong pValue, int limit) => cudaDeviceGetLimit(out pValue, limit);
+    public static int cudaThreadSetCacheConfig(int cacheConfig) => cudaDeviceSetCacheConfig(cacheConfig);
+    public static int cudaThreadGetCacheConfig(out int pCacheConfig) => cudaDeviceGetCacheConfig(out pCacheConfig);
+}

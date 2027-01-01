@@ -1,0 +1,66 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+const int width = 32000;
+const long ignore = 9007199254741009L;
+var scores = full(new long[] {3,width},1000000.0f,device:target,requires_grad:true);
+var labels = tensor(new long[] {width-1,0,ignore},device:target);
+long before = scope.LiveDeviceBytes;
+long submitted = scope.Dispatches;
+var result = nn.functional.cross_entropy(scores,labels,ignore_index:ignore,reduction:nn.Reduction.None);
+#if CSXX_GPU_HOST
+if (!result.is_device_resident || scope.LiveDeviceBytes-before != 12 ||
+    scope.Dispatches-submitted != 1 || scope.Downloads != 0 || scope.StreamSynchronizations != 0)
+    throw new Exception("Expected one dispatch and one value per row");
+#endif
+float expected = MathF.Log(width);
+if (MathF.Abs(result.values[0]-expected) > 0.00001f || MathF.Abs(result.values[1]-expected) > 0.00001f ||
+    result.values[2] != 0.0f) throw new Exception("Loss cancelled by large logits");
+result.sum().backward();
+var grad = scores.grad.values;
+if (MathF.Abs(grad[width-1]+1-1.0f/width) > 0.000001f ||
+    MathF.Abs(grad[width]+1-1.0f/width) > 0.000001f || grad[2*width] != 0.0f ||
+    MathF.Abs(grad[0]-1.0f/width) > 0.0000001f) throw new Exception("Sparse label gradients");
+int rejected = 0;
+try { nn.functional.cross_entropy(scores,tensor(new long[] {0,0,ignore-1},device:target),ignore_index:ignore); }
+catch (ArgumentException) { rejected++; }
+try { nn.functional.cross_entropy(scores,tensor(new float[] {1,2,2.5f},device:target)); }
+catch (ArgumentException) { rejected++; }
+try { nn.functional.cross_entropy(scores,tensor(new long[] {1,0},device:target)); }
+catch (ArgumentException) { rejected++; }
+try { scores.logsumexp(new long[] {0,-2}); } catch (ArgumentException) { rejected++; }
+var a = ones(3,4,device:target,requires_grad:true);
+var b = tensor(new long[] {1,2,3},device:target);
+var loss = nn.CrossEntropyLoss(ignore_index:null).forward(a,b);
+b.zero_();
+try { loss.backward(); } catch (InvalidOperationException) { rejected++; }
+if (rejected != 5) throw new Exception("Validation and saved indices");
+var ignored = full(new long[] {3},-100.0f,device:target);
+var zero = nn.functional.cross_entropy(a,ignored);
+if (!float.IsNaN(zero.values[0])) throw new Exception("Empty denominator");
+zero.backward();
+if (a.grad.abs().sum().values[0] != 0.0f) throw new Exception("Ignored gradient");
+var raw = ones(4,5,device:target,requires_grad:true);
+var ids = raw.argmax(1);
+long reads = scope.Downloads;
+long waits = scope.StreamSynchronizations;
+var fromDevice = nn.functional.cross_entropy(raw,ids,reduction:nn.Reduction.None);
+#if CSXX_GPU_HOST
+if (scope.Downloads != reads || scope.StreamSynchronizations != waits || !fromDevice.is_device_resident)
+    throw new Exception("Argmax labels were downloaded");
+#endif
+if (MathF.Abs(fromDevice.values[3]-MathF.Log(5)) > 0.00001f) throw new Exception("Device labels");
+if (nn.functional.cross_entropy(raw,ids,ignore_index:0,reduction:nn.Reduction.Sum).values[0] != 0)
+    throw new Exception("In-range ignore_index");
+var otherIds = raw.argmax(1);
+otherIds.narrow(0,1,1).copy_(tensor(new long[] {9},device:target));
+bool invalid = false;
+try { nn.functional.cross_entropy(raw,otherIds); } catch (ArgumentException) { invalid = true; }
+if (!invalid) throw new Exception("Write through label view failed to clear the upper bound");
+Console.WriteLine("Sparse cross entropy, NLL and logsumexp passed");

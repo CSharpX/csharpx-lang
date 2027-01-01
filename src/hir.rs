@@ -8,6 +8,7 @@ pub struct StaticField {
     pub ty: Type,
     pub cctor: Option<usize>,
     pub linker_section: Option<String>,
+    pub thread_local: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -28,6 +29,7 @@ pub struct Program {
     pub stream_classes: std::collections::HashSet<String>,
     pub com_calls: Vec<ComCallSpec>,
     pub tasks: bool,
+    pub array_views: bool,
     pub entry: Option<usize>,
     pub panic_handler: Option<(usize, bool)>,
     pub cctors: Vec<usize>,
@@ -112,8 +114,8 @@ pub enum ExprKind {
     Binary(String, Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
-    Cell(Box<Expr>, Box<Expr>, Box<Expr>),
-    Matrix(Box<Expr>, Box<Expr>, Vec<Expr>),
+    Cell(Box<Expr>, Vec<Expr>),
+    Matrix(Vec<Expr>, Vec<Expr>),
     Item {
         receiver: Box<Expr>,
         index: Box<Expr>,
@@ -210,6 +212,14 @@ pub enum Builtin {
     HasFlag,
     Dimension,
     Rank,
+    // Exact System.Object boxes are traced managed instances.
+    BoxValue,
+    UnboxValue,
+    ObjectIs,
+    EraseArray,
+    TryArrayCast,
+    RectangularCopy,
+    FlatArrayView,
     NewToken,
     Cancel,
     Cancelled,
@@ -230,6 +240,8 @@ pub enum Builtin {
     StreamSync,
     StreamClose,
     CopyBytes,
+    BufferByteLength,
+    BufferBlockCopy,
     Wait,
     Await,
     Delay,
@@ -454,6 +466,7 @@ pub enum Builtin {
     HttpReceive,
     Trim,
     CompareOrdinal,
+    ReferenceEquals,
     DelegateTarget,
     Contains,
     StringIndexOf,
@@ -507,6 +520,11 @@ pub enum Builtin {
     InlineArraySpan { count: u32 },
     InlineArrayIndex { count: u32 },
     Simd(SimdIntrinsic),
+    // The closed delegate's Invoke dispatcher. Generic delegate types reach
+    // the same call site, but .NET rejects them at run time.
+    DelegatePtr(Option<usize>),
+    KeepAlive,
+    IsLocalDelegatePointer,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

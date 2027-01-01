@@ -1,0 +1,34 @@
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public enum Activations { ReLU = 0, GELU = 1 }
+
+        public static MultiheadAttention MultiheadAttention(long embedded_dim, long num_heads, double dropout = 0.0,
+            bool bias = true, bool add_bias_kv = false, bool add_zero_attn = false, long? kdim=null, long? vdim=null)
+            => new MultiheadAttention(embedded_dim,num_heads,dropout,bias,add_bias_kv,add_zero_attn,kdim,vdim);
+
+        public static TransformerEncoderLayer TransformerEncoderLayer(long d_model = 512, long nhead = 8,
+            long dim_feedforward = 2048, double dropout = 0.1, Activations activation = nn.Activations.ReLU)
+            => new TransformerEncoderLayer(d_model,nhead,dim_feedforward,dropout,activation);
+
+        public static TransformerDecoderLayer TransformerDecoderLayer(long d_model = 512, long nhead = 8,
+            long dim_feedforward = 2048, double dropout = 0.1, Activations activation = nn.Activations.ReLU)
+            => new TransformerDecoderLayer(d_model,nhead,dim_feedforward,dropout,activation);
+
+        public static TransformerEncoder TransformerEncoder(TransformerEncoderLayer encoder_layer, long num_layers)
+            => new TransformerEncoder(encoder_layer,num_layers);
+
+        public static TransformerDecoder TransformerDecoder(TransformerDecoderLayer decoder_layer, long num_layers)
+            => new TransformerDecoder(decoder_layer,num_layers);
+
+        public static Transformer Transformer(long d_model = 512, long nhead = 8, long num_encoder_layers = 6,
+            long num_decoder_layers = 6, long dim_feedforward = 2048, double dropout = 0.1,
+            Activations activation = nn.Activations.ReLU)
+            => new Transformer(d_model,nhead,num_encoder_layers,num_decoder_layers,dim_feedforward,dropout,activation);
+    }
+}

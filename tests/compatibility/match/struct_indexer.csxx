@@ -1,0 +1,69 @@
+using System;
+var shape = new Size(new long[] {3,4,5});
+Console.WriteLine(shape[1]);
+Console.WriteLine(shape[2L]);
+var alias = shape;
+alias[1] = 17;
+Console.WriteLine(shape[1]);
+Console.WriteLine(new Size(new long[] {11,12})[0]);
+var table = new Entry[2];
+int i = 0;
+int j = 2;
+Console.WriteLine(table[i++][j++] = 5);
+Console.WriteLine(Entry.trace);
+Console.WriteLine(i);
+Console.WriteLine(j);
+Entry.trace = 0;
+Console.WriteLine(table[0][Entry.Key()] += Entry.Argument());
+Console.WriteLine(Entry.trace);
+Console.WriteLine(table[0].data);
+Entry copy = table[0];
+Console.WriteLine(copy[2]++);
+Console.WriteLine(copy[2]);
+Console.WriteLine(table[0][2]);
+Console.WriteLine(copy[1,3] = 15);
+Console.WriteLine(copy[1,3]);
+var box = new Box<int>();
+Console.WriteLine(box[0] = 23);
+Console.WriteLine(box[0]);
+var names = new Names();
+Console.WriteLine(names[0] ??= "ready");
+Console.WriteLine(names[0] ??= "changed");
+
+public readonly struct Size
+{
+    private readonly long[] data;
+    public Size(long[] values) { data = values; }
+    public long this[int index] { get => data[index]; set => data[index] = value; }
+    public long this[long index] { get { return data[(int)index] + 10; } }
+}
+
+public struct Entry
+{
+    public int data;
+    public static int trace;
+    public static int Key() { trace = trace*10 + 1; return 2; }
+    public static int Argument() { trace = trace*10 + 3; return 7; }
+    public int this[int k]
+    {
+        get { trace = trace*10 + 2; return data+k; }
+        set { trace = trace*10 + 4; data = value-k; }
+    }
+    public int this[int a, int b]
+    {
+        get => data + a + b;
+        set => data = value - a - b;
+    }
+}
+
+public struct Box<T>
+{
+    private T item;
+    public T this[int index] { get => item; set => item = value; }
+}
+
+public struct Names
+{
+    private string text;
+    public string this[int index] { get => text; set => text = value; }
+}

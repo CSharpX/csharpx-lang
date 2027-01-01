@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+
+var x = tensor(new float[] {0,1,0,0},new long[] {2,2},device:target,requires_grad:true);
+var y = matrix_exp(x);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident) throw new Exception("Nonresident result");
+#endif
+var expected = eye(2,device:target)+x.detach();
+if (!y.allclose(expected) || !linalg.matrix_exp(x).allclose(expected) ||
+    !x.mT.matrix_exp().allclose(expected.mT))
+    throw new Exception("Jordan block");
+var g = autograd.grad(new Tensor[]{y.sum()},new Tensor[]{x},create_graph:true,retain_graph:true)[0];
+var h = autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!g.allclose(tensor(new float[]{1.5f,1.0f,13.0f/6.0f,1.5f},new long[]{2,2},device:target)) ||
+    !h.allclose(tensor(new float[]{37.0f/12.0f,7.0f/3.0f,241.0f/60.0f,37.0f/12.0f},
+                       new long[]{2,2},device:target),atol:1e-5))
+    throw new Exception("Matrix exponential derivatives");
+
+var low = x.detach().to_type(bfloat16).matrix_exp();
+if (low.dtype!=bfloat16 || !low.to_type(float32).allclose(expected))
+    throw new Exception("Reduced precision");
+var batch = tensor(new double[] {0,-Math.PI,Math.PI,0,0,4096,0,0},new long[]{2,2,2},device:target);
+var z = batch.matrix_exp();
+if (Math.Abs(z.ReadCpuValue<double>(0)+1.0)>1e-12 || z.ReadCpuValue<double>(5)!=4096.0)
+    throw new Exception("Mixed batch scales");
+var emptyBatch = zeros(4,0,0,dtype:float64,device:target);
+if (emptyBatch.matrix_exp().size(0)!=4 || emptyBatch.matrix_exp().numel()!=0)
+    throw new Exception("Empty matrices");
+var bad = 0;
+try { ones(2,3).matrix_exp(); } catch (ArgumentException) { bad++; }
+try { ones(1,1,dtype:int32).matrix_exp(); } catch (ArgumentException) { bad++; }
+try { ones(4).matrix_exp(); } catch (ArgumentException) { bad++; }
+var saved = x.matrix_exp();
+using (no_grad()) x.add_(1L);
+try { saved.sum().backward(); } catch (InvalidOperationException) { bad++; }
+if (bad!=4) throw new Exception("Validation");
+Console.WriteLine("Torch matrix exponential passed");

@@ -1,0 +1,51 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { -2, 3, 1, -3, 4, 5 }, new long[] {2,3}, device:target, requires_grad:true);
+var y = tensor(new float[] { 0, 2, 4 }, device:target, requires_grad:true);
+var mask = x > y;
+var result = where(mask, x, y);
+#if CSXX_GPU_HOST
+if (!mask.is_device_resident || !result.is_device_resident || scope.Downloads != 0 || scope.Uploads != 2)
+    throw new Exception("Device comparison or selection returned to host");
+#endif
+if (mask.dtype != @bool || mask.sum().item<long>() != 3 || result.sum().item() != 16)
+    throw new Exception("Comparison and where");
+result.sum().backward();
+if (x.grad.isclose(mask.@float()).sum().item<long>() != 6 || y.grad[0].item() != 2 ||
+    y.grad[1].item() != 0 || y.grad[2].item() != 1) throw new Exception("Masked gradient");
+var z = x.detach().clone();
+var snapshot = z.clone();
+if (object.ReferenceEquals(z, snapshot) || (z == snapshot).sum().item<long>() != 6 ||
+    (2.0 < z).sum().item<long>() != 3 || (z != 1).sum().item<long>() != 5 ||
+    z.le(1).logical_or(z.ge(3)).sum().item<long>() != 6 || (0 >= z).sum().item<long>() != 2 ||
+    (z <= 1).sum().item<long>() != 3) throw new Exception("Elementwise comparisons");
+z.masked_fill_(mask, -10);
+if (z.sum().item() != -34) throw new Exception("In-place selection");
+if (((x > 0) & (x < 5)).sum().item<long>() != 3 || (~mask).sum().item<long>() != 3 ||
+    ((x < 0) | mask).sum().item<long>() != 5) throw new Exception("Boolean bitwise operators");
+var a = tensor(new long[] { 9007199254740993L, -31, 7, long.MinValue }, device:target);
+var b = a.masked_fill(a < 0, 9007199254740995L);
+if ((a & 255L).ReadCpuInt64(1) != 225 || (~a).ReadCpuInt64(2) != -8 ||
+    ((a ^ 7L) | 256L).ReadCpuInt64(2) != 256) throw new Exception("Integer bitwise");
+if ((a > 9007199254740992L).sum().item<long>() != 1 || b.ReadCpuInt64(0) != 9007199254740993L ||
+    b.ReadCpuInt64(1) != 9007199254740995L || b.ReadCpuInt64(3) != 9007199254740995L)
+    throw new Exception("64-bit mask precision");
+var fp = tensor(new float[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity, -0.0f },device:target);
+if ((fp != fp).sum().item<long>() != 1 || (fp >= fp).sum().item<long>() != 3 ||
+    fp.isfinite().sum().item<long>() != 1 || fp.isinf().sum().item<long>() != 2 ||
+    fp.allclose(fp) || !fp.allclose(fp,equal_nan:true)) throw new Exception("IEEE comparisons");
+int errors = 0;
+var changed = where(mask,x,y);
+mask.zero_();
+try { changed.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { where(x,x,y); } catch (ArgumentException) { errors++; }
+try { x.masked_fill_(mask, 2); } catch (InvalidOperationException) { errors++; }
+if (errors != 3) throw new Exception("Invalid mask accepted");
+Console.WriteLine("Tensor comparisons passed");

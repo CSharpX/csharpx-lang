@@ -1,0 +1,17 @@
+using System;
+
+double small = -1e-25;
+float zero = -0.0f;
+Console.WriteLine(Math.Asinh(d:small) == small);
+Console.WriteLine(Math.Acosh(d:1.0) == 0.0);
+Console.WriteLine(Math.Atanh(d:small) == small);
+Console.WriteLine(double.IsNaN(Math.Acosh(0.99)));
+Console.WriteLine(double.IsNaN(Math.Atanh(1.01)));
+Console.WriteLine(double.IsNegativeInfinity(Math.Atanh(-1)));
+Console.WriteLine(double.IsPositiveInfinity(Math.Asinh(double.PositiveInfinity)));
+Console.WriteLine(MathF.CopySign(1, MathF.Asinh(x:zero)) < 0.0f);
+Console.WriteLine(MathF.CopySign(1, MathF.Atanh(x:zero)) < 0.0f);
+Console.WriteLine(MathF.Acosh(x:1.0f) == 0.0f);
+Console.WriteLine(Math.Abs(Math.Sinh(Math.Asinh(-0.875)) + 0.875) < 1e-14);
+Console.WriteLine(Math.Abs(Math.Cosh(Math.Acosh(1.0005)) - 1.0005) < 1e-14);
+Console.WriteLine(Math.Abs(Math.Tanh(Math.Atanh(0.75)) - 0.75) < 1e-14);

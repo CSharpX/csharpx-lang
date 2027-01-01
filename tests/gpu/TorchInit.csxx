@@ -1,0 +1,56 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+using var seed = manual_seed(37);
+const long exact = 9007199254741009L;
+Scalar value = exact;
+var big = empty(3,dtype:int64,device:device);
+if (!object.ReferenceEquals(nn.init.constant_(big,value),big) || big.ReadCpuInt64(2) != exact ||
+    value.Type != int64 || big.select(0,1).ToScalar().ToInt64() != exact) throw new Exception("Scalar precision");
+Scalar truth = true;
+if (!truth.ToBoolean() || truth.Type != ScalarType.Bool || ((short)22).ToScalar().ToInt16() != 22 ||
+    0.25f.ToScalar().ToDouble() != 0.25 || (1.0f,-2.0f).ToScalar().ToComplexFloat32().Imaginary != -2.0f)
+    throw new Exception("Scalar conversions");
+var number = new System.Numerics.Complex(1.00000000001, -2.00000000001);
+Scalar z = number;
+if (z.Type != complex128 || z.ToComplexFloat64() != number ||
+    number.ToScalar().ToComplexFloat64() != number || value.ToComplexFloat64().Imaginary != 0)
+    throw new Exception("Complex scalar conversion lost precision");
+int rejected = 0;
+try { value.ToByte(); } catch (OverflowException) { rejected++; }
+value.Dispose();
+try { value.ToDouble(); } catch (ObjectDisposedException) { rejected++; }
+try { big.ToScalar(); } catch (ArgumentException) { rejected++; }
+try { nn.init.eye_(big); } catch (ArgumentException) { rejected++; }
+try { nn.init.CalculateFanInAndFanOut(big); } catch (ArgumentException) { rejected++; }
+var filter = ones(8,3,3,4,device:device,requires_grad:true);
+try { nn.init.dirac_(filter,3); } catch (ArgumentOutOfRangeException) { rejected++; }
+try { nn.init.trunc_normal_(filter,std:0); } catch (ArgumentException) { rejected++; }
+if (rejected != 7) throw new Exception("Invalid initializer");
+var (fanIn,fanOut) = nn.init.CalculateFanInAndFanOut(filter);
+if (fanIn != 36L || fanOut != 96L ||
+    nn.init.calculate_gain(nn.init.NonlinearityType.LeakyReLU,1.0) != 1.0)
+    throw new Exception("Fan or gain");
+nn.init.dirac_(filter,2);
+if (filter.sum().values[0] != 6.0f || filter.values[6] != 1.0f || filter.values[150] != 1.0f)
+    throw new Exception("Dirac");
+filter.square().sum().backward();
+if (!filter.is_leaf || !filter.grad.allclose(filter.mul(2))) throw new Exception("Tracked initialization");
+var identity = nn.init.eye_(empty(4,4,dtype:float64,device:device));
+var q = nn.init.orthogonal_(empty(4,7,dtype:float64,device:device),2.0);
+if (!q.matmul(q.t()).allclose(identity.mul(4))) throw new Exception("Orthogonal rows");
+var view = zeros(4,8,device:device);
+nn.init.glorot_uniform_(view.slice(1,1,8,2));
+nn.init.glorot_normal_(view.slice(1,1,8,2));
+for (int i = 0; i < 16; i++)
+    if (view.values[i*2] != 0.0f) throw new Exception("Strided initialization changed holes");
+var emptyMatrix = empty(0,3,device:device);
+nn.init.orthogonal_(emptyMatrix);
+nn.init.kaiming_uniform_(emptyMatrix);
+Console.WriteLine("Initialization, scalar precision and gradients passed");

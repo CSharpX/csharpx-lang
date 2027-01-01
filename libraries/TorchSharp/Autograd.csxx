@@ -1,0 +1,648 @@
+using System;
+using CSharpX;
+using static TorchSharp.torch;
+using System.Collections.Generic;
+using System.Threading;
+
+namespace TorchSharp;
+
+// Shared storage owns bytes and device residency. A normal view and
+// detach also share their mutation clock. set_ changes only the storage.
+// A module conversion invalidates every clock pointing into the allocation.
+internal sealed class MutationClock
+{
+    private static long next;
+    internal long Current;
+    internal static long Next() => Interlocked.Increment(ref next);
+    internal void Touch() { Current = Next(); }
+}
+
+internal sealed class StorageVersion
+{
+    internal readonly MutationClock Clock = new MutationClock();
+    internal long Replaced;
+#if CSXX_GPU_HOST
+    // An explicit Dispose can return storage before scope exit only
+    // when no other tensor or saved derivative can still read it.
+    internal long Handles;
+    internal bool Saved;
+#endif
+    internal ScalarType Kind;
+    // Valid backing indices are [First, Length). A frombuffer subrange
+    // can start after index zero of the referenced managed array.
+    internal int First;
+    internal int Length;
+    internal bool Borrowed;
+    internal bool HasPairLayout;
+
+    // Keep the shared store and its mutation clock alive for existing views.
+    // Only the backing arrays and element metadata change.
+    internal void AdoptArrays(StorageVersion source)
+    {
+        First = source.First;
+        Length = source.Length;
+        Kind = source.Kind;
+        Borrowed = source.Borrowed;
+        HasPairLayout = HasPairLayout || source.HasPairLayout;
+        Pairs = source.Pairs;
+        ComplexValues = source.ComplexValues;
+        Full = source.Full;
+        Doubles = source.Doubles;
+        Halves = source.Halves;
+        BFloatValues = source.BFloatValues;
+        Longs = source.Longs;
+        Ints = source.Ints;
+        Shorts = source.Shorts;
+        Bytes = source.Bytes;
+        Signed = source.Signed;
+        Bools = source.Bools;
+    }
+    internal (float,float)[] Pairs;
+    internal System.Numerics.Complex[] ComplexValues;
+    internal float[] Full;
+    internal Half[] Halves;
+    internal BFloat16[] BFloatValues;
+    internal long[] Longs;
+    internal int[] Ints;
+    internal short[] Shorts;
+    internal byte[] Bytes;
+    internal sbyte[] Signed;
+    internal bool[] Bools;
+    internal double[] Doubles;
+    // 0 follows the compiled program, -1 forces the host and a positive
+    // value denotes an explicit accelerator ordinal plus one.
+    internal int Placement;
+#if CSXX_GPU_HOST
+    // Shared with every view, including detach. No view owns an allocation.
+    internal long Owner;
+    internal nint Device;
+    internal bool Pending;
+    // A nonzero value proves that every element is in [0, IndexLimit).
+    // Valid for proven device indices and their unmodified views.
+    internal int IndexLimit;
+#endif
+}
+
+internal sealed class GradNode
+{
+    internal Op Kind;
+    internal WindowPlan Window;
+    internal PoolPlan Pool;
+    internal ResizePlan Resize;
+    internal GridPlan Grid;
+    internal BagPlan Bag;
+    internal ActivationRule Activation;
+    internal Tensor Left;
+    internal Tensor Right;
+    internal bool NeedLeft;
+    internal bool NeedRight;
+    internal bool PartialMatrixBatch;
+    internal float Scale;
+    internal double Order;
+    internal int Axis;
+    internal int Second;
+    internal long Step;
+    internal long[] Permutation;
+    internal long LeftVersion;
+    internal long RightVersion;
+    internal long OutputVersion;
+    internal bool OverwrittenSavedValue;
+    internal bool InPlaceInverseHyperbolic;
+    // A view update may retain a separate computation result. Its saved
+    // output must still be invalidated by writes through the original alias.
+    internal StorageVersion WrittenStorage;
+    internal MutationClock WrittenClock;
+    internal long WrittenVersion;
+    internal Tensor Auxiliary;
+    internal long AuxiliaryVersion;
+    internal int[] LogicalOffsets;
+    internal int[] Divisors;
+    internal Tensor[] SavedTensors;
+    internal long[] SavedVersions;
+    internal Tensor[] Parents;
+    internal int[] Starts;
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static long nextId;
+        private readonly long id = Interlocked.Increment(ref nextId);
+        private StorageVersion version = new StorageVersion();
+        private MutationClock rebound;
+        private MutationClock Mutation => rebound ?? version.Clock;
+        internal long Revision => Math.Max(Mutation.Current,version.Replaced);
+        private bool differentiableView;
+        private GradNode history;
+        private ReleasedRoute retired;
+        private bool released => retired != null;
+        private bool retain;
+        private bool tracking;
+        private Tensor gradientValue;
+
+        public bool requires_grad
+        {
+            get => tracking;
+            set => SetTracking(value);
+        }
+
+        public bool is_leaf => history == null && !released;
+
+        public Tensor grad
+        {
+            get => gradientValue;
+            set => SetGradient(value);
+        }
+
+        private void SetGradient(Tensor gradient)
+        {
+            if (gradient is not null && (!SameShape(dimensions, gradient.shape) || object.ReferenceEquals(gradient, this)))
+                throw new ArgumentException("Gradient must have the same shape and be distinct from the tensor.");
+            if (gradient is not null && gradient.dtype != dtype)
+                throw new ArgumentException("Gradient dtype must match the tensor.");
+            gradientValue = gradient;
+        }
+
+        private void SetTracking(bool enabled)
+        {
+            if (enabled && !is_floating_point() && !is_complex())
+                throw new ArgumentException("Only floating point and complex tensors can require gradients.");
+            if (enabled != tracking && !is_leaf)
+                throw new InvalidOperationException("Use detach() to stop tracking a non-leaf tensor.");
+            tracking = enabled;
+        }
+
+        public Tensor requires_grad_(bool requires_grad = true)
+        {
+            SetTracking(requires_grad);
+            return this;
+        }
+
+        public Tensor with_requires_grad(bool requires_grad = true) => requires_grad_(requires_grad);
+
+        public void retain_grad()
+        {
+            if (!tracking) throw new InvalidOperationException("Cannot retain gradients on an untracked tensor.");
+            retain = true;
+        }
+
+        public void zero_grad(bool set_to_none = true)
+        {
+            if (set_to_none) gradientValue = null;
+            else if (gradientValue is not null)
+            {
+                gradientValue.detach().zero_();
+            }
+        }
+
+        internal static bool SameShape(long[] a, long[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        internal void Changed()
+        {
+            Mutation.Touch();
+#if CSXX_GPU_HOST
+            version.IndexLimit = 0;
+            version.Device = IntPtr.Zero;
+            version.Pending = false;
+#endif
+        }
+
+        public Tensor detach() => new Tensor(this, dimensions, steps, origin);
+
+        private static bool SharesLayout(Op op)
+            => op == Op.AsReal || op == Op.AsComplex || op == Op.Conjugate || op == Op.NegativeView ||
+               op == Op.View || op == Op.Permute || op == Op.Slice || op == Op.Diagonal ||
+               op == Op.StridedView || op == Op.WindowView || op == Op.Expand;
+
+        internal static Tensor Track(Tensor output, Op operation, Tensor left, Tensor right = null,
+                                     float scale = 1.0f, int axis = -1, int second = -1)
+        {
+            if (output.version == left.version && SharesLayout(operation))
+                output.differentiableView = true;
+            if (operation != Op.Transfer && operation != Op.SetStorage && operation != Op.Eig && output.version != left.version)
+            {
+                ScalarType target = right is null ? left.dtype : torch.result_type(left, right);
+                output = output.CastData(target);
+                output.version.Placement = ResolvePlacement(left, right);
+            }
+            if (left.dimensionNames != null || (right is not null && right.dimensionNames != null))
+                output.InferNames(left, right, operation, axis);
+            if (!output.is_floating_point() && !output.is_complex()) return output;
+            bool a = left.tracking;
+            bool b = right is not null && right.tracking;
+            if (!a && !b) return output;
+            if (!GradMode.Enabled)
+            {
+                // A shared-storage view retains the source flag without a new
+                // backward edge. Fresh storage is untracked under no_grad.
+                if (a && output.version == left.version) output.tracking = true;
+                return output;
+            }
+            left.SaveForBackward();
+            if (right is not null) right.SaveForBackward();
+            output.SaveForBackward();
+            var node = new GradNode();
+            node.Kind = operation;
+            node.Left = left;
+            node.Right = right;
+            node.NeedLeft = a;
+            node.NeedRight = b;
+            node.LeftVersion = left.Revision;
+            node.RightVersion = right is null ? 0L : right.Revision;
+            node.OutputVersion = output.Revision;
+            node.Scale = scale;
+            if (operation == Op.Add || operation == Op.Sub) node.Order = scale;
+            node.Axis = axis;
+            node.Second = second;
+            output.history = node;
+            output.tracking = true;
+            return output;
+        }
+
+        // Save all operand versions, even for constants. The same tensor
+        // may supply several operands, each contributing a separate edge.
+        private static GradNode TrackTernary(Op kind, Tensor result, Tensor x, Tensor y, Tensor z)
+            => TrackInputs(kind,result,x,y,z,null);
+
+        private static GradNode TrackInputs(Op kind, Tensor result, Tensor x, Tensor y, Tensor z, Tensor[] extra)
+        {
+            var node = new GradNode();
+            node.Kind = kind;
+            node.Left = x;
+            node.Right = y;
+            node.Auxiliary = z;
+            node.LeftVersion = x.Revision;
+            node.RightVersion = y is null ? 0L : y.Revision;
+            node.AuxiliaryVersion = z is null ? 0L : z.Revision;
+            node.OutputVersion = result.Revision;
+            int edges = (x.tracking ? 1 : 0) + (y is not null && y.tracking ? 1 : 0) +
+                        (z is not null && z.tracking ? 1 : 0);
+            int count = extra is null ? 0 : extra.Length;
+            if (count>0)
+            {
+                node.SavedTensors = extra;
+                node.SavedVersions = new long[count];
+                for (int i=0; i<count; i++)
+                {
+                    node.SavedVersions[i] = extra[i].Revision;
+                    if (extra[i].tracking) edges++;
+                }
+            }
+            node.Parents = new Tensor[edges];
+            node.Starts = new int[edges];
+            int index = 0;
+            for (int i = 0; i < 3+count; i++)
+            {
+                Tensor input = i == 0 ? x : i == 1 ? y : i == 2 ? z : extra[i-3];
+                if (input is null) continue;
+                input.SaveForBackward();
+                if (!input.tracking) continue;
+                node.Parents[index] = input;
+                node.Starts[index++] = i;
+            }
+            result.SaveForBackward();
+            result.history = node;
+            result.tracking = true;
+            return node;
+        }
+
+        // Reverse the leading-axis expansion performed by broadcasting.
+        private static Tensor SumTo(Tensor g, Tensor source)
+        {
+            while (g.dim() > source.dim()) g = g.sum(0);
+            for (int i = 0; i < g.dim(); i++)
+                if (source.size(i) == 1 && g.size(i) != 1) g = g.sum(i, true);
+            return g;
+        }
+
+        // PyTorch expands batch prefixes and reshapes them to a single
+        // batch for bmm. This needs a copy exactly when the two expanded
+        // strides cannot form one affine sequence. Save just the original
+        // matrices in that case, never the repeated batch. A dense physical
+        // transpose can also be copied without running a gather.
+        private Tensor SaveBatchOperand(long inner)
+        {
+            long outerStride = dim() < 4 || size(-4) == 1 ? 0 : stride(-4);
+            long innerStride = size(-3) == 1 ? 0 : stride(-3);
+            if (outerStride % inner == 0 && outerStride / inner == innerStride) return this;
+            Tensor copy;
+            using (no_grad())
+            {
+#if CSXX_GPU_HOST
+                if (is_device_resident && !dense && TorchDevice.TransposeCandidate(this,(int)size(-2)))
+                {
+                    Tensor physical = transpose(-2,-1);
+                    copy = physical.is_contiguous() ? physical.clone().transpose(-2,-1) : clone();
+                }
+                else
+#endif
+                    copy = clone();
+            }
+            return Track(copy, Op.MatrixSnapshot, this);
+        }
+
+        internal static Tensor TrackProduct(Tensor result, Tensor a, Tensor b)
+        {
+            if (!GradMode.Enabled || (!a.tracking && !b.tracking) || result.dim() != 4 ||
+                a.dim() < 3 || b.dim() < 3 || a.count == 0 || b.count == 0 ||
+                result.size(0) <= 1 || result.size(1) <= 1 ||
+                (!RepeatsOneBatchAxis(a) && !RepeatsOneBatchAxis(b)))
+                return Track(result,Op.Matmul,a,b);
+            Tensor x = b.tracking ? a.SaveBatchOperand(result.size(1)) : a;
+            Tensor y = a.tracking ? b.SaveBatchOperand(result.size(1)) : b;
+            Tensor tracked = Track(result,Op.Matmul,x,y);
+            tracked.history.PartialMatrixBatch = true;
+            return tracked;
+        }
+
+        private static Tensor MatrixGradient(Tensor g, Tensor x, Tensor y, bool right)
+        {
+            Tensor a = x.dim() == 1 ? x.reshape(1, -1) : x;
+            Tensor b = y.dim() == 1 ? y.reshape(-1, 1) : y;
+            int batch = (int)Math.Max(a.dim(), b.dim()) - 2;
+            long[] shape = new long[batch + 2];
+            for (int i = 0; i < batch; i++) shape[i] = g.size(i);
+            shape[batch] = a.size(-2);
+            shape[batch + 1] = b.size(-1);
+            Tensor matrix = g.reshape(shape);
+            // A single shared weight gets one contraction over all batch rows.
+            // Rounding each partial product to BF16 before summing changes dW.
+            if (right && a.dim() > 2 && b.dim() == 2 && a.size(-1) != 0)
+            {
+                long rows = a.numel() / a.size(-1);
+                var flat = a.reshape(rows, a.size(-1));
+                var incoming = matrix.reshape(rows, b.size(-1));
+                return flat.t().matmul(incoming).reshape(y.shape);
+            }
+            if (right) return SumTo(a.transpose(-1, -2).matmul(matrix), b).reshape(y.shape);
+            return SumTo(matrix.matmul(b.transpose(-1, -2)), a).reshape(x.shape);
+        }
+
+        private static Tensor Derivative(GradNode node, Tensor g, Tensor x, Tensor y, Tensor z, bool right)
+        {
+            Op op = node.Kind;
+            if (op == Op.Unfold || op == Op.Fold) return g.Columns(node.Window, op == Op.Unfold);
+            if (op == Op.Resize || op == Op.ResizeBackward) return g.Resample(node.Resize,op == Op.Resize);
+            if (op == Op.EmbeddingBag) return x.BagMap(node.Bag,y,g,right ? 2 : 1);
+            if (op == Op.BagDerivative)
+                throw new InvalidOperationException("A second derivative is unavailable for embedding_bag.");
+            if (op == Op.GridSample) return x.GridMap(y,g,node.Grid,right ? 2 : 1);
+            if (op == Op.GridDerivative)
+                throw new InvalidOperationException("A second derivative is unavailable for grid_sample.");
+            if (op == Op.Pool || op == Op.PoolBackward)
+                return g.PoolMap(node.Pool, op == Op.Pool, node.Auxiliary, out Tensor positions);
+            if (op == Op.DequantLinear) return DequantGradient(g, x, y, node.Auxiliary, node.Axis, right);
+            if (op == Op.Renorm) return x.RenormAdjoint(g,node.Permutation,node.Order,node.Scale);
+            if (op == Op.PNorm)
+                return NormGradient(x, z.unsqueeze(-1), g.unsqueeze(-1), node.Order, true);
+            if (op == Op.CDist || op == Op.SquaredDistance)
+                return DistanceGradient(x, y, z, g, node.Order, op == Op.SquaredDistance, right);
+            if (op == Op.Take || op == Op.Embedding)
+                return GatherGradient(g, x, node.LogicalOffsets, node.Axis, node.Divisors);
+            if (op == Op.Variance || op == Op.Std) return MomentGradient(node, g, x, z);
+            if (op == Op.Quantile) return QuantileGradient(g, x, y, node.Axis == 1, right);
+            if (op == Op.Route)
+            {
+                Tensor logits = z.mul(g.sub(g.mul(z).sum(1, true)));
+                return RankGradient(logits, x, node.Auxiliary);
+            }
+            if (op == Op.PrefixExtrema) return PrefixAdjoint(x,g,node.Auxiliary);
+            if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
+            if (op == Op.IndexCopy || op == Op.IndexAdd)
+                return UpdateGradient(node, g, y, right);
+            if (op == Op.Scatter) return ScatterGradient(node, g, x);
+            if (op == Op.FakeQuant) return g.mul(node.Auxiliary.to_type(g.dtype));
+            if (op == Op.Frac) return g;
+            if (op == Op.Ignored) return torch.zeros_like(x);
+            if (op == Op.Where)
+            {
+                Tensor zero = torch.zeros_like(g);
+                Tensor masked = right ? zero.where(node.Auxiliary, g) : g.where(node.Auxiliary, zero);
+                return SumTo(masked, right ? y : x);
+            }
+            if (op == Op.PackedLDL)
+                throw new InvalidOperationException("LDL factorization and solve have no backward rule.");
+            if (op == Op.PackedQR)
+                throw new InvalidOperationException("QR backward requires reduced QR or complete QR with rows <= columns.");
+            if (op == Op.MatrixExp) return MatrixExpGradient(x,g);
+            if (op == Op.LeastSquares) return LeastSquaresGradient(x,y,g,right);
+            if (op == Op.PseudoInverse) return PseudoInverseGradient(g,x,z);
+            if (op == Op.Eigh) return EighGradient(node,g,x,z);
+            if (op == Op.Eig) return EigGradient(node,g,x,z);
+            if (op == Op.Bessel) return BesselGradient(g,x,node.Axis);
+            if (op == Op.Gamma) return GammaGradient(node,g,x,y,right);
+            if (op == Op.Entr) return g.mul(x.log().add(1.0f).neg());
+            if (op == Op.Svd) return SvdGradient(node,g,x);
+            if (op == Op.QR) return QRGradient(node,g,x,z);
+            if (op == Op.Determinant || op == Op.LogAbsDet) return DeterminantGradient(g,x,z,op==Op.LogAbsDet);
+            if (op == Op.LUFactor) return LUDerivative(g,z,y);
+            if (op == Op.PivotRows) return SumTo(g.PivotRows(y,node.Axis==0,true),x);
+            if (op == Op.Cholesky) return CholeskyDerivative(z,g);
+            if (op == Op.CholeskySolve) return CholeskySolveDerivative(g,x,y,z,right);
+            if (op == Op.TriangularSolve) return TriangularDerivative(node,g,x,y,z,right);
+            if (op == Op.MatrixSnapshot) return g;
+            if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
+            if (op == Op.CumSum || op == Op.ReverseSum)
+                return g.ScanMatrix(op == Op.CumSum ? Op.ReverseSum : Op.CumSum);
+            if (op == Op.Prod || op == Op.CumProd || op == Op.LogCumSumExp)
+                return ScanGradient(op, g, x, z);
+            if (op == Op.Median || op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
+                op == Op.MaxDim || op == Op.MinDim)
+                return ExtremeGradient(node, g, x, z);
+            if (op==Op.ComplexLogAdd)
+            {
+                Tensor delta=right ? x-y : y-x;
+                Tensor derivative=(delta.exp()+1.0).conj();
+                return SumTo(g/derivative,right ? y : x);
+            }
+            // PyTorch constructs 2.0 ** int_exponents in the default
+            // floating type for the backward pass, even for Double inputs.
+            if (op == Op.Frexp) return g.div(node.Auxiliary.to_type(float32).exp2());
+            if (op == Op.Ldexp) return SumTo(g.mul(y.to_type(float32).exp2()),x);
+            // Multiplication preserves the undefined gradient of an all-NaN
+            // mean. A select would incorrectly replace infinity times zero.
+            if (op == Op.RemoveNan) return g.mul(x.isnan().logical_not().to_type(g.dtype));
+            if (op == Op.NanToNum) return g.mul(x.isfinite().to_type(g.dtype));
+            if (op == Op.Heaviside) throw new InvalidOperationException("heaviside does not implement a derivative.");
+            if (op == Op.NextAfter || op == Op.CopySign)
+            {
+                if (right) return torch.zeros_like(y);
+                if (op == Op.NextAfter) return SumTo(g.masked_fill(x.eq(y),0L),x);
+                Tensor active=x.ne(0L);
+                Tensor ratio=z.div(x.where(active,1L)).where(active,0L);
+                return SumTo(g.mul(ratio),x);
+            }
+            if (op == Op.Maximum || op == Op.Minimum)
+            {
+                Tensor a = right ? y : x;
+                Tensor b = right ? x : y;
+                Tensor lose = op == Op.Maximum ? a.lt(b) : a.gt(b);
+                Tensor split = g.mul(0.5f).where(a.eq(b), g);
+                return SumTo(split.masked_fill(lose, 0L), a);
+            }
+            if (op == Op.Fourier) return FourierAdjoint(g,node);
+            if (op == Op.AsReal) return (g.PairLayout() ? g : g.clone()).view_as_complex();
+            if (op == Op.AsComplex) return g.resolve_conj().view_as_real();
+            if (op == Op.Conjugate) return g.conj();
+            if (op == Op.NegativeView) return g.neg();
+            if (op == Op.View) return g.reshape(x.shape);
+            if (op == Op.Transfer)
+            {
+                Tensor converted = g.to_type(x.dtype);
+                return x.version.Placement == 0 ? converted : converted.to(x.device);
+            }
+            if (op == Op.Permute) return g.permute(node.Permutation);
+            if (op == Op.SetStorage) throw new InvalidOperationException("The derivative of set_ is unavailable.");
+            if (op == Op.Mirror) return g.flip(node.Permutation);
+            if (op == Op.WindowView) return WindowViewGradient(node,g,x,z);
+            if (op == Op.StridedView) return StridedViewGradient(g,x,z);
+            if (op == Op.Diagonal)
+                return g.ScatterToZeros(x.shape,node.Step,node.Axis,node.Second);
+            if (op == Op.DiagonalEmbed) return g.diagonal(node.Step,node.Axis,node.Second);
+            if (op == Op.DiagonalScatter)
+            {
+                if (right) return g.diagonal(node.Step,node.Axis,node.Second);
+                return g.InsertDiagonal(torch.zeros(y.shape,g.dtype,g.PreferredDevice),node.Step,node.Axis,node.Second);
+            }
+            if (op == Op.Triangle) return g.Triangle(node.Axis,node.Second != 0,false);
+            if (op == Op.Slice) return SliceGradient(node, g, x);
+            if (op == Op.InsertWindow)
+            {
+                if (!right)
+                    return g.InsertWindow(torch.zeros(y.shape,g.dtype,g.PreferredDevice),node.Axis,node.Second,node.Step);
+                bool remove = y.dim() < g.dim();
+                return g.Window(node.Axis,node.Second,remove ? 1 : (int)y.size(node.Axis),node.Step,remove);
+            }
+            if (op == Op.SliceScatter)
+            {
+                bool select = x.dim() < g.dim();
+                return g.Window(node.Axis, node.Second, select ? 1 : (int)x.size(node.Axis), node.Step, select);
+            }
+            if (op == Op.Expand) return SumTo(g, x);
+            if (op == Op.Add || op == Op.Sub)
+            {
+                if (!right) return SumTo(g,x);
+                double scale = op==Op.Add ? node.Order : -node.Order;
+                // A bias addition normally contributes the unscaled upstream
+                // gradient. Avoid staging a broadcast tensor of ones.
+                return SumTo(scale==1.0 ? g : scale==-1.0 ? g.neg() : g.mul(Wrapped(g,scale)),y);
+            }
+            if (op == Op.NoLossDoubleBackward)
+                throw new InvalidOperationException("A second derivative is unavailable for this loss.");
+            if (op == Op.Ctc) return CtcGradient(node,z,g);
+            if (op == Op.ClassMargin) return MarginGradient(node,g);
+            if (op == Op.PairMap) return PairDerivative(node,g,right);
+            if (op == Op.Mul) return right ? SumTo(g.mul(x), y) : SumTo(g.mul(y), x);
+            if (op == Op.DivFloor || op == Op.DivTrunc) return torch.zeros_like(right ? y : x);
+            if (op == Op.FloorDivide)
+                throw new InvalidOperationException("floor_divide has no backward rule. Use div with RoundingMode.floor for zero gradients.");
+            if (op == Op.Fmod || op == Op.Remainder)
+            {
+                if (!right) return SumTo(g, x);
+                RoundingMode mode = op == Op.Fmod ? RoundingMode.trunc : RoundingMode.floor;
+                return SumTo(g.neg().mul(x.div(y,mode)), y);
+            }
+            if (op == Op.Div)
+                return right ? SumTo(g.mul(z).div(y).neg(), y) : SumTo(g.div(y), x);
+            if (op == Op.Sum || op == Op.Mean)
+            {
+                long count = x.numel();
+                if (node.Axis >= 0)
+                {
+                    long[] shape = x.shape;
+                    count = shape[node.Axis];
+                    shape[node.Axis] = 1;
+                    g = g.reshape(shape);
+                }
+                Tensor expanded = g.broadcast_to(x.shape);
+                return op == Op.Mean && count != 0 ? expanded.div((float)count) : expanded;
+            }
+            if (op == Op.Neg) return g.neg();
+            if (op == Op.Exp) return g.mul(z);
+            if (op == Op.Silu || op == Op.SiluMul)
+            {
+                if (right) return SumTo(g.mul(x.silu()), y);
+                var sigmoid = x.sigmoid();
+                var local = sigmoid.mul(torch.sub(torch.tensor(1.0f), sigmoid).mul(x).add(1.0f));
+                return op == Op.Silu ? g.mul(local) : SumTo(g.mul(y).mul(local), x);
+            }
+            if (op >= Op.Erf && op <= Op.QuickGelu) return GaussianGradient(op, g, x, z);
+            if (op == Op.Activation) return x.ActivationGradient(node.Activation, g, z);
+            if (op == Op.HardSigmoidBackward)
+                throw new InvalidOperationException("Derivative for hardsigmoid_backward is not implemented.");
+            if (op == Op.Atan2)
+            {
+                Tensor a = x.to_type(z.dtype);
+                Tensor b = y.to_type(z.dtype);
+                Tensor common = g.div(a.square().add(b.square()));
+                return right ? SumTo(common.mul(a).neg(),y) : SumTo(common.mul(b),x);
+            }
+            if (RealUnary(op)) return RealGradient(node,g,x,z);
+            if (op == Op.Log) return g.div(x);
+            if (op == Op.Sqrt) return g.div(z.mul(2.0f));
+            if (op == Op.Square) return g.mul(x).mul(2.0f);
+            if (op == Op.TensorPow)
+            {
+                if (z.is_complex()) return ComplexPowerAdjoint(g,x,y,z,right);
+                Tensor basis = x.to_type(z.dtype);
+                if (right)
+                {
+                    Tensor zero = torch.logical_and(x.eq(0L),y.ge(0L));
+                    return SumTo(g.mul(torch.where(zero,0L,z.mul(basis.log()))),y);
+                }
+                Tensor power = y.to_type(z.dtype);
+                Tensor local = power.mul(basis.pow(power.sub(1L)));
+                return SumTo(torch.where(y.eq(0L),0L,g.mul(local)),x);
+            }
+            if (op == Op.Pow && x.dtype == float64)
+                return node.Order == 0.0 ? torch.zeros_like(x) :
+                    g.mul(x.pow(node.Order - 1.0)).mul(torch.tensor(node.Order,dtype:float64));
+            if (op == Op.Pow)
+                return node.Scale == 0.0f ? torch.zeros_like(x) : g.mul(x.pow(node.Scale - 1.0f)).mul(node.Scale);
+            if (op == Op.Sin) return g.mul(x.cos());
+            if (op == Op.Cos) return g.mul(x.sin()).neg();
+            if (op == Op.Sigmoid) return g.mul(z).mul(torch.sub(torch.tensor(1.0f), z));
+            if (op == Op.Tanh)
+            {
+                if (z.dtype == float16 || z.dtype == torch.bfloat16)
+                {
+                    // Tanh backward reads the rounded output, then computes
+                    // the full local derivative before the next store.
+                    Tensor full = z.to_type(float32);
+                    return g.to_type(float32).mul(full.square().neg().add(1.0f)).to_type(z.dtype);
+                }
+                return g.mul(torch.sub(torch.tensor(1.0f), z.square()));
+            }
+            if (op == Op.Softmax) return z.mul(g.sub(g.mul(z).sum(node.Axis, true)));
+            if (op == Op.LogSoftmax)
+            {
+                if (z.dtype == float16 || z.dtype == torch.bfloat16)
+                {
+                    Tensor full = g.to_type(float32);
+                    return full.sub(z.to_type(float32).exp().mul(full.sum(node.Axis,true))).to_type(z.dtype);
+                }
+                return g.sub(z.exp().mul(g.sum(node.Axis,true)));
+            }
+            if (op == Op.LogSumExp) return LogSumGradient(x,z,g);
+            if (op == Op.CrossEntropy) return CrossEntropyGradient(x,node.Auxiliary,g);
+            if (op == Op.Relu || op == Op.Abs)
+            {
+                var zero = torch.zeros_like(g);
+                Tensor result = op == Op.Relu
+                    ? torch.where(x.le(0), zero, g)
+                    : torch.where(x.gt(0), g, torch.where(x.lt(0), g.neg(), zero));
+                // The derivative of the sign/threshold mask is zero. Keep
+                // this edge for a subsequent derivative w.r.t. x.
+                if (GradMode.Enabled && x.tracking) result = result.add(Track(torch.zeros_like(x), Op.Ignored, x));
+                return result;
+            }
+            throw new InvalidOperationException("Unknown gradient rule.");
+        }
+    }
+}

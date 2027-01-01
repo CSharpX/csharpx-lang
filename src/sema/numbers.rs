@@ -75,7 +75,7 @@ pub(crate) fn literal(loc: &Loc, text: &str, negative: bool) -> Result<Expr> {
 }
 
 pub(super) fn decode(ty: &Type, bits: i64) -> i128 {
-    if ty == &ULong {
+    if ty.unsigned() && ty.integer_width() == 64 {
         i128::from(bits as u64)
     } else {
         i128::from(bits)
@@ -106,6 +106,11 @@ pub(super) fn narrow(loc: &Loc, ty: Type, n: i128, mode: Overflow) -> Result<Exp
 // lowering for other uses and honor single precision at every intermediate.
 pub(super) fn real_constant(value: &Expr) -> Option<f64> {
     use crate::hir::Builtin;
+    // The reduced types are not C# constant-expression types. Recursing
+    // through their NumericCast would skip a rounding (or infinity) step.
+    if value.ty.reduced_float() {
+        return None;
+    }
     let n = match &value.kind {
         E::Float(n) => *n,
         E::Widen(v) if v.ty.integral() => {

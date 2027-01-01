@@ -1,0 +1,218 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // A tensor owns its shape and layout. Views keep a shared array and version.
+    // values exports a packed array for consumers that require contiguous input.
+    public partial class Tensor : IDisposable
+    {
+        private long[] dimensions;
+        private long[] steps;
+        private int origin;
+        private int count;
+        private bool dense;
+        public float[] values => Packed();
+        public long[] shape { get { RequireValid(); return CopyShape(dimensions); } }
+        public long Dimensions { get { RequireValid(); return dimensions.Length; } }
+        public long ndim => Dimensions;
+        public long NumberOfElements { get { RequireValid(); return count; } }
+
+        public Tensor(float[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            if (Count(shape) != data.Length)
+                throw new ArgumentException("Tensor shape does not match the number of elements.");
+            dimensions = CopyShape(shape);
+            version.Full = data;
+            version.Length = data.Length;
+            version.Kind = ScalarType.Float32;
+            count = data.Length;
+            steps = DenseStrides(dimensions);
+            origin = 0;
+            dense = true;
+            RegisterLifetime();
+        }
+
+        private static long[] CopyShape(long[] size)
+        {
+            if (size == null) throw new ArgumentNullException("size");
+            long[] copy = new long[size.Length];
+            for (int i = 0; i < size.Length; i++) copy[i] = size[i];
+            return copy;
+        }
+
+        // Validate the entire shape before allocating, even when a dimension is 0.
+        internal static int Count(long[] size)
+        {
+            if (size == null) throw new ArgumentNullException("size");
+            bool empty = false;
+            for (int i = 0; i < size.Length; i++)
+            {
+                if (size[i] < 0 || size[i] > int.MaxValue)
+                    throw new ArgumentOutOfRangeException("Tensor dimensions must be between 0 and int.MaxValue.");
+                if (size[i] == 0) empty = true;
+            }
+            if (empty) return 0;
+            long count = 1;
+            for (int i = 0; i < size.Length; i++)
+            {
+                count *= size[i];
+                if (count > int.MaxValue)
+                    throw new ArgumentOutOfRangeException("Tensor exceeds the CSharpX array length limit.");
+            }
+            return (int)count;
+        }
+
+        internal static int Axis(long dim, int rank)
+        {
+            if (dim < 0) dim += rank;
+            if (dim < 0 || dim >= rank)
+                throw new ArgumentOutOfRangeException("Tensor dimension is out of range.");
+            return (int)dim;
+        }
+
+        public long[] size() => shape;
+        public long size(long dim)
+        {
+            RequireValid();
+            return dimensions[Axis(dim, dimensions.Length)];
+        }
+        public long dim() => Dimensions;
+        public long numel() => NumberOfElements;
+        public long element_size() => ElementSize;
+        public bool is_contiguous() => dense;
+        public bool is_cpu() => !is_cuda;
+
+        private int Offset(long[] indices)
+        {
+            if (indices == null || indices.Length != dimensions.Length)
+                throw new ArgumentException("Expected one index per tensor dimension.");
+            if (count == 0) throw new ArgumentOutOfRangeException("Cannot index an empty tensor.");
+            long offset = origin;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                long index = indices[i];
+                long extent = dimensions[i];
+                if (index < 0) index += extent;
+                if (index < 0 || index >= extent)
+                    throw new ArgumentOutOfRangeException("Tensor index is out of range.");
+                offset += index * steps[i];
+            }
+            return (int)offset;
+        }
+
+        public float GetValue(params long[] indices)
+        {
+            int index = Offset(indices);
+            EnsureHost(false);
+            return Read(index);
+        }
+        public void SetValue(float value, params long[] indices)
+        {
+            int index = Offset(indices);
+            EnsureHost(false);
+            Write(index, value);
+            Changed();
+        }
+
+        public float item()
+        {
+            if (count != 1) throw new ArgumentException("item() requires a single element.");
+            EnsureHost(false);
+            return Read(origin);
+        }
+
+        private static long[] ResolveShape(long[] shape, int count)
+        {
+            long[] result = CopyShape(shape);
+            int inferred = -1;
+            for (int i = 0; i < result.Length; i++)
+            {
+                if (result[i] != -1) continue;
+                if (inferred >= 0) throw new ArgumentException("Only one dimension can be inferred.");
+                inferred = i;
+                result[i] = 1;
+            }
+            if (inferred >= 0)
+            {
+                int known = Count(result);
+                if (known == 0 || count % known != 0)
+                    throw new ArgumentException("Cannot infer a unique integral dimension.");
+                result[inferred] = count / known;
+            }
+            if (Count(result) != count) throw new ArgumentException("Cannot change the number of elements.");
+            return result;
+        }
+
+        private Tensor Reshape(long[] shape, bool viewOnly)
+        {
+            long[] result = ResolveShape(shape, count);
+            long[] layout = ReshapedStrides(result);
+            if (layout != null)
+            {
+                AffineParameters q = ReshapedChannels(result);
+                Tensor view = new Tensor(this, result, layout, origin);
+                view.quantizer = q;
+                return Track(view, Op.View, this);
+            }
+            if (viewOnly) throw new ArgumentException("Incompatible view strides. Use reshape() to allow a copy.");
+            return CopyWithShape(result);
+        }
+
+        public Tensor reshape(params long[] shape) => Reshape(shape, false);
+        public Tensor view(params long[] shape) => Reshape(shape, true);
+
+        public Tensor flatten(long start_dim = 0, long end_dim = -1)
+        {
+            int rank = dimensions.Length == 0 ? 1 : dimensions.Length;
+            int first = Axis(start_dim, rank);
+            int last = Axis(end_dim, rank);
+            if (last < first) throw new ArgumentException("end_dim must follow start_dim.");
+            if (dimensions.Length == 0) return reshape(1);
+            long[] collapsed = new long[last - first + 1];
+            for (int i = first; i <= last; i++) collapsed[i - first] = dimensions[i];
+            long[] result = new long[rank - last + first];
+            for (int i = 0; i < first; i++) result[i] = dimensions[i];
+            result[first] = Count(collapsed);
+            for (int i = last + 1; i < rank; i++) result[i - last + first] = dimensions[i];
+            return reshape(result);
+        }
+
+        public Tensor clone() => CopyWithShape(dimensions);
+
+        private Tensor CopyWithShape(long[] shape)
+        {
+            Tensor copy = NewCopy(shape);
+#if CSXX_GPU_HOST
+            if (is_device_resident && count > 0)
+            {
+                CopyDeviceInto(copy);
+                return Track(copy, Op.View, this);
+            }
+#endif
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) copy.CopyElement(this, Address(i), i);
+            return Track(copy, Op.View, this);
+        }
+
+        public Tensor matmul(Tensor target) => torch.matmul(this, target);
+        public Tensor bmm(Tensor batch2) => torch.bmm(this, batch2);
+        public Tensor mm(Tensor target) => torch.mm(this, target);
+        public Tensor mv(Tensor target) => torch.mv(this, target);
+        public Tensor dot(Tensor target) => torch.dot(this, target);
+        public Tensor add(Tensor target) => torch.add(this, target);
+        public Tensor add(float other) => torch.add(this, other);
+        public Tensor sub(Tensor target) => torch.sub(this, target);
+        public Tensor sub(Tensor other, float alpha) => torch.sub(this, other, alpha);
+        public Tensor sub(float other, float alpha = 1.0f) => torch.sub(this, other, alpha);
+        public Tensor mul(Tensor target) => torch.mul(this, target);
+        public Tensor mul(float other) => torch.mul(this, other);
+        public Tensor div(Tensor other) => torch.div(this, other);
+        public Tensor div(float other) => torch.div(this, other);
+        public Tensor relu() => torch.relu(this);
+        public Tensor t() => torch.t(this);
+        public Tensor transpose(long dim0, long dim1) => torch.transpose(this, dim0, dim1);
+    }
+}

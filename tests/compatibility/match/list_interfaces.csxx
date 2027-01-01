@@ -1,0 +1,86 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+int[] raw = { 1, 2, 3 };
+var list = new List<int> { 4, 5 };
+IList<int> a = raw;
+IList<int> b = list;
+Console.WriteLine(a.Count + b[1]);
+Console.WriteLine(a.IsReadOnly);
+Console.WriteLine(b.IsReadOnly);
+Console.WriteLine(object.ReferenceEquals(list,b));
+a[1] += 10;
+raw[0] = 7;
+Console.WriteLine(a[0] + raw[1]);
+b.Insert(1,3);
+b.Add(9);
+Console.WriteLine(b.Remove(5));
+b[2] = 15;
+Console.WriteLine(list[2]);
+b.RemoveAt(0);
+Console.WriteLine(list.Count);
+Console.WriteLine(a.Contains(12));
+Console.WriteLine(a.IndexOf(12));
+ICollection<int> c = b;
+int[] copy = new int[6];
+c.CopyTo(copy,1);
+a.CopyTo(copy,3);
+Console.WriteLine(copy.Sum());
+IReadOnlyList<int> r = raw;
+IReadOnlyCollection<int> rc = list;
+Console.WriteLine(r[1] + rc.Count);
+int total = 0;
+foreach (int n in b) total += n;
+foreach (int n in a) total += n;
+Console.WriteLine(total);
+Console.WriteLine(a.Select(x=>x+x).Sum());
+Console.WriteLine(b.ToArray()[1]);
+Console.WriteLine(Test.First(raw));
+Console.WriteLine(Test.First(list));
+Console.WriteLine(Test.First(a));
+Console.WriteLine(Test.First<int>(items: raw));
+Console.WriteLine(Test.Over(a));
+Console.WriteLine(Test.Over(raw));
+Console.WriteLine(Test.Over(list));
+Console.WriteLine(Test.Choose(raw));
+Console.WriteLine(Test.Choose(list));
+IList<int> literal = [2,3];
+literal.Add(7);
+Console.WriteLine(literal.Count);
+Console.WriteLine(Test.First<int>([4,5]));
+IList<int> vacant = [];
+vacant.Add(1);
+Console.WriteLine(vacant[0]);
+IReadOnlyList<int> other = [3,8];
+Console.WriteLine(other.Count + other[1]);
+var cursor = b.GetEnumerator();
+Console.WriteLine(cursor.MoveNext());
+list[0] = 3;
+try { cursor.MoveNext(); }
+catch (InvalidOperationException) { Console.WriteLine("changed"); }
+cursor.Dispose();
+int errors = 0;
+try { a.Add(3); } catch (NotSupportedException) { errors++; }
+try { a.Insert(2,3); } catch (NotSupportedException) { errors++; }
+try { a.RemoveAt(0); } catch (NotSupportedException) { errors++; }
+try { a.Remove(3); } catch (NotSupportedException) { errors++; }
+try { a.Clear(); } catch (NotSupportedException) { errors++; }
+try { a[4] = 3; } catch (ArgumentOutOfRangeException) { errors++; }
+try { b.CopyTo(new int[1],0); } catch (ArgumentException) { errors++; }
+try { a.CopyTo(null,0); } catch (ArgumentNullException) { errors++; }
+Console.WriteLine(errors);
+int[] absent = null;
+IList<int> none = absent;
+Console.WriteLine(none == null);
+b.Clear();
+Console.WriteLine(list.Count);
+
+static class Test {
+    public static T First<T>(IList<T> items) => items[0];
+    public static string Over(int[] items) => "array";
+    public static string Over(List<int> items) => "list";
+    public static string Over(IList<int> items) => "interface";
+    public static string Over(IEnumerable<int> items) => "sequence";
+    public static string Choose(IList<int> items) => "interface";
+    public static string Choose(IEnumerable<int> items) => "sequence";
+}

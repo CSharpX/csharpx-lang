@@ -1,0 +1,229 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+bool receiver = args.Length == 2 && args[0] == "--receive";
+#if CSXX_CPU
+string directory = null;
+if (!receiver)
+{
+    directory = Path.Combine(Path.GetTempPath(),"csxx-pool-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    File.SetUnixFileMode(directory,(UnixFileMode)448);
+    Environment.SetEnvironmentVariable("CSXX_GPU_IPC_DIR",directory);
+}
+#endif
+try
+{
+    Check(cudaInit(0));
+    try
+    {
+        Check(cudaDeviceGetAttribute(out int flags,cudaDevAttrMemoryPoolSupportedHandleTypes,0));
+        if ((flags & cudaMemHandleTypePosixFileDescriptor) == 0) throw new Exception("POSIX pool IPC unavailable");
+        if (receiver) Transfer.Receive(int.Parse(args[1]));
+        else Transfer.Send();
+    }
+    finally { Check(cudaShutdown(0)); }
+}
+finally
+{
+#if CSXX_CPU
+    if (!receiver) Directory.Delete(directory);
+#endif
+}
+if (!receiver) Console.WriteLine("Pool IPC passed 2 processes, 2051 updates and 13 guards");
+
+static unsafe class Transfer
+{
+    private const int Count = 2051;
+    private const int Length = Count + 13;
+    private const ulong Bytes = (ulong)Length * 4UL;
+    private const int Fd = cudaMemHandleTypePosixFileDescriptor;
+
+    [DllImport("__Internal")] private static extern int dup(int fd);
+    [DllImport("__Internal")] private static extern int close(int fd);
+
+    private static string Encode(cudaMemPoolPtrExportData token)
+    {
+        byte[] data = new byte[64];
+        for (int i=0;i<64;i++) data[i] = token.reserved[i];
+        return Convert.ToHexString(data);
+    }
+
+    private static cudaMemPoolPtrExportData Decode()
+    {
+        var data = Convert.FromHexString(Console.ReadLine());
+        if (data.Length != 64) throw new Exception("Bad pool token");
+        cudaMemPoolPtrExportData result = default;
+        for (int i=0;i<64;i++) result.reserved[i] = data[i];
+        return result;
+    }
+
+    private static int Export(nint pool)
+    {
+        int fd = -1;
+        Check(cudaMemPoolExportToShareableHandle((nint)(&fd),pool,Fd,0U));
+        return fd;
+    }
+
+    private static nint Create()
+    {
+        var location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+        var props = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, location = location, handleTypes = Fd };
+        Check(cudaMemPoolCreate(out nint pool,ref props));
+        return pool;
+    }
+
+    public static void Receive(int fd)
+    {
+        int pid = 0;
+        if (IpcRequiresProcessId) Check(cudaIpcGetProcessId(out pid));
+        Console.WriteLine(pid);
+        nint imported = IntPtr.Zero;
+        nint address = IntPtr.Zero;
+        nint stream = IntPtr.Zero;
+        try
+        {
+            Check(cudaMemPoolImportFromShareableHandle(out imported,new IntPtr(fd),Fd,0U));
+            close(fd);
+            fd = -1;
+            Check(cudaStreamCreate(out stream));
+#if CSXX_CPU
+            var old = Decode();
+            if (cudaMemPoolImportPointer(out nint stale,imported,ref old) != cudaErrorInvalidValue ||
+                stale != IntPtr.Zero) throw new Exception("Stale token opened a new generation");
+#endif
+            var token = Decode();
+#if CSXX_CPU
+            var forged = token;
+            forged.reserved[62] ^= 1;
+            if (cudaMemPoolImportPointer(out nint invalid,imported,ref forged) != cudaErrorInvalidValue ||
+                invalid != IntPtr.Zero || cudaDeviceSetMemPool(0,imported) != cudaErrorInvalidValue ||
+                cudaMallocFromPoolAsync(out invalid,Bytes,imported,stream) != cudaErrorInvalidValue ||
+                invalid != IntPtr.Zero) throw new Exception("Invalid token or allocation on imported pool");
+#endif
+            Check(cudaMemPoolImportPointer(out address,imported,ref token));
+#if CSXX_CPU
+            if (cudaIpcCloseMemHandle(address) != cudaErrorInvalidValue ||
+                cudaMemPoolExportPointer(out _,address) != cudaErrorInvalidValue)
+                throw new Exception("Mixed IPC ownership");
+            Check(cudaMemPoolImportPointer(out nint again,imported,ref token));
+            if (again != address) throw new Exception("Duplicate import");
+            Check(cudaFree(again));
+            Check(cudaMemPoolDestroy(imported));
+            imported = IntPtr.Zero;
+#endif
+            Check(Kernels.Add(new Dim3((Count+63)/64,1,1),new Dim3(64,1,1),address,Count,7,stream));
+            Check(cudaFreeAsync(address,stream));
+            address = IntPtr.Zero;
+            Check(cudaStreamSynchronize(stream));
+        }
+        finally
+        {
+            if (fd >= 0) close(fd);
+            if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+            if (address != IntPtr.Zero) Check(cudaFree(address));
+            if (imported != IntPtr.Zero) Check(cudaMemPoolDestroy(imported));
+        }
+    }
+
+    public static void Send()
+    {
+        nint pool = Create();
+        int fd = -1;
+        int pass = -1;
+        nint address = IntPtr.Zero;
+        nint host = IntPtr.Zero;
+        nint stream = IntPtr.Zero;
+        try
+        {
+            fd = Export(pool);
+            // Intentionally pass one inheritable duplicate to our own child.
+            // Applications sharing with existing processes use SCM_RIGHTS.
+            pass = dup(fd);
+            if (pass < 0) throw new Exception("Descriptor duplication");
+            var launch = new ProcessStartInfo(Environment.ProcessPath);
+            launch.ArgumentList.Add("--receive");
+            launch.ArgumentList.Add(pass.ToString());
+            launch.RedirectStandardInput = true;
+            launch.RedirectStandardOutput = true;
+            using var child = Process.Start(launch);
+            close(pass);
+            pass = -1;
+            try
+            {
+                int pid = int.Parse(child.ReadOutputLine());
+                Check(cudaStreamCreate(out stream));
+                Check(cudaMallocHost(out host,Bytes));
+                for (int i=0;i<Length;i++) Marshal.WriteInt32(host,4*i,i*3-100);
+#if CSXX_CPU
+                Check(cudaMallocFromPoolAsync(out address,2097152UL,pool,stream));
+                Check(cudaMemPoolExportPointer(out var old,address));
+                Check(cudaFree(address));
+                address = IntPtr.Zero;
+#endif
+                Check(cudaMallocFromPoolAsync(out address,2097152UL,pool,stream));
+                Check(cudaMemcpyAsync(address,host,Bytes,cudaMemcpyHostToDevice,stream));
+                Check(cudaStreamSynchronize(stream));
+                Check(cudaMemPoolExportPointer(out var token,address));
+                if (IpcRequiresProcessId) Check(cudaMemPoolSetImportPid(address,pid));
+#if CSXX_CPU
+                Check(cudaMemPoolExportPointer(out var same,address));
+                if (Encode(same) != Encode(token) || cudaIpcGetMemHandle(out _,address) != cudaErrorInvalidValue)
+                    throw new Exception("Pool export identity");
+                if (Encode(old) == Encode(token)) throw new Exception("Reused token");
+                CheckInvalid(pool,fd,token);
+                child.WriteInputLine(Encode(old));
+#endif
+                child.WriteInputLine(Encode(token));
+                child.CloseInput();
+                if (!child.WaitForExit(60000) || child.ExitCode != 0) throw new Exception("Pool IPC receiver failed");
+                Check(cudaMemcpy(host,address,Bytes,cudaMemcpyDeviceToHost));
+                for (int i=0;i<Length;i++)
+                    if (Marshal.ReadInt32(host,4*i) != i*3-100+(i < Count ? 7 : 0))
+                        throw new Exception($"Pool IPC mismatch at {i}");
+                Check(cudaFree(address));
+                address = IntPtr.Zero;
+            }
+            finally
+            {
+                if (!child.HasExited) { child.Kill(); child.WaitForExit(); }
+            }
+        }
+        finally
+        {
+            if (pass >= 0) close(pass);
+            if (fd >= 0) close(fd);
+            if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+            if (address != IntPtr.Zero) Check(cudaFree(address));
+            if (host != IntPtr.Zero) Check(cudaFreeHost(host));
+            Check(cudaMemPoolDestroy(pool));
+        }
+    }
+
+#if CSXX_CPU
+    private static void CheckInvalid(nint pool,int fd,cudaMemPoolPtrExportData token)
+    {
+        if (cudaMemPoolImportFromShareableHandle(out nint bad,new IntPtr(fd),Fd,1U) != cudaErrorInvalidValue ||
+            bad != IntPtr.Zero || cudaMemPoolImportPointer(out bad,pool,ref token) != cudaErrorInvalidValue ||
+            bad != IntPtr.Zero) throw new Exception("Import flags or sender role");
+        nint other = Create();
+        int unrelated = Export(other);
+        nint imported = IntPtr.Zero;
+        try
+        {
+            Check(cudaMemPoolImportFromShareableHandle(out imported,new IntPtr(unrelated),Fd,0U));
+            if (cudaMemPoolImportPointer(out bad,imported,ref token) != cudaErrorInvalidValue ||
+                bad != IntPtr.Zero) throw new Exception("Cross-pool token");
+        }
+        finally
+        {
+            close(unrelated);
+            Check(cudaMemPoolDestroy(other));
+            if (imported != IntPtr.Zero) Check(cudaMemPoolDestroy(imported));
+        }
+    }
+#endif
+}

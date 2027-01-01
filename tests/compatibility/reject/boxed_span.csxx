@@ -1,0 +1,2 @@
+using System;
+Span<int> s = stackalloc int[3]; object x = s;

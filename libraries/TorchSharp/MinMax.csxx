@@ -1,0 +1,180 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor max(Tensor input) => input.max();
+    public static Tensor min(Tensor input) => input.min();
+    public static Tensor max(Tensor input, Tensor other) => maximum(input, other);
+    public static Tensor min(Tensor input, Tensor other) => minimum(input, other);
+    public static Tensor maximum(Tensor input, Tensor other) => input.maximum(other);
+    public static Tensor minimum(Tensor input, Tensor other) => input.minimum(other);
+    public static (Tensor values, Tensor indexes) max(Tensor input, long dim, bool keepdim = false)
+        => input.max(dim, keepdim);
+    public static (Tensor values, Tensor indexes) min(Tensor input, long dim, bool keepdim = false)
+        => input.min(dim, keepdim);
+    public static (Tensor min, Tensor max) aminmax(Tensor input, long? dim = null, bool keepdim = false)
+        => input.aminmax(dim, keepdim);
+    public static Tensor amax(Tensor input, long[] dims, bool keepdim = false, Tensor? @out = null)
+        => input.amax(dims, keepdim, @out);
+    public static Tensor amin(Tensor input, long[] dims, bool keepdim = false, Tensor? @out = null)
+        => input.amin(dims, keepdim, @out);
+    public static Tensor amax(Tensor input, ReadOnlySpan<long> dims, bool keepdim = false, Tensor? @out = null)
+        => input.amax(dims, keepdim, @out);
+    public static Tensor amin(Tensor input, ReadOnlySpan<long> dims, bool keepdim = false, Tensor? @out = null)
+        => input.amin(dims, keepdim, @out);
+
+    public partial class Tensor
+    {
+        public Tensor max() => Extreme(null, false, Op.Max, null, out _);
+        public Tensor min() => Extreme(null, false, Op.Min, null, out _);
+        public Tensor max(Tensor other) => maximum(other);
+        public Tensor min(Tensor other) => minimum(other);
+        public Tensor maximum(Tensor other) => PairwiseExtreme(other, true);
+        public Tensor minimum(Tensor other) => PairwiseExtreme(other, false);
+        public (Tensor values, Tensor indexes) max(long dim, bool keepdim = false)
+        {
+            Tensor data = Extreme(new long[] { dim }, keepdim, Op.MaxDim, null, out Tensor indices);
+            return (data, indices);
+        }
+        public (Tensor values, Tensor indexes) min(long dim, bool keepdim = false)
+        {
+            Tensor data = Extreme(new long[] { dim }, keepdim, Op.MinDim, null, out Tensor indices);
+            return (data, indices);
+        }
+        public (Tensor min, Tensor max) aminmax(long? dim = null, bool keepdim = false)
+        {
+            long[] axes = dim == null ? new long[0] : new long[] { dim.Value };
+            return (amin(axes, keepdim), amax(axes, keepdim));
+        }
+
+        public Tensor amax(params long[] dims) => amax(dims, false, null);
+        public Tensor amin(params long[] dims) => amin(dims, false, null);
+        public Tensor amax(long[] dims, bool keepdim = false, Tensor? @out = null)
+            => Extreme(dims, keepdim, Op.AMax, @out, out _);
+        public Tensor amin(long[] dims, bool keepdim = false, Tensor? @out = null)
+            => Extreme(dims, keepdim, Op.AMin, @out, out _);
+        public Tensor amax(ReadOnlySpan<long> dims, bool keepdim = false, Tensor? @out = null)
+            => amax(DimensionList(dims), keepdim, @out);
+        public Tensor amin(ReadOnlySpan<long> dims, bool keepdim = false, Tensor? @out = null)
+            => amin(DimensionList(dims), keepdim, @out);
+
+        private Tensor PairwiseExtreme(Tensor other, bool high)
+        {
+            // Equal values select the first argument. A NaN from either
+            // argument propagates. Backward splits ties symmetrically.
+            Tensor left = detach();
+            Tensor right = other.detach();
+            Tensor choose = high ? left.ge(right) : left.le(right);
+            if (is_floating_point()) choose = choose.logical_or(left.isnan());
+            return Track(left.where(choose, right), high ? Op.Maximum : Op.Minimum, this, other);
+        }
+
+        private Tensor Extreme(long[] axes, bool keepdim, Op op, Tensor destination, out Tensor indices)
+        {
+            var plan = new ReductionPlan(dimensions, axes, keepdim);
+            int width = plan.Width;
+            if (width == 0) throw new ArgumentException("The reduction dimension must have nonzero size.");
+            if (destination is not null)
+            {
+                ResolvePlacement(this, destination);
+                if (destination.dtype != dtype || !SameShape(destination.dimensions, plan.Output))
+                    throw new ArgumentException("The output dtype and shape must match the reduction.");
+                if (GradMode.Enabled && (tracking || destination.tracking))
+                    throw new InvalidOperationException("Output arguments cannot participate in autograd.");
+            }
+
+            bool pair = op == Op.MaxDim || op == Op.MinDim;
+            bool high = op == Op.Max || op == Op.MaxDim || op == Op.AMax;
+            Tensor x = plan.Matrix(this);
+            indices = pair ? new Tensor(plan.Output, int64) : null;
+            if (pair) indices.version.Placement = version.Placement;
+            Tensor data;
+#if CSXX_GPU_HOST
+            if (HasFloatTile(dtype) && Accelerate(this) && plan.Rows != 0)
+            {
+                data = new Tensor(plan.Output, float32);
+                data.version.Placement = version.Placement;
+                if (pair)
+                {
+                    TorchDevice.ExtremePair(x, indices, data, plan.Rows, width, high);
+                    if (indices.is_device_resident) indices.version.IndexLimit = width;
+                }
+                else TorchDevice.Rows(op, x, data, width, 1);
+            }
+            else
+#endif
+            {
+                data = new Tensor(plan.Output, dtype);
+                x.EnsureHost(false);
+                for (int row = 0; row < plan.Rows; row++)
+                {
+                    int start = row * width;
+                    int best = x.Winner(start, width, 1, high);
+                    if (pair) indices.version.Longs[row] = best;
+                    data.CopyElement(x, x.Address(start + best), row);
+                }
+            }
+            Tensor result = Track(data, op, x);
+            if (pair) result.SaveAuxiliary(indices);
+            return destination is null ? result : destination.copy_(result);
+        }
+
+        private static Tensor ExtremeGradient(GradNode node, Tensor g, Tensor x, Tensor result)
+        {
+            long rows = x.size(0);
+            long width = x.size(1);
+            g = g.reshape(rows, 1);
+            if (node.Kind == Op.MaxDim || node.Kind == Op.MinDim)
+            {
+                // The index output has a version check. It is never recomputed
+                // from a potentially rounded or modified maximum.
+                long[] columns = new long[(int)width];
+                for (int i = 0; i < columns.Length; i++) columns[i] = i;
+                Tensor positions = torch.tensor(columns);
+                positions.version.Placement = x.version.Placement;
+                Tensor mask = node.Auxiliary.reshape(rows, 1).eq(positions);
+                return g.where(mask, 0L);
+            }
+            Tensor matches = x.eq(result.reshape(rows, 1));
+            if (node.Kind == Op.Median)
+                matches = matches.logical_or(x.isnan().logical_and(result.reshape(rows, 1).isnan()));
+            if (node.Kind == Op.Max || node.Kind == Op.Min) matches = matches.logical_or(x.isnan());
+            // amax/amin divide by zero on a row containing NaN, matching
+            // PyTorch. A global max/min instead splits between the NaNs.
+            Tensor weights = matches.to_type(x.dtype);
+            return g.div(weights.sum(1, true)).mul(weights);
+        }
+    }
+}
+
+#if CSXX_GPU_HOST
+internal static partial class TorchDevice
+{
+    internal static void ExtremePair(torch.Tensor input, torch.Tensor indices, torch.Tensor values,
+                                     int rows, int width, bool high)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            nint x = DisposeScope.Input(input.CastData(torch.float32), 0);
+            nint i = DisposeScope.Output((ulong)indices.nbytes, out long ownerI);
+            nint y = DisposeScope.Output((ulong)values.nbytes, out long ownerY);
+            nint stream = DisposeScope.BeginDispatch();
+            int rc = high ? Kernels.RowMaxWithIndex(x, i, rows, width, y, stream)
+                          : Kernels.RowMinWithIndex(x, i, rows, width, y, stream);
+            Cuda.Check(rc);
+            indices.AttachDevice(i, ownerI);
+            values.AttachDevice(y, ownerY);
+            if (own)
+            {
+                indices.DetachFromDisposeScope();
+                values.DetachFromDisposeScope();
+            }
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

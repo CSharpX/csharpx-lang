@@ -1,0 +1,306 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor scatter(Tensor input, long dim, Tensor index, Tensor src)
+        => input.scatter(dim, index, src);
+    public static Tensor scatter_(Tensor input, long dim, Tensor index, Tensor src)
+        => input.scatter_(dim, index, src);
+    public static Tensor scatter_add(Tensor input, long dim, Tensor index, Tensor src)
+        => input.scatter_add(dim, index, src);
+    public static Tensor scatter_add_(Tensor input, long dim, Tensor index, Tensor src)
+        => input.scatter_add_(dim, index, src);
+    public static Tensor index_copy(Tensor input, long dim, Tensor index, Tensor source)
+        => input.index_copy(dim, index, source);
+    public static Tensor index_copy_(Tensor input, long dim, Tensor index, Tensor source)
+        => input.index_copy_(dim, index, source);
+
+    public static Tensor index_add(Tensor input, long dim, Tensor index, Tensor source, long alpha = 1)
+        => input.index_add(dim, index, source, alpha);
+    public static Tensor index_add(Tensor input, long dim, Tensor index, Tensor source, double alpha)
+        => input.index_add(dim, index, source, alpha);
+    public static Tensor index_add_(Tensor input, long dim, Tensor index, Tensor source, long alpha = 1)
+        => input.index_add_(dim, index, source, alpha);
+    public static Tensor index_add_(Tensor input, long dim, Tensor index, Tensor source, double alpha)
+        => input.index_add_(dim, index, source, alpha);
+
+    public static Tensor index_fill(Tensor input, long dim, Tensor index, long value)
+        => input.index_fill(dim, index, value);
+    public static Tensor index_fill(Tensor input, long dim, Tensor index, double value)
+        => input.index_fill(dim, index, value);
+    public static Tensor index_fill(Tensor input, long dim, Tensor index, bool value)
+        => input.index_fill(dim, index, value);
+    public static Tensor index_fill_(Tensor input, long dim, Tensor index, long value)
+        => input.index_fill_(dim, index, value);
+    public static Tensor index_fill_(Tensor input, long dim, Tensor index, double value)
+        => input.index_fill_(dim, index, value);
+    public static Tensor index_fill_(Tensor input, long dim, Tensor index, bool value)
+        => input.index_fill_(dim, index, value);
+
+    public static Tensor scatter(Tensor input, long dim, Tensor index, long value)
+        => input.scatter(dim, index, value);
+    public static Tensor scatter(Tensor input, long dim, Tensor index, double value)
+        => input.scatter(dim, index, value);
+    public static Tensor scatter(Tensor input, long dim, Tensor index, bool value)
+        => input.scatter(dim, index, value);
+    public static Tensor scatter_(Tensor input, long dim, Tensor index, long value)
+        => input.scatter_(dim, index, value);
+    public static Tensor scatter_(Tensor input, long dim, Tensor index, double value)
+        => input.scatter_(dim, index, value);
+    public static Tensor scatter_(Tensor input, long dim, Tensor index, bool value)
+        => input.scatter_(dim, index, value);
+
+    public partial class Tensor
+    {
+        public Tensor index_add(long dim, Tensor index, Tensor source, long alpha = 1)
+        {
+            if (source.dtype != dtype) throw new ArgumentException("index_add expects matching dtypes.");
+            if (dtype == float32)
+                return IndexRows(dim, index, source, true, false, alpha == 1, (float)alpha);
+            Tensor scaled = alpha == 1 ? source : source.mul(torch.tensor(alpha, dtype:dtype));
+            return IndexRows(dim, index, scaled, true, false, alpha == 1);
+        }
+        public Tensor index_add(long dim, Tensor index, Tensor source, double alpha)
+        {
+            if (source.dtype != dtype) throw new ArgumentException("index_add expects matching dtypes.");
+            if (is_integral()) throw new ArgumentException("An integral destination requires an integral alpha.");
+            if (dtype == float32)
+                return IndexRows(dim, index, source, true, false, alpha == 1, (float)alpha);
+            Tensor scaled = alpha == 1 ? source : source.mul(torch.tensor(alpha, dtype:dtype));
+            return IndexRows(dim, index, scaled, true, false, alpha == 1);
+        }
+        public Tensor index_add_(long dim, Tensor index, Tensor source, long alpha = 1)
+        {
+            CheckUpdate(index, source);
+            return copy_(index_add(dim, index, source, alpha));
+        }
+        public Tensor index_add_(long dim, Tensor index, Tensor source, double alpha)
+        {
+            CheckUpdate(index, source);
+            return copy_(index_add(dim, index, source, alpha));
+        }
+
+        public Tensor index_fill(long dim, Tensor index, long value)
+            => IndexRows(dim, index, torch.tensor(value, dtype:dtype), false, true);
+        public Tensor index_fill(long dim, Tensor index, double value)
+            => IndexRows(dim, index, torch.tensor(value, dtype:dtype), false, true);
+        public Tensor index_fill(long dim, Tensor index, bool value)
+            => IndexRows(dim, index, torch.tensor(value, dtype:dtype), false, true);
+        public Tensor index_fill_(long dim, Tensor index, long value)
+        {
+            CheckUpdate(index, null);
+            return copy_(index_fill(dim, index, value));
+        }
+        public Tensor index_fill_(long dim, Tensor index, double value)
+        {
+            CheckUpdate(index, null);
+            return copy_(index_fill(dim, index, value));
+        }
+        public Tensor index_fill_(long dim, Tensor index, bool value)
+        {
+            CheckUpdate(index, null);
+            return copy_(index_fill(dim, index, value));
+        }
+
+        public Tensor scatter(long dim, Tensor index, long value)
+            => scatter(dim, index, torch.tensor(value, dtype:dtype).broadcast_to(index.shape));
+        public Tensor scatter(long dim, Tensor index, double value)
+            => scatter(dim, index, torch.tensor(value, dtype:dtype).broadcast_to(index.shape));
+        public Tensor scatter(long dim, Tensor index, bool value)
+            => scatter(dim, index, torch.tensor(value, dtype:dtype).broadcast_to(index.shape));
+        public Tensor scatter_(long dim, Tensor index, long value)
+        {
+            CheckUpdate(index, null);
+            return copy_(scatter(dim, index, value));
+        }
+        public Tensor scatter_(long dim, Tensor index, double value)
+        {
+            CheckUpdate(index, null);
+            return copy_(scatter(dim, index, value));
+        }
+        public Tensor scatter_(long dim, Tensor index, bool value)
+        {
+            CheckUpdate(index, null);
+            return copy_(scatter(dim, index, value));
+        }
+
+        private static int[] LastWrites(int[] starts, int width, int elements)
+        {
+            var offsets = new int[elements / width];
+            for (int row = 0; row < offsets.Length; row++) offsets[row] = -1;
+            for (int i = 0; i < starts.Length; i++) offsets[starts[i] / width] = i * width;
+            return offsets;
+        }
+
+        // Stable counting sort. Reuse the prefix entries as reverse cursors
+        // so the device gets a single allocation, including all empty rows.
+        private static int[] GroupWrites(int[] starts, int width, int elements)
+        {
+            int rows = elements / width;
+            if ((long)rows + 1 + starts.Length > int.MaxValue)
+                throw new ArgumentException("Scatter map exceeds Int32 indexing.");
+            var runs = new int[rows + 1 + starts.Length];
+            for (int i = 0; i < starts.Length; i++) runs[starts[i] / width]++;
+            int end = rows + 1;
+            for (int row = 0; row < rows; row++)
+            {
+                end += runs[row];
+                runs[row] = end;
+            }
+            runs[rows] = end;
+            for (int i = starts.Length - 1; i >= 0; i--)
+            {
+                int row = starts[i] / width;
+                runs[row]--;
+                runs[runs[row]] = i * width;
+            }
+            return runs;
+        }
+
+        private Tensor UpdateBlocks(Tensor index, Tensor source, int[] starts, int width, bool add, bool roundSteps = false, float scale = 1.0f)
+        {
+            int placement = ResolvePlacement(this, source);
+            if (index is not null && index.version.Placement > 0) ResolvePlacement(this, index);
+            if (dtype != source.dtype || width < 1 || (count % width) != 0 || (long)starts.Length * width != source.count)
+                throw new ArgumentException("Incompatible scatter shape or dtype.");
+            for (int i = 0; i < starts.Length; i++)
+                if (starts[i] < 0 || starts[i] > count - width || starts[i] % width != 0)
+                    throw new ArgumentOutOfRangeException("Scatter destination out of range.");
+            if (add && !roundSteps && (dtype == float16 || dtype == torch.bfloat16))
+                return to_type(float32).UpdateBlocks(index, source.to_type(float32), starts, width, true).to_type(dtype);
+            Tensor result = new Tensor(dimensions, dtype);
+            result.version.Placement = placement;
+#if CSXX_GPU_HOST
+            if (starts.Length == 0 && count > 0 && is_device_resident) CopyDeviceInto(result);
+            else if (placement >= 0 && starts.Length != 0 && (!add || HasFloatTile(dtype)))
+                TorchDevice.WriteBlocks(this, source, result,
+                    add ? GroupWrites(starts, width, count) : LastWrites(starts, width, count), width, add, scale);
+            else
+#endif
+            {
+                EnsureHost(false);
+                source.EnsureHost(false);
+                for (int i = 0; i < count; i++) result.CopyElement(this, Address(i), i);
+                for (int i = 0; i < starts.Length; i++)
+                    for (int j = 0; j < width; j++)
+                    {
+                        int dst = starts[i] + j;
+                        int src = source.Address(i * width + j);
+                        if (!add) result.CopyElement(source, src, dst);
+                        else if (is_integral()) result.WriteInteger(dst, unchecked(result.ReadInteger(dst) + source.ReadInteger(src)));
+                        else if (dtype == float32 || dtype == float16) result.Write(dst, result.Read(dst) + scale * source.Read(src));
+                        else result.WriteDouble(dst, result.ReadDouble(dst) + source.ReadDouble(src));
+                    }
+            }
+            result = Track(result, add ? Op.IndexAdd : Op.IndexCopy, this, source, scale, width);
+            if (result.history != null)
+            {
+                result.history.LogicalOffsets = starts;
+                if (index is not null) result.SaveAuxiliary(index);
+            }
+            return result;
+        }
+
+        private static Tensor UpdateGradient(GradNode node, Tensor g, Tensor source, bool right)
+        {
+            // Copy is last-writer-wins. As in PyTorch, the gradient reaches
+            // every source mapping to a repeated destination.
+            if (right)
+            {
+                Tensor rows = g.GatherBlocks(null, source.dimensions, node.LogicalOffsets, node.Axis);
+                return node.Scale == 1.0f ? rows : rows.mul(node.Scale);
+            }
+            if (node.Kind == Op.IndexAdd) return g;
+            Tensor zero = torch.zeros_like(source, dtype:g.dtype);
+            return g.UpdateBlocks(null, zero, node.LogicalOffsets, node.Axis, false);
+        }
+
+        private void CheckUpdate(Tensor index, Tensor source)
+        {
+            ResolvePlacement(this, source);
+            if (GradMode.Enabled && (tracking || (source is not null && source.tracking)))
+                throw new InvalidOperationException("Use no_grad() for in-place indexed updates on tracked tensors.");
+            ValidateWrite();
+            if ((source is not null && version == source.version) || version == index.version)
+                throw new InvalidOperationException("The destination overlaps the index or source. Clone it first.");
+        }
+
+        private Tensor ScatterSource(Tensor index, Tensor src)
+        {
+            if (src.dtype != dtype) throw new ArgumentException("scatter expects matching dtypes.");
+            if (SameShape(index.dimensions, src.dimensions)) return src;
+            if (index.count == 0) return src.reshape(-1).narrow(0, 0, 0);
+            int rank = Math.Max(1, index.dimensions.Length);
+            if (rank != Math.Max(1, src.dimensions.Length)) throw new ArgumentException("scatter source rank mismatch.");
+            Tensor part = src.dimensions.Length == 0 ? src.reshape(1) : src;
+            for (int d = 0; d < rank; d++)
+            {
+                long length = index.dimensions.Length == 0 ? 1 : index.dimensions[d];
+                if (length > part.dimensions[d]) throw new ArgumentException("scatter index exceeds source shape.");
+                if (length < part.dimensions[d]) part = part.narrow(d, 0, length);
+            }
+            return part;
+        }
+
+        public Tensor scatter(long dim, Tensor index, Tensor src)
+            => UpdateBlocks(index, ScatterSource(index, src), GatherOffsets(dim, index), 1, false);
+        public Tensor scatter_add(long dim, Tensor index, Tensor src)
+            => UpdateBlocks(index, ScatterSource(index, src), GatherOffsets(dim, index), 1, true);
+        public Tensor scatter_(long dim, Tensor index, Tensor src)
+        {
+            CheckUpdate(index, src);
+            return copy_(scatter(dim, index, src));
+        }
+        public Tensor scatter_add_(long dim, Tensor index, Tensor src)
+        {
+            CheckUpdate(index, src);
+            return copy_(scatter_add(dim, index, src));
+        }
+
+        private int[] IndexDestinations(long dim, Tensor index, bool add, bool fill, out long[] size, out int width)
+        {
+            int rank = dimensions.Length;
+            int axis = Axis(dim, Math.Max(1, rank));
+            if (index.dim() > 1) throw new ArgumentException("Index must be a vector or a scalar.");
+            index.RequireIndices(add);
+            int extent = rank == 0 ? 1 : (int)dimensions[axis];
+            size = rank == 0 ? new long[] { 1 } : shape;
+            size[axis] = index.count;
+            int n = Count(size);
+            int[] ids = new int[index.count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = index.CheckedIndex(i, extent, fill);
+            width = 1;
+            if (n == 0) return new int[0];
+            for (int d = axis + 1; d < rank; d++) width *= (int)size[d];
+            int[] starts = new int[n / width];
+            for (int i = 0; i < starts.Length; i++)
+                starts[i] = (i / ids.Length * extent + ids[i % ids.Length]) * width;
+            return starts;
+        }
+
+        private Tensor IndexRows(long dim, Tensor index, Tensor source, bool add, bool fill, bool unitAlpha = true, float scale = 1.0f)
+        {
+            int[] starts = IndexDestinations(dim, index, add, fill, out long[] size, out int width);
+            if (fill) source = source.broadcast_to(size);
+            else if (source.dim() == 0 && dimensions.Length <= 1 && (!add || dimensions.Length == 0))
+                source = source.reshape(1);
+            if (!SameShape(size, source.dimensions))
+                throw new ArgumentException("The source must match the destination except for the indexed dimension.");
+            // PyTorch's CPU reference widens to scatter_add on the outer
+            // axes only for multi-dimensional data, long IDs and unit alpha.
+            int axis = Axis(dim, Math.Max(1, dimensions.Length));
+            bool wide = dimensions.Length > 1 && (axis == 0 || axis == dimensions.Length - 1) &&
+                        index.dtype == int64 && unitAlpha;
+            return UpdateBlocks(index, source, starts, width, add, !wide, scale);
+        }
+
+        public Tensor index_copy(long dim, Tensor index, Tensor source) => IndexRows(dim, index, source, false, false);
+        public Tensor index_copy_(long dim, Tensor index, Tensor source)
+        {
+            CheckUpdate(index, source);
+            return copy_(index_copy(dim, index, source));
+        }
+    }
+}

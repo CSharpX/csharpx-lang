@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp.Utils;
+
+// A CPU tensor is borrowed. For an accelerator tensor data<T>() hands us
+// an independent host snapshot, whose lifetime is owned by the accessor.
+public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : unmanaged
+{
+    private torch.Tensor owner;
+    private readonly bool ownsCopy;
+
+    internal TensorAccessor(torch.Tensor tensor, bool copy)
+    {
+        owner = tensor;
+        ownsCopy = copy;
+        tensor.AccessStorage<T>(); // Validate dtype even for an empty tensor.
+    }
+
+    private torch.Tensor Checked()
+    {
+        if (owner is null) throw new ObjectDisposedException("TensorAccessor");
+        owner.RequireValid();
+        return owner;
+    }
+
+    public long Count => owner is null ? 0L : Checked().numel();
+    public bool IsReadOnly => false;
+
+    public T[] ToArray()
+    {
+        var buffer = new T[(int)Checked().numel()];
+        CopyTo(buffer);
+        return buffer;
+    }
+
+    public Array ToNDArray()
+    {
+        var tensor = Checked();
+        T[] data = ToArray();
+        if (tensor.dim()<2) return data;
+        var lengths = new int[tensor.dim()];
+        for (int i=0;i<lengths.Length;i++) lengths[i]=checked((int)tensor.size(i));
+        return Array.CopyToShape<T>(data,lengths);
+    }
+
+    public T this[params long[] indices]
+    {
+        get
+        {
+            torch.Tensor tensor = Checked();
+            int offset = tensor.AccessIndex(indices);
+            return tensor.AccessRead(tensor.AccessStorage<T>(),offset);
+        }
+        set
+        {
+            torch.Tensor tensor = Checked();
+            int offset = tensor.AccessIndex(indices);
+            tensor.AccessWrite(tensor.AccessStorage<T>(),offset,value);
+            tensor.Changed();
+        }
+    }
+
+    private int Range(int length, int arrayIndex, long tensorIndex)
+    {
+        if (arrayIndex < 0 || arrayIndex > length) throw new ArgumentOutOfRangeException("arrayIndex");
+        long count = Checked().numel();
+        if (tensorIndex < 0 || tensorIndex > count) throw new ArgumentOutOfRangeException("tensorIndex");
+        return Math.Min(length-arrayIndex,(int)(count-tensorIndex));
+    }
+
+    public void CopyTo(T[] array, int arrayIndex = 0, long tensorIndex = 0)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        CopyTo(array.AsSpan(),arrayIndex,tensorIndex);
+    }
+
+    public void CopyTo(Span<T> array, int arrayIndex = 0, long tensorIndex = 0)
+    {
+        int count = Range(array.Length,arrayIndex,tensorIndex);
+        torch.Tensor tensor = Checked();
+        var data = tensor.AccessStorage<T>();
+        for (int i=0; i<count; i++)
+            array[arrayIndex+i] = tensor.AccessRead(data,tensor.AccessOffset((int)tensorIndex+i));
+    }
+
+    public void CopyFrom(T[] array, int arrayIndex = 0, long tensorIndex = 0)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        CopyFrom(array.AsSpan(),arrayIndex,tensorIndex);
+    }
+
+    public void CopyFrom(ReadOnlySpan<T> array, int arrayIndex = 0, long tensorIndex = 0)
+    {
+        int count = Range(array.Length,arrayIndex,tensorIndex);
+        if (count == 0) return;
+        torch.Tensor tensor = Checked();
+        tensor.ValidateWrite();
+        var data = tensor.AccessStorage<T>();
+        for (int i=0; i<count; i++)
+            tensor.AccessWrite(data,tensor.AccessOffset((int)tensorIndex+i),array[arrayIndex+i]);
+        tensor.Changed();
+    }
+
+    public IEnumerator<T> GetEnumerator()
+    {
+        torch.Tensor tensor = Checked();
+        int count = (int)tensor.numel();
+        for (int i=0; i<count; i++)
+        {
+            tensor = Checked();
+            yield return tensor.AccessRead(tensor.AccessStorage<T>(),tensor.AccessOffset(i));
+        }
+    }
+
+    public static bool operator ==(TensorAccessor<T> left, TensorAccessor<T> right)
+    {
+        if (object.ReferenceEquals(left,right)) return true;
+        if (left is null || right is null || left.Count != right.Count) return false;
+        var a = left.Checked();
+        var b = right.Checked();
+        var x = a.AccessStorage<T>();
+        var y = b.AccessStorage<T>();
+        int count = (int)a.numel();
+        for (int i=0; i<count; i++)
+            if (!a.AccessRead(x,a.AccessOffset(i)).Equals(b.AccessRead(y,b.AccessOffset(i)))) return false;
+        return true;
+    }
+    public static bool operator !=(TensorAccessor<T> left, TensorAccessor<T> right) => !(left == right);
+    public bool Equals(TensorAccessor<T> other) => this == other;
+    public override bool Equals(object obj) => obj is TensorAccessor<T> other && this == other;
+
+    // Use the same logical order as Equals, independent of device and strides.
+    public override int GetHashCode()
+    {
+        var tensor = Checked();
+        var values = tensor.AccessStorage<T>();
+        int n = (int)tensor.numel();
+        int hash = n;
+        for (int i=0; i<n; i++)
+            hash = unchecked(hash*31 + tensor.AccessRead(values,tensor.AccessOffset(i)).GetHashCode());
+        return hash;
+    }
+
+    public void Dispose()
+    {
+        if (ownsCopy && owner is not null) owner.Dispose();
+        owner = null;
+    }
+}

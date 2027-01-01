@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] {1,-1,0,0}, new long[] {2,2}, device:target, requires_grad:true);
+var y = zeros(1,2, device:target, requires_grad:true);
+var d = cdist(x, y, double.PositiveInfinity);
+var v = linalg.vector_norm(x,double.PositiveInfinity,new long[] {-1},true);
+if (d[0,0].item() != 1 || v[0,0].item() != 1 || v[1,0].item() != 0)
+    throw new Exception("Maximum distance");
+(v.sum()+d.sum()).backward();
+if (x.grad[0,0].item() != 1.5f || x.grad[0,1].item() != -1.5f || y.grad[0,0].item() != -1 ||
+    x.grad[1,0].item() != 0) throw new Exception("Tie derivatives");
+var dup = ones(2,3,device:target,requires_grad:true);
+var norm = dup.norm(1);
+var euclid = cdist(dup,dup,2.0,compute_mode.use_mm_for_euclid_dist);
+euclid.sum().backward();
+if (dup.grad.abs().sum().item() != 0 || MathF.Abs(norm[0].item()-MathF.Sqrt(3)) > 1e-6f)
+    throw new Exception("Zero Euclidean distance");
+var z = ones(3,device:target,requires_grad:true);
+z.norm(0.0f).backward();
+if (z.grad is not null) throw new Exception("Order zero norm");
+var q = ones(2,3,device:target,requires_grad:true);
+cdist(q,q,0.0).sum().backward();
+if (q.grad is null || q.grad.sum().item() != 0) throw new Exception("Order zero distance");
+var mixed = tensor(new double[] {1000000.25,-4000000.5}, new long[] {1,2});
+var other = tensor(new double[] {1000000.0,-4000000.5}, new long[] {1,2});
+if (cdist(mixed,other,compute_mode:compute_mode.donot_use_mm_for_euclid_dist).item<double>() != 0.25)
+    throw new Exception("Direct high dynamic range");
+int rejected = 0;
+try { cdist(x,y,-1.0); } catch (ArgumentException) { rejected++; }
+try { cdist(x,y,2.0,(compute_mode)8); } catch (ArgumentException) { rejected++; }
+try { cdist(x,y.unsqueeze(2)); } catch (ArgumentException) { rejected++; }
+try { cdist(x,y.@double()); } catch (ArgumentException) { rejected++; }
+try { cdist(x,y.squeeze(0)); } catch (ArgumentException) { rejected++; }
+try { linalg.vector_norm(x,1.2,new long[] {0,-2}); } catch (ArgumentException) { rejected++; }
+try { nn.functional.vector_quantize(x,zeros(0,2)); } catch (ArgumentException) { rejected++; }
+try { tensor(1L).norm(); } catch (ArgumentException) { rejected++; }
+if (rejected != 8) throw new Exception("Distance validation");
+Console.WriteLine("Distance gradients and validation passed");

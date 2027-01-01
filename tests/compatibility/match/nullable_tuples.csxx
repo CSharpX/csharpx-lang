@@ -1,0 +1,55 @@
+using System;
+
+Console.WriteLine(Conv.Area((2, 3)));
+Console.WriteLine(Conv.Area((2, 3), stride: (1, 2)));
+Console.WriteLine(Conv.Area(3, 2));
+(long H, long W)? d = (3, 4);
+(int X, int Y)? i = (3, 4);
+Console.WriteLine(d.Value.W);
+Console.WriteLine(d?.H ?? -1);
+Console.WriteLine(d == (3, 4));
+Console.WriteLine((3, 4) == d);
+Console.WriteLine(i == d);
+Console.WriteLine(i != (4, 3));
+(long A, long B)? j = i;
+Console.WriteLine(j.Value.A);
+Console.WriteLine((d ?? (6, 7)).Item2);
+Console.WriteLine(d != null);
+(long, long)? branch = i.HasValue ? i : (5L, 6L);
+Console.WriteLine(branch.Value.Item2);
+d = null;
+Console.WriteLine(d == i);
+Console.WriteLine(d != i);
+Console.WriteLine((d ?? (6, 7)).Item1);
+Console.WriteLine(d.GetValueOrDefault((12, 13)).W);
+i = null;
+Console.WriteLine(d == i);
+Console.WriteLine(d != i);
+j = i;
+Console.WriteLine(j.HasValue);
+Console.WriteLine(Conv.Pair(false) == Conv.Pair(true));
+Console.WriteLine(Conv.Calls);
+(long Len, string Name)? s = Conv.Pair(true);
+Console.WriteLine(s.Value.Name);
+Console.WriteLine(Conv.Calls);
+Console.WriteLine((i, 1) == (d, 1L));
+Console.WriteLine((i, 1) != (d, 2L));
+(long H, long W)? zero = i.HasValue ? (10L, 11L) : default;
+Console.WriteLine(zero.HasValue);
+
+static class Conv
+{
+    public static int Calls;
+    public static long Area(long kernel, long stride = 1) => kernel * stride;
+    public static long Area((long H, long W) kernel, (long H, long W)? stride = null)
+    {
+        var wh = stride ?? (1, 1);
+        return kernel.H * kernel.W * wh.Item1 * wh.Item2;
+    }
+    public static (int, string)? Pair(bool present)
+    {
+        Calls++;
+        if (!present) return null;
+        return (Calls, "item-" + Calls);
+    }
+}

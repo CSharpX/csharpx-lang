@@ -1,0 +1,56 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+int.TryParse("1", out int n);
+Func<int> read = () => n;
+Action bump = () => n++;
+Console.WriteLine(read());
+n = 4;
+bump();
+Console.WriteLine(read());
+int.TryParse("19", out n);
+Console.WriteLine(read());
+if (int.TryParse("23", out var inferred))
+{
+    Func<int> value = () => ++inferred;
+    Console.WriteLine(value());
+    Console.WriteLine(inferred);
+}
+var cells = new Func<int>[3];
+for (int i = 0; i < 3; i++)
+{
+    Source.Copy(i * 10, out var item);
+    cells[i] = () => ++item;
+}
+Console.WriteLine(cells[0]());
+Console.WriteLine(cells[2]());
+Console.WriteLine(cells[0]());
+Console.WriteLine(Source.Wrap("retained")());
+Source.Copy(new IntPtr(37), out nint handle);
+var work = Task.Run(() => (int)handle);
+Console.WriteLine(work.Result);
+Source.Copy(41, out int shared);
+var other = Task.Run(() => ++shared);
+Console.WriteLine(other.Result);
+Console.WriteLine(shared);
+
+foreach (var f in Source.Items()) Console.WriteLine(f());
+
+static class Source
+{
+    public static IEnumerable<Func<int>> Items()
+    {
+        for (int i = 50; i <= 51; i++)
+        {
+            Copy(i, out var n);
+            yield return () => n;
+        }
+    }
+    public static void Copy<T>(T value, out T result) { result = value; }
+    public static Func<T> Wrap<T>(T value)
+    {
+        Copy<T>(value, out T local);
+        return () => local;
+    }
+}

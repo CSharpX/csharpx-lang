@@ -1,0 +1,68 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void AffineDevice(AffineParameters q, Tensor result, Tensor mask, bool decode)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                // Pass a scalar quantizer by value. For a channel quantizer
+                // stage one packed parameter vector in a separate scratch slot.
+                float first = (float)q.Scales[0];
+                Kernels.AffineMap map = new Kernels.AffineMap {
+                    low = q.Low, high = q.High, channels = q.Axis < 0 ? 0 : q.Scales.Length,
+                    stride = q.Stride, offset = q.Axis < 0 ? (int)q.Zeros[0] : 0,
+                    floating = q.FloatingZero ? 1 : 0, saveMask = mask is null ? 0 : 1,
+                    scale = first, reciprocal = 1.0f / first, zero = (float)q.Zeros[0], nanCode = q.NanCode
+                };
+                nint src = DisposeScope.Input(this, 0);
+                nint parameters = IntPtr.Zero;
+                if (q.Axis >= 0)
+                {
+                    using var values = new Tensor(new long[] { q.Scales.Length, 3 }, float32);
+                    for (int i = 0; i < q.Scales.Length; i++)
+                    {
+                        float v = (float)q.Scales[i];
+                        values.version.Full[3*i] = v;
+                        values.version.Full[3*i+1] = 1.0f / v;
+                        values.version.Full[3*i+2] = (float)q.Zeros[i];
+                    }
+                    parameters = DisposeScope.Input(values, 1);
+                }
+                nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+                nint saved = IntPtr.Zero;
+                long maskOwner = 0;
+                if (mask is not null) saved = DisposeScope.Output((ulong)mask.nbytes, out maskOwner);
+                int blocks = 1 + (count - 1) / 256;
+                nint stream = DisposeScope.BeginDispatch();
+                if (decode)
+                {
+                    if (q.Kind == qint32) Cuda.Check(Kernels.RestoreInt(blocks,256,src,parameters,dst,count,map,stream));
+                    else Cuda.Check(Kernels.RestoreByte(blocks,256,src,parameters,dst,count,map,stream));
+                }
+                else if (q.Kind == float32) Cuda.Check(Kernels.FakeQuant(blocks,256,src,parameters,dst,saved,count,map,stream));
+                else if (q.Kind == qint32) Cuda.Check(Kernels.QuantInt(blocks,256,src,parameters,dst,count,map,stream));
+                else Cuda.Check(Kernels.QuantByte(blocks,256,src,parameters,dst,count,map,stream));
+                result.AttachDevice(dst, owner);
+                if (mask is not null) mask.AttachDevice(saved, maskOwner);
+                if (own)
+                {
+                    result.EnsureHost(true);
+                    if (mask is not null) mask.EnsureHost(true);
+                }
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

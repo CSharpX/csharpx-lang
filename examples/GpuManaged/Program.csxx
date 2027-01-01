@@ -1,0 +1,39 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// Requires UVM on the selected device and driver. A complete CANN granule
+// is passed to all hint and query APIs, including on the CPU reference.
+const ulong bytes = 2097152UL;
+const int count = 524288;
+nint data = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocManaged(out data, bytes));
+    Check(cudaStreamCreate(out stream));
+    int[] host = new int[count];
+    for (int i = 0; i < count; i++) host[i] = 13 - i;
+    Marshal.Copy(host, 0, data, count);
+    var device = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+    Check(cudaMemAdvise_v2(data, bytes, cudaMemAdviseSetPreferredLocation, device));
+    Check(cudaMemRangeGetAttribute(out int ordinal, cudaMemRangeAttributePreferredLocation, data, bytes));
+    if (ordinal != 0) throw new Exception("Preferred device");
+    Check(cudaMemPrefetchAsync_v2(data, bytes, device, 0U, stream));
+    Check(Kernels.Update(2048, 256, data, count, stream));
+    Check(cudaMemPrefetchAsync(data, bytes, cudaCpuDeviceId, stream));
+    Check(cudaStreamSynchronize(stream));
+    Marshal.Copy(data, host, 0, count);
+    for (int i = 0; i < count; i++)
+        if (host[i] != i + 13) throw new Exception("Managed data");
+    Check(cudaMemAdvise(data, bytes, cudaMemAdviseUnsetPreferredLocation, 0));
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamSynchronize(stream);
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    cudaShutdown(0);
+}
+Console.WriteLine("Managed prefetch and 524288 results passed");

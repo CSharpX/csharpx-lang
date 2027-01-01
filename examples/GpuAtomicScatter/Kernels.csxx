@@ -1,0 +1,31 @@
+static unsafe class Kernels
+{
+    private static void Add(int* bins, int index) => atomicAdd(&bins[index], 1);
+    private static void Increment(int* bins, int index) => Add(bins, index);
+
+    // Results of all atomic operations are discarded. No ordinary load
+    // or store can race the updates in the other stream.
+    public static void Scatter(int* bins, float* sums, int count)
+    {
+        int block = blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
+        int thread = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int i = block * blockDim.x * blockDim.y * blockDim.z + thread;
+        if (i >= count) return;
+        Increment(bins, 1 + i % 3);
+        atomicSub(&bins[4], 1);
+        atomicMin(&bins[5], -i);
+        atomicMax(&bins[6], i);
+        int j = 7;
+        atomicAdd(&bins[j++], j);
+        atomicAdd(&sums[1], 0.25f);
+    }
+
+    // The caller joins both streams before this entry. It may observe
+    // the old value and use the same helper with exclusive ownership.
+    public static void Finish(int* bins)
+    {
+        GridExclusive();
+        Increment(bins, 1);
+        bins[8] = atomicAdd(&bins[7], 1);
+    }
+}

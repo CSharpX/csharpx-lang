@@ -128,7 +128,7 @@ impl<'a> Rewrite<'a> {
                 }
             }
             Type::Task(element)
-            | Type::Matrix(element)
+            | Type::Matrix(element, _)
             | Type::Array(element)
             | Type::Pointer(element)
             | Type::ByRef(element, _) => self.ty(loc, element)?,
@@ -151,6 +151,7 @@ impl<'a> Rewrite<'a> {
                 }
             }
             Type::Generic(name, args) => {
+                name.truncate(crate::tuples::storage(name).len());
                 self.binding(loc, name)?;
                 let id = self
                     .expansion
@@ -276,15 +277,19 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, rows, cols, values) => {
+            E::NewMatrix(ty, extents, values) | E::SizedInit(ty, extents, values, _) => {
                 self.ty(loc, ty)?;
-                self.expr(rows)?;
-                self.expr(cols)?;
-                for v in values {
+                for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;
                 }
             }
-            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+            E::Cell(base, indices) => {
+                self.expr(base)?;
+                for index in indices {
+                    self.expr(index)?;
+                }
+            }
+            E::Choice(test, yes, no) => {
                 self.expr(test)?;
                 self.expr(yes)?;
                 self.expr(no)?;
@@ -304,9 +309,15 @@ impl<'a> Rewrite<'a> {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
                 }
+                if let Some(Qualifier::OutCell(cell)) = &mut expr.qualifier {
+                    self.ty(loc, cell)?;
+                }
             }
             E::Capture(ty, name, value) => {
                 if let Some(ty) = ty {
+                    if matches!(ty, Type::Struct(p) if self.value_parameters.contains(p)) {
+                        expr.qualifier = Some(Qualifier::OpenTypePattern);
+                    }
                     self.ty(loc, ty)?;
                 }
                 self.binding(loc, name)?;
@@ -314,6 +325,9 @@ impl<'a> Rewrite<'a> {
             }
             E::Present(ty, value) => {
                 if let Some(ty) = ty {
+                    if matches!(ty, Type::Struct(p) if self.value_parameters.contains(p)) {
+                        expr.qualifier = Some(Qualifier::OpenTypePattern);
+                    }
                     self.ty(loc, ty)?;
                 }
                 self.expr(value)?;
@@ -338,6 +352,10 @@ impl<'a> Rewrite<'a> {
             E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
                 self.expr(a)?;
                 self.expr(b)?;
+            }
+            E::TypeEqual(a, b, _) => {
+                self.ty(loc, a)?;
+                self.ty(loc, b)?;
             }
             E::StackAlloc(element, count) => {
                 self.ty(loc, element)?;
@@ -462,6 +480,10 @@ impl<'a> Rewrite<'a> {
                     return Ok(());
                 }
                 let qualified = call_parts(name);
+                if qualified.is_none() && self.class.contains("#arity") {
+                    self.expansion
+                        .request_enclosing_methods(self.class, name, loc)?;
+                }
 
                 let spelling = match &expr.qualifier {
                     Some(Qualifier::TaskLambda) => {
@@ -469,8 +491,11 @@ impl<'a> Rewrite<'a> {
                     }
                     Some(
                         Qualifier::Collection
+                        | Qualifier::OpenTypePattern
+                        | Qualifier::ArrayTypePattern
                         | Qualifier::SharedPool
                         | Qualifier::OutDiscard
+                        | Qualifier::OutCell(_)
                         | Qualifier::Deconstruction
                         | Qualifier::IterationDiscard
                         | Qualifier::CaseGuard
@@ -479,7 +504,7 @@ impl<'a> Rewrite<'a> {
                     ) => {
                         unreachable!("non-call qualifier on method name")
                     }
-                    Some(Qualifier::Value | Qualifier::SpanExtension) => {
+                    Some(Qualifier::Value | Qualifier::SpanExtension | Qualifier::Extension(_)) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
                             for ty in types {
                                 self.ty(loc, ty)?;
@@ -495,7 +520,9 @@ impl<'a> Rewrite<'a> {
                         return Ok(());
                     }
                     Some(Qualifier::Type(original)) => original.as_ref(),
-                    None => name.as_str(),
+                    Some(Qualifier::StaticImport(_) | Qualifier::ImportedIntrinsic) | None => {
+                        name.as_str()
+                    }
                 };
                 let first = spelling.split('.').next().unwrap_or(spelling);
                 self.binding(loc, first)?;
@@ -550,8 +577,14 @@ impl<'a> Rewrite<'a> {
         match &mut target.kind {
             E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
                 ensure!(
-                    self.expansion.type_templates.contains_key(name),
-                    "{loc}: error CSXX2014: unknown generic type '{name}' in nameof"
+                    self.expansion
+                        .type_templates
+                        .get(name)
+                        .is_some_and(
+                            |&id| self.expansion.templates[id].signature().2.len() == args.len()
+                        ),
+                    "{loc}: error CSXX2014: unknown generic type '{name}' with arity {} in nameof",
+                    args.len()
                 );
             }
             E::TypeName(ty) => self.resolve_type(&loc, ty, true)?,

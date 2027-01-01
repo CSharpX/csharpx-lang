@@ -1,0 +1,105 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // Share one [positions, width/2] pair of FP32 tables across all
+            // heads and layers. Entry j rotates channels j and j + width/2
+            // by default, or channels 2*j and 2*j+1 in interleaved mode.
+            public static void rotary_tables(long positions, long width, out Tensor cos, out Tensor sin,
+                                              double theta = 10000.0, Device device = null)
+            {
+                if (positions < 0 || positions > int.MaxValue || width <= 0 || width > int.MaxValue ||
+                    width % 2 != 0 || !(theta > 0 && theta <= double.MaxValue))
+                    throw new ArgumentException("Invalid rotary table shape or frequency base.");
+                int span = (int)(width / 2);
+                long[] shape = new long[] { positions, span };
+                float[] c = new float[Tensor.Count(shape)];
+                float[] s = new float[c.Length];
+                for (int i = 0; i < span; i++)
+                {
+                    double frequency = Math.Pow(theta, -(double)i / span);
+                    for (int p = 0; p < positions; p++)
+                    {
+                        c[p*span+i] = (float)Math.Cos(p * frequency);
+                        s[p*span+i] = (float)Math.Sin(p * frequency);
+                    }
+                }
+                cos = new Tensor(c, shape).Place(device);
+                sin = new Tensor(s, shape).Place(device);
+            }
+
+            public static Tensor rotary_embedding(Tensor input, Tensor cos, Tensor sin, long offset = 0,
+                                                   bool interleaved = false)
+            {
+                if (input.dim() < 2 || input.size(-1) <= 0 || input.size(-1) % 2 != 0 ||
+                    cos.dim() != 2 || !Tensor.SameShape(cos.shape, sin.shape) || cos.size(1) != input.size(-1) / 2)
+                    throw new ArgumentException("Expected [...,L,D] with even D and matching [positions,D/2] tables.");
+                if (!input.is_floating_point() || !cos.is_floating_point() || cos.dtype != sin.dtype ||
+                    (cos.dtype != input.dtype && cos.dtype != float32))
+                    throw new ArgumentException("Use tables of input dtype or Float32.");
+                long length = input.size(-2);
+                if (offset < 0 || offset > cos.size(0) - length)
+                    throw new ArgumentOutOfRangeException("offset");
+                var c = cos.narrow(0,offset,length);
+                var s = sin.narrow(0,offset,length);
+                return Tensor.Rotate(input, c, s, interleaved);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal static Tensor Rotate(Tensor input, Tensor cos, Tensor sin, bool interleaved)
+        {
+            int placement = ResolvePlacement(input, cos);
+            int second = ResolvePlacement(input, sin);
+            ResolvePlacement(cos, sin);
+            if (placement == 0) placement = second;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && input.count > 0 && HasFloatTile(input.dtype) &&
+                (!GradMode.Enabled || (!input.tracking && !cos.tracking && !sin.tracking)))
+            {
+                bool own = !DisposeScope.Active;
+                DisposeScope scope = own ? NewDisposeScope() : null;
+                try
+                {
+                    int width = (int)input.size(-1);
+                    var y = new Tensor(input.dimensions, float32);
+                    y.version.Placement = placement;
+                    nint x = DisposeScope.Input(input.CastData(float32), 0);
+                    nint c = DisposeScope.Input(cos.CastData(float32), 1);
+                    nint s = DisposeScope.Input(sin.CastData(float32), 2);
+                    nint z = DisposeScope.Output((ulong)y.nbytes, out long owner);
+                    nint stream = DisposeScope.BeginDispatch();
+                    int rows = input.count / width;
+                    int length = (int)input.size(-2);
+                    Cuda.Check(interleaved ? Kernels.RotaryInterleaved(x,c,s,z,rows,length,width,stream)
+                                           : Kernels.Rotary(x,c,s,z,rows,length,width,stream));
+                    y.AttachDevice(z, owner);
+                    Tensor result = y.CastData(input.dtype);
+                    return own ? result.DetachFromDisposeScope() : result;
+                }
+                finally { if (own) scope.Dispose(); }
+            }
+#endif
+            // Ordinary graph operations also differentiate trainable tables.
+            ScalarType type = input.dtype == float64 ? float64 : float32;
+            Tensor value = input.to_type(type);
+            long span = input.size(-1) / 2;
+            Tensor a = interleaved ? value.slice(-1,0,2*span,2) : value.narrow(-1,0,span);
+            Tensor b = interleaved ? value.slice(-1,1,2*span,2) : value.narrow(-1,span,span);
+            Tensor cosine = cos.to_type(type);
+            Tensor sine = sin.to_type(type);
+            Tensor[] pair = new Tensor[] {a*cosine - b*sine, a*sine + b*cosine};
+            Tensor output = interleaved ? torch.stack(pair,-1).flatten(-2) : torch.cat(pair,-1);
+            return output.to_type(input.dtype);
+        }
+    }
+}

@@ -1,0 +1,39 @@
+using System;
+unsafe
+{
+    int x = 17;
+    int y = 51;
+    byte b = 215;
+    bool active = true;
+    nint* slots = stackalloc nint[4];
+    slots[0] = (nint)(&x);
+    slots[1] = (nint)(&y);
+    slots[2] = (nint)(&b);
+    slots[3] = (nint)(&active);
+    int index = 0;
+    Console.WriteLine(*(int*)slots[index++]);
+    Console.WriteLine(*(int*)slots[index]);
+    Console.WriteLine((int)(*(byte*)slots[2]));
+    Console.WriteLine(*(bool*)slots[3]);
+    *(int*)slots[0] = 23;
+    *(int*)slots[1] += 5;
+    Console.WriteLine(x);
+    Console.WriteLine(y);
+    Console.WriteLine((*(int*)slots[0])++);
+    Console.WriteLine(*(int*)slots[0]);
+    Console.WriteLine(*(int*)Identity(slots[1]));
+    var cell = new Slot { Address = slots[1] };
+    Slot* ptr = &cell;
+    Console.WriteLine(*(int*)ptr->Address);
+    Console.WriteLine(*(int*)cell.Address);
+    Console.WriteLine(*(int*)(*ptr).Address);
+    Console.WriteLine(*(int*)cell.Get());
+    Console.WriteLine(*(int*)(&y));
+    Console.WriteLine(((Slot*)ptr)[0].Address == slots[1]);
+    Console.WriteLine(3 * index + 5);
+}
+nint Identity(nint value) { Console.WriteLine("once"); return value; }
+struct Slot {
+    public nint Address;
+    public nint Get() => Address;
+}

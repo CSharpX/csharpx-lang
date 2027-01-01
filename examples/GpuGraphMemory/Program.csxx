@@ -1,0 +1,83 @@
+using System;
+using static Cuda;
+
+// The source and all replay parameters stay identical on each backend.
+Check(cudaInit(0));
+const int count = 513;
+ulong bytes = (ulong)count * 4UL;
+nint stream = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+bool recording = false;
+try
+{
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaGraphCreate(out graph));
+    Check(cudaStreamBeginCaptureToGraph(stream,graph,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+    recording = true;
+    Check(cudaMallocAsync(out nint data,bytes,stream));
+    Check(cudaMemsetAsync(data,0,bytes,stream));
+    Check(Kernels.AddIndex(9,64,data,count,stream));
+    Check(cudaMemcpyAsync(host,data,bytes,cudaMemcpyDeviceToHost,stream));
+    Check(cudaFreeAsync(data,stream));
+    int status = cudaStreamEndCapture(stream,out nint captured);
+    recording = false;
+    Check(status);
+    if (captured != graph) throw new Exception("Capture lost the allocation graph.");
+    ulong length = 0UL;
+    Check(cudaGraphGetNodes(graph,IntPtr.Zero,ref length));
+    if (length != 5UL) throw new Exception("Expected exactly five graph nodes.");
+    unsafe
+    {
+        nint* nodes = stackalloc nint[5];
+        Check(cudaGraphGetNodes(graph,(nint)nodes,ref length));
+        int found = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            Check(cudaGraphNodeGetType(nodes[i],out int kind));
+            if (kind == cudaGraphNodeTypeMemAlloc)
+            {
+                Check(cudaGraphMemAllocNodeGetParams(nodes[i],out var allocation));
+                if (allocation.bytesize != bytes || allocation.dptr != data)
+                    throw new Exception("Allocation address or extent changed.");
+                found++;
+            }
+            if (kind == cudaGraphNodeTypeMemFree)
+            {
+                Check(cudaGraphMemFreeNodeGetParams(nodes[i],out nint freed));
+                if (freed != data) throw new Exception("Free address changed.");
+                found++;
+            }
+        }
+        if (found != 2) throw new Exception("Missing allocation or free node.");
+    }
+    Check(cudaGraphInstantiate(out exec,graph));
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    for (int run = 0; run < 4; run++)
+    {
+        Check(cudaGraphLaunch(exec,stream));
+        Check(cudaStreamSynchronize(stream));
+        unsafe
+        {
+            int* output = (int*)host;
+            for (int i = 0; i < count; i++)
+                if (output[i] != i * 3 + 7) throw new Exception($"Bad value at {i}.");
+        }
+    }
+    Check(cudaGraphExecDestroy(exec));
+    exec = IntPtr.Zero;
+    Check(cudaDeviceGraphMemTrim(0));
+    Console.WriteLine("Graph allocations passed, 513 values and four replays");
+}
+finally
+{
+    if (recording) cudaStreamEndCapture(stream,out nint discarded);
+    if (exec != IntPtr.Zero) cudaGraphExecDestroy(exec);
+    if (graph != IntPtr.Zero) cudaGraphDestroy(graph);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    cudaShutdown(0);
+}

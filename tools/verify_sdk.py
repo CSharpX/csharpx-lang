@@ -24,7 +24,7 @@ SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 def verify_output_paths(root, consumer, run):
     for action in ("build", "publish"):
-        folder = f"custom {action} 目录"
+        folder = f"custom {action} ●◆"
         args = (action, str(consumer), "--release", "--output", folder)
         report = json.loads(run(*args, "--json"))
         printed = run(*args, "--print-path").removesuffix("\n")
@@ -47,7 +47,7 @@ def verify_batch_totals(consumer, run):
     batch = consumer / "Station readings.jsonl"
     lines = ['{"Station":"north","Grams":1000000}', 'null', 'bad',
              '{"Station":null,"Grams":1}', '{"Station":" ","Grams":2}',
-             '{"Station":"雪","Grams":1000}']
+             '{"Station":"❄","Grams":1000}']
     batch.write_text("\n".join(lines * 64) + "\n", encoding="utf-8")
     for path, status, out, err in [
         (batch.name, 0, "64,064.00 kg, 256 rejected\n", ""),
@@ -210,6 +210,175 @@ def verify(root):
     verify_output_paths(root, consumer, run)
     greeting = "Hello, World!\n"
     run("run", "examples/Hello", expected=greeting)
+    run("run", "examples/TorchMatmul", "--release", expected="matmul: 1024 x 1024\n")
+    run("run", "examples/TorchTrain", "--release", expected="SGD: 24 steps, y = 2x - 1\n")
+    run("run", "examples/TorchAttention", "--release",
+        expected="Causal attention, 2 heads, forward and backward\n")
+    run("run", "examples/TorchResident", "--release", expected="Transfers: 0 bytes up, 0 bytes down\n")
+    run("run", "examples/TorchViews", "--release", expected="Strided GQA, 0 device packs, 0 bytes down\n")
+    run("gpu", "run", "examples/TorchViews", "--backend", "cpu", "--release",
+        expected="Strided GQA, 0 device packs, 1088 bytes down\n")
+    run("run", "examples/TorchDecode", "--release",
+        expected="GQA decode 12/2 heads, 257 tokens, 0 bytes up, 0 bytes down\n")
+    decode = "GQA decoder, 4 steps, final token 39\n"
+    run("run", "examples/TorchTransformer", "--release", expected=decode)
+    run("gpu", "run", "examples/TorchTransformer", "--backend", "cpu", "--release", expected=decode)
+    mla = "MLA passed, 32 tokens, 3 chunks, 6400 cache bytes\n"
+    experts = "MoE experts passed, 256 assignments, 32 experts, 64x128x64\n"
+    vq = "VQ passed, 32 points, 32 codes, 64 features\n"
+    run("run", "examples/TorchVq", "--release", expected=vq)
+    run("gpu", "run", "examples/TorchVq", "--backend", "cpu", "--release", expected=vq)
+    conv = "Conv1d passed, 32 positions, 64 input and 64 output channels\n"
+    run("run", "examples/TorchConv", "--release", expected=conv)
+    run("gpu", "run", "examples/TorchConv", "--backend", "cpu", "--release", expected=conv)
+    pool = "Pool, adaptive average and unpool passed for 210 pixels\n"
+    run("run", "examples/TorchPool", "--release", expected=pool)
+    run("gpu", "run", "examples/TorchPool", "--backend", "cpu", "--release", expected=pool)
+    activation = "ELU, Hardswish and Softplus passed for 1031 values and gradients\n"
+    run("run", "examples/TorchActivation", "--release", expected=activation)
+    run("gpu", "run", "examples/TorchActivation", "--backend", "cpu", "--release", expected=activation)
+    channel = "BatchNorm train/eval, InstanceNorm and GroupNorm passed for 2466 inputs\n"
+    run("run", "examples/TorchChannelNorm", "--release", expected=channel)
+    run("gpu", "run", "examples/TorchChannelNorm", "--backend", "cpu", "--release", expected=channel)
+    losses = "SmoothL1, BCEWithLogits and CTC passed at 64 and 65 labels\n"
+    optimizer = "AdamW passed 8 steps and 2051 parameters\n"
+    run("run", "examples/TorchOptimizer", "--release", expected=optimizer)
+    run("gpu", "run", "examples/TorchOptimizer", "--backend", "cpu", "--release", expected=optimizer)
+    run("run", "examples/TorchLosses", "--release", expected=losses)
+    run("gpu", "run", "examples/TorchLosses", "--backend", "cpu", "--release", expected=losses)
+    packed = "INT8 passed, 32x128 and 32x64, 2176 bytes at K=64\n"
+    sampling = "Sampling passed, top-p 8x256, MTP 4x64x256, 2 drafts accepted\n"
+    run("run", "examples/TorchSampling", "--release", expected=sampling)
+    run("gpu", "run", "examples/TorchSampling", "--backend", "cpu", "--release", expected=sampling)
+    tiles = run("run", "examples/TorchTiles", "--release")
+    if len(tiles.splitlines()) != 34 or not tiles.endswith("Verified 33 tile examples across 49 outputs\n"):
+        raise SystemExit("Incomplete TorchTiles run")
+    run("gpu", "run", "examples/TorchTiles", "--backend", "cpu", "--release", expected=tiles)
+    run("run", "examples/TorchInt8", "--release", expected=packed)
+    run("gpu", "run", "examples/TorchInt8", "--backend", "cpu", "--release", expected=packed)
+    run("run", "examples/TorchMla", "--release", expected=mla)
+    run("run", "examples/TorchExperts", "--release", expected=experts)
+    run("gpu", "run", "examples/TorchMla", "--backend", "cpu", "--release", expected=mla)
+    run("gpu", "run", "examples/TorchExperts", "--backend", "cpu", "--release", expected=experts)
+    routing = "MoE routing passed, 32 rows, 32 and 256 experts, top 8\n"
+    run("run", "examples/TorchRouting", "--release", expected=routing)
+    run("gpu", "run", "examples/TorchRouting", "--backend", "cpu", "--release", expected=routing)
+    run("gpu", "run", "examples/TorchDecode", "--backend", "cpu", "--release",
+        expected="GQA decode 12/2 heads, 257 tokens, 532480 bytes up, 6144 bytes down\n")
+    precision = "Float16 forward and backward passed\nBFloat16 forward and backward passed\n"
+    run("run", "examples/TorchPrecision", "--release", expected=precision)
+    run("gpu", "run", "examples/TorchPrecision", "--backend", "cpu", "--release", expected=precision)
+    run("run", "examples/TorchDevice", "--release", expected="Backend CPU, device cpu, forward and backward passed\n")
+    run("gpu", "run", "examples/TorchDevice", "--backend", "cpu", "--release",
+        expected="Backend CPU reference, device cuda:0, forward and backward passed\n")
+    run("gpu", "run", "examples/TorchResident", "--backend", "cpu", "--release",
+        expected="Transfers: 3844 bytes up, 4 bytes down\n")
+    for backend in ("nvidia", "ascend", "ascend-a2"):
+        run("gpu", "check", "examples/TorchMatmul", "--backend", backend)
+        run("gpu", "check", "examples/TorchTrain", "--backend", backend)
+        run("gpu", "check", "examples/TorchAttention", "--backend", backend)
+        run("gpu", "check", "examples/TorchDecode", "--backend", backend)
+        run("gpu", "check", "examples/TorchTransformer", "--backend", backend)
+        run("gpu", "check", "examples/TorchVq", "--backend", backend)
+        run("gpu", "check", "examples/TorchConv", "--backend", backend)
+        run("gpu", "check", "examples/TorchPool", "--backend", backend)
+        run("gpu", "check", "examples/TorchActivation", "--backend", backend)
+        run("gpu", "check", "examples/TorchChannelNorm", "--backend", backend)
+        run("gpu", "check", "examples/TorchLosses", "--backend", backend)
+        run("gpu", "check", "examples/TorchOptimizer", "--backend", backend)
+        run("gpu", "check", "examples/TorchInt8", "--backend", backend)
+        run("gpu", "check", "examples/TorchSampling", "--backend", backend)
+        run("gpu", "check", "examples/TorchTiles", "--backend", backend, "--trace-launches")
+        run("gpu", "check", "examples/TorchMla", "--backend", backend)
+        run("gpu", "check", "examples/TorchExperts", "--backend", backend)
+        run("gpu", "check", "examples/TorchRouting", "--backend", backend)
+        run("gpu", "check", "examples/TorchResident", "--backend", backend)
+        run("gpu", "check", "examples/TorchViews", "--backend", backend)
+        run("gpu", "check", "examples/TorchDevice", "--backend", backend)
+        run("gpu", "check", "examples/TorchPrecision", "--backend", backend)
+        run("gpu", "check", "examples/GpuBlocks", "--backend", backend)
+        run("gpu", "check", "examples/GpuTile", "--backend", backend)
+        run("gpu", "check", "examples/GpuGroupedTiles", "--backend", backend)
+        run("gpu", "check", "examples/GpuOptimizer", "--backend", backend)
+        run("gpu", "check", "examples/GpuIpc", "--backend", backend)
+        run("gpu", "check", "examples/GpuPoolIpc", "--backend", backend)
+        run("gpu", "check", "examples/GpuSymbols", "--backend", backend)
+        run("gpu", "check", "examples/GpuConditional", "--backend", backend)
+        run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
+        run("gpu", "check", "examples/GpuPitch", "--backend", backend)
+        run("gpu", "check", "examples/GpuStreams", "--backend", backend)
+        run("gpu", "check", "examples/GpuPools", "--backend", backend)
+        run("gpu", "check", "examples/GpuHost", "--backend", backend)
+        run("gpu", "check", "examples/GpuDag", "--backend", backend)
+        run("gpu", "check", "examples/GpuGraph", "--backend", backend)
+        run("gpu", "check", "examples/GpuCapture", "--backend", backend)
+        run("gpu", "check", "examples/GpuGraphMemory", "--backend", backend)
+        run("gpu", "check", "examples/GpuDevices", "--backend", backend)
+        run("gpu", "check", "examples/GpuScratch", "--backend", backend)
+        run("gpu", "check", "examples/GpuDescriptors", "--backend", backend)
+        run("gpu", "check", "examples/GpuManaged", "--backend", backend)
+        run("gpu", "check", "examples/GpuMemory", "--backend", backend)
+        run("gpu", "check", "examples/GpuVolume", "--backend", backend)
+        run("gpu", "check", "examples/GpuArrays", "--backend", backend)
+        run("gpu", "check", "examples/GpuTextures", "--backend", backend)
+        run("gpu", "check", "examples/GpuLaunch", "--backend", backend)
+        run("gpu", "check", "examples/GpuGridSync", "--backend", backend)
+        run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
+        run("gpu", "check", "examples/GpuMixed", "--backend", backend,
+            "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>")
+        run("gpu", "check", "examples/GpuPrecision", "--backend", backend)
+        if backend != "ascend-a2":
+            run("gpu", "check", "examples/GpuAtomics", "--backend", backend)
+            run("gpu", "check", "examples/GpuCollectives", "--backend", backend)
+    run("gpu", "run", "examples/GpuMixed", "--backend", "cpu", "--release",
+        "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>",
+        expected="Mixed GPU templates passed\n")
+    run("gpu", "run", "examples/GpuScratch", "--backend", "cpu", "--release",
+        expected="Private arrays and helper aliases passed\n")
+    run("gpu", "run", "examples/GpuDescriptors", "--backend", "cpu", "--release",
+        expected="GPU descriptors and padded rows passed\n")
+    run("gpu", "run", "examples/GpuManaged", "--backend", "cpu", "--release",
+        expected="Managed prefetch and 524288 results passed\n")
+    run("gpu", "run", "examples/GpuMemory", "--backend", "cpu", "--release",
+        expected="Mapped kernel and three inferred copies passed\n")
+    run("gpu", "run", "examples/GpuVolume", "--backend", "cpu", "--release",
+        expected="3D offsets, slice strides and row guards passed\n")
+    run("gpu", "run", "examples/GpuBlocks", "--backend", "cpu", "--release",
+        expected="42 independent blocks and 84 padding elements passed\n")
+    run("gpu", "run", "examples/GpuCapture", "--backend", "cpu", "--release",
+        expected="Two streams, editable dependencies and three matrix replays passed\n")
+    run("gpu", "run", "examples/GpuGraphMemory", "--backend", "cpu", "--release",
+        expected="Graph allocations passed, 513 values and four replays\n")
+    run("gpu", "run", "examples/GpuSymbols", "--backend", "cpu", "--release",
+        expected="Device symbols passed 64 values and 5 launches\n")
+    run("gpu", "run", "examples/GpuConditional", "--backend", "cpu", "--release",
+        expected="Conditional graph passed 5 launches and 17 iterations\n")
+    run("gpu", "run", "examples/GpuPoolIpc", "--backend", "cpu", "--release",
+        expected="Pool IPC passed 2 processes, 2051 updates and 13 guards\n")
+    run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
+        expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
+    run("gpu", "run", "examples/GpuGroupedTiles", "--backend", "cpu", "--release",
+        expected="Grouped tiles passed 5 rows, 2051 lanes and 10 guards\n")
+    run("gpu", "run", "examples/GpuOptimizer", "--backend", "cpu", "--release",
+        expected="Adam passed 5 updates, 3 outputs and 13 guards\n")
+    run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
+        expected="Explicit graph, clone, updates and seven replays passed\n")
+    run("gpu", "run", "examples/GpuGridSync", "--backend", "cpu", "--release",
+        expected="Two cooperative launches with 37 lanes per block passed\n")
+    run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",
+        expected="Seven kernel parameters and 259 results passed\n")
+    run("gpu", "run", "examples/GpuArrays", "--backend", "cpu", "--release",
+        expected="RGBA arrays, mip levels, layered copies and row guards passed\n")
+    run("gpu", "run", "examples/GpuTextures", "--backend", "cpu", "--release",
+        expected="Surface, texture, linear fetch and mip filtering passed\n")
+    run("gpu", "run", "examples/GpuDevices", "--backend", "cpu", "--release",
+        expected="Device properties and 259 results passed\n")
+    run("gpu", "run", "examples/GpuHost", "--backend", "cpu", "--release",
+        expected="Host function ordering passed\n")
+    run("gpu", "run", "examples/GpuPools", "--backend", "cpu", "--release",
+        expected="Memory pool passed, 2 passes of 1025 values\n")
+    run("gpu", "run", "examples/GpuMatmul", "--backend", "cpu", "--release",
+        expected="Matmul 33x17 by 17x35, empty sum and guards passed\n")
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")
     verify_dispatch(root, run)

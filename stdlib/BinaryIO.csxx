@@ -1,0 +1,256 @@
+using System;
+using System.Buffers.Binary;
+using System.Text;
+
+namespace System.IO;
+
+// The current Encoding implementation is UTF-8. Strings are sized in bytes.
+// Reuse a primitive scratch buffer, including on short reads from the stream.
+public class BinaryReader : IDisposable
+{
+    private Stream source;
+    private Encoding codec;
+    private bool keep;
+    private bool closed;
+    private byte[] scratch;
+
+    public BinaryReader(Stream input) : this(input, Encoding.UTF8, false) {}
+    public BinaryReader(Stream input, Encoding encoding) : this(input, encoding, false) {}
+    public BinaryReader(Stream input, Encoding encoding, bool leaveOpen)
+    {
+        if (input == null) throw new ArgumentNullException("input");
+        if (encoding == null) throw new ArgumentNullException("encoding");
+        if (!input.CanRead) throw new ArgumentException("Stream was not readable.");
+        source = input;
+        codec = encoding;
+        keep = leaveOpen;
+        scratch = new byte[8];
+    }
+
+    public virtual Stream BaseStream => source;
+    public void Close() => Dispose();
+    public void Dispose()
+    {
+        if (!closed && !keep) source.Dispose();
+        closed = true;
+    }
+
+    private void Check()
+    {
+        if (closed) throw new ObjectDisposedException("BinaryReader");
+    }
+
+    public virtual int Read(byte[] buffer, int index, int count)
+    {
+        Check();
+        return source.Read(buffer, index, count);
+    }
+
+    public virtual byte[] ReadBytes(int count)
+    {
+        if (count < 0) throw new ArgumentOutOfRangeException("count");
+        Check();
+        if (source.CanSeek)
+        {
+            long available = source.Length - source.Position;
+            if (available <= 0) return new byte[0];
+            if (available < count) count = (int)available;
+        }
+        // A size in a file can exceed the actual payload. Grow in chunks for
+        // non-seekable streams instead of allocating the declared size.
+        if (!source.CanSeek && count > 8192)
+        {
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[8192];
+            while (count > 0)
+            {
+                int n = source.Read(chunk, 0, Math.Min(chunk.Length, count));
+                if (n == 0) break;
+                buffer.Write(chunk, 0, n);
+                count -= n;
+            }
+            return buffer.ToArray();
+        }
+        byte[] result = new byte[count];
+        int total = 0;
+        while (total < count)
+        {
+            int n = source.Read(result, total, count - total);
+            if (n == 0)
+            {
+                byte[] prefix = new byte[total];
+                for (int i = 0; i < total; ++i) prefix[i] = result[i];
+                return prefix;
+            }
+            total += n;
+        }
+        return result;
+    }
+
+    public virtual byte ReadByte()
+    {
+        Check();
+        int value = source.ReadByte();
+        if (value < 0) throw new EndOfStreamException();
+        return (byte)value;
+    }
+
+    public virtual sbyte ReadSByte() => unchecked((sbyte)ReadByte());
+    public virtual bool ReadBoolean() => ReadByte() != 0;
+    public virtual Half ReadHalf() => BitConverter.UInt16BitsToHalf(ReadUInt16());
+    public virtual float ReadSingle() => BitConverter.Int32BitsToSingle(ReadInt32());
+    public virtual double ReadDouble() => BitConverter.Int64BitsToDouble(ReadInt64());
+
+    private byte[] Fill(int size)
+    {
+        Check();
+        source.ReadExactly(scratch, 0, size);
+        return scratch;
+    }
+
+    public virtual short ReadInt16() => BinaryPrimitives.ReadInt16LittleEndian(Fill(2));
+    public virtual ushort ReadUInt16() => BinaryPrimitives.ReadUInt16LittleEndian(Fill(2));
+    public virtual int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Fill(4));
+    public virtual uint ReadUInt32() => BinaryPrimitives.ReadUInt32LittleEndian(Fill(4));
+    public virtual long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(Fill(8));
+    public virtual ulong ReadUInt64() => BinaryPrimitives.ReadUInt64LittleEndian(Fill(8));
+
+    public int Read7BitEncodedInt() => unchecked((int)Read7Bits(28, 15));
+    public long Read7BitEncodedInt64() => unchecked((long)Read7Bits(63, 1));
+
+    private ulong Read7Bits(int last, int mask)
+    {
+        ulong value = 0UL;
+        for (int shift = 0; shift < last; shift += 7)
+        {
+            int b = ReadByte();
+            value |= (ulong)(b & 127) << shift;
+            if (b < 128) return value;
+        }
+        int finalByte = ReadByte();
+        if (finalByte > mask) throw new FormatException("Invalid 7-bit encoded integer.");
+        return value | ((ulong)finalByte << last);
+    }
+
+    public virtual string ReadString()
+    {
+        int size = Read7BitEncodedInt();
+        if (size < 0) throw new IOException("Invalid string length.");
+        if (size == 0) return "";
+        if (source.CanSeek && size > source.Length - source.Position)
+            throw new EndOfStreamException();
+        byte[] bytes = ReadBytes(size);
+        if (bytes.Length != size) throw new EndOfStreamException();
+        return codec.GetString(bytes);
+    }
+}
+
+public class BinaryWriter : IDisposable
+{
+    private Stream destination;
+    private Encoding codec;
+    private bool keep;
+    private byte[] scratch;
+
+    public BinaryWriter(Stream output) : this(output, Encoding.UTF8, false) {}
+    public BinaryWriter(Stream output, Encoding encoding) : this(output, encoding, false) {}
+    public BinaryWriter(Stream output, Encoding encoding, bool leaveOpen)
+    {
+        if (output == null) throw new ArgumentNullException("output");
+        if (encoding == null) throw new ArgumentNullException("encoding");
+        if (!output.CanWrite) throw new ArgumentException("Stream was not writable.");
+        destination = output;
+        codec = encoding;
+        keep = leaveOpen;
+        scratch = new byte[10];
+    }
+
+    public virtual Stream BaseStream
+    {
+        get { Flush(); return destination; }
+    }
+
+    public virtual void Flush() => destination.Flush();
+    public virtual void Close() => Dispose();
+
+    public void Dispose()
+    {
+        if (keep) destination.Flush();
+        else destination.Dispose();
+    }
+
+    public virtual void Write(byte value) => destination.WriteByte(value);
+    public virtual void Write(sbyte value) => Write(unchecked((byte)value));
+    public virtual void Write(bool value) => Write(value ? (byte)1 : (byte)0);
+    public virtual void Write(Half value) => Write(BitConverter.HalfToUInt16Bits(value));
+    public virtual void Write(float value) => Write(BitConverter.SingleToInt32Bits(value));
+    public virtual void Write(double value) => Write(BitConverter.DoubleToInt64Bits(value));
+
+    public virtual void Write(short value)
+    {
+        BinaryPrimitives.WriteInt16LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 2);
+    }
+
+    public virtual void Write(ushort value)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 2);
+    }
+
+    public virtual void Write(int value)
+    {
+        BinaryPrimitives.WriteInt32LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 4);
+    }
+
+    public virtual void Write(uint value)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 4);
+    }
+
+    public virtual void Write(long value)
+    {
+        BinaryPrimitives.WriteInt64LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 8);
+    }
+
+    public virtual void Write(ulong value)
+    {
+        BinaryPrimitives.WriteUInt64LittleEndian(scratch, value);
+        destination.Write(scratch, 0, 8);
+    }
+
+    public virtual void Write(byte[] buffer, int index, int count)
+        => destination.Write(buffer, index, count);
+
+    public virtual void Write(byte[] buffer)
+    {
+        if (buffer == null) throw new ArgumentNullException("buffer");
+        destination.Write(buffer, 0, buffer.Length);
+    }
+
+    public void Write7BitEncodedInt(int value) => Write7Bits(unchecked((uint)value));
+    public void Write7BitEncodedInt64(long value) => Write7Bits(unchecked((ulong)value));
+
+    private void Write7Bits(ulong value)
+    {
+        int used = 0;
+        while (value >= 128UL)
+        {
+            scratch[used++] = (byte)((value & 127UL) | 128UL);
+            value >>= 7;
+        }
+        scratch[used++] = (byte)value;
+        destination.Write(scratch, 0, used);
+    }
+
+    public virtual void Write(string value)
+    {
+        if (value == null) throw new ArgumentNullException("value");
+        byte[] raw = codec.GetBytes(value);
+        Write7BitEncodedInt(raw.Length);
+        Write(raw);
+    }
+}

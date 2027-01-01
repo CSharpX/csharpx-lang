@@ -1,0 +1,44 @@
+static unsafe class Kernels
+{
+    public static void Filter(int* data, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int* local = stackalloc int[4];
+        int* tail = Offset(local, 1);
+        int* input = Offset(data, i);
+        int k = 0;
+        int* cursor = null;
+        cursor = Choose(local, local + 1, true);
+        *cursor++ = *input++;
+        *cursor++ = i;
+        *cursor++ = 5;
+        *cursor++ = 7;
+        input--;
+        if (cursor - local != 4 || input == null) return;
+        cursor = 2 + local;
+        cursor -= 1;
+        if (cursor != tail || *(++cursor) != 5 || *cursor-- != 5 || *cursor != i) return;
+        if (Choose(input, data, true) != input || Maybe(tail, false) != null) return;
+        tail[k++] += Read(local, 2);
+        int sum = Read(input, 0) + Read(tail, 0);
+        Add(&sum, Read(local, 3));
+        int* result = &sum;
+        *result += k;
+        data[i] = sum;
+    }
+
+    static int* Offset(int* p, int i)
+    {
+        p += i;
+        return p;
+    }
+    static int Read(int* p, int i) => p[i];
+    static void Add(int* p, int value) { *p += value; }
+    static int* Choose(int* p, int* q, bool first) => first ? p : q;
+    static int* Maybe(int* p, bool available)
+    {
+        if (available) return p;
+        return null;
+    }
+}

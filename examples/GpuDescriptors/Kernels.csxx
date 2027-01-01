@@ -1,0 +1,45 @@
+using System;
+
+// Source of truth for the host bindings and for the device compiler.
+public struct View2D
+{
+    public long offset;
+    public int stride0;
+    public int stride1;
+}
+
+static unsafe class Kernels
+{
+    public struct Region
+    {
+        public View2D view;
+        public int rows;
+        public ushort columns;
+        public sbyte bias;
+        public bool active;
+        public Half scale;
+        public long tag;
+    }
+
+    private static View2D Shift(View2D view, int row)
+    {
+        var local = new View2D {
+            stride1 = view.stride1,
+            offset = view.offset,
+            stride0 = view.stride0
+        };
+        local.offset += (long)row * local.stride0;
+        return local;
+    }
+
+    public static void Paint(int* dst, Region region)
+    {
+        int x = blockIdx.x * blockDim.x + threadIdx.x;
+        int y = blockIdx.y * blockDim.y + threadIdx.y;
+        if (!region.active || region.tag != 4294967297L || x >= region.columns || y >= region.rows) return;
+        if (sizeof(View2D) != 16 || sizeof(Region) != 40 || default(Region).active) return;
+        var row = Shift(region.view, y);
+        long index = row.offset + x * row.stride1;
+        dst[index] = (int)((float)region.scale * (x + 10 * y)) + region.bias;
+    }
+}

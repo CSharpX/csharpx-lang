@@ -1,0 +1,109 @@
+using System;
+using static Cuda;
+
+Check(cudaInit(0));
+nint image = IntPtr.Zero;
+nint chain = IntPtr.Zero;
+nint output = IntPtr.Zero;
+nint host = IntPtr.Zero;
+ulong surface = 0UL, point = 0UL, linear = 0UL, mip = 0UL, fetch = 0UL;
+try
+{
+    Check(cudaMallocHost(out host,64UL));
+    Check(cudaMalloc(out output,64UL));
+    var fp = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindFloat);
+    Check(cudaMallocArray(out image,fp,4UL,3UL,cudaArraySurfaceLoadStore));
+    cudaResourceDesc res = default;
+    res.resType = cudaResourceTypeArray;
+    res.res.array.array = image;
+    Check(cudaCreateSurfaceObject(out surface,ref res));
+    Check(cudaGetSurfaceObjectResourceDesc(out cudaResourceDesc actual,surface));
+    if (actual.res.array.array != image) throw new Exception("Surface identity");
+    cudaTextureDesc sampler = default;
+    unsafe
+    {
+        sampler.addressMode[0] = cudaAddressModeBorder;
+        sampler.addressMode[1] = cudaAddressModeClamp;
+        sampler.borderColor[0] = -7.5f;
+    }
+    Check(cudaCreateTextureObject(out point,ref res,ref sampler));
+    sampler.filterMode = cudaFilterModeLinear;
+    Check(cudaCreateTextureObject(out linear,res,sampler));
+    Check(cudaGetTextureObjectTextureDesc(out cudaTextureDesc desc,point));
+    if (desc.filterMode != cudaFilterModePoint) throw new Exception("Descriptor was not copied");
+    Check(Kernels.Fill(new Dim3(1,1,1),new Dim3(4,3,1),surface));
+    Check(Kernels.Read(1,1,surface,point,linear,output));
+    Check(cudaMemcpy(host,output,24UL,cudaMemcpyDeviceToHost));
+    unsafe
+    {
+        var expected = new float[] {12,23,0,11,-7.5f,5.5f};
+        for (int i=0; i<6; i++)
+            if (((float*)host)[i] != expected[i]) throw new Exception($"Sample {i}");
+    }
+
+    Check(cudaMallocMipmappedArray(out chain,fp,make_cudaExtent(4UL,4UL,0UL),2U));
+    for (uint level=0U; level<2U; level++)
+    {
+        Check(cudaGetMipmappedArrayLevel(out nint slice,chain,level));
+        ulong size = level == 0U ? 4UL : 2UL;
+        unsafe
+        {
+            for (int i=0; i<16; i++) ((float*)host)[i] = level == 0U ? 4.0f : 12.0f;
+        }
+        Check(cudaMemcpy2DToArray(slice,0UL,0UL,host,16UL,size*4UL,size,cudaMemcpyHostToDevice));
+    }
+    res = default;
+    res.resType = cudaResourceTypeMipmappedArray;
+    res.res.mipmap.mipmap = chain;
+    sampler = default;
+    sampler.normalizedCoords = 1;
+    sampler.maxMipmapLevelClamp = 1.0f;
+    sampler.mipmapFilterMode = cudaFilterModeLinear;
+    var view = new cudaResourceViewDesc { format=cudaResViewFormatFloat1, width=4UL, height=4UL, lastMipmapLevel=1U };
+    Check(cudaCreateTextureObject(out mip,ref res,ref sampler,ref view));
+    Check(cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc info,mip));
+    if (info.lastMipmapLevel != 1U || info.width != 4UL) throw new Exception("Mip view");
+    Check(Kernels.Levels(1,1,mip,output));
+    Check(cudaMemcpy(host,output,12UL,cudaMemcpyDeviceToHost));
+    unsafe
+    {
+        float* p = (float*)host;
+        if (p[0]!=4 || p[1]!=12 || p[2]!=6) throw new Exception("Mip interpolation");
+        for (int i=0;i<8;i++) ((int*)host)[i] = 17*i-91;
+    }
+
+    // Separate source and destination ranges inside the allocation.
+    Check(cudaMemcpy(output,host,32UL,cudaMemcpyHostToDevice));
+    res = default;
+    res.resType = cudaResourceTypeLinear;
+    res.res.linear.devPtr = output;
+    res.res.linear.desc = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindSigned);
+    res.res.linear.sizeInBytes = 32UL;
+    sampler = default;
+    Check(cudaCreateTextureObject(out fetch,res,sampler));
+    Check(cudaGetTextureObjectResourceDesc(out cudaResourceDesc orig,fetch));
+    if (orig.res.linear.sizeInBytes != 32UL || orig.res.linear.devPtr != output)
+        throw new Exception("Linear source");
+    nint result = new IntPtr(output.ToInt64()+32L);
+    Check(Kernels.Fetch(1,8,fetch,result));
+    Check(cudaMemcpy(host,result,32UL,cudaMemcpyDeviceToHost));
+    unsafe
+    {
+        for (int i=0;i<8;i++)
+            if (((int*)host)[i] != 17*i-91) throw new Exception("Integer fetch");
+    }
+    Console.WriteLine("Surface, texture, linear fetch and mip filtering passed");
+}
+finally
+{
+    if (fetch != 0UL) Check(cudaDestroyTextureObject(fetch));
+    if (mip != 0UL) Check(cudaDestroyTextureObject(mip));
+    if (linear != 0UL) Check(cudaDestroyTextureObject(linear));
+    if (point != 0UL) Check(cudaDestroyTextureObject(point));
+    if (surface != 0UL) Check(cudaDestroySurfaceObject(surface));
+    if (chain != IntPtr.Zero) Check(cudaFreeMipmappedArray(chain));
+    if (image != IntPtr.Zero) Check(cudaFreeArray(image));
+    if (output != IntPtr.Zero) Check(cudaFree(output));
+    if (host != IntPtr.Zero) Check(cudaFreeHost(host));
+    Check(cudaShutdown(0));
+}

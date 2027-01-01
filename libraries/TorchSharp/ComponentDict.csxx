@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp.Modules;
+
+// Preserve insertion order, including for state_dict and integer indexing.
+// Names come from the registered entries so a rename cannot leave stale keys.
+public abstract class ComponentDict<T> : ComponentContainer<T>, IEnumerable<(string, T)> where T : class
+{
+    internal ComponentDict(string name, bool parameter) : base(name,parameter,false) { }
+
+    private static void CheckKey(string key)
+    {
+        if (key == null) throw new ArgumentNullException("key");
+    }
+    private int Locate(string key)
+    {
+        CheckKey(key);
+        int n = Count;
+        for (int i=0; i<n; i++) if (NameAt(i)==key) return i;
+        return -1;
+    }
+    public T this[string key]
+    {
+        get
+        {
+            int i = Locate(key);
+            if (i < 0) throw new KeyNotFoundException(key);
+            return Read(i);
+        }
+        set
+        {
+            int i = Locate(key);
+            if (i < 0) Add(key,value);
+            else Write(i,key,value,false);
+        }
+    }
+    public (string, T) this[int index]
+    {
+        get
+        {
+            int i = Position(index);
+            return (NameAt(i),Read(i));
+        }
+        set
+        {
+            CheckKey(value.Item1);
+            Write(Position(index),value.Item1,value.Item2,false);
+        }
+    }
+
+    public void Add(string key, T value)
+    {
+        CheckKey(key);
+        Write(Count,key,value,true);
+    }
+    public void Add((string, T) item) => Add(item.Item1,item.Item2);
+    public void Add(KeyValuePair<string, T> item) => Add(item.Key,item.Value);
+    public void Insert(int index, (string, T) item)
+    {
+        CheckKey(item.Item1);
+        Write(Position(index,true),item.Item1,item.Item2,true);
+    }
+
+    public int IndexOf((string, T) item)
+    {
+        int i = Locate(item.Item1);
+        return i >= 0 && object.ReferenceEquals(Read(i),item.Item2) ? i : -1;
+    }
+    public bool ContainsKey(string key) => Locate(key) >= 0;
+    public bool Contains((string, T) item) => IndexOf(item) >= 0;
+    public bool Contains(KeyValuePair<string, T> item) => Contains((item.Key,item.Value));
+    public bool TryGetValue(string key, out T value)
+    {
+        int i = Locate(key);
+        value = i < 0 ? null : Read(i);
+        return i >= 0;
+    }
+
+    public bool Remove(string key)
+    {
+        int i = Locate(key);
+        if (i < 0) return false;
+        RemoveAt(i);
+        return true;
+    }
+    public bool Remove((string, T) item)
+    {
+        int i = IndexOf(item);
+        if (i < 0) return false;
+        RemoveAt(i);
+        return true;
+    }
+    public bool Remove(KeyValuePair<string, T> item) => Remove((item.Key,item.Value));
+    public void clear() => Clear();
+
+    public void CopyTo((string, T)[] array, int arrayIndex)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        ValidateCopy(arrayIndex,array.Length);
+        int n = Count;
+        for (int i=0; i<n; i++) array[arrayIndex+i] = (NameAt(i),Read(i));
+    }
+    public void CopyTo(KeyValuePair<string,T>[] array, int arrayIndex)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        ValidateCopy(arrayIndex,array.Length);
+        int n = Count;
+        for (int i=0; i<n; i++)
+            array[arrayIndex+i] = new KeyValuePair<string,T>(NameAt(i),Read(i));
+    }
+    public List<string> Keys
+    {
+        get
+        {
+            var result = new List<string>(Count);
+            for (int i=0; i<Count; i++) result.Add(NameAt(i));
+            return result;
+        }
+    }
+    public List<T> Values
+    {
+        get
+        {
+            var result = new List<T>(Count);
+            for (int i=0; i<Count; i++) result.Add(Read(i));
+            return result;
+        }
+    }
+    public IEnumerable<string> keys() => Keys.AsEnumerable();
+    public IEnumerable<T> values() => Values.AsEnumerable();
+    public IEnumerator<(string, T)> items() => GetEnumerator();
+    public IEnumerator<(string, T)> GetEnumerator()
+    {
+        var snapshot = new (string,T)[Count];
+        CopyTo(snapshot,0);
+        return snapshot.AsEnumerable().GetEnumerator();
+    }
+}
+
+public class ModuleDict<T> : ComponentDict<T> where T : torch.nn.Module
+{
+    public ModuleDict() : base("ModuleDict",false) { }
+    protected override bool Accepts(torch.nn.Module item) => item is T;
+    protected override T Read(int index) => (T)EntryModule(index);
+    protected override void Write(int index, string key, T item, bool insert)
+        => WriteModule(index,key,item,insert);
+}
+
+public class ParameterDict : ComponentDict<Parameter>
+{
+    public ParameterDict() : base("ParameterDict",true) { }
+    protected override Parameter Read(int index) => EntryParameter(index);
+    protected override void Write(int index, string key, Parameter item, bool insert)
+        => WriteParameter(index,key,item,insert);
+}

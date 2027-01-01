@@ -88,9 +88,20 @@ pub fn check(files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> 
 }
 
 pub fn check_with_profile(
+    files: Vec<File>,
+    mode: sema::Mode,
+    memory_profile: crate::ast::MemoryProfile,
+) -> Result<crate::hir::Program> {
+    check_instances(files, mode, memory_profile, &|_| Ok(()))
+}
+
+// Observe typed instantiations after ordinary overload resolution and before
+// the compiler creates witnesses for validating unused generic declarations.
+pub(crate) fn check_instances(
     mut files: Vec<File>,
     mode: sema::Mode,
     memory_profile: crate::ast::MemoryProfile,
+    observe: &dyn Fn(&Expansion) -> Result<()>,
 ) -> Result<crate::hir::Program> {
     let mut expansion = crate::cache::measured("generics", || expand(&mut files))?;
     if expansion.templates.is_empty() {
@@ -99,8 +110,30 @@ pub fn check_with_profile(
         });
     }
     let program = expansion.bind(&mut files, mode, memory_profile)?;
+    observe(&expansion)?;
     expansion.validate(files)?;
     Ok(program)
+}
+
+// Device entry points have no enclosing generic type or host dependencies.
+// Substitute the complete AST, including pointer targets, locals and typeof.
+pub(crate) fn specialize_device(method: &Method, types: &[Type]) -> Result<Method> {
+    ensure!(
+        !types.is_empty() && method.type_params.len() == types.len(),
+        "unexpected number of device type arguments"
+    );
+    let mut result = method.clone();
+    Rewrite::new(
+        &mut Expansion::default(),
+        "Kernels",
+        &method.type_params,
+        types,
+    )
+    .constraints(&method.rules)
+    .method(&mut result)?;
+    result.rules.clear();
+    result.type_params.clear();
+    Ok(result)
 }
 
 fn expand(files: &mut [File]) -> Result<Expansion> {
@@ -138,7 +171,9 @@ fn expand(files: &mut [File]) -> Result<Expansion> {
 }
 
 fn simple_name(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(_, last)| last)
+    let last = name.rsplit_once('.').map_or(name, |(_, last)| last);
+    last.split_once("#arity")
+        .map_or(last, |(original, _)| original)
 }
 
 impl Expansion {
@@ -813,9 +848,45 @@ impl Expansion {
             .map_or(&[], |(_, args)| args.as_slice())
     }
 
+    // The lexical path is the open declaration. Preserve the caller's
+    // captured prefix even in a generic method, whose own arguments are
+    // unrelated. Do not instantiate an outer type just for naming a child.
+    fn enclosing_key(&self, class: &str, outer: &str) -> Option<(usize, Vec<Type>)> {
+        let id = *self.type_templates.get(outer)?;
+        let n = self.templates[id].signature().2.len();
+        Some((id, self.closed_args(class).get(..n)?.to_vec()))
+    }
+
+    pub(crate) fn enclosing_instance<'a>(&'a self, class: &str, outer: &'a str) -> &'a str {
+        if outer.contains("#arity")
+            && let Some(key) = self.enclosing_key(class, outer)
+            && let Some(instance) = self.instances.get(&key)
+        {
+            return instance;
+        }
+        outer
+    }
+
+    fn request_enclosing_methods(&mut self, class: &str, member: &str, loc: &Loc) -> Result<()> {
+        let mut scope = class.split('<').next().unwrap();
+        while let Some((outer, _)) = scope.rsplit_once('.') {
+            if !outer.contains("#arity") {
+                break;
+            }
+            if let Some((id, arguments)) = self.enclosing_key(class, outer)
+                && let Declaration::Class(c) = &self.templates[id].declaration
+                && (!c.interfaces.is_empty() || c.methods.iter().any(|m| m.name == member))
+            {
+                self.request(id, arguments, loc)?;
+            }
+            scope = outer;
+        }
+        Ok(())
+    }
+
     fn contains_witness(&self, ty: &Type) -> bool {
         match ty {
-            Type::Array(item) | Type::Matrix(item) | Type::Task(item) => {
+            Type::Array(item) | Type::Matrix(item, _) | Type::Task(item) => {
                 self.contains_witness(item)
             }
             Type::Struct(name) | Type::Class(name) => {
@@ -941,7 +1012,7 @@ impl Expansion {
             | Type::Pointer(t)
             | Type::Annotated(t)
             | Type::Task(t)
-            | Type::Matrix(t)
+            | Type::Matrix(t, _)
             | Type::Array(t) => self.contains_ref_like(t),
             Type::Generic(_, args) => {
                 self.is_ref_like(ty) || args.iter().any(|a| self.contains_ref_like(a))
@@ -961,7 +1032,10 @@ impl Expansion {
         if item.reference() || self.contains_ref_like(item) {
             return false;
         }
-        if item.numeric() || matches!(item, Type::Bool | Type::Char | Type::Enum(_)) {
+        if item.numeric()
+            || item.reduced_float()
+            || matches!(item, Type::Bool | Type::Char | Type::Enum(_))
+        {
             return true;
         }
         if let Type::Struct(name) = item {

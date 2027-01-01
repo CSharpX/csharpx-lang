@@ -1,0 +1,114 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // [*, Hq, L, D] -> [*, Hkv, groups, L, D]. Broadcast the KV matrix
+    // index across groups instead of expanding data in the sequence dimension.
+    private static Tensor GroupQueries(Tensor input, long kv)
+    {
+        int rank = (int)input.dim();
+        long[] shape = new long[rank + 1];
+        for (int i = 0; i < rank - 3; i++) shape[i] = input.size(i);
+        shape[rank - 3] = kv;
+        shape[rank - 2] = input.size(-3) / kv;
+        shape[rank - 1] = input.size(-2);
+        shape[rank] = input.size(-1);
+        return input.reshape(shape);
+    }
+
+    internal static Tensor Attention(Tensor query, Tensor key, Tensor value, Tensor mask, double p,
+                                     bool causal, bool grouped, double? scale, bool suffix = false)
+    {
+        if (query.dim() < 2 || key.dim() < 2 || value.dim() < 2 ||
+            query.size(-1) != key.size(-1) || key.size(-2) != value.size(-2))
+            throw new ArgumentException("Attention expects [...,L,E], [...,S,E] and [...,S,Ev].");
+        if (!(p >= 0 && p <= 1)) throw new ArgumentOutOfRangeException("p");
+        long depth = query.size(-1);
+        double multiplier = scale ?? (depth == 0 ? 1.0 : 1.0 / Math.Sqrt(depth));
+        if (suffix && (!causal || query.size(-2) > key.size(-2)))
+            throw new ArgumentException("Causal suffix queries must fit the key sequence.");
+        int mode = suffix ? 2 : (causal ? 1 : 0);
+        if (causal && mask is not null) throw new ArgumentException("Use either a causal or an explicit mask.");
+        ScalarType kind = query.dtype;
+        if (!is_floating_point(kind) || key.dtype != kind || value.dtype != kind)
+            throw new ArgumentException("Attention requires matching query, key and value dtypes.");
+        if (mask is not null && mask.dtype == ScalarType.Bool)
+            mask = zeros(mask.shape, float32, mask.PreferredDevice).where(mask, double.NegativeInfinity);
+        if (mask is not null && mask.dtype != ScalarType.Float32 && mask.dtype != kind)
+            throw new ArgumentException("The additive mask must be Float32 or match the query dtype.");
+        long kv = 0;
+        if (grouped)
+        {
+            if (query.dim() < 3 || key.dim() < 3 || value.dim() < 3 ||
+                key.size(-3) != value.size(-3) || query.size(-3) == 0)
+                throw new ArgumentException("GQA requires query heads and matching KV head counts.");
+            if (key.size(-3) <= 0 || query.size(-3) % key.size(-3) != 0)
+                throw new ArgumentException("Query heads must be a multiple of KV heads.");
+            if (key.size(-3) != query.size(-3)) kv = key.size(-3);
+        }
+        if (p == 0 && kind != float64 && mask is null &&
+            (!GradMode.Enabled || (!query.requires_grad && !key.requires_grad && !value.requires_grad)))
+        {
+            Tensor fast = Tensor.TryOnlineAttention(query, key, value, mode, grouped, (float)multiplier);
+            if (fast is not null) return fast;
+        }
+        // Accumulate reduced storage and FP32 in FP32, FP64 in FP64.
+        // The final conversion remains in the gradient graph.
+        if (kind != float64)
+        {
+            query = query.@float();
+            key = key.@float();
+            value = value.@float();
+        }
+        if (kv != 0)
+        {
+            query = GroupQueries(query, kv);
+            key = key.unsqueeze(-3);
+            value = value.unsqueeze(-3);
+        }
+        Tensor scores = query.matmul(key.transpose(-1,-2)) * multiplier;
+        if (kv != 0) scores = scores.flatten(-4, -3);
+        if (causal)
+        {
+            int rows = (int)query.size(-2);
+            int cols = (int)key.size(-2);
+            int prefix = suffix ? cols - rows : 0;
+            // Keep the bias additive so invalid input scores still propagate.
+            mask = nn.functional.causal_mask(zeros(rows, cols, dtype:scores.dtype, device:scores.PreferredDevice), prefix);
+        }
+        if (mask is not null)
+        {
+            if (!Tensor.SameShape(Broadcast(scores.shape, mask.shape), scores.shape))
+                throw new ArgumentException("The additive mask must broadcast to attention scores.");
+            scores = scores.add(mask);
+        }
+        Tensor weights = Normalize(scores, -1, false, true);
+        if (p != 0) weights = nn.functional.dropout(weights, p, true);
+        if (kv != 0) weights = GroupQueries(weights, kv);
+        Tensor output = weights.matmul(value);
+        if (kv != 0) output = output.flatten(-4, -3);
+        return output.to_type(kind);
+    }
+
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // Prefer the upstream signature when both declarations apply.
+            // Named GQA, scale and is_causal calls select the extended one.
+            [OverloadResolutionPriority(1)]
+            public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
+                Tensor? attn_mask = null, double p = 0.0, [MarshalAs(UnmanagedType.U1)] bool is_casual = false)
+                => torch.Attention(query, key, value, attn_mask, p, is_casual, false, null);
+
+            public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
+                Tensor attn_mask = null, double p = 0.0, bool is_casual = false,
+                bool is_causal = false, bool enable_gqa = false, double? scale = null)
+                => torch.Attention(query, key, value, attn_mask, p, is_casual || is_causal, enable_gqa, scale);
+        }
+    }
+}

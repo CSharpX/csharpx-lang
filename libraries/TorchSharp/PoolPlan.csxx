@@ -1,0 +1,141 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+// Taps == 0 denotes adaptive intervals, with potentially overlapping bins.
+// Store values, never mutable module arrays, in the autograd graph.
+internal sealed class PoolAxis
+{
+    internal readonly int Pixels;
+    internal readonly int Grid;
+    internal readonly int Taps;
+    internal readonly int Stride;
+    internal readonly int Pad;
+    internal readonly int Dilation;
+
+    internal PoolAxis(long pixels, long taps, long stride, long pad, long dilation, bool ceil, long bins,
+                      bool fractional = false)
+    {
+        if (pixels <= 0 || pixels > int.MaxValue) throw new ArgumentException("Pooling needs positive spatial dimensions.");
+        Pixels = (int)pixels;
+        if (bins >= 0)
+        {
+            if (fractional)
+            {
+                if (taps < 1 || taps > pixels || bins + taps - 1 > pixels)
+                    throw new ArgumentException("Fractional pooling needs kernel + output - 1 <= input.");
+                // Positive taps with zero stride describe a sampled sequence.
+                Taps = (int)taps;
+            }
+            Grid = (int)bins;
+            Dilation = 1;
+            return;
+        }
+        if (pad > taps / 2) throw new ArgumentException("Pool padding exceeds half the kernel size.");
+        long span = (taps - 1) * dilation + 1;
+        long available = pixels + 2 * pad - span + (ceil ? stride - 1 : 0);
+        if (available < 0) throw new ArgumentException("Pooling output would be empty.");
+        long grid = available / stride + 1;
+        if (ceil && (grid - 1) * stride >= pixels + pad) grid--;
+        if (grid < 1 || grid > int.MaxValue || pixels + 2 * pad > int.MaxValue ||
+            (grid - 1) * stride + span + dilation > int.MaxValue)
+            throw new ArgumentException("Pool index exceeds supported range.");
+        Grid = (int)grid;
+        Taps = (int)taps;
+        Stride = (int)stride;
+        Pad = (int)pad;
+        Dilation = (int)dilation;
+    }
+
+    internal int Start(int i)
+    {
+        if (Taps == 0) return (int)((long)i * Pixels / Grid);
+        int start = i * Stride - Pad;
+        if (start < 0) start += ((-start - 1) / Dilation + 1) * Dilation;
+        return start;
+    }
+
+    internal int End(int i)
+    {
+        if (Taps == 0) return (int)(((long)(i + 1) * Pixels + Grid - 1) / Grid);
+        return Math.Min(Pixels, i * Stride - Pad + (Taps - 1) * Dilation + 1);
+    }
+
+    internal int Divisor(int i, bool include)
+    {
+        if (Taps == 0 || !include) return End(i) - Start(i);
+        // The extra right strip introduced solely by ceil_mode is not pad.
+        return Math.Min(Taps, Pixels + 2 * Pad - i * Stride);
+    }
+}
+
+internal sealed class PoolPlan
+{
+    internal readonly PoolAxis X;
+    internal readonly PoolAxis Y;
+    internal readonly PoolAxis Z;
+    internal readonly long[] Image;
+    internal readonly long[] Output;
+    internal readonly int Pixels;
+    internal readonly int Patches;
+    internal readonly int Override;
+    internal readonly bool Include;
+    internal readonly bool Maximum;
+    internal readonly int SampleRank;
+
+    internal PoolPlan(Tensor input, int rank, bool maximum, long[] kernel, long[] strides,
+                      long[] padding, long[] dilation, bool ceil, bool include, long? divisor, long[] adaptive,
+                      bool fractional = false)
+    {
+        if (input is null) throw new ArgumentNullException("input");
+        input.RequireValid();
+        if (!input.is_floating_point()) throw new ArgumentException("Pooling requires floating point input.");
+        long dims = input.dim();
+        if (dims != rank + 1 && dims != rank + 2)
+            throw new ArgumentException("Expected channels and spatial dimensions, with optional batch.");
+        long[] size = WindowPlan.Sizes(input,rank);
+        if (input.size(-rank-1) == 0 && (adaptive == null || (maximum && dims == rank + 2)))
+            throw new ArgumentException("Invalid channel count for pooling.");
+        Maximum = maximum;
+        SampleRank = fractional ? rank : 0;
+        Include = include;
+        if (divisor.HasValue)
+        {
+            long value = divisor.Value;
+            if (value == 0 || value > int.MaxValue || value < int.MinValue)
+                throw new ArgumentOutOfRangeException("divisor_override");
+            Override = (int)value;
+        }
+        var k = WindowPlan.Vector(kernel,rank,adaptive == null ? 0 : 1,1,"kernel_size");
+        var s = WindowPlan.Vector(strides ?? k,rank,1,1,"stride");
+        var p = WindowPlan.Vector(padding,rank,0,0,"padding");
+        var d = WindowPlan.Vector(dilation,rank,1,1,"dilation");
+        long[] bins = adaptive == null ? null : WindowPlan.Vector(adaptive,rank,0,0,"output_size");
+        Tensor.Count(k);
+        Image = input.shape;
+        Output = input.shape;
+        var axes = new PoolAxis[3];
+        var unit = new PoolAxis(1,1,1,0,1,false,-1);
+        for (int i = 0; i < 3; i++) axes[i] = unit;
+        long[] grid = new long[rank];
+        for (int i = 0; i < rank; i++)
+        {
+            if (rank == 3 && !maximum && bins == null && k[i] > size[i])
+                throw new ArgumentException("Average pool kernel exceeds input.");
+            var axis = new PoolAxis(size[i],k[i],s[i],p[i],d[i],ceil,bins == null ? -1 : bins[i],fractional);
+            axes[3 - rank + i] = axis;
+            grid[i] = axis.Grid;
+            Output[Output.Length - rank + i] = axis.Grid;
+        }
+        X = axes[2];
+        Y = axes[1];
+        Z = axes[0];
+        Pixels = Tensor.Count(size);
+        Patches = Tensor.Count(grid);
+        Tensor.Count(Output);
+    }
+
+    internal int Denominator(int z, int y, int x)
+        => Override != 0 ? Override : Z.Divisor(z,Include) * Y.Divisor(y,Include) * X.Divisor(x,Include);
+}

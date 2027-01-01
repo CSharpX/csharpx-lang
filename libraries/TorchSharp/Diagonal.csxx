@@ -1,0 +1,130 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor diag(Tensor input, long diagonal = 0) => input.diag(diagonal);
+    public static Tensor diag_embed(Tensor input, long offset = 0L, long dim1 = -2L, long dim2 = -1L)
+        => input.diag_embed(offset, dim1, dim2);
+    public static Tensor diagflat(Tensor input, long offset = 0) => input.diagflat(offset);
+    public static Tensor diagonal(Tensor input, long offset = 0L, long dim1 = 0L, long dim2 = 1L)
+        => input.diagonal(offset, dim1, dim2);
+    public static Tensor diagonal_scatter(Tensor input, Tensor src, long offset = 0L, long dim1 = 0L, long dim2 = 1L)
+        => input.diagonal_scatter(src, offset, dim1, dim2);
+    public static Tensor trace(Tensor input) => input.trace();
+
+    public static partial class linalg
+    {
+        public static Tensor diagonal(Tensor input, int offset = 0, int dim1 = -2, int dim2 = -1)
+            => input.diagonal(offset, dim1, dim2);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor diag(long diagonal = 0)
+        {
+            if (dim() == 1) return diag_embed(diagonal);
+            if (dim() == 2) return this.diagonal(diagonal).clone();
+            throw new ArgumentException("diag expects a vector or matrix.");
+        }
+
+        public Tensor diagflat(long offset = 0) => flatten().diag_embed(offset);
+
+        public Tensor trace()
+        {
+            if (dim() != 2) throw new ArgumentException("trace expects a matrix.");
+            return diagonal().sum();
+        }
+
+        public Tensor diagonal(long offset = 0L, long dim1 = 0L, long dim2 = 1L)
+        {
+            if (dimensions.Length < 2 || is_quantized())
+                throw new ArgumentException("diagonal requires at least two non-quantized dimensions.");
+            int a = Axis(dim1, dimensions.Length);
+            int b = Axis(dim2, dimensions.Length);
+            if (a == b) throw new ArgumentException("The two diagonal axes must be different.");
+            long rows = dimensions[a], cols = dimensions[b];
+            long[] size = new long[dimensions.Length - 1];
+            long[] layout = new long[size.Length];
+            int last = 0;
+            for (int i = 0; i < dimensions.Length; i++)
+            {
+                if (i == a || i == b) continue;
+                size[last] = dimensions[i];
+                layout[last++] = steps[i];
+            }
+            if (steps[a] > long.MaxValue - steps[b]) throw new ArgumentException("Diagonal stride overflows int64.");
+            layout[last] = steps[a] + steps[b];
+            int first = origin;
+            if (offset > -rows && offset < cols)
+            {
+                long r = offset < 0 ? -offset : 0;
+                long c = offset > 0 ? offset : 0;
+                size[last] = Math.Min(rows - r, cols - c);
+                // Empty diagonals retain the source offset. Other zero-size
+                // axes may still leave this logical diagonal non-empty.
+                if (size[last] != 0)
+                {
+                    long advance = ProductStride(steps[a],r) + ProductStride(steps[b],c);
+                    if (advance > int.MaxValue - origin) throw new ArgumentException("Invalid diagonal offset.");
+                    first += (int)advance;
+                }
+            }
+            var result = new Tensor(this,size,layout,first);
+            Track(result, Op.Diagonal, this, null, 1.0f, a, b);
+            if (result.history != null) result.history.Step = offset;
+            return result;
+        }
+
+        public Tensor diag_embed(long offset = 0L, long dim1 = -2L, long dim2 = -1L)
+        {
+            int rank = dimensions.Length + 1;
+            if (rank < 2 || is_quantized()) throw new ArgumentException("diag_embed requires a vector or batch.");
+            int a = Axis(dim1, rank);
+            int b = Axis(dim2, rank);
+            if (a == b) throw new ArgumentException("The two diagonal axes must be different.");
+            if (offset < -int.MaxValue || offset > int.MaxValue) throw new ArgumentOutOfRangeException("offset");
+            long side = size(-1) + Math.Abs(offset);
+            long[] shape = new long[rank];
+            int source = 0;
+            for (int d = 0; d < rank; d++) shape[d] = d == a || d == b ? side : dimensions[source++];
+            return ScatterToZeros(shape,offset,a,b);
+        }
+
+        // Embedding and the derivative of a diagonal view need only a fresh
+        // destination. Avoid cloning or saving a second matrix full of zeros.
+        private Tensor ScatterToZeros(long[] shape, long offset, int a, int b)
+        {
+            Tensor result = torch.zeros(shape,dtype,PreferredDevice);
+            using (no_grad()) { result.diagonal(offset,a,b).copy_(this); }
+            Track(result, Op.DiagonalEmbed, this, null, 1.0f, a, b);
+            if (result.history != null) result.history.Step = offset;
+            return result;
+        }
+
+        public Tensor diagonal_scatter(Tensor src, long offset = 0L, long dim1 = 0L, long dim2 = 1L)
+        {
+            int a = Axis(dim1, dimensions.Length);
+            int b = Axis(dim2, dimensions.Length);
+            var view = diagonal(offset,a,b);
+            if (!SameShape(view.dimensions,src.dimensions))
+                throw new ArgumentException("Source must have the same shape as the diagonal.");
+            ResolvePlacement(this,src);
+            return InsertDiagonal(src.to_type(dtype),offset,a,b);
+        }
+
+        private Tensor InsertDiagonal(Tensor src, long offset, int a, int b)
+        {
+            Tensor result;
+            using (no_grad())
+            {
+                result = clone();
+                result.diagonal(offset,a,b).copy_(src);
+            }
+            Track(result, Op.DiagonalScatter, this, src, 1.0f, a, b);
+            if (result.history != null) result.history.Step = offset;
+            return result;
+        }
+    }
+}

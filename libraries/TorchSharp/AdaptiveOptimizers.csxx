@@ -1,0 +1,183 @@
+using System;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace TorchSharp
+{
+    public static partial class torch
+    {
+        public static partial class optim
+        {
+            public static Adagrad Adagrad(Tensor[] parameters, double lr = 1e-2, double lr_decay = 0,
+                double weight_decay = 0, double initial_accumulator_value = 0, double eps = 1e-10)
+                => new Adagrad(parameters, lr, lr_decay, weight_decay, initial_accumulator_value, eps);
+
+            public static RMSProp RMSProp(Tensor[] parameters, double lr = 0.01, double alpha = 0.99,
+                double eps = 1e-8, double weight_decay = 0, double momentum = 0, bool centered = false,
+                bool maximize = false)
+                => new RMSProp(parameters, lr, alpha, eps, weight_decay, momentum, centered, maximize);
+
+            public static Adadelta Adadelta(Tensor[] parameters, double lr = 1.0, double rho = 0.9,
+                double eps = 1e-6, double weight_decay = 0, bool maximize = false)
+                => new Adadelta(parameters, lr, rho, eps, weight_decay, maximize);
+        }
+    }
+}
+
+namespace TorchSharp.Modules
+{
+    public sealed class Adagrad : OptimizerHelper
+    {
+        private readonly double lrDecay;
+        private readonly double decay;
+        private readonly double epsilon;
+
+        public Adagrad(Tensor[] parameters, double lr, double lr_decay, double weight_decay,
+                       double initial_accumulator_value, double eps)
+            : base(parameters,lr,1,initial_accumulator_value)
+        {
+            Nonnegative(lr_decay,"lr_decay");
+            Nonnegative(weight_decay,"weight_decay");
+            Nonnegative(initial_accumulator_value,"initial_accumulator_value");
+            Nonnegative(eps,"eps");
+            lrDecay = lr_decay;
+            decay = weight_decay;
+            epsilon = eps;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            double scale = u.Rate / (1.0 + (u.Step - 1) * lrDecay);
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimAdagrad(u.P,u.G,u.A,(float)scale,(float)decay,(float)epsilon,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double total = u.First.StoreUpdate(i,u.First.UpdateValue(i) + g * g);
+                u.Param.StoreUpdate(i,p - scale * g / (Math.Sqrt(total) + epsilon));
+            }
+        }
+    }
+
+    public sealed class Adadelta : OptimizerHelper
+    {
+        private readonly double rho;
+        private readonly double epsilon;
+        private readonly double decay;
+        private readonly bool maximize;
+
+        public Adadelta(Tensor[] parameters, double lr, double rho, double eps, double weight_decay, bool maximize)
+            : base(parameters,lr,2)
+        {
+            if (!(rho >= 0.0 && rho <= 1.0)) throw new ArgumentOutOfRangeException("rho");
+            Nonnegative(weight_decay,"weight_decay");
+            Nonnegative(eps,"eps");
+            this.rho = rho;
+            decay = weight_decay;
+            epsilon = eps;
+            this.maximize = maximize;
+        }
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+            double alpha = 1.0 - rho;
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Kernels.OptimAdadelta(u.P,u.G,u.A,u.B,(float)u.Rate,maximize ? -1.0f : 1.0f,
+                    (float)decay,(float)rho,(float)alpha,(float)epsilon,u.Count,u.Stream));
+                return;
+            }
+#endif
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = maximize ? -u.Gradient(i) : u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double avg = u.First.StoreUpdate(i,rho * u.First.UpdateValue(i) + alpha * g * g);
+                double acc = u.Second.UpdateValue(i);
+                double delta = Math.Sqrt(acc + epsilon) / Math.Sqrt(avg + epsilon) * g;
+                u.Second.StoreUpdate(i,rho * acc + alpha * delta * delta);
+                u.Param.StoreUpdate(i,p - u.Rate * delta);
+            }
+        }
+    }
+
+    public sealed class RMSProp : OptimizerHelper
+    {
+        private readonly double alpha;
+        private readonly double epsilon;
+        private readonly double decay;
+        private readonly double momentum;
+        private readonly bool centered;
+        private readonly bool maximize;
+
+        public RMSProp(Tensor[] parameters, double lr, double alpha, double eps, double weight_decay,
+                       double momentum, bool centered, bool maximize)
+            : base(parameters,lr,1 + (centered ? 1 : 0) + (momentum > 0.0 ? 1 : 0))
+        {
+            Nonnegative(alpha,"alpha");
+            Nonnegative(momentum,"momentum");
+            Nonnegative(weight_decay,"weight_decay");
+            Nonnegative(eps,"eps");
+            this.alpha = alpha;
+            this.momentum = momentum;
+            decay = weight_decay;
+            epsilon = eps;
+            this.centered = centered;
+            this.maximize = maximize;
+        }
+
+#if CSXX_GPU_HOST
+        private int Launch(OptimizerUpdate u)
+        {
+            float lr = (float)u.Rate;
+            float sign = maximize ? -1.0f : 1.0f;
+            float wd = (float)decay;
+            float a = (float)alpha;
+            float b = (float)(1.0 - alpha);
+            float eps = (float)epsilon;
+            if (centered && momentum > 0.0)
+                return Kernels.OptimRMSCenteredMomentum(u.P,u.G,u.A,u.B,u.C,lr,sign,wd,a,b,eps,(float)momentum,u.Count,u.Stream);
+            if (centered) return Kernels.OptimRMSCentered(u.P,u.G,u.A,u.B,lr,sign,wd,a,b,eps,u.Count,u.Stream);
+            if (momentum > 0.0)
+                return Kernels.OptimRMSMomentum(u.P,u.G,u.A,u.B,lr,sign,wd,a,b,eps,(float)momentum,u.Count,u.Stream);
+            return Kernels.OptimRMS(u.P,u.G,u.A,lr,sign,wd,a,b,eps,u.Count,u.Stream);
+        }
+#endif
+
+        internal override void Apply(OptimizerUpdate u)
+        {
+#if CSXX_GPU_HOST
+            if (u.Device)
+            {
+                Cuda.Check(Launch(u));
+                return;
+            }
+#endif
+            Tensor velocity = centered ? u.Third : u.Second;
+            for (int i = 0; i < u.Count; i++)
+            {
+                double p = u.Param.UpdateValue(i);
+                double g = maximize ? -u.Gradient(i) : u.Gradient(i);
+                if (decay != 0.0) g += decay * p;
+                double avg = u.First.StoreUpdate(i,alpha * u.First.UpdateValue(i) + (1.0 - alpha) * g * g);
+                if (centered)
+                {
+                    double mean = u.Second.StoreUpdate(i,alpha * u.Second.UpdateValue(i) + (1.0 - alpha) * g);
+                    avg -= mean * mean;
+                }
+                double delta = g / (Math.Sqrt(avg) + epsilon);
+                if (momentum > 0.0) delta = velocity.StoreUpdate(i,momentum * velocity.UpdateValue(i) + delta);
+                u.Param.StoreUpdate(i,p - u.Rate * delta);
+            }
+        }
+    }
+}

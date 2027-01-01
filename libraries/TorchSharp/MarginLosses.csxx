@@ -1,0 +1,104 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static Tensor huber_loss(Tensor input, Tensor target, double delta = 1.0,
+                Reduction reduction = Reduction.Mean)
+            {
+                if (!(delta > 0.0)) throw new ArgumentOutOfRangeException("delta");
+                if (!input.is_floating_point()) throw new ArgumentException("Huber loss needs a floating input.");
+                return Finish(input.PairMap(target,PairKind.Huber,delta).to_type(input.dtype),reduction);
+            }
+
+            public static Tensor smooth_l1_loss(Tensor input, Tensor target,
+                Reduction reduction = Reduction.Mean, double beta = 1.0)
+            {
+                if (!(beta >= 0.0)) throw new ArgumentOutOfRangeException("beta");
+                if (beta == 0.0) return l1_loss(input,target,reduction);
+                return Finish(input.PairMap(target,PairKind.SmoothL1,beta),reduction);
+            }
+
+            public static Tensor soft_margin_loss(Tensor input, Tensor target,
+                Reduction reduction = Reduction.Mean)
+            {
+                if (target.requires_grad || !input.is_floating_point())
+                    throw new ArgumentException("SoftMarginLoss expects floating input and fixed labels.");
+                return Finish(input.PairMap(target,PairKind.SoftMargin).to_type(input.dtype),reduction);
+            }
+
+            public static Tensor hinge_embedding_loss(Tensor input, Tensor target, double margin = 0.0,
+                Reduction reduction = Reduction.Mean)
+                => Finish(input.PairMap(target.detach(),PairKind.Hinge,margin).to_type(input.dtype),reduction);
+
+            public static Tensor margin_ranking_loss(Tensor input1, Tensor input2, Tensor target,
+                double margin = 0.0, Reduction reduction = Reduction.Mean)
+            {
+                if (input1.dim() != input2.dim() || input1.dim() != target.dim())
+                    throw new ArgumentException("Margin ranking requires inputs of equal rank.");
+                Tensor value = margin - target * (input1 - input2);
+                return Finish(value.clamp_min(0),reduction);
+            }
+
+            public static Tensor cosine_embedding_loss(Tensor input1, Tensor input2, Tensor target,
+                double margin = 0.0, Reduction reduction = Reduction.Mean)
+            {
+                int axis = (int)target.dim();
+                if (axis > 1 || input1.dim() != axis+1 || input2.dim() != axis+1)
+                    throw new ArgumentException("Expected vectors with one label or matrices with a label vector.");
+                Tensor dot = (input1 * input2).sum(axis);
+                Tensor left = input1.square().sum(axis).add(1e-12f);
+                Tensor right = input2.square().sum(axis).add(1e-12f);
+                Tensor cos = dot / (left * right).sqrt();
+                Tensor positive = (1.0 - cos).where(target.eq(1L),0.0);
+                Tensor negative = (cos - margin).clamp_min(0).where(target.eq(-1L),0.0);
+                return Finish(positive + negative,reduction);
+            }
+
+            public static Tensor multilabel_soft_margin_loss(Tensor input, Tensor target,
+                Tensor? weight = null,Reduction reduction = Reduction.Mean)
+            {
+                if (input.dim() == 0) throw new ArgumentException("Expected a class dimension.");
+                Tensor loss = -(target * input.log_sigmoid() + (1.0 - target) * input.neg().log_sigmoid());
+                if (weight is not null) loss = loss.mul(weight);
+                return Finish(loss.mean(-1),reduction);
+            }
+
+            private static void CheckTriplet(Tensor anchor, Tensor positive, Tensor negative, double margin)
+            {
+                if (!(margin > 0.0)) throw new ArgumentOutOfRangeException("margin");
+                if (anchor.dim() != positive.dim() || anchor.dim() != negative.dim())
+                    throw new ArgumentException("Triplet inputs must have equal ranks.");
+            }
+
+            public static Tensor triplet_margin_loss(Tensor anchor, Tensor positive, Tensor negative,
+                double margin = 1.0, long p = 2, double eps = 1e-06, bool swap = false,
+                Reduction reduction = Reduction.Mean)
+            {
+                CheckTriplet(anchor,positive,negative,margin);
+                Tensor pos = pairwise_distance(anchor,positive,p,eps);
+                Tensor neg = pairwise_distance(anchor,negative,p,eps);
+                if (swap) neg = neg.minimum(pairwise_distance(positive,negative,p,eps));
+                return Finish((margin + pos - neg).clamp_min(0),reduction);
+            }
+
+            public static Tensor triplet_margin_with_distance_loss(Tensor anchor, Tensor positive, Tensor negative,
+                Func<Tensor, Tensor, Tensor>? distance = null, double margin = 1.0, bool swap = false,
+                Reduction reduction = Reduction.Mean)
+            {
+                if (distance == null)
+                    return triplet_margin_loss(anchor,positive,negative,margin,2,1e-6,swap,reduction);
+                CheckTriplet(anchor,positive,negative,margin);
+                Tensor pos = distance(anchor,positive);
+                Tensor neg = distance(anchor,negative);
+                if (swap) neg = neg.minimum(distance(positive,negative));
+                return Finish((margin + pos - neg).clamp_min(0),reduction);
+            }
+        }
+    }
+}

@@ -18,7 +18,7 @@ import replay_rc
 import verify_ci
 from package_managers import TARGETS, sdk_name, version, wheel_name
 from package_pypi import EPOCH_TAR_TIME, build_sdist, check_wheel
-from package_sdk import sdk_document, sdk_flags
+from package_sdk import GPU_GUIDES, sdk_document, sdk_flags
 from qualify_sdk import checkout
 from release_evidence import DAY, MIB, SOAK, orders, tasks, validate_native, validate_recipe
 from sdk_artifacts import ROOT, digest, extract, verify_architecture, write_json
@@ -119,6 +119,13 @@ class Distribution(unittest.TestCase):
                 receipt.write_text("\n".join(bad), encoding="ascii")
                 with self.assertRaises(ValueError):
                     verify_ci.verify_windows_rebuild(root, install)
+
+    def test_gpu_guides_keep_their_local_source_links(self):
+        guides = sorted((ROOT / "docs").glob("gpu*.md"))
+        self.assertCountEqual(GPU_GUIDES, [path.stem for path in guides])
+        for path in guides:
+            with self.subTest(guide=path.name):
+                self.assertEqual(sdk_document(f"docs/{path.name}"), path.read_bytes())
 
     def test_rehearsal_links_survive_sdk_extraction(self):
         guide = sdk_document("docs/release-rehearsal.md")

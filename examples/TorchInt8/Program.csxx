@@ -1,0 +1,55 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// tile-rs 28/29. Keep exactly one signed byte per weight and one FP32
+// scale per output channel, then use those two buffers directly in Linear.
+const int m = 32;
+const int n = 32;
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+for (int k = 128; k >= 64; k /= 2)
+{
+    using var scope = NewDisposeScope();
+    float[] input = new float[m*k];
+    float[] weights = new float[n*k];
+    for (int i = 0; i < input.Length; i++) input[i] = (i*31%17 - 8) / 16.0f;
+    for (int j = 0; j < n; j++)
+        for (int d = 0; d < k; d++)
+        {
+            int code = d == 0 ? -127 : (j*7 + d*11)%255 - 127;
+            weights[j*k+d] = code * (j+1) / 128.0f;
+        }
+    var w = tensor(weights, new long[] {n,k}, device:target);
+    var x = tensor(input, new long[] {m,k}, device:target);
+#if CSXX_GPU_HOST
+    long before = scope.LiveDeviceBytes;
+    long waits = scope.StreamSynchronizations;
+#endif
+    var (q, scale) = quantize_weights(w);
+    var y = dequant_linear(x, q, scale);
+    if (q.dtype != int8 || q.nbytes != n*k || scale.nbytes != 4*n)
+        throw new Exception("INT8 storage");
+#if CSXX_GPU_HOST
+    if (scope.LiveDeviceBytes != before + n*k + n*4 + m*n*4 ||
+        scope.Dispatches != 2 || scope.Downloads != 0 || scope.Uploads != 2 ||
+        scope.DevicePacks != 0 || scope.DeviceScratchBytes != 0 || scope.StreamSynchronizations != waits ||
+        !q.is_device_resident || !scale.is_device_resident || !y.is_device_resident)
+        throw new Exception("Projection must consume packed weights without expanding or staging.");
+#endif
+    float[] actual = y.values;
+    for (int i = 0; i < m; i++)
+        for (int j = 0; j < n; j++)
+        {
+            float expected = 0;
+            for (int d = 0; d < k; d++) expected += input[i*k+d]*weights[j*k+d];
+            if (actual[i*n+j] != expected) throw new Exception($"Wrong projection at {i},{j}");
+        }
+    for (int j = 0; j < n; j++)
+        if (scale.ReadCpuSingle(j) != (j+1) / 128.0f || q.ReadCpuSByte(j*k) != -127)
+            throw new Exception("Per-channel scale");
+}
+Console.WriteLine("INT8 passed, 32x128 and 32x64, 2176 bytes at K=64");

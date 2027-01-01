@@ -1,0 +1,174 @@
+// One independent binary search per query. A short membership list can
+// skip sorting and compare raw words directly.
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    public static void Locate8(byte* bins, byte* values, long* sorter, long* wide, int* narrow, byte* matches,
+                                int m, int n, int width, int queries, int format, int offset,
+                                bool ordered, bool small, bool membership, bool useInt, bool right)
+    {
+        BlockRead(bins,m,2);
+        BlockRead(values,n);
+        BlockRead(sorter,ordered ? m : 0);
+        BlockWrite(wide,!membership && !useInt ? n : 0);
+        BlockWrite(narrow,useInt ? n : 0);
+        BlockWrite(matches,membership ? n : 0);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = offset+local;
+        int start = (at/queries)*width;
+        ulong key = values[at];
+        int lo = 0;
+        int hi = width;
+        bool hit = false;
+        while (lo < hi)
+        {
+            int mid = small ? lo : lo+(hi-lo)/2;
+            int pos = ordered ? (int)sorter[start+mid] : mid;
+            int cmp = SearchCompare(bins[start+pos],key,format);
+            if (membership && cmp == 0)
+            {
+                hit = true;
+                break;
+            }
+            if (small || cmp < 0 || (!membership && (cmp == 2 || (right && cmp == 0)))) lo = mid+1;
+            else hi = mid;
+        }
+        if (membership) matches[at] = hit != right ? (byte)1 : (byte)0;
+        else if (useInt) narrow[at] = lo;
+        else wide[at] = lo;
+    }
+
+    public static void Locate16(ushort* bins, ushort* values, long* sorter, long* wide, int* narrow, byte* matches,
+                                int m, int n, int width, int queries, int format, int offset,
+                                bool ordered, bool small, bool membership, bool useInt, bool right)
+    {
+        BlockRead(bins,m,2);
+        BlockRead(values,n);
+        BlockRead(sorter,ordered ? m : 0);
+        BlockWrite(wide,!membership && !useInt ? n : 0);
+        BlockWrite(narrow,useInt ? n : 0);
+        BlockWrite(matches,membership ? n : 0);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = offset+local;
+        int start = (at/queries)*width;
+        ulong key = values[at];
+        int lo = 0;
+        int hi = width;
+        bool hit = false;
+        while (lo < hi)
+        {
+            int mid = small ? lo : lo+(hi-lo)/2;
+            int pos = ordered ? (int)sorter[start+mid] : mid;
+            int cmp = SearchCompare(bins[start+pos],key,format);
+            if (membership && cmp == 0)
+            {
+                hit = true;
+                break;
+            }
+            if (small || cmp < 0 || (!membership && (cmp == 2 || (right && cmp == 0)))) lo = mid+1;
+            else hi = mid;
+        }
+        if (membership) matches[at] = hit != right ? (byte)1 : (byte)0;
+        else if (useInt) narrow[at] = lo;
+        else wide[at] = lo;
+    }
+
+    public static void Locate32(uint* bins, uint* values, long* sorter, long* wide, int* narrow, byte* matches,
+                                int m, int n, int width, int queries, int format, int offset,
+                                bool ordered, bool small, bool membership, bool useInt, bool right)
+    {
+        BlockRead(bins,m,2);
+        BlockRead(values,n);
+        BlockRead(sorter,ordered ? m : 0);
+        BlockWrite(wide,!membership && !useInt ? n : 0);
+        BlockWrite(narrow,useInt ? n : 0);
+        BlockWrite(matches,membership ? n : 0);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = offset+local;
+        int start = (at/queries)*width;
+        ulong key = values[at];
+        int lo = 0;
+        int hi = width;
+        bool hit = false;
+        while (lo < hi)
+        {
+            int mid = small ? lo : lo+(hi-lo)/2;
+            int pos = ordered ? (int)sorter[start+mid] : mid;
+            int cmp = SearchCompare(bins[start+pos],key,format);
+            if (membership && cmp == 0)
+            {
+                hit = true;
+                break;
+            }
+            if (small || cmp < 0 || (!membership && (cmp == 2 || (right && cmp == 0)))) lo = mid+1;
+            else hi = mid;
+        }
+        if (membership) matches[at] = hit != right ? (byte)1 : (byte)0;
+        else if (useInt) narrow[at] = lo;
+        else wide[at] = lo;
+    }
+
+    public static void Locate64(ulong* bins, ulong* values, long* sorter, long* wide, int* narrow, byte* matches,
+                                int m, int n, int width, int queries, int format, int offset,
+                                bool ordered, bool small, bool membership, bool useInt, bool right)
+    {
+        BlockRead(bins,m,2);
+        BlockRead(values,n);
+        BlockRead(sorter,ordered ? m : 0);
+        BlockWrite(wide,!membership && !useInt ? n : 0);
+        BlockWrite(narrow,useInt ? n : 0);
+        BlockWrite(matches,membership ? n : 0);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = offset+local;
+        int start = (at/queries)*width;
+        ulong key = values[at];
+        int lo = 0;
+        int hi = width;
+        bool hit = false;
+        while (lo < hi)
+        {
+            int mid = small ? lo : lo+(hi-lo)/2;
+            int pos = ordered ? (int)sorter[start+mid] : mid;
+            int cmp = SearchCompare(bins[start+pos],key,format);
+            if (membership && cmp == 0)
+            {
+                hit = true;
+                break;
+            }
+            if (small || cmp < 0 || (!membership && (cmp == 2 || (right && cmp == 0)))) lo = mid+1;
+            else hi = mid;
+        }
+        if (membership) matches[at] = hit != right ? (byte)1 : (byte)0;
+        else if (useInt) narrow[at] = lo;
+        else wide[at] = lo;
+    }
+
+    private static int SearchCompare(ulong a, ulong b, int format)
+#else
+namespace TorchSharp;
+internal static partial class IeeeFunctions
+{
+    internal static int SearchCompare(ulong a, ulong b, int format)
+#endif
+    {
+        // 2 denotes unordered. searchsorted advances past unordered
+        // comparisons. Membership uses NaNs-last ordering and never matches NaN.
+        if (format < 0)
+        {
+            ulong high = format == -1 ? 0UL : 1UL << (-format-1);
+            return a == b ? 0 : ((a^high) < (b^high) ? -1 : 1);
+        }
+        ulong sign = WordSign(format);
+        ulong infinity = WordInfinity(format);
+        ulong x = a & (sign-1UL);
+        ulong y = b & (sign-1UL);
+        if (x > infinity || y > infinity) return 2;
+        if (a == b || (x == 0UL && y == 0UL)) return 0;
+        bool less = ((a^b)&sign) != 0UL ? (a&sign) != 0UL : ((a&sign) != 0UL ? x > y : x < y);
+        return less ? -1 : 1;
+    }
+}

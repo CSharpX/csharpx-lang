@@ -1,0 +1,220 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class MultiheadAttention : torch.nn.Module<Tensor,Tensor,Tensor,Tensor?,bool,Tensor?,Tuple<Tensor,Tensor>>
+{
+    public long embed_dim { get; }
+    public long num_heads { get; }
+    public long head_dim => embed_dim/num_heads;
+    public long kdim { get; }
+    public long vdim { get; }
+    public double dropout { get; }
+    public bool add_zero_attn { get; }
+    public Parameter in_proj_weight { get; }
+    public Parameter q_proj_weight { get; }
+    public Parameter k_proj_weight { get; }
+    public Parameter v_proj_weight { get; }
+    public Parameter in_proj_bias { get; }
+    public Parameter bias_k { get; }
+    public Parameter bias_v { get; }
+    public Linear out_proj { get; }
+
+    internal MultiheadAttention(long dim,long heads,double drop,bool bias,bool extra,bool zero,
+                                long? keySize,long? valueSize) : base("MultiheadAttention")
+    {
+        embed_dim=dim;
+        num_heads=heads;
+        dropout=drop;
+        add_zero_attn=zero;
+        kdim=keySize ?? dim;
+        vdim=valueSize ?? dim;
+        if (dim<=0 || dim>int.MaxValue/3 || heads<=0 || dim%heads!=0 || kdim<=0 || vdim<=0)
+            throw new ArgumentException("Expected positive attention sizes and embed_dim divisible by num_heads.");
+        if (!(drop>=0 && drop<=1)) throw new ArgumentOutOfRangeException("dropout");
+        if (kdim==dim && vdim==dim)
+            in_proj_weight=Weight("in_proj_weight",3*dim,dim);
+        else
+        {
+            q_proj_weight=Weight("q_proj_weight",dim,dim);
+            k_proj_weight=Weight("k_proj_weight",dim,kdim);
+            v_proj_weight=Weight("v_proj_weight",dim,vdim);
+        }
+        if (bias)
+        {
+            in_proj_bias = nn.Parameter(torch.zeros(3*dim));
+            register_parameter("in_proj_bias",in_proj_bias);
+        }
+        if (extra)
+        {
+            bias_k=nn.Parameter(nn.init.xavier_normal_(torch.empty(1,1,dim)));
+            bias_v=nn.Parameter(nn.init.xavier_normal_(torch.empty(1,1,dim)));
+            register_parameter("bias_k",bias_k);
+            register_parameter("bias_v",bias_v);
+        }
+        out_proj = nn.Linear(dim,dim,bias);
+        if (bias) nn.init.zeros_(out_proj.bias);
+        register_module("out_proj",out_proj);
+    }
+
+    private Parameter Weight(string key,long rows,long cols)
+    {
+        var result = nn.Parameter(nn.init.xavier_uniform_(torch.empty(rows,cols)));
+        register_parameter(key,result);
+        return result;
+    }
+
+    private Parameter CopyParameter(string key, Parameter source)
+    {
+        if (source is null) return null;
+        var clone = TransformerParts.CopyWeight(source);
+        register_parameter(key,clone);
+        return clone;
+    }
+
+    // Copy without consuming the user's random generator or tying gradients.
+    internal MultiheadAttention(MultiheadAttention source) : base("MultiheadAttention")
+    {
+        embed_dim=source.embed_dim;
+        num_heads=source.num_heads;
+        kdim=source.kdim;
+        vdim=source.vdim;
+        dropout=source.dropout;
+        add_zero_attn=source.add_zero_attn;
+        in_proj_weight=CopyParameter("in_proj_weight",source.in_proj_weight);
+        q_proj_weight=CopyParameter("q_proj_weight",source.q_proj_weight);
+        k_proj_weight=CopyParameter("k_proj_weight",source.k_proj_weight);
+        v_proj_weight=CopyParameter("v_proj_weight",source.v_proj_weight);
+        in_proj_bias=CopyParameter("in_proj_bias",source.in_proj_bias);
+        bias_k=CopyParameter("bias_k",source.bias_k);
+        bias_v=CopyParameter("bias_v",source.bias_v);
+        out_proj=TransformerParts.CopyLinear(source.out_proj);
+        register_module("out_proj",out_proj);
+        train(source.training);
+    }
+
+    private Tensor Project(Tensor t,Parameter separate,int index,int count)
+    {
+        long offset=index*embed_dim;
+        long size=count*embed_dim;
+        Tensor w = separate is not null ? separate : in_proj_weight.narrow(0,offset,size);
+        Tensor b = in_proj_bias is null ? null : in_proj_bias.narrow(0,offset,size);
+        return nn.functional.linear(t,w,b);
+    }
+
+    private (Tensor,Tensor,Tensor) ProjectInputs(Tensor q,Tensor k,Tensor v)
+    {
+        // Keep one input graph edge for self-attention and one shared KV
+        // projection for cross-attention. Aliased storage alone is insufficient.
+        if (in_proj_weight is not null && object.ReferenceEquals(k,v))
+        {
+            if (object.ReferenceEquals(q,k))
+            {
+                var all = nn.functional.linear(q,in_proj_weight,in_proj_bias).chunk(3,-1);
+                return (all[0],all[1],all[2]);
+            }
+            var kv = Project(k,null,1,2).chunk(2,-1);
+            return (Project(q,null,0,1),kv[0],kv[1]);
+        }
+        return (Project(q,q_proj_weight,0,1),Project(k,k_proj_weight,1,1),Project(v,v_proj_weight,2,1));
+    }
+
+    private Tensor Heads(Tensor x,long batch)
+        => x.reshape(x.size(0),batch,num_heads,head_dim).permute(1,2,0,3);
+
+    private static Tensor Additive(Tensor mask,ScalarType dtype,int extra)
+    {
+        // Boolean masks at the module API block True positions. SDPA uses
+        // the opposite convention, so pass only an additive bias to it.
+        if (mask.dtype==uint8) mask = mask.ne(0L);
+        if (mask.dtype==ScalarType.Bool)
+            mask = torch.zeros(mask.shape,dtype,mask.PreferredDevice).masked_fill(mask,double.NegativeInfinity);
+        else if (!mask.is_floating_point() || (mask.dtype!=dtype && mask.dtype!=float32))
+            throw new ArgumentException("Expected a boolean or matching floating attention mask.");
+        if (extra==0) return mask;
+        var shape=mask.shape;
+        shape[shape.Length-1]=extra;
+        return torch.cat(new Tensor[] {mask,torch.zeros(shape,mask.dtype,mask.PreferredDevice)},-1);
+    }
+
+    private Tensor Mask(Tensor mask,Tensor padding,long batch,long target,long source,bool single,ScalarType kind)
+    {
+        int extra=(add_zero_attn ? 1 : 0)+(bias_k is null ? 0 : 1);
+        if (mask is not null)
+        {
+            if ((mask.dim()!=2 && mask.dim()!=3) || mask.size(-2)!=target || mask.size(-1)!=source ||
+                (mask.dim()==3 && mask.size(0)!=batch*num_heads))
+                throw new ArgumentException("Expected [target,source] or [batch*heads,target,source] attn_mask.");
+            mask=Additive(mask,kind,extra);
+            if (mask.dim()==3) mask=mask.reshape(batch,num_heads,target,source+extra);
+        }
+        if (padding is not null)
+        {
+            if (padding.dim()!=(single ? 1 : 2) || padding.size(-1)!=source || (!single && padding.size(0)!=batch))
+                throw new ArgumentException("Expected a key padding mask with one entry per source token.");
+            padding=Additive(padding,kind,extra).reshape(batch,1,1,source+extra);
+            mask=mask is null ? padding : mask+padding;
+        }
+        return mask;
+    }
+
+    public override Tuple<Tensor,Tensor> forward(Tensor query,Tensor key,Tensor value,
+        Tensor? key_padding_mask,bool need_weights,Tensor? attn_mask)
+    {
+        bool single=query.dim()==2;
+        if ((!single && query.dim()!=3) || key.dim()!=query.dim() || value.dim()!=query.dim() ||
+            query.size(-1)!=embed_dim || key.size(-1)!=kdim || value.size(-1)!=vdim ||
+            key.size(0)!=value.size(0) || (!single && (query.size(1)!=key.size(1) || key.size(1)!=value.size(1))))
+            throw new ArgumentException("Expected sequence-first query, key and value with matching batches and feature sizes.");
+        ScalarType kind=query.dtype;
+        if (kind!=key.dtype || kind!=value.dtype || kind!=out_proj.weight.dtype)
+            throw new ArgumentException("Attention tensors and parameters must have matching dtypes.");
+        long batch=single ? 1 : query.size(1);
+        long length=query.size(0);
+        Tensor mask=Mask(attn_mask,key_padding_mask,batch,length,key.size(0),single,kind);
+        var projected=ProjectInputs(query,key,value);
+        Tensor q=Heads(projected.Item1,batch);
+        Tensor k=Heads(projected.Item2,batch);
+        Tensor v=Heads(projected.Item3,batch);
+        if (bias_k is not null)
+        {
+            k=torch.cat(new Tensor[] {k,Heads(bias_k.expand(1,batch,embed_dim),batch)},2);
+            v=torch.cat(new Tensor[] {v,Heads(bias_v.expand(1,batch,embed_dim),batch)},2);
+        }
+        if (add_zero_attn)
+        {
+            Tensor zero=torch.zeros(new long[] {batch,num_heads,1,head_dim},kind,query.PreferredDevice);
+            k=torch.cat(new Tensor[] {k,zero},2);
+            v=torch.cat(new Tensor[] {v,zero},2);
+        }
+        Tensor weights;
+        Tensor mixed;
+        double p=training ? dropout : 0;
+        if (need_weights)
+        {
+            Tensor scores=(q*(1.0/Math.Sqrt((double)head_dim))).matmul(k.transpose(-1,-2));
+            if (mask is not null) scores=scores+mask;
+            Tensor probabilities=scores.softmax(-1).to_type(kind);
+            if (p!=0) probabilities=nn.functional.dropout(probabilities,p,true);
+            mixed=probabilities.matmul(v);
+            weights=probabilities.mean(1);
+            if (single) weights=weights.squeeze(0);
+        }
+        else
+        {
+            mixed=torch.Attention(q,k,v,mask,p,false,false,null);
+            // TorchSharp wraps the undefined libtorch result in an invalid
+            // tensor handle. No score or weight storage is retained here.
+            weights=torch.empty(0);
+            weights.Dispose();
+        }
+        Tensor merged=mixed.permute(2,0,1,3).reshape(length,batch,embed_dim);
+        Tensor result=out_proj.call(merged);
+        return Tuple.Create(single ? result.squeeze(1) : result,weights);
+    }
+
+    public new Tuple<Tensor,Tensor> call(Tensor query,Tensor key,Tensor value,
+        Tensor? key_padding_mask=null,bool need_weights=true,Tensor? attn_mask=null)
+        => base.call(query,key,value,key_padding_mask,need_weights,attn_mask);
+}

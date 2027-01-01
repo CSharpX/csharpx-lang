@@ -10,6 +10,7 @@ pub(super) struct StaticEntry {
     pub ty: Type,
     pub access: ast::Access,
     pub readonly: bool,
+    pub thread_local: bool,
     pub linker_section: Option<String>,
     pub loc: Loc,
 }
@@ -83,6 +84,7 @@ pub(super) fn register(
                 ty: field.ty.clone(),
                 access: field.access,
                 readonly: field.setter == Setter::Constructor,
+                thread_local: field.storage == ast::StaticStorage::Thread,
                 linker_section: field.linker_section.clone(),
                 loc: field.loc.clone(),
             };
@@ -122,12 +124,7 @@ pub(super) fn register(
 impl Checker<'_> {
     // Access applies to a generic declaration across all of its closed types.
     pub(super) fn same_declaration(&self, class: &str) -> bool {
-        let current = self.definition.class.split('<').next().unwrap();
-        let owner = class.split('<').next().unwrap();
-        current == owner
-            || current
-                .split_once("#lambda")
-                .is_some_and(|(context, _)| context == owner)
+        super::inside_declaration(&self.definition.class, class)
     }
 
     pub(super) fn accessible(
@@ -279,6 +276,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn variable(&mut self, loc: &Loc, name: &str) -> Result<Expr> {
+        self.named_binding(loc, name, false)
+    }
+
+    pub(super) fn named_binding(
+        &mut self,
+        loc: &Loc,
+        name: &str,
+        require_storage: bool,
+    ) -> Result<Expr> {
         if let Some(val) = self.find_const(name) {
             return Ok(val);
         }
@@ -320,6 +326,21 @@ impl Checker<'_> {
                     .is_some_and(|fields| fields.iter().any(|f| f.name == name))
             {
                 return self.member(loc, self.this(loc)?, name);
+            }
+            // Normal method-group conversions have already been tried in
+            // contexts with a delegate target. A visible method also hides
+            // an outer constant of the same name in an ordinary expression.
+            if self.has_method(name) {
+                // A method blocks discard lookup but provides no storage.
+                // Preserve the unbound assignment diagnostic for this case.
+                if require_storage {
+                    bail!(
+                        "{loc}: error CSXX2005: cannot assign to '{name}' because it is a method group"
+                    );
+                }
+                bail!(
+                    "{loc}: error CSXX2025: '{name}' is a method group and cannot be used as a value here. Call the method, supply a delegate type, or qualify the intended member"
+                );
             }
         }
         bail!("{loc}: error CSXX2005: unknown local '{name}'")
@@ -363,6 +384,7 @@ impl Checker<'_> {
         let owner = &self.contracts.field_owners[class][index];
         let allowed = match field.setter {
             Setter::Public => true,
+            Setter::Internal => self.accessible(ast::Access::Internal, owner, class, base),
             Setter::Private => self.same_declaration(owner),
             Setter::Protected => self.accessible(ast::Access::Protected, owner, class, base),
             Setter::Init => {
@@ -751,7 +773,9 @@ impl Checker<'_> {
                             kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
                         });
                     }
-                    ("ToString", []) if layout.record.is_some() => {
+                    ("ToString", [])
+                        if layout.record.is_some() || crate::tuples::is_tuple(owner) =>
+                    {
                         return self.record_text(loc, layout, receiver);
                     }
                     ("ToString", []) => {
@@ -781,9 +805,15 @@ impl Checker<'_> {
         if name == "Deconstruct"
             && let Type::Struct(owner) = &receiver.ty
             && let Some(layout) = self.layouts.get(owner.as_str())
-            && (crate::stdlib::is_pair(owner) || layout.record.is_some())
+            && (crate::stdlib::is_pair(owner)
+                || layout.record.is_some()
+                || crate::tuples::is_tuple(owner))
         {
-            let fields = layout.positional_fields();
+            let fields = if crate::tuples::is_tuple(owner) {
+                &layout.fields[..]
+            } else {
+                layout.positional_fields()
+            };
             ensure!(
                 !fields.is_empty(),
                 "{loc}: error CSXX2008: no matching method '{owner}.Deconstruct' with {} arguments",
@@ -880,28 +910,46 @@ impl Checker<'_> {
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
             return tasks::wait(loc, receiver, true);
         }
-        if matches!(receiver.ty, Type::Matrix(_) | Type::Array(_))
-            && name == "GetLength"
-            && let [axis] = args
+        if matches!(
+            receiver.ty,
+            Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_)
+        ) && matches!(
+            name,
+            "GetLength" | "GetLongLength" | "GetLowerBound" | "GetUpperBound"
+        ) && let [axis] = args
         {
             if let Some(lbl) = axis.label.as_deref() {
                 ensure!(
                     lbl == "dimension",
-                    "{}: error CSXX2008: 'Array.GetLength' has no parameter named '{lbl}'",
+                    "{}: error CSXX2008: 'Array.{name}' has no parameter named '{lbl}'",
                     axis.loc
                 );
             }
-            return Ok(Expr {
+            let length = Expr {
                 ty: Int,
                 kind: E::Builtin(
                     crate::hir::Builtin::Dimension,
                     vec![receiver, self.value_as(axis, Int)?],
                 ),
-            });
+            };
+            return match name {
+                "GetLongLength" => convert(loc, length, Long),
+                "GetUpperBound" => Ok(Expr {
+                    ty: Int,
+                    kind: E::Binary("-".into(), Box::new(length), Box::new(constant(Int, 1))),
+                }),
+                // Lower bounds are zero, but null and axis checks still run.
+                "GetLowerBound" => Ok(Expr {
+                    ty: Int,
+                    kind: E::Sequence(Box::new(length), Box::new(constant(Int, 0))),
+                }),
+                _ => Ok(length),
+            };
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        let number = receiver.ty.numeric() || receiver.ty.reduced_float();
+        if (number || matches!(receiver.ty, Bool | Char))
             && name == "ToString"
-            && (args.is_empty() || (receiver.ty.numeric() && args.len() == 1))
+            && (args.is_empty() || (number && args.len() == 1))
         {
             let mut values = vec![receiver];
             if let [format] = args {
@@ -919,7 +967,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::ScalarText, values),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        if (number || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "GetHashCode"
             && args.is_empty()
         {
@@ -928,7 +976,7 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
             });
         }
-        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+        if (number || matches!(receiver.ty, Bool | Char | Type::Enum(_)))
             && name == "Equals"
             && let [other] = args
         {
@@ -961,14 +1009,8 @@ impl Checker<'_> {
             return self.invoke_com(loc, receiver, &class, name, args, explicit);
         }
         let mut receiver = receiver;
-        if self.contracts.is_interface(&class)
-            && !self.symbols.contains_key(&(class.as_str(), name))
-            && let Some(bases) = self.contracts.bases.get(&class)
-            && let Some(super_iface) = bases
-                .iter()
-                .find(|b| self.symbols.contains_key(&(b.as_str(), name)))
-        {
-            class = super_iface.clone();
+        if let Some(super_iface) = self.inherited_member(loc, &class, name)? {
+            class = super_iface;
             receiver = self.convert(loc, receiver, Type::Class(class.clone()))?;
         }
         let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(

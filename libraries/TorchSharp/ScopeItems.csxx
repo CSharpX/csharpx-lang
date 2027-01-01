@@ -1,0 +1,339 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public sealed unsafe partial class DisposeScope
+{
+    private ScopeItem head;
+#if CSXX_GPU_HOST
+    private Dictionary<StorageVersion, Tensor> moduleState;
+#endif
+
+    // A module owns the public leaf even when the caller created it in
+    // a short-lived device scope. Keep its mirror until the owning stream
+    // closes and only copy back if the device modified the storage.
+    internal static void OwnModuleLeaf(Tensor value)
+    {
+#if CSXX_GPU_HOST
+        if (value.is_device_resident && value.is_leaf && value.grad is null)
+        {
+            value.RequireValid();
+            StorageVersion storage = value.BackingStorage;
+            DisposeScope owner = current;
+            while (owner != null && owner.token != storage.Owner) owner = owner.outer;
+            if (owner == null || owner.closing) throw new InvalidOperationException("Module storage is outside its device scope.");
+            if (owner.moduleState == null) owner.moduleState = new Dictionary<StorageVersion, Tensor>();
+            owner.moduleState[storage] = value;
+            if (value.registration != null)
+            {
+                value.registration.Owner.Unlink(value.registration);
+                value.registration = null;
+                DisposeScopeManager.Statistics.TensorStatistics.DetachedFromScopeCount++;
+            }
+            return;
+        }
+#endif
+        value.DetachFromDisposeScope();
+    }
+
+#if CSXX_GPU_HOST
+    private void FlushModuleState()
+    {
+        if (moduleState == null) return;
+        Exception first = null;
+        foreach (var entry in moduleState)
+        {
+            try { entry.Value.FlushModuleStorage(token); }
+            catch (Exception error) { if (first == null) first = error; }
+        }
+        moduleState.Clear();
+        if (first != null) throw first;
+    }
+#endif
+
+    private int tracked;
+    private bool closing;
+
+    internal bool Includes(long owner)
+    {
+        for (DisposeScope s = this; s != null; s = s.outer)
+            if (s.token == owner) return true;
+        return false;
+    }
+
+    private void CheckActive()
+    {
+        if (disposed) throw new ObjectDisposedException("DisposeScope");
+        if (current == null || !current.Includes(token))
+            throw new InvalidOperationException("Scope belongs to another thread or task.");
+    }
+
+    public int DisposablesCount
+    {
+        get { CheckActive(); return tracked; }
+    }
+
+    public IDisposable[] DisposablesView
+    {
+        get
+        {
+            CheckActive();
+            var result = new IDisposable[tracked];
+            int i = 0;
+            for (ScopeItem p = head; p != null; p = p.Next) result[i++] = p.Item;
+            return result;
+        }
+    }
+
+    private static ScopeItem FindItem(IDisposable item)
+    {
+        if (item is Tensor t) return t.registration;
+        for (DisposeScope s = current; s != null; s = s.outer)
+            for (ScopeItem p = s.head; p != null; p = p.Next)
+                if (object.ReferenceEquals(p.Item, item)) return p;
+        return null;
+    }
+
+    public bool Contains(IDisposable disposable)
+    {
+        CheckActive();
+        var p = FindItem(disposable);
+        return p != null && p.Owner == this;
+    }
+
+    private void Link(ScopeItem p)
+    {
+        p.Owner = this;
+        p.Next = head;
+        if (head != null) head.Previous = p;
+        head = p;
+        tracked++;
+    }
+
+    private void Unlink(ScopeItem p)
+    {
+        if (p.Previous == null) head = p.Next;
+        else p.Previous.Next = p.Next;
+        if (p.Next != null) p.Next.Previous = p.Previous;
+        p.Owner = null;
+        p.Previous = null;
+        p.Next = null;
+        tracked--;
+    }
+
+    internal void Register(Tensor t)
+    {
+        if (closing) throw new ObjectDisposedException("DisposeScope");
+        var p = new ScopeItem();
+        p.Item = t;
+        t.registration = p;
+        Link(p);
+    }
+
+    public void MarkAsDisposed(IDisposable disposable)
+    {
+        CheckActive();
+        var p = FindItem(disposable);
+        if (p == null || p.Owner != this) return;
+        Unlink(p);
+        if (disposable is Tensor t) t.registration = null;
+    }
+
+    public void Attach(IDisposable disposable)
+    {
+        CheckActive();
+        if (closing) throw new ObjectDisposedException("DisposeScope");
+        if (disposable == null) throw new ArgumentNullException("disposable");
+        if (disposable is DisposeScope) throw new ArgumentException("Cannot attach a scope.");
+        var p = FindItem(disposable);
+        if (p != null && p.Owner == this) return;
+        if (p != null) p.Owner.CheckActive();
+        if (disposable is Tensor t)
+        {
+            t.KeepStorage(this);
+            if (p == null) DisposeScopeManager.Statistics.TensorStatistics.AttachedToScopeCount++;
+        }
+        if (p != null) p.Owner.Unlink(p);
+        else
+        {
+            p = new ScopeItem();
+            p.Item = disposable;
+            if (disposable is Tensor tensor) tensor.registration = p;
+        }
+        Link(p);
+    }
+
+    public void Attach(params IDisposable[] disposables)
+    {
+        foreach (var d in disposables) Attach(d);
+    }
+
+    public IReadOnlyList<IDisposable> Attach(IEnumerable<IDisposable> disposables)
+    {
+        var added = disposables.ToArray();
+        Attach(added);
+        return added;
+    }
+
+    private void Transfer(DisposeScope? scope, IDisposable disposable)
+    {
+        CheckActive();
+        if (scope == this) return;
+        if (scope != null)
+        {
+            scope.CheckActive();
+            if (scope.closing) throw new ObjectDisposedException("DisposeScope");
+        }
+        var p = FindItem(disposable);
+        if (p == null || p.Owner != this) return;
+        if (disposable is Tensor t)
+        {
+            t.KeepStorage(scope);
+            if (scope == null)
+            {
+                t.registration = null;
+                DisposeScopeManager.Statistics.TensorStatistics.DetachedFromScopeCount++;
+            }
+        }
+        Unlink(p);
+        if (scope != null) scope.Link(p);
+    }
+
+    private static bool Retain(IDisposable item, IDisposable[] keep)
+    {
+        if (keep != null)
+            foreach (var k in keep)
+                if (object.ReferenceEquals(k, item)) return true;
+        return false;
+    }
+
+    private void Drain(IDisposable[] keep)
+    {
+        // A user's Dispose can remove or move other entries. A snapshot
+        // avoids visiting dangling links and double disposal after reentry.
+        Exception first = null;
+        var snapshot = DisposablesView;
+        foreach (var item in snapshot)
+        {
+            if (Retain(item, keep) || !Contains(item)) continue;
+            if (item is not Tensor) MarkAsDisposed(item);
+            try { item.Dispose(); }
+            catch (Exception error) { if (first == null) first = error; }
+        }
+        if (first != null) throw first;
+    }
+
+    public void DisposeEverything() => Drain(null);
+    public void DisposeEverythingBut(IEnumerable<IDisposable> inKeep) => Drain(inKeep.ToArray());
+    public void MoveToOther(DisposeScope? scope, IEnumerable<IDisposable> disposables)
+    {
+        foreach (var item in disposables) Transfer(scope, item);
+    }
+    public void MoveToOuter(IEnumerable<IDisposable> disposables) => MoveToOther(outer, disposables);
+    public void Detach(IEnumerable<IDisposable> disposables) => MoveToOther(null, disposables);
+    public void DisposeEverythingBut(params IDisposable[] keep) => Drain(keep);
+    public void MoveToOther(DisposeScope? scope, params IDisposable[] disposables)
+    {
+        foreach (var item in disposables) Transfer(scope, item);
+    }
+    public void MoveToOuter(params IDisposable[] disposables)
+    {
+        foreach (var item in disposables) Transfer(outer, item);
+    }
+    public void Detach(params IDisposable[] disposables)
+    {
+        foreach (var item in disposables) Transfer(null, item);
+    }
+
+    public T MoveToOuter<T>(T disposable) where T : IDisposable
+    {
+        Transfer(outer, disposable);
+        return disposable;
+    }
+
+    public (T1 first, T2 second) MoveToOuter<T1, T2>(T1 first, T2 second)
+        where T1 : IDisposable where T2 : IDisposable
+    {
+        Transfer(outer, first);
+        Transfer(outer, second);
+        return (first, second);
+    }
+
+    public (T1 first, T2 second, T3 third) MoveToOuter<T1, T2, T3>(T1 first, T2 second, T3 third)
+        where T1 : IDisposable where T2 : IDisposable where T3 : IDisposable
+    {
+        Transfer(outer, first);
+        Transfer(outer, second);
+        Transfer(outer, third);
+        return (first, second, third);
+    }
+
+    public T MoveToOther<T>(DisposeScope? scope, T disposable) where T : IDisposable
+    {
+        Transfer(scope, disposable);
+        return disposable;
+    }
+
+    public (T1 first, T2 second) MoveToOther<T1, T2>(DisposeScope? scope, T1 first, T2 second)
+        where T1 : IDisposable where T2 : IDisposable
+    {
+        Transfer(scope, first);
+        Transfer(scope, second);
+        return (first, second);
+    }
+
+    public (T1 first, T2 second, T3 third) MoveToOther<T1, T2, T3>(DisposeScope? scope, T1 first, T2 second, T3 third)
+        where T1 : IDisposable where T2 : IDisposable where T3 : IDisposable
+    {
+        Transfer(scope, first);
+        Transfer(scope, second);
+        Transfer(scope, third);
+        return (first, second, third);
+    }
+
+    public T Detach<T>(T disposable) where T : IDisposable
+    {
+        Transfer(null, disposable);
+        return disposable;
+    }
+
+    public (T1 first, T2 second) Detach<T1, T2>(T1 first, T2 second)
+        where T1 : IDisposable where T2 : IDisposable
+    {
+        Transfer(null, first);
+        Transfer(null, second);
+        return (first, second);
+    }
+
+    public (T1 first, T2 second, T3 third) Detach<T1, T2, T3>(T1 first, T2 second, T3 third)
+        where T1 : IDisposable where T2 : IDisposable where T3 : IDisposable
+    {
+        Transfer(null, first);
+        Transfer(null, second);
+        Transfer(null, third);
+        return (first, second, third);
+    }
+
+    public T DisposeEverythingBut<T>(T disposable) where T : IDisposable
+    {
+        Drain(new IDisposable[] { disposable });
+        return disposable;
+    }
+
+    public (T1 first, T2 second) DisposeEverythingBut<T1, T2>(T1 first, T2 second)
+        where T1 : IDisposable where T2 : IDisposable
+    {
+        Drain(new IDisposable[] { first, second });
+        return (first, second);
+    }
+
+    public (T1 first, T2 second, T3 third) DisposeEverythingBut<T1, T2, T3>(T1 first, T2 second, T3 third)
+        where T1 : IDisposable where T2 : IDisposable where T3 : IDisposable
+    {
+        Drain(new IDisposable[] { first, second, third });
+        return (first, second, third);
+    }
+}

@@ -1,0 +1,203 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Host path for storage types without a floating tile. Keep Int64
+        // arithmetic in integer registers, including intermediate products.
+        internal static Tensor NumericBinary(Tensor left, Tensor right, long[] shape, Op op, float alpha, ScalarType type, Scalar exact)
+        {
+            ResolvePlacement(left, right);
+#if CSXX_GPU_HOST
+            if ((DivRemOp(op) || op == Op.TensorPow) && torch.is_integral(type) && left.count != 0 && right.count != 0 && Accelerate(left,right))
+                return DeviceIntegerMap(left,right,shape,op,type);
+#endif
+            Tensor a = left.Expanded(shape);
+            Tensor b = right.Expanded(shape);
+            a.EnsureHost(false);
+            b.EnsureHost(false);
+            Tensor output = new Tensor(shape, type);
+            double factor = exact == null ? (double)alpha : exact.RealNumber();
+            if (type == ScalarType.Float64)
+            {
+                for (int i = 0; i < output.count; i++)
+                {
+                    double x = a.ReadDouble(a.Address(i));
+                    double y = b.ReadDouble(b.Address(i));
+                    if (op == Op.Add) output.version.Doubles[i] = x + factor * y;
+                    else if (op == Op.Sub) output.version.Doubles[i] = x - factor * y;
+                    else if (op == Op.Mul) output.version.Doubles[i] = x * y;
+                    else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
+                    else if (op == Op.TensorPow) output.version.Doubles[i] = Math.Pow(x,y);
+                    else if (op == Op.Atan2) output.version.Doubles[i] = Math.Atan2(x,y);
+                    else if (DivRemOp(op)) output.version.Doubles[i] = FloatingDivRem(x, y, op);
+                    else output.version.Doubles[i] = x / y;
+                }
+            }
+            else
+            {
+                if (op == Op.Sub && (a.dtype == ScalarType.Bool || b.dtype == ScalarType.Bool))
+                    throw new ArgumentException("Subtraction with a bool tensor is not supported.");
+                if (exact == null && alpha != (long)alpha) throw new ArgumentException("Expected an integral alpha.");
+                long multiple = exact == null ? (long)alpha : exact.ToInt64();
+                for (int i = 0; i < output.count; i++)
+                {
+                    long x = a.ReadInteger(a.Address(i));
+                    long y = b.ReadInteger(b.Address(i));
+                    if (op == Op.Add) output.WriteInteger(i, unchecked(x + multiple * y));
+                    else if (op == Op.Sub) output.WriteInteger(i, unchecked(x - multiple * y));
+                    else if (op == Op.TensorPow) output.WriteInteger(i, IntegerPower(IntegerOperand(x,type),IntegerOperand(y,type)));
+                    else if (DivRemOp(op)) output.WriteInteger(i, IntegerDivRem(x, y, op, type));
+                    else output.WriteInteger(i, unchecked(x * y));
+                }
+            }
+            Tensor result = Track(output, op, left, right, alpha);
+            if (result.history != null && (op == Op.Add || op == Op.Sub)) result.history.Order = factor;
+            return result;
+        }
+
+        internal Tensor NumericUnary(Op op, double parameter)
+        {
+            if (dtype == ScalarType.Bool && op != Op.Square)
+                throw new ArgumentException("This operation does not accept bool tensors.");
+            EnsureHost(false);
+            Tensor result = new Tensor(dimensions, dtype == ScalarType.Bool ? ScalarType.Int64 : dtype);
+            for (int i = 0; i < count; i++)
+            {
+                if (is_integral())
+                {
+                    long v = ReadInteger(Address(i));
+                    if (op == Op.Square) result.WriteInteger(i, unchecked(v * v));
+                    else if (op == Op.Relu) result.WriteInteger(i, v < 0 ? 0L : v);
+                    else if (op == Op.Abs) result.WriteInteger(i, v < 0 ? unchecked(-v) : v);
+                    else result.WriteInteger(i, unchecked(-v));
+                    continue;
+                }
+                double x = ReadDouble(Address(i));
+                double y;
+                if (op == Op.Neg) y = -x;
+                else if (op == Op.Relu) y = x < 0.0 ? 0.0 : x;
+                else if (op == Op.Exp) y = Math.Exp(x);
+                else if (op == Op.Log) y = Math.Log(x);
+                else if (op == Op.Sqrt) y = Math.Sqrt(x);
+                else if (op == Op.Sigmoid) y = 1.0 / (1.0 + Math.Exp(-x));
+                else if (op == Op.Silu) y = x / (1.0 + Math.Exp(-x));
+                else if (op == Op.Tanh) y = Math.Tanh(x);
+                else if (op == Op.Square) y = x * x;
+                else if (op == Op.Sin) y = Math.Sin(x);
+                else if (op == Op.Cos) y = Math.Cos(x);
+                else if (op == Op.Pow && parameter == 0.5) y = Math.Sqrt(x);
+                else if (op == Op.Pow && parameter == -0.5) y = 1.0 / Math.Sqrt(x);
+                else if (op == Op.Pow) y = Math.Pow(x, parameter);
+                else if (op == Op.Abs) y = Math.Abs(x);
+                else if (RealUnary(op)) y = RealValue(op,x,true);
+                else y = GaussianValue(op, x);
+                result.version.Doubles[i] = y;
+            }
+            if (dtype == ScalarType.Bool) result.version.Placement = version.Placement;
+            if (dtype == ScalarType.Bool) return result;
+            result = Track(result, op, this, null, (float)parameter);
+            if (op == Op.Pow && result.history != null) result.history.Order = parameter;
+            return result;
+        }
+
+        internal Tensor NumericReduction(long[] shape, int axis, int width, int stride, Op op)
+        {
+            bool integral = is_integral();
+            if (integral && op == Op.Mean)
+                throw new ArgumentException("mean requires a floating dtype.");
+            Tensor result = new Tensor(shape, integral ? ScalarType.Int64 : dtype);
+            result.version.Placement = version.Placement;
+#if CSXX_GPU_HOST
+            if (count != 0 && Accelerate(this) && (integral || dtype == float64))
+            {
+                ReduceWide(result,width,stride,op == Op.Mean);
+                return integral ? result : Track(result,op,this,null,1.0f,axis);
+            }
+#endif
+            EnsureHost(false);
+            for (int i = 0; i < result.count; i++)
+            {
+                int start = i / stride * width * stride + i % stride;
+                if (integral)
+                {
+                    long total = 0;
+                    for (int j = 0; j < width; j++)
+                        total = unchecked(total + ReadInteger(Address(start + j * stride)));
+                    result.version.Longs[i] = total;
+                }
+                else
+                {
+                    double total = 0.0;
+                    for (int j = 0; j < width; j++) total += ReadDouble(Address(start + j * stride));
+                    result.version.Doubles[i] = op == Op.Mean ? total / width : total;
+                }
+            }
+            return integral ? result : Track(result, op, this, null, 1.0f, axis);
+        }
+
+        internal Tensor NormalizeDouble(int axis, bool logarithm, bool attention)
+        {
+            Tensor result = new Tensor(dimensions, dtype);
+            int width = dimensions.Length == 0 ? 1 : (int)dimensions[axis];
+            int stride = 1;
+            for (int d = axis + 1; d < dimensions.Length; d++) stride *= (int)dimensions[d];
+            EnsureHost(false);
+            for (int i = 0; width > 0 && i < count / width; i++)
+            {
+                int start = i / stride * width * stride + i % stride;
+                double max = double.NegativeInfinity;
+                for (int j = 0; j < width; j++)
+                    max = Math.Max(max, ReadDouble(Address(start + j * stride)));
+                if (attention && max == double.NegativeInfinity) continue;
+                double total = 0.0;
+                for (int j = 0; j < width; j++)
+                    total += Math.Exp(ReadDouble(Address(start + j * stride)) - max);
+                double norm = Math.Log(total);
+                for (int j = 0; j < width; j++)
+                {
+                    int index = start + j * stride;
+                    double x = ReadDouble(Address(index)) - max;
+                    result.version.Doubles[index] = logarithm ? x - norm : Math.Exp(x) / total;
+                }
+            }
+            return Track(result, logarithm ? Op.LogSoftmax : Op.Softmax, this, null, 1.0f, axis);
+        }
+
+        internal static Tensor NumericProduct(Tensor left, Tensor right, Tensor result,
+            int rows, int depth, int cols, long[] batch)
+        {
+            ResolvePlacement(left, right);
+            left.EnsureHost(false);
+            right.EnsureHost(false);
+            int[] lhs = torch.Strides(torch.BatchShape(left), batch.Length);
+            int[] rhs = torch.Strides(torch.BatchShape(right), batch.Length);
+            int area = rows * cols;
+            for (int b = 0; b < result.count / area; b++)
+            {
+                int l = torch.Offset(b, batch, lhs) * rows * depth;
+                int r = torch.Offset(b, batch, rhs) * depth * cols;
+                for (int i = 0; i < rows; i++)
+                    for (int j = 0; j < cols; j++)
+                    {
+                        long acc = 0;
+                        double total = 0.0;
+                        for (int k = 0; k < depth; k++)
+                        {
+                            int u = left.Address(l + i * depth + k);
+                            int v = right.Address(r + k * cols + j);
+                            if (left.dtype == ScalarType.Float64) total += left.ReadDouble(u) * right.ReadDouble(v);
+                            else acc = unchecked(acc + left.ReadInteger(u) * right.ReadInteger(v));
+                        }
+                        int index = b * area + i * cols + j;
+                        if (result.dtype == ScalarType.Float64) result.version.Doubles[index] = total;
+                        else result.WriteInteger(index, acc);
+                    }
+            }
+            return result;
+        }
+    }
+}

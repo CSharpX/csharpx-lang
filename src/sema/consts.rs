@@ -51,7 +51,8 @@ pub(super) fn valid_const_type(ty: &Type) -> bool {
                 | Type::Enum(_)
                 | Type::Class(_)
                 | Type::Array(_)
-                | Type::Matrix(_)
+                | Type::Matrix(_, _)
+                | Type::ArrayBase
         )
 }
 
@@ -169,12 +170,7 @@ pub(super) struct ConstEnv<'a, 'b> {
 
 impl ConstEnv<'_, '_> {
     fn same_declaration(&self, class: &str) -> bool {
-        let current = self.current_class.split('<').next().unwrap();
-        let owner = class.split('<').next().unwrap();
-        current == owner
-            || current
-                .split_once("#lambda")
-                .is_some_and(|(context, _)| context == owner)
+        super::inside_declaration(&self.current_class, class)
     }
 
     fn accessible(&self, access: Access, owner: &str, through: &str) -> bool {
@@ -234,6 +230,36 @@ impl ConstEnv<'_, '_> {
         res
     }
 
+    // Call sites build an omitted nullable argument as a value. The parameter
+    // itself need not be a legal type for a C# const field or local.
+    pub(super) fn parameter_default(&mut self, node: &ast::Expr, target: &Type) -> Result<Expr> {
+        let mut expr = node;
+        while let A::Group(inner) = &expr.kind {
+            expr = inner;
+        }
+        let empty = || Expr {
+            ty: target.clone(),
+            kind: E::Builtin(Builtin::DefaultValue, vec![]),
+        };
+        if matches!(expr.kind, A::Default(None))
+            || matches!(&expr.kind, A::Default(Some(t)) if t == target)
+        {
+            return Ok(empty());
+        }
+        let Some(inner) = self.expansion.nullable_inner(target) else {
+            return self.eval_as(expr, target, 0, Overflow::Default);
+        };
+        let value = self.eval(expr, 0, Overflow::Default)?;
+        if value.ty == Null {
+            return Ok(empty());
+        }
+        let converted = Self::convert_const(&expr.loc, value, inner, Overflow::Default)?;
+        Ok(Expr {
+            ty: target.clone(),
+            kind: E::Struct(None, vec![(0, converted), (1, constant(Bool, 1))]),
+        })
+    }
+
     pub(super) fn eval_as(
         &mut self,
         node: &ast::Expr,
@@ -274,7 +300,11 @@ impl ConstEnv<'_, '_> {
                 ty: Decimal,
                 kind: E::Decimal([0, 0]),
             },
-            Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_) => Expr {
+            Type::String
+            | Type::Class(_)
+            | Type::Array(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase => Expr {
                 ty: ty.clone(),
                 kind: E::Null,
             },
@@ -284,8 +314,10 @@ impl ConstEnv<'_, '_> {
 
     fn convert_const(loc: &Loc, value: Expr, target: Type, mode: Overflow) -> Result<Expr> {
         if value.ty == target {
-            if matches!(target, Type::Class(_) | Type::Array(_) | Type::Matrix(_))
-                && !matches!(value.kind, E::Null)
+            if matches!(
+                target,
+                Type::Class(_) | Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase
+            ) && !matches!(value.kind, E::Null)
             {
                 bail!(
                     "{loc}: error CSXX2009: a const of reference type '{target}' other than string can only be initialized with null"
@@ -296,7 +328,11 @@ impl ConstEnv<'_, '_> {
         if value.ty == Null {
             if matches!(
                 target,
-                Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_)
+                Type::String
+                    | Type::Class(_)
+                    | Type::Array(_)
+                    | Type::Matrix(_, _)
+                    | Type::ArrayBase
             ) {
                 return Ok(Expr {
                     ty: target,

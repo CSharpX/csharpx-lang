@@ -1,0 +1,5 @@
+System.Console.WriteLine(1);
+static class Outer {
+    public partial class Item<A,B> { }
+    public partial class Item<B,A> { }
+}

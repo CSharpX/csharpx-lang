@@ -1,0 +1,161 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor searchsorted(Tensor sorted_sequence, Tensor values, bool out_int32 = false,
+                                      bool right = false, Tensor sorter = null)
+        => Tensor.Locate(sorted_sequence,values,out_int32,right,sorter,false);
+    public static Tensor searchsorted(Tensor sorted_sequence, Scalar values, bool out_int32, bool right, Tensor sorter)
+    {
+        if (values == null || is_complex(values.Type)) throw new ArgumentException("Expected a real search value.");
+        Tensor scalar = values.Type == ScalarType.Bool ? tensor(values.Truth()) :
+            (is_integral(values.Type) ? Tensor.Wrapped(sorted_sequence,values.ToInt64())
+                                      : Tensor.Wrapped(sorted_sequence,values.RealNumber()));
+        return Tensor.Locate(sorted_sequence,scalar,out_int32,right,sorter,false);
+    }
+    public static Tensor searchsorted(Tensor sorted_sequence, Scalar values, bool out_int32 = false, bool right = false)
+        => searchsorted(sorted_sequence,values,out_int32,right,null);
+    public static Tensor bucketize(Tensor input, Tensor boundaries, bool outInt32 = false, bool right = false)
+        => input.bucketize(boundaries,outInt32,right);
+    public static Tensor isin(Tensor tensor, Tensor test_elements, bool assumeUnique = false, bool invert = false)
+        => tensor.isin(test_elements,assumeUnique,invert);
+
+    public partial class Tensor
+    {
+        public Tensor bucketize(Tensor boundaries, bool outInt32 = false, bool right = false)
+        {
+            if (boundaries.dim() != 1) throw new ArgumentException("bucketize expects a vector of boundaries.");
+            return Locate(boundaries,this,outInt32,right,null,false);
+        }
+
+        // Duplicates cannot change a membership result. Both paths remain
+        // correct when assumeUnique is set, without a separate deduplication.
+        public Tensor isin(Tensor test_elements, bool assumeUnique = false, bool invert = false)
+            => Locate(test_elements,this,false,invert,null,true);
+
+        internal static Tensor Locate(Tensor bins, Tensor keys, bool narrow, bool right, Tensor order, bool membership)
+        {
+            int placement = ResolvePlacement(bins,keys);
+            int rank = (int)bins.dim();
+            if (bins.is_complex() || keys.is_complex() || bins.is_quantized() || keys.is_quantized())
+                throw new ArgumentException("Search requires real non-quantized data.");
+            if (membership && (bins.dtype == ScalarType.Bool || keys.dtype == ScalarType.Bool))
+                throw new ArgumentException("isin does not accept boolean tensors.");
+            ScalarType kind = torch.result_type(bins,keys);
+            if (kind == ScalarType.Bool) throw new ArgumentException("Boolean search is not supported.");
+            if (!membership && rank == 0) throw new ArgumentException("Search boundaries must have a dimension.");
+            if (!membership && rank > 1)
+            {
+                if (rank != keys.dim()) throw new ArgumentException("Search ranks must match.");
+                for (int i = 0; i < rank-1; i++)
+                    if (bins.size(i) != keys.size(i)) throw new ArgumentException("Search batch dimensions differ.");
+            }
+            int width = membership ? bins.count : (int)bins.size(-1);
+            int queries = membership || rank == 1 ? keys.count : (int)keys.size(-1);
+            if (order is not null)
+            {
+                ResolvePlacement(bins,order);
+                if (order.dtype != int64 || !SameShape(bins.dimensions,order.dimensions))
+                    throw new ArgumentException("sorter must have Int64 entries and the boundary shape.");
+                // An unchanged device argsort already proves the index bound.
+#if CSXX_GPU_HOST
+                if (!order.is_device_resident || order.version.IndexLimit <= 0 || order.version.IndexLimit > width)
+#endif
+                {
+                    order.RequireIndices(false);
+                    for (int j = 0; j < order.count; j++) order.CheckedIndex(j,width,false);
+                }
+            }
+            Tensor result = new Tensor(keys.dimensions,membership ? ScalarType.Bool : (narrow ? int32 : int64));
+            result.version.Placement = placement;
+            if (keys.count == 0) return result;
+            if (width == 0) return membership && right ? result.fill_(1L) : result;
+            Tensor table = bins.CastData(kind);
+            Tensor values = keys.CastData(kind);
+            bool small = membership && width <= 32;
+            if (membership && !small) table = table.detach().reshape(-1).sort().Values;
+            int format = table.OrderFormat();
+#if CSXX_GPU_HOST
+            if (placement >= 0)
+            {
+                result.LocateDevice(table,values,order,width,queries,format,right,small);
+                return result;
+            }
+#endif
+            table.EnsureHost(false);
+            values.EnsureHost(false);
+            if (order is not null) order.EnsureHost(false);
+            for (int i = 0; i < keys.count; i++)
+            {
+                ulong key = values.OrderWord(i,format);
+                int start = (i/queries)*width;
+                int lo = 0;
+                int hi = width;
+                bool hit = false;
+                while (lo < hi)
+                {
+                    int mid = small ? lo : lo+(hi-lo)/2;
+                    int pos = order is null ? mid : order.CheckedIndex(start+mid,width,false);
+                    int cmp = IeeeFunctions.SearchCompare(table.OrderWord(start+pos,format),key,format);
+                    if (membership && cmp == 0) { hit = true; break; }
+                    if (small || cmp < 0 || (!membership && (cmp == 2 || (right && cmp == 0)))) lo = mid+1;
+                    else hi = mid;
+                }
+                if (membership) result.version.Bools[i] = hit != right;
+                else result.WriteInteger(i,lo);
+            }
+            return result;
+        }
+
+#if CSXX_GPU_HOST
+        private void LocateDevice(Tensor table, Tensor keys, Tensor order, int width, int queries, int format,
+                                  bool right, bool small)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                bool ordered = order is not null;
+                bool member = dtype == ScalarType.Bool;
+                bool useInt = dtype == int32;
+                nint bins = DisposeScope.Input(table,0);
+                nint values = DisposeScope.Input(keys,1);
+                nint sorter = ordered ? DisposeScope.Input(order,2) : IntPtr.Zero;
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                nint wide = member || useInt ? IntPtr.Zero : dst;
+                nint narrow = useInt ? dst : IntPtr.Zero;
+                nint matches = member ? dst : IntPtr.Zero;
+                int bytes = (int)keys.element_size();
+                int offset = 0;
+                while (offset < count)
+                {
+                    int n = Math.Min(65535*128,count-offset);
+                    int blocks = (n+127)/128;
+                    nint stream = DisposeScope.BeginDispatch();
+                    int rc;
+                    if (bytes == 8)
+                        rc = Kernels.Locate64(blocks,128,bins,values,sorter,wide,narrow,matches,table.count,count,
+                            width,queries,format,offset,ordered,small,member,useInt,right,stream);
+                    else if (bytes == 4)
+                        rc = Kernels.Locate32(blocks,128,bins,values,sorter,wide,narrow,matches,table.count,count,
+                            width,queries,format,offset,ordered,small,member,useInt,right,stream);
+                    else if (bytes == 2)
+                        rc = Kernels.Locate16(blocks,128,bins,values,sorter,wide,narrow,matches,table.count,count,
+                            width,queries,format,offset,ordered,small,member,useInt,right,stream);
+                    else
+                        rc = Kernels.Locate8(blocks,128,bins,values,sorter,wide,narrow,matches,table.count,count,
+                            width,queries,format,offset,ordered,small,member,useInt,right,stream);
+                    Cuda.Check(rc);
+                    offset += n;
+                }
+                AttachDevice(dst,owner);
+                if (!member && width < int.MaxValue) version.IndexLimit = width+1;
+                if (own) DetachFromDisposeScope();
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

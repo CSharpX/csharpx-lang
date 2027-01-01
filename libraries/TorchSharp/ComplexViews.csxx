@@ -1,0 +1,151 @@
+using System;
+using System.Numerics;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor view_as_complex(Tensor input) => input.view_as_complex();
+    public static Tensor view_as_real(Tensor input) => input.view_as_real();
+    public static Tensor real(Tensor input) => input.real;
+    public static Tensor imag(Tensor input) => input.imag;
+    public static Tensor conj(Tensor input) => input.conj();
+    public static Tensor conj_physical(Tensor input) => input.conj_physical();
+    public static Tensor conj_physical_(Tensor input) => input.conj_physical_();
+    public static bool is_conj(Tensor input) => input.is_conj();
+    public static Tensor resolve_conj(Tensor input) => input.resolve_conj();
+    public static Tensor is_neg(Tensor input) => tensor(input.is_neg());
+    public static Tensor resolve_neg(Tensor input) => input.resolve_neg();
+
+    public static Tensor complex(Tensor real, Tensor imag)
+    {
+        if (real.dtype != imag.dtype || (real.dtype != float32 && real.dtype != float64))
+            throw new ArgumentException("complex requires two float32 or two float64 inputs.");
+        Tensor.ResolvePlacement(real,imag);
+        long[] size = Broadcast(real.shape,imag.shape);
+        return stack(new Tensor[]{real.broadcast_to(size),imag.broadcast_to(size)},-1).view_as_complex();
+    }
+
+    public static Tensor polar(Tensor abs, Tensor angle)
+    {
+        if (abs.dtype != angle.dtype || (abs.dtype != float32 && abs.dtype != float64))
+            throw new ArgumentException("polar requires matching float32 or float64 inputs.");
+        return complex(abs.mul(angle.cos()),abs.mul(angle.sin()));
+    }
+
+    public partial class Tensor
+    {
+        private Complex ComplexAt(int i)
+        {
+            int at = RealIndex(i);
+            double x = Lane(at);
+            double y = Lane(at+1);
+            return new Complex(x,conjugated ? -y : y);
+        }
+
+        private void WriteComplex(int i, double x, double y)
+        {
+            int at = RealIndex(i);
+            if (conjugated) y = -y;
+            if (version.Full != null)
+            {
+                version.Full[at] = (float)x;
+                version.Full[at+1] = (float)y;
+            }
+            else if (version.Pairs != null) version.Pairs[at/2]=((float)x,(float)y);
+            else if (version.ComplexValues != null) version.ComplexValues[at/2]=new Complex(x,y);
+            else
+            {
+                version.Doubles[at] = x;
+                version.Doubles[at+1] = y;
+            }
+        }
+
+        private T ComplexValue<T>(int i) where T : unmanaged
+        {
+            Complex z = ComplexAt(i);
+            if (version.Kind == float32)
+            {
+                var pair = ((float)z.Real,(float)z.Imaginary);
+                if (pair is T value) return value;
+            }
+            else if (z is T wide) return wide;
+            throw new ArgumentException("Use (float,float) for complex64 or Complex for complex128.");
+        }
+
+        private bool PairLayout()
+        {
+            int last = dimensions.Length - 1;
+            if (last < 0 || dimensions[last] != 2 || steps[last] != 1 ||
+                negativeView || (storage_offset() & 1L) != 0) return false;
+            for (int i=0;i<last;i++) if ((steps[i] & 1L) != 0) return false;
+            return true;
+        }
+
+        public Tensor view_as_complex()
+        {
+            if ((dtype != float32 && dtype != float64) || !PairLayout())
+                throw new ArgumentException("Expected real floating pairs with unit final stride, even outer strides and even offset.");
+            int rank = dimensions.Length-1;
+            long[] size = new long[rank];
+            long[] layout = new long[rank];
+            for (int i=0;i<rank;i++) { size[i]=dimensions[i]; layout[i]=steps[i]/2; }
+            return Track(new Tensor(this,size,layout,origin/2,1),Op.AsComplex,this);
+        }
+
+        public Tensor view_as_real()
+        {
+            if (!is_complex()) throw new ArgumentException("Expected a complex tensor.");
+            if (conjugated) throw new ArgumentException("Call resolve_conj() before view_as_real().");
+            int rank = dimensions.Length;
+            long[] size = new long[rank+1];
+            long[] layout = new long[rank+1];
+            for (int i=0;i<rank;i++) { size[i]=dimensions[i]; layout[i]=ProductStride(steps[i],2); }
+            size[rank]=2;
+            layout[rank]=1;
+            return Track(new Tensor(this,size,layout,RealIndex(origin),-1),Op.AsReal,this);
+        }
+
+        private Tensor Component(int part)
+        {
+            if (!is_complex())
+            {
+                if (part==0) return this;
+                throw new ArgumentException("imag requires a complex tensor.");
+            }
+            Tensor x = conjugated ? conj() : this;
+            Tensor result = x.view_as_real().select(-1,part);
+            if (part==0 || !conjugated) return result;
+            // Preserve the alias: assigning through conj().imag writes the
+            // opposite sign to the shared imaginary lane.
+            Tensor signed = result.detach();
+            signed.negativeView = true;
+            return Track(signed,Op.NegativeView,result);
+        }
+
+        public Tensor real => Component(0);
+        public Tensor imag => Component(1);
+        public bool is_conj() { RequireValid(); return conjugated; }
+        public bool is_neg() { RequireValid(); return negativeView; }
+        public Tensor resolve_conj() => is_conj() ? clone() : this;
+        public Tensor resolve_neg() => is_neg() ? clone() : this;
+
+        public Tensor conj()
+        {
+            if (!is_complex()) return this;
+            Tensor result = detach();
+            result.conjugated = !conjugated;
+            return Track(result,Op.Conjugate,this);
+        }
+
+        public Tensor conj_physical() => is_complex() ? conj().clone() : this;
+        public Tensor conj_physical_()
+        {
+            if (!is_complex()) return this;
+            if (tracking && GradMode.Enabled)
+                throw new InvalidOperationException("Use detach() before conjugating a tracked tensor in place.");
+            ValidateWrite();
+            return copy_(conj());
+        }
+    }
+}

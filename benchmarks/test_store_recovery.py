@@ -15,7 +15,7 @@ from verify_store_api import check, client, request, serve
 
 def exercise(exe, db, workers, stress):
     first = "unobserved '★'"
-    texts = ["x", "a" * 1900, "next '日本語'\n★", "z"]
+    texts = ["x", "a" * 1900, "next '♪♫★'\n★", "z"]
     expected = [(1, first, 1)]
     with serve(exe, db, 2 + len(texts), 8, workers, stress) as port:
         # The independent writer lock makes it impossible to commit until

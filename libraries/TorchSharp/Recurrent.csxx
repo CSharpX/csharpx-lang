@@ -1,0 +1,38 @@
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public enum NonLinearities { ReLU = 0, Tanh = 1 }
+
+        public static RNNCell RNNCell(long inputSize, long hiddenSize,
+            NonLinearities nonLinearity = nn.NonLinearities.Tanh, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new RNNCell(inputSize,hiddenSize,nonLinearity,bias,device,dtype);
+
+        public static GRUCell GRUCell(long inputSize, long hiddenSize, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new GRUCell(inputSize,hiddenSize,bias,device,dtype);
+
+        public static LSTMCell LSTMCell(long inputSize, long hiddenSize, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new LSTMCell(inputSize,hiddenSize,bias,device,dtype);
+        public static RNN RNN(long inputSize, long hiddenSize, long numLayers = 1,
+            NonLinearities nonLinearity = nn.NonLinearities.Tanh, bool bias = true, bool batchFirst = false,
+            double dropout = 0.0, bool bidirectional = false, Device? device = null, ScalarType? dtype = null)
+            => new RNN(inputSize,hiddenSize,numLayers,nonLinearity,bias,batchFirst,dropout,bidirectional,device,dtype);
+
+        public static GRU GRU(long inputSize, long hiddenSize, long numLayers = 1,
+            bool bias = true, bool batchFirst = false,
+            double dropout = 0.0, bool bidirectional = false, Device device = null, ScalarType? dtype = null)
+            => new GRU(inputSize,hiddenSize,numLayers,bias,batchFirst,dropout,bidirectional,device,dtype);
+
+        public static LSTM LSTM(long inputSize, long hiddenSize, long numLayers = 1,
+            bool bias = true, bool batchFirst = false,
+            double dropout = 0.0, bool bidirectional = false, Device? device = null, ScalarType? dtype = null)
+            => new LSTM(inputSize,hiddenSize,numLayers,bias,batchFirst,dropout,bidirectional,device,dtype);
+    }
+}

@@ -1,0 +1,218 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+using static DrmProbe;
+
+Check(cudaStreamCreate(out nint stream));
+Check(cudaStreamCreate(out nint other));
+cudaExternalSemaphoreHandleDesc d = default;
+d.handle.fd = makeSource(0U);
+d.type = cudaExternalSemaphoreHandleTypeNvSciSync;
+if (cudaImportExternalSemaphore(out nint invalid,ref d) != cudaErrorNotSupported ||
+    invalid != IntPtr.Zero || isOpen(d.handle.fd) != 1) throw new Exception("Unsupported handle was consumed");
+d.type = cudaExternalSemaphoreHandleTypeOpaqueFd;
+d.flags = 1U;
+if (cudaImportExternalSemaphore(out invalid,ref d) != cudaErrorInvalidValue ||
+    isOpen(d.handle.fd) != 1) throw new Exception("Import flags");
+d.flags = 0U;
+capabilities(0);
+if (cudaImportExternalSemaphore(out invalid,ref d) != cudaErrorNotSupported ||
+    isOpen(d.handle.fd) != 1 || counters(0) != 0) throw new Exception("Missing DRM capability");
+capabilities(1);
+if (cudaImportExternalSemaphore(out invalid,ref d) != cudaErrorInvalidResourceHandle ||
+    invalid != IntPtr.Zero || isOpen(d.handle.fd) != 1 || counters(0) != 0) throw new Exception("Invalid DRM object");
+Cuda.CloseFd(d.handle.fd);
+d.handle.fd = makeSource(1U);
+Check(cudaImportExternalSemaphore(out nint binary,ref d));
+if (isOpen(d.handle.fd) != 0) throw new Exception("Caller still owns binary FD");
+d.type = cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd;
+d.handle.fd = makeSource(2U);
+Check(cudaImportExternalSemaphore(out nint timeline,ref d));
+if (isOpen(d.handle.fd) != 0 || counters(0) != 2) throw new Exception("Timeline import");
+unsafe
+{
+    const ulong high = 0x100000003UL;
+    nint* keys = stackalloc nint[2];
+    cudaExternalSemaphoreSignalParams* signals = stackalloc cudaExternalSemaphoreSignalParams[2];
+    cudaExternalSemaphoreWaitParams* waits = stackalloc cudaExternalSemaphoreWaitParams[2];
+    keys[0] = binary;
+    keys[1] = timeline;
+    for (int i = 0; i < 2; i++) { signals[i] = default; waits[i] = default; }
+    nint handles = (nint)keys;
+    nint argsOut = (nint)signals;
+    nint argsIn = (nint)waits;
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,0U,stream) != cudaErrorInvalidValue ||
+        cudaWaitExternalSemaphoresAsync(handles,IntPtr.Zero,1U,stream) != cudaErrorInvalidValue ||
+        cudaWaitExternalSemaphoresAsync(handles,argsIn,uint.MaxValue,stream) != cudaErrorInvalidValue ||
+        cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream) != cudaErrorInvalidValue)
+        throw new Exception("Array bounds or zero timeline signal");
+    signals[1].@params.fence.value = high;
+    waits[1].@params.fence.value = high-1UL;
+    signals[1].flags = 1U;
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream) != cudaErrorInvalidValue)
+        throw new Exception("Signal flags");
+    signals[1].flags = 0U;
+    keys[1] = binary;
+    if (cudaWaitExternalSemaphoresAsync(handles,argsIn,2U,stream) != cudaErrorInvalidValue)
+        throw new Exception("Duplicate wait");
+    keys[1] = new IntPtr(42);
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream) != cudaErrorInvalidResourceHandle)
+        throw new Exception("Invalid key");
+    keys[1] = timeline;
+#if CSXX_ASCEND
+    setCapture(1);
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream) != cudaErrorStreamCaptureUnsupported)
+        throw new Exception("Native capture cannot reuse a single-use packet");
+    setCapture(0);
+    setFailure(1);
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream) != 733)
+        throw new Exception("Rejected enqueue status");
+    setFailure(0);
+#endif
+    Check(cudaStreamSynchronize(stream));
+    if (counters(1) != 0 || counters(3) != 0) throw new Exception("Partial invalid submission");
+    Check(cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream));
+    Check(cudaWaitExternalSemaphoresAsync(handles,argsIn,2U,stream));
+    keys[0] = IntPtr.Zero;
+    signals[1].@params.fence.value = high+9UL;
+    waits[1].@params.fence.value = high+9UL;
+#if CSXX_ASCEND
+    if (counters(1) != 0 || cudaDestroyExternalSemaphore(binary) != cudaErrorNotReady)
+        throw new Exception("Pending callback lifetime");
+#endif
+    Check(cudaStreamSynchronize(stream));
+    if (currentPoint(1) != 0UL || currentPoint(2) != high || counters(1) != 2 || counters(2) != 1 || counters(3) != 2)
+        throw new Exception("Binary reset, 64-bit timeline or delayed packet");
+    keys[0] = binary;
+    // A failed wait must not reset a binary fence or lose its status when a
+    // different stream synchronizes or new work enters the registry.
+    int failure = cudaWaitExternalSemaphoresAsync(handles,argsIn,1U,stream);
+#if CSXX_ASCEND
+    Check(failure);
+    Check(drainQueue(stream));
+    Check(cudaStreamSynchronize(other));
+    failure = cudaStreamSynchronize(stream);
+    Check(cudaStreamSynchronize(stream));
+#endif
+    if (failure != cudaErrorOperatingSystem || counters(2) != 1) throw new Exception("Failed wait");
+
+    signals[1].@params.fence.value = high+1UL;
+    waits[1].@params.fence.value = high+1UL;
+    Check(cudaGraphCreate(out nint graph));
+    var s = new cudaExternalSemaphoreSignalNodeParams { extSemArray = handles, paramsArray = argsOut, numExtSems = 2U };
+    var w = new cudaExternalSemaphoreWaitNodeParams { extSemArray = handles, paramsArray = argsIn, numExtSems = 2U };
+    Check(cudaGraphAddExternalSemaphoresSignalNode(out nint a,graph,IntPtr.Zero,0UL,ref s));
+    Check(cudaGraphAddExternalSemaphoresWaitNode(out nint b,graph,(nint)(&a),1UL,ref w));
+    Check(cudaGraphExternalSemaphoresSignalNodeGetParams(a,out cudaExternalSemaphoreSignalNodeParams saved));
+    Check(cudaGraphExternalSemaphoresWaitNodeGetParams(b,out cudaExternalSemaphoreWaitNodeParams waited));
+    if (saved.extSemArray == handles || saved.paramsArray == argsOut || saved.numExtSems != 2U ||
+        waited.extSemArray == handles || waited.paramsArray == argsIn || waited.numExtSems != 2U ||
+        cudaGraphExternalSemaphoresSignalNodeGetParams(b,out cudaExternalSemaphoreSignalNodeParams wrong) != cudaErrorInvalidValue ||
+        wrong.numExtSems != 0U) throw new Exception("Node parameter ownership");
+    Check(cudaGraphExternalSemaphoresSignalNodeSetParams(a,ref saved));
+    Check(cudaGraphExternalSemaphoresWaitNodeSetParams(b,ref waited));
+    Check(cudaGraphClone(out nint clone,graph));
+    Check(cudaGraphNodeFindInClone(out nint copy,a,clone));
+    Check(cudaGraphInstantiate(out nint job,graph));
+    s.numExtSems = 1U;
+    w.numExtSems = 1U;
+    if (cudaGraphExecExternalSemaphoresSignalNodeSetParams(job,a,ref s) != cudaErrorInvalidValue ||
+        cudaGraphExecExternalSemaphoresWaitNodeSetParams(job,b,ref w) != cudaErrorInvalidValue)
+        throw new Exception("Executable count changed");
+    Check(cudaGraphExternalSemaphoresSignalNodeSetParams(a,ref s));
+    Check(cudaGraphExternalSemaphoresWaitNodeSetParams(b,ref w));
+    if (cudaGraphExecUpdate(job,graph,out cudaGraphExecUpdateResultInfo update) != cudaErrorGraphExecUpdateFailure)
+        throw new Exception("Full update changed count");
+    s.numExtSems = 2U;
+    w.numExtSems = 2U;
+    signals[1].@params.fence.value = high+2UL;
+    waits[1].@params.fence.value = high+2UL;
+    Check(cudaGraphExecExternalSemaphoresSignalNodeSetParams(job,a,ref s));
+    Check(cudaGraphExecExternalSemaphoresWaitNodeSetParams(job,b,ref w));
+    Check(cudaGraphDestroy(graph));
+    Check(cudaGraphExternalSemaphoresSignalNodeGetParams(copy,out saved));
+    cudaExternalSemaphoreSignalParams* retained = (cudaExternalSemaphoreSignalParams*)saved.paramsArray;
+    if (retained[1].@params.fence.value != high+1UL) throw new Exception("Clone aliasing");
+    Check(cudaGraphDestroy(clone));
+    signals[1].@params.fence.value = 0UL;
+    keys[1] = IntPtr.Zero;
+    Check(cudaGraphLaunch(job,stream));
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaGraphExecDestroy(job));
+    if (currentPoint(2) != high+2UL || counters(2) != 2) throw new Exception("Executable replay");
+
+    keys[1] = timeline;
+    signals[1].@params.fence.value = high+3UL;
+    waits[1].@params.fence.value = high+3UL;
+    Check(cudaGraphCreate(out graph));
+    cudaGraphNodeParams generic = default;
+    generic.type = cudaGraphNodeTypeExtSemaphoreSignal;
+    generic.extSemSignal.extSemArray = handles;
+    generic.extSemSignal.paramsArray = argsOut;
+    generic.extSemSignal.numExtSems = 2U;
+    Check(cudaGraphAddNode(out a,graph,IntPtr.Zero,0UL,ref generic));
+    generic = default;
+    generic.type = cudaGraphNodeTypeExtSemaphoreWait;
+    generic.extSemWait.extSemArray = handles;
+    generic.extSemWait.paramsArray = argsIn;
+    generic.extSemWait.numExtSems = 2U;
+    Check(cudaGraphAddNode(out b,graph,(nint)(&a),1UL,ref generic));
+    Check(cudaGraphInstantiate(out job,graph));
+    Check(cudaGraphDestroy(graph));
+    Check(cudaGraphLaunch(job,stream));
+    Check(cudaDeviceSynchronize());
+    Check(cudaGraphExecDestroy(job));
+    if (currentPoint(2) != high+3UL || counters(2) != 3) throw new Exception("Generic replay");
+
+    Check(cudaGraphCreate(out graph));
+    Check(cudaStreamBeginCaptureToGraph(stream,graph,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+    signals[1].@params.fence.value = high+4UL;
+    waits[1].@params.fence.value = 0UL;
+    Check(cudaSignalExternalSemaphoresAsync(handles,argsOut,2U,stream));
+    Check(cudaWaitExternalSemaphoresAsync(handles,argsIn,2U,stream));
+    Check(cudaStreamEndCapture(stream,out nint captured));
+    if (graph != captured || currentPoint(2) != high+3UL) throw new Exception("Eager capture");
+    keys[1] = IntPtr.Zero;
+    signals[1].@params.fence.value = high+5UL;
+    Check(cudaGraphInstantiate(out job,graph));
+    Check(cudaGraphDestroy(graph));
+    Check(cudaGraphLaunch(job,stream));
+    Check(cudaStreamSynchronize(stream));
+    if (currentPoint(2) != high+4UL || counters(2) != 4 || counters(3) != 8)
+        throw new Exception("Capture replay or point-zero wait");
+    Check(cudaDestroyExternalSemaphore(timeline));
+    if (cudaGraphLaunch(job,stream) != cudaErrorInvalidResourceHandle)
+        throw new Exception("Graph dereferenced a stale handle");
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaGraphExecDestroy(job));
+    Check(cudaDestroyExternalSemaphore(binary));
+    if (cudaSignalExternalSemaphoresAsync(handles,argsOut,1U,stream) != cudaErrorInvalidResourceHandle ||
+        cudaDestroyExternalSemaphore(binary) != cudaErrorInvalidResourceHandle || counters(0) != 0)
+        throw new Exception("Dangling external semaphore");
+}
+Check(cudaStreamDestroy(other));
+Check(cudaStreamDestroy(stream));
+Console.WriteLine("External semaphores passed");
+return 0;
+
+internal static class DrmProbe
+{
+    [DllImport("libdrm.so.2")]
+    internal static extern int makeSource(uint token);
+    [DllImport("libdrm.so.2")]
+    internal static extern int isOpen(int fd);
+    [DllImport("libdrm.so.2")]
+    internal static extern void capabilities(int enabled);
+    [DllImport("libdrm.so.2")]
+    internal static extern int counters(int index);
+    [DllImport("libdrm.so.2")]
+    internal static extern ulong currentPoint(int index);
+#if CSXX_ASCEND
+    [DllImport("libdrm.so.2")]
+    internal static extern void setFailure(int reject);
+    [DllImport("libdrm.so.2")]
+    internal static extern void setCapture(int value);
+    [DllImport("libdrm.so.2")]
+    internal static extern int drainQueue(nint stream);
+#endif
+}

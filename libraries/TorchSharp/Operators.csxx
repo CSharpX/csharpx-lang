@@ -1,0 +1,52 @@
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public static Tensor operator +(Tensor value) => value;
+        public static Tensor operator -(Tensor value) => torch.neg(value);
+
+        public static Tensor operator +(Tensor left, Tensor right) => torch.add(left, right);
+        public static Tensor operator -(Tensor left, Tensor right) => torch.sub(left, right);
+        public static Tensor operator *(Tensor left, Tensor right) => torch.mul(left, right);
+        public static Tensor operator /(Tensor left, Tensor right) => torch.div(left, right);
+
+        internal static Tensor Wrapped(Tensor input, long value)
+        {
+            if (input.dtype == ScalarType.Bool) return torch.tensor(value);
+            if (input.is_floating_point()) return torch.tensor(value, dtype: input.dtype);
+            return input.dim() == 0 ? torch.tensor(value, dtype: input.dtype) : torch.tensor(value);
+        }
+        internal static Tensor Wrapped(Tensor input, double value)
+            => torch.tensor(value, dtype: input.is_floating_point() ? input.dtype : input.dtype==complex128 ? float64 : ScalarType.Float32);
+
+        public static Tensor operator +(Tensor left, long right) => torch.add(left, Wrapped(left, right));
+        public static Tensor operator +(long left, Tensor right) => torch.add(Wrapped(right, left), right);
+        public static Tensor operator -(Tensor left, long right) => torch.sub(left, Wrapped(left, right));
+        public static Tensor operator -(long left, Tensor right) => torch.sub(Wrapped(right, left), right);
+        public static Tensor operator *(Tensor left, long right) => torch.mul(left, Wrapped(left, right));
+        public static Tensor operator *(long left, Tensor right) => torch.mul(Wrapped(right, left), right);
+        public static Tensor operator /(Tensor left, long right) => torch.div(left, Wrapped(left, right));
+        public static Tensor operator /(long left, Tensor right) => torch.div(Wrapped(right, left), right);
+
+        public static Tensor operator +(Tensor left, double right) => torch.add(left, Wrapped(left, right));
+        public static Tensor operator +(double left, Tensor right) => torch.add(Wrapped(right, left), right);
+        public static Tensor operator -(Tensor left, double right) => torch.sub(left, Wrapped(left, right));
+        public static Tensor operator -(double left, Tensor right) => torch.sub(Wrapped(right, left), right);
+        public static Tensor operator *(Tensor left, double right) => torch.mul(left, Wrapped(left, right));
+        public static Tensor operator *(double left, Tensor right) => torch.mul(Wrapped(right, left), right);
+        public static Tensor operator /(Tensor left, double right) => torch.div(left, Wrapped(left, right));
+        public static Tensor operator /(double left, Tensor right) => torch.div(Wrapped(right, left), right);
+
+        public Tensor add(long other) => torch.add(this, Wrapped(this, other));
+        public Tensor sub(long other, float alpha = 1.0f) => torch.sub(this, Wrapped(this, other), alpha);
+        public Tensor mul(long other) => torch.mul(this, Wrapped(this, other));
+        public Tensor div(long other) => torch.div(this, Wrapped(this, other));
+    }
+
+    public static Tensor add(Tensor input, long other) => input.add(other);
+    public static Tensor sub(Tensor input, long other, float alpha = 1.0f) => input.sub(other, alpha);
+    public static Tensor mul(Tensor input, long other) => input.mul(other);
+    public static Tensor div(Tensor input, long other) => input.div(other);
+}

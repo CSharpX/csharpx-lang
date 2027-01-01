@@ -4,6 +4,42 @@ use crate::ast::*;
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterAttrs {
+    Reject,
+    Managed,
+    Com,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Enclosing<'a> {
+    pub(super) path: &'a str,
+    parameters: &'a [String],
+    rules: &'a [ParameterRule],
+}
+
+impl Enclosing<'_> {
+    pub(super) fn capture(
+        self,
+        loc: &Loc,
+        parameters: &mut Vec<String>,
+        rules: &mut Vec<ParameterRule>,
+    ) -> Result<()> {
+        if self.parameters.is_empty() {
+            return Ok(());
+        }
+        for p in parameters.iter() {
+            ensure!(
+                !self.parameters.contains(p),
+                "{loc}: error CSXX2014: use a distinct name for nested type parameter '{p}'"
+            );
+        }
+        parameters.splice(0..0, self.parameters.iter().cloned());
+        rules.splice(0..0, self.rules.iter().cloned());
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Modifiers {
     pub(super) is_async: bool,
@@ -18,6 +54,7 @@ pub(super) struct Modifiers {
     pub(super) is_const: bool,
     pub(super) abstract_class: bool,
     pub(super) sealed: bool,
+    pub(super) hides_base: bool,
     pub(super) dispatch: Dispatch,
     pub(super) external: bool,
     pub(super) readonly: bool,
@@ -35,6 +72,7 @@ pub(super) struct ParsedTypeAttrs {
 }
 
 pub(super) struct TypeHeader<'t> {
+    pub(super) declared_access: Option<Access>,
     pub(super) name: String,
     pub(super) type_params: Vec<String>,
     pub(super) body: Node<'t>,
@@ -75,6 +113,11 @@ impl Reader<'_> {
         mut decl: &'s [Node<'t>],
     ) -> Result<(Modifiers, &'s [Node<'t>])> {
         let kind = node.kind();
+        let class_property = kind == "property_declaration"
+            && node
+                .parent()
+                .and_then(|n| n.parent())
+                .is_some_and(|n| n.kind() == "class_declaration");
         let mut access = None;
         let mut flags = Modifiers::default();
         while let [modifier, rest @ ..] = decl
@@ -84,6 +127,16 @@ impl Reader<'_> {
         {
             let word = self.text(*modifier);
             match word {
+                "new"
+                    if kind == "method_declaration"
+                        && !flags.hides_base
+                        && node
+                            .parent()
+                            .and_then(|n| n.parent())
+                            .is_some_and(|c| c.kind() == "class_declaration") =>
+                {
+                    flags.hides_base = true;
+                }
                 "static"
                     if !flags.is_static
                         && !flags.is_const
@@ -91,6 +144,8 @@ impl Reader<'_> {
                             kind,
                             "class_declaration"
                                 | "method_declaration"
+                                | "operator_declaration"
+                                | "conversion_operator_declaration"
                                 | "constructor_declaration"
                                 | "property_declaration"
                                 | "field_declaration"
@@ -144,15 +199,18 @@ impl Reader<'_> {
                     flags.abstract_class = true
                 }
                 "sealed"
-                    if matches!(
-                        kind,
-                        "class_declaration" | "method_declaration" | "record_declaration"
-                    ) && !flags.sealed =>
+                    if (class_property
+                        || matches!(
+                            kind,
+                            "class_declaration" | "method_declaration" | "record_declaration"
+                        ))
+                        && !flags.sealed =>
                 {
                     flags.sealed = true
                 }
                 "virtual" | "abstract" | "override"
-                    if kind == "method_declaration" && flags.dispatch == Dispatch::Normal =>
+                    if (kind == "method_declaration" || class_property)
+                        && flags.dispatch == Dispatch::Normal =>
                 {
                     flags.dispatch = match word {
                         "virtual" => Dispatch::Virtual,
@@ -213,6 +271,19 @@ impl Reader<'_> {
                 "internal" if access.is_none() && kind != "local_function_statement" => {
                     access = Some(Access::Internal)
                 }
+                "private"
+                    if access.is_none()
+                        && matches!(
+                            kind,
+                            "class_declaration" | "struct_declaration" | "interface_declaration"
+                        )
+                        && node
+                            .parent()
+                            .and_then(|p| p.parent())
+                            .is_some_and(|parent| parent.kind() == "class_declaration") =>
+                {
+                    access = Some(Access::Private)
+                }
                 "private" | "protected"
                     if access.is_none()
                         && !matches!(
@@ -237,6 +308,11 @@ impl Reader<'_> {
             }
             decl = rest;
         }
+        ensure!(
+            !flags.hides_base || flags.dispatch != Dispatch::Override,
+            "{}: error CSXX1003: 'new' and 'override' are mutually exclusive",
+            self.loc(node)
+        );
         flags.explicit_access = access.is_some();
         flags.access = access.unwrap_or_default();
         if kind == "class_declaration" {
@@ -247,7 +323,7 @@ impl Reader<'_> {
                 self.loc(node)
             );
         }
-        if kind == "method_declaration" && flags.sealed {
+        if (kind == "method_declaration" || class_property) && flags.sealed {
             ensure!(
                 flags.dispatch == Dispatch::Override,
                 "{}: error CSXX1003: a sealed method requires override",
@@ -323,12 +399,13 @@ impl Reader<'_> {
                     "{loc}: error CSXX2014: new() must be the last constraint"
                 );
                 match v.kind() {
-                    "class" | "struct" => {
+                    "class" | "struct" | "unmanaged" => {
                         ensure!(
                             i == 0,
-                            "{loc}: error CSXX2014: class or struct must be the first constraint"
+                            "{loc}: error CSXX2014: class or struct must be the first constraint and cannot be combined with unmanaged"
                         );
                         rule.reference = Some(v.kind() == "class");
+                        rule.unmanaged = v.kind() == "unmanaged";
                     }
                     "constructor_constraint" => {
                         ensure!(
@@ -831,6 +908,7 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(TypeHeader {
+            declared_access: flags.explicit_access.then_some(flags.access),
             name: self.type_name(*id)?,
             type_params,
             body: *body,
@@ -865,10 +943,17 @@ impl Reader<'_> {
         Ok(name)
     }
 
-    pub(super) fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
+    pub(super) fn class(
+        &self,
+        node: Node,
+        using_interop: bool,
+        owner: Enclosing<'_>,
+        file: &mut File,
+    ) -> Result<Class> {
         let TypeHeader {
+            declared_access,
             name,
-            type_params,
+            mut type_params,
             readonly: _,
             is_ref: _,
             is_partial,
@@ -886,7 +971,24 @@ impl Reader<'_> {
             body,
         } = self.type_decl(node, using_interop)?;
         let interface = node.kind() == "interface_declaration";
+        let services = file
+            .imports
+            .iter()
+            .any(|i| i.path == "System.Runtime.CompilerServices");
         let loc = self.loc(self.field(node, "name")?);
+        let declared_name = if owner.path.is_empty() {
+            name.clone()
+        } else {
+            format!("{}.{name}", owner.path)
+        };
+        let mut rules = self.parameter_rules(node, &type_params)?;
+        owner.capture(&loc, &mut type_params, &mut rules)?;
+        let path = type_owner(&declared_name, type_params.len());
+        let enclosing = Enclosing {
+            path: &path,
+            parameters: &type_params,
+            rules: &rules,
+        };
         if com_import.is_some() {
             ensure!(
                 type_params.is_empty() && !static_class && !abstract_class && interfaces.is_empty(),
@@ -904,11 +1006,46 @@ impl Reader<'_> {
                     member,
                     com_import.is_some(),
                     using_interop,
+                    services,
                 )?),
-                "property_declaration" if interface && com_import.is_none() => {
+                "property_declaration" | "indexer_declaration"
+                    if interface && com_import.is_none() =>
+                {
                     self.interface_property(member, &mut methods)?;
                 }
                 _ if interface => return Err(self.unsupported(member)),
+                "class_declaration" | "interface_declaration" if com_import.is_none() => {
+                    let child = self.class(member, using_interop, enclosing, file)?;
+                    ensure!(
+                        self.text(self.field(member, "name")?) != name,
+                        "{}: error CSXX2002: a nested {} cannot have its enclosing type's name",
+                        child.loc,
+                        if child.interface {
+                            "interface"
+                        } else {
+                            "class"
+                        }
+                    );
+                    file.classes.push(child);
+                }
+                "struct_declaration" if com_import.is_none() => {
+                    ensure!(
+                        self.text(self.field(member, "name")?) != name,
+                        "{}: error CSXX2002: a nested struct cannot have its enclosing type's name",
+                        self.loc(member)
+                    );
+                    self.struct_decl(member, file, using_interop, services, enclosing)?;
+                }
+                "enum_declaration" if type_params.is_empty() && com_import.is_none() => {
+                    let mut decl = self.enum_decl(member)?;
+                    ensure!(
+                        decl.name != name,
+                        "{}: error CSXX2002: a nested enum cannot have its enclosing type's name",
+                        decl.loc
+                    );
+                    decl.name = format!("{declared_name}.{}", decl.name);
+                    file.enums.push(decl);
+                }
                 "constructor_declaration" if com_import.is_some() => {
                     let c_parts = parts(member);
                     let (c_flags, c_decl) = self.modifiers(member, &c_parts)?;
@@ -934,8 +1071,18 @@ impl Reader<'_> {
                         self.loc(member)
                     );
                 }
-                "method_declaration" | "constructor_declaration" => {
-                    let parsed = self.method(member, &name, using_interop, false, false)?;
+                "method_declaration"
+                | "constructor_declaration"
+                | "operator_declaration"
+                | "conversion_operator_declaration" => {
+                    let parsed =
+                        self.method(member, &name, using_interop, services, false, false)?;
+                    ensure!(
+                        !parsed.extension
+                            || (owner.path.is_empty() && static_class && type_params.is_empty()),
+                        "{}: error CSXX1003: extension methods require a top-level non-generic static class",
+                        parsed.loc
+                    );
                     if parsed.name == "#cctor" {
                         ensure!(
                             static_ctor.is_none(),
@@ -956,8 +1103,14 @@ impl Reader<'_> {
                     false,
                     false,
                 )?,
+                "indexer_declaration" if !static_class => {
+                    self.computed_property(member, &mut methods, true)?
+                }
                 "property_declaration" => {
-                    if self.is_computed_property(member) {
+                    if self.is_computed_property(member)
+                        || named(member)
+                            .any(|m| m.kind() == "modifier" && self.text(m) == "abstract")
+                    {
                         self.computed_property(member, &mut methods, true)?;
                     } else {
                         fields.push(self.property(
@@ -986,14 +1139,15 @@ impl Reader<'_> {
             methods.push(Self::static_init_method(&loc, static_inits, static_ctor));
         }
         Ok(Class {
+            declared_access,
             delegate: false,
             record: false,
             is_partial,
             com_import,
             json_serializable,
             loc,
-            name,
-            rules: self.parameter_rules(node, &type_params)?,
+            name: declared_name,
+            rules,
             type_params,
             static_class,
             abstract_class,
@@ -1074,8 +1228,19 @@ impl Reader<'_> {
         if let Some(body) = body {
             for member in named(body) {
                 match member.kind() {
-                    "method_declaration" | "constructor_declaration" => {
-                        let parsed = self.method(member, &name, false, true, false)?;
+                    "method_declaration"
+                    | "constructor_declaration"
+                    | "operator_declaration"
+                    | "conversion_operator_declaration" => {
+                        let services = file
+                            .imports
+                            .iter()
+                            .any(|i| i.path == "System.Runtime.CompilerServices");
+                        let interop = file
+                            .imports
+                            .iter()
+                            .any(|i| i.path == "System.Runtime.InteropServices");
+                        let parsed = self.method(member, &name, interop, services, true, false)?;
                         if parsed.name == "#cctor" {
                             ensure!(
                                 members.static_ctor.is_none(),
@@ -1132,6 +1297,7 @@ impl Reader<'_> {
                 "{loc}: error CSXX1003: a record struct cannot be declared sealed"
             );
             let mut stored_fields = vec![];
+            let mut auto_properties = vec![];
             if !members.methods.is_empty()
                 || !members.fields.is_empty()
                 || !members.static_initializers.is_empty()
@@ -1159,6 +1325,9 @@ impl Reader<'_> {
                         field.loc
                     );
                     stored_fields.push((field.access, field.setter));
+                    if field.property {
+                        auto_properties.push(field.name.clone());
+                    }
                     fields.push((field.loc, field.ty, field.name));
                 }
                 if !members.static_initializers.is_empty() || members.static_ctor.is_some() {
@@ -1178,6 +1347,7 @@ impl Reader<'_> {
                 must_dispose: attrs.must_dispose,
                 interfaces: record_interfaces,
                 stored_fields,
+                auto_properties,
                 record: Some(if flags.readonly {
                     RecordStruct::ReadOnly
                 } else {
@@ -1233,7 +1403,19 @@ impl Reader<'_> {
             self.loc(*id)
         );
         let prop_loc = self.loc(*id);
-        let prop_name = self.ident(*id)?;
+        ensure!(
+            flags.dispatch != Dispatch::Abstract || !self.is_computed_property(node),
+            "{prop_loc}: error CSXX1003: an abstract property cannot have an accessor body"
+        );
+        let first = methods.len();
+        let (prop_name, body, index) = if node.kind() == "indexer_declaration" {
+            let [list, rest @ ..] = body else {
+                return Err(self.unsupported(node));
+            };
+            ("#index".to_owned(), rest, Some(*list))
+        } else {
+            (self.ident(*id)?, body, None)
+        };
         let prop_ty = self.ty(*ty, false)?;
         let instance = !flags.is_static;
         match body {
@@ -1250,15 +1432,17 @@ impl Reader<'_> {
                     },
                 };
                 methods.push(Method {
+                    hides_base: false,
+                    overload_priority: 0,
                     contracts: vec![],
-                    loc: prop_loc,
+                    loc: prop_loc.clone(),
                     name: getter_name(&prop_name),
                     instance,
                     external: false,
                     ffi: None,
                     is_async: false,
                     access: flags.access,
-                    dispatch: Dispatch::Normal,
+                    dispatch: flags.dispatch,
                     base_args: None,
                     this_init: false,
                     type_params: vec![],
@@ -1292,10 +1476,23 @@ impl Reader<'_> {
                     let [kw, acc_body @ ..] = rest else {
                         return Err(self.unsupported(accessor));
                     };
+                    ensure!(
+                        flags.dispatch == Dispatch::Normal || acc_access != Access::Private,
+                        "{prop_loc}: error CSXX1003: private accessors on virtual properties are not supported"
+                    );
                     match kw.kind() {
                         "get" if !saw_get => {
                             saw_get = true;
                             let stmt = match acc_body {
+                                [semi]
+                                    if semi.kind() == ";"
+                                        && flags.dispatch == Dispatch::Abstract =>
+                                {
+                                    Stmt {
+                                        loc: self.loc(*semi),
+                                        kind: StmtKind::Empty,
+                                    }
+                                }
                                 [block] if block.kind() == "block" => self.stmt(*block)?,
                                 [arrow, semi]
                                     if arrow.kind() == "arrow_expression_clause"
@@ -1319,6 +1516,8 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                hides_base: false,
+                                overload_priority: 0,
                                 contracts: vec![],
                                 loc: prop_loc.clone(),
                                 name: getter_name(&prop_name),
@@ -1327,7 +1526,7 @@ impl Reader<'_> {
                                 ffi: None,
                                 is_async: false,
                                 access: acc_access,
-                                dispatch: Dispatch::Normal,
+                                dispatch: flags.dispatch,
                                 base_args: None,
                                 this_init: false,
                                 type_params: vec![],
@@ -1344,6 +1543,15 @@ impl Reader<'_> {
                         "set" if allow_setter && !saw_set => {
                             saw_set = true;
                             let stmt = match acc_body {
+                                [semi]
+                                    if semi.kind() == ";"
+                                        && flags.dispatch == Dispatch::Abstract =>
+                                {
+                                    Stmt {
+                                        loc: self.loc(*semi),
+                                        kind: StmtKind::Empty,
+                                    }
+                                }
                                 [block] if block.kind() == "block" => self.stmt(*block)?,
                                 [arrow, semi]
                                     if arrow.kind() == "arrow_expression_clause"
@@ -1367,6 +1575,8 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                hides_base: false,
+                                overload_priority: 0,
                                 contracts: vec![],
                                 loc: self.loc(*kw),
                                 name: crate::ast::setter_name(&prop_name),
@@ -1375,7 +1585,7 @@ impl Reader<'_> {
                                 ffi: None,
                                 is_async: false,
                                 access: acc_access,
-                                dispatch: Dispatch::Normal,
+                                dispatch: flags.dispatch,
                                 base_args: None,
                                 this_init: false,
                                 type_params: vec![],
@@ -1399,6 +1609,54 @@ impl Reader<'_> {
                 );
             }
             _ => return Err(self.unsupported(node)),
+        }
+        if let Some(list) = index {
+            self.indexer_signature(
+                list,
+                &prop_loc,
+                flags.is_static,
+                flags.access,
+                &mut methods[first..],
+            )?;
+        }
+        Ok(())
+    }
+
+    // An interface dispatches the same accessor signatures as its implementing
+    // class. Index parameters precede the assigned value in both setters.
+    fn indexer_signature(
+        &self,
+        list: Node,
+        prop_loc: &Loc,
+        is_static: bool,
+        access: Access,
+        methods: &mut [Method],
+    ) -> Result<()> {
+        let (params, defaults, _, scoped, variadic) = self.method_parameters(list)?;
+        ensure!(
+            !is_static
+                && !params.is_empty()
+                && defaults.iter().all(Option::is_none)
+                && !scoped.contains(&true)
+                && params
+                    .iter()
+                    .all(|(_, ty, id)| !matches!(ty, Type::ByRef(..)) && id != "value"),
+            "{prop_loc}: error CSXX1003: indexers require one or more value parameters without defaults"
+        );
+        for method in methods {
+            let getter = method.computed_property().is_some();
+            ensure!(
+                !getter || method.access == access,
+                "{prop_loc}: error CSXX1003: an indexer getter must have the declared accessibility"
+            );
+            method.name = if getter { INDEX_GET } else { INDEX_SET }.into();
+            method.params.splice(..0, params.clone());
+            // A setter receives the getter's already packed params array,
+            // followed by the assigned value.
+            method.is_params = getter && variadic;
+            method.param_defaults.resize(method.params.len(), None);
+            method.param_scoped.resize(method.params.len(), false);
+            method.param_in.resize(method.params.len(), false);
         }
         Ok(())
     }
@@ -1452,6 +1710,8 @@ impl Reader<'_> {
             ),
         };
         Ok(Method {
+            hides_base: false,
+            overload_priority: 0,
             contracts: vec![],
             loc: self.loc(*id),
             name: getter_name(&self.ident(*id)?),
@@ -1508,6 +1768,8 @@ impl Reader<'_> {
             stmts.push(body);
         }
         Method {
+            hides_base: false,
+            overload_priority: 0,
             contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
@@ -1568,6 +1830,8 @@ impl Reader<'_> {
             })
             .collect();
         Method {
+            hides_base: false,
+            overload_priority: 0,
             contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
@@ -1610,6 +1874,8 @@ impl Reader<'_> {
         let (attr_lists, after_attrs) = children.split_at(attr_count);
         let mut field_offset: Option<u32> = None;
         let mut linker_section: Option<String> = None;
+        use crate::ast::StaticStorage;
+        let mut storage = StaticStorage::Global;
         for &list in attr_lists {
             for item in named(list) {
                 if item.kind() != "attribute" {
@@ -1622,6 +1888,21 @@ impl Reader<'_> {
                     _ => return Err(self.unsupported(item)),
                 };
                 let raw_name = self.callee(name_node)?;
+                let attr = raw_name.strip_suffix("Attribute").unwrap_or(&raw_name);
+                if matches!(attr, "ThreadStatic" | "System.ThreadStatic") {
+                    ensure!(
+                        storage == StaticStorage::Global
+                            && args_node.is_none_or(|args| named(args).next().is_none()),
+                        "{}: error CSXX1003: [ThreadStatic] takes no arguments and cannot be repeated",
+                        self.loc(item)
+                    );
+                    storage = if attr == "ThreadStatic" {
+                        StaticStorage::UnqualifiedThread
+                    } else {
+                        StaticStorage::Thread
+                    };
+                    continue;
+                }
                 let short = self.parse_interop_attr_name(name_node, &raw_name, using_interop)?;
                 match short {
                     "FieldOffset" if field_offset.is_none() => {
@@ -1670,6 +1951,13 @@ impl Reader<'_> {
             "{}: error CSXX1003: static fields cannot be required",
             self.loc(node)
         );
+        if storage != StaticStorage::Global {
+            ensure!(
+                flags.is_static && !flags.is_const && linker_section.is_none(),
+                "{}: error CSXX1003: [ThreadStatic] requires a non-const static field without [LinkerSection]",
+                self.loc(node)
+            );
+        }
         if field_offset.is_some() {
             ensure!(
                 in_struct && !flags.is_static && !flags.is_const,
@@ -1772,6 +2060,7 @@ impl Reader<'_> {
                     const_value: None,
                     field_offset,
                     linker_section: None,
+                    storage: StaticStorage::Global,
                     fixed_buffer: Some((ty.clone(), parsed_len as u32)),
                     setter: flags.setter(),
                 });
@@ -1816,6 +2105,7 @@ impl Reader<'_> {
                 const_value,
                 field_offset,
                 linker_section: linker_section.clone(),
+                storage,
                 fixed_buffer: None,
                 setter: if flags.is_const {
                     Setter::Constructor
@@ -1835,6 +2125,11 @@ impl Reader<'_> {
     ) -> Result<ClassField> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
+        ensure!(
+            flags.dispatch == Dispatch::Normal,
+            "{}: error CSXX1003: virtual auto-properties require explicit accessor bodies",
+            self.loc(node)
+        );
         let (ty, id, accessors, init_value) = match decl {
             [ty, id, accessors] => (*ty, *id, *accessors, None),
             [ty, id, accessors, eq, value, semi] if eq.kind() == "=" && semi.kind() == ";" => {
@@ -1871,6 +2166,7 @@ impl Reader<'_> {
                 {
                     setter = Some(match (self.text(*access), flags.access) {
                         ("private", access) if access != Access::Private => Setter::Private,
+                        ("internal", Access::Public) => Setter::Internal,
                         ("protected", Access::Public) if !flags.is_static => Setter::Protected,
                         _ => return Err(self.unsupported(accessor)),
                     });
@@ -2130,7 +2426,7 @@ impl Reader<'_> {
     fn method_parameters_inner(
         &self,
         list: Node,
-        allow_com_attrs: bool,
+        attrs: ParameterAttrs,
         using_interop: bool,
     ) -> Result<(
         Vec<(Loc, Type, String)>,
@@ -2139,14 +2435,15 @@ impl Reader<'_> {
         Vec<bool>,
         bool,
         Vec<Option<ComMarshalAs>>,
+        bool,
     )> {
-        if list.kind() != "parameter_list" {
+        if !matches!(list.kind(), "parameter_list" | "bracketed_parameter_list") {
             return Err(self.unsupported(list));
         }
         let all_parts = parts(list);
         let tokens: Vec<Node> = all_parts
             .into_iter()
-            .filter(|n| !matches!(n.kind(), "(" | ")" | ","))
+            .filter(|n| !matches!(n.kind(), "(" | ")" | "[" | "]" | ","))
             .collect();
         let (nodes, trailing_params) = match tokens.as_slice() {
             [head @ .., kw, ty_node, id_node]
@@ -2163,6 +2460,7 @@ impl Reader<'_> {
         let mut in_flags = Vec::with_capacity(total_count);
         let mut scoped_flags = Vec::with_capacity(total_count);
         let mut marshals = Vec::with_capacity(total_count);
+        let mut extension = false;
         let mut is_params = false;
         let mut saw_default = false;
         for (index, p) in nodes.iter().copied().enumerate() {
@@ -2180,7 +2478,7 @@ impl Reader<'_> {
             let (param_attrs, after_attrs) = children.split_at(attr_count);
             let mut param_marshal: Option<ComMarshalAs> = None;
             if !param_attrs.is_empty() {
-                if !allow_com_attrs {
+                if attrs == ParameterAttrs::Reject {
                     return Err(self.unsupported(param_attrs[0]));
                 }
                 for &alist in param_attrs {
@@ -2197,7 +2495,7 @@ impl Reader<'_> {
                         let raw = self.callee(aname)?;
                         let short = self.parse_interop_attr_name(aname, &raw, using_interop)?;
                         match short {
-                            "In" | "Out" => {
+                            "In" | "Out" if attrs == ParameterAttrs::Com => {
                                 ensure!(
                                     aargs.is_none_or(|a| named(a).next().is_none()),
                                     "{}: error CSXX1002: [{short}] takes no arguments",
@@ -2214,8 +2512,17 @@ impl Reader<'_> {
                                     "{}: error CSXX1002: MarshalAs expects one UnmanagedType argument",
                                     self.loc(attr)
                                 );
-                                param_marshal =
-                                    Some(self.parse_unmanaged_type_arg(self.only_child(an[0])?)?);
+                                let arg = self.only_child(an[0])?;
+                                if attrs == ParameterAttrs::Managed && !using_interop {
+                                    ensure!(
+                                        self.callee(arg)?.starts_with(
+                                            "System.Runtime.InteropServices.UnmanagedType."
+                                        ),
+                                        "{}: error CSXX1003: UnmanagedType requires 'using System.Runtime.InteropServices;'",
+                                        self.loc(arg)
+                                    );
+                                }
+                                param_marshal = Some(self.parse_unmanaged_type_arg(arg)?);
                             }
                             _ => return Err(self.unsupported(attr)),
                         }
@@ -2233,14 +2540,28 @@ impl Reader<'_> {
                 }
                 other => other,
             };
-            let (mod_word, rest) = match after_scoped {
+            // Both orders are legal. Keep extension lookup orthogonal to
+            // the existing ref/in ABI, including when called as E.M(ref x).
+            let (receiver, mod_word, rest) = match after_scoped {
+                [a, b, rest @ ..]
+                    if self.text(*a) == "this"
+                        && matches!(self.text(*b), "ref" | "in" | "out" | "params") =>
+                {
+                    (true, Some(self.text(*b)), rest)
+                }
+                [a, b, rest @ ..]
+                    if self.text(*b) == "this" && matches!(self.text(*a), "ref" | "in") =>
+                {
+                    (true, Some(self.text(*a)), rest)
+                }
+                [a, rest @ ..] if self.text(*a) == "this" => (true, None, rest),
                 [modifier, rest @ ..]
                     if modifier.kind() == "modifier"
                         || matches!(modifier.kind(), "params" | "in" | "ref" | "out") =>
                 {
-                    (Some(self.text(*modifier)), rest)
+                    (false, Some(self.text(*modifier)), rest)
                 }
-                other => (None, other),
+                other => (false, None, other),
             };
             let (mut ty_node, id_node, def_node) = match rest {
                 [ty, id] => (*ty, *id, None),
@@ -2252,6 +2573,18 @@ impl Reader<'_> {
                 ty_node = named(ty_node)
                     .last()
                     .ok_or_else(|| self.unsupported(ty_node))?;
+            }
+            if receiver {
+                ensure!(
+                    index == 0
+                        && attrs != ParameterAttrs::Com
+                        && !is_scoped
+                        && def_node.is_none()
+                        && matches!(mod_word, None | Some("ref" | "in")),
+                    "{}: error CSXX1003: 'this' must mark the first required value, ref or in parameter of an extension method",
+                    self.loc(p)
+                );
+                extension = true;
             }
             let mut is_in = false;
             let ty = match mod_word {
@@ -2273,7 +2606,7 @@ impl Reader<'_> {
                 }
                 Some("params") => {
                     ensure!(
-                        !allow_com_attrs,
+                        attrs != ParameterAttrs::Com,
                         "{}: error CSXX2032: params arrays are not supported on [ComImport] methods",
                         self.loc(p)
                     );
@@ -2317,7 +2650,7 @@ impl Reader<'_> {
         }
         if let Some((kw, ty_node, id_node)) = trailing_params {
             ensure!(
-                !allow_com_attrs,
+                attrs != ParameterAttrs::Com,
                 "{}: error CSXX2032: params arrays are not supported on [ComImport] methods",
                 self.loc(kw)
             );
@@ -2353,6 +2686,7 @@ impl Reader<'_> {
             scoped_flags,
             is_params,
             marshals,
+            extension,
         ))
     }
 
@@ -2367,7 +2701,13 @@ impl Reader<'_> {
         Vec<bool>,
         bool,
     )> {
-        let (p, d, i, sc, ip, _) = self.method_parameters_inner(list, false, false)?;
+        let (p, d, i, sc, ip, _, extension) =
+            self.method_parameters_inner(list, ParameterAttrs::Reject, false)?;
+        ensure!(
+            !extension,
+            "{}: error CSXX1003: 'this' parameter requires an extension method",
+            self.loc(list)
+        );
         Ok((p, d, i, sc, ip))
     }
 
@@ -2414,7 +2754,15 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         };
         let prop_loc = self.loc(*id);
-        let prop_name = self.ident(*id)?;
+        let first = methods.len();
+        let (prop_name, body, index) = if node.kind() == "indexer_declaration" {
+            let [list, rest @ ..] = body else {
+                return Err(self.unsupported(node));
+            };
+            ("#index".to_owned(), rest, Some(*list))
+        } else {
+            (self.ident(*id)?, body, None)
+        };
         let prop_ty = self.ty(*ty, false)?;
         let instance = !seen_static;
         let method_dispatch = if seen_static {
@@ -2433,7 +2781,9 @@ impl Reader<'_> {
                     return Err(self.unsupported(*arrow));
                 };
                 methods.push(Method {
-                    loc: prop_loc,
+                    hides_base: false,
+                    overload_priority: 0,
+                    loc: prop_loc.clone(),
                     name: getter_name(&prop_name),
                     instance: false,
                     access: Access::Public,
@@ -2481,6 +2831,8 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                hides_base: false,
+                                overload_priority: 0,
                                 loc: prop_loc.clone(),
                                 name: getter_name(&prop_name),
                                 instance,
@@ -2517,6 +2869,8 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                hides_base: false,
+                                overload_priority: 0,
                                 loc: self.loc(*kw),
                                 name: crate::ast::setter_name(&prop_name),
                                 instance,
@@ -2539,7 +2893,74 @@ impl Reader<'_> {
             }
             _ => return Err(self.unsupported(node)),
         }
+        if let Some(list) = index {
+            self.indexer_signature(
+                list,
+                &prop_loc,
+                seen_static,
+                Access::Public,
+                &mut methods[first..],
+            )?;
+        }
         Ok(())
+    }
+
+    fn priority_attribute(
+        &self,
+        attr: Node,
+        services: bool,
+        priority: &mut Option<i32>,
+    ) -> Result<bool> {
+        if attr.kind() != "attribute" {
+            return Ok(false);
+        }
+        let children = parts(attr);
+        let Some(&name) = children.first() else {
+            return Ok(false);
+        };
+        let raw = self.callee(name)?;
+        let simple = raw.strip_suffix("Attribute").unwrap_or(&raw);
+        if simple != "System.Runtime.CompilerServices.OverloadResolutionPriority" {
+            if simple != "OverloadResolutionPriority" {
+                return Ok(false);
+            }
+            ensure!(
+                services,
+                "{}: error CSXX1003: OverloadResolutionPriority requires 'using System.Runtime.CompilerServices;'",
+                self.loc(attr)
+            );
+        }
+        ensure!(
+            priority.is_none(),
+            "{}: error CSXX1003: duplicate OverloadResolutionPriority",
+            self.loc(attr)
+        );
+        let args: Vec<_> = children
+            .get(1)
+            .into_iter()
+            .flat_map(|&n| named(n))
+            .collect();
+        ensure!(
+            args.len() == 1 && self.named_attr_arg(args[0])?.is_none(),
+            "{}: error CSXX1003: OverloadResolutionPriority requires one constant int",
+            self.loc(attr)
+        );
+        let arg = self.expr(self.only_child(args[0])?)?;
+        if let Some(value) = crate::sema::enums::constant_operand(&arg)
+            && matches!(
+                value.ty,
+                Type::Int | Type::Byte | Type::SByte | Type::Short | Type::UShort | Type::Char
+            )
+            && let crate::hir::ExprKind::Const(n) = value.kind
+            && let Ok(num) = i32::try_from(n)
+        {
+            *priority = Some(num);
+            return Ok(true);
+        }
+        bail!(
+            "{}: error CSXX1003: OverloadResolutionPriority requires a constant int",
+            self.loc(attr)
+        )
     }
 
     fn interface_method(
@@ -2547,6 +2968,7 @@ impl Reader<'_> {
         node: Node,
         in_com_interface: bool,
         using_interop: bool,
+        services: bool,
     ) -> Result<Method> {
         let children = parts(node);
         let type_params = node
@@ -2574,10 +2996,8 @@ impl Reader<'_> {
         let (attr_lists, after_attrs) = children.split_at(attr_count);
         let mut preserve_sig = false;
         let mut ret_marshal: Option<ComMarshalAs> = None;
+        let mut priority = None;
         if !attr_lists.is_empty() {
-            if !in_com_interface {
-                return Err(self.unsupported(attr_lists[0]));
-            }
             for &alist in attr_lists {
                 let mut is_return_target = false;
                 for item in named(alist) {
@@ -2599,6 +3019,14 @@ impl Reader<'_> {
                         [n, a] if a.kind() == "attribute_argument_list" => (*n, Some(*a)),
                         _ => return Err(self.unsupported(item)),
                     };
+                    if !is_return_target
+                        && self.priority_attribute(item, services, &mut priority)?
+                    {
+                        continue;
+                    }
+                    if !in_com_interface {
+                        return Err(self.unsupported(item));
+                    }
                     let raw = self.callee(aname)?;
                     let short = self.parse_interop_attr_name(aname, &raw, using_interop)?;
                     match (is_return_target, short) {
@@ -2673,8 +3101,18 @@ impl Reader<'_> {
         let [ty, id, list, tail @ ..] = decl else {
             return Err(self.unsupported(node));
         };
-        let (params, param_defaults, param_in, param_scoped, is_params, param_marshals) =
-            self.method_parameters_inner(*list, in_com_interface, using_interop)?;
+        let attrs = if in_com_interface {
+            ParameterAttrs::Com
+        } else {
+            ParameterAttrs::Managed
+        };
+        let (params, param_defaults, param_in, param_scoped, is_params, param_marshals, extension) =
+            self.method_parameters_inner(*list, attrs, using_interop)?;
+        ensure!(
+            !extension,
+            "{}: error CSXX1003: interfaces cannot declare extension methods",
+            self.loc(*list)
+        );
         let ret = if in_com_interface {
             self.ty_or_ptr(*ty, true)?
         } else {
@@ -2712,6 +3150,8 @@ impl Reader<'_> {
             param_marshals,
         }));
         Ok(Method {
+            hides_base: false,
+            overload_priority: priority.unwrap_or(0),
             contracts: vec![],
             is_async: false,
             dispatch: if seen_static {
@@ -2745,10 +3185,13 @@ impl Reader<'_> {
         node: Node,
         class: &str,
         using_interop: bool,
+        services: bool,
         record: bool,
         in_struct: bool,
     ) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
+        let conversion = node.kind() == "conversion_operator_declaration";
+        let operator = conversion || node.kind() == "operator_declaration";
         let children = parts(node);
         let count = children.partition_point(|n| n.kind() == "attribute_list");
         let (attributes, declaration) = children.split_at(count);
@@ -2757,16 +3200,16 @@ impl Reader<'_> {
         let mut linker_section: Option<String> = None;
         let mut is_panic_handler = false;
         let mut is_fuzz_target = false;
+        let mut visit_fields = None;
+        let mut priority = None;
         for &list in attributes {
             if self.has_contract(list) {
                 self.contracts(list, &mut contracts)?;
                 continue;
             }
-            if constructor {
-                return Err(self.unsupported(list));
-            }
             let attr_items: Vec<_> = named(list).collect();
-            if attr_items.len() == 1
+            if !constructor
+                && attr_items.len() == 1
                 && let Ok(parsed_ffi) = self.ffi_attribute(list, using_interop)
             {
                 ensure!(
@@ -2778,6 +3221,12 @@ impl Reader<'_> {
                 continue;
             }
             for item in attr_items {
+                if self.priority_attribute(item, services, &mut priority)? {
+                    continue;
+                }
+                if constructor {
+                    return Err(self.unsupported(item));
+                }
                 if item.kind() != "attribute" {
                     return Err(self.unsupported(item));
                 }
@@ -2788,6 +3237,29 @@ impl Reader<'_> {
                     _ => return Err(self.unsupported(item)),
                 };
                 let raw_name = self.callee(name_node)?;
+                if matches!(
+                    raw_name.as_str(),
+                    "CSharpX.VisitFields" | "CSharpX.VisitFieldsAttribute"
+                ) {
+                    let args = args_node
+                        .map(|a| named(a).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    ensure!(
+                        visit_fields.is_none()
+                            && args.len() == 1
+                            && self.named_attr_arg(args[0])?.is_none(),
+                        "{}: error CSXX1003: [CSharpX.VisitFields] expects one callback name",
+                        self.loc(item)
+                    );
+                    let callback = self.string_arg(self.only_child(args[0])?)?;
+                    ensure!(
+                        !callback.is_empty() && !callback.contains(['#', '.', '\0']),
+                        "{}: error CSXX1003: invalid field callback name",
+                        self.loc(item)
+                    );
+                    visit_fields = Some(callback);
+                    continue;
+                }
                 if matches!(
                     raw_name.as_str(),
                     "FuzzTarget"
@@ -2837,6 +3309,19 @@ impl Reader<'_> {
             }
         }
         let (flags, decl) = self.modifiers(node, declaration)?;
+        if priority.is_some() {
+            ensure!(
+                !class.is_empty()
+                    && !conversion
+                    && !(constructor && flags.is_static)
+                    && !matches!(
+                        flags.dispatch,
+                        Dispatch::Override | Dispatch::SealedOverride
+                    ),
+                "{}: error CSXX1003: OverloadResolutionPriority cannot be applied to this member",
+                self.loc(node)
+            );
+        }
         if linker_section.is_some() {
             ensure!(
                 flags.is_static && !flags.external && flags.dispatch == Dispatch::Normal,
@@ -2864,6 +3349,19 @@ impl Reader<'_> {
                 self.loc(node)
             );
         }
+        if visit_fields.is_some() {
+            ensure!(
+                !flags.is_static
+                    && !flags.external
+                    && !flags.is_async
+                    && !in_struct
+                    && !flags.is_partial
+                    && flags.dispatch == Dispatch::Virtual
+                    && flags.access != Access::Private,
+                "{}: error CSXX1003: [CSharpX.VisitFields] requires an accessible virtual instance method",
+                self.loc(node)
+            );
+        }
         let external = flags.external;
         let is_import = matches!(ffi, Some(FfiAttr::Import { .. }));
         let is_export = matches!(ffi, Some(FfiAttr::Export { .. }));
@@ -2885,6 +3383,32 @@ impl Reader<'_> {
             );
         }
         let (ret, id, tail) = match (constructor, decl) {
+            (false, [id, keyword, ty, tail @ ..]) if conversion && keyword.kind() == "operator" => {
+                ensure!(
+                    attributes.is_empty()
+                        && flags.is_static
+                        && flags.access == Access::Public
+                        && matches!(id.kind(), "implicit" | "explicit")
+                        && ty.kind() != "checked",
+                    "{}: error CSXX1003: conversion operators must be public static and unchecked",
+                    self.loc(node)
+                );
+                (self.ty_or_ptr(*ty, false)?, id, tail)
+            }
+            (false, [ty, keyword, id, tail @ ..]) if operator && keyword.kind() == "operator" => {
+                ensure!(
+                    (attributes.is_empty()
+                        || priority.is_some()
+                            && attributes.len() == 1
+                            && named(attributes[0]).count() == 1)
+                        && flags.is_static
+                        && flags.access == Access::Public,
+                    "{}: error CSXX1003: operators must be public static without attributes",
+                    self.loc(node)
+                );
+                (self.ty_or_ptr(*ty, true)?, id, tail)
+            }
+            _ if operator => return Err(self.unsupported(node)),
             (true, [id, tail @ ..]) => (Type::Void, id, tail),
             (false, [ty, id, tail @ ..]) => (self.ty_or_ptr(*ty, true)?, id, tail),
             _ => return Err(self.unsupported(node)),
@@ -2903,9 +3427,57 @@ impl Reader<'_> {
         let [list, rest @ ..] = tail else {
             return Err(self.unsupported(node));
         };
-        let mut name = self.ident(*id)?;
-        let (params, param_defaults, param_in, param_scoped, is_params) =
-            self.method_parameters(*list)?;
+        // A MarshalAs annotation on a managed call is metadata. Validate
+        // its spelling, but do not change the normal bool ABI or argument
+        // binding. Imports and exports need their own marshalling support.
+        let attrs = if external || is_export {
+            ParameterAttrs::Reject
+        } else {
+            ParameterAttrs::Managed
+        };
+        let (params, param_defaults, param_in, param_scoped, is_params, _, extension) =
+            self.method_parameters_inner(*list, attrs, using_interop)?;
+        ensure!(
+            !extension
+                || (flags.is_static
+                    && !class.is_empty()
+                    && !record
+                    && !in_struct
+                    && !constructor
+                    && !operator),
+            "{}: error CSXX1003: extension methods require a static method in a top-level non-generic static class",
+            self.loc(*list)
+        );
+        let mut name = if operator {
+            ensure!(
+                ret != Type::Void
+                    && type_params.is_empty()
+                    && !is_params
+                    && (conversion || param_defaults.iter().all(Option::is_none))
+                    && params.iter().enumerate().all(|(i, (_, ty, _))| !matches!(
+                        ty,
+                        Type::ByRef(..)
+                    ) || conversion
+                        && param_in.get(i) == Some(&true)),
+                "{}: error CSXX1003: operators require a return value and ordinary required value parameters",
+                self.loc(*id)
+            );
+            let token = self.text(*id);
+            let name = match (token, params.len()) {
+                ("implicit", 1) if conversion => IMPLICIT_CONVERSION,
+                ("explicit", 1) if conversion => EXPLICIT_CONVERSION,
+                _ => user_operator(token, params.len()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: error CSXX1003: unsupported operator '{token}' with arity {}",
+                        self.loc(*id),
+                        params.len()
+                    )
+                })?,
+            };
+            name.to_owned()
+        } else {
+            self.ident(*id)?
+        };
         if external {
             ensure!(
                 !is_params,
@@ -3080,7 +3652,10 @@ impl Reader<'_> {
             body
         };
         Ok(Method {
+            hides_base: flags.hides_base,
+            overload_priority: priority.unwrap_or(0),
             contracts,
+            extension,
             is_async: flags.is_async,
             is_partial: flags.is_partial,
             dispatch,
@@ -3103,12 +3678,13 @@ impl Reader<'_> {
             linker_section,
             is_panic_handler,
             is_fuzz_target,
+            visit_fields,
             body,
         })
     }
 
     pub(super) fn top_level_function(&self, node: Node, using_interop: bool) -> Result<Method> {
-        let mut method = self.method(node, "", using_interop, false, false)?;
+        let mut method = self.method(node, "", using_interop, false, false, false)?;
         method.instance = false;
         method.access = Access::Internal;
         Ok(method)
@@ -3124,6 +3700,49 @@ mod tests {
 
     fn read(source: &str) -> anyhow::Result<File> {
         parse(Path::new("Classes.csxx"), source)
+    }
+
+    #[test]
+    fn managed_parameter_marshaling_validates_metadata_without_changing_the_abi() {
+        let file = read(
+            r#"using System.Runtime.InteropServices;
+            public class Flags {
+                public static bool Read([MarshalAs(UnmanagedType.U1)] bool value = false) => value;
+                public static bool Read([MarshalAsAttribute(UnmanagedType.I1)] bool value, int n) => !value;
+            }"#,
+        )
+        .unwrap();
+        let method = &file.classes[0].methods[0];
+        assert!(method.ffi.is_none() && !method.external);
+        assert_eq!(method.params[0].1, Type::Bool);
+        assert!(method.param_defaults[0].is_some());
+        read(
+            r#"interface IFlags { bool Read([System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.U1)] bool value); }"#,
+        )
+        .unwrap();
+        for arg in [
+            "[MarshalAs(UnmanagedType.Missing)]",
+            "[MarshalAs(1)]",
+            "[MarshalAs(UnmanagedType.U1,UnmanagedType.I1)]",
+            "[MarshalAs(UnmanagedType.U1),MarshalAs(UnmanagedType.U1)]",
+            "[Other]",
+        ] {
+            let src = format!(
+                "using System.Runtime.InteropServices; class N {{
+                static bool F({arg} bool value) => value; }}"
+            );
+            assert!(read(&src).is_err(), "{arg}");
+        }
+        for src in [
+            "class N { static bool F([MarshalAs(UnmanagedType.U1)] bool v) => v; }",
+            r#"using System.Runtime.InteropServices; class N {
+                [DllImport("x")] static extern bool F([MarshalAs(UnmanagedType.U1)] bool v); }"#,
+            r#"using System.Runtime.InteropServices; class N {
+                [UnmanagedCallersOnly(EntryPoint="f")] static int F([MarshalAs(UnmanagedType.U1)] int v) => v; }"#,
+        ] {
+            assert!(read(src).is_err(), "{src}");
+        }
     }
 
     #[test]
@@ -3445,7 +4064,7 @@ mod tests {
             "var item = base[1];",
             "F(out 1);",
             "F(ref int x);",
-            "unsafe { int* p; }",
+            "unsafe { var p; }",
             "class C(int x) {}",
             "class C<T> where T : struct, new() {}",
             "class C { public Wrong() {} }",

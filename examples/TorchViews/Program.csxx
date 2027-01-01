@@ -1,0 +1,40 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// Sequence-major storage, with unused slots before and after the active KV window.
+const int capacity = 266;
+const int width = 17;
+const int length = 257;
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var scope = NewDisposeScope();
+using (scope)
+{
+    var q = zeros(2, 8, 1, width, device: target);
+    var k = zeros(2, capacity, 2, width, device: target);
+    var v = arange(2 * capacity * 2 * width,dtype:float32).reshape(2, capacity, 2, width).to(target);
+    var activeK = k.narrow(1, 5, length).transpose(1, 2);
+    var activeV = v.narrow(1, 5, length).transpose(1, 2);
+    var output = scaled_dot_product_attention(q, activeK, activeV, enable_gqa: true);
+#if CSXX_GPU_HOST
+    if (!output.is_device_resident || scope.DevicePacks != 0 ||
+        scope.DevicePackBytes != 0 || scope.DeviceAllocations != 4 ||
+        scope.Uploads != 3 || scope.Downloads != 0 || scope.StreamSynchronizations != 0)
+        throw new Exception("Unexpected transfer while reading the KV window");
+#endif
+    var data = output.cpu().values;
+    for (int batch = 0; batch < 2; batch++)
+        for (int head = 0; head < 8; head++)
+            for (int i = 0; i < width; i++)
+            {
+                int meanToken = batch * capacity + 5 + length / 2;
+                int expected = (meanToken * 2 + head / 4) * width + i;
+                if (!(Math.Abs(data[(batch * 8 + head) * width + i] - expected) < 0.01f))
+                    throw new Exception("KV offset or grouped head mismatch");
+            }
+}
+Console.WriteLine($"Strided GQA, {scope.DevicePacks} device packs, {scope.DownloadBytes} bytes down");

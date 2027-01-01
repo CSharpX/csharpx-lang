@@ -69,9 +69,12 @@ pub const STRING_COMPARISON: &str = "System.StringComparison";
 pub const STRING_SPLIT_OPTIONS: &str = "System.StringSplitOptions";
 pub const MIDPOINT_ROUNDING: &str = "System.MidpointRounding";
 pub const RANDOM: &str = "System.Random";
+pub const COMPLEX: &str = "System.Numerics.Complex";
 pub const BIT_OPERATIONS: &str = "System.Numerics.BitOperations";
 pub const CONVERT: &str = "System.Convert";
+pub const OBJECT: &str = "System.Object";
 pub const ARRAY_CLASS: &str = "System.Array";
+pub const BUFFER: &str = "System.Buffer";
 pub const GENERIC_QUEUE: &str = "System.Collections.Generic.Queue";
 pub const STACK: &str = "System.Collections.Generic.Stack";
 pub const PRIORITY_QUEUE: &str = "System.Collections.Generic.PriorityQueue";
@@ -149,6 +152,17 @@ pub const LOOKUP: &str = "System.Linq.ILookup";
 pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
 pub const GROUPING: &str = "System.Linq.IGrouping";
 pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
+pub const ILIST: &str = "System.Collections.Generic.IList";
+pub const ICOLLECTION: &str = "System.Collections.Generic.ICollection";
+pub const READONLY_LIST: &str = "System.Collections.Generic.IReadOnlyList";
+pub const READONLY_COLLECTION: &str = "System.Collections.Generic.IReadOnlyCollection";
+pub const ARRAY_LIST_VIEW: &str = "System.Collections.Generic.ArrayListView";
+pub fn list_interface(name: &str) -> bool {
+    matches!(
+        name,
+        ILIST | ICOLLECTION | READONLY_LIST | READONLY_COLLECTION
+    )
+}
 pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
 pub const ASYNC_SEQUENCE: &str = "System.Collections.Generic.IAsyncEnumerable";
 pub const ASYNC_ITERATOR: &str = "System.Collections.Generic.IAsyncEnumerator";
@@ -183,6 +197,8 @@ pub const FILE_STREAM: &str = "System.IO.FileStream";
 pub const FILE_MODE: &str = "System.IO.FileMode";
 pub const STREAM_HANDLE: &str = "System.IO.StreamHandle";
 pub const MEMORY_STREAM: &str = "System.IO.MemoryStream";
+const BINARY_READER: &str = "System.IO.BinaryReader";
+const BINARY_WRITER: &str = "System.IO.BinaryWriter";
 const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREAM];
 
 pub const SQLITE: &str = "System.Data.Sqlite.SqliteConnection";
@@ -295,6 +311,8 @@ const FAULT_TYPES: &[&str] = &[
     "System.DllNotFoundException",
     "System.EntryPointNotFoundException",
     "System.IO.IOException",
+    "System.IO.EndOfStreamException",
+    "System.IO.InvalidDataException",
     "System.IO.FileNotFoundException",
     "System.Collections.Generic.KeyNotFoundException",
 ];
@@ -311,6 +329,7 @@ pub fn value_types() -> HashSet<String> {
         PANIC_HANDLER_ATTR,
         VECTOR128,
         VECTOR256,
+        COMPLEX,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -352,6 +371,8 @@ pub fn types() -> HashSet<String> {
         "System.Int32",
         "System.Int64",
         "System.Single",
+        "System.Half",
+        "CSharpX.BFloat16",
         "System.Double",
         "System.Decimal",
         "System.String",
@@ -365,6 +386,7 @@ pub fn types() -> HashSet<String> {
         PANIC_HANDLER_ATTR,
         VECTOR128,
         VECTOR256,
+        COMPLEX,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -378,6 +400,7 @@ pub fn types() -> HashSet<String> {
         PROCESS,
         PROCESS_START_INFO,
         PROCESS_RESULT,
+        "System.GC",
         INT_PTR,
         UINT_PTR,
         MARSHAL,
@@ -400,7 +423,9 @@ pub fn types() -> HashSet<String> {
         RANDOM,
         BIT_OPERATIONS,
         CONVERT,
+        OBJECT,
         ARRAY_CLASS,
+        BUFFER,
         GENERIC_QUEUE,
         STACK,
         PRIORITY_QUEUE,
@@ -430,6 +455,12 @@ pub fn types() -> HashSet<String> {
         "System.Linq.Joined",
         "System.Linq.QueryPair",
         SEQUENCE,
+        ILIST,
+        ICOLLECTION,
+        READONLY_LIST,
+        READONLY_COLLECTION,
+        ARRAY_LIST_VIEW,
+        "System.Collections.Generic.ListCursor",
         ITERATOR,
         ASYNC_SEQUENCE,
         ASYNC_ITERATOR,
@@ -460,6 +491,7 @@ pub fn types() -> HashSet<String> {
         "System.Action",
         "System.Predicate",
         "System.Comparison",
+        REFERENCE_TUPLE,
         EXCEPTION,
         PAIR,
         LIST,
@@ -473,6 +505,8 @@ pub fn types() -> HashSet<String> {
         ENCODING,
         UTF8_PARSER,
         BINARY_PRIMITIVES,
+        BINARY_READER,
+        BINARY_WRITER,
         XXHASH32,
         STOPWATCH,
         TASK,
@@ -506,6 +540,23 @@ pub fn types() -> HashSet<String> {
 
 pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
+pub const REFERENCE_TUPLE: &str = "System.Tuple";
+
+// A static factory and the homonymous generic type share the public name
+// but not the internal owner. Keep declaration loading and calls in sync.
+pub fn static_factory(owner: &str) -> Option<&'static str> {
+    match owner {
+        CHANNEL => Some(CHANNEL_FACTORY),
+        OPTION => Some(OPTION_FACTORY),
+        RESULT => Some(RESULT_FACTORY),
+        VECTOR128 => Some(VECTOR128_FACTORY),
+        VECTOR256 => Some(VECTOR256_FACTORY),
+        IMMUTABLE_ARRAY => Some(IMMUTABLE_ARRAY_FACTORY),
+        REFERENCE_TUPLE => Some("System.Tuple#factory"),
+        _ => None,
+    }
+}
+
 pub const LIST: &str = "System.Collections.Generic.List";
 pub const HASH_SET: &str = "System.Collections.Generic.HashSet";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
@@ -839,16 +890,22 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let pipes = PIPE_TYPES.iter().any(|name| required.contains(*name));
     let access = ACCESS_TYPES.iter().any(|name| required.contains(*name));
     let listener = access || LISTENER_TYPES.iter().any(|name| required.contains(*name));
-    let streams =
-        sockets || pipes || listener || STREAM_TYPES.iter().any(|name| required.contains(*name));
+    let binary_io = required.contains(BINARY_READER) || required.contains(BINARY_WRITER);
+    let streams = sockets
+        || pipes
+        || listener
+        || binary_io
+        || STREAM_TYPES.iter().any(|name| required.contains(*name));
     let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
         .iter()
         .any(|name| required.contains(*name));
     let memory =
         pools || streams || required.contains(MEMORY) || required.contains(READONLY_MEMORY);
-    let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
-        .iter()
-        .any(|name| required.contains(*name));
+    let lists = required.iter().any(|name| list_interface(name));
+    let linq = lists
+        || [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
+            .iter()
+            .any(|name| required.contains(*name));
     let has_com = files
         .iter()
         .flat_map(|f| &f.classes)
@@ -895,6 +952,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|name| required.contains(*name));
     let math_ext = mmf
+        || binary_io
         || [
             MATHF,
             BIT_CONVERTER,
@@ -1019,6 +1077,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Random.csxx"),
         ),
         (
+            COMPLEX,
+            "stdlib/Complex.csxx",
+            include_str!("../stdlib/Complex.csxx"),
+        ),
+        (
             BIT_OPERATIONS,
             "stdlib/BitOperations.csxx",
             include_str!("../stdlib/BitOperations.csxx"),
@@ -1029,9 +1092,19 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Convert.csxx"),
         ),
         (
+            OBJECT,
+            "stdlib/Object.csxx",
+            include_str!("../stdlib/Object.csxx"),
+        ),
+        (
             ARRAY_CLASS,
             "stdlib/ArrayOps.csxx",
             include_str!("../stdlib/ArrayOps.csxx"),
+        ),
+        (
+            BUFFER,
+            "stdlib/Buffer.csxx",
+            include_str!("../stdlib/Buffer.csxx"),
         ),
         (
             GENERIC_QUEUE,
@@ -1102,6 +1175,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             STREAM,
             "stdlib/Stream.csxx",
             include_str!("../stdlib/Stream.csxx"),
+        ),
+        (
+            BINARY_READER,
+            "stdlib/BinaryIO.csxx",
+            include_str!("../stdlib/BinaryIO.csxx"),
         ),
         (
             LINQ,
@@ -1185,6 +1263,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Exception.csxx"),
         ),
         (
+            REFERENCE_TUPLE,
+            "stdlib/Tuple.csxx",
+            include_str!("../stdlib/Tuple.csxx"),
+        ),
+        (
             PAIR,
             "stdlib/KeyValuePair.csxx",
             include_str!("../stdlib/KeyValuePair.csxx"),
@@ -1193,6 +1276,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             LIST,
             "stdlib/List.csxx",
             include_str!("../stdlib/List.csxx"),
+        ),
+        (
+            ILIST,
+            "stdlib/ListInterfaces.csxx",
+            include_str!("../stdlib/ListInterfaces.csxx"),
         ),
         (
             DICTIONARY,
@@ -1220,8 +1308,9 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || mmf
             || fs_ext
             || required.contains(BINARY_PRIMITIVES)
-            || required.contains(BIT_CONVERTER)
-            || required.contains(CONVERT)
+            // Math.csxx always includes the span-based BitConverter overloads,
+            // even when only MathF or a rounding enum triggered the import.
+            || math_ext
             || required.contains(RANDOM)
             || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)
@@ -1232,11 +1321,13 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || required.contains(SPAN);
         let simd = INTRINSICS_TYPES.iter().any(|ty| required.contains(*ty));
         if !(required.contains(name)
+            || lists && name == ILIST
             || name == VECTOR128 && simd
             || name == MATHF && math_ext
             || name == PATH && fs_ext
             || fs_ext && matches!(name, RANDOM | LIST | ARRAY_CLASS | EXCEPTION)
             || required.contains(ARRAY_CLASS) && matches!(name, LIST | EXCEPTION)
+            || required.contains(BUFFER) && name == EXCEPTION
             || required.contains(PRIORITY_QUEUE) && name == EXCEPTION
             || name == READONLY_SPAN && views
             || name == MEMORY && memory
@@ -1264,9 +1355,17 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || linq
                 && matches!(
                     name,
-                    LINQ | LIST | HASH_SET | GENERIC_QUEUE | STACK | EXCEPTION | DICTIONARY | PAIR
+                    LINQ | LIST
+                        | HASH_SET
+                        | GENERIC_QUEUE
+                        | STACK
+                        | EXCEPTION
+                        | DICTIONARY
+                        | PAIR
+                        | DISPOSABLE
                 )
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
+            || binary_io && matches!(name, BINARY_READER | BINARY_PRIMITIVES | ENCODING)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
             || postgres && matches!(name, POSTGRES | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || listener
@@ -1326,41 +1425,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                     class.name.insert(0, '#');
                 }
             }
-            // Keep the C# spelling of both Channel declarations in the
-            // library. Give only the static factory a private compiler name.
-            if name == CHANNEL {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Channel" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == OPTION {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Option" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == RESULT {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "Result" {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == VECTOR128 {
+            if static_factory(name).is_some() {
                 for class in &mut file.classes {
                     if class.static_class
-                        && matches!(class.name.as_str(), "Vector128" | "Vector256")
+                        && static_factory(&format!("{}.{}", file.namespace, class.name)).is_some()
                     {
-                        class.name.push_str("#factory");
-                    }
-                }
-            }
-            if name == IMMUTABLE_ARRAY {
-                for class in &mut file.classes {
-                    if class.static_class && class.name == "ImmutableArray" {
                         class.name.push_str("#factory");
                     }
                 }

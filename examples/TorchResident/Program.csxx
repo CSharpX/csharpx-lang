@@ -1,0 +1,26 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+manual_seed(3);
+var x = randn(31,31);
+Tensor result;
+var scope = NewDisposeScope();
+using (scope)
+{
+    var logits = matmul(x,x).relu();
+    var probabilities = logits.softmax(-1);
+    var sumOfRows = probabilities.sum();
+#if CSXX_GPU_HOST
+    if (scope.Uploads != 1 || scope.UploadBytes != 31 * 31 * 4 || scope.Downloads != 0 ||
+        scope.ReusedInputs != 3 || scope.StreamSynchronizations != 0 || !sumOfRows.is_device_resident)
+        throw new Exception("Unexpected intermediate transfer");
+#endif
+    result = sumOfRows.cpu().DetachFromDisposeScope();
+}
+if (!(Math.Abs(result.item<float>() - 31.0f) < 0.0001f)) throw new Exception("Incorrect row sums");
+#if CSXX_GPU_HOST
+if (scope.Downloads != 1 || scope.DownloadBytes != 4 || scope.StreamSynchronizations != 1)
+    throw new Exception("Expected one synchronized scalar download");
+#endif
+Console.WriteLine($"Transfers: {scope.UploadBytes} bytes up, {scope.DownloadBytes} bytes down");

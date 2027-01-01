@@ -130,7 +130,7 @@ using System.IO;
 using System.Threading.Tasks;
 
 { var s = new MemoryStream(); s.Close(); } { int s = 42; Console.WriteLine(await Task.Run(() => s)); }
-{ int.TryParse("7", out var value); Console.WriteLine(value); }
+{ int.TryParse("7", out var value); Func<int> read = () => value; Console.WriteLine(read()); }
 {
     int value = 40;
     Func<int> run = () => ++value;
@@ -215,8 +215,8 @@ fn local_capture_analysis_preserves_using_and_shadowing_diagnostics() {
             "CSXX2027",
         ),
         (
-            "{ int n = 42; } { int.TryParse(\"1\", out var n); Func<int> f = () => n; }",
-            "CSXX2025",
+            "int n = 42; { int.TryParse(\"1\", out var n); Func<int> f = () => n; }",
+            "CSXX2002",
         ),
     ] {
         fs::write(

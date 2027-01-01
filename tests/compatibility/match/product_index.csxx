@@ -1,0 +1,20 @@
+using System;
+int[] data = new int[8];
+int i = 2;
+int j = 3;
+data[i * j] = 17;
+Console.WriteLine(data[i*j]);
+Console.WriteLine(data?[j*i]);
+Console.WriteLine(data[Grid.Stride * i]);
+int[,] cells = new int[8, 8];
+cells[i * j, j * i] = 34;
+Console.WriteLine(cells[j*i,i*j]);
+unsafe {
+    int* p = &j;
+    Console.WriteLine(data[i * *p]);
+    Console.WriteLine(Grid.Id(i**p));
+}
+static class Grid {
+    public const int Stride = 3;
+    public static int Id(int value) => value;
+}

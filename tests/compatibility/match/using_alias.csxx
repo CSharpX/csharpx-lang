@@ -1,0 +1,96 @@
+global using Print = System.Console;
+using Types = global::Lib;
+using T = Lib.torch.Tensor;
+using Ops = Lib.torch;
+using F = Lib.torch.nn.functional;
+using Value = System.Int64;
+using Names = System.Collections.Generic.List<string>;
+using V = float[];
+using GI = Lib.Generic<int>;
+using SystemRoot = global::System;
+using Item = (int n, long value);
+using Numeric = System.Math;
+using SingleMath = System.MathF;
+using Data = System.Collections.Generic;
+
+T a = Ops.Make(4);
+Types::torch.Tensor b = F.Double(a);
+Print.WriteLine(b.Value);
+Print.WriteLine(T.Max);
+Print.WriteLine(Types.torch.Tensor.Max);
+Print.WriteLine(nameof(T));
+Print.WriteLine(nameof(Types));
+Print.WriteLine(nameof(Ops.Make));
+Print.WriteLine(nameof(T.Value));
+Item entry = (2, b.Value);
+Print.WriteLine(entry.value + entry.n);
+Value big = 4294967297L;
+Print.WriteLine(big);
+Print.WriteLine(Value.MaxValue);
+Print.WriteLine(Numeric.Abs(-1));
+Print.WriteLine(SingleMath.Sqrt(16));
+var names = new Names();
+names.Add("zero");
+Data::List<string> same = names;
+Print.WriteLine(same[0]);
+V values = new float[] { 3, 5 };
+Print.WriteLine(values[1]);
+Print.WriteLine(Outer.Check.Resolve());
+Print.WriteLine(Outer.Check.Inner());
+Print.WriteLine(Outer.Check.Shadow(a));
+Print.WriteLine(Outer.Check.Generic(123));
+Print.WriteLine(global::Lib.torch.Make(31).Value);
+Print.WriteLine(GI.Identity(333));
+Print.WriteLine(GI.Get<string>("closed"));
+Print.WriteLine(GI.Count);
+Print.WriteLine(nameof(Print));
+Print.WriteLine(Outer.Check.ReadOuter());
+Print.WriteLine(Outer.Check.StaticImport());
+
+
+namespace Lib
+{
+    public class Generic<T>
+    {
+        public static T Identity(T value) => value;
+        public static S Get<S>(S value) => value;
+        public static int Count => 17;
+    }
+    public static class torch
+    {
+        public class Tensor
+        {
+            public int Value;
+            public static int Max => 999;
+            public int Read() => Value + 5;
+        }
+        public static Tensor Make(int n) => new Tensor { Value = n };
+        public static class nn
+        {
+            public static class functional
+            {
+                public static Tensor Double(Tensor t) => Make(t.Value * 2);
+            }
+        }
+    }
+}
+namespace Outer
+{
+    using T = global::Lib.torch;
+    using Child = Types.torch.Tensor;
+    using SystemRoot.IO;
+    using static Ops;
+    public static class Check
+    {
+        public static int Resolve() => T.Make(11).Read();
+        public static int Inner() => Child.Max;
+        public static int Shadow(Child T) => T.Read();
+        public static long ReadOuter()
+        {
+            using var stream = new MemoryStream();
+            return stream.Length;
+        }
+        public static int StaticImport() => Make(88).Value;
+        public static T Generic<T>(T x) => x;
+    }
+}

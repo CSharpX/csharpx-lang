@@ -1,0 +1,5 @@
+System.Console.WriteLine(1);
+class Mask {
+    public static bool operator ==(Mask a, Mask b) => true;
+    public static int operator !=(Mask a, Mask b) => 0;
+}

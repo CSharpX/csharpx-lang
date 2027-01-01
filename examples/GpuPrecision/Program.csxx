@@ -1,0 +1,91 @@
+using System;
+using CSharpX;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 65536;
+const int threads = 128;
+const int blocks = count / threads;
+ulong bytes = (count + 1) * 4UL;
+ulong narrow = (count + 1) * 2UL;
+nint host = IntPtr.Zero;
+nint x = IntPtr.Zero;
+nint a = IntPtr.Zero;
+nint b = IntPtr.Zero;
+nint y = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out x, bytes));
+    Check(cudaMalloc(out y, bytes));
+    Check(cudaMalloc(out a, narrow));
+    Check(cudaMalloc(out b, narrow));
+    Check(cudaMemset(a, 0, narrow));
+    Check(cudaMemset(b, 0, narrow));
+    float[] data = new float[count];
+    // Place values exactly halfway between adjacent BF16 representations.
+    for (int i = 0; i < count; i++)
+        data[i] = BitConverter.UInt32BitsToSingle(((uint)i << 16) | 0x8000u);
+    Marshal.Copy(data, 0, host, count);
+    Check(cudaMemcpy(x, host, bytes - 4UL, cudaMemcpyHostToDevice));
+    Check(Kernels.Pack(blocks + 1, threads, x, a, b, count));
+    Check(cudaDeviceSynchronize());
+    for (int mode = 0; mode < 2; mode++)
+    {
+        Check(cudaMemcpy(host, mode == 0 ? a : b, narrow, cudaMemcpyDeviceToHost));
+        for (int i = 0; i < count; i++)
+        {
+            ushort bits = (ushort)Marshal.ReadInt16(host, 2 * i);
+            ushort expected = mode == 0 ? BitConverter.HalfToUInt16Bits((Half)data[i]) :
+                                          BitConverter.BFloat16ToUInt16Bits((BFloat16)data[i]);
+            if (float.IsNaN(data[i]))
+            {
+                if ((bits & 32767) <= (mode == 0 ? 31744 : 32640)) throw new Exception("NaN lost");
+            }
+            else if (expected != bits) throw new Exception("Incorrect rounding");
+        }
+        if (Marshal.ReadInt16(host, 2 * count) != 0) throw new Exception("Tail overwritten");
+    }
+
+    Check(Kernels.Combine(blocks, threads, a, b, y, (Half)2.0f, (BFloat16)0.5f, count));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, y, bytes - 4UL, cudaMemcpyDeviceToHost));
+    float[] result = new float[count];
+    Marshal.Copy(host, result, 0, count);
+    for (int i = 0; i < count; i++)
+    {
+        float expected = 2.0f * (float)(Half)data[i] + 0.5f * (float)(BFloat16)data[i];
+        if (expected != result[i] && !(float.IsNaN(expected) && float.IsNaN(result[i])))
+            throw new Exception("Incorrect mixed precision product");
+    }
+
+    Check(Kernels.Unpack(blocks, threads, x, y, count));
+    Check(cudaDeviceSynchronize());
+    for (int mode = 0; mode < 2; mode++)
+    {
+        Check(cudaMemcpy(host, mode == 0 ? x : y, bytes - 4UL, cudaMemcpyDeviceToHost));
+        for (int i = 0; i < count; i++)
+        {
+            float value = mode == 0 ? (float)BitConverter.UInt16BitsToHalf((ushort)i) :
+                                      (float)BitConverter.UInt16BitsToBFloat16((ushort)i);
+            int actual = Marshal.ReadInt32(host, 4 * i);
+            if (float.IsNaN(value))
+            {
+                if (!float.IsNaN(BitConverter.Int32BitsToSingle(actual))) throw new Exception("Expected NaN");
+            }
+            else if (BitConverter.SingleToInt32Bits(value) != actual) throw new Exception("Incorrect widening");
+        }
+    }
+    Console.WriteLine($"{Cuda.Backend}: FP16 and BF16 verified");
+}
+finally
+{
+    cudaDeviceSynchronize();
+    if (y != IntPtr.Zero) cudaFree(y);
+    if (b != IntPtr.Zero) cudaFree(b);
+    if (a != IntPtr.Zero) cudaFree(a);
+    if (x != IntPtr.Zero) cudaFree(x);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

@@ -1,0 +1,42 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// Write five columns of three rows at every other element. The offset and
+// the gaps remain at the sentinel. tag checks the 64-bit kernel argument.
+var region = new Kernels.Region {
+    view = new View2D { offset = 2, stride0 = 13, stride1 = 2 },
+    rows = 3, columns = 5, bias = -7, active = true,
+    scale = (Half)2.0f, tag = 4294967297L
+};
+const int count = 42;
+const ulong bytes = 168UL;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out data, bytes));
+    Check(cudaMemset(data, 255, bytes));
+    Check(Kernels.Paint(new Dim3(2,2,1), new Dim3(4,2,1), data, region));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, data, bytes, cudaMemcpyDeviceToHost));
+    int[] values = new int[count];
+    Marshal.Copy(host, values, 0, count);
+    for (int i = 0; i < count; i++)
+    {
+        int row = (i - 2) / 13;
+        int col = (i - 2) % 13;
+        int expected = i >= 2 && row < 3 && col < 10 && col % 2 == 0 ? col + 20*row - 7 : -1;
+        if (values[i] != expected) throw new Exception($"Mismatch at {i}: {values[i]} vs {expected}");
+    }
+    if (region.view.offset != 2) throw new Exception("Value parameter mutated");
+}
+finally
+{
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}
+Console.WriteLine("GPU descriptors and padded rows passed");

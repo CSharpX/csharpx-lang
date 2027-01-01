@@ -1,0 +1,130 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static Conv1d Conv1d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv1d(in_channels, out_channels, WindowPlan.Repeat(1, kernel_size), WindowPlan.Repeat(1, stride),
+                WindowPlan.Repeat(1, padding), null, WindowPlan.Repeat(1, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv1d Conv1d(long in_channels, long out_channels, long kernel_size,
+            Padding padding, long stride = 1, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv1d(in_channels, out_channels, WindowPlan.Repeat(1, kernel_size), WindowPlan.Repeat(1, stride),
+                null, padding, WindowPlan.Repeat(1, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv2d Conv2d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv2d(in_channels, out_channels, WindowPlan.Repeat(2, kernel_size), WindowPlan.Repeat(2, stride),
+                WindowPlan.Repeat(2, padding), null, WindowPlan.Repeat(2, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv2d Conv2d(long in_channels, long out_channels, (long, long) kernel_size,
+            (long, long)? stride = null, (long, long)? padding = null, (long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv2d(in_channels, out_channels, Pair(kernel_size), Pair(stride ?? (1, 1)),
+                Pair(padding ?? (0, 0)), null, Pair(dilation ?? (1, 1)),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv2d Conv2d(long in_channels, long out_channels, long kernel_size,
+            Padding padding, long stride = 1, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv2d(in_channels, out_channels, WindowPlan.Repeat(2, kernel_size), WindowPlan.Repeat(2, stride),
+                null, padding, WindowPlan.Repeat(2, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv2d Conv2d(long in_channels, long out_channels, (long, long) kernel_size,
+            Padding padding, (long, long)? stride = null, (long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv2d(in_channels, out_channels, Pair(kernel_size), Pair(stride ?? (1, 1)),
+                null, padding, Pair(dilation ?? (1, 1)),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv3d Conv3d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv3d(in_channels, out_channels, WindowPlan.Repeat(3, kernel_size), WindowPlan.Repeat(3, stride),
+                WindowPlan.Repeat(3, padding), null, WindowPlan.Repeat(3, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv3d Conv3d(long in_channels, long out_channels, (long, long, long) kernel_size,
+            (long, long, long)? stride = null, (long, long, long)? padding = null, (long, long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv3d(in_channels, out_channels, Triple(kernel_size), Triple(stride ?? (1, 1, 1)),
+                Triple(padding ?? (0, 0, 0)), null, Triple(dilation ?? (1, 1, 1)),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv3d Conv3d(long in_channels, long out_channels, long kernel_size,
+            Padding padding, long stride = 1, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv3d(in_channels, out_channels, WindowPlan.Repeat(3, kernel_size), WindowPlan.Repeat(3, stride),
+                null, padding, WindowPlan.Repeat(3, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static Conv3d Conv3d(long in_channels, long out_channels, (long, long, long) kernel_size,
+            Padding padding, (long, long, long)? stride = null, (long, long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new Conv3d(in_channels, out_channels, Triple(kernel_size), Triple(stride ?? (1, 1, 1)),
+                null, padding, Triple(dilation ?? (1, 1, 1)),
+                padding_mode, groups, bias, device, dtype);
+
+        public static ConvTranspose1d ConvTranspose1d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long output_padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new ConvTranspose1d(in_channels, out_channels, WindowPlan.Repeat(1, kernel_size), WindowPlan.Repeat(1, stride),
+                WindowPlan.Repeat(1, padding), WindowPlan.Repeat(1, output_padding), WindowPlan.Repeat(1, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static ConvTranspose2d ConvTranspose2d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long output_padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new ConvTranspose2d(in_channels, out_channels, WindowPlan.Repeat(2, kernel_size), WindowPlan.Repeat(2, stride),
+                WindowPlan.Repeat(2, padding), WindowPlan.Repeat(2, output_padding), WindowPlan.Repeat(2, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static ConvTranspose2d ConvTranspose2d(long in_channels, long out_channels, (long, long) kernel_size,
+            (long, long)? stride = null, (long, long)? padding = null, (long, long)? output_padding = null, (long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new ConvTranspose2d(in_channels, out_channels, Pair(kernel_size), Pair(stride ?? (1, 1)),
+                Pair(padding ?? (0, 0)), Pair(output_padding ?? (0, 0)), Pair(dilation ?? (1, 1)),
+                padding_mode, groups, bias, device, dtype);
+
+        public static ConvTranspose3d ConvTranspose3d(long in_channels, long out_channels, long kernel_size,
+            long stride = 1, long padding = 0, long output_padding = 0, long dilation = 1,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new ConvTranspose3d(in_channels, out_channels, WindowPlan.Repeat(3, kernel_size), WindowPlan.Repeat(3, stride),
+                WindowPlan.Repeat(3, padding), WindowPlan.Repeat(3, output_padding), WindowPlan.Repeat(3, dilation),
+                padding_mode, groups, bias, device, dtype);
+
+        public static ConvTranspose3d ConvTranspose3d(long in_channels, long out_channels, (long, long, long) kernel_size,
+            (long, long, long)? stride = null, (long, long, long)? padding = null, (long, long, long)? output_padding = null, (long, long, long)? dilation = null,
+            PaddingModes padding_mode = PaddingModes.Zeros, long groups = 1, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new ConvTranspose3d(in_channels, out_channels, Triple(kernel_size), Triple(stride ?? (1, 1, 1)),
+                Triple(padding ?? (0, 0, 0)), Triple(output_padding ?? (0, 0, 0)), Triple(dilation ?? (1, 1, 1)),
+                padding_mode, groups, bias, device, dtype);
+    }
+}

@@ -1,0 +1,130 @@
+// Cyclic symmetric Jacobi. Only the selected triangle is referenced.
+// Each rotation is a similarity transform A <- R^T A R and V <- V R.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real EigRoot(Real x) => sqrtf(x);
+
+    public static void JacobiEigh(float* input, float* work, float* values, float* vectors,
+                                  int* info, int n, bool upper, int batches)
+    {
+        BlockRead(input,batches*n*n);
+        BlockUpdate(work,batches*n*n);
+        BlockWrite(values,batches*n);
+        BlockUpdate(vectors,batches*n*n);
+        BlockWrite(info,batches);
+        int b = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        Real tolerance = 1.1920929e-7f;
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static class SymmetricSpectrum
+{
+    private static Real EigRoot(Real x) => Math.Sqrt(x);
+
+    internal static void JacobiEigh(double[] input, double[] work, double[] values, double[] vectors,
+                                    int[] info, int n, bool upper)
+    {
+        int b = 0;
+        int step = 1;
+        int batches = 1;
+        Real tolerance = 2.220446049250313e-16;
+#endif
+        while (b<batches)
+        {
+            int start = b*n*n;
+            int status = 0;
+            for (int i=0;i<n;i++)
+                for (int j=0;j<n;j++)
+                {
+                    int p = start+i*n+j;
+                    int offset = (upper ? i<=j : i>=j) ? p : start+j*n+i;
+                    Real x = input[offset];
+                    if (x-x!=0.0f) status=1;
+                    work[p]=x;
+                    vectors[p]=i==j ? 1.0f : 0.0f;
+                }
+            bool changed = true;
+            for (int sweep=0;sweep<64 && changed && status==0;sweep++)
+            {
+                changed = false;
+                for (int i=0;i<n-1;i++)
+                    for (int j=i+1;j<n;j++)
+                    {
+                        int p = start+i*n;
+                        int q = start+j*n;
+                        Real off = work[p+j];
+                        if (off==0.0f) continue;
+                        Real a = work[p+i];
+                        Real d = work[q+j];
+                        Real aa = EigAbs(a);
+                        Real dd = EigAbs(d);
+                        if (EigAbs(off)<=tolerance*EigRoot(aa)*EigRoot(dd)) continue;
+                        Real scale = aa>dd ? aa : dd;
+                        if (EigAbs(off)>scale) scale=EigAbs(off);
+                        Real diff = d/scale-a/scale;
+                        Real cross = 2.0f*(off/scale);
+                        if (cross==0.0f) continue;
+                        Real radius = EigRoot(diff*diff+cross*cross);
+                        Real t = cross/(diff+(diff<0.0f ? -radius : radius));
+                        Real c = 1.0f/EigRoot(1.0f+t*t);
+                        Real s = c*t;
+                        changed = true;
+                        work[p+i]=a-t*off;
+                        work[q+j]=d+t*off;
+                        work[p+j]=0.0f;
+                        work[q+i]=0.0f;
+                        for (int h=0;h<n;h++)
+                        {
+                            int r=start+h*n;
+                            if (h!=i && h!=j)
+                            {
+                                Real x=work[r+i];
+                                Real y=work[r+j];
+                                Real nextX=c*x-s*y;
+                                Real nextY=s*x+c*y;
+                                work[r+i]=nextX;
+                                work[r+j]=nextY;
+                                work[p+h]=nextX;
+                                work[q+h]=nextY;
+                            }
+                            Real u=vectors[r+i];
+                            Real v=vectors[r+j];
+                            vectors[r+i]=c*u-s*v;
+                            vectors[r+j]=s*u+c*v;
+                        }
+                    }
+            }
+            if (changed && status==0) status=2;
+            for (int i=0;i<n;i++)
+            {
+                int p = start+i*n+i;
+                int best = i;
+                for (int j=i+1;j<n;j++)
+                    if (work[start+j*n+j]<work[start+best*n+best]) best=j;
+                int q = start+best*n+best;
+                Real lambda = work[q];
+                if (lambda-lambda!=0.0f && status==0) status=3;
+                values[b*n+i]=lambda;
+                if (best==i) continue;
+                work[q]=work[p];
+                for (int h=0;h<n;h++)
+                {
+                    int r=start+h*n;
+                    Real x=vectors[r+i];
+                    vectors[r+i]=vectors[r+best];
+                    vectors[r+best]=x;
+                }
+            }
+            info[b]=status;
+            if (batches-b<=step) break;
+            b+=step;
+        }
+    }
+
+    private static Real EigAbs(Real x) => x<0.0f ? -x : x;
+}

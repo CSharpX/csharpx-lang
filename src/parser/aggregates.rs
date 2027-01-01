@@ -39,17 +39,22 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(rank)),
         };
         if element.kind() == "array_type" {
-            bail!(
-                "{}: error CSXX1002: jagged arrays are unsupported",
-                self.loc(element)
-            );
+            // In new T[n][][], C# sizes the outer array first. The syntax
+            // tree attaches the leftmost rank to the innermost type node.
+            // Keep that one length expression, and build the element type
+            // out of the remaining empty ranks.
+            if size.is_some() || self.matrix_rank(element)? {
+                return Err(self.unsupported(rank));
+            }
+            let (item, length) = self.array_type(element)?;
+            return Ok((Type::Array(Box::new(item)), length));
         }
         Ok((self.ty(element, false)?, size))
     }
 
     pub(super) fn matrix_rank(&self, node: Node) -> Result<bool> {
         let rank = self.field(node, "rank")?;
-        if parts(rank).iter().filter(|n| n.kind() == ",").count() != 1 {
+        if !parts(rank).iter().any(|n| n.kind() == ",") {
             return Ok(false);
         }
         if self.field(node, "type")?.kind() == "array_type" {
@@ -58,41 +63,67 @@ impl Reader<'_> {
         Ok(true)
     }
 
-    pub(super) fn matrix_init(&self, ty: Type, init: Node) -> Result<ExprKind> {
-        let mut values = vec![];
-        let mut rows = 0;
-        let mut width = None;
-        for row in initializer_elements(init) {
-            if row.kind() != "initializer_expression" {
-                return Err(self.unsupported(row));
-            }
-            rows += 1;
-            let mut count = 0;
-            for item in initializer_elements(row) {
-                count += 1;
+    pub(super) fn rectangular_arity(&self, rank: Node) -> Result<usize> {
+        let arity = 1 + parts(rank).iter().filter(|n| n.kind() == ",").count();
+        if !(2..=32).contains(&arity) {
+            bail!(
+                "{}: error CSXX1003: rectangular array rank must be between 2 and 32",
+                self.loc(rank)
+            );
+        }
+        Ok(arity)
+    }
+
+    fn matrix_elements(
+        &self,
+        init: Node,
+        extents: &mut [Option<usize>],
+        values: &mut Vec<Expr>,
+    ) -> Result<()> {
+        let mut count = 0;
+        for item in initializer_elements(init) {
+            count += 1;
+            if extents.len() == 1 {
                 values.push(self.expr(item)?);
-            }
-            if width.replace(count).is_some_and(|n| n != count) {
+            } else if item.kind() == "initializer_expression" {
+                self.matrix_elements(item, &mut extents[1..], values)?;
+            } else {
                 bail!(
-                    "{}: error CSXX1003: rectangular arrays require equal row lengths",
-                    self.loc(row)
+                    "{}: error CSXX1003: expected a nested rectangular array initializer",
+                    self.loc(item)
                 );
             }
         }
-        let dim = |n: i32| {
-            Box::new(Expr {
+        if extents[0].replace(count).is_some_and(|n| n != count) {
+            bail!(
+                "{}: error CSXX1003: rectangular arrays require equal row lengths",
+                self.loc(init)
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn matrix_init(&self, ty: Type, arity: usize, init: Node) -> Result<ExprKind> {
+        let mut extents = vec![None; arity];
+        let mut values = vec![];
+        self.matrix_elements(init, &mut extents, &mut values)?;
+        let sizes = extents
+            .into_iter()
+            .map(|len| Expr {
                 loc: self.loc(init),
                 label: None,
                 qualifier: None,
-                kind: ExprKind::Integer(n.to_string()),
+                kind: ExprKind::Integer(len.unwrap_or(0).to_string()),
             })
-        };
-        Ok(ExprKind::NewMatrix(
-            ty,
-            dim(rows),
-            dim(width.unwrap_or(0)),
-            values,
-        ))
+            .collect();
+        Ok(ExprKind::NewMatrix(ty, sizes, values))
+    }
+
+    fn sized_init(&self, ty: Type, lengths: Vec<Expr>, init: Node) -> Result<ExprKind> {
+        let mut observed = vec![None; lengths.len()];
+        let mut values = Vec::new();
+        self.matrix_elements(init, &mut observed, &mut values)?;
+        Ok(ExprKind::SizedInit(ty, lengths, values, observed))
     }
 
     pub(super) fn new_array(&self, node: Node) -> Result<ExprKind> {
@@ -112,15 +143,17 @@ impl Reader<'_> {
         if self.matrix_rank(*array)? {
             let ty = self.ty(self.field(*array, "type")?, false)?;
             let rank = self.field(*array, "rank")?;
-            return match (parts(rank).as_slice(), rest) {
-                ([_, rows, _, cols, _], []) => Ok(ExprKind::NewMatrix(
-                    ty,
-                    self.operand(*rows)?,
-                    self.operand(*cols)?,
-                    vec![],
-                )),
-                ([_, _, _], [init]) if init.kind() == "initializer_expression" => {
-                    self.matrix_init(ty, *init)
+            let arity = self.rectangular_arity(rank)?;
+            let lengths = named(rank)
+                .map(|dim| self.expr(dim))
+                .collect::<Result<Vec<_>>>()?;
+            return match rest {
+                [] if lengths.len() == arity => Ok(ExprKind::NewMatrix(ty, lengths, vec![])),
+                [init] if lengths.is_empty() && init.kind() == "initializer_expression" => {
+                    self.matrix_init(ty, arity, *init)
+                }
+                [init] if lengths.len() == arity && init.kind() == "initializer_expression" => {
+                    self.sized_init(ty, lengths, *init)
                 }
                 _ => Err(self.unsupported(rank)),
             };
@@ -132,13 +165,16 @@ impl Reader<'_> {
                 Some(Box::new(self.expr(n)?)),
                 vec![],
             )),
+            (Some(n), [init]) if init.kind() == "initializer_expression" => {
+                self.sized_init(ty, vec![self.expr(n)?], *init)
+            }
             (None, [init]) => self.array_init(Some(ty), *init),
             (None, []) => bail!(
                 "{}: error CSXX1003: an array requires a size or an initializer",
                 self.loc(node)
             ),
             _ => bail!(
-                "{}: error CSXX1002: omit the array size when providing an initializer",
+                "{}: error CSXX1002: unsupported array initializer",
                 self.loc(node)
             ),
         }
@@ -183,21 +219,25 @@ impl Reader<'_> {
         }
         let subscript = self.field(node, "subscript")?;
         let children = parts(subscript);
-        if let [_, row, _, col, _] = children.as_slice() {
-            return Ok(ExprKind::Cell(
-                Box::new(self.expr(base)?),
-                Box::new(self.expr(self.only_child(*row)?)?),
-                Box::new(self.expr(self.only_child(*col)?)?),
-            ));
+        // Bracket arguments have the same multiplication/declaration
+        // ambiguity as calls, e.g. map[row * pitch]. Restrict them to
+        // values while using the shared argument parser.
+        if children.len() >= 5 {
+            let args = named(subscript)
+                .map(|arg| self.argument(arg, false))
+                .collect::<Result<_>>()?;
+            return Ok(self.projection(node, self.expr(base)?, |owner| ExprKind::Cell(owner, args)));
         }
         let [_, arg, _] = children.as_slice() else {
             bail!(
-                "{}: error CSXX1002: provide one or two array indices",
+                "{}: error CSXX1002: provide one index per array axis",
                 self.loc(subscript)
             );
         };
-        let index = self.expr(self.only_child(*arg)?)?;
-        Ok(ExprKind::Index(Box::new(self.expr(base)?), Box::new(index)))
+        let index = self.argument(*arg, false)?;
+        Ok(self.projection(node, self.expr(base)?, |owner| {
+            ExprKind::Index(owner, Box::new(index))
+        }))
     }
 
     pub(super) fn struct_decl(
@@ -206,14 +246,16 @@ impl Reader<'_> {
         file: &mut crate::ast::File,
         using_interop: bool,
         using_compiler_services: bool,
+        owner: super::declarations::Enclosing<'_>,
     ) -> Result<()> {
         use crate::ast::{
             Access, Class, ClassField, ExprKind as E, Method, Setter, Stmt, StmtKind as S,
             StructLayoutKind, struct_members,
         };
-        let header = self.type_decl_ex(node, using_interop, using_compiler_services)?;
+        let mut header = self.type_decl_ex(node, using_interop, using_compiler_services)?;
         let loc = self.loc(self.field(node, "name")?);
-        let rules = self.parameter_rules(node, &header.type_params)?;
+        let mut rules = self.parameter_rules(node, &header.type_params)?;
+        owner.capture(&loc, &mut header.type_params, &mut rules)?;
         let mut member_fields: Vec<ClassField> = vec![];
         let mut initializers: Vec<(String, Expr)> = vec![];
         let mut static_initializers: Vec<(String, Expr)> = vec![];
@@ -232,6 +274,12 @@ impl Reader<'_> {
                         header.is_unsafe,
                     )?;
                 }
+                "indexer_declaration" => {
+                    // A readonly struct can expose a setter that mutates an
+                    // object referenced by a field. The body is still checked
+                    // against the ordinary readonly storage rules.
+                    self.computed_property(member, &mut methods, true)?;
+                }
                 "property_declaration" => {
                     if self.is_computed_property(member) {
                         self.computed_property(member, &mut methods, !header.readonly)?;
@@ -243,8 +291,18 @@ impl Reader<'_> {
                         )?);
                     }
                 }
-                "method_declaration" | "constructor_declaration" => {
-                    let parsed = self.method(member, &header.name, using_interop, false, true)?;
+                "method_declaration"
+                | "constructor_declaration"
+                | "operator_declaration"
+                | "conversion_operator_declaration" => {
+                    let parsed = self.method(
+                        member,
+                        &header.name,
+                        using_interop,
+                        using_compiler_services,
+                        false,
+                        true,
+                    )?;
                     if parsed.name == "#cctor" {
                         if static_ctor.is_some() {
                             bail!(
@@ -322,6 +380,8 @@ impl Reader<'_> {
             if !methods.iter().any(|m| m.name == "<ctor>") {
                 let stmts = initializers.iter().map(assign_stmt).collect();
                 methods.push(Method {
+                    hides_base: false,
+                    overload_priority: 0,
                     contracts: vec![],
                     is_async: false,
                     dispatch: crate::ast::Dispatch::Normal,
@@ -367,6 +427,11 @@ impl Reader<'_> {
             &methods,
             !header.type_params.is_empty(),
         )?;
+        // Source constructors spell the simple name. Qualify only after
+        // parsing them, before naming the member table and fixed buffers.
+        if !owner.path.is_empty() {
+            header.name = format!("{}.{}", owner.path, header.name);
+        }
         if !static_initializers.is_empty() || static_ctor.is_some() {
             methods.push(Self::static_init_method(
                 &loc,
@@ -445,12 +510,18 @@ impl Reader<'_> {
                 .map(|f| (f.access, f.setter))
                 .collect()
         };
+        let auto_properties = instance_fields
+            .iter()
+            .filter(|f| f.property)
+            .map(|f| f.name.clone())
+            .collect();
         let fields = instance_fields
             .into_iter()
             .map(|f| (f.loc, f.ty, f.name))
             .collect();
         if !methods.is_empty() || !static_fields.is_empty() || !header.interfaces.is_empty() {
             file.classes.push(Class {
+                declared_access: None,
                 delegate: false,
                 record: false,
                 is_partial: header.is_partial,
@@ -472,6 +543,7 @@ impl Reader<'_> {
         file.structs.push(Struct {
             loc,
             name: header.name,
+            declared_access: header.declared_access,
             readonly: header.readonly,
             is_ref: header.is_ref,
             is_partial: header.is_partial,
@@ -481,9 +553,11 @@ impl Reader<'_> {
             field_offsets,
             inline_array: header.inline_array,
             fixed_buffer: None,
+            unmanaged_witness: false,
             contracts: header.contracts,
             record: None,
             stored_fields,
+            auto_properties,
             rules,
             type_params: header.type_params,
             fields,

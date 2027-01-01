@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{1,2,-1,3,4,0,-2,-3},new long[]{4,2},device:target,requires_grad:true);
+var qr = linalg.qr(a);
+var full = linalg.qr(a,linalg.QRMode.Complete);
+var compact = linalg.qr(a,linalg.QRMode.R);
+var raw = a.detach().geqrf();
+var q = orgqr(raw.a,raw.tau);
+var rhs = eye(4,device:target);
+var qFull = raw.a.ormqr(raw.tau,rhs);
+var qt = ormqr(raw.a,raw.tau,rhs,left:false,transpose:true);
+#if CSXX_GPU_HOST
+if (scope.Downloads!=0 || !qFull.is_device_resident || !qt.is_device_resident ||
+    !qr.R.is_device_resident || !qr.Q.is_device_resident || !raw.tau.is_device_resident)
+    throw new Exception("Unexpected host QR");
+#endif
+if (compact.Q.numel()!=0 || !compact.R.allclose(qr.R) ||
+    !qr.Q.matmul(qr.R).allclose(a,atol:2e-6) || !full.Q.matmul(full.R).allclose(a,atol:2e-6) ||
+    !qFull.allclose(full.Q) || !q.allclose(qr.Q) || !qt.allclose(qFull.mT,atol:1e-6) ||
+    !qt.matmul(qFull).allclose(rhs,atol:1e-6))
+    throw new Exception("QR product");
+var signed = tensor(new float[]{-0.0f,1},new long[]{2,1},device:target).geqrf();
+if (signed.a.ReadCpuValue<float>(0)!=1.0f || signed.a.ReadCpuValue<float>(1)!=-1.0f)
+    throw new Exception("Signed zero reflector");
+var rejects = 0;
+try { compact.R.sum().backward(); } catch (InvalidOperationException) { rejects++; }
+try { full.Q.sum().backward(); } catch (InvalidOperationException) { rejects++; }
+try { a.geqrf().tau.sum().backward(); } catch (InvalidOperationException) { rejects++; }
+try { linalg.qr(a,(linalg.QRMode)7); } catch (ArgumentOutOfRangeException) { rejects++; }
+try { linalg.householder_product(a.mT,raw.tau); } catch (ArgumentException) { rejects++; }
+try { a.ormqr(raw.tau,eye(3,device:target)); } catch (ArgumentException) { rejects++; }
+try { a.ormqr(raw.tau.narrow(0,0,1),rhs); } catch (ArgumentException) { rejects++; }
+if (rejects!=7 || a.grad is not null) throw new Exception("QR validation");
+var mutated = linalg.qr(a);
+using (no_grad()) mutated.R.add_(1L);
+try { mutated.Q.sum().backward(); } catch (InvalidOperationException) { rejects++; }
+if (rejects!=8) throw new Exception("Saved triangular factor");
+Console.WriteLine("Torch QR passed");

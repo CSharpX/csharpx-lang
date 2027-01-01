@@ -322,7 +322,23 @@ impl Flow<'_> {
             if let E::Borrow(target) = &arg.kind
                 && matches!(arg.ty, Type::ByRef(_, true))
             {
-                if let Some(slot) = self.destination(target, state)? {
+                // (cell = new #Cell<T>()).Value is the synthesized
+                // destination of a captured out declaration. Allocation
+                // alone does not make the source variable readable.
+                if let E::ObjectField(owner, 0) = &target.kind
+                    && matches!(&owner.ty, Type::Class(n) if n.starts_with("#Cell<") || owner.ty.shared_cell())
+                    && let E::Assign {
+                        target: dest,
+                        value,
+                        op: None,
+                        ..
+                    } = &owner.kind
+                    && let E::Load(slot) = dest.kind
+                    && matches!(value.kind, E::NewObject { .. })
+                {
+                    self.value(value, state)?;
+                    writes.push(slot);
+                } else if let Some(slot) = self.destination(target, state)? {
                     writes.push(slot);
                 }
             } else {
@@ -408,16 +424,15 @@ impl Flow<'_> {
             | E::ObjectField(inner, _)
             | E::AsInterface(inner)
             | E::IsInstance(inner, _) => self.value(inner, state)?,
-            E::Cell(base, row, col) => {
+            E::Cell(base, indices) => {
                 self.value(base, state)?;
-                self.value(row, state)?;
-                self.value(col, state)?;
+                for index in indices {
+                    self.value(index, state)?;
+                }
             }
-            E::Matrix(rows, cols, values) => {
-                self.value(rows, state)?;
-                self.value(cols, state)?;
-                for value in values {
-                    self.value(value, state)?;
+            E::Matrix(extents, values) => {
+                for v in extents.iter().chain(values) {
+                    self.value(v, state)?;
                 }
             }
             E::Array(length, elements) => {
@@ -1222,15 +1237,14 @@ impl LinearFlow<'_> {
             | E::ObjectField(inner, _)
             | E::AsInterface(inner)
             | E::IsInstance(inner, _) => self.value(inner, state, non_consuming_read)?,
-            E::Cell(base, row, col) => {
+            E::Cell(base, indices) => {
                 self.value(base, state, false)?;
-                self.value(row, state, false)?;
-                self.value(col, state, false)?;
+                for index in indices {
+                    self.value(index, state, false)?;
+                }
             }
-            E::Matrix(rows, cols, values) => {
-                self.value(rows, state, false)?;
-                self.value(cols, state, false)?;
-                for v in values {
+            E::Matrix(extents, values) => {
+                for v in extents.iter().chain(values) {
                     self.value(v, state, false)?;
                 }
             }

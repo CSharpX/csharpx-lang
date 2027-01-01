@@ -1,0 +1,168 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        internal void CheckDeviceOwner()
+        {
+            if (!is_device_resident || count == 0)
+                throw new InvalidOperationException("Expected a nonempty resident tensor.");
+            DisposeScope.CheckOwner(version.Owner);
+        }
+
+        // A row is contiguous. Batch, head and sequence may have gaps
+        // or broadcast. Multiple batch axes must form one affine index.
+        internal nint BorrowAttention(int[] layout)
+        {
+            if (!is_device_resident || SignedView) return IntPtr.Zero;
+            CheckDeviceOwner();
+            int rank = dimensions.Length;
+            if (rank < 2 || (dimensions[rank - 1] > 1 && steps[rank - 1] != 1))
+                return IntPtr.Zero;
+            long batch = 1;
+            long stride = 0;
+            for (int i = rank - 4; i >= 0; i--)
+            {
+                if (dimensions[i] == 1) continue;
+                if (batch == 1) stride = steps[i];
+                else if (steps[i] != batch * stride) return IntPtr.Zero;
+                batch *= dimensions[i];
+            }
+            layout[0] = origin;
+            layout[1] = (int)stride;
+            layout[2] = rank > 2 && dimensions[rank - 3] > 1 ? (int)steps[rank - 3] : 0;
+            layout[3] = dimensions[rank - 2] > 1 ? (int)steps[rank - 2] : 0;
+            layout[4] = StorageLength;
+            return version.Device;
+        }
+
+        internal void CopyDeviceInto(Tensor result)
+        {
+            CheckDeviceOwner();
+            if (result.dtype != dtype || result.count != count || result.version == version)
+                throw new ArgumentException("A separate destination with matching storage is required.");
+            nint dst = DisposeScope.Output((ulong)nbytes, out long owner);
+            CopyToDevice(dst);
+            result.AttachDevice(dst, owner);
+        }
+
+        private void MarkDeviceWrite()
+        {
+            Mutation.Touch();
+            version.IndexLimit = 0;
+            version.Pending = true;
+        }
+
+        // Keep aliases and the allocation itself intact. Take a snapshot
+        // before the first write if any part of the source might overlap.
+        private void CopyResident(Tensor source)
+        {
+            CheckDeviceOwner();
+            source.CheckDeviceOwner();
+            if (dense && !SignedView && source.version != version)
+            {
+                MarkDeviceWrite();
+                source.CopyToDevice(BorrowDevice());
+                return;
+            }
+            nint input;
+            if (source.version != version && source.dense && !source.SignedView)
+                input = source.BorrowDevice();
+            else
+            {
+                input = DisposeScope.Workspace(0, (ulong)nbytes);
+                source.CopyToDevice(input);
+            }
+            MarkDeviceWrite();
+            if (dense && !SignedView)
+                Cuda.Check(Cuda.cudaMemcpyAsync(BorrowDevice(), input, (ulong)nbytes,
+                    Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+            else
+                ProjectDevice(input, true);
+        }
+
+        // Destination is an independent dense output or a stream-ordered
+        // scratch slot. Inputs may overlap or broadcast with zero strides.
+        internal void CopyToDevice(nint dst)
+        {
+            CheckDeviceOwner();
+            if (dense && !SignedView)
+            {
+                Cuda.Check(Cuda.cudaMemcpyAsync(dst, BorrowDevice(), (ulong)nbytes,
+                    Cuda.cudaMemcpyDeviceToDevice, DisposeScope.BeginDispatch()));
+                return;
+            }
+
+            ProjectDevice(dst, false);
+        }
+
+        // reverse=true scatters from an independent dense buffer. The
+        // destination has passed ValidateWrite, so no two lanes alias.
+        private void ProjectDevice(nint buffer, bool reverse, bool[] mirror = null)
+        {
+            // Collapse adjacent compatible axes, including runs of broadcast
+            // dimensions. A singleton's stride may exceed int.MaxValue.
+            int[] d = new int[] { 1, 1, 1, 1 };
+            int[] s = new int[4];
+            int last = -1;
+            int span = 1;
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                if (dimensions[i] == 1) continue;
+                long step = mirror != null && mirror[i] ? -steps[i] : steps[i];
+                if (last >= 0 && step == (long)s[last] * d[last])
+                    d[last] *= (int)dimensions[i];
+                else
+                {
+                    if (last == 3) break;
+                    last++;
+                    d[last] = (int)dimensions[i];
+                    s[last] = (int)step;
+                }
+                span *= (int)dimensions[i];
+            }
+            // The checked layout bounds every address to the original storage.
+            // Remaining high-rank prefixes submit disjoint contiguous outputs.
+            int blocks = 1 + (span - 1) / 256;
+            // Declare the read-only and write-only spans in physical
+            // lanes for both directions. ValidateWrite proves injectivity
+            // before a scatter. Only independent scratch can overlap a view.
+            int packed = complexLayout ? checked(2*count) : count;
+            int lengthIn = reverse ? packed : version.Length;
+            int lengthOut = reverse ? version.Length : packed;
+            nint src = reverse ? buffer : version.Device;
+            nint dst = reverse ? version.Device : buffer;
+            nint stream = DisposeScope.BeginDispatch();
+            for (int first = 0; first < count; first += span)
+            {
+                int start = mirror == null ? Address(first) : MirrorAddress(first,mirror);
+                int status;
+                if ((complexLayout || negativeView) && version.Kind == float64)
+                    status = Kernels.GatherLanes64(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                    d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
+                else if (complexLayout || negativeView)
+                    status = Kernels.GatherLanes32(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                    d[0], d[1], d[2], s[0], s[1], s[2], s[3], complexLayout, SignedView, reverse, stream);
+                else if (ElementSize == 8)
+                    status = Kernels.Gather64(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
+                else if (ElementSize == 1)
+                    status = Kernels.Gather8(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
+                else if (ElementSize == 4)
+                    status = Kernels.Gather32(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
+                else
+                    status = Kernels.Gather16(blocks, 256, src, dst, lengthIn, lengthOut, start, first, span,
+                                              d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
+                Cuda.Check(status);
+            }
+            if (!reverse && mirror == null) DisposeScope.RecordPack(nbytes);
+        }
+    }
+}
+#endif

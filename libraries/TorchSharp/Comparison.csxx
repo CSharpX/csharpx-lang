@@ -1,0 +1,255 @@
+using System;
+
+namespace TorchSharp;
+
+// The first six ordinals also select the device comparison.
+internal enum Test { EQ, NE, LT, LE, GT, GE, And, Or, Xor, Not, Finite, Inf, PosInf, NegInf, Nan, Real, SignBit, Close }
+
+public static partial class torch
+{
+    public static Tensor eq(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.EQ);
+    public static Tensor equal(Tensor tensor, Tensor target) => eq(tensor, target);
+    public static Tensor eq(Tensor left, long right) => left.eq(right);
+    public static Tensor eq(Tensor left, double right) => left.eq(right);
+    public static Tensor ne(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.NE);
+    public static Tensor not_equal(Tensor tensor, Tensor target) => ne(tensor, target);
+    public static Tensor ne(Tensor left, long right) => left.ne(right);
+    public static Tensor ne(Tensor left, double right) => left.ne(right);
+    public static Tensor lt(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.LT);
+    public static Tensor less(Tensor tensor, Tensor target) => lt(tensor, target);
+    public static Tensor lt(Tensor left, long right) => left.lt(right);
+    public static Tensor lt(Tensor left, double right) => left.lt(right);
+    public static Tensor le(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.LE);
+    public static Tensor less_equal(Tensor tensor, Tensor target) => le(tensor, target);
+    public static Tensor le(Tensor left, long right) => left.le(right);
+    public static Tensor le(Tensor left, double right) => left.le(right);
+    public static Tensor gt(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.GT);
+    public static Tensor greater(Tensor tensor, Tensor target) => gt(tensor, target);
+    public static Tensor gt(Tensor left, long right) => left.gt(right);
+    public static Tensor gt(Tensor left, double right) => left.gt(right);
+    public static Tensor ge(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.GE);
+    public static Tensor greater_equal(Tensor tensor, Tensor target) => ge(tensor, target);
+    public static Tensor ge(Tensor left, long right) => left.ge(right);
+    public static Tensor ge(Tensor left, double right) => left.ge(right);
+    public static Tensor logical_and(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.And);
+    public static Tensor logical_or(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.Or);
+    public static Tensor logical_xor(Tensor left, Tensor right) => Tensor.Compare(left, right, Test.Xor);
+    public static Tensor logical_not(Tensor input) => Tensor.Compare(input, input, Test.Not);
+    public static Tensor logical_and_(Tensor left, Tensor right) => left.logical_and_(right);
+    public static Tensor logical_or_(Tensor left, Tensor right) => left.logical_or_(right);
+    public static Tensor logical_xor_(Tensor left, Tensor right) => left.logical_xor_(right);
+    public static Tensor isfinite(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.Finite);
+    public static Tensor isinf(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.Inf);
+    public static Tensor isposinf(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.PosInf);
+    public static Tensor isneginf(Tensor tensor) => Tensor.Compare(tensor, tensor, Test.NegInf);
+    public static Tensor isnan(Tensor input) => Tensor.Compare(input, input, Test.Nan);
+    public static Tensor isreal(Tensor tensor) => tensor.is_complex() ? tensor.imag.eq(0L) : Tensor.Compare(tensor, tensor, Test.Real);
+    public static Tensor isclose(Tensor tensor, Tensor other, double rtol = 1e-05, double atol = 1e-08, bool nanEqual = false)
+        => tensor.isclose(other, rtol, atol, nanEqual);
+    public static bool allclose(Tensor tensor, Tensor target, double rtol = 1e-05, double atol = 1e-08, bool equal_nan = false)
+        => tensor.allclose(target, rtol, atol, equal_nan);
+
+    public partial class Tensor
+    {
+        public Tensor eq(Tensor target) => torch.eq(this, target);
+        public Tensor equal(Tensor target) => eq(target);
+        public Tensor eq(long target) => eq(Wrapped(this, target));
+        public Tensor eq(double target) => eq(Wrapped(this, target));
+        public Tensor eq_(Tensor target) => copy_(eq(target));
+        public static Tensor operator ==(Tensor left, Tensor right) => left.eq(right);
+        public static Tensor operator ==(Tensor left, long right) => left.eq(right);
+        public static Tensor operator ==(long left, Tensor right) => Wrapped(right, left).eq(right);
+        public static Tensor operator ==(Tensor left, double right) => left.eq(right);
+        public static Tensor operator ==(double left, Tensor right) => Wrapped(right, left).eq(right);
+
+        public Tensor ne(Tensor target) => torch.ne(this, target);
+        public Tensor not_equal(Tensor target) => ne(target);
+        public Tensor ne(long target) => ne(Wrapped(this, target));
+        public Tensor ne(double target) => ne(Wrapped(this, target));
+        public Tensor ne_(Tensor target) => copy_(ne(target));
+        public Tensor not_equal_(Tensor target) => ne_(target);
+        public static Tensor operator !=(Tensor left, Tensor right) => left.ne(right);
+        public static Tensor operator !=(Tensor left, long right) => left.ne(right);
+        public static Tensor operator !=(long left, Tensor right) => Wrapped(right, left).ne(right);
+        public static Tensor operator !=(Tensor left, double right) => left.ne(right);
+        public static Tensor operator !=(double left, Tensor right) => Wrapped(right, left).ne(right);
+
+        public Tensor lt(Tensor target) => torch.lt(this, target);
+        public Tensor less(Tensor target) => lt(target);
+        public Tensor lt(long target) => lt(Wrapped(this, target));
+        public Tensor lt(double target) => lt(Wrapped(this, target));
+        public Tensor lt_(Tensor target) => copy_(lt(target));
+        public static Tensor operator <(Tensor left, Tensor right) => left.lt(right);
+        public static Tensor operator <(Tensor left, long right) => left.lt(right);
+        public static Tensor operator <(long left, Tensor right) => Wrapped(right, left).lt(right);
+        public static Tensor operator <(Tensor left, double right) => left.lt(right);
+        public static Tensor operator <(double left, Tensor right) => Wrapped(right, left).lt(right);
+
+        public Tensor le(Tensor target) => torch.le(this, target);
+        public Tensor less_equal(Tensor target) => le(target);
+        public Tensor le(long target) => le(Wrapped(this, target));
+        public Tensor le(double target) => le(Wrapped(this, target));
+        public Tensor le_(Tensor target) => copy_(le(target));
+        public Tensor less_equal_(Tensor target) => le_(target);
+        public static Tensor operator <=(Tensor left, Tensor right) => left.le(right);
+        public static Tensor operator <=(Tensor left, long right) => left.le(right);
+        public static Tensor operator <=(long left, Tensor right) => Wrapped(right, left).le(right);
+        public static Tensor operator <=(Tensor left, double right) => left.le(right);
+        public static Tensor operator <=(double left, Tensor right) => Wrapped(right, left).le(right);
+
+        public Tensor gt(Tensor target) => torch.gt(this, target);
+        public Tensor greater(Tensor target) => gt(target);
+        public Tensor gt(long target) => gt(Wrapped(this, target));
+        public Tensor gt(double target) => gt(Wrapped(this, target));
+        public Tensor gt_(Tensor target) => copy_(gt(target));
+        public static Tensor operator >(Tensor left, Tensor right) => left.gt(right);
+        public static Tensor operator >(Tensor left, long right) => left.gt(right);
+        public static Tensor operator >(long left, Tensor right) => Wrapped(right, left).gt(right);
+        public static Tensor operator >(Tensor left, double right) => left.gt(right);
+        public static Tensor operator >(double left, Tensor right) => Wrapped(right, left).gt(right);
+
+        public Tensor ge(Tensor target) => torch.ge(this, target);
+        public Tensor greater_equal(Tensor target) => ge(target);
+        public Tensor ge(long target) => ge(Wrapped(this, target));
+        public Tensor ge(double target) => ge(Wrapped(this, target));
+        public Tensor ge_(Tensor target) => copy_(ge(target));
+        public static Tensor operator >=(Tensor left, Tensor right) => left.ge(right);
+        public static Tensor operator >=(Tensor left, long right) => left.ge(right);
+        public static Tensor operator >=(long left, Tensor right) => Wrapped(right, left).ge(right);
+        public static Tensor operator >=(Tensor left, double right) => left.ge(right);
+        public static Tensor operator >=(double left, Tensor right) => Wrapped(right, left).ge(right);
+
+        public Tensor logical_and(Tensor other) => torch.logical_and(this, other);
+        public Tensor logical_or(Tensor other) => torch.logical_or(this, other);
+        public Tensor logical_xor(Tensor other) => torch.logical_xor(this, other);
+        public Tensor logical_not() => torch.logical_not(this);
+        public Tensor logical_and_(Tensor other) => copy_(logical_and(other));
+        public Tensor logical_or_(Tensor other) => copy_(logical_or(other));
+        public Tensor logical_xor_(Tensor other) => copy_(logical_xor(other));
+        public Tensor logical_not_() => copy_(logical_not());
+        public Tensor isfinite() => torch.isfinite(this);
+        public Tensor isinf() => torch.isinf(this);
+        public Tensor isposinf() => torch.isposinf(this);
+        public Tensor isneginf() => torch.isneginf(this);
+        public Tensor isnan() => torch.isnan(this);
+        public Tensor isreal() => torch.isreal(this);
+        public Tensor isclose(Tensor other, double rtol = 1e-05, double atol = 1e-08, bool nanEqual = false)
+        {
+            if (rtol < 0.0 || atol < 0.0 || dtype != other.dtype)
+                throw new ArgumentException("isclose expects equal dtypes and nonnegative tolerances.");
+            return Compare(this, other, Test.Close, rtol, atol, nanEqual);
+        }
+
+        public bool allclose(Tensor target, double rtol = 1e-05, double atol = 1e-08, bool equal_nan = false)
+        {
+            Tensor check = isclose(target, rtol, atol, equal_nan);
+            check.EnsureHost(false);
+            for (int i = 0; i < check.count; i++) if (!check.version.Bools[i]) return false;
+            return true;
+        }
+
+        private bool Truth(int pos)
+        {
+            if (complexLayout) return ComplexAt(pos) != System.Numerics.Complex.Zero;
+            return is_integral() ? ReadInteger(pos) != 0L : ReadDouble(pos) != 0.0;
+        }
+
+        private static Tensor CompareComplex(Tensor left, Tensor right, Test op, double rtol, double atol, bool nanEqual)
+        {
+            Tensor.ResolvePlacement(left,right);
+            ScalarType lane = torch.result_type(left,right)==complex128 ? float64 : float32;
+            Tensor a=ComponentOf(left,lane,false);
+            Tensor b=ComponentOf(left,lane,true);
+            if (op == Test.Finite) return a.isfinite().logical_and(b.isfinite());
+            if (op == Test.Inf) return a.isinf().logical_or(b.isinf());
+            if (op == Test.Nan) return a.isnan().logical_or(b.isnan());
+            if (op == Test.Real) return b.eq(0L);
+            Tensor c=ComponentOf(right,lane,false);
+            Tensor d=ComponentOf(right,lane,true);
+            if (op >= Test.And && op <= Test.Not)
+            {
+                Tensor x = a.ne(0L).logical_or(b.ne(0L));
+                if (op == Test.Not) return x.logical_not();
+                Tensor y = c.ne(0L).logical_or(d.ne(0L));
+                return Compare(x,y,op);
+            }
+            if (op != Test.EQ && op != Test.NE && op != Test.Close)
+                throw new ArgumentException("Complex numbers are unordered.");
+            Tensor same = a.eq(c).logical_and(b.eq(d));
+            if (op == Test.EQ) return same;
+            if (op == Test.NE) return same.logical_not();
+            if (nanEqual) same = same.logical_or(left.isnan().logical_and(right.isnan()));
+            if (rtol == 0.0 && atol == 0.0) return same;
+            Tensor distance = (left-right).abs();
+            return same.logical_or(distance.isfinite().logical_and(distance.le(right.abs()*rtol+atol)));
+        }
+
+        internal static Tensor Compare(Tensor left, Tensor right, Test op, double rtol = 0.0,
+                                       double atol = 0.0, bool nanEqual = false)
+        {
+            if (left.complexLayout || right.complexLayout) return CompareComplex(left,right,op,rtol,atol,nanEqual);
+            long[] shape = torch.Broadcast(left.dimensions, right.dimensions);
+            int placement = ResolvePlacement(left, right);
+            Tensor result = new Tensor(shape, ScalarType.Bool);
+            result.version.Placement = placement;
+            if (result.count == 0) return result;
+            ScalarType kind = torch.result_type(left, right);
+            if (op <= Test.GE)
+            {
+                bool same = object.ReferenceEquals(left, right);
+                left = left.CastData(kind);
+                right = same ? left : right.CastData(kind);
+            }
+            Tensor a = SameShape(left.dimensions, shape) ? left : left.Expanded(shape);
+            Tensor b = SameShape(right.dimensions, shape) ? right : right.Expanded(shape);
+#if CSXX_GPU_HOST
+            if (placement >= 0 && op <= Test.SignBit && a.dtype == b.dtype && a.dtype != ScalarType.Float64)
+                return TorchDevice.Compare(a, b, result, (int)op);
+#endif
+            a.EnsureHost(false);
+            b.EnsureHost(false);
+            for (int i = 0; i < result.count; i++)
+            {
+                int pa = a.Address(i);
+                int pb = b.Address(i);
+                bool keep;
+                if (op >= Test.And && op <= Test.Not)
+                {
+                    bool x = a.Truth(pa);
+                    bool y = b.Truth(pb);
+                    keep = op == Test.And ? x && y : (op == Test.Or ? x || y : (op == Test.Xor ? x != y : !x));
+                }
+                else if (a.is_integral() && b.is_integral() && op <= Test.GE)
+                {
+                    long x = a.ReadInteger(pa);
+                    long y = b.ReadInteger(pb);
+                    keep = op == Test.EQ ? x == y : (op == Test.NE ? x != y : (op == Test.LT ? x < y :
+                        (op == Test.LE ? x <= y : (op == Test.GT ? x > y : x >= y))));
+                }
+                else
+                {
+                    double x = a.ReadDouble(pa);
+                    double y = b.ReadDouble(pb);
+                    if (op == Test.EQ) keep = x == y;
+                    else if (op == Test.NE) keep = x != y;
+                    else if (op == Test.LT) keep = x < y;
+                    else if (op == Test.LE) keep = x <= y;
+                    else if (op == Test.GT) keep = x > y;
+                    else if (op == Test.GE) keep = x >= y;
+                    else if (op == Test.Finite) keep = double.IsFinite(x);
+                    else if (op == Test.Inf) keep = double.IsInfinity(x);
+                    else if (op == Test.PosInf) keep = x == double.PositiveInfinity;
+                    else if (op == Test.NegInf) keep = x == double.NegativeInfinity;
+                    else if (op == Test.Nan) keep = double.IsNaN(x);
+                    else if (op == Test.Real) keep = true;
+                    else if (op == Test.SignBit) keep = Math.CopySign(1.0,x) < 0.0;
+                    else if (a.is_integral() && rtol == 0.0 && atol == 0.0) keep = a.ReadInteger(pa) == b.ReadInteger(pb);
+                    else keep = x == y || (nanEqual && double.IsNaN(x) && double.IsNaN(y)) ||
+                        (double.IsFinite(x) && double.IsFinite(y) && Math.Abs(x-y) <= atol + rtol * Math.Abs(y));
+                }
+                result.version.Bools[i] = keep;
+            }
+            return result;
+        }
+    }
+}

@@ -1,0 +1,9 @@
+static unsafe class Kernels
+{
+    public static void AddRows(int* data, int stride, int width, int height)
+    {
+        int col = blockIdx.x * blockDim.x + threadIdx.x;
+        int row = blockIdx.y;
+        if (col < width && row < height) data[row * stride + col] += row + 1;
+    }
+}

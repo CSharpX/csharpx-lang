@@ -1,0 +1,79 @@
+using System;
+using static Cuda;
+
+Check(cudaMallocManaged(out nint data, 12300UL));
+Check(cudaMalloc(out nint device, 8UL));
+Check(cudaStreamCreate(out nint stream));
+try
+{
+    nint next = new IntPtr(data.ToInt64() + 4096L);
+    nint edge = new IntPtr(next.ToInt64() - 1L);
+    nint last = new IntPtr(data.ToInt64() + 12299L);
+    var host = new cudaMemLocation { type = cudaMemLocationTypeHost, id = 5 };
+    var gpu = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+    if (cudaMemAdvise(device, 4UL, cudaMemAdviseSetReadMostly, 0) != cudaErrorInvalidValue ||
+        cudaMemAdvise(last, 2UL, cudaMemAdviseSetReadMostly, 0) != cudaErrorInvalidValue ||
+        cudaMemPrefetchAsync(last, 1UL, 1) != cudaErrorInvalidDevice ||
+        cudaMemPrefetchAsync_v2(data, 1UL, host, 1U) != cudaErrorInvalidValue ||
+        cudaMemAdvise(data, 8UL, 7, 0) != cudaErrorInvalidValue ||
+        cudaMemRangeGetAttribute(out int tmp, 9, data, 1UL) != cudaErrorInvalidValue ||
+        cudaMemRangeGetAttribute(out tmp, 2, data, 0UL) != cudaErrorInvalidValue)
+        throw new Exception("Invalid input");
+
+    Check(cudaMemAdvise(edge, 2UL, cudaMemAdviseSetReadMostly, cudaInvalidDeviceId));
+    Check(cudaMemRangeGetAttribute(out int read, cudaMemRangeAttributeReadMostly, data, 8192UL));
+    Check(cudaMemRangeGetAttribute(out int all, cudaMemRangeAttributeReadMostly, data, 8193UL));
+    Check(cudaMemAdvise_v2(next, 1UL, cudaMemAdviseUnsetReadMostly, gpu));
+    Check(cudaMemRangeGetAttribute(out int mixed, cudaMemRangeAttributeReadMostly, edge, 2UL));
+    if (read != 1 || all != 0 || mixed != 0) throw new Exception("Page rounding");
+
+    Check(cudaMemPrefetchAsync(data, 8192UL, 0, stream));
+    Check(cudaMemPrefetchAsync_v2(next, 1UL, host, 0U));
+    Check(cudaMemRangeGetAttribute(out int where, cudaMemRangeAttributeLastPrefetchLocation, next, 1UL));
+    Check(cudaMemRangeGetAttribute(out int kind, cudaMemRangeAttributeLastPrefetchLocationType, data, 4096UL));
+    Check(cudaMemRangeGetAttribute(out int unknown, cudaMemRangeAttributeLastPrefetchLocation, edge, 2UL));
+    if (where != cudaCpuDeviceId || kind != cudaMemLocationTypeDevice || unknown != cudaInvalidDeviceId)
+        throw new Exception("Last prefetch");
+
+    Check(cudaMemAdvise(data, 12300UL, cudaMemAdviseSetPreferredLocation, 0));
+    Check(cudaMemAdvise(data, 12300UL, cudaMemAdviseSetAccessedBy, cudaCpuDeviceId));
+    Check(cudaMemAdvise(data, 4096UL, cudaMemAdviseSetAccessedBy, 0));
+    Check(cudaMemAdvise_v2(last, 1UL, cudaMemAdviseSetPreferredLocation, host));
+    Check(cudaMemRangeGetAttribute(out where, cudaMemRangeAttributePreferredLocation, data, 12300UL));
+    if (where != cudaInvalidDeviceId) throw new Exception("Mixed location");
+    unsafe
+    {
+        nint* outputs = stackalloc nint[3];
+        ulong* sizes = stackalloc ulong[3];
+        int* attrs = stackalloc int[3];
+        int* ids = stackalloc int[3];
+        int loc = 19;
+        int id = 22;
+        outputs[0] = (nint)(&loc); sizes[0] = 4UL; attrs[0] = cudaMemRangeAttributePreferredLocationType;
+        outputs[1] = (nint)(&id); sizes[1] = 4UL; attrs[1] = cudaMemRangeAttributePreferredLocationId;
+        outputs[2] = (nint)ids; sizes[2] = 10UL; attrs[2] = cudaMemRangeAttributeAccessedBy;
+        if (cudaMemRangeGetAttributes((nint)outputs, (nint)sizes, (nint)attrs, 3UL, data, 4096UL) != 1 ||
+            loc != 19 || id != 22) throw new Exception("Preflight all sizes");
+        sizes[2] = 12UL;
+        Check(cudaMemRangeGetAttributes((nint)outputs, (nint)sizes, (nint)attrs, 3UL, data, 4096UL));
+        if (loc != cudaMemLocationTypeDevice || id != 0 || ids[0] != 0 || ids[1] != -1 || ids[2] != -2)
+            throw new Exception("Accessed-by list");
+        Check(cudaMemRangeGetAttribute((nint)ids, 12UL, cudaMemRangeAttributeAccessedBy, data, 8192UL));
+        if (ids[0] != -1 || ids[1] != -2 || ids[2] != -2) throw new Exception("Intersection");
+    }
+    Check(cudaMemAdvise(data, 1UL, cudaMemAdviseUnsetAccessedBy, 0));
+    Check(cudaMemAdvise(data, 1UL, cudaMemAdviseUnsetPreferredLocation, cudaInvalidDeviceId));
+    Check(cudaMemRangeGetAttribute(out kind, cudaMemRangeAttributePreferredLocationType, data, 1UL));
+    Check(cudaMemRangeGetAttribute(out where, cudaMemRangeAttributeAccessedBy, data, 1UL));
+    if (kind != 0 || where != -1) throw new Exception("Unset");
+}
+finally
+{
+    Check(cudaStreamDestroy(stream));
+    Check(cudaFree(data));
+    Check(cudaFree(device));
+}
+if (cudaMemPrefetchAsync(data, 1UL, 0, stream) != cudaErrorInvalidResourceHandle ||
+    cudaMemPrefetchAsync(data, 1UL, 0) != cudaErrorInvalidValue)
+    throw new Exception("Stale stream or pointer");
+Console.WriteLine("Managed pages passed");

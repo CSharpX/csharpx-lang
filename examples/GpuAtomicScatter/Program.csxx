@@ -1,0 +1,49 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int n = 4099;
+nint first = IntPtr.Zero;
+nint second = IntPtr.Zero;
+nint bins = IntPtr.Zero;
+nint sums = IntPtr.Zero;
+nint host = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreateWithFlags(out first, cudaStreamNonBlocking));
+    Check(cudaStreamCreateWithFlags(out second, cudaStreamNonBlocking));
+    Check(cudaMallocHost(out host, 40UL));
+    Check(cudaMalloc(out bins, 40UL));
+    Check(cudaMalloc(out sums, 12UL));
+    Check(cudaMemset(bins, 0, 40UL));
+    Check(cudaMemset(sums, 0, 12UL));
+    Check(cudaDeviceSynchronize());
+    Check(Kernels.Scatter((n+127)/128, 128, bins, sums, n, first));
+    Check(Kernels.Scatter((n+63)/64, 64, bins, sums, n, second));
+    Check(cudaStreamSynchronize(first));
+    Check(cudaStreamSynchronize(second));
+    Check(Kernels.Finish(1, 1, bins));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, bins, 40UL, cudaMemcpyDeviceToHost));
+    var expected = new int[] { 0, 2*((n+2)/3)+1, 2*((n+1)/3), 2*(n/3),
+                               -2*n, 1-n, n-1, 16*n+1, 16*n, 0 };
+    for (int i=0; i<expected.Length; i++)
+        if (Marshal.ReadInt32(host, 4*i)!=expected[i]) throw new Exception("Atomic integer bin " + i);
+    Check(cudaMemcpy(host, sums, 12UL, cudaMemcpyDeviceToHost));
+    var amounts = new float[3];
+    Marshal.Copy(host, amounts, 0, 3);
+    if (amounts[0]!=0 || amounts[1]!=n*0.5f || amounts[2]!=0)
+        throw new Exception("Atomic float or guard mismatch");
+    Console.WriteLine("Atomic scatter passed two streams, 8198 lanes and five overloads");
+}
+finally
+{
+    cudaDeviceSynchronize();
+    if (first!=IntPtr.Zero) cudaStreamDestroy(first);
+    if (second!=IntPtr.Zero) cudaStreamDestroy(second);
+    if (sums!=IntPtr.Zero) cudaFree(sums);
+    if (bins!=IntPtr.Zero) cudaFree(bins);
+    if (host!=IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

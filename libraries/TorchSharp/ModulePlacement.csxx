@@ -1,0 +1,220 @@
+using System;
+using System.Collections.Generic;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+// A module transition works on complete backing stores. Updating a parameter
+// object alone would leave optimizers, tied weights and views on stale data.
+internal sealed class ModuleTransfer
+{
+    private readonly Dictionary<StorageVersion, StorageVersion> pending =
+        new Dictionary<StorageVersion, StorageVersion>();
+    private readonly List<StorageVersion> sources = new List<StorageVersion>();
+    private readonly Device device;
+    private readonly ScalarType? dtype;
+    private readonly int placement;
+    private readonly bool nonBlocking;
+
+    internal ModuleTransfer(Device target, ScalarType? type, bool non_blocking)
+    {
+        device = target;
+        dtype = type;
+        if (type.HasValue && !torch.is_floating_point(type.Value))
+            throw new ArgumentException("Module.to requires a supported floating point dtype.");
+        placement = target == null ? 0 : torch.cuda.Resolve(target);
+        nonBlocking = non_blocking;
+    }
+
+    private void Stage(Tensor value)
+    {
+        StorageVersion source = value.BackingStorage;
+        if (pending.ContainsKey(source)) return;
+        // Always stage physical lanes. A real component and its complex
+        // parent may be registered in either order or share a gradient.
+        ScalarType type = source.HasPairLayout ? dtype ?? source.Kind :
+            (value.is_floating_point() ? dtype ?? value.dtype : value.dtype);
+        if (source.HasPairLayout && type != float32 && type != float64)
+            throw new ArgumentException("Complex module storage requires float32 or float64 lanes.");
+        StorageVersion replacement = value.ConvertStorage(type, device, nonBlocking);
+        pending.Add(source, replacement);
+        sources.Add(source);
+    }
+
+    internal void Include(Tensor[] tensors)
+    {
+        foreach (Tensor value in tensors)
+        {
+            Stage(value);
+            if (value.grad is not null) Stage(value.grad);
+        }
+    }
+
+    internal void Commit()
+    {
+        foreach (StorageVersion source in sources)
+        {
+            StorageVersion result = pending[source];
+            if (source != result)
+            {
+                source.AdoptArrays(result);
+#if CSXX_GPU_HOST
+                source.Owner = result.Owner;
+                source.Device = result.Device;
+                source.Pending = result.Pending;
+                source.IndexLimit = result.IndexLimit;
+                // Ownership has been transferred to the module's shared store.
+                result.Device = IntPtr.Zero;
+                result.Pending = false;
+                result.Owner = 0;
+#endif
+                source.Replaced = MutationClock.Next();
+            }
+            if (placement != 0) source.Placement = placement;
+        }
+    }
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        internal StorageVersion BackingStorage => version;
+
+        internal StorageVersion ConvertStorage(ScalarType type, Device target, bool non_blocking)
+        {
+#if CSXX_GPU_HOST
+            if (is_device_resident) CheckDeviceOwner();
+#endif
+            int first = version.First;
+            var whole = new Tensor(this, new long[] { version.Length-first }, new long[] { 1 }, first,-1);
+            if (quantizer != null)
+            {
+                if (type != dtype) throw new ArgumentException("Quantized module buffers retain their dtype.");
+                whole.BindQuantizer(null);
+                type = version.Kind;
+            }
+            var result = whole.CastData(type);
+            if (first > 0)
+            {
+                // Tied views keep their physical origins across a module
+                // move. Recreate the pitch without reading outside a slice.
+                var padded = new Tensor(new long[]{version.Length},type);
+                using var visible = new Tensor(padded,new long[]{version.Length-first},new long[]{1},first);
+                using (no_grad()) { visible.copy_(result); }
+                result = padded;
+            }
+            if (target != null) result = result.to(target, non_blocking:non_blocking);
+#if CSXX_GPU_HOST
+            // A cast in a temporary inner scope may replace a long-lived
+            // weight. Keep its replacement alive at least as long as the old one.
+            if (is_device_resident && result.is_device_resident)
+            {
+                while (result.version.Owner != version.Owner)
+                {
+                    long parent = DisposeScope.Promote(result.version.Owner, result.version.Device);
+                    if (parent == 0) throw new InvalidOperationException("Mismatched module device scopes.");
+                    result.version.Owner = parent;
+                }
+            }
+#endif
+            result.version.First = version.First;
+            return result.version;
+        }
+    }
+
+    public static partial class nn
+    {
+        public partial class Module
+        {
+            private Module Transfer(Device device, ScalarType? dtype, bool non_blocking)
+            {
+                EnsureActive();
+                using var guard = no_grad();
+                var transfer = new ModuleTransfer(device, dtype, non_blocking);
+                transfer.Include(parameters());
+                transfer.Include(buffers());
+                transfer.Commit();
+                return this;
+            }
+
+            public virtual Module _to(Device device, ScalarType dtype, bool non_blocking)
+            {
+                if (device == null) throw new ArgumentNullException("device");
+                return Transfer(device, dtype, non_blocking);
+            }
+
+            public virtual Module _to(DeviceType deviceType, int deviceIndex, bool non_blocking)
+                => Transfer(new Device(deviceType, deviceIndex), null, non_blocking);
+
+            public virtual Module _to(ScalarType dtype, bool non_blocking)
+                => Transfer(null, dtype, non_blocking);
+
+            public Module _to(Tensor other, bool non_blocking)
+            {
+                if (other is null) throw new ArgumentNullException("other");
+                return _to(other.device, other.dtype, non_blocking);
+            }
+        }
+    }
+}
+
+public static class ModuleExtensionMethods
+{
+    public static T to<T>(this T module, torch.ScalarType type, bool non_blocking = false) where T : nn.Module
+        => (T)module._to(type, non_blocking);
+
+    public static T to<T>(this T module, torch.Device device, torch.ScalarType type, bool non_blocking = false) where T : nn.Module
+        => (T)module._to(device, type, non_blocking);
+
+    public static T to<T>(this T module, DeviceType deviceType, int deviceIndex = -1, bool non_blocking = false) where T : nn.Module
+        => (T)module._to(deviceType, deviceIndex, non_blocking);
+
+    public static T to<T>(this T module, Device device, bool non_blocking = false) where T : nn.Module
+    {
+        if (device == null) throw new ArgumentNullException("device");
+        return module.to(device.type, device.index, non_blocking);
+    }
+
+    public static T to<T>(this T module, string device, bool non_blocking = false) where T : nn.Module
+        => module.to(new Device(device), non_blocking);
+
+    public static T to<T>(this T module, Tensor other, bool non_blocking = false) where T : nn.Module
+        => (T)module._to(other, non_blocking);
+
+    public static T cpu<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(DeviceType.CPU, -1, non_blocking);
+
+    public static T cuda<T>(this T module, int deviceIndex = -1, bool non_blocking = false) where T : nn.Module
+        => module.to(DeviceType.CUDA, deviceIndex, non_blocking);
+
+    public static T half<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Float16, non_blocking);
+
+    public static T bfloat16<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.BFloat16, non_blocking);
+
+    public static T @float<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Float32, non_blocking);
+
+    public static T @double<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Float64, non_blocking);
+
+    public static T @bool<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Bool, non_blocking);
+
+    public static T @byte<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Byte, non_blocking);
+
+    public static T @char<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Int8, non_blocking);
+
+    public static T @short<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Int16, non_blocking);
+
+    public static T @int<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Int32, non_blocking);
+
+    public static T @long<T>(this T module, bool non_blocking = false) where T : nn.Module
+        => module.to(ScalarType.Int64, non_blocking);
+}

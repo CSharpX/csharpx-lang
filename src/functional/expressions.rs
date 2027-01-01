@@ -5,6 +5,25 @@ use super::*;
 use crate::generics::Evidence;
 
 impl Context<'_> {
+    // Retain generic provenance until type substitution. A concrete
+    // illegal pattern must still be diagnosed.
+    fn open_pattern(&self, source: Option<&Type>, target: Option<&Type>) -> Option<Qualifier> {
+        let source = source?;
+        let target = target?;
+        if self.type_params.is_empty() {
+            return None;
+        }
+        let empty = HashMap::new();
+        let open = |ty: &Type| unresolved(ty, self.type_params, &empty);
+        match (source, target) {
+            (Type::Array(a), Type::Array(b)) if open(a) || open(b) => {
+                Some(Qualifier::ArrayTypePattern)
+            }
+            _ if open(source) || open(target) => Some(Qualifier::OpenTypePattern),
+            _ => None,
+        }
+    }
+
     fn variable(&self, id: &str, at: &Loc) -> Option<(Expr, Option<Type>)> {
         if let Some(b) = self.vars.get(id) {
             return Some((b.value(at), b.ty.clone()));
@@ -40,6 +59,26 @@ impl Context<'_> {
             }
         }
         None
+    }
+
+    // Nameof never evaluates its target. Resolve only the identifiers needed
+    // to validate a tuple alias, leaving the original display name in place.
+    fn tuple_nameof(&self, e: &mut Expr) -> Option<Type> {
+        match &mut e.kind {
+            E::Name(id) => self.variable(id, &e.loc)?.1,
+            E::TypeName(ty) => Some(ty.clone()),
+            E::This => self.vars.get(RECEIVER)?.ty.clone(),
+            E::Member(base, id) => {
+                let owner = self.tuple_nameof(base)?;
+                if let Type::Generic(name, _) = plain(&owner)
+                    && let Some(field) = crate::tuples::field(name, id)
+                {
+                    *id = field;
+                }
+                self.catalog.field(&owner, id)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
@@ -122,7 +161,11 @@ impl Context<'_> {
             E::Null => Some(Type::Null),
             E::Default(t) => t.clone().or_else(|| expected.cloned()),
             E::TypeName(t) | E::ScalarConstant(t, _) => Some(t.clone()),
-            E::NameOf(..) => Some(Type::String),
+            E::NameOf(target, _) => {
+                self.tuple_nameof(target);
+                Some(Type::String)
+            }
+            E::TypeEqual(..) => Some(Bool),
             E::SizeOf(_) => Some(Int),
             E::Sequence(items) => {
                 for item in items {
@@ -130,14 +173,25 @@ impl Context<'_> {
                 }
                 Some(Type::Void)
             }
-            E::Cast(t, x) | E::As(x, t) => {
+            E::As(x, t) => {
+                let src = self.expr(x, None)?;
+                if let Some(Qualifier::ArrayTypePattern) = self.open_pattern(src.as_ref(), Some(t))
+                {
+                    e.qualifier = Some(Qualifier::ArrayTypePattern);
+                }
+                Some(t.clone())
+            }
+            E::Cast(t, x) => {
                 self.expr(x, None)?;
                 Some(t.clone())
             }
             E::Group(x) => self.expr(x, expected)?,
             E::StackAlloc(element, count) => {
                 self.expr(count, Some(&Int))?;
-                Some(named(stdlib::SPAN, vec![element.clone()]))
+                match expected {
+                    Some(Type::Pointer(_)) => Some(Type::Pointer(Box::new(element.clone()))),
+                    _ => Some(named(stdlib::SPAN, vec![element.clone()])),
+                }
             }
             E::NewArray(ty, size, values) => {
                 if let Some(n) = size {
@@ -152,13 +206,18 @@ impl Context<'_> {
                 }
                 elem.map(|t| Type::Array(Box::new(t)))
             }
-            E::NewMatrix(t, a, b, items) => {
-                self.expr(a, None)?;
-                self.expr(b, None)?;
+            E::NewMatrix(t, extents, items) | E::SizedInit(t, extents, items, _) => {
+                for arg in extents.iter_mut() {
+                    self.expr(arg, None)?;
+                }
                 for v in items {
                     self.expr(v, Some(t))?;
                 }
-                Some(Type::Matrix(Box::new(t.clone())))
+                if extents.len() == 1 {
+                    Some(Type::Array(Box::new(t.clone())))
+                } else {
+                    Some(Type::Matrix(Box::new(t.clone()), extents.len()))
+                }
             }
             E::With(base, fields) => {
                 let owner = self.expr(base, None)?;
@@ -240,6 +299,27 @@ impl Context<'_> {
                 let inner = self.expr(lhs, None)?;
                 inner.map(|t| Type::ByRef(Box::new(t), false))
             }
+            E::NewInstance(Type::Generic(owner, types), args, _)
+                if crate::tuples::is_tuple(owner) && types.is_empty() =>
+            {
+                let target = expected
+                    .and_then(parts)
+                    .filter(|(n, _)| crate::tuples::is_tuple(n));
+                if let Some((_, elements)) = target {
+                    ensure!(
+                        elements.len() == args.len(),
+                        "{at}: error CSXX2007: tuple arity mismatch"
+                    );
+                }
+                for (i, arg) in args.iter_mut().enumerate() {
+                    let expected = target.map(|(_, t)| &t[i]);
+                    let actual = self.expr(arg, expected)?;
+                    let element = expected.cloned().or(actual).filter(|t| !matches!(t, Type::Null | Type::Void))
+                        .ok_or_else(|| anyhow!("{}: error CSXX2007: cannot infer tuple element {}. Specify its type", arg.loc, i + 1))?;
+                    types.push(element);
+                }
+                Some(Type::Generic(owner.clone(), types.clone()))
+            }
             E::NewInstance(ty, args, fields) => {
                 if self.catalog.signature(ty).is_some() && args.len() == 1 && fields.is_empty() {
                     let ty = ty.clone();
@@ -259,6 +339,12 @@ impl Context<'_> {
             E::Member(obj, id) => {
                 let is_type = matches!(obj.kind, E::TypeName(_));
                 let owner = self.expr(obj, None)?;
+                if !is_type
+                    && let Some(Type::Generic(name, _)) = owner.as_ref().map(plain)
+                    && let Some(field) = crate::tuples::field(name, id)
+                {
+                    *id = field;
+                }
                 if is_type {
                     owner
                         .as_ref()
@@ -291,12 +377,7 @@ impl Context<'_> {
                 self.expr(lhs, None)?
             }
             E::OutVar(t, id) => {
-                ensure!(
-                    !self.captures.get(&at, id).captured,
-                    "{at}: error CSXX2025: declare and initialize '{id}' before passing it as out to capture it"
-                );
-                self.vars
-                    .insert(id.clone(), Binding::plain(&at, id, t.clone()));
+                self.out_binding(&at, id, t.clone(), &mut e.qualifier)?;
                 t.clone()
             }
             E::Position(value, index, arity, _) => self.expr(value, None)?.and_then(|owner| {
@@ -315,6 +396,10 @@ impl Context<'_> {
             }),
             E::Capture(target_ty, id, value) => {
                 let mut ty = self.expr(value, None)?;
+                if let Some(q) = self.open_pattern(ty.as_ref(), target_ty.as_ref()) {
+                    e.qualifier = Some(q);
+                    ty.clone_from(target_ty);
+                }
                 if let Some(expected_ty) = target_ty.as_ref()
                     && matches!(
                         ty.as_ref().and_then(parts),
@@ -326,20 +411,36 @@ impl Context<'_> {
                     ty = Some(expected_ty.clone());
                     *target_ty = None;
                 }
+                // Lambda inference needs the declared pattern type, even when
+                // its subject has an interface or base class as static type.
+                let narrowing = target_ty.as_ref().is_some_and(|target| {
+                    ty.as_ref() != Some(target) && self.catalog.reference(target)
+                });
+                if narrowing {
+                    ty.clone_from(target_ty);
+                }
                 let mut binding = Binding::plain(&at, id, ty);
                 // Allocate the usual shared or local cell on the successful
                 // edge only. Each iteration then owns its own capture.
                 if self.should_box(&at, id, &mut binding)? {
                     let inner=binding.ty.clone().ok_or_else(||anyhow!("{at}: error CSXX2025: cannot infer the type of captured pattern variable '{id}'"))?;
-                    let init = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    let mut init = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    if narrowing {
+                        init = expr(&at, E::Cast(inner.clone(), Box::new(init)));
+                    }
                     **value = self.cell(&at, inner, init, binding.shared).1;
+                    // The capture now binds the cell. Present already tests T.
+                    *target_ty = None;
                     binding.cell = true;
                 }
                 self.vars.insert(id.clone(), binding);
                 Some(Bool)
             }
-            E::Present(_, value) => {
-                self.expr(value, None)?;
+            E::Present(target, value) => {
+                let ty = self.expr(value, None)?;
+                if let Some(q) = self.open_pattern(ty.as_ref(), target.as_ref()) {
+                    e.qualifier = Some(q);
+                }
                 Some(Bool)
             }
             E::Property(path, body, _) => {
@@ -418,10 +519,11 @@ impl Context<'_> {
                     _ => t.as_ref().and_then(element),
                 }
             }
-            E::Cell(owner, i, j) => {
+            E::Cell(owner, indices) => {
                 let t = self.expr(owner, None)?;
-                self.expr(i, None)?;
-                self.expr(j, None)?;
+                for index in indices {
+                    self.expr(index, None)?;
+                }
                 t.as_ref().and_then(element)
             }
             E::Choice(test, a, b) => {
@@ -569,6 +671,18 @@ impl Context<'_> {
                 .and_then(|ty| self.catalog.base(ty)),
             E::Lambda(_) => unreachable!(),
         };
+        if let Some((id, [item])) = expected.and_then(parts)
+            && stdlib::list_interface(id)
+        {
+            if matches!(e.qualifier, Some(Qualifier::Collection)) {
+                super::arguments::list_argument(e, id, item);
+                return Ok(expected.cloned());
+            }
+            if let Some(Type::Array(actual)) = &result {
+                super::arguments::list_argument(e, id, actual);
+                return Ok(expected.cloned());
+            }
+        }
         if let (Some(Type::Generic(id, args)), Some(actual)) =
             (expected.map(plain), result.as_ref())
             && id == stdlib::SEQUENCE
@@ -584,6 +698,39 @@ impl Context<'_> {
             return Ok(expected.cloned());
         }
         Ok(result)
+    }
+
+    // Keep the source argument as an out declaration. Overload resolution
+    // and definite assignment must still see T, even when the storage is a
+    // field of a fresh cell. Inferred declarations are finalized once all
+    // viable overloads agree on T.
+    fn out_binding(
+        &mut self,
+        at: &Loc,
+        id: &str,
+        ty: Option<Type>,
+        qualifier: &mut Option<Qualifier>,
+    ) -> Result<()> {
+        if matches!(qualifier, Some(Qualifier::OutDiscard)) {
+            return Ok(());
+        }
+        let mut b = Binding::plain(at, id, ty);
+        if b.ty.is_some() && self.should_box(at, id, &mut b)? {
+            let t = b.ty.clone().unwrap();
+            ensure!(
+                !matches!(
+                    t,
+                    Type::ByRef(..) | Type::Pointer(_) | Type::Void | Type::Null
+                ),
+                "{at}: error CSXX2025: cannot capture '{id}' of type '{t}'"
+            );
+            *qualifier = Some(Qualifier::OutCell(Box::new(
+                self.cell_type(at, t, b.shared),
+            )));
+            b.cell = true;
+        }
+        self.vars.insert(id.into(), b);
+        Ok(())
     }
 
     fn check_write(&self, e: &Expr) -> Result<()> {
@@ -611,6 +758,9 @@ impl Context<'_> {
     }
 
     fn known_method_group(&self, arg: &Expr) -> bool {
+        if matches!(arg.qualifier, Some(Qualifier::ImportedIntrinsic)) {
+            return true;
+        }
         let (owner, id) = match &arg.kind {
             E::Name(id) if !self.vars.contains_key(id) => (Type::Struct(self.owner.into()), id),
             E::Member(base, id) => {
@@ -825,7 +975,7 @@ impl Context<'_> {
                         }
                     }
                 }
-                values[i] = Evidence::Elements(elements);
+                values[i] = Evidence::Elements(elements.into_iter().map(Evidence::Value).collect());
                 continue;
             }
             let saved_label = arg.label.take();
@@ -935,9 +1085,8 @@ impl Context<'_> {
                 });
                 if let Some(Some(Type::ByRef(ty, true))) = targets.next()
                     && targets.all(|other| matches!(other, Some(Type::ByRef(t, true)) if t == ty))
-                    && let Some(var) = self.vars.get_mut(id)
                 {
-                    var.ty = Some(*ty);
+                    self.out_binding(&arg.loc, id, Some(*ty), &mut arg.qualifier)?;
                 }
             }
         }
@@ -950,6 +1099,101 @@ impl Context<'_> {
         } else {
             None
         })
+    }
+
+    // User extensions can shadow a built-in query, including a receiver-
+    // specific First, Sum or Select. An unrelated overload must still leave
+    // imported LINQ available. Without that import the binder alone decides.
+    fn source_query(
+        &self,
+        e: &Expr,
+        owner: &Type,
+        method: &str,
+        args: &[Expr],
+        explicit: &[Type],
+    ) -> bool {
+        let user_sequence = element(owner).is_none();
+        if !matches!(e.qualifier, Some(Qualifier::Extension(_)))
+            && (!user_sequence || self.catalog.methods(owner, method).is_empty())
+        {
+            return false;
+        }
+        if !self.catalog.imports_linq(&e.loc) {
+            return true;
+        }
+        self.probe_budget > 0
+            && self.speculate(self.probe_budget / 2, |probe| {
+                let methods = self.catalog.overloads(owner, method, Some(self.owner));
+                probe
+                    .receiver_arguments(
+                        e,
+                        Some(owner),
+                        method,
+                        &mut args.to_vec(),
+                        methods,
+                        explicit,
+                    )
+                    .is_ok_and(|ty| ty.is_some())
+            })
+    }
+
+    fn receiver_arguments(
+        &mut self,
+        e: &Expr,
+        receiver: Option<&Type>,
+        method: &str,
+        args: &mut Vec<Expr>,
+        mut methods: Vec<Signature>,
+        explicit: &[Type],
+    ) -> Result<Option<Type>> {
+        let mut reduced = false;
+        if let (Some(Qualifier::Extension(groups)), Some(ty)) = (&e.qualifier, receiver) {
+            // Provide evidence for generic/lambda inference without
+            // lowering or capturing the receiver a second time. The
+            // semantic binder resolves the original invocation.
+            methods.retain(|m| m.instance);
+            for sig in &mut methods {
+                sig.params.insert(0, ty.clone());
+                sig.param_names.insert(0, String::new());
+                sig.has_default.insert(0, false);
+                sig.in_flags.insert(0, false);
+            }
+            let depth = methods.last().map_or(0, |m| m.depth + 1);
+            for (index, group) in groups.iter().enumerate() {
+                for class in group {
+                    for mut sig in self.catalog.overloads(
+                        &Type::Struct(class.clone()),
+                        method,
+                        Some(self.owner),
+                    ) {
+                        if sig.extension && sig.depth == 0 {
+                            // The synthetic argument below represents a
+                            // value. Ref storage is validated later by sema.
+                            if let Type::ByRef(inner, false) = &sig.params[0] {
+                                sig.params[0] = *inner.clone();
+                            }
+                            sig.depth = depth + index;
+                            methods.push(sig);
+                        }
+                    }
+                }
+            }
+            args.insert(
+                0,
+                Expr {
+                    loc: e.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind: E::Default(Some(ty.clone())),
+                },
+            );
+            reduced = true;
+        }
+        let resolved = self.arguments(args, methods, explicit)?;
+        if reduced {
+            args.remove(0);
+        }
+        Ok(resolved)
     }
 
     fn call(&mut self, e: &mut Expr) -> Result<Option<Type>> {
@@ -971,18 +1215,32 @@ impl Context<'_> {
             let mut segments = path.split('.');
             let first = segments.next().unwrap();
             if let Some((mut value, mut ty)) = self.variable(first, &at) {
+                // Dotted invocation receivers can be flattened into the call
+                // name by the parser, bypassing the E::Member branch.
+                let mut projected = false;
                 for field in segments {
+                    let alias = ty.as_ref().and_then(|t| match plain(t) {
+                        Type::Generic(name, _) => crate::tuples::field(name, field),
+                        _ => None,
+                    });
+                    projected |= alias.is_some();
+                    let field = alias.as_deref().unwrap_or(field);
                     value = member(value, field);
                     ty = ty.as_ref().and_then(|t| self.catalog.field(t, field));
                 }
-                if self.vars.get(first).is_some_and(|b| b.cell)
+                if projected
+                    || self.vars.get(first).is_some_and(|b| b.cell)
                     || self.in_lambda
+                    // MoveNext rewrites local/parameter receivers to fields.
+                    // Leave a receiver expression for that pass to visit.
+                    || self.in_iterator
                     || ty
                         .as_ref()
                         .is_some_and(|t| self.catalog.signature(t).is_some())
-                    || ty
-                        .as_ref()
-                        .is_some_and(|t| element(t).is_some() && super::linq::extension(t, last))
+                    || ty.as_ref().is_some_and(|t| {
+                        super::linq::extension(t, last)
+                            && self.catalog.sequence_element(t).is_some()
+                    })
                     || ty
                         .as_ref()
                         .and_then(|t| self.catalog.field(t, last))
@@ -1038,6 +1296,18 @@ impl Context<'_> {
                 e.kind = E::Call(format!("{}.{method}", stdlib::MARSHAL), args);
                 return Ok(Some(Type::Struct(stdlib::INT_PTR.into())));
             }
+            if method == "GetFunctionPointerForDelegate" {
+                for arg in &mut args {
+                    self.expr(arg, explicit.first())?;
+                }
+                let full = format!("{}.{method}", stdlib::MARSHAL);
+                e.kind = if explicit.is_empty() {
+                    E::Call(full, args)
+                } else {
+                    E::GenericCall(full, explicit, args)
+                };
+                return Ok(Some(Type::Struct(stdlib::INT_PTR.into())));
+            }
             if matches!(
                 method.as_str(),
                 "ReleaseComObject"
@@ -1073,11 +1343,12 @@ impl Context<'_> {
             return Ok(Some(ty));
         }
         if let Some(base) = obj.as_ref()
-            && element(&owner).is_some()
             && super::linq::extension(&owner, &method)
+            && self.catalog.sequence_element(&owner).is_some()
+            && !self.source_query(e, &owner, &method, &args, &explicit)
         {
             ensure!(
-                self.linq,
+                self.catalog.imports_linq(&at),
                 "{at}: error CSXX2026: import System.Linq to use {method}"
             );
             let (value, ty) =
@@ -1101,6 +1372,18 @@ impl Context<'_> {
             }
         }
         let mut methods = self.catalog.overloads(&owner, &method, Some(self.owner));
+        if methods.is_empty()
+            && let Some(Qualifier::StaticImport(owners)) = &e.qualifier
+        {
+            for ty in owners {
+                methods.extend(
+                    self.catalog
+                        .overloads(&Type::Struct(ty.clone()), &method, Some(self.owner))
+                        .into_iter()
+                        .filter(|m| !m.instance && !m.extension && m.depth == 0),
+                );
+            }
+        }
         if (obj.is_some() || receiver.is_some())
             && matches!(method.as_str(), "AddRange" | "InsertRange")
             && let Some((stdlib::LIST, [elem])) = parts(&owner)
@@ -1113,18 +1396,38 @@ impl Context<'_> {
             last_arg.kind = E::NewArray(Some(elem.clone()), None, taken);
             methods.retain(|m| matches!(m.params.last(), Some(Type::Array(_))));
         }
+        // Primitive TryParse is an intrinsic without a source Signature.
+        // Supply the missing contextual type only for a captured out var.
+        if methods.is_empty()
+            && method == "TryParse"
+            && let Type::Struct(name) = &owner
+            && let Some(t) =
+                Type::scalar_alias(name).or_else(|| Type::scalar_alias(&format!("System.{name}")))
+            && let Some(arg) = args.last_mut()
+            && let E::OutVar(slot @ None, id) = &mut arg.kind
+            && self.captures.get(&arg.loc, id).captured
+        {
+            *slot = Some(t);
+        }
         if method == "Deconstruct"
-            && let Some((stdlib::PAIR, params)) = parts(&owner)
-            && params.len() == 2
+            && let Some((record, params)) = parts(&owner)
+            && ((record == stdlib::PAIR && params.len() == 2) || crate::tuples::is_tuple(record))
         {
             // This inline library type has no class declaration to supply a
             // signature. Preserve both types for downstream closure inference.
             methods = vec![Signature {
+                declaration_group: 0,
+                is_override: false,
+                overload_priority: 0,
                 params: params
                     .iter()
                     .map(|ty| Type::ByRef(Box::new(ty.clone()), true))
                     .collect(),
-                param_names: vec!["key".to_owned(), "value".to_owned()],
+                param_names: if record == stdlib::PAIR {
+                    vec!["key".to_owned(), "value".to_owned()]
+                } else {
+                    (1..=params.len()).map(|i| format!("Item{i}")).collect()
+                },
                 has_default: vec![],
                 in_flags: vec![],
                 is_params: false,
@@ -1133,6 +1436,7 @@ impl Context<'_> {
                 generics: vec![],
                 rules: vec![],
                 instance: true,
+                extension: false,
                 depth: 0,
                 access: Access::Public,
             }];
@@ -1155,6 +1459,9 @@ impl Context<'_> {
                 })
                 .collect();
             methods = vec![Signature {
+                declaration_group: 0,
+                is_override: false,
+                overload_priority: 0,
                 params: inputs,
                 param_names,
                 has_default: vec![],
@@ -1165,6 +1472,7 @@ impl Context<'_> {
                 generics: vec![],
                 rules: vec![],
                 instance: true,
+                extension: false,
                 depth: 0,
                 access: Access::Public,
             }];
@@ -1233,9 +1541,17 @@ impl Context<'_> {
                 }
                 Some(Type::Struct(stdlib::BYTE_MEMORY.into()))
             }
-            _ => self
-                .arguments(&mut args, methods, &explicit)?
-                .or_else(|| builtin_result(&owner, &method)),
+            _ => {
+                let resolved = self.receiver_arguments(
+                    e,
+                    receiver.as_ref(),
+                    &method,
+                    &mut args,
+                    methods,
+                    &explicit,
+                )?;
+                resolved.or_else(|| builtin_result(&owner, &method))
+            }
         };
         e.kind = match (obj, explicit.is_empty()) {
             (Some(receiver), true) => E::Invoke(receiver, id, args),
@@ -1300,8 +1616,9 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (
             Struct(n),
             "Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Atan2" | "Sinh" | "Cosh" | "Tanh"
-            | "Pow" | "Exp" | "Log" | "Log2" | "Log10" | "Sqrt" | "Cbrt" | "IEEERemainder"
-            | "CopySign" | "MaxMagnitude" | "MinMagnitude" | "FusedMultiplyAdd",
+            | "Asinh" | "Acosh" | "Atanh" | "Pow" | "Exp" | "Log" | "Log2" | "Log10" | "Sqrt"
+            | "Cbrt" | "IEEERemainder" | "CopySign" | "MaxMagnitude" | "MinMagnitude"
+            | "FusedMultiplyAdd",
         ) if matches!(n.as_str(), "Math" | "System.Math") => Some(Double),
         (Struct(n), "Sign") if matches!(n.as_str(), "Math" | "System.Math") => Some(Int),
         (Struct(n), "ReadAllBytes") if matches!(n.as_str(), "File" | "System.IO.File") => {

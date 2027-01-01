@@ -1,0 +1,40 @@
+using System;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+
+#if CSXX_GPU_HOST
+var target = CUDA;
+#else
+var target = CPU;
+#endif
+
+foreach (var kind in new torch.ScalarType[] { float16, bfloat16 })
+{
+    using var scope = NewDisposeScope();
+    var x = tensor(new float[] { 1, 2, 3, 4, 5, 6 }, new long[] { 2, 3 },
+                   dtype: kind, device: target, requires_grad: true);
+    var w = ones(3, 2, dtype: kind, device: target, requires_grad: true);
+    var y = matmul(x, w);
+    var loss = y.relu().@float().sum();
+    if (x.element_size() != 2 || x.nbytes != 12 || y.dtype != kind || loss.dtype != float32)
+        throw new Exception("Incorrect size or dtype.");
+#if CSXX_GPU_HOST
+    if (!y.is_device_resident || scope.UploadBytes != 24 || scope.DownloadBytes != 0)
+        throw new Exception("Unexpected device transfer.");
+#endif
+    if (loss.item<float>() != 42.0f) throw new Exception("Incorrect forward result.");
+#if CSXX_GPU_HOST
+    if (scope.DownloadBytes != 4) throw new Exception("Expected a single FP32 scalar.");
+#endif
+    loss.backward();
+    var dx = x.grad.cpu();
+    var dw = w.grad.cpu();
+    if (dx.dtype != kind || dw.dtype != kind || dx.sum().item() != 12.0f ||
+        dw[0,0].item() != 5.0f || dw[2,1].item() != 9.0f)
+        throw new Exception("Incorrect gradients.");
+    var cell = y.cpu()[1,1];
+    float actual = kind == float16 ? (float)(cell.item<Half>()) : (float)(cell.item<BFloat16>());
+    if (actual != 15.0f) throw new Exception("Incorrect item.");
+    Console.WriteLine($"{kind} forward and backward passed");
+}

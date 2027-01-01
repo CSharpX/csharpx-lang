@@ -1,0 +1,76 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Positional gradient flags are kept for existing CSharpX callers.
+    // Named dtype, device and requires_grad options live in DeviceFactories.
+    public static Tensor tensor(float value, bool track) => tensor(value).requires_grad_(track);
+    public static Tensor tensor(float[] data, bool track) => tensor(data).requires_grad_(track);
+    public static Tensor tensor(float[,] data, bool track) => tensor(data).requires_grad_(track);
+    public static Tensor tensor(float[] data, long[] dimensions, bool track)
+        => tensor(data, dimensions).requires_grad_(track);
+    public static Tensor zeros(long length, bool track) => zeros(length).requires_grad_(track);
+    public static Tensor zeros(long rows, long cols, bool track) => zeros(rows, cols).requires_grad_(track);
+    public static Tensor zeros(long d0, long d1, long d2, bool track)
+        => zeros(d0, d1, d2).requires_grad_(track);
+    public static Tensor zeros(long d0, long d1, long d2, long d3, bool track)
+        => zeros(d0, d1, d2, d3).requires_grad_(track);
+    public static Tensor zeros(long[] size, bool track) => zeros(size).requires_grad_(track);
+    public static Tensor ones(long length, bool track) => ones(length).requires_grad_(track);
+    public static Tensor ones(long rows, long cols, bool track) => ones(rows, cols).requires_grad_(track);
+    public static Tensor ones(long d0, long d1, long d2, bool track)
+        => ones(d0, d1, d2).requires_grad_(track);
+    public static Tensor ones(long d0, long d1, long d2, long d3, bool track)
+        => ones(d0, d1, d2, d3).requires_grad_(track);
+    public static Tensor ones(long[] size, bool track) => ones(size).requires_grad_(track);
+    public static Tensor randn(long length, bool track) => randn(length).requires_grad_(track);
+    public static Tensor randn(long rows, long cols, bool track) => randn(rows, cols).requires_grad_(track);
+    public static Tensor randn(long d0, long d1, long d2, bool track)
+        => randn(d0, d1, d2).requires_grad_(track);
+    public static Tensor randn(long d0, long d1, long d2, long d3, bool track)
+        => randn(d0, d1, d2, d3).requires_grad_(track);
+    public static Tensor randn(long[] size, bool track) => randn(size).requires_grad_(track);
+    public static Tensor rand(long length, bool track) => rand(length).requires_grad_(track);
+    public static Tensor rand(long rows, long cols, bool track) => rand(rows, cols).requires_grad_(track);
+    public static Tensor rand(long d0, long d1, long d2, bool track)
+        => rand(d0, d1, d2).requires_grad_(track);
+    public static Tensor rand(long d0, long d1, long d2, long d3, bool track)
+        => rand(d0, d1, d2, d3).requires_grad_(track);
+    public static Tensor rand(long[] size, bool track) => rand(size).requires_grad_(track);
+    public static Tensor detach(Tensor input) => input.detach();
+    public static Tensor tensor(float value) => new Tensor(new float[] { value }, new long[0]);
+
+    // tensor copies the input. from_array exposes its storage directly.
+    public static Tensor tensor(float[] data, params long[] dimensions)
+    {
+        if (data == null) throw new ArgumentNullException("data");
+        if (dimensions == null) throw new ArgumentNullException("dimensions");
+        if (dimensions.Length == 0) dimensions = new long[] { data.Length };
+        return CopyInput(new Tensor(data, dimensions), null, null, false, null);
+    }
+
+    public static Tensor from_array(float[] data)
+    {
+        if (data == null) throw new ArgumentNullException("data");
+        return new Tensor(data, new long[] { data.Length }).BorrowInput();
+    }
+
+    public static Tensor tensor(float[,] data)
+        => tensor(rawArray:data, dtype:null);
+
+    public static Tensor zeros(params long[] size) => new Tensor(size, ScalarType.Float32);
+    public static Tensor ones(params long[] size) => new Tensor(size, ScalarType.Float32).fill_(1L);
+
+    public static Tensor rand(params long[] size)
+        => RandomFloats(size, null, null, false, null, null, false);
+    public static Tensor randn(params long[] size)
+        => RandomFloats(size, null, null, false, null, null, true);
+
+    public static Tensor reshape(Tensor input, params long[] shape) => input.reshape(shape);
+    public static Tensor flatten(Tensor input, long start_dim = 0, long end_dim = -1)
+        => input.flatten(start_dim, end_dim);
+    public static Tensor clone(Tensor input) => input.clone();
+    public static long numel(Tensor input) => input.numel();
+}

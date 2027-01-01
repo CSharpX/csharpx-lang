@@ -1,0 +1,84 @@
+using System;
+using System.IO;
+using System.Text;
+using var ms = new MemoryStream();
+using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+{
+    w.Write7BitEncodedInt(128);
+    w.Write7BitEncodedInt(-1);
+    w.Write7BitEncodedInt64(long.MinValue);
+    w.Write7BitEncodedInt64(long.MaxValue);
+    w.Write("♣♦.Kα👨");
+    w.Write("");
+    w.Write((byte)240);
+    w.Write((sbyte)-2);
+    w.Write((short)-2);
+    w.Write((ushort)65535);
+    w.Write(1000);
+    w.Write(uint.MaxValue);
+    w.Write(-992233720368547758L);
+    w.Write(ulong.MaxValue);
+    w.Write(true);
+    w.Write(BitConverter.UInt16BitsToHalf(0xff01));
+    w.Write(BitConverter.Int32BitsToSingle(int.MinValue));
+    w.Write(BitConverter.Int64BitsToDouble(0x7ff891abcde00010L));
+    w.Write(new byte[] {11, 12, 13}, 1, 2);
+    Console.WriteLine(w.BaseStream.Position);
+}
+byte[] data = ms.ToArray();
+Console.WriteLine(Convert.ToHexString(data));
+ms.Position = 0;
+using (var r = new BinaryReader(ms, Encoding.UTF8, true))
+{
+    Console.WriteLine(r.Read7BitEncodedInt());
+    Console.WriteLine(r.Read7BitEncodedInt());
+    Console.WriteLine(r.Read7BitEncodedInt64());
+    Console.WriteLine(r.Read7BitEncodedInt64());
+    Console.WriteLine(r.ReadString());
+    Console.WriteLine(r.ReadString().Length);
+    Console.WriteLine(r.ReadByte());
+    Console.WriteLine(r.ReadSByte());
+    Console.WriteLine(r.ReadInt16());
+    Console.WriteLine(r.ReadUInt16());
+    Console.WriteLine(r.ReadInt32());
+    Console.WriteLine(r.ReadUInt32());
+    Console.WriteLine(r.ReadInt64());
+    Console.WriteLine(r.ReadUInt64());
+    Console.WriteLine(r.ReadBoolean());
+    Console.WriteLine(BitConverter.HalfToUInt16Bits(r.ReadHalf()));
+    Console.WriteLine(BitConverter.SingleToInt32Bits(r.ReadSingle()));
+    Console.WriteLine(BitConverter.DoubleToInt64Bits(r.ReadDouble()));
+    var tail = r.ReadBytes(20);
+    Console.WriteLine(tail.Length);
+    Console.WriteLine(tail[1]);
+    try { r.ReadUInt16(); } catch (EndOfStreamException end) { Console.WriteLine("end"); }
+}
+Console.WriteLine(ms.CanRead);
+using (var r = new BinaryReader(new MemoryStream(new byte[] {255,255,255,255,16})))
+{
+    try { r.Read7BitEncodedInt(); } catch (FormatException bad) { Console.WriteLine("overflow"); }
+}
+using (var r = new BinaryReader(new MemoryStream(new byte[] {129, 1, 65})))
+{
+    try { r.ReadString(); } catch (EndOfStreamException end) { Console.WriteLine("text"); }
+}
+using (var r = new BinaryReader(ms)) {}
+Console.WriteLine(ms.CanRead);
+using (var stream = new MemoryStream())
+{
+    string longText = "";
+    for (int i = 0; i < 128; i++) longText += "λ";
+    using (var w = new BinaryWriter(stream, Encoding.UTF8, true)) w.Write(longText);
+    stream.Position = 0;
+    using (var r = new BinaryReader(stream, Encoding.UTF8, true))
+    {
+        Console.WriteLine(r.ReadString() == longText);
+        Console.WriteLine(r.BaseStream.Position);
+    }
+    byte[] truncated = new byte[3];
+    try { stream.ReadExactly(truncated, 0, 3); } catch (EndOfStreamException) { Console.WriteLine("short"); }
+}
+using (var r = new BinaryReader(new MemoryStream(new byte[] {255,255,255,255,255,255,255,255,255,2})))
+{
+    try { r.Read7BitEncodedInt64(); } catch (FormatException) { Console.WriteLine("overflow64"); }
+}

@@ -1,0 +1,361 @@
+using System;
+using System.Runtime.Intrinsics;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Promote a left vector to one row and a right vector to one column.
+    // Remove those axes again when constructing the result, including a scalar dot.
+    public static Tensor matmul(Tensor input, Tensor target)
+        => input.is_complex() ? ComplexProduct(input,target) : Tensor.TrackProduct(Product(input, target), input, target);
+
+    // The output prefix must have two nontrivial axes. Missing leading
+    // axes are singletons, including a rank-three input paired with rank four.
+    private static bool RepeatsOneBatchAxis(Tensor x)
+        => (x.dim() < 4 || x.size(-4) == 1) != (x.dim() < 3 || x.size(-3) == 1);
+
+    private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
+    {
+        if (!HasFloatTile(input.dtype)) return new Tensor(shape, input.dtype);
+#if CSXX_GPU_HOST
+        if (Tensor.Accelerate(input, other)) return new Tensor(shape, input.dtype);
+#endif
+        return zeros(shape);
+    }
+
+    private static Tensor Product(Tensor input, Tensor other)
+    {
+        if (input.dtype != other.dtype)
+            throw new ArgumentException("matmul requires matching dtypes.");
+        if (input.dtype == ScalarType.Bool) throw new ArgumentException("matmul does not support bool.");
+        long leftRank = input.dim();
+        long rightRank = other.dim();
+        if (leftRank == 0 || rightRank == 0)
+            throw new ArgumentException("matmul expects tensors with at least one dimension.");
+        int depth = (int)input.size(-1);
+        if (depth != other.size(rightRank == 1 ? -1 : -2))
+            throw new ArgumentException("matmul requires matching inner dimensions.");
+
+        int rows = leftRank == 1 ? 1 : (int)input.size(-2);
+        int cols = rightRank == 1 ? 1 : (int)other.size(-1);
+        if (leftRank > 2 || rightRank > 2)
+            return BatchedMatmul(input, other, rows, depth, cols);
+
+        if ((long)rows * cols > int.MaxValue)
+            throw new ArgumentException("matmul output exceeds the contiguous storage limit.");
+        long[] shape;
+        if (leftRank == 1 && rightRank == 1) shape = new long[0];
+        else if (leftRank == 1) shape = new long[] { cols };
+        else if (rightRank == 1) shape = new long[] { rows };
+        else shape = new long[] { rows, cols };
+        Tensor result = ProductStorage(shape, input, other);
+        if (result.numel() == 0 || depth == 0) return result;
+        if (!HasFloatTile(input.dtype))
+            return Tensor.NumericProduct(input, other, result, rows, depth, cols, new long[0]);
+#if CSXX_GPU_HOST
+        if (Tensor.Accelerate(input, other))
+            return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols);
+#endif
+        Multiply(input.values, other.values, result.values, rows, depth, cols);
+        return result;
+    }
+
+    private static long[] BatchShape(Tensor input)
+    {
+        int rank = Math.Max(0, (int)input.dim() - 2);
+        long[] batch = new long[rank];
+        for (int d = 0; d < rank; d++) batch[d] = input.size(d);
+        return batch;
+    }
+
+    private static Tensor BatchedMatmul(Tensor input, Tensor other, int rows, int depth, int cols)
+    {
+        long[] left = BatchShape(input);
+        long[] right = BatchShape(other);
+        long[] batch = Broadcast(left, right);
+        int axes = input.dim() == 1 || other.dim() == 1 ? 1 : 2;
+        long[] shape = new long[batch.Length + axes];
+        for (int d = 0; d < batch.Length; d++) shape[d] = batch[d];
+        if (input.dim() != 1) shape[batch.Length] = rows;
+        if (other.dim() != 1) shape[shape.Length - 1] = cols;
+        Tensor result = ProductStorage(shape, input, other);
+        if (result.numel() == 0 || depth == 0) return result;
+#if CSXX_GPU_HOST
+        // A two-axis partial broadcast cannot be flattened to one batch
+        // count. Detect it before allocating per-matrix offsets or reading
+        // either input back to host storage.
+        if (batch.Length == 2 && batch[0] > 1 && batch[1] > 1 && Tensor.Accelerate(input, other))
+        {
+            var layout = new MatrixBatch {
+                LeftOuter = left.Length == 2 ? (int)left[0] : 1,
+                LeftInner = left.Length == 0 ? 1 : (int)left[left.Length-1],
+                RightOuter = right.Length == 2 ? (int)right[0] : 1,
+                RightInner = right.Length == 0 ? 1 : (int)right[right.Length-1]
+            };
+            if (RepeatsOneBatchAxis(input) || RepeatsOneBatchAxis(other))
+            {
+                if (!HasFloatTile(input.dtype) && input.dtype != float64)
+                    throw new NotSupportedException("Two-axis broadcast matmul on a device requires Float64, Float32, Float16 or BFloat16. Select CPU explicitly for integer matrices.");
+                return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, batch:layout);
+            }
+        }
+#endif
+        if (!HasFloatTile(input.dtype)) return Tensor.NumericProduct(input, other, result, rows, depth, cols, batch);
+
+        // A shared RHS is a single taller GEMM. This removes a dispatch per
+        // batch and keeps the same order of accumulation for each result.
+        if (right.Length == 0)
+        {
+            int merged = (int)(input.numel() / depth);
+#if CSXX_GPU_HOST
+            if (Tensor.Accelerate(input, other))
+            {
+                // [B,K,M] cannot be interpreted as [K,B*M]. Preserve
+                // the batch axis to consume each physical transpose in place.
+                if (merged != rows && TorchDevice.TransposeCandidate(input, rows) && !input.is_contiguous())
+                    return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols,
+                        batch: new MatrixBatch { LeftInner = merged / rows, RightInner = 1 });
+                return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, merged, depth, cols);
+            }
+#endif
+            Multiply(input.values, other.values, result.values, merged, depth, cols);
+            return result;
+        }
+
+        // Strides count whole matrices. Repeated batches alias their source
+        // span, so no expanded operand or per-batch tensor allocation is needed.
+        int[] lhs = Strides(left, batch.Length);
+        int[] rhs = Strides(right, batch.Length);
+        int leftSize = rows * depth;
+        int rightSize = depth * cols;
+        int area = rows * cols;
+        int batches = (int)result.numel() / area;
+#if CSXX_GPU_HOST
+        if (Tensor.Accelerate(input, other))
+        {
+            // Flatten equal batch prefixes and singleton broadcasts directly.
+            int aCount = (int)(input.numel() / leftSize);
+            int bCount = (int)(other.numel() / rightSize);
+            if ((aCount == 1 || aCount == batches) && (bCount == 1 || bCount == batches))
+                return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f,
+                                       rows, depth, cols, batch: new MatrixBatch { LeftInner = aCount, RightInner = bCount });
+            // Higher-rank partial broadcasts retain the per-product path.
+#if CSXX_GPU_TRACE
+            Console.Error.WriteLine("CSXX_MATMUL_OFFSETS|batch_rank="+batch.Length.ToString()+"|products="+batches.ToString());
+#endif
+            if (batches > int.MaxValue / 2) throw new ArgumentException("Batch offset table too large.");
+            int[] offsets = new int[batches * 2];
+            for (int i = 0; i < batches; i++)
+            {
+                offsets[2 * i] = Offset(i, batch, lhs) * leftSize;
+                offsets[2 * i + 1] = Offset(i, batch, rhs) * rightSize;
+            }
+            return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, offsets);
+        }
+#endif
+        float[] leftValues = input.values;
+        float[] rightValues = other.values;
+        float[] dest = result.values;
+        for (int i = 0; i < batches; i++)
+        {
+            Multiply(leftValues.AsSpan(Offset(i, batch, lhs) * leftSize, leftSize),
+                     rightValues.AsSpan(Offset(i, batch, rhs) * rightSize, rightSize),
+                     dest.AsSpan(i * area, area), rows, depth, cols);
+        }
+        return result;
+    }
+
+    public static Tensor bmm(Tensor input, Tensor batch2)
+    {
+        if (input.dim() != 3 || batch2.dim() != 3 || input.size(0) != batch2.size(0))
+            throw new ArgumentException("bmm expects two rank-3 tensors with equal batch sizes.");
+        return matmul(input, batch2);
+    }
+
+    public static Tensor mm(Tensor input, Tensor target)
+    {
+        if (input.dim() != 2 || target.dim() != 2)
+            throw new ArgumentException("mm expects two matrices.");
+        return matmul(input, target);
+    }
+
+    public static Tensor mv(Tensor input, Tensor target)
+    {
+        if (input.dim() != 2 || target.dim() != 1)
+            throw new ArgumentException("mv expects a matrix and a vector.");
+        return matmul(input, target);
+    }
+
+    public static Tensor dot(Tensor input, Tensor other)
+    {
+        if (input.dim() != 1 || other.dim() != 1)
+            throw new ArgumentException("dot expects two vectors.");
+        return matmul(input, other);
+    }
+
+    private static void Multiply(ReadOnlySpan<float> a, ReadOnlySpan<float> right, Span<float> output,
+                                 int rows, int depth, int cols)
+    {
+        // A 4 x 8 tile reuses each right-hand load four times. Each
+        // accumulator keeps the same ascending k order as the scalar edges.
+        int tiledRows = rows - rows % 4;
+        int tiledCols = cols - cols % 8;
+        for (int i = 0; i < tiledRows; i += 4)
+        {
+            for (int j = 0; j < tiledCols; j += 8)
+            {
+                var c0 = Vector256.Create(0.0f);
+                var c1 = c0;
+                var c2 = c0;
+                var c3 = c0;
+                for (int k = 0; k < depth; k++)
+                {
+                    int offset = i * depth + k;
+                    var row = Vector256.Load(right.Slice(k * cols + j, 8));
+                    c0 = c0 + Vector256.Create(a[offset]) * row;
+                    c1 = c1 + Vector256.Create(a[offset + depth]) * row;
+                    c2 = c2 + Vector256.Create(a[offset + depth * 2]) * row;
+                    c3 = c3 + Vector256.Create(a[offset + depth * 3]) * row;
+                }
+                int pos = i * cols + j;
+                Vector256.Store(c0, output.Slice(pos, 8));
+                Vector256.Store(c1, output.Slice(pos + cols, 8));
+                Vector256.Store(c2, output.Slice(pos + cols * 2, 8));
+                Vector256.Store(c3, output.Slice(pos + cols * 3, 8));
+            }
+        }
+
+        for (int i = 0; i < rows; i++)
+        {
+            int start = i < tiledRows ? tiledCols : 0;
+            for (int j = start; j < cols; j++)
+            {
+                float value = 0.0f;
+                for (int k = 0; k < depth; k++)
+                    value += a[i * depth + k] * right[k * cols + j];
+                output[i * cols + j] = value;
+            }
+        }
+    }
+
+    public static Tensor t(Tensor input)
+    {
+        if (input.dim() > 2) throw new ArgumentException("t expects at most two dimensions.");
+        return input.dim() == 2 ? transpose(input, 0, 1) : input;
+    }
+
+    public static Tensor transpose(Tensor input, long dim0, long dim1)
+    {
+        long[] shape = input.shape;
+        int rank = Math.Max(1, shape.Length);
+        int a = Tensor.Axis(dim0, rank);
+        int b = Tensor.Axis(dim1, rank);
+        if (a == b) return input;
+
+        long[] axes = new long[rank];
+        for (int i = 0; i < rank; i++) axes[i] = i;
+        axes[a] = b;
+        axes[b] = a;
+        return input.permute(axes);
+    }
+
+    // Left-pad shapes to the result rank. A zero stride repeats the only
+    // element of a singleton dimension when broadcasting.
+    private static int[] Strides(long[] shape, int rank)
+    {
+        int[] result = new int[rank];
+        int step = 1;
+        for (int d = shape.Length - 1; d >= 0; d--)
+        {
+            if (shape[d] != 1) result[d + rank - shape.Length] = step;
+            step *= (int)shape[d];
+        }
+        return result;
+    }
+
+    private static int Offset(int index, long[] shape, int[] strides)
+    {
+        int address = 0;
+        for (int d = shape.Length - 1; d >= 0; d--)
+        {
+            int width = (int)shape[d];
+            address += (index % width) * strides[d];
+            index /= width;
+        }
+        return address;
+    }
+
+    private static long[] Broadcast(long[] a, long[] b)
+    {
+        int rank = Math.Max(a.Length, b.Length);
+        long[] shape = new long[rank];
+        for (int d = 1; d <= rank; d++)
+        {
+            long x = d > a.Length ? 1L : a[a.Length - d];
+            long y = d > b.Length ? 1L : b[b.Length - d];
+            if (x != y && x != 1 && y != 1)
+                throw new ArgumentException("Tensor sizes cannot be broadcast together.");
+            shape[rank - d] = x == 1 ? y : x;
+        }
+        return shape;
+    }
+
+    private static double Total(float[] data)
+    {
+        double total = 0.0;
+        for (int i = 0; i < data.Length; i++) total += data[i];
+        return total;
+    }
+
+    private static Tensor ReduceAll(Tensor input, Op op)
+    {
+        if (!HasFloatTile(input.dtype))
+            return input.NumericReduction(new long[0], -1, (int)input.numel(), 1, op);
+#if CSXX_GPU_HOST
+        if (input.numel() > 0 && Tensor.Accelerate(input))
+        {
+            var result = tensor(0.0f);
+            TorchDevice.Rows(op, input, result, (int)input.numel(), 1);
+            return Tensor.Track(result, op, input);
+        }
+#endif
+        double total = Total(input.values);
+        return Tensor.Track(tensor((float)(op == Op.Mean ? total / input.numel() : total)), op, input);
+    }
+
+    private static Tensor Reduce(Tensor input, long dim, bool keepdim, bool average)
+    {
+        if (input.is_complex()) return complex(Reduce(input.real,dim,keepdim,average),Reduce(input.imag,dim,keepdim,average));
+        long[] source = input.shape;
+        int axis = Tensor.Axis(dim, Math.Max(1, source.Length));
+        if (source.Length == 0) return ReduceAll(input, average ? Op.Mean : Op.Sum);
+
+        int width = (int)source[axis];
+        int stride = 1;
+        for (int d = axis + 1; d < source.Length; d++) stride *= (int)source[d];
+        long[] shape = Tensor.ReducedShape(source, axis, keepdim);
+
+        if (!HasFloatTile(input.dtype))
+            return input.NumericReduction(shape, axis, width, stride, average ? Op.Mean : Op.Sum);
+        float[] output = new float[Tensor.Count(shape)];
+#if CSXX_GPU_HOST
+        if (input.numel() > 0 && Tensor.Accelerate(input))
+        {
+            Tensor result = new Tensor(output, shape);
+            Op op = average ? Op.Mean : Op.Sum;
+            TorchDevice.Rows(op, input, result, width, stride, axis);
+            return Tensor.Track(result, op, input, null, 1.0f, axis);
+        }
+#endif
+        float[] data = input.values;
+        for (int i = 0; i < output.Length; i++)
+        {
+            int start = i / stride * width * stride + i % stride;
+            double total = 0.0;
+            for (int k = 0; k < width; k++) total += data[start + k * stride];
+            output[i] = average ? (float)(total / width) : (float)total;
+        }
+        return Tensor.Track(new Tensor(output, shape), average ? Op.Mean : Op.Sum, input, null, 1.0f, axis);
+    }
+}

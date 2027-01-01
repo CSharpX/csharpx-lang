@@ -131,11 +131,74 @@ impl Emitter {
         ))
     }
 
+    // Boxes and the two special reference families inherit the default
+    // implementation of Object methods, never a user class's override.
     pub(super) fn instance_tag(&mut self, object: &str) -> String {
+        if let Some(&root) = self.class_tags.get(crate::stdlib::OBJECT) {
+            let raw = self.value(format_args!("call i64 @csxx_object_tag(ptr {object})"));
+            let special = self.value(format_args!("icmp slt i64 {raw}, 0"));
+            return self.value(format_args!("select i1 {special}, i64 {root}, i64 {raw}"));
+        }
         let address = self.value(format_args!(
             "getelementptr %csxx.instance, ptr {object}, i32 0, i32 2"
         ));
         self.value(format_args!("load i64, ptr {address}"))
+    }
+
+    fn payload_tag(&mut self, t: &Type) -> u64 {
+        match t {
+            Type::String => u64::MAX,
+            Type::ArrayBase => u64::MAX - 1,
+            _ => {
+                let next = u64::MAX - 2 - self.box_tags.len() as u64;
+                *self.box_tags.entry(t.clone()).or_insert(next)
+            }
+        }
+    }
+
+    pub(super) fn object_is(&mut self, t: &Type, object: &str) -> String {
+        let tag = self.payload_tag(t);
+        let actual = self.value(format_args!("call i64 @csxx_object_tag(ptr {object})"));
+        self.value(format_args!("icmp eq i64 {actual}, {tag}"))
+    }
+
+    pub(super) fn box_value(&mut self, t: &Type, value: &str) -> String {
+        if let Type::Struct(name) = t
+            && name.starts_with("System.Nullable<")
+        {
+            let inner = self.field_types[name][0].clone();
+            let full = self.value(format_args!("extractvalue {} {value}, 1", ty(t)));
+            return self.select_branch(
+                &full,
+                &Type::Class(crate::stdlib::OBJECT.into()),
+                |ir| {
+                    let data = ir.value(format_args!("extractvalue {} {value}, 0", ty(t)));
+                    ir.box_value(&inner, &data)
+                },
+                |_| "null".into(),
+            );
+        }
+        let tag = self.payload_tag(t);
+        let layout = self.reference_layout(t);
+        let size = stride(t);
+        let object = self.value(format_args!(
+            "call ptr @csxx_object(i64 {size}, ptr {layout}, i64 {tag})"
+        ));
+        let data = self.instance_data(&object);
+        self.line(format_args!("store {} {value}, ptr {data}", ty(t)));
+        object
+    }
+
+    pub(super) fn unbox_value(&mut self, t: &Type, object: &str) -> String {
+        self.check_receiver(object);
+        let matches = self.object_is(t, object);
+        let bad = self.value(format_args!("xor i1 {matches}, true"));
+        self.fault_if(
+            &bad,
+            "System.InvalidCastException",
+            "invalid unboxing conversion",
+        );
+        self.record_body(t, object)
     }
 
     fn instance_data(&mut self, object: &str) -> String {

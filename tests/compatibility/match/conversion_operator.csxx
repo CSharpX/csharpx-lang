@@ -1,0 +1,145 @@
+using System;
+Size a = (Probe.Increment(), Probe.Increment());
+Console.WriteLine(a.Dimensions);
+Console.WriteLine(Probe.count);
+Console.WriteLine(Probe.Product((3, 5)));
+Console.WriteLine(Probe.Product(new long[] {2,3,5}));
+Console.WriteLine(Probe.Exact((6,7)));
+Console.WriteLine(Probe.Numeric(21));
+Size wide = 2L;
+Size narrow = 2;
+Console.WriteLine(wide.Dimensions);
+Console.WriteLine(narrow.Dimensions);
+Console.WriteLine((int)a);
+Console.WriteLine((long)a);
+Console.WriteLine((double)a);
+var list = new Size[] { 17, (4,2) };
+Console.WriteLine(list[0].Dimensions);
+Console.WriteLine(list[1].Dimensions);
+var choice = Probe.count > 0 ? wide : 12;
+Console.WriteLine(choice.Dimensions);
+var other = new Box<int>(27);
+Console.WriteLine((int)other);
+Box<long> box = 34;
+Console.WriteLine((long)box);
+var quantities = new Number[2];
+quantities[1] = 43;
+Console.WriteLine(quantities[1].N);
+Console.WriteLine(Probe.Plus(54).N);
+Console.WriteLine(Probe.Return(18).N);
+Number returned = 7;
+Console.WriteLine(returned.N);
+long up = returned;
+Console.WriteLine(up);
+var nullable = new int?[] { 4, null, 7 };
+foreach (var item in nullable)
+{
+    Size? shape = Probe.Once(item);
+    Console.WriteLine(shape.HasValue ? shape.Value.Dimensions : -1);
+    long? value = (long?)shape;
+    Console.WriteLine(value ?? -2);
+}
+Console.WriteLine(Probe.count);
+Console.WriteLine(Size.calls);
+int? no = null;
+try { Size fail = (Size)no; Console.WriteLine(fail.Dimensions); }
+catch (InvalidOperationException) { Console.WriteLine("empty"); }
+Console.WriteLine(Size.calls);
+
+Cell? cell = 17;
+Console.WriteLine(cell.Value.value);
+Cell? missing = -1;
+Console.WriteLine((int)missing);
+ReadOnly number = 123;
+Console.WriteLine((long)number);
+ReadOnly computed = (12 + number.value);
+Console.WriteLine((long)computed);
+Console.WriteLine(Probe.Prefer((1,2)));
+Console.WriteLine(Probe.Prefer(3.0f));
+var shifted = (Tiny)3L;
+Console.WriteLine((short)shifted);
+
+public struct Cell
+{
+    public int value;
+    public static implicit operator Cell?(int i)
+    {
+        if (i < 0) return null;
+        return new Cell { value=i };
+    }
+    public static explicit operator int(Cell? c) => c.HasValue ? c.Value.value : 101;
+}
+public struct ReadOnly
+{
+    public int value;
+    public static implicit operator ReadOnly(in int i) => new ReadOnly { value=i };
+    public static explicit operator long(in ReadOnly n) => n.value;
+}
+public struct Tiny
+{
+    private int x;
+    public static explicit operator Tiny(int a) => new Tiny { x=a };
+    public static explicit operator int(Tiny a) => a.x;
+}
+
+public static class Probe
+{
+    public static int count;
+    public static int Increment() => ++count;
+    public static int? Once(int? x) { count++; return x; }
+    public static long Product(Size x) => x.Dimensions;
+    public static int Exact((int,int) x) => 8;
+    public static int Exact(Size x) => 9;
+    public static long Prefer(Size x) => x.Dimensions;
+    public static long Prefer(double x) => (long)x;
+    public static int Numeric(long x) => 100;
+    public static int Numeric(ShortNumber x) => 110;
+    public static Number Plus(Number x) => x + 2;
+    public static Number Return(int x) => x;
+}
+
+public struct Size
+{
+    public long Dimensions;
+    public static int calls;
+    public static implicit operator Size((long rows,long cols) x)
+    {
+        calls++;
+        return new Size { Dimensions=x.rows*x.cols };
+    }
+    public static implicit operator Size(long[] x)
+    {
+        long product=1;
+        foreach (long v in x) product *= v;
+        return new Size { Dimensions=product };
+    }
+    public static implicit operator Size(int x)
+    {
+        calls++;
+        return new Size { Dimensions=x+10 };
+    }
+    public static implicit operator Size(long x) => new Size { Dimensions=x+20 };
+    public static explicit operator int(Size x) => (int)x.Dimensions+100;
+    public static explicit operator long(Size x) => x.Dimensions+200;
+}
+
+public struct ShortNumber
+{
+    public static implicit operator ShortNumber(long x) => new ShortNumber();
+}
+
+public class Number
+{
+    public int N;
+    public static implicit operator Number(int x) => new Number { N=x };
+    public static implicit operator int(Number x) => x.N;
+    public static Number operator +(Number x, Number y) => x.N+y.N;
+}
+
+public struct Box<T>
+{
+    private T value;
+    public Box(T value) { this.value = value; }
+    public static implicit operator Box<T>(T v) => new Box<T>(v);
+    public static explicit operator T(Box<T> b) => b.value;
+}

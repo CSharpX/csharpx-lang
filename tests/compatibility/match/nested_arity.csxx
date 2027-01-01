@@ -1,0 +1,79 @@
+using System;
+using static Lib.torch;
+using static Lib.torch.nn;
+using static More.Operators;
+
+Module<int,int> a = new Increment();
+nn.Module<int,int,int> b = new Sum();
+Module baseA = a;
+Console.WriteLine(baseA.Name);
+Console.WriteLine(a.call(4));
+Console.WriteLine(b.call(7,9));
+Console.WriteLine(nameof(nn.Module<int,int>));
+Console.WriteLine(nameof(Module<,>));
+Console.WriteLine(new Box<int>(13).Value);
+Console.WriteLine(new Box<int,int>(14,15).First);
+Console.WriteLine(new Box<string>("text").Get());
+Console.WriteLine(Box<int>.Count);
+Console.WriteLine(Box<string>.Count);
+Console.WriteLine(Key.Id);
+Console.WriteLine(new Key<int>(21).Read());
+Console.WriteLine(Count<int>.Add(2));
+
+class Increment : nn.Module<int,int> {
+    public Increment() : base("inc") { }
+    public override int forward(int x) => x + 1;
+}
+class Sum : Lib.torch.nn.Module<int,int,int> {
+    public Sum() : base("sum") { }
+    public override int forward(int x, int y) => x + y;
+}
+namespace Lib {
+    public static partial class torch {
+        public static partial class nn {
+            public abstract class Module {
+                public string Name { get; }
+                protected Module(string name) { Name = name; }
+            }
+            public abstract class Module<TIn,TOut> : Module {
+                protected Module(string name) : base(name) { }
+                public abstract TOut forward(TIn value);
+                public TOut call(TIn value) => forward(value);
+            }
+            public sealed partial class Box<T> {
+                public T Value;
+                public static int Count;
+                public Box(T value) { Value = value; Count++; }
+            }
+            public enum Key { Id }
+            public class Key<T> {
+                private T value;
+                public Key(T x) { value = x; }
+                public T Read() => value;
+            }
+            public static class Count<T> {
+                public static int Add(int x) => x + 2;
+            }
+        }
+    }
+    public static partial class torch {
+        public static partial class nn {
+            public sealed partial class Box<T> {
+                public T Get() => Value;
+            }
+            public abstract class Module<A,B,R> : Module {
+                protected Module(string name) : base(name) { }
+                public abstract R forward(A x, B y);
+                public R call(A x, B y) => forward(x,y);
+            }
+        }
+    }
+}
+namespace More {
+    public static class Operators {
+        public class Box<A,B> {
+            public A First;
+            public Box(A first, B second) { First = first; }
+        }
+    }
+}

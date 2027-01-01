@@ -1,0 +1,6 @@
+System.Console.WriteLine(0);
+public struct X
+{
+    public static implicit operator X(int a) => new X();
+    public static explicit operator X(int a) => new X();
+}

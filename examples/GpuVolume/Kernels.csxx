@@ -1,0 +1,10 @@
+static unsafe class Kernels
+{
+    public static void AddDepth(int* data, int pitch, int height)
+    {
+        int x = threadIdx.x;
+        int y = blockIdx.y;
+        int z = blockIdx.z;
+        data[(z * height + y) * pitch + x] += z;
+    }
+}

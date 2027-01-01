@@ -1,0 +1,53 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int n = 1027;
+const ulong bytes = 4108UL;
+nint producer = IntPtr.Zero;
+nint consumer = IntPtr.Zero;
+nint ready = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaDeviceGetStreamPriorityRange(out int least, out int greatest));
+    Check(cudaStreamCreateWithPriority(out producer, cudaStreamNonBlocking, greatest));
+    Check(cudaStreamCreateWithFlags(out consumer, cudaStreamNonBlocking));
+    Check(cudaStreamGetFlags(producer, out uint flags));
+    Check(cudaStreamGetPriority(producer, out int priority));
+    Check(cudaStreamGetAttribute(producer, cudaStreamAttributePriority, out cudaStreamAttrValue attribute));
+    if (attribute.priority != priority) throw new Exception("Priority attribute");
+    Check(cudaStreamGetId(producer, out ulong a));
+    Check(cudaStreamGetId(consumer, out ulong b));
+    if (least < greatest || priority != greatest || flags != cudaStreamNonBlocking || a == b)
+        throw new Exception("Stream identity, priority or flags");
+    Check(cudaEventCreateWithFlags(out ready, cudaEventDisableTiming));
+    Check(cudaHostAlloc(out host, bytes, cudaHostAllocDefault));
+    Check(cudaMallocAsync(out data, bytes, producer));
+    Check(cudaMemsetAsync(data, 0, bytes, producer));
+    Check(Kernels.Add(5, 256, data, 5, n, producer));
+    Check(cudaEventRecordWithFlags(ready, producer, cudaEventRecordDefault));
+    Check(cudaStreamWaitEvent(consumer, ready));
+    Check(Kernels.Add(5, 256, data, 7, n, consumer));
+    Check(cudaMemcpyAsync(host, data, bytes, cudaMemcpyDeviceToHost, consumer));
+    Check(cudaFreeAsync(data, consumer));
+    data = IntPtr.Zero;
+    Check(cudaStreamSynchronize(consumer));
+    int[] result = new int[n];
+    Marshal.Copy(host, result, 0, n);
+    for (int i = 0; i < n; i++) if (result[i] != 12) throw new Exception("Stream dependency");
+}
+finally
+{
+    if (producer != IntPtr.Zero) cudaStreamSynchronize(producer);
+    if (consumer != IntPtr.Zero) cudaStreamSynchronize(consumer);
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (ready != IntPtr.Zero) cudaEventDestroy(ready);
+    if (consumer != IntPtr.Zero) cudaStreamDestroy(consumer);
+    if (producer != IntPtr.Zero) cudaStreamDestroy(producer);
+    cudaShutdown(0);
+}
+Console.WriteLine("Two streams, 1027 ordered results");

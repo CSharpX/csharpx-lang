@@ -1,0 +1,147 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public enum EmbeddingBagMode { Sum = 0, Mean = 1, Max = 2 }
+
+internal sealed class BagPlan
+{
+    internal Tensor Tokens;
+    internal Tensor Winners;
+    internal Tensor Offsets;
+    internal int Bags;
+    internal int Fixed;
+    internal int Padding;
+    internal int End;
+    internal EmbeddingBagMode Mode;
+    internal bool Scale;
+}
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        private static void CheckBag(bool sparse, EmbeddingBagMode mode, long rows, long padding)
+        {
+            if (sparse) throw new NotSupportedException("Sparse embedding gradients require sparse storage.");
+            if ((int)mode < 0 || (int)mode > 2) throw new ArgumentOutOfRangeException("mode");
+            if (padding >= rows) throw new ArgumentOutOfRangeException("padding_index");
+        }
+
+        public static EmbeddingBag EmbeddingBag(long num_embeddings, long embedding_dims,
+            double? max_norm = null, double norm_type = 2.0, bool scale_grad_by_freq = false,
+            EmbeddingBagMode mode = EmbeddingBagMode.Mean, bool sparse = false, bool include_last_offset = false,
+            long padding_index = -1, Device? device = null, ScalarType? dtype = null)
+        {
+            CheckBag(sparse,mode,num_embeddings,padding_index);
+            Tensor table = randn(new long[] {num_embeddings,embedding_dims},dtype:dtype);
+            if (padding_index >= 0) table[padding_index].zero_();
+            return new EmbeddingBag(new Parameter(table.Place(device)),padding_index,max_norm,norm_type,
+                                    scale_grad_by_freq,mode,include_last_offset);
+        }
+
+        public static EmbeddingBag EmbeddingBag_from_pretrained(Tensor embeddings, bool freeze = true,
+            double? max_norm = null, double norm_type = 2.0, bool scale_grad_by_freq = false,
+            EmbeddingBagMode mode = EmbeddingBagMode.Mean, bool sparse = false, bool include_last_offset = false,
+            long padding_index = -1, Device? device = null, ScalarType? dtype = null)
+        {
+            if (embeddings.dim()!=2 || !embeddings.is_floating_point())
+                throw new ArgumentException("Expected a floating pretrained matrix.");
+            CheckBag(sparse,mode,embeddings.size(0),padding_index);
+            Tensor table = embeddings.detach().CastData(dtype ?? embeddings.dtype);
+            if (device != null) table = table.to(device);
+            return new EmbeddingBag(new Parameter(table,!freeze),padding_index,max_norm,norm_type,
+                                    scale_grad_by_freq,mode,include_last_offset);
+        }
+
+        public static partial class functional
+        {
+            public static Tensor embedding_bag(Tensor input, Tensor weight, Tensor? offsets = null,
+                double? max_norm = null, double norm_type = 2.0, bool scale_grad_by_freq = false,
+                EmbeddingBagMode mode = EmbeddingBagMode.Mean, bool sparse = false,
+                Tensor? per_sample_weights = null, bool include_last_offset = false, long? padding_idx = null)
+            {
+                if (weight.dim()!=2 || !weight.is_floating_point())
+                    throw new ArgumentException("Expected a floating embedding matrix.");
+                int pad = torch.PaddingIndex(padding_idx,weight.size(0));
+                CheckBag(sparse,mode,weight.size(0),pad);
+                return weight.BagLookup(input,offsets,per_sample_weights,pad,max_norm,norm_type,
+                                        scale_grad_by_freq,mode,include_last_offset);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor BagLookup(Tensor ids, Tensor offsets, Tensor samples, long padding,
+                                  double? max, double norm, bool scale, EmbeddingBagMode mode, bool last)
+        {
+            if (ids is null || (ids.dtype!=int64 && ids.dtype!=int32) || (ids.dim()!=1 && ids.dim()!=2))
+                throw new ArgumentException("EmbeddingBag input must be an Int32/Int64 vector or matrix.");
+            if ((ids.dim()==1) != (offsets is not null))
+                throw new ArgumentException("Supply offsets only for 1D inputs.");
+            if (samples is not null && (mode!=EmbeddingBagMode.Sum || dtype!=samples.dtype ||
+                !SameShape(ids.shape,samples.shape)))
+                throw new ArgumentException("Per-sample weights require sum, matching indices shape and table dtype.");
+            if (mode==EmbeddingBagMode.Max && scale)
+                throw new ArgumentException("Frequency scaling is unavailable for max.");
+            if (ids.version.Placement>0) ResolvePlacement(this,ids);
+            if (samples is not null) ResolvePlacement(this,samples);
+            int bags = (int)ids.size(0);
+            int width = (int)size(1);
+            int end = ids.count;
+            if (offsets is not null)
+            {
+                if (offsets.dim()!=1 || offsets.dtype!=ids.dtype || (last && offsets.count==0))
+                    throw new ArgumentException("Expected a 1D offsets tensor matching the input dtype.");
+                if (offsets.version.Placement>0) ResolvePlacement(this,offsets);
+                offsets.RequireIndices(true);
+                bags = offsets.count-(last ? 1 : 0);
+                long previous = 0;
+                for (int i=0; i<offsets.count; i++)
+                {
+                    long at = offsets.ReadInteger(offsets.Address(i));
+                    if ((i==0 && at!=0) || at<previous || at>ids.count)
+                        throw new ArgumentException("Offsets must start at zero, be ordered and stay inside input.");
+                    previous = at;
+                }
+                if (last) end = (int)previous;
+                if (bags==0 && end!=0) throw new ArgumentException("No bag covers the supplied tokens.");
+            }
+            Count(new long[] { bags,width });
+            int rows = (int)size(0);
+            bool validate = true;
+#if CSXX_GPU_HOST
+            if (ids.is_device_resident && ids.version.IndexLimit>0 && ids.version.IndexLimit<=rows && !max.HasValue)
+                validate = false;
+#endif
+            if (validate)
+            {
+                ids.RequireIndices(true);
+                // Complete validation before max_norm can mutate a shared table.
+                for (int i=0; i<ids.count; i++) ids.CheckedIndex(i,rows,false);
+                if (max.HasValue && width>0 && ids.count>0)
+                {
+                    ValidateWrite();
+                    EnsureHost(false);
+                    var seen = new HashSet<int>();
+                    bool changed = false;
+                    for (int i=0; i<ids.count; i++)
+                    {
+                        int row = ids.CheckedIndex(i,rows,false);
+                        if (seen.Add(row) && RenormRow(row*width,width,max.Value,norm)) changed = true;
+                    }
+                    if (changed) Changed();
+                }
+            }
+            var plan = new BagPlan {
+                Tokens=ids, Offsets=offsets, Bags=bags, Fixed=ids.dim()==2 ? (int)ids.size(1) : 0,
+                End=end, Padding=padding<0 ? -1 : (int)padding, Mode=mode, Scale=scale
+            };
+            return BagMap(plan,samples,null,0);
+        }
+    }
+}

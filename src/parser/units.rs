@@ -6,36 +6,55 @@ use tree_sitter::Node;
 
 impl Reader<'_> {
     pub(super) fn named_type(&self, node: Node) -> Result<Type> {
-        let (prefix, name) = if node.kind() == "qualified_name" {
-            let owner = self.callee(self.field(node, "qualifier")?)?;
-            (format!("{owner}."), self.field(node, "name")?)
-        } else if node.kind() == "member_access_expression" {
-            let owner = self.callee(self.field(node, "expression")?)?;
-            (format!("{owner}."), self.field(node, "name")?)
+        if node.kind() == "identifier" {
+            return Ok(Type::Struct(self.ident(node)?));
+        }
+        let mut args = Vec::new();
+        let path = self.type_path(node, &mut args)?;
+        Ok(if args.is_empty() {
+            Type::Struct(path)
         } else {
-            (String::new(), node)
+            Type::Generic(path, args)
+        })
+    }
+
+    // Keep explicit arguments in lexical order. Record each enclosing
+    // boundary in the path so arity cannot migrate between segments.
+    fn type_path(&self, node: Node, args: &mut Vec<Type>) -> Result<String> {
+        let (mut path, name) = match node.kind() {
+            "alias_qualified_name" => {
+                let [alias, _, name] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                (format!("{}::", self.ident(alias)?), name)
+            }
+            "qualified_name" | "member_access_expression" => {
+                let [base, dot, name] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                ensure!(dot.kind() == ".", "{}", self.unsupported(node));
+                let mut owner = self.type_path(base, args)?;
+                if !args.is_empty() {
+                    owner = crate::ast::type_owner(&owner, args.len());
+                }
+                owner.push('.');
+                (owner, name)
+            }
+            _ => (String::new(), node),
         };
         if name.kind() == "generic_name" {
-            let [id, list] = parts(name)[..] else {
-                return Err(self.unsupported(name));
-            };
-            let args = named(list)
-                .map(|arg| self.ty(arg, false))
-                .collect::<Result<Vec<_>>>()?;
-            ensure!(
-                !args.is_empty(),
-                "{}: error CSXX1003: expected type arguments",
-                self.loc(name)
-            );
-            Ok(Type::Generic(prefix + &self.ident(id)?, args))
+            let (ident, types) = self.generic_name(name)?;
+            path.push_str(&ident);
+            args.extend(types);
         } else {
-            Ok(Type::Struct(prefix + &self.ident(name)?))
+            path.push_str(&self.ident(name)?);
         }
+        Ok(path)
     }
 
     pub(super) fn units(&self, root: Node) -> Result<Vec<File>> {
         let mut units = vec![];
-        self.scope(root, String::new(), vec![], &mut units)?;
+        self.scope(root, String::new(), vec![], vec![], &mut units)?;
         Ok(units)
     }
 
@@ -44,14 +63,15 @@ impl Reader<'_> {
         root: Node,
         namespace: String,
         imports: Vec<Import>,
+        aliases: Vec<crate::ast::UsingAlias>,
         units: &mut Vec<File>,
     ) -> Result<()> {
         let mut file = File {
             loc: self.loc(root),
             namespace,
             imports,
-            using_system: false,
-            using_io: false,
+            aliases,
+            linq_sites: vec![],
             top_level: vec![],
             classes: vec![],
             structs: vec![],
@@ -69,16 +89,9 @@ impl Reader<'_> {
                         "{}: error CSXX1003: using directives must come first",
                         self.loc(node)
                     );
-                    let (global, path) = match parts(node).as_slice() {
-                        [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
-                            saw_local_using = true;
-                            (false, self.callee(*id)?)
-                        }
-                        [g, kw, id, semi]
-                            if self.text(*g) == "global"
-                                && kw.kind() == "using"
-                                && semi.kind() == ";" =>
-                        {
+                    let tokens = parts(node);
+                    let (global, rest) = match tokens.as_slice() {
+                        [g, rest @ ..] if self.text(*g) == "global" => {
                             ensure!(
                                 file.namespace.is_empty(),
                                 "{}: error CSXX1003: global using directives cannot appear inside a namespace",
@@ -89,14 +102,58 @@ impl Reader<'_> {
                                 "{}: error CSXX1003: global using directives must precede non-global using directives",
                                 self.loc(node)
                             );
+                            (true, rest)
+                        }
+                        rest => {
+                            saw_local_using = true;
+                            (false, rest)
+                        }
+                    };
+                    if let [kw, rest @ .., id, eq, target, semi] = rest
+                        && kw.kind() == "using"
+                        && eq.kind() == "="
+                        && semi.kind() == ";"
+                        && (rest.is_empty() || matches!(rest, [u] if u.kind() == "unsafe"))
+                    {
+                        ensure!(
+                            target.kind() != "pointer_type",
+                            "{}: error CSXX1003: pointer aliases require unsafe checks at each use and are not supported",
+                            self.loc(node)
+                        );
+                        let ty = self.ty(*target, false)?;
+                        file.aliases.push(crate::ast::UsingAlias {
+                            loc: self.loc(node),
+                            scope: file.namespace.clone(),
+                            name: self.ident(*id)?,
+                            target: ty,
+                            global,
+                            namespace: false,
+                        });
+                        continue;
+                    }
+                    let (is_static, path) = match rest {
+                        [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
+                            (false, self.callee(*id)?)
+                        }
+                        [kw, modifier, id, semi]
+                            if kw.kind() == "using"
+                                && modifier.kind() == "static"
+                                && semi.kind() == ";" =>
+                        {
                             (true, self.callee(*id)?)
                         }
                         _ => return Err(self.unsupported(node)),
                     };
+                    ensure!(
+                        !path.is_empty(),
+                        "{}: error CSXX1001: expected a name in using directive",
+                        self.loc(node)
+                    );
                     file.imports.push(Import {
                         loc: self.loc(node),
                         scope: file.namespace.clone(),
                         path,
+                        is_static,
                         global,
                         implicit: false,
                     });
@@ -129,6 +186,7 @@ impl Reader<'_> {
                         self.field(node, "body")?,
                         namespace,
                         file.imports.clone(),
+                        file.aliases.clone(),
                         units,
                     )?;
                     declarations = true;
@@ -167,7 +225,8 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
-                    file.classes.push(self.class(node, interop)?);
+                    let outer = self.class(node, interop, Default::default(), &mut file)?;
+                    file.classes.push(outer);
                     declarations = true;
                 }
                 "enum_declaration" => {
@@ -183,7 +242,13 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.CompilerServices");
-                    self.struct_decl(node, &mut file, interop, compiler_services)?;
+                    self.struct_decl(
+                        node,
+                        &mut file,
+                        interop,
+                        compiler_services,
+                        Default::default(),
+                    )?;
                     declarations = true;
                 }
                 _ => bail!("{}", self.unsupported(node)),
@@ -215,8 +280,6 @@ impl Reader<'_> {
             });
         }
         file.top_level = super::using::scope(file.top_level)?;
-        file.using_system = file.imports.iter().any(|i| i.path == "System");
-        file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
         units.push(file);
         Ok(())
     }

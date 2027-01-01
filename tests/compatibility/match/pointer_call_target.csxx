@@ -1,0 +1,54 @@
+using System;
+unsafe
+{
+    int first = 10, second = 17;
+    int calls = 0;
+    int* p = &first;
+    int* q = &second;
+    *Pick(p,q,true,&calls) += Increment(p, &calls);
+    Console.WriteLine(first);
+    Console.WriteLine(calls);
+    *Pick(p,q,false,&calls) = 40;
+    *Pick(p,q,true,&calls) += *Pick(p,q,false,&calls);
+    Console.WriteLine(first);
+    Console.WriteLine(second);
+    Console.WriteLine(calls);
+    (*Pick(p,q,false,&calls)) -= 10;
+    *Pick(p,q,false,&calls) ^= 3;
+    *Pick(p,q,false,&calls) <<= 1;
+    Console.WriteLine(second);
+    int result = (*Pick(p,q,false,&calls) = 723);
+    Console.WriteLine(result);
+    Console.WriteLine(second);
+    Console.WriteLine(calls);
+    int offset = 0;
+    *Pick(
+        p, q, (first)*offset == 0, &calls
+    ) /* ordinary assignment */ = *Pick(q,p,true,&calls) = 83;
+    Console.WriteLine(first);
+    Console.WriteLine(second);
+    Console.WriteLine(calls);
+    var ptr = new Handle { Value = p };
+    *ptr.Read() = 18;
+    *(int*)ptr.Read() += 2;
+    Console.WriteLine(first);
+}
+
+unsafe int* Pick(int* left, int* right, bool chooseLeft, int* calls)
+{
+    (*calls)++;
+    return chooseLeft ? left : right;
+}
+
+unsafe int Increment(int* pointer, int* calls)
+{
+    (*calls)++;
+    *pointer = 900;
+    return 2;
+}
+
+unsafe struct Handle
+{
+    public int* Value;
+    public int* Read() => Value;
+}

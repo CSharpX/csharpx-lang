@@ -1,0 +1,77 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor DeviceBasis(long[] shape, int rank, int depth, int height, int width, bool align)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor output = new Tensor(shape,float32);
+                output.version.Placement = ResolvePlacement(this);
+                nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                int precision = dtype == float16 ? 1 : dtype == torch.bfloat16 ? 2 : 0;
+                int offset = 0;
+                while (offset < output.count)
+                {
+                    int n = Math.Min(output.count-offset,65535*256);
+                    Cuda.Check(Kernels.GridBasis((n+255)/256,256,dst,rank,depth,height,width,align,
+                                                precision,output.count,offset,DisposeScope.BeginDispatch()));
+                    offset += n;
+                }
+                output.AttachDevice(dst,owner);
+                if (own) output.EnsureHost(true);
+                return output;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void GridDevice(Tensor grid, Tensor grad, Tensor output, GridPlan p, int pass)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                var geometry = new Kernels.SampleGrid {
+                    rank=p.Rank, channels=p.Channels, points=p.Points,
+                    width=p.Width, height=p.Height, depth=p.Depth,
+                    mode=p.Mode, pad=p.Padding, align=p.Corners
+                };
+                nint points = DisposeScope.Input(grid,0);
+                nint input = pass == 1 ? IntPtr.Zero : DisposeScope.Input(this,1);
+                nint gradient = pass == 0 ? IntPtr.Zero : DisposeScope.Input(grad,2);
+                nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                // This allocation is private to the launch sequence. The
+                // zero fill and every chunk use the same stream.
+                if (pass == 1) Cuda.Check(Cuda.cudaMemsetAsync(dst,0,(ulong)output.nbytes,DisposeScope.BeginDispatch()));
+                int n = Count(p.Shape);
+                int work = pass == 2 ? grid.count/p.Rank : n;
+                int offset = 0;
+                while (offset < work)
+                {
+                    int length = Math.Min(work-offset,65535*256);
+                    int blocks = (length+255)/256;
+                    nint stream = DisposeScope.BeginDispatch();
+                    if (pass == 0)
+                        Cuda.Check(Kernels.GridValues(blocks,256,input,points,dst,geometry,count,grid.count,n,offset,stream));
+                    else if (pass == 1)
+                        Cuda.Check(Kernels.GridImageGradient(blocks,256,gradient,points,dst,geometry,count,grid.count,n,offset,stream));
+                    else
+                        Cuda.Check(Kernels.GridCoordinateGradient(blocks,256,input,points,gradient,dst,geometry,
+                                                                   count,grid.count,n,offset,stream));
+                    offset += length;
+                }
+                output.AttachDevice(dst,owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

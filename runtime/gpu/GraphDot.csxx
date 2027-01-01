@@ -1,0 +1,175 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static partial class Cuda
+{
+    public const int cudaErrorOperatingSystem = 304;
+    public const uint cudaGraphDebugDotFlagsVerbose = 1U;
+    public const uint cudaGraphDebugDotFlagsKernelNodeParams = 4U;
+    public const uint cudaGraphDebugDotFlagsMemcpyNodeParams = 8U;
+    public const uint cudaGraphDebugDotFlagsMemsetNodeParams = 16U;
+    public const uint cudaGraphDebugDotFlagsHostNodeParams = 32U;
+    public const uint cudaGraphDebugDotFlagsEventNodeParams = 64U;
+    public const uint cudaGraphDebugDotFlagsExtSemasSignalNodeParams = 128U;
+    public const uint cudaGraphDebugDotFlagsExtSemasWaitNodeParams = 256U;
+    public const uint cudaGraphDebugDotFlagsKernelNodeAttributes = 512U;
+    public const uint cudaGraphDebugDotFlagsHandles = 1024U;
+    public const uint cudaGraphDebugDotFlagsConditionalNodeParams = 32768U;
+
+    public static int cudaGraphDebugDotPrint(nint graph, string path) => cudaGraphDebugDotPrint(graph,path,0U);
+    public static int cudaGraphDebugDotPrint(nint graph, string path, uint flags)
+    {
+        if (string.IsNullOrEmpty(path) || path.Contains("\0")) return cudaErrorInvalidValue;
+#if CSXX_NVIDIA
+        nint utf8 = Marshal.StringToCoTaskMemUTF8(path);
+        try { return cudaGraphDebugDotPrint(graph,utf8,flags); }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+#else
+        return GpuGraphs.PrintGraph(graph,path,flags);
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphDebugDotPrint(nint graph, nint path, uint flags);
+#else
+    public static int cudaGraphDebugDotPrint(nint graph, nint path, uint flags)
+        => path == IntPtr.Zero ? cudaErrorInvalidValue : cudaGraphDebugDotPrint(graph,Marshal.PtrToStringUTF8(path),flags);
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+internal static unsafe partial class GpuGraphs
+{
+    private static string Direction(int kind)
+    {
+        if (kind == Cuda.cudaMemcpyDeviceToHost) return "DeviceToHost";
+        if (kind == Cuda.cudaMemcpyHostToDevice) return "HostToDevice";
+        if (kind == Cuda.cudaMemcpyDeviceToDevice) return "DeviceToDevice";
+        if (kind == Cuda.cudaMemcpyHostToHost) return "HostToHost";
+        return "Default";
+    }
+
+    private static void DotLabel(StringBuilder output, GraphVertex* v, uint flags)
+    {
+        GraphParams p = v->Data;
+        if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) output.Append("Empty");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemAlloc) output.Append("MemAlloc");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemFree) output.Append("MemFree");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) output.Append("ChildGraph");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeConditional)
+        {
+            output.Append(p.ConditionType == Cuda.cudaGraphCondTypeIf ? "IF" : "WHILE");
+            if ((flags & (Cuda.cudaGraphDebugDotFlagsVerbose | Cuda.cudaGraphDebugDotFlagsConditionalNodeParams)) != 0U)
+                output.Append(" handle=").Append(p.Condition);
+        }
+        else if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
+        {
+            cudaKernelNodeParams k = p.Kernel;
+            Cuda.KernelLayout(k.func,out string name);
+            output.Append("Kernel ").Append(name);
+            if ((flags & Cuda.cudaGraphDebugDotFlagsKernelNodeParams) != 0U)
+            {
+                output.Append("\\ngrid=").Append(k.gridDim.x).Append("x").Append(k.gridDim.y).Append("x").Append(k.gridDim.z);
+                output.Append(" block=").Append(k.blockDim.x).Append("x").Append(k.blockDim.y).Append("x").Append(k.blockDim.z);
+                output.Append(" shared=").Append(k.sharedMemBytes).Append(" params=").Append(k.kernelParams.ToInt64());
+            }
+            if ((flags & Cuda.cudaGraphDebugDotFlagsHandles) != 0U) output.Append("\\nfunc=").Append(k.func.ToInt64());
+        }
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy)
+        {
+            cudaMemcpy3DParms c = p.Copy;
+            output.Append("Memcpy ").Append(Direction(c.kind));
+            if ((flags & Cuda.cudaGraphDebugDotFlagsMemcpyNodeParams) != 0U)
+            {
+                output.Append("\\nextent=").Append(c.extent.width).Append("x").Append(c.extent.height).Append("x").Append(c.extent.depth);
+                output.Append(" src=").Append(c.srcArray == IntPtr.Zero ? c.srcPtr.ptr.ToInt64() : c.srcArray.ToInt64());
+                output.Append(" dst=").Append(c.dstArray == IntPtr.Zero ? c.dstPtr.ptr.ToInt64() : c.dstArray.ToInt64());
+                output.Append(" srcPitch=").Append(c.srcPtr.pitch).Append(" dstPitch=").Append(c.dstPtr.pitch);
+            }
+        }
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemset)
+        {
+            output.Append("Memset");
+            if ((flags & Cuda.cudaGraphDebugDotFlagsMemsetNodeParams) != 0U)
+            {
+                cudaMemsetParams f = p.Fill;
+                output.Append("\\nvalue=").Append(f.value).Append(" unit=").Append(f.elementSize);
+                output.Append(" size=").Append(f.width).Append("x").Append(f.height);
+                output.Append(" pitch=").Append(f.pitch).Append(" dst=").Append(f.dst.ToInt64());
+            }
+        }
+        else if (GpuSemaphores.IsNode(p.Kind))
+        {
+            bool signal = p.Kind == Cuda.cudaGraphNodeTypeExtSemaphoreSignal;
+            output.Append(signal ? "ExternalSemaphoresSignal" : "ExternalSemaphoresWait");
+            uint mask = signal ? Cuda.cudaGraphDebugDotFlagsExtSemasSignalNodeParams
+                               : Cuda.cudaGraphDebugDotFlagsExtSemasWaitNodeParams;
+            if ((flags & mask) != 0U) output.Append("\\nnumExtSems=").Append((int)p.SemaphoreCount);
+        }
+        else if (p.Kind == Cuda.cudaGraphNodeTypeHost)
+        {
+            output.Append("Host");
+            if ((flags & Cuda.cudaGraphDebugDotFlagsHostNodeParams) != 0U)
+                output.Append("\\nfn=").Append(p.Host.fn.ToInt64()).Append(" userData=").Append(p.Host.userData.ToInt64());
+        }
+        else
+        {
+            output.Append(p.Kind == Cuda.cudaGraphNodeTypeWaitEvent ? "WaitEvent" : "EventRecord");
+            if ((flags & Cuda.cudaGraphDebugDotFlagsEventNodeParams) != 0U) output.Append("\\nevent=").Append(p.Event.ToInt64());
+        }
+        if ((flags & Cuda.cudaGraphDebugDotFlagsHandles) != 0U) output.Append("\\nhandle=").Append(v->Id.ToInt64());
+    }
+
+    private static void DotGraph(StringBuilder output, GpuGraphStorage* body, uint flags)
+    {
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            long id = v->Id.ToInt64();
+            output.Append("  n").Append(id).Append(" [label=\"");
+            DotLabel(output,v,flags);
+            output.Append("\"];\n");
+            nint edge = v->Incoming;
+            int index = 0;
+            while (edge != IntPtr.Zero)
+            {
+                GraphEdge* link = (GraphEdge*)edge;
+                GraphVertex* source = (GraphVertex*)link->Source;
+                output.Append("  n").Append(source->Id.ToInt64()).Append(" -> n").Append(id);
+                output.Append(" [label=\"").Append(index++).Append("\"];\n");
+                edge = link->NextInput;
+            }
+            if (v->Data.ChildStorage != IntPtr.Zero)
+            {
+                output.Append("  subgraph cluster_").Append(id).Append(" {\n    label=\"Child of n").Append(id).Append("\";\n");
+                DotGraph(output,(GpuGraphStorage*)v->Data.ChildStorage,flags);
+                output.Append("  }\n");
+            }
+            cursor = v->Next;
+        }
+    }
+
+    internal static int PrintGraph(nint graph, string path, uint flags)
+    {
+        if ((flags & ~0x87fdU) != 0U) return BadNode;
+        if ((flags & Cuda.cudaGraphDebugDotFlagsVerbose) != 0U) flags = 0x87fdU;
+        var output = new StringBuilder("digraph cudaGraph {\n");
+        Enter();
+        try
+        {
+            int rc = Dag(graph,false,out nint storage);
+            if (rc != 0) return rc;
+            DotGraph(output,(GpuGraphStorage*)storage,flags);
+        }
+        finally { Exit(); }
+        output.Append("}\n");
+        try { File.WriteAllText(path,output.ToString()); }
+        catch (Exception) { return Cuda.cudaErrorOperatingSystem; }
+        return Cuda.cudaSuccess;
+    }
+}
+#endif

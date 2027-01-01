@@ -1,0 +1,237 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor prod(Tensor input, ScalarType? type = null) => input.prod(type);
+    public static Tensor prod(Tensor input, int dim, bool keepdim = false, ScalarType? type = null)
+        => input.prod((long)dim, keepdim, type);
+    public static Tensor prod(Tensor input, long dim, bool keepdim = false, ScalarType? type = null)
+        => input.prod(dim, keepdim, type);
+    public static Tensor cumsum(Tensor input, long dim, ScalarType? type = null) => input.cumsum(dim, type);
+    public static Tensor cumprod(Tensor input, long dim, ScalarType? dtype = null) => input.cumprod(dim, dtype);
+    public static Tensor logcumsumexp(Tensor input, long dim) => input.logcumsumexp(dim);
+    public static Tensor all(Tensor input) => input.all();
+    public static Tensor all(Tensor input, long dim, bool keepdim = false) => input.all(dim, keepdim);
+    public static Tensor any(Tensor input) => input.any();
+    public static Tensor any(Tensor input, long dim, bool keepdim = false) => input.any(dim, keepdim);
+    public static Tensor count_nonzero(Tensor input, long[]? dims = null) => input.count_nonzero(dims);
+
+    public partial class Tensor
+    {
+        public Tensor prod(ScalarType? type = null) => Scan(null, false, type, Op.Prod);
+        public Tensor prod(int dim, bool keepdim = false, ScalarType? type = null)
+            => prod((long)dim, keepdim, type);
+        public Tensor prod(long dim, bool keepdim = false, ScalarType? type = null)
+            => Scan(new long[] { dim }, keepdim, type, Op.Prod);
+        public Tensor cumsum(long dim, ScalarType? type = null)
+            => Scan(new long[] { dim }, false, type, Op.CumSum);
+        public Tensor cumprod(long dim, ScalarType? type = null)
+            => Scan(new long[] { dim }, false, type, Op.CumProd);
+        public Tensor logcumsumexp(long dim)
+            => Scan(new long[] { dim }, false, dtype, Op.LogCumSumExp);
+        public Tensor all() => TruthRows(null, false, 1);
+        public Tensor all(long dim, bool keepdim = false) => TruthRows(new long[] { dim }, keepdim, 1);
+        public Tensor any() => TruthRows(null, false, 2);
+        public Tensor any(long dim, bool keepdim = false) => TruthRows(new long[] { dim }, keepdim, 2);
+        public Tensor count_nonzero(long[]? dims = null) => TruthRows(dims, false, 0);
+
+        private Tensor TruthRows(long[] dims, bool keepdim, int mode)
+        {
+            var plan = new ReductionPlan(dimensions, dims, keepdim);
+            ScalarType target = mode == 0 ? int64 : (dtype == ScalarType.Byte ? ScalarType.Byte : ScalarType.Bool);
+            Tensor result = new Tensor(plan.Output, target);
+            result.version.Placement = version.Placement;
+            if (plan.Rows == 0) return result;
+            if (plan.Width == 0) return mode == 1 ? result.fill_(1L) : result;
+            Tensor x = plan.Matrix(detach());
+#if CSXX_GPU_HOST
+            if (dtype != float64 && Accelerate(this))
+            {
+                Tensor mask = dtype == ScalarType.Bool || dtype == ScalarType.Byte ? x : x.ne(0L);
+                return TorchDevice.Truth(mask, result, plan.Rows, plan.Width, mode);
+            }
+#endif
+            x.EnsureHost(false);
+            for (int r = 0; r < plan.Rows; r++)
+            {
+                int start = r * plan.Width;
+                int total = 0;
+                for (int j = 0; j < plan.Width; j++)
+                    if (x.Truth(x.Address(start + j))) total++;
+                result.WriteInteger(r, mode == 0 ? total : (mode == 1 ? total == plan.Width : total != 0) ? 1 : 0);
+            }
+            return result;
+        }
+
+        private Tensor Scan(long[] dims, bool keepdim, ScalarType? type, Op op)
+        {
+            if (op == Op.LogCumSumExp && is_integral())
+                throw new ArgumentException("logcumsumexp requires a floating dtype.");
+            ScalarType target = type ?? (is_integral() ? int64 : dtype);
+            if (target == ScalarType.Bool && op != Op.Prod)
+                throw new ArgumentException("A cumulative sum or product cannot use boolean storage.");
+            var plan = new ReductionPlan(dimensions, dims, keepdim);
+            Tensor source = target == dtype ? this : to_type(target);
+            Tensor result = plan.Matrix(source).ScanMatrix(op);
+            return op == Op.Prod ? result.reshape(plan.Output) : plan.Restore(result, dimensions);
+        }
+
+        private Tensor ScanMatrix(Op op)
+        {
+            int rows = (int)dimensions[0];
+            int width = (int)dimensions[1];
+            bool scalar = op == Op.Prod;
+            bool multiply = scalar || op == Op.CumProd;
+            long[] shape = scalar ? new long[] { rows } : dimensions;
+            Tensor output;
+#if CSXX_GPU_HOST
+            if (HasFloatTile(dtype) && count != 0 && Accelerate(this))
+            {
+                output = new Tensor(shape, float32);
+                output.version.Placement = version.Placement;
+                if (scalar) TorchDevice.Rows(op, this, output, width, 1);
+                else TorchDevice.Scan(CastData(float32), output, rows, width, op);
+                return Track(output, op, this);
+            }
+#endif
+            output = new Tensor(shape, dtype);
+            EnsureHost(false);
+            for (int r = 0; r < rows; r++)
+            {
+                int start = r * width;
+                if (is_integral())
+                {
+                    long acc = multiply ? 1L : 0L;
+                    for (int j = 0; j < width; j++)
+                    {
+                        long v = ReadInteger(Address(start + j));
+                        acc = multiply ? unchecked(acc * v) : unchecked(acc + v);
+                        if (!scalar) output.WriteInteger(start + j, acc);
+                    }
+                    if (scalar) output.WriteInteger(r, acc);
+                }
+                else
+                {
+                    double acc = multiply ? 1.0 : 0.0;
+                    for (int j = 0; j < width; j++)
+                    {
+                        int index = start + (op == Op.ReverseSum ? width - 1 - j : j);
+                        double v = ReadDouble(Address(index));
+                        if (op == Op.LogCumSumExp)
+                        {
+                            if (j == 0) acc = v;
+                            else if (acc == v) acc += 0.6931471805599453;
+                            else
+                            {
+                                double small = Math.Exp(-Math.Abs(acc - v));
+                                double delta = small < 1.0e-8 ? small : Math.Log(1.0 + small);
+                                acc = (acc > v ? acc : v) + delta;
+                            }
+                        }
+                        else acc = multiply ? acc * v : acc + v;
+                        if (!scalar) output.WriteDouble(index, acc);
+                    }
+                    if (scalar) output.WriteDouble(r, acc);
+                }
+            }
+            return Track(output, op, this);
+        }
+
+        private static Tensor ScanGradient(Op op, Tensor g, Tensor x, Tensor z)
+        {
+            int rows = (int)x.size(0);
+            int width = (int)x.size(1);
+            if (x.count == 0) return torch.zeros_like(x);
+            if (GradMode.Enabled) return RecordedScanGradient(op, g, x, z, rows, width);
+            if (HasFloatTile(x.dtype) && x.dtype != float32)
+                return ScanGradient(op, g.CastData(float32), x.CastData(float32), z.CastData(float32)).CastData(x.dtype);
+            Tensor output = new Tensor(x.dimensions, x.dtype);
+            output.version.Placement = x.version.Placement;
+#if CSXX_GPU_HOST
+            if (x.dtype == float32 && Accelerate(x))
+                return TorchDevice.ScanGradient(op, g, x, z, output, rows, width);
+#endif
+            x.EnsureHost(false);
+            g.EnsureHost(false);
+            if (op == Op.LogCumSumExp) z.EnsureHost(false);
+            for (int r = 0; r < rows; r++)
+            {
+                int start = r * width;
+                if (op == Op.LogCumSumExp)
+                {
+                    double carry = 0.0;
+                    for (int j = width - 1; j >= 0; j--)
+                    {
+                        int i = start + j;
+                        double incoming = g.ReadDouble(g.Address(i)) + carry;
+                        double value = z.ReadDouble(z.Address(i));
+                        output.WriteDouble(i, incoming * Math.Exp(x.ReadDouble(x.Address(i)) - value));
+                        if (j > 0)
+                        {
+                            double previous = z.ReadDouble(z.Address(i - 1));
+                            carry = previous == value ? incoming : incoming * Math.Exp(previous - value);
+                        }
+                    }
+                }
+                else
+                {
+                    double prefix = 1.0;
+                    for (int j = 0; j < width; j++)
+                    {
+                        output.WriteDouble(start + j, prefix);
+                        prefix *= x.ReadDouble(x.Address(start + j));
+                    }
+                    double suffix = op == Op.Prod ? g.ReadDouble(g.Address(r)) : 0.0;
+                    for (int j = width - 1; j >= 0; j--)
+                    {
+                        int i = start + j;
+                        if (op == Op.CumProd) suffix += g.ReadDouble(g.Address(i));
+                        output.WriteDouble(i, output.ReadDouble(i) * suffix);
+                        suffix *= x.ReadDouble(x.Address(i));
+                    }
+                }
+            }
+            return output;
+        }
+
+        // Keep the recurrence differentiable at zero. Only explicit
+        // create_graph requests need individual graph nodes per column.
+        private static Tensor RecordedScanGradient(Op op, Tensor g, Tensor x, Tensor z, int rows, int width)
+        {
+            Tensor[] parts = new Tensor[width];
+            Tensor carry = op == Op.Prod ? g.reshape(rows, 1) : null;
+            if (op != Op.LogCumSumExp)
+            {
+                Tensor prefix = torch.ones_like(x.narrow(1, 0, 1));
+                for (int j = 0; j < width; j++)
+                {
+                    parts[j] = prefix;
+                    if (j + 1 < width) prefix = prefix.mul(x.narrow(1, j, 1));
+                }
+            }
+            for (int j = width - 1; j >= 0; j--)
+            {
+                if (op != Op.Prod)
+                {
+                    Tensor incoming = g.narrow(1, j, 1);
+                    carry = carry is null ? incoming : carry.add(incoming);
+                }
+                Tensor current = x.narrow(1, j, 1);
+                if (op == Op.LogCumSumExp)
+                {
+                    Tensor value = z.narrow(1, j, 1);
+                    parts[j] = carry.mul(current.sub(value).exp());
+                    if (j > 0) carry = carry.mul(z.narrow(1, j - 1, 1).sub(value).exp());
+                }
+                else
+                {
+                    parts[j] = parts[j].mul(carry);
+                    if (j > 0) carry = carry.mul(current);
+                }
+            }
+            return torch.cat(parts, 1);
+        }
+    }
+}

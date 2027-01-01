@@ -1,0 +1,45 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 128;
+const ulong bytes = 512UL;
+nint host = IntPtr.Zero;
+nint output = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMalloc(out output, bytes));
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMemset(output, 0, bytes));
+    var grid = new Dim3(2, 1, 1);
+    var block = new Dim3(8, 4, 2);
+    Check(Kernels.Vote(grid, block, output));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, output, bytes, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < count; i++)
+        if (Marshal.ReadInt32(host, i * 4) != 1) throw new Exception("Incorrect block vote");
+    Check(cudaMemset(output, 0, bytes));
+    Check(Kernels.Warp(grid, block, output));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, output, bytes, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < count; i++)
+        if (Marshal.ReadInt32(host, i * 4) != 1) throw new Exception("Incorrect warp result");
+    for (int pass = 0; pass < 2; pass++)
+    {
+        Check(cudaMemset(output, 0, bytes));
+        if (pass == 0) Check(Kernels.Groups(grid, block, output));
+        else Check(Kernels.Groups(1, 37, output));
+        Check(cudaDeviceSynchronize());
+        Check(cudaMemcpy(host, output, bytes, cudaMemcpyDeviceToHost));
+        for (int i = 0; i < (pass == 0 ? count : 37); i++)
+            if (Marshal.ReadInt32(host, i * 4) != 1) throw new Exception("Incorrect warp match or reduction");
+    }
+    Console.WriteLine("SIMT collectives passed");
+}
+finally
+{
+    if (output != IntPtr.Zero) cudaFree(output);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

@@ -1,0 +1,70 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+var rows = new int[Count()][];
+Console.WriteLine(rows.Length);
+Console.WriteLine(rows[2] == null);
+rows[0] = new int[]{3,5};
+rows[1] = rows[0];
+rows[2] = new int[0];
+rows[1][1] += rows[0][0];
+Console.WriteLine(rows[0][1]);
+Alter(ref rows[1][0], 12);
+Console.WriteLine(rows[0][0]);
+int[][] more = new int[][] {rows[1], new int[]{13,21,34}, null};
+Console.WriteLine(more[0] == rows[0]);
+Console.WriteLine(more[2] is null);
+var copy = new int[more.Length][];
+Array.Copy(more, copy, more.Length);
+copy[0][1]--;
+Console.WriteLine(rows[1][1]);
+int[][][] cube = new int[1][][];
+cube[0] = rows;
+Console.WriteLine(cube[0][0][1]);
+var list = new List<int[]>();
+list.Add(cube[0][1]);
+Console.WriteLine(list[0].Sum());
+Console.WriteLine(Width(new long[]{1,2}, new long[]{3}));
+Console.WriteLine(Width(new long[][] {new long[0], new long[4]}));
+var pets = new Pet[][] {new Pet[]{new Pet("cat")},new Pet[]{new Pet("dog")}};
+var keep = new Pet[2][];
+foreach (Pet[] row in pets) keep[row[0].Name == "cat" ? 0 : 1] = row;
+pets = null;
+for (int i = 0; i < 10; i++) {
+    int[][] garbage = new int[50][];
+    garbage[0] = new int[1000];
+}
+Console.WriteLine(keep[1][0].Name);
+Console.WriteLine(keep[0][0].Name);
+try { Console.WriteLine(copy[2][0]); } catch(NullReferenceException) { Console.WriteLine("null"); }
+try { Console.WriteLine(copy[1][3]); } catch(IndexOutOfRangeException) { Console.WriteLine("bounds"); }
+
+int[][] literal = [[21,22],[],[23]];
+Console.WriteLine(literal[1].Length);
+Console.WriteLine(literal[0][1] + literal[2][0]);
+Console.WriteLine(Width([[Tick(1), Tick(2)], [], [Tick(3)]]));
+Console.WriteLine(Width([3,2], [1,2,3]));
+Console.WriteLine(Lengths.Last([[5], [8L]]));
+Console.WriteLine(Lengths.WithParams([6, 10L], [7]));
+Console.WriteLine(Lengths.Choose([[1], [], [2]]));
+Console.WriteLine(Lengths.Choose([[1L], [], [2]]));
+int Tick(int n) { Console.WriteLine(n); return n; }
+int Count() { Console.WriteLine("length"); return 3; }
+void Alter(ref int x, int n) { x = n; }
+int Width(params long[][] sizes) {
+    int n = 0;
+    foreach (var shape in sizes) n += shape.Length;
+    return n;
+}
+class Pet {
+    public string Name;
+    public Pet(string name) { Name = name; }
+}
+
+static class Lengths {
+    public static T Last<T>(T[][] x) => x[1][0];
+    public static T WithParams<T>(params T[][] x) => x[0][1];
+    public static int Choose(int[][] x) => 31;
+    public static int Choose(long[][] x) => 32;
+}

@@ -1,0 +1,55 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaInit(0));
+Check(cudaGetDeviceProperties(out var device,0));
+if (device.cooperativeLaunch != 1) throw new Exception("No cooperative launch");
+Check(cudaMalloc(out nint data,296UL));
+Check(cudaStreamCreate(out nint stream));
+nint kernel = Kernel("Exchange");
+Check(CooperativeGridCapacity(out int capacity,kernel,37));
+if (capacity != 1024 / 37 ||
+    CooperativeGridCapacity(out int invalid,kernel,0)!=cudaErrorInvalidConfiguration ||
+    CooperativeGridCapacity(out invalid,IntPtr.Zero,1)!=cudaErrorInvalidDeviceFunction)
+    throw new Exception("Grid capacity");
+unsafe
+{
+    byte scale = 3;
+    bool positive = true;
+    short bias = -2;
+    nint* argv = stackalloc nint[4];
+    argv[0] = (nint)(&data);
+    argv[1] = (nint)(&scale);
+    argv[2] = (nint)(&positive);
+    argv[3] = (nint)(&bias);
+    if (cudaLaunchCooperativeKernel(kernel,new dim3(capacity+1),new dim3(37),(nint)argv,0UL,stream)
+        != cudaErrorCooperativeLaunchTooLarge) throw new Exception("Oversized raw launch");
+}
+Check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+if (Kernels.Exchange(capacity+1,37,data,(byte)3,true,(short)-2,stream)!=cudaErrorCooperativeLaunchTooLarge)
+    throw new Exception("Oversized capture");
+Check(Kernels.Exchange(2,37,data,(byte)3,true,(short)-2,stream));
+Check(cudaStreamEndCapture(stream,out nint graph));
+nint node = IntPtr.Zero;
+ulong nodes = 1UL;
+unsafe { Check(cudaGraphGetNodes(graph,(nint)(&node),ref nodes)); }
+Check(cudaGraphKernelNodeGetAttribute(node,cudaKernelNodeAttributeCooperative,out var hint));
+if (nodes != 1UL || hint.cooperative != 1) throw new Exception("Capture lost cooperative launch");
+hint.cooperative = 0;
+if (cudaGraphKernelNodeSetAttribute(node,cudaKernelNodeAttributeCooperative,ref hint)!=cudaErrorInvalidValue)
+    throw new Exception("Allowed disabling mandatory cooperative launch");
+Check(cudaGraphInstantiate(out nint executable,graph));
+Check(cudaGraphLaunch(executable,stream));
+Check(cudaStreamSynchronize(stream));
+Check(cudaMallocHost(out nint host,296UL));
+Check(cudaMemcpy(host,data,296UL,cudaMemcpyDeviceToHost));
+for (int i=0;i<74;i++)
+    if (Marshal.ReadInt32(host,i*4)!=(i+1)%74*3-2) throw new Exception("Cooperative replay");
+Check(cudaFreeHost(host));
+Check(cudaGraphExecDestroy(executable));
+Check(cudaGraphDestroy(graph));
+Check(cudaStreamDestroy(stream));
+Check(cudaFree(data));
+Check(cudaShutdown(0));
+Console.WriteLine("Captured cooperative launch passed");

@@ -1,0 +1,51 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+float bad = float.NaN;
+var a = tensor(new float[] {bad,bad,bad,2,bad,bad,3,4,bad},new long[]{3,3},device:target,requires_grad:true);
+var b = tensor(new float[] {1,2,5,8,21,33},new long[]{3,2},device:target,requires_grad:true);
+var x = linalg.solve_triangular(A:a,B:b,upper:false,unitriangular:true);
+var xr = linalg.solve_triangular(a.t(),b.t(),true,left:false,unitriangular:true);
+var matrices = tensor(new float[]{4,2,2,2,4,2,2,0,0,1,1,1},new long[]{3,2,2},device:target);
+var factors = linalg.cholesky_ex(matrices);
+var rhs = tensor(new float[]{2,3},new long[]{2,1},device:target);
+var chol = factors.L.select(0,0);
+var positive = cholesky_solve(rhs,chol);
+var inv = chol.cholesky_inverse();
+#if CSXX_GPU_HOST
+if (scope.Downloads!=0 || !x.is_device_resident || !xr.is_device_resident ||
+    !factors.L.is_device_resident || !factors.info.is_device_resident ||
+    !positive.is_device_resident || !inv.is_device_resident)
+    throw new Exception("Unexpected host solve");
+#endif
+if (factors.info.ReadCpuValue<int>(0)!=0 || factors.info.ReadCpuValue<int>(1)!=2 ||
+    factors.info.ReadCpuValue<int>(2)!=1 || positive.ReadCpuSingle(0)!=-0.5f ||
+    positive.ReadCpuSingle(1)!=2.0f || inv.ReadCpuSingle(1)!=-0.5f ||
+    !cholesky(matrices.select(0,0),true).t().allclose(chol))
+    throw new Exception("Cholesky factor, solve, inverse or status");
+var expected = tensor(new float[] {1,2,3,4,6,11},new long[]{3,2},device:target);
+if (!x.allclose(expected) || !xr.t().allclose(expected)) throw new Exception("Ignored triangular entries");
+var dest = zeros(2,3,device:target).t();
+var result = linalg.solve_triangular(a.detach(),b.detach(),false,unitriangular:true,@out:dest);
+if (!object.ReferenceEquals(result,dest) || !dest.allclose(expected)) throw new Exception("Strided output");
+x.sum().backward();
+if (a.grad.ReadCpuSingle(0)!=0 || a.grad.ReadCpuSingle(1)!=0 || a.grad.ReadCpuSingle(3)!=9 ||
+    a.grad.ReadCpuSingle(6)!=-3 || b.grad.ReadCpuSingle(0)!=4 || b.grad.ReadCpuSingle(4)!=1)
+    throw new Exception("Triangular adjoints");
+var saved = linalg.solve_triangular(a,b,false,unitriangular:true);
+saved.detach().fill_(0L);
+int errors = 0;
+try { saved.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { linalg.solve_triangular(a,b,false,left:false); } catch (ArgumentException) { errors++; }
+try { linalg.solve_triangular(b,b,false); } catch (ArgumentException) { errors++; }
+try { linalg.solve_triangular(a.detach(),b.detach(),false,@out:zeros(1)); } catch (ArgumentException) { errors++; }
+try { linalg.cholesky_ex(matrices,check_errors:true); } catch (InvalidOperationException) { errors++; }
+try { linalg.cholesky(matrices); } catch (InvalidOperationException) { errors++; }
+if (errors!=6) throw new Exception("Validation or saved output");
+Console.WriteLine("Torch triangular solve passed");

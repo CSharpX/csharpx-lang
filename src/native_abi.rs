@@ -31,10 +31,11 @@ pub fn valid_symbol(name: &str) -> bool {
 
 fn scalar(ty: &Type) -> Option<&'static str> {
     Some(match ty {
+        Type::Enum(def) => return scalar(&def.underlying()),
         Type::SByte => "int8_t",
         Type::Byte => "uint8_t",
         Type::Short => "int16_t",
-        Type::UShort | Type::Char => "uint16_t",
+        Type::UShort | Type::Char | Type::Half | Type::BFloat16 => "uint16_t",
         Type::Int => "int32_t",
         Type::UInt => "uint32_t",
         Type::Long => "int64_t",
@@ -45,25 +46,34 @@ fn scalar(ty: &Type) -> Option<&'static str> {
     })
 }
 
+pub(crate) fn unmanaged_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
+            | Type::Half
+            | Type::BFloat16
+            | Type::Int
+            | Type::UInt
+            | Type::Long
+            | Type::ULong
+            | Type::Float
+            | Type::Double
+            | Type::Enum(_)
+    )
+}
+
 pub(crate) fn is_unmanaged_value(
     ty: &Type,
     layouts: &HashMap<&str, &Struct>,
     visited: &mut HashSet<String>,
 ) -> bool {
     match ty {
-        Type::Bool
-        | Type::Char
-        | Type::SByte
-        | Type::Byte
-        | Type::Short
-        | Type::UShort
-        | Type::Int
-        | Type::UInt
-        | Type::Long
-        | Type::ULong
-        | Type::Float
-        | Type::Double
-        | Type::Enum(_) => true,
+        _ if unmanaged_scalar(ty) => true,
         Type::Pointer(inner) => {
             **inner == Type::Void || is_unmanaged_value(inner, layouts, visited)
         }
@@ -77,6 +87,9 @@ pub(crate) fn is_unmanaged_value(
             let Some(s) = layouts.get(name.as_str()) else {
                 return false;
             };
+            if ty.validation_witness() {
+                return s.unmanaged_witness;
+            }
             if s.is_ref || (s.fields.is_empty() && s.layout.and_then(|l| l.size).unwrap_or(0) == 0)
             {
                 return false;
@@ -119,13 +132,6 @@ fn c_header_type(ty: &Type, uses_bool: &mut bool) -> Option<String> {
         Type::Bool => {
             *uses_bool = true;
             "bool".to_owned()
-        }
-        Type::Enum(def) => {
-            if def.wide {
-                "int64_t".to_owned()
-            } else {
-                "int32_t".to_owned()
-            }
         }
         Type::Struct(n) if n == crate::stdlib::INT_PTR => "intptr_t".to_owned(),
         Type::Struct(n) if n == crate::stdlib::UINT_PTR => "uintptr_t".to_owned(),

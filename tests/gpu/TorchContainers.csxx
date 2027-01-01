@@ -1,0 +1,116 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var weight = nn.Parameter(tensor(new float[] {1,-2,-2,1},device:target).reshape(2,2));
+var d = nn.Linear(weight:weight);
+var a = nn.ReLU();
+var seq = nn.Sequential(("proj", d),("relu", a));
+var input = tensor(new float[] {2,1},device:target);
+var output = seq.call(input);
+if (!object.ReferenceEquals(seq.get_parameter("proj.weight"),weight) ||
+    !object.ReferenceEquals(seq[0],d) || output.sum().item()!=0)
+    throw new Exception("Named sequential.");
+var clipped = seq[((int?)0, (int?)1)];
+if (clipped.call(input).sum().item()!=-3 ||
+    !object.ReferenceEquals(clipped.get_parameter("proj.weight"),weight))
+    throw new Exception("Slicing preserves names.");
+nn.IModule<Tensor,Tensor> op = a;
+if (op.call(input).sum().item()!=3 || !object.ReferenceEquals(clipped.append(op)[1],a))
+    throw new Exception("Nested module interface dispatch.");
+var pair = Tuple.Create<string, nn.Module<Tensor,Tensor>>("one",d);
+var tuples = new List<Tuple<string,nn.Module<Tensor,Tensor>>> { pair };
+var named = new List<(string name,nn.Module<Tensor,Tensor> submodule)> { ("one", d) };
+var chain = new List<nn.Module<Tensor,Tensor>> { d, a };
+if (!nn.Sequential(pair).has_parameter("one.weight") ||
+    !nn.Sequential(tuples).has_parameter("one.weight") ||
+    !nn.Sequential(named).has_parameter("one.weight") || nn.Sequential(chain).Count!=2)
+    throw new Exception("Sequential enumerable overloads.");
+var modules = nn.ModuleList(d,a);
+modules.Insert(1, nn.Identity());
+modules.eval();
+if (d.training || a.training || modules.Count!=3 || modules.IndexOf(a)!=2 ||
+    !object.ReferenceEquals(modules.named_children()[2].module,a) || !modules.has_parameter("0.weight"))
+    throw new Exception("Module list order or training.");
+modules.RemoveAt(1);
+modules[1] = d;
+if (modules.parameters().Length!=1 || !object.ReferenceEquals(modules.get_parameter("1.weight"),weight))
+    throw new Exception("Shared layer.");
+var typed = nn.ModuleList<Linear>(d);
+typed.extend(new Linear[] { d });
+int seen = 0;
+foreach (var layer in typed) if (layer.call(input).sum().item()==-3) seen++;
+if (seen!=2) throw new Exception("Typed module iteration.");
+var bias = nn.Parameter(tensor(new float[] {4,5},device:target));
+var ps = nn.ParameterList(weight,bias);
+ps.Insert(0,bias);
+if (!object.ReferenceEquals(ps.get_parameter("1"),weight) || ps.parameters().Length!=2 || !ps.Remove(bias))
+    throw new Exception("Parameter list names or identity.");
+ps[0] = bias;
+ps.append(weight);
+var copied = new Parameter[5];
+ps.CopyTo(copied,1);
+if (copied[0] is not null || !object.ReferenceEquals(copied[3],weight) || ps.IndexOf(weight)!=2)
+    throw new Exception("CopyTo.");
+ps.RemoveAt(1);
+if (!ps.has_parameter("1") || ps.has_parameter("2")) throw new Exception("Renumber.");
+ps.Clear();
+if (ps.Count!=0 || ps.parameters().Length!=0) throw new Exception("Clear.");
+var md = nn.ModuleDict(("input",d), ("output",a));
+if (md.Count!=2 || md[0].Item1!="input" || !object.ReferenceEquals(md["output"],a))
+    throw new Exception("Module dictionary.");
+md.Insert(1,("middle", nn.Identity()));
+md[0] = ("dense", d);
+if (md.ContainsKey("input") || !md.has_parameter("dense.weight") || md.Keys[1]!="middle")
+    throw new Exception("Module rename.");
+md["middle"] = d;
+if (md.parameters().Length!=1 || md.named_children()[1].name!="middle") throw new Exception("Module replacement.");
+var linearMap = nn.ModuleDict<Linear>(("projection",d));
+if (linearMap["projection"].call(input).sum().item()!=-3) throw new Exception("Typed dictionary.");
+var pd = nn.ParameterDict(("w",weight), ("b",bias));
+pd["tied"] = weight;
+if (!pd.TryGetValue("w",out var first) || !object.ReferenceEquals(first,weight) ||
+    pd.TryGetValue("none",out var missing) || missing is not null || pd.parameters().Length!=2)
+    throw new Exception("Typed lookup.");
+var before = pd.state_dict();
+if (!before.ContainsKey("b") || !before.ContainsKey("w") || !before.ContainsKey("tied"))
+    throw new Exception("State dictionary retains all paths.");
+int entries = 0;
+foreach (var (key,parameter) in pd)
+{
+    if (!object.ReferenceEquals(pd.get_parameter(key),parameter)) throw new Exception("Iteration.");
+    entries++;
+}
+var pairs = new KeyValuePair<string,Parameter>[4];
+pd.CopyTo(pairs,1);
+if (entries!=3 || pairs[2].Key!="b" || !pd.Contains(pairs[2]) || pd.Remove(("w",bias)) ||
+    !pd.Remove(pairs[2]) || pd.keys().Count()!=2 || pd.values().Count()!=2)
+    throw new Exception("Parameter dictionary entries.");
+int errors = 0;
+try { md["dense"] = md; } catch (InvalidOperationException) { errors++; }
+try { md[0] = ("middle", a); } catch (InvalidOperationException) { errors++; }
+try { md.Add("bad.key", a); } catch (ArgumentException) { errors++; }
+try { var bad = pd["unknown"]; } catch (KeyNotFoundException) { errors++; }
+try { pd["w"] = null; } catch (ArgumentNullException) { errors++; }
+if (errors!=5 || !object.ReferenceEquals(md["dense"],d) || !object.ReferenceEquals(pd["w"],weight))
+    throw new Exception("Validation corrupted the registry.");
+pd.clear();
+if (pd.Count!=0 || pd.has_parameter("w")) throw new Exception("Stale key.");
+nn.Module container = typed;
+container.register_module("2",d);
+container.register_module("0",null);
+if (typed.Count!=2 || typed.named_children()[0].name!="0") throw new Exception("Direct registration.");
+int rejected = 0;
+try { container.register_module("2",a); } catch (ArgumentException) { rejected++; }
+try { container.register_module("4",d); } catch (ArgumentException) { rejected++; }
+try { container.register_parameter("2",weight); } catch (ArgumentException) { rejected++; }
+if (rejected!=3 || typed.Count!=2) throw new Exception("Untyped registration bypassed the container.");
+Console.WriteLine("Module and parameter containers passed");

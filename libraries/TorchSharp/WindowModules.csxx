@@ -1,0 +1,43 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class Unfold : Module
+{
+    public (long, long) kernel_size { get; set; }
+    public (long, long) dilation { get; set; }
+    public (long, long) padding { get; set; }
+    public (long, long) stride { get; set; }
+
+    internal Unfold((long, long) kernel, (long, long) dilate, (long, long) pad, (long, long) step) : base("Unfold")
+    {
+        kernel_size = kernel;
+        dilation = dilate;
+        padding = pad;
+        stride = step;
+    }
+
+    public override Tensor forward(Tensor tensor) => nn.functional.unfold(tensor, kernel_size, dilation, padding, stride);
+}
+
+public sealed class Fold : Module
+{
+    public (long, long) output_size { get; set; }
+    public (long, long) kernel_size { get; set; }
+    public (long, long) dilation { get; set; }
+    public (long, long) padding { get; set; }
+    public (long, long) stride { get; set; }
+
+    internal Fold((long, long) size, (long, long) kernel, (long, long) dilate, (long, long) pad,
+                  (long, long) step) : base("Fold")
+    {
+        output_size = size;
+        kernel_size = kernel;
+        dilation = dilate;
+        padding = pad;
+        stride = step;
+    }
+
+    public override Tensor forward(Tensor tensor) => nn.functional.fold(tensor, output_size, kernel_size, dilation, padding, stride);
+}

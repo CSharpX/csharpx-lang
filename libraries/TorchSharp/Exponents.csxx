@@ -1,0 +1,143 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static (Tensor Mantissa, Tensor Exponent) frexp(Tensor input) => input.frexp();
+    public static Tensor ldexp(Tensor input, Tensor other) => input.ldexp(other);
+    public static Tensor ldexp_(Tensor input, Tensor other) => input.ldexp_(other);
+
+    public partial class Tensor
+    {
+        public (Tensor Mantissa, Tensor Exponent) frexp()
+        {
+            if (!is_floating_point()) throw new ArgumentException("frexp requires a real floating-point tensor.");
+            int format=WordFormat(dtype);
+            int placement=ResolvePlacement(this);
+            Tensor part=new Tensor(dimensions,dtype);
+            Tensor exponent=new Tensor(dimensions,int32);
+            part.version.Placement=placement;
+            exponent.version.Placement=placement;
+            exponent.dimensionNames=dimensionNames;
+            if (count!=0)
+            {
+#if CSXX_GPU_HOST
+                if (placement>=0) DeviceSplit(part,exponent,format);
+                else
+#endif
+                {
+                    EnsureHost(false);
+                    for (int i=0;i<count;i++)
+                    {
+                        ulong word=FloatingWord(Address(i),format);
+                        int e=IeeeFunctions.WordExponent(word,format);
+                        exponent.version.Ints[i]=e;
+                        part.SetFloatingWord(i,format,IeeeFunctions.ScaleWord(word,-e,format));
+                    }
+                }
+            }
+            part=Track(part,Op.Frexp,this);
+            part.SaveAuxiliary(exponent);
+            return (part,exponent);
+        }
+
+        public Tensor ldexp(Tensor other)
+        {
+            int placement=ResolvePlacement(this,other);
+            if (!other.is_integral()) return mul(other.exp2());
+            if (is_integral()) return to_type(float32).mul(other.to_type(float32).exp2());
+            if (is_complex())
+            {
+                ScalarType lane=dtype==complex128 ? float64 : float32;
+                return mul(other.to_type(lane).exp2());
+            }
+            if (other.dtype==ScalarType.Bool) throw new ArgumentException("ldexp requires a numeric exponent.");
+            int format=WordFormat(dtype);
+            long[] shape=Broadcast(dimensions,other.dimensions);
+            Tensor output=new Tensor(shape,dtype);
+            output.version.Placement=placement;
+            if (output.count!=0)
+            {
+#if CSXX_GPU_HOST
+                if (placement>=0) output.DeviceScaleWords(this,other,format);
+                else
+#endif
+                {
+                    Tensor a=Expanded(shape);
+                    Tensor b=other.Expanded(shape);
+                    a.EnsureHost(false);
+                    b.EnsureHost(false);
+                    for (int i=0;i<output.count;i++)
+                    {
+                        ulong word=a.FloatingWord(a.Address(i),format);
+                        int shift=unchecked((int)b.ReadInteger(b.Address(i)));
+                        output.SetFloatingWord(i,format,IeeeFunctions.ScaleWord(word,shift,format));
+                    }
+                }
+            }
+            return Track(output,Op.Ldexp,this,other);
+        }
+
+        public Tensor ldexp_(Tensor other)
+        {
+            ScalarType kind=torch.result_type(this,other);
+            Tensor prior=StartUpdate(other,torch.is_integral(kind) ? float32 : kind,out UpdatedView view);
+            Tensor result=prior.ldexp(UpdateOperand(prior,other));
+            return FinishUpdate(prior,result,view);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceSplit(Tensor part, Tensor exponent, int format)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x=DisposeScope.Input(this,0);
+                nint dst=DisposeScope.Output((ulong)nbytes,out long owner);
+                nint powers=DisposeScope.Output((ulong)exponent.nbytes,out long powerOwner);
+                int blocks=1+(count-1)/256;
+                nint stream=DisposeScope.BeginDispatch();
+                int rc;
+                if (format==3) rc=Kernels.SplitWord64(blocks,256,x,dst,powers,count,format,stream);
+                else if (format==2) rc=Kernels.SplitWord32(blocks,256,x,dst,powers,count,format,stream);
+                else rc=Kernels.SplitWord16(blocks,256,x,dst,powers,count,format,stream);
+                Cuda.Check(rc);
+                part.AttachDevice(dst,owner);
+                exponent.AttachDevice(powers,powerOwner);
+                if (own)
+                {
+                    part.EnsureHost(true);
+                    exponent.EnsureHost(true);
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void DeviceScaleWords(Tensor left, Tensor right, int format)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor a=left.MapOperandView(dtype,dimensions,count);
+                Tensor b=right.MapOperandView(int32,dimensions,count);
+                nint x=DisposeScope.Input(a,0);
+                nint e=DisposeScope.Input(b,1);
+                nint dst=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=1+(count-1)/256;
+                nint stream=DisposeScope.BeginDispatch();
+                int rc;
+                if (format==3) rc=Kernels.ScaleWord64(blocks,256,x,e,dst,a.count,b.count,count,format,stream);
+                else if (format==2) rc=Kernels.ScaleWord32(blocks,256,x,e,dst,a.count,b.count,count,format,stream);
+                else rc=Kernels.ScaleWord16(blocks,256,x,e,dst,a.count,b.count,count,format,stream);
+                Cuda.Check(rc);
+                AttachDevice(dst,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

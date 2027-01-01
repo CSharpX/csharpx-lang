@@ -1,0 +1,77 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class PixelShuffle : Module
+{
+    public long upscale_factor { get; set; }
+    internal PixelShuffle(long factor) : base("PixelShuffle") { upscale_factor = factor; }
+    public override Tensor forward(Tensor input) => nn.functional.pixel_shuffle(input, upscale_factor);
+}
+
+public sealed class PixelUnshuffle : Module
+{
+    public long downscale_factor { get; set; }
+    internal PixelUnshuffle(long factor) : base("PixelUnshuffle") { downscale_factor = factor; }
+    public override Tensor forward(Tensor input) => nn.functional.pixel_unshuffle(input, downscale_factor);
+}
+
+public sealed class ChannelShuffle : Module
+{
+    public long groups { get; set; }
+    internal ChannelShuffle(long count) : base("ChannelShuffle") { groups = count; }
+    public override Tensor forward(Tensor tensor) => tensor.channel_shuffle(groups);
+}
+
+public sealed class Identity : Module
+{
+    internal Identity() : base("Identity") { }
+    public override Tensor forward(Tensor tensor) => tensor.alias();
+}
+
+public sealed class Bilinear : torch.nn.Module<Tensor, Tensor, Tensor>
+{
+    private Parameter kernel;
+    private Parameter offset;
+    public long in1_features { get; set; }
+    public long in2_features { get; set; }
+    public long out_features { get; set; }
+    public Parameter weight
+    {
+        get => kernel;
+        set
+        {
+            if (value is null) throw new ArgumentNullException("weight");
+            SetParameter("weight", value);
+            kernel = value;
+        }
+    }
+    public Parameter? bias
+    {
+        get => offset;
+        set
+        {
+            SetParameter("bias", value);
+            offset = value;
+        }
+    }
+
+    internal Bilinear(long a, long b, long features, bool hasBias, Device? device, ScalarType? dtype) : base("Bilinear")
+    {
+        if (a <= 0 || b <= 0 || features < 0 || !torch.is_floating_point(dtype ?? torch.float32))
+            throw new ArgumentException("Bilinear requires positive input sizes and floating weights.");
+        in1_features = a;
+        in2_features = b;
+        out_features = features;
+        double limit = 1.0/Math.Sqrt((double)a);
+        weight = new Parameter(nn.init.uniform_(new Tensor(new long[] { features, a, b }, dtype ?? torch.float32),
+                                                -limit, limit).Place(device));
+        if (hasBias)
+            bias = new Parameter(nn.init.uniform_(new Tensor(new long[] { features }, dtype ?? torch.float32),
+                                                  -limit, limit).Place(device));
+    }
+
+    public override Tensor forward(Tensor input1, Tensor input2)
+        => nn.functional.bilinear(input1, input2, weight, bias);
+}

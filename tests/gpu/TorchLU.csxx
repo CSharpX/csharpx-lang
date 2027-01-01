@@ -1,0 +1,47 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{0,2,1,0,0,4,3,1,0},new long[]{3,3},device:target,requires_grad:true);
+var b = tensor(new float[]{7,12,5},device:target,requires_grad:true);
+var system = linalg.solve_ex(a,b);
+var inv = linalg.inv_ex(a);
+var f = lu(a,get_infos:true);
+var parts = linalg.lu(a);
+var rebuilt = parts.P.matmul(parts.L).matmul(parts.U);
+#if CSXX_GPU_HOST
+if (scope.Downloads!=0 || !system.result.is_device_resident || !inv.info.is_device_resident ||
+    !f.A_LU.is_device_resident || !rebuilt.is_device_resident)
+    throw new Exception("Unexpected host LU");
+#endif
+if (system.info.item<int>()!=0 || !a.matmul(system.result).allclose(b) ||
+    !rebuilt.allclose(a) || !inv.L.matmul(a).allclose(eye(3,device:target)) ||
+    f.pivots.ReadCpuValue<int>(0)!=3 || f.pivots.ReadCpuValue<int>(1)!=3)
+    throw new Exception("Pivot order or solution");
+var packed = lu_unpack(f.A_LU,f.pivots);
+var shared = b.unsqueeze(-1);
+if (!packed.P.matmul(packed.L).matmul(packed.U).allclose(a) ||
+    !lu_solve(shared,f.A_LU,f.pivots).squeeze(-1L).allclose(system.result))
+    throw new Exception("Packed factors");
+var noPivot = linalg.lu_factor(eye(2,device:target),false);
+if (noPivot.Pivots.numel()!=0 || !noPivot.LU.allclose(eye(2,device:target)))
+    throw new Exception("No pivot");
+var singular = tensor(new float[]{1,2,2,4},new long[]{2,2},device:target);
+if (linalg.inv_ex(singular).info.item<int>()!=2) throw new Exception("Singular pivot");
+var outView = zeros(3,1,device:target);
+var val = linalg.lu_solve(f.A_LU.detach(),f.pivots,b.detach().unsqueeze(-1),@out:outView);
+if (!object.ReferenceEquals(outView,val) || !val.squeeze(-1).allclose(system.result))
+    throw new Exception("Output");
+var rejected = 0;
+try { singular.inverse(); } catch (InvalidOperationException) { rejected++; }
+try { linalg.lu_factor(singular); } catch (InvalidOperationException) { rejected++; }
+try { linalg.lu_solve(f.A_LU,zeros(3,dtype:int32,device:target),shared); }
+catch (ArgumentOutOfRangeException) { rejected++; }
+try { linalg.solve(a,b,left:false); } catch (ArgumentException) { rejected++; }
+if (rejected!=4) throw new Exception("LU errors");
+Console.WriteLine("Torch LU passed");

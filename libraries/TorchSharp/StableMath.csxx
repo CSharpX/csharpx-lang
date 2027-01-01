@@ -1,0 +1,84 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor expm1(Tensor input) => input.expm1();
+    public static Tensor expm1_(Tensor input) => input.expm1_();
+    public static Tensor log1p(Tensor input) => input.log1p();
+    public static Tensor log1p_(Tensor input) => input.log1p_();
+    public static Tensor logit(Tensor input, double? eps = null) => input.logit(eps);
+    public static Tensor logit_(Tensor input, double? eps = null) => input.logit_(eps);
+
+    public static partial class special
+    {
+        public static Tensor expm1(Tensor input) => input.expm1();
+        public static Tensor logit(Tensor input) => input.logit();
+    }
+
+    public partial class Tensor
+    {
+        public Tensor expm1()
+        {
+            if (!is_complex()) return FloatInput().Activate(ActivationKind.Expm1,false);
+            Tensor angle = imag;
+            Tensor a = real.expm1();
+            Tensor cosineOffset = angle.mul(0.5f).sin().square().mul(-2.0f);
+            return torch.complex(a*angle.cos()+cosineOffset,(a+1L)*angle.sin());
+        }
+        public Tensor expm1_() => is_complex() ? copy_(expm1()) : Activate(ActivationKind.Expm1,true);
+        public Tensor log1p()
+        {
+            if (!is_complex()) return FloatInput().Activate(ActivationKind.Log1p,false);
+            Tensor a = real;
+            Tensor b = imag;
+            Tensor x = a+1L;
+            Tensor small = a.abs().lt(0.5).logical_and(b.abs().lt(0.5));
+            Tensor near = (a*(a+2L)+b.square()).where(small,0L).log1p()*0.5;
+            Tensor far = torch.hypot(x.where(small.logical_not(),1L),b.where(small.logical_not(),0L)).log();
+            return torch.complex(near.where(small,far),b.atan2(x));
+        }
+        public Tensor log1p_() => is_complex() ? copy_(log1p()) : Activate(ActivationKind.Log1p,true);
+        public Tensor logit(double? eps = null) => FloatInput().LogOdds(eps,false);
+        public Tensor logit_(double? eps = null) => LogOdds(eps,true);
+
+        private double LogitLimit(double x)
+        {
+            if (dtype == float64) return x;
+            if (dtype == float16) return (float)(Half)x;
+            if (dtype == torch.bfloat16) return (float)(CSharpX.BFloat16)(float)x;
+            return (float)x;
+        }
+
+        private Tensor LogOdds(double? eps, bool inplace)
+        {
+            double limit = LogitLimit(eps ?? -1.0);
+            bool clip = !(limit < 0.0);
+            double lo = clip ? limit : 0.0;
+            return Activate(ActivationKind.Logit,inplace,lo,LogitLimit(1.0-lo),clip ? 1.0 : 0.0);
+        }
+
+        private Tensor ReducedLogit(ActivationRule rule)
+        {
+            using (no_grad())
+            {
+                Tensor p = rule.C == 0.0 ? this :
+                    torch.where(lt(rule.A),rule.A,torch.where(gt(rule.B),rule.B,this));
+                return p.div(1.0-p).log();
+            }
+        }
+
+        private Tensor LogitDerivative(ActivationRule rule, Tensor g)
+        {
+            // Preserve the graph through the selected interval. Use a
+            // finite denominator on the dead branch to avoid 0 * infinity.
+            Tensor valid = ge(rule.A).logical_and(le(rule.B));
+            Tensor p = where(valid,0.5);
+            Tensor answer = g.div(p.mul(1.0-p));
+            return answer.where(valid,rule.C == 0.0 ? double.NaN : 0.0);
+        }
+
+        private Tensor FloatInput() => is_integral() ? to_type(float32) : this;
+    }
+}

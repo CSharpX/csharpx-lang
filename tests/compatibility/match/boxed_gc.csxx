@@ -1,0 +1,52 @@
+using System;
+
+object a = new Derived();
+object b = new Derived();
+Console.WriteLine(a.Equals(b) && a.GetHashCode() == 9 && a.ToString()=="derived");
+IShape face = (Derived)a;
+object alias = face;
+Console.WriteLine(object.ReferenceEquals(a,alias) && ((IShape)alias).Size()==12);
+Console.WriteLine(!object.ReferenceEquals(a,b) && object.Equals(a,b) && !object.Equals(a,null));
+object plain = new Plain();
+Console.WriteLine(plain.ToString());
+object root = new object();
+Console.WriteLine(root.ToString());
+Console.WriteLine(!root.Equals(plain) && root.Equals(root));
+object literal = "same";
+object copy = "sa" + Build.Tail();
+Console.WriteLine(literal.Equals(copy) && object.Equals(copy,literal) && copy.ToString()=="same");
+Console.WriteLine(copy.GetHashCode()==literal.GetHashCode() && !object.ReferenceEquals(copy,literal));
+object array = new int[2,3];
+Console.WriteLine(array.ToString());
+Console.WriteLine(!(copy is Plain) && !(array is Plain) && !(copy is int[]) && !(array is string));
+object packed = Build.Pack(new Payload { Text = "sa"+Build.Tail(), Code = 91 });
+Payload unpacked = Build.Read<Payload>(packed);
+unpacked.Code = 0;
+for (int j=0;j<500;j++) {
+    object o = Build.Pack(j);
+    if (!o.Equals(j)) throw new Exception("box");
+}
+var restored = (Payload)packed;
+Console.WriteLine(restored.Text == "same" && restored.Code == 91);
+Console.WriteLine(packed.Equals(new Payload { Text="same", Code=91 }));
+Console.WriteLine(!packed.Equals(unpacked));
+Console.WriteLine(Build.Pack(7).Equals(7) && Build.Pack(7).GetHashCode()==7);
+Console.WriteLine(object.ReferenceEquals(Build.Pack(a),a) && Build.Read<string>(copy)=="same");
+Console.WriteLine(object.Equals(double.NaN, double.NaN) && object.Equals(-0.0, 0.0));
+Console.WriteLine(!object.Equals(1u,1) && !object.Equals((short)1,1));
+Console.WriteLine(Build.Pack<int?>(null) is null && Build.Pack<int?>(1) is int);
+Console.WriteLine(Build.Pack("x") is string);
+interface IShape { int Size(); }
+sealed class Derived : IShape {
+    public int Size() => 12;
+    public override bool Equals(object other) => other is Derived;
+    public override int GetHashCode() => 9;
+    public override string ToString() => "derived";
+}
+sealed class Plain { }
+struct Payload { public string Text; public int Code; }
+static class Build {
+    public static string Tail() => "me";
+    public static object Pack<T>(T value) => value;
+    public static T Read<T>(object value) => (T)value;
+}

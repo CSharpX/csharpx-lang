@@ -2,6 +2,36 @@
 use super::*;
 use crate::hir::Builtin as B;
 
+// Only scalar array storage may be exposed as raw bytes. In particular,
+// neither an unmanaged constraint nor a zero-sized GC map makes a struct
+// a primitive. Resolve the element type after generic specialization.
+fn buffer_array(ty: &Type, reduced: bool) -> bool {
+    let (Type::Array(element) | Type::Matrix(element, _)) = ty else {
+        return false;
+    };
+    match element.as_ref() {
+        Bool
+        | Char
+        | SByte
+        | Byte
+        | Short
+        | UShort
+        | Int
+        | UInt
+        | Long
+        | ULong
+        | Float
+        | Double
+        | Type::Enum(_) => true,
+        Type::Struct(name) => matches!(
+            name.as_str(),
+            crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR
+        ),
+        Type::Half | Type::BFloat16 => reduced,
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn new_string(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
         overloads::validate_named_call_site(args)?;
@@ -612,6 +642,7 @@ impl Checker<'_> {
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],
+        imported: bool,
     ) -> Result<Option<Expr>> {
         use crate::stdlib::{
             HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER, LISTENER, LISTENER_HANDLE,
@@ -631,6 +662,7 @@ impl Checker<'_> {
                 matches!(&format.kind, ast::ExprKind::String(s) if s.starts_with(['G', 'g']));
             ensure!(
                 receiver.ty.integral()
+                    || (receiver.ty.reduced_float() && (fixed_or_grouped || general))
                     || (fixed_or_grouped && (receiver.ty.floating() || receiver.ty == Decimal))
                     || (general && receiver.ty == Decimal),
                 "{loc}: error CSXX2007: interpolation format requires {}, found '{}'",
@@ -693,6 +725,30 @@ impl Checker<'_> {
         if name == "#recordHash" {
             return self.intrinsic(loc, "Hash", args).map(Some);
         }
+        if name == "#referenceEquals" {
+            ensure!(
+                args.len() == 2,
+                "{loc}: error CSXX2003: ReferenceEquals requires two arguments"
+            );
+            let mut values = Vec::with_capacity(2);
+            for arg in args {
+                let mut value = self.expr(arg)?;
+                if self.boxable(&value.ty) {
+                    value =
+                        self.convert_scalar(loc, value, Type::Class(crate::stdlib::OBJECT.into()))?;
+                }
+                ensure!(
+                    value.ty.reference() || value.ty == Type::Null,
+                    "{loc}: error CSXX2003: ReferenceEquals expects references. Cannot box '{}'",
+                    value.ty
+                );
+                values.push(value);
+            }
+            return Ok(Some(Expr {
+                ty: Bool,
+                kind: E::Builtin(B::ReferenceEquals, values),
+            }));
+        }
         if name == "#identity"
             && let [target] = args
         {
@@ -735,6 +791,31 @@ impl Checker<'_> {
             .as_deref()
             .unwrap_or(self.definition.class.as_str());
         let native = match (def_class, name) {
+            (crate::stdlib::BUFFER, "Intrinsic.ByteLength") => {
+                let array = self.expr(&args[0])?;
+                let supported = buffer_array(&array.ty, false);
+                return Ok(Some(Expr {
+                    ty: Int,
+                    kind: E::Builtin(
+                        B::BufferByteLength,
+                        vec![array, constant(Int, supported.into())],
+                    ),
+                }));
+            }
+            (crate::stdlib::BUFFER, "Intrinsic.BlockCopy" | "Intrinsic.BlockCopy64") => {
+                let mut values = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                let reduced = name == "Intrinsic.BlockCopy64";
+                let supported =
+                    buffer_array(&values[0].ty, reduced) && buffer_array(&values[2].ty, reduced);
+                values.push(constant(Int, supported.into()));
+                return Ok(Some(Expr {
+                    ty: Void,
+                    kind: E::Builtin(B::BufferBlockCopy, values),
+                }));
+            }
             (crate::stdlib::BYTE_ARRAY_POOL, "Intrinsic.PoolRent") => {
                 Some((B::PoolRent, bytes(), vec![Int]))
             }
@@ -759,7 +840,7 @@ impl Checker<'_> {
             }
             (crate::stdlib::SQLITE, "Intrinsic.Run") => Some((
                 B::SqliteRun,
-                Type::Matrix(Box::new(Type::String)),
+                Type::Matrix(Box::new(Type::String), 2),
                 vec![database(), string, strings(), Int, status(), strings()],
             )),
             (crate::stdlib::POSTGRES, "Intrinsic.Open") => Some((
@@ -786,7 +867,7 @@ impl Checker<'_> {
                     "Intrinsic.Begin" => scope.clone(),
                     "Intrinsic.Execute" => Int,
                     "Intrinsic.Scalar" => Type::String,
-                    "Intrinsic.Query" => Type::Matrix(Box::new(Type::String)),
+                    "Intrinsic.Query" => Type::Matrix(Box::new(Type::String), 2),
                     _ => Void,
                 };
                 Some((
@@ -812,7 +893,7 @@ impl Checker<'_> {
             }
             (crate::stdlib::POSTGRES, "Intrinsic.Run") => Some((
                 B::PostgresRun,
-                Type::Matrix(Box::new(Type::String)),
+                Type::Matrix(Box::new(Type::String), 2),
                 vec![postgres(), string, strings(), Int, status(), strings()],
             )),
             (crate::stdlib::STREAM, "Intrinsic.Busy") => {
@@ -1626,13 +1707,23 @@ impl Checker<'_> {
             (
                 crate::stdlib::MARSHAL,
                 "Intrinsic.CopyToPtr"
+                | "Intrinsic.CopyShortsToPtr"
+                | "Intrinsic.CopyUShortsToPtr"
+                | "Intrinsic.CopyHalvesToPtr"
+                | "Intrinsic.CopyBFloat16sToPtr"
                 | "Intrinsic.CopyIntsToPtr"
                 | "Intrinsic.CopyLongsToPtr"
+                | "Intrinsic.CopyFloatsToPtr"
                 | "Intrinsic.CopyDoublesToPtr",
             ) => {
                 let elem = match name {
+                    "Intrinsic.CopyShortsToPtr" => Short,
+                    "Intrinsic.CopyUShortsToPtr" => UShort,
+                    "Intrinsic.CopyHalvesToPtr" => Type::Half,
+                    "Intrinsic.CopyBFloat16sToPtr" => Type::BFloat16,
                     "Intrinsic.CopyIntsToPtr" => Int,
                     "Intrinsic.CopyLongsToPtr" => Long,
+                    "Intrinsic.CopyFloatsToPtr" => Float,
                     "Intrinsic.CopyDoublesToPtr" => Double,
                     _ => Byte,
                 };
@@ -1645,13 +1736,23 @@ impl Checker<'_> {
             (
                 crate::stdlib::MARSHAL,
                 "Intrinsic.CopyFromPtr"
+                | "Intrinsic.CopyShortsFromPtr"
+                | "Intrinsic.CopyUShortsFromPtr"
+                | "Intrinsic.CopyHalvesFromPtr"
+                | "Intrinsic.CopyBFloat16sFromPtr"
                 | "Intrinsic.CopyIntsFromPtr"
                 | "Intrinsic.CopyLongsFromPtr"
+                | "Intrinsic.CopyFloatsFromPtr"
                 | "Intrinsic.CopyDoublesFromPtr",
             ) => {
                 let elem = match name {
+                    "Intrinsic.CopyShortsFromPtr" => Short,
+                    "Intrinsic.CopyUShortsFromPtr" => UShort,
+                    "Intrinsic.CopyHalvesFromPtr" => Type::Half,
+                    "Intrinsic.CopyBFloat16sFromPtr" => Type::BFloat16,
                     "Intrinsic.CopyIntsFromPtr" => Int,
                     "Intrinsic.CopyLongsFromPtr" => Long,
+                    "Intrinsic.CopyFloatsFromPtr" => Float,
                     "Intrinsic.CopyDoublesFromPtr" => Double,
                     _ => Byte,
                 };
@@ -1933,6 +2034,18 @@ impl Checker<'_> {
             (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToF64") => {
                 Some((B::BitCast, Double, vec![Long]))
             }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.HalfToBits") => {
+                Some((B::BitCast, Type::UShort, vec![Type::Half]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToHalf") => {
+                Some((B::BitCast, Type::Half, vec![Type::UShort]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BFloatToBits") => {
+                Some((B::BitCast, Type::UShort, vec![Type::BFloat16]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToBFloat") => {
+                Some((B::BitCast, Type::BFloat16, vec![Type::UShort]))
+            }
             (crate::stdlib::BIT_CONVERTER, "Intrinsic.F32ToBits") => {
                 Some((B::BitCast, Int, vec![Float]))
             }
@@ -1980,25 +2093,23 @@ impl Checker<'_> {
         }
         if (crate::stdlib::collection(&self.definition.class)
             || crate::stdlib::is_priority_queue(&self.definition.class)
-            || self.definition.class == crate::stdlib::ARRAY_CLASS
-            || (self.definition.class == crate::stdlib::LINQ && name == "Intrinsic.Equal"))
+            || matches!(
+                self.definition.class.as_str(),
+                crate::stdlib::ARRAY_CLASS | crate::stdlib::OBJECT
+            )
+            || (matches!(
+                self.definition.class.split('<').next(),
+                Some(crate::stdlib::LINQ | crate::stdlib::ARRAY_LIST_VIEW)
+            ) && name == "Intrinsic.Equal"))
             && let Some(method) = name.strip_prefix("Intrinsic.")
         {
             return self.intrinsic(loc, method, args).map(Some);
         }
         let qualified = if let Some(suffix) = name.strip_prefix("System.") {
             suffix.to_owned()
-        } else if name.starts_with("File.")
-            && self.definition.using_io
-            && !self.symbols.keys().any(|(owner, _)| *owner == "File")
-        {
+        } else if imported && name.starts_with("File.") {
             format!("IO.{name}")
-        } else if (self.definition.using_system
-            && !name.starts_with("IO.")
-            && !self
-                .symbols
-                .keys()
-                .any(|(owner, _)| *owner == name.split('.').next().unwrap()))
+        } else if imported
             || matches!(
                 name.split('.').next(),
                 Some(
@@ -2055,6 +2166,7 @@ impl Checker<'_> {
                     && !first.ty.printable()
                 {
                     let can_stringify = self.nullable_inner(&first.ty).is_some()
+                        || crate::tuples::value(&first.ty)
                         || self.record_struct(&first.ty).is_some()
                         || matches!(&first.ty, Type::Struct(n) if self.symbols.contains_key(&(ast::struct_members(n).as_str(), "ToString")))
                         || matches!(&first.ty, Type::Class(c) if self.contracts.records.contains(c) || self.contracts.chain(c).any(|owner| self.symbols.contains_key(&(owner, "ToString"))));
@@ -2565,6 +2677,9 @@ impl Checker<'_> {
             "Math.Sinh" => (B::Math1(6), Double, vec![Double], vec!["value"]),
             "Math.Cosh" => (B::Math1(7), Double, vec![Double], vec!["value"]),
             "Math.Tanh" => (B::Math1(8), Double, vec![Double], vec!["value"]),
+            "Math.Asinh" => (B::Math1(17), Double, vec![Double], vec!["d"]),
+            "Math.Acosh" => (B::Math1(18), Double, vec![Double], vec!["d"]),
+            "Math.Atanh" => (B::Math1(19), Double, vec![Double], vec!["d"]),
             "Math.Exp" => (B::Math1(9), Double, vec![Double], vec!["d"]),
             "Math.Log2" => (B::Math1(11), Double, vec![Double], vec!["x"]),
             "Math.Log10" => (B::Math1(12), Double, vec![Double], vec!["d"]),

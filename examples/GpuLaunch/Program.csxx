@@ -1,0 +1,70 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaInit(0));
+nint stream = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint device = IntPtr.Zero;
+int length = 259;
+ulong bytes = (ulong)length * 4UL;
+try
+{
+    nint func = Kernel("Affine");
+    if (func == IntPtr.Zero || Kernel("Missing") != IntPtr.Zero) throw new Exception("Kernel lookup");
+    Check(cudaFuncGetName(out string name,func));
+    if (string.IsNullOrEmpty(name)) throw new Exception("Function name");
+    ulong[] offsets = [0UL,8UL,9UL,10UL,12UL,16UL,24UL];
+    ulong[] widths = [8UL,1UL,1UL,2UL,4UL,8UL,2UL];
+    for (int i = 0; i < offsets.Length; i++)
+    {
+        Check(cudaFuncGetParamInfo(func,(ulong)i,out ulong offset,out ulong size));
+        if (offset != offsets[i] || size != widths[i]) throw new Exception("Device parameter layout");
+    }
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMalloc(out device,bytes));
+    Check(cudaMallocHost(out host,bytes));
+    unsafe
+    {
+        byte scale = 3;
+        bool add = false;
+        short bias = -5;
+        long origin = 11L;
+        Half delta = (Half)2.0f;
+        nint* argv = stackalloc nint[7];
+        argv[0] = (nint)(&device);
+        argv[1] = (nint)(&scale);
+        argv[2] = (nint)(&add);
+        argv[3] = (nint)(&bias);
+        argv[4] = (nint)(&length);
+        argv[5] = (nint)(&origin);
+        argv[6] = (nint)(&delta);
+        var grid = new dim3(5);
+        var block = new dim3(64);
+        Check(cudaLaunchKernel(func,grid,block,(nint)argv,0UL,stream));
+
+        // A launch snapshots scalars, even when the stream is still busy.
+        add = true;
+        scale = 4;
+        bias = -1;
+        origin = 6L;
+        delta = (Half)3.0f;
+        cudaLaunchAttribute attribute = default;
+        attribute.id = cudaLaunchAttributeIgnore;
+        var config = new cudaLaunchConfig_t { gridDim = grid, blockDim = block, stream = stream,
+            attrs = (nint)(&attribute), numAttrs = 1U };
+        Check(cudaLaunchKernelExC(ref config,func,(nint)argv));
+    }
+    Check(cudaStreamSynchronize(stream));
+    Check(cudaMemcpy(host,device,bytes,cudaMemcpyDeviceToHost));
+    for (int i = 0; i < length; i++)
+        if (Marshal.ReadInt32(host,4*i) != 7*i + 16) throw new Exception("Raw kernel launch");
+    Console.WriteLine("Seven kernel parameters and 259 results passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    if (device != IntPtr.Zero) cudaFree(device);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

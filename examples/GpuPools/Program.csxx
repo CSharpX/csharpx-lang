@@ -1,0 +1,64 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int n = 1025;
+const ulong bytes = 4100UL;
+nint pool = IntPtr.Zero;
+nint saved = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint data = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaDeviceGetMemPool(out saved, 0));
+    Check(cudaStreamCreateWithFlags(out stream, cudaStreamNonBlocking));
+    Check(cudaMallocHost(out host, bytes));
+    var location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 0 };
+    var props = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, location = location };
+    Check(cudaMemPoolCreate(out pool, ref props));
+    Check(cudaMemPoolGetAccess(out int flags, pool, ref location));
+    if (flags != cudaMemAccessFlagsProtReadWrite) throw new Exception("Pool access");
+    ulong threshold = 8589934592UL;
+    Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, ref threshold));
+    Check(cudaDeviceSetMemPool(0, pool));
+    Check(cudaDeviceGetMemPool(out nint active, 0));
+    if (active != pool) throw new Exception("Current pool");
+    for (int pass = 0; pass < 2; pass++)
+    {
+        if (pass == 0) Check(cudaMallocAsync(out data, bytes, stream));
+        else Check(cudaMallocFromPoolAsync(out data, bytes, pool, stream));
+        Check(Kernels.Pattern(5, 256, data, pass, n, stream));
+        Check(cudaMemcpyAsync(host, data, bytes, cudaMemcpyDeviceToHost, stream));
+        Check(cudaFreeAsync(data, stream));
+        data = IntPtr.Zero;
+        Check(cudaStreamSynchronize(stream));
+        int[] result = new int[n];
+        Marshal.Copy(host, result, 0, n);
+        for (int i = 0; i < n; i++)
+            if (result[i] != i + pass) throw new Exception("Pooled stream execution");
+    }
+    Check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, out ulong used));
+    Check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemHigh, out ulong peak));
+    Check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReleaseThreshold, out ulong actual));
+    if (used != 0UL || peak < bytes || threshold != actual) throw new Exception("Pool statistics");
+    Check(cudaMemPoolTrimTo(pool, 0UL));
+    Check(cudaDeviceSetMemPool(0, saved));
+    Check(cudaMemPoolDestroy(pool));
+    pool = IntPtr.Zero;
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamSynchronize(stream);
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (pool != IntPtr.Zero)
+    {
+        cudaDeviceSetMemPool(0, saved);
+        cudaMemPoolDestroy(pool);
+    }
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    cudaShutdown(0);
+}
+Console.WriteLine("Memory pool passed, 2 passes of 1025 values");

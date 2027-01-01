@@ -1,0 +1,83 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+
+long[] shape = new long[] { 2,3 };
+string[] names = new string[] { "N","C" };
+long big = 9007199254740993L;
+var exact = full(size:shape,value:big,device:target,names:names);
+names[0] = "other";
+shape[0] = 9;
+var arrows = eye(rows:3,columns:2,dtype:int16,device:target,names:new string[] { "I","J" });
+var square = eye(2,columns:-1L,dtype:float64,device:target);
+var typed = full(1,2,1,3,true,dtype:ScalarType.Bool,device:target);
+var narrow = full(3,-1L,dtype:uint8,device:target);
+var source = zeros(2,3,device:target,requires_grad:true).t();
+var leaf = source.ones_like(requires_grad:true);
+var inherited = exact.new_full(2,3,big);
+var named = zeros_like(exact);
+var other = source.new_ones(2L,1L,3L,dtype:float64);
+ReadOnlySpan<long> dims = new long[] { 2,1,3 };
+var mapped = exact.new_zeros(dims,dtype:float32);
+var blank = empty(dims,dtype:int32,device:target);
+var host = exact.new_empty(3,device:CPU);
+#if CSXX_GPU_HOST
+if (!exact.is_device_resident || !inherited.is_device_resident || !arrows.is_device_resident ||
+    !leaf.is_device_resident || !mapped.is_device_resident || host.is_device_resident || scope.Downloads != 0)
+    throw new Exception("Factory placement");
+#endif
+if (exact.dtype!=int64 || exact.ReadCpuValue<long>(5)!=big || exact.names[0]!="N" ||
+    inherited.dtype!=int64 || inherited.ReadCpuValue<long>(3)!=big ||
+    named.names[1]!="C" || named.ReadCpuValue<long>(0)!=0L ||
+    blank.dtype!=int32 || blank.size(2)!=3 || host.dtype!=int64 || mapped.size(0)!=2 ||
+    other.dtype!=float64 || other.ReadCpuValue<double>(3)!=1.0 ||
+    arrows.ReadCpuValue<short>(3)!=1 || arrows.ReadCpuValue<short>(5)!=0 || arrows.names[0]!="I" ||
+    narrow.ReadCpuValue<byte>(1)!=255 || square.size(1)!=2 || square.ReadCpuValue<double>(2)!=0.0 ||
+    typed.dim()!=4 || !typed.ReadCpuValue<bool>(0))
+    throw new Exception("Factory dtype, shape or values");
+if (!leaf.is_leaf || !leaf.requires_grad || leaf.stride(0)!=1 || leaf.stride(1)!=3 ||
+    source.empty_like().requires_grad || source.zeros_like().stride(1)!=3)
+    throw new Exception("Preserve format and create a leaf");
+leaf.square().sum().backward();
+if (leaf.grad.ReadCpuSingle(4)!=2.0f) throw new Exception("Independent leaf gradient");
+
+var grow = tensor(new long[] {12,13,14},device:target);
+var tail = grow.slice(0,1,3);
+var output = tail.full(new long[] { 2,3 },big);
+if (tail.size(1)!=3 || output.storage_offset()!=1 || grow.ReadCpuValue<long>(0)!=12 ||
+    grow.ReadCpuValue<long>(2)!=big || tail.ReadCpuValue<long>(5)!=big)
+    throw new Exception("Resize must preserve shared storage");
+output.zeros(2,3);
+if (tail.ReadCpuValue<long>(4)!=0) throw new Exception("Out alias");
+tail.ones(4);
+if (output.ReadCpuValue<long>(1)!=1 || output.ReadCpuValue<long>(4)!=0) throw new Exception("Shrink");
+var matrix = zeros(2,3,dtype:int32,device:target);
+var transposed = matrix.t();
+transposed.eye(3,2);
+if (transposed.stride(0)!=1 || matrix.ReadCpuValue<int>(4)!=1 || matrix.ReadCpuValue<int>(2)!=0)
+    throw new Exception("Strided out");
+var backing = new int[] { 4,5 };
+var fixedSize = from_array(backing);
+fixedSize.ones(2);
+var emptyOutput = matrix.empty(0,3);
+if (backing[1]!=1 || emptyOutput.numel()!=0 || matrix.size(1)!=3) throw new Exception("External array");
+var casts = LongTensor(IntTensor(ShortTensor(ByteTensor(BoolTensor(DoubleTensor(FloatTensor(typed)))))));
+if (casts.dtype!=int64 || casts.ReadCpuValue<long>(5)!=1L) throw new Exception("Type aliases");
+long before = scope.DisposablesCount;
+int errors = 0;
+try { fixedSize.ones(4); } catch (InvalidOperationException) { errors++; }
+try { full(2,256,dtype:uint8); } catch (OverflowException) { errors++; }
+try { leaf.zeros(1); } catch (InvalidOperationException) { errors++; }
+try { zeros(2,3,names:new string[] { "C","C" }); } catch (ArgumentException) { errors++; }
+try { tail.full(new long[] { -2 },5); } catch (ArgumentException) { errors++; }
+try { fixedSize.ones_like(requires_grad:true); } catch (ArgumentException) { errors++; }
+try { eye(3,dtype:int32,requires_grad:true); } catch (ArgumentException) { errors++; }
+if (errors!=7 || tail.size(0)!=4 || backing[1]!=1 || before!=scope.DisposablesCount)
+    throw new Exception("Failed factory changed output or leaked storage");
+Console.WriteLine("Torch factories passed");

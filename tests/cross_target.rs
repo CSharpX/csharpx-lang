@@ -236,8 +236,15 @@ public static class WasmExports
 
 public class Program
 {
+    [ThreadStatic] static string[] names;
+
     public static int Main()
     {
+        names = new string[] { "wasm:" + IntPtr.Size };
+        for (int i = 0; i < 30000; i++) {
+            string temp = "garbage" + i;
+            if (temp.Length < 7) return 2;
+        }
         var items = new List<LineItem>();
         items.Add(new LineItem("Core", 19.95m, 10));
         items.Add(new LineItem("Edge", 5.05m, null));
@@ -250,11 +257,12 @@ public class Program
             total += it.Price - (decimal)disc * 0.01m;
         }
         var sb = new StringBuilder();
-        sb.Append("wasm:");
-        sb.Append(IntPtr.Size);
+        sb.Append(names[0]);
         sb.Append(':');
         sb.Append(total);
         Console.WriteLine(sb.ToString());
+        Console.WriteLine(BitConverter.UInt16BitsToBFloat16(0x3c80));
+        Console.WriteLine(BitConverter.UInt16BitsToHalf(0x2400));
         return 0;
     }
 }
@@ -330,7 +338,7 @@ process.stdout.write(`${score}|${out}`);
         );
         assert_eq!(
             String::from_utf8(node_run.stdout).unwrap(),
-            "34|wasm:4:24.90\n"
+            "34|wasm:4:24.90\n0.0156\n0.01563\n"
         );
     }
 

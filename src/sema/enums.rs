@@ -6,12 +6,6 @@ use crate::{
     hir::Builtin,
 };
 
-impl EnumType {
-    pub(crate) fn underlying(&self) -> Type {
-        if self.wide { Long } else { Int }
-    }
-}
-
 struct Constants<'a> {
     decl: &'a EnumDecl,
     names: HashMap<&'a str, usize>,
@@ -40,7 +34,7 @@ pub(crate) fn define(decl: &EnumDecl) -> Result<Type> {
     }
     Ok(Type::Enum(std::sync::Arc::new(EnumType {
         name: decl.name.clone(),
-        wide: decl.wide,
+        repr: decl.repr,
         flags: decl.flags,
         members,
     })))
@@ -61,12 +55,14 @@ impl Constants<'_> {
             "{loc}: error CSXX2009: enum constant nesting exceeds 128 levels"
         );
         self.visiting[i] = true;
+        let base = self.decl.repr.ty();
         let n = if let Some(expr) = expr {
             let result = Self::eval(Some(self), expr, depth + 1, Overflow::Default)?;
             ensure!(
-                matches!(result.ty, SByte | Byte | Short | UShort | Char | Int)
-                    || (self.decl.wide && matches!(result.ty, Long | UInt)),
-                "{}: error CSXX2003: cannot convert '{}' to the underlying type in enum member '{name}'",
+                result.ty == base
+                    || widens(&result.ty, &base)
+                    || numbers::implicit_constant(&result, &base),
+                "{}: error CSXX2003: cannot convert '{}' to the underlying type '{base}' in enum member '{name}'",
                 expr.loc,
                 result.ty
             );
@@ -74,16 +70,16 @@ impl Constants<'_> {
         } else if i == 0 {
             0
         } else {
-            self.member(i - 1, depth + 1)?
-                .checked_add(1)
-                .ok_or_else(|| {
-                    anyhow!("{loc}: error CSXX2009: enum member '{name}' overflows long")
-                })?
+            // u64 constants are stored as i64 bits. Increment the decoded
+            // value so crossing the sign bit and overflowing are distinct.
+            let previous = self.member(i - 1, depth + 1)?;
+            let next = numbers::decode(&base, previous) + 1;
+            scalar(
+                numbers::narrow(loc, base.clone(), next, Overflow::Default).map_err(|_| {
+                    anyhow!("{loc}: error CSXX2009: enum member '{name}' overflows {base}")
+                })?,
+            )
         };
-        ensure!(
-            self.decl.wide || i32::try_from(n).is_ok(),
-            "{loc}: error CSXX2009: enum member '{name}' overflows int"
-        );
         self.visiting[i] = false;
         self.values[i] = Some(n);
         Ok(n)
@@ -120,7 +116,7 @@ impl Constants<'_> {
                     anyhow!("{loc}: error CSXX2005: unknown enum constant '{name}'")
                 })?;
                 let n = context.member(i, depth + 1)?;
-                Ok(constant(if context.decl.wide { Long } else { Int }, n))
+                Ok(constant(context.decl.repr.ty(), n))
             }
             A::Unary(op, inner) if op == "+" => Self::eval(scope, inner, depth + 1, mode),
             A::Unary(op, inner) if matches!(op.as_str(), "-" | "~") => {
@@ -200,6 +196,24 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<E
     if value.ty == ty {
         return Ok(value);
     }
+    if (ty.reduced_float() && value.ty == Float)
+        || (value.ty.reduced_float() && ty == Float)
+        || (ty == Type::Half && value.ty == Double)
+    {
+        return Ok(Expr {
+            ty,
+            kind: E::Builtin(Builtin::NumericCast, vec![value]),
+        });
+    }
+    // System.Half uses float as an exact intermediate for every outgoing
+    // scalar conversion. Reuse the existing checked/unchecked cast rules.
+    // The direct double -> Half case above must round exactly once.
+    if (value.ty.reduced_float() && (ty.numeric() || ty == Char || ty.reduced_float()))
+        || (ty.reduced_float() && (value.ty.numeric() || value.ty == Char))
+    {
+        let wide = cast(loc, value, Float, mode)?;
+        return cast(loc, wide, ty, mode);
+    }
     if ty == Decimal {
         if widens(&value.ty, &Decimal) {
             return convert(loc, value, Decimal);
@@ -256,7 +270,7 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<E
         }
         return convert(loc, value, ty);
     }
-    if value.ty.floating() && ty.integral() {
+    if value.ty.floating() && (ty.integral() || ty == Char) {
         if let Some(n) = numbers::real_constant(&value) {
             return numbers::float_cast(loc, ty, n, mode);
         }
@@ -359,7 +373,9 @@ impl Checker<'_> {
                     kind: E::Builtin(Builtin::HasFlag, vec![receiver, mask]),
                 })
             }
-            _ => bail!("{loc}: error CSXX2008: enum values support ToString() and HasFlag(mask)"),
+            _ => bail!(
+                "{loc}: error CSXX2008: enum values support ToString(), Equals(value), GetHashCode() and HasFlag(mask)"
+            ),
         }
     }
 }

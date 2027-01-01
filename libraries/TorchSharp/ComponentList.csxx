@@ -1,0 +1,133 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp.Modules;
+
+public abstract class ComponentContainer<T> : torch.nn.Module where T : class
+{
+    private readonly bool parameter;
+    private readonly bool numbered;
+
+    internal ComponentContainer(string name, bool parameter, bool numbered) : base(name)
+    {
+        this.parameter = parameter;
+        this.numbered = numbered;
+    }
+
+    public int Count => EntryCount(parameter);
+    public bool IsReadOnly => false;
+    protected abstract T Read(int index);
+    protected abstract void Write(int index, string key, T item, bool insert);
+    protected string NameAt(int index) => EntryName(index,parameter);
+
+    protected int Position(int index, bool insert = false)
+    {
+        if (index < 0 || index > Count || (!insert && index == Count))
+            throw new ArgumentOutOfRangeException("index");
+        return index;
+    }
+    protected void ValidateCopy(int offset, int length)
+    {
+        if (offset < 0) throw new ArgumentOutOfRangeException("arrayIndex");
+        if (offset > length - Count) throw new ArgumentException("Destination array too short.");
+    }
+
+    // The inherited untyped API must not bypass the container's T or
+    // introduce a nonnumeric key into a list.
+    public override void register_module(string name, torch.nn.Module submodule)
+    {
+        if (parameter) throw new ArgumentException("Parameter containers accept only parameters.");
+        if (submodule is null)
+        {
+            EnsureActive();
+            for (int i=0; i<Count; i++) if (NameAt(i)==name) { RemoveAt(i); return; }
+            return;
+        }
+        if (!Accepts(submodule)) throw new ArgumentException("Invalid container entry type.");
+        WriteModule(Count,RegistrationKey(name),submodule,true);
+    }
+    public override void register_parameter(string name, Parameter param)
+    {
+        if (!parameter) throw new ArgumentException("Module containers accept only modules.");
+        WriteParameter(Count,RegistrationKey(name),param,true);
+    }
+    protected virtual bool Accepts(torch.nn.Module item) => false;
+    private string RegistrationKey(string name)
+    {
+        if (name == null || (numbered && name != Count.ToString()))
+            throw new ArgumentException("A list registration must use its next numeric key.");
+        return numbered ? null : name;
+    }
+
+    public void RemoveAt(int index) => RemoveEntry(Position(index),parameter,numbered);
+    public void Clear() => ClearEntries(parameter);
+}
+
+public abstract class ComponentList<T> : ComponentContainer<T>, IEnumerable<T> where T : class
+{
+    internal ComponentList(string name, bool parameter) : base(name,parameter,true) { }
+    public T this[int index]
+    {
+        get => Read(Position(index));
+        set => Write(Position(index), null, value, false);
+    }
+
+    public void Add(T item) => Write(Count, null, item, true);
+    public void Insert(int index, T item) => Write(Position(index,true), null, item, true);
+    public void append(params T[] parameters)
+    {
+        if (parameters != null)
+            for (int i=0; i<parameters.Length; i++) Add(parameters[i]);
+    }
+    public void extend(IEnumerable<T> parameters)
+    {
+        foreach (T item in parameters) Add(item);
+    }
+
+    public int IndexOf(T item)
+    {
+        int n = Count;
+        for (int i=0; i<n; i++) if (object.ReferenceEquals(Read(i),item)) return i;
+        return -1;
+    }
+    public bool Contains(T item) => IndexOf(item) >= 0;
+    public bool Remove(T item)
+    {
+        int i = IndexOf(item);
+        if (i < 0) return false;
+        RemoveAt(i);
+        return true;
+    }
+
+    public void CopyTo(T[] array, int arrayIndex)
+    {
+        if (array == null) throw new ArgumentNullException("array");
+        ValidateCopy(arrayIndex,array.Length);
+        int n = Count;
+        for (int i=0; i<n; i++) array[arrayIndex+i] = Read(i);
+    }
+    public IEnumerator<T> GetEnumerator()
+    {
+        T[] snapshot = new T[Count];
+        CopyTo(snapshot,0);
+        return snapshot.AsEnumerable().GetEnumerator();
+    }
+}
+
+public class ModuleList<T> : ComponentList<T> where T : torch.nn.Module
+{
+    public ModuleList(params T[] modules) : base("ModuleList", false) { append(modules); }
+    protected override bool Accepts(torch.nn.Module item) => item is T;
+    protected override T Read(int index) => (T)EntryModule(index);
+    protected override void Write(int index, string key, T item, bool insert)
+        => WriteModule(index,key,item,insert);
+}
+
+public class ParameterList : ComponentList<Parameter>
+{
+    public ParameterList(params Parameter[] parameters) : base("ParameterList",true) { append(parameters); }
+    protected override Parameter Read(int index) => EntryParameter(index);
+    protected override void Write(int index, string key, Parameter item, bool insert)
+        => WriteParameter(index,key,item,insert);
+}

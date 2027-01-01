@@ -1,0 +1,15 @@
+using System;
+
+static unsafe class Kernels
+{
+    public static void Pack(double* input, Half* fp16, ushort* integers, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            Half x = (Half)input[i];
+            fp16[i] = x;
+            integers[i] = (ushort)x;
+        }
+    }
+}

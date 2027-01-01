@@ -1,0 +1,682 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// CUDA 12.6 keeps separate names for the direct and the generic node ABI.
+public struct cudaMemAllocNodeParams
+{
+    public cudaMemPoolProps poolProps;
+    public nint accessDescs;
+    public ulong accessDescCount;
+    public ulong bytesize;
+    public nint dptr;
+}
+
+public struct cudaMemAllocNodeParamsV2
+{
+    public cudaMemPoolProps poolProps;
+    public nint accessDescs;
+    public ulong accessDescCount;
+    public ulong bytesize;
+    public nint dptr;
+}
+
+public struct cudaMemFreeNodeParams
+{
+    public nint dptr;
+}
+
+public static partial class Cuda
+{
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddMemAllocNode(out nint node, nint graph, nint dependencies,
+        ulong count, ref cudaMemAllocNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemAllocNodeGetParams(nint node, out cudaMemAllocNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddMemFreeNode(out nint node, nint graph, nint dependencies,
+        ulong count, nint dptr);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemFreeNodeGetParams(nint node, out nint dptr);
+#else
+    public static int cudaGraphAddMemAllocNode(out nint node, nint graph, nint dependencies,
+        ulong count, ref cudaMemAllocNodeParams p)
+        => GpuGraphs.AllocateNode(out node,graph,dependencies,IntPtr.Zero,count,ref p,false);
+
+    public static int cudaGraphMemAllocNodeGetParams(nint node, out cudaMemAllocNodeParams p)
+        => GpuGraphs.ReadMemory(node,cudaGraphNodeTypeMemAlloc,out p);
+
+    public static int cudaGraphAddMemFreeNode(out nint node, nint graph, nint dependencies,
+        ulong count, nint dptr)
+        => GpuGraphs.Add(out node,graph,dependencies,count,
+            new GraphParams { Kind = cudaGraphNodeTypeMemFree, Address = dptr });
+
+    public static int cudaGraphMemFreeNodeGetParams(nint node, out nint dptr)
+    {
+        int rc = GpuGraphs.ReadMemory(node,cudaGraphNodeTypeMemFree,out cudaMemAllocNodeParams p);
+        dptr = p.dptr;
+        return rc;
+    }
+
+    // Capture cannot call cudaMalloc recursively. Only graph reservations
+    // skip its conflict check. The caller has already validated the device.
+    internal static int ReserveGraphStorage(out nint address, ulong bytes, int device)
+    {
+#if CSXX_CPU
+        return AllocateCpu(out address,bytes,cudaMemoryTypeDevice,0U,true);
+#else
+        int rc = aclrtMalloc(out address,bytes,ACL_MEM_MALLOC_NORMAL_ONLY);
+        if (rc != cudaSuccess) return rc;
+        var info = new GpuAllocation { address=address, bytes=bytes, kind=cudaMemoryTypeDevice, device=device };
+        rc = GpuRanges.Reserve(info);
+        if (rc != cudaSuccess)
+        {
+            aclrtFree(address);
+            address = IntPtr.Zero;
+            return rc;
+        }
+        GpuRanges.Finish(address,address,false);
+        return cudaSuccess;
+#endif
+    }
+
+    internal static int ReleaseGraphStorage(nint address)
+    {
+        int rc = FreePoolStorage(address);
+#if CSXX_ASCEND
+        if (rc == cudaSuccess) GpuRanges.Finish(address,IntPtr.Zero,true);
+#endif
+        return rc;
+    }
+#endif
+}
+
+#if CSXX_ASCEND || CSXX_CPU
+internal struct GraphMemoryAccount
+{
+    internal nint Next;
+    internal int Device;
+    internal ulong Used;
+    internal ulong UsedHigh;
+    internal ulong Reserved;
+    internal ulong ReservedHigh;
+}
+
+// Addresses survive every instantiation, even after source destruction.
+// A live allocation with zero graph references is owned by the caller.
+internal struct GraphAllocation
+{
+    internal nint Next;
+    internal nint Retired;
+    internal nint Account;
+    internal cudaMemAllocNodeParams Params;
+    internal long Graph;
+    internal long References;
+    internal long LocalFrees;
+    internal long OtherFrees;
+    internal bool FreedByOther;
+    internal bool Active;
+    internal bool Releasing;
+    internal nint Guard;
+    internal bool Before;
+    internal bool Planned;
+    internal bool OtherBefore;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private static nint allocations;
+    private static int reservationCount;
+    private static nint accounts;
+    private static nint reclaimed;
+    private static long memorySequence;
+
+    private static GraphMemoryAccount* Account(int device)
+    {
+        nint cursor = accounts;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphMemoryAccount* a = (GraphMemoryAccount*)cursor;
+            if (a->Device == device) return a;
+            cursor = a->Next;
+        }
+        GraphMemoryAccount* next = (GraphMemoryAccount*)NativeMemory.AllocZeroed((nuint)sizeof(GraphMemoryAccount));
+        next->Device = device;
+        next->Next = accounts;
+        accounts = (nint)next;
+        return next;
+    }
+
+    private static GraphAllocation* FindMemory(nint address)
+    {
+        nint cursor = allocations;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphAllocation* a = (GraphAllocation*)cursor;
+            if (a->Params.dptr == address) return a;
+            cursor = a->Next;
+        }
+        return (GraphAllocation*)IntPtr.Zero;
+    }
+
+    private static bool IncludesAddress(GraphAllocation* a, nint ptr)
+    {
+        ulong start = (ulong)a->Params.dptr.ToInt64();
+        ulong value = (ulong)ptr.ToInt64();
+        return value >= start && value - start < a->Params.bytesize;
+    }
+
+    // The address is legal during graph construction. After capture,
+    // explicit data operations also require a live logical allocation.
+    internal static int CheckLive(nint ptr, nint other)
+    {
+        if (Interlocked.CompareExchange(ref reservationCount,0,0) == 0) return Cuda.cudaSuccess;
+        int rc = Cuda.cudaSuccess;
+        Enter();
+        nint cursor = allocations;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphAllocation* a = (GraphAllocation*)cursor;
+            if (!a->Active && (IncludesAddress(a,ptr) || IncludesAddress(a,other)))
+            {
+                rc = BadNode;
+                break;
+            }
+            cursor = a->Next;
+        }
+        Exit();
+        return rc;
+    }
+
+    private static void ActiveMemory(GraphAllocation* a, bool active)
+    {
+        if (active == a->Active) return;
+        a->Active = active;
+        GraphMemoryAccount* account = (GraphMemoryAccount*)a->Account;
+        if (active)
+        {
+            account->Used += a->Params.bytesize;
+            if (account->Used > account->UsedHigh) account->UsedHigh = account->Used;
+        }
+        else account->Used -= a->Params.bytesize;
+    }
+
+    private static int CheckDevice(int device)
+    {
+        if (device < 0) return Cuda.cudaErrorInvalidDevice;
+        int status = Cuda.cudaGetDeviceCount(out int count);
+        if (status != 0) return status;
+        return device < count ? Cuda.cudaSuccess : Cuda.cudaErrorInvalidDevice;
+    }
+
+    internal static int MemoryAttribute(int device, int attr, nint value, bool set)
+    {
+        int status = CheckDevice(device);
+        if (status != 0) return status;
+        if (attr < 0 || attr > 3 || !GpuRanges.Valid(value,8UL)) return BadNode;
+        ulong* ptr = (ulong*)value;
+        if (set && ((attr & 1) == 0 || *ptr != 0UL)) return BadNode;
+        Enter();
+        try
+        {
+            GraphMemoryAccount* a = Account(device);
+            if (set)
+            {
+                if (attr == 1) a->UsedHigh = a->Used;
+                else a->ReservedHigh = a->Reserved;
+            }
+            else if (attr == 0) *ptr = a->Used;
+            else if (attr == 1) *ptr = a->UsedHigh;
+            else if (attr == 2) *ptr = a->Reserved;
+            else *ptr = a->ReservedHigh;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    private static int CheckRequest(cudaMemAllocNodeParams p)
+    {
+        cudaMemPoolProps props = p.poolProps;
+        if (p.bytesize == 0UL || p.bytesize > (ulong)long.MaxValue ||
+            props.allocType != Cuda.cudaMemAllocationTypePinned ||
+            props.handleTypes != Cuda.cudaMemHandleTypeNone || props.win32SecurityAttributes != IntPtr.Zero ||
+            props.location.type != Cuda.cudaMemLocationTypeDevice || props.usage != 0 || props.maxSize != 0UL)
+            return BadNode;
+        for (int i = 0; i < 54; i++)
+            if (props.reserved[i] != 0) return BadNode;
+        int status = Cuda.cudaGetDeviceCount(out int count);
+        if (status != 0) return status;
+        if (props.location.id < 0 || props.location.id >= count || p.accessDescCount > (ulong)count)
+            return BadNode;
+        status = Cuda.cudaGetDevice(out int device);
+        if (status != 0) return status;
+        if (device != props.location.id) return Cuda.cudaErrorNotSupported;
+        if (p.accessDescCount == 0UL) return Cuda.cudaSuccess;
+        if (!GpuRanges.Valid(p.accessDescs,p.accessDescCount * (ulong)sizeof(cudaMemAccessDesc))) return BadNode;
+        cudaMemAccessDesc* list = (cudaMemAccessDesc*)p.accessDescs;
+        for (int i = 0; i < (int)p.accessDescCount; i++)
+        {
+            cudaMemAccessDesc d = list[i];
+            if (d.location.type != Cuda.cudaMemLocationTypeDevice || d.location.id < 0 || d.location.id >= count ||
+                (d.flags != Cuda.cudaMemAccessFlagsProtReadWrite && d.flags != Cuda.cudaMemAccessFlagsProtNone))
+                return BadNode;
+            for (int j = 0; j < i; j++) if (list[j].location.id == d.location.id) return BadNode;
+            if (d.location.id == device)
+            {
+                if (d.flags != Cuda.cudaMemAccessFlagsProtReadWrite) return BadNode;
+            }
+            else if (d.flags != Cuda.cudaMemAccessFlagsProtNone) return Cuda.cudaErrorNotSupported;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static int Reserve(cudaMemAllocNodeParams p, out nint reservation)
+    {
+        reservation = IntPtr.Zero;
+        int rc = CheckRequest(p);
+        if (rc != 0) return rc;
+        // Store the descriptor list inline after the fixed record. CUDA
+        // returns a borrowed, immutable list that lives as long as the node.
+        ulong total = (ulong)sizeof(GraphAllocation) + p.accessDescCount * (ulong)sizeof(cudaMemAccessDesc);
+        GraphAllocation* a = (GraphAllocation*)NativeMemory.AllocZeroed((nuint)total);
+        a->References = 1L;
+        a->Params = p;
+        a->Params.accessDescs = IntPtr.Zero;
+        if (p.accessDescCount != 0UL)
+        {
+            cudaMemAccessDesc* dst = (cudaMemAccessDesc*)(a+1);
+            cudaMemAccessDesc* src = (cudaMemAccessDesc*)p.accessDescs;
+            for (int i = 0; i < (int)p.accessDescCount; i++) dst[i] = src[i];
+            a->Params.accessDescs = (nint)dst;
+        }
+        rc = Cuda.ReserveGraphStorage(out nint ptr,p.bytesize,p.poolProps.location.id);
+        if (rc != 0)
+        {
+            NativeMemory.Free((void*)a);
+            return rc;
+        }
+        a->Params.dptr = ptr;
+        Enter();
+        GraphMemoryAccount* account = Account(p.poolProps.location.id);
+        a->Account = (nint)account;
+        account->Reserved += p.bytesize;
+        if (account->Reserved > account->ReservedHigh) account->ReservedHigh = account->Reserved;
+        a->Next = allocations;
+        allocations = (nint)a;
+        Interlocked.Increment(ref reservationCount);
+        reservation = (nint)a;
+        Exit();
+        return Cuda.cudaSuccess;
+    }
+
+    private static void DropReservation(GraphAllocation* a)
+    {
+        a->References--;
+        if (a->References != 0L || a->Active || a->Releasing) return;
+        a->Releasing = true;
+        a->Retired = reclaimed;
+        reclaimed = (nint)a;
+    }
+
+    // Moving a block to this list makes it ineligible for new free nodes.
+    // Never hold the graph registry while entering the driver or GpuRanges.
+    private static int ReclaimMemory(nint list, bool restoreOnFailure)
+    {
+        int status = 0;
+        while (list != IntPtr.Zero)
+        {
+            GraphAllocation* a = (GraphAllocation*)list;
+            list = a->Retired;
+            int rc = Cuda.ReleaseGraphStorage(a->Params.dptr);
+            Enter();
+            if (rc == 0)
+            {
+                GraphMemoryAccount* account = (GraphMemoryAccount*)a->Account;
+                account->Reserved -= a->Params.bytesize;
+                Interlocked.Decrement(ref reservationCount);
+                nint cursor = allocations;
+                nint prior = IntPtr.Zero;
+                while (cursor != (nint)a)
+                {
+                    prior = cursor;
+                    cursor = ((GraphAllocation*)cursor)->Next;
+                }
+                if (prior == IntPtr.Zero) allocations = a->Next;
+                else ((GraphAllocation*)prior)->Next = a->Next;
+                NativeMemory.Free((void*)a);
+            }
+            else
+            {
+                if (status == 0) status = rc;
+                a->Retired = IntPtr.Zero;
+                a->Releasing = false;
+                if (restoreOnFailure) ActiveMemory(a,true);
+            }
+            Exit();
+        }
+        return status;
+    }
+
+    internal static int CloseMemory(int device)
+    {
+        Enter();
+        for (GpuGraphHandle* item = (GpuGraphHandle*)first; item != null; item = (GpuGraphHandle*)item->Next)
+        {
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (item->Exec && body->ConditionCount != 0 &&
+                (body->Busy || (body->ConditionData != IntPtr.Zero && body->ConditionDevice == device)))
+            {
+                Exit();
+                return Cuda.cudaErrorNotReady;
+            }
+        }
+        bool any = allocations != IntPtr.Zero;
+        Exit();
+        return any ? TrimMemory(device,true) : Cuda.cudaSuccess;
+    }
+
+    internal static int TrimMemory(int device, bool shutdown)
+    {
+        int rc = CheckDevice(device);
+        if (rc != 0) return rc;
+        nint list = IntPtr.Zero;
+        Enter();
+        if (shutdown)
+        {
+            // A live executable must prevent teardown without revoking
+            // unrelated unpaired allocations that still belong to the caller.
+            nint scan = allocations;
+            while (scan != IntPtr.Zero)
+            {
+                GraphAllocation* block = (GraphAllocation*)scan;
+                if (block->Params.poolProps.location.id == device && (block->Releasing || block->References > 0L))
+                {
+                    Exit();
+                    return Cuda.cudaErrorNotReady;
+                }
+                scan = block->Next;
+            }
+        }
+        nint cursor = allocations;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphAllocation* a = (GraphAllocation*)cursor;
+            cursor = a->Next;
+            if (a->Params.poolProps.location.id != device) continue;
+            if (a->Releasing || a->References > 0L) continue;
+            if (a->Active && !shutdown) continue;
+            ActiveMemory(a,false);
+            a->Releasing = true;
+            a->Retired = list;
+            list = (nint)a;
+        }
+        Exit();
+        return ReclaimMemory(list,false);
+    }
+
+    internal static bool FreeMemory(nint address, out int status)
+    {
+        status = BadNode;
+        Enter();
+        GraphAllocation* a = FindMemory(address);
+        if ((nint)a == IntPtr.Zero)
+        {
+            nint cursor = allocations;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphAllocation* block = (GraphAllocation*)cursor;
+                if (IncludesAddress(block,address)) { Exit(); return true; }
+                cursor = block->Next;
+            }
+            Exit();
+            return false;
+        }
+        if (a->Releasing || a->Guard != IntPtr.Zero) status = Cuda.cudaErrorNotReady;
+        else if (a->Active && a->LocalFrees == 0L)
+        {
+            ActiveMemory(a,false);
+            if (a->References == 0L)
+            {
+                a->Releasing = true;
+                a->Retired = IntPtr.Zero;
+                Exit();
+                status = ReclaimMemory((nint)a,true);
+                return true;
+            }
+            status = Cuda.cudaSuccess;
+        }
+        Exit();
+        return true;
+    }
+
+    internal static int AllocateNode(out nint node, nint graph, nint dependencies, nint edgeData,
+        ulong count, ref cudaMemAllocNodeParams p, bool capture)
+    {
+        node = IntPtr.Zero;
+        if (!capture)
+        {
+            // Reject invalid parents before reserving device bytes or
+            // increasing the high watermark. Add validates again on publish.
+            Enter();
+            int ready = Insertion(graph,dependencies,count,edgeData,out nint storage);
+            Exit();
+            if (ready != 0) return ready;
+        }
+        int status = Reserve(p,out nint reservation);
+        if (status != 0) return status;
+        GraphAllocation* a = (GraphAllocation*)reservation;
+        try
+        {
+            var data = new GraphParams { Kind = Cuda.cudaGraphNodeTypeMemAlloc, Address = a->Params.dptr };
+            status = capture ? Append(graph,data) : Add(out node,graph,dependencies,count,data,edgeData);
+            if (status == 0) p.dptr = data.Address;
+            return status;
+        }
+        finally
+        {
+            // A successful bind has acquired an independent node reference.
+            Enter();
+            DropReservation(a);
+            Exit();
+        }
+    }
+
+    internal static int AllocateGeneric(out nint node, nint graph, nint dependencies, nint edgeData,
+        ulong count, ref cudaGraphNodeParams generic)
+    {
+        cudaMemAllocNodeParamsV2 v2 = generic.alloc;
+        cudaMemAllocNodeParams p = *(cudaMemAllocNodeParams*)(&v2);
+        int rc = AllocateNode(out node,graph,dependencies,edgeData,count,ref p,false);
+        if (rc == 0) generic.alloc.dptr = p.dptr;
+        return rc;
+    }
+
+    internal static int CaptureAllocation(out nint ptr, ulong bytes, int device, nint stream)
+    {
+        cudaMemAllocNodeParams p = default;
+        p.poolProps.location.type = Cuda.cudaMemLocationTypeDevice;
+        p.poolProps.location.id = device;
+        p.poolProps.allocType = Cuda.cudaMemAllocationTypePinned;
+        p.bytesize = bytes;
+        int status = AllocateNode(out nint node,stream,IntPtr.Zero,IntPtr.Zero,0UL,ref p,true);
+        ptr = p.dptr;
+        return status;
+    }
+
+    internal static int CaptureFree(nint stream, nint ptr)
+        => Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeMemFree, Address = ptr });
+
+    internal static int ReadMemory(nint node, int kind, out cudaMemAllocNodeParams p)
+    {
+        p = default;
+        Enter();
+        try
+        {
+            GraphVertex* v = Locate(node,out nint owner);
+            if ((nint)v == IntPtr.Zero || v->Data.Kind != kind) return BadNode;
+            GraphAllocation* a = (GraphAllocation*)v->Data.Reservation;
+            p = a->Params;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    private static bool MemoryNode(int kind)
+        => kind == Cuda.cudaGraphNodeTypeMemAlloc || kind == Cuda.cudaGraphNodeTypeMemFree;
+
+    private static int InstanceCount(GpuGraphStorage* source)
+    {
+        int result = 0;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* item = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (item->Exec && body->MemoryId == source->MemoryId) result++;
+            cursor = item->Next;
+        }
+        return result;
+    }
+
+    // Called with the registry locked, only after validating every
+    // dependency. Snapshotting an executable acquires a second reference
+    // to the same reservation and never changes the device address.
+    private static int BindMemory(GpuGraphStorage* owner, GraphParams p, bool executable,
+        out GraphParams snapshot)
+    {
+        snapshot = default;
+        if (owner->Parent != IntPtr.Zero) return Cuda.cudaErrorNotSupported;
+        if (!executable && !owner->HasMemory && InstanceCount(owner) > 1) return BadNode;
+        GraphAllocation* a = executable ? (GraphAllocation*)p.Reservation : FindMemory(p.Address);
+        if ((nint)a == IntPtr.Zero || a->Releasing) return BadNode;
+        if (!executable)
+        {
+            if (p.Kind == Cuda.cudaGraphNodeTypeMemAlloc)
+            {
+                if (a->Graph != 0L) return BadNode;
+                a->Graph = owner->MemoryId;
+            }
+            else
+            {
+                if (a->Graph == 0L || a->LocalFrees != 0L || (!a->Active && a->References == a->OtherFrees))
+                    return BadNode;
+                p.OtherMemory = a->Graph != owner->MemoryId;
+                if (!p.OtherMemory && (a->Active || a->OtherFrees != 0L || a->FreedByOther)) return BadNode;
+                nint cursor = owner->Vertices;
+                while (cursor != IntPtr.Zero)
+                {
+                    GraphVertex* v = (GraphVertex*)cursor;
+                    if (v->Data.Kind == Cuda.cudaGraphNodeTypeMemFree && v->Data.Address == p.Address)
+                        return BadNode;
+                    cursor = v->Next;
+                }
+            }
+        }
+        if (p.Kind == Cuda.cudaGraphNodeTypeMemFree)
+        {
+            if (p.OtherMemory) a->OtherFrees++;
+            else a->LocalFrees++;
+        }
+        owner->HasMemory = true;
+        a->References++;
+        snapshot = p;
+        snapshot.Reservation = (nint)a;
+        return Cuda.cudaSuccess;
+    }
+
+    private static void DropMemory(GraphParams p)
+    {
+        GraphAllocation* a = (GraphAllocation*)p.Reservation;
+        if (p.Kind == Cuda.cudaGraphNodeTypeMemFree)
+        {
+            if (p.OtherMemory) a->OtherFrees--;
+            else a->LocalFrees--;
+        }
+        DropReservation(a);
+    }
+
+    private static int ValidateMemoryOrder(GpuGraphStorage* body, out nint problem)
+    {
+        problem = IntPtr.Zero;
+        if (!body->HasMemory) return Cuda.cudaSuccess;
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* release = (GraphVertex*)cursor;
+            cursor = release->Next;
+            if (release->Data.Kind != Cuda.cudaGraphNodeTypeMemFree || release->Data.OtherMemory) continue;
+            // Iterative reachability, independent of the order in which
+            // unrelated roots happened to enter the topological queue.
+            MarkAncestors(release);
+            bool found = false;
+            nint pos = body->Vertices;
+            while (pos != IntPtr.Zero)
+            {
+                GraphVertex* v = (GraphVertex*)pos;
+                if (v->Mapped != IntPtr.Zero && v->Data.Kind == Cuda.cudaGraphNodeTypeMemAlloc &&
+                    v->Data.Reservation == release->Data.Reservation) found = true;
+                pos = v->Next;
+            }
+            ClearMarks(body);
+            if (!found) { problem = release->Original; return BadNode; }
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    // A failed launch must not execute a prefix before discovering a
+    // still-live allocation or an unallocated external free at the end.
+    private static int PlanMemory(GpuGraphStorage* body, ulong flags)
+    {
+        bool restart = (flags & Cuda.cudaGraphInstantiateFlagAutoFreeOnLaunch) != 0UL;
+        nint cursor = body->Order;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            cursor = v->Ready;
+            if (v->Data.Reservation == IntPtr.Zero) continue;
+            GraphAllocation* a = (GraphAllocation*)v->Data.Reservation;
+            if (a->Guard == IntPtr.Zero)
+            {
+                a->Guard = (nint)body;
+                a->Before = a->Active;
+                a->OtherBefore = a->FreedByOther;
+                a->Planned = a->Active;
+            }
+            else if (a->Guard != (nint)body) return Cuda.cudaErrorNotReady;
+            bool alloc = v->Data.Kind == Cuda.cudaGraphNodeTypeMemAlloc;
+            if (alloc ? (a->Planned && !restart) : !a->Planned) return BadNode;
+            a->Planned = alloc;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static void RunMemory(GraphParams p)
+    {
+        Enter();
+        GraphAllocation* a = (GraphAllocation*)p.Reservation;
+        ActiveMemory(a,p.Kind == Cuda.cudaGraphNodeTypeMemAlloc);
+        if (p.OtherMemory) a->FreedByOther = true;
+        Exit();
+    }
+
+    private static void FinishMemory(GpuGraphStorage* body, bool success)
+    {
+        nint cursor = body->Order;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            cursor = v->Ready;
+            if (v->Data.Reservation == IntPtr.Zero) continue;
+            GraphAllocation* a = (GraphAllocation*)v->Data.Reservation;
+            if (a->Guard != (nint)body) continue;
+            if (!success)
+            {
+                ActiveMemory(a,a->Before);
+                a->FreedByOther = a->OtherBefore;
+            }
+            a->Guard = IntPtr.Zero;
+        }
+    }
+}
+#endif

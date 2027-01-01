@@ -1,0 +1,72 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Device extrema and checked arange kernels can prove bounds. Reuse that fact
+        // only for read-only inference. Generic indices still go through
+        // CheckedIndex and training retains the scatter map on the host.
+        internal Tensor TryTokenGather(Tensor ids, long[] shape, int rows, int width)
+        {
+            if (width < 1 || !is_floating_point() || (GradMode.Enabled && tracking) ||
+                ids.dtype != ScalarType.Int64 || ids.count == 0 || !ids.is_device_resident ||
+                ids.version.IndexLimit <= 0 || ids.version.IndexLimit > rows) return null;
+            int placement = ResolvePlacement(this, ids);
+            if (placement < 0) return null;
+            ids.CheckDeviceOwner();
+            if ((long)rows * width != count || (long)ids.count * width != Count(shape))
+                throw new ArgumentException("Token gather shape mismatch.");
+            Tensor result = new Tensor(shape, dtype);
+            result.version.Placement = placement;
+            nint table = DisposeScope.Input(this, 0);
+            nint tokens = DisposeScope.Input(ids, 1);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int status;
+            if (ElementSize == 2)
+                status = Kernels.Token16(table, tokens, dst, count, ids.count, width, stream);
+            else if (ElementSize == 4)
+                status = Kernels.Token32(table, tokens, dst, count, ids.count, width, stream);
+            else
+                status = Kernels.Token64(table, tokens, dst, count, ids.count, width, stream);
+            Cuda.Check(status);
+            result.AttachDevice(dst, owner);
+            return result;
+        }
+    }
+}
+
+internal static partial class TorchDevice
+{
+    // The host validates the logical block table once before dispatch.
+    // Device inputs are dense or packed by DisposeScope.Input.
+    internal static void Gather(Tensor input, Tensor result, int[] starts, int width)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int available = (int)input.numel();
+            nint x = DisposeScope.Input(input, 0);
+            nint map = DisposeScope.Input(torch.from_array(starts), 1);
+            nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int rc;
+            if (input.ElementSize == 1) rc = Kernels.Index8(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 2) rc = Kernels.Index16(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 4) rc = Kernels.Index32(x, map, dst, available, starts.Length, width, stream);
+            else if (input.ElementSize == 8) rc = Kernels.Index64(x, map, dst, available, starts.Length, width, stream);
+            else throw new ArgumentException("Unsupported index storage width.");
+            Cuda.Check(rc);
+            result.AttachDevice(dst, owner);
+            if (own) result.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

@@ -1,0 +1,61 @@
+using System;
+Leaf item = new Leaf();
+Base view = item;
+Middle mid = item;
+view.Amount = 2;
+Console.WriteLine(item.Saved());
+Console.WriteLine(view.Amount);
+Console.WriteLine(mid.Amount);
+Console.WriteLine(item.Amount);
+Console.WriteLine(view.Summary);
+Console.WriteLine(item.ReadFromMiddle());
+Console.WriteLine(view.Kind);
+Console.WriteLine(mid.Kind);
+item.Amount = 4;
+Console.WriteLine(view.Amount);
+
+Console.WriteLine(view.Amount++);
+Console.WriteLine(++mid.Amount);
+Console.WriteLine(Once.Receiver(item).Amount += Once.Rhs());
+Console.WriteLine(Once.Receiver(item).Amount = Once.Rhs());
+Console.WriteLine(Once.order);
+Console.WriteLine(view.Amount);
+Console.WriteLine(item.ThroughBase());
+Console.WriteLine(item.Protected());
+var cell = new Cell();
+cell.N = 12;
+Console.WriteLine(cell.N++);
+Console.WriteLine(cell.N);
+Once.Number = 3;
+Console.WriteLine(++Once.Number);
+
+static class Once {
+    public static int order;
+    private static int num;
+    public static int Number { get => num; set => num = value; }
+    public static Base Receiver(Base a) { order = order * 10 + 1; return a; }
+    public static int Rhs() { order = order * 10 + 2; return 8; }
+}
+struct Cell {
+    private int data;
+    public int N { get => data; set => data = value; }
+}
+abstract class Base {
+    protected int stored;
+    public virtual int Amount { get => stored; set => stored = value; }
+    public virtual int Summary => Amount + 3;
+    public int ThroughBase() => Amount;
+    public virtual int Slot { get => stored; protected set => stored = value; }
+    public abstract int Kind { get; }
+}
+class Middle : Base {
+    public override int Amount { get => base.Amount * 2; set => base.Amount = value + 1; }
+    public override int Kind => 7;
+    public int ReadFromMiddle() => Amount;
+}
+class Leaf : Middle {
+    public int Protected() { base.Slot = 8; return Slot; }
+    public int Saved() => stored;
+    public sealed override int Amount { get => base.Amount * 5; set => base.Amount = value * 2; }
+    public override int Kind { get { return base.Kind + 1; } }
+}

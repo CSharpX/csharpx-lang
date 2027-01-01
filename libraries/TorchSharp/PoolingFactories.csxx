@@ -1,0 +1,405 @@
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        private static long[] PoolSize(int rank, long? value)
+            => value.HasValue ? WindowPlan.Repeat(rank,value.Value) : null;
+
+        public static AvgPool1d AvgPool1d(long kernel_size, long? stride = null, long padding = 0,
+            bool ceil_mode = false, bool count_include_pad = true)
+            => new AvgPool1d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                ceil_mode = ceil_mode,
+                count_include_pad = count_include_pad,
+            };
+
+        public static AvgPool2d AvgPool2d(long[] kernel_size, long[] stride = null, long[] padding = null,
+            bool ceil_mode = false, bool count_include_pad = true, long? divisor_override = null)
+            => new AvgPool2d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                ceil_mode = ceil_mode,
+                count_include_pad = count_include_pad,
+                divisor_override = divisor_override,
+            };
+
+        public static AvgPool2d AvgPool2d(long kernel_size, long? stride = null, long? padding = null,
+            bool ceil_mode = false, bool count_include_pad = true, long? divisor_override = null)
+            => AvgPool2d(WindowPlan.Repeat(2,kernel_size), PoolSize(2,stride), PoolSize(2,padding), ceil_mode,
+                count_include_pad, divisor_override);
+
+        public static AvgPool2d AvgPool2d((long, long) kernel_size, (long, long)? stride = null,
+            (long, long)? padding = null, bool ceil_mode = false, bool count_include_pad = true,
+            long? divisor_override = null)
+            => AvgPool2d(nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                padding.HasValue ? nn.Pair(padding.Value) : null, ceil_mode, count_include_pad, divisor_override);
+
+        public static AvgPool3d AvgPool3d(long[] kernel_size, long[] stride = null, long[] padding = null,
+            bool ceil_mode = false, bool count_include_pad = true, long? divisor_override = null)
+            => new AvgPool3d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                ceil_mode = ceil_mode,
+                count_include_pad = count_include_pad,
+                divisor_override = divisor_override,
+            };
+
+        public static AvgPool3d AvgPool3d(long kernel_size, long? stride = null, long? padding = null,
+            bool ceil_mode = false, bool count_include_pad = true, long? divisor_override = null)
+            => AvgPool3d(WindowPlan.Repeat(3,kernel_size), PoolSize(3,stride), PoolSize(3,padding), ceil_mode,
+                count_include_pad, divisor_override);
+
+        public static AvgPool3d AvgPool3d((long, long, long) kernel_size, (long, long, long)? stride = null,
+            (long, long, long)? padding = null, bool ceil_mode = false, bool count_include_pad = true,
+            long? divisor_override = null)
+            => AvgPool3d(nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                padding.HasValue ? nn.Triple(padding.Value) : null, ceil_mode, count_include_pad,
+                divisor_override);
+
+        public static MaxPool1d MaxPool1d(long kernel_size, long? stride = null, long? padding = null,
+            long? dilation = null, bool ceil_mode = false)
+            => new MaxPool1d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                dilation = dilation,
+                ceil_mode = ceil_mode,
+            };
+
+        public static MaxPool2d MaxPool2d(long[] kernel_size, long[] stride = null, long[] padding = null,
+            long[] dilation = null, bool ceil_mode = false)
+            => new MaxPool2d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                dilation = dilation,
+                ceil_mode = ceil_mode,
+            };
+
+        public static MaxPool2d MaxPool2d(long kernel_size, long? stride = null, long? padding = null,
+            long? dilation = null, bool ceil_mode = false)
+            => MaxPool2d(WindowPlan.Repeat(2,kernel_size), PoolSize(2,stride), PoolSize(2,padding),
+                PoolSize(2,dilation), ceil_mode);
+
+        public static MaxPool2d MaxPool2d((long, long) kernel_size, (long, long)? stride = null,
+            (long, long)? padding = null, (long, long)? dilation = null, bool ceil_mode = false)
+            => MaxPool2d(nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                padding.HasValue ? nn.Pair(padding.Value) : null,
+                dilation.HasValue ? nn.Pair(dilation.Value) : null, ceil_mode);
+
+        public static MaxPool3d MaxPool3d(long[] kernel_size, long[] stride = null, long[] padding = null,
+            long[] dilation = null, bool ceil_mode = false)
+            => new MaxPool3d {
+                kernel_size = kernel_size,
+                stride = stride,
+                padding = padding,
+                dilation = dilation,
+                ceil_mode = ceil_mode,
+            };
+
+        public static MaxPool3d MaxPool3d(long kernel_size, long? stride = null, long? padding = null,
+            long? dilation = null, bool ceil_mode = false)
+            => MaxPool3d(WindowPlan.Repeat(3,kernel_size), PoolSize(3,stride), PoolSize(3,padding),
+                PoolSize(3,dilation), ceil_mode);
+
+        public static MaxPool3d MaxPool3d((long, long, long) kernel_size, (long, long, long)? stride = null,
+            (long, long, long)? padding = null, (long, long, long)? dilation = null, bool ceil_mode = false)
+            => MaxPool3d(nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                padding.HasValue ? nn.Triple(padding.Value) : null,
+                dilation.HasValue ? nn.Triple(dilation.Value) : null, ceil_mode);
+
+        public static AdaptiveAvgPool1d AdaptiveAvgPool1d(long output_size)
+            => new AdaptiveAvgPool1d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveAvgPool2d AdaptiveAvgPool2d(long[] output_size)
+            => new AdaptiveAvgPool2d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveAvgPool2d AdaptiveAvgPool2d(long output_size)
+            => AdaptiveAvgPool2d(WindowPlan.Repeat(2,output_size));
+
+        public static AdaptiveAvgPool2d AdaptiveAvgPool2d((long, long) output_size)
+            => AdaptiveAvgPool2d(nn.Pair(output_size));
+
+        public static AdaptiveAvgPool3d AdaptiveAvgPool3d(long[] output_size)
+            => new AdaptiveAvgPool3d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveAvgPool3d AdaptiveAvgPool3d(long output_size)
+            => AdaptiveAvgPool3d(WindowPlan.Repeat(3,output_size));
+
+        public static AdaptiveAvgPool3d AdaptiveAvgPool3d((long, long, long) output_size)
+            => AdaptiveAvgPool3d(nn.Triple(output_size));
+
+        public static AdaptiveMaxPool1d AdaptiveMaxPool1d(long output_size)
+            => new AdaptiveMaxPool1d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveMaxPool2d AdaptiveMaxPool2d(long[] output_size)
+            => new AdaptiveMaxPool2d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveMaxPool2d AdaptiveMaxPool2d(long output_size)
+            => AdaptiveMaxPool2d(WindowPlan.Repeat(2,output_size));
+
+        public static AdaptiveMaxPool2d AdaptiveMaxPool2d((long, long) output_size)
+            => AdaptiveMaxPool2d(nn.Pair(output_size));
+
+        public static AdaptiveMaxPool3d AdaptiveMaxPool3d(long[] output_size)
+            => new AdaptiveMaxPool3d {
+                output_size = output_size,
+            };
+
+        public static AdaptiveMaxPool3d AdaptiveMaxPool3d(long output_size)
+            => AdaptiveMaxPool3d(WindowPlan.Repeat(3,output_size));
+
+        public static AdaptiveMaxPool3d AdaptiveMaxPool3d((long, long, long) output_size)
+            => AdaptiveMaxPool3d(nn.Triple(output_size));
+
+        public static partial class functional
+        {
+            public static Tensor avg_pool1d(Tensor input, long kernel_size, long? stride = null,
+                long? padding = null, bool ceil_mode = false, bool count_include_pad = true)
+                => Pool(input, 1, false, WindowPlan.Repeat(1,kernel_size), PoolSize(1,stride),
+                    PoolSize(1,padding), null, ceil_mode, count_include_pad, null, null, out Tensor ids);
+
+            public static Tensor avg_pool2d(Tensor input, long[] kernel_size, long[] stride = null,
+                long[] padding = null, bool ceil_mode = false, bool count_include_pad = true,
+                long? divisor_override = null)
+                => Pool(input, 2, false, kernel_size, stride, padding, null, ceil_mode, count_include_pad,
+                    divisor_override, null, out Tensor ids);
+
+            public static Tensor avg_pool2d(Tensor input, long kernel_size, long? stride = null,
+                long padding = 0, bool ceil_mode = false, bool count_include_pad = true,
+                long? divisor_override = null)
+                => avg_pool2d(input, WindowPlan.Repeat(2,kernel_size), PoolSize(2,stride), PoolSize(2,padding),
+                    ceil_mode, count_include_pad, divisor_override);
+
+            public static Tensor avg_pool2d(Tensor input, (long, long) kernel_size, (long, long)? stride = null,
+                (long, long)? padding = null, bool ceil_mode = false, bool count_include_pad = true,
+                long? divisor_override = null)
+                => avg_pool2d(input, nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                    padding.HasValue ? nn.Pair(padding.Value) : null, ceil_mode, count_include_pad,
+                    divisor_override);
+
+            public static Tensor avg_pool2d_backward(Tensor input, Tensor originalInput, long[] kernel_sizes,
+                long[] strides = null, long[] paddings = null, bool ceil_mode = false,
+                bool count_include_pad = true, long? divisor_override = null)
+                => PoolGrad(input, originalInput, 2, kernel_sizes, strides ?? new long[] { 1 }, paddings,
+                    ceil_mode, count_include_pad, divisor_override, null);
+
+            public static Tensor avg_pool3d(Tensor input, long[] kernel_size, long[] stride = null,
+                long[] padding = null, bool ceil_mode = false, bool count_include_pad = true,
+                long? divisor_override = null)
+                => Pool(input, 3, false, kernel_size, stride, padding, null, ceil_mode, count_include_pad,
+                    divisor_override, null, out Tensor ids);
+
+            public static Tensor avg_pool3d(Tensor input, long kernel_size, long? stride = null,
+                long? padding = null, bool ceil_mode = false, bool count_include_pad = true,
+                long? divisor_override = null)
+                => avg_pool3d(input, WindowPlan.Repeat(3,kernel_size), PoolSize(3,stride), PoolSize(3,padding),
+                    ceil_mode, count_include_pad, divisor_override);
+
+            public static Tensor avg_pool3d(Tensor input, (long, long, long) kernel_size,
+                (long, long, long)? stride = null, (long, long, long)? padding = null, bool ceil_mode = false,
+                bool count_include_pad = true, long? divisor_override = null)
+                => avg_pool3d(input, nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                    padding.HasValue ? nn.Triple(padding.Value) : null, ceil_mode, count_include_pad,
+                    divisor_override);
+
+            public static Tensor avg_pool3d_backward(Tensor input, Tensor originalInput, long[] kernel_sizes,
+                long[] strides = null, long[] paddings = null, bool ceil_mode = false,
+                bool count_include_pad = true, long? divisor_override = null)
+                => PoolGrad(input, originalInput, 3, kernel_sizes, strides, paddings, ceil_mode,
+                    count_include_pad, divisor_override, null);
+
+            public static Tensor max_pool1d(Tensor input, long kernel_size, long? stride = null,
+                long? padding = null, long? dilation = null, bool ceil_mode = false)
+                => Pool(input, 1, true, WindowPlan.Repeat(1,kernel_size), PoolSize(1,stride), PoolSize(1,padding),
+                    PoolSize(1,dilation), ceil_mode, false, null, null, out Tensor ids);
+
+            public static (Tensor output, Tensor indices) max_pool1d_with_indices(Tensor input, long kernel_size,
+                long? stride = null, long? padding = null, long? dilation = null, bool ceil_mode = false)
+            {
+                Tensor values = Pool(input, 1, true, WindowPlan.Repeat(1,kernel_size), PoolSize(1,stride),
+                    PoolSize(1,padding), PoolSize(1,dilation), ceil_mode, false, null, null, out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor max_pool2d(Tensor input, long[] kernel_size, long[] strides = null,
+                long[] padding = null, long[] dilation = null, bool ceil_mode = false)
+                => Pool(input, 2, true, kernel_size, strides, padding, dilation, ceil_mode, false, null, null,
+                    out Tensor ids);
+
+            public static (Tensor output, Tensor indices) max_pool2d_with_indices(Tensor input,
+                long[] kernel_size, long[] strides = null, long[] padding = null, long[] dilation = null,
+                bool ceil_mode = false)
+            {
+                Tensor values = Pool(input, 2, true, kernel_size, strides, padding, dilation, ceil_mode, false,
+                    null, null, out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor max_pool2d(Tensor input, long kernel_size, long? stride = null,
+                long? padding = null, long? dilation = null, bool ceil_mode = false)
+                => max_pool2d(input, WindowPlan.Repeat(2,kernel_size), PoolSize(2,stride), PoolSize(2,padding),
+                    PoolSize(2,dilation), ceil_mode);
+
+            public static (Tensor output, Tensor indices) max_pool2d_with_indices(Tensor input, long kernel_size,
+                long? stride = null, long? padding = null, long? dilation = null, bool ceil_mode = false)
+                => max_pool2d_with_indices(input, WindowPlan.Repeat(2,kernel_size), PoolSize(2,stride),
+                    PoolSize(2,padding), PoolSize(2,dilation), ceil_mode);
+
+            public static Tensor max_pool2d(Tensor input, (long, long) kernel_size, (long, long)? stride = null,
+                (long, long)? padding = null, (long, long)? dilation = null, bool ceil_mode = false)
+                => max_pool2d(input, nn.Pair(kernel_size), stride.HasValue ? nn.Pair(stride.Value) : null,
+                    padding.HasValue ? nn.Pair(padding.Value) : null,
+                    dilation.HasValue ? nn.Pair(dilation.Value) : null, ceil_mode);
+
+            public static (Tensor output, Tensor indices) max_pool2d_with_indices(Tensor input,
+                (long, long) kernel_size, (long, long)? stride = null, (long, long)? padding = null,
+                (long, long)? dilation = null, bool ceil_mode = false)
+                => max_pool2d_with_indices(input, nn.Pair(kernel_size),
+                    stride.HasValue ? nn.Pair(stride.Value) : null,
+                    padding.HasValue ? nn.Pair(padding.Value) : null,
+                    dilation.HasValue ? nn.Pair(dilation.Value) : null, ceil_mode);
+
+            public static Tensor max_pool3d(Tensor input, long[] kernel_size, long[] strides = null,
+                long[] padding = null, long[] dilation = null, bool ceil_mode = false)
+                => Pool(input, 3, true, kernel_size, strides, padding, dilation, ceil_mode, false, null, null,
+                    out Tensor ids);
+
+            public static (Tensor output, Tensor indices) max_pool3d_with_indices(Tensor input,
+                long[] kernel_size, long[] strides = null, long[] padding = null, long[] dilation = null,
+                bool ceil_mode = false)
+            {
+                Tensor values = Pool(input, 3, true, kernel_size, strides, padding, dilation, ceil_mode, false,
+                    null, null, out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor max_pool3d(Tensor input, long kernel_size, long? stride = null,
+                long? padding = null, long? dilation = null, bool ceil_mode = false)
+                => max_pool3d(input, WindowPlan.Repeat(3,kernel_size), PoolSize(3,stride), PoolSize(3,padding),
+                    PoolSize(3,dilation), ceil_mode);
+
+            public static (Tensor output, Tensor indices) max_pool3d_with_indices(Tensor input, long kernel_size,
+                long? stride = null, long? padding = null, long? dilation = null, bool ceil_mode = false)
+                => max_pool3d_with_indices(input, WindowPlan.Repeat(3,kernel_size), PoolSize(3,stride),
+                    PoolSize(3,padding), PoolSize(3,dilation), ceil_mode);
+
+            public static Tensor max_pool3d(Tensor input, (long, long, long) kernel_size,
+                (long, long, long)? stride = null, (long, long, long)? padding = null,
+                (long, long, long)? dilation = null, bool ceil_mode = false)
+                => max_pool3d(input, nn.Triple(kernel_size), stride.HasValue ? nn.Triple(stride.Value) : null,
+                    padding.HasValue ? nn.Triple(padding.Value) : null,
+                    dilation.HasValue ? nn.Triple(dilation.Value) : null, ceil_mode);
+
+            public static (Tensor output, Tensor indices) max_pool3d_with_indices(Tensor input,
+                (long, long, long) kernel_size, (long, long, long)? stride = null,
+                (long, long, long)? padding = null, (long, long, long)? dilation = null, bool ceil_mode = false)
+                => max_pool3d_with_indices(input, nn.Triple(kernel_size),
+                    stride.HasValue ? nn.Triple(stride.Value) : null,
+                    padding.HasValue ? nn.Triple(padding.Value) : null,
+                    dilation.HasValue ? nn.Triple(dilation.Value) : null, ceil_mode);
+
+            public static Tensor adaptive_avg_pool1d(Tensor input, long output_size)
+                => Pool(input, 1, false, null, null, null, null, false, false, null,
+                    WindowPlan.Repeat(1,output_size), out Tensor ids);
+
+            public static Tensor adaptive_avg_pool2d(Tensor input, long[] output_size)
+                => Pool(input, 2, false, null, null, null, null, false, false, null, output_size, out Tensor ids);
+
+            public static Tensor adaptive_avg_pool2d(Tensor input, long output_size)
+                => adaptive_avg_pool2d(input, WindowPlan.Repeat(2,output_size));
+
+            public static Tensor adaptive_avg_pool2d(Tensor input, (long, long) output_size)
+                => adaptive_avg_pool2d(input, nn.Pair(output_size));
+
+            public static Tensor adaptive_avg_pool3d(Tensor input, long[] output_size)
+                => Pool(input, 3, false, null, null, null, null, false, false, null, output_size, out Tensor ids);
+
+            public static Tensor adaptive_avg_pool3d(Tensor input, long output_size)
+                => adaptive_avg_pool3d(input, WindowPlan.Repeat(3,output_size));
+
+            public static Tensor adaptive_avg_pool3d(Tensor input, (long, long, long) output_size)
+                => adaptive_avg_pool3d(input, nn.Triple(output_size));
+
+            public static Tensor adaptive_max_pool1d(Tensor input, long output_size)
+                => Pool(input, 1, true, null, null, null, null, false, false, null,
+                    WindowPlan.Repeat(1,output_size), out Tensor ids);
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool1d_with_indices(Tensor input,
+                long output_size)
+            {
+                Tensor values = Pool(input, 1, true, null, null, null, null, false, false, null,
+                    WindowPlan.Repeat(1,output_size), out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor adaptive_max_pool2d(Tensor input, long[] output_size)
+                => Pool(input, 2, true, null, null, null, null, false, false, null, output_size, out Tensor ids);
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool2d_with_indices(Tensor input,
+                long[] output_size)
+            {
+                Tensor values = Pool(input, 2, true, null, null, null, null, false, false, null, output_size,
+                    out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor adaptive_max_pool2d(Tensor input, long output_size)
+                => adaptive_max_pool2d(input, WindowPlan.Repeat(2,output_size));
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool2d_with_indices(Tensor input,
+                long output_size)
+                => adaptive_max_pool2d_with_indices(input, WindowPlan.Repeat(2,output_size));
+
+            public static Tensor adaptive_max_pool2d(Tensor input, (long, long) output_size)
+                => adaptive_max_pool2d(input, nn.Pair(output_size));
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool2d_with_indices(Tensor input,
+                (long, long) output_size)
+                => adaptive_max_pool2d_with_indices(input, nn.Pair(output_size));
+
+            public static Tensor adaptive_max_pool3d(Tensor input, long[] output_size)
+                => Pool(input, 3, true, null, null, null, null, false, false, null, output_size, out Tensor ids);
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool3d_with_indices(Tensor input,
+                long[] output_size)
+            {
+                Tensor values = Pool(input, 3, true, null, null, null, null, false, false, null, output_size,
+                    out Tensor ids);
+                return (values, ids);
+            }
+
+            public static Tensor adaptive_max_pool3d(Tensor input, long output_size)
+                => adaptive_max_pool3d(input, WindowPlan.Repeat(3,output_size));
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool3d_with_indices(Tensor input,
+                long output_size)
+                => adaptive_max_pool3d_with_indices(input, WindowPlan.Repeat(3,output_size));
+
+            public static Tensor adaptive_max_pool3d(Tensor input, (long, long, long) output_size)
+                => adaptive_max_pool3d(input, nn.Triple(output_size));
+
+            public static (Tensor Values, Tensor Indices) adaptive_max_pool3d_with_indices(Tensor input,
+                (long, long, long) output_size)
+                => adaptive_max_pool3d_with_indices(input, nn.Triple(output_size));
+        }
+    }
+}

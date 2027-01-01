@@ -1,0 +1,439 @@
+using System;
+using System.Threading;
+using System.Collections.Generic;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+// Like GradMode, this guard follows a physical thread and restores the state
+// in effect when it was constructed, including the previous NaN policy.
+public class AnomalyMode : IDisposable
+{
+    [ThreadStatic] private static bool enabledFlag;
+    [ThreadStatic] private static bool skipNan;
+    [ThreadStatic] private static long top;
+    private static long sequence;
+    private readonly long token;
+    private readonly long parent;
+    private readonly bool previous;
+    private readonly bool previousSkip;
+    private bool disposed;
+
+    public static bool IsEnabled => enabledFlag;
+    public static bool ShouldCheckNaN => !skipNan;
+
+    public AnomalyMode(bool enabled, bool check_nan = true)
+    {
+        parent = top;
+        previous = enabledFlag;
+        previousSkip = skipNan;
+        token = Interlocked.Increment(ref sequence);
+        top = token;
+        enabledFlag = enabled;
+        skipNan = !check_nan;
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        if (token != top) throw new InvalidOperationException("Dispose anomaly guards on the original thread in reverse order.");
+        enabledFlag = previous;
+        skipNan = previousSkip;
+        top = parent;
+        disposed = true;
+    }
+}
+
+public static partial class torch
+{
+    public static partial class autograd
+    {
+        public static AnomalyMode detect_anomaly(bool check_nan = true) => new AnomalyMode(true, check_nan);
+        public static AnomalyMode set_detect_anomaly(bool mode, bool check_nan = true)
+            => new AnomalyMode(mode, check_nan);
+
+        public static Tensor[] grad(Tensor[] outputs, Tensor[] inputs, Tensor[] grad_outputs = null,
+                                    bool retain_graph = false, bool create_graph = false, bool allow_unused = false)
+        {
+            if (inputs == null) throw new ArgumentNullException("inputs");
+            return Tensor.Reverse(outputs, grad_outputs, inputs, retain_graph, create_graph, false, allow_unused);
+        }
+
+        private static Tensor[] OptionalItems(IList<Tensor> tensors)
+            => tensors == null ? null : TensorItems(tensors);
+
+        public static IList<Tensor> grad(IList<Tensor> outputs, IList<Tensor> inputs, IList<Tensor> grad_outputs = null,
+                                         bool retain_graph = false, bool create_graph = false, bool allow_unused = false)
+            => grad(TensorItems(outputs), TensorItems(inputs), OptionalItems(grad_outputs),
+                    retain_graph, create_graph, allow_unused);
+
+        public static void backward(IList<Tensor> tensors, IList<Tensor> grad_tensors = null, bool? retain_graph = null,
+                                    bool create_graph = false, IList<Tensor> inputs = null)
+        {
+            Tensor.Reverse(TensorItems(tensors), OptionalItems(grad_tensors), OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
+        }
+
+        public static void backward(Tensor tensor, IList<Tensor> grad_tensors = null, bool? retain_graph = null,
+                                    bool create_graph = false, IList<Tensor> inputs = null)
+        {
+            Tensor.Reverse(new Tensor[] { tensor }, OptionalItems(grad_tensors), OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
+        }
+
+        public static void backward(Tensor tensor, Tensor grad_tensor, bool? retain_graph = null,
+                                    bool create_graph = false, IList<Tensor> inputs = null)
+        {
+            Tensor.Reverse(new Tensor[] { tensor }, new Tensor[] { grad_tensor }, OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
+        }
+    }
+
+    public partial class Tensor
+    {
+        public void backward() => autograd.backward(this);
+
+        public void backward(Tensor gradient, bool retain_graph = false, bool create_graph = false,
+                             IList<Tensor> inputs = null)
+            => autograd.backward(this, gradient, retain_graph, create_graph, inputs);
+
+        public void backward(IList<Tensor>? grad_tensors = null, bool retain_graph = false, bool create_graph = false,
+                             IList<Tensor>? inputs = null)
+            => autograd.backward(this, grad_tensors, retain_graph, create_graph, inputs);
+
+        private static bool Needed(Tensor item, HashSet<long> route) => route == null || route.Contains(item.id);
+
+        // One incoming contribution per edge, not per distinct tensor. A
+        // repeated root and x*x both have multiplicity two.
+        private static bool CountEdge(Tensor parent, Dictionary<long, int> pending, HashSet<long> route)
+        {
+            if (!Needed(parent, route)) return false;
+            pending[parent.id] = pending[parent.id] + 1;
+            return true;
+        }
+
+        private static bool RouteEdges(GradNode node, Dictionary<long, int> pending, HashSet<long> route)
+        {
+            bool live = false;
+            if (node.Parents != null)
+            {
+                foreach (Tensor parent in node.Parents)
+                    if (CountEdge(parent, pending, route)) live = true;
+            }
+            else
+            {
+                if (node.NeedLeft && CountEdge(node.Left, pending, route)) live = true;
+                if (node.NeedRight && CountEdge(node.Right, pending, route)) live = true;
+            }
+            return live;
+        }
+
+        private void ValidateSaved(GradNode node)
+        {
+            if (node.OverwrittenSavedValue || (node.WrittenStorage != null &&
+                Math.Max(node.WrittenClock.Current,node.WrittenStorage.Replaced) != node.WrittenVersion))
+                throw new InvalidOperationException("An in-place operation changed a tensor needed for backward.");
+            if (node.Parents != null && node.Left is null)
+            {
+                if (Revision != node.OutputVersion)
+                    throw new InvalidOperationException("The joined tensor was modified.");
+                return;
+            }
+            if (node.SavedTensors != null)
+                for (int i = 0; i < node.SavedTensors.Length; i++)
+                    if (node.SavedTensors[i].Revision != node.SavedVersions[i])
+                        throw new InvalidOperationException("A saved tensor required for backward was modified in place.");
+            // Metadata-only aliases need their geometry, not the original
+            // storage values. Downstream operations still validate their own
+            // saved versions, including when max_norm updated a shared view.
+            if (SharesLayout(node.Kind) && node.Left.version == version) return;
+            // A snapshot is an identity edge. The product's adjoints read
+            // the opposite operand and never the values of the output.
+            if (node.Kind == Op.MatrixSnapshot) return;
+            if (node.PartialMatrixBatch)
+            {
+                if ((node.NeedRight && node.Left.Revision != node.LeftVersion) ||
+                    (node.NeedLeft && node.Right.Revision != node.RightVersion))
+                    throw new InvalidOperationException("A matrix operand needed for backward changed in place.");
+                return;
+            }
+            // A bag retains max winners. Only the gradient of per-sample
+            // weights reads the table. Plain embedding stores coordinates.
+            bool needsLeft = node.Kind!=Op.Embedding && (node.Kind!=Op.EmbeddingBag || node.NeedRight);
+            // Renorm recomputes the norm from the input. A downstream
+            // consumer that saves its output checks that version itself.
+            bool needsOutput = node.Kind != Op.Renorm;
+            if ((needsLeft && node.Left.Revision != node.LeftVersion) ||
+                (node.Auxiliary is not null && node.Auxiliary.Revision != node.AuxiliaryVersion) ||
+                (node.Right is not null && node.Right.Revision != node.RightVersion) ||
+                (needsOutput && Revision != node.OutputVersion))
+                throw new InvalidOperationException("A saved tensor changed after the forward pass.");
+        }
+
+        // Keep only edge identities after freeing the saved intermediates.
+        // Without this route, a filtered second backward can silently drop
+        // one contribution to x when a different edge to x is still live.
+        // Each retired node is shared by all paths through it. These paths
+        // hold neither Tensor handles nor saved storage.
+        private sealed class ReleasedRoute
+        {
+            internal long Id;
+            internal ReleasedRoute Left;
+            internal ReleasedRoute Right;
+            internal ReleasedRoute[] Parents;
+        }
+
+        private ReleasedRoute RememberRoute(Dictionary<long,ReleasedRoute> paths)
+        {
+            if (retired!=null) return retired;
+            var path = new ReleasedRoute();
+            path.Id = id;
+            GradNode node = history;
+            if (node==null) return path;
+            if (node.Parents!=null)
+            {
+                path.Parents = new ReleasedRoute[node.Parents.Length];
+                for (int i=0;i<node.Parents.Length;i++) path.Parents[i]=paths[node.Parents[i].id];
+            }
+            else
+            {
+                if (node.NeedLeft) path.Left = paths[node.Left.id];
+                if (node.NeedRight) path.Right = paths[node.Right.id];
+            }
+            return path;
+        }
+
+        private bool ReleasedEdgeNeeded(HashSet<long> route, HashSet<long> seen)
+        {
+            if (route==null) return true;
+            var stack = new Stack<ReleasedRoute>();
+            stack.Push(retired);
+            while (stack.Count!=0)
+            {
+                ReleasedRoute path = stack.Pop();
+                if (route.Contains(path.Id)) return true;
+                if (!seen.Add(path.Id)) continue;
+                if (path.Left!=null) stack.Push(path.Left);
+                if (path.Right!=null) stack.Push(path.Right);
+                if (path.Parents!=null)
+                    foreach (var parent in path.Parents) stack.Push(parent);
+            }
+            return false;
+        }
+
+        // Postorder traversal avoids recursion on deep graphs. A filtered
+        // backward visits only edges leading to requested inputs, so it never
+        // executes or releases the backward rules of unrelated branches.
+        private static void PlanReverse(Tensor[] outputs, Dictionary<long, int> pending,
+                                        HashSet<long> route, HashSet<long> propagate,
+                                        Dictionary<long,ReleasedRoute> paths)
+        {
+            var visiting = new HashSet<long>();
+            var checkedPaths = new HashSet<long>();
+            var stack = new Stack<Tensor>();
+            foreach (var root in outputs) stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Tensor item = stack.Pop();
+                if (pending.ContainsKey(item.id)) continue;
+                GradNode node = item.history;
+                if (node != null && visiting.Add(item.id))
+                {
+                    stack.Push(item);
+                    if (node.Parents != null)
+                    {
+                        foreach (Tensor parent in node.Parents) stack.Push(parent);
+                    }
+                    else
+                    {
+                        if (node.NeedLeft) stack.Push(node.Left);
+                        if (node.NeedRight) stack.Push(node.Right);
+                    }
+                    continue;
+                }
+                pending.Add(item.id, 0);
+                if (item.released && item.ReleasedEdgeNeeded(route,checkedPaths))
+                    throw new InvalidOperationException("The graph has been released. Use retain_graph on the first backward call.");
+                if (paths!=null) paths.Add(item.id,item.RememberRoute(paths));
+                if (node == null || !RouteEdges(node, pending, route)) continue;
+                item.ValidateSaved(node);
+                if (route != null) route.Add(item.id);
+                propagate.Add(item.id);
+            }
+            foreach (Tensor root in outputs) CountEdge(root, pending, route);
+        }
+
+        private static void Contribute(Tensor parent, Tensor delta, Dictionary<long, int> pending,
+                                       Dictionary<long, Tensor> gradients, Stack<Tensor> ready,
+                                       GradNode from = null)
+        {
+            if (!SameShape(delta.dimensions, parent.dimensions))
+                throw new InvalidOperationException("Internal gradient shape mismatch.");
+            if (from != null && AnomalyMode.IsEnabled && AnomalyMode.ShouldCheckNaN)
+            {
+                delta.EnsureHost(false);
+                for (int i = 0; i < delta.count; i++)
+                    if (double.IsNaN(delta.ReadDouble(delta.Address(i))))
+                        throw new InvalidOperationException($"Backward rule {from.Kind} returned NaN at element {i}.");
+            }
+            delta = delta.to_type(parent.dtype);
+            if (gradients.TryGetValue(parent.id, out Tensor old)) gradients[parent.id] = old.add(delta);
+            else gradients.Add(parent.id, delta);
+            int remaining = pending[parent.id] - 1;
+            pending[parent.id] = remaining;
+            if (remaining == 0) ready.Push(parent);
+        }
+
+        internal static Tensor[] Reverse(Tensor[] outputs, Tensor[] seeds, Tensor[] inputs, bool retainGraph,
+                                         bool createGraph, bool accumulate, bool allowUnused)
+        {
+            if (outputs == null || outputs.Length == 0) throw new ArgumentException("Expected at least one output.");
+            if (seeds != null && seeds.Length != outputs.Length)
+                throw new ArgumentException("Expected one gradient per output.");
+            if (inputs != null && inputs.Length == 0) throw new ArgumentException("Expected at least one input.");
+            var requested = new HashSet<long>();
+            HashSet<long> route = null;
+            if (inputs != null)
+            {
+                route = new HashSet<long>();
+                foreach (Tensor input in inputs)
+                {
+                    if (input is null || !input.tracking)
+                        throw new InvalidOperationException("Each requested input must require gradients.");
+                    requested.Add(input.id);
+                    route.Add(input.id);
+                }
+            }
+            for (int i = 0; i < outputs.Length; i++)
+            {
+                Tensor root = outputs[i];
+                if (root is null || !root.tracking)
+                    throw new InvalidOperationException("This tensor does not require gradients.");
+                Tensor seed = seeds == null ? null : seeds[i];
+                if (root.is_complex() != (seed is not null && seed.is_complex()))
+                    throw new ArgumentException("Complex outputs require an explicit complex gradient and real outputs require a real gradient.");
+                if (seed is null && root.count != 1)
+                    throw new ArgumentException("A non-scalar output requires an explicit gradient.");
+                if (seed is not null && !SameShape(root.dimensions, seed.dimensions))
+                    throw new ArgumentException("The upstream gradient shape must match the output.");
+                if (seed is not null) ResolvePlacement(root, seed);
+            }
+            foreach (var output in outputs) output.RequireValid();
+            if (inputs != null) foreach (var input in inputs) input.RequireValid();
+            // Saved graph edges are independent of the public tensor handle.
+            // Always leave the override before exposing control to callers.
+            savedReads++;
+            try { return RunReverse(outputs, seeds, inputs, retainGraph, createGraph,
+                                    accumulate, allowUnused, requested, route); }
+            finally { savedReads--; }
+        }
+
+        private static Tensor[] RunReverse(Tensor[] outputs, Tensor[] seeds, Tensor[] inputs,
+            bool retainGraph, bool createGraph, bool accumulate, bool allowUnused,
+            HashSet<long> requested, HashSet<long> route)
+        {
+            var pending = new Dictionary<long, int>();
+            var propagate = new HashSet<long>();
+            Dictionary<long,ReleasedRoute> paths = retainGraph ? null : new Dictionary<long,ReleasedRoute>();
+            PlanReverse(outputs, pending, route, propagate, paths);
+            if (!allowUnused && inputs != null)
+                foreach (Tensor input in inputs)
+                    if (!pending.ContainsKey(input.id))
+                        throw new InvalidOperationException("A requested input was not used. Set allow_unused to return a missing gradient.");
+
+            using var recording = torch.enable_grad(createGraph);
+            var gradients = new Dictionary<long, Tensor>();
+            var found = new Dictionary<long, Tensor>();
+            var stack = new Stack<Tensor>();
+            for (int i = 0; i < outputs.Length; i++)
+            {
+                Tensor root = outputs[i];
+                if (!Needed(root, route)) continue;
+                Tensor seed = seeds == null ? null : seeds[i];
+                if (seed is null) seed = torch.ones_like(root);
+                Contribute(root, createGraph ? seed : seed.detach(), pending, gradients, stack);
+            }
+            while (stack.Count > 0)
+            {
+                Tensor item = stack.Pop();
+                Tensor upstream = gradients[item.id];
+                gradients.Remove(item.id);
+                if (item.version.Placement != 0 && upstream.version.Placement != item.version.Placement)
+                    upstream = upstream.to(item.device);
+                bool target = requested.Contains(item.id);
+                if (target && !accumulate) found.Add(item.id, upstream);
+                if (item.tracking && ((accumulate && (inputs == null ? item.is_leaf : target)) ||
+                                      (item.retain && !item.is_leaf)))
+                {
+                    Tensor current = item.gradientValue;
+                    var updated = current is null ? upstream.clone() : current.add(upstream);
+                    // The leaf can outlive the scope running backward().
+                    if (!item.disposed && updated.OwningDisposeScope != item.OwningDisposeScope)
+                        updated.MoveToOtherDisposeScope(item.OwningDisposeScope);
+                    item.gradientValue = updated;
+                }
+                if (!propagate.Contains(item.id)) continue;
+                GradNode node = item.history;
+                if (node.Kind == Op.Histogram || node.Kind == Op.BinCount)
+                    throw new InvalidOperationException("The derivative for histogram and bincount is not implemented.");
+                if (node.Parents != null)
+                {
+                    Tensor[] deltas = null;
+                    if (node.Kind == Op.ChannelNorm)
+                    {
+                        var requestedEdges = new bool[3];
+                        for (int j = 0; j < node.Parents.Length; j++)
+                            requestedEdges[node.Starts[j]] = Needed(node.Parents[j],route);
+                        deltas = ChannelReverse(node,upstream,requestedEdges,createGraph);
+                    }
+                    else if (node.Kind == Op.Recurrent)
+                        deltas = GateReverse(node,upstream,createGraph);
+                    Tensor sharedBias = null;
+                    for (int i = 0; i < node.Parents.Length; i++)
+                    {
+                        Tensor input = node.Parents[i];
+                        if (!Needed(input, route)) continue;
+                        Tensor delta;
+                        if (node.Kind == Op.Recurrent && node.Starts[i]>=3)
+                        {
+                            // LSTM adds both projections with coefficient one.
+                            // GRU scales the hidden candidate by its reset gate.
+                            delta = sharedBias ?? SumTo(deltas[node.Starts[i]-3],input);
+                            if (node.Axis==4) sharedBias=delta;
+                        }
+                        else if (deltas != null)
+                            delta = deltas[node.Starts[i]];
+                        else if (node.Kind == Op.AddCMul || node.Kind == Op.AddCDiv || node.Kind == Op.Lerp)
+                            delta = CompoundDerivative(node,upstream,node.Starts[i]);
+                        else if (node.Kind == Op.Bounded)
+                            delta = BoundDerivative(node,upstream,node.Starts[i]);
+                        else delta = input.count == 0 ? torch.zeros_like(input) :
+                            upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));
+                        Contribute(input, delta, pending, gradients, stack, node);
+                    }
+                }
+                else
+                {
+                    Tensor x = createGraph ? node.Left : node.Left.detach();
+                    Tensor y = createGraph || node.Right is null ? node.Right : node.Right.detach();
+                    Tensor z = createGraph ? item : item.detach();
+                    if (node.NeedLeft && Needed(node.Left, route))
+                        Contribute(node.Left, Derivative(node, upstream, x, y, z, false), pending, gradients, stack, node);
+                    if (node.NeedRight && Needed(node.Right, route))
+                        Contribute(node.Right, Derivative(node, upstream, x, y, z, true), pending, gradients, stack, node);
+                }
+                if (!retainGraph)
+                {
+                    item.history = null;
+                    item.retired = paths[item.id];
+                }
+            }
+
+            if (accumulate) return null;
+            Tensor[] result = new Tensor[inputs.Length];
+            for (int i = 0; i < inputs.Length; i++)
+                if (found.TryGetValue(inputs[i].id, out Tensor value)) result[i] = value;
+            return result;
+        }
+    }
+}

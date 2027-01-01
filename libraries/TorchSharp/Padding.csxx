@@ -1,0 +1,147 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static ReflectionPad1d ReflectionPad1d(long padding)
+            => new ReflectionPad1d(WindowPlan.Repeat(2, padding));
+        public static ReflectionPad1d ReflectionPad1d((long, long) padding)
+            => new ReflectionPad1d(new long[] { padding.Item1, padding.Item2 });
+
+        public static ReflectionPad2d ReflectionPad2d(long padding)
+            => new ReflectionPad2d(WindowPlan.Repeat(4, padding));
+        public static ReflectionPad2d ReflectionPad2d((long, long, long, long) padding)
+            => new ReflectionPad2d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4 });
+
+        public static ReflectionPad3d ReflectionPad3d(long padding)
+            => new ReflectionPad3d(WindowPlan.Repeat(6, padding));
+        public static ReflectionPad3d ReflectionPad3d((long, long, long, long, long, long) padding)
+            => new ReflectionPad3d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4, padding.Item5, padding.Item6 });
+
+        public static ReplicationPad1d ReplicationPad1d(long padding)
+            => new ReplicationPad1d(WindowPlan.Repeat(2, padding));
+        public static ReplicationPad1d ReplicationPad1d((long, long) padding)
+            => new ReplicationPad1d(new long[] { padding.Item1, padding.Item2 });
+
+        public static ReplicationPad2d ReplicationPad2d(long padding)
+            => new ReplicationPad2d(WindowPlan.Repeat(4, padding));
+        public static ReplicationPad2d ReplicationPad2d((long, long, long, long) padding)
+            => new ReplicationPad2d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4 });
+
+        public static ReplicationPad3d ReplicationPad3d(long padding)
+            => new ReplicationPad3d(WindowPlan.Repeat(6, padding));
+        public static ReplicationPad3d ReplicationPad3d((long, long, long, long, long, long) padding)
+            => new ReplicationPad3d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4, padding.Item5, padding.Item6 });
+
+        public static ConstantPad1d ConstantPad1d(long padding, double value)
+            => new ConstantPad1d(WindowPlan.Repeat(2, padding), value);
+        public static ConstantPad1d ConstantPad1d((long, long) padding, double value)
+            => new ConstantPad1d(new long[] { padding.Item1, padding.Item2 }, value);
+
+        public static ConstantPad2d ConstantPad2d(long padding, double value)
+            => new ConstantPad2d(WindowPlan.Repeat(4, padding), value);
+        public static ConstantPad2d ConstantPad2d((long, long, long, long) padding, double value)
+            => new ConstantPad2d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4 }, value);
+
+        public static ConstantPad3d ConstantPad3d(long padding, double value)
+            => new ConstantPad3d(WindowPlan.Repeat(6, padding), value);
+        public static ConstantPad3d ConstantPad3d((long, long, long, long, long, long) padding, double value)
+            => new ConstantPad3d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4, padding.Item5, padding.Item6 }, value);
+
+        public static ZeroPad2d ZeroPad2d(long padding)
+            => new ZeroPad2d(WindowPlan.Repeat(4, padding));
+        public static ZeroPad2d ZeroPad2d((long, long, long, long) padding)
+            => new ZeroPad2d(new long[] { padding.Item1, padding.Item2, padding.Item3, padding.Item4 });
+
+        public static partial class functional
+        {
+            public static Tensor pad(Tensor input, long pad, PaddingModes mode = PaddingModes.Constant, double value = 0)
+                => functional.pad(input, WindowPlan.Repeat(2 * (int)input.dim(), pad), mode, value);
+
+            public static Tensor pad(Tensor input, (long, long) pad, PaddingModes mode = PaddingModes.Constant, double value = 0)
+                => functional.pad(input, nn.Pair(pad), mode, value);
+
+            public static Tensor pad(Tensor input, (long, long, long, long) pad,
+                                     PaddingModes mode = PaddingModes.Constant, double value = 0)
+                => functional.pad(input, new long[] { pad.Item1, pad.Item2, pad.Item3, pad.Item4 }, mode, value);
+
+            public static Tensor pad(Tensor input, ReadOnlySpan<long> pad, PaddingModes mode = PaddingModes.Constant, double value = 0)
+                => functional.pad(input, DimensionList(pad), mode, value);
+
+            public static Tensor pad(Tensor input, long[] pad, PaddingModes mode = PaddingModes.Constant, double value = 0)
+            {
+                if (pad == null || pad.Length % 2 != 0 || pad.Length > 2 * input.dim())
+                    throw new ArgumentException("Padding needs pairs starting from the last dimension.");
+                bool fixedValue = mode == PaddingModes.Constant || mode == PaddingModes.Zeros;
+                if (!fixedValue && mode != PaddingModes.Replicate && mode != PaddingModes.Reflect && mode != PaddingModes.Circular)
+                    throw new ArgumentException("Unsupported padding mode.");
+                if (mode != PaddingModes.Constant && value != 0.0)
+                    throw new ArgumentException("Only constant padding accepts a fill value.");
+                int axes = pad.Length / 2;
+                if (!fixedValue && (axes < 1 || axes > 3 || input.dim() < axes + 1 || input.dim() > axes + 2))
+                    throw new ArgumentException("Nonconstant padding needs channels and one to three spatial dimensions.");
+                Tensor result = input;
+                bool copied = false;
+                for (int i = 0; i < axes; i++)
+                {
+                    int axis = (int)input.dim() - 1 - i;
+                    long left = pad[i * 2];
+                    long right = pad[i * 2 + 1];
+                    long n = input.size(axis);
+                    if (left < int.MinValue || left > int.MaxValue || right < int.MinValue || right > int.MaxValue ||
+                        n + left + right > int.MaxValue || n + left + right < (fixedValue ? 0 : 1))
+                        throw new ArgumentException("Padding produces an invalid dimension.");
+                    if (left == 0 && right == 0) continue;
+                    if (fixedValue)
+                    {
+                        long skip = Math.Max(0L, -left);
+                        long keep = n - skip - Math.Max(0L, -right);
+                        if (keep < 0) throw new ArgumentException("Padding crops beyond the input.");
+                        if (keep != n) result = result.narrow(axis, skip, keep);
+                        if (left <= 0 && right <= 0) continue;
+                        var parts = new Tensor[1 + (left > 0 ? 1 : 0) + (right > 0 ? 1 : 0)];
+                        int pos = 0;
+                        if (left > 0) parts[pos++] = Border(result, axis, left, value);
+                        parts[pos++] = result;
+                        if (right > 0) parts[pos] = Border(result, axis, right, value);
+                        result = torch.cat(parts, axis);
+                    }
+                    else
+                    {
+                        if (n < 1 || (mode == PaddingModes.Reflect && (left >= n || right >= n)))
+                            throw new ArgumentException("Reflection needs smaller padding than the input.");
+                        long skip = Math.Max(0L, -left);
+                        long keep = n - skip - Math.Max(0L, -right);
+                        if (mode == PaddingModes.Circular && (keep <= 0 || left > keep || right > keep))
+                            throw new ArgumentException("Circular padding cannot wrap more than once.");
+                        long[] ids = new long[(int)(n + left + right)];
+                        for (int j = 0; j < ids.Length; j++)
+                        {
+                            long x = j - left;
+                            if (mode == PaddingModes.Replicate) x = Math.Min(n - 1, Math.Max(0L, x));
+                            else if (mode == PaddingModes.Reflect) x = x < 0 ? -x : (x < n ? x : 2 * n - 2 - x);
+                            else x = skip + (x - skip + keep) % keep;
+                            ids[j] = x;
+                        }
+                        result = result.index_select(axis, torch.tensor(ids));
+                    }
+                    copied = true;
+                }
+                return copied ? result : result.clone();
+            }
+
+            private static Tensor Border(Tensor source, int axis, long width, double value)
+            {
+                long[] shape = source.shape;
+                shape[axis] = width;
+                var edge = new Tensor(shape, source.dtype);
+                if (value != 0.0) edge.fill_(value);
+                return edge.Place(source.PreferredDevice);
+            }
+        }
+    }
+}

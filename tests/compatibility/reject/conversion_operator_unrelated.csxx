@@ -1,0 +1,2 @@
+System.Console.WriteLine(0);
+public struct X { public static implicit operator int(long x) => 0; }

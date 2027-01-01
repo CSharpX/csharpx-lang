@@ -1,0 +1,63 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public partial class Module
+        {
+            // Keep all registered paths, including aliases. parameters() deduplicates
+            // for optimizer updates, but a checkpoint must keep both tied names.
+            public virtual Dictionary<string, Tensor> state_dict(
+                Dictionary<string, Tensor> destination = null, string prefix = null)
+            {
+                EnsureActive();
+                if (destination == null) destination = new Dictionary<string, Tensor>();
+                string path = string.IsNullOrEmpty(prefix) ? "" : prefix + ".";
+                foreach (var p in weights)
+                    if (!destination.ContainsKey(path + p.name)) destination.Add(path + p.name, p.parameter);
+                foreach (var b in state)
+                    if (b.persistent && !destination.ContainsKey(path + b.name)) destination.Add(path + b.name, b.buffer);
+                foreach (var child in submodules) child.module.state_dict(destination, path + child.name);
+                return destination;
+            }
+
+            private static bool SkipKey(string[] skip, string key)
+            {
+                if (skip != null) foreach (string name in skip) if (name == key) return true;
+                return false;
+            }
+
+            public virtual StateDictResult load_state_dict(
+                Dictionary<string, Tensor> source, bool strict = true, string[] skip = null)
+            {
+                if (source == null) throw new ArgumentNullException("source");
+                var destination = state_dict();
+                var missing = new List<string>();
+                var unexpected = new List<string>();
+                foreach (var entry in destination)
+                    if (!SkipKey(skip,entry.Key) && !source.ContainsKey(entry.Key)) missing.Add(entry.Key);
+                foreach (var entry in source)
+                {
+                    if (SkipKey(skip,entry.Key)) continue;
+                    if (!destination.ContainsKey(entry.Key)) unexpected.Add(entry.Key);
+                    else if (entry.Value is null || !Tensor.SameShape(entry.Value.shape,destination[entry.Key].shape))
+                        throw new ArgumentException("Tensor shape mismatch for " + entry.Key);
+                }
+                if (strict && (missing.Count != 0 || unexpected.Count != 0))
+                    throw new InvalidOperationException("State dictionary keys do not match the registered parameters and buffers.");
+
+                // Validate the entire key set and shapes before the first write.
+                // copy_ keeps live optimizer references and increments the version.
+                using var guard = no_grad();
+                foreach (var entry in source)
+                    if (!SkipKey(skip,entry.Key) && destination.ContainsKey(entry.Key))
+                        destination[entry.Key].copy_(entry.Value);
+                return new StateDictResult(missing, unexpected);
+            }
+        }
+    }
+}

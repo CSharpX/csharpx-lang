@@ -103,6 +103,137 @@ static class Program
 }
 
 #[test]
+fn iterator_invocations_keep_hoisted_receivers_labels_and_member_paths() {
+    let dir = tempdir().unwrap();
+    let app = dir.path().join("IteratorCall.csxx");
+    fs::write(
+        &app,
+        r#"
+using System;
+using System.Collections.Generic;
+var stream = new History<int>();
+foreach (int n in stream) Console.WriteLine(n);
+foreach (int n in History<int>.Call(new Wrapper())) Console.WriteLine(n);
+
+sealed class Counter {
+    int calls;
+    public int Count() => 2;
+    public int Read(int first, int second) { calls++; return calls*100 + first*10 + second; }
+    public V Echo<V>(V value) => value;
+}
+sealed class Wrapper { public Counter Value = new Counter(); }
+sealed class History<T> : IEnumerable<int> {
+    Counter Make() => new Counter();
+    public IEnumerator<int> GetEnumerator() {
+        var local = Make();
+        int count = local.Count();
+        for (int i=0; i<count; i++) {
+            int other = i+4;
+            yield return local.Read(second:other,first:i);
+        }
+        yield return local.Echo<int>(9);
+    }
+    public static IEnumerable<int> Call(Wrapper input) {
+        yield return input.Value.Count();
+        yield return input.Value.Read(3,5);
+        yield return Math.Abs(-8);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = csxx().arg("run").arg(&app).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "104\n215\n9\n2\n135\n8\n"
+    );
+}
+
+#[test]
+fn suspended_foreach_and_linq_dispose_exactly_once_on_all_exits() {
+    let dir = tempdir().unwrap();
+    let app = dir.path().join("IteratorDispose.csxx");
+    fs::write(
+        &app,
+        r#"
+using System;
+using System.Linq;
+using System.Collections.Generic;
+static class Probe
+{
+    public static int Trace;
+    public static IEnumerable<int> Values(int mark, bool fail=false)
+    {
+        try {
+            yield return mark;
+            yield return mark+1;
+        }
+        finally {
+            Trace = Trace*10+mark;
+            if (fail) throw new InvalidOperationException("cleanup");
+        }
+    }
+    public static IEnumerable<int> Nested(int mode)
+    {
+        foreach (int i in Values(1)) {
+            foreach (int j in Values(2,mode==4)) {
+                yield return i+j;
+                if (mode==1) yield break;
+                if (mode==2) throw new InvalidOperationException("advance");
+                if (mode==3) break;
+            }
+        }
+    }
+    public static int Main()
+    {
+        var cursor=Nested(0).GetEnumerator();
+        if (!cursor.MoveNext() || cursor.Current != 3 || Trace!=0) return 1;
+        cursor.Dispose();
+        cursor.Dispose();
+        if (Trace!=21 || cursor.MoveNext()) return 2;
+        for (int mode=0; mode<5; mode++) {
+            Trace=0;
+            var it=Nested(mode).GetEnumerator();
+            bool failed=false;
+            try { while (it.MoveNext()) { if (mode==4) it.Dispose(); } }
+            catch (InvalidOperationException) { failed=true; }
+            if (failed!=(mode==2 || mode==4)) return 10+mode;
+            if (Trace!=(mode==0 || mode==3 ? 221 : 21)) return 20+mode;
+            it.Dispose();
+            if (Trace!=(mode==0 || mode==3 ? 221 : 21)) return 30+mode;
+        }
+        Trace=0;
+        foreach (int i in Values(3).Where(n=>n>0).Select(n=>n*2)) break;
+        if (Trace!=3) return 40;
+        Trace=0;
+        if (!Values(4).Any() || Trace!=4) return 41;
+        Trace=0;
+        if (Values(5).Select(n=>n+1).First()!=6 || Trace!=5) return 42;
+        Trace=0;
+        foreach (int i in Values(1).SelectMany(n=>Values(2))) break;
+        if (Trace!=21) return 43;
+        Trace=0;
+        foreach (int i in Values(6).Concat(Values(7))) { if (i==8) break; }
+        if (Trace!=67) return 44;
+        Trace=0;
+        foreach (int i in Values(1).Zip(Values(2),(a,b)=>a+b)) break;
+        if (Trace!=21) return 45;
+        return 0;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = csxx().arg("run").arg(&app).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
 fn yield_iterators_infinite_streams_disposal_and_async_enumerable() {
     let dir = tempdir().unwrap();
     let app = dir.path().join("IteratorsApp.csxx");

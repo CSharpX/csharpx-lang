@@ -1,0 +1,89 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void BagDevice(Tensor output, BagPlan plan, Tensor samples, Tensor grad, int pass)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                var p = new Kernels.BagShape {
+                    rows=(int)size(0), width=(int)size(1), bags=plan.Bags, length=plan.End,
+                    pad=plan.Padding, mode=(int)plan.Mode, stride=plan.Fixed, scale=plan.Scale,
+                    precision=dtype==float16 ? 1 : dtype==torch.bfloat16 ? 2 : 0,
+                    narrow=plan.Tokens.dtype==int32, weighted=samples is not null, save=plan.Winners is not null
+                };
+                if (grad is not null) grad = grad.CastData(float32);
+                if (samples is not null && pass!=2) samples = samples.CastData(float32);
+                nint none = IntPtr.Zero;
+                nint ids = DisposeScope.Input(plan.Tokens,0);
+                nint offsets = plan.Offsets is null ? none : DisposeScope.Input(plan.Offsets,1);
+                nint table = pass==1 ? none : DisposeScope.Input(this,2);
+                long selectedOwner = 0;
+                nint selected = none;
+                if (p.save)
+                    selected = pass==0 ? DisposeScope.Output((ulong)plan.Winners.nbytes,out selectedOwner) :
+                                         DisposeScope.Input(plan.Winners,2);
+                nint weights = !p.weighted || pass==2 ? none : DisposeScope.Input(samples,3);
+                nint gradient = pass==0 ? none : DisposeScope.Input(grad,4);
+                nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                nint counts = none;
+                nint longIds = p.narrow ? none : ids;
+                nint intIds = p.narrow ? ids : none;
+                nint longOffsets = p.narrow ? none : offsets;
+                nint intOffsets = p.narrow ? offsets : none;
+                nint full = p.precision==0 ? table : none;
+                nint packed = p.precision==0 ? none : table;
+                if (pass==1 && p.scale)
+                {
+                    ulong bytes = (ulong)p.rows*4UL;
+                    counts = DisposeScope.Workspace(5,bytes);
+                    Cuda.Check(Cuda.cudaMemsetAsync(counts,0,bytes,DisposeScope.BeginDispatch()));
+                    int start = 0;
+                    while (start<p.length)
+                    {
+                        int n = Math.Min(p.length-start,65535*256);
+                        Cuda.Check(Kernels.BagFrequency((n+255)/256,256,longIds,intIds,counts,
+                                                       p,start,DisposeScope.BeginDispatch()));
+                        start += n;
+                    }
+                }
+                if (pass==1 || (pass==2 && p.length!=output.count))
+                    Cuda.Check(Cuda.cudaMemsetAsync(dst,0,(ulong)output.nbytes,DisposeScope.BeginDispatch()));
+                int work = pass==2 ? p.length : p.bags*p.width;
+                int first = 0;
+                while (first<work)
+                {
+                    int n = Math.Min(work-first,65535*256);
+                    int blocks = (n+255)/256;
+                    nint stream = DisposeScope.BeginDispatch();
+                    if (pass==0)
+                        Cuda.Check(Kernels.BagReduce(blocks,256,full,packed,longIds,intIds,longOffsets,intOffsets,
+                                                     weights,dst,selected,p,first,stream));
+                    else if (pass==1)
+                        Cuda.Check(Kernels.BagScatter(blocks,256,selected,longIds,intIds,longOffsets,intOffsets,
+                                                      weights,counts,gradient,dst,p,first,stream));
+                    else
+                        Cuda.Check(Kernels.BagSampleGrad(blocks,256,full,packed,longIds,intIds,longOffsets,intOffsets,
+                                                         gradient,dst,p,first,stream));
+                    first += n;
+                }
+                output.AttachDevice(dst,owner);
+                if (pass==0 && p.save)
+                {
+                    plan.Winners.AttachDevice(selected,selectedOwner);
+                    if (own) plan.Winners.EnsureHost(true);
+                }
+                if (own) output.EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

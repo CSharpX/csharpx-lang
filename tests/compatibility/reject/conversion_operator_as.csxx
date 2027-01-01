@@ -1,0 +1,4 @@
+var x = new X();
+var y = x as Y;
+public class X { public static implicit operator Y(X x) => new Y(); }
+public class Y {}

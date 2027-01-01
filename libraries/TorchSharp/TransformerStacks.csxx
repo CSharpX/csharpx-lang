@@ -1,0 +1,74 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class TransformerEncoder : nn.Module<Tensor,Tensor,Tensor,Tensor>,
+    nn.IModule<Tensor,Tensor,Tensor>, nn.IModule<Tensor,Tensor>
+{
+    public ModuleList<TransformerEncoderLayer> layers { get; }
+    public long num_layers => layers.Count;
+    public LayerNorm norm { get; }
+
+    internal TransformerEncoder(TransformerEncoderLayer prototype,long count,bool finalNorm = false)
+        : base("TransformerEncoder")
+    {
+        if (prototype==null || count<=0 || count>int.MaxValue) throw new ArgumentException("Expected a prototype and positive layer count.");
+        layers=new ModuleList<TransformerEncoderLayer>();
+        for (int i=0; i<count; i++)
+            layers.Add(finalNorm && i==0 ? prototype : new TransformerEncoderLayer(prototype));
+        register_module("layers",layers);
+        if (finalNorm)
+        {
+            norm=nn.LayerNorm(prototype.self_attn.embed_dim);
+            register_module("norm",norm);
+        }
+    }
+
+    public override Tensor forward(Tensor src,Tensor src_mask,Tensor src_key_padding_mask)
+    {
+        Tensor x=src;
+        for (int i=0; i<layers.Count; i++) x=layers[i].call(x,src_mask,src_key_padding_mask);
+        return norm==null ? x : norm.call(x);
+    }
+    public new Tensor call(Tensor src,Tensor src_mask,Tensor src_key_padding_mask)
+        => base.call(src,src_mask,src_key_padding_mask);
+    public Tensor call(Tensor src,Tensor src_mask) => base.call(src,src_mask,null);
+    public Tensor call(Tensor src) => base.call(src,null,null);
+}
+
+public sealed class TransformerDecoder : nn.Module<Tensor,Tensor,Tensor,Tensor,Tensor,Tensor,Tensor>
+{
+    public ModuleList<TransformerDecoderLayer> layers { get; }
+    public long num_layers => layers.Count;
+    public LayerNorm norm { get; }
+
+    internal TransformerDecoder(TransformerDecoderLayer prototype,long count,bool finalNorm = false)
+        : base("TransformerDecoder")
+    {
+        if (prototype==null || count<=0 || count>int.MaxValue) throw new ArgumentException("Expected a prototype and positive layer count.");
+        layers=new ModuleList<TransformerDecoderLayer>();
+        for (int i=0; i<count; i++)
+            layers.Add(finalNorm && i==0 ? prototype : new TransformerDecoderLayer(prototype));
+        register_module("layers",layers);
+        if (finalNorm)
+        {
+            norm=nn.LayerNorm(prototype.self_attn.embed_dim);
+            register_module("norm",norm);
+        }
+    }
+
+    public override Tensor forward(Tensor tgt,Tensor memory,Tensor tgt_mask,Tensor memory_mask = null,
+        Tensor tgt_key_padding_mask = null,Tensor memory_key_padding_mask = null)
+    {
+        Tensor x=tgt;
+        for (int i=0; i<layers.Count; i++)
+            x=layers[i].call(x,memory,tgt_mask,memory_mask,tgt_key_padding_mask,memory_key_padding_mask);
+        return norm==null ? x : norm.call(x);
+    }
+
+    public new Tensor call(Tensor tgt,Tensor memory,Tensor tgt_mask,Tensor memory_mask = null,
+        Tensor tgt_key_padding_mask = null,Tensor memory_key_padding_mask = null)
+        => base.call(tgt,memory,tgt_mask,memory_mask,tgt_key_padding_mask,memory_key_padding_mask);
+    public Tensor call(Tensor tgt,Tensor memory) => base.call(tgt,memory,null,null,null,null);
+}

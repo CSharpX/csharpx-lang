@@ -1,0 +1,171 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public bool is_cuda => version.Placement > 0 || is_device_resident;
+        public DeviceType device_type => is_cuda ? DeviceType.CUDA : DeviceType.CPU;
+        public int device_index => version.Placement > 0 ? version.Placement - 1 :
+            (is_device_resident ? torch.cuda.current_device() : -1);
+        public Device device => new Device(device_type, device_index);
+        internal Device PreferredDevice => version.Placement == 0 ? null : device;
+
+        internal static int ResolvePlacement(Tensor left, Tensor right = null)
+        {
+            left.RequireValid();
+            if (right is not null) right.RequireValid();
+            int a = left.version.Placement;
+            int b = right is null ? 0 : right.version.Placement;
+            if (a < 0 && b > 0 && left.dim() == 0) a = 0;
+            if (b < 0 && a > 0 && right.dim() == 0) b = 0;
+            if (a != 0 && b != 0 && a != b)
+                throw new ArgumentException("Tensor devices differ. Use to() to move an operand.");
+            int target = a != 0 ? a : b;
+            if (target > 0 && target - 1 != torch.cuda.current_device())
+                throw new InvalidOperationException("Select the tensor's device before using it.");
+            return target;
+        }
+
+        internal static bool Accelerate(Tensor left, Tensor right = null) => ResolvePlacement(left, right) >= 0;
+
+        // Only a fresh factory or copy may attach a new device mirror. An
+        // externally supplied from_array() must remain mutable by its owner.
+        internal Tensor Place(Device requested)
+        {
+            if (requested == null) return this;
+            version.Placement = torch.cuda.Resolve(requested);
+#if CSXX_GPU_HOST
+            if (version.Placement > 0 && DisposeScope.Active && count != 0)
+            {
+                nint address = DisposeScope.Persist(this, out long owner);
+                AttachDevice(address, owner);
+                version.Pending = false;
+            }
+#endif
+            return this;
+        }
+
+#if CSXX_GPU_HOST
+        public bool is_device_resident => version.Device != IntPtr.Zero;
+
+        internal void AttachDevice(nint address, long owner)
+        {
+            if (!dense || origin != 0 || StorageLength != count || address == IntPtr.Zero)
+                throw new InvalidOperationException("A complete output allocation is required.");
+            version.Device = address;
+            version.Owner = owner;
+            version.Pending = true;
+        }
+
+        internal void FlushModuleStorage(long owner)
+        {
+            if (version.Device == IntPtr.Zero || version.Owner != owner) return;
+            // A view may still own the storage after this handle was disposed.
+            savedReads++;
+            try { EnsureHost(false); }
+            finally { savedReads--; }
+            // ReleaseFrame owns the actual free, including on error paths.
+            version.Device = IntPtr.Zero;
+            version.Owner = 0;
+            version.Pending = false;
+        }
+
+        internal nint BorrowDevice()
+        {
+            RequireValid();
+            if (!is_device_resident || !dense || SignedView) return IntPtr.Zero;
+            DisposeScope.CheckOwner(version.Owner);
+            return new IntPtr(version.Device.ToInt64() + ByteOrigin);
+        }
+#else
+        public bool is_device_resident => false;
+#endif
+
+        // The public values array is mutable. Once exposed it is authoritative.
+        // A scalar read or the packed copy of a strided view can retain the mirror.
+        private void EnsureHost(bool expose)
+        {
+            RequireValid();
+#if CSXX_GPU_HOST
+            if (!is_device_resident) return;
+            DisposeScope.CheckOwner(version.Owner);
+            if (version.Pending)
+            {
+                DisposeScope.Download(version.Owner, version.Device, this);
+                version.Pending = false;
+            }
+            if (expose)
+            {
+                DisposeScope.ReleaseStorage(version);
+                version.Device = IntPtr.Zero;
+            }
+#endif
+        }
+
+        public Tensor cpu() => to(torch.CPU);
+
+        public Tensor cuda(Device device = null, bool non_blocking = false)
+        {
+            if (device != null && device.type != DeviceType.CUDA)
+                throw new ArgumentException("Expected an accelerator device.");
+            return to(device == null ? torch.CUDA : device, non_blocking: non_blocking);
+        }
+
+        public Tensor to(DeviceType deviceType, int deviceIndex = -1, bool copy = false,
+                         bool disposeAfter = false, bool non_blocking = false)
+            => to(new Device(deviceType, deviceIndex), copy, disposeAfter, non_blocking);
+
+        public Tensor to(string device, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+            => to(new Device(device), copy, disposeAfter, non_blocking);
+
+        public Tensor to(Tensor other, bool non_blocking = false)
+            => to(other.dtype, other.device, non_blocking: non_blocking);
+
+        public Tensor to(torch.Device device, bool copy = false, bool disposeAfter = false, bool non_blocking = false)
+        {
+            RequireValid();
+            int target = torch.cuda.Resolve(device);
+            if (!copy && (version.Placement == target || (target > 0 && is_device_resident)))
+            {
+#if CSXX_GPU_HOST
+                if (is_device_resident) DisposeScope.CheckOwner(version.Owner);
+                if (target < 0 || !DisposeScope.Active || is_device_resident || count == 0) return FinishConversion(this, disposeAfter);
+#else
+                return FinishConversion(this, disposeAfter);
+#endif
+            }
+#if !CSXX_GPU_HOST
+            if (!copy && target < 0) return FinishConversion(this, disposeAfter);
+#endif
+            var result = NewCopy(dimensions);
+#if CSXX_GPU_HOST
+            if (target > 0 && is_device_resident && count > 0)
+            {
+                CopyDeviceInto(result);
+                result.version.Placement = target;
+                return FinishConversion(Track(result, Op.Transfer, this), disposeAfter);
+            }
+#endif
+            EnsureHost(false);
+            for (int i = 0; i < count; i++) result.CopyElement(this, Address(i), i);
+            return FinishConversion(Track(result.Place(device), Op.Transfer, this), disposeAfter);
+        }
+
+        public Tensor DetachFromDisposeScope()
+        {
+            if (registration == null) KeepStorage(null);
+            else registration.Owner.Detach(this);
+            return this;
+        }
+
+        public Tensor MoveToOuterDisposeScope()
+        {
+            RequireValid();
+            if (registration != null) registration.Owner.MoveToOuter(this);
+            return this;
+        }
+    }
+}

@@ -1,0 +1,22 @@
+static unsafe class Kernels
+{
+    private static void Rendezvous() => __grid_sync();
+    private static int Index()
+    {
+        int b = blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
+        int t = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        return b * blockDim.x * blockDim.y * blockDim.z + t;
+    }
+
+    public static void Exchange(int* data, byte scale, bool positive, short bias)
+    {
+        int i = Index();
+        int count = gridDim.x * gridDim.y * gridDim.z * blockDim.x * blockDim.y * blockDim.z;
+        data[i] = (positive ? i : -i) * (int)scale + (int)bias;
+        Rendezvous();
+        int next = data[i + 1 == count ? 0 : i + 1];
+        // Finish every read before overwriting the input.
+        __grid_sync();
+        data[i] = next;
+    }
+}

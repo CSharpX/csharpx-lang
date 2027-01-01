@@ -1,0 +1,148 @@
+using System;
+using static Cuda;
+unsafe
+{
+    nint e = new IntPtr(4294967299L);
+    nint ev = new IntPtr(4294967307L);
+    nint src = new IntPtr(8589934595L);
+    nint dst = new IntPtr(12884901889L);
+    const ulong width = 4294967305UL;
+    Check(cudaGraphCreate(out nint graph,0U));
+    Check(cudaGraphDebugDotPrint(graph,"★☀ graph.dot",cudaGraphDebugDotFlagsKernelNodeParams | cudaGraphDebugDotFlagsHandles));
+    Check(cudaGraphAddEmptyNode(out nint a,graph,IntPtr.Zero,0UL));
+    Check(cudaGraphClone(out nint clone,graph));
+    Check(cudaGraphNodeFindInClone(out nint b,a,clone));
+    var instantiate = new cudaGraphInstantiateParams { flags=width, uploadStream=src };
+    Check(cudaGraphInstantiateWithParams(out nint exec,graph,ref instantiate));
+    if (exec != e || instantiate.errNode_out != b || instantiate.result_out != cudaGraphInstantiateInvalidStructure ||
+        cudaGraphExecUpdate(exec,clone,out var problem) != cudaErrorGraphExecUpdateFailure ||
+        problem.result != cudaGraphExecUpdateErrorTopologyChanged || problem.errorNode != b || problem.errorFromNode != a)
+        throw new Exception("Graph instantiation and update results");
+    Check(cudaGraphNodeGetType(a,out int type));
+    Check(cudaGraphNodeSetEnabled(e,b,0U));
+    Check(cudaGraphNodeGetEnabled(e,b,out uint enabled));
+    if (type != cudaGraphNodeTypeMemcpy || enabled != 1U) throw new Exception("Node type and state");
+    ulong n = 0;
+    Check(cudaGraphGetNodes(graph,IntPtr.Zero,ref n));
+    if (n != width) throw new Exception("64-bit graph count");
+    n = 1UL;
+    nint first = IntPtr.Zero;
+    nint second = IntPtr.Zero;
+    nint input = (nint)(&first);
+    nint output = (nint)(&second);
+    cudaGraphEdgeData edge = default;
+    nint tag = (nint)(&edge);
+    Check(cudaGraphGetRootNodes(graph,input,ref n));
+    Check(cudaGraphGetEdges(graph,input,output,ref n));
+    Check(cudaGraphGetEdges_v2(graph,input,output,tag,ref n));
+    Check(cudaGraphAddChildGraphNode(out nint child,graph,input,width,clone));
+    Check(cudaGraphChildGraphNodeGetGraph(child,out nint borrowed));
+    if (borrowed != clone) throw new Exception("Borrowed child handle");
+    Check(cudaGraphExecChildGraphNodeSetParams(e,child,borrowed));
+    if (first != a || second != b || edge.from_port != 2 || edge.type != 1) throw new Exception("Edge data");
+    Check(cudaGraphNodeGetDependencies(a,output,ref n));
+    Check(cudaGraphNodeGetDependencies_v2(a,output,tag,ref n));
+    Check(cudaGraphNodeGetDependentNodes(a,output,ref n));
+    Check(cudaGraphNodeGetDependentNodes_v2(a,output,tag,ref n));
+    Check(cudaGraphAddDependencies(graph,input,output,width));
+    Check(cudaGraphAddDependencies_v2(graph,input,output,tag,width));
+    Check(cudaGraphRemoveDependencies(graph,input,output,width));
+    Check(cudaGraphRemoveDependencies_v2(graph,input,output,tag,width));
+    Check(cudaGraphAddMemcpyNode1D(out nint node,graph,input,n,dst,src,width,cudaMemcpyDeviceToHost));
+    Check(cudaGraphMemcpyNodeSetParams1D(node,dst,src,width,cudaMemcpyDeviceToHost));
+    Check(cudaGraphExecMemcpyNodeSetParams1D(e,node,dst,src,width,cudaMemcpyDeviceToHost));
+    {
+        cudaMemAllocNodeParams alloc = default;
+        alloc.poolProps.location.id = 17;
+        alloc.accessDescs = src;
+        alloc.accessDescCount = width;
+        alloc.bytesize = width + 7UL;
+        Check(cudaGraphAddMemAllocNode(out nint made,graph,input,width,ref alloc));
+        Check(cudaGraphMemAllocNodeGetParams(made,out var loaded));
+        Check(cudaGraphAddMemFreeNode(out nint released,graph,input,width,alloc.dptr));
+        Check(cudaGraphMemFreeNodeGetParams(released,out nint address));
+        if (made != b || released != b || alloc.dptr != dst || loaded.dptr != dst || address != dst ||
+            loaded.bytesize != width + 7UL || loaded.accessDescCount != width ||
+            loaded.poolProps.location.id != 17) throw new Exception("Memory node ABI");
+        cudaGraphNodeParams generic = default;
+        generic.type = cudaGraphNodeTypeMemAlloc;
+        generic.alloc.bytesize = width;
+        generic.alloc.poolProps.location.id = 17;
+        Check(cudaGraphAddNode(out made,graph,input,width,ref generic));
+        if (generic.alloc.dptr != dst) throw new Exception("Generic allocation ABI");
+        generic = default;
+        generic.type = cudaGraphNodeTypeMemFree;
+        generic.free.dptr = dst;
+        Check(cudaGraphAddNode(out released,graph,input,width,ref generic));
+    }
+    var k = new cudaKernelNodeParams { func=src, gridDim=new dim3(3,5,7), blockDim=new dim3(11,13,17),
+                                      sharedMemBytes=31U, kernelParams=dst };
+    var copy = new cudaMemcpy3DParms { srcArray=src,dstArray=dst,extent=make_cudaExtent(width,2UL,4UL) };
+    var fill = new cudaMemsetParams { dst=dst,pitch=width,elementSize=2U,width=width,height=width };
+    var host = new cudaHostNodeParams { fn=src,userData=dst };
+    {
+        cudaGraphNodeParams tagged = default;
+        tagged.type = cudaGraphNodeTypeKernel;
+        tagged.kernel = new cudaKernelNodeParamsV2 { func=src, gridDim=new dim3(2,3,31), sharedMemBytes=12U, kernelParams=dst };
+        Check(cudaGraphAddNode(out node,graph,input,width,ref tagged));
+        if (node != b) throw new Exception("Generic kernel node ABI");
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeMemcpy;
+        tagged.memcpy.copyParams.extent.width = width;
+        tagged.memcpy.copyParams.dstPtr.ptr = dst;
+        Check(cudaGraphAddNode_v2(out node,graph,input,tag,width,ref tagged));
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeMemset;
+        tagged.memset.width = width;
+        tagged.memset.dst = dst;
+        Check(cudaGraphNodeSetParams(a,ref tagged));
+        tagged = default;
+        tagged.type = cudaGraphNodeTypeWaitEvent;
+        tagged.eventWait.@event = ev;
+        Check(cudaGraphExecNodeSetParams(e,a,ref tagged));
+    }
+    {
+        Check(cudaGraphAddKernelNode(out node,graph,input,n,ref k));
+        Check(cudaGraphKernelNodeGetParams(node,out var x));
+        if (x.func != src || x.gridDim.z != 7 || x.blockDim.y != 13 || x.sharedMemBytes != 31U || x.kernelParams != dst) throw new Exception("Kernel node ABI");
+        Check(cudaGraphKernelNodeSetParams(node,ref k));
+        Check(cudaGraphExecKernelNodeSetParams(e,node,ref k));
+    }
+    {
+        Check(cudaGraphAddMemcpyNode(out node,graph,input,n,ref copy));
+        Check(cudaGraphMemcpyNodeGetParams(node,out var x));
+        if (x.srcArray != src || x.dstArray != dst || x.extent.width != width) throw new Exception("Memcpy node ABI");
+        Check(cudaGraphMemcpyNodeSetParams(node,ref copy));
+        Check(cudaGraphExecMemcpyNodeSetParams(e,node,ref copy));
+    }
+    {
+        Check(cudaGraphAddMemsetNode(out node,graph,input,n,ref fill));
+        Check(cudaGraphMemsetNodeGetParams(node,out var x));
+        if (x.dst != dst || x.pitch != width || x.elementSize != 2U || x.height != width) throw new Exception("Memset node ABI");
+        Check(cudaGraphMemsetNodeSetParams(node,ref fill));
+        Check(cudaGraphExecMemsetNodeSetParams(e,node,ref fill));
+    }
+    {
+        Check(cudaGraphAddHostNode(out node,graph,input,n,ref host));
+        Check(cudaGraphHostNodeGetParams(node,out var x));
+        if (x.fn != src || x.userData != dst) throw new Exception("Host node ABI");
+        Check(cudaGraphHostNodeSetParams(node,ref host));
+        Check(cudaGraphExecHostNodeSetParams(e,node,ref host));
+    }
+    {
+        Check(cudaGraphAddEventWaitNode(out node,graph,input,n,ev));
+        Check(cudaGraphEventWaitNodeGetEvent(node,out var x));
+        if (x != ev) throw new Exception("EventWait node ABI");
+        Check(cudaGraphEventWaitNodeSetEvent(node,ev));
+        Check(cudaGraphExecEventWaitNodeSetEvent(e,node,ev));
+    }
+    {
+        Check(cudaGraphAddEventRecordNode(out node,graph,input,n,ev));
+        Check(cudaGraphEventRecordNodeGetEvent(node,out var x));
+        if (x != ev) throw new Exception("EventRecord node ABI");
+        Check(cudaGraphEventRecordNodeSetEvent(node,ev));
+        Check(cudaGraphExecEventRecordNodeSetEvent(e,node,ev));
+    }
+    if (cudaGraphDestroyNode(node) != 773) throw new Exception("Lost status");
+}
+Console.WriteLine("CUDA explicit graph ABI passed");

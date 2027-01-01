@@ -1,0 +1,129 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const ulong bytes = 256UL;
+nint input = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint download = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+bool capturing = false;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host,2UL*bytes));
+    Check(cudaMallocHost(out download,2UL*bytes));
+    Check(cudaMalloc(out input,bytes));
+    Check(cudaStreamCreate(out stream));
+    for (int i = 0; i < Kernels.Width; i++) Marshal.WriteInt32(host,4*i,i-7);
+    Check(cudaMemcpy(input,host,bytes,cudaMemcpyHostToDevice));
+
+    // The first kernel references all four symbols inside capture. File
+    // scope zero initialization must happen once, never on each replay.
+    Check(cudaGraphCreate(out graph,0U));
+    Check(cudaStreamBeginCaptureToGraph(stream,graph,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+    capturing = true;
+    Check(cudaMemcpyToSymbolAsync(Kernels.Shift,host,4UL,stream:stream));
+    Check(Kernels.Apply(new Dim3(1,1,1),new Dim3(Kernels.Width,1,1),input,stream));
+    Check(cudaMemcpyFromSymbolAsync(download,Kernels.Runs,4UL,stream:stream));
+    int end = cudaStreamEndCapture(stream,out nint recorded);
+    capturing = false;
+    Check(end);
+    if (recorded != graph) throw new Exception("Capture identity");
+    Check(cudaMemcpyFromSymbol(download,Kernels.Runs,4UL));
+    if (Marshal.ReadInt32(download) != 0) throw new Exception("Kernel ran during capture");
+    Check(cudaGraphInstantiate(out exec,graph));
+    for (int count = 1; count <= 2; count++)
+    {
+        Marshal.WriteInt32(host,0,count+4);
+        Check(cudaGraphLaunch(exec,stream));
+        Check(cudaStreamSynchronize(stream));
+        if (Marshal.ReadInt32(download) != count) throw new Exception("Captured symbol lifetime");
+        Check(cudaMemcpyFromSymbol(download,Kernels.Output,4UL));
+        if (Marshal.ReadInt32(download) != count+4) throw new Exception("Captured symbol input");
+    }
+    Check(cudaGraphExecDestroy(exec));
+    exec = IntPtr.Zero;
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+
+    Check(cudaGetSymbolSize(out ulong capacity,Kernels.Coefficients));
+    Check(cudaGetSymbolSize(out ulong scalar,Kernels.Shift));
+    Check(cudaGetSymbolAddress(out nint address,Kernels.Output));
+    Check(cudaGetSymbolAddress(out nint repeated,Kernels.Output));
+    if (capacity != bytes || scalar != 4UL || address == IntPtr.Zero || repeated != address)
+        throw new Exception("Symbol size or identity");
+    for (int i = 0; i < Kernels.Width; i++) Marshal.WriteInt32(host,4*i,i%5-2);
+    Check(cudaMemcpyToSymbol(Kernels.Coefficients,host,bytes));
+    // Replace the final coefficient using a byte offset.
+    Marshal.WriteInt32(host,0,9);
+    Check(cudaMemcpyToSymbolAsync(Kernels.Coefficients,host,4UL,bytes-4UL,cudaMemcpyHostToDevice,stream));
+    Check(cudaMemcpyFromSymbolAsync(download,Kernels.Coefficients,4UL,bytes-4UL,cudaMemcpyDeviceToHost,stream));
+    Check(cudaStreamSynchronize(stream));
+    if (Marshal.ReadInt32(download) != 9) throw new Exception("Copy offset");
+
+    Check(cudaGraphCreate(out graph,0U));
+    Check(cudaGraphAddMemcpyNodeToSymbol(out nint upload,graph,IntPtr.Zero,0UL,Kernels.Shift,host,4UL));
+    unsafe
+    {
+        nint* argv = stackalloc nint[1];
+        argv[0] = (nint)(&input);
+        var launch = new cudaKernelNodeParams {
+            func = Kernel("Apply"), gridDim = new dim3(1), blockDim = new dim3(Kernels.Width),
+            kernelParams = (nint)argv
+        };
+        Check(cudaGraphAddKernelNode(out nint kernel,graph,(nint)(&upload),1UL,ref launch));
+        Check(cudaGraphAddMemcpyNodeFromSymbol(out nint read,graph,(nint)(&kernel),1UL,download,Kernels.Output,bytes));
+        Check(cudaGraphMemcpyNodeSetParamsToSymbol(upload,Kernels.Shift,host,4UL));
+        Check(cudaGraphMemcpyNodeSetParamsFromSymbol(read,download,Kernels.Output,bytes));
+        Check(cudaGraphInstantiate(out exec,graph));
+        for (int step = 0; step < 2; step++)
+        {
+            int shift = step*13 - 3;
+            nint src = new IntPtr(host.ToInt64()+step*256);
+            nint dst = new IntPtr(download.ToInt64()+step*256);
+            Marshal.WriteInt32(src,0,shift);
+            Marshal.WriteInt32(dst,0,123456);
+            if (step == 1)
+            {
+                Check(cudaGraphExecMemcpyNodeSetParamsToSymbol(exec,upload,Kernels.Shift,src,4UL));
+                Check(cudaGraphExecMemcpyNodeSetParamsFromSymbol(exec,read,dst,Kernels.Output,bytes));
+            }
+            Check(cudaGraphLaunch(exec,stream));
+            Check(cudaStreamSynchronize(stream));
+            for (int i = 0; i < Kernels.Width; i++)
+            {
+                int coefficient = i == Kernels.Width-1 ? 9 : i%5-2;
+                if (Marshal.ReadInt32(dst,4*i) != (i-7)*coefficient+shift ||
+                    Marshal.ReadInt32(download,4*i) != (i-7)*coefficient-3)
+                    throw new Exception($"Symbol mismatch at step {step}, element {i}");
+            }
+        }
+    }
+    Check(Kernels.Apply(new Dim3(1,1,1),new Dim3(Kernels.Width,1,1),input,stream));
+    Check(cudaMemcpyFromSymbolAsync(download,Kernels.Runs,4UL,stream:stream));
+    Check(cudaStreamSynchronize(stream));
+    if (Marshal.ReadInt32(download) != 5) throw new Exception("Persistent symbol update");
+#if CSXX_CPU || CSXX_ASCEND
+    if (cudaFree(address) != cudaErrorInvalidValue ||
+        cudaGetSymbolAddress(out nint bad,IntPtr.Zero) != cudaErrorInvalidSymbol || bad != IntPtr.Zero ||
+        cudaMemcpyToSymbol(Kernels.Shift,host,4UL,ulong.MaxValue) != cudaErrorInvalidValue ||
+        cudaMemcpyFromSymbol(download,Kernels.Output,bytes,1UL) != cudaErrorInvalidValue ||
+        cudaMemcpyToSymbol(Kernels.Shift,host,4UL,0UL,cudaMemcpyDeviceToHost) != cudaErrorInvalidMemcpyDirection)
+        throw new Exception("Symbol validation");
+#endif
+    Console.WriteLine("Device symbols passed 64 values and 5 launches");
+}
+finally
+{
+    if (capturing) cudaStreamEndCapture(stream,out nint ignored);
+    if (exec != IntPtr.Zero) Check(cudaGraphExecDestroy(exec));
+    if (graph != IntPtr.Zero) Check(cudaGraphDestroy(graph));
+    if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+    if (input != IntPtr.Zero) Check(cudaFree(input));
+    if (host != IntPtr.Zero) Check(cudaFreeHost(host));
+    if (download != IntPtr.Zero) Check(cudaFreeHost(download));
+    Check(cudaShutdown(0));
+}

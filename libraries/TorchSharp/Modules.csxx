@@ -1,0 +1,327 @@
+using System;
+using static TorchSharp.torch;
+using System.Collections.Generic;
+
+namespace TorchSharp.Modules;
+
+public sealed class Parameter : Tensor
+{
+    public Parameter(Tensor data, bool requires_grad = true) : base(data)
+    {
+        requires_grad_(requires_grad);
+    }
+}
+
+// The earlier experimental single-input base remains a valid layer type.
+public abstract class Module : torch.nn.Module<Tensor, Tensor>
+{
+    protected Module() : base("Module") { }
+    protected Module(string name) : base(name) { }
+}
+
+public sealed class Linear : Module
+{
+    public Tensor weight { get; }
+    public Tensor bias { get; }
+    public long in_features => weight.size(1);
+    public long out_features => weight.size(0);
+
+    public Linear(long inputSize, long outputSize, bool hasBias = true, Device? device = null, ScalarType? dtype = null) : base("Linear")
+    {
+        if (inputSize < 1 || outputSize < 1)
+            throw new ArgumentException("Linear requires positive feature counts.");
+        ScalarType kind = dtype ?? torch.float32;
+        if (!torch.is_floating_point(kind)) throw new ArgumentException("Linear requires floating weights.");
+        double limit = 1.0 / Math.Sqrt((double)inputSize);
+        weight = Initialize(new Tensor(new long[] {outputSize,inputSize},kind),limit,device);
+        bias = hasBias ? Initialize(new Tensor(new long[] {outputSize},kind),limit,device) : null;
+        SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
+    }
+
+    public Linear(Tensor weight, Tensor bias = null) : base("Linear")
+    {
+        if (weight.dim() != 2 || (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0))))
+            throw new ArgumentException("Expected a weight matrix [out, in] and optional bias [out].");
+        if (!weight.is_leaf || (bias is not null && !bias.is_leaf))
+            throw new ArgumentException("Linear parameters must be leaf tensors.");
+        this.weight = weight;
+        this.bias = bias;
+        SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
+    }
+
+    private static Tensor Initialize(Tensor t, double limit, Device? device)
+        => torch.nn.init.uniform_(t,-limit,limit).Place(device).requires_grad_();
+
+    public void reset_parameters()
+    {
+        double limit = 1.0 / Math.Sqrt((double)in_features);
+        torch.nn.init.uniform_(weight,-limit,limit);
+        if (bias is not null) torch.nn.init.uniform_(bias,-limit,limit);
+    }
+
+    public override Tensor forward(Tensor input) => torch.nn.functional.linear(input, weight, bias);
+}
+
+public sealed class Sequential : Module
+{
+    private readonly List<torch.nn.IModule<Tensor,Tensor>> layers = new List<torch.nn.IModule<Tensor,Tensor>>();
+    public int Count => layers.Count;
+    public torch.nn.IModule<Tensor, Tensor> this[int index] => layers[index < 0 ? index + Count : index];
+
+    public Sequential this[(int? start, int? end) index]
+    {
+        get
+        {
+            int start = index.start ?? 0;
+            int end = index.end ?? Count;
+            if (start < 0 || end < 0 || start > Count || end > Count)
+                throw new IndexOutOfRangeException("Sequential slice out of range.");
+            var members = named_children();
+            var seq = new Sequential();
+            for (int i = start; i < end; i++) seq.append(members[i].name, layers[i]);
+            return seq;
+        }
+    }
+
+    public Sequential(params torch.nn.Module<Tensor,Tensor>[] modules) : base("Sequential")
+    {
+        for (int i = 0; i < modules.Length; i++) append(modules[i]);
+    }
+
+    public Sequential append(torch.nn.IModule<Tensor, Tensor> module)
+        => append(Count.ToString(), module);
+
+    public Sequential append(string name, torch.nn.IModule<Tensor, Tensor> module)
+    {
+        if (module is torch.nn.Module owner) register_module(name, owner);
+        else throw new ArgumentException("Expected a module.");
+        layers.Add(module);
+        return this;
+    }
+
+    public override Tensor forward(Tensor input)
+    {
+        Tensor result = input;
+        for (int i = 0; i < layers.Count; i++) result = layers[i].call(result);
+        return result;
+    }
+}
+
+public sealed class ReLU : Module
+{
+    public bool inplace { get; set; }
+    public ReLU() : base("ReLU") { }
+    internal ReLU(bool inplace) : base("ReLU") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.relu(tensor, inplace);
+}
+
+public sealed class Tanh : Module
+{
+    public bool inplace { get; set; }
+    public Tanh() : base("Tanh") { }
+    internal Tanh(bool inplace) : base("Tanh") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.tanh(tensor, inplace);
+}
+
+public sealed class Sigmoid : Module
+{
+    public bool inplace { get; set; }
+    public Sigmoid() : base("Sigmoid") { }
+    internal Sigmoid(bool inplace) : base("Sigmoid") { this.inplace = inplace; }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.sigmoid(tensor, inplace);
+}
+
+public sealed class Softmax : Module
+{
+    private readonly long axis;
+    public Softmax(long dim) : base("Softmax") { axis = dim; }
+    public override Tensor forward(Tensor input) => input.softmax(axis);
+}
+
+public sealed class LogSoftmax : Module
+{
+    private readonly long axis;
+    public LogSoftmax(long dim) : base("LogSoftmax") { axis = dim; }
+    public override Tensor forward(Tensor input) => input.log_softmax(axis);
+}
+
+public sealed class Unflatten : Module
+{
+    public long dim { get; set; }
+    public long[] unflattened_size { get; set; }
+
+    internal Unflatten(long dim, long[] unflattened_size) : base("Unflatten")
+    {
+        this.dim = dim;
+        this.unflattened_size = unflattened_size;
+    }
+
+    public override Tensor forward(Tensor input) => input.unflatten(dim, unflattened_size);
+}
+
+public sealed class Flatten : Module
+{
+    private readonly long first;
+    private readonly long last;
+    public Flatten(long start_dim, long end_dim) : base("Flatten") { first = start_dim; last = end_dim; }
+    public override Tensor forward(Tensor input) => input.flatten(first, last);
+}
+
+public sealed class LayerNorm : Module
+{
+    public Tensor weight { get; }
+    public Tensor bias { get; }
+    public double eps { get; set; }
+    public long[] normalized_shape { get; }
+
+    internal LayerNorm(long[] shape, double epsilon, bool affine, bool includeBias, Device? device, ScalarType? dtype) : base("LayerNorm")
+    {
+        torch.CheckNormalizedShape(shape);
+        normalized_shape = new long[shape.Length];
+        for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
+        eps = epsilon;
+        weight = affine ? torch.ones(shape, dtype, device, true) : null;
+        bias = affine && includeBias ? torch.zeros(shape, dtype, device, true) : null;
+        if (weight is not null) SetParameter("weight", weight);
+        if (bias is not null) SetParameter("bias", bias);
+    }
+
+    internal LayerNorm(LayerNorm source) : base("LayerNorm")
+    {
+        normalized_shape=source.weight.shape;
+        eps=source.eps;
+        weight=TransformerParts.CopyWeight(source.weight);
+        bias=TransformerParts.CopyWeight(source.bias);
+        SetParameter("weight",weight);
+        SetParameter("bias",bias);
+        train(source.training);
+    }
+
+    public override Tensor forward(Tensor input)
+        => torch.nn.functional.layer_norm(input, normalized_shape, weight, bias, eps);
+}
+
+public sealed class RMSNorm : Module
+{
+    public Tensor weight { get; }
+    public double eps { get; set; }
+    public long[] normalized_shape { get; }
+
+    internal RMSNorm(long[] shape, double epsilon, bool affine, Device? device, ScalarType? dtype) : base("RMSNorm")
+    {
+        torch.CheckNormalizedShape(shape);
+        normalized_shape = new long[shape.Length];
+        for (int i = 0; i < shape.Length; i++) normalized_shape[i] = shape[i];
+        eps = epsilon;
+        weight = affine ? torch.ones(shape, dtype, device, true) : null;
+        if (weight is not null) SetParameter("weight", weight);
+    }
+
+    public override Tensor forward(Tensor input)
+        => torch.nn.functional.rms_norm(input, normalized_shape, weight, eps);
+}
+
+public sealed class Embedding : Module
+{
+    private Tensor table;
+    public Tensor weight
+    {
+        get => table;
+        set
+        {
+            if (value is null || value.dim() != 2 || !value.is_floating_point() || !value.is_leaf)
+                throw new ArgumentException("Embedding weight must be a floating leaf matrix.");
+            torch.PaddingIndex(padding_idx, value.size(0));
+            SetParameter("weight", value);
+            table = value;
+        }
+    }
+    public long num_embeddings => weight.size(0);
+    public long embedding_dim => weight.size(1);
+    public long? padding_idx { get; }
+    public double? max_norm { get; }
+    public double norm_type { get; }
+    public bool scale_grad_by_freq { get; }
+
+    internal Embedding(Tensor embeddings, long? pad, double? max, double norm, bool scale) : base("Embedding")
+    {
+        padding_idx = pad;
+        max_norm = max;
+        norm_type = norm;
+        scale_grad_by_freq = scale;
+        weight = embeddings;
+    }
+
+    public override Tensor forward(Tensor input)
+        => weight.EmbeddingLookup(input, padding_idx, max_norm, norm_type, scale_grad_by_freq);
+}
+
+public sealed class GELU : Module
+{
+    public enum Approximate { none, tanh }
+    public bool inplace { get; set; }
+    public Approximate approximate { get; set; }
+    internal GELU(bool inplace, Approximate approximate = Approximate.none) : base("GELU")
+    {
+        this.inplace = inplace;
+        this.approximate = approximate;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.gelu(tensor, approximate, inplace);
+}
+
+public sealed class SiLU : Module
+{
+    public bool inplace { get; set; }
+    internal SiLU(bool inplace) : base("SiLU") { this.inplace = inplace; }
+    public override Tensor forward(Tensor input) => torch.nn.functional.silu(input, inplace);
+}
+
+public sealed class GLU : Module
+{
+    public long dim { get; set; }
+    internal GLU(long dim) : base("GLU") { this.dim = dim; }
+    public override Tensor forward(Tensor input) => input.glu(dim);
+}
+
+public sealed class LogSigmoid : Module
+{
+    internal LogSigmoid() : base("LogSigmoid") { }
+    public override Tensor forward(Tensor input) => input.log_sigmoid();
+}
+
+public sealed class Mish : Module
+{
+    public bool inplace { get; set; }
+    internal Mish(bool inplace) : base("Mish") { this.inplace = inplace; }
+    public override Tensor forward(Tensor input) => torch.nn.functional.mish(input, inplace);
+}
+
+public sealed class PairwiseDistance : torch.nn.Module<Tensor, Tensor, Tensor>
+{
+    public double norm { get; set; }
+    public double eps { get; set; }
+    public bool keepdim { get; set; }
+    internal PairwiseDistance(double p, double eps, bool keepdim) : base("PairwiseDistance")
+    {
+        norm = p;
+        this.eps = eps;
+        this.keepdim = keepdim;
+    }
+    public override Tensor forward(Tensor input1, Tensor input2)
+        => torch.nn.functional.pairwise_distance(input1, input2, norm, eps, keepdim);
+}
+
+public sealed class CosineSimilarity : torch.nn.Module<Tensor, Tensor, Tensor>
+{
+    public long dim { get; set; }
+    public double eps { get; set; }
+    internal CosineSimilarity(long dim, double eps) : base("CosineSimilarity")
+    {
+        this.dim = dim;
+        this.eps = eps;
+    }
+    public override Tensor forward(Tensor input1, Tensor input2)
+        => torch.nn.functional.cosine_similarity(input1, input2, dim, eps);
+}

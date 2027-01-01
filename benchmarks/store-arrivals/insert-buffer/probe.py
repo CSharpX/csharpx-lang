@@ -18,7 +18,7 @@ NOTES = ROOT / "examples/StoreApi/Notes.csxx"
 ROUTE = ROOT / "examples/CSharpX.Routing/RouteResult.csxx"
 FAULTS = ROOT / "tests/native/store_writer.csxx"
 SIGNATURE = "Change(SqliteConnection db, string id, string text, string version"
-SAMPLES = ("雪🚀" * 512, "x", "O'Reilly \"quoted\" \\", "e\u0301 Ω", "a\0b")
+SAMPLES = ("❄🚀" * 512, "x", "O'Reilly \"quoted\" \\", "e\u0301 Ω", "a\0b")
 
 
 def substitute(source, before, after, count=1):

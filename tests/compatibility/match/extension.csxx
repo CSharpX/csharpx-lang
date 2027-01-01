@@ -1,0 +1,76 @@
+using System;
+using Model;
+using static Extras.More;
+
+var layer = Fixture.Create();
+Linear same = layer.to(device: Fixture.Next(), non_blocking: true).cpu<Linear>();
+Console.WriteLine(object.ReferenceEquals(layer, same));
+Console.WriteLine(same.Kind());
+Console.WriteLine(Fixture.Create().Apply(x => x.Kind() + 3));
+Console.WriteLine(Fixture.Trace);
+Console.WriteLine(layer.Read(2));
+Console.WriteLine(layer.Read("abc"));
+Console.WriteLine(layer.Total(2, 3, 4));
+Console.WriteLine(layer.Total());
+Console.WriteLine(layer.Rank(1));
+Console.WriteLine(Extensions.Rank(layer, 1));
+Console.WriteLine(layer.MoreInfo());
+Console.WriteLine(Host.Tests.Value(layer));
+Console.WriteLine(Host.Tests.Precedence(layer));
+Console.WriteLine((8).Plus(2));
+Module missing = null;
+Console.WriteLine(missing.IsMissing());
+
+namespace Model {
+    public class Device {}
+    public class Module { public void Move(Device target, bool non_blocking) {} }
+    public class Linear : Module {
+        public int Kind() => 7;
+        public int Read(long data) => 1;
+    }
+    public static class Fixture {
+        public static int Trace;
+        public static Linear Create() {
+            Trace = Trace * 10 + 1;
+            return new Linear();
+        }
+        public static Device Next() {
+            Trace = Trace * 10 + 2;
+            return new Device();
+        }
+    }
+    public static class Extensions {
+        public static T to<T>(this T module, Device device, bool non_blocking = false) where T : Module {
+            module.Move(device, non_blocking);
+            return module;
+        }
+        public static T cpu<T>(this T module) where T : Module => module.to(new Device());
+        public static int Apply<T>(this T module, Func<T,int> fn) where T : Module => fn(module);
+        public static int Read(this Linear layer, int data) => 2;
+        public static int Read(this Linear layer, string data) => data.Length;
+        public static int Total(this Linear layer, params int[] data) {
+            int result = 0;
+            foreach (var x in data) result += x;
+            return result;
+        }
+        public static int Rank(this Module layer, int x) => 4;
+        public static int Rank(Linear layer, int x) => 5;
+        public static int Plus(this int x, int y) => x + y;
+        public static bool IsMissing(this Module layer) => layer is null;
+    }
+}
+namespace Extras {
+    public static class More {
+        public static int MoreInfo(this Module layer) => 6;
+    }
+}
+namespace Host {
+    public static class Local {
+        public static int Rank(this Module layer, string data) => 7;
+        public static int MoreInfo(this Module layer) => 8;
+    }
+    public static class Tests {
+        public static int Value(Linear layer) => layer.Rank(1);
+        public static int Precedence(Linear layer) => layer.MoreInfo();
+    }
+}

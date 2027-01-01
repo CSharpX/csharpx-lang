@@ -70,7 +70,12 @@ fn has_loop(s: &Stmt) -> bool {
 fn ref_element(t: &Type) -> bool {
     matches!(
         t,
-        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_) | Type::Task(_)
+        Type::Class(_)
+            | Type::String
+            | Type::Array(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase
+            | Type::Task(_)
     )
 }
 

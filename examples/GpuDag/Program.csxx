@@ -1,0 +1,99 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaInit(0));
+int count = 259;
+ulong bytes = (ulong)count * 4UL;
+nint data = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint clone = IntPtr.Zero;
+nint original = IntPtr.Zero;
+nint updated = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+try
+{
+    Check(cudaMalloc(out data,bytes));
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaStreamCreate(out stream));
+    Check(cudaGraphCreate(out graph,0U));
+    unsafe
+    {
+        // Insert the final copy first. The dependency edges define order.
+        Check(cudaGraphAddMemcpyNode1D(out nint download,graph,IntPtr.Zero,0UL,host,data,bytes,cudaMemcpyDeviceToHost));
+        var init = new cudaMemsetParams { dst = data, value = 3U, elementSize = 4U, width = (ulong)count, height = 1UL };
+        Check(cudaGraphAddMemsetNode(out nint fill,graph,IntPtr.Zero,0UL,ref init));
+        short step = 2;
+        int offset = 17;
+        nint* argv = stackalloc nint[4];
+        argv[0] = (nint)(&data);
+        argv[1] = (nint)(&count);
+        argv[2] = (nint)(&step);
+        argv[3] = (nint)(&offset);
+        var launch = new cudaKernelNodeParams {
+            func = Kernel("Ramp"), gridDim = new dim3(5), blockDim = new dim3(64), kernelParams = (nint)argv
+        };
+        Check(cudaGraphAddKernelNode(out nint ramp,graph,(nint)(&fill),1UL,ref launch));
+        Check(cudaGraphAddDependencies(graph,(nint)(&ramp),(nint)(&download),1UL));
+        // The argument values already belong to the node.
+        step = 5;
+        offset = -8;
+        ulong edges = 0;
+        Check(cudaGraphGetEdges(graph,IntPtr.Zero,IntPtr.Zero,ref edges));
+        if (edges != 2UL) throw new Exception("Graph dependencies");
+        Check(cudaGraphClone(out clone,graph));
+        Check(cudaGraphNodeFindInClone(out nint other,ramp,clone));
+        Check(cudaGraphKernelNodeSetParams(other,ref launch));
+        var configuration = new cudaGraphInstantiateParams { flags = cudaGraphInstantiateFlagUpload, uploadStream = stream };
+        Check(cudaGraphInstantiateWithParams(out original,graph,ref configuration));
+        Check(cudaGraphInstantiate(out updated,clone));
+        // Neither editing the source nor modifying caller storage changes
+        // the first executable. The second can be updated independently.
+        init.value = 400U;
+        Check(cudaGraphMemsetNodeSetParams(fill,ref init));
+        Check(cudaGraphNodeSetEnabled(updated,other,0U));
+        Run(updated,stream,host,0,3);
+        Check(cudaGraphNodeSetEnabled(updated,other,1U));
+        Run(updated,stream,host,5,-5);
+        step = -2;
+        offset = 4;
+        Check(cudaGraphExecKernelNodeSetParams(updated,other,ref launch));
+        offset = 100;
+        Run(original,stream,host,2,20);
+        Check(cudaGraphExecUpdate(original,clone,out var info));
+        if (info.result != cudaGraphExecUpdateSuccess) throw new Exception("Graph update failed");
+        Run(original,stream,host,5,-5);
+        init.value = 3U;
+        Check(cudaGraphMemsetNodeSetParams(fill,ref init));
+        Check(cudaGraphExecUpdate(original,graph,out info));
+    }
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    Check(cudaGraphDestroy(clone));
+    clone = IntPtr.Zero;
+    Run(original,stream,host,2,20);
+    Run(updated,stream,host,-2,7);
+    Run(original,stream,host,2,20);
+    Console.WriteLine("Explicit graph, clone, updates and seven replays passed");
+}
+finally
+{
+    if (updated != IntPtr.Zero) cudaGraphExecDestroy(updated);
+    if (original != IntPtr.Zero) cudaGraphExecDestroy(original);
+    if (clone != IntPtr.Zero) cudaGraphDestroy(clone);
+    if (graph != IntPtr.Zero) cudaGraphDestroy(graph);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (data != IntPtr.Zero) cudaFree(data);
+    cudaShutdown(0);
+}
+
+void Run(nint exec, nint queue, nint result, int factor, int start)
+{
+    Check(cudaGraphLaunch(exec,queue));
+    Check(cudaStreamSynchronize(queue));
+    for (int i = 0; i < 259; i++)
+        if (Marshal.ReadInt32(result,4*i) != i*factor + start)
+            throw new Exception("Graph parameter snapshot or execution order");
+}

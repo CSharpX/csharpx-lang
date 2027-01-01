@@ -1,0 +1,409 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// A single immutable device copy per image. Keep offsets synchronized with
+// image.hpp. Only the launch wrapper translates the public id to an address.
+internal struct ImageLayout
+{
+    internal ulong Address;
+    internal ulong Pitch;
+    internal int Width;
+    internal int Height;
+    internal int Depth;
+    internal int Element;
+    internal int Kind;
+    internal int Bits;
+    internal int ModeX;
+    internal int ModeY;
+    internal int ModeZ;
+    internal int Normalized;
+    internal int Filter;
+    internal int FirstLevel;
+    internal int LastLevel;
+    internal int MinLayer;
+    internal int LayerCount;
+    internal int Layered;
+    internal int MipFilter;
+    internal float Bias;
+    internal float MinClamp;
+    internal float MaxClamp;
+    internal float Border;
+    internal int ReadMode;
+}
+
+internal struct ImageObject
+{
+    internal nint Next;
+    internal ulong Id;
+    internal int Device;
+    internal int Users;
+    internal int Rank;
+    internal bool Surface;
+    internal bool Viewed;
+    internal bool Closing;
+    internal nint LinearBase;
+    internal nint Descriptor;
+    internal ArraySlice Array;
+    internal cudaResourceDesc Source;
+    internal cudaTextureDesc Texture;
+    internal cudaResourceViewDesc View;
+    internal ImageLayout Layout;
+}
+
+internal static unsafe class GpuImages
+{
+    private static nint first;
+    private static int gate;
+    private static int live;
+    private static ulong sequence = 0x7000000000000000UL;
+    internal const int Alignment = 16;
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate,1,0) != 0) {}
+    }
+    private static void Leave() => Interlocked.Exchange(ref gate,0);
+
+    private static ImageObject* Find(ulong id, bool surface)
+    {
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            ImageObject* p = (ImageObject*)cursor;
+            if (p->Id == id && p->Surface == surface && !p->Closing) return p;
+            cursor = p->Next;
+        }
+        return (ImageObject*)IntPtr.Zero;
+    }
+
+    // Linear and pitched allocations belong to the caller. Reject attempts
+    // to return a backing block to its pool while an image still uses it.
+    internal static bool Holds(nint address)
+    {
+        if (Interlocked.CompareExchange(ref live,0,0) == 0) return false;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero && ((ImageObject*)cursor)->LinearBase != address)
+            cursor = ((ImageObject*)cursor)->Next;
+        Leave();
+        return cursor != IntPtr.Zero;
+    }
+
+    private static int Linear(ImageObject* p)
+    {
+        if (p->Surface || p->Viewed) return cudaErrorInvalidValue;
+        bool pitched = p->Source.resType == cudaResourceTypePitch2D;
+        cudaResourceLinear flat = p->Source.res.linear;
+        cudaResourcePitch2D row = p->Source.res.pitch2D;
+        cudaChannelFormatDesc format = pitched ? row.desc : flat.desc;
+        int status = GpuArrays.ElementBytes(format,out ulong bytes);
+        if (status != 0) return status;
+        nint address = pitched ? row.devPtr : flat.devPtr;
+        if (address == IntPtr.Zero || address.ToInt64() % Alignment != 0L) return cudaErrorInvalidValue;
+        if (!pitched && flat.sizeInBytes % bytes != 0UL) return cudaErrorInvalidValue;
+        ulong width = pitched ? row.width : flat.sizeInBytes/bytes;
+        ulong height = pitched ? row.height : 1UL;
+        if (width == 0UL || width > (ulong)int.MaxValue || height == 0UL || height > (ulong)int.MaxValue)
+            return cudaErrorInvalidValue;
+        ulong pitch = pitched ? row.pitchInBytes : width*bytes;
+        if (pitched && (pitch < width*bytes || pitch > (ulong)int.MaxValue || pitch%bytes != 0UL))
+            return cudaErrorInvalidPitchValue;
+        ulong span = pitch*(height-1UL)+width*bytes;
+        status = GpuRanges.CheckSpan(address,span);
+        if (status != 0) return status;
+        status = cudaPointerGetAttributes(out cudaPointerAttributes attrs,address);
+        if (status != 0) return status;
+        if (attrs.type != cudaMemoryTypeDevice && attrs.type != cudaMemoryTypeManaged)
+            return cudaErrorInvalidValue;
+        if (attrs.type == cudaMemoryTypeDevice && attrs.device != p->Device) return cudaErrorInvalidDevice;
+        status = GpuRanges.Query(address,out GpuAllocation allocation,out _,out _);
+        if (status != 0) return status;
+        p->LinearBase = allocation.address != IntPtr.Zero ? allocation.address : address;
+        p->Rank = pitched ? 2 : 0;
+        p->Layout.Address = (ulong)address.ToInt64();
+        p->Layout.Pitch = pitch;
+        p->Layout.Width = (int)width;
+        p->Layout.Height = (int)height;
+        p->Layout.Depth = 1;
+        p->Layout.Element = (int)bytes;
+        p->Layout.Kind = format.f;
+        p->Layout.Bits = format.x;
+        return 0;
+    }
+
+    private static int ViewFormat(int format, ref ImageLayout data)
+    {
+        if (format == cudaResViewFormatNone) return 0;
+        if (format < 0 || format > cudaResViewFormatUnsignedBlockCompressed7) return cudaErrorInvalidValue;
+        if (format > cudaResViewFormatFloat4) return cudaErrorNotSupported;
+        int family = (format-1)/3;
+        int channels = 1 << ((format-1)%3);
+        int bits = family < 2 ? 8 : family < 4 || family == 6 ? 16 : 32;
+        if (bits*channels != data.Element*8) return cudaErrorInvalidChannelDescriptor;
+        data.Kind = family >= 6 ? cudaChannelFormatKindFloat :
+            (family & 1) != 0 ? cudaChannelFormatKindSigned : cudaChannelFormatKindUnsigned;
+        data.Bits = bits;
+        return 0;
+    }
+
+    private static int ArrayImage(ImageObject* p)
+    {
+        bool chain = p->Source.resType == cudaResourceTypeMipmappedArray;
+        nint handle = p->Source.res.array.array;
+        if (chain)
+        {
+            if (p->Surface || p->Texture.normalizedCoords == 0) return cudaErrorInvalidValue;
+            int rc = GpuArrays.Level(out handle,p->Source.res.mipmap.mipmap,0U);
+            if (rc != 0) return rc;
+        }
+        int status = GpuArrays.Acquire(handle,out ArraySlice view);
+        if (status != 0) return status;
+        p->Array = view;
+        ArrayAllocation* owner = (ArrayAllocation*)view.Owner;
+        if (owner->Device != p->Device) return cudaErrorInvalidDevice;
+        if (p->Surface && (view.Flags & cudaArraySurfaceLoadStore) == 0U) return cudaErrorInvalidValue;
+        cudaExtent extent = view.Extent;
+        if (extent.width > (ulong)int.MaxValue || extent.height > (ulong)int.MaxValue ||
+            extent.depth > (ulong)int.MaxValue) return cudaErrorInvalidValue;
+        bool cube = (view.Flags & cudaArrayCubemap) != 0U;
+        bool layered = (view.Flags & cudaArrayLayered) != 0U || cube;
+        p->Rank = cube ? 4 : extent.height == 0UL ? 1 : layered || extent.depth == 0UL ? 2 : 3;
+        ImageLayout data = default;
+        data.Address = (ulong)view.Linear.ptr.ToInt64();
+        data.Pitch = view.Linear.pitch;
+        data.Width = (int)extent.width;
+        data.Height = extent.height == 0UL ? 1 : (int)extent.height;
+        data.Depth = (int)view.Depth;
+        data.Element = (int)view.Element;
+        data.Kind = view.Format.f;
+        data.Bits = view.Format.x;
+        data.Layered = layered ? 1 : 0;
+        data.LayerCount = layered ? data.Depth : 1;
+        data.LastLevel = chain ? (int)owner->Levels-1 : 0;
+        if (p->Viewed)
+        {
+            cudaResourceViewDesc v = p->View;
+            status = ViewFormat(v.format,ref data);
+            if (status != 0) return status;
+            if (v.width != extent.width || v.height != extent.height || v.depth != extent.depth ||
+                v.firstMipmapLevel > v.lastMipmapLevel || v.lastMipmapLevel > (uint)data.LastLevel ||
+                v.firstLayer > v.lastLayer || v.lastLayer >= (uint)data.LayerCount)
+                return cudaErrorInvalidValue;
+            data.FirstLevel = (int)v.firstMipmapLevel;
+            data.LastLevel = (int)v.lastMipmapLevel;
+            data.MinLayer = (int)v.firstLayer;
+            data.LayerCount = (int)(v.lastLayer-v.firstLayer+1U);
+        }
+        p->Layout = data;
+        return 0;
+    }
+
+    private static int Sampler(ImageObject* p)
+    {
+        if (p->Surface) return 0;
+        cudaTextureDesc tex = p->Texture;
+        if (tex.filterMode < 0 || tex.filterMode > 1 || tex.readMode < 0 || tex.readMode > 1 ||
+            tex.mipmapFilterMode < 0 || tex.mipmapFilterMode > 1) return cudaErrorInvalidValue;
+        for (int i = 0; i < 3; i++)
+        {
+            int mode = tex.addressMode[i];
+            if (mode < 0 || mode > 3) return cudaErrorInvalidValue;
+            if ((tex.normalizedCoords == 0 || p->Rank == 0) &&
+                (mode == cudaAddressModeWrap || mode == cudaAddressModeMirror))
+                tex.addressMode[i] = cudaAddressModeClamp;
+        }
+        if (tex.maxAnisotropy < 1U) tex.maxAnisotropy = 1U;
+        if (tex.maxAnisotropy > 16U) tex.maxAnisotropy = 16U;
+        ImageLayout data = p->Layout;
+        data.ModeX = tex.addressMode[0];
+        data.ModeY = tex.addressMode[1];
+        data.ModeZ = tex.addressMode[2];
+        data.Normalized = tex.normalizedCoords;
+        data.Filter = p->Rank == 0 ? 0 : tex.filterMode;
+        data.MipFilter = tex.mipmapFilterMode;
+        data.Bias = tex.mipmapLevelBias;
+        data.MinClamp = tex.minMipmapLevelClamp;
+        data.MaxClamp = tex.maxMipmapLevelClamp;
+        data.Border = tex.borderColor[0];
+        data.ReadMode = tex.readMode;
+        bool interpolate = data.Filter == cudaFilterModeLinear ||
+            (data.LastLevel > data.FirstLevel && data.MipFilter == cudaFilterModeLinear);
+        if (interpolate && data.Kind != cudaChannelFormatKindFloat &&
+            (data.ReadMode != cudaReadModeNormalizedFloat || data.Bits == 32))
+            return cudaErrorInvalidValue;
+        p->Layout = data;
+        p->Texture = tex;
+        return 0;
+    }
+
+    internal static int Create(out ulong id, cudaResourceDesc source, cudaTextureDesc texture, nint view, bool surface)
+    {
+        id = 0UL;
+        if (source.resType < 0 || source.resType > cudaResourceTypePitch2D) return cudaErrorInvalidValue;
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        ImageObject* p = (ImageObject*)NativeMemory.AllocZeroed((nuint)sizeof(ImageObject));
+        p->Device = device;
+        p->Source = source;
+        p->Surface = surface;
+        p->Texture = texture;
+        p->Viewed = view != IntPtr.Zero;
+        if (p->Viewed) p->View = *(cudaResourceViewDesc*)view;
+        status = source.resType <= cudaResourceTypeMipmappedArray ? ArrayImage(p) : Linear(p);
+        if (status == 0) status = Sampler(p);
+#if CSXX_ASCEND
+        if (status == 0)
+        {
+            ulong bytes = (ulong)sizeof(ImageLayout);
+            status = cudaMalloc(out nint address,bytes);
+            if (status == 0)
+            {
+                status = cudaMemcpy(address,(nint)(&p->Layout),bytes,cudaMemcpyHostToDevice);
+                if (status != 0) cudaFree(address);
+                else p->Descriptor = address;
+            }
+        }
+#else
+        p->Descriptor = (nint)(&p->Layout);
+#endif
+        if (status != 0)
+        {
+            GpuArrays.Release(p->Array);
+            NativeMemory.Free(p);
+            return status;
+        }
+        Enter();
+        id = ++sequence;
+        p->Id = id;
+        p->Next = first;
+        first = (nint)p;
+        Interlocked.Increment(ref live);
+        Leave();
+        return 0;
+    }
+
+    internal static int Describe(ulong id, bool surface, bool viewRequired, out cudaResourceDesc source,
+                                 out cudaTextureDesc texture, out cudaResourceViewDesc view)
+    {
+        source = default;
+        texture = default;
+        view = default;
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        Enter();
+        ImageObject* p = Find(id,surface);
+        if ((nint)p == IntPtr.Zero) status = cudaErrorInvalidResourceHandle;
+        else if (p->Device != device) status = cudaErrorInvalidDevice;
+        else if (viewRequired && !p->Viewed) status = cudaErrorInvalidValue;
+        else
+        {
+            source = p->Source;
+            texture = p->Texture;
+            view = p->View;
+        }
+        Leave();
+        return status;
+    }
+
+    // Rank 0 denotes a linear tex1Dfetch. Other ranks denote spatial
+    // coordinates. Device values are scalar float, int or uint channels.
+    internal static int Bind(ulong id, bool surface, int rank, bool layered, int kind, out ulong address)
+    {
+        address = 0UL;
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        Enter();
+        ImageObject* p = Find(id,surface);
+        if ((nint)p == IntPtr.Zero) status = cudaErrorInvalidResourceHandle;
+        else if (p->Device != device) status = cudaErrorInvalidDevice;
+        else if (p->Rank != rank || (p->Layout.Layered != 0) != layered) status = cudaErrorInvalidValue;
+        else
+        {
+            ImageLayout data = p->Layout;
+            bool normalized = !surface && data.ReadMode == cudaReadModeNormalizedFloat && data.Bits < 32;
+            int value = normalized ? cudaChannelFormatKindFloat : data.Kind;
+            if (p->Texture.sRGB != 0 || p->Texture.maxAnisotropy > 1U || p->Texture.seamlessCubemap != 0)
+                status = cudaErrorNotSupported;
+            else if (data.Bits != data.Element*8 || kind != value || (surface && data.Bits != 32))
+                status = cudaErrorInvalidChannelDescriptor;
+            else
+            {
+                p->Users++;
+                address = (ulong)p->Descriptor.ToInt64();
+            }
+        }
+        Leave();
+        return status;
+    }
+
+    internal static void Unbind(ulong id, bool surface)
+    {
+        Enter();
+        ImageObject* p = Find(id,surface);
+        if ((nint)p != IntPtr.Zero && p->Users != 0) p->Users--;
+        Leave();
+    }
+
+    internal static int Destroy(ulong id, bool surface)
+    {
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        Enter();
+        ImageObject* p = Find(id,surface);
+        if ((nint)p == IntPtr.Zero) status = cudaErrorInvalidResourceHandle;
+        else if (device != p->Device) status = cudaErrorInvalidDevice;
+        else if (p->Users != 0) status = cudaErrorNotReady;
+        else p->Closing = true;
+        Leave();
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        // A successful submission may still be reading the descriptor.
+        // Never hold the image registry lock across a CANN fence or free.
+        status = cudaDeviceSynchronize();
+        if (status == 0) status = cudaFree(p->Descriptor);
+#endif
+        Enter();
+        if (status != 0) p->Closing = false;
+        else
+        {
+            if (first == (nint)p) first = p->Next;
+            else
+            {
+                ImageObject* prev = (ImageObject*)first;
+                while (prev->Next != (nint)p) prev = (ImageObject*)prev->Next;
+                prev->Next = p->Next;
+            }
+            Interlocked.Decrement(ref live);
+        }
+        Leave();
+        if (status == 0)
+        {
+            GpuArrays.Release(p->Array);
+            NativeMemory.Free(p);
+        }
+        return status;
+    }
+
+    internal static int Reclaim(int device)
+    {
+        while (true)
+        {
+            Enter();
+            nint cursor = first;
+            while (cursor != IntPtr.Zero && ((ImageObject*)cursor)->Device != device)
+                cursor = ((ImageObject*)cursor)->Next;
+            if (cursor == IntPtr.Zero) { Leave(); return cudaSuccess; }
+            ImageObject* p = (ImageObject*)cursor;
+            if (p->Closing || p->Users != 0) { Leave(); return cudaErrorNotReady; }
+            ulong id = p->Id;
+            bool surface = p->Surface;
+            Leave();
+            int rc = Destroy(id,surface);
+            if (rc != 0) return rc;
+        }
+    }
+}
+#endif

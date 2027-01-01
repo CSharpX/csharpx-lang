@@ -1,0 +1,46 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+using var scope=NewDisposeScope();
+var table=tensor(new float[]{5,1,5,-1,7,3,8,3},new long[]{2,4},device:d);
+var order=table.argsort(-1);
+var queries=tensor(new float[]{-1,5,7,float.NaN,0,3,8,9},new long[]{2,4},device:d);
+var lower=searchsorted(table,queries,sorter:order);
+var upper=searchsorted(table,queries,out_int32:true,right:true,sorter:order);
+var bounds=tensor(new long[]{long.MinValue,-3,0,9007199254740992L,9007199254740993L},device:d);
+var exact=tensor(new long[]{long.MinValue,9007199254740993L,long.MaxValue},device:d);
+var buckets=exact.bucketize(bounds);
+var members=isin(queries,table);
+var many=isin(queries,table.reshape(1,8).expand(9,8),invert:true);
+#if CSXX_GPU_HOST
+if (!lower.is_device_resident || !upper.is_device_resident || !members.is_device_resident ||
+    !buckets.is_device_resident || !many.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Unexpected ordered-search download");
+#endif
+long[] left=new long[]{0,2,4,4,0,0,3,4};
+int[] right=new int[]{1,4,4,4,0,2,4,4};
+for (int i=0;i<8;i++)
+{
+    if (lower.ReadCpuInt64(i)!=left[i] || upper.ReadCpuInt32(i)!=right[i])
+        throw new Exception("Row offset or side");
+    bool hit=i!=3 && i!=4 && i!=7;
+    if (members.ReadCpuBool(i)!=hit || many.ReadCpuBool(i)==hit)
+        throw new Exception("Membership or inversion");
+}
+if (buckets.ReadCpuInt64(0)!=0 || buckets.ReadCpuInt64(1)!=4 || buckets.ReadCpuInt64(2)!=5 ||
+    searchsorted(bounds,9007199254740993L,right:true).item<long>()!=5)
+    throw new Exception("Large integers were rounded");
+int errors=0;
+order.fill_(4L);
+try { searchsorted(table,queries,sorter:order); } catch (ArgumentOutOfRangeException) { errors++; }
+try { searchsorted(table,queries.t().reshape(8)); } catch (ArgumentException) { errors++; }
+try { bucketize(queries,table); } catch (ArgumentException) { errors++; }
+try { searchsorted(table,queries,sorter:queries); } catch (ArgumentException) { errors++; }
+try { isin(queries,members); } catch (ArgumentException) { errors++; }
+if (errors!=5) throw new Exception("Invalid sorter, shape or type was accepted");
+Console.WriteLine("Torch ordered search passed");

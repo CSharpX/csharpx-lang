@@ -1,0 +1,14 @@
+using TorchSharp;
+using static TorchSharp.torch;
+
+var x = randn(1024, 1024);
+var y = matmul(x, x);
+
+// Independently check a corner of the result with a double accumulator.
+double expected = 0;
+for (int k = 0; k < 1024; k++)
+    expected += (double)x.values[k] * x.values[k * 1024];
+if (y.dim() != 2 || y.size(0) != 1024 || y.size(1) != 1024 ||
+    !(System.Math.Abs(y.values[0] - expected) < 0.001))
+    throw new System.Exception("Matrix product failed the reference check.");
+System.Console.WriteLine($"matmul: {y.size(0)} x {y.size(1)}");

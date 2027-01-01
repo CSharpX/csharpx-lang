@@ -1,0 +1,46 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+var x=tensor(new float[]{-1000,0,1000,-1},device:d,requires_grad:true);
+var y=tensor(new float[]{-1000,0,1000,1},device:d,requires_grad:true);
+var a=logaddexp(x,y);
+var b=logaddexp2(x,y);
+#if CSXX_GPU_HOST
+if (!a.is_device_resident || !b.is_device_resident || scope.Downloads!=0)
+    throw new Exception("logaddexp device residency");
+#endif
+if (MathF.Abs(a.ReadCpuSingle(0)+999.30685f)>1e-4f ||
+    MathF.Abs(a.ReadCpuSingle(2)-1000.69315f)>1e-4f ||
+    b.ReadCpuSingle(0)!=-999 || b.ReadCpuSingle(1)!=1 || b.ReadCpuSingle(2)!=1001)
+    throw new Exception("Logarithmic sums");
+var g=autograd.grad(new Tensor[]{a.sum()},new Tensor[]{x},create_graph:true)[0];
+var h=autograd.grad(new Tensor[]{g.sum()},new Tensor[]{y})[0];
+if (h.ReadCpuSingle(1)!=-.25f || MathF.Abs(h.ReadCpuSingle(3)+.10499359f)>1e-6f)
+    throw new Exception("Logarithmic second derivative");
+var orders=tensor(new long[]{-2,2,3},device:d);
+var basis=tensor(new int[]{2,3,-2},device:d);
+var values=basis.float_power(orders);
+if (values.dtype!=float64 || values.ReadCpuDouble(0)!=0.25 || values.ReadCpuDouble(2)!=-8)
+    throw new Exception("Double promotion");
+var p=tensor(new double[]{2.0,3.0,-2.0},device:d,requires_grad:true);
+var dst=p*2;
+if (!object.ReferenceEquals(float_power_(dst,orders),dst) || dst.ReadCpuDouble(2)!=-64)
+    throw new Exception("float_power_ update");
+dst.sum().backward();
+if (p.grad.ReadCpuDouble(2)!=96) throw new Exception("float_power_ derivative");
+var edge=tensor(new float[]{float.PositiveInfinity,float.NegativeInfinity,float.NaN},device:d);
+var t=edge.logaddexp2(edge);
+if (!float.IsPositiveInfinity(t.ReadCpuSingle(0)) || !float.IsNegativeInfinity(t.ReadCpuSingle(1)) ||
+    !float.IsNaN(t.ReadCpuSingle(2))) throw new Exception("Nonfinite logaddexp2");
+int errors=0;
+try { logaddexp(basis,orders); } catch (ArgumentException) { errors++; }
+try { x.detach().float_power_(y); } catch (ArgumentException) { errors++; }
+try { torch.complex(x,y).logaddexp2(x); } catch (ArgumentException) { errors++; }
+if (errors!=3) throw new Exception("Expected type errors");
+Console.WriteLine("Torch log pairs passed");

@@ -239,3 +239,74 @@ fn mismatched_c_signature_fails_before_link_and_preserves_last_build() {
         assert_eq!(fs::read(&header).unwrap(), original);
     }
 }
+
+#[test]
+fn nested_enum_abi_preserves_storage_width_and_signed_extension() {
+    let dir = example();
+    let root = dir.path();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"using System;
+using System.Runtime.InteropServices;
+using static DTypes;
+Console.WriteLine((int)Native.Convert(ScalarType.Neg, Tag.High));
+Console.WriteLine((uint)Native.Code(Id.Large, Key.Top));
+Console.WriteLine((long)Native.Sign(Signed.Negative));
+public static class DTypes {
+    public enum ScalarType : sbyte { Neg = -127 }
+    public enum Tag : byte { High = 251 }
+    public enum Id : ushort { Large = 65533 }
+    public enum Key : ulong { Top = 18446744073709551615UL }
+    public enum Signed : short { Negative = -30000 }
+    public enum StatusCode : uint { Large = 4294967295U }
+}
+public struct Entry {
+    public ScalarType Kind;
+    public Tag Byte;
+    public Id Column;
+    public StatusCode Value;
+    public Key Bits;
+}
+static class Native {
+    [DllImport("__Internal")] public static extern ScalarType Convert(ScalarType k, Tag t);
+    [DllImport("__Internal")] public static extern StatusCode Code(Id i, Key k);
+    [DllImport("__Internal")] public static extern Signed Sign(Signed value);
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("probe.c"),
+        r#"#include <csxx.h>
+int8_t Convert(int8_t k, uint8_t t) { return k == -127 && t == 251 ? -119 : 0; }
+uint32_t Code(uint16_t i, uint64_t k) { return i == 65533 && k == UINT64_MAX ? UINT32_MAX : 0; }
+int16_t Sign(int16_t s) { return s == -30000 ? -32767 : 0; }
+"#,
+    )
+    .unwrap();
+    let layout = stdout(
+        command(root, &["abi", "--struct", "Entry"])
+            .output()
+            .unwrap(),
+    );
+    let report: Value = serde_json::from_str(&layout).unwrap();
+    assert_eq!(report["size"], 16);
+    for (i, offset) in [0, 1, 2, 4, 8].iter().enumerate() {
+        assert_eq!(report["fields"][i]["offset"], *offset);
+    }
+    let header = stdout(command(root, &["emit-header"]).output().unwrap());
+    assert!(
+        header.contains("int8_t Convert(int8_t, uint8_t);"),
+        "{header}"
+    );
+    assert!(
+        header.contains("uint32_t Code(uint16_t, uint64_t);"),
+        "{header}"
+    );
+    assert!(header.contains("int16_t Sign(int16_t);"), "{header}");
+    for args in [&["run"][..], &["run", "--release"][..]] {
+        assert_eq!(
+            stdout(command(root, args).output().unwrap()),
+            "-119\n4294967295\n-32767\n"
+        );
+    }
+}

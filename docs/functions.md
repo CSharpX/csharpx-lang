@@ -60,10 +60,13 @@ Converting `obj.Method` to a delegate stores the current receiver. Writing
 `() => obj.Method()` reads the captured variable at invocation time.
 
 A `static` lambda cannot capture an outer variable or `this`. Capturing a
-`ref` or `out` parameter, pointer or uninitialized local is rejected. To
-capture a parse result, use `int n = 0; int.TryParse(text, out n);` before
-creating the closure. A declaration embedded in `out int n` or `out var n`
-cannot be captured in the current subset.
+`ref` or `out` parameter, pointer or uninitialized local is rejected.
+An `out int n` declaration at the call site creates an ordinary local.
+After the call, closures can read and update that same local. This also
+works for `out var n` when the overloads agree on its type. For example,
+`int.TryParse(text, out var n); Func<int> next = () => ++n;` shares
+the counter with its caller. Short-circuit paths that skip the call
+still require definite assignment before capture.
 
 A closure can live across `await` in one job and can reach the caller as part
 of a completed task result. [Worker closures](tasks.md#worker-closures)

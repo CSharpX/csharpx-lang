@@ -1,0 +1,39 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { 1, -2, 3, 4, 5, 6 }, new long[] { 2, 1, 3 }, device: target);
+var w = tensor(new float[] {
+    1, 0, 0, 0, 1, 0, 0, 0, 1,
+    0, 1, 0, 0, 0, 1, 1, 0, 0 }, new long[] { 6, 3 }, device: target);
+long before = scope.Dispatches;
+long storage = scope.DeviceAllocations;
+var y = silu_projection(x, w);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || scope.Dispatches - before != 1 || scope.DeviceAllocations - storage != 1 ||
+    scope.Downloads != 0 || scope.DevicePacks != 0) throw new Exception("Expected one fused projection");
+#endif
+var gate = w.narrow(0, 0, 3);
+var up = w.narrow(0, 3, 3);
+var z = silu_projection(x, gate, up);
+if (z.dim() != 3 || z.size(2) != 3 || !allclose(y, z) ||
+    !allclose(z, silu_mul(linear(x,gate), linear(x,up)))) throw new Exception("Projection");
+var h = silu_projection(x.half(), w.half());
+if (h.dtype != float16 || !allclose(h, silu_mul(linear(x.half(),gate.half()), linear(x.half(),up.half()))))
+    throw new Exception("Half rounding");
+var a = tensor(new float[] { 1, 2 }, device: target, requires_grad: true);
+var b = tensor(new float[] { 2, -1, 3, 4 }, new long[] { 2, 2 }, device: target, requires_grad: true);
+silu_projection(a,b).sum().backward();
+if (a.grad[0].item<float>() != 11 || a.grad[1].item<float>() != -5.5f ||
+    b.grad[0,1].item<float>() != 11 || b.grad[1,0].item<float>() != 0) throw new Exception("Differentiable fallback");
+bool invalid = false;
+try { silu_projection(a, w); }
+catch (ArgumentException) { invalid = true; }
+if (!invalid) throw new Exception("Invalid size");
+Console.WriteLine("Fused gate and up projection passed");

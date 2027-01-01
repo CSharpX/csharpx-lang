@@ -1,0 +1,66 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+nn.functional.rotary_tables(9,4,out Tensor cos, out Tensor sin,device:target);
+var q = zeros(2,6,1,4,device:target);
+var k = ones(2,2,1,4,device:target);
+var v = ones(2,2,1,5,device:target);
+var r = nn.functional.rotary_embedding(k,cos,sin,1);
+var cache = new nn.KVCache(9);
+cache.append(k,v);
+cache.append(r,v+v);
+var next = nn.functional.rotary_embedding(q,cos,sin,1);
+var y = nn.functional.scaled_dot_product_attention(next,cache.keys,cache.values,enable_gqa:true);
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || !cache.keys.is_device_resident || cache.values.is_contiguous() ||
+    scope.Uploads != 5 || scope.Downloads != 0 || scope.DevicePacks != 0 || scope.StreamSynchronizations != 0)
+    throw new Exception("Unexpected transfer, wait or pack during decode");
+#endif
+if (cache.length != 2 || cache.keys.stride(-3) != 36 || cache.values.stride(-3) != 45 ||
+    y[1,5,0,4].item() != 1.5f || cache.values[1,1,1,4].item() != 2.0f ||
+    MathF.Abs(cache.keys[1,1,1,0].item() - (MathF.Cos(1)-MathF.Sin(1))) > 1e-6f ||
+    MathF.Abs(cache.keys[0,0,1,3].item() - (MathF.Cos(0.01f)+MathF.Sin(0.01f))) > 1e-6f)
+    throw new Exception("Cache coordinates or rotary values");
+int errors = 0;
+try { cache.append(cache.keys,cache.values); } catch (ArgumentException) { errors++; }
+try { cache.append(k,ones(2,2,1,4,device:target)); } catch (ArgumentException) { errors++; }
+try { cache.append(ones(2,2,8,4,device:target),ones(2,2,8,5,device:target)); } catch (ArgumentOutOfRangeException) { errors++; }
+try { cache.append(k.detach().requires_grad_(),v); } catch (InvalidOperationException) { errors++; }
+try { nn.functional.rotary_embedding(k,cos,sin,9); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.rotary_embedding(v,cos,sin); } catch (ArgumentException) { errors++; }
+if (errors != 6 || cache.length != 2) throw new Exception("Cache or table validation");
+cache.clear();
+var old = scope.DeviceAllocations;
+cache.append(r,v);
+cache.append(k,v);
+if (scope.DeviceAllocations != old || cache.values[1,1,1,1].item() != 1 ||
+    cache.keys[1,1,1,1].item() != 1) throw new Exception("Cache reuse");
+var packed = ones(2,2,2,9,device:target);
+using var mla = new nn.MLACache(4,4);
+mla.append(packed);
+errors = 0;
+try { mla.append(mla.keys); } catch (ArgumentException) { errors++; }
+try { mla.append(packed.to_type(float16)); } catch (ArgumentException) { errors++; }
+try { mla.append(ones(2,2,3,9,device:target)); } catch (ArgumentOutOfRangeException) { errors++; }
+try { mla.append(packed.detach().requires_grad_()); } catch (InvalidOperationException) { errors++; }
+try { mla.attend(ones(2,2,3,9,device:target)); } catch (ArgumentException) { errors++; }
+try { mla.attend(packed.detach().requires_grad_()); } catch (InvalidOperationException) { errors++; }
+try { nn.functional.mla_prepare(packed,cos,sin,true,8); } catch (ArgumentOutOfRangeException) { errors++; }
+try { nn.functional.mla_prepare(k,cos,sin,true); } catch (ArgumentException) { errors++; }
+try { nn.functional.mla_prepare(packed,cos,sin,true,eps:double.NaN); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 9 || mla.length != 2 || mla.storage_bytes != 576) throw new Exception("MLA validation");
+mla.clear();
+old = scope.DeviceAllocations;
+mla.append(packed);
+if (scope.DeviceAllocations != old || mla.values.size(-1) != 5 || mla.values.stride(-2) != 9)
+    throw new Exception("MLA cache reuse");
+mla.Dispose();
+try { mla.clear(); } catch (ObjectDisposedException) { errors++; }
+if (errors != 10) throw new Exception("Disposed MLA cache");
+Console.WriteLine("Rotary and KV cache passed");

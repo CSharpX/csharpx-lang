@@ -1,0 +1,88 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaInit(0));
+Check(cudaGraphCreate(out nint graph,0U));
+Check(cudaGraphCreate(out nint other,0U));
+Check(cudaStreamCreate(out nint stream));
+Check(cudaMalloc(out nint state,12UL));
+Check(cudaMemset(state,0,12UL));
+if (cudaGraphConditionalHandleCreate(out ulong invalid,graph,0U,2U) != cudaErrorInvalidValue || invalid != 0UL)
+    throw new Exception("Reserved condition flags accepted");
+Check(cudaGraphConditionalHandleCreate(out ulong condition,graph,0x80000000U,cudaGraphCondAssignDefault));
+if (cudaGraphInstantiate(out nint unused,graph) == 0 || unused != IntPtr.Zero)
+    throw new Exception("Unbound condition instantiated");
+if (Kernels.Once(new Dim3(1,1,1),new Dim3(1,1,1),state,condition,stream) != cudaErrorInvalidValue)
+    throw new Exception("Raw handle used as a device pointer");
+
+cudaGraphNodeParams p = default;
+p.type = cudaGraphNodeTypeConditional;
+p.conditional.handle = condition;
+p.conditional.type = cudaGraphCondTypeIf;
+p.conditional.size = 2U;
+Reject(graph,ref p);
+p.conditional.size = 1U;
+Reject(other,ref p);
+p.conditional.type = 7;
+Reject(graph,ref p);
+p.conditional.type = cudaGraphCondTypeIf;
+p.reserved2 = 1L;
+Reject(graph,ref p);
+p.reserved2 = 0L;
+Check(cudaGraphAddNode_v2(out nint branch,graph,IntPtr.Zero,IntPtr.Zero,0UL,ref p));
+Reject(graph,ref p);
+nint body = Marshal.ReadIntPtr(p.conditional.phGraph_out);
+if (cudaGraphDestroy(body) == 0 || cudaGraphInstantiate(out nint sub,body) == 0 ||
+    cudaGraphClone(out nint clone,graph) == 0 ||
+    cudaGraphAddChildGraphNode(out nint wrong,other,IntPtr.Zero,0UL,graph) == 0 ||
+    cudaGraphAddEventRecordNode(out nint ev,body,IntPtr.Zero,0UL,stream) == 0)
+    throw new Exception("Conditional graph restrictions");
+
+Check(cudaStreamBeginCaptureToGraph(stream,body,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+if (cudaGraphDestroy(graph) == 0 || cudaGraphDestroyNode(branch) == 0 ||
+    cudaGraphInstantiate(out nint early,graph) == 0)
+    throw new Exception("Active body capture lost ownership");
+Check(Kernels.Once(new Dim3(1,1,1),new Dim3(1,1,1),state,condition,stream));
+Check(cudaStreamEndCapture(stream,out nint recorded));
+if (body != recorded) throw new Exception("Borrowed handle");
+Check(cudaGraphInstantiate(out nint exec,graph));
+if (cudaGraphInstantiate(out nint second,graph) == 0 || second != IntPtr.Zero)
+    throw new Exception("Two concurrent executables");
+Check(cudaGraphLaunch(exec,stream));
+if (cudaShutdown(0) != cudaErrorNotReady) throw new Exception("Reset with bound condition storage");
+Check(cudaGraphAddEmptyNode(out nint incompatible,other,IntPtr.Zero,0UL));
+if (cudaGraphExecUpdate(exec,other,out cudaGraphExecUpdateResultInfo info) != cudaErrorGraphExecUpdateFailure ||
+    info.result == cudaGraphExecUpdateSuccess)
+    throw new Exception("Bad update accepted");
+Check(cudaGraphLaunch(exec,stream));
+Check(cudaGraphExecDestroy(exec));
+
+Check(cudaGraphDestroyNode(branch));
+ulong count = 0UL;
+if (cudaGraphGetNodes(body,IntPtr.Zero,ref count) == 0) throw new Exception("Expired body usable");
+p.conditional.phGraph_out = IntPtr.Zero;
+Check(cudaGraphAddNode(out nint next,graph,IntPtr.Zero,0UL,ref p));
+body = Marshal.ReadIntPtr(p.conditional.phGraph_out);
+Check(cudaGraphConditionalHandleCreate(out ulong local,body,1U,cudaGraphCondAssignDefault));
+p.conditional.handle = local;
+p.conditional.phGraph_out = IntPtr.Zero;
+Reject(graph,ref p);
+Check(cudaGraphAddNode(out nint nested,body,IntPtr.Zero,0UL,ref p));
+Check(cudaGraphInstantiate(out exec,graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphLaunch(exec,stream));
+Check(cudaGraphExecDestroy(exec));
+Check(cudaGraphDestroy(other));
+Check(cudaStreamSynchronize(stream));
+if (Marshal.ReadInt32(state,8) != 2) throw new Exception("Failed update corrupted earlier executable");
+Check(cudaStreamDestroy(stream));
+Check(cudaFree(state));
+Check(cudaShutdown(0));
+Console.WriteLine("Conditional state passed");
+
+static void Reject(nint g,ref cudaGraphNodeParams paramsToReject)
+{
+    if (cudaGraphAddNode(out nint bad,g,IntPtr.Zero,0UL,ref paramsToReject) == 0 || bad != IntPtr.Zero)
+        throw new Exception("Invalid conditional node");
+}

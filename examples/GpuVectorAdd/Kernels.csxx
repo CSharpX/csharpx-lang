@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void Add(float* a, float* b, float* output, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) output[i] = a[i] + b[i];
+    }
+}

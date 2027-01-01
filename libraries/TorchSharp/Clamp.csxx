@@ -1,0 +1,113 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor clamp(Tensor input, Scalar? min = null, Scalar? max = null) => input.clamp(min,max);
+    public static Tensor clamp_(Tensor input, Scalar? min = null, Scalar? max = null) => input.clamp_(min,max);
+    public static Tensor clamp(Tensor input, Tensor? min = null, Tensor? max = null) => input.clamp(min,max);
+    public static Tensor clamp_(Tensor input, Tensor? min = null, Tensor? max = null) => input.clamp_(min,max);
+    public static Tensor clip(Tensor input, Scalar? min = null, Scalar? max = null) => input.clip(min,max);
+    public static Tensor clamp_max(Tensor input, Scalar max) => input.clamp_max(max);
+    public static Tensor clamp_max_(Tensor input, Scalar max) => input.clamp_max_(max);
+    public static Tensor clamp_min(Tensor input, Scalar min) => input.clamp_min(min);
+    public static Tensor clamp_min_(Tensor input, Scalar min) => input.clamp_min_(min);
+
+    public partial class Tensor
+    {
+        public Tensor clamp(Scalar? min = null, Scalar? max = null) => BoundScalars(min,max,false);
+        public Tensor clamp_(Scalar? min = null, Scalar? max = null) => BoundScalars(min,max,true);
+        public Tensor clamp(Tensor? min = null, Tensor? max = null) => BoundTensors(min,max,false);
+        public Tensor clamp_(Tensor? min = null, Tensor? max = null) => BoundTensors(min,max,true);
+        public Tensor clip(Scalar? min = null, Scalar? max = null) => BoundScalars(min,max,false);
+        public Tensor clamp_max(Scalar max) => BoundScalars(null,max,false);
+        public Tensor clamp_max_(Scalar max) => BoundScalars(null,max,true);
+        public Tensor clamp_min(Scalar min) => BoundScalars(min,null,false);
+        public Tensor clamp_min_(Scalar min) => BoundScalars(min,null,true);
+
+        private long BoundInteger(Scalar bound)
+        {
+            long high = torch.max_int_value(dtype);
+            if (dtype == uint8) return unchecked((byte)bound.Integer(-255L,255L));
+            return bound.Integer(-high-1L,high);
+        }
+
+        private Tensor BoundScalars(Scalar min, Scalar max, bool inplace)
+        {
+            if (min == null && max == null) throw new ArgumentException("clamp needs at least one bound.");
+            if (is_floating_point())
+            {
+                double low = min == null ? double.NegativeInfinity : min.RealNumber();
+                double high = max == null ? double.PositiveInfinity : max.RealNumber();
+                // An absent bound must not filter an infinite input on that side.
+                return Activate(ActivationKind.Clamp,inplace,low,high,min == null ? 2.0 : max == null ? 1.0 : 3.0);
+            }
+            if (!is_integral()) throw new ArgumentException("clamp requires a real, unquantized tensor.");
+            if ((min != null && !torch.is_integral(min.Type)) || (max != null && !torch.is_integral(max.Type)))
+            {
+                if (inplace) throw new ArgumentException("Cannot store a floating clamp result in integer storage.");
+                return to_type(float32).BoundScalars(min,max,false);
+            }
+            if (dtype == ScalarType.Bool)
+            {
+                if (inplace || ((min == null || min.Type == ScalarType.Bool) && (max == null || max.Type == ScalarType.Bool)))
+                    throw new ArgumentException("Cannot store clamp results in boolean storage.");
+                return to_type(int64).BoundScalars(min,max,false);
+            }
+            Tensor y = this;
+            if (min != null)
+            {
+                long low = BoundInteger(min);
+                y = y.masked_fill(y.lt(low),low);
+            }
+            if (max != null)
+            {
+                long high = BoundInteger(max);
+                y = y.masked_fill(y.gt(high),high);
+            }
+            return inplace ? copy_(y) : y;
+        }
+
+        private Tensor BoundTensors(Tensor min, Tensor max, bool inplace)
+        {
+            if (min is null && max is null) throw new ArgumentException("clamp needs at least one bound.");
+            Tensor result;
+            if (min is null) result = minimum(max);
+            else if (max is null) result = maximum(min);
+            else
+            {
+                using (no_grad()) result = maximum(min).minimum(max);
+                if (GradMode.Enabled && (tracking || min.tracking || max.tracking))
+                    TrackTernary(Op.Bounded,result,this,min,max);
+            }
+            if (!inplace) return result;
+            if (!torch.can_cast(result.dtype,dtype) || !SameShape(dimensions,result.dimensions))
+                throw new ArgumentException("In-place clamp cannot change the input shape or dtype.");
+            return copy_(result);
+        }
+
+        private static Tensor BoundDerivative(GradNode node, Tensor g, int operand)
+        {
+            Tensor x = node.Left;
+            Tensor min = node.Right;
+            Tensor max = node.Auxiliary;
+            Tensor ordered = min.lt(max);
+            if (operand == 0)
+            {
+                Tensor share = ordered.logical_and(x.eq(min).logical_or(x.eq(max)));
+                Tensor outside = x.lt(min).logical_or(x.gt(max));
+                return SumTo(g.mul(0.5f).where(share,g).masked_fill(outside,0L),x);
+            }
+            Tensor equal = min.eq(max);
+            if (operand == 1)
+            {
+                Tensor active = ordered.logical_and(x.le(min)).logical_or(equal.logical_and(x.lt(min)));
+                return SumTo(g.mul(0.5f).where(x.eq(min),g).where(active,0.0),min);
+            }
+            Tensor above = ordered.logical_and(x.ge(max)).logical_or(equal.logical_and(x.gt(max)));
+            Tensor upper = g.mul(0.5f).where(ordered.logical_and(x.eq(max)),g);
+            return SumTo(upper.where(above.logical_or(max.lt(min)),0.0),max);
+        }
+    }
+}

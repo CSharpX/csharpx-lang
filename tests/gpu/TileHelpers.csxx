@@ -1,0 +1,25 @@
+static unsafe class Kernels
+{
+    static float Square(float x) => x*x;
+    static float Shift(float x, float bias)
+    {
+        float v = x + bias;
+        return Square(TileRelu(v));
+    }
+    static float Mix(float x, float bias)
+    {
+        float v = Shift(x, bias);
+        float z = Shift(x, bias) + (bias < 0.0f ? x : bias);
+        return v + z;
+    }
+    public static void Fused(float* x, float* y, float bias, int count)
+    {
+        float v = TileLoad(x);
+        TileStore(y, Mix(v,bias)+v, count);
+    }
+    public static void Scalar(float* x, float* y, float bias, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) y[i] = Shift(x[i],bias);
+    }
+}

@@ -1,0 +1,105 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Tensor DevicePairDerivative(Tensor x, Tensor t, Tensor g, PairKind op, float arg, bool right)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor result = new Tensor(g.dimensions,float32);
+                result.version.Placement = ResolvePlacement(x,t);
+                int n = g.count;
+                bool needX = right || (op != PairKind.KL && op != PairKind.LogKL);
+                bool needT = !right || (op != PairKind.BinaryEntropy && op != PairKind.LogitEntropy);
+                nint a = IntPtr.Zero;
+                nint b = IntPtr.Zero;
+                if (needX) a = DisposeScope.Input(SameShape(x.dimensions,g.dimensions) ? x : x.Expanded(g.dimensions),0);
+                if (needT) b = DisposeScope.Input(SameShape(t.dimensions,g.dimensions) ? t : t.Expanded(g.dimensions),1);
+                nint grad = DisposeScope.Input(g,2);
+                nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                float sign = right ? -1.0f : 1.0f;
+                int rc;
+                if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+                    rc=Kernels.LogAddExpGrad(right ? b : a,right ? a : b,grad,y,op==PairKind.LogAddExp2,n,stream);
+                else if (op == PairKind.XLogY || op == PairKind.XLog1pY)
+                {
+                    bool shift = op == PairKind.XLog1pY;
+                    if (right) rc = Kernels.XLogTargetGrad(a,b,grad,y,shift ? 1.0f : 0.0f,n,stream);
+                    else if (shift) rc = Kernels.XLog1pYGrad(a,b,grad,y,n,stream);
+                    else rc = Kernels.XLogYGrad(a,b,grad,y,n,stream);
+                }
+                else if (op == PairKind.Huber) rc = Kernels.HuberGrad(a,b,grad,y,arg,sign,n,stream);
+                else if (op == PairKind.SmoothL1) rc = Kernels.SmoothL1Grad(a,b,grad,y,arg,sign,n,stream);
+                else if (op == PairKind.BinaryEntropy)
+                    rc = right ? Kernels.BinaryEntropyTargetGrad(a,grad,y,n,stream)
+                               : Kernels.BinaryEntropyGrad(a,b,grad,y,n,stream);
+                else if (op == PairKind.LogitEntropy)
+                    rc = right ? Kernels.NegativeProductGrad(a,grad,y,n,stream)
+                               : Kernels.LogitEntropyGrad(a,b,grad,y,n,stream);
+                else if (op == PairKind.SoftMargin) rc = Kernels.SoftMarginGrad(a,b,grad,y,n,stream);
+                else if (op == PairKind.Hinge) rc = Kernels.HingeGrad(a,b,grad,y,arg,n,stream);
+                else if (op == PairKind.KL)
+                    rc = right ? Kernels.KLTargetGrad(a,b,grad,y,n,stream)
+                               : Kernels.NegativeProductGrad(b,grad,y,n,stream);
+                else if (op == PairKind.LogKL)
+                    rc = right ? Kernels.LogKLTargetGrad(a,b,grad,y,n,stream)
+                               : Kernels.LogKLGrad(b,grad,y,n,stream);
+                else throw new InvalidOperationException("Unknown binary tile derivative.");
+                Cuda.Check(rc);
+                result.AttachDevice(y,owner);
+                if (own) result.EnsureHost(true);
+                return result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private static Tensor DevicePair(Tensor x, Tensor t, PairKind op, double arg, ScalarType type)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor left = x.CastData(float32);
+                Tensor right = t.CastData(float32);
+                Tensor result = new Tensor(x.dimensions,float32);
+                int n = x.count;
+                nint a = DisposeScope.Input(left,0);
+                nint b = DisposeScope.Input(right,1);
+                nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                int rc;
+                if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+                    rc=Kernels.LogAddExp(a,b,y,op==PairKind.LogAddExp2,n,stream);
+                else if (op == PairKind.XLogY) rc = Kernels.XLogY(a,b,y,n,stream);
+                else if (op == PairKind.XLog1pY) rc = Kernels.XLog1pY(a,b,y,n,stream);
+                else if (op == PairKind.Huber) rc = Kernels.Huber(a,b,y,(float)arg,n,stream);
+                else if (op == PairKind.SmoothL1) rc = Kernels.SmoothL1(a,b,y,(float)arg,n,stream);
+                else if (op == PairKind.BinaryEntropy) rc = Kernels.BinaryEntropy(a,b,y,n,stream);
+                else if (op == PairKind.LogitEntropy) rc = Kernels.LogitEntropy(a,b,y,n,stream);
+                else if (op == PairKind.Hinge) rc = Kernels.Hinge(a,b,y,(float)arg,n,stream);
+                else if (op == PairKind.SoftMargin) rc = Kernels.SoftMargin(a,b,y,n,stream);
+                else if (op == PairKind.KL) rc = Kernels.KLDivergence(a,b,y,n,stream);
+                else if (op == PairKind.LogKL) rc = Kernels.LogKLDivergence(a,b,y,n,stream);
+                else throw new InvalidOperationException("Unknown binary tile.");
+                Cuda.Check(rc);
+                result.AttachDevice(y,owner);
+                result = result.CastData(type);
+                if (own) result.EnsureHost(true);
+                return result;
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

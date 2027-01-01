@@ -1,0 +1,67 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+using var scope=NewDisposeScope();
+var x=tensor(new float[]{1,2,3,3,2,1},device:d).reshape(2,3).requires_grad_();
+var freq=tensor(new long[]{1,1,2},device:d);
+var w=tensor(new float[]{0.5f,1,2},device:d,requires_grad:true);
+var c=cov(x,fweights:freq,aweights:w);
+if (c.dim()!=2 || c.size(1)!=2 || Math.Abs(c.ReadCpuSingle(0)-25.0f/42)>1e-5f ||
+    Math.Abs(c.ReadCpuSingle(2)+25.0f/42)>1e-5f) throw new Exception("Joint weighting");
+var g=autograd.grad(new Tensor[]{c.select(0,0).select(0,0)},new Tensor[]{x,w});
+if (Math.Abs(g[0].ReadCpuSingle(0)+3.0f/7)>1e-5f || Math.Abs(g[1].ReadCpuSingle(2)+1.0f/9)>1e-5f)
+    throw new Exception("Weighted derivative");
+if (x.corrcoef().ReadCpuSingle(1)!=-1 || x.select(0,0).cov().dim()!=0 ||
+    !float.IsNaN(corrcoef(ones(new long[]{1,3},device:d)).ReadCpuSingle(0)))
+    throw new Exception("Correlation scaling");
+var capped=renorm(x,2.0f,0,1);
+if (Math.Abs(capped.ReadCpuSingle(2)-0.8017837f)>1e-5f ||
+    x.renorm(float.PositiveInfinity,-1,1).ReadCpuSingle(1)!=1)
+    throw new Exception("Renormalization axis");
+var small=tensor(new float[]{0,0,0,1,-2,3},device:d).reshape(2,3).half().requires_grad_();
+var normalized=small.renorm(2,0,1);
+var dx=autograd.grad(new Tensor[]{normalized.sum()},new Tensor[]{small})[0];
+var checkedDx=dx.to_type(float32);
+if (normalized.dtype!=float16 || dx.dtype!=float16 || checkedDx.ReadCpuSingle(0)!=1.0f ||
+    checkedDx.ReadCpuSingle(4)!=0.343505859375f || checkedDx.ReadCpuSingle(5)!=0.1527099609375f)
+    throw new Exception("Half norm gradient must round once");
+int errors=0;
+try { x.reshape(1,2,3).cov(); } catch (ArgumentException) { errors++; }
+try { x.gt(0L).cov(); } catch (ArgumentException) { errors++; }
+try { x.cov(fweights:w); } catch (ArgumentException) { errors++; }
+try { x.cov(aweights:freq); } catch (ArgumentException) { errors++; }
+try { x.cov(aweights:-w); } catch (ArgumentException) { errors++; }
+try { x.cov(fweights:freq.unsqueeze(1)); } catch (ArgumentException) { errors++; }
+try { x.cov(aweights:w.narrow(0,0,2)); } catch (ArgumentException) { errors++; }
+try { x.cov(aweights:zeros_like(w)); } catch (ArgumentException) { errors++; }
+try { x.cov(aweights:full_like(w,float.NaN)); } catch (ArgumentException) { errors++; }
+try { w.renorm(2,0,1); } catch (ArgumentException) { errors++; }
+try { x.renorm(-1,0,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.renorm(1,0,-1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.renorm(1,2,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.renorm(0,0,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.renorm(float.NaN,0,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.renorm(2,0,float.NaN); } catch (ArgumentOutOfRangeException) { errors++; }
+try { freq.reshape(1,3).renorm(2,0,1); } catch (ArgumentException) { errors++; }
+try { zeros(new long[]{2,0},device:d).renorm(float.PositiveInfinity,0,1); } catch (ArgumentException) { errors++; }
+if (errors!=18) throw new Exception("Invalid statistical input was accepted");
+for (int edit=0; edit<3; edit++)
+{
+    var source=tensor(new float[]{1,2,3,0,0,0},new long[]{2,3},device:d,requires_grad:true);
+    var output=renorm(input:source,p:2,dim:0,maxnorm:1);
+    var loss=edit==2 ? output.square().sum() : null;
+    using (no_grad()) (edit==0 ? source : output).add_(1.0f);
+    bool failed=false;
+    try { (loss ?? output.sum()).backward(); } catch (InvalidOperationException) { failed=true; }
+    if (failed!=(edit!=1)) throw new Exception("Incorrect renorm saved version");
+    if (failed && source.grad is not null) throw new Exception("Partial renorm gradient after failed backward");
+    if (!failed && (source.ReadCpuSingle(0)!=1 || Math.Abs(source.grad.ReadCpuSingle(0)-0.1527207f)>1e-6f ||
+                    source.grad.ReadCpuSingle(5)!=1))
+        throw new Exception("Renorm output write altered input or derivative");
+}
+Console.WriteLine("Torch statistics passed");

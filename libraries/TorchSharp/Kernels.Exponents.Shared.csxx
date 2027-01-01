@@ -1,0 +1,137 @@
+// Split and rescale binary16, bfloat16, binary32 and binary64 without
+// constructing 2^exponent in an intermediate floating-point register.
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    public static void SplitWord16(ushort* x, ushort* mantissa, int* exponents, int n, int format)
+    {
+        BlockRead(x,n);
+        BlockWrite(mantissa,n);
+        BlockWrite(exponents,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i>=n) return;
+        ulong word=x[i];
+        int exponent=WordExponent(word,format);
+        mantissa[i]=(ushort)ScaleWord(word,-exponent,format);
+        exponents[i]=exponent;
+    }
+
+    public static void ScaleWord16(ushort* x, int* exponents, ushort* output, int nx, int ne, int n, int format)
+    {
+        BlockRead(x,nx);
+        BlockRead(exponents,ne);
+        BlockWrite(output,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) output[i]=(ushort)ScaleWord(x[nx==n ? i : i%nx],exponents[ne==n ? i : i%ne],format);
+    }
+
+    public static void SplitWord32(uint* x, uint* mantissa, int* exponents, int n, int format)
+    {
+        BlockRead(x,n);
+        BlockWrite(mantissa,n);
+        BlockWrite(exponents,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i>=n) return;
+        ulong word=x[i];
+        int exponent=WordExponent(word,format);
+        mantissa[i]=(uint)ScaleWord(word,-exponent,format);
+        exponents[i]=exponent;
+    }
+
+    public static void ScaleWord32(uint* x, int* exponents, uint* output, int nx, int ne, int n, int format)
+    {
+        BlockRead(x,nx);
+        BlockRead(exponents,ne);
+        BlockWrite(output,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) output[i]=(uint)ScaleWord(x[nx==n ? i : i%nx],exponents[ne==n ? i : i%ne],format);
+    }
+
+    public static void SplitWord64(ulong* x, ulong* mantissa, int* exponents, int n, int format)
+    {
+        BlockRead(x,n);
+        BlockWrite(mantissa,n);
+        BlockWrite(exponents,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i>=n) return;
+        ulong word=x[i];
+        int exponent=WordExponent(word,format);
+        mantissa[i]=ScaleWord(word,-exponent,format);
+        exponents[i]=exponent;
+    }
+
+    public static void ScaleWord64(ulong* x, int* exponents, ulong* output, int nx, int ne, int n, int format)
+    {
+        BlockRead(x,nx);
+        BlockRead(exponents,ne);
+        BlockWrite(output,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) output[i]=ScaleWord(x[nx==n ? i : i%nx],exponents[ne==n ? i : i%ne],format);
+    }
+
+    private static int WordExponent(ulong x, int format)
+#else
+namespace TorchSharp;
+internal static partial class IeeeFunctions
+{
+    internal static int WordExponent(ulong x, int format)
+#endif
+    {
+        ulong value=x&(WordSign(format)-1UL);
+        if (value==0UL || value>=WordInfinity(format)) return 0;
+        int bits=FractionBits(format);
+        int bias=(int)(WordInfinity(format)>>(bits+1));
+        int stored=(int)(value>>bits);
+        if (stored!=0) return stored-bias+1;
+        ulong implicitBit=1UL<<bits;
+        int e=2-bias;
+        while (value<implicitBit)
+        {
+            value=value<<1;
+            e--;
+        }
+        return e;
+    }
+
+#if CSXX_GPU
+    private static ulong ScaleWord(ulong x, int shift, int format)
+#else
+    internal static ulong ScaleWord(ulong x, int shift, int format)
+#endif
+    {
+        ulong sign=x&WordSign(format);
+        ulong a=x^sign;
+        ulong inf=WordInfinity(format);
+        if (shift==0 || a==0UL || a>=inf) return x;
+        // Guards bound the exponent sum before adding a user-supplied Int32.
+        if (shift>4096) return sign|inf;
+        if (shift< -4096) return sign;
+        int bits=FractionBits(format);
+        int e=(int)(a>>bits);
+        ulong unit=1UL<<bits;
+        ulong fraction=a&(unit-1UL);
+        if (e==0)
+        {
+            e=1;
+            while (fraction<unit)
+            {
+                fraction=fraction<<1;
+                e--;
+            }
+        }
+        else fraction=fraction|unit;
+        e+=shift;
+        if (e>=(int)(inf>>bits)) return sign|inf;
+        if (e>0) return sign|((ulong)e<<bits)|(fraction&(unit-1UL));
+
+        // Subnormal range. Tie to even once, including carry into the
+        // smallest normal and a tie halfway to signed zero.
+        int drop=1-e;
+        if (drop>bits+1) return sign;
+        ulong midpoint=1UL<<(drop-1);
+        ulong tail=fraction&((midpoint<<1)-1UL);
+        ulong retained=fraction>>drop;
+        if (tail>midpoint || (tail==midpoint && (retained&1UL)!=0UL)) retained+=1UL;
+        return sign|retained;
+    }
+}

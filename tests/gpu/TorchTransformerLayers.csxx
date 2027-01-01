@@ -1,0 +1,78 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+manual_seed(194);
+var x = randn(4,2,8,device:target,requires_grad:true);
+var t = randn(3,2,8,device:target,requires_grad:true);
+var mask = ones(3,3,device:target).triu(1).to_type(ScalarType.Bool);
+var blocked = tensor(new bool[] {false,false,true,false,false,true,false,true},device:target).reshape(2,4);
+var mha = nn.MultiheadAttention(embedded_dim:8,num_heads:2).to(target);
+mha.eval();
+Tuple<Tensor,Tensor> attention = mha.call(t,x,x,key_padding_mask:blocked);
+if (attention.Item2.size(0)!=2 || attention.Item2.size(2)!=4 || attention.Item2[0,2,2].item()!=0 ||
+    attention.Item2[1,0,1].item()!=0 || !allclose(attention.Item2.sum(-1),ones(2,3,device:target)))
+    throw new Exception("MHA blocked weights");
+using (no_grad())
+{
+#if CSXX_GPU_HOST
+    long maskedReads=scope.Downloads;
+#endif
+    var hidden = mha.call(t,x,x,blocked,need_weights:false);
+#if CSXX_GPU_HOST
+    if (!hidden.Item1.is_device_resident || scope.Downloads!=maskedReads)
+        throw new Exception("Masked attention downloaded intermediate values");
+#endif
+    if (!hidden.Item2.IsInvalid || !allclose(hidden.Item1,attention.Item1,0.0001,0.00001))
+        throw new Exception("Masked attention without weights");
+    var direct = mha.call(x,x,x);
+#if CSXX_GPU_HOST
+    long reads = scope.Downloads;
+#endif
+    var online = mha.call(x,x,x,need_weights:false);
+#if CSXX_GPU_HOST
+    if (!online.Item1.is_device_resident || scope.Downloads!=reads)
+        throw new Exception("Self-attention downloaded intermediate values");
+#endif
+    if (!allclose(direct.Item1,online.Item1,0.0001,0.00001)) throw new Exception("Online attention mismatch");
+    var all = ones(2,4,device:target).to_type(ScalarType.Bool);
+    var zero = mha.call(t,x,x,key_padding_mask:all,need_weights:false);
+    if (zero.Item1.abs().sum().item()!=0) throw new Exception("Fully masked SDPA row");
+}
+var proto = nn.TransformerEncoderLayer(8,2,12,dropout:0.2,activation:nn.Activations.GELU).to(target);
+proto.eval();
+var rng = get_rng_state();
+var enc = nn.TransformerEncoder(encoder_layer:proto,num_layers:2);
+if (!allclose(rng,get_rng_state(),0,0)) throw new Exception("Cloning consumed random values");
+if (enc.layers[1].training || enc.named_parameters()[0].name!="layers.0.self_attn.in_proj_weight" ||
+    enc.parameters().Length!=24 || !allclose(enc.layers[0].linear1.weight,proto.linear1.weight,0,0))
+    throw new Exception("Encoder cloning");
+using (no_grad()) enc.layers[0].linear1.weight.zero_();
+if (enc.layers[1].linear1.weight.abs().sum().item()==0 || proto.linear1.weight.abs().sum().item()==0)
+    throw new Exception("Shared layer parameter");
+enc.eval();
+nn.IModule<Tensor,Tensor> op=enc;
+var memory=op.call(x);
+var dec=nn.TransformerDecoder(nn.TransformerDecoderLayer(8,2,12,0.0).to(target),2);
+var decoded=dec.call(t,memory,tgt_mask:mask,memory_key_padding_mask:blocked);
+if (decoded.size(0)!=3 || decoded.size(1)!=2 || decoded.size(2)!=8)
+    throw new Exception("Decoded shape");
+var model=nn.Transformer(8,2,1,1,12,0.0,nn.Activations.GELU).to(target);
+model.eval();
+var pred=model.call(x,t,src_mask:null,tgt_mask:mask,memory_key_padding_mask:blocked);
+pred[0,0,0].backward();
+if (x.grad is null || t.grad is null || model.decoder.layers[0].linear2.weight.grad is null ||
+    model.encoder.layers[0].self_attn.in_proj_weight.grad is null)
+    throw new Exception("Transformer gradients");
+int errors=0;
+try { nn.MultiheadAttention(7,2); } catch (ArgumentException) { errors++; }
+try { mha.call(t,x,x,attn_mask:mask); } catch (ArgumentException) { errors++; }
+try { mha.call(t,x,x,key_padding_mask:mask); } catch (ArgumentException) { errors++; }
+try { model.call(x,t[0]); } catch (ArgumentException) { errors++; }
+if (errors!=4) throw new Exception("Expected attention shape diagnostics");
+Console.WriteLine("Transformer layers passed");

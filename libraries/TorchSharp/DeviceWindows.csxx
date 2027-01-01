@@ -1,0 +1,54 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Kernels.WindowAxis AxisParameters(WindowPlan plan, int i)
+        {
+            if (i < 0)
+                return new Kernels.WindowAxis { pixels = 1, grid = 1, taps = 1, stride = 1, dilation = 1, pad = 0 };
+            return new Kernels.WindowAxis {
+                pixels = (int)plan.Image[i], grid = (int)plan.Grid[i], taps = (int)plan.Kernel[i],
+                stride = (int)plan.Stride[i], dilation = (int)plan.Dilation[i], pad = (int)plan.Before[i]
+            };
+        }
+
+        private void WindowDevice(Tensor output, WindowPlan plan, bool inverse)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                var z = AxisParameters(plan, plan.Rank - 3);
+                var y = AxisParameters(plan, plan.Rank - 2);
+                var x = AxisParameters(plan, plan.Rank - 1);
+                nint src = DisposeScope.Input(this, 0);
+                nint dst = DisposeScope.Output((ulong)output.nbytes, out long owner);
+                nint stream = DisposeScope.BeginDispatch();
+                int n = output.count;
+                int blocks = 1 + (n - 1) / 256;
+                int status;
+                if (!inverse)
+                    status = ElementSize == 2 ? Kernels.Unfold16(blocks, 256, src, dst, z, y, x, n, stream)
+                                              : Kernels.Unfold32(blocks, 256, src, dst, z, y, x, n, stream);
+                else if (dtype == ScalarType.Float16)
+                    status = Kernels.FoldHalf(blocks, 256, src, dst, z, y, x, n, stream);
+                else if (dtype == ScalarType.BFloat16)
+                    status = Kernels.FoldBFloat(blocks, 256, src, dst, z, y, x, n, stream);
+                else status = Kernels.Fold32(blocks, 256, src, dst, z, y, x, n, stream);
+                Cuda.Check(status);
+                output.AttachDevice(dst, owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally
+            {
+                if (own) scope.Dispose();
+            }
+        }
+    }
+}
+#endif

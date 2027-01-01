@@ -1,0 +1,113 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // A zero beta ignores the addend even if it contains infinities or NaNs.
+    // It still contributes a zero gradient and must satisfy the shape contract.
+    private static Tensor AccumulateProduct(Tensor input, Tensor product, float beta, float alpha)
+    {
+        if (input.dtype != product.dtype)
+            throw new ArgumentException("Product and addend must have the same dtype.");
+        if (!Tensor.SameShape(Broadcast(input.shape, product.shape), product.shape))
+            throw new ArgumentException("Addend must broadcast to the product shape.");
+        if (is_integral(input.dtype))
+        {
+            if (!float.IsFinite(beta) || !float.IsFinite(alpha) ||
+                (double)beta >= 9223372036854775808.0 || (double)beta < -9223372036854775808.0 ||
+                (double)alpha >= 9223372036854775808.0 || (double)alpha < -9223372036854775808.0)
+                throw new ArgumentException("Integral product scales must fit Int64.");
+            Tensor baseValue = beta == 0.0f ? zeros_like(input) : input.mul((long)beta);
+            return baseValue.add(product,(long)alpha);
+        }
+        Tensor scaled = beta == 0.0f ? Tensor.Track(zeros_like(input), Op.Ignored, input) :
+            (beta == 1.0f ? input : input.mul(beta));
+        return scaled.add(product, alpha);
+    }
+
+    public static Tensor addmm(Tensor input, Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
+        => AccumulateProduct(input, mm(mat1, mat2), beta, alpha);
+    public static Tensor addmv(Tensor input, Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
+        => AccumulateProduct(input, mv(mat1, mat2), beta, alpha);
+    public static Tensor addr(Tensor input, Tensor vec1, Tensor vec2, float beta = 1.0f, float alpha = 1.0f)
+        => AccumulateProduct(input, outer(vec1, vec2), beta, alpha);
+    public static Tensor baddbmm(Tensor input, Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+        => AccumulateProduct(input, bmm(batch1, batch2), beta, alpha);
+    public static Tensor addbmm(Tensor input, Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+        => AccumulateProduct(input, SumProducts(batch1,batch2), beta, alpha);
+
+    private static Tensor SumProducts(Tensor a, Tensor b) => bmm(a,b).sum(0,false,a.dtype);
+
+    public static Tensor addmm_(Tensor input, Tensor mat1, Tensor mat2, float beta, float alpha)
+        => input.addmm_(mat1,mat2,beta,alpha);
+    public static Tensor addmv_(Tensor input, Tensor mat1, Tensor mat2, float beta, float alpha)
+        => input.addmv_(mat1,mat2,beta,alpha);
+    public static Tensor addr_(Tensor input, Tensor vec1, Tensor vec2, float beta = 1.0f, float alpha = 1.0f)
+        => input.addr_(vec1,vec2,beta,alpha);
+    public static Tensor addbmm_(Tensor input, Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+        => input.addbmm_(batch1,batch2,beta,alpha);
+    public static Tensor baddbmm_(Tensor input, Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+        => input.baddbmm_(batch1,batch2,beta,alpha);
+
+    public static Tensor outer(Tensor input, Tensor vec2)
+    {
+        if (input.dim() != 1 || vec2.dim() != 1) throw new ArgumentException("outer expects two vectors.");
+        return input.unsqueeze(1).mul(vec2);
+    }
+
+    public static Tensor ger(Tensor input, Tensor vec2) => outer(input, vec2);
+
+    public static Tensor inner(Tensor input, Tensor vec2)
+    {
+        if (input.dim() == 0 || vec2.dim() == 0) return input.mul(vec2);
+        if (input.size(-1) != vec2.size(-1)) throw new ArgumentException("inner requires matching final dimensions.");
+        int left = (int)input.dim() - 1;
+        int right = (int)vec2.dim() - 1;
+        long[] shape = new long[left + right];
+        for (int i = 0; i < left; i++) shape[i] = input.size(i);
+        for (int i = 0; i < right; i++) shape[left + i] = vec2.size(i);
+        Tensor a = left == 0 ? input.unsqueeze(0) : input.flatten(0, -2);
+        Tensor b = right == 0 ? vec2.unsqueeze(0) : vec2.flatten(0, -2);
+        return a.mm(b.t()).reshape(shape);
+    }
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor UpdateProduct(Tensor a, Tensor b, float beta, float alpha, Func<Tensor,Tensor,Tensor> contract)
+        {
+            Tensor prior = PrepareUpdate(a,dtype,out UpdatedView view,b);
+            Tensor product = contract(UpdateOperand(prior,a),UpdateOperand(prior,b));
+            if (!SameShape(dimensions,product.dimensions))
+                throw new ArgumentException("An in-place product cannot change the addend shape.");
+            return FinishUpdate(prior,AccumulateProduct(prior,product,beta,alpha),view);
+        }
+
+        public Tensor addmm_(Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
+            => UpdateProduct(mat1,mat2,beta,alpha,torch.mm);
+        public Tensor addmv_(Tensor mat, Tensor vec, float beta = 1.0f, float alpha = 1.0f)
+            => UpdateProduct(mat,vec,beta,alpha,torch.mv);
+        public Tensor addr_(Tensor vec1, Tensor vec2, float beta = 1.0f, float alpha = 1.0f)
+            => UpdateProduct(vec1,vec2,beta,alpha,torch.outer);
+        public Tensor addbmm_(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => UpdateProduct(batch1,batch2,beta,alpha,SumProducts);
+        public Tensor baddbmm_(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => UpdateProduct(batch1,batch2,beta,alpha,torch.bmm);
+        public Tensor addmm(Tensor mat1, Tensor mat2, float beta = 1, float alpha = 1)
+            => torch.addmm(this, mat1, mat2, beta, alpha);
+        public Tensor addmv(Tensor mat, Tensor vec, float beta = 1.0f, float alpha = 1.0f)
+            => torch.addmv(this, mat, vec, beta, alpha);
+        public Tensor addr(Tensor vec1, Tensor vec2, float beta = 1.0f, float alpha = 1.0f)
+            => torch.addr(this, vec1, vec2, beta, alpha);
+        public Tensor baddbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => torch.baddbmm(this, batch1, batch2, beta, alpha);
+        public Tensor addbmm(Tensor batch1, Tensor batch2, float beta = 1, float alpha = 1)
+            => torch.addbmm(this, batch1, batch2, beta, alpha);
+        public Tensor inner(Tensor vec2) => torch.inner(this, vec2);
+        public Tensor outer(Tensor vec2) => torch.outer(this, vec2);
+        public Tensor ger(Tensor vec2) => torch.ger(this, vec2);
+    }
+}

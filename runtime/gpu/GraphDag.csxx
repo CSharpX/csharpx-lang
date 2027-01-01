@@ -1,0 +1,772 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+#if CSXX_CPU || CSXX_ASCEND
+// Internal addresses never leave the registry. Public node IDs are
+// monotonically allocated, so removal cannot turn a stale ID into a new node.
+internal struct GraphVertex
+{
+    internal nint Id;
+    internal nint Original;
+    internal nint Next;
+    internal nint Outgoing;
+    internal nint Incoming;
+    internal nint LastInput;
+    internal int Inputs;
+    internal GraphParams Data;
+    internal GpuLaunchHints Hints;
+    internal bool Disabled;
+    internal nint Mapped;
+    internal nint PairNext;
+    internal int Remaining;
+    internal nint Ready;
+}
+
+internal struct GraphEdge
+{
+    internal nint Next;
+    internal nint Source;
+    internal nint Target;
+    internal nint PrevInput;
+    internal nint NextInput;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private const int BadNode = Cuda.cudaErrorInvalidValue;
+    private const int BadGraph = Cuda.cudaErrorInvalidResourceHandle;
+
+    private static GpuGraphStorage* NewDag()
+    {
+        GpuGraphStorage* body = (GpuGraphStorage*)NativeMemory.AllocZeroed((nuint)sizeof(GpuGraphStorage));
+        body->Explicit = true;
+        body->MemoryId = Interlocked.Increment(ref memorySequence);
+        body->References = 1;
+        return body;
+    }
+
+    internal static int Create(out nint graph, uint flags)
+    {
+        graph = IntPtr.Zero;
+        if (flags != 0U) return BadNode;
+        GpuGraphStorage* body = NewDag();
+        GpuGraphHandle* handle = Make((nint)body,false);
+        Enter();
+        Link(handle);
+        graph = handle->Handle;
+        Exit();
+        return Cuda.cudaSuccess;
+    }
+
+    // The caller holds gate. Only native CANN models are opaque.
+    private static int Dag(nint handle, bool exec, out nint storage)
+    {
+        storage = IntPtr.Zero;
+        GpuGraphHandle* entry = Find(handle,exec);
+        if ((nint)entry == IntPtr.Zero) return BadGraph;
+        GpuGraphStorage* body = (GpuGraphStorage*)entry->Storage;
+        if (body->Busy) return Cuda.cudaErrorNotReady;
+        if (!body->Explicit) return Cuda.cudaErrorNotSupported;
+        storage = entry->Storage;
+        return Cuda.cudaSuccess;
+    }
+
+    private static GraphVertex* Vertex(GpuGraphStorage* body, nint id, bool original)
+    {
+        if (id == IntPtr.Zero) return (GraphVertex*)IntPtr.Zero;
+        // Appending a simple chain should not scan every earlier node.
+        if (body->Tail != IntPtr.Zero)
+        {
+            GraphVertex* last = (GraphVertex*)body->Tail;
+            if ((original ? last->Original : last->Id) == id) return last;
+        }
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            if ((original ? v->Original : v->Id) == id) return v;
+            cursor = v->Next;
+        }
+        return (GraphVertex*)IntPtr.Zero;
+    }
+
+    private static GraphVertex* Locate(nint id, out nint owner)
+    {
+        owner = IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* h = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            if (!h->Exec && body->Explicit && !body->Busy)
+            {
+                GraphVertex* v = Vertex(body,id,false);
+                if ((nint)v != IntPtr.Zero)
+                {
+                    owner = h->Storage;
+                    return v;
+                }
+            }
+            cursor = h->Next;
+        }
+        return (GraphVertex*)IntPtr.Zero;
+    }
+
+    private static GraphVertex* AppendVertex(GpuGraphStorage* body, GraphParams data)
+    {
+        GraphVertex* v = (GraphVertex*)NativeMemory.AllocZeroed((nuint)sizeof(GraphVertex));
+        v->Id = new IntPtr(0x4000000000000000L + Interlocked.Increment(ref sequence));
+        v->Data = data;
+        if (data.Kind == Cuda.cudaGraphNodeTypeKernel && Cuda.NeedsGridBarrier(data.Kernel.func)) v->Hints.Cooperative = 1;
+        if (body->Tail == IntPtr.Zero) body->Vertices = (nint)v;
+        else
+        {
+            GraphVertex* last = (GraphVertex*)body->Tail;
+            last->Next = (nint)v;
+        }
+        body->Tail = (nint)v;
+        body->VertexCount++;
+        return v;
+    }
+
+    private static bool Connected(GraphVertex* source, GraphVertex* target)
+    {
+        nint cursor = source->Outgoing;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphEdge* link = (GraphEdge*)cursor;
+            if (link->Target == (nint)target) return true;
+            cursor = link->Next;
+        }
+        return false;
+    }
+
+    private static void Connect(GraphVertex* source, GraphVertex* target)
+    {
+        GraphEdge* link = (GraphEdge*)NativeMemory.AllocZeroed((nuint)sizeof(GraphEdge));
+        link->Source = (nint)source;
+        link->Target = (nint)target;
+        link->Next = source->Outgoing;
+        source->Outgoing = (nint)link;
+        // Dependency order, not source creation order, determines pairing
+        // when cudaGraphExecUpdate visits this node from a graph exit.
+        link->PrevInput = target->LastInput;
+        if (target->Incoming == IntPtr.Zero) target->Incoming = (nint)link;
+        else
+        {
+            GraphEdge* prior = (GraphEdge*)target->LastInput;
+            prior->NextInput = (nint)link;
+        }
+        target->LastInput = (nint)link;
+        target->Inputs++;
+    }
+
+    private static void DetachInput(GraphEdge* link)
+    {
+        GraphVertex* target = (GraphVertex*)link->Target;
+        if (link->PrevInput == IntPtr.Zero) target->Incoming = link->NextInput;
+        else
+        {
+            GraphEdge* previous = (GraphEdge*)link->PrevInput;
+            previous->NextInput = link->NextInput;
+        }
+        if (link->NextInput == IntPtr.Zero) target->LastInput = link->PrevInput;
+        else
+        {
+            GraphEdge* next = (GraphEdge*)link->NextInput;
+            next->PrevInput = link->PrevInput;
+        }
+        target->Inputs--;
+    }
+
+    private static void Disconnect(GraphVertex* source, GraphVertex* target)
+    {
+        nint cursor = source->Outgoing;
+        nint previous = IntPtr.Zero;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphEdge* link = (GraphEdge*)cursor;
+            if (link->Target == (nint)target)
+            {
+                if (previous == IntPtr.Zero) source->Outgoing = link->Next;
+                else
+                {
+                    GraphEdge* prior = (GraphEdge*)previous;
+                    prior->Next = link->Next;
+                }
+                DetachInput(link);
+                NativeMemory.Free((void*)link);
+                return;
+            }
+            previous = cursor;
+            cursor = link->Next;
+        }
+    }
+
+    private static void DropVertex(GraphVertex* v)
+    {
+        nint cursor = v->Outgoing;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphEdge* edge = (GraphEdge*)cursor;
+            cursor = edge->Next;
+            NativeMemory.Free((void*)edge);
+        }
+        DropParams(v->Data);
+        NativeMemory.Free((void*)v);
+    }
+
+    private static void DropDag(GpuGraphStorage* body)
+    {
+        DropConditions(body);
+        DropUsers(body->Users);
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            cursor = v->Next;
+            DropVertex(v);
+        }
+    }
+
+    internal static int Remove(nint node)
+    {
+        Enter();
+        try
+        {
+            GraphVertex* victim = Locate(node,out nint owner);
+            if ((nint)victim == IntPtr.Zero) return BadNode;
+            GpuGraphStorage* body = (GpuGraphStorage*)owner;
+            if (body->Status != Cuda.cudaStreamCaptureStatusNone || body->HasMemory ||
+                ConditionRoot(body)->ActiveBodies != 0) return BadNode;
+            nint cursor = body->Vertices;
+            nint previous = IntPtr.Zero;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphVertex* v = (GraphVertex*)cursor;
+                cursor = v->Next;
+                if ((nint)v == (nint)victim)
+                {
+                    if (previous == IntPtr.Zero) body->Vertices = cursor;
+                    else
+                    {
+                        GraphVertex* prior = (GraphVertex*)previous;
+                        prior->Next = cursor;
+                    }
+                    if (body->Tail == (nint)v) body->Tail = previous;
+                    continue;
+                }
+                Disconnect(v,victim);
+                previous = (nint)v;
+            }
+            cursor = victim->Outgoing;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphEdge* link = (GraphEdge*)cursor;
+                DetachInput(link);
+                cursor = link->Next;
+            }
+            body->VertexCount--;
+            if (victim->Data.Kind == Cuda.cudaGraphNodeTypeConditional)
+                DetachCondition(ConditionRoot(body),victim->Data);
+            DropVertex(victim);
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    // The graph registry must stay locked while inspecting parent handles.
+    private static int Insertion(nint graph, nint dependencies, ulong count, nint edgeData, out nint storage)
+    {
+        int rc = Dag(graph,false,out storage);
+        if (rc != 0) return rc;
+        if (count != 0UL && dependencies == IntPtr.Zero) return BadNode;
+        GpuGraphStorage* body = (GpuGraphStorage*)storage;
+        if (count > (ulong)body->VertexCount || body->VertexCount == int.MaxValue) return BadNode;
+        if (edgeData != IntPtr.Zero)
+        {
+            ulong* annotations = (ulong*)edgeData;
+            for (int i = 0; i < (int)count; i++)
+                if (annotations[i] != 0UL) return Cuda.cudaErrorNotSupported;
+        }
+        nint* ids = (nint*)dependencies;
+        for (int i = 0; i < (int)count; i++)
+        {
+            if ((nint)Vertex(body,ids[i],false) == IntPtr.Zero) return BadNode;
+            for (int j = 0; j < i; j++) if (ids[j] == ids[i]) return BadNode;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data)
+        => Add(out node,graph,dependencies,count,data,IntPtr.Zero);
+
+    internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data, nint edgeData)
+    {
+        node = IntPtr.Zero;
+        int rc = ValidateParams(data);
+        if (rc != 0) return rc;
+        Enter();
+        try
+        {
+            rc = Insertion(graph,dependencies,count,edgeData,out nint storage);
+            if (rc != 0) return rc;
+            GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            nint* ids = (nint*)dependencies;
+            GraphVertex* prior = (GraphVertex*)body->Tail;
+            rc = SnapshotNode(body,data,false,out GraphParams paramsCopy,out nint problem);
+            if (rc != 0) return rc;
+            GraphVertex* target = AppendVertex(body,paramsCopy);
+            for (int i = 0; i < (int)count; i++)
+            {
+                GraphVertex* parent = prior->Id == ids[i] ? prior : Vertex(body,ids[i],false);
+                Connect(parent,target);
+            }
+            node = target->Id;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    // Validate the complete batch before editing the first edge. A graph
+    // may be edited in multiple calls. Detect cycles when instantiating.
+    internal static int EditEdges(nint graph, nint from, nint to, nint annotations, ulong count, bool add)
+    {
+        Enter();
+        try
+        {
+            int rc = Dag(graph,false,out nint storage);
+            if (rc != 0) return rc;
+            if (count == 0UL) return Cuda.cudaSuccess;
+            GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            if (!add && body->HasMemory) return BadNode;
+            ulong n = (ulong)body->VertexCount;
+            if (from == IntPtr.Zero || to == IntPtr.Zero || count > n*n || count > (ulong)(int.MaxValue / 8))
+                return BadNode;
+            nint* sources = (nint*)from;
+            nint* targets = (nint*)to;
+            if (annotations != IntPtr.Zero)
+            {
+                byte* bytes = (byte*)annotations;
+                for (int j = 0; j < 8*(int)count; j++)
+                    if (bytes[j] != 0) return Cuda.cudaErrorNotSupported;
+            }
+            for (int i = 0; i < (int)count; i++)
+            {
+                GraphVertex* src = Vertex(body,sources[i],false);
+                GraphVertex* dst = Vertex(body,targets[i],false);
+                if ((nint)src == IntPtr.Zero || (nint)dst == IntPtr.Zero || (nint)src == (nint)dst ||
+                    Connected(src,dst) == add) return BadNode;
+                for (int j = 0; j < i; j++)
+                    if (sources[j] == sources[i] && targets[j] == targets[i]) return BadNode;
+            }
+            for (int i = 0; i < (int)count; i++)
+            {
+                GraphVertex* src = Vertex(body,sources[i],false);
+                GraphVertex* dst = Vertex(body,targets[i],false);
+                if (add) Connect(src,dst);
+                else
+                {
+                    if (body->Lanes != IntPtr.Zero) ForgetBranch(body,src);
+                    Disconnect(src,dst);
+                }
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    private static void WriteResult(nint dst, nint other, nint annotations, int index, nint left, nint right)
+    {
+        nint* result = (nint*)dst;
+        result[index] = left;
+        if (other != IntPtr.Zero)
+        {
+            nint* second = (nint*)other;
+            second[index] = right;
+        }
+        if (annotations != IntPtr.Zero)
+        {
+            byte* data = (byte*)annotations;
+            for (int b = 0; b < 8; b++) data[index*8+b] = 0;
+        }
+    }
+
+    // Query nodes, roots, edges, incoming or outgoing neighbors. The
+    // caller can ask for just a count or supply a bounded result buffer.
+    internal static int List(nint key, int query, nint result, nint other, nint annotations, ref ulong count)
+    {
+        if (query == 2 && (result == IntPtr.Zero) != (other == IntPtr.Zero)) return BadNode;
+        bool measure = result == IntPtr.Zero;
+        if (measure && annotations != IntPtr.Zero) return BadNode;
+        if (!measure && count > (ulong)(int.MaxValue / 8)) return BadNode;
+        Enter();
+        try
+        {
+            nint storage;
+            nint selected = IntPtr.Zero;
+            if (query >= 3)
+            {
+                selected = (nint)Locate(key,out storage);
+                if (selected == IntPtr.Zero) return BadNode;
+            }
+            else
+            {
+                int rc = Dag(key,false,out storage);
+                if (rc != 0) return rc;
+            }
+            GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            ulong total = 0;
+            nint cursor = query >= 3 ? selected : body->Vertices;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphVertex* v = (GraphVertex*)cursor;
+                cursor = query >= 3 ? IntPtr.Zero : v->Next;
+                if (query <= 1)
+                {
+                    if (query == 1 && v->Inputs != 0) continue;
+                    if (!measure && total < count)
+                        WriteResult(result,other,annotations,(int)total,v->Id,IntPtr.Zero);
+                    total++;
+                    continue;
+                }
+                nint edge = query == 3 ? v->Incoming : v->Outgoing;
+                while (edge != IntPtr.Zero)
+                {
+                    GraphEdge* link = (GraphEdge*)edge;
+                    edge = query == 3 ? link->NextInput : link->Next;
+                    GraphVertex* source = (GraphVertex*)link->Source;
+                    GraphVertex* target = (GraphVertex*)link->Target;
+                    if (!measure && total < count)
+                        WriteResult(result,other,annotations,(int)total,query == 4 ? target->Id : source->Id,target->Id);
+                    total++;
+                }
+            }
+            if (measure) count = total;
+            else if (total < count)
+            {
+                for (int i = (int)total; i < (int)count; i++)
+                    WriteResult(result,other,annotations,i,IntPtr.Zero,IntPtr.Zero);
+                count = total;
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    // Build an execution list in O(vertices + edges). Ready links are
+    // private to this executable. A cycle leaves some vertices unvisited.
+    private static int Schedule(GpuGraphStorage* body, out nint problem)
+    {
+        problem = IntPtr.Zero;
+        nint tail = IntPtr.Zero;
+        nint cursor = body->Vertices;
+        body->Order = IntPtr.Zero;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            v->Remaining = v->Inputs;
+            v->Ready = IntPtr.Zero;
+            if (v->Remaining == 0)
+            {
+                if (tail == IntPtr.Zero) body->Order = cursor;
+                else
+                {
+                    GraphVertex* prior = (GraphVertex*)tail;
+                    prior->Ready = cursor;
+                }
+                tail = cursor;
+            }
+            cursor = v->Next;
+        }
+        cursor = body->Order;
+        int visited = 0;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            visited++;
+            nint edge = v->Outgoing;
+            while (edge != IntPtr.Zero)
+            {
+                GraphEdge* link = (GraphEdge*)edge;
+                GraphVertex* child = (GraphVertex*)link->Target;
+                child->Remaining--;
+                if (child->Remaining == 0)
+                {
+                    GraphVertex* prior = (GraphVertex*)tail;
+                    prior->Ready = link->Target;
+                    tail = link->Target;
+                }
+                edge = link->Next;
+            }
+            cursor = v->Ready;
+        }
+        if (visited == body->VertexCount) return Cuda.cudaSuccess;
+        // Kahn also leaves nodes *after* a cycle unresolved. Follow live
+        // predecessors until we are guaranteed to be on a cycle.
+        GraphVertex* cycle = (GraphVertex*)IntPtr.Zero;
+        cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* blocked = (GraphVertex*)cursor;
+            cursor = blocked->Next;
+            if (blocked->Remaining == 0) continue;
+            GraphEdge* edge = (GraphEdge*)blocked->Incoming;
+            GraphVertex* previous = (GraphVertex*)edge->Source;
+            while (previous->Remaining == 0)
+            {
+                edge = (GraphEdge*)edge->NextInput;
+                previous = (GraphVertex*)edge->Source;
+            }
+            blocked->Ready = (nint)previous;
+            cycle = blocked;
+        }
+        for (int i = visited; i < body->VertexCount; i++) cycle = (GraphVertex*)cycle->Ready;
+        problem = cycle->Original;
+        return BadNode;
+    }
+
+    private static int SnapshotNode(GpuGraphStorage* owner, GraphParams data, bool executable,
+                                    out GraphParams snapshot, out nint problem)
+    {
+        problem = IntPtr.Zero;
+        snapshot = default;
+        if (owner->InsideCondition)
+        {
+            int allowed = CheckBodyNode(data);
+            if (allowed != 0) return allowed;
+        }
+        if (MemoryNode(data.Kind)) return BindMemory(owner,data,executable,out snapshot);
+        bool conditional = data.Kind == Cuda.cudaGraphNodeTypeConditional;
+        if (!conditional && data.Kind != Cuda.cudaGraphNodeTypeGraph)
+        {
+            snapshot = Snapshot(data);
+            return Cuda.cudaSuccess;
+        }
+        nint source = data.ChildStorage;
+        if (source == IntPtr.Zero)
+        {
+            int rc = Dag(data.Child,false,out source);
+            if (rc != 0) return rc;
+            if (((GpuGraphStorage*)source)->InsideCondition) return BadNode;
+        }
+        // Avoid recursive ownership, and bound native stack use for
+        // deeply nested graphs. Flat node chains use iterative walks.
+        int depth = 0;
+        nint cursor = (nint)owner;
+        while (cursor != IntPtr.Zero)
+        {
+            if (source == cursor) return BadNode;
+            if (++depth > 64) return Cuda.cudaErrorNotSupported;
+            GpuGraphStorage* item = (GpuGraphStorage*)cursor;
+            cursor = item->Parent;
+        }
+        int status = DuplicateInto((GpuGraphStorage*)source,executable,(nint)owner,
+            out nint storage,out problem,conditional || owner->InsideCondition);
+        if (status != 0) return status;
+        snapshot.Kind = data.Kind;
+        snapshot.Condition = data.Condition;
+        snapshot.ConditionType = data.ConditionType;
+        snapshot.ChildStorage = storage;
+        if (!executable)
+        {
+            GpuGraphStorage* child = (GpuGraphStorage*)storage;
+            GpuGraphHandle* borrowed = Make(storage,false);
+            child->EmbeddedHandle = (nint)borrowed;
+            Link(borrowed);
+            snapshot.Child = borrowed->Handle;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    // Both cudaGraphClone and cudaGraphInstantiate take a deep snapshot.
+    // Device pointers stay addresses. Kernel argument *values* are copied.
+    private static int Duplicate(GpuGraphStorage* body, bool executable, out nint storage, out nint problem)
+        => DuplicateInto(body,executable,IntPtr.Zero,out storage,out problem);
+
+    private static int DuplicateInto(GpuGraphStorage* body, bool executable, nint parent,
+        out nint storage, out nint problem, bool insideCondition = false)
+    {
+        storage = IntPtr.Zero;
+        problem = IntPtr.Zero;
+        if (body->HasMemory && (!executable || parent != IntPtr.Zero)) return Cuda.cudaErrorNotSupported;
+        if (body->ActiveBodies != 0 || (body->InsideCondition && !insideCondition)) return BadNode;
+        if (body->ConditionCount != 0 && (!executable || parent != IntPtr.Zero || insideCondition))
+            return Cuda.cudaErrorNotSupported;
+        GpuGraphStorage* copy = NewDag();
+        if (executable) copy->MemoryId = body->MemoryId;
+        copy->Parent = parent;
+        copy->InsideCondition = insideCondition;
+        bool success = false;
+        try
+        {
+            int copied = CopyConditions(body,copy);
+            if (copied != 0) return copied;
+            copied = CopyUsers(body->Users,out nint retained);
+            if (copied != 0) return copied;
+            copy->Users = retained;
+            nint cursor = body->Vertices;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphVertex* src = (GraphVertex*)cursor;
+                int status = SnapshotNode(copy,src->Data,executable,out GraphParams data,out problem);
+                if (status != 0) return status;
+                GraphVertex* dst = AppendVertex(copy,data);
+                dst->Hints = src->Hints;
+                dst->Original = src->Id;
+                src->Mapped = (nint)dst;
+                cursor = src->Next;
+            }
+            cursor = body->Vertices;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphVertex* target = (GraphVertex*)cursor;
+                nint edge = target->Incoming;
+                while (edge != IntPtr.Zero)
+                {
+                    GraphEdge* link = (GraphEdge*)edge;
+                    GraphVertex* src = (GraphVertex*)link->Source;
+                    Connect((GraphVertex*)src->Mapped,(GraphVertex*)target->Mapped);
+                    edge = link->NextInput;
+                }
+                cursor = target->Next;
+            }
+            if (executable)
+            {
+                int rc = Schedule(copy,out problem);
+                if (rc == 0) rc = ValidateMemoryOrder(copy,out problem);
+                if (rc != 0) return rc;
+            }
+            storage = (nint)copy;
+            success = true;
+            return Cuda.cudaSuccess;
+        }
+        finally
+        {
+            // Mapped is scratch only. Clones may die before their source.
+            nint current = body->Vertices;
+            while (current != IntPtr.Zero)
+            {
+                GraphVertex* v = (GraphVertex*)current;
+                v->Mapped = IntPtr.Zero;
+                current = v->Next;
+            }
+            if (!success)
+            {
+                DropDag(copy);
+                NativeMemory.Free((void*)copy);
+            }
+        }
+    }
+
+    internal static int Clone(out nint graph, nint original)
+    {
+        graph = IntPtr.Zero;
+        Enter();
+        try
+        {
+            int rc = Dag(original,false,out nint source);
+            if (rc != 0) return rc;
+            rc = Duplicate((GpuGraphStorage*)source,false,out nint storage,out nint problem);
+            if (rc != 0) return rc;
+            GpuGraphHandle* h = Make(storage,false);
+            Link(h);
+            graph = h->Handle;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int InClone(out nint node, nint original, nint clone)
+    {
+        node = IntPtr.Zero;
+        Enter();
+        try
+        {
+            int rc = Dag(clone,false,out nint storage);
+            if (rc != 0) return rc;
+            if ((nint)Locate(original,out nint owner) == IntPtr.Zero) return BadNode;
+            GraphVertex* v = Vertex((GpuGraphStorage*)storage,original,true);
+            if ((nint)v == IntPtr.Zero) return BadNode;
+            node = v->Id;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int Read(nint node, int kind, out GraphParams data)
+    {
+        data = default;
+        Enter();
+        try
+        {
+            GraphVertex* v = Locate(node,out nint owner);
+            if ((nint)v == IntPtr.Zero || (kind >= 0 && v->Data.Kind != kind)) return BadNode;
+            data = v->Data;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int Replace(nint exec, nint node, bool executable, GraphParams data)
+    {
+        if (MemoryNode(data.Kind) || data.Kind == Cuda.cudaGraphNodeTypeConditional)
+            return Cuda.cudaErrorNotSupported;
+        int rc = ValidateParams(data);
+        if (rc != 0) return rc;
+        Enter();
+        try
+        {
+            GraphVertex* v = Locate(node,out nint owner);
+            if ((nint)v == IntPtr.Zero || v->Data.Kind != data.Kind) return BadNode;
+            if (executable)
+            {
+                rc = Dag(exec,true,out nint storage);
+                if (rc != 0) return rc;
+                v = Vertex((GpuGraphStorage*)storage,node,true);
+                if ((nint)v == IntPtr.Zero) return BadNode;
+                if (!Updatable(v->Data,data)) return BadNode;
+                if (data.Kind == Cuda.cudaGraphNodeTypeGraph)
+                {
+                    rc = Dag(data.Child,false,out nint source);
+                    if (rc != 0) return rc;
+                    cudaGraphExecUpdateResultInfo info = default;
+                    rc = UpdateDag((GpuGraphStorage*)v->Data.ChildStorage,(GpuGraphStorage*)source,ref info);
+                    return rc == Cuda.cudaErrorGraphExecUpdateFailure ? BadNode : rc;
+                }
+            }
+            if (data.Kind == Cuda.cudaGraphNodeTypeKernel && v->Hints.Cooperative != 0)
+            {
+                rc = Cuda.CheckCooperativeGrid(data.Kernel.func,data.Kernel.gridDim,data.Kernel.blockDim);
+                if (rc != Cuda.cudaSuccess) return rc;
+            }
+            rc = SnapshotNode((GpuGraphStorage*)owner,data,executable,out GraphParams next,out nint problem);
+            if (rc != 0) return rc;
+            DropParams(v->Data);
+            v->Data = next;
+            if (next.Kind == Cuda.cudaGraphNodeTypeKernel && Cuda.NeedsGridBarrier(next.Kernel.func)) v->Hints.Cooperative = 1;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int Enabled(nint exec, nint node, bool set, uint value, out uint enabled)
+    {
+        enabled = 0U;
+        Enter();
+        try
+        {
+            int rc = Dag(exec,true,out nint storage);
+            if (rc != 0) return rc;
+            if ((nint)Locate(node,out nint owner) == IntPtr.Zero) return BadNode;
+            GraphVertex* v = Vertex((GpuGraphStorage*)storage,node,true);
+            if ((nint)v == IntPtr.Zero || v->Data.Kind > Cuda.cudaGraphNodeTypeMemset) return BadNode;
+            enabled = v->Disabled ? 0U : 1U;
+            if (set) v->Disabled = value == 0U;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+}
+#endif

@@ -14,6 +14,8 @@ impl Emitter {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::UInt => self.value(format_args!("zext {} {value} to i64", ty(t))),
             Type::Float => {
@@ -61,6 +63,8 @@ impl Emitter {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::UInt => self.value(format_args!("trunc i64 {bits} to {}", ty(t))),
             Type::Float => {
@@ -130,7 +134,8 @@ impl Emitter {
                 } else if matches!(
                     &vt,
                     Type::Array(_)
-                        | Type::Matrix(_)
+                        | Type::Matrix(_, _)
+                        | Type::ArrayBase
                         | Type::Class(_)
                         | Type::Decimal
                         | Type::Struct(_)

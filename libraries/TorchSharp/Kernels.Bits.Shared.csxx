@@ -1,0 +1,103 @@
+// Operations use the promoted integer type, including its shift bound.
+// A block only writes its own output range, even for two broadcast inputs.
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    public static void BitMapLong(long* x, long* y, long* dst, int nx, int ny, int n, int op)
+    {
+        BlockRead(x,nx);
+        BlockRead(y,ny);
+        BlockWrite(dst,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) dst[i]=BitWord(x[nx==n ? i : i%nx],y[ny==n ? i : i%ny],op,64);
+    }
+
+    public static void BitMapInt(int* x, int* y, int* dst, int nx, int ny, int n, int op)
+    {
+        BlockRead(x,nx);
+        BlockRead(y,ny);
+        BlockWrite(dst,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) dst[i]=(int)BitWord(x[nx==n ? i : i%nx],y[ny==n ? i : i%ny],op,32);
+    }
+
+    public static void BitMapShort(short* x, short* y, short* dst, int nx, int ny, int n, int op)
+    {
+        BlockRead(x,nx);
+        BlockRead(y,ny);
+        BlockWrite(dst,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) dst[i]=(short)BitWord(x[nx==n ? i : i%nx],y[ny==n ? i : i%ny],op,16);
+    }
+
+    public static void BitMapSigned(sbyte* x, sbyte* y, sbyte* dst, int nx, int ny, int n, int op)
+    {
+        BlockRead(x,nx);
+        BlockRead(y,ny);
+        BlockWrite(dst,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) dst[i]=(sbyte)BitWord(x[nx==n ? i : i%nx],y[ny==n ? i : i%ny],op,8);
+    }
+
+    public static void BitMapByte(byte* x, byte* y, byte* dst, int nx, int ny, int n, int op)
+    {
+        BlockRead(x,nx);
+        BlockRead(y,ny);
+        BlockWrite(dst,n);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<n) dst[i]=(byte)BitWord(x[nx==n ? i : i%nx],y[ny==n ? i : i%ny],op,8);
+    }
+
+    private static long BitWord(long x, long y, int op, int bits)
+#else
+namespace TorchSharp;
+internal static class IntegerFunctions
+{
+    internal static long BitWord(long x, long y, int op, int bits)
+#endif
+    {
+        if (op==0) return x&y;
+        if (op==1) return x|y;
+        if (op==2) return x^y;
+        if (op==3) return ~x;
+        if (op==4)
+        {
+            if (y<0L || y>=bits) return 0L;
+            return (long)((ulong)x<<(int)y);
+        }
+        if (op==5)
+        {
+            if (y<0L || y>=bits) return x<0L ? -1L : 0L;
+            return x>>(int)y;
+        }
+        // Unsigned magnitudes also represent the magnitude of INT64_MIN.
+        ulong a=x<0L ? 0UL-(ulong)x : (ulong)x;
+        ulong b=y<0L ? 0UL-(ulong)y : (ulong)y;
+        ulong p=a;
+        ulong q=b;
+        // abs(INT8_MIN) and abs(INT16_MIN) narrow back to a negative
+        // value in PyTorch's small-integer GCD. Each remainder keeps the
+        // dividend sign. Track its origin without a signed division.
+        bool fromX=true;
+        while (q!=0UL)
+        {
+            ulong r=p%q;
+            p=q;
+            q=r;
+            fromX=!fromX;
+        }
+        if (op==6)
+        {
+            long origin=fromX ? x : y;
+            if ((bits==8 && origin==-128L) || (bits==16 && origin==-32768L)) return -(long)p;
+            return (long)p;
+        }
+        if (p==0UL) return 0L;
+        // For byte and short operands the product uses promoted arithmetic.
+        // For wider operands the absolute value follows machine-width wrap.
+        ulong value=(a/p)*b;
+        if (bits==32 && (int)value<0) return (long)(0UL-value);
+        if (bits==64 && (long)value<0L) return (long)(0UL-value);
+        return (long)value;
+    }
+}

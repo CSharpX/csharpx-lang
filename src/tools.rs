@@ -62,6 +62,8 @@ pub struct Runtime {
     pub os_sys: bool,
     #[serde(default)]
     pub fuzz: bool,
+    #[serde(default)]
+    pub array_views: bool,
 }
 
 #[allow(dead_code)]
@@ -110,6 +112,9 @@ fn runtime_for_target(
     if native {
         // Linked C code may interleave its own stdio reads with Console.
         runtime.extend_from_slice(b"#define CSXX_NATIVE_INPUT 1\n");
+    }
+    if features.array_views {
+        runtime.extend_from_slice(b"#define CSXX_ARRAY_VIEWS 1\n");
     }
     if features.tasks {
         runtime.extend_from_slice(b"#define CSXX_TASKS 1\n#define CSXX_FILES 1\n");
@@ -486,7 +491,7 @@ fn install_symbols(source: &Path, destination: &Path) -> Result<()> {
 
 // Preserve the selected executable's name. Canonicalizing a symlink can
 // change which driver the LLVM tool dispatches to.
-fn selected_path(command: &Command) -> PathBuf {
+pub(crate) fn selected_path(command: &Command) -> PathBuf {
     let program = Path::new(command.get_program());
     let executable = |mut path: PathBuf| {
         if cfg!(windows) && path.extension().is_none() {

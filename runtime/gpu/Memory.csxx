@@ -1,0 +1,508 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public struct cudaPointerAttributes
+{
+    public int type;
+    public int device;
+    public nint devicePointer;
+    public nint hostPointer;
+}
+
+#if CSXX_ASCEND
+// aclrtPtrAttributes begins with aclrtMemLocation { uint32_t id, enum type }.
+internal unsafe struct AclPointerInfo
+{
+    public uint id;
+    public int location;
+    public uint pageSize;
+    public fixed uint reserved[4];
+}
+#endif
+
+#if CSXX_ASCEND || CSXX_CPU
+// Only the host registration metadata is needed on Ascend. The CPU executor
+// also records device allocations so it can distinguish all copy directions.
+internal struct GpuAllocation
+{
+    internal nint next;
+    internal nint address;
+    internal nint alias;
+#if CSXX_CPU
+    internal bool shared;
+    internal nint pages;
+    internal uint association;
+    internal nint stream;
+#endif
+    internal ulong bytes;
+    internal uint flags;
+    internal int device;
+    internal int kind;
+    internal nint externalHost;
+    internal bool registered;
+    internal bool detached;
+    internal bool busy;
+}
+
+internal static unsafe partial class GpuRanges
+{
+    private static nint first;
+    private static int gate;
+    private static int tracked;
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
+    }
+
+    private static void Leave() => Interlocked.Exchange(ref gate, 0);
+
+    private static bool Contains(nint start, ulong bytes, nint ptr)
+    {
+        ulong a = (ulong)start.ToInt64();
+        ulong b = (ulong)ptr.ToInt64();
+        return start != IntPtr.Zero && b >= a && b - a < bytes;
+    }
+
+    internal static bool Valid(nint ptr, ulong bytes)
+        => ptr != IntPtr.Zero && bytes > 0UL && bytes <= (ulong)long.MaxValue &&
+           (ulong)ptr.ToInt64() <= ulong.MaxValue - (bytes - 1UL);
+
+    // Reserve before calling a driver. A competing registration or release
+    // never frees memory while it is in transition. No driver call or heap
+    // allocation occurs while the list is locked.
+    internal static int Reserve(GpuAllocation value)
+    {
+        if (!Valid(value.address, value.bytes)) return Cuda.cudaErrorInvalidValue;
+        GpuAllocation* node = (GpuAllocation*)NativeMemory.AllocZeroed((nuint)sizeof(GpuAllocation));
+        *node = value;
+        node->busy = true;
+        Enter();
+        nint at = first;
+        while (at != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)at;
+            if (Contains(p->address, p->bytes, value.address) || Contains(value.address, value.bytes, p->address) ||
+                Contains(p->alias, p->bytes, value.address) || Contains(value.address, value.bytes, p->alias))
+            {
+                Leave();
+                NativeMemory.Free(node);
+                return Cuda.cudaErrorHostMemoryAlreadyRegistered;
+            }
+            at = p->next;
+        }
+        node->next = first;
+        first = (nint)node;
+        Interlocked.Increment(ref tracked);
+        Leave();
+        return 0;
+    }
+
+    // Commit a reservation, roll back a failed release, or unlink a range.
+    internal static void Finish(nint address, nint alias, bool remove, bool detached = false)
+    {
+        Enter();
+        nint at = first;
+        nint previous = IntPtr.Zero;
+        while (at != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)at;
+            if (p->address == address)
+            {
+                if (remove)
+                {
+                    Interlocked.Decrement(ref tracked);
+                    if (previous == IntPtr.Zero) first = p->next;
+                    else ((GpuAllocation*)previous)->next = p->next;
+                }
+                else
+                {
+                    p->busy = false;
+                    p->detached = detached;
+                    p->alias = alias;
+                }
+                Leave();
+                if (remove) NativeMemory.Free(p);
+                return;
+            }
+            previous = at;
+            at = p->next;
+        }
+        Leave();
+        throw new InvalidOperationException("Missing allocation reservation.");
+    }
+
+    internal static int Release(nint address, bool host, bool registration, out GpuAllocation value)
+    {
+        value = default;
+        Enter();
+        nint at = first;
+        while (at != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)at;
+            if (p->address == address && (p->kind == Cuda.cudaMemoryTypeHost) == host && p->registered == registration)
+            {
+                if (p->busy) { Leave(); return Cuda.cudaErrorNotReady; }
+                p->busy = true;
+                value = *p;
+                Leave();
+                return 0;
+            }
+            at = p->next;
+        }
+        Leave();
+        return registration ? Cuda.cudaErrorHostMemoryNotRegistered : Cuda.cudaErrorInvalidValue;
+    }
+
+    internal static int Query(nint ptr, out GpuAllocation value, out long offset, out bool mapped)
+    {
+        value = default;
+        offset = 0L;
+        mapped = false;
+        Enter();
+        nint at = first;
+        while (at != IntPtr.Zero)
+        {
+            GpuAllocation* p = (GpuAllocation*)at;
+            bool baseRange = Contains(p->address, p->bytes, ptr);
+            if (baseRange || Contains(p->alias, p->bytes, ptr))
+            {
+                if (p->busy) { Leave(); return Cuda.cudaErrorNotReady; }
+                value = *p;
+                mapped = !baseRange;
+                offset = ptr.ToInt64() - (baseRange ? p->address.ToInt64() : p->alias.ToInt64());
+                break;
+            }
+            at = p->next;
+        }
+        Leave();
+        return 0;
+    }
+
+    internal static int CheckSpan(nint ptr, ulong bytes)
+    {
+        if (bytes == 0UL) return 0;
+        if (!Valid(ptr, bytes)) return Cuda.cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        // Device aliases obtained from aclrtHostGetDevicePointer can be
+        // kernel arguments but cannot be passed to ACL memory operations.
+        if (Interlocked.CompareExchange(ref tracked, 0, 0) == 0) return 0;
+#endif
+        int status = Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
+        if (status != 0) return status;
+        if (mapped) return Cuda.cudaErrorNotSupported;
+        if (info.kind == 0 && GpuExternalMemory.Contains(ptr)) return Cuda.cudaErrorInvalidValue;
+        if (info.kind != 0 && bytes > info.bytes - (ulong)offset) return Cuda.cudaErrorInvalidValue;
+        return 0;
+    }
+}
+#endif
+
+public static partial class Cuda
+{
+    public const int cudaMemoryTypeUnregistered = 0;
+    public const int cudaMemoryTypeHost = 1;
+    public const int cudaMemoryTypeDevice = 2;
+    public const int cudaMemoryTypeManaged = 3;
+    public const int cudaErrorHostMemoryAlreadyRegistered = 712;
+    public const int cudaErrorHostMemoryNotRegistered = 713;
+    public const uint cudaHostRegisterDefault = 0U;
+    public const uint cudaHostRegisterPortable = 1U;
+    public const uint cudaHostRegisterMapped = 2U;
+    public const uint cudaHostRegisterIoMemory = 4U;
+    public const uint cudaHostRegisterReadOnly = 8U;
+    public const uint cudaMemAttachGlobal = 1U;
+    public const uint cudaMemAttachHost = 2U;
+    public const uint cudaMemAttachSingle = 4U;
+    public const int cudaCpuDeviceId = -1;
+    public const int cudaInvalidDeviceId = -2;
+
+    public static int cudaMallocManaged(out nint devPtr, ulong size)
+        => cudaMallocManaged(out devPtr, size, cudaMemAttachGlobal);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaHostRegister(nint ptr, ulong size, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaHostUnregister(nint ptr);
+    [DllImport("cudart")]
+    public static extern int cudaHostGetDevicePointer(out nint pDevice, nint pHost, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaHostGetFlags(out uint pFlags, nint pHost);
+    [DllImport("cudart")]
+    public static extern int cudaPointerGetAttributes(out cudaPointerAttributes attributes, nint ptr);
+    [DllImport("cudart")]
+    public static extern int cudaMallocManaged(out nint devPtr, ulong size, uint flags);
+#else
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtPointerGetAttributes(nint ptr, out AclPointerInfo attributes);
+    [DllImport("ascendcl")]
+    private static extern int aclrtHostRegisterV2(nint ptr, ulong size, uint flag);
+    [DllImport("ascendcl")]
+    private static extern int aclrtHostUnregister(nint ptr);
+    [DllImport("ascendcl")]
+    private static extern int aclrtHostGetDevicePointer(nint pHost, out nint pDevice, uint flag);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMallocHost(out nint ptr, ulong bytes);
+    [DllImport("ascendcl")]
+    private static extern int aclrtFreeHost(nint ptr);
+    [DllImport("ascendcl")]
+    private static extern int aclrtMemAllocManaged(out nint ptr, ulong size, uint flag);
+#endif
+
+    public static int cudaPointerGetAttributes(out cudaPointerAttributes attributes, nint ptr)
+    {
+        attributes = default;
+        if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
+        int status = GpuRanges.Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
+        if (status != 0) return status;
+        if (info.kind == 0 && GpuExternalMemory.Contains(ptr)) return cudaErrorInvalidValue;
+        attributes.type = info.kind;
+        attributes.device = info.device;
+        if (info.kind != 0)
+        {
+            if (info.kind != cudaMemoryTypeDevice)
+                attributes.hostPointer = new IntPtr(info.address.ToInt64() + offset);
+            if (info.alias != IntPtr.Zero)
+                attributes.devicePointer = new IntPtr(info.alias.ToInt64() + offset);
+            return 0;
+        }
+#if CSXX_ASCEND
+        status = aclrtPointerGetAttributes(ptr, out AclPointerInfo native);
+        if (status != 0) return status;
+        if (native.location == 1 || native.location == 3)
+        {
+            attributes.type = native.location == 1 ? cudaMemoryTypeDevice : cudaMemoryTypeManaged;
+            attributes.device = (int)native.id;
+            attributes.devicePointer = ptr;
+            if (native.location == 3) attributes.hostPointer = ptr;
+            return 0;
+        }
+        if (native.location == 0 || native.location == 4) attributes.type = cudaMemoryTypeHost;
+        else if (native.location != 2) return cudaErrorNotSupported;
+#endif
+        attributes.hostPointer = ptr;
+        attributes.device = cudaCpuDeviceId;
+        return 0;
+    }
+
+    public static int cudaHostGetFlags(out uint pFlags, nint pHost)
+    {
+        pFlags = 0U;
+        int status = GpuRanges.Query(pHost, out GpuAllocation info, out long offset, out bool mapped);
+        if (status != 0) return status;
+        if (mapped || info.kind != cudaMemoryTypeHost || info.registered) return cudaErrorInvalidValue;
+        pFlags = info.flags;
+        return 0;
+    }
+
+    public static int cudaHostGetDevicePointer(out nint pDevice, nint pHost, uint flags)
+    {
+        pDevice = IntPtr.Zero;
+        if (flags != 0U) return cudaErrorInvalidValue;
+        int status = GpuRanges.Query(pHost, out GpuAllocation info, out long offset, out bool mapped);
+        if (status != 0) return status;
+        if (mapped || info.kind != cudaMemoryTypeHost) return cudaErrorInvalidValue;
+        if (info.alias == IntPtr.Zero) return cudaErrorNotSupported;
+        pDevice = new IntPtr(info.alias.ToInt64() + offset);
+        return 0;
+    }
+
+#if CSXX_CPU
+    internal static int AllocateCpu(out nint ptr, ulong size, int kind, uint flags, bool graph = false)
+    {
+        ptr = IntPtr.Zero;
+        int conflict = graph ? 0 : GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
+        if (size == 0UL || size > (ulong)long.MaxValue) return cudaErrorInvalidValue;
+        GpuAllocation value = default;
+        value.kind = kind;
+        value.bytes = size;
+        value.flags = flags;
+        value.address = Marshal.AllocHGlobal(new IntPtr((long)size));
+        if (value.address == IntPtr.Zero) return cudaErrorMemoryAllocation;
+        int status = GpuRanges.Reserve(value);
+        if (status != 0) { Marshal.FreeHGlobal(value.address); return status; }
+        ptr = value.address;
+        GpuRanges.Finish(ptr, ptr, false);
+        return 0;
+    }
+#endif
+
+    public static int cudaMallocManaged(out nint devPtr, ulong size, uint flags)
+    {
+        devPtr = IntPtr.Zero;
+        if (size == 0UL || size > (ulong)long.MaxValue ||
+            (flags != cudaMemAttachGlobal && flags != cudaMemAttachHost)) return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
+        if (flags != cudaMemAttachGlobal) return cudaErrorNotSupported;
+        try { return aclrtMemAllocManaged(out devPtr, size, 1U); }
+        catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
+#else
+        return GpuRanges.AllocateManaged(out devPtr, size, flags);
+#endif
+    }
+
+    public static int cudaMallocHost(out nint ptr, ulong bytes)
+        => cudaHostAlloc(out ptr, bytes, cudaHostAllocDefault);
+
+    public static int cudaHostAlloc(out nint ptr, ulong bytes, uint flags)
+    {
+        ptr = IntPtr.Zero;
+        if (bytes == 0UL || bytes > (ulong)long.MaxValue || (flags & ~7U) != 0U)
+            return cudaErrorInvalidValue;
+#if CSXX_ASCEND
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
+        if ((flags & ~cudaHostAllocMapped) != 0U) return cudaErrorNotSupported;
+        int status = cudaGetDevice(out int ordinal);
+        if (status != 0) return status;
+        status = aclrtMallocHost(out nint address, bytes);
+        if (status != 0) return status;
+        status = RegisterHost(address, bytes, flags, false, ordinal, out bool retained);
+        if (status != 0 && !retained) { aclrtFreeHost(address); return status; }
+        ptr = address;
+        return status;
+#else
+        return AllocateCpu(out ptr, bytes, cudaMemoryTypeHost, flags);
+#endif
+    }
+
+#if CSXX_ASCEND
+    // CANN 9.2 disallows pageable inputs on Linux <= 5.10. The
+    // cudaMallocHost path above always uses already locked ACL memory.
+    private static bool SupportsPageableRegistration()
+    {
+        string os = Environment.OSVersion;
+        if (!os.StartsWith("Linux ")) return os != "Unix";
+        int pos = 6;
+        int major = 0;
+        int minor = 0;
+        while (pos < os.Length && os[pos] >= '0' && os[pos] <= '9')
+        {
+            major = major * 10 + (os[pos] - '0');
+            pos++;
+        }
+        if (major != 5) return major > 5;
+        if (pos == os.Length || os[pos] != '.') return false;
+        pos++;
+        while (pos < os.Length && os[pos] >= '0' && os[pos] <= '9')
+        {
+            minor = minor * 10 + (os[pos] - '0');
+            pos++;
+        }
+        return minor > 10;
+    }
+#endif
+
+    public static int cudaHostRegister(nint ptr, ulong size, uint flags)
+    {
+        if (!GpuRanges.Valid(ptr, size) || (flags & ~15U) != 0U) return cudaErrorInvalidValue;
+        if ((flags & cudaHostRegisterIoMemory) != 0U) return cudaErrorNotSupported;
+#if CSXX_ASCEND
+        if ((flags & cudaHostRegisterPortable) != 0U || !SupportsPageableRegistration())
+            return cudaErrorNotSupported;
+#endif
+        int status = cudaGetDevice(out int ordinal);
+        if (status != 0) return status;
+        return RegisterHost(ptr, size, flags, true, ordinal, out bool retained);
+    }
+
+    private static int RegisterHost(nint ptr, ulong bytes, uint flags, bool external, int ordinal, out bool retained)
+    {
+        retained = false;
+        GpuAllocation value = default;
+        value.address = ptr;
+        value.bytes = bytes;
+        value.kind = cudaMemoryTypeHost;
+        value.device = ordinal;
+        value.flags = flags;
+        value.registered = external;
+        int status = GpuRanges.Reserve(value);
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        bool mapped = (flags & cudaHostRegisterMapped) != 0U;
+        nint alias = IntPtr.Zero;
+        bool registered = false;
+        try
+        {
+            if (external || mapped)
+            {
+                // ACL_HOST_REG_PINNED requests page locking and is invalid on
+                // an already locked buffer returned by aclrtMallocHost.
+                uint mode = external ? flags | 0x10000000U : cudaHostRegisterMapped;
+                status = aclrtHostRegisterV2(ptr, bytes, mode);
+                registered = status == 0;
+                if (registered && mapped)
+                {
+                    status = aclrtHostGetDevicePointer(ptr, out alias, 0U);
+                    if (status == 0 && !GpuRanges.Valid(alias, bytes)) status = cudaErrorInvalidValue;
+                }
+            }
+        }
+        catch (EntryPointNotFoundException) { status = cudaErrorNotSupported; }
+        if (status != 0)
+        {
+            if (registered && aclrtHostUnregister(ptr) != 0)
+            {
+                // Keep a failed rollback discoverable and retryable. Never
+                // free an address while the device still has it registered.
+                retained = true;
+                GpuRanges.Finish(ptr, IntPtr.Zero, false);
+            }
+            else GpuRanges.Finish(ptr, IntPtr.Zero, true);
+            return status;
+        }
+        GpuRanges.Finish(ptr, alias, false);
+#else
+        GpuRanges.Finish(ptr, ptr, false);
+#endif
+        return 0;
+    }
+
+    public static int cudaHostUnregister(nint ptr) => ReleaseHost(ptr, true);
+    public static int cudaFreeHost(nint ptr) => ReleaseHost(ptr, false);
+
+    private static int ReleaseHost(nint ptr, bool external)
+    {
+        if (ptr == IntPtr.Zero) return external ? cudaErrorInvalidValue : cudaSuccess;
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
+        int status = GpuRanges.Release(ptr, true, external, out GpuAllocation value);
+        if (status != 0) return status;
+#if CSXX_ASCEND
+        if (external || (!value.detached && (value.flags & cudaHostAllocMapped) != 0U))
+        {
+            status = aclrtHostUnregister(ptr);
+            if (status != 0) { GpuRanges.Finish(ptr, value.alias, false); return status; }
+        }
+        if (!external) status = aclrtFreeHost(ptr);
+#else
+        if (!external) Marshal.FreeHGlobal(ptr);
+#endif
+        GpuRanges.Finish(ptr, IntPtr.Zero, status == 0, true);
+        return status;
+    }
+
+    private static int PrepareCopy(nint dst, ulong dstSpan, nint src, ulong srcSpan, ref int kind)
+    {
+        if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault)
+            return cudaErrorInvalidMemcpyDirection;
+        if (srcSpan == 0UL || dstSpan == 0UL) return cudaSuccess;
+        int status = GpuRanges.CheckSpan(src, srcSpan);
+        if (status != 0) return status;
+        status = GpuRanges.CheckSpan(dst, dstSpan);
+        if (status != 0 || kind != cudaMemcpyDefault) return status;
+        status = cudaPointerGetAttributes(out cudaPointerAttributes from, src);
+        if (status != 0) return status;
+        status = cudaPointerGetAttributes(out cudaPointerAttributes to, dst);
+        if (status != 0) return status;
+        kind = (from.type >= cudaMemoryTypeDevice ? 2 : 0) + (to.type >= cudaMemoryTypeDevice ? 1 : 0);
+        return cudaSuccess;
+    }
+#endif
+}

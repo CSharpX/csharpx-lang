@@ -1,0 +1,232 @@
+using System;
+
+namespace TorchSharp;
+
+internal enum ActivationKind
+{
+    Elu, HardSigmoid, HardSwish, HardTanh, Clamp, LeakyRelu, Threshold,
+    SoftSign, SoftPlus, TanhShrink, HardShrink, SoftShrink, Mish, Log1p, Expm1, Logit
+}
+
+// Save scalar parameters by value. Mutating a module between its forward
+// and backward calls must not change the derivative of an earlier result.
+internal sealed partial class ActivationRule
+{
+    internal readonly ActivationKind Kind;
+    // ELU (alpha, scale, input_scale), clamp (min, max, bounds), threshold (cutoff,
+    // replacement), Softplus (beta, threshold), otherwise one slope or lambda.
+    internal readonly double A;
+    internal readonly double B;
+    internal readonly double C;
+
+    internal ActivationRule(ActivationKind kind, double first, double second, double third, bool wide)
+    {
+        Kind = kind;
+        A = wide ? first : (double)(float)first;
+        B = wide ? second : (double)(float)second;
+        C = wide ? third : (double)(float)third;
+    }
+
+    internal static double ExpMinusOne(double x)
+    {
+        if (Math.Abs(x) > 0.0001) return Math.Exp(x) - 1.0;
+        return x * (1.0 + x * (0.5 + x * (1.0/6.0 + x * (1.0/24.0 + x/120.0))));
+    }
+
+    internal static double LogOnePlus(double x)
+    {
+        double v = 1.0 + x;
+        if (v == 1.0) return x;
+        if (Math.Abs(x) >= 0.5) return Math.Log(v);
+        return Math.Log(v) * (x / (v - 1.0));
+    }
+
+    internal static double Positive(double x)
+    {
+        double u = Math.Exp(-Math.Abs(x));
+        return (x > 0.0 ? x : 0.0) + LogOnePlus(u);
+    }
+
+    private static double Logistic(double x)
+    {
+        double u = Math.Exp(-Math.Abs(x));
+        return (x < 0.0 ? u : 1.0) / (1.0 + u);
+    }
+
+    internal double Forward(double x)
+    {
+        if (Kind == ActivationKind.Log1p) return LogOnePlus(x);
+        if (Kind == ActivationKind.Logit)
+        {
+            double p = C == 0.0 ? x : x < A ? A : x > B ? B : x;
+            return Math.Log(p/(1.0-p));
+        }
+        if (Kind == ActivationKind.Expm1) return ExpMinusOne(x);
+        if (Kind == ActivationKind.Elu) return x <= 0 ? A * B * ExpMinusOne(x * C) : B * x;
+        if (Kind == ActivationKind.LeakyRelu) return x > 0 ? x : A * x;
+        if (Kind == ActivationKind.HardSigmoid) return x <= -3 ? 0 : x >= 3 ? 1 : (x + 3.0) / 6.0;
+        if (Kind == ActivationKind.HardSwish) return x * (x <= -3 ? 0.0 : x >= 3 ? 6.0 : x + 3.0) / 6.0;
+        if (Kind == ActivationKind.HardTanh || Kind == ActivationKind.Clamp)
+        {
+            if (double.IsNaN(A) || double.IsNaN(B)) return double.NaN;
+            double value = x < A ? A : x;
+            return value > B ? B : value;
+        }
+        if (Kind == ActivationKind.Threshold) return x <= A ? B : x;
+        if (Kind == ActivationKind.HardShrink) return Math.Abs(x) <= A ? 0.0 : x;
+        if (Kind == ActivationKind.SoftShrink) return Math.Abs(x) <= A ? 0.0 : x < 0 ? x + A : x - A;
+        if (Kind == ActivationKind.SoftSign) return x / (1.0 + Math.Abs(x));
+        if (Kind == ActivationKind.SoftPlus) return x * A > B ? x : Positive(x * A) / A;
+        if (Kind == ActivationKind.TanhShrink) return x - Math.Tanh(x);
+        if (Kind == ActivationKind.Mish) return x * Math.Tanh(Positive(x));
+        throw new InvalidOperationException("Unknown activation.");
+    }
+
+    internal double Backward(double x, double g)
+    {
+        if (Kind == ActivationKind.Log1p) return g / (1.0 + x);
+        if (Kind == ActivationKind.Logit)
+            return x >= A && x <= B ? g/(x*(1.0-x)) : C == 0.0 ? double.NaN : 0.0;
+        if (Kind == ActivationKind.Expm1) return g * (x + 1.0); // x is the saved result
+        if (Kind == ActivationKind.Elu) return g * (x <= 0 ? A * B * C * Math.Exp(x*C) : B);
+        if (Kind == ActivationKind.LeakyRelu) return x > 0 ? g : A * g;
+        if (Kind == ActivationKind.HardSigmoid) return Math.Abs(x) < 3 ? g / 6.0 : 0.0;
+        if (Kind == ActivationKind.HardSwish) return x <= -3 ? 0.0 : x < 3 ? g * (x/3.0 + 0.5) : g;
+        if (Kind == ActivationKind.HardTanh) return x <= A || x >= B ? 0.0 : g;
+        if (Kind == ActivationKind.Clamp) return (C == 2 || x > A) && (C == 1 || x < B) ? g : 0.0;
+        if (Kind == ActivationKind.Threshold) return x <= A ? 0.0 : g;
+        if (Kind == ActivationKind.HardShrink || Kind == ActivationKind.SoftShrink)
+            return Math.Abs(x) <= A ? 0.0 : g;
+        if (Kind == ActivationKind.SoftSign)
+        {
+            double d = 1.0 + Math.Abs(x);
+            return g / d - Math.Abs(x) / d * (g / d);
+        }
+        if (Kind == ActivationKind.SoftPlus) return x * A > B ? g : g * Logistic(x * A);
+        if (Kind == ActivationKind.TanhShrink)
+        {
+            double z = Math.Tanh(x);
+            return g * z * z;
+        }
+        if (Kind == ActivationKind.Mish)
+        {
+            double z = Math.Tanh(Positive(x));
+            return g * (z + x * Logistic(x) * (1.0 - z * z));
+        }
+        throw new InvalidOperationException("Unknown activation derivative.");
+    }
+}
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor ActivationData(ActivationRule rule, Tensor gradient)
+        {
+            if (rule.Kind == ActivationKind.Logit && gradient is null && (dtype == float16 || dtype == torch.bfloat16))
+                return ReducedLogit(rule);
+#if CSXX_GPU_HOST
+            if (count > 0 && dtype != float64 && Accelerate(this, gradient))
+                return DeviceActivation(rule, gradient);
+#endif
+            EnsureHost(false);
+            if (gradient is not null) gradient.EnsureHost(false);
+            var output = new Tensor(dimensions, dtype);
+            output.version.Placement = version.Placement;
+            for (int i = 0; i < count; i++)
+            {
+                double x = ReadDouble(Address(i));
+                double value = gradient is null ? rule.Forward(x) : rule.Backward(x, gradient.ReadDouble(gradient.Address(i)));
+                // The reduced kernels perform arithmetic in FP32 and round
+                // to storage afterwards, including on exact FP16 midpoints.
+                if (dtype == float64) output.WriteDouble(i, value);
+                else output.Write(i, (float)value);
+            }
+            return output;
+        }
+
+        internal Tensor Activate(ActivationKind kind, bool inplace, double first = 0.0,
+                                 double second = 0.0, double third = 0.0)
+        {
+            RequireValid();
+            if (!is_floating_point()) throw new ArgumentException("Activation requires floating point input.");
+            var rule = new ActivationRule(kind, first, second, third, dtype == float64);
+            if (inplace)
+            {
+                if (GradMode.Enabled && tracking)
+                    throw new InvalidOperationException("Use no_grad() before modifying a tracked tensor.");
+                ValidateWrite();
+#if CSXX_GPU_HOST
+                if (count > 0 && is_device_resident && dense && !SignedView && dtype == float32 && Accelerate(this))
+                {
+                    rule.InPlace(BorrowDevice(), count);
+                    MarkDeviceWrite();
+                    return this;
+                }
+#endif
+                return copy_(ActivationData(rule, null));
+            }
+            Tensor output = Track(ActivationData(rule, null), Op.Activation, this);
+            if (output.history != null) output.history.Activation = rule;
+            return output;
+        }
+
+        private Tensor ActivationGradient(ActivationRule rule, Tensor g, Tensor output)
+        {
+            // The derivative observes the rounded *result*. Preserve the
+            // reduced add boundary and reuse the forward storage on device.
+            bool reduced = dtype == float16 || dtype == torch.bfloat16;
+            if (rule.Kind == ActivationKind.Expm1)
+                return GradMode.Enabled || reduced ? g.mul(output.add(1.0f)) : output.ActivationData(rule,g);
+            if (rule.Kind == ActivationKind.Log1p && (GradMode.Enabled || reduced))
+                return g.div(add(1.0f));
+            if (rule.Kind == ActivationKind.Logit && (GradMode.Enabled || reduced))
+                return LogitDerivative(rule,g);
+            if (!GradMode.Enabled) return ActivationData(rule, g);
+
+            // create_graph needs a differentiable expression for the local
+            // derivative. Piecewise constants retain an explicit zero edge.
+            ActivationKind kind = rule.Kind;
+            double a = rule.A;
+            double b = rule.B;
+            double c = rule.C;
+            if (kind == ActivationKind.Elu)
+            {
+                Tensor mask = le(0);
+                // At zero ELU uses the negative branch for its first
+                // derivative and excludes the boundary for the second.
+                Tensor t = where(lt(0), 0.0).mul(Wrapped(this,c)).exp();
+                return g.mul(t.mul(Wrapped(this,a*b*c)).where(mask,b));
+            }
+            if (kind == ActivationKind.SoftPlus)
+            {
+                Tensor t = mul(Wrapped(this,a));
+                Tensor local = t.where(t.lt(b),t.detach()).sigmoid();
+                return g.mul(torch.where(t.gt(b),1.0,local));
+            }
+            if (kind == ActivationKind.Mish)
+            {
+                Tensor z = softplus().tanh();
+                return g.mul(z.add(mul(sigmoid()).mul(z.square().neg().add(1.0f))));
+            }
+            if (kind == ActivationKind.SoftSign) return g.div(abs().add(1.0f).square());
+            if (kind == ActivationKind.TanhShrink) return g.mul(tanh().square());
+            if (kind == ActivationKind.HardSwish)
+                return torch.where(le(-3),0.0,g.mul(div(3.0f).add(0.5f)).where(lt(3),g));
+
+            Tensor result;
+            if (kind == ActivationKind.LeakyRelu) result = g.where(gt(0),g.mul(Wrapped(this,a)));
+            else if (kind == ActivationKind.HardSigmoid)
+                return Track(ActivationData(rule,g),Op.HardSigmoidBackward,this,g);
+            else if (kind == ActivationKind.HardTanh) result = g.masked_fill(le(a),0L).masked_fill(ge(b),0L);
+            else if (kind == ActivationKind.Clamp)
+            {
+                Tensor lower = c == 2 ? g : g.where(gt(a),0.0);
+                return c == 1 ? lower : lower.where(lt(b),0.0);
+            }
+            else if (kind == ActivationKind.Threshold) result = g.masked_fill(le(a),0L);
+            else result = g.masked_fill(abs().le(a),0L);
+            return result.add(Track(torch.zeros_like(this), Op.Ignored, this));
+        }
+    }
+}

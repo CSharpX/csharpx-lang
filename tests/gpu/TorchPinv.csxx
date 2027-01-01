@@ -1,0 +1,50 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{1,2,2,4,3,6},new long[]{3,2},device:target,requires_grad:true);
+var p = linalg.pinv(x);
+#if CSXX_GPU_HOST
+if (!p.is_device_resident) throw new Exception("Expected a device pseudo-inverse");
+#endif
+var xp = x.matmul(p);
+var px = p.matmul(x);
+if (linalg.matrix_rank(x).item<long>()!=1 || !xp.matmul(x).allclose(x,atol:2e-5) ||
+    !px.matmul(p).allclose(p,atol:2e-5) || !xp.allclose(xp.mT,atol:2e-5) ||
+    !px.allclose(px.mT,atol:2e-5))
+    throw new Exception("Moore-Penrose equations");
+var d = tensor(new double[]{-2,0,0,0.5},new long[]{2,2},device:target);
+var expected = tensor(new double[]{-0.5,0,0,0},new long[]{2,2},device:target);
+if (matrix_rank(d,tol:0.5f,symmetric:true).item<long>()!=1 ||
+    !pinverse(d,0.25,true).allclose(expected) || !d.pinverse(0.25).allclose(expected) ||
+    !linalg.pinv(d,atol:0.5,hermitian:true).allclose(expected))
+    throw new Exception("Threshold equality");
+var cut = tensor(new float[]{0,0.5f,3},device:target);
+var ranks = linalg.matrix_rank(d,cut);
+if (ranks.dtype!=int64 || ranks.size(0)!=3 || ranks[0].item<long>()!=2 ||
+    ranks[1].item<long>()!=1 || ranks[2].item<long>()!=0)
+    throw new Exception("Tolerance broadcast");
+var a = eye(3,device:target,requires_grad:true);
+var y = linalg.pinv(a);
+var g = autograd.grad(new Tensor[]{y.sum()},new Tensor[]{a},retain_graph:true,create_graph:true)[0];
+var h = autograd.grad(new Tensor[]{g.sum()},new Tensor[]{a})[0];
+if (!g.allclose(ones_like(a).neg()) || !h.allclose(ones_like(a).mul(6L)))
+    throw new Exception("Repeated spectrum derivatives");
+var empty = zeros(3,0,2,device:target);
+if (linalg.pinv(empty).size(-1)!=0 || linalg.matrix_rank(empty).sum().item<long>()!=0)
+    throw new Exception("Empty cutoffs");
+var saved = linalg.pinv(x);
+using (no_grad()) saved.add_(1L);
+int errors = 0;
+try { saved.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { linalg.pinv(x,hermitian:true); } catch (ArgumentException) { errors++; }
+try { linalg.pinv(x,ones(1,requires_grad:true,device:target)); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_rank(ones(3)); } catch (ArgumentException) { errors++; }
+try { linalg.matrix_rank(ones(2,2,dtype:int32)); } catch (ArgumentException) { errors++; }
+if (errors!=5) throw new Exception("Pseudo-inverse validation");
+Console.WriteLine("Torch pseudo-inverse passed");

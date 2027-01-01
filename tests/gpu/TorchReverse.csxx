@@ -1,0 +1,92 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(2.0f, device:target, requires_grad:true);
+var y = tensor(3.0f, device:target, requires_grad:true);
+var unused = tensor(7.0f, device:target, requires_grad:true);
+var z = x * y;
+z.retain_grad();
+var f = z.square();
+Tensor[] roots = { f, z, f };
+Tensor[] seeds = { null, x.detach(), y.detach() };
+Tensor[] requested = { x, z, y, x, unused };
+var d = autograd.grad(roots, requested, seeds, retain_graph:true, allow_unused:true);
+if (d.Length != 5 || d[0].item() != 150 || d[1].item() != 50 || d[2].item() != 100 ||
+    d[3].item() != 150 || d[4] is not null || x.grad is not null || y.grad is not null ||
+    z.grad.item() != 50 || d[0].requires_grad)
+    throw new Exception("Repeated roots or filtered gradients");
+autograd.backward(roots, seeds, retain_graph:true, inputs:new Tensor[] { y, y });
+if (y.grad.item() != 100 || x.grad is not null || z.grad.item() != 100)
+    throw new Exception("Explicit backward targets");
+autograd.backward(f, tensor(2.0f, device:target), inputs:new Tensor[] { z });
+if (z.grad.item() != 124 || x.grad is not null || y.grad.item() != 100)
+    throw new Exception("Non-leaf target");
+z.backward();
+if (x.grad.item() != 3 || y.grad.item() != 102) throw new Exception("Pruned graph was released");
+
+var cubic = x.pow(3.0f);
+var first = autograd.grad(new Tensor[] {cubic}, new Tensor[] {x}, create_graph:true, retain_graph:true)[0];
+var second = autograd.grad(new Tensor[] {first}, new Tensor[] {x}, create_graph:true, retain_graph:true)[0];
+var third = autograd.grad(new Tensor[] {second}, new Tensor[] {x})[0];
+if (first.item() != 12 || second.item() != 12 || third.item() != 6 || !first.requires_grad ||
+    !second.requires_grad || third.requires_grad || x.grad.item() != 3)
+    throw new Exception("Cubic higher derivatives");
+
+var p = tensor(new float[] {1,2}, device:target, requires_grad:true);
+var values = p.square();
+int errors = 0;
+try { autograd.backward(values); } catch (ArgumentException) { errors++; }
+try { autograd.backward(values, new Tensor[] {p,p}); } catch (ArgumentException) { errors++; }
+try { autograd.backward(values, x); } catch (ArgumentException) { errors++; }
+try { autograd.grad(new Tensor[] {cubic}, new Tensor[] {unused}); } catch (InvalidOperationException) { errors++; }
+try { autograd.grad(new Tensor[] {cubic}, new Tensor[] {unused.detach()}); } catch (InvalidOperationException) { errors++; }
+try { autograd.backward(new Tensor[] {cubic, f}); } catch (InvalidOperationException) { errors++; }
+if (errors != 6 || p.grad is not null || x.grad.item() != 3 || !is_grad_enabled())
+    throw new Exception("Backward validation left partial gradients");
+values.backward(grad_tensors:new Tensor[] {p.detach()});
+if (p.grad[0].item() != 2 || p.grad[1].item() != 8) throw new Exception("Vector seed");
+
+var singular = tensor(-1.0f, device:target, requires_grad:true);
+var invalid = singular.sqrt();
+var combined = invalid + x.square();
+using (var detect = autograd.detect_anomaly())
+{
+    if (!AnomalyMode.IsEnabled || !AnomalyMode.ShouldCheckNaN) throw new Exception("Anomaly scope");
+    using (var disabled = autograd.set_detect_anomaly(false, false))
+        if (AnomalyMode.IsEnabled || AnomalyMode.ShouldCheckNaN) throw new Exception("Anomaly overrides");
+    var safe = autograd.grad(new Tensor[] {combined}, new Tensor[] {x});
+    if (safe[0].item() != 4) throw new Exception("Unused branch should not run");
+    try { invalid.backward(); } catch (InvalidOperationException) { errors++; }
+    using (var disabled = autograd.detect_anomaly(check_nan:false)) invalid.backward();
+}
+if (errors != 7 || AnomalyMode.IsEnabled || !AnomalyMode.ShouldCheckNaN ||
+    !float.IsNaN(singular.grad.item()) || !is_grad_enabled())
+    throw new Exception("NaN detection or scope restoration");
+
+var deep = tensor(1.0f, device:CPU, requires_grad:true);
+var tail = deep;
+for (int i = 0; i < 2048; i++) tail = tail.neg();
+var answer = autograd.grad(new Tensor[] {tail}, new Tensor[] {deep})[0];
+if (answer.item() != 1) throw new Exception("Iterative backward");
+
+// An already-released path and a live path reach the same leaf. Pruning
+// the former would produce a plausible but incomplete gradient.
+var shared = x.square();
+var expired = shared.square();
+autograd.grad(new Tensor[] {expired}, new Tensor[] {x});
+var mixed = expired + x.square() + y.square();
+bool rejected = false;
+try { autograd.grad(new Tensor[] {mixed}, new Tensor[] {x}, allow_unused:true); }
+catch (InvalidOperationException) { rejected = true; }
+if (!rejected || x.grad.item()!=3) throw new Exception("Partial derivative after release");
+var live = autograd.grad(new Tensor[] {mixed},new Tensor[] {y})[0];
+if (live.item()!=6) throw new Exception("Unrelated released edge");
+var hidden = autograd.grad(new Tensor[] {tail}, new Tensor[] {unused},allow_unused:true);
+if (hidden[0] is not null) throw new Exception("Unused input under a released root");
+Console.WriteLine("Reverse graph passed");

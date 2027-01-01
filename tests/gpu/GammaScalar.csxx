@@ -1,0 +1,13 @@
+static unsafe class Kernels
+{
+    private static float LogAbs(float x) => lgammaf(x);
+
+    public static void GammaScalar(float* x, float* y, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        float v = x[i];
+        y[2*i] = tgammaf(v);
+        y[2*i+1] = LogAbs(v);
+    }
+}

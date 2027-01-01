@@ -1,7 +1,7 @@
 //! Enum declarations preserve member locations and constant expressions.
 //! Evaluation happens after all type names are known.
 use super::{Reader, named, parts};
-use crate::ast::EnumDecl;
+use crate::ast::{Access, EnumDecl, EnumRepr};
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
@@ -9,13 +9,25 @@ impl Reader<'_> {
     pub(super) fn enum_decl(&self, node: Node) -> Result<EnumDecl> {
         let id = self.field(node, "name")?;
         let name = self.ident(id)?;
-        let mut access = false;
-        let mut wide = false;
+        let mut access = None;
+        let mut repr = EnumRepr::Int;
         let mut flags = false;
         for child in named(node) {
             match child.kind() {
-                "modifier" if !access && matches!(self.text(child), "public" | "internal") => {
-                    access = true
+                "modifier" if access.is_none() => {
+                    access = Some(match self.text(child) {
+                        "public" => Access::Public,
+                        "internal" => Access::Internal,
+                        "private"
+                            if node
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .is_some_and(|parent| parent.kind() == "class_declaration") =>
+                        {
+                            Access::Private
+                        }
+                        _ => return Err(self.unsupported(child)),
+                    });
                 }
                 "attribute_list" if !flags => {
                     let [_, attr, _] = parts(child)[..] else {
@@ -39,11 +51,17 @@ impl Reader<'_> {
                     let [_, base] = parts(child)[..] else {
                         return Err(self.unsupported(child));
                     };
-                    wide = match self.text(base) {
-                        "int" => false,
-                        "long" => true,
+                    repr = match self.text(base) {
+                        "sbyte" | "System.SByte" => EnumRepr::SByte,
+                        "byte" | "System.Byte" => EnumRepr::Byte,
+                        "short" | "System.Int16" => EnumRepr::Short,
+                        "ushort" | "System.UInt16" => EnumRepr::UShort,
+                        "int" | "System.Int32" => EnumRepr::Int,
+                        "uint" | "System.UInt32" => EnumRepr::UInt,
+                        "long" | "System.Int64" => EnumRepr::Long,
+                        "ulong" | "System.UInt64" => EnumRepr::ULong,
                         _ => bail!(
-                            "{}: error CSXX1002: only int and long enum underlying types are supported",
+                            "{}: error CSXX1002: supported enum underlying types are sbyte, byte, short, ushort, int, uint, long and ulong",
                             self.loc(base)
                         ),
                     };
@@ -63,9 +81,10 @@ impl Reader<'_> {
             members.push((self.loc(member), self.ident(member)?, initializer));
         }
         Ok(EnumDecl {
+            declared_access: access,
             loc: self.loc(id),
             name,
-            wide,
+            repr,
             flags,
             members,
         })

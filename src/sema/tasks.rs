@@ -25,12 +25,13 @@ fn valid_result(
     if ty.native_buffer() || ty.native_arena() {
         return visited.is_empty();
     }
-    if let Type::Array(t) | Type::Matrix(t) = ty
+    if let Type::Array(t) | Type::Matrix(t, _) = ty
         && (t.native_buffer() || t.native_arena())
     {
         return false;
     }
     if ty.numeric()
+        || ty.reduced_float()
         || matches!(
             ty,
             Void | Bool
@@ -38,7 +39,8 @@ fn valid_result(
                 | Type::String
                 | Type::Enum(_)
                 | Type::Array(_)
-                | Type::Matrix(_)
+                | Type::ArrayBase
+                | Type::Matrix(_, _)
                 | Type::Class(_)
         )
         || ty.validation_witness()
@@ -78,6 +80,7 @@ impl TaskEnv<'_> {
             return true;
         }
         if ty.numeric()
+            || ty.reduced_float()
             || matches!(ty, Bool | Char | Type::String | Type::Enum(_))
             || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
             || matches!(ty, Type::Class(name) if crate::stdlib::is_queue(name))
@@ -89,7 +92,7 @@ impl TaskEnv<'_> {
         if worker
             && (ty.shared_cell()
                 || matches!(ty, Type::Class(n) if n == crate::stdlib::TOKEN_SOURCE)
-                || matches!(ty, Type::Array(t) | Type::Matrix(t) if scalar(t)))
+                || matches!(ty, Type::Array(t) | Type::Matrix(t, _) if scalar(t)))
         {
             return true;
         }

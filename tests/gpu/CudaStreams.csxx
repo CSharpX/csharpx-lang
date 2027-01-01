@@ -1,0 +1,68 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaDeviceGetStreamPriorityRange(out int low, out int high));
+Check(cudaStreamCreateWithPriority(out nint s, cudaStreamNonBlocking, high));
+Check(cudaStreamCreateWithFlags(out nint second, cudaStreamNonBlocking));
+Check(cudaStreamGetId(s, out ulong id));
+Check(cudaStreamGetFlags(s, out uint flags));
+Check(cudaStreamGetPriority(s, out int priority));
+if (s != second || low != 0 || high != -7 || priority != -7 || id != 9223372036854775813UL || flags != 1U)
+    throw new Exception("Stream ABI");
+Check(cudaEventCreateWithFlags(out nint e, cudaEventBlockingSync | cudaEventDisableTiming));
+Check(cudaEventRecordWithFlags(e, s, cudaEventRecordExternal));
+Check(cudaHostAlloc(out nint host, 4294967297UL, cudaHostAllocPortable | cudaHostAllocWriteCombined));
+Check(cudaMallocAsync(out nint data, 8589934593UL, s));
+if (host != data || cudaFreeAsync(data, s) != 997) throw new Exception("Allocator ABI");
+unsafe
+{
+    cudaStreamAttrValue window = default;
+    window.accessPolicyWindow = new cudaAccessPolicyWindow { base_ptr = data, num_bytes = 8589934599UL,
+        hitRatio = 0.75f, hitProp = cudaAccessPropertyPersisting, missProp = cudaAccessPropertyStreaming };
+    cudaStreamAttrID attr = cudaStreamAttributeAccessPolicyWindow;
+    Check(cudaStreamSetAttribute(s,attr,ref window));
+    Check(cudaStreamGetAttribute(s,cudaStreamAttributePriority,out cudaStreamAttrValue read));
+    if (read.priority != -9 || read.pad[63] != 81) throw new Exception("Stream attribute union");
+    Check(cudaStreamCopyAttributes(new IntPtr(8589934595L),s));
+    Check(cudaStreamAttachMemAsync(s,data));
+    if (cudaStreamAttachMemAsync(s,data,8589934597UL,cudaMemAttachHost) != 750)
+        throw new Exception("Association ABI");
+    nint src = new IntPtr(12884901889L);
+    nint dst = new IntPtr(17179869186L);
+    cudaKernelNodeAttrID key = cudaKernelNodeAttributeDeviceUpdatableKernelNode;
+    Check(cudaGraphKernelNodeGetAttribute(src,key,out cudaKernelNodeAttrValue result));
+    if (result.deviceUpdatableKernelNode.deviceUpdatable != 1 ||
+        result.deviceUpdatableKernelNode.devNode.ToInt64() != 21474836483L)
+        throw new Exception("Kernel attribute union");
+    cudaLaunchAttributeValue change = default;
+    change.clusterDim = new dim3(3,2,1);
+    change.pad[63] = 127;
+    Check(cudaGraphKernelNodeSetAttribute(dst,cudaKernelNodeAttributeClusterDimension,ref change));
+    Check(cudaGraphKernelNodeCopyAttributes(src,dst));
+}
+nint state = Marshal.AllocHGlobal(8);
+try
+{
+    nint fn = Marshal.GetFunctionPointer(Host.Finish);
+    nint callback = Marshal.GetFunctionPointer(Host.Legacy);
+    Check(cudaLaunchHostFunc(s,fn,state));
+    Check(cudaStreamAddCallback(s,callback,state,0U));
+    if (Marshal.ReadInt32(state,0) != 91 || Marshal.ReadInt32(state,4) != 719 ||
+        cudaLaunchHostFunc(s,fn,IntPtr.Zero) != 717 ||
+        cudaStreamAddCallback(s,callback,state,1U) != cudaErrorInvalidValue)
+        throw new Exception("Stream callback ABI");
+}
+finally { Marshal.FreeHGlobal(state); }
+Console.WriteLine("CUDA stream ABI passed");
+
+static class Host
+{
+    [UnmanagedCallersOnly]
+    public static void Finish(nint data) { Marshal.WriteInt32(data,0,91); }
+    [UnmanagedCallersOnly]
+    public static void Legacy(nint stream, int status, nint data)
+    {
+        Marshal.WriteInt32(data,4,stream.ToInt64() == 4294967299L ? status : -1);
+    }
+}

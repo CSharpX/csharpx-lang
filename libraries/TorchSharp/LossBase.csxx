@@ -1,0 +1,60 @@
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public abstract class Loss<T1, T2, TResult> : nn.Module<T1, T2, TResult>
+{
+    public nn.Reduction reduction { get; }
+    public Loss(nn.Reduction reduction = nn.Reduction.Mean) : base("Loss")
+    {
+        this.reduction = reduction;
+    }
+}
+
+public abstract class Loss<T1, T2, T3, TResult> : nn.Module<T1, T2, T3, TResult>
+{
+    public nn.Reduction reduction { get; }
+    public Loss(nn.Reduction reduction = nn.Reduction.Mean) : base("Loss")
+    {
+        this.reduction = reduction;
+    }
+}
+
+public abstract class Loss<T1, T2, T3, T4, TResult> : nn.Module<T1, T2, T3, T4, TResult>
+{
+    public nn.Reduction reduction { get; }
+    public Loss(nn.Reduction reduction = nn.Reduction.Mean) : base("Loss")
+    {
+        this.reduction = reduction;
+    }
+}
+
+public abstract class WeightedLoss<T1, T2, TResult> : Loss<T1, T2, TResult>
+{
+    public Tensor? weight { get; }
+    public WeightedLoss(Tensor? weight = null, nn.Reduction reduction = nn.Reduction.Mean)
+        : base(reduction)
+    {
+        this.weight = weight;
+    }
+}
+
+public abstract class WeightedLoss<T1, T2, T3, TResult> : Loss<T1, T2, T3, TResult>
+{
+    public Tensor? weight { get; }
+    public WeightedLoss(Tensor? weight = null, nn.Reduction reduction = nn.Reduction.Mean)
+        : base(reduction)
+    {
+        this.weight = weight;
+    }
+}
+
+public abstract class WeightedLoss<T1, T2, T3, T4, TResult> : Loss<T1, T2, T3, T4, TResult>
+{
+    public Tensor? weight { get; }
+    public WeightedLoss(Tensor? weight = null, nn.Reduction reduction = nn.Reduction.Mean)
+        : base(reduction)
+    {
+        this.weight = weight;
+    }
+}

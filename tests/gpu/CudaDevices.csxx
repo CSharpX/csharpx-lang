@@ -1,0 +1,78 @@
+using System;
+using static Cuda;
+
+const ulong bytes = 8589934595UL;
+unsafe
+{
+    if (sizeof(cudaDeviceProp) != 1032 || sizeof(cudaMemcpy3DPeerParms) != 168)
+        throw new Exception("Wrong CUDA struct layout");
+    Check(cudaGetDeviceProperties(out cudaDeviceProp info, 3));
+    if (info.Name != "Test 12.6" || info.uuid.bytes[15] != 255 || info.luid[7] != 99 ||
+        info.totalGlobalMem != bytes || info.maxGridSize[2] != 12345 ||
+        info.multiProcessorCount != 128 || info.reserved[59] != -19)
+        throw new Exception("Device fields are misplaced.");
+    Check(cudaChooseDevice(out int device,ref info));
+    if (device != 3) throw new Exception("Device selection");
+}
+Check(cudaInit(3,(cudaLimitStackSize, bytes), (cudaLimitPrintfFifoSize, 65536UL)));
+Check(cudaDeviceGetLimit(out ulong stack, cudaLimitStackSize));
+Check(cudaThreadSetLimit(cudaLimitMallocHeapSize, bytes+9UL));
+Check(cudaThreadGetLimit(out ulong heap, cudaLimitMallocHeapSize));
+Check(cudaDeviceGetLimit(out ulong fifo, cudaLimitPrintfFifoSize));
+Check(cudaDeviceGetPCIBusId(out string id, 3));
+Check(cudaDeviceGetByPCIBusId(out int ordinal, id));
+Check(cudaThreadSetCacheConfig(cudaFuncCachePreferL1));
+Check(cudaThreadGetCacheConfig(out int cache));
+Check(cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte));
+Check(cudaDeviceGetSharedMemConfig(out int bank));
+Check(cudaDeviceFlushGPUDirectRDMAWrites(cudaFlushGPUDirectRDMAWritesTargetCurrentDevice, cudaFlushGPUDirectRDMAWritesToOwner));
+var desc = cudaCreateChannelDesc(16,16,0,0,cudaChannelFormatKindFloat);
+Check(cudaDeviceGetTexture1DLinearMaxWidth(out ulong width, ref desc,3));
+if (stack != bytes || heap != bytes+9UL || fifo != 65536UL || cache != cudaFuncCachePreferL1 ||
+    bank != cudaSharedMemBankSizeEightByte || id != "0000:bd:0a.4" || ordinal != 3 || width != bytes ||
+    cudaDeviceGetByPCIBusId(out ordinal, "0000:bd:0a.4\0extra") != cudaErrorInvalidValue ||
+    cudaCtxResetPersistingL2Cache() != 613 || cudaThreadSynchronize() != 617 || cudaThreadExit() != 619)
+    throw new Exception("Device control ABI");
+unsafe {
+    int* devices = stackalloc int[2];
+    devices[0] = 3;
+    devices[1] = 2;
+    Check(cudaSetValidDevices((nint)devices,2));
+    ulong peak = 0;
+    Check(cudaDeviceGetGraphMemAttribute(3,cudaGraphMemAttrReservedMemHigh,(nint)(&peak)));
+    if (peak != bytes) throw new Exception("Graph memory size");
+    peak = 0;
+    Check(cudaDeviceSetGraphMemAttribute(3,cudaGraphMemAttrReservedMemHigh,(nint)(&peak)));
+    Check(cudaDeviceGraphMemTrim(3));
+}
+Check(cudaDeviceGetAttribute(out int numa,cudaDevAttrHostNumaId,3));
+Check(cudaGetDeviceFlags(out uint flags));
+if (numa != -1 || flags != (cudaDeviceScheduleYield | cudaDeviceSyncMemops))
+    throw new Exception("Attributes or flags");
+Check(cudaInitDevice(3,flags,cudaInitDeviceFlagsAreValid));
+Check(cudaSetDeviceFlags(flags));
+Check(cudaRuntimeGetVersion(out int runtimeVersion));
+Check(cudaDriverGetVersion(out int driverVersion));
+if (runtimeVersion != 12060 || driverVersion != 12070 ||
+    cudaGetErrorName(cudaErrorInvalidDevice) != "cudaErrorInvalidDevice" ||
+    cudaGetErrorString(cudaErrorInvalidDevice) != "invalid device ordinal")
+    throw new Exception("Version or status");
+Check(cudaDeviceCanAccessPeer(out int can,3,2));
+Check(cudaDeviceGetP2PAttribute(out int attr,cudaDevP2PAttrAccessSupported,3,2));
+if (can != 1 || attr != 1) throw new Exception("Peer capabilities");
+Check(cudaDeviceEnablePeerAccess(2,0U));
+nint dst = new IntPtr(4294967301L);
+nint src = new IntPtr(4294967303L);
+nint stream = new IntPtr(4294967305L);
+Check(cudaMemcpyPeer(dst,2,src,3,bytes));
+Check(cudaDeviceGetNvSciSyncAttributes(dst,3,cudaNvSciSyncAttrSignal | cudaNvSciSyncAttrWait));
+Check(cudaMemcpyPeerAsync(dst,2,src,3,bytes,stream));
+var transfer = new cudaMemcpy3DPeerParms {
+    srcPtr = make_cudaPitchedPtr(src,bytes,4,1), srcPos = make_cudaPos(0,5,0), srcDevice = 3,
+    dstPtr = make_cudaPitchedPtr(dst,bytes,4,1), dstPos = make_cudaPos(0,0,9), dstDevice = 2,
+    extent = make_cudaExtent(4,1,bytes)
+};
+Check(cudaMemcpy3DPeer(ref transfer));
+Check(cudaMemcpy3DPeerAsync(transfer,stream));
+Check(cudaDeviceDisablePeerAccess(2));
+Console.WriteLine("CUDA device ABI passed");

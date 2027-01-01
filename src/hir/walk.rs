@@ -3,60 +3,76 @@
 use super::{Expr, ExprKind as E, Stmt};
 
 pub(crate) fn walk(s: &mut Stmt, visit: &mut impl FnMut(&mut Expr, bool)) {
+    roots(s, 0, &mut |e, _, kind| {
+        expr(e, kind == Root::Statement, visit)
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Root {
+    Statement,
+    Return,
+    Other,
+}
+
+/// Expose location and return edges to analyses without making them
+/// reproduce the control-flow traversal for loops and exception handlers.
+pub(crate) fn roots(s: &mut Stmt, line: usize, visit: &mut impl FnMut(&mut Expr, usize, Root)) {
     use Stmt::*;
     match s {
-        Throw(e) | Return(Some(e)) => expr(e, false, visit),
-        Expr(e) => expr(e, true, visit),
-        Located(_, inner) => walk(inner, visit),
+        Throw(e) => visit(e, line, Root::Other),
+        Return(Some(e)) => visit(e, line, Root::Return),
+        Expr(e) => visit(e, line, Root::Statement),
+        Located(at, inner) => roots(inner, *at, visit),
         Block(items) => {
             for item in items {
-                walk(item, visit);
+                roots(item, line, visit);
             }
         }
         If(test, yes, no) => {
-            expr(test, false, visit);
-            walk(yes, visit);
+            visit(test, line, Root::Other);
+            roots(yes, line, visit);
             if let Some(no) = no {
-                walk(no, visit);
+                roots(no, line, visit);
             }
         }
         While(test, body) | Do(test, body) => {
-            expr(test, false, visit);
-            walk(body, visit);
+            visit(test, line, Root::Other);
+            roots(body, line, visit);
         }
         For(init, test, step, body) => {
             if let Some(init) = init {
-                walk(init, visit);
+                roots(init, line, visit);
             }
             for e in test.iter_mut().chain(step) {
-                expr(e, false, visit);
+                visit(e, line, Root::Other);
             }
-            walk(body, visit);
+            roots(body, line, visit);
         }
         Try {
             body,
             catches,
             finally,
         } => {
-            walk(body, visit);
+            roots(body, line, visit);
             for catch in catches {
-                walk(&mut catch.body, visit);
+                roots(&mut catch.body, line, visit);
             }
             if let Some(cleanup) = finally {
-                walk(cleanup, visit);
+                roots(cleanup, line, visit);
             }
         }
         TypeSwitch { receiver, cases } => {
-            expr(receiver, false, visit);
+            visit(receiver, line, Root::Other);
             for (_, body) in cases {
-                walk(body, visit);
+                roots(body, line, visit);
             }
         }
         Break | Continue | Return(None) | Unreachable => {}
     }
 }
 
-fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) {
+pub(crate) fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) {
     visit(e, statement);
     let mut child = |e: &mut Expr| expr(e, false, visit);
     use E::*;
@@ -87,10 +103,11 @@ fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) 
             child(a);
             child(b);
         }
-        Cell(a, b, c) => {
-            child(a);
-            child(b);
-            child(c);
+        Cell(base, indices) => {
+            child(base);
+            for index in indices {
+                child(index);
+            }
         }
         Choice(a, b, c) => {
             child(a);
@@ -99,10 +116,10 @@ fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) 
                 child(c);
             }
         }
-        Matrix(a, b, items) => {
-            child(a);
-            child(b);
-            items.iter_mut().for_each(child);
+        Matrix(extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                child(v);
+            }
         }
         Array(a, items) | InstanceCall(_, a, items) => {
             child(a);

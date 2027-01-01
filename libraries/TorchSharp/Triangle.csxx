@@ -1,0 +1,129 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor tril(Tensor input, long diagonal = 0) => input.tril(diagonal);
+    public static Tensor tril_(Tensor input, long diagonal = 0) => input.tril_(diagonal);
+    public static Tensor triu(Tensor input, long diagonal = 0L) => input.triu(diagonal);
+    public static Tensor triu_(Tensor input, long diagonal = 0L) => input.triu_(diagonal);
+    public static Tensor tril_indices(long row, long col, long offset = 0L, ScalarType dtype = ScalarType.Int64,
+                                      Device? device = null) => Tensor.TriangleIndices(row,col,offset,dtype,device,false);
+    public static Tensor triu_indices(long row, long col, long offset = 0L, ScalarType dtype = ScalarType.Int64,
+                                      Device? device = null) => Tensor.TriangleIndices(row,col,offset,dtype,device,true);
+
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // Preserve scores at column <= row + offset. Each leading matrix
+            // is independent, including rectangular decode windows.
+            public static Tensor causal_mask(Tensor scores, long offset = 0)
+            {
+                if (!scores.is_floating_point()) throw new ArgumentException("Causal scores must be floating point.");
+                return scores.Triangle(offset,false,true);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        public Tensor tril(long diagonal = 0) => Triangle(diagonal,false,false);
+        public Tensor triu(long diagonal = 0) => Triangle(diagonal,true,false);
+        public Tensor tril_(long diagonal = 0) => copy_(tril(diagonal));
+        public Tensor triu_(long diagonal = 0) => copy_(triu(diagonal));
+
+        internal Tensor Triangle(long diagonal, bool upper, bool negativeInfinity)
+        {
+            if (dimensions.Length < 2 || is_quantized())
+                throw new ArgumentException("Expected a non-quantized tensor of rank at least two.");
+            int rows = (int)size(-2);
+            int cols = (int)size(-1);
+            int edge = (int)Math.Min((long)cols, Math.Max(-(long)rows,diagonal));
+            Tensor result = new Tensor(dimensions,dtype);
+#if CSXX_GPU_HOST
+            if (count != 0 && Accelerate(this))
+                TorchDevice.Triangle(this,result,rows,cols,edge,upper,negativeInfinity);
+            else
+#endif
+            {
+                EnsureHost(false);
+                for (int i = 0; i < count; i++)
+                {
+                    int distance = i % cols - (i / cols) % rows;
+                    if (upper ? distance >= edge : distance <= edge) result.CopyElement(this,Address(i),i);
+                    else if (negativeInfinity) result.WriteDouble(i,double.NegativeInfinity);
+                }
+            }
+            return Track(result,Op.Triangle,this,null,1.0f,edge,upper ? 1 : 0);
+        }
+
+        internal static Tensor TriangleIndices(long rows, long cols, long offset, ScalarType type,
+                                               Device device, bool upper)
+        {
+            if (rows < 0 || cols < 0 || rows > int.MaxValue || cols > int.MaxValue)
+                throw new ArgumentOutOfRangeException("Triangle dimensions");
+            if (type != int64 && type != int32) throw new ArgumentException("Expected int32 or int64 indices.");
+            // Count the increasing ramp and full rows before allocating.
+            // For the upper triangle, complement the strictly lower region.
+            long edge = Math.Min(cols,Math.Max(-rows,offset)) + (upper ? 0L : 1L);
+            long first = Math.Min(rows,Math.Max(0L,1L-edge));
+            long full = Math.Min(rows,Math.Max(0L,cols-edge));
+            long ramp = Math.Max(0L,full-first);
+            long lower = ramp * (2L*(first+edge)+ramp-1) / 2 + (rows-full)*cols;
+            long n = upper ? rows*cols-lower : lower;
+            Tensor indices = new Tensor(new long[] {2,n},type);
+            int k = 0;
+            if (n > 0)
+            {
+                for (long r = upper ? 0 : first; r < (upper ? full : rows); r++)
+                {
+                    long split = Math.Min(cols,Math.Max(0L,r+edge));
+                    for (long c = upper ? split : 0; c < (upper ? cols : split); c++)
+                    {
+                        indices.WriteInteger(k,r);
+                        indices.WriteInteger((int)n+k,c);
+                        k++;
+                    }
+                }
+            }
+            return indices.Place(device);
+        }
+    }
+}
+
+#if CSXX_GPU_HOST
+internal static partial class TorchDevice
+{
+    internal static void Triangle(torch.Tensor input, torch.Tensor result, int rows, int cols,
+                                  int edge, bool upper, bool negativeInfinity)
+    {
+        bool own = !DisposeScope.Active;
+        DisposeScope scope = own ? torch.NewDisposeScope() : null;
+        try
+        {
+            int count = (int)input.numel() / cols;
+            nint x = DisposeScope.Input(input,0);
+            nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
+            nint stream = DisposeScope.BeginDispatch();
+            int status;
+            if (input.ElementSize == 1)
+                status = Kernels.Triangle8(x,y,count,cols,rows,edge,upper ? 1 : 0,0u,stream);
+            else if (input.ElementSize == 2)
+            {
+                ushort fill = (ushort)(negativeInfinity ? (input.dtype == torch.float16 ? 64512 : 65408) : 0);
+                status = Kernels.Triangle16(x,y,count,cols,rows,edge,upper ? 1 : 0,fill,stream);
+            }
+            else if (input.ElementSize == 4)
+                status = Kernels.Triangle32(x,y,count,cols,rows,edge,upper ? 1 : 0,negativeInfinity ? 0xff800000u : 0u,stream);
+            else
+                status = Kernels.Triangle64(x,y,count,cols,rows,edge,upper ? 1 : 0,negativeInfinity ? 0xfff0000000000000UL : 0UL,stream);
+            Cuda.Check(status);
+            result.AttachDevice(y,owner);
+            if (own) result.DetachFromDisposeScope();
+        }
+        finally { if (own) scope.Dispose(); }
+    }
+}
+#endif

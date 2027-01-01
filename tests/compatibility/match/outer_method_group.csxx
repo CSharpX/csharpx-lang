@@ -1,0 +1,75 @@
+using System;
+using static Imported;
+
+Console.WriteLine(Outer.Inner.Invoke());
+Console.WriteLine(Outer.Inner.Local(x => x + 10));
+Console.WriteLine(Outer.Inner.Bound == Outer.Inner.Other());
+Console.WriteLine(Outer.Inner.Escaped()(5));
+Console.WriteLine(Outer.Middle.Leaf.Near());
+Console.WriteLine(Outer.Child.Inherited());
+Console.WriteLine(Outer.Hiding.Inside());
+Console.WriteLine(Outer.Property.Value());
+Console.WriteLine(Store<int>.Cursor<string>.Get(83));
+Console.WriteLine(Store<string>.Cursor<int>.Get("nested"));
+
+static class Imported {
+    public static int Square(int n) => -1;
+}
+
+static partial class Outer {
+    public static class Inner {
+        static int Apply(Func<int, int> callback) => callback(7);
+        public static int Invoke() => Apply(Square);
+        public static int Local(Func<int, int> Square) => Apply(Square);
+        public static Func<int, int> Bound => Square;
+        public static Func<int, int> Other() => Outer.Square;
+        public static Func<int, int> Escaped() => Square;
+    }
+    public static class Middle {
+        static int Square(int n) => n + 100;
+        public static class Leaf {
+            public static int Near() {
+                Func<int, int> callback = Square;
+                return callback(2);
+            }
+        }
+    }
+    public class Parent {
+        public static int Square(int n) => n + 20;
+    }
+    public class Child : Parent {
+        public static int Inherited() {
+            Func<int, int> callback = Square;
+            return callback(4);
+        }
+    }
+    public static class Hiding {
+        static int Square(int n) => n + 30;
+        public static int Inside() {
+            Func<int, int> callback = Square;
+            return callback(5);
+        }
+    }
+    public static class Property {
+        static Func<int, int> Square => x => x + 40;
+        public static int Value() {
+            Func<int, int> callback = Square;
+            return callback(6);
+        }
+    }
+}
+
+static partial class Outer {
+    static int Square(int n) => n * n;
+    static double Square(double n) => n * n;
+}
+
+static class Store<T> {
+    static T Identity(T value) => value;
+    public static class Cursor<U> {
+        public static T Get(T value) {
+            Func<T,T> copy = Identity;
+            return copy(value);
+        }
+    }
+}

@@ -1,0 +1,220 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class CELU : Module
+{
+    public double alpha { get; set; }
+    public bool inplace { get; set; }
+    internal CELU(double alpha, bool inplace) : base("CELU")
+    {
+        this.alpha = alpha;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.celu(tensor, alpha, inplace);
+}
+
+public sealed class ELU : Module
+{
+    public double alpha { get; set; }
+    public bool inplace { get; set; }
+    internal ELU(double alpha, bool inplace) : base("ELU")
+    {
+        this.alpha = alpha;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.elu(tensor, alpha, inplace);
+}
+
+public sealed class Hardshrink : Module
+{
+    public double lambda { get; set; }
+    internal Hardshrink(double lambda) : base("Hardshrink")
+    {
+        this.lambda = lambda;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.hardshrink(tensor, lambda);
+}
+
+public sealed class Hardsigmoid : Module
+{
+    public bool inplace { get; set; }
+    internal Hardsigmoid(bool inplace) : base("Hardsigmoid")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.hardsigmoid(tensor, inplace);
+}
+
+public sealed class Hardswish : Module
+{
+    public bool inplace { get; set; }
+    internal Hardswish(bool inplace) : base("Hardswish")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.hardswish(tensor, inplace);
+}
+
+public sealed class Hardtanh : Module
+{
+    public double min_val { get; set; }
+    public double max_val { get; set; }
+    public bool inplace { get; set; }
+    internal Hardtanh(double min_val, double max_val, bool inplace) : base("Hardtanh")
+    {
+        this.min_val = min_val;
+        this.max_val = max_val;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.hardtanh(tensor, min_val, max_val, inplace);
+}
+
+public sealed class LeakyReLU : Module
+{
+    public double negative_slope { get; set; }
+    public bool inplace { get; set; }
+    internal LeakyReLU(double negative_slope, bool inplace) : base("LeakyReLU")
+    {
+        this.negative_slope = negative_slope;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.leaky_relu(tensor, negative_slope, inplace);
+}
+
+public sealed class RReLU : Module
+{
+    public double lower { get; set; }
+    public double upper { get; set; }
+    public bool inplace { get; set; }
+    internal RReLU(double lower, double upper, bool inplace) : base("RReLU")
+    {
+        this.lower = lower;
+        this.upper = upper;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.rrelu(tensor, lower, upper, inplace);
+}
+
+public sealed class ReLU6 : Module
+{
+    public bool inplace { get; set; }
+    internal ReLU6(bool inplace) : base("ReLU6")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.relu6(tensor, inplace);
+}
+
+public sealed class SELU : Module
+{
+    public bool inplace { get; set; }
+    internal SELU(bool inplace) : base("SELU")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.selu(tensor, inplace);
+}
+
+public sealed class Softmin : Module
+{
+    public long dim { get; set; }
+    internal Softmin(long dim) : base("Softmin")
+    {
+        this.dim = dim;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.softmin(tensor, dim);
+}
+
+public sealed class Softmax2d : Module
+{
+    internal Softmax2d() : base("Softmax2d") { }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.softmax2d(tensor);
+}
+
+public sealed class Softplus : Module
+{
+    public double beta { get; set; }
+    public double threshold { get; set; }
+    internal Softplus(double beta, double threshold) : base("Softplus")
+    {
+        this.beta = beta;
+        this.threshold = threshold;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.softplus(tensor, beta, threshold);
+}
+
+public sealed class Softshrink : Module
+{
+    public double lambda { get; set; }
+    internal Softshrink(double lambda) : base("Softshrink")
+    {
+        this.lambda = lambda;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.softshrink(tensor, lambda);
+}
+
+public sealed class Softsign : Module
+{
+    public bool inplace { get; set; }
+    internal Softsign(bool inplace) : base("Softsign")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.softsign(tensor, inplace);
+}
+
+public sealed class Tanhshrink : Module
+{
+    public bool inplace { get; set; }
+    internal Tanhshrink(bool inplace) : base("Tanhshrink")
+    {
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.tanhshrink(tensor, inplace);
+}
+
+public sealed class Threshold : Module
+{
+    public double threshold { get; set; }
+    public double value { get; set; }
+    public bool inplace { get; set; }
+    internal Threshold(double threshold, double value, bool inplace) : base("Threshold")
+    {
+        this.threshold = threshold;
+        this.value = value;
+        this.inplace = inplace;
+    }
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.threshold(tensor, threshold, value, inplace);
+}
+
+public sealed class PReLU : Module
+{
+    public long num_parameters { get; }
+    public double init { get; }
+    private Parameter slopes;
+
+    public Parameter weight
+    {
+        get => slopes;
+        set
+        {
+            if (value is null) throw new ArgumentException("PReLU needs a weight.");
+            if (object.ReferenceEquals(slopes,value)) return;
+            SetParameter("weight",value);
+            slopes = value;
+        }
+    }
+
+    internal PReLU(long num_parameters, double init, Device device, ScalarType? dtype) : base("PReLU")
+    {
+        this.num_parameters = num_parameters;
+        this.init = init;
+        var data = new Tensor(new long[] { num_parameters }, dtype ?? torch.float32);
+        data.fill_(init);
+        weight = new Parameter(data.Place(device));
+    }
+
+    public override Tensor forward(Tensor tensor) => torch.nn.functional.prelu(tensor,weight);
+}

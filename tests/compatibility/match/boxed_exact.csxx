@@ -1,0 +1,39 @@
+using System;
+object x = 17;
+object y = 17L;
+Console.WriteLine(x is int);
+Console.WriteLine(y is int);
+Console.WriteLine((int)x);
+if (x is int i) Console.WriteLine(i);
+try { Console.WriteLine((long)x); } catch (InvalidCastException) { Console.WriteLine("bad number"); }
+object n = null;
+try { Console.WriteLine((int)n); } catch (NullReferenceException) { Console.WriteLine("null"); }
+int? a = 36;
+object oa = a;
+object on = (int?)null;
+Console.WriteLine(on is null);
+Console.WriteLine((oa as int?).Value);
+Console.WriteLine((y as int?).HasValue);
+Console.WriteLine(((int?)oa).Value);
+object t = "hi";
+if (t is string s) Console.WriteLine(s);
+Console.WriteLine(t as string);
+Console.WriteLine(object.ReferenceEquals(t, (string)t));
+int[,] matrix = new int[2,3];
+object z = matrix;
+Console.WriteLine(((int[,])z).Length);
+Console.WriteLine(z is int[]);
+Console.WriteLine(z is Array);
+Console.WriteLine(z is string);
+Console.WriteLine(object.ReferenceEquals(matrix, z));
+Console.WriteLine(object.ReferenceEquals(17,17));
+object box = new Box();
+Console.WriteLine(x is Box);
+Console.WriteLine(t is Box);
+Console.WriteLine(z is Box);
+Console.WriteLine(box.GetHashCode());
+Console.WriteLine(x.GetHashCode());
+Console.WriteLine(object.Equals(x, 17));
+Console.WriteLine(object.Equals(x, y));
+Console.WriteLine(x.ToString());
+sealed class Box { public override int GetHashCode() => 123; }

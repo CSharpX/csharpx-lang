@@ -1,0 +1,455 @@
+#if CSXX_GPU_HOST
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+// Zero outer extents select the existing flattened batch launcher. Empty
+// products return before dispatch in torch.BatchedMatmul.
+internal struct MatrixBatch
+{
+    internal int LeftOuter;
+    internal int LeftInner;
+    internal int RightOuter;
+    internal int RightInner;
+}
+
+// Without an explicit scope each call stages its own inputs and downloads
+// the result. Scoped kernels retain results and borrow dense device inputs.
+internal static partial class TorchDevice
+{
+    internal static void Attention(Tensor q, Tensor k, Tensor v, Tensor y, int heads, int groups,
+                                   int rows, int keys, int depth, int width, int mode, float scale)
+    {
+        bool strided = (q.is_device_resident && !q.is_contiguous()) ||
+                       (k.is_device_resident && !k.is_contiguous()) ||
+                       (v.is_device_resident && !v.is_contiguous());
+        int[] a = strided ? new int[5] : null;
+        int[] b = object.ReferenceEquals(q, k) ? a : (strided ? new int[5] : null);
+        int[] c = object.ReferenceEquals(k, v) ? b : (object.ReferenceEquals(q, v) ? a : (strided ? new int[5] : null));
+        nint query = DisposeScope.Input(q, 0, a);
+        nint key = object.ReferenceEquals(q, k) ? query : DisposeScope.Input(k, 1, b);
+        nint value = object.ReferenceEquals(v, k) ? key : (object.ReferenceEquals(v, q) ? query : DisposeScope.Input(v, 2, c));
+        nint output = DisposeScope.Output((ulong)y.nbytes, out long owner);
+        nint stream = DisposeScope.BeginDispatch();
+        if (strided)
+        {
+            int kvHeads = k.dim() > 2 ? (int)k.size(-3) : 1;
+            Cuda.Check(Kernels.AttentionStrided(query, key, value, output, heads, groups,
+                rows, keys, depth, width, mode, scale, kvHeads,
+                a[0], a[1], a[2], a[3], a[4], b[0], b[1], b[2], b[3], b[4],
+                c[0], c[1], c[2], c[3], c[4], stream));
+        }
+        else Cuda.Check(Kernels.Attention(query, key, value, output, heads, groups,
+                                        rows, keys, depth, width, mode, scale, stream));
+        y.AttachDevice(output, owner);
+    }
+
+    internal static Tensor Cast(Tensor input, Tensor result)
+    {
+        if (input.dtype != ScalarType.Float32 && result.dtype != ScalarType.Float32)
+            input = input.CastData(ScalarType.Float32);
+        int count = (int)result.numel();
+        nint x = DisposeScope.Input(input, 0);
+        nint y = DisposeScope.Output((ulong)result.nbytes, out long owner);
+        nint stream = DisposeScope.BeginDispatch();
+        int rc;
+        if (input.dtype == ScalarType.Int8) rc = Kernels.UnpackInt8(x, y, count, stream);
+        else if (input.dtype == ScalarType.Float16) rc = Kernels.UnpackHalf(x, y, count, stream);
+        else if (input.dtype == ScalarType.BFloat16) rc = Kernels.UnpackBFloat(x, y, count, stream);
+        else if (result.dtype == ScalarType.Float16) rc = Kernels.PackHalf(x, y, count, stream);
+        else rc = Kernels.PackBFloat(x, y, count, stream);
+        Cuda.Check(rc);
+        result.AttachDevice(y, owner);
+        return result;
+    }
+
+    private static void Upload(Tensor tensor, nint host, nint device)
+    {
+        tensor.PackHost(host);
+        Cuda.Check(Cuda.cudaMemcpy(device, host, (ulong)tensor.nbytes, Cuda.cudaMemcpyHostToDevice));
+    }
+
+    private static nint Element(nint p, int offset, long bytes)
+        => new IntPtr(p.ToInt64() + bytes * offset);
+
+    // Strides are in elements. Reverse only the two matrix axes and
+    // retain the offset, shared storage and every physical batch stride.
+    internal static bool TransposeCandidate(Tensor x, int rows)
+        => x.dim() >= 2 && x.size(-2) == rows && x.stride(-2) == 1 && x.stride(-1) == rows;
+
+    private static Tensor PhysicalMatrix(Tensor x, int rows, out bool transposed)
+    {
+        if (TransposeCandidate(x, rows))
+        {
+            Tensor physical = x.detach().transpose(-2, -1);
+            if (physical.is_contiguous())
+            {
+                transposed = true;
+                return physical;
+            }
+        }
+        transposed = false;
+        return x;
+    }
+
+    private static void Product(nint left, nint right, nint output, int rows, int depth, int cols,
+                                int[] offsets, ScalarType dtype, bool transposeLeft, bool transposeRight, nint stream,
+                                MatrixBatch batch)
+    {
+        if (batch.LeftOuter != 0)
+        {
+            int a0 = batch.LeftOuter, a1 = batch.LeftInner;
+            int b0 = batch.RightOuter, b1 = batch.RightInner;
+            if (dtype == ScalarType.Float64)
+            {
+                // Shape checking has already bounded the positive output
+                // count by Int32.MaxValue. Keep the grid stride in range.
+                int outer = a0 == 1 ? b0 : a0;
+                int inner = a1 == 1 ? b1 : a1;
+                int count = outer*inner*rows*cols;
+                int blocks = Math.Min(65535,1+(count-1)/128);
+                Cuda.Check(Kernels.BroadcastMatmulDouble(blocks,128,left,right,output,rows,depth,cols,outer,inner,
+                    a0==1,a1==1,b0==1,b1==1,transposeLeft,transposeRight,stream));
+                return;
+            }
+            if (transposeLeft && transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulBothTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulBothTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulBothT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (transposeLeft)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulLeftTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulLeftTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulLeftT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BroadcastMatmulTHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BroadcastMatmulTBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+                else Cuda.Check(Kernels.BroadcastMatmulT(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            }
+            else if (dtype == ScalarType.Float16)
+                Cuda.Check(Kernels.BroadcastMatmulHalf(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            else if (dtype == ScalarType.BFloat16)
+                Cuda.Check(Kernels.BroadcastMatmulBFloat(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            else Cuda.Check(Kernels.BroadcastMatmul(left, right, output, rows, depth, cols, a0, a1, b0, b1, stream));
+            return;
+        }
+        int leftBatches = batch.LeftInner, rightBatches = batch.RightInner;
+        if (leftBatches > 1 || rightBatches > 1)
+        {
+            if (transposeLeft && transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BatchMatmulBothTHalf(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BatchMatmulBothTBFloat(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else Cuda.Check(Kernels.BatchMatmulBothT(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            }
+            else if (transposeLeft)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BatchMatmulLeftTHalf(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BatchMatmulLeftTBFloat(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else Cuda.Check(Kernels.BatchMatmulLeftT(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            }
+            else if (transposeRight)
+            {
+                if (dtype == ScalarType.Float16)
+                    Cuda.Check(Kernels.BatchMatmulTHalf(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else if (dtype == ScalarType.BFloat16)
+                    Cuda.Check(Kernels.BatchMatmulTBFloat(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+                else Cuda.Check(Kernels.BatchMatmulT(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            }
+            else if (dtype == ScalarType.Float16)
+                Cuda.Check(Kernels.BatchMatmulHalf(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            else if (dtype == ScalarType.BFloat16)
+                Cuda.Check(Kernels.BatchMatmulBFloat(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            else Cuda.Check(Kernels.BatchMatmul(left, right, output, rows, depth, cols, leftBatches, rightBatches, stream));
+            return;
+        }
+        int batches = offsets == null ? 1 : offsets.Length / 2;
+        long bytes = dtype == ScalarType.Float32 ? 4L : 2L;
+        for (int i = 0; i < batches; i++)
+        {
+            nint a = offsets == null ? left : Element(left, offsets[2 * i], bytes);
+            nint b = offsets == null ? right : Element(right, offsets[2 * i + 1], bytes);
+            nint c = Element(output, i * rows * cols, bytes);
+            if (transposeLeft && transposeRight)
+            {
+                if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulBothTHalf(a, b, c, rows, depth, cols, stream));
+                else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulBothTBFloat(a, b, c, rows, depth, cols, stream));
+                else Cuda.Check(Kernels.MatmulBothT(a, b, c, rows, depth, cols, stream));
+            }
+            else if (transposeLeft)
+            {
+                if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulLeftTHalf(a, b, c, rows, depth, cols, stream));
+                else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulLeftTBFloat(a, b, c, rows, depth, cols, stream));
+                else Cuda.Check(Kernels.MatmulLeftT(a, b, c, rows, depth, cols, stream));
+            }
+            else if (transposeRight)
+            {
+                if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulTHalf(a, b, c, rows, depth, cols, stream));
+                else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulTBFloat(a, b, c, rows, depth, cols, stream));
+                else Cuda.Check(Kernels.MatmulT(a, b, c, rows, depth, cols, stream));
+            }
+            else if (dtype == ScalarType.Float16) Cuda.Check(Kernels.MatmulHalf(a, b, c, rows, depth, cols, stream));
+            else if (dtype == ScalarType.BFloat16) Cuda.Check(Kernels.MatmulBFloat(a, b, c, rows, depth, cols, stream));
+            else Cuda.Check(Kernels.Matmul(a, b, c, rows, depth, cols, stream));
+        }
+    }
+
+    // Every tile reads its element before writing it. The caller has
+    // proved the two pointers and layouts identical, including the offset.
+    internal static void ApplyInPlace(Op op, nint data, int count)
+    {
+        Cuda.Check(Map(op, data, IntPtr.Zero, data, count, 1.0f, DisposeScope.BeginDispatch()));
+    }
+
+    private static int Map(Op op, nint x, nint y, nint z, int n, float alpha, nint stream)
+    {
+        if (op == Op.Add) return Kernels.Add(x, y, z, alpha, n, stream);
+        if (op == Op.Sub) return Kernels.Sub(x, y, z, alpha, n, stream);
+        if (op == Op.Mul) return Kernels.Mul(x, y, z, n, stream);
+        if (op == Op.Div) return Kernels.Div(x, y, z, n, stream);
+        if (op == Op.Pow || op == Op.TensorPow)
+            return Kernels.RealPower((n-1)/256+1,256,x,y,z,alpha,op == Op.Pow ? -1 : 0,false,n,stream);
+        if (torch.DivRemOp(op)) return Kernels.FloatDivRem((n-1)/256+1,256,x,y,z,n,0,false,torch.DivRemMode(op),stream);
+        if (op == Op.Neg) return Kernels.Neg(x, z, n, stream);
+        if (op == Op.Abs) return Kernels.Abs(x, z, n, stream);
+        if (op == Op.Exp) return Kernels.Exp(x, z, n, stream);
+        if (op == Op.Log) return Kernels.Log(x, z, n, stream);
+        if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n, stream);
+        if (op == Op.Sin) return Kernels.Sin(x, z, n, stream);
+        if (op == Op.Atan2) return Kernels.Atan2(x,y,z,n,stream);
+        if (op == Op.Asin) return Kernels.Asin(x,z,n,stream);
+        if (op == Op.Acos) return Kernels.Acos(x,z,n,stream);
+        if (op == Op.Atan) return Kernels.Atan(x,z,n,stream);
+        if (op == Op.Asinh) return Kernels.Asinh(x,z,n,stream);
+        if (op == Op.Acosh) return Kernels.Acosh(x,z,n,stream);
+        if (op == Op.Atanh) return Kernels.Atanh(x,z,n,stream);
+        if (op == Op.Sinh) return Kernels.Sinh(x,z,n,stream);
+        if (op == Op.Cosh) return Kernels.Cosh(x,z,n,stream);
+        if (op == Op.Tan) return Kernels.Tan(x,z,n,stream);
+        if (op == Op.Exp2) return Kernels.Exp2(x,z,n,stream);
+        if (op == Op.Log2) return Kernels.Log2(x,z,n,stream);
+        if (op == Op.Log10) return Kernels.Log10(x,z,n,stream);
+        if (op == Op.Rsqrt) return Kernels.Rsqrt(x,z,n,stream);
+        if (op == Op.Reciprocal) return Kernels.Reciprocal(x,z,n,stream);
+        if (op == Op.Sinc) return Kernels.Sinc(x,z,n,stream);
+        if (op == Op.Deg2Rad) return Kernels.Deg2Rad(x,z,n,stream);
+        if (op == Op.Rad2Deg) return Kernels.Rad2Deg(x,z,n,stream);
+        if (op == Op.Sign) return Kernels.Sign(x,z,n,stream);
+        if (op == Op.Cos) return Kernels.Cos(x, z, n, stream);
+        if (op == Op.Tanh) return Kernels.Tanh(x, z, n, stream);
+        if (op == Op.Erf) return Kernels.Erf(x, z, n, stream);
+        if (op == Op.Erfc) return Kernels.Erfc(x, z, n, stream);
+        if (op == Op.Ndtr) return Kernels.Ndtr(x, z, n, stream);
+        if (op == Op.Gelu) return Kernels.Gelu(x, z, n, stream);
+        if (op == Op.GeluTanh) return Kernels.GeluTanh(x, z, n, stream);
+        if (op == Op.QuickGelu) return Kernels.QuickGelu(x, z, n, stream);
+        if (op == Op.Erfcx) return Kernels.Erfcx((n - 1) / 256 + 1, 256, x, z, n, stream);
+        if (op == Op.ErfInv) return Kernels.ErfInv((n - 1) / 256 + 1, 256, x, z, n, stream);
+        if (op == Op.Ndtri) return Kernels.Ndtri((n - 1) / 256 + 1, 256, x, z, n, stream);
+        if (op == Op.Square) return Kernels.Square(x, z, n, stream);
+        if (op == Op.Silu) return Kernels.Silu(x, z, n, stream);
+        if (op == Op.SiluMul) return Kernels.SiluMul(x, y, z, n, stream);
+        if (op == Op.Sigmoid) return Kernels.Sigmoid(x, z, n, stream);
+        if (op == Op.Relu) return Kernels.Relu(x, z, n, stream);
+        throw new ArgumentException("Unsupported tile operation.");
+    }
+
+    internal static void Rows(Op op, Tensor input, Tensor result, int width, int stride, int axis = -1)
+    {
+        int rows = (int)input.numel() / width;
+        if (stride == 1)
+        {
+            Run(op, input, null, result, 1.0f, rows, 0, width);
+            return;
+        }
+        // A small leading reduction can stream contiguous matrix rows
+        // without a transpose. Keep long reductions on the tree path.
+        if (stride == rows && width <= 64 && input.is_contiguous() && (op == Op.Sum || op == Op.Mean))
+        {
+            Run(op == Op.Sum ? Op.ColumnSum : Op.ColumnMean, input, null, result, 1.0f, rows, 0, width);
+            return;
+        }
+        // Project the reduced axis to the end, preserving all other axes
+        // in result order. A resident input uses the same gather as matmul.
+        long[] axes = new long[(int)input.dim()];
+        for (int i = 0; i < axes.Length - 1; i++) axes[i] = i < axis ? i : i + 1;
+        axes[axes.Length - 1] = axis;
+        Tensor packed = input.detach().permute(axes);
+        bool normalize = op == Op.Softmax || op == Op.SafeSoftmax || op == Op.LogSoftmax;
+        Tensor output = normalize ? torch.zeros(rows, width) : result;
+        Run(op, packed, null, output, 1.0f, rows, 0, width);
+        if (!normalize) return;
+        Tensor restored = output.view(rows / stride, stride, width).transpose(1, 2);
+        if (restored.is_device_resident) restored.CopyDeviceInto(result);
+        else
+        {
+            float[] data = restored.values;
+            float[] target = result.values;
+            for (int i = 0; i < data.Length; i++) target[i] = data[i];
+        }
+    }
+
+    internal static void UpdateBinary(Op op, nint data, nint rhs, float alpha, int count, int width)
+    {
+        nint stream = DisposeScope.BeginDispatch();
+        Cuda.Check(width == 0 ? Map(op,data,rhs,data,count,alpha,stream)
+                              : MapRow(op,data,rhs,data,alpha,width,count,false,stream));
+    }
+
+    private static int MapRow(Op op,nint x,nint row,nint z,float alpha,int width,int n,bool reverse,nint stream)
+    {
+        if (op == Op.Add) return reverse ? Kernels.RowAdd(x,row,z,alpha,width,n,stream)
+                                         : Kernels.AddRow(x,row,z,alpha,width,n,stream);
+        if (op == Op.Sub) return reverse ? Kernels.RowSub(x,row,z,alpha,width,n,stream)
+                                         : Kernels.SubRow(x,row,z,alpha,width,n,stream);
+        if (op == Op.Mul) return Kernels.MulRow(x,row,z,width,n,stream);
+        if (op == Op.Atan2) return reverse ? Kernels.RowAtan2(x,row,z,width,n,stream)
+                                           : Kernels.Atan2Row(x,row,z,width,n,stream);
+        if (op == Op.Div) return reverse ? Kernels.RowDiv(x,row,z,width,n,stream)
+                                         : Kernels.DivRow(x,row,z,width,n,stream);
+        if (op == Op.TensorPow) return Kernels.RealPower((n-1)/256+1,256,x,row,z,alpha,width,reverse,n,stream);
+        if (torch.DivRemOp(op)) return Kernels.FloatDivRem((n-1)/256+1,256,x,row,z,n,width,reverse,torch.DivRemMode(op),stream);
+        throw new ArgumentException("Unsupported broadcast operation.");
+    }
+
+    private static void Dispatch(Op op, nint left, nint rhs, nint output, float alpha,
+                                 int rows, int depth, int cols, int[] offsets, int length, ScalarType dtype, bool transposeLeft, bool transposeRight, nint stream,
+                                 MatrixBatch batch, int rowWidth, bool rowFirst)
+    {
+        if (rowWidth != 0)
+            Cuda.Check(MapRow(op,rowFirst ? rhs : left,rowFirst ? left : rhs,output,alpha,rowWidth,length,rowFirst,stream));
+        else if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeLeft, transposeRight, stream, batch);
+        else if (op == Op.ColumnSum) Cuda.Check(Kernels.ColumnSum(left, output, rows, cols, stream));
+        else if (op == Op.ColumnMean) Cuda.Check(Kernels.ColumnMean(left, output, rows, cols, stream));
+        else if (op == Op.SumSquares) Cuda.Check(Kernels.RowSumSquares(left, output, rows, cols, stream));
+        else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
+        else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
+        else if (op == Op.Prod) Cuda.Check(Kernels.RowProd(left, output, rows, cols, stream));
+        else if (op == Op.Max || op == Op.AMax) Cuda.Check(Kernels.RowMax(left, output, rows, cols, stream));
+        else if (op == Op.Min || op == Op.AMin) Cuda.Check(Kernels.RowMin(left, output, rows, cols, stream));
+        else if (op == Op.ArgMax) Cuda.Check(Kernels.RowArgMax(left, output, rows, cols, stream));
+        else if (op == Op.ArgMin) Cuda.Check(Kernels.RowArgMin(left, output, rows, cols, stream));
+        else if (op == Op.SafeSoftmax) Cuda.Check(Kernels.RowSafeSoftmax(left, output, rows, cols, stream));
+        else if (op == Op.Softmax) Cuda.Check(Kernels.RowSoftmax(left, output, rows, cols, stream));
+        else if (op == Op.LogSoftmax) Cuda.Check(Kernels.RowLogSoftmax(left, output, rows, cols, stream));
+        else Cuda.Check(Map(op, left, rhs, output, length, alpha, stream));
+    }
+
+    internal static Tensor Run(Op op, Tensor input, Tensor other, Tensor result,
+                               float alpha = 1.0f, int rows = 0, int depth = 0,
+                               int cols = 0, int[] offsets = null, MatrixBatch batch = default, int rowWidth = 0)
+    {
+        if (result.numel() == 0) return result;
+        bool transposeLeft = false, transposeRight = false;
+        if (op == Op.Matmul)
+        {
+            bool wide = batch.LeftOuter != 0 && input.dtype == ScalarType.Float64;
+            if ((!wide && !torch.HasFloatTile(input.dtype)) || input.dtype != other.dtype || result.dtype != input.dtype)
+                throw new ArgumentException("Matrix storage types must agree.");
+            bool sharedInput = object.ReferenceEquals(input, other);
+            input = PhysicalMatrix(input, rows, out transposeLeft);
+            if (sharedInput && rows == depth)
+            {
+                other = input;
+                transposeRight = transposeLeft;
+            }
+            else other = PhysicalMatrix(other, depth, out transposeRight);
+        }
+        else
+        {
+            bool alias = object.ReferenceEquals(input, other);
+            input = input.CastData(ScalarType.Float32);
+            if (other is not null) other = alias ? input : other.CastData(ScalarType.Float32);
+        }
+        ulong leftBytes = (ulong)input.nbytes;
+        ulong rightBytes = other is null ? 0UL : (ulong)other.nbytes;
+        ulong resultBytes = (ulong)result.nbytes;
+        bool rowFirst = rowWidth != 0 && leftBytes < resultBytes;
+        if (rowWidth != 0)
+        {
+            if (rowWidth < 1 || result.dtype != ScalarType.Float32 || result.numel()%rowWidth != 0 ||
+                (rowFirst ? rightBytes : leftBytes) != resultBytes ||
+                (rowFirst ? leftBytes : rightBytes) != (ulong)rowWidth*4UL)
+                throw new ArgumentException("Invalid broadcast row shape.");
+        }
+        else if (op != Op.Matmul && op != Op.SumSquares && op != Op.Sum && op != Op.Mean && op != Op.ArgMax && op != Op.ArgMin &&
+            op != Op.ColumnSum && op != Op.ColumnMean &&
+            op != Op.Max && op != Op.Min && op != Op.AMax && op != Op.AMin && op != Op.Prod &&
+            (leftBytes != resultBytes || (other is not null && rightBytes != resultBytes)))
+            throw new ArgumentException("Tile input storage is too small.");
+        if (DisposeScope.Active)
+        {
+            nint x = DisposeScope.Input(input, 0);
+            nint y = other is null || object.ReferenceEquals(input, other) ? x : DisposeScope.Input(other, 1);
+            nint z = DisposeScope.Output(resultBytes, out long owner);
+            bool complete = false;
+            try
+            {
+                Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeLeft, transposeRight,
+                    DisposeScope.BeginDispatch(), batch, rowWidth, rowFirst);
+                complete = true;
+                result.AttachDevice(z, owner);
+                return result;
+            }
+            finally
+            {
+                if (!complete) DisposeScope.Synchronize();
+            }
+        }
+        ulong capacity = Math.Max(resultBytes, Math.Max(leftBytes, rightBytes));
+        nint host = IntPtr.Zero;
+        nint left = IntPtr.Zero;
+        nint right = IntPtr.Zero;
+        nint output = IntPtr.Zero;
+        bool pending = false;
+#if CSXX_ASCEND
+        Cuda.Check(Cuda.cudaInit(torch.cuda.current_device()));
+#endif
+        try
+        {
+            Cuda.Check(Cuda.cudaMallocHost(out host, capacity));
+            Cuda.Check(Cuda.cudaMalloc(out left, leftBytes));
+            bool shared = other is null || object.ReferenceEquals(input, other);
+            if (!shared) Cuda.Check(Cuda.cudaMalloc(out right, rightBytes));
+            Cuda.Check(Cuda.cudaMalloc(out output, resultBytes));
+            Upload(input, host, left);
+            if (!shared) Upload(other, host, right);
+            nint rhs = shared ? left : right;
+            pending = true;
+            Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeLeft, transposeRight,
+                    IntPtr.Zero, batch, rowWidth, rowFirst);
+            Cuda.Check(Cuda.cudaDeviceSynchronize());
+            pending = false;
+            Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));
+            result.UnpackStorage(host);
+            return result;
+        }
+        finally
+        {
+            if (pending) Cuda.cudaDeviceSynchronize();
+            if (output != IntPtr.Zero) Cuda.cudaFree(output);
+            if (right != IntPtr.Zero) Cuda.cudaFree(right);
+            if (left != IntPtr.Zero) Cuda.cudaFree(left);
+            if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+#if CSXX_ASCEND
+            Cuda.cudaShutdown(torch.cuda.current_device());
+#endif
+        }
+    }
+}
+#endif

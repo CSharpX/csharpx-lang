@@ -19,10 +19,10 @@ impl std::error::Error for Required {}
 
 /// A collection expression has no intrinsic array type. Unlike a typed
 /// array it supplies lower bounds, separately for each of its elements.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Evidence {
     Value(Type),
-    Elements(Vec<Type>),
+    Elements(Vec<Evidence>),
     None,
 }
 
@@ -131,9 +131,10 @@ impl Expansion {
         // A round always adds at least one concrete method. request() bounds
         // both specialization count and nested type growth. The normal checker
         // sees the resulting layouts, interfaces, overloads and dispatchers.
+        let mut progress = sema::Discovery::default();
         loop {
             match crate::cache::measured("check", || {
-                sema::check_with_profile(files.to_vec(), mode, self, memory_profile)
+                sema::check_round(files.to_vec(), mode, self, memory_profile, &mut progress)
             }) {
                 Ok(program) => return Ok(program),
                 Err(error) => {
@@ -167,6 +168,15 @@ impl Expansion {
             })
     }
 
+    pub(crate) fn requested_types(&self, owner: &str, method: &str) -> Vec<&[Type]> {
+        let ids: Vec<_> = self.methods(owner, method).map(|(id, _)| id).collect();
+        self.instances
+            .keys()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(_, args)| args.as_slice())
+            .collect()
+    }
+
     pub(crate) fn method_name(&self, key: &(usize, Vec<Type>)) -> Option<&str> {
         self.instances.get(key).map(String::as_str)
     }
@@ -196,6 +206,8 @@ impl Expansion {
             | Type::Byte
             | Type::Short
             | Type::UShort
+            | Type::Half
+            | Type::BFloat16
             | Type::Int
             | Type::UInt
             | Type::Long
@@ -204,17 +216,18 @@ impl Expansion {
             | Type::Double
             | Type::Decimal
             | Type::Bool
+            | Type::ArrayBase
             | Type::String => {
                 name.push_str(&ty.to_string());
                 Ok(0)
             }
-            Type::Array(inner) | Type::Matrix(inner) => {
+            Type::Array(inner) | Type::Matrix(inner, _) => {
                 let depth = self.spell(inner, name, loc)?;
-                name.push_str(if matches!(ty, Type::Matrix(_)) {
-                    "[,]"
-                } else {
-                    "[]"
-                });
+                name.push('[');
+                if let Type::Matrix(_, rank) = ty {
+                    name.push_str(&",".repeat(rank - 1));
+                }
+                name.push(']');
                 Ok(depth + 1)
             }
             Type::Task(inner) => {
@@ -233,7 +246,8 @@ impl Expansion {
 
     fn arguments(&self, actual: &str, target: &str) -> Option<&[Type]> {
         let (id, args) = self.closed.get(actual)?;
-        (self.templates[*id].signature().1 == target).then_some(args.as_slice())
+        (self.templates[*id].signature().1 == crate::tuples::storage(target))
+            .then_some(args.as_slice())
     }
 
     pub(crate) fn infer(
@@ -261,17 +275,7 @@ impl Expansion {
                         inference.collect(formal, value, Out);
                     }
                 }
-                Evidence::Elements(values) => {
-                    let formal = match formal {
-                        Type::Annotated(inner) => inner.as_ref(),
-                        other => other,
-                    };
-                    if let Type::Array(item) = formal {
-                        for value in values {
-                            inference.collect(item, value, Out);
-                        }
-                    }
-                }
+                Evidence::Elements(values) => inference.elements(formal, values),
                 Evidence::None => {}
             }
         }
@@ -318,7 +322,31 @@ struct Inference<'a> {
 }
 
 impl Inference<'_> {
+    fn elements(&mut self, formal: &Type, values: &[Evidence]) {
+        // A nested collection expression is not a typed array. Infer
+        // against its elements only if this formal supplies a row type.
+        let formal = match formal {
+            Type::Annotated(inner) | Type::ByRef(inner, false) => inner.as_ref(),
+            other => other,
+        };
+        if let Type::Array(item) = formal {
+            for value in values {
+                match value {
+                    Evidence::Value(t) => self.collect(item, t, Out),
+                    Evidence::Elements(items) => self.elements(item, items),
+                    Evidence::None => {}
+                }
+            }
+        }
+    }
+
     fn collect(&mut self, formal: &Type, actual: &Type, direction: Variance) {
+        // Infer the pointed-to type invariantly. A raw pointer is never
+        // itself the generic argument, including for an unconstrained T.
+        if let (Type::Pointer(a), Type::Pointer(b)) = (formal, actual) {
+            self.collect(a, b, Invariant);
+            return;
+        }
         if matches!(actual, Type::Null | Type::Void | Type::Pointer(_)) {
             return;
         }
@@ -332,9 +360,10 @@ impl Inference<'_> {
                     }
                 }
             }
-            (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.collect(a, b, Invariant),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => self.collect(a, b, Invariant),
+            (Type::Array(a), Type::Array(b)) | (Type::Task(a), Type::Task(b)) => {
+                self.collect(a, b, Invariant)
+            }
             (Type::ByRef(a, out), Type::ByRef(b, other)) if out == other => {
                 self.collect(a, b, Invariant)
             }
@@ -409,8 +438,9 @@ pub(crate) fn more_specific<'a>(
         match (a, b) {
             (Type::Annotated(inner), other) => compare(inner, other, left, right, seen),
             (other, Type::Annotated(inner)) => compare(other, inner, left, right, seen),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => compare(a, b, left, right, seen),
             (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
+            | (Type::Pointer(a), Type::Pointer(b))
             | (Type::ByRef(a, _), Type::ByRef(b, _))
             | (Type::Task(a), Type::Task(b)) => compare(a, b, left, right, seen),
             (Type::Generic(_, a), Type::Generic(_, b)) => {
@@ -448,11 +478,12 @@ pub(super) fn signature(
                 .map_or_else(|| ty.clone(), |i| Type::Struct(format!("#param{i}"))),
             Type::Annotated(ty) => canonical(ty, params),
             Type::ByRef(t, _) => Type::ByRef(nested(t), false),
+            Type::Pointer(t) => Type::Pointer(nested(t)),
             Type::Array(t) => Type::Array(nested(t)),
-            Type::Matrix(t) => Type::Matrix(nested(t)),
+            Type::Matrix(t, rank) => Type::Matrix(nested(t), *rank),
             Type::Task(t) => Type::Task(nested(t)),
             Type::Generic(n, args) => Type::Generic(
-                n.clone(),
+                crate::tuples::storage(n).to_owned(),
                 args.iter().map(|a| canonical(a, params)).collect(),
             ),
             _ => ty.clone(),

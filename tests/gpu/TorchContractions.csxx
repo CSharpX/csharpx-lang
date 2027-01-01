@@ -1,0 +1,49 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{1,2,3,4,5,6}, new long[]{2,3},device:target);
+var b = a.t();
+var result = matmul(input:a,target:b);
+if (!result.allclose(a.mm(target:b)) || !a.matmul(target:b).allclose(mm(input:a,target:b)) ||
+    !result.allclose(tensordot(a,b,1L)) || !result.allclose(a.tensordot(a,new (long,long)[]{(-1L,1L)})))
+    throw new Exception("Contraction layout");
+var addend = full(new long[]{2,2},float.NaN,device:target);
+var alias = addend.detach();
+if (!object.ReferenceEquals(addmm_(input:addend,mat1:a,mat2:b,beta:0,alpha:1),addend) || !alias.allclose(result))
+    throw new Exception("BLAS alias or zero beta");
+var x = a.select(0,0);
+var y = a.select(0,1);
+var q = zeros(2,device:target);
+if (!object.ReferenceEquals(q,linalg.vecdot(x:a,y:a,dim:1,@out:q)) || q.ReadCpuSingle(0)!=14 ||
+    q.ReadCpuSingle(1)!=77 || x.vdot(target:y).ReadCpuSingle(0)!=32 ||
+    cross(x,y).ReadCpuSingle(1)!=6 || !a.adjoint().allclose(adjoint(a)))
+    throw new Exception("Vector product");
+var chain = new List<Tensor>() {x,b,a,y};
+if (linalg.multi_dot(chain).ReadCpuSingle(0)!=2912 || chain[0].dim()!=1 || chain[3].dim()!=1)
+    throw new Exception("Vector endpoints");
+// Multiplying the first two operands first would require 2^32 elements.
+var col = ones(65536,1,device:target);
+var skinny = chain_matmul(col,col.t(),col);
+if (skinny.size(0)!=65536 || skinny.size(1)!=1 || skinny.ReadCpuSingle(65535)!=65536)
+    throw new Exception("Matrix chain planning");
+int errors = 0;
+var leaf = ones(2,2,device:target,requires_grad:true);
+try { leaf.addmm_(a,b); } catch (InvalidOperationException) { errors++; }
+try { zeros(1,2,device:target).addmm_(a,b); } catch (ArgumentException) { errors++; }
+try { a.tensordot(b,new long[]{1,-1},new long[]{0,1}); } catch (ArgumentException) { errors++; }
+try { a.tensordot(b,3L); } catch (ArgumentOutOfRangeException) { errors++; }
+try { a.tensordot(a,1L); } catch (ArgumentException) { errors++; }
+try { linalg.vander(a,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { linalg.multi_dot(new Tensor[]{a}); } catch (ArgumentException) { errors++; }
+try { linalg.cross(x,a); } catch (ArgumentException) { errors++; }
+try { linalg.vecdot(leaf,leaf,@out:q); } catch (InvalidOperationException) { errors++; }
+if (errors!=9 || x.ReadCpuSingle(1)!=2 || leaf.ReadCpuSingle(0)!=1)
+    throw new Exception("Invalid contraction or failed mutation");
+Console.WriteLine("Contractions passed");

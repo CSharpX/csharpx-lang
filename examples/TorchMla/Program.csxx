@@ -1,0 +1,113 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// tile-rs examples 19-22. One-hot tokens and the query compression
+// matrix make an independent split-score oracle easy to audit.
+const int tokens = 32;
+const int model = 128;
+const int latent = 64;
+const int content = 32;
+const int rotary = 8;
+const int pitch = content + rotary;
+var device = CPU;
+#if CSXX_GPU_HOST
+device = CUDA;
+#endif
+using var scope = NewDisposeScope();
+using var guard = no_grad();
+float[] data = new float[tokens * model];
+float[] compress = new float[model * latent];
+float[] expand = new float[latent * pitch];
+float[] packed = new float[model * pitch];
+for (int i = 0; i < tokens; i++)
+{
+    data[i*model+i] = 1;
+    compress[i*latent+i] = 1;
+    for (int j = 0; j < pitch; j++)
+    {
+        expand[i*pitch+j] = ((i*3+j*5+i*j) % 23 - 11) / 32.0f;
+        packed[i*pitch+j] = ((i*11+j*13+i*j) % 31 - 15) / 16.0f;
+    }
+}
+
+var x = tensor(data,new long[] {tokens,model},device:device);
+var downQ = tensor(compress,new long[] {model,latent},device:device);
+var upQ = tensor(expand,new long[] {latent,pitch},device:device);
+var downKV = tensor(packed,new long[] {model,pitch},device:device);
+rotary_tables(tokens,rotary,out var cosine,out var sine,device:device);
+long before = scope.Uploads;
+var cq = mla_compress_q(x,downQ);
+var q = mla_decompress_q(cq,upQ,cosine,sine);
+var kv = mla_compress_kv(x,downKV,cosine,sine);
+var all = mla_attention_packed(q,kv,rotary);
+using var cache = new nn.MLACache(40,rotary);
+Tensor[] chunks = new Tensor[3];
+int start = 0;
+int[] lengths = new int[] {19,1,12};
+for (int i = 0; i < chunks.Length; i++)
+{
+    int n = lengths[i];
+    cache.append(kv.narrow(0,start,n));
+    long dispatches = scope.Dispatches;
+    chunks[i] = cache.attend(q.narrow(0,start,n));
+#if CSXX_GPU_HOST
+    if (scope.Dispatches != dispatches+1) throw new Exception("A chunk must use one attention dispatch.");
+#endif
+    start += n;
+}
+var combined = cat(chunks,0);
+if (cache.storage_bytes != 6400 || cache.length != tokens || cache.values.stride(0) != pitch)
+    throw new Exception("The latent cache must share key and value storage.");
+#if CSXX_GPU_HOST
+if (scope.Uploads != before || scope.Downloads != 0 || scope.StreamSynchronizations != 0 ||
+    scope.DevicePacks != 0 || !combined.is_device_resident || !all.is_device_resident)
+    throw new Exception("Unexpected staging or synchronization during MLA.");
+#endif
+
+// Compute each causal score as two independent dot products. Unrotated
+// source pairs are related by the relative angle of query and key.
+float[] prefill = all.values;
+float[] chunked = combined.values;
+double[] scales = new double[tokens];
+double qScale = 1.0 / Math.Sqrt(1.0/latent+1e-6);
+for (int j = 0; j < tokens; j++)
+{
+    double squared = 0;
+    for (int d = 0; d < content; d++) squared += packed[j*pitch+d] * packed[j*pitch+d];
+    scales[j] = 1.0 / Math.Sqrt(squared/content+1e-6);
+}
+double[] scores = new double[tokens];
+for (int i = 0; i < tokens; i++)
+{
+    double total = 0;
+    for (int j = 0; j <= i; j++)
+    {
+        double dot = 0;
+        for (int d = 0; d < content; d++) dot += expand[i*pitch+d] * packed[j*pitch+d];
+        dot *= scales[j];
+        for (int d = 0; d < rotary/2; d++)
+        {
+            double angle = (j-i) * Math.Pow(10000.0,-2.0*d/rotary);
+            double c = Math.Cos(angle);
+            double s = Math.Sin(angle);
+            double a = packed[j*pitch+content+d];
+            double b = packed[j*pitch+content+d+rotary/2];
+            dot += expand[i*pitch+content+d] * (a*c-b*s)
+                 + expand[i*pitch+content+d+rotary/2] * (a*s+b*c);
+        }
+        scores[j] = Math.Exp(dot*qScale / Math.Sqrt(content));
+        total += scores[j];
+    }
+    for (int d = 0; d < content; d++)
+    {
+        double expected = 0;
+        for (int j = 0; j <= i; j++)
+            expected += scores[j] / total * packed[j*pitch+d] * scales[j];
+        int pos = i*content+d;
+        if (!(Math.Abs(prefill[pos]-expected) < 3e-5 && Math.Abs(chunked[pos]-expected) < 3e-5))
+            throw new Exception($"Wrong MLA result at {i}, {d}.");
+    }
+}
+Console.WriteLine("MLA passed, 32 tokens, 3 chunks, 6400 cache bytes");

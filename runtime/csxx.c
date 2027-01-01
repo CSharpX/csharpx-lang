@@ -120,10 +120,13 @@ typedef struct {
     int32_t length;
     // A vector needs no row count. Only the backing array owns pool state.
     union { int32_t rows; int32_t pool_state; };
-    int64_t stride;
+    // The compiler and runtime already use signed i32 element counts.
+    // Split the old stride word without moving the layout or payload.
+    uint32_t stride;
+    uint32_t element_tag;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
     int32_t columns, rank;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     // A remote handle retains only this allocation's untraced scalar data.
     // Mark bits, GC links and object lists are always private to one heap.
     void *storage;
@@ -160,7 +163,7 @@ typedef struct Frame {
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(offsetof(Array, pool_state) == 36, "LLVM array pool state ABI mismatch");
 _Static_assert(offsetof(Array, length) == 32, "LLVM array length ABI mismatch");
-#ifndef CSXX_TASKS
+#if !defined(CSXX_TASKS) && !defined(CSXX_ARRAY_VIEWS)
 _Static_assert(offsetof(Array, data) == 64, "LLVM scalar array ABI mismatch");
 #else
 _Static_assert(offsetof(Array, storage) == 64, "LLVM array storage ABI mismatch");
@@ -177,6 +180,76 @@ _Static_assert(offsetof(Frame, roots) == 8, "LLVM 32-bit root frame ABI mismatch
 #endif
 
 static _Thread_local Object *heap, *pending;
+// Managed thread statics belong to the active heap. The TLS key distinguishes
+// two workers on which the same coroutine might execute. A cell never moves,
+// so a byref to its data stays valid even when another field is initialized.
+typedef struct ThreadSlot {
+    struct ThreadSlot *next;
+    const void *key;
+    const int64_t *layout;
+    _Alignas(max_align_t) unsigned char data[];
+} ThreadSlot;
+static _Thread_local ThreadSlot *thread_slots;
+
+// A native pointer is not a GC root. The delegate may only be dereferenced
+// while its owning logical heap is active. A callback on a foreign thread
+// must never resolve to a different live object using the same slot.
+#ifdef CSXX_FFI
+typedef struct DelegateSlot {
+    struct DelegateSlot *next;
+    Object *target;
+    const void *entry;
+    const void *table;
+    unsigned char *claim;
+} DelegateSlot;
+static _Thread_local DelegateSlot *delegate_slots;
+
+static void prune_delegates(int all) {
+    DelegateSlot **link = &delegate_slots;
+    while (*link) {
+        DelegateSlot *slot = *link;
+        if (all || !slot->target->marked) {
+            *link = slot->next;
+            __atomic_clear(slot->claim, __ATOMIC_RELEASE);
+            free(slot);
+        } else {
+            link = &slot->next;
+        }
+    }
+}
+#endif
+
+void csxx_keep_alive(const void *reference) {
+    const void *volatile live = reference;
+    (void)live;
+}
+
+// This is an address computation in the IR. It must not run a GC safepoint.
+void *csxx_gc_thread_slot(const void *key, int64_t size, const int64_t *layout) {
+    for (ThreadSlot *slot = thread_slots; slot; slot = slot->next) {
+        if (slot->key == key) return slot->data;
+    }
+    if (size <= 0 || (uint64_t)size > SIZE_MAX - sizeof(ThreadSlot)) FAIL("invalid TLS size");
+    ThreadSlot *slot = calloc(1, sizeof(ThreadSlot) + (size_t)size);
+    if (!slot) FAIL("out of memory");
+    slot->key = key;
+    slot->layout = layout;
+    slot->next = thread_slots;
+    thread_slots = slot;
+    return slot->data;
+}
+
+static void clear_thread_slots(void) {
+#ifdef CSXX_FFI
+    prune_delegates(1);
+#endif
+    while (thread_slots) {
+        ThreadSlot *slot = thread_slots;
+        thread_slots = slot->next;
+        free(slot);
+    }
+}
+
 static const size_t min_interval = 1024 * 1024;
 // Pause feedback belongs to a logical heap, even if it changes workers.
 // Zero target preserves the original allocation policy and clock-free path.
@@ -476,16 +549,23 @@ static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
 static void release_token(Object *object);
 static void release_shared(Object *object);
-static Array *array_storage(Array *a) {
-    return a && a->storage ? a->storage : a;
-}
-int32_t csxx_array_equal(void *a, void *b) {
-    return array_storage(a) == array_storage(b);
-}
 static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
 static uint32_t identity_hash(void) { return ++next_identity; }
+#endif
+
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
+static Array *array_storage(Array *a) {
+    return a && a->storage ? a->storage : a;
+}
+int32_t csxx_array_equal(void *a, void *b) {
+    // A worker retains the originating header identity. Two independent
+    // linear views of the same storage have distinct header identities.
+    return a == b || (a && b && ((Array *)a)->object.identity == ((Array *)b)->object.identity &&
+                      array_storage(a) == array_storage(b));
+}
+#else
 static Array *array_storage(Array *a) { return a; }
 #endif
 #ifdef CSXX_LISTENER
@@ -634,7 +714,7 @@ static void dispose_objects(Object *list) {
 #endif
         if (object->kind == GC_ARRAY) {
             Array *storage = array_storage((Array *)object);
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
             if ((void *)storage != (void *)object) free(object);
             if (atomic_fetch_sub_explicit(&storage->owners, 1, memory_order_acq_rel) != 1)
                 continue;
@@ -789,7 +869,7 @@ static int reusable_array(Array *array) {
     // Only the unshared owner can take an array out of circulation.
     // Proxies and rented storage must follow their regular release path.
     if (pool_state(array)) return 0;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     return !array->storage &&
         atomic_load_explicit(&array->owners, memory_order_acquire) == 1;
 #else
@@ -836,6 +916,7 @@ static void reclaim(Object *object) {
 }
 
 static void release_heap(void) {
+    clear_thread_slots();
     if (stats) {
         fprintf(stderr, "CSharpX GC: collections=%zu reclaimed_bytes=%zu peak_bytes=%zu heap_bytes=%zu\n",
                 collections, reclaimed, peak, bytes);
@@ -1007,6 +1088,10 @@ static Object *collect_heap(const Frame *frame) {
     seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
 #endif
     mark(csxx_pending);
+    for (ThreadSlot *slot = thread_slots; slot; slot = slot->next) {
+        slots += (size_t)slot->layout[0];
+        mark_fields(slot->data, slot->layout);
+    }
     for (; frame; frame = frame->parent) {
         slots += frame->count;
         for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);
@@ -1042,6 +1127,10 @@ static Object *collect_heap(const Frame *frame) {
             mark_fields(row, array->layout);
         }
     }
+#ifdef CSXX_FFI
+    // Clear weak native entry points before any object is freed or recycled.
+    if (delegate_slots) prune_delegates(0);
+#endif
     Object **link = &heap;
     while (*link) {
         Object *object = *link;
@@ -1091,6 +1180,19 @@ void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
     instance->layout = layout;
     instance->class_tag = class_tag;
     return instance;
+}
+
+// Ordinary managed classes share the Instance prefix, including resource
+// wrappers. Strings, arrays and tasks do not. A boxed value has a negative
+// tag below -2, assigned per exact closed type by the compiler.
+uint64_t csxx_object_tag(const Object *value) {
+    if (!value) return 0;
+    switch (value->kind) {
+        case GC_LITERAL: case GC_STRING: return UINT64_MAX;
+        case GC_ARRAY: return UINT64_MAX - 1;
+        case GC_TASK: return 0;
+        default: return ((const Instance *)value)->class_tag;
+    }
 }
 
 // Mirrored by NATIVE_FAULTS in src/llvm/faults.rs. The immutable table
@@ -1306,22 +1408,30 @@ static void runtime_fault(FaultKind kind, const char *reason) {
     csxx_raise(fault_tags[kind], csxx_string(reason, (int64_t)strlen(reason)));
 }
 
-static Array *new_array(int32_t length, int64_t element_size, const int64_t *layout, int mode) {
+static Array *array_with_trailer(int32_t length, int64_t element_size, const int64_t *layout,
+                                 int mode, size_t trailer) {
     if (length < 0) {
         runtime_fault(FAULT_OVERFLOW, "negative array length");
         return NULL;
     }
-    if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array)) / (size_t)element_size)
+    if (element_size <= 0 || element_size > UINT32_MAX ||
+        (size_t)length > (SIZE_MAX - sizeof(Array) - trailer) / (size_t)element_size)
         FAIL("invalid array size");
-    Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY, mode);
+    Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size + trailer,
+                                    GC_ARRAY, mode);
     array->length = length;
     array->rank = 1;
-    array->stride = element_size;
+    array->stride = (uint32_t)element_size;
+    array->element_tag = 0;
     array->layout = layout;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     atomic_init(&array->owners, 1);
 #endif
     return array;
+}
+
+static Array *new_array(int32_t length, int64_t element_size, const int64_t *layout, int mode) {
+    return array_with_trailer(length, element_size, layout, mode, 0);
 }
 
 void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
@@ -1410,6 +1520,125 @@ void *csxx_matrix(int32_t rows, int32_t columns, int64_t element_size, const int
     return array;
 }
 
+// Ranks above two store immutable extents after the last element, outside
+// the GC-scanned range. A byte array may leave this trailer unaligned.
+// Scalar worker proxies must read the backing array, not the proxy header.
+static unsigned char *array_extents(Array *array) {
+    return array_storage(array)->data + (size_t)array->length * (size_t)array->stride;
+}
+
+void *csxx_rectangular(int32_t rank, const int32_t *shape, int64_t stride, const int64_t *layout) {
+    if (rank < 3 || rank > 32) FAIL("invalid rectangular array rank");
+    int32_t count = 1;
+    for (int32_t i = 0; i < rank; ++i) {
+        if (shape[i] < 0) {
+            runtime_fault(FAULT_OVERFLOW, "negative array length");
+            return NULL;
+        }
+        if (!shape[i]) count = 0;
+    }
+    if (count) {
+        for (int32_t i = 0; i < rank; ++i) {
+            if (shape[i] > INT32_MAX / count) {
+                runtime_fault(FAULT_OVERFLOW, "array length overflow");
+                return NULL;
+            }
+            count *= shape[i];
+        }
+    }
+    size_t bytes = (size_t)rank * sizeof(int32_t);
+    Array *array = array_with_trailer(count, stride, layout, ZEROED, bytes);
+    array->rank = rank;
+    memcpy(array_extents(array), shape, bytes);
+    return array;
+}
+
+// Exact conversions only. The first erasure publishes the concrete static
+// element type, including for arrays originating in a runtime helper. The
+// backing array is shared by all scalar aliases in worker threads.
+void *csxx_erase_array(Array *array, uint32_t tag) {
+    if (!array) return NULL;
+    Array *storage = array_storage(array);
+    uint32_t expected = 0;
+    if (!tag || (!__atomic_compare_exchange_n(&storage->element_tag, &expected, tag, 0,
+                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED) &&
+                 ((expected ^ tag) & UINT32_C(0x7fffffff))))
+        FAIL("conflicting array element identities");
+    return array;
+}
+
+void *csxx_try_array(Array *array, uint32_t tag, int32_t rank) {
+    if (!array || array->object.kind != GC_ARRAY || array->rank != rank || !tag) return NULL;
+    Array *storage = array_storage(array);
+    uint32_t stored = __atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED);
+    return ((stored ^ tag) & UINT32_C(0x7fffffff)) == 0 ? array : NULL;
+}
+
+#ifdef CSXX_ARRAY_VIEWS
+// Only reference-free payloads with an exact element tag are eligible. A new heap-local
+// vector header owns one reference to the physical backing allocation.
+// No dimensions or element types on existing arrays are modified.
+void *csxx_flat_array_view(Array *source, uint32_t tag, int64_t stride) {
+    if (!source || !tag || source->layout || source->stride != stride) return NULL;
+    Array *storage = array_storage(source);
+    if (__atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED) != tag) return NULL;
+    if (source->rank == 1) return source;
+    Array *view = allocate(sizeof(Array), GC_ARRAY);
+    view->length = source->length;
+    view->rank = 1;
+    view->stride = source->stride;
+    view->storage = storage;
+    atomic_fetch_add_explicit(&storage->owners, 1, memory_order_relaxed);
+    return view;
+}
+#endif
+
+void *csxx_rectangular_copy(Array *source, Array *lengths, int64_t stride,
+                            const int64_t *layout, uint32_t tag) {
+    if (!lengths) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array lengths");
+        return NULL;
+    }
+    if (lengths->rank != 1 || lengths->stride != sizeof(int32_t)) FAIL("invalid array lengths");
+    int32_t rank = lengths->length;
+    if (rank < 1 || rank > 32) {
+        runtime_fault(FAULT_ARGUMENT, "expected one to 32 dimensions");
+        return NULL;
+    }
+    int32_t shape[32];
+    memcpy(shape, array_storage(lengths)->data, (size_t)rank * sizeof(int32_t));
+    int32_t count = 1;
+    for (int32_t i = 0; i < rank; ++i) {
+        if (shape[i] < 0) {
+            runtime_fault(FAULT_RANGE, "negative array length");
+            return NULL;
+        }
+        if (shape[i] == 0) count = 0;
+    }
+    if (source) {
+        if (source->rank != 1 || source->stride != stride) FAIL("invalid copy source");
+        if (!can_borrow(array_storage(source))) return NULL;
+        for (int32_t i = 0; count && i < rank; ++i) {
+            if (shape[i] > INT32_MAX / count) {
+                runtime_fault(FAULT_OVERFLOW, "array length overflow");
+                return NULL;
+            }
+            count *= shape[i];
+        }
+        if (source->length != count) {
+            runtime_fault(FAULT_ARGUMENT, "array shape does not match the source");
+            return NULL;
+        }
+    }
+    Array *array = rank == 1 ? csxx_array(shape[0], stride, layout)
+        : rank == 2 ? csxx_matrix(shape[0], shape[1], stride, layout)
+        : csxx_rectangular(rank, shape, stride, layout);
+    if (!array) return NULL;
+    if (source && count)
+        memcpy(array->data, array_storage(source)->data, (size_t)count * (size_t)stride);
+    return csxx_erase_array(array, tag);
+}
+
 int32_t csxx_length(void *value) {
     if (!value) FAIL("null array reference");
     return ((Array *)value)->length;
@@ -1428,6 +1657,11 @@ int32_t csxx_dimension(void *value, int32_t axis) {
         return 0;
     }
     if (rank == 1) return array->length;
+    if (rank > 2) {
+        int32_t extent;
+        memcpy(&extent, array_extents(array) + (size_t)axis * sizeof extent, sizeof extent);
+        return extent;
+    }
     return axis == 0 ? array->rows : array->columns;
 }
 
@@ -1454,9 +1688,7 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
         return NULL;
     }
     if (element_size != array->stride) FAIL("array element size mismatch");
-#ifdef CSXX_TASKS
     array = array_storage(array);
-#endif
     if (element_size == 1 && !can_borrow(array)) return NULL;
     return array->data + (size_t)index * (size_t)element_size;
 }
@@ -1476,6 +1708,33 @@ void *csxx_at2(void *value, int32_t row, int32_t column, int64_t element_size) {
     }
     // Both coordinates are in range and rows * columns fits in int32_t.
     return csxx_at(array, row * array->columns + column, element_size);
+}
+
+void *csxx_at_rank(void *value, int32_t rank, const int32_t *indices, int64_t stride) {
+    Array *array = value;
+    if (!array) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return NULL;
+    }
+    if (rank < 3 || rank > 32 || array->rank != rank) FAIL("array rank mismatch");
+    // A zero extent can follow an arbitrarily large prefix. Short-circuit
+    // empty shapes before computing any partial products.
+    if (array->length == 0) {
+        runtime_fault(FAULT_INDEX, "empty array");
+        return NULL;
+    }
+    const unsigned char *dims = array_extents(array);
+    int32_t offset = 0;
+    for (int32_t i = 0; i < rank; ++i) {
+        int32_t extent;
+        memcpy(&extent, dims + (size_t)i * sizeof extent, sizeof extent);
+        if ((uint32_t)indices[i] >= (uint32_t)extent) {
+            runtime_fault(FAULT_INDEX, "array index out of bounds");
+            return NULL;
+        }
+        offset = offset * extent + indices[i];
+    }
+    return csxx_at(array, offset, stride);
 }
 
 // Accept scalar values only. The C# Length property counts UTF-16 code units.
@@ -2101,22 +2360,74 @@ invalid:
     return NULL;
 }
 
+// Every finite nonzero Half/BFloat16, including its subnormals, is
+// normal in binary64. Avoid frexp/ldexp/log10 (unavailable in freestanding
+// Wasm) and work directly with the exponent of the exact widening.
+static int reduced_exponent(double value, int *power) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    *power = (bits << 12) == 0;
+    return (int)((bits >> 52) & 2047u) - 1023;
+}
+
+// The reduced value was already widened exactly by the caller. A decimal
+// rounds back into its interval between the two neighboring midpoints.
+// Powers of two have half the spacing on the low side, except at emin.
+static int roundtrips_reduced(double value, double candidate, int kind) {
+    if (value == candidate) return 1;
+    if (value == 0.0) return 0;
+    const int fraction = kind == 2 ? 10 : 7;
+    const int emin = kind == 2 ? -14 : -126;
+    int power;
+    const double magnitude = fabs(value);
+    const int exponent = reduced_exponent(value, &power);
+    const int spacing = (exponent < emin ? emin : exponent) - fraction;
+    const uint64_t bits = (uint64_t)(spacing + 1023) << 52;
+    double ulp;
+    memcpy(&ulp, &bits, sizeof ulp);
+    const double delta = fabs(candidate) - magnitude;
+    const double limit = power && exponent > emin && delta < 0 ? ulp*0.25 : ulp*0.5;
+    return fabs(delta) < limit || (fabs(delta) == limit && !((uint32_t)(magnitude/ulp) & 1u));
+}
+
 // C programs start in the "C" locale. Find a precision that round-trips the
 // original type, keeping fixed-point notation for small integral powers of ten.
-void *csxx_from_double(double value, int32_t single) {
-    if (single) value = (float)value;
+// kind 0 = double, 1 = float, 2 = Half, 3 = BFloat16.
+void *csxx_from_double(double value, int32_t kind) {
+    if (kind == 1) value = (float)value;
     if (isnan(value)) return csxx_string("NaN", 3);
     if (isinf(value))
         return value < 0 ? csxx_string("-Infinity", 9) : csxx_string("Infinity", 8);
     char number[64];
-    int max_digits = single ? 9 : 17;
+    int max_digits = kind == 3 ? 4 : kind == 2 ? 5 : kind == 1 ? 9 : 17;
     for (int digits = 1; digits <= max_digits; ++digits) {
         int length = snprintf(number, sizeof number, "%.*G", digits, value);
         if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
-        double parsed = single ? (double)strtof(number, NULL) : strtod(number, NULL);
-        if (parsed != value) continue;
+        double parsed = kind == 1 ? (double)strtof(number, NULL) : strtod(number, NULL);
+        if (kind < 2 && parsed != value) continue;
+        if (kind >= 2 && !roundtrips_reduced(value, parsed, kind)) {
+            // At an exact power of two the lower interval can be too
+            // small for the nearest decimal, but the next higher decimal
+            // still fits the upper interval (e.g. 0.015625 -> 0.01563).
+            int power;
+            int exponent = reduced_exponent(value, &power);
+            if (fabs(parsed) >= fabs(value) || !power) continue;
+            char step[32];
+            // For an exact binary power, log10(|value|) = exponent * log10(2).
+            int decimal = (int)floor(exponent * 0.3010299956639812);
+            snprintf(step, sizeof step, "1e%d", decimal - digits + 1);
+            double higher = parsed + copysign(strtod(step, NULL), value);
+            length = snprintf(number, sizeof number, "%.*G", digits, higher);
+            if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
+            parsed = strtod(number, NULL);
+            if (!roundtrips_reduced(value, parsed, kind)) continue;
+        }
         char *exp = strchr(number, 'E');
-        if (exp && exp[1] == '+' && atoi(exp + 2) < max_digits) continue;
+        if (exp && exp[1] == '+' && atoi(exp + 2) < max_digits) {
+            if (kind < 2) continue;
+            length = snprintf(number, sizeof number, "%.0f", parsed);
+            if (length < 0 || (size_t)length >= sizeof number) FAIL("cannot format number");
+        }
         return csxx_string(number, length);
     }
     FAIL("cannot round-trip number");
@@ -4433,11 +4744,7 @@ static FILE *open_file(const Text *path, char mode) {
 static Array *byte_storage(Array *array) {
     if (!array || array->rank != 1 || array->stride != 1 || array->layout)
         FAIL("expected a byte array");
-#ifdef CSXX_TASKS
     return array_storage(array);
-#else
-    return array;
-#endif
 }
 
 static int bytes_shared(Array *array) {
@@ -4479,14 +4786,11 @@ void *csxx_span_elements(Array *owner, int64_t stride) {
     return array_storage(owner)->data;
 }
 
-// The compiler checks both spans before obtaining the addresses. A null
-// owner denotes local stack storage. Check sharing here because a worker
-// can acquire the array after its view was constructed.
-void csxx_span_move(Array *source, const unsigned char *src,
-                    Array *target, unsigned char *dst, int32_t count) {
+// The caller has resolved any heap-local proxy. Check sharing here because
+// a worker can acquire an array after its view was constructed.
+static void move_storage(Array *from, const unsigned char *src,
+                         Array *to, unsigned char *dst, int32_t count) {
     if (!count || dst == src) return;
-    Array *from = source ? byte_storage(source) : NULL;
-    Array *to = target ? byte_storage(target) : NULL;
     if (!(from && bytes_shared(from)) && !(to && bytes_shared(to))) {
         memmove(dst, src, (size_t)count);
         return;
@@ -4499,6 +4803,58 @@ void csxx_span_move(Array *source, const unsigned char *src,
         unsigned char b = __atomic_load_n(src + k, __ATOMIC_RELAXED);
         __atomic_store_n(dst + k, b, __ATOMIC_RELAXED);
     }
+}
+
+// The compiler checks both spans before obtaining the addresses. A null
+// owner denotes local stack storage.
+void csxx_span_move(Array *source, const unsigned char *src,
+                    Array *target, unsigned char *dst, int32_t count) {
+    move_storage(source ? byte_storage(source) : NULL, src,
+                 target ? byte_storage(target) : NULL, dst, count);
+}
+
+static int64_t primitive_bytes(Array *a, int32_t supported) {
+    if (!a) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array");
+        return -1;
+    }
+    if (!supported || a->layout || a->stride <= 0 || a->stride > 8) {
+        runtime_fault(FAULT_ARGUMENT, "array must contain primitive elements");
+        return -1;
+    }
+    if (!can_borrow(a)) return -1;
+    return (int64_t)a->length * a->stride;
+}
+
+int32_t csxx_buffer_byte_length(Array *array, int32_t supported) {
+    int64_t length = primitive_bytes(array_storage(array), supported);
+    if (length > INT32_MAX) {
+        runtime_fault(FAULT_OVERFLOW, "array byte length exceeds Int32");
+        return 0;
+    }
+    return length < 0 ? 0 : (int32_t)length;
+}
+
+void csxx_buffer_block_copy(Array *source, int64_t start, Array *target,
+                            int64_t offset, int32_t count, int32_t supported) {
+    if (!source || !target) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array in Buffer.BlockCopy");
+        return;
+    }
+    Array *src = array_storage(source), *dst = array_storage(target);
+    int64_t available = primitive_bytes(src, supported);
+    if (available < 0) return;
+    int64_t capacity = primitive_bytes(dst, supported);
+    if (capacity < 0) return;
+    if (start < 0 || offset < 0 || count < 0) {
+        runtime_fault(FAULT_RANGE, "negative byte offset or count");
+        return;
+    }
+    if (start > available - count || offset > capacity - count) {
+        runtime_fault(FAULT_ARGUMENT, "byte range exceeds array");
+        return;
+    }
+    move_storage(src, src->data + start, dst, dst->data + offset, count);
 }
 
 void csxx_span_fill(Array *target, unsigned char *dst, int32_t count, int32_t value) {
@@ -6235,6 +6591,99 @@ void *csxx_path_temp(void) {
     return res ? res : csxx_string("/tmp/", 5);
 #endif
 }
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/mman.h>
+
+// Inspect the descriptor without seeking. Only import anonymous host
+// memory with a known byte length. A DRM or other driver fd is opaque.
+int32_t csharpx_map_shared_host_fd(int32_t fd, uint64_t bytes, void **address) {
+    *address = NULL;
+    if (fd < 0 || !bytes || bytes > PTRDIFF_MAX) return 1;
+    int flags = fcntl(fd, F_GETFL);
+    struct stat info;
+    if (flags < 0 || fstat(fd, &info)) return 2;
+    if ((flags & O_ACCMODE) != O_RDWR || !S_ISREG(info.st_mode) || info.st_nlink) return 3;
+#ifdef __linux__
+#if defined(F_GET_SEALS) && defined(F_SEAL_SHRINK)
+    int seals = fcntl(fd, F_GET_SEALS);
+    if (seals < 0 || !(seals & F_SEAL_SHRINK)) return 3;
+    // Verify the size after the irreversible seal to exclude truncation
+    // between the initial stat and the mapping.
+    if (fstat(fd, &info)) return 2;
+#else
+    return 3;
+#endif
+#else
+    // Darwin CPU model: the owner of an unlinked private descriptor
+    // must maintain the backing size until all importers are done.
+    if (info.st_mode & 077) return 3;
+#endif
+    if (info.st_size < 0 || (uint64_t)info.st_size != bytes) return 1;
+    void *base = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (base == MAP_FAILED) return 4;
+    if (!base) { munmap(base, (size_t)bytes); return 4; }
+    *address = base;
+    return 0;
+}
+
+int32_t csharpx_unmap_shared_host(void *address, uint64_t bytes) {
+    return munmap(address, (size_t)bytes);
+}
+
+// Fixed-arity entry points for POSIX descriptor operations. On Darwin arm64
+// the trailing arguments of open/fcntl use a different ABI from fixed args.
+// Both private descriptors and returned duplicates are close-on-exec.
+int32_t csharpx_anonymous_file(char *name, int32_t *reader) {
+    *reader = -1;
+#ifdef __linux__
+    int w = mkostemp(name, O_CLOEXEC);
+#else
+    int w = mkstemp(name);
+#endif
+    if (w < 0) return -1;
+    int r = open(name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    struct stat a, b;
+    if (unlink(name) || r < 0 || fcntl(w, F_SETFD, FD_CLOEXEC) < 0 ||
+        fstat(w, &a) || fstat(r, &b) || !S_ISREG(a.st_mode) ||
+        a.st_nlink || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+        if (r >= 0) close(r);
+        close(w);
+        return -1;
+    }
+    *reader = r;
+    return w;
+}
+
+int32_t csharpx_duplicate_reader(int32_t fd) {
+    int r = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (r < 0) return -1;
+    struct stat st;
+    if ((fcntl(r, F_GETFL) & O_ACCMODE) != O_RDONLY || fstat(r, &st) ||
+        !S_ISREG(st.st_mode) || st.st_nlink || (st.st_mode & 077)) {
+        close(r);
+        return -1;
+    }
+    return r;
+}
+
+void csharpx_close_fd(int32_t fd) { if (fd >= 0) close(fd); }
+
+int32_t csharpx_transfer_at(int32_t fd, int64_t offset, void *data, int32_t count, int32_t write_op) {
+    if (offset < 0 || count < 0 || offset > INT64_MAX - count) return -1;
+    uint8_t *p = data;
+    while (count) {
+        ssize_t n = write_op ? pwrite(fd, p, (size_t)count, offset)
+                             : pread(fd, p, (size_t)count, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        count -= (int32_t)n;
+        p += n;
+        offset += n;
+    }
+    return 0;
+}
+#endif
 
 void *csxx_path_temp_file(void) {
 #ifdef _WIN32

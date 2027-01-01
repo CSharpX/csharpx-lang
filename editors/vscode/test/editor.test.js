@@ -2990,7 +2990,7 @@ test('memory stream overloads resolve the writable read and read-only write dest
 });
 
 test('versioned CRLF edits count UTF-16 and leave the old scan unchanged', () => {
-    const text = '/*🚀*/ string \u540D\u79F0 = "value";\r\n\u540D\u79F0.';
+    const text = '/*🚀*/ string \u30A2\u30A4 = "value";\r\n\u30A2\u30A4.';
     const first = new Snapshot('Example.csxx', text, 7);
     const range = (line, start, end) =>
         ({ start: { line, character: start }, end: { line, character: end } });
@@ -3001,7 +3001,7 @@ test('versioned CRLF edits count UTF-16 and leave the old scan unchanged', () =>
         { range: range(1, 3, 3), text: 'To' }
     ]);
     assert.equal(first.text, text);
-    assert.equal(changed.text, '/*x*/ int \u540D\u79F0 = 42;\r\n\u540D\u79F0.To');
+    assert.equal(changed.text, '/*x*/ int \u30A2\u30A4 = 42;\r\n\u30A2\u30A4.To');
     assert.equal(changed.offsetAt({ line: 1, character: 3 }), changed.text.indexOf('To'));
     assert.equal(changed.edit(8, [{ text: 'ignored duplicate' }]), changed);
     assert.equal(changed.edit(7, [{ text: 'ignored stale revision' }]), changed);
@@ -3050,11 +3050,11 @@ test('symbol views share one query, isolate roots and follow unsaved sibling def
     assert.equal(rows, same);
     assert.deepEqual(await names(east), ['East']);
     assert.deepEqual(await names(west), ['West']);
-    const code = '/*🚀*/ class Api {\r\n    public int \u8349\u7A3F;\r\n}';
+    const code = '/*🚀*/ class Api {\r\n    public int \u30A6\u30A8;\r\n}';
     editor.update(new Snapshot(east.library, code, 2, true));
-    assert.deepEqual(await names(east), ['\u8349\u7A3F']);
+    assert.deepEqual(await names(east), ['\u30A6\u30A8']);
     assert.deepEqual(await names(west), ['West']);
-    const caller = new Snapshot(east.doc.file, east.doc.text + '\u8349\u7A3F', 2, true);
+    const caller = new Snapshot(east.doc.file, east.doc.text + '\u30A6\u30A8', 2, true);
     editor.update(caller);
     const target = await editor.lookup(caller, caller.text.length - 1, 'definition', east.project);
     assert.equal(target.file, east.library);
@@ -3094,7 +3094,7 @@ test('editing aborts a running compiler and suppresses diagnostics from a dirty 
     const root = await workspace(t);
     const file = path.join(root, 'Program.csxx');
     const peer = path.join(root, 'Peer.csxx');
-    const text = '/*🚀*/ int \u540D\u79F0 = ;';
+    const text = '/*🚀*/ int \u30A2\u30A4 = ;';
     await fs.writeFile(file, text);
     await fs.writeFile(peer, 'class Peer {}');
     await fs.writeFile(path.join(root, 'App.csxxproj'), '');
@@ -3131,7 +3131,7 @@ test('editing aborts a running compiler and suppresses diagnostics from a dirty 
     const [name, [issue], version] = reports[0];
     assert.equal(name, file);
     assert.equal(version, 13);
-    assert.equal(issue.range.start.character, text.indexOf('\u540D\u79F0'));
+    assert.equal(issue.range.start.character, text.indexOf('\u30A2\u30A4'));
     assert.equal(issue.code, 'CSXX1001');
     editor.renamed([root]);
     assert.deepEqual(reports[1], [file, [], 13]);
@@ -3926,7 +3926,7 @@ test('BCL mega-pack and Native AOT COM Interop completions, as-casts, null-forgi
     assert.deepEqual(labels('using System.Numerics; BitOperations.Po'), ['PopCount']);
     assert.deepEqual(labels('using System; Convert.ToHex'), ['ToHexString', 'ToHexStringLower']);
     assert.deepEqual(labels('using System; BitConverter.DoubleTo'), ['DoubleToInt64Bits', 'DoubleToUInt64Bits']);
-    assert.deepEqual(labels('using System; MathF.At'), ['Atan', 'Atan2']);
+    assert.deepEqual(labels('using System; MathF.At'), ['Atan', 'Atan2', 'Atanh']);
     assert.deepEqual(labels('char.IsLetter'), ['IsLetter', 'IsLetterOrDigit']);
     assert.deepEqual(labels('float.IsInf'), ['IsInfinity']);
     assert.deepEqual(labels('using System.Buffers.Binary; BinaryPrimitives.WriteInt32'), [
@@ -4191,6 +4191,7 @@ test('build_vsix.py packages every runtime file in editors/vscode', async () => 
 });
 
 test('semanticTokens classifies UTF-16 emojis, CJK, raw and interpolated strings, preprocessor macros, types and modifiers', () => {
+    const katakanaIdentifier = '\u30A2\u30A4';
     const source = [
         '#define FAST_PATH // 🚀 macro comment',
         '#region Engine',
@@ -4206,7 +4207,7 @@ test('semanticTokens classifies UTF-16 emojis, CJK, raw and interpolated strings
         '}',
         'public class Runner : IWorker<string> {',
         '    public const int Limit = 0x10;',
-        '    public string 名称 { get; set; }',
+        `    public string ${katakanaIdentifier} { get; set; }`,
         '    public static async System.Threading.Tasks.Task<string> LoadAsync(int count) {',
         '        /* multi-line 🌎',
         '           block comment */',
@@ -4291,7 +4292,7 @@ test('semanticTokens classifies UTF-16 emojis, CJK, raw and interpolated strings
     const limitDecl = findToken(13, 'Limit', 'property');
     assert.ok(limitDecl && limitDecl.modifiers.includes('static') && limitDecl.modifiers.includes('readonly'));
     assert.ok(findToken(13, '0x10', 'number'));
-    const cjkProp = findToken(14, '名称', 'property');
+    const cjkProp = findToken(14, katakanaIdentifier, 'property');
     assert.ok(cjkProp && cjkProp.modifiers.includes('declaration'));
 
     const loadMethod = findToken(15, 'LoadAsync', 'method');

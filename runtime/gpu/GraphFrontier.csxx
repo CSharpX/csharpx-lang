@@ -1,0 +1,208 @@
+using System;
+using System.Runtime.InteropServices;
+
+#if CSXX_CPU || CSXX_ASCEND
+// Streams and recorded events own separate snapshots of their dependencies.
+// The first half of Storage is a contiguous cudaGraphNode_t[], the second
+// is zeroed cudaGraphEdgeData[]. No device pointers are dereferenced here.
+internal struct GpuCaptureLane
+{
+    internal nint Next;
+    internal nint Key;
+    internal nint Storage;
+    internal int Count;
+    internal int Capacity;
+    internal nint LastWork;
+    internal bool Blocking;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private static GpuCaptureLane* Lane(nint cursor, nint key)
+    {
+        while (cursor != IntPtr.Zero)
+        {
+            GpuCaptureLane* p = (GpuCaptureLane*)cursor;
+            if (p->Key == key) return p;
+            cursor = p->Next;
+        }
+        return (GpuCaptureLane*)IntPtr.Zero;
+    }
+
+    private static GpuCaptureLane* NewLane(nint key, nint next)
+    {
+        GpuCaptureLane* p = (GpuCaptureLane*)NativeMemory.AllocZeroed((nuint)sizeof(GpuCaptureLane));
+        p->Key = key;
+        p->Next = next;
+        return p;
+    }
+
+    private static void FreeLanes(nint cursor)
+    {
+        while (cursor != IntPtr.Zero)
+        {
+            GpuCaptureLane* lane = (GpuCaptureLane*)cursor;
+            cursor = lane->Next;
+            NativeMemory.Free((void*)lane->Storage);
+            NativeMemory.Free((void*)lane);
+        }
+    }
+
+    private static bool ContainsDependency(nint* ids, int count, nint key)
+    {
+        for (int i = 0; i < count; i++)
+            if (ids[i] == key) return true;
+        return false;
+    }
+
+    // Make a fresh list before releasing the old one. The caller is allowed
+    // to pass the borrowed array directly back, even as a subrange.
+    private static int Change(GpuGraphStorage* body, GpuCaptureLane* lane,
+        nint dependencies, nint data, ulong size, bool replace, bool explicitEdit)
+    {
+        if ((size > 0UL && dependencies == IntPtr.Zero) || size > (ulong)body->VertexCount ||
+            size > (ulong)(int.MaxValue / 16 - lane->Count)) return BadNode;
+        if (size == 0UL && !replace) return Cuda.cudaSuccess;
+        int count = replace ? 0 : lane->Count;
+        int capacity = count + (int)size;
+        nint* input = (nint*)dependencies;
+        ulong* edges = (ulong*)data;
+        for (int i = 0; i < (int)size; i++)
+        {
+            if (data != IntPtr.Zero && edges[i] != 0UL) return Cuda.cudaErrorNotSupported;
+            if ((nint)Vertex(body,input[i],false) == IntPtr.Zero) return BadNode;
+        }
+        nint* old = (nint*)lane->Storage;
+        nint* result = (nint*)IntPtr.Zero;
+        if (capacity != 0)
+        {
+            result = (nint*)NativeMemory.AllocZeroed((nuint)(16*capacity));
+            for (int i = 0; i < count; i++) result[i] = old[i];
+            for (int i = 0; i < (int)size; i++)
+            {
+                if (ContainsDependency(result,count,input[i])) continue;
+                result[count] = input[i];
+                count++;
+            }
+        }
+        if (replace && explicitEdit)
+        {
+            for (int i = 0; i < lane->Count; i++)
+                if (!ContainsDependency(result,count,old[i]))
+                    ForgetBranch(body,Vertex(body,old[i],false));
+        }
+        lane->Storage = (nint)result;
+        lane->Count = count;
+        lane->Capacity = capacity;
+        NativeMemory.Free((void*)old);
+        return Cuda.cudaSuccess;
+    }
+
+    internal static int UpdateFrontier(nint stream, nint dependencies, nint data, ulong size, uint flags)
+    {
+        if (flags > Cuda.cudaStreamSetCaptureDependencies) return BadNode;
+        int rc = Cuda.cudaStreamGetFlags(stream,out uint streamFlags);
+        if (rc != 0) return rc;
+        Enter();
+        try
+        {
+            GpuGraphHandle* item = Capture(stream);
+            if ((nint)item == IntPtr.Zero) return Cuda.cudaErrorIllegalState;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (body->Status == Cuda.cudaStreamCaptureStatusInvalidated) return Cuda.cudaErrorStreamCaptureInvalidated;
+            return Change(body,Lane(body->Lanes,stream),dependencies,data,size,
+                          flags == Cuda.cudaStreamSetCaptureDependencies,true);
+        }
+        finally { Exit(); }
+    }
+
+    private static void Advance(GpuCaptureLane* lane, GraphVertex* v)
+    {
+        // The common linear chain only allocates once per stream.
+        if (lane->Capacity == 0)
+        {
+            lane->Storage = (nint)NativeMemory.AllocZeroed((nuint)16);
+            lane->Capacity = 1;
+        }
+        nint* ids = (nint*)lane->Storage;
+        ids[0] = v->Id;
+        lane->Count = 1;
+        lane->LastWork = (nint)v;
+    }
+
+    // LastWork is a stable vertex address because node removal is forbidden
+    // during capture. Traverse incoming edges iteratively, even for cycles
+    // introduced by an explicit edit. Mapped and PairNext are gate-local.
+    private static void MarkAncestors(GraphVertex* start)
+    {
+        if (start->Mapped != IntPtr.Zero) return;
+        start->Mapped = (nint)start;
+        start->PairNext = IntPtr.Zero;
+        nint stack = (nint)start;
+        while (stack != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)stack;
+            stack = v->PairNext;
+            v->PairNext = IntPtr.Zero;
+            nint cursor = v->Incoming;
+            while (cursor != IntPtr.Zero)
+            {
+                GraphEdge* link = (GraphEdge*)cursor;
+                GraphVertex* parent = (GraphVertex*)link->Source;
+                if (parent->Mapped == IntPtr.Zero)
+                {
+                    parent->Mapped = (nint)parent;
+                    parent->PairNext = stack;
+                    stack = (nint)parent;
+                }
+                cursor = link->NextInput;
+            }
+        }
+    }
+
+    private static void ClearMarks(GpuGraphStorage* body)
+    {
+        nint cursor = body->Vertices;
+        while (cursor != IntPtr.Zero)
+        {
+            GraphVertex* v = (GraphVertex*)cursor;
+            v->Mapped = IntPtr.Zero;
+            cursor = v->Next;
+        }
+    }
+
+    // Dependencies cut by the application do not count as unjoined work.
+    private static void ForgetBranch(GpuGraphStorage* body, GraphVertex* start)
+    {
+        MarkAncestors(start);
+        nint cursor = body->Lanes;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuCaptureLane* lane = (GpuCaptureLane*)cursor;
+            GraphVertex* last = (GraphVertex*)lane->LastWork;
+            if ((nint)last != IntPtr.Zero && last->Mapped != IntPtr.Zero) lane->LastWork = IntPtr.Zero;
+            cursor = lane->Next;
+        }
+        ClearMarks(body);
+    }
+
+    private static bool Joined(GpuGraphStorage* body)
+    {
+        GpuCaptureLane* origin = Lane(body->Lanes,body->Stream);
+        if (body->Lanes == (nint)origin) return true;
+        nint* ids = (nint*)origin->Storage;
+        for (int i = 0; i < origin->Count; i++) MarkAncestors(Vertex(body,ids[i],false));
+        bool joined = true;
+        nint cursor = body->Lanes;
+        while (cursor != (nint)origin)
+        {
+            GpuCaptureLane* lane = (GpuCaptureLane*)cursor;
+            GraphVertex* last = (GraphVertex*)lane->LastWork;
+            if ((nint)last != IntPtr.Zero && last->Mapped == IntPtr.Zero) joined = false;
+            cursor = lane->Next;
+        }
+        ClearMarks(body);
+        return joined;
+    }
+}
+#endif

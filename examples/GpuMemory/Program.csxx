@@ -1,0 +1,57 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int n = 1024;
+const ulong bytes = 4096UL;
+nint stream = IntPtr.Zero;
+nint mapped = IntPtr.Zero;
+nint output = IntPtr.Zero;
+nint left = IntPtr.Zero;
+nint right = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreate(out stream));
+    Check(cudaHostAlloc(out mapped, bytes, cudaHostAllocMapped));
+    Check(cudaMallocHost(out output, bytes));
+    Check(cudaMalloc(out left, bytes));
+    Check(cudaMalloc(out right, bytes));
+    Check(cudaHostGetDevicePointer(out nint alias, mapped, 0U));
+    Check(cudaHostGetFlags(out uint flags, mapped));
+    Check(cudaPointerGetAttributes(out cudaPointerAttributes h, new IntPtr(mapped.ToInt64() + 16L)));
+    Check(cudaPointerGetAttributes(out cudaPointerAttributes d, left));
+    if (flags != cudaHostAllocMapped || h.type != cudaMemoryTypeHost ||
+        h.hostPointer.ToInt64() != mapped.ToInt64() + 16L ||
+        h.devicePointer.ToInt64() != alias.ToInt64() + 16L ||
+        d.type != cudaMemoryTypeDevice || d.devicePointer != left)
+        throw new Exception("Pointer attributes");
+
+    int[] data = new int[n];
+    for (int i = 0; i < n; i++) data[i] = i - 127;
+    Marshal.Copy(data, 0, mapped, n);
+    Check(cudaMemcpyAsync(left, mapped, bytes, cudaMemcpyDefault, stream));
+    Check(Kernels.Update(4, 256, left, alias, n, stream));
+    Check(cudaMemcpy2DAsync(right, 128UL, left, 128UL, 128UL, 32UL, cudaMemcpyDefault, stream));
+    var volume = new cudaMemcpy3DParms {
+        srcPtr = make_cudaPitchedPtr(right, 128UL, 128UL, 8UL),
+        dstPtr = make_cudaPitchedPtr(output, 128UL, 128UL, 8UL),
+        extent = make_cudaExtent(128UL, 8UL, 4UL),
+        kind = cudaMemcpyDefault
+    };
+    Check(cudaMemcpy3DAsync(ref volume, stream));
+    Check(cudaStreamSynchronize(stream));
+    Marshal.Copy(output, data, 0, n);
+    for (int i = 0; i < n; i++) if (data[i] != 3 * (i - 127)) throw new Exception("Transfer");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamSynchronize(stream);
+    if (right != IntPtr.Zero) cudaFree(right);
+    if (left != IntPtr.Zero) cudaFree(left);
+    if (output != IntPtr.Zero) cudaFreeHost(output);
+    if (mapped != IntPtr.Zero) cudaFreeHost(mapped);
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    cudaShutdown(0);
+}
+Console.WriteLine("Mapped kernel and three inferred copies passed");

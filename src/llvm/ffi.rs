@@ -2,6 +2,7 @@
 use super::{Emitter, Expr, Function, Label, Program, Type, escape, ty};
 use crate::ast::{FfiAttr, Struct};
 use std::{collections::HashMap, fmt::Write};
+mod delegates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetArch {
@@ -88,7 +89,7 @@ pub(crate) struct ComputedStructLayout {
 }
 
 fn align_to(offset: usize, align: usize) -> usize {
-    (offset + align - 1) & !(align - 1)
+    offset.saturating_add(align - 1) & !(align - 1)
 }
 
 fn effective_offset_align(offset: usize, cap_align: usize) -> usize {
@@ -104,13 +105,13 @@ pub(crate) fn compute_struct_layout(
     structs: &HashMap<String, Struct>,
     arch: TargetArch,
 ) -> ComputedStructLayout {
-    let layout = compute_struct_c_layout(s, structs, arch);
+    let layout = compute_struct_c_layout(s, &|name| &structs[name], arch);
     layout.0
 }
 
-fn compute_struct_c_layout(
+fn compute_struct_c_layout<'a>(
     s: &Struct,
-    structs: &HashMap<String, Struct>,
+    structs: &impl Fn(&str) -> &'a Struct,
     arch: TargetArch,
 ) -> (ComputedStructLayout, CLayout) {
     if crate::stdlib::is_vector128(&s.name) {
@@ -166,12 +167,12 @@ fn compute_struct_c_layout(
         let n = (count as usize).max(1);
         let sub = compute_layout(&s.fields[0].1, structs, arch);
         let stride = align_to(sub.size.max(1), sub.align);
-        let size = stride * n;
+        let size = stride.saturating_mul(n);
         let mut leaves = Vec::with_capacity(sub.leaves.len() * n.min(8));
         if n <= 8 {
             for idx in 0..n {
                 for mut leaf in sub.leaves.clone() {
-                    leaf.offset += idx * stride;
+                    leaf.offset = leaf.offset.saturating_add(idx.saturating_mul(stride));
                     leaves.push(leaf);
                 }
             }
@@ -219,10 +220,10 @@ fn compute_struct_c_layout(
         field_offsets.push(field_off);
         field_aligns.push(eff_align);
         for mut leaf in sub.leaves {
-            leaf.offset += field_off;
+            leaf.offset = leaf.offset.saturating_add(field_off);
             leaves.push(leaf);
         }
-        let end = field_off + sub.size;
+        let end = field_off.saturating_add(sub.size);
         if end > max_end {
             max_end = end;
         }
@@ -249,7 +250,20 @@ fn compute_struct_c_layout(
     )
 }
 
-fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch) -> CLayout {
+// Lookup is shared with the front end, whose type table borrows source
+// declarations. Computing a stack stride must not clone the entire program.
+pub(crate) fn stack_stride(ty: &Type, structs: &HashMap<&str, &Struct>) -> u32 {
+    // Semantic checks precede target selection. All supported 64-bit ABIs
+    // have the same field layout and bound their 32-bit counterparts.
+    let layout = compute_layout(ty, &|n| structs[n], TargetArch::X86_64SysV);
+    u32::try_from(layout.size).unwrap_or(u32::MAX)
+}
+
+fn compute_layout<'a>(
+    t: &Type,
+    structs: &impl Fn(&str) -> &'a Struct,
+    arch: TargetArch,
+) -> CLayout {
     let ptr_size = arch.pointer_bytes();
     match t {
         Type::Bool | Type::Byte | Type::SByte => CLayout {
@@ -261,7 +275,7 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 kind: LeafKind::Int,
             }],
         },
-        Type::Short | Type::UShort | Type::Char => CLayout {
+        Type::Short | Type::UShort | Type::Char | Type::Half | Type::BFloat16 => CLayout {
             size: 2,
             align: 2,
             leaves: vec![LeafField {
@@ -288,18 +302,7 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 kind: LeafKind::Int,
             }],
         },
-        Type::Enum(def) => {
-            let w = if def.wide { 8 } else { 4 };
-            CLayout {
-                size: w,
-                align: w,
-                leaves: vec![LeafField {
-                    offset: 0,
-                    size: w,
-                    kind: LeafKind::Int,
-                }],
-            }
-        }
+        Type::Enum(def) => compute_layout(&def.underlying(), structs, arch),
         Type::Float => CLayout {
             size: 4,
             align: 4,
@@ -343,10 +346,7 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 }],
             }
         }
-        Type::Struct(name) => {
-            let s = &structs[name];
-            compute_struct_c_layout(s, structs, arch).1
-        }
+        Type::Struct(name) => compute_struct_c_layout(structs(name), structs, arch).1,
         _ => unreachable!("unexpected non-FFI layout type {t}"),
     }
 }
@@ -400,7 +400,7 @@ pub(super) fn classify_type(
             ir_ty: "i16".into(),
             attr: " signext",
         },
-        Type::UShort | Type::Char => AbiLowering::Direct {
+        Type::UShort | Type::Char | Type::Half | Type::BFloat16 => AbiLowering::Direct {
             ir_ty: "i16".into(),
             attr: " zeroext",
         },
@@ -412,10 +412,7 @@ pub(super) fn classify_type(
             ir_ty: "i64".into(),
             attr: "",
         },
-        Type::Enum(def) => AbiLowering::Direct {
-            ir_ty: if def.wide { "i64" } else { "i32" }.into(),
-            attr: "",
-        },
+        Type::Enum(def) => classify_type(&def.underlying(), structs, arch),
         Type::Float => AbiLowering::Direct {
             ir_ty: "float".into(),
             attr: "",
@@ -442,7 +439,7 @@ pub(super) fn classify_type(
         }
         Type::Struct(_) => {
             let csxx_ty = ty(t);
-            let layout = compute_layout(t, structs, arch);
+            let layout = compute_layout(t, &|name| &structs[name], arch);
             match arch {
                 TargetArch::AArch64 | TargetArch::AArch64Win64 => {
                     let n = layout.leaves.len();
@@ -1016,7 +1013,9 @@ impl Emitter {
                 fn_ptr
             }
         };
-        let saved_frame = if self.gc.is_active() && !self.ffi_exports.is_empty() {
+        let saved_frame = if self.gc.is_active()
+            && (!self.ffi_exports.is_empty() || !self.gc.delegates.is_empty())
+        {
             let frame = self.frame();
             Some(self.value(format_args!("call ptr @csxx_ffi_enter(ptr {frame})")))
         } else {
@@ -1051,13 +1050,15 @@ impl Emitter {
 
     pub(super) fn emit_ffi_exports(&mut self, program: &Program) {
         self.location = None;
-        let exports: Vec<(usize, FfiExport)> = self
+        let mut exports: Vec<(usize, FfiExport)> = self
             .ffi_exports
             .iter()
             .map(|(&id, e)| (id, e.clone()))
             .collect();
+        self.delegate_exports(program, &mut exports);
         for (id, export) in exports {
             let f = &program.functions[id];
+            let delegated = self.gc.delegates.contains(&id);
             let (ret_decl, param_decls) = export.sig.llvm_parts();
             let has_sret = matches!(export.sig.ret, AbiLowering::IndirectStruct { .. });
             let mut named_params = Vec::new();
@@ -1074,6 +1075,9 @@ impl Emitter {
             } else {
                 "internal "
             };
+            if delegated {
+                named_params.insert(0, "ptr %entry_fn".into());
+            }
             let wasm_export = if export.public_linkage && self.target_arch == TargetArch::Wasm32 {
                 format!(
                     " \"wasm-export-name\"=\"{}\"",
@@ -1101,8 +1105,26 @@ impl Emitter {
             self.start(Label("entry", 0));
             let entry_pos = self.code.len();
             let mut csxx_args = Vec::new();
+            if delegated {
+                let receiver = self.value("call ptr @csxx_ffi_delegate_target(ptr %entry_fn)");
+                let missing = self.value(format_args!("icmp eq ptr {receiver}, null"));
+                let unavailable = self.label("delegate.unavailable");
+                let ready = self.label("delegate.ready");
+                self.branch(&missing, unavailable, ready);
+                self.start(unavailable);
+                if f.ret == Type::Void {
+                    self.end("ret void");
+                } else {
+                    self.end(format_args!(
+                        "ret {} zeroinitializer",
+                        export.sig.call_ret_ty()
+                    ));
+                }
+                self.start(ready);
+                csxx_args.push(format!("ptr {receiver}"));
+            }
             for (i, param_abi) in export.sig.params.iter().enumerate() {
-                let param_ty = &f.locals[i];
+                let param_ty = &f.locals[i + usize::from(delegated)];
                 let lifted = self.lift_c_value(param_abi, format!("%c{i}"));
                 csxx_args.push(format!("{} {lifted}", ty(param_ty)));
             }

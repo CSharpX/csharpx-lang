@@ -28,16 +28,10 @@ fn lane_bits(lane: &Type) -> u32 {
 fn volatile_align(t: &Type, ptr_bytes: usize) -> usize {
     match t {
         Type::Bool | Type::Byte | Type::SByte => 1,
-        Type::Short | Type::UShort | Type::Char => 2,
+        Type::Short | Type::UShort | Type::Char | Type::Half | Type::BFloat16 => 2,
         Type::Int | Type::UInt | Type::Float => 4,
         Type::Long | Type::ULong | Type::Double => 8,
-        Type::Enum(def) => {
-            if def.wide {
-                8
-            } else {
-                4
-            }
-        }
+        Type::Enum(def) => def.repr.bytes() as usize,
         _ => ptr_bytes,
     }
 }

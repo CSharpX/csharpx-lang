@@ -1,0 +1,14 @@
+using System;
+
+static unsafe class Kernels
+{
+    public static void Affine(int* data, byte scale, bool add, short bias, int count, long origin, Half delta)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            int value = i * (int)scale + (int)bias + (int)origin + (int)(float)delta;
+            data[i] = add ? data[i] + value : value;
+        }
+    }
+}

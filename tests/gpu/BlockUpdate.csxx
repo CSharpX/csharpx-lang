@@ -1,0 +1,42 @@
+static unsafe partial class Kernels
+{
+    public static void Mutate(float* values, int n)
+    {
+        BlockUpdate(values,n);
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i>=n) return;
+        int j = i;
+        float before = values[j++]++;
+        values[i] += values[i]++;
+        values[i] += before+(j-i);
+    }
+
+    public static void WindowOverwrite(float* values, int n)
+    {
+        BlockWrite(values,n,2);
+        if (n<2050) return;
+        values[2]=1;
+        values[1]=2;
+        values[2]=3;  // Overwrites the first run and abuts the second.
+        values[3]=4;
+        values[2049]=5;
+        values[1]=6;  // Overwrites a run after eviction.
+        values[2049]=7;
+    }
+
+    public static void PageUpdate(float* values, int n)
+    {
+        BlockUpdate(values,n);
+        if (n < 2050) return;
+        float first = values[0];
+        values[1] = first + 1.0f;
+        values[2] = values[1] + 1.0f;
+        // The read of 1025 must flush the first run. Reloading the page
+        // containing 1024 must see the pending update of 1025 as well.
+        values[1024] = values[1025] + values[2];
+        values[1025] = values[1] + 1.0f;
+        values[2049] = values[1024] + values[1025];
+        values[2] += values[2048];
+        values[1] = values[1025] + values[2];
+    }
+}

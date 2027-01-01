@@ -1,0 +1,53 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 259;
+const int threads = 64;
+int blocks = (count + threads - 1) / threads;
+ulong bytes = (ulong)(count + 1) * 4UL;
+nint host = IntPtr.Zero;
+nint a = IntPtr.Zero;
+nint b = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaMalloc(out a, bytes));
+    Check(cudaMalloc(out b, bytes));
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMemsetAsync(b, 0, bytes, stream));
+    Check(Kernels.Fill<float>(blocks, threads, a, -3.5f, count, stream));
+    Check(Kernels.Copy<float>(blocks, threads, a, b, count, stream));
+    Check(cudaMemcpyAsync(host, b, bytes, cudaMemcpyDeviceToHost, stream));
+    Check(cudaStreamSynchronize(stream));
+    float[] values = new float[count + 1];
+    Marshal.Copy(host, values, 0, count + 1);
+    for (int i = 0; i < count; i++)
+        if (values[i] != -3.5f) throw new Exception("float specialization");
+    if (values[count] != 0.0f) throw new Exception("tail overwrite");
+
+    var grid = new Dim3(blocks, 1, 1);
+    var block = new Dim3(threads, 1, 1);
+    Check(Kernels.Fill<int>(grid, block, a, -71, count));
+    Check(Kernels.Copy<int>(grid, block, a, b, count));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, b, bytes, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < count; i++)
+        if (Marshal.ReadInt32(host, i * 4) != -71) throw new Exception("int specialization");
+    if (Marshal.ReadInt32(host, count * 4) != 0) throw new Exception("int tail overwrite");
+    Console.WriteLine($"{Cuda.Backend}: generic float and int verified");
+}
+finally
+{
+    if (stream != IntPtr.Zero)
+    {
+        cudaStreamSynchronize(stream);
+        cudaStreamDestroy(stream);
+    }
+    if (b != IntPtr.Zero) cudaFree(b);
+    if (a != IntPtr.Zero) cudaFree(a);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

@@ -1,0 +1,41 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[] { 1, 2 }, device:target);
+var b = tensor(new float[] { 3, 4 }, device:target);
+IList<Tensor> columns = new Tensor[] { a,b };
+if (linalg.multi_dot(tensors:columns).item() != 11 || columns[0].dim() != 1 ||
+    !object.ReferenceEquals(columns[1],b)) throw new Exception("Matrix chain snapshot");
+var joined = cat(tensors:columns, dim:0);
+if (!joined.allclose(concatenate(tensors:columns, axis:0)) || !joined.allclose(concat(columns)) ||
+    !joined.allclose(hstack(columns)) || !joined.allclose(concatenate(new Tensor[]{a,b},axis:0)))
+    throw new Exception("Join list");
+if (!column_stack(columns).allclose(stack(columns,1)) || !vstack(columns).allclose(row_stack(columns)) ||
+    dstack(columns).size(2) != 2 || cartesian_prod(columns).numel() != 8)
+    throw new Exception("List layouts");
+IList<Tensor> views = broadcast_tensors(a.unsqueeze(0),b.unsqueeze(1));
+if (views.Count != 2 || views[0].numel()!=4 || views[1].ReadCpuSingle(2) != 4)
+    throw new Exception("List broadcast");
+IList<Tensor> positions = views[1].nonzero_as_list();
+if (positions.Count != 2 || positions[1].numel() != 4 || positions[0].sum().item<long>() != 2)
+    throw new Exception("Index list");
+var x = tensor(2.0f,device:target,requires_grad:true);
+var y = tensor(3.0f,device:target,requires_grad:true);
+IList<Tensor> roots = new List<Tensor> { x*y, x.square() };
+IList<Tensor> requested = [x, y, x];
+IList<Tensor> seeds = [y.detach(), x.detach()];
+IList<Tensor> values = autograd.grad(outputs:roots, inputs:requested, grad_outputs:seeds, retain_graph:true);
+if (values.Count != 3 || values[0].item() != 17 || values[1].item() != 6 || values[2].item() != 17)
+    throw new Exception("IList gradients");
+autograd.backward(tensors:roots,grad_tensors:seeds,inputs:new List<Tensor>{y},retain_graph:true);
+if (y.grad.item() != 6 || x.grad is not null) throw new Exception("List targets");
+roots[1].backward(grad_tensors:new List<Tensor>{y.detach()},inputs:requested);
+if (x.grad.item()!=12 || y.grad.item()!=6) throw new Exception("List seeds");
+Console.WriteLine("Tensor lists passed");

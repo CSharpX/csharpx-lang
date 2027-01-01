@@ -1,0 +1,46 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{2,1,1,2},new long[]{2,2},device:target,requires_grad:true);
+var (w,q) = linalg.eigh(x);
+#if CSXX_GPU_HOST
+if (!w.is_device_resident || !q.is_device_resident)
+    throw new Exception("Device eigensystem");
+#endif
+if (!w.allclose(tensor(new float[]{1,3},device:target)) || !q.mul(w).matmul(q.mT).allclose(x))
+    throw new Exception("Symmetric eigensystem");
+var g = autograd.grad(new Tensor[]{w.square().sum()},new Tensor[]{x},create_graph:true,retain_graph:true)[0];
+var h = autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!g.allclose(x.detach().mul(2L),atol:2e-6) || !h.allclose(ones_like(x).mul(2L),atol:2e-5))
+    throw new Exception("Eigenvalue derivatives");
+var other = tensor(new float[]{2,float.NaN,1,2},new long[]{2,2},device:target);
+if (!linalg.eigvalsh(other,'l').allclose(w) || !linalg.eigvalsh(other.mT,'U').allclose(w))
+    throw new Exception("Unused triangle");
+var repeated = eye(3,dtype:float64,device:target,requires_grad:true);
+linalg.eigvalsh(repeated).sum().backward();
+if (!repeated.grad.allclose(repeated.detach()))
+    throw new Exception("Repeated spectrum");
+var zero = linalg.eigh(zeros(3,0,0,device:target));
+if (zero.Item1.dim()!=2 || zero.Item1.size(0)!=3 || zero.Item2.dim()!=3 || zero.Item2.numel()!=0)
+    throw new Exception("Empty eigensystem");
+var extreme = tensor(new double[]{0,1e200,1e200,0},new long[]{2,2},device:target);
+var lambda = linalg.eigvalsh(extreme);
+if (lambda.ReadCpuValue<double>(0)!=-1e200 || lambda.ReadCpuValue<double>(1)!=1e200)
+    throw new Exception("Scaled symmetric rotation");
+
+int rejected = 0;
+try { linalg.eigh(ones(2,3)); } catch (ArgumentException) { rejected++; }
+try { linalg.eigh(x,'V'); } catch (ArgumentException) { rejected++; }
+try { linalg.eigvalsh(ones(2,2,dtype:int32)); } catch (ArgumentException) { rejected++; }
+try { linalg.eigh(other,'U'); } catch (InvalidOperationException) { rejected++; }
+var saved = linalg.eigh(x);
+using (no_grad()) saved.Item2.add_(1L);
+try { saved.Item1.sum().backward(); } catch (InvalidOperationException) { rejected++; }
+if (rejected!=5) throw new Exception("Symmetric eigensystem validation");
+Console.WriteLine("Torch eigh passed");

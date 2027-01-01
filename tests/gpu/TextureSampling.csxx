@@ -1,0 +1,105 @@
+using System;
+using static Cuda;
+
+Check(cudaInit(0));
+Check(cudaMallocHost(out nint host,64UL));
+Check(cudaMalloc(out nint work,64UL));
+var f32 = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindFloat);
+var shapes = new cudaExtent[] { make_cudaExtent(2UL,0UL,0UL),make_cudaExtent(2UL,2UL,0UL),
+    make_cudaExtent(2UL,2UL,2UL),make_cudaExtent(2UL,0UL,2UL),make_cudaExtent(2UL,2UL,3UL) };
+nint[] images = new nint[5];
+ulong[] textures = new ulong[5];
+ulong[] surfaces = new ulong[5];
+cudaResourceDesc r = default;
+for (int i=0;i<5;i++)
+{
+    uint flags = cudaArraySurfaceLoadStore | (i>=3 ? cudaArrayLayered : 0U);
+    Check(cudaMalloc3DArray(out nint a,f32,shapes[i],flags));
+    images[i]=a;
+    r.res.array.array=a;
+    Check(cudaCreateSurfaceObject(out ulong s,r));
+    surfaces[i]=s;
+    cudaTextureDesc t = default;
+    t.filterMode=cudaFilterModeLinear;
+    ulong tex;
+    if (i==4)
+    {
+        var v = new cudaResourceViewDesc { format=cudaResViewFormatFloat1,width=2UL,height=2UL,depth=3UL,
+                                          firstLayer=1U,lastLayer=2U };
+        Check(cudaCreateTextureObject(out tex,r,t,v));
+    }
+    else Check(cudaCreateTextureObject(out tex,r,t));
+    textures[i]=tex;
+}
+Check(Kernels.Paint(1,12,surfaces[0],surfaces[1],surfaces[2],surfaces[3],surfaces[4]));
+Check(Kernels.Planes(1,1,textures[0],textures[1],textures[2],textures[3],textures[4],work));
+Expect(host,work,new float[] {1,2,2.5f,4,4.5f,3,4,1,8,11});
+Check(Kernels.Inspect(1,1,surfaces[0],surfaces[1],surfaces[2],surfaces[3],surfaces[4],work));
+Expect(host,work,new float[] {2,4,8,4,7,0,12});
+#if CSXX_CPU
+if (Kernels.Invalid(1,1,surfaces[0],work)!=719) throw new Exception("Surface trap status");
+#endif
+for (int i=0;i<5;i++)
+{
+    Check(cudaDestroyTextureObject(textures[i]));
+    Check(cudaDestroySurfaceObject(surfaces[i]));
+    if (i>0) Check(cudaFreeArray(images[i]));
+}
+r.res.array.array=images[0];
+for (int i=0;i<4;i++)
+{
+    cudaTextureDesc t = default;
+    t.normalizedCoords=1;
+    unsafe
+    {
+        t.addressMode[0]=i==0 ? cudaAddressModeWrap : i==1 ? cudaAddressModeMirror :
+                         i==2 ? cudaAddressModeClamp : cudaAddressModeBorder;
+        t.borderColor[0]=-3;
+    }
+    if (i==3) t.filterMode=cudaFilterModeLinear;
+    Check(cudaCreateTextureObject(out ulong a,r,t));
+    textures[i]=a;
+}
+Check(Kernels.Modes(1,1,textures[0],textures[1],textures[2],textures[3],work));
+Expect(host,work,new float[] {2,1,1,2,2,-3,-1});
+for (int i=0;i<4;i++) Check(cudaDestroyTextureObject(textures[i]));
+Check(cudaFreeArray(images[0]));
+
+int[] bits=new int[] {8,16,16,16,8};
+int[] kinds=new int[] {1,0,2,0,1};
+int[] values=new int[] {128,32768,0x3e00,65534,254};
+for (int i=0;i<5;i++)
+{
+    var d=cudaCreateChannelDesc(bits[i],0,0,0,kinds[i]);
+    Check(cudaMallocArray(out nint a,d,1UL));
+    images[i]=a;
+    unsafe { *(int*)host=values[i]; }
+    Check(cudaMemcpyToArray(a,0UL,0UL,host,(ulong)(bits[i]/8),cudaMemcpyHostToDevice));
+    r.res.array.array=a;
+    cudaTextureDesc t = default;
+    if (i<2) t.readMode=cudaReadModeNormalizedFloat;
+    Check(cudaCreateTextureObject(out ulong x,r,t));
+    textures[i]=x;
+}
+Check(Kernels.Formats(1,1,textures[0],textures[1],textures[2],textures[3],textures[4],work));
+Expect(host,work,new float[] {128.0f/255.0f,-1,1.5f,-2,254});
+for (int i=0;i<5;i++)
+{
+    Check(cudaDestroyTextureObject(textures[i]));
+    Check(cudaFreeArray(images[i]));
+}
+Check(cudaFreeHost(host));
+Check(cudaFree(work));
+Check(cudaShutdown(0));
+Console.WriteLine("Image dimensions, formats and boundaries passed");
+
+static unsafe void Expect(nint host, nint work, float[] expected)
+{
+    Check(cudaMemcpy(host,work,(ulong)expected.Length*4UL,cudaMemcpyDeviceToHost));
+    for (int i=0;i<expected.Length;i++)
+    {
+        float actual=((float*)host)[i];
+        if (!(MathF.Abs(actual-expected[i])<.000001f))
+            throw new Exception($"sample {i} got {actual} expected {expected[i]}");
+    }
+}

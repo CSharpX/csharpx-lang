@@ -241,7 +241,7 @@ impl Emitter {
                 let same = self.queue_equal(t, a, b);
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
-            Type::Array(_) | Type::Matrix(_) if self.shared_arrays => {
+            Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase if self.shared_arrays => {
                 let same = self.value(format_args!("call i32 @csxx_array_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
@@ -256,6 +256,11 @@ impl Emitter {
                     "call i32 @csxx_decimal_cmp(i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi})"
                 ));
                 self.value(format_args!("icmp eq i32 {cmp}, 0"))
+            }
+            Type::Half | Type::BFloat16 => {
+                let left = self.numeric_cast(t, &Type::Float, a.to_string(), false);
+                let right = self.numeric_cast(t, &Type::Float, b.to_string(), false);
+                self.equals(&Type::Float, &left, &right)
             }
             Type::Float | Type::Double => {
                 let bits = if *t == Type::Float { "i32" } else { "i64" };
@@ -286,12 +291,17 @@ impl Emitter {
                 let d = self.numeric_cast(&Type::Decimal, &Type::Double, v.to_owned(), false);
                 self.hash_code(&Type::Double, &d, nested)
             }
-            Type::Enum(def) => {
-                if def.wide {
-                    self.fold_word(v)
-                } else {
-                    v.to_owned()
-                }
+            Type::Enum(def) => self.hash_code(&def.underlying(), v, nested),
+            Type::Half | Type::BFloat16 => {
+                // Half.GetHashCode folds signed zeros and NaN payloads, but
+                // keeps the sign of infinities and all finite nonzero bits.
+                let exp = if *t == Type::Half { 0x7c00 } else { 0x7f80 };
+                let mag = self.value(format_args!("and i16 {v}, 32767"));
+                let nan = self.value(format_args!("icmp ugt i16 {mag}, {exp}"));
+                let zero = self.value(format_args!("icmp eq i16 {mag}, 0"));
+                let bits = self.value(format_args!("select i1 {nan}, i16 {exp}, i16 {v}"));
+                let result = self.value(format_args!("select i1 {zero}, i16 0, i16 {bits}"));
+                self.value(format_args!("zext i16 {result} to i32"))
             }
             Type::Float | Type::Double => {
                 let bits = self.floating_bits(t, v);
@@ -329,7 +339,8 @@ impl Emitter {
             | Type::String
             | Type::Class(_)
             | Type::Array(_)
-            | Type::Matrix(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase
             | Type::Null => self.value(format_args!(
                 "call i32 @csxx_hash(ptr {v}, i32 {})",
                 i32::from(nested)

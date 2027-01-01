@@ -1,0 +1,193 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static (Tensor, Tensor) eig(Tensor input)
+        {
+            var pair=input.FactorEig(true);
+            return (pair.values,pair.vectors);
+        }
+
+        public static Tensor eigvals(Tensor input) => input.FactorEig(false).values;
+    }
+
+    public partial class Tensor
+    {
+        internal (Tensor values, Tensor vectors) FactorEig(bool returnVectors)
+        {
+            if (dim()<2 || size(-1)!=size(-2) ||
+                (dtype!=float32 && dtype!=float64 && dtype!=complex64 && dtype!=complex128))
+                throw new ArgumentException("eig requires square, single or double precision real or complex matrices.");
+            if (count>int.MaxValue/2) throw new ArgumentException("Complex matrix workspace is too large.");
+            int n=(int)size(-1);
+            long[] batch=BatchShape(this);
+            ScalarType type=dtype==float64 || dtype==complex128 ? complex128 : complex64;
+            Tensor values=new Tensor(PointShape(batch,n,-1),type);
+            Tensor vectors=returnVectors || (tracking && GradMode.Enabled) ? new Tensor(dimensions,type) : null;
+            values.version.Placement=ResolvePlacement(this,null);
+            if (vectors is not null) vectors.version.Placement=values.version.Placement;
+            bool ok=false;
+            try
+            {
+                if (count!=0)
+                {
+                    using var info=new Tensor(batch,int32);
+                    info.version.Placement=values.version.Placement;
+#if CSXX_GPU_HOST
+                    if (type==complex64 && Accelerate(this)) DeviceEig(values,vectors,info,n);
+                    else
+#endif
+                        HostEig(values,vectors,info,n);
+                    info.EnsureHost(false);
+                    for (int b=0;b<info.count;b++)
+                    {
+                        int code=info.version.Ints[b];
+                        if (code==1) throw new InvalidOperationException($"eig received nonfinite data at batch {b}.");
+                        if (code==2) throw new InvalidOperationException($"eig failed to converge at batch {b}.");
+                        if (code!=0) throw new InvalidOperationException($"eig result out of range at batch {b}.");
+                    }
+                }
+                values=Track(values,Op.Eig,this,null,1.0f,0);
+                if (returnVectors) vectors=Track(vectors,Op.Eig,this,null,1.0f,1);
+                if (values.history!=null)
+                {
+                    values.history.Auxiliary=vectors;
+                    values.history.AuxiliaryVersion=vectors.Revision;
+                    if (returnVectors)
+                    {
+                        vectors.history.Auxiliary=values;
+                        vectors.history.AuxiliaryVersion=values.Revision;
+                    }
+                    else vectors.SaveForBackward();
+                }
+                ok=true;
+                return (values,vectors);
+            }
+            finally
+            {
+                if (!ok)
+                {
+                    values.Dispose();
+                    if (vectors is not null) vectors.Dispose();
+                }
+            }
+        }
+
+        private void HostEig(Tensor values, Tensor vectors, Tensor info, int n)
+        {
+            EnsureHost(false);
+            bool paired=complexLayout;
+            bool need=vectors is not null;
+            double[] input=new double[(paired ? 2 : 1)*n*n];
+            double[] h=new double[2*n*n];
+            double[] w=new double[2*n];
+            double[] q=new double[need ? 2*n*n : 0];
+            int[] code=new int[1];
+            for (int b=0;b<info.count;b++)
+            {
+                for (int i=0;i<n*n;i++)
+                {
+                    int pos=Address(b*n*n+i);
+                    if (paired)
+                    {
+                        var z=ComplexAt(pos);
+                        input[2*i]=z.Real;
+                        input[2*i+1]=z.Imaginary;
+                    }
+                    else input[i]=ReadDouble(pos);
+                }
+                GeneralSpectrum.SchurEig(input,h,w,q,code,n,paired,need);
+                info.version.Ints[b]=code[0];
+                if (code[0]!=0) return;
+                for (int i=0;i<n;i++)
+                {
+                    if (values.dtype==complex64 && (Math.Abs(w[2*i])>float.MaxValue || Math.Abs(w[2*i+1])>float.MaxValue))
+                    {
+                        info.version.Ints[b]=3;
+                        return;
+                    }
+                    values.WriteComplex(b*n+i,w[2*i],w[2*i+1]);
+                }
+                if (need)
+                    for (int i=0;i<n*n;i++) vectors.WriteComplex(b*n*n+i,q[2*i],q[2*i+1]);
+            }
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceEig(Tensor values, Tensor vectors, Tensor info, int n)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                bool need=vectors is not null;
+                nint input=DisposeScope.Input(this,0);
+                nint work=DisposeScope.Workspace(4,(ulong)count*8UL);
+                nint w=DisposeScope.Output((ulong)values.nbytes,out long wOwner);
+                long qOwner=0;
+                nint q=need ? DisposeScope.Output((ulong)vectors.nbytes,out qOwner) : IntPtr.Zero;
+                nint status=DisposeScope.Output((ulong)info.nbytes,out long statusOwner);
+                int lanes=FactorLanes(32);
+                int blocks=Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.SchurEig(blocks,lanes,input,work,w,q,status,n,complexLayout,need,
+                                            info.count,DisposeScope.BeginDispatch()));
+                values.AttachDevice(w,wOwner);
+                if (need) vectors.AttachDevice(q,qOwner);
+                info.AttachDevice(status,statusOwner);
+                if (own)
+                {
+                    values.EnsureHost(true);
+                    if (need) vectors.EnsureHost(true);
+                    info.EnsureHost(true);
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        // Solve AX=B using the real block form, sharing the pivoted real
+        // solver. This also handles batches of non-orthogonal eigenvectors.
+        private static Tensor EigSolve(Tensor a, Tensor b)
+        {
+            Tensor r=a.real;
+            Tensor i=a.imag;
+            long n=r.size(-1);
+            Tensor top=torch.cat(new Tensor[]{r,i.neg()},-1);
+            Tensor bottom=torch.cat(new Tensor[]{i,r},-1);
+            Tensor lhs=torch.cat(new Tensor[]{top,bottom},-2);
+            Tensor rhs=torch.cat(new Tensor[]{b.real,b.imag},-2);
+            Tensor y=linalg.solve(lhs,rhs);
+            return torch.complex(y.narrow(-2,0,n),y.narrow(-2,n,n));
+        }
+
+        private static Tensor EigGradient(GradNode node, Tensor g, Tensor x, Tensor value)
+        {
+            if (x.count==0) return torch.zeros_like(x);
+            Tensor q=node.Axis==0 ? node.Auxiliary : value;
+            Tensor adj=q.mH;
+            Tensor rhs;
+            if (node.Axis==0) rhs=adj.mul(g.unsqueeze(-1));
+            else
+            {
+                Tensor w=node.Auxiliary;
+                Tensor inner=adj.matmul(g);
+                Tensor diag=inner.diagonal(0,-2,-1);
+                if (!diag.imag.allclose(torch.zeros_like(diag.imag),0.0,1.0e-2))
+                    throw new InvalidOperationException("eig gradient depends on the arbitrary eigenvector phase.");
+                // Remove the radial part before dividing by conjugated
+                // eigenvalue gaps. A repeated eigenvalue has no unique
+                // eigenvector derivative.
+                Tensor tangent=inner.sub(adj.matmul(q.mul(diag.real.unsqueeze(-2))));
+                Tensor identity=torch.eye(w.size(-1),dtype:w.real.dtype,device:x.PreferredDevice);
+                Tensor gaps=w.unsqueeze(-2).sub(w.unsqueeze(-1)).conj().add(identity);
+                rhs=tangent.div(gaps).mul(identity.neg().add(1.0f)).matmul(adj);
+            }
+            Tensor result=EigSolve(adj,rhs);
+            return x.complexLayout ? result : result.real.contiguous();
+        }
+    }
+}

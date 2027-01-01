@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var startWeight = nn.Parameter(ones(1,device:target));
+using (var defaults = optim.AdamW(new Parameter[] { startWeight }))
+{
+    startWeight.grad = zeros_like(startWeight);
+    defaults.step();
+    if (startWeight.item<float>() != 1.0f) throw new Exception("TorchSharp AdamW defaults to zero decay");
+}
+using (var scheduled = optim.ASGD(new Parameter[] { startWeight },lr:.25,lambd:0))
+{
+    scheduled.LearningRate = .125;
+    startWeight.grad = ones_like(startWeight);
+    scheduled.step();
+    if (startWeight.item<float>() != .75f) throw new Exception("ASGD initial eta belongs to the parameter");
+    scheduled.step();
+    if (startWeight.item<float>() != .625f) throw new Exception("ASGD next eta uses the updated rate");
+}
+var p = nn.Parameter(tensor(new float[] {1.0f,2.0f,3.0f},device:target));
+var alias = p.detach();
+var items = new List<Parameter> { p };
+var named = new List<(string name, Parameter parameter)> { ("weight",p) };
+using var layer = nn.Linear(nn.Parameter(ones(2,3,device:target)));
+using var byName = optim.AdamW(layer.named_parameters());
+if (!object.ReferenceEquals(byName.parameters()[0],layer.parameters()[0])) throw new Exception("named parameters");
+
+var gradient = tensor(new float[] {.5f,-.125f,.25f},device:target);
+var algorithms = new optim.Optimizer[] {
+    optim.SGD(items,.01),optim.SGD(items,.01,momentum:.8,nesterov:true),
+    optim.Adagrad(items),optim.Adadelta(items),
+    optim.RMSProp(named),optim.RMSProp(named,centered:true),
+    optim.RMSProp(named,momentum:.75),optim.RMSProp(named,centered:true,momentum:.75),
+    optim.Adam(items),optim.AdamW(items,amsgrad:true),optim.Rprop(items),
+    optim.Adamax(items),optim.ASGD(items),optim.RAdam(items),optim.NAdam(named_parameters:named)
+};
+int[] slots = new int[] {0,1,1,2,1,2,2,3,2,3,2,2,1,2,2};
+for (int index = 0; index < algorithms.Length; index++)
+{
+    var opt = algorithms[index];
+    long live = scope.LiveDeviceAllocations;
+    long d = scope.Dispatches;
+    long pulled = scope.Downloads;
+    long waits = scope.StreamSynchronizations;
+    for (int step = 0; step < 3; step++)
+    {
+        opt.zero_grad();
+        opt.step();
+        if (p.grad is not null) throw new Exception("Missing gradient should skip");
+        p.grad = gradient;
+        if (opt.step() is not null) throw new Exception("Missing closure result");
+    }
+#if CSXX_GPU_HOST
+    if (scope.LiveDeviceAllocations != live + slots[index] || scope.Dispatches != d + 3 ||
+        scope.Downloads != pulled || scope.StreamSynchronizations != waits || !p.is_device_resident)
+        throw new Exception($"Dispatch and state {index}");
+#endif
+    opt.Dispose();
+    opt.Dispose();
+    if (scope.LiveDeviceAllocations != live || p.IsInvalid) throw new Exception("Optimizer ownership");
+    bool closed = false;
+    try { opt.step(); } catch (ObjectDisposedException) { closed=true; }
+    if (!closed) throw new Exception("Disposed optimizer");
+}
+if (gradient.ReadCpuSingle(1)!=-.125f || p.ReadCpuSingle(0)!=alias.ReadCpuSingle(0))
+    throw new Exception("Aliasing or gradient mutation");
+
+var x = tensor(new float[] {1.0f,2.0f},device:target,requires_grad:true);
+using var momentum = optim.SGD(new Tensor[] { x },.25,momentum:.5);
+var stale = x.square().sum();
+for (int step = 0; step < 2; step++)
+{
+    using var inner = NewDisposeScope();
+    x.grad = ones_like(x);
+    momentum.step();
+    momentum.zero_grad();
+}
+if (x.ReadCpuSingle(0)!=.375f) throw new Exception("Lost momentum at scope exit");
+bool version = false;
+try { stale.backward(); } catch (InvalidOperationException) { version=true; }
+if (!version) throw new Exception("Step must invalidate saved operands");
+
+var precise = tensor(new double[] {1.0 + 1e-10},device:target,requires_grad:true);
+using var high = optim.SGD(new Tensor[] {precise},.125);
+precise.grad = tensor(new double[] {2e-10},device:target);
+high.step();
+if (Math.Abs(precise.item<double>()-(1.0 + 7.5e-11)) > 1e-15) throw new Exception("Double update");
+
+var backing = tensor(new float[] {1,2,3,4},new long[] {2,2},device:target);
+var strided = backing.T.detach().requires_grad_();
+strided.grad = backing.detach();
+using var viewUpdate = optim.SGD(new Tensor[] {strided},.5);
+viewUpdate.step();
+if (backing.ReadCpuSingle(1)!=.5f || backing.ReadCpuSingle(2)!=2.0f)
+    throw new Exception("Strided overlapping gradients");
+
+var w = tensor(new float[] {2,-1},device:target,requires_grad:true);
+using var lbfgs = optim.LBFGS(new Tensor[] {w},lr:1.0,max_iter:10);
+bool required = false;
+try { lbfgs.step(); } catch (ArgumentNullException) { required=true; }
+if (!required) throw new Exception("LBFGS must evaluate a closure");
+int calls = 0;
+Func<Tensor> closure = () => {
+    if (!is_grad_enabled()) throw new Exception("Closure requires gradients");
+    calls++;
+    lbfgs.zero_grad();
+    Tensor loss = w.square().sum();
+    loss.backward();
+    return loss;
+};
+using (no_grad())
+{
+    var initial = lbfgs.step(closure);
+    if (is_grad_enabled() || initial.item<float>()!=5.0f || calls < 2 ||
+        MathF.Abs(w.ReadCpuSingle(0))>.0001f || MathF.Abs(w.ReadCpuSingle(1))>.0001f)
+        throw new Exception("LBFGS step");
+}
+if (!is_grad_enabled()) throw new Exception("Grad mode leaked");
+
+bool invalid = false;
+try { optim.Rprop(items,etaminus:1.5); } catch (ArgumentException) { invalid=true; }
+if (!invalid) throw new Exception("Invalid Rprop settings");
+invalid = false;
+try { optim.Adagrad(items,initial_accumulator_value:-1); } catch (ArgumentOutOfRangeException) { invalid=true; }
+if (!invalid) throw new Exception("Invalid Adagrad settings");
+invalid = false;
+try { optim.Adam(new Tensor[] {x,x}); } catch (ArgumentException) { invalid=true; }
+if (!invalid) throw new Exception("Duplicate parameters");
+Console.WriteLine("Optimizer updates and ownership passed");

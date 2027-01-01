@@ -1,0 +1,20 @@
+using System;
+using TS = global::TorchSharp;
+using T = TorchSharp.torch.Tensor;
+using F = TorchSharp.torch.nn.functional;
+using Torch = TorchSharp.torch;
+using Layers = TorchSharp.Modules;
+using Shape = long[];
+using DType = TorchSharp.torch.ScalarType;
+
+using var scope = Torch.NewDisposeScope();
+Shape shape = new long[] { 2, 2 };
+T x = TS::torch.tensor(new float[] { 1, 2, 3, 4 }, shape, requires_grad: true);
+T y = Torch.matmul(x, x);
+Layers.Linear layer = TS.torch.nn.Linear(Torch.eye(2));
+T projected = F.linear(y, layer.weight);
+if (projected[0,1].item<float>() != 10 || projected.dtype != DType.Float32)
+    throw new Exception("Type alias");
+projected.sum().backward();
+if (x.grad[0,0].item<float>() != 7) throw new Exception("Gradient");
+Console.WriteLine("TorchSharp aliases passed");

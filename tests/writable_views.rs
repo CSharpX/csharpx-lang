@@ -473,3 +473,42 @@ fn suspension_rejects_pointers_early_exits_and_views_in_the_same_statement() {
         ],
     );
 }
+
+#[test]
+fn pointer_stackalloc_shares_span_budget_and_cannot_escape() {
+    reject(
+        "CSXX2029",
+        &[
+            "unsafe { float* p = stackalloc int[3]; }",
+            "unsafe { int* p = stackalloc int[-1]; }",
+            "unsafe { int n = 2; int* p = stackalloc int[n]; }",
+            "unsafe { for (int i = 0; i < 2; i++) { long* p = stackalloc long[1]; } }",
+            "unsafe { long* p = stackalloc long[2049]; }",
+            "unsafe { P* p = stackalloc P[1025]; } struct P { public byte tag; public long value; }",
+            "unsafe { Span<P> p = stackalloc P[1025]; } struct P { public byte tag; public long value; }",
+            "unsafe { int* a = stackalloc int[4096]; Span<int> b = stackalloc int[4096]; byte* c = stackalloc byte[1]; }",
+        ],
+    );
+    reject("CSXX1003", &["int* p = stackalloc int[2];"]);
+    reject(
+        "CSXX1002",
+        &["unsafe { string* p = stackalloc string[2]; }"],
+    );
+    reject(
+        "CSXX2029",
+        &["unsafe { P* p = stackalloc P[1]; } struct P { public string data; }"],
+    );
+    reject(
+        "CSXX2015",
+        &[
+            "static unsafe class P { public static int* Bad() { int* p = stackalloc int[2]; return p; } }",
+            "static unsafe class P { public static int* Bad() { int* p = stackalloc int[2]; int* q = p + 1; return q; } }",
+            "static unsafe class P { public static int* Bad() { int* p = stackalloc int[2]; return &p[1]; } }",
+            "static unsafe class P { static int* Next(int* p) => p + 1; public static int* Bad() { int* p = stackalloc int[2]; return Next(p); } }",
+        ],
+    );
+    reject(
+        "CSXX2028",
+        &["unsafe { int* p = stackalloc int[1]; p[0] = 3; } await Task.Delay(1);"],
+    );
+}

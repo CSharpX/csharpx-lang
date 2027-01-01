@@ -1,0 +1,50 @@
+using System;
+using System.Runtime.InteropServices;
+
+const int n = 4099;
+const ulong bytes = (n+13)*4UL;
+nint tickets = IntPtr.Zero;
+nint signedState = IntPtr.Zero;
+nint amounts = IntPtr.Zero;
+nint host = IntPtr.Zero;
+Cuda.Check(Cuda.cudaInit(0));
+try
+{
+    Cuda.Check(Cuda.cudaMallocHost(out host,bytes));
+    Cuda.Check(Cuda.cudaMalloc(out tickets,bytes));
+    Cuda.Check(Cuda.cudaMalloc(out signedState,44UL));
+    Cuda.Check(Cuda.cudaMalloc(out amounts,16UL));
+    Cuda.Check(Cuda.cudaMemset(tickets,0,bytes));
+    Cuda.Check(Cuda.cudaMemset(signedState,0,44UL));
+    Cuda.Check(Cuda.cudaMemset(amounts,0,16UL));
+    Cuda.Check(Kernels.Run((n+255)/256,256,tickets,signedState,amounts,n));
+    Cuda.Check(Cuda.cudaMemcpy(host,tickets,bytes,Cuda.cudaMemcpyDeviceToHost));
+    var expected = new int[] {5,0,4,0,7,13,9,11,7,6,14,7,n};
+    for (int i = 0; i < expected.Length; i++)
+        if (Marshal.ReadInt32(host,i*4) != expected[i]) throw new Exception("Uint state.");
+    var used = new bool[n];
+    for (int i = 0; i < n; i++)
+    {
+        int ticket = Marshal.ReadInt32(host,(13+i)*4);
+        if (ticket < 0 || ticket >= n || used[ticket]) throw new Exception("Lost or repeated ticket.");
+        used[ticket] = true;
+    }
+    Cuda.Check(Cuda.cudaMemcpy(host,signedState,44UL,Cuda.cudaMemcpyDeviceToHost));
+    expected = new int[] {7,0,int.MaxValue,int.MinValue,int.MaxValue,-5,3,3,15,6,14};
+    for (int i = 0; i < expected.Length; i++)
+        if (Marshal.ReadInt32(host,i*4) != expected[i]) throw new Exception("Int state.");
+    Cuda.Check(Cuda.cudaMemcpy(host,amounts,16UL,Cuda.cudaMemcpyDeviceToHost));
+    var values = new float[4];
+    Marshal.Copy(host,values,0,4);
+    if (values[0] != 4.5f || values[1] != 0.0f || values[2] != 4.0f || values[3] != n*0.25f)
+        throw new Exception("Float state.");
+    Console.WriteLine("Exclusive atomics passed 4099 tickets and 22 overloads");
+}
+finally
+{
+    if (host != IntPtr.Zero) Cuda.cudaFreeHost(host);
+    if (tickets != IntPtr.Zero) Cuda.cudaFree(tickets);
+    if (signedState != IntPtr.Zero) Cuda.cudaFree(signedState);
+    if (amounts != IntPtr.Zero) Cuda.cudaFree(amounts);
+    Cuda.cudaShutdown(0);
+}

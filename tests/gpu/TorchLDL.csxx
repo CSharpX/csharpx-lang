@@ -1,0 +1,48 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{0,8,9,2,1,7,3,4,9},new long[]{3,3},device:target);
+var factors = linalg.ldl_factor_ex(a,hermitian:false);
+#if CSXX_GPU_HOST
+if (scope.Downloads!=0 || !factors.LU.is_device_resident || !factors.Pivots.is_device_resident)
+    throw new Exception("Unchecked LDL must stay resident");
+#endif
+if (factors.Info.item<int>()!=0 || factors.Pivots[0].item<int>()!=3 ||
+    factors.LU[0,2].item<float>()!=0.0f)
+    throw new Exception("Lower triangle factorization");
+var matrix = a.tril().add(a.tril(-1L).mT);
+var rhs = eye(3,device:target);
+var solution = linalg.ldl_solve(factors.LU,factors.Pivots,rhs);
+if (!matrix.matmul(solution).allclose(rhs,atol:1e-5))
+    throw new Exception("Symmetric interchange");
+var two = tensor(new float[]{0,2,2,0},new long[]{2,2},device:target,requires_grad:true);
+var f = linalg.ldl_factor(two);
+var b = eye(2,device:target);
+var y = linalg.ldl_solve(f.LU,f.Pivots,b,hermitian:true);
+if (f.Pivots[0].item<int>()!=-2 || f.Pivots[1].item<int>()!=-2 || !two.matmul(y).allclose(b))
+    throw new Exception("Negative paired pivots");
+var singular = tensor(new double[]{1,2,2,4},new long[]{2,2},device:target);
+var s = linalg.ldl_factor_ex(singular);
+if (s.Info.item<int>()!=2 || s.Pivots[0].item<int>()!=2) throw new Exception("Zero diagonal");
+int bad = 0;
+try { linalg.ldl_factor(singular); } catch (InvalidOperationException) { bad++; }
+try { linalg.ldl_factor_ex(singular,check_errors:true); } catch (InvalidOperationException) { bad++; }
+try { linalg.ldl_factor(ones(2,3)); } catch (ArgumentException) { bad++; }
+try { linalg.ldl_solve(f.LU,f.Pivots,b[0]); } catch (ArgumentException) { bad++; }
+try { linalg.ldl_solve(f.LU,f.Pivots.to_type(int64),b); } catch (ArgumentException) { bad++; }
+try { f.LU.sum().backward(); } catch (InvalidOperationException) { bad++; }
+try { y.sum().backward(); } catch (InvalidOperationException) { bad++; }
+var invalid = tensor(new int[]{0,2,-2,2,1,-2,3,2,int.MinValue,int.MinValue,2,1},
+                     new long[]{6,2},device:target);
+for (int i=0;i<6;i++)
+{
+    try { linalg.ldl_solve(f.LU,invalid[i],b); } catch (ArgumentException) { bad++; }
+}
+if (bad!=13) throw new Exception("Invalid LDL factor or pivot");
+Console.WriteLine("Torch LDL passed");

@@ -1,0 +1,184 @@
+using System;
+using System.Runtime.InteropServices;
+
+// Mirror the anonymous alternatives of CUDA 12.6's cudaResourceDesc.res
+// union. Each member starts at byte 8 of the outer descriptor.
+public struct cudaResourceArray
+{
+    public nint array;
+}
+
+public struct cudaResourceMipmap
+{
+    public nint mipmap;
+}
+
+public struct cudaResourceLinear
+{
+    public nint devPtr;
+    public cudaChannelFormatDesc desc;
+    public ulong sizeInBytes;
+}
+
+public struct cudaResourcePitch2D
+{
+    public nint devPtr;
+    public cudaChannelFormatDesc desc;
+    public ulong width;
+    public ulong height;
+    public ulong pitchInBytes;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 56)]
+public struct cudaResourceData
+{
+    [FieldOffset(0)] public cudaResourceArray array;
+    [FieldOffset(0)] public cudaResourceMipmap mipmap;
+    [FieldOffset(0)] public cudaResourceLinear linear;
+    [FieldOffset(0)] public cudaResourcePitch2D pitch2D;
+}
+
+public struct cudaResourceDesc
+{
+    public int resType;
+    public cudaResourceData res;
+}
+
+public struct cudaResourceViewDesc
+{
+    public int format;
+    public ulong width;
+    public ulong height;
+    public ulong depth;
+    public uint firstMipmapLevel;
+    public uint lastMipmapLevel;
+    public uint firstLayer;
+    public uint lastLayer;
+}
+
+public unsafe struct cudaTextureDesc
+{
+    public fixed int addressMode[3];
+    public int filterMode;
+    public int readMode;
+    public int sRGB;
+    public fixed float borderColor[4];
+    public int normalizedCoords;
+    public uint maxAnisotropy;
+    public int mipmapFilterMode;
+    public float mipmapLevelBias;
+    public float minMipmapLevelClamp;
+    public float maxMipmapLevelClamp;
+    public int disableTrilinearOptimization;
+    public int seamlessCubemap;
+}
+
+public static partial class Cuda
+{
+    public const int cudaErrorInvalidTexture = 18;
+    public const int cudaErrorInvalidTextureBinding = 19;
+    public const int cudaErrorInvalidSurface = 37;
+    public const int cudaResourceTypeArray = 0x00;
+    public const int cudaResourceTypeMipmappedArray = 0x01;
+    public const int cudaResourceTypeLinear = 0x02;
+    public const int cudaResourceTypePitch2D = 0x03;
+    public const int cudaResViewFormatNone = 0x00;
+    public const int cudaResViewFormatUnsignedChar1 = 0x01;
+    public const int cudaResViewFormatUnsignedChar2 = 0x02;
+    public const int cudaResViewFormatUnsignedChar4 = 0x03;
+    public const int cudaResViewFormatSignedChar1 = 0x04;
+    public const int cudaResViewFormatSignedChar2 = 0x05;
+    public const int cudaResViewFormatSignedChar4 = 0x06;
+    public const int cudaResViewFormatUnsignedShort1 = 0x07;
+    public const int cudaResViewFormatUnsignedShort2 = 0x08;
+    public const int cudaResViewFormatUnsignedShort4 = 0x09;
+    public const int cudaResViewFormatSignedShort1 = 0x0a;
+    public const int cudaResViewFormatSignedShort2 = 0x0b;
+    public const int cudaResViewFormatSignedShort4 = 0x0c;
+    public const int cudaResViewFormatUnsignedInt1 = 0x0d;
+    public const int cudaResViewFormatUnsignedInt2 = 0x0e;
+    public const int cudaResViewFormatUnsignedInt4 = 0x0f;
+    public const int cudaResViewFormatSignedInt1 = 0x10;
+    public const int cudaResViewFormatSignedInt2 = 0x11;
+    public const int cudaResViewFormatSignedInt4 = 0x12;
+    public const int cudaResViewFormatHalf1 = 0x13;
+    public const int cudaResViewFormatHalf2 = 0x14;
+    public const int cudaResViewFormatHalf4 = 0x15;
+    public const int cudaResViewFormatFloat1 = 0x16;
+    public const int cudaResViewFormatFloat2 = 0x17;
+    public const int cudaResViewFormatFloat4 = 0x18;
+    public const int cudaResViewFormatUnsignedBlockCompressed1 = 0x19;
+    public const int cudaResViewFormatUnsignedBlockCompressed2 = 0x1a;
+    public const int cudaResViewFormatUnsignedBlockCompressed3 = 0x1b;
+    public const int cudaResViewFormatUnsignedBlockCompressed4 = 0x1c;
+    public const int cudaResViewFormatSignedBlockCompressed4 = 0x1d;
+    public const int cudaResViewFormatUnsignedBlockCompressed5 = 0x1e;
+    public const int cudaResViewFormatSignedBlockCompressed5 = 0x1f;
+    public const int cudaResViewFormatUnsignedBlockCompressed6H = 0x20;
+    public const int cudaResViewFormatSignedBlockCompressed6H = 0x21;
+    public const int cudaResViewFormatUnsignedBlockCompressed7 = 0x22;
+    public const int cudaAddressModeWrap = 0;
+    public const int cudaAddressModeClamp = 1;
+    public const int cudaAddressModeMirror = 2;
+    public const int cudaAddressModeBorder = 3;
+    public const int cudaFilterModePoint = 0;
+    public const int cudaFilterModeLinear = 1;
+    public const int cudaReadModeElementType = 0;
+    public const int cudaReadModeNormalizedFloat = 1;
+    public const int cudaBoundaryModeZero = 0;
+    public const int cudaBoundaryModeClamp = 1;
+    public const int cudaBoundaryModeTrap = 2;
+
+    public static int cudaCreateTextureObject(out ulong pTexObject, cudaResourceDesc pResDesc, cudaTextureDesc pTexDesc)
+        => cudaCreateTextureObject(out pTexObject,ref pResDesc,ref pTexDesc,IntPtr.Zero);
+    public static int cudaCreateTextureObject(out ulong pTexObject, ref cudaResourceDesc pResDesc, ref cudaTextureDesc pTexDesc)
+        => cudaCreateTextureObject(out pTexObject,ref pResDesc,ref pTexDesc,IntPtr.Zero);
+    public static int cudaCreateTextureObject(out ulong pTexObject, cudaResourceDesc pResDesc, cudaTextureDesc pTexDesc,
+                                              cudaResourceViewDesc pResViewDesc)
+        => cudaCreateTextureObject(out pTexObject,ref pResDesc,ref pTexDesc,ref pResViewDesc);
+    public static unsafe int cudaCreateTextureObject(out ulong pTexObject, ref cudaResourceDesc pResDesc,
+                                                     ref cudaTextureDesc pTexDesc, ref cudaResourceViewDesc pResViewDesc)
+    {
+        cudaResourceViewDesc view = pResViewDesc;
+        return cudaCreateTextureObject(out pTexObject,ref pResDesc,ref pTexDesc,(nint)(&view));
+    }
+
+    public static int cudaCreateSurfaceObject(out ulong pSurfObject, cudaResourceDesc pResDesc)
+        => cudaCreateSurfaceObject(out pSurfObject,ref pResDesc);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaCreateTextureObject(out ulong pTexObject, ref cudaResourceDesc pResDesc,
+                                                     ref cudaTextureDesc pTexDesc, nint pResViewDesc);
+    [DllImport("cudart")]
+    public static extern int cudaDestroyTextureObject(ulong texObject);
+    [DllImport("cudart")]
+    public static extern int cudaGetTextureObjectResourceDesc(out cudaResourceDesc pResDesc, ulong texObject);
+    [DllImport("cudart")]
+    public static extern int cudaGetTextureObjectTextureDesc(out cudaTextureDesc pTexDesc, ulong texObject);
+    [DllImport("cudart")]
+    public static extern int cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc pResViewDesc, ulong texObject);
+    [DllImport("cudart")]
+    public static extern int cudaCreateSurfaceObject(out ulong pSurfObject, ref cudaResourceDesc pResDesc);
+    [DllImport("cudart")]
+    public static extern int cudaDestroySurfaceObject(ulong surfObject);
+    [DllImport("cudart")]
+    public static extern int cudaGetSurfaceObjectResourceDesc(out cudaResourceDesc pResDesc, ulong surfObject);
+#else
+    public static int cudaCreateTextureObject(out ulong pTexObject, ref cudaResourceDesc pResDesc,
+                                              ref cudaTextureDesc pTexDesc, nint pResViewDesc)
+        => GpuImages.Create(out pTexObject,pResDesc,pTexDesc,pResViewDesc,false);
+    public static int cudaDestroyTextureObject(ulong texObject) => GpuImages.Destroy(texObject,false);
+    public static int cudaGetTextureObjectResourceDesc(out cudaResourceDesc pResDesc, ulong texObject)
+        => GpuImages.Describe(texObject,false,false,out pResDesc,out _,out _);
+    public static int cudaGetTextureObjectTextureDesc(out cudaTextureDesc pTexDesc, ulong texObject)
+        => GpuImages.Describe(texObject,false,false,out _,out pTexDesc,out _);
+    public static int cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc pResViewDesc, ulong texObject)
+        => GpuImages.Describe(texObject,false,true,out _,out _,out pResViewDesc);
+    public static int cudaCreateSurfaceObject(out ulong pSurfObject, ref cudaResourceDesc pResDesc)
+        => GpuImages.Create(out pSurfObject,pResDesc,default,IntPtr.Zero,true);
+    public static int cudaDestroySurfaceObject(ulong surfObject) => GpuImages.Destroy(surfObject,true);
+    public static int cudaGetSurfaceObjectResourceDesc(out cudaResourceDesc pResDesc, ulong surfObject)
+        => GpuImages.Describe(surfObject,true,false,out pResDesc,out _,out _);
+#endif
+}

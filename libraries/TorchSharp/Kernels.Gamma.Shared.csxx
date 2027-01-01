@@ -1,0 +1,419 @@
+// FP32 kernel and FP64 reference share reductions, shifts and series.
+// One thread evaluates a complete scalar. No reduction across threads.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real GLog(Real x) => logf(x);
+    private static Real GLog1p(Real x) => log1pf(x);
+    private static Real GExp(Real x) => expf(x);
+    private static Real GExpm1(Real x) => expm1f(x);
+    private static Real GRoot(Real x) => sqrtf(x);
+    private static Real GErfc(Real x) => erfcf(x);
+    private static Real GSin(Real x) => sinf(x);
+    private static Real GCos(Real x) => cosf(x);
+    private static Real GFloor(Real x) => floorf(x);
+    private static Real GPow(Real x, Real y) => powf(x,y);
+    private static Real GPi() => 3.14159265359f;
+    private static Real GHalfLogTau() => 0.9189385332f;
+
+    public static void GammaMap(float* input, float* other, float* output, int count,
+                                 int kind, int order, bool paired)
+    {
+        BlockRead(input,count);
+        BlockRead(other,paired ? count : 0);
+        BlockWrite(output,count);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        int step=gridDim.x*blockDim.x;
+        while (i<count)
+        {
+            Real x=input[i];
+            Real y=paired ? other[i] : 0.0f;
+            output[i]=GammaValue(x,y,kind,order,false);
+            if (count-i<=step) break;
+            i+=step;
+        }
+    }
+
+    private static Real GammaValue(Real x, Real y, int kind, int order, bool wide)
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static class GammaFunctions
+{
+    private static Real GLog(Real x) => Math.Log(x);
+    private static Real GLog1p(Real x) => ActivationRule.LogOnePlus(x);
+    private static Real GExp(Real x) => Math.Exp(x);
+    private static Real GExpm1(Real x) => ActivationRule.ExpMinusOne(x);
+    private static Real GRoot(Real x) => Math.Sqrt(x);
+    private static Real GErfc(Real x) => torch.Complement(x);
+    private static Real GSin(Real x) => Math.Sin(x);
+    private static Real GCos(Real x) => Math.Cos(x);
+    private static Real GFloor(Real x) => Math.Floor(x);
+    private static Real GPow(Real x, Real y) => Math.Pow(x,y);
+    private static Real GPi() => Math.PI;
+    private static Real GHalfLogTau() => 0.91893853320467274178;
+
+    internal static Real GammaValue(Real x, Real y, int kind, int order, bool wide)
+#endif
+    {
+        if (kind==0) return GLogAbs(x);
+        if (kind==1) return GPoly(x,order,wide);
+        if (kind==2)
+        {
+            Real total=GLog(GPi())*0.25f*order*(order-1);
+            for (int i=0;i<order;i++) total+=GLogAbs(x-0.5f*i);
+            return total;
+        }
+        if (kind==3) return GZeta(x,y,wide);
+        return GIncomplete(x,y,kind==5,wide);
+    }
+
+    // log(1+u)-u without cancelling the quadratic term near x=a.
+    private static Real GLogDelta(Real u)
+    {
+        if (GAbs(u)>0.25f) return GLog1p(u)-u;
+        Real v=u/(2.0f+u);
+        Real t=v*v;
+        Real sum=-u*v;
+        Real power=2.0f*v;
+        for (int j=3;j<=23;j+=2)
+        {
+            power*=t;
+            Real next=sum+power/j;
+            if (next==sum) break;
+            sum=next;
+        }
+        return sum;
+    }
+
+    private static Real GFactor(Real a, Real x)
+    {
+        if (a<8.0f) return a*GLog(x)-x-GPositiveLog(a);
+        Real u=(x-a)/a;
+        Real delta=GAbs(u)<0.5f ? GLogDelta(u) : GLog(x)-GLog(a)-u;
+        return 0.5f*GLog(a)-GHalfLogTau()-GStirling(a)+a*delta;
+    }
+
+    // Uniform large-shape expansion. u = (x-a)/a and eta has the
+    // sign of u. Expand 1/u - 1/eta around zero to avoid the pole.
+    private static Real GTransition(Real a, Real u, bool upper, bool wide)
+    {
+        // Respect the FP32 rounding point in log1p(sigma) before the
+        // subtraction in the PyTorch transition region. Compute log1p
+        // from its small residual to avoid backend-dependent log calls.
+        if (!wide) u=(float)u;
+        Real d=-GLogDelta(u);
+        if (!wide) d=u-(float)(u-d);
+        Real t=GRoot(a*d);
+        if (u<0.0f) t=-t;
+        Real one=1;
+        Real c0=-one*646245559.0f/77598259200.0f;
+        c0=c0*u+one*514303.0f/52254720.0f;
+        c0=c0*u-one*7783.0f/653184.0f;
+        c0=c0*u+one*81083.0f/5443200.0f;
+        c0=c0*u-one*589.0f/30240.0f;
+        c0=c0*u+one*353.0f/12960.0f;
+        c0=c0*u-one*23.0f/540.0f;
+        c0=c0*u+one/12.0f;
+        c0=c0*u-one/3.0f;
+        Real c1=one*3253.0f/1088640.0f;
+        c1=c1*u-one*3733.0f/1088640.0f;
+        c1=c1*u+one*23.0f/6048.0f;
+        c1=c1*u-one/288.0f;
+        c1=c1*u-one/540.0f;
+        Real adjust=GExp(-a*d-GHalfLogTau())*(c0+c1/a)/GRoot(a);
+        return upper ? 0.5f*GErfc(t)+adjust : 0.5f*GErfc(-t)-adjust;
+    }
+
+    private static Real GIncomplete(Real a, Real x, bool upper, bool wide)
+    {
+        if (a<0.0f || x<0.0f) return GLog(-1.0f);
+        if (a==0.0f)
+        {
+            if (x==0.0f || x!=x) return GLog(-1.0f);
+            return upper ? 0.0f : 1.0f;
+        }
+        if (x==0.0f) return upper ? 1.0f : 0.0f;
+        if (a>0.0f && a-a!=0.0f)
+        {
+            if (x>0.0f && x-x!=0.0f) return GLog(-1.0f);
+            return upper ? 1.0f : 0.0f;
+        }
+        if (x>0.0f && x-x!=0.0f) return upper ? 0.0f : 1.0f;
+        if (x!=x || a!=a) return GLog(-1.0f);
+        if (a==1.0f) return upper ? GExp(-x) : -GExpm1(-x);
+        if (a>=65536.0f)
+        {
+            Real u=(x-a)/a;
+            if (GAbs(u)<=0.125f) return GTransition(a,u,upper,wide);
+        }
+        Real eps=wide ? 2.22044605e-16f : 1.1920929e-7f;
+        if (a<=0.5f && x<=1.0f && upper)
+        {
+            // Separate the k=0 term. Q can be orders of magnitude
+            // smaller than one even when x is close to zero.
+            Real logStart=a*GLog(x)-GUnit(a);
+            Real term=1.0f;
+            Real sum=0;
+            for (int k=1;k<=64;k++)
+            {
+                term*=-x/k;
+                Real add=term/(a+k);
+                sum+=add;
+                if (GAbs(add)<=eps*GAbs(sum)) break;
+            }
+            return -GExpm1(logStart)-GExp(logStart)*a*sum;
+        }
+        if (x<a+1.0f)
+        {
+            Real exponent=a<0.5f ? a*GLog(x)-x-GUnit(a) : GFactor(a,x)-GLog(a);
+            Real term=1;
+            Real sum=1;
+            Real remainder=0;
+            for (int i=1;i<=8192;i++)
+            {
+                term*=x/(a+i);
+                Real corrected=term-remainder;
+                Real next=sum+corrected;
+                remainder=(next-sum)-corrected;
+                sum=next;
+                if (term<=eps*sum)
+                {
+                    Real lower=GExp(exponent)*sum;
+                    return upper ? 1.0f-lower : lower;
+                }
+            }
+        }
+        else
+        {
+            // Modified Lentz recurrence for the upper continued fraction.
+            Real small=1.0e-30f;
+            Real b=(x-a)+1.0f;
+            Real c=1.0f/small;
+            Real d=1.0f/b;
+            Real h=d;
+            for (int i=1;i<=8192;i++)
+            {
+                Real numer=i*(a-i);
+                b+=2.0f;
+                d=b+numer*d;
+                c=b+numer/c;
+                if (GAbs(d)<small) d=small;
+                if (GAbs(c)<small) c=small;
+                d=1.0f/d;
+                Real change=d*c;
+                h*=change;
+                if (GAbs(change-1.0f)<=eps*2.0f)
+                {
+                    Real tail=GExp(GFactor(a,x))*h;
+                    return upper ? tail : 1.0f-tail;
+                }
+            }
+        }
+        return GLog(-1.0f);
+    }
+
+    private static Real GAbs(Real x) => x<0.0f ? -x : x;
+
+    // log Gamma(1+x), |x| <= 1/2. Remove -log(1+x) so the
+    // coefficients beyond the linear term are (-1)^k (zeta(k)-1)/k.
+    private static Real GUnit(Real x)
+    {
+#if CSXX_GPU
+        Real p=2.050721278e-5f;
+        p=p*x-4.492623674e-5f;
+        p=p*x+9.945751278e-5f;
+        p=p*x-0.0002231547585f;
+        p=p*x+0.0005096695247f;
+        p=p*x-0.001192753912f;
+        p=p*x+0.002890510331f;
+        p=p*x-0.007385551029f;
+        p=p*x+0.02058080843f;
+        p=p*x-0.06735230105f;
+        p=p*x+0.3224670334f;
+        p=p*x+0.4227843351f;
+#else
+        Real p=5.73136724167886201e-10;
+        p=p*x-1.19214014058609121e-9;
+        p=p*x+2.48367454380247832e-9;
+        p=p*x-5.18347504197004666e-9;
+        p=p*x+1.08386592148969541e-8;
+        p=p*x-2.27110946089431649e-8;
+        p=p*x+4.76981016936398057e-8;
+        p=p*x-1.00432248239680996e-7;
+        p=p*x+2.12071848055546659e-7;
+        p=p*x-4.49246919876456604e-7;
+        p=p*x+9.55141213040741983e-7;
+        p=p*x-2.03921575380136624e-6;
+        p=p*x+4.3748667899074878e-6;
+        p=p*x-9.4394882752683959e-6;
+        p=p*x+0.0000205072127756706916;
+        p=p*x-0.0000449262367381331417;
+        p=p*x+0.0000994575127818085337;
+        p=p*x-0.00022315475845357938;
+        p=p*x+0.000509669524743042422;
+        p=p*x-0.00119275391170326098;
+        p=p*x+0.00289051033074152329;
+        p=p*x-0.00738555102867398527;
+        p=p*x+0.0205808084277845479;
+        p=p*x-0.0673523010531980951;
+        p=p*x+0.322467033424113218;
+        p=p*x+0.422784335098467139;
+#endif
+        return x*p-GLog1p(x);
+    }
+
+    private static Real GStirling(Real x)
+    {
+        Real r=1.0f/x;
+        Real t=r*r;
+        Real p=-r/122400.0f*3617.0f;
+        p=t*p+r/156.0f;
+        p=t*p-r/360360.0f*691.0f;
+        p=t*p+r/1188.0f;
+        p=t*p-r/1680.0f;
+        p=t*p+r/1260.0f;
+        p=t*p-r/360.0f;
+        return t*p+r/12.0f;
+    }
+
+    private static Real GPositiveLog(Real x)
+    {
+        if (x<0.5f) return GUnit(x)-GLog(x);
+        if (x>=8.0f) return (x-0.5f)*GLog(x)-x+GHalfLogTau()+GStirling(x);
+        Real y=x;
+        Real sum=0;
+        while (y>1.5f)
+        {
+            y-=1.0f;
+            sum+=GLog(y);
+        }
+        return sum+GUnit(y-1.0f);
+    }
+
+    private static Real GLogAbs(Real x)
+    {
+        if (x!=x) return x;
+        if (x-x!=0.0f) return GAbs(x);
+        if (x>0.0f) return GPositiveLog(x);
+        Real r=GAbs(x-GFloor(x+0.5f));
+        if (r==0.0f) return -GLog(0.0f);
+        return GLog(GPi())-GLog(GSin(GPi()*r))-GPositiveLog(1.0f-x);
+    }
+
+    private static Real GPsi(Real x)
+    {
+        if (x!=x || x-x!=0.0f) return x>0.0f ? x : x-x;
+        if (x==0.0f) return -1.0f/x;
+        Real sum=0;
+        if (x<0.0f)
+        {
+            Real r=x-GFloor(x+0.5f);
+            if (r==0.0f) return GLog(-1.0f);
+            if (GAbs(r)!=0.5f) sum=-GPi()*GCos(GPi()*r)/GSin(GPi()*r);
+            x=1.0f-x;
+        }
+        while (x<10.0f)
+        {
+            sum-=1.0f/x;
+            x+=1.0f;
+        }
+        Real inv=1.0f/x;
+        Real t=inv*inv;
+        Real p=-t/12.0f;
+        p=t*p+t/32760.0f*691.0f;
+        p=t*p-t/132.0f;
+        p=t*p+t/240.0f;
+        p=t*p-t/252.0f;
+        p=t*p+t/120.0f;
+        return sum+GLog(x)-inv*0.5f+t*p-t/12.0f;
+    }
+
+    // Sum initial terms explicitly, then use Euler-Maclaurin for
+    // the tail. Taking the rising factorial one ratio at a time
+    // avoids forming high powers of the shifted argument.
+    private static Real GPositiveZeta(Real s, Real q, bool wide)
+    {
+        Real sum=0;
+        Real x=q;
+        Real eps=wide ? 2.22044604925e-16f : 1.1920929e-7f;
+        for (int j=0;j<32 && (x<12.0f || x<s);j++)
+        {
+            Real v=GPow(x,-s);
+            sum+=v;
+            if (sum-sum!=0.0f || v==0.0f || (j>0 && v<=eps*sum)) return sum;
+            x+=1.0f;
+        }
+        Real inv=1.0f/x;
+        Real factor=GPow(x,-s);
+        Real tail=GPow(x,1.0f-s)/(s-1.0f)+0.5f*factor;
+        Real power=factor*(s*inv);
+        for (int k=1;k<=8;k++)
+        {
+            Real term;
+            if (k==1) term=power/12.0f;
+            else if (k==2) term=-power/720.0f;
+            else if (k==3) term=power/30240.0f;
+            else if (k==4) term=-power/1209600.0f;
+            else if (k==5) term=power/47900160.0f;
+            else if (k==6) term=-power*691.0f/1307674368000.0f;
+            else if (k==7) term=power/74724249600.0f;
+            else term=-power*3617.0f/10670622842880000.0f;
+            tail+=term;
+            if (GAbs(term)<=eps*(sum+tail)) break;
+            power*=((s+(2*k-1))*inv)*((s+2*k)*inv);
+        }
+        return sum+tail;
+    }
+
+    private static Real GZeta(Real s, Real q, bool wide)
+    {
+        if (s==1.0f) return -GLog(0.0f);
+        if (s<1.0f) return GLog(-1.0f);
+        if (q<=0.0f && GFloor(q)==q) return -GLog(0.0f);
+        if (s!=s || q-q!=0.0f) return GLog(-1.0f);
+        if (s-s!=0.0f)
+        {
+            if (q<1.0f) return -GLog(0.0f);
+            if (q==1.0f) return 1.0f;
+            return GLog(-1.0f);
+        }
+        if (q>0.0f) return GPositiveZeta(s,q,wide);
+        if (GFloor(s)!=s) return GLog(-1.0f);
+        // Shift a negative nonintegral q in constant time. Evaluate the
+        // two fractional parts separately to retain the distance to zero.
+        Real a=q-GFloor(q);
+        Real b=-q-GFloor(-q);
+        Real left=GPositiveZeta(s,a,wide);
+        Real right=GPositiveZeta(s,b,wide);
+        Real tail=GPositiveZeta(s,1.0f-q,wide);
+        return GFloor(s*0.5f)==s*0.5f ? (left+right)-tail : (left-right)+tail;
+    }
+
+    private static Real GPoly(Real x, int order, bool wide)
+    {
+        if (order==0) return GPsi(x);
+        if (order==1 && x<0.0f)
+        {
+            if (x-x!=0.0f) return x-x;
+            Real angle=GPi()*(x-GFloor(x+0.5f));
+            // At a negative integer match the rounded sine convention
+            // of the reference trigamma reflection.
+            if (angle==0.0f) angle=wide ? GPi()*x : (float)GPi()*(float)x;
+            Real t=GPi()/GSin(angle);
+            return t*t-GPositiveZeta(2.0f,1.0f-x,wide);
+        }
+        if (order==1 && x>0.0f && x-x!=0.0f) return 0.0f;
+        Real s=order;
+        s+=1.0f;
+        Real z=GZeta(s,x,wide);
+        Real factor=1.0f;
+        if (order>32) factor=GExp(GPositiveLog(s));
+        else
+            for (int i=2;i<=order;i++) factor*=i;
+        return order%2==0 ? -factor*z : factor*z;
+    }
+}

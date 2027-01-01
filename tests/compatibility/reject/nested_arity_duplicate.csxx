@@ -1,0 +1,6 @@
+System.Console.WriteLine(1);
+static class Outer {
+    public class Item<T> { }
+    public class Item<T1,T2> { }
+    public class Item<T> { }
+}

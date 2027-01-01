@@ -234,6 +234,24 @@ fn reject(cases: &[(&str, &str)]) {
 fn ambiguous_or_inapplicable_overloads_report_at_the_call() {
     reject(&[
         (
+            r#"R.Range(0,1,0);
+enum Kind { Byte, Long }
+class S { public static implicit operator S(int v) => new S(); }
+class R {
+    public static void Range(S start,S stop,Kind? dtype=null,string device=null,bool grad=false) {}
+    public static void Range(S start,S stop,S step,Kind? dtype=null,string device=null,bool grad=false) {}
+}"#,
+            "Argument 3 can bind to 'dtype' or 'step'",
+        ),
+        (
+            "C.F(3); class C { public static void F(int a, int b=0) {} public static void F(int a, int b=0, bool c=false) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
+            "C.F(0); enum E { A } class C { public static void F(E? dtype) {} public static void F(long dim) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
             "C.F(1, 1); class C { public static void F(int x, long y) {} public static void F(long x, int y) {} }",
             "CSXX2008: ambiguous call",
         ),
@@ -294,6 +312,220 @@ fn duplicate_signatures_and_mismatched_interface_contracts_are_rejected() {
         (
             "return; interface I { void F(int x); } class C : I { public void F(long x) {} private void F(int x) {} }",
             "CSXX2018",
+        ),
+    ]);
+}
+
+#[test]
+fn a_full_argument_list_breaks_a_tie_after_conversion_quality() {
+    run_both(
+        include_str!("compatibility/match/optional_preference.csxx"),
+        "1\n3\n6\n8\n9\n12\n",
+    );
+}
+
+#[test]
+fn nullable_enum_and_tensor_dimension_overloads_follow_roslyn() {
+    run_both(
+        include_str!("compatibility/match/reduce_overload.csxx"),
+        "1\n2\n3\n1\n1\n",
+    );
+}
+
+#[test]
+fn ambiguous_call_hints_respect_visible_names_and_skip_extension_receivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = |source| check_error(dir.path(), source);
+    let diagnostic = err(r#"
+var c = new Child();
+c.F(null);
+class Parent {
+    public virtual void F(string oldName) {}
+    public virtual void F(int[] oldArg) {}
+}
+class Child : Parent {
+    public override void F(string text) {}
+    public override void F(int[] array) {}
+}"#);
+    assert!(
+        diagnostic.contains("Argument 1 can bind to 'text' or 'array'"),
+        "{diagnostic}"
+    );
+    let diagnostic = err(r#"
+new Target().F(1, null);
+class Target {}
+static class Ext {
+    public static void F(this Target t, int n, string text) {}
+    public static void F(this Target t, int n, int[] array) {}
+}"#);
+    assert!(
+        diagnostic.contains("Argument 2 can bind to 'text' or 'array'"),
+        "{diagnostic}"
+    );
+    for source in [
+        "C.F(null); class C { public static void F(string x=null,int[] y=null){} public static void F(int[] y=null,string x=null){} }",
+        "C.F(null); class C { public static void F(string x){} public static void F(int[] x){} }",
+        "C.F(null,null); class C { public static void F(params string[] words){} public static void F(params int[][] arrays){} }",
+    ] {
+        let diagnostic = err(source);
+        assert!(diagnostic.contains("ambiguous call"), "{diagnostic}");
+        assert!(!diagnostic.contains("can bind to"), "{diagnostic}");
+    }
+}
+
+#[test]
+fn implicit_explicit_lifted_and_in_conversions_follow_roslyn() {
+    run_both(
+        include_str!("compatibility/match/conversion_operator.csxx"),
+        "2\n2\n15\n30\n8\n100\n22\n12\n102\n202\n202\n27\n8\n22\n27\n34\n43\n56\n18\n7\n7\n14\n214\n-1\n-2\n17\n217\n5\n7\nempty\n7\n17\n101\n123\n135\n2\n3\n3\n",
+    );
+}
+
+#[test]
+fn reject_invalid_and_ambiguous_user_conversions() {
+    reject(&[
+        (
+            include_str!("compatibility/reject/conversion_operator_chain.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_ambiguous.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_self.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_duplicate.csxx"),
+            "CSXX2002",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_base.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_as.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_explicit.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_interface.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/conversion_operator_unrelated.csxx"),
+            "CSXX1003",
+        ),
+    ]);
+}
+
+#[test]
+fn priorities_are_per_declaring_type_and_follow_applicability() {
+    // This program also runs unchanged with C# 14 / .NET 10.
+    run_both(
+        r#"using System;
+using System.Runtime.CompilerServices;
+using static First;
+using static Second;
+Console.WriteLine(Attention.Run(1));
+Console.WriteLine(Attention.Run(1,casual:true));
+Console.WriteLine(Attention.Run(1,gqa:true));
+Console.WriteLine(Attention.Widen(1));
+Console.WriteLine(Attention.Skip(1));
+Console.WriteLine(Attention.Choose(1));
+Console.WriteLine(Attention.Prefer(1));
+Console.WriteLine(Attention.Compare(1));
+Console.WriteLine(Attention.Apply(x => x+1));
+Console.WriteLine(Separate(1));
+var derived = new Child();
+Console.WriteLine(derived.Pick(1));
+Console.WriteLine(new Sample(1).Choice);
+public static class Attention
+{
+    [OverloadResolutionPriority(1)]
+    public static int Run(int q, bool casual=false) => casual ? 1 : 0;
+    public static int Run(int q, bool casual=false, bool gqa=false) => 2;
+    public static int Widen(int x) => -1;
+    [OverloadResolutionPriority(1+2)]
+    public static int Widen(double x) => 3;
+    [OverloadResolutionPriority(5)]
+    public static int Skip(string x) => -1;
+    public static int Skip(int x) => 4;
+    [System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute(-1)]
+    public static int Choose(int x) => -1;
+    public static int Choose(long x) => 5;
+    [OverloadResolutionPriority(5)]
+    public static int Prefer<T>(T x) => 6;
+    public static int Prefer(int x) => -1;
+    [OverloadResolutionPriority(1)]
+    public static int Compare(int x) => 7;
+    [OverloadResolutionPriority(1)]
+    public static int Compare(double x) => -1;
+    public static int Apply(Func<int,int> f) => -1;
+    [OverloadResolutionPriority(2)]
+    public static int Apply(Func<long,long> f) => (int)f(7);
+}
+public static class First
+{
+    [OverloadResolutionPriority(99)]
+    public static int Separate(double n) => -1;
+}
+public static class Second
+{
+    public static int Separate(int n) => 9;
+}
+public class Parent
+{
+    [OverloadResolutionPriority(1)]
+    public virtual int Pick(double value) => -1;
+    public int Pick(int value) => -1;
+}
+public class Child : Parent
+{
+    public override int Pick(double value) => 10;
+}
+public class Sample
+{
+    public int Choice;
+    public Sample(int n) { Choice = -1; }
+    [OverloadResolutionPriority(1)]
+    public Sample(long n) { Choice = 11; }
+}
+"#,
+        "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n",
+    );
+}
+
+#[test]
+fn priority_declaration_diagnostics() {
+    reject(&[
+        (
+            "class C { [OverloadResolutionPriority(1)] public void F() {} }",
+            "requires 'using System.Runtime.CompilerServices;'",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1),OverloadResolutionPriority(2)] public void F() {} }",
+            "duplicate OverloadResolutionPriority",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1.5)] public void F() {} }",
+            "constant int",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(2147483648)] public void F() {} }",
+            "constant int",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class C { [OverloadResolutionPriority(1)] static C() {} }",
+            "cannot be applied",
+        ),
+        (
+            "using System.Runtime.CompilerServices; class A { public virtual int F() => 1; } class B : A { [OverloadResolutionPriority(2)] public override int F() => 2; }",
+            "cannot be applied",
         ),
     ]);
 }

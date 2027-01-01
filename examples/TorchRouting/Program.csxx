@@ -1,0 +1,49 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+// The two routing shapes used by the tile-rs examples, with deterministic
+// scores so every selected weight and expert can be checked independently.
+const int rows = 32;
+const int hidden = 64;
+const int k = 8;
+var x = zeros(rows, hidden);
+var gate = zeros(hidden, 32);
+var logits = zeros(rows, 256);
+float[] xv = x.values;
+float[] wv = gate.values;
+float[] lv = logits.values;
+for (int i = 0; i < rows; i++)
+{
+    xv[i * hidden + i] = 1.0f;
+    for (int j = 0; j < 32; j++) wv[i * 32 + j] = 1000.0f + ((j + i * 3) % 32) * 0.125f;
+    for (int j = 0; j < 256; j++) lv[i * 256 + j] = 1000.0f + ((j + i * 3) % 256) * 0.125f;
+}
+
+using var scope = NewDisposeScope();
+var gateRoute = moe_routing(x, gate, k);
+var (weights, ids) = topk_softmax(logits, k);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != 2 || scope.Downloads != 0 || !gateRoute.indices.is_device_resident ||
+    !gateRoute.weights.is_device_resident || !weights.is_device_resident || !ids.is_device_resident)
+    throw new Exception("Routing materialized an intermediate tensor on the host.");
+#endif
+Verify(gateRoute.weights, gateRoute.indices, 32);
+Verify(weights, ids, 256);
+Console.WriteLine("MoE routing passed, 32 rows, 32 and 256 experts, top 8");
+
+static void Verify(Tensor weights, Tensor ids, int experts)
+{
+    double sum = 0;
+    for (int j = 0; j < 8; j++) sum += Math.Exp(-j * 0.125);
+    for (int i = 0; i < 32; i++)
+        for (int j = 0; j < 8; j++)
+        {
+            double expected = Math.Exp(-j * 0.125) / sum;
+            int index = (experts * 5 - 1 - j - i * 3) % experts;
+            if (ids.ReadCpuInt64(i * 8 + j) != index ||
+                !(Math.Abs(weights.ReadCpuSingle(i * 8 + j) - expected) < 0.00001))
+                throw new Exception("Unexpected routing decision.");
+        }
+}

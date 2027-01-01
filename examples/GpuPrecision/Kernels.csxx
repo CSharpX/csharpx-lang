@@ -1,0 +1,34 @@
+using System;
+using CSharpX;
+
+static unsafe class Kernels
+{
+    public static void Pack(float* input, Half* fp16, BFloat16* bf16, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            float value = input[i];
+            fp16[i] = __float2half_rn(value);
+            bf16[i] = __float2bfloat16_rn(value);
+        }
+    }
+
+    public static void Combine(Half* a, BFloat16* b, float* result, Half alpha, BFloat16 beta, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+            result[i] = (float)alpha * __half2float(a[i]) + (float)beta * __bfloat162float(b[i]);
+    }
+
+    // Address all 16-bit encodings, including subnormals and signed zero.
+    public static void Unpack(float* fp16, float* bf16, int count)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count)
+        {
+            fp16[i] = (float)__ushort_as_half((ushort)i);
+            bf16[i] = (float)__ushort_as_bfloat16((ushort)i);
+        }
+    }
+}

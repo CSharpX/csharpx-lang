@@ -33,10 +33,26 @@ fn siblings_nesting_and_escaping_cells() {
 }
 
 #[test]
+fn captured_out_declarations_share_storage_across_callbacks_and_workers() {
+    run(
+        include_str!("compatibility/match/captured_out.csxx"),
+        "1\n5\n19\n24\n24\n1\n21\n2\nretained\n37\n42\n42\n50\n51\n",
+    );
+}
+
+#[test]
 fn for_and_foreach_captures_instance_binding_and_method_groups() {
     run(
         include_str!("compatibility/match/delegates.csxx"),
         "13\nHello\n5\n5\n3\n4\n5\n10\n12\n2\n",
+    );
+}
+
+#[test]
+fn nested_method_groups_use_lexical_owners() {
+    run(
+        include_str!("compatibility/match/outer_method_group.csxx"),
+        "49\n17\nTrue\n25\n102\n24\n35\n46\n83\nnested\n",
     );
 }
 
@@ -150,6 +166,10 @@ fn unsafe_or_ambiguous_conversions_have_source_diagnostics() {
         ),
         ("delegate int Bad(ref int n);", "CSXX2025"),
         (
+            include_str!("compatibility/reject/outer_instance_group.csxx"),
+            "CSXX2017",
+        ),
+        (
             include_str!("compatibility/reject/static_capture.csxx"),
             "CSXX2025",
         ),
@@ -174,8 +194,20 @@ fn unsafe_or_ambiguous_conversions_have_source_diagnostics() {
             "CSXX2025",
         ),
         (
-            r#"using System; int.TryParse("1", out int n); Func<int> f=()=>n;"#,
+            r#"using System; int.TryParse("1", out int n); Func<int> f=static () => n;"#,
             "CSXX2025",
+        ),
+        (
+            "using System; class C { public static Func<int> Escape(out int n) { n=1; return () => n; } }",
+            "CSXX2025",
+        ),
+        (
+            r#"using System; bool b=false; bool ok=b && int.TryParse("1",out int n); Func<int> f=()=>n;"#,
+            "CSXX2021",
+        ),
+        (
+            r#"using System; int.TryParse("1",out long n); Func<long> f=()=>n;"#,
+            "CSXX2021",
         ),
         (
             "using System; class C { public static Func<int> Escape(ref int n) => () => n; }",

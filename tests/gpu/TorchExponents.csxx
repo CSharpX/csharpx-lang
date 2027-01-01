@@ -1,0 +1,83 @@
+using System;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+// All 65,536 storage words, including subnormals of either sign.
+var half=new Half[65536];
+var bf=new BFloat16[65536];
+for (int i=0;i<65536;i++)
+{
+    half[i]=BitConverter.UInt16BitsToHalf((ushort)i);
+    bf[i]=BitConverter.UInt16BitsToBFloat16((ushort)i);
+}
+var h=tensor(half,device:d);
+var b=tensor(bf,device:d);
+var hs=h.frexp();
+var bs=frexp(b);
+var hr=hs.Mantissa.ldexp(hs.Exponent);
+var br=ldexp(bs.Mantissa,bs.Exponent);
+var wide=tensor(new double[]{0.125,0.0,-0.0,double.MaxValue,BitConverter.UInt64BitsToDouble(1UL)},device:d);
+var exponents=tensor(new int[]{1024,int.MaxValue,int.MinValue,-1075,1074},device:d);
+var scaled=wide.ldexp(exponents);
+#if CSXX_GPU_HOST
+if (!hs.Mantissa.is_device_resident || !hs.Exponent.is_device_resident || !hr.is_device_resident ||
+    !bs.Mantissa.is_device_resident || !bs.Exponent.is_device_resident || !br.is_device_resident ||
+    !scaled.is_device_resident || scope.Downloads!=0)
+    throw new Exception("frexp and ldexp residency");
+#endif
+for (int i=0;i<65536;i++)
+{
+    int magnitude=i&32767;
+    float hv=hr.ReadCpuFloat16(i);
+    float bv=br.ReadCpuBFloat16(i);
+    if (magnitude>0x7c00 ? !float.IsNaN(hv) : BitConverter.HalfToUInt16Bits((Half)hv)!=i)
+        throw new Exception("Half round trip");
+    if (magnitude>0x7f80 ? !float.IsNaN(bv) : BitConverter.BFloat16ToUInt16Bits((BFloat16)bv)!=i)
+        throw new Exception("BFloat16 round trip");
+    if (magnitude==0 || magnitude>=0x7c00)
+    {
+        if (hs.Exponent.ReadCpuInt32(i)!=0) throw new Exception("Half special exponent");
+    }
+    else
+    {
+        float m=MathF.Abs(hs.Mantissa.ReadCpuFloat16(i));
+        if (m<0.5f || m>=1.0f) throw new Exception("Half mantissa");
+    }
+    if (magnitude==0 || magnitude>=0x7f80)
+    {
+        if (bs.Exponent.ReadCpuInt32(i)!=0) throw new Exception("BFloat16 special exponent");
+    }
+    else
+    {
+        float m=MathF.Abs(bs.Mantissa.ReadCpuBFloat16(i));
+        if (m<0.5f || m>=1.0f) throw new Exception("BFloat16 mantissa");
+    }
+}
+if (hs.Exponent.ReadCpuInt32(1)!=-23 || bs.Exponent.ReadCpuInt32(1)!=-132 ||
+    BitConverter.DoubleToUInt64Bits(scaled.ReadCpuDouble(0))!=0x7fc0000000000000UL ||
+    BitConverter.DoubleToUInt64Bits(scaled.ReadCpuDouble(1))!=0UL ||
+    BitConverter.DoubleToUInt64Bits(scaled.ReadCpuDouble(2))!=0x8000000000000000UL ||
+    scaled.ReadCpuDouble(3)!=4.4408920985006257e-16 || scaled.ReadCpuDouble(4)!=1.0)
+    throw new Exception("Exponent boundaries");
+var inputs=tensor(new float[]{0,1,2,4},device:d,requires_grad:true);
+var shifts=tensor(new int[]{-2,0,1,2},device:d);
+var a=inputs*2;
+if (!object.ReferenceEquals(a,ldexp_(a,shifts))) throw new Exception("In-place identity");
+a.sum().backward();
+if (inputs.grad.ReadCpuSingle(0)!=.5f || inputs.grad.ReadCpuSingle(3)!=8.0f)
+    throw new Exception("In-place ldexp gradient");
+int errors=0;
+try { shifts.frexp(); } catch (ArgumentException) { errors++; }
+try { shifts.ldexp_(shifts); } catch (ArgumentException) { errors++; }
+try { wide.ldexp(tensor(true,device:d)); } catch (ArgumentException) { errors++; }
+var saved=inputs.frexp();
+saved.Exponent.zero_();
+try { saved.Mantissa.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=4) throw new Exception("dtype and exponent mutation checks");
+Console.WriteLine("Torch binary exponents passed");

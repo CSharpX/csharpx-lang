@@ -1,0 +1,106 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+internal static class RecurrentMath
+{
+    internal static Tensor State(Tensor input, Tensor state, long[] shape)
+    {
+        if (state is null)
+        {
+            var zeros = new Tensor(shape,input.dtype);
+            zeros.BackingStorage.Placement = input.BackingStorage.Placement;
+            return zeros;
+        }
+        if (state.dtype!=input.dtype || state.dim()!=shape.Length)
+            throw new ArgumentException("Invalid recurrent state dtype or rank.");
+        for (int i=0; i<shape.Length; i++)
+            if (state.size(i)!=shape[i]) throw new ArgumentException("Invalid recurrent state shape.");
+        return state;
+    }
+
+    internal static (Tensor,Tensor) Step(int gates, nn.NonLinearities activation,
+                                         Tensor x, Tensor h, Tensor previous, Tensor cell,
+                                         Tensor bx, Tensor bh)
+    {
+        if (gates==1)
+        {
+            Tensor sum = x + h;
+            return (activation==nn.NonLinearities.Tanh ? sum.tanh() : sum.relu(),null);
+        }
+#if CSXX_GPU_HOST
+        Tensor fused = Tensor.RecurrentGate(x,h,gates==4 ? cell : previous,gates==4,bx,bh);
+        if (fused is not null)
+        {
+            if (gates==4) return (fused.select(0,0),fused.select(0,1));
+            return (fused,null);
+        }
+#endif
+        if (bx is not null) { x=x+bx; h=h+bh; }
+        if (gates==3)
+        {
+            // PyTorch resets the projected hidden vector including its bias.
+            Tensor[] input = x.chunk(3,-1);
+            Tensor[] hidden = h.chunk(3,-1);
+            Tensor reset = (input[0]+hidden[0]).sigmoid();
+            Tensor update = (input[1]+hidden[1]).sigmoid();
+            Tensor candidate = (input[2]+reset*hidden[2]).tanh();
+            return (candidate + update*(previous-candidate),null);
+        }
+        Tensor[] z = (x+h).chunk(4,-1);
+        Tensor next = z[1].sigmoid()*cell + z[0].sigmoid()*z[2].tanh();
+        return (z[3].sigmoid()*next.tanh(),next);
+    }
+}
+
+public abstract class RecurrentCell<TState,TResult> : Recurrent<TState,TResult>
+{
+    internal RecurrentCell(string name, int chunks, long inputs, long hidden, nn.NonLinearities nonLinearity,
+        bool hasBias, Device device, ScalarType? dtype)
+        : base(name,chunks,inputs,hidden,nonLinearity,hasBias,device,dtype,true,1,false,0,false) {}
+
+    public Parameter weight_ih { get => get_weight_ih(0); set => set_weight_ih(value,0); }
+    public Parameter weight_hh { get => get_weight_hh(0); set => set_weight_hh(value,0); }
+    public Parameter? bias_ih { get => get_bias_ih(0); set => set_bias_ih(value,0); }
+    public Parameter? bias_hh { get => get_bias_hh(0); set => set_bias_hh(value,0); }
+
+    internal (Tensor,Tensor) RunCell(Tensor input, Tensor h, Tensor c)
+    {
+        EnsureActive();
+        if ((input.dim()!=1 && input.dim()!=2) || input.size(-1)!=input_size)
+            throw new ArgumentException("Expected [features] or [batch,features].");
+        long[] dims = input.shape;
+        dims[dims.Length-1] = hidden_size;
+        h = RecurrentMath.State(input,h,dims);
+        if (gates==4) c = RecurrentMath.State(input,c,dims);
+        bool combine = CombineBias(input,0,false);
+        return RecurrentMath.Step(gates,activation,Affine(input,0,false,combine),Affine(h,0,true,combine),h,c,
+                                  combine ? bias_ih : null,combine ? bias_hh : null);
+    }
+}
+
+public sealed class RNNCell : RecurrentCell<Tensor,Tensor>
+{
+    internal RNNCell(long inputs, long hidden, nn.NonLinearities kind, bool bias, Device device, ScalarType? dtype)
+        : base("RNNCell",1,inputs,hidden,kind,bias,device,dtype) {}
+    public override Tensor forward(Tensor input, Tensor? h0 = null) => RunCell(input,h0,null).Item1;
+    public new Tensor call(Tensor input, Tensor? h0 = null) => base.call(input,h0);
+}
+
+public sealed class GRUCell : RecurrentCell<Tensor,Tensor>
+{
+    internal GRUCell(long inputs, long hidden, bool bias, Device device, ScalarType? dtype)
+        : base("GRUCell",3,inputs,hidden,nn.NonLinearities.Tanh,bias,device,dtype) {}
+    public override Tensor forward(Tensor input, Tensor? h0 = null) => RunCell(input,h0,null).Item1;
+    public new Tensor call(Tensor input, Tensor? h0 = null) => base.call(input,h0);
+}
+
+public sealed class LSTMCell : RecurrentCell<(Tensor,Tensor)?,(Tensor,Tensor)>
+{
+    internal LSTMCell(long inputs, long hidden, bool bias, Device device, ScalarType? dtype)
+        : base("LSTMCell",4,inputs,hidden,nn.NonLinearities.Tanh,bias,device,dtype) {}
+    public override (Tensor,Tensor) forward(Tensor input, (Tensor,Tensor)? h0_c0 = null)
+        => h0_c0.HasValue ? RunCell(input,h0_c0.Value.Item1,h0_c0.Value.Item2) : RunCell(input,null,null);
+    public new (Tensor,Tensor) call(Tensor input, (Tensor,Tensor)? h0_c0 = null) => base.call(input,h0_c0);
+}

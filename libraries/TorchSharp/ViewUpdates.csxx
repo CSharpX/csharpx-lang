@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // This object lives only until the write completes. Never attach a
+        // reference back to the live root to the saved backward subgraph.
+        private sealed class UpdatedView
+        {
+            internal Tensor Root;
+            internal Tensor Before;
+            internal int[] Offsets;
+            internal int Width;
+        }
+
+        private Tensor SnapshotUpdate(out UpdatedView view)
+        {
+            view = null;
+            Tensor root = this;
+            while (root.tracking)
+            {
+                if (root.history == null || root.released)
+                    throw new InvalidOperationException("Use no_grad() before modifying a tracked leaf or a view of a leaf.");
+                GradNode node = root.history;
+                if (node.Left is null || node.Left.version != version) break;
+                if (!SharesLayout(node.Kind))
+                    throw new InvalidOperationException("Unsupported shared-storage update.");
+                root = node.Left;
+            }
+            if (root.released) throw new InvalidOperationException("The input graph has already been released.");
+            Tensor prior = root.detach().clone();
+            prior.Mutation.Current = Revision;
+            prior.history = root.history;
+            prior.tracking = root.tracking;
+            if (object.ReferenceEquals(root,this)) return prior;
+
+            var state = new UpdatedView();
+            state.Root = root;
+            state.Before = prior;
+            state.Width = UpdateWidth(root);
+            state.Offsets = UpdateOffsets(root,state.Width);
+            view = state;
+            Tensor previous;
+            if (root.dense)
+            {
+                // Reuse the base snapshot. Only the backward rule needs the
+                // logical offsets, including when this is a transposed slice.
+                previous = new Tensor(prior,dimensions,steps,count == 0 ? 0 : origin - root.origin);
+                Track(previous,Op.Take,prior,null,1.0f,state.Width);
+                previous.history.LogicalOffsets = state.Offsets;
+            }
+            else previous = prior.GatherBlocks(null,dimensions,state.Offsets,state.Width);
+            previous.dimensionNames = dimensionNames;
+            return previous;
+        }
+
+        // Use whole rows only if both the gather and its scatter adjoint
+        // can address every block in units of the same width.
+        private int UpdateWidth(Tensor root)
+        {
+            if (!root.dense || count == 0) return 1;
+            int width = 1;
+            int axis = dimensions.Length-1;
+            while (axis >= 0)
+            {
+                if (dimensions[axis] > 1 && steps[axis] != width) break;
+                width *= (int)dimensions[axis];
+                axis--;
+            }
+            if (root.count % width != 0 || (origin-root.origin) % width != 0) return 1;
+            while (axis >= 0)
+            {
+                if (dimensions[axis] > 1 && steps[axis] % width != 0) return 1;
+                axis--;
+            }
+            return width;
+        }
+
+        private int[] UpdateOffsets(Tensor root, int width)
+        {
+            int[] starts = new int[count / width];
+            if (root.dense)
+            {
+                for (int i=0;i<starts.Length;i++)
+                {
+                    int offset = Address(i*width) - root.origin;
+                    if (offset < 0 || offset > root.count-width)
+                        throw new InvalidOperationException("The view exceeds its differentiable base.");
+                    starts[i] = offset;
+                }
+                return starts;
+            }
+            var positions = new Dictionary<int,int>();
+            for (int i=0;i<root.count;i++)
+            {
+                int address = root.Address(i);
+                if (positions.ContainsKey(address))
+                    throw new InvalidOperationException("Overlapping base storage cannot be updated.");
+                positions[address] = i;
+            }
+            for (int i=0;i<count;i++)
+            {
+                if (!positions.TryGetValue(Address(i),out int position))
+                    throw new InvalidOperationException("The view exceeds its differentiable base.");
+                starts[i] = position;
+            }
+            return starts;
+        }
+    }
+}

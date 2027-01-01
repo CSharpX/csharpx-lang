@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // Capture the sequence of references, never clone the tensor storage.
+    // In particular, a matrix-chain planner may replace vector endpoints.
+    private static Tensor[] TensorItems(IList<Tensor> tensors)
+    {
+        if (tensors == null) throw new ArgumentNullException("tensors");
+        Tensor[] snapshot = new Tensor[tensors.Count];
+        tensors.CopyTo(snapshot,0);
+        return snapshot;
+    }
+
+    public static Tensor cat(IList<Tensor> tensors, long dim = 0) => cat(TensorItems(tensors),dim);
+    public static Tensor concat(IList<Tensor> tensors, long dim = 0) => cat(TensorItems(tensors),dim);
+    public static Tensor concatenate(IList<Tensor> tensors, long axis = 0) => cat(TensorItems(tensors),axis);
+    public static Tensor dstack(IList<Tensor> tensors) => dstack(TensorItems(tensors));
+    public static Tensor hstack(IList<Tensor> tensors) => hstack(TensorItems(tensors));
+    public static Tensor vstack(IList<Tensor> tensors) => vstack(TensorItems(tensors));
+    public static Tensor row_stack(IList<Tensor> tensors) => row_stack(TensorItems(tensors));
+    public static Tensor column_stack(IList<Tensor> tensors) => column_stack(TensorItems(tensors));
+
+    public static Tensor cat(IEnumerable<Tensor> tensors, long dim = 0) => cat(tensors.ToArray(), dim);
+    public static Tensor concat(IEnumerable<Tensor> tensors, long dim = 0) => cat(tensors.ToArray(), dim);
+    public static Tensor stack(IEnumerable<Tensor> tensors, long dim = 0) => stack(tensors.ToArray(), dim);
+
+    public static IEnumerable<Tensor> atleast_1d(params Tensor[] input) => input.Select(t => t.atleast_1d());
+    public static IEnumerable<Tensor> atleast_2d(params Tensor[] input) => input.Select(t => t.atleast_2d());
+    public static IEnumerable<Tensor> atleast_3d(params Tensor[] input) => input.Select(t => t.atleast_3d());
+
+    public static Tensor hstack(params Tensor[] tensors)
+    {
+        var parts = atleast_1d(tensors).ToArray();
+        return cat(parts, parts.Length > 0 && parts[0].dim() == 1 ? 0 : 1);
+    }
+
+    public static Tensor hstack(IEnumerable<Tensor> tensors) => hstack(tensors.ToArray());
+    public static Tensor vstack(params Tensor[] tensors) => cat(atleast_2d(tensors).ToArray(), 0);
+    public static Tensor vstack(IEnumerable<Tensor> tensors) => vstack(tensors.ToArray());
+    public static Tensor row_stack(params Tensor[] tensors) => vstack(tensors);
+    public static Tensor dstack(params Tensor[] tensors) => cat(atleast_3d(tensors).ToArray(), 2);
+    public static Tensor dstack(IEnumerable<Tensor> tensors) => dstack(tensors.ToArray());
+
+    public static Tensor column_stack(params Tensor[] tensors)
+    {
+        Tensor[] parts = new Tensor[tensors.Length];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var x = tensors[i];
+            parts[i] = x.dim() < 2 ? x.atleast_1d().unsqueeze(1) : x;
+        }
+        return cat(parts, 1);
+    }
+
+    public static Tensor block_diag(params Tensor[] tensors)
+    {
+        if (tensors.Length == 0) return zeros(1, 0);
+        var blocks = atleast_2d(tensors).ToArray();
+        long width = 0;
+        long rows = 0;
+        foreach (Tensor block in blocks)
+        {
+            if (block.dim() != 2) throw new ArgumentException("block_diag expects scalars, vectors or matrices.");
+            width += block.size(1);
+            rows += block.size(0);
+        }
+        Tensor.Count(new long[] {rows, width});
+        long start = 0;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            var x = blocks[i];
+            long n = x.size(0);
+            long stop = start + x.size(1);
+            Tensor left = zeros(new long[] {n, start}, dtype:x.dtype, device:x.PreferredDevice);
+            Tensor right = zeros(new long[] {n, width-stop}, dtype:x.dtype, device:x.PreferredDevice);
+            blocks[i] = cat(new Tensor[] {left,x,right}, 1);
+            start = stop;
+        }
+        return cat(blocks, 0);
+    }
+
+    public static Tensor[] tensor_split(Tensor input, Tensor indices_or_sections, long dim = 0)
+        => input.tensor_split(indices_or_sections, dim);
+
+
+    public static Tensor[] hsplit(Tensor input, long size) => input.hsplit(size);
+    public static Tensor[] hsplit(Tensor input, long[] indices_or_sections) => input.hsplit(indices_or_sections);
+    public static Tensor[] hsplit(Tensor input, Tensor indices_or_sections) => input.hsplit(indices_or_sections);
+    public static Tensor[] hsplit(Tensor input, (long, long) indices_or_sections)
+        => input.hsplit(indices_or_sections.Item1, indices_or_sections.Item2);
+    public static Tensor[] hsplit(Tensor input, (long, long, long) indices_or_sections)
+        => input.hsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3);
+    public static Tensor[] hsplit(Tensor input, (long, long, long, long) indices_or_sections)
+        => input.hsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3, indices_or_sections.Item4);
+
+    public static Tensor[] vsplit(Tensor input, long size) => input.vsplit(size);
+    public static Tensor[] vsplit(Tensor input, long[] indices_or_sections) => input.vsplit(indices_or_sections);
+    public static Tensor[] vsplit(Tensor input, Tensor indices_or_sections) => input.vsplit(indices_or_sections);
+
+    public static Tensor[] dsplit(Tensor input, long size) => input.dsplit(size);
+    public static Tensor[] dsplit(Tensor input, long[] indices_or_sections) => input.dsplit(indices_or_sections);
+    public static Tensor[] dsplit(Tensor input, Tensor indices_or_sections) => input.dsplit(indices_or_sections);
+    public static Tensor[] dsplit(Tensor input, (long, long) indices_or_sections)
+        => input.dsplit(indices_or_sections.Item1, indices_or_sections.Item2);
+    public static Tensor[] dsplit(Tensor input, (long, long, long) indices_or_sections)
+        => input.dsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3);
+    public static Tensor[] dsplit(Tensor input, (long, long, long, long) indices_or_sections)
+        => input.dsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3, indices_or_sections.Item4);
+
+    public partial class Tensor
+    {
+        public Tensor atleast_1d() => dim() == 0 ? unsqueeze(0) : this;
+        public Tensor atleast_2d() => dim() < 2 ? atleast_1d().unsqueeze(0) : this;
+        public Tensor atleast_3d() => dim() < 3 ? atleast_2d().unsqueeze(2) : this;
+        public static Tensor block_diag(params Tensor[] tensors) => torch.block_diag(tensors);
+
+        public Tensor[] tensor_split(Tensor indices, long dim = 0)
+        {
+            if (indices.dtype != ScalarType.Int64 || indices.dim() > 1)
+                throw new ArgumentException("tensor_split expects an Int64 scalar or vector of cut points.");
+            indices.EnsureHost(false);
+            if (indices.dim() == 0) return tensor_split(indices.ReadInteger(indices.origin), dim);
+            long[] cuts = new long[indices.count];
+            for (int i = 0; i < cuts.Length; i++) cuts[i] = indices.ReadInteger(indices.Address(i));
+            return tensor_split(cuts, dim);
+        }
+
+        private int SplitAxis(int axis, int rank)
+        {
+            if (dim() < rank) throw new ArgumentException("The input rank is too small for this split.");
+            return dim() == 1 ? 0 : axis;
+        }
+
+        private Tensor[] SplitEvenly(long sections, int axis)
+        {
+            if (sections < 1 || size(axis) % sections != 0)
+                throw new ArgumentException("The number of sections must evenly divide this axis.");
+            return tensor_split(sections, axis);
+        }
+
+        public Tensor[] hsplit(long size) => SplitEvenly(size, SplitAxis(1, 1));
+        public Tensor[] hsplit(params long[] sizes) => tensor_split(sizes, SplitAxis(1, 1));
+        public Tensor[] hsplit(Tensor indices) => tensor_split(indices, SplitAxis(1, 1));
+
+        public Tensor[] vsplit(long size) => SplitEvenly(size, SplitAxis(0, 2));
+        public Tensor[] vsplit(params long[] sizes) => tensor_split(sizes, SplitAxis(0, 2));
+        public Tensor[] vsplit(Tensor indices) => tensor_split(indices, SplitAxis(0, 2));
+
+        public Tensor[] dsplit(long size) => SplitEvenly(size, SplitAxis(2, 3));
+        public Tensor[] dsplit(params long[] sizes) => tensor_split(sizes, SplitAxis(2, 3));
+        public Tensor[] dsplit(Tensor indices) => tensor_split(indices, SplitAxis(2, 3));
+        public Tensor[] dsplit((long, long) indices_or_sections)
+            => dsplit(indices_or_sections.Item1, indices_or_sections.Item2);
+        public Tensor[] dsplit((long, long, long) indices_or_sections)
+            => dsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3);
+        public Tensor[] dsplit((long, long, long, long) indices_or_sections)
+            => dsplit(indices_or_sections.Item1, indices_or_sections.Item2, indices_or_sections.Item3, indices_or_sections.Item4);
+    }
+}

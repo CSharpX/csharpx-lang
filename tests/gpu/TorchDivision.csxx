@@ -1,0 +1,92 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] { -7, 7, -6, 6, -3, 3 }, new long[] { 2, 3 }, device:target);
+var y = tensor(new float[] { 2, -2, 3 }, device:target);
+var alias = x.detach();
+#if CSXX_GPU_HOST
+long calls = scope.Dispatches;
+long reads = scope.Downloads;
+#endif
+var f = floor_divide(input:x,other:y);
+var t = divide(left:x,right:y,rounding_mode:RoundingMode.trunc);
+var m = x.fmod(target:y);
+var z = remainder_(left:x,right:y);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != calls+4 || scope.Downloads != reads || !x.is_device_resident ||
+    !f.is_device_resident || !t.is_device_resident || !m.is_device_resident)
+    throw new Exception("Expected four resident operations on a shared row");
+#endif
+if (!object.ReferenceEquals(x,z) || alias.ReadCpuSingle(0) != 1 || alias.ReadCpuSingle(1) != -1 ||
+    t.ReadCpuSingle(1) != -3 || f.ReadCpuSingle(0) != -4 || m.ReadCpuSingle(1) != 1)
+    throw new Exception("Divisor and dividend signs or update alias");
+if (MathF.CopySign(1.0f,m.ReadCpuSingle(2)) != -1.0f ||
+    MathF.CopySign(1.0f,z.ReadCpuSingle(2)) != -1.0f)
+    throw new Exception("Remainder lost negative zero");
+var d = tensor(new double[] { 1.0, -1.0, -0.0 });
+var floored = d.div(target:0.1,rounding_mode:RoundingMode.floor);
+if (floored.ReadCpuDouble(0) != 9.0 || floored.ReadCpuDouble(1) != -10.0 ||
+    Math.CopySign(1.0,floored.ReadCpuDouble(2)) != -1.0)
+    throw new Exception("Floating floor division at a rounding boundary");
+var a = tensor(new long[] {9007199254740997L,long.MinValue});
+var r = a.remainder(scalar:-1L);
+if (r.ReadCpuInt64(1) != 0 || a.div(-3L,RoundingMode.floor).ReadCpuInt64(0) != -3002399751580333L)
+    throw new Exception("Int64 precision");
+var live = tensor(new long[] {9007199254740997L,-8L,7L,18L},new long[] {2,2},device:target);
+var divisors = tensor(new long[] {3,-2},device:target);
+#if CSXX_GPU_HOST
+long moved = scope.DownloadBytes;
+long syncs = scope.StreamSynchronizations;
+long upload = scope.UploadBytes;
+#endif
+var unblocked = live.remainder(3L);
+#if CSXX_GPU_HOST
+if (!unblocked.is_device_resident || scope.StreamSynchronizations != syncs ||
+    scope.UploadBytes != upload || scope.DownloadBytes != moved)
+    throw new Exception("An immediate divisor needs no transfer or validation read");
+#endif
+var resident = live.div_(divisors,RoundingMode.floor);
+#if CSXX_GPU_HOST
+if (!resident.is_device_resident || scope.DownloadBytes != moved + 4)
+    throw new Exception("Expected only the device validation word");
+#endif
+if (unblocked.ReadCpuInt64(0) != 1 || resident.ReadCpuInt64(0) != 3002399751580332L ||
+    resident.ReadCpuInt64(1) != 4 || resident.ReadCpuInt64(3) != -9)
+    throw new Exception("Resident integer quotient or residue");
+var bad = tensor(new long[] { 2,0 },device:target);
+bool failed = false;
+try { live.fmod_(bad); } catch (DivideByZeroException) { failed = true; }
+if (!failed || live.ReadCpuInt64(0) != 3002399751580332L || live.ReadCpuInt64(3) != -9)
+    throw new Exception("Failed integer dispatch changed the input");
+var one = ones(2,0,3,dtype:int64);
+if (one.div(0,RoundingMode.floor).numel()!=0) throw new Exception("Empty division");
+int errors = 0;
+try { a.div_(tensor(new long[] { 3,0 }),RoundingMode.trunc); } catch (DivideByZeroException) { errors++; }
+try { a.floor_divide_(-1L); } catch (OverflowException) { errors++; }
+try { a.true_divide_(2); } catch (ArgumentException) { errors++; }
+try { a.div(1,(RoundingMode)7); } catch (ArgumentOutOfRangeException) { errors++; }
+try { a.div_(ones(3,2,dtype:int64),RoundingMode.floor); } catch (ArgumentException) { errors++; }
+try { a.fmod_(0); } catch (DivideByZeroException) { errors++; }
+try { tensor(new bool[] { true }).remainder(true); } catch (ArgumentException) { errors++; }
+if (a.ReadCpuInt64(0) != 9007199254740997L || a.ReadCpuInt64(1) != long.MinValue)
+    throw new Exception("A rejected update partially wrote into its destination");
+var leaf = tensor(new float[] { -5,7 },device:target,requires_grad:true);
+try { leaf.div_(2); } catch (InvalidOperationException) { errors++; }
+try { leaf.floor_divide(2).sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors != 9) throw new Exception("Expected nine invalid divisions");
+var scale = tensor(2.0f,device:target,requires_grad:true);
+var rem = leaf.remainder(scale);
+rem.sum().backward();
+if (leaf.grad.ReadCpuSingle(0) != 1 || leaf.grad.ReadCpuSingle(1) != 1 || scale.grad.item() != 0)
+    throw new Exception("Broadcasted modulo gradient");
+var scaled = tensor(new float[] { -3,4,8 },device:target,requires_grad:true);
+var q = scaled.mul(3).divide_(2,RoundingMode.floor);
+q.sum().backward();
+if (scaled.grad.sum().item()!=0) throw new Exception("Rounded quotient derivative");
+Console.WriteLine("Division modes passed");

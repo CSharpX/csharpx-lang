@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Generic;
+object a = 14;
+var dictionary = new Dictionary<object,string>();
+dictionary[a] = "int";
+dictionary[14L] = "long";
+dictionary["one"] = "string";
+dictionary[new Key(17)] = "custom";
+Console.WriteLine(dictionary.Count);
+Console.WriteLine(dictionary[14]);
+Console.WriteLine(dictionary[(object)14L]);
+Console.WriteLine(dictionary["o"+Key.Tail()]);
+Console.WriteLine(dictionary[new Key(17)]);
+var list = new List<object>() { 10, 11L, "value", new Key(41), null };
+Console.WriteLine(list.Contains(10) && !list.Contains(11) && list.Contains(new Key(41)) && list.Contains(null));
+var set = new HashSet<object>();
+set.Add(1);
+set.Add(1);
+set.Add(1u);
+set.Add(null);
+set.Add(null);
+Console.WriteLine(set.Count);
+Console.WriteLine(set.Contains(1) && set.Contains(null) && set.Contains((object)1u));
+object[] values = new object[] { "one", 2, 3L, true, 'a', null, 0.5f, 1.5 };
+Console.WriteLine((int)values[1] + (long)values[2]);
+Console.WriteLine(values[3].ToString()+" "+values[4].ToString());
+Console.WriteLine((float)values[6]+(double)values[7]);
+sealed class Key {
+    private int n;
+    public Key(int value) { n = value; }
+    public override bool Equals(object other) => other is Key key && n==key.n;
+    public override int GetHashCode() => n;
+    public static string Tail() => "ne";
+}

@@ -82,7 +82,10 @@ impl Emitter {
     }
 
     fn enter_native_com_frame(&mut self) -> Option<String> {
-        if !self.freestanding && self.gc.is_active() && !self.ffi_exports.is_empty() {
+        if !self.freestanding
+            && self.gc.is_active()
+            && (!self.ffi_exports.is_empty() || !self.gc.delegates.is_empty())
+        {
             let frame = self.frame();
             Some(self.value(format_args!("call ptr @csxx_ffi_enter(ptr {frame})")))
         } else {

@@ -234,3 +234,95 @@ fn user_types_hide_imported_standard_types_even_without_methods() {
         );
     }
 }
+
+#[test]
+fn partial_intrinsics_keep_their_own_imports_after_merge_and_cache_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("App.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><ImplicitUsings>disable</ImplicitUsings></PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        "Parts.Report<int>(); System.Console.WriteLine(Parts.Value);",
+    )
+    .unwrap();
+    let run = || {
+        command()
+            .current_dir(root)
+            .env("CSXX_CACHE_DIR", root.join("cache"))
+            .env_remove("CSXX_NO_CACHE")
+            .args(["run", "."])
+            .output()
+            .unwrap()
+    };
+    let imports = "using System; using System.IO;";
+    let code = r#"static partial class Parts {
+        public static int Value = Math.Abs(-23);
+        public static void Report<T>() {
+            Console.WriteLine(File.Exists("not-present"));
+        }
+    }"#;
+    for (first, second) in [("A", "B"), ("B", "A")] {
+        let a = root.join(format!("{first}.csxx"));
+        let b = root.join(format!("{second}.csxx"));
+        fs::write(&a, "static partial class Parts { }").unwrap();
+        fs::write(&b, format!("{imports}\n{code}")).unwrap();
+        for _ in 0..2 {
+            let out = run();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"False\n23\n");
+        }
+        fs::write(&a, format!("{imports}\nstatic partial class Parts {{ }}")).unwrap();
+        for (usings, missing) in [
+            ("using System;", "File.Exists"),
+            ("using System.IO;", "Math.Abs"),
+        ] {
+            fs::write(&b, format!("{usings}\n{code}")).unwrap();
+            let out = run();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                errors.contains(&format!("{second}.csxx:")) && errors.contains(missing),
+                "{out:?}"
+            );
+            fs::write(&b, format!("{imports}\n{code}")).unwrap();
+            assert_eq!(run().stdout, b"False\n23\n");
+        }
+    }
+}
+
+#[test]
+fn imported_intrinsic_method_groups_survive_partial_delegate_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("App.csxxproj"), r#"<Project Sdk="CSharpX.Sdk"/>"#).unwrap();
+    fs::write(root.join("A.csxx"), "P.Run(); static partial class P { }").unwrap();
+    fs::write(
+        root.join("B.csxx"),
+        r#"using System;
+using System.IO;
+static partial class P {
+    public static void Run() {
+        Action<string> log = Console.WriteLine;
+        Action<string> full = System.Console.WriteLine;
+        Func<int,int> positive = Math.Abs;
+        Func<string,bool> exists = File.Exists;
+        log("partial");
+        Console.WriteLine(log == full);
+        Console.WriteLine(positive(-7));
+        Console.WriteLine(exists("does-not-exist"));
+    }
+}"#,
+    )
+    .unwrap();
+    let out = command()
+        .current_dir(root)
+        .args(["run", "."])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"partial\nTrue\n7\nFalse\n");
+}

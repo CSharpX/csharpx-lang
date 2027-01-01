@@ -1,0 +1,44 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var data = new float[151936];
+data[24577] = data[151935] = 2;
+var logits = tensor(data, device:target, requires_grad:true).view(1,151936).relu();
+var token = logits.argmax(-1,true);
+#if CSXX_GPU_HOST
+if (!token.is_device_resident || scope.Downloads != 0 || scope.Uploads != 1 || scope.DeviceAllocations != 3)
+    throw new Exception("Vocabulary selection should be device resident.");
+#endif
+if (token.dtype != int64 || token.dim() != 2 || token.size(0) != 1 || token.size(1) != 1 ||
+    token.requires_grad || token.item<long>() != 24577) throw new Exception("Greedy token selection");
+#if CSXX_GPU_HOST
+if (scope.DownloadBytes != 8 || scope.StreamSynchronizations != 1) throw new Exception("Token transfer");
+#endif
+var exceptional = tensor(new float[]{float.NegativeInfinity, float.NaN, float.PositiveInfinity, float.NaN},
+                         device:target);
+if (argmin(exceptional).item<long>() != 1 || argmax(exceptional).item<long>() != 1 ||
+    zeros(0,3,device:target).argmin(1).numel() != 0) throw new Exception("Exceptional reduction");
+int errors = 0;
+try { zeros(3,0).argmin(1); } catch (ArgumentException) { errors++; }
+try { zeros(0,3).argmax(); } catch (ArgumentException) { errors++; }
+try { tensor(true).argmax(); } catch (ArgumentException) { errors++; }
+if (errors != 3) throw new Exception("Reduction error handling");
+var predicted = tensor(new float[] {0,1,2,2, 1,-1,0,0}, device:target).view(2,4).argmax(1);
+var table = tensor(new float[] {3,4, 5,6, 7,8, 9,10}, device:target).view(4,2);
+long uploads = scope.Uploads;
+long downloads = scope.Downloads;
+var embedded = nn.functional.embedding(predicted,table);
+var selected = table.index_select(0,predicted);
+if (scope.Uploads != uploads || scope.Downloads != downloads) throw new Exception("Token host round trip");
+if (embedded[0,1].item() != 8 || selected[1,0].item() != 3) throw new Exception("Device lookup");
+try { nn.functional.embedding(predicted,table.narrow(0,0,2)); } catch (ArgumentOutOfRangeException) { errors++; }
+predicted[0].fill_(4);
+try { nn.functional.embedding(predicted,table); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors != 5) throw new Exception("Index bounds were not revalidated");
+Console.WriteLine("Greedy selection passed");

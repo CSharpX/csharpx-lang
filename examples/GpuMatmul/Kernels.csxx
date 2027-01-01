@@ -1,0 +1,72 @@
+using System;
+using CSharpX;
+
+static unsafe class Kernels
+{
+    public static void Matmul(float* a, float* b, float* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+    public static void MatmulHalf(Half* a, Half* b, Half* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+    public static void MatmulBFloat(BFloat16* a, BFloat16* b, BFloat16* c, int m, int k, int n)
+        => TileMatmul(a, b, c, m, k, n);
+
+    public static void MatmulT(float* a, float* b, float* c, int m, int k, int n)
+        => TileMatmulT(a, b, c, m, k, n);
+    public static void MatmulTHalf(Half* a, Half* b, Half* c, int m, int k, int n)
+        => TileMatmulT(a, b, c, m, k, n);
+    public static void MatmulTBFloat(BFloat16* a, BFloat16* b, BFloat16* c, int m, int k, int n)
+        => TileMatmulT(a, b, c, m, k, n);
+
+    public static void BatchMatmul(float* a, float* b, float* c, int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmul(a, b, c, m, k, n, leftBatches, rightBatches);
+    public static void BatchMatmulT(float* a, float* b, float* c, int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void MatmulLeftT(float* a, float* b, float* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulLeftTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulLeftTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n)
+        => TileMatmulLeftT(a, b, c, m, k, n);
+
+    public static void MatmulBothT(float* a, float* b, float* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void MatmulBothTHalf(Half* a, Half* b, Half* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void MatmulBothTBFloat(BFloat16* a, BFloat16* b, BFloat16* c,
+                                     int m, int k, int n)
+        => TileMatmulBothT(a, b, c, m, k, n);
+
+    public static void BatchMatmulLeftT(float* a, float* b, float* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulLeftT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BatchMatmulBothT(float* a, float* b, float* c,
+                                     int m, int k, int n, int leftBatches, int rightBatches)
+        => TileBatchMatmulBothT(a, b, c, m, k, n, leftBatches, rightBatches);
+
+    public static void BroadcastMatmul(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmul(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulLeftT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulLeftT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+
+    public static void BroadcastMatmulBothT(float* a, float* b, float* c,
+        int m, int k, int n, int leftOuter, int leftInner, int rightOuter, int rightInner)
+        => TileBatchMatmulBothT(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner);
+}

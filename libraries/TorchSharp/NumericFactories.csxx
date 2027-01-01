@@ -1,0 +1,108 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Tensor ArrayHeader(int length, long[] shape, ScalarType type)
+        {
+            if (shape != null && Count(shape) != length)
+                throw new ArgumentException("Array shape must match its length.");
+            return new Tensor(shape ?? new long[] { length }, type, false);
+        }
+
+        internal static Tensor Wrap(long[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Int64);
+            result.version.Longs = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(int[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Int32);
+            result.version.Ints = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(short[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Int16);
+            result.version.Shorts = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(byte[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Byte);
+            result.version.Bytes = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(sbyte[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Int8);
+            result.version.Signed = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(bool[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Bool);
+            result.version.Bools = data;
+            return result;
+        }
+
+        internal static Tensor Wrap(double[] data, long[] shape)
+        {
+            if (data == null) throw new ArgumentNullException("data");
+            var result = ArrayHeader(data.Length, shape, ScalarType.Float64);
+            result.version.Doubles = data;
+            return result;
+        }
+    }
+
+    public static Tensor tensor(long scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new long[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(long[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(int scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(int scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new int[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(int[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(short scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(short scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new short[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(short[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(byte scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(byte scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new byte[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(byte[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(sbyte scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(sbyte scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new sbyte[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(sbyte[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(bool scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new bool[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(bool[] data) => Tensor.Wrap(data, null).BorrowInput();
+
+    public static Tensor tensor(double scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
+        => Finish(Tensor.Wrap(new double[] { scalar }, new long[0]), dtype, device, requires_grad);
+    public static Tensor from_array(double[] data) => Tensor.Wrap(data, null).BorrowInput();
+}

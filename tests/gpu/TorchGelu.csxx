@@ -1,0 +1,79 @@
+using System;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] { -1,0,1 }, device:target);
+var quick = nn.functional.quick_gelu(x);
+var layer = nn.GELU();
+layer.approximate = GELU.Approximate.tanh;
+var approx = layer.forward(x);
+var alias = x.alias();
+#if CSXX_GPU_HOST
+long allocated = scope.DeviceAllocations;
+long calls = scope.Dispatches;
+#endif
+var y = nn.functional.gelu(x, inplace:true);
+if (object.ReferenceEquals(x, y)) throw new Exception("In-place module result must be a distinct alias");
+#if CSXX_GPU_HOST
+if (!y.is_device_resident || scope.Uploads != 1 || scope.Downloads != 0 ||
+    scope.StreamSynchronizations != 0 || scope.DeviceAllocations != allocated || scope.Dispatches != calls + 1)
+    throw new Exception("GELU must update the same allocation in a single dispatch");
+#endif
+if (MathF.Abs(alias[0].item()+0.158655254f) > 1e-6f || y[1].item() != 0 ||
+    MathF.Abs(x[2].item()-0.841344746f) > 1e-6f || MathF.Abs(quick[2].item()-0.845795766f) > 1e-6f ||
+    MathF.Abs(approx[2].item()-0.84119199f) > 1e-6f) throw new Exception("GELU modes");
+var after = nn.ReLU(inplace:true).forward(y);
+if (after[0].item() != 0 || x[0].item() != 0) throw new Exception("Shared ReLU");
+var h = nn.Sigmoid(true).forward(after);
+if (h[1].item() != 0.5f || MathF.Abs(nn.Tanh(true).forward(h)[1].item()-0.462117157f) > 1e-6f)
+    throw new Exception("Shared activations");
+
+var z = tensor(new float[] { 1,2,3,4,5,6,7,8,9 }, new long[] {3,3}, device:target);
+var words = tensor(new long[] {9007199254740993L,1,2,3}, new long[] {2,2}, device:target);
+var bytes = tensor(new byte[] {1,2,3,4}, new long[] {2,2}, device:target);
+var shorts = tensor(new short[] {10,20,30,40}, new long[] {2,2}, device:target);
+#if CSXX_GPU_HOST
+long before = scope.Downloads;
+#endif
+z.t().copy_(z);
+z.narrow(0,1,2).copy_(z.narrow(0,0,2));
+z.t().narrow(0,1,1).neg_();
+words.t().copy_(words);
+shorts.t().copy_(shorts);
+bytes.t().copy_(bytes);
+#if CSXX_GPU_HOST
+if (scope.Downloads != before || !z.is_device_resident || !words.is_device_resident)
+    throw new Exception("Strided resident write staged on host");
+#endif
+if (z[0,1].item() != -4 || z[1,2].item() != 7 || z[2,1].item() != -5 ||
+    words[0,0].item<long>() != 9007199254740993L || words[1,0].item<long>() != 1 ||
+    shorts[0,1].item<short>() != 30 || bytes[0,1].item<byte>() != 3) throw new Exception("Overlapping copy");
+
+var rare = special.ndtri(tensor(1.0e-298));
+if (Math.Abs(rare.item<double>() + 36.922672200455665) > 2.0e-13 ||
+    Math.Abs(special.erfcx(tensor(18.0)).item<double>() - 0.03129571781590522) > 1.0e-15 ||
+    Math.Abs(erfinv(tensor(0.5)).item<double>() - 0.4769362762044699) > 1.0e-14 ||
+    Math.Abs(erfc(tensor(6.0)).item<double>() / 2.1519736712498916e-17 - 1.0) > 1.0e-13)
+    throw new Exception("Double precision tail");
+
+var tracked = tensor(new float[] {1,2}, device:target, requires_grad:true);
+var viaAlias = tracked.alias().gelu().sum();
+viaAlias.backward();
+if (MathF.Abs(tracked.grad[0].item()-1.08331547f) > 1e-5f) throw new Exception("Alias gradient");
+var saved = tracked.square().sum();
+int errors = 0;
+try { tracked.erfc_(); } catch (InvalidOperationException) { errors++; }
+using (no_grad()) { tracked.alias().erf_(); }
+try { saved.backward(); } catch (InvalidOperationException) { errors++; }
+try { tracked.gelu((GELU.Approximate)22); } catch (ArgumentException) { errors++; }
+try { tensor(1L).gelu(); } catch (ArgumentException) { errors++; }
+try { tensor(2).erf_(); } catch (ArgumentException) { errors++; }
+try { x.expand(3,3).sin_(); } catch (InvalidOperationException) { errors++; }
+if (errors != 6) throw new Exception("In-place guards");
+Console.WriteLine("GELU and resident updates passed");

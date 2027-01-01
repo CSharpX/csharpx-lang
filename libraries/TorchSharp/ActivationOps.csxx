@@ -1,0 +1,99 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        public Tensor elu(double alpha = 1) => Activate(ActivationKind.Elu,false,alpha,1.0,1.0);
+        public Tensor elu_(double alpha = 1) => Activate(ActivationKind.Elu,true,alpha,1.0,1.0);
+
+        public Tensor elu(Scalar alpha, Scalar scale, Scalar input_scale)
+            => Activate(ActivationKind.Elu,false,alpha.RealNumber(),scale.RealNumber(),input_scale.RealNumber());
+        public Tensor elu_(Scalar alpha, Scalar scale, Scalar input_scale)
+            => Activate(ActivationKind.Elu,true,alpha.RealNumber(),scale.RealNumber(),input_scale.RealNumber());
+
+        private Tensor Celu(double alpha, bool inplace)
+        {
+            if (alpha == 0.0) throw new ArgumentException("CELU requires a non-zero alpha.");
+            return Activate(ActivationKind.Elu,inplace,alpha,1.0,1.0/alpha);
+        }
+        public Tensor celu() => Celu(1.0,false);
+        public Tensor celu_() => Celu(1.0,true);
+        public Tensor celu(Scalar alpha) => Celu(alpha.RealNumber(),false);
+        public Tensor celu_(Scalar alpha) => Celu(alpha.RealNumber(),true);
+
+        private const double SeluAlpha = 1.6732632423543772;
+        private const double SeluScale = 1.0507009873554805;
+        public Tensor selu() => Activate(ActivationKind.Elu,false,SeluAlpha,SeluScale,1.0);
+        public Tensor selu_() => Activate(ActivationKind.Elu,true,SeluAlpha,SeluScale,1.0);
+
+        public Tensor hardsigmoid() => Activate(ActivationKind.HardSigmoid,false);
+        public Tensor hardsigmoid_() => Activate(ActivationKind.HardSigmoid,true);
+        public Tensor hardswish() => Activate(ActivationKind.HardSwish,false);
+        public Tensor hardswish_() => Activate(ActivationKind.HardSwish,true);
+        public Tensor softplus(double beta = 1, double threshold = 20)
+            => Activate(ActivationKind.SoftPlus,false,beta,threshold);
+        public Tensor leaky_relu(Scalar negative_slope)
+            => Activate(ActivationKind.LeakyRelu,false,negative_slope.RealNumber());
+        public Tensor leaky_relu_(Scalar negative_slope)
+            => Activate(ActivationKind.LeakyRelu,true,negative_slope.RealNumber());
+
+        private Tensor RRelu(double lower, double upper, bool inplace)
+        {
+            // The TorchSharp native binding calls torch::rrelu(x,lower,upper)
+            // with the default training=false, even from RReLU.forward.
+            if (lower > upper) throw new ArgumentException("RReLU lower must not exceed upper.");
+            return Activate(ActivationKind.LeakyRelu,inplace,(lower+upper)*0.5);
+        }
+        public Tensor rrelu(double lower = 0.125, double upper = 0.3333333333333333)
+            => RRelu(lower,upper,false);
+        public Tensor rrelu_(double lower = 0.125, double upper = 0.3333333333333333)
+            => RRelu(lower,upper,true);
+
+        private Tensor Threshold(Scalar threshold, Scalar value, bool inplace)
+        {
+            if (!is_integral()) return Activate(ActivationKind.Threshold,inplace,threshold.RealNumber(),value.RealNumber());
+            if (dtype == ScalarType.Bool) throw new ArgumentException("Threshold does not accept boolean input.");
+            Tensor y = masked_fill(le(threshold.ToInt64()),value.ToInt64());
+            return inplace ? copy_(y) : y;
+        }
+        public Tensor threshold(Scalar threshold, Scalar value) => Threshold(threshold,value,false);
+        public Tensor threshold_(Scalar threshold, Scalar value) => Threshold(threshold,value,true);
+
+        private Tensor HardTanh(Scalar min, Scalar max, bool inplace)
+        {
+            if (!is_integral()) return Activate(ActivationKind.HardTanh,inplace,min.RealNumber(),max.RealNumber());
+            if (dtype == ScalarType.Bool) throw new ArgumentException("Hardtanh does not accept boolean input.");
+            long lo = min.ToInt64();
+            long hi = max.ToInt64();
+            if (dtype == uint8)
+            {
+                if (lo < 0) lo = 0;
+                if (hi < 0) hi = 0;
+            }
+            Tensor y = masked_fill(lt(lo),lo);
+            y = y.masked_fill(y.gt(hi),hi);
+            return inplace ? copy_(y) : y;
+        }
+        public Tensor hardtanh(Scalar min, Scalar max) => HardTanh(min,max,false);
+        public Tensor hardtanh_(Scalar min, Scalar max) => HardTanh(min,max,true);
+        public Tensor relu6() => HardTanh(0,6,false);
+        public Tensor relu6_() => HardTanh(0,6,true);
+
+        public Tensor prelu(Tensor target)
+        {
+            if (!is_floating_point() || target.dtype != dtype || target.dim() > 1)
+                throw new ArgumentException("PReLU expects floating input and a scalar or vector of matching dtype.");
+            long channels = dim() >= 2 ? size(1) : 1;
+            long slopes = target.numel();
+            if (slopes != 1 && slopes != channels)
+                throw new ArgumentException("PReLU needs one slope or one slope per channel.");
+            long[] shape = new long[dimensions.Length];
+            for (int i = 0; i < shape.Length; i++) shape[i] = i == 1 ? slopes : 1;
+            Tensor weight = target.reshape(shape);
+            return where(gt(0),mul(weight));
+        }
+    }
+}

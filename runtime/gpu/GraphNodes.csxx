@@ -1,0 +1,314 @@
+using System;
+using System.Runtime.InteropServices;
+
+// CUDA 12.6 node descriptors. Each raw handle is an opaque pointer.
+public struct cudaKernelNodeParams
+{
+    public nint func;
+    public dim3 gridDim;
+    public dim3 blockDim;
+    public uint sharedMemBytes;
+    public nint kernelParams;
+    public nint extra;
+}
+
+public struct cudaHostNodeParams
+{
+    public nint fn;
+    public nint userData;
+}
+
+public struct cudaMemsetParams
+{
+    public nint dst;
+    public ulong pitch;
+    public uint value;
+    public uint elementSize;
+    public ulong width;
+    public ulong height;
+}
+
+public unsafe struct cudaGraphEdgeData
+{
+    public byte from_port;
+    public byte to_port;
+    public byte type;
+    public fixed byte reserved[5];
+}
+
+public static partial class Cuda
+{
+    public const int cudaGraphNodeTypeKernel = 0;
+    public const int cudaGraphNodeTypeMemcpy = 1;
+    public const int cudaGraphNodeTypeMemset = 2;
+    public const int cudaGraphNodeTypeHost = 3;
+    public const int cudaGraphNodeTypeGraph = 4;
+    public const int cudaGraphNodeTypeEmpty = 5;
+    public const int cudaGraphNodeTypeWaitEvent = 6;
+    public const int cudaGraphNodeTypeEventRecord = 7;
+    public const int cudaGraphNodeTypeExtSemaphoreSignal = 8;
+    public const int cudaGraphNodeTypeExtSemaphoreWait = 9;
+    public const int cudaGraphNodeTypeMemAlloc = 10;
+    public const int cudaGraphNodeTypeMemFree = 11;
+    public const int cudaGraphNodeTypeConditional = 13;
+    public const int cudaGraphNodeTypeCount = 14;
+    public const int cudaGraphDependencyTypeDefault = 0;
+    public const int cudaGraphDependencyTypeProgrammatic = 1;
+    public const int cudaGraphKernelNodePortDefault = 0;
+    public const int cudaGraphKernelNodePortProgrammatic = 1;
+    public const int cudaGraphKernelNodePortLaunchCompletion = 2;
+
+    public static int cudaGraphCreate(out nint graph) => cudaGraphCreate(out graph,0U);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphCreate(out nint graph, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphClone(out nint clone, nint original);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeFindInClone(out nint node, nint originalNode, nint clone);
+    [DllImport("cudart")]
+    public static extern int cudaGraphDestroyNode(nint node);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetType(nint node, out int type);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetEnabled(nint exec, nint node, out uint enabled);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeSetEnabled(nint exec, nint node, uint enabled);
+    [DllImport("cudart")]
+    public static extern int cudaGraphGetNodes(nint graph, nint nodes, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphGetRootNodes(nint graph, nint nodes, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphGetEdges(nint graph, nint from, nint to, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetDependencies(nint node, nint nodes, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetDependentNodes(nint node, nint nodes, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddDependencies(nint graph, nint from, nint to, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphRemoveDependencies(nint graph, nint from, nint to, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphGetEdges_v2(nint graph, nint from, nint to, nint edgeData, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetDependencies_v2(nint node, nint nodes, nint edgeData, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphNodeGetDependentNodes_v2(nint node, nint nodes, nint edgeData, ref ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddDependencies_v2(nint graph, nint from, nint to, nint edgeData, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphRemoveDependencies_v2(nint graph, nint from, nint to, nint edgeData, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddEmptyNode(out nint node, nint graph, nint dependencies, ulong count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddChildGraphNode(out nint node, nint graph, nint dependencies, ulong count, nint childGraph);
+    [DllImport("cudart")]
+    public static extern int cudaGraphChildGraphNodeGetGraph(nint node, out nint graph);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecChildGraphNodeSetParams(nint exec, nint node, nint childGraph);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddKernelNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaKernelNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphKernelNodeGetParams(nint node, out cudaKernelNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphKernelNodeSetParams(nint node, ref cudaKernelNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecKernelNodeSetParams(nint exec, nint node, ref cudaKernelNodeParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddMemcpyNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaMemcpy3DParms p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemcpyNodeGetParams(nint node, out cudaMemcpy3DParms p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemcpyNodeSetParams(nint node, ref cudaMemcpy3DParms p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecMemcpyNodeSetParams(nint exec, nint node, ref cudaMemcpy3DParms p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddMemsetNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaMemsetParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemsetNodeGetParams(nint node, out cudaMemsetParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemsetNodeSetParams(nint node, ref cudaMemsetParams p);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecMemsetNodeSetParams(nint exec, nint node, ref cudaMemsetParams p);
+    [DllImport("cudart", EntryPoint = "cudaGraphAddHostNode")]
+    private static extern int NativeGraphAddHostNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaHostNodeParams p);
+    public static int cudaGraphAddHostNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaHostNodeParams p)
+    {
+        node = IntPtr.Zero;
+        if (Marshal.IsLocalDelegatePointer(p.fn)) return cudaErrorNotSupported;
+        return NativeGraphAddHostNode(out node, graph, dependencies, count, ref p);
+    }
+    [DllImport("cudart")]
+    public static extern int cudaGraphHostNodeGetParams(nint node, out cudaHostNodeParams p);
+    [DllImport("cudart", EntryPoint = "cudaGraphHostNodeSetParams")]
+    private static extern int NativeGraphHostNodeSetParams(nint node, ref cudaHostNodeParams p);
+    public static int cudaGraphHostNodeSetParams(nint node, ref cudaHostNodeParams p)
+    {
+        if (Marshal.IsLocalDelegatePointer(p.fn)) return cudaErrorNotSupported;
+        return NativeGraphHostNodeSetParams(node, ref p);
+    }
+    [DllImport("cudart", EntryPoint = "cudaGraphExecHostNodeSetParams")]
+    private static extern int NativeGraphExecHostNodeSetParams(nint exec, nint node, ref cudaHostNodeParams p);
+    public static int cudaGraphExecHostNodeSetParams(nint exec, nint node, ref cudaHostNodeParams p)
+    {
+        if (Marshal.IsLocalDelegatePointer(p.fn)) return cudaErrorNotSupported;
+        return NativeGraphExecHostNodeSetParams(exec, node, ref p);
+    }
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddEventRecordNode(out nint node, nint graph, nint dependencies, ulong count, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphEventRecordNodeGetEvent(nint node, out nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphEventRecordNodeSetEvent(nint node, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecEventRecordNodeSetEvent(nint exec, nint node, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddEventWaitNode(out nint node, nint graph, nint dependencies, ulong count, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphEventWaitNodeGetEvent(nint node, out nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphEventWaitNodeSetEvent(nint node, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecEventWaitNodeSetEvent(nint exec, nint node, nint evt);
+    [DllImport("cudart")]
+    public static extern int cudaGraphAddMemcpyNode1D(out nint node, nint graph, nint dependencies, ulong count, nint dst, nint src, ulong bytes, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaGraphMemcpyNodeSetParams1D(nint node, nint dst, nint src, ulong bytes, int kind);
+    [DllImport("cudart")]
+    public static extern int cudaGraphExecMemcpyNodeSetParams1D(nint exec, nint node, nint dst, nint src, ulong bytes, int kind);
+#else
+    public static int cudaGraphCreate(out nint graph, uint flags)
+        => GpuGraphs.Create(out graph,flags);
+    public static int cudaGraphClone(out nint clone, nint original)
+        => GpuGraphs.Clone(out clone,original);
+    public static int cudaGraphNodeFindInClone(out nint node, nint originalNode, nint clone)
+        => GpuGraphs.InClone(out node,originalNode,clone);
+    public static int cudaGraphDestroyNode(nint node)
+        => GpuGraphs.Remove(node);
+    public static int cudaGraphNodeGetType(nint node, out int type)
+    {
+        int status = GpuGraphs.Read(node,-1,out GraphParams p);
+        type = p.Kind;
+        return status;
+    }
+    public static int cudaGraphNodeGetEnabled(nint exec, nint node, out uint enabled)
+        => GpuGraphs.Enabled(exec,node,false,0U,out enabled);
+    public static int cudaGraphNodeSetEnabled(nint exec, nint node, uint enabled)
+        => GpuGraphs.Enabled(exec,node,true,enabled,out uint previous);
+    public static int cudaGraphGetNodes(nint graph, nint nodes, ref ulong count)
+        => GpuGraphs.List(graph,0,nodes,IntPtr.Zero,IntPtr.Zero,ref count);
+    public static int cudaGraphGetRootNodes(nint graph, nint nodes, ref ulong count)
+        => GpuGraphs.List(graph,1,nodes,IntPtr.Zero,IntPtr.Zero,ref count);
+    public static int cudaGraphGetEdges(nint graph, nint from, nint to, ref ulong count)
+        => GpuGraphs.List(graph,2,from,to,IntPtr.Zero,ref count);
+    public static int cudaGraphNodeGetDependencies(nint node, nint nodes, ref ulong count)
+        => GpuGraphs.List(node,3,nodes,IntPtr.Zero,IntPtr.Zero,ref count);
+    public static int cudaGraphNodeGetDependentNodes(nint node, nint nodes, ref ulong count)
+        => GpuGraphs.List(node,4,nodes,IntPtr.Zero,IntPtr.Zero,ref count);
+    public static int cudaGraphAddDependencies(nint graph, nint from, nint to, ulong count)
+        => GpuGraphs.EditEdges(graph,from,to,IntPtr.Zero,count,true);
+    public static int cudaGraphRemoveDependencies(nint graph, nint from, nint to, ulong count)
+        => GpuGraphs.EditEdges(graph,from,to,IntPtr.Zero,count,false);
+    public static int cudaGraphGetEdges_v2(nint graph, nint from, nint to, nint edgeData, ref ulong count)
+        => GpuGraphs.List(graph,2,from,to,edgeData,ref count);
+    public static int cudaGraphNodeGetDependencies_v2(nint node, nint nodes, nint edgeData, ref ulong count)
+        => GpuGraphs.List(node,3,nodes,IntPtr.Zero,edgeData,ref count);
+    public static int cudaGraphNodeGetDependentNodes_v2(nint node, nint nodes, nint edgeData, ref ulong count)
+        => GpuGraphs.List(node,4,nodes,IntPtr.Zero,edgeData,ref count);
+    public static int cudaGraphAddDependencies_v2(nint graph, nint from, nint to, nint edgeData, ulong count)
+        => GpuGraphs.EditEdges(graph,from,to,edgeData,count,true);
+    public static int cudaGraphRemoveDependencies_v2(nint graph, nint from, nint to, nint edgeData, ulong count)
+        => GpuGraphs.EditEdges(graph,from,to,edgeData,count,false);
+    public static int cudaGraphAddEmptyNode(out nint node, nint graph, nint dependencies, ulong count)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeEmpty });
+    public static int cudaGraphAddChildGraphNode(out nint node, nint graph, nint dependencies, ulong count, nint childGraph)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeGraph, Child = childGraph });
+    public static int cudaGraphChildGraphNodeGetGraph(nint node, out nint graph)
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeGraph,out GraphParams p);
+        graph = p.Child;
+        return rc;
+    }
+    public static int cudaGraphExecChildGraphNodeSetParams(nint exec, nint node, nint childGraph)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeGraph, Child = childGraph });
+    public static int cudaGraphAddKernelNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaKernelNodeParams p)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeKernel, Kernel = p });
+    public static int cudaGraphKernelNodeGetParams(nint node, out cudaKernelNodeParams p)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeKernel,out GraphParams data);
+        p = data.Kernel;
+        return status;
+    }
+    public static int cudaGraphKernelNodeSetParams(nint node, ref cudaKernelNodeParams p)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeKernel, Kernel = p });
+    public static int cudaGraphExecKernelNodeSetParams(nint exec, nint node, ref cudaKernelNodeParams p)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeKernel, Kernel = p });
+    public static int cudaGraphAddMemcpyNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaMemcpy3DParms p)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeMemcpy, Copy = p });
+    public static int cudaGraphMemcpyNodeGetParams(nint node, out cudaMemcpy3DParms p)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeMemcpy,out GraphParams data);
+        p = data.Copy;
+        return status;
+    }
+    public static int cudaGraphMemcpyNodeSetParams(nint node, ref cudaMemcpy3DParms p)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeMemcpy, Copy = p });
+    public static int cudaGraphExecMemcpyNodeSetParams(nint exec, nint node, ref cudaMemcpy3DParms p)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeMemcpy, Copy = p });
+    public static int cudaGraphAddMemsetNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaMemsetParams p)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeMemset, Fill = p });
+    public static int cudaGraphMemsetNodeGetParams(nint node, out cudaMemsetParams p)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeMemset,out GraphParams data);
+        p = data.Fill;
+        return status;
+    }
+    public static int cudaGraphMemsetNodeSetParams(nint node, ref cudaMemsetParams p)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeMemset, Fill = p });
+    public static int cudaGraphExecMemsetNodeSetParams(nint exec, nint node, ref cudaMemsetParams p)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeMemset, Fill = p });
+    public static int cudaGraphAddHostNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaHostNodeParams p)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeHost, Host = p });
+    public static int cudaGraphHostNodeGetParams(nint node, out cudaHostNodeParams p)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeHost,out GraphParams data);
+        p = data.Host;
+        return status;
+    }
+    public static int cudaGraphHostNodeSetParams(nint node, ref cudaHostNodeParams p)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeHost, Host = p });
+    public static int cudaGraphExecHostNodeSetParams(nint exec, nint node, ref cudaHostNodeParams p)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeHost, Host = p });
+    public static int cudaGraphAddEventRecordNode(out nint node, nint graph, nint dependencies, ulong count, nint evt)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeEventRecord, Event = evt });
+    public static int cudaGraphEventRecordNodeGetEvent(nint node, out nint evt)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeEventRecord,out GraphParams data);
+        evt = data.Event;
+        return status;
+    }
+    public static int cudaGraphEventRecordNodeSetEvent(nint node, nint evt)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeEventRecord, Event = evt });
+    public static int cudaGraphExecEventRecordNodeSetEvent(nint exec, nint node, nint evt)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeEventRecord, Event = evt });
+    public static int cudaGraphAddEventWaitNode(out nint node, nint graph, nint dependencies, ulong count, nint evt)
+        => GpuGraphs.Add(out node,graph,dependencies,count,new GraphParams { Kind = cudaGraphNodeTypeWaitEvent, Event = evt });
+    public static int cudaGraphEventWaitNodeGetEvent(nint node, out nint evt)
+    {
+        int status = GpuGraphs.Read(node,cudaGraphNodeTypeWaitEvent,out GraphParams data);
+        evt = data.Event;
+        return status;
+    }
+    public static int cudaGraphEventWaitNodeSetEvent(nint node, nint evt)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,new GraphParams { Kind = cudaGraphNodeTypeWaitEvent, Event = evt });
+    public static int cudaGraphExecEventWaitNodeSetEvent(nint exec, nint node, nint evt)
+        => GpuGraphs.Replace(exec,node,true,new GraphParams { Kind = cudaGraphNodeTypeWaitEvent, Event = evt });
+    public static int cudaGraphAddMemcpyNode1D(out nint node, nint graph, nint dependencies, ulong count, nint dst, nint src, ulong bytes, int kind)
+        => GpuGraphs.Add(out node,graph,dependencies,count,GpuGraphs.Linear(dst,src,bytes,kind));
+    public static int cudaGraphMemcpyNodeSetParams1D(nint node, nint dst, nint src, ulong bytes, int kind)
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,GpuGraphs.Linear(dst,src,bytes,kind));
+    public static int cudaGraphExecMemcpyNodeSetParams1D(nint exec, nint node, nint dst, nint src, ulong bytes, int kind)
+        => GpuGraphs.Replace(exec,node,true,GpuGraphs.Linear(dst,src,bytes,kind));
+#endif
+}

@@ -1,0 +1,234 @@
+using System;
+using CSharpX;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor addcdiv(Tensor input, Tensor tensor1, Tensor tensor2, Scalar value)
+        => input.addcdiv(tensor1,tensor2,value);
+    public static Tensor addcdiv_(Tensor input, Tensor tensor1, Tensor tensor2, Scalar value)
+        => input.addcdiv_(tensor1,tensor2,value);
+    public static Tensor addcmul(Tensor input, Tensor tensor1, Tensor tensor2, Scalar value)
+        => input.addcmul(tensor1,tensor2,value);
+    public static Tensor addcmul_(Tensor input, Tensor tensor1, Tensor tensor2, Scalar value)
+        => input.addcmul_(tensor1,tensor2,value);
+    public static Tensor lerp(Tensor input, Tensor end, Tensor weight)
+        => input.lerp(end,weight);
+
+    public partial class Tensor
+    {
+        public Tensor addcdiv(Tensor tensor1, Tensor tensor2, Scalar value)
+            => Compound(tensor1,tensor2,value,Op.AddCDiv,false);
+        public Tensor addcdiv(Tensor tensor1, Tensor tensor2) => addcdiv(tensor1,tensor2,1);
+        public Tensor addcdiv_(Tensor tensor1, Tensor tensor2, Scalar value)
+            => Compound(tensor1,tensor2,value,Op.AddCDiv,true);
+        public Tensor addcdiv_(Tensor tensor1, Tensor tensor2) => addcdiv_(tensor1,tensor2,1);
+        public Tensor addcmul(Tensor tensor1, Tensor tensor2, Scalar value)
+            => Compound(tensor1,tensor2,value,Op.AddCMul,false);
+        public Tensor addcmul_(Tensor tensor1, Tensor tensor2, Scalar value)
+            => Compound(tensor1,tensor2,value,Op.AddCMul,true);
+        public Tensor lerp(Tensor end, Tensor weight)
+            => Compound(end,weight,null,Op.Lerp,false);
+        public Tensor lerp_(Tensor end, Tensor weight)
+            => Compound(end,weight,null,Op.Lerp,true);
+
+        private static ScalarType CompoundType(Tensor x, Tensor a, Tensor b, Op op)
+        {
+            if (op == Op.Lerp && (x.dtype != a.dtype || (b.dim()!=0 && b.dtype != x.dtype)))
+                throw new ArgumentException("lerp needs matching endpoints and a matching non-scalar weight dtype.");
+            if (op == Op.AddCDiv && a.is_integral() && b.is_integral())
+                throw new ArgumentException("Integer division with addcdiv is not supported.");
+            // Promote operands of equal rank category first. Only then let
+            // a rank-zero operand change the category of an array result.
+            ScalarType kind;
+            if ((x.dim()==0) == (a.dim()==0) && (x.dim()==0) == (b.dim()==0))
+                kind = torch.promote_types(torch.promote_types(x.dtype,a.dtype),b.dtype);
+            else
+            {
+                ScalarType arrays = ScalarType.Bool;
+                ScalarType scalars = ScalarType.Bool;
+                for (int i=0;i<3;i++)
+                {
+                    Tensor operand = i == 0 ? x : i == 1 ? a : b;
+                    if (operand.dim()==0) scalars = torch.promote_types(scalars,operand.dtype);
+                    else arrays = torch.promote_types(arrays,operand.dtype);
+                }
+                kind = arrays==ScalarType.Bool || (!torch.is_floating_point(arrays) && torch.is_floating_point(scalars)) ?
+                    scalars : arrays;
+            }
+            if (kind == ScalarType.Bool || (op == Op.Lerp && !torch.is_floating_point(kind)))
+                throw new ArgumentException("Unsupported compound operation dtype.");
+            return kind;
+        }
+
+        private static long CompoundMultiplier(Scalar value, ScalarType kind)
+        {
+            if (kind == int64) return value.ToInt64();
+            if (kind == uint8)
+            {
+                // A signed integral scalar may wrap once to an unsigned byte.
+                if (torch.is_integral(value.Type)) return value.Integer(-255L,255L);
+                if (value.RealNumber() < 0) throw new OverflowException("Negative floating multiplier for Byte.");
+                return value.ToByte();
+            }
+            if (kind == int8) return value.ToSByte();
+            if (kind == int16) return value.ToInt16();
+            return value.ToInt32();
+        }
+
+        private Tensor Compound(Tensor a, Tensor b, Scalar value, Op op, bool update)
+        {
+            if (op != Op.Lerp && value == null) throw new ArgumentNullException("value");
+            int place = ResolvePlacement(this,a);
+            int placeB = ResolvePlacement(this,b);
+            int pair = ResolvePlacement(a,b);
+            if (placeB > 0 || place == 0) place = placeB;
+            if (pair > 0 || place == 0) place = pair;
+            ScalarType kind = CompoundType(this,a,b,op);
+            long mult = torch.is_integral(kind) ? CompoundMultiplier(value,kind) : 1L;
+            double scale = value == null ? 1.0 : value.RealNumber();
+            long[] shape = Broadcast(Broadcast(dimensions,a.dimensions),b.dimensions);
+            UpdatedView view = null;
+            Tensor x = update ? StartUpdate(a,kind,out view,b) : this;
+            bool selfA = a.version == version;
+            bool selfB = b.version == version;
+            if (update)
+            {
+                a = UpdateOperand(x,a);
+                b = UpdateOperand(x,b);
+            }
+            Tensor result;
+#if CSXX_GPU_HOST
+            if (place >= 0 && kind != float64 && x.count != 0 && a.count != 0 && b.count != 0)
+                result = DeviceCompound(x,a,b,op,scale,mult,shape,kind,place);
+            else
+#endif
+            {
+                result = new Tensor(shape,kind);
+                result.version.Placement = place;
+                if (result.count > 0) result.HostCompound(x,a,b,op,scale,mult);
+            }
+            if (x.dimensionNames != null || a.dimensionNames != null || b.dimensionNames != null)
+            {
+                result.InferNames(x,a,Op.Add,-1);
+                result.InferNames(result,b,Op.Add,-1);
+            }
+            if (GradMode.Enabled && (x.tracking || a.tracking || b.tracking))
+            {
+                GradNode node = TrackTernary(op,result,x,a,b);
+                node.Order = scale;
+                if (update && ((selfA && b.tracking) ||
+                               (selfB && (a.tracking || op == Op.Lerp && x.tracking || op == Op.AddCDiv && b.tracking))))
+                    node.OverwrittenSavedValue = true;
+            }
+            return update ? FinishUpdate(x,result,view) : result;
+        }
+
+        private void HostCompound(Tensor x, Tensor a, Tensor b, Op op, double scale, long mult)
+        {
+            x = x.Expanded(dimensions);
+            a = a.Expanded(dimensions);
+            b = b.Expanded(dimensions);
+            x.EnsureHost(false);
+            a.EnsureHost(false);
+            b.EnsureHost(false);
+            for (int i=0;i<count;i++)
+            {
+                int ix = x.Address(i);
+                int ia = a.Address(i);
+                int ib = b.Address(i);
+                if (is_integral())
+                    WriteInteger(i,unchecked(x.ReadInteger(ix) + mult * a.ReadInteger(ia) * b.ReadInteger(ib)));
+                else if (dtype == float64)
+                {
+                    double start = x.ReadDouble(ix);
+                    double end = a.ReadDouble(ia);
+                    double w = b.ReadDouble(ib);
+                    if (op == Op.AddCMul) version.Doubles[i] = start + scale * end * w;
+                    else if (op == Op.AddCDiv) version.Doubles[i] = start + scale * end / w;
+                    else version.Doubles[i] = Math.Abs(w) < 0.5 ? start + w * (end-start) : end - (end-start) * (1.0-w);
+                }
+                else
+                {
+                    float start = x.Read(ix);
+                    float end = a.Read(ia);
+                    float w = b.Read(ib);
+                    if (op == Op.AddCMul) Write(i,start + (float)scale * end * w);
+                    else if (op == Op.AddCDiv) Write(i,start + (float)scale * end / w);
+                    else Write(i,MathF.Abs(w) < 0.5f ? start + w * (end-start) : end - (end-start) * (1.0f-w));
+                }
+            }
+        }
+
+        private static Tensor CompoundDerivative(GradNode node, Tensor g, int operand)
+        {
+            Tensor x = node.Left;
+            Tensor a = node.Right;
+            Tensor b = node.Auxiliary;
+            if (node.Kind == Op.Lerp)
+            {
+                if (operand == 0) return SumTo(g.mul(Wrapped(g,1L).sub(b)),x);
+                if (operand == 1) return SumTo(g.mul(b),a);
+                return SumTo(g.mul(a.to_type(g.dtype).sub(x.to_type(g.dtype))),b);
+            }
+            if (operand == 0) return SumTo(g,x);
+            Tensor scaled = node.Order == 1.0 ? g : g.mul(Wrapped(g,node.Order));
+            if (node.Kind == Op.AddCMul)
+                return operand == 1 ? SumTo(scaled.mul(b),a) : SumTo(scaled.mul(a),b);
+            if (operand == 1) return SumTo(scaled.div(b),a);
+            return SumTo(scaled.neg().mul(a.div(b)).div(b),b);
+        }
+
+#if CSXX_GPU_HOST
+        private static Tensor DeviceCompound(Tensor x, Tensor a, Tensor b, Op op, double scale, long mult,
+                                             long[] shape, ScalarType kind, int place)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                ScalarType work = HasFloatTile(kind) ? float32 : kind;
+                Tensor result = new Tensor(shape,work);
+                result.version.Placement = place;
+                int n = result.count;
+                Tensor xx = x.MapOperandView(work,shape,n);
+                Tensor aa = object.ReferenceEquals(x,a) ? xx : a.MapOperandView(work,shape,n);
+                Tensor bb = object.ReferenceEquals(x,b) ? xx :
+                            object.ReferenceEquals(a,b) ? aa : b.MapOperandView(work,shape,n);
+                nint p = DisposeScope.Input(xx,0);
+                nint q = object.ReferenceEquals(xx,aa) ? p : DisposeScope.Input(aa,1);
+                nint r = object.ReferenceEquals(xx,bb) ? p :
+                         object.ReferenceEquals(aa,bb) ? q : DisposeScope.Input(bb,2);
+                nint dst = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                int blocks = (n-1)/256+1;
+                nint stream = DisposeScope.BeginDispatch();
+                int rc;
+                if (kind == torch.int64) rc = Kernels.AddCMulLong(blocks,256,p,q,r,dst,mult,xx.count,aa.count,bb.count,n,stream);
+                else if (kind == torch.int32) rc = Kernels.AddCMulInt(blocks,256,p,q,r,dst,mult,xx.count,aa.count,bb.count,n,stream);
+                else if (kind == torch.int16) rc = Kernels.AddCMulShort(blocks,256,p,q,r,dst,mult,xx.count,aa.count,bb.count,n,stream);
+                else if (kind == torch.int8) rc = Kernels.AddCMulSigned(blocks,256,p,q,r,dst,mult,xx.count,aa.count,bb.count,n,stream);
+                else if (kind == torch.uint8) rc = Kernels.AddCMulByte(blocks,256,p,q,r,dst,mult,xx.count,aa.count,bb.count,n,stream);
+                else if (xx.count == n && aa.count == n && bb.count == n)
+                {
+                    if (op == Op.AddCMul) rc = Kernels.AddCMul(p,q,r,dst,(float)scale,n,stream);
+                    else if (op == Op.AddCDiv) rc = Kernels.AddCDiv(p,q,r,dst,(float)scale,n,stream);
+                    else rc = Kernels.Lerp(p,q,r,dst,n,stream);
+                }
+                else if (op == Op.Lerp && xx.count == n && aa.count == n)
+                    rc = Kernels.LerpRow(p,q,r,dst,bb.count,n,stream);
+                else
+                {
+                    int mode = op == Op.AddCMul ? 0 : op == Op.AddCDiv ? 1 : 2;
+                    rc = Kernels.CompoundRows(blocks,256,p,q,r,dst,(float)scale,mode,xx.count,aa.count,bb.count,n,stream);
+                }
+                Cuda.Check(rc);
+                result.AttachDevice(dst,owner);
+                result = result.CastData(kind);
+                return own ? result.DetachFromDisposeScope() : result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

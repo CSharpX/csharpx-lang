@@ -1,0 +1,59 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] {-0.75f, -0.0f, 0.0f, 0.5f, -0.25f, 0.75f}, new long[]{2,3}, device:target);
+var row = tensor(new float[] {-1.0f, -1.0f, 0.5f}, device:target);
+var mask = signbit(input:x);
+var finite = isfinite(x);
+var angles = arctan(input:x,other:row);
+var rev = arctan2(row,x);
+var cardinal = special.sinc(x);
+var p = positive(input:x);
+var y = special.exp2(x);
+var identity = y.log2_();
+#if CSXX_GPU_HOST
+if (!mask.is_device_resident || !finite.is_device_resident || !angles.is_device_resident ||
+    !rev.is_device_resident || !cardinal.is_device_resident || !y.is_device_resident || scope.Downloads != 0)
+    throw new Exception("Real operations must stay on the device");
+#endif
+if (!object.ReferenceEquals(identity,y) || !x.allclose(y) || !x.allclose(p))
+    throw new Exception("In-place roundtrip");
+if (!mask.ReadCpuBool(1) || mask.ReadCpuBool(2) || !finite.ReadCpuBool(1) ||
+    cardinal.ReadCpuSingle(1) != 1f || cardinal.ReadCpuSingle(2) != 1f ||
+    // atan2f(-0,-1) differs by one FP32 ULP across libm implementations.
+    !(MathF.Abs(angles.ReadCpuSingle(1)+MathF.PI) <= 2.4e-7f) || angles.ReadCpuSingle(2) != 0f ||
+    !(MathF.Abs(rev.ReadCpuSingle(1)+MathF.PI/2f) <= 1.2e-7f) || !x.atan2(row).allclose(angles))
+    throw new Exception("Signed zero or row orientation");
+var extremes = tensor(new float[] { float.NaN, float.NegativeInfinity, float.PositiveInfinity, -0.0f },device:target);
+if (!isnan(extremes).ReadCpuBool(0) || isfinite(extremes).ReadCpuBool(1) ||
+    !isneginf(extremes).ReadCpuBool(1) || !isposinf(extremes).ReadCpuBool(2) ||
+    !isinf(extremes).ReadCpuBool(2) || !isreal(extremes).ReadCpuBool(0) ||
+    !signbit(extremes.reciprocal()).ReadCpuBool(3))
+    throw new Exception("IEEE classification");
+var ints = tensor(new long[] {long.MinValue, -1, 0, long.MaxValue},device:target);
+ints.sgn_();
+if (ints.ReadCpuInt64(0)!=-1 || ints.ReadCpuInt64(2)!=0 || ints.ReadCpuInt64(3)!=1)
+    throw new Exception("Exact sign");
+var leaf = x.clone().requires_grad_(true);
+var update = leaf.add(1L);
+update.t().select(0,1).arctan_();
+update.sum().backward();
+if (leaf.grad.ReadCpuSingle(0)!=1.0f || leaf.grad.ReadCpuSingle(1)!=0.5f || leaf.grad.ReadCpuSingle(2)!=1.0f)
+    throw new Exception("Slice adjoint");
+int errors = 0;
+try { leaf.asin_(); } catch (InvalidOperationException) { errors++; }
+try { mask.positive(); } catch (ArgumentException) { errors++; }
+try { ints.rsqrt_(); } catch (ArgumentException) { errors++; }
+var shared = leaf.add(1L);
+shared.atan2_(shared);
+try { shared.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var inverse = leaf.add(1L).arcsinh_();
+try { inverse.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=5) throw new Exception("Real update diagnostics");
+Console.WriteLine("Torch real math passed");

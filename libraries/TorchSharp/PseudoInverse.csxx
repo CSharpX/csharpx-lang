@@ -1,0 +1,128 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor pinverse(Tensor input, double rcond = 1e-15, bool hermitian = false)
+        => input.pinverse(rcond,hermitian);
+
+    public static Tensor matrix_rank(Tensor input, float? tol = null, bool symmetric = false)
+    {
+        if (tol.HasValue) return linalg.matrix_rank(input,(double)tol.Value,0.0,symmetric);
+        return linalg.matrix_rank(input,hermitian:symmetric);
+    }
+
+    public static partial class linalg
+    {
+        public static Tensor matrix_rank(Tensor input, double? atol = null, double? rtol = null, bool hermitian = false)
+            => input.SpectralCutoff(input.Tolerance(atol),input.Tolerance(rtol),hermitian,false);
+
+        public static Tensor matrix_rank(Tensor input, Tensor atol, Tensor? rtol = null, bool hermitian = false)
+            => input.SpectralCutoff(atol,rtol,hermitian,false);
+
+        public static Tensor pinv(Tensor input, double? atol = null, double? rtol = null, bool hermitian = false)
+            => input.SpectralCutoff(input.Tolerance(atol),input.Tolerance(rtol),hermitian,true);
+
+        public static Tensor pinv(Tensor input, Tensor atol, Tensor? rtol = null, bool hermitian = false)
+            => input.SpectralCutoff(atol,rtol,hermitian,true);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor pinverse(double rcond = 1e-15, bool hermitian = false)
+            => linalg.pinv(this,0.0,rcond,hermitian);
+
+        internal Tensor Tolerance(double? value)
+        {
+            if (!value.HasValue) return null;
+            return torch.tensor(value.Value,dtype:dtype,device:PreferredDevice);
+        }
+
+        internal double DefaultRankTolerance()
+        {
+            double eps = dtype==float64 ? 2.220446049250313e-16 : 1.1920928955078125e-7;
+            return Math.Max(size(-1),size(-2))*eps;
+        }
+
+        private Tensor ToleranceData(Tensor value, bool inverse)
+        {
+            if (value is null) return null;
+            ResolvePlacement(this,value);
+            if (inverse && value.requires_grad)
+                throw new ArgumentException("Pseudo-inverse tolerances cannot require gradients.");
+            return value.to_type(dtype);
+        }
+
+        internal Tensor SpectralCutoff(Tensor atol, Tensor rtol, bool symmetric, bool inverse)
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("Expected real Float32 or Float64 matrices.");
+            Tensor result;
+            using (torch.no_grad())
+            {
+                Tensor absolute = ToleranceData(atol,inverse) ?? Tolerance(0.0);
+                Tensor relative = ToleranceData(rtol,inverse);
+                if (count==0)
+                {
+                    if (!inverse) return torch.zeros(BatchShape(this),dtype:int64,device:PreferredDevice);
+                    result = mT.clone();
+                }
+                else
+                {
+                    Tensor values;
+                    Tensor left;
+                    Tensor right;
+                    if (symmetric)
+                    {
+                        var eigen = FactorEigh('L');
+                        values = eigen.values;
+                        left = eigen.vectors;
+                        right = left;
+                    }
+                    else
+                    {
+                        var sv = FactorSvd(false);
+                        values = sv.S;
+                        left = sv.U;
+                        right = sv.Vh.mT;
+                    }
+                    if (relative is null)
+                    {
+                        relative = Tolerance(DefaultRankTolerance());
+                        if (atol is not null) relative = relative.masked_fill(absolute.gt(0L),0L);
+                    }
+                    // Tolerances broadcast over batch dimensions. Reserve
+                    // the final dimension for the spectrum only afterwards.
+                    Tensor magnitudes = symmetric ? values.abs() : values;
+                    Tensor peak = magnitudes.amax(-1L);
+                    Tensor threshold = absolute.maximum(peak.mul(relative)).unsqueeze(-1);
+                    Tensor keep = magnitudes.gt(threshold);
+                    if (!inverse) return keep.to_type(int64).sum(-1L);
+                    Tensor reciprocal = values.reciprocal().where(keep,0L);
+                    result = right.mul(reciprocal.unsqueeze(-2)).matmul(left.mT);
+                }
+            }
+            return Track(result,Op.PseudoInverse,this);
+        }
+
+        private static Tensor PseudoInverseGradient(Tensor g, Tensor a, Tensor y)
+        {
+            if (a.count==0) return g.mT;
+            // Evaluate the constant-rank Moore-Penrose derivative directly.
+            // It remains well-defined at a repeated nonzero singular value.
+            // Work on tall matrices so all square temporaries use min(m,n).
+            bool wide = a.size(-2)<a.size(-1);
+            Tensor x = wide ? a.mT : a;
+            Tensor p = wide ? y.mT : y;
+            Tensor grad = wide ? g.mT : g;
+            Tensor pt = p.mT;
+            Tensor gt = grad.mT;
+            Tensor direct = pt.matmul(grad.matmul(pt));
+            Tensor left = gt.matmul(p.matmul(pt));
+            Tensor right = pt.matmul(p.matmul(gt));
+            Tensor da = left.sub(x.matmul(p.matmul(left))).add(right.sub(right.matmul(p.matmul(x)))).sub(direct);
+            return SumTo(wide ? da.mT : da,a);
+        }
+    }
+}

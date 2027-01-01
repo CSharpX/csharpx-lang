@@ -1,0 +1,118 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor median(Tensor input) => input.median();
+    public static Tensor nanmedian(Tensor input) => input.nanmedian();
+    public static (Tensor values, Tensor indices) median(Tensor input, long dim, bool keepdim = false)
+        => input.median(dim, keepdim);
+    public static (Tensor values, Tensor indices) nanmedian(Tensor input, long dim, bool keepdim = false)
+        => input.nanmedian(dim, keepdim);
+    public static (Tensor values, Tensor indices) mode(Tensor input, long dim = -1L, bool keepdim = false)
+        => input.mode(dim, keepdim);
+
+    public partial class Tensor
+    {
+        public Tensor median() => MedianAll(false);
+        public Tensor nanmedian() => MedianAll(true);
+        public (Tensor values, Tensor indices) median(long dim, bool keepdim = false)
+            => Statistic(new long[] { dim }, keepdim, 0);
+        public (Tensor values, Tensor indices) nanmedian(long dim, bool keepdim = false)
+            => Statistic(new long[] { dim }, keepdim, 1);
+        public (Tensor values, Tensor indices) mode(long dim = -1L, bool keepdim = false)
+            => Statistic(new long[] { dim }, keepdim, 2);
+        private Tensor MedianAll(bool ignoreNaN)
+            => Statistic(null, false, ignoreNaN ? 1 : 0).values;
+
+        private (Tensor values, Tensor indices) Statistic(long[] axes, bool keepdim, int kind)
+        {
+            if (kind != 2 && dtype == ScalarType.Bool) throw new ArgumentException("median requires a numeric dtype.");
+            var plan = new ReductionPlan(dimensions, axes, keepdim);
+            if (plan.Width == 0 && axes != null) throw new ArgumentException("The selected axis is empty.");
+            int rows = plan.Rows;
+            int width = plan.Width;
+            Tensor matrix = plan.Matrix(this);
+            long[] size = new long[] { rows, 1 };
+            Tensor indices = new Tensor(size, int64);
+            indices.version.Placement = version.Placement;
+            Tensor data;
+            if (rows == 0 || width == 0)
+            {
+                data = new Tensor(size, dtype);
+                if (data.count != 0 && data.is_floating_point()) data.WriteDouble(0, double.NaN);
+            }
+            else
+            {
+                Tensor sorted = matrix.detach().RankRows(rows, width, width, 0, false, out Tensor order);
+#if CSXX_GPU_HOST
+                if (HasFloatTile(dtype) && Accelerate(this))
+                {
+                    data = new Tensor(size, float32);
+                    data.version.Placement = version.Placement;
+                    TorchDevice.Statistic(sorted.CastData(float32), order, data, indices, rows, width, kind);
+                    if (indices.is_device_resident) indices.version.IndexLimit = width;
+                }
+                else
+#endif
+                {
+                    sorted.EnsureHost(false);
+                    order.EnsureHost(false);
+                    data = new Tensor(size, dtype);
+                    for (int row = 0; row < rows; row++)
+                    {
+                        int pos = sorted.StatisticPosition(row * width, width, kind);
+                        data.CopyElement(sorted, pos, row);
+                        indices.version.Longs[row] = order.version.Longs[pos];
+                    }
+                }
+            }
+            // A global median splits ties. An axis statistic routes its entire
+            // derivative through the saved original column.
+            Tensor result = Track(data, axes == null ? Op.Median : Op.Ranked, matrix);
+            if (axes != null) result.SaveAuxiliary(indices);
+            return (result.reshape(plan.Output), indices.reshape(plan.Output));
+        }
+
+        private int OrderedLength(int start, int width)
+        {
+            // Only NaNs sort after the prefix. Infinities are valid data.
+            if (is_integral()) return width;
+            int low = 0;
+            int high = width;
+            while (low < high)
+            {
+                int mid = low + (high - low) / 2;
+                if (double.IsNaN(ReadDouble(start + mid))) high = mid;
+                else low = mid + 1;
+            }
+            return low;
+        }
+
+        private int StatisticPosition(int start, int width, int kind)
+        {
+            if (kind != 2)
+            {
+                int valid = OrderedLength(start, width);
+                if (kind == 0 && valid < width) return start + valid;
+                return start + (valid == 0 ? 0 : (valid - 1) / 2);
+            }
+            int best = start;
+            int longest = 1;
+            int run = 1;
+            for (int i = start + 1; i < start + width; i++)
+            {
+                bool same = is_integral() ? ReadInteger(i) == ReadInteger(i - 1) :
+                                           ReadDouble(i) == ReadDouble(i - 1);
+                run = same ? run + 1 : 1;
+                if (run > longest)
+                {
+                    best = i;
+                    longest = run;
+                }
+            }
+            return best;
+        }
+    }
+}

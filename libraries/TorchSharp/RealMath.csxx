@@ -1,0 +1,232 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    internal static bool RealUnary(Op op) => op >= Op.Asin && op <= Op.Sign;
+
+    internal static bool SavesRealResult(Op op)
+        => op == Op.CopySign || op == Op.Tan || op == Op.Rsqrt || op == Op.Reciprocal || op == Op.Exp2;
+
+    private const double ToDegrees = 57.2957795130823208768;
+    private const double ToRadians = 0.01745329251994329577;
+    private const double LnTwo = 0.69314718055994530942;
+    private const double LnTen = 2.30258509299404568402;
+
+    private static double RealValue(Op op, double x, bool wide)
+    {
+        if (op == Op.Asin) return Math.Asin(x);
+        if (op == Op.Acos) return Math.Acos(x);
+        if (op == Op.Atan) return Math.Atan(x);
+        if (op == Op.Asinh) return Math.Asinh(x);
+        if (op == Op.Acosh) return Math.Acosh(x);
+        if (op == Op.Atanh) return Math.Atanh(x);
+        if (op == Op.Sinh) return Math.Sinh(x);
+        if (op == Op.Cosh) return Math.Cosh(x);
+        if (op == Op.Tan) return Math.Tan(x);
+        if (op == Op.Log2) return Math.Log2(x);
+        if (op == Op.Log10) return Math.Log10(x);
+        if (op == Op.Exp2) return Math.Pow(2.0,x);
+        if (op == Op.Deg2Rad) return wide ? x*ToRadians : (float)x*(float)ToRadians;
+        if (op == Op.Rad2Deg) return wide ? x*ToDegrees : (float)x*(float)ToDegrees;
+        if (op == Op.Reciprocal) return 1.0/x;
+        if (op == Op.Rsqrt) return wide ? 1.0/Math.Sqrt(x) : 1.0f/MathF.Sqrt((float)x);
+        if (op == Op.Sign) return x < 0.0 ? -1.0 : x > 0.0 ? 1.0 : 0.0;
+        if (op == Op.Sinc)
+        {
+            if (x == 0.0) return 1.0;
+            if (wide)
+            {
+                double u = Math.PI*x;
+                return Math.Sin(u)/u;
+            }
+            float v = MathF.PI*(float)x;
+            return MathF.Sin(v)/v;
+        }
+        throw new InvalidOperationException("Unknown real operation.");
+    }
+
+    public static Tensor asin(Tensor input) => Unary(input, Op.Asin);
+    public static Tensor asin_(Tensor input) => input.asin_();
+    public static Tensor acos(Tensor input) => Unary(input, Op.Acos);
+    public static Tensor acos_(Tensor input) => input.acos_();
+    public static Tensor atan(Tensor input) => Unary(input, Op.Atan);
+    public static Tensor atan_(Tensor input) => input.atan_();
+    public static Tensor asinh(Tensor input) => Unary(input, Op.Asinh);
+    public static Tensor asinh_(Tensor input) => input.asinh_();
+    public static Tensor acosh(Tensor input) => Unary(input, Op.Acosh);
+    public static Tensor acosh_(Tensor input) => input.acosh_();
+    public static Tensor atanh(Tensor input) => Unary(input, Op.Atanh);
+    public static Tensor atanh_(Tensor input) => input.atanh_();
+    public static Tensor sinh(Tensor input) => Unary(input, Op.Sinh);
+    public static Tensor sinh_(Tensor input) => input.sinh_();
+    public static Tensor cosh(Tensor input) => Unary(input, Op.Cosh);
+    public static Tensor cosh_(Tensor input) => input.cosh_();
+    public static Tensor tan(Tensor input) => Unary(input, Op.Tan);
+    public static Tensor tan_(Tensor input) => input.tan_();
+    public static Tensor exp2(Tensor input) => Unary(input, Op.Exp2);
+    public static Tensor exp2_(Tensor input) => input.exp2_();
+    public static Tensor log2(Tensor input) => Unary(input, Op.Log2);
+    public static Tensor log2_(Tensor input) => input.log2_();
+    public static Tensor log10(Tensor input) => Unary(input, Op.Log10);
+    public static Tensor log10_(Tensor input) => input.log10_();
+    public static Tensor rsqrt_(Tensor input) => input.rsqrt_();
+    public static Tensor reciprocal_(Tensor input) => input.reciprocal_();
+    public static Tensor sinc(Tensor input) => Unary(input, Op.Sinc);
+    public static Tensor sinc_(Tensor input) => input.sinc_();
+    public static Tensor deg2rad(Tensor input) => Unary(input, Op.Deg2Rad);
+    public static Tensor deg2rad_(Tensor input) => input.deg2rad_();
+    public static Tensor rad2deg(Tensor input) => Unary(input, Op.Rad2Deg);
+    public static Tensor rad2deg_(Tensor input) => input.rad2deg_();
+    public static Tensor sign(Tensor input) => input.sign();
+    public static Tensor sign_(Tensor input) => input.sign_();
+    public static Tensor arcsin(Tensor input) => input.asin();
+    public static Tensor arcsin_(Tensor input) => input.asin_();
+    public static Tensor arccos(Tensor input) => input.acos();
+    public static Tensor arccos_(Tensor input) => input.acos_();
+    public static Tensor arctan(Tensor input) => input.atan();
+    public static Tensor arctan_(Tensor input) => input.atan_();
+    public static Tensor arcsinh(Tensor input) => input.asinh();
+    public static Tensor arcsinh_(Tensor input) => input.asinh_();
+    public static Tensor arccosh(Tensor input) => input.acosh();
+    public static Tensor arccosh_(Tensor input) => input.acosh_();
+    public static Tensor arctanh(Tensor input) => input.atanh();
+    public static Tensor arctanh_(Tensor input) => input.atanh_();
+    public static Tensor sgn(Tensor input) => input.sgn();
+    public static Tensor sgn_(Tensor input) => input.sgn_();
+    public static Tensor positive(Tensor input) => input.positive();
+    public static Tensor signbit(Tensor input) => Tensor.Compare(input,input,Test.SignBit);
+
+    public static Tensor atan2(Tensor input, Tensor other) => input.atan2(other);
+    public static Tensor atan2_(Tensor input, Tensor other) => input.atan2_(other);
+    public static Tensor arctan2(Tensor input, Tensor other) => input.atan2(other);
+    public static Tensor arctan2_(Tensor input, Tensor other) => input.atan2_(other);
+    public static Tensor arctan(Tensor input, Tensor other) => input.atan2(other);
+    public static Tensor arctan_(Tensor input, Tensor other) => input.atan2_(other);
+
+    public static partial class special
+    {
+        public static Tensor exp2(Tensor input) => input.exp2();
+        public static Tensor sinc(Tensor input) => input.sinc();
+    }
+
+    public partial class Tensor
+    {
+        public Tensor asin() => torch.asin(this);
+        public Tensor asin_() => UnaryInPlace(Op.Asin);
+        public Tensor acos() => torch.acos(this);
+        public Tensor acos_() => UnaryInPlace(Op.Acos);
+        public Tensor atan() => torch.atan(this);
+        public Tensor atan_() => UnaryInPlace(Op.Atan);
+        public Tensor asinh() => torch.asinh(this);
+        public Tensor asinh_() => UnaryInPlace(Op.Asinh);
+        public Tensor acosh() => torch.acosh(this);
+        public Tensor acosh_() => UnaryInPlace(Op.Acosh);
+        public Tensor atanh() => torch.atanh(this);
+        public Tensor atanh_() => UnaryInPlace(Op.Atanh);
+        public Tensor sinh() => torch.sinh(this);
+        public Tensor sinh_() => UnaryInPlace(Op.Sinh);
+        public Tensor cosh() => torch.cosh(this);
+        public Tensor cosh_() => UnaryInPlace(Op.Cosh);
+        public Tensor tan() => torch.tan(this);
+        public Tensor tan_() => UnaryInPlace(Op.Tan);
+        public Tensor exp2() => torch.exp2(this);
+        public Tensor exp2_() => UnaryInPlace(Op.Exp2);
+        public Tensor log2() => torch.log2(this);
+        public Tensor log2_() => UnaryInPlace(Op.Log2);
+        public Tensor log10() => torch.log10(this);
+        public Tensor log10_() => UnaryInPlace(Op.Log10);
+        public Tensor rsqrt_() => UnaryInPlace(Op.Rsqrt);
+        public Tensor reciprocal_() => UnaryInPlace(Op.Reciprocal);
+        public Tensor sinc() => torch.sinc(this);
+        public Tensor sinc_() => UnaryInPlace(Op.Sinc);
+        public Tensor deg2rad() => torch.deg2rad(this);
+        public Tensor deg2rad_() => UnaryInPlace(Op.Deg2Rad);
+        public Tensor rad2deg() => torch.rad2deg(this);
+        public Tensor rad2deg_() => UnaryInPlace(Op.Rad2Deg);
+        public Tensor arcsin() => asin();
+        public Tensor arcsin_() => asin_();
+        public Tensor arccos() => acos();
+        public Tensor arccos_() => acos_();
+        public Tensor arctan() => atan();
+        public Tensor arctan_() => atan_();
+        public Tensor arcsinh() => asinh();
+        public Tensor arcsinh_() => asinh_();
+        public Tensor arccosh() => acosh();
+        public Tensor arccosh_() => acosh_();
+        public Tensor arctanh() => atanh();
+        public Tensor arctanh_() => atanh_();
+        public Tensor sgn() => is_complex() ? ComplexSign() : sign();
+        public Tensor sgn_() => is_complex() ? copy_(ComplexSign()) : sign_();
+        public Tensor atan2(Tensor other) => Binary(this,other,Op.Atan2,1.0f);
+        public Tensor atan2_(Tensor other) => UpdateArithmetic(other,Op.Atan2);
+        public Tensor arctan2(Tensor other) => atan2(other);
+        public Tensor arctan2_(Tensor other) => atan2_(other);
+        public Tensor arctan(Tensor other) => atan2(other);
+        public Tensor arctan_(Tensor other) => atan2_(other);
+        public Tensor signbit() => torch.signbit(this);
+
+        public Tensor sign()
+        {
+            RequireValid();
+            if (dtype == ScalarType.Bool) return clone();
+            if (!is_integral()) return Unary(this,Op.Sign);
+            Tensor result = gt(0L).to_type(dtype).sub(lt(0L).to_type(dtype));
+            result.dimensionNames = dimensionNames;
+            return result;
+        }
+        public Tensor sign_() => is_integral() ? copy_(sign()) : UnaryInPlace(Op.Sign);
+
+        public Tensor positive()
+        {
+            if (dtype == ScalarType.Bool) throw new ArgumentException("Unary plus does not accept boolean input.");
+            return alias();
+        }
+
+        private static Tensor RealGradient(GradNode node, Tensor g, Tensor x, Tensor output)
+        {
+            Op op = node.Kind;
+            if (node.InPlaceInverseHyperbolic)
+                throw new InvalidOperationException("The derivative of an in-place inverse hyperbolic function is unavailable.");
+            if (op == Op.Asin || op == Op.Acos)
+            {
+                Tensor d = x.square().neg().add(1L).rsqrt();
+                return op == Op.Asin ? g.mul(d) : g.mul(d).neg();
+            }
+            if (op == Op.Atan) return g.div(x.square().add(1L));
+            if (op == Op.Asinh) return g.div(x.square().add(1L).sqrt());
+            if (op == Op.Acosh) return g.mul(x.square().sub(1L).rsqrt());
+            if (op == Op.Atanh) return g.div(x.square().neg().add(1L));
+            if (op == Op.Sinh) return g.mul(x.cosh());
+            if (op == Op.Cosh) return g.mul(x.sinh());
+            if (op == Op.Tan) return g.mul(output.square().add(1L));
+            if (op == Op.Log2 || op == Op.Log10)
+                return g.div(x.mul(Wrapped(x,op == Op.Log2 ? LnTwo : LnTen)));
+            if (op == Op.Exp2)
+            {
+                // The product rounds in the input dtype. The Python scalar
+                // log(2) enters the next multiplication at opmath precision.
+                Tensor value=g.mul(output);
+                if (x.dtype==float16 || x.dtype==torch.bfloat16)
+                    return value.to_type(float32).mul((float)LnTwo).to_type(x.dtype);
+                return value.mul(Wrapped(x,LnTwo));
+            }
+            if (op == Op.Rsqrt) return g.mul(output.pow(3.0f)).mul(-0.5f);
+            if (op == Op.Reciprocal) return g.neg().mul(output.square());
+            if (op == Op.Deg2Rad || op == Op.Rad2Deg)
+                return g.mul(Wrapped(x,op == Op.Deg2Rad ? ToRadians : ToDegrees));
+            if (op == Op.Sign) return torch.zeros_like(x);
+            if (op == Op.Sinc)
+            {
+                Tensor nonzero = x.ne(0L);
+                // Match the derivative graph too. Mask the quotient after division:
+                // sinc'(0) is zero, but PyTorch returns NaN for sinc''(0).
+                Tensor u = x.mul(Wrapped(x,Math.PI));
+                Tensor d = u.mul(u.cos()).sub(u.sin()).div(u.mul(x));
+                return g.mul(d.where(nonzero,0L));
+            }
+            throw new InvalidOperationException("Unknown real derivative.");
+        }
+    }
+}

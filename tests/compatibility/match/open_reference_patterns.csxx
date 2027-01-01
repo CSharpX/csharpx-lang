@@ -1,0 +1,38 @@
+using System;
+Base layer = new Child(5);
+Console.WriteLine(Probe.As<Child>(layer).Value);
+Console.WriteLine(Probe.As<Foreign>(layer) == null);
+Console.WriteLine(Probe.As<ISee>(layer).Read());
+Console.WriteLine(Probe.As<ISee>(new Base()) == null);
+Console.WriteLine(Probe.As<Base>(null) == null);
+Console.WriteLine(Probe.From(new Foreign()));
+Console.WriteLine(Probe.From(new Child(7)));
+Console.WriteLine(Probe.Hit(new Box<Base>()));
+Console.WriteLine(Probe.Hit(new Box<Child>()));
+Console.WriteLine(Probe.As<string>(layer) == null);
+Console.WriteLine(Probe.From("hi"));
+Console.WriteLine(Probe.OwnerCalls);
+Console.WriteLine(Probe.Calls);
+class Base {}
+interface ISee { int Read(); }
+sealed class Child : Base, ISee {
+    public int Value;
+    public Child(int n) { Value=n; }
+    public int Read()=>Value;
+}
+sealed class Foreign {}
+class Box<T> {}
+static class Probe {
+    public static int Calls;
+    public static int OwnerCalls;
+    private static Base Once(Base source) { Calls++; return source; }
+    public static T As<T>(Base source) where T : class {
+        if (Once(source) is T value) { OwnerCalls++; return value; }
+        return null;
+    }
+    public static int From<T>(T input) where T : class {
+        if (input is Child layer) return layer.Value;
+        return -1;
+    }
+    public static bool Hit<T>(Box<T> input) => input is Box<Child>;
+}

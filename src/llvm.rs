@@ -220,7 +220,7 @@ fn lower(
                 .is_some_and(|(name, _)| name.contains("#worker"))
                 && f.locals[..f.param_count]
                     .iter()
-                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase))
         });
     ir.shared_references = ir.shared_arrays
         || ir.gc.stream_leases
@@ -231,12 +231,21 @@ fn lower(
             .any(|s| s.name.starts_with("#Shared<"));
     ir.cctors = program.cctors.iter().copied().collect();
     ir.static_cctors = program.statics.iter().map(|s| s.cctor).collect();
+    // The WebAssembly runtime currently has one thread, as for the GC and
+    // pending exception slots. Native targets need real TLS even in a
+    // library with no Task.Run calls, since a foreign thread can enter it.
+    if ir.target_arch != ffi::TargetArch::Wasm32 && program.statics.iter().any(|s| s.thread_local) {
+        ir.thread_statics = program.statics.iter().map(|s| s.thread_local).collect();
+        ir.globals
+            .push_str("declare ptr @llvm.threadlocal.address.p0(ptr)\n");
+    }
     ir.inline = !debug
         && crate::frontend::optimization("CSXX_INLINE")
         && ir.target_arch != ffi::TargetArch::Wasm32;
     ir.local_vectors =
         !debug && !program.array_bounds.is_empty() && ir.target_arch != ffi::TargetArch::Wasm32;
     ir.task_layout = program.tasks;
+    ir.array_views = program.array_views;
     if ir.local_vectors {
         ir.globals
             .push_str("declare i32 @csxx_private_equal(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn\n");
@@ -352,10 +361,28 @@ fn lower(
             )
             .unwrap();
         } else {
+            let storage = if ir.thread_statics.get(id) == Some(&true) {
+                "thread_local "
+            } else {
+                ""
+            };
+            // A worker can switch between isolated heaps. Its TLS address
+            // identifies the field, but only the owning heap holds GC roots.
+            let mut field_ty = ty(&item.ty);
+            if item.thread_local {
+                let layout = ir.reference_layout(&item.ty);
+                if layout != "null" {
+                    if ir.managed_statics.is_empty() {
+                        ir.globals
+                            .push_str("declare ptr @csxx_gc_thread_slot(ptr, i64, ptr) nounwind\n");
+                    }
+                    ir.managed_statics.insert(id, layout);
+                    field_ty = "i8".into();
+                }
+            }
             writeln!(
                 ir.globals,
-                "@csxx.static.{id} = internal global {} zeroinitializer, align 16",
-                ty(&item.ty)
+                "@csxx.static.{id} = internal {storage}global {field_ty} zeroinitializer, align 16"
             )
             .unwrap();
         }
@@ -790,17 +817,11 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Void => "void",
         Type::Bool => "i1",
         Type::Byte | Type::SByte => "i8",
-        Type::Short | Type::UShort | Type::Char => "i16",
+        Type::Short | Type::UShort | Type::Char | Type::Half | Type::BFloat16 => "i16",
         Type::Int | Type::UInt => "i32",
         Type::Long | Type::ULong => "i64",
         Type::Decimal => "i128",
-        Type::Enum(def) => {
-            if def.wide {
-                "i64"
-            } else {
-                "i32"
-            }
-        }
+        Type::Enum(def) => return ty(&def.underlying()),
         Type::Float => "float",
         Type::Double => "double",
         Type::Annotated(_) | Type::Generic(..) => {
@@ -809,7 +830,8 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Struct(_) if t.span_view() => "%csxx.span",
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
-        | Type::Matrix(_)
+        | Type::Matrix(_, _)
+        | Type::ArrayBase
         | Type::Array(_)
         | Type::Pointer(_)
         | Type::ByRef(..)
@@ -858,6 +880,7 @@ struct Emitter {
     kernel: bool,
     local_vectors: bool,
     task_layout: bool,
+    array_views: bool,
     has_pool: bool,
     inline: bool,
     local_tls: bool,
@@ -877,12 +900,17 @@ struct Emitter {
     current_fn: Option<usize>,
     cctors: std::collections::HashSet<usize>,
     static_cctors: Vec<Option<usize>>,
+    thread_statics: Vec<bool>,
+    managed_statics: HashMap<usize, String>,
     current_method: Option<(String, String)>,
     current_line: usize,
     frames: HashMap<String, usize>,
     strings: HashMap<String, usize>,
     enum_text_helpers: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
+    // Exact element type identities live in this linked program, like class tags.
+    array_tags: HashMap<Type, u32>,
+    box_tags: HashMap<Type, u64>,
     field_types: HashMap<String, Vec<Type>>,
     target_arch: ffi::TargetArch,
     target_spec: Option<crate::target::TargetSpec>,
@@ -1005,6 +1033,15 @@ impl Emitter {
         let entry = self.code.len();
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
         for (i, t) in function.locals.iter().enumerate() {
+            if let Some(word) = self.gc.frame_slot(i) {
+                self.line(format_args!(
+                    "%slot{i} = getelementptr ptr, ptr %gc.frame, i64 {word}"
+                ));
+                if i >= function.param_count {
+                    self.line(format_args!("store ptr null, ptr %slot{i}"));
+                }
+                continue;
+            }
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
             // SplitView can read its own previous scratch table. Functions
             // without safepoints skip init_roots, even on the first use.
@@ -1535,16 +1572,22 @@ impl Emitter {
                 };
                 self.value(format_args!("call i32 @{len}(ptr {v})"))
             }
-            ExprKind::Array(len, values) | ExprKind::Matrix(len, _, values) => {
-                let (Type::Array(item) | Type::Matrix(item)) = &expr.ty else {
+            ExprKind::Array(_, values) | ExprKind::Matrix(_, values) => {
+                let (Type::Array(item) | Type::Matrix(item, _)) = &expr.ty else {
                     unreachable!()
                 };
-                let n = self.expr(len);
-                let call = if let ExprKind::Matrix(_, col, _) = &expr.kind {
-                    let cols = self.expr(col);
-                    format!("@csxx_matrix(i32 {n}, i32 {cols}")
-                } else {
-                    format!("@csxx_array(i32 {n}")
+                let call = match &expr.kind {
+                    ExprKind::Matrix(dims, _) => {
+                        let dims: Vec<_> = dims.iter().map(|dim| self.expr(dim)).collect();
+                        if let [rows, cols] = dims.as_slice() {
+                            format!("@csxx_matrix(i32 {rows}, i32 {cols}")
+                        } else {
+                            let shape = self.dimension_vector(&dims);
+                            format!("@csxx_rectangular(i32 {}, ptr {shape}", dims.len())
+                        }
+                    }
+                    ExprKind::Array(len, _) => format!("@csxx_array(i32 {}", self.expr(len)),
+                    _ => unreachable!(),
                 };
                 let size = stride(item);
                 let layout = self.reference_layout(item);
@@ -1622,13 +1665,12 @@ impl Emitter {
                 // Direct stores check the receiver and bounds after evaluating
                 // the RHS. Compound assignments must load the old value first.
                 if op.is_none()
-                    && let ExprKind::Cell(base, row, column) = &target.kind
+                    && let ExprKind::Cell(base, indices) = &target.kind
                 {
                     let array = self.expr(base);
-                    let row = self.expr(row);
-                    let col = self.expr(column);
+                    let indices: Vec<_> = indices.iter().map(|index| self.expr(index)).collect();
                     let new = self.expr(value);
-                    let address = self.cell_slot(&array, &row, &col, &target.ty);
+                    let address = self.cell_slot(&array, &indices, &target.ty);
                     self.store_at(target, &new, &address);
                     return new;
                 }
@@ -1762,11 +1804,31 @@ impl Emitter {
         result
     }
 
-    fn cell_slot(&mut self, base: &str, row: &str, col: &str, element: &Type) -> String {
-        let address = self.value(format_args!(
-            "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {})",
-            stride(element)
-        ));
+    // Keep coordinate vectors off the managed heap. This is an entry-block
+    // alloca even when the access is nested in a long-running loop. Evaluate
+    // all operands before materializing it, in C# source order.
+    fn dimension_vector(&mut self, coordinates: &[String]) -> String {
+        let vector = self.entry_alloca(&format!("[{} x i32]", coordinates.len()), 4);
+        for (i, value) in coordinates.iter().enumerate() {
+            let slot = self.value(format_args!("getelementptr i32, ptr {vector}, i32 {i}"));
+            self.line(format_args!("store i32 {value}, ptr {slot}, align 4"));
+        }
+        vector
+    }
+
+    fn cell_slot(&mut self, base: &str, indices: &[String], element: &Type) -> String {
+        let size = stride(element);
+        let address = if let [row, col] = indices {
+            self.value(format_args!(
+                "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {size})"
+            ))
+        } else {
+            let vector = self.dimension_vector(indices);
+            self.value(format_args!(
+                "call ptr @csxx_at_rank(ptr {base}, i32 {}, ptr {vector}, i64 {size})",
+                indices.len()
+            ))
+        };
         self.checked_pointer(&address);
         address
     }
@@ -1823,7 +1885,21 @@ impl Emitter {
                     self.start(ready);
                     self.location = saved;
                 }
-                format!("@csxx.static.{id}")
+                let key = if self.thread_statics.get(*id) == Some(&true) {
+                    self.value(format_args!(
+                        "call ptr @llvm.threadlocal.address.p0(ptr @csxx.static.{id})"
+                    ))
+                } else {
+                    format!("@csxx.static.{id}")
+                };
+                if let Some(layout) = self.managed_statics.get(id).cloned() {
+                    self.value(format_args!(
+                        "call ptr @csxx_gc_thread_slot(ptr {key}, i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64), ptr {layout})",
+                        ty(&target.ty)
+                    ))
+                } else {
+                    key
+                }
             }
             ExprKind::Deref(ptr) => self.expr(ptr),
             ExprKind::Field(obj, field) => {
@@ -1834,11 +1910,10 @@ impl Emitter {
                 let receiver = self.expr(obj);
                 self.object_field(&obj.ty, &receiver, *field)
             }
-            ExprKind::Cell(array, row, col) => {
+            ExprKind::Cell(array, indices) => {
                 let base = self.expr(array);
-                let r = self.expr(row);
-                let c = self.expr(col);
-                self.cell_slot(&base, &r, &c, &target.ty)
+                let indices: Vec<_> = indices.iter().map(|index| self.expr(index)).collect();
+                self.cell_slot(&base, &indices, &target.ty)
             }
             ExprKind::Index(array, index) => {
                 if let Some(count) = self.inline_array_count(&array.ty) {
@@ -1891,6 +1966,11 @@ impl Emitter {
     }
 
     fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
+        if lhs.reduced_float() && b.ty == Type::Float {
+            let wide = self.numeric_cast(lhs, &Type::Float, left, false);
+            let result = self.binary(op, &Type::Float, wide, b);
+            return self.numeric_cast(&Type::Float, lhs, result, false);
+        }
         if lhs.narrow_promoted() && b.ty == Type::Int {
             // Only compound updates retain a narrow integer/char lvalue in HIR.
             let wide = self.numeric_cast(lhs, &Type::Int, left, false);
@@ -1940,6 +2020,24 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if op == "revptr+" {
+            let Type::Pointer(elem) = &b.ty else {
+                unreachable!()
+            };
+            return self.value(format_args!(
+                "getelementptr {}, ptr {right}, i64 {left}",
+                ty(elem)
+            ));
+        }
+        if op == "ptrdiff" {
+            let Type::Pointer(elem) = lhs else {
+                unreachable!()
+            };
+            let a = self.value(format_args!("ptrtoint ptr {left} to i64"));
+            let b = self.value(format_args!("ptrtoint ptr {right} to i64"));
+            let bytes = self.value(format_args!("sub i64 {a}, {b}"));
+            return self.value(format_args!("sdiv i64 {bytes}, {}", stride(elem)));
+        }
         if matches!(op, "ptr+" | "ptr-") {
             let Type::Pointer(elem) = lhs else {
                 unreachable!("pointer arithmetic expects a pointer")
@@ -1974,7 +2072,7 @@ impl Emitter {
             return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
         }
         if self.shared_arrays
-            && matches!(lhs, Type::Array(_) | Type::Matrix(_))
+            && matches!(lhs, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase)
             && matches!(op, "==" | "!=")
         {
             let eq = self.value(format_args!(

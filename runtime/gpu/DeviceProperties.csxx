@@ -1,0 +1,588 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+// CUDART 12.6, 64-bit cudaDeviceProp_v2 including the ABI's reserved tail.
+// Use fixed buffers here. Managed arrays have an incompatible object layout.
+public unsafe struct cudaUUID_t
+{
+    public fixed byte bytes[16];
+}
+
+public unsafe struct cudaDeviceProp
+{
+    public fixed byte name[256];
+    public cudaUUID_t uuid;
+    public fixed byte luid[8];
+    public uint luidDeviceNodeMask;
+    public ulong totalGlobalMem;
+    public ulong sharedMemPerBlock;
+    public int regsPerBlock;
+    public int warpSize;
+    public ulong memPitch;
+    public int maxThreadsPerBlock;
+    public fixed int maxThreadsDim[3];
+    public fixed int maxGridSize[3];
+    public int clockRate;
+    public ulong totalConstMem;
+    public int major;
+    public int minor;
+    public ulong textureAlignment;
+    public ulong texturePitchAlignment;
+    public int deviceOverlap;
+    public int multiProcessorCount;
+    public int kernelExecTimeoutEnabled;
+    public int integrated;
+    public int canMapHostMemory;
+    public int computeMode;
+    public int maxTexture1D;
+    public int maxTexture1DMipmap;
+    public int maxTexture1DLinear;
+    public fixed int maxTexture2D[2];
+    public fixed int maxTexture2DMipmap[2];
+    public fixed int maxTexture2DLinear[3];
+    public fixed int maxTexture2DGather[2];
+    public fixed int maxTexture3D[3];
+    public fixed int maxTexture3DAlt[3];
+    public int maxTextureCubemap;
+    public fixed int maxTexture1DLayered[2];
+    public fixed int maxTexture2DLayered[3];
+    public fixed int maxTextureCubemapLayered[2];
+    public int maxSurface1D;
+    public fixed int maxSurface2D[2];
+    public fixed int maxSurface3D[3];
+    public fixed int maxSurface1DLayered[2];
+    public fixed int maxSurface2DLayered[3];
+    public int maxSurfaceCubemap;
+    public fixed int maxSurfaceCubemapLayered[2];
+    public ulong surfaceAlignment;
+    public int concurrentKernels;
+    public int ECCEnabled;
+    public int pciBusID;
+    public int pciDeviceID;
+    public int pciDomainID;
+    public int tccDriver;
+    public int asyncEngineCount;
+    public int unifiedAddressing;
+    public int memoryClockRate;
+    public int memoryBusWidth;
+    public int l2CacheSize;
+    public int persistingL2CacheMaxSize;
+    public int maxThreadsPerMultiProcessor;
+    public int streamPrioritiesSupported;
+    public int globalL1CacheSupported;
+    public int localL1CacheSupported;
+    public ulong sharedMemPerMultiprocessor;
+    public int regsPerMultiprocessor;
+    public int managedMemory;
+    public int isMultiGpuBoard;
+    public int multiGpuBoardGroupID;
+    public int hostNativeAtomicSupported;
+    public int singleToDoublePrecisionPerfRatio;
+    public int pageableMemoryAccess;
+    public int concurrentManagedAccess;
+    public int computePreemptionSupported;
+    public int canUseHostPointerForRegisteredMem;
+    public int cooperativeLaunch;
+    public int cooperativeMultiDeviceLaunch;
+    public ulong sharedMemPerBlockOptin;
+    public int pageableMemoryAccessUsesHostPageTables;
+    public int directManagedMemAccessFromHost;
+    public int maxBlocksPerMultiProcessor;
+    public int accessPolicyMaxWindowSize;
+    public ulong reservedSharedMemPerBlock;
+    public int hostRegisterSupported;
+    public int sparseCudaArraySupported;
+    public int hostRegisterReadOnlySupported;
+    public int timelineSemaphoreInteropSupported;
+    public int memoryPoolsSupported;
+    public int gpuDirectRDMASupported;
+    public uint gpuDirectRDMAFlushWritesOptions;
+    public int gpuDirectRDMAWritesOrdering;
+    public uint memoryPoolSupportedHandleTypes;
+    public int deferredMappingCudaArraySupported;
+    public int ipcEventSupported;
+    public int clusterLaunch;
+    public int unifiedFunctionPointers;
+    public fixed int reserved2[2];
+    public fixed int reserved1[1];
+    public fixed int reserved[60];
+
+    public string Name
+    {
+        get
+        {
+            byte[] bytes = new byte[256];
+            int n = 0;
+            while (n < 256 && name[n] != 0) { bytes[n] = name[n]; n++; }
+            return Encoding.UTF8.GetString(bytes, 0, n);
+        }
+    }
+}
+
+public static partial class Cuda
+{
+    public const int cudaDevAttrMaxThreadsPerBlock = 1;
+    public const int cudaDevAttrMaxBlockDimX = 2;
+    public const int cudaDevAttrMaxBlockDimY = 3;
+    public const int cudaDevAttrMaxBlockDimZ = 4;
+    public const int cudaDevAttrMaxGridDimX = 5;
+    public const int cudaDevAttrMaxGridDimY = 6;
+    public const int cudaDevAttrMaxGridDimZ = 7;
+    public const int cudaDevAttrMaxSharedMemoryPerBlock = 8;
+    public const int cudaDevAttrTotalConstantMemory = 9;
+    public const int cudaDevAttrWarpSize = 10;
+    public const int cudaDevAttrMaxPitch = 11;
+    public const int cudaDevAttrMaxRegistersPerBlock = 12;
+    public const int cudaDevAttrClockRate = 13;
+    public const int cudaDevAttrTextureAlignment = 14;
+    public const int cudaDevAttrGpuOverlap = 15;
+    public const int cudaDevAttrMultiProcessorCount = 16;
+    public const int cudaDevAttrKernelExecTimeout = 17;
+    public const int cudaDevAttrIntegrated = 18;
+    public const int cudaDevAttrCanMapHostMemory = 19;
+    public const int cudaDevAttrComputeMode = 20;
+    public const int cudaDevAttrMaxTexture1DWidth = 21;
+    public const int cudaDevAttrMaxTexture2DWidth = 22;
+    public const int cudaDevAttrMaxTexture2DHeight = 23;
+    public const int cudaDevAttrMaxTexture3DWidth = 24;
+    public const int cudaDevAttrMaxTexture3DHeight = 25;
+    public const int cudaDevAttrMaxTexture3DDepth = 26;
+    public const int cudaDevAttrMaxTexture2DLayeredWidth = 27;
+    public const int cudaDevAttrMaxTexture2DLayeredHeight = 28;
+    public const int cudaDevAttrMaxTexture2DLayeredLayers = 29;
+    public const int cudaDevAttrSurfaceAlignment = 30;
+    public const int cudaDevAttrConcurrentKernels = 31;
+    public const int cudaDevAttrEccEnabled = 32;
+    public const int cudaDevAttrPciBusId = 33;
+    public const int cudaDevAttrPciDeviceId = 34;
+    public const int cudaDevAttrTccDriver = 35;
+    public const int cudaDevAttrMemoryClockRate = 36;
+    public const int cudaDevAttrGlobalMemoryBusWidth = 37;
+    public const int cudaDevAttrL2CacheSize = 38;
+    public const int cudaDevAttrMaxThreadsPerMultiProcessor = 39;
+    public const int cudaDevAttrAsyncEngineCount = 40;
+    public const int cudaDevAttrUnifiedAddressing = 41;
+    public const int cudaDevAttrMaxTexture1DLayeredWidth = 42;
+    public const int cudaDevAttrMaxTexture1DLayeredLayers = 43;
+    public const int cudaDevAttrMaxTexture2DGatherWidth = 45;
+    public const int cudaDevAttrMaxTexture2DGatherHeight = 46;
+    public const int cudaDevAttrMaxTexture3DWidthAlt = 47;
+    public const int cudaDevAttrMaxTexture3DHeightAlt = 48;
+    public const int cudaDevAttrMaxTexture3DDepthAlt = 49;
+    public const int cudaDevAttrPciDomainId = 50;
+    public const int cudaDevAttrTexturePitchAlignment = 51;
+    public const int cudaDevAttrMaxTextureCubemapWidth = 52;
+    public const int cudaDevAttrMaxTextureCubemapLayeredWidth = 53;
+    public const int cudaDevAttrMaxTextureCubemapLayeredLayers = 54;
+    public const int cudaDevAttrMaxSurface1DWidth = 55;
+    public const int cudaDevAttrMaxSurface2DWidth = 56;
+    public const int cudaDevAttrMaxSurface2DHeight = 57;
+    public const int cudaDevAttrMaxSurface3DWidth = 58;
+    public const int cudaDevAttrMaxSurface3DHeight = 59;
+    public const int cudaDevAttrMaxSurface3DDepth = 60;
+    public const int cudaDevAttrMaxSurface1DLayeredWidth = 61;
+    public const int cudaDevAttrMaxSurface1DLayeredLayers = 62;
+    public const int cudaDevAttrMaxSurface2DLayeredWidth = 63;
+    public const int cudaDevAttrMaxSurface2DLayeredHeight = 64;
+    public const int cudaDevAttrMaxSurface2DLayeredLayers = 65;
+    public const int cudaDevAttrMaxSurfaceCubemapWidth = 66;
+    public const int cudaDevAttrMaxSurfaceCubemapLayeredWidth = 67;
+    public const int cudaDevAttrMaxSurfaceCubemapLayeredLayers = 68;
+    public const int cudaDevAttrMaxTexture1DLinearWidth = 69;
+    public const int cudaDevAttrMaxTexture2DLinearWidth = 70;
+    public const int cudaDevAttrMaxTexture2DLinearHeight = 71;
+    public const int cudaDevAttrMaxTexture2DLinearPitch = 72;
+    public const int cudaDevAttrMaxTexture2DMipmappedWidth = 73;
+    public const int cudaDevAttrMaxTexture2DMipmappedHeight = 74;
+    public const int cudaDevAttrComputeCapabilityMajor = 75;
+    public const int cudaDevAttrComputeCapabilityMinor = 76;
+    public const int cudaDevAttrMaxTexture1DMipmappedWidth = 77;
+    public const int cudaDevAttrStreamPrioritiesSupported = 78;
+    public const int cudaDevAttrGlobalL1CacheSupported = 79;
+    public const int cudaDevAttrLocalL1CacheSupported = 80;
+    public const int cudaDevAttrMaxSharedMemoryPerMultiprocessor = 81;
+    public const int cudaDevAttrMaxRegistersPerMultiprocessor = 82;
+    public const int cudaDevAttrManagedMemory = 83;
+    public const int cudaDevAttrIsMultiGpuBoard = 84;
+    public const int cudaDevAttrMultiGpuBoardGroupID = 85;
+    public const int cudaDevAttrHostNativeAtomicSupported = 86;
+    public const int cudaDevAttrSingleToDoublePrecisionPerfRatio = 87;
+    public const int cudaDevAttrPageableMemoryAccess = 88;
+    public const int cudaDevAttrConcurrentManagedAccess = 89;
+    public const int cudaDevAttrComputePreemptionSupported = 90;
+    public const int cudaDevAttrCanUseHostPointerForRegisteredMem = 91;
+    public const int cudaDevAttrCooperativeLaunch = 95;
+    public const int cudaDevAttrCooperativeMultiDeviceLaunch = 96;
+    public const int cudaDevAttrMaxSharedMemoryPerBlockOptin = 97;
+    public const int cudaDevAttrCanFlushRemoteWrites = 98;
+    public const int cudaDevAttrHostRegisterSupported = 99;
+    public const int cudaDevAttrPageableMemoryAccessUsesHostPageTables = 100;
+    public const int cudaDevAttrDirectManagedMemAccessFromHost = 101;
+    public const int cudaDevAttrMaxBlocksPerMultiprocessor = 106;
+    public const int cudaDevAttrMaxPersistingL2CacheSize = 108;
+    public const int cudaDevAttrMaxAccessPolicyWindowSize = 109;
+    public const int cudaDevAttrSparseCudaArraySupported = 112;
+    public const int cudaDevAttrHostRegisterReadOnlySupported = 113;
+    public const int cudaDevAttrTimelineSemaphoreInteropSupported = 114;
+    public const int cudaDevAttrMaxTimelineSemaphoreInteropSupported = 114;
+    public const int cudaDevAttrMemoryPoolsSupported = 115;
+    public const int cudaDevAttrGPUDirectRDMASupported = 116;
+    public const int cudaDevAttrGPUDirectRDMAFlushWritesOptions = 117;
+    public const int cudaDevAttrGPUDirectRDMAWritesOrdering = 118;
+    public const int cudaDevAttrMemoryPoolSupportedHandleTypes = 119;
+    public const int cudaDevAttrClusterLaunch = 120;
+    public const int cudaDevAttrDeferredMappingCudaArraySupported = 121;
+    public const int cudaDevAttrIpcEventSupport = 125;
+    public const int cudaDevAttrMemSyncDomainCount = 126;
+    public const int cudaDevAttrNumaConfig = 130;
+    public const int cudaDevAttrNumaId = 131;
+    public const int cudaDevAttrMpsEnabled = 133;
+    public const int cudaDevAttrHostNumaId = 134;
+    public const int cudaDevAttrD3D12CigSupported = 135;
+    public const int cudaDevP2PAttrPerformanceRank = 1;
+    public const int cudaDevP2PAttrAccessSupported = 2;
+    public const int cudaDevP2PAttrNativeAtomicSupported = 3;
+    public const int cudaDevP2PAttrCudaArrayAccessSupported = 4;
+}
+
+public static partial class Cuda
+{
+    public const int cudaErrorMemoryAllocation = 2;
+    public const int cudaErrorInvalidConfiguration = 9;
+    public const int cudaErrorNoDevice = 100;
+    public const int cudaErrorInvalidDevice = 101;
+    public const int cudaErrorPeerAccessUnsupported = 217;
+    public const int cudaErrorPeerAccessAlreadyEnabled = 704;
+    public const int cudaErrorPeerAccessNotEnabled = 705;
+    public const int cudaErrorUnknown = 999;
+    public const uint cudaDeviceScheduleAuto = 0U;
+    public const uint cudaDeviceScheduleSpin = 1U;
+    public const uint cudaDeviceScheduleYield = 2U;
+    public const uint cudaDeviceScheduleBlockingSync = 4U;
+    public const uint cudaDeviceBlockingSync = cudaDeviceScheduleBlockingSync;
+    public const uint cudaDeviceScheduleMask = 7U;
+    public const uint cudaDeviceMapHost = 8U;
+    public const uint cudaDeviceLmemResizeToMax = 16U;
+    public const uint cudaDeviceSyncMemops = 128U;
+    public const uint cudaDeviceMask = 255U;
+    public const uint cudaInitDeviceFlagsAreValid = 1U;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGetDeviceProperties_v2")]
+    public static extern int cudaGetDeviceProperties(out cudaDeviceProp prop, int device);
+    [DllImport("cudart")]
+    public static extern int cudaDeviceGetAttribute(out int value, int attr, int device);
+    [DllImport("cudart")]
+    public static extern int cudaChooseDevice(out int device, ref cudaDeviceProp prop);
+    [DllImport("cudart")]
+    public static extern int cudaGetDeviceFlags(out uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaSetDeviceFlags(uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaInitDevice(int device, uint deviceFlags, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaDriverGetVersion(out int driverVersion);
+    [DllImport("cudart")]
+    public static extern int cudaRuntimeGetVersion(out int runtimeVersion);
+    [DllImport("cudart", EntryPoint = "cudaGetErrorName")]
+    private static extern nint NativeErrorName(int error);
+    [DllImport("cudart", EntryPoint = "cudaGetErrorString")]
+    private static extern nint NativeErrorString(int error);
+    public static string cudaGetErrorName(int error) => Marshal.PtrToStringUTF8(NativeErrorName(error));
+    public static string cudaGetErrorString(int error) => Marshal.PtrToStringUTF8(NativeErrorString(error));
+#else
+    public static string cudaGetErrorName(int error)
+    {
+        if (error == cudaSuccess) return nameof(cudaSuccess);
+        if (error == cudaErrorInvalidValue) return nameof(cudaErrorInvalidValue);
+        if (error == cudaErrorMemoryAllocation) return nameof(cudaErrorMemoryAllocation);
+        if (error == cudaErrorCooperativeLaunchTooLarge) return nameof(cudaErrorCooperativeLaunchTooLarge);
+        if (error == cudaErrorInvalidConfiguration) return nameof(cudaErrorInvalidConfiguration);
+        if (error == cudaErrorInvalidPitchValue) return nameof(cudaErrorInvalidPitchValue);
+        if (error == cudaErrorInvalidTexture) return nameof(cudaErrorInvalidTexture);
+        if (error == cudaErrorInvalidTextureBinding) return nameof(cudaErrorInvalidTextureBinding);
+        if (error == cudaErrorInvalidChannelDescriptor) return nameof(cudaErrorInvalidChannelDescriptor);
+        if (error == cudaErrorInvalidSurface) return nameof(cudaErrorInvalidSurface);
+        if (error == cudaErrorInvalidMemcpyDirection) return nameof(cudaErrorInvalidMemcpyDirection);
+        if (error == cudaErrorNoDevice) return nameof(cudaErrorNoDevice);
+        if (error == cudaErrorInvalidDevice) return nameof(cudaErrorInvalidDevice);
+        if (error == cudaErrorPeerAccessUnsupported) return nameof(cudaErrorPeerAccessUnsupported);
+        if (error == cudaErrorInvalidResourceHandle) return nameof(cudaErrorInvalidResourceHandle);
+        if (error == cudaErrorOperatingSystem) return nameof(cudaErrorOperatingSystem);
+        if (error == cudaErrorGraphExecUpdateFailure) return nameof(cudaErrorGraphExecUpdateFailure);
+        if (error == cudaErrorNotReady) return nameof(cudaErrorNotReady);
+        if (error == cudaErrorHostMemoryAlreadyRegistered) return nameof(cudaErrorHostMemoryAlreadyRegistered);
+        if (error == cudaErrorHostMemoryNotRegistered) return nameof(cudaErrorHostMemoryNotRegistered);
+        if (error == cudaErrorPeerAccessAlreadyEnabled) return nameof(cudaErrorPeerAccessAlreadyEnabled);
+        if (error == cudaErrorPeerAccessNotEnabled) return nameof(cudaErrorPeerAccessNotEnabled);
+        if (error == cudaErrorInvalidDeviceFunction) return nameof(cudaErrorInvalidDeviceFunction);
+        if (error == cudaErrorUnsupportedLimit) return nameof(cudaErrorUnsupportedLimit);
+        if (error == cudaErrorNotSupported) return nameof(cudaErrorNotSupported);
+        if (error == cudaErrorUnknown) return nameof(cudaErrorUnknown);
+        return $"{Backend} status {error}";
+    }
+
+    public static string cudaGetErrorString(int error)
+    {
+        if (error == cudaSuccess) return "no error";
+        if (error == cudaErrorInvalidValue) return "invalid argument";
+        if (error == cudaErrorMemoryAllocation) return "out of memory";
+        if (error == cudaErrorCooperativeLaunchTooLarge) return "too many blocks in cooperative launch";
+        if (error == cudaErrorInvalidConfiguration) return "invalid configuration argument";
+        if (error == cudaErrorInvalidPitchValue) return "invalid pitch argument";
+        if (error == cudaErrorInvalidTexture) return "invalid texture";
+        if (error == cudaErrorInvalidTextureBinding) return "invalid texture binding";
+        if (error == cudaErrorInvalidChannelDescriptor) return "invalid channel descriptor";
+        if (error == cudaErrorInvalidSurface) return "invalid surface";
+        if (error == cudaErrorInvalidMemcpyDirection) return "invalid copy direction for memcpy";
+        if (error == cudaErrorInvalidDevice) return "invalid device ordinal";
+        if (error == cudaErrorInvalidResourceHandle) return "invalid resource handle";
+        if (error == cudaErrorOperatingSystem) return "operating system call failed";
+        if (error == cudaErrorGraphExecUpdateFailure) return "graph executable update failed";
+        if (error == cudaErrorNotReady) return "device not ready";
+        if (error == cudaErrorHostMemoryAlreadyRegistered) return "host memory already registered";
+        if (error == cudaErrorHostMemoryNotRegistered) return "host memory not registered";
+        if (error == cudaErrorInvalidDeviceFunction) return "invalid device function";
+        if (error == cudaErrorUnsupportedLimit) return "unsupported limit";
+        if (error == cudaErrorNotSupported) return "operation not supported";
+        return cudaGetErrorName(error);
+    }
+
+    // Do not synthesize a CUDA ABI version from a CPU or ACL runtime.
+    public static int cudaDriverGetVersion(out int driverVersion)
+    {
+        driverVersion = 0;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaRuntimeGetVersion(out int runtimeVersion)
+    {
+        runtimeVersion = 0;
+        return cudaErrorNotSupported;
+    }
+    public static int cudaGetDeviceFlags(out uint flags)
+    {
+        // Mapped host allocations are enabled implicitly. A device may
+        // still reject a specific allocation or registration.
+        flags = cudaDeviceScheduleAuto | cudaDeviceMapHost;
+        return cudaSuccess;
+    }
+    public static int cudaSetDeviceFlags(uint flags)
+    {
+        uint known = cudaDeviceScheduleMask | cudaDeviceMapHost | cudaDeviceLmemResizeToMax | cudaDeviceSyncMemops;
+        uint mode = flags & cudaDeviceScheduleMask;
+        if ((flags & ~known) != 0U || (mode != 0U && (mode & (mode - 1U)) != 0U))
+            return cudaErrorInvalidValue;
+        // The portable backend has no spin/yield/block override, local
+        // memory retention policy, or forced synchronous memop switch.
+        return (flags & ~cudaDeviceMapHost) == 0U ? cudaSuccess : cudaErrorNotSupported;
+    }
+    public static int cudaInitDevice(int device, uint deviceFlags, uint flags)
+    {
+        if (device < 0) return cudaErrorInvalidDevice;
+        if ((flags & ~cudaInitDeviceFlagsAreValid) != 0U) return cudaErrorInvalidValue;
+        if ((flags & cudaInitDeviceFlagsAreValid) != 0U)
+        {
+            int rc = cudaSetDeviceFlags(deviceFlags);
+            if (rc != cudaSuccess) return rc;
+        }
+#if CSXX_ASCEND
+        return PreparePrimary(device);
+#else
+        return device == 0 ? cudaSuccess : cudaErrorInvalidDevice;
+#endif
+    }
+
+    private static unsafe void WriteName(ref cudaDeviceProp prop, string name)
+    {
+        byte[] raw = Encoding.UTF8.GetBytes(name);
+        int n = Math.Min(255,raw.Length);
+        for (int i = 0; i < n; i++) prop.name[i] = raw[i];
+        prop.name[n] = 0;
+    }
+
+#if CSXX_ASCEND
+    [DllImport("ascendcl")]
+    private static extern int aclrtGetDeviceInfo(uint device, int attr, out long value);
+    [DllImport("ascendcl")]
+    private static extern nint aclrtGetSocName();
+
+    // Match only attributes for which the runtime exposes a comparable
+    // quantity. A 950 Vector Core is the SIMT scheduling unit. A2/A3 use
+    // AIV code and have no physical warp or SIMT launch limits to report.
+    private static int AclAttribute(int attr)
+    {
+        if (attr == cudaDevAttrMultiProcessorCount) return 201;
+        if (attr == cudaDevAttrL2CacheSize) return 302;
+#if !CSXX_ASCEND_A2
+        if (attr == cudaDevAttrWarpSize) return 202;
+        if (attr == cudaDevAttrMaxThreadsPerMultiProcessor) return 203;
+        if (attr == cudaDevAttrMaxSharedMemoryPerMultiprocessor) return 204;
+        if (attr >= cudaDevAttrMaxGridDimX && attr <= cudaDevAttrMaxGridDimZ)
+            return 205 + attr - cudaDevAttrMaxGridDimX;
+        if (attr == cudaDevAttrMaxThreadsPerBlock) return 209;
+        if (attr >= cudaDevAttrMaxBlockDimX && attr <= cudaDevAttrMaxBlockDimZ)
+            return 210 + attr - cudaDevAttrMaxBlockDimX;
+#endif
+        return -1;
+    }
+#endif
+
+    public static int cudaDeviceGetAttribute(out int value, int attr, int device)
+    {
+        value = 0;
+        if (device < 0) return cudaErrorInvalidDevice;
+        if (attr == cudaDevAttrTextureAlignment || attr == cudaDevAttrTexturePitchAlignment ||
+            (attr >= cudaDevAttrMaxTexture1DLinearWidth && attr <= cudaDevAttrMaxTexture2DLinearPitch))
+        {
+            int rc = cudaGetDeviceCount(out int devices);
+            if (rc != 0) return rc;
+            if (device >= devices) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrTextureAlignment ? GpuImages.Alignment :
+                    attr == cudaDevAttrTexturePitchAlignment ? 1 : int.MaxValue;
+            return cudaSuccess;
+        }
+        if (attr == cudaDevAttrCooperativeLaunch || attr == cudaDevAttrCooperativeMultiDeviceLaunch)
+        {
+            int rc = cudaGetDeviceCount(out int count);
+            if (rc != 0) return rc;
+            if (device >= count) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrCooperativeLaunch ? 1 : 0;
+            return cudaSuccess;
+        }
+        if (attr == cudaDevAttrMemoryPoolsSupported || attr == cudaDevAttrMemoryPoolSupportedHandleTypes)
+        {
+            int rc = cudaGetDeviceCount(out int count);
+            if (rc != 0) return rc;
+            if (device >= count) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrMemoryPoolsSupported ? 1 : GpuPools.SupportedHandles();
+            return cudaSuccess;
+        }
+#if CSXX_ASCEND
+        if (attr == cudaDevAttrPciBusId || attr == cudaDevAttrPciDeviceId || attr == cudaDevAttrPciDomainId)
+        {
+            int rc = PciFields(device, out int domain, out int bus, out int slot);
+            if (rc != cudaSuccess) return rc;
+            value = attr == cudaDevAttrPciBusId ? bus : attr == cudaDevAttrPciDeviceId ? slot : domain;
+            return cudaSuccess;
+        }
+        int key = AclAttribute(attr);
+        if (key < 0) return cudaErrorNotSupported;
+        int status = aclrtGetDeviceInfo((uint)device,key,out long raw);
+        if (status != 0) return status;
+        if (raw > int.MaxValue || raw < 0)
+            return cudaErrorInvalidValue;
+        if (raw == 0 && key >= 202 && key <= 212) return cudaErrorNotSupported;
+        value = (int)raw;
+#else
+        if (device != 0) return cudaErrorInvalidDevice;
+        if (attr == cudaDevAttrWarpSize) value = 32;
+        else if (attr == cudaDevAttrMaxAccessPolicyWindowSize || attr == cudaDevAttrPageableMemoryAccess ||
+                 attr == cudaDevAttrConcurrentManagedAccess) value = 0;
+        else if (attr == cudaDevAttrMemSyncDomainCount) value = 1;
+        else if (attr == cudaDevAttrMaxThreadsPerBlock || attr == cudaDevAttrMaxBlockDimX ||
+                 attr == cudaDevAttrMaxBlockDimY) value = 1024;
+        else if (attr == cudaDevAttrMaxBlockDimZ) value = 64;
+        else if (attr >= cudaDevAttrMaxGridDimX && attr <= cudaDevAttrMaxGridDimZ) value = int.MaxValue;
+        else if (attr == cudaDevAttrMultiProcessorCount || attr == cudaDevAttrCanMapHostMemory ||
+                 attr == cudaDevAttrUnifiedAddressing || attr == cudaDevAttrManagedMemory ||
+                 attr == cudaDevAttrCanUseHostPointerForRegisteredMem || attr == cudaDevAttrHostRegisterSupported)
+            value = 1;
+        else return cudaErrorNotSupported;
+#endif
+        return 0;
+    }
+
+    public static unsafe int cudaGetDeviceProperties(out cudaDeviceProp prop, int device)
+    {
+        prop = default;
+        int status = cudaDeviceGetAttribute(out int cores,cudaDevAttrMultiProcessorCount,device);
+        if (status != 0) return status;
+        prop.multiProcessorCount = cores;
+        prop.memoryPoolsSupported = 1;
+        prop.memoryPoolSupportedHandleTypes = (uint)GpuPools.SupportedHandles();
+        prop.cooperativeLaunch = 1;
+        prop.textureAlignment = (ulong)GpuImages.Alignment;
+        prop.texturePitchAlignment = 1UL;
+        prop.maxTexture1DLinear = int.MaxValue;
+        for (int axis = 0; axis < 3; axis++) prop.maxTexture2DLinear[axis] = int.MaxValue;
+#if CSXX_ASCEND
+        status = aclrtGetDeviceInfo((uint)device,301,out long total);
+        if (status != 0) return status;
+        if (total < 0) return cudaErrorInvalidValue;
+        prop.totalGlobalMem = (ulong)total;
+        status = cudaDeviceGetAttribute(out int l2,cudaDevAttrL2CacheSize,device);
+        if (status != 0) return status;
+        prop.l2CacheSize = l2;
+        // HCCS and Unified Bus systems need not have a PCI identifier.
+        // A PCI-specific query reports its native status directly.
+        if (PciFields(device, out int domain, out int bus, out int slot) == cudaSuccess)
+        {
+            prop.pciDomainID = domain;
+            prop.pciBusID = bus;
+            prop.pciDeviceID = slot;
+        }
+        string model = Marshal.PtrToStringUTF8(aclrtGetSocName());
+        WriteName(ref prop,string.IsNullOrEmpty(model) ? Backend : model);
+#else
+        prop.canMapHostMemory = 1;
+        prop.unifiedAddressing = 1;
+        prop.managedMemory = 1;
+        prop.canUseHostPointerForRegisteredMem = 1;
+        prop.hostRegisterSupported = 1;
+        WriteName(ref prop,Backend);
+#endif
+#if !CSXX_ASCEND_A2
+        status = cudaDeviceGetAttribute(out int threads,cudaDevAttrMaxThreadsPerBlock,device);
+        if (status != 0) return status;
+        prop.maxThreadsPerBlock = threads;
+        status = cudaDeviceGetAttribute(out int lanes,cudaDevAttrWarpSize,device);
+        if (status != 0) return status;
+        prop.warpSize = lanes;
+        for (int i = 0; i < 3; i++)
+        {
+            status = cudaDeviceGetAttribute(out int block,cudaDevAttrMaxBlockDimX+i,device);
+            if (status != 0) return status;
+            status = cudaDeviceGetAttribute(out int grid,cudaDevAttrMaxGridDimX+i,device);
+            if (status != 0) return status;
+            prop.maxThreadsDim[i] = block;
+            prop.maxGridSize[i] = grid;
+        }
+#if CSXX_ASCEND
+        status = cudaDeviceGetAttribute(out int resident,cudaDevAttrMaxThreadsPerMultiProcessor,device);
+        if (status != 0) return status;
+        prop.maxThreadsPerMultiProcessor = resident;
+        status = cudaDeviceGetAttribute(out int ub,cudaDevAttrMaxSharedMemoryPerMultiprocessor,device);
+        if (status != 0) return status;
+        prop.sharedMemPerMultiprocessor = (ulong)ub;
+#endif
+#endif
+        return cudaSuccess;
+    }
+
+    // Portable selection uses requested minimum capacities. Vendor-specific
+    // scores or CUDA compute capability cannot be compared to an Ascend chip.
+    public static int cudaChooseDevice(out int device, ref cudaDeviceProp prop)
+    {
+        device = -1;
+        if (prop.major != 0 || prop.minor != 0) return cudaErrorNotSupported;
+        int status = cudaGetDeviceCount(out int count);
+        if (status != 0) return status;
+        for (int i = 0; i < count; i++)
+        {
+            status = cudaGetDeviceProperties(out cudaDeviceProp candidate,i);
+            if (status != 0) return status;
+            if (candidate.totalGlobalMem < prop.totalGlobalMem ||
+                candidate.warpSize < prop.warpSize ||
+                candidate.maxThreadsPerBlock < prop.maxThreadsPerBlock ||
+                candidate.multiProcessorCount < prop.multiProcessorCount ||
+                candidate.l2CacheSize < prop.l2CacheSize ||
+                candidate.sharedMemPerMultiprocessor < prop.sharedMemPerMultiprocessor ||
+                candidate.maxThreadsPerMultiProcessor < prop.maxThreadsPerMultiProcessor) continue;
+            device = i;
+            return cudaSuccess;
+        }
+        return cudaErrorNoDevice;
+    }
+#endif
+}

@@ -1,0 +1,40 @@
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    // The first pass reads the original storage words. Following passes
+    // take extrema of the concatenated (min,max) pairs in UInt64 memory,
+    // retaining the original comparison format and any unordered value.
+    public static void BoundsWords(byte* u8, ushort* u16, uint* u32, ulong* u64, ulong* output,
+                                   int n, int groups, int format, bool tiny, bool halfWidth, bool single)
+    {
+        BlockRead(u8,tiny ? n : 0);
+        BlockRead(u16,halfWidth ? n : 0);
+        BlockRead(u32,single ? n : 0);
+        BlockRead(u64,!tiny && !halfWidth && !single ? n : 0);
+        BlockWrite(output,groups*2);
+        int row = blockIdx.x*blockDim.x+threadIdx.x;
+        if (row >= groups) return;
+        int first = row*256;
+        int length = n-first < 256 ? n-first : 256;
+        ulong lo = 0UL;
+        ulong hi = 0UL;
+        for (int j = 0; j < length; j++)
+        {
+            int index = first+j;
+            ulong x = tiny ? (ulong)u8[index] : halfWidth ? (ulong)u16[index] :
+                      single ? (ulong)u32[index] : u64[index];
+            int relation = SearchCompare(x,lo,format);
+            if (relation == 2)
+            {
+                lo = x;
+                hi = x;
+                break;
+            }
+            if (j == 0 || relation < 0) lo = x;
+            if (j == 0 || SearchCompare(x,hi,format) > 0) hi = x;
+        }
+        output[row*2] = lo;
+        output[row*2+1] = hi;
+    }
+}
+#endif

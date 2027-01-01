@@ -1,0 +1,60 @@
+static unsafe class Kernels
+{
+    public static void Planes(ulong row, ulong page, ulong volume, ulong strip, ulong layers, float* y)
+    {
+        y[0] = tex1D<float>(row,.5f);
+        y[1] = tex1DLod<float>(row,1.5f,0.0f);
+        y[2] = tex2D<float>(page,1.0f,1.0f);
+        y[3] = tex2DLod<float>(page,1.5f,1.5f,0.0f);
+        y[4] = tex3D<float>(volume,1.0f,1.0f,1.0f);
+        y[5] = tex3DLod<float>(volume,.5f,1.5f,.5f,0.0f);
+        y[6] = tex1DLayered<float>(strip,1.5f,1);
+        y[7] = tex1DLayeredLod<float>(strip,.5f,0,0.0f);
+        y[8] = tex2DLayered<float>(layers,1.5f,1.5f,0);
+        y[9] = tex2DLayeredLod<float>(layers,.5f,1.5f,1,0.0f);
+    }
+
+    public static void Paint(ulong row, ulong page, ulong volume, ulong strip, ulong layers)
+    {
+        int i=threadIdx.x;
+        if (i<2) surf1Dwrite<float>(i+1.0f,row,i*4);
+        if (i<4) surf2Dwrite<float>(i+1.0f,page,(i%2)*4,i/2);
+        if (i<8) surf3Dwrite<float>(i+1.0f,volume,(i%2)*4,(i/2)%2,i/4);
+        if (i<4) surf1DLayeredwrite<float>(i+1.0f,strip,(i%2)*4,i/2);
+        surf2DLayeredwrite<float>(i+1.0f,layers,(i%2)*4,(i/2)%2,i/4,cudaBoundaryModeZero);
+    }
+
+    public static void Inspect(ulong row, ulong page, ulong volume, ulong strip, ulong layers, float* y)
+    {
+        y[0] = surf1Dread<float>(row,4);
+        y[1] = surf2Dread<float>(page,4,1);
+        y[2] = surf3Dread<float>(volume,4,1,1);
+        y[3] = surf1DLayeredread<float>(strip,4,1);
+        y[4] = surf2DLayeredread<float>(layers,0,1,1);
+        y[5] = surf3Dread<float>(volume,0,1,-1,cudaBoundaryModeZero);
+        y[6] = surf2DLayeredread<float>(layers,12,42,2,cudaBoundaryModeClamp);
+    }
+
+    public static void Invalid(ulong row, float* y)
+        => y[0] = surf1Dread<float>(row,8,cudaBoundaryModeTrap);
+
+    public static void Modes(ulong wrap, ulong mirror, ulong clamp, ulong border, float* y)
+    {
+        y[0]=tex1D<float>(wrap,-.25f);
+        y[1]=tex1D<float>(mirror,-.25f);
+        y[2]=tex1D<float>(wrap,1.25f);
+        y[3]=tex1D<float>(mirror,1.25f);
+        y[4]=tex1D<float>(clamp,1.0f);
+        y[5]=tex1D<float>(border,-1.0f);
+        y[6]=tex1D<float>(border,0.0f);
+    }
+
+    public static void Formats(ulong a, ulong b, ulong c, ulong d, ulong e, float* y)
+    {
+        y[0] = tex1D<float>(a,0.0f);
+        y[1] = tex1D<float>(b,0.0f);
+        y[2] = tex1D<float>(c,0.0f);
+        y[3] = tex1D<int>(d,0.0f);
+        y[4] = tex1D<uint>(e,0.0f);
+    }
+}

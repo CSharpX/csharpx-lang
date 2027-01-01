@@ -1,0 +1,27 @@
+using System;
+byte[] bytes = new byte[2];
+Array erased = bytes;
+Array again = bytes;
+Console.WriteLine(erased == bytes);
+Console.WriteLine(bytes == erased);
+Console.WriteLine(erased == again);
+Console.WriteLine(erased is byte[] data && data.Length==2);
+Array[] list = new Array[]{new float[2],new int[,,]{{{25}}}};
+Console.WriteLine(((int[,,])list[1])[0,0,0]);
+Console.WriteLine(Use.Length(bytes));
+Console.WriteLine(Use.Length(erased));
+Console.WriteLine(Use.Id<Array>(erased).Length);
+Array signed = new int[] { -1 };
+var view = (uint[])signed;
+Console.WriteLine(view[0]);
+Console.WriteLine((signed as float[]) is null);
+Array logical = new bool[] { true };
+Console.WriteLine((logical as byte[]) is null);
+Array value = true ? bytes : erased;
+Console.WriteLine(value == erased);
+static class Use
+{
+    public static T Id<T>(T value) => value;
+    public static int Length(byte[] values) => 9;
+    public static int Length(Array values) => 8;
+}

@@ -1,0 +1,82 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int width = 2051;
+const int rows = 5;
+const int count = rows*width;
+const int guard = 13;
+const int capacity = 3*count+guard;
+const ulong bytes = (ulong)capacity*4UL;
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint[] buffers = new nint[3];
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaStreamCreate(out stream));
+    float[][] expected = new float[3][];
+    for (int j=0; j<3; j++)
+    {
+        var data = new float[capacity];
+        for (int i=0; i<capacity; i++) data[i] = i<(3-j)*count ? (i%89-44+j*13)*0.125f : -789.0f;
+        expected[j] = data;
+        Marshal.Copy(data,0,host,capacity);
+        Check(cudaMalloc(out nint address,bytes));
+        buffers[j] = address;
+        Check(cudaMemcpy(address,host,bytes,cudaMemcpyHostToDevice));
+    }
+    nint a=buffers[0], b=buffers[1], c=buffers[2];
+    Check(Kernels.GroupMix(a,b,c,0,0,stream));
+    nint inside = new IntPtr(a.ToInt64()+8L*count);
+    if (Kernels.GroupMix(a,b,c,0,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.GroupMix(a,b,c,width,count-1,stream)!=cudaErrorInvalidValue ||
+        Kernels.GroupMix(a,b,c,1,int.MaxValue,stream)!=cudaErrorInvalidValue ||
+        Kernels.GroupMix(a,a,c,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.GroupMix(a,b,inside,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.GroupMix(a,b,b,width,count,stream)!=cudaErrorInvalidValue)
+        throw new Exception("Invalid grouped layout accepted.");
+    Check(Kernels.GroupMix(a,b,c,width,count,stream));
+    Check(Kernels.RowBlend(c,a,b,c,0,0,stream));
+    nint tail = new IntPtr(b.ToInt64() + (3L*width-1)*4);
+    if (Kernels.RowBlend(c,a,b,a,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,b,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,tail,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,c,int.MaxValue,int.MaxValue,stream)!=cudaErrorInvalidValue)
+        throw new Exception("Invalid broadcast layout accepted.");
+    Check(Kernels.RowBlend(c,a,b,c,width,count,stream));
+    Check(cudaStreamSynchronize(stream));
+    for (int i=0; i<count; i++)
+    {
+        int offset = i/width*width;
+        int src = i+2*offset;
+        int dst = i+offset;
+        float first = expected[0][src]+expected[0][src+width];
+        float second = expected[0][src+2*width]-expected[1][dst];
+        expected[1][dst] = first;
+        expected[1][dst+width] = second;
+        expected[2][i] = first+second;
+    }
+    for (int i=0; i<count; i++)
+    {
+        int col=i%width;
+        expected[2][i]=(expected[2][i]+expected[1][col])*expected[0][col]+expected[1][2*width+col];
+    }
+    var actual = new float[capacity];
+    for (int j=0; j<3; j++)
+    {
+        Check(cudaMemcpy(host,buffers[j],bytes,cudaMemcpyDeviceToHost));
+        Marshal.Copy(host,actual,0,capacity);
+        for (int i=0; i<capacity; i++)
+            if (actual[i]!=expected[j][i]) throw new Exception($"Group mismatch in buffer {j} at {i}.");
+    }
+    Console.WriteLine("Grouped tiles passed 5 rows, 2051 lanes and 10 guards");
+}
+finally
+{
+    if (stream!=IntPtr.Zero) cudaStreamDestroy(stream);
+    foreach (var address in buffers) if (address!=IntPtr.Zero) cudaFree(address);
+    if (host!=IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

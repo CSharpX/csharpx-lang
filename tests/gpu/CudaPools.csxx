@@ -1,0 +1,34 @@
+using System;
+using static Cuda;
+
+const ulong large = 0x50000001FUL;
+var loc = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 7 };
+var props = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, maxSize = large,
+    handleTypes = cudaMemHandleTypePosixFileDescriptor, location = loc };
+Check(cudaDeviceGetDefaultMemPool(out nint builtin, 7));
+Check(cudaMemPoolCreate(out nint pool, ref props));
+Check(cudaDeviceSetMemPool(7, pool));
+Check(cudaDeviceGetMemPool(out nint active, 7));
+if (builtin.ToInt64() != 0x100000017L || active != pool || pool.ToInt64() != 0x200000019L)
+    throw new Exception("Handle width");
+int opportunistic = 1;
+ulong threshold = large;
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolReuseAllowOpportunistic, ref opportunistic));
+Check(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, ref threshold));
+Check(cudaMemPoolGetAttribute(pool, cudaMemPoolReuseAllowOpportunistic, out int reuse));
+Check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReleaseThreshold, out ulong limit));
+if (limit != large || reuse != 1 || cudaMemPoolGetAttribute(pool, 4, out reuse) != cudaErrorInvalidValue)
+    throw new Exception("Attribute width");
+Check(cudaMemPoolSetAccess(pool, new cudaMemAccessDesc { location = loc, flags = cudaMemAccessFlagsProtReadWrite }));
+Check(cudaMemPoolGetAccess(out int flags, pool, loc));
+if (flags != cudaMemAccessFlagsProtReadWrite) throw new Exception("Permission");
+Check(cudaMallocFromPoolAsync(out nint ptr, large, pool, new IntPtr(0x30000001BL)));
+int fd = -1;
+unsafe { Check(cudaMemPoolExportToShareableHandle((nint)(&fd), pool, cudaMemHandleTypePosixFileDescriptor, 0U)); }
+Check(cudaMemPoolImportFromShareableHandle(out nint imported, new IntPtr(fd), cudaMemHandleTypePosixFileDescriptor, 0U));
+Check(cudaMemPoolExportPointer(out cudaMemPoolPtrExportData data, ptr));
+Check(cudaMemPoolImportPointer(out nint other, imported, ref data));
+if (ptr.ToInt64() != 0x40000001DL || ptr != other || imported != pool) throw new Exception("Sharing");
+Check(cudaMemPoolTrimTo(pool, large));
+if (cudaMemPoolDestroy(pool) != 746) throw new Exception("Driver status");
+Console.WriteLine("CUDA pool ABI passed");

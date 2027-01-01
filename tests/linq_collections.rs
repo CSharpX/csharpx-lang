@@ -19,6 +19,37 @@ fn profiles(program: &str, lines: &[&str]) {
 }
 
 #[test]
+fn overload_resolution_keeps_named_sequences_on_the_outer_call() {
+    profiles(
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+var list = new List<int> { 4, 5 };
+int[] array = { 1, 2, 3 };
+var set = new HashSet<int> { 6, 7 };
+var queue = new Queue<int>();
+queue.Enqueue(8);
+var stack = new Stack<int>();
+stack.Push(9);
+Probe.Print(items: list);
+Probe.Print(items: array);
+Probe.Print(items: set);
+Probe.Print(items: queue);
+Probe.Print(items: stack);
+Probe.Print(items: new int[] { 13 }, prefix: Probe.Prefix());
+Probe.Print(items: new List<int> { 24, 25 }, prefix: "+");
+static class Probe {
+    public static void Print(IEnumerable<string> items, string prefix = "=") { Console.WriteLine("oops"); }
+    public static string Prefix() { Console.WriteLine("once"); return "!"; }
+    public static void Print(IEnumerable<int> items, string prefix = "=") {
+        Console.WriteLine(prefix + items.Sum());
+    }
+}"#,
+        &["=9", "=6", "=13", "=8", "=9", "once", "!13", "+49"],
+    );
+}
+
+#[test]
 fn flat_projection_defers_each_selector_and_restarts_both_cursors() {
     profiles(
         r#"using System;

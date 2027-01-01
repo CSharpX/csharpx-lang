@@ -187,13 +187,19 @@ source length. The destination tail stays unchanged.
 ## Stack storage and lifetimes
 
 Write `Span<int> work = stackalloc int[256];` or use an explicit
-`ReadOnlySpan<int>` local. Use the same concrete scalar type on both sides.
+`ReadOnlySpan<int>` local. In an unsafe block an unmanaged pointer is also
+supported, for example `nint* outputs = stackalloc nint[3];`. The element
+type must match the declaration. Stack-backed pointer locals cannot be
+returned or carried across a suspension. Use a synchronous helper when
+preparing arrays of output addresses for a native call. An API retaining
+the array after return requires separately owned storage.
 Only a nonnegative constant length convertible
 by the supported constant rules to `int` is accepted. Initialize each
 element before reading it. This compiler clears the storage defensively.
 Portable C# code should never rely on the initial contents.
 
-The compiler checks the size before emitting LLVM. Each allocation is
+The compiler checks the field offsets and padded stride before emitting
+LLVM. Pointer and span initializers charge the same budget. Each allocation is
 limited to 16,384 bytes, for example 4,096 ints or 2,048 doubles.
 Each method has at most 64 allocation sites and
 a combined budget of 32,768 bytes across branches. Each site counts at

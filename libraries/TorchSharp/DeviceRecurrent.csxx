@@ -1,0 +1,164 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+#if CSXX_GPU_HOST
+        // A single allocation holds [hidden,cell] as two dense planes.
+        // Both returned views contribute to the same backward node.
+        internal static Tensor RecurrentGate(Tensor x, Tensor h, Tensor state, bool lstm, Tensor bx, Tensor bh)
+        {
+            if (x.dtype!=float32 || h.dtype!=float32 || state.dtype!=float32 || state.count==0) return null;
+            int placement = ResolvePlacement(x,h);
+            int other = ResolvePlacement(x,state);
+            if (placement==0) placement=other;
+            else if (other!=0 && placement!=other) throw new ArgumentException("Recurrent device mismatch.");
+            if (bx is not null)
+            {
+                if (bh is null || bx.dtype!=float32 || bh.dtype!=float32 ||
+                    bx.count!=(lstm ? 4 : 3)*state.size(-1) || bh.count!=bx.count)
+                    throw new ArgumentException("Invalid recurrent bias.");
+                int biasPlace = ResolvePlacement(bx,bh);
+                if (placement==0) placement=biasPlace;
+                else if (biasPlace!=0 && placement!=biasPlace) throw new ArgumentException("Bias device mismatch.");
+            }
+            if (placement<0) return null;
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int n = state.count;
+                int width = (int)state.size(-1);
+                long[] shape = !lstm ? state.shape : state.dim()==1 ? new long[] {2,width} :
+                                   new long[] {2,state.size(0),width};
+                var output = new Tensor(shape,float32);
+                output.version.Placement=placement;
+                nint src = DisposeScope.Input(x,0);
+                nint hidden = DisposeScope.Input(h,1);
+                nint old = DisposeScope.Input(state,2);
+                nint biasX = bx is null ? IntPtr.Zero : DisposeScope.Input(bx,3);
+                nint biasH = bh is null ? IntPtr.Zero : DisposeScope.Input(bh,4);
+                nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                if (lstm)
+                {
+                    nint cell = new IntPtr(dst.ToInt64()+state.nbytes);
+                    if (bx is not null)
+                        Cuda.Check(Kernels.LstmBiasGate(src,hidden,old,biasX,biasH,dst,cell,width,n,DisposeScope.BeginDispatch()));
+                    else Cuda.Check(Kernels.LstmGate(src,hidden,old,dst,cell,width,n,DisposeScope.BeginDispatch()));
+                }
+                else if (bx is not null)
+                    Cuda.Check(Kernels.GruBiasGate(src,hidden,old,biasX,biasH,dst,width,n,DisposeScope.BeginDispatch()));
+                else Cuda.Check(Kernels.GruGate(src,hidden,old,dst,width,n,DisposeScope.BeginDispatch()));
+                output.AttachDevice(dst,owner);
+                if (GradMode.Enabled && (x.tracking || h.tracking || state.tracking ||
+                    (bx is not null && (bx.tracking || bh.tracking))))
+                {
+                    Tensor[] extra = bx is null ? null : new Tensor[] {bx,bh};
+                    var node = TrackInputs(Op.Recurrent,output,x,h,state,extra);
+                    node.Axis = lstm ? 4 : 3;
+                }
+                return own ? output.DetachFromDisposeScope() : output;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private static Tensor[] GateKernels(GradNode node, Tensor g)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor x = node.Left;
+                Tensor h = node.Right;
+                Tensor state = node.Auxiliary;
+                int width = (int)state.size(-1);
+                int n = state.count;
+                bool lstm = node.Axis==4;
+                nint src = DisposeScope.Input(x,0);
+                nint hidden = DisposeScope.Input(h,1);
+                nint old = DisposeScope.Input(state,2);
+                nint grad = DisposeScope.Input(g,3);
+                bool bias = node.SavedTensors is not null;
+                nint biasX = bias ? DisposeScope.Input(node.SavedTensors[0],4) : IntPtr.Zero;
+                nint biasH = bias ? DisposeScope.Input(node.SavedTensors[1],5) : IntPtr.Zero;
+                Tensor dx = new Tensor(x.dimensions,float32);
+                Tensor dh = lstm ? dx : new Tensor(h.dimensions,float32);
+                Tensor ds = new Tensor(state.dimensions,float32);
+                dx.version.Placement = x.version.Placement;
+                dh.version.Placement = h.version.Placement;
+                ds.version.Placement = state.version.Placement;
+                nint a = DisposeScope.Output((ulong)dx.nbytes,out long ao);
+                nint b = DisposeScope.Output((ulong)ds.nbytes,out long bo);
+                if (lstm)
+                {
+                    // Both affine projections contribute to their sum with
+                    // the same derivative. Reuse that dense matrix.
+                    nint cell = new IntPtr(grad.ToInt64()+state.nbytes);
+                    if (bias) Cuda.Check(Kernels.LstmBiasGateGrad(src,hidden,old,biasX,biasH,grad,cell,a,b,width,n,DisposeScope.BeginDispatch()));
+                    else Cuda.Check(Kernels.LstmGateGrad(src,hidden,old,grad,cell,a,b,width,n,DisposeScope.BeginDispatch()));
+                }
+                else
+                {
+                    nint r = DisposeScope.Output((ulong)dh.nbytes,out long ro);
+                    if (bias) Cuda.Check(Kernels.GruBiasGateGrad(src,hidden,old,biasX,biasH,grad,a,r,b,width,n,DisposeScope.BeginDispatch()));
+                    else Cuda.Check(Kernels.GruGateGrad(src,hidden,old,grad,a,r,b,width,n,DisposeScope.BeginDispatch()));
+                    dh.AttachDevice(r,ro);
+                    if (own) dh.DetachFromDisposeScope();
+                }
+                dx.AttachDevice(a,ao);
+                ds.AttachDevice(b,bo);
+                if (own) { dx.DetachFromDisposeScope(); ds.DetachFromDisposeScope(); }
+                return new Tensor[] {dx,dh,ds};
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        // Recompute the gates using differentiable primitives for create_graph.
+        // Reusing detached values here would silently lose second derivatives.
+        private static Tensor[] GateReverse(GradNode node, Tensor g, bool createGraph)
+        {
+#if CSXX_GPU_HOST
+            if (!createGraph) return GateKernels(node,g);
+#endif
+            Tensor x = node.Left;
+            Tensor h = node.Right;
+            if (node.SavedTensors is not null)
+            {
+                x = x+node.SavedTensors[0];
+                h = h+node.SavedTensors[1];
+            }
+            Tensor previous = node.Auxiliary;
+            if (node.Axis==3)
+            {
+                Tensor[] a = x.chunk(3,-1);
+                Tensor[] b = h.chunk(3,-1);
+                Tensor r = (a[0]+b[0]).sigmoid();
+                Tensor z = (a[1]+b[1]).sigmoid();
+                Tensor v = (a[2]+r*b[2]).tanh();
+                Tensor dv = g*(1-z)*(1-v.square());
+                Tensor dr = dv*b[2]*r*(1-r);
+                Tensor dz = g*(previous-v)*z*(1-z);
+                return new Tensor[] {
+                    torch.cat(new Tensor[] {dr,dz,dv},-1),
+                    torch.cat(new Tensor[] {dr,dz,dv*r},-1), g*z };
+            }
+            Tensor[] gates = (x+h).chunk(4,-1);
+            Tensor i = gates[0].sigmoid();
+            Tensor f = gates[1].sigmoid();
+            Tensor candidate = gates[2].tanh();
+            Tensor o = gates[3].sigmoid();
+            Tensor c = (previous*f+i*candidate).tanh();
+            Tensor grad = g.select(0,0);
+            Tensor dc = g.select(0,1)+grad*o*(1-c.square());
+            Tensor projection = torch.cat(new Tensor[] {
+                dc*candidate*i*(1-i), dc*previous*f*(1-f),
+                dc*i*(1-candidate.square()), grad*c*o*(1-o)},-1);
+            return new Tensor[] {projection,projection,dc*f};
+        }
+    }
+}

@@ -1,0 +1,25 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+// One projection for Q, K and V, with two heads and four features per head.
+manual_seed(17);
+var input = randn(2,5,8, requires_grad:true);
+var norm = nn.LayerNorm(8);
+var projection = nn.Linear(8,24);
+var qkv = projection.forward(norm.forward(input)).chunk(3,-1);
+var q = qkv[0].view(2,5,2,4).transpose(1,2);
+var k = qkv[1].view(2,5,2,4).transpose(1,2);
+var v = qkv[2].view(2,5,2,4).transpose(1,2);
+var context = nn.functional.scaled_dot_product_attention(q,k,v,is_causal:true);
+var output = context.transpose(1,2).reshape(2,5,8) + input;
+
+// In the first causal row only the first value is visible.
+var delta = context.select(2,0) - v.select(2,0);
+if (!(delta.square().sum().item<float>() < 1e-8f))
+    throw new Exception("Future tokens leaked into the first row.");
+output.square().mean().backward();
+var grad = projection.weight.grad.square().sum().item<float>();
+if (!float.IsFinite(grad) || grad <= 0 || norm.weight.grad is null || input.grad is null)
+    throw new Exception("Gradient did not reach the projection, LayerNorm and input.");
+Console.WriteLine("Causal attention, 2 heads, forward and backward");

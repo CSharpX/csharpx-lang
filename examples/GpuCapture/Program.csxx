@@ -1,0 +1,87 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// Append work to a graph, fork via an event, then insert an explicit
+// join node between the two input producers and the matrix tile.
+const int width = 16;
+const ulong bytes = 1024UL;
+nint left = IntPtr.Zero;
+nint right = IntPtr.Zero;
+nint fork = IntPtr.Zero;
+nint join = IntPtr.Zero;
+nint a = IntPtr.Zero;
+nint b = IntPtr.Zero;
+nint c = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+bool recording = false;
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreateWithFlags(out left,cudaStreamNonBlocking));
+    Check(cudaStreamCreateWithFlags(out right,cudaStreamNonBlocking));
+    Check(cudaEventCreateWithFlags(out fork,cudaEventDisableTiming));
+    Check(cudaEventCreateWithFlags(out join,cudaEventDisableTiming));
+    Check(cudaMalloc(out a,bytes));
+    Check(cudaMalloc(out b,bytes));
+    Check(cudaMalloc(out c,bytes));
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaGraphCreate(out graph));
+    Check(cudaGraphAddEmptyNode(out nint root,graph,IntPtr.Zero,0UL));
+    unsafe
+    {
+        Check(cudaStreamBeginCaptureToGraph(left,graph,(nint)(&root),IntPtr.Zero,1UL,cudaStreamCaptureModeThreadLocal));
+        recording = true;
+        Check(cudaMemsetAsync(c,0,bytes,left));
+        Check(cudaEventRecord(fork,left));
+        Check(cudaStreamWaitEvent(right,fork));
+        Check(Kernels.Initialize(1,256,a,width,0,left));
+        Check(Kernels.Initialize(1,256,b,width,2,right));
+        Check(cudaEventRecord(join,right));
+        Check(cudaStreamWaitEvent(left,join));
+        Check(cudaStreamGetCaptureInfo(left,out int state,out ulong id,out nint active,
+            out nint dependencies,out ulong count));
+        if (state != cudaStreamCaptureStatusActive || active != graph || count != 2UL)
+            throw new Exception("Two input producers expected");
+        Check(cudaGraphAddEmptyNode(out nint both,graph,dependencies,count));
+        Check(cudaStreamUpdateCaptureDependencies(left,(nint)(&both),1UL,cudaStreamSetCaptureDependencies));
+    }
+    Check(Kernels.Product(a,b,c,width,width,width,left));
+    Check(cudaMemcpyAsync(host,c,bytes,cudaMemcpyDeviceToHost,left));
+    int rc = cudaStreamEndCapture(left,out nint result);
+    recording = false;
+    Check(rc);
+    if (result != graph) throw new Exception("Capture lost the existing graph");
+    Check(cudaStreamIsCapturing(right,out int side));
+    if (side != cudaStreamCaptureStatusNone) throw new Exception("Side stream still capturing");
+    Check(cudaGraphInstantiate(out exec,graph));
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    float[] values = new float[width*width];
+    for (int pass = 0; pass < 3; pass++)
+    {
+        Check(cudaGraphLaunch(exec,right));
+        Check(cudaStreamSynchronize(right));
+        Marshal.Copy(host,values,0,values.Length);
+        for (int i = 0; i < values.Length; i++)
+            if (values[i] != 2*(i%13-6)) throw new Exception("Matrix mismatch");
+    }
+    Console.WriteLine("Two streams, editable dependencies and three matrix replays passed");
+}
+finally
+{
+    if (recording) cudaStreamEndCapture(left,out nint discarded);
+    if (exec != IntPtr.Zero) cudaGraphExecDestroy(exec);
+    if (graph != IntPtr.Zero) cudaGraphDestroy(graph);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (a != IntPtr.Zero) cudaFree(a);
+    if (b != IntPtr.Zero) cudaFree(b);
+    if (c != IntPtr.Zero) cudaFree(c);
+    if (join != IntPtr.Zero) cudaEventDestroy(join);
+    if (fork != IntPtr.Zero) cudaEventDestroy(fork);
+    if (right != IntPtr.Zero) cudaStreamDestroy(right);
+    if (left != IntPtr.Zero) cudaStreamDestroy(left);
+    cudaShutdown(0);
+}

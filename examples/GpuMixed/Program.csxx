@@ -1,0 +1,42 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint input = default;
+nint output = default;
+nint host = default;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMalloc(out input, 32UL));
+    Check(cudaMalloc(out output, 32UL));
+    Check(cudaMallocHost(out host, 32UL));
+    var data = new Half[] { (Half)0, (Half)0, (Half)3.75f, (Half)(-6.5f) };
+    Marshal.Copy(data, 0, host, 4);
+    Check(cudaMemcpy(input, host, 8UL, cudaMemcpyHostToDevice));
+    Check(cudaMemset(output, 0, 32UL));
+
+    Check(Kernels.Convert<Half, float>(1, 8, input, output, (Half)1.5f, -2.5f, 4));
+    Check(cudaDeviceSynchronize());
+    Check(Kernels.Convert<float, int>(new Dim3(1, 1, 1), new Dim3(8, 1, 1),
+        output, input, -1.75f, 7, 4, IntPtr.Zero));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host, input, 16UL, cudaMemcpyDeviceToHost));
+    if (Marshal.ReadInt32(host, 0) != -1 || Marshal.ReadInt32(host, 4) != 7 ||
+        Marshal.ReadInt32(host, 8) != 3 || Marshal.ReadInt32(host, 12) != -6)
+        throw new Exception("float to int");
+    Check(cudaMemcpy(host, output, 20UL, cudaMemcpyDeviceToHost));
+    var values = new float[5];
+    Marshal.Copy(host, values, 0, 5);
+    if (values[0] != 1.5f || values[1] != -2.5f || values[2] != 3.75f ||
+        values[3] != -6.5f || values[4] != 0.0f)
+        throw new Exception("half to float");
+    Console.WriteLine("Mixed GPU templates passed");
+}
+finally
+{
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    if (input != IntPtr.Zero) cudaFree(input);
+    if (output != IntPtr.Zero) cudaFree(output);
+    cudaShutdown(0);
+}

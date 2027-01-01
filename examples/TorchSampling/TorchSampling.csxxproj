@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../libraries/TorchSharp/TorchSharp.csxxproj" />
+  </ItemGroup>
+</Project>

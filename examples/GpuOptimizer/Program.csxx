@@ -1,0 +1,70 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+const int count = 2051;
+const int length = count + 13;
+const ulong bytes = (ulong)length * 4UL;
+const int steps = 5;
+float[][] reference = new float[4][];
+nint[] device = new nint[4];
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaMallocHost(out host, bytes));
+    Check(cudaStreamCreate(out stream));
+    for (int k = 0; k < 4; k++)
+    {
+        var values = new float[length];
+        reference[k] = values;
+        for (int i = 0; i < length; i++)
+        {
+            if (i >= count) values[i] = -2345.0f;
+            else if (k == 0) values[i] = (i % 29 - 14) / 8.0f;
+            else if (k == 1) values[i] = (i % 13 - 6) / 16.0f;
+        }
+        Check(cudaMalloc(out nint address, bytes));
+        device[k] = address;
+        Marshal.Copy(values, 0, host, length);
+        Check(cudaMemcpy(address, host, bytes, cudaMemcpyHostToDevice));
+    }
+    nint p=device[0], g=device[1], m=device[2], v=device[3];
+    Check(Kernels.AdamStep(p,g,m,v,1.0f,1.0f,0,stream));
+    if (Kernels.AdamStep(p,g,m,m,1.0f,1.0f,count,stream) != cudaErrorInvalidValue ||
+        Kernels.AdamStep(p,new IntPtr(p.ToInt64()+4L),m,v,1.0f,1.0f,count,stream) != cudaErrorInvalidValue)
+        throw new Exception("Overlapping buffers accepted.");
+    for (int step = 1; step <= steps; step++)
+    {
+        float scale = (float)(0.01 / (1.0 - Math.Pow(0.9, step)));
+        float correction = (float)(1.0 - Math.Pow(0.999, step));
+        Check(Kernels.AdamStep(p,g,m,v,scale,correction,count,stream));
+        for (int i = 0; i < count; i++)
+        {
+            float x = reference[1][i];
+            reference[2][i] = 0.9f * reference[2][i] + 0.1f * x;
+            reference[3][i] = 0.999f * reference[3][i] + 0.001f * x * x;
+            reference[0][i] -= scale * reference[2][i] / (MathF.Sqrt(reference[3][i] / correction) + 1e-8f);
+        }
+    }
+    Check(cudaStreamSynchronize(stream));
+    float[] actual = new float[length];
+    for (int k = 0; k < 4; k++)
+    {
+        Check(cudaMemcpy(host, device[k], bytes, cudaMemcpyDeviceToHost));
+        Marshal.Copy(host, actual, 0, length);
+        for (int i = 0; i < length; i++)
+            if (!(MathF.Abs(actual[i]-reference[k][i]) <= 0.000002f))
+                throw new Exception($"Adam buffer {k}, element {i} mismatch.");
+    }
+    Console.WriteLine("Adam passed 5 updates, 3 outputs and 13 guards");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    foreach (var address in device)
+        if (address != IntPtr.Zero) cudaFree(address);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

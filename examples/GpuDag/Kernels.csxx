@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void Ramp(int* data, int count, short step, int offset)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < count) data[i] += (int)step * i + offset;
+    }
+}

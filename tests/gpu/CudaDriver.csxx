@@ -1,0 +1,39 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaGetDriverEntryPoint("cuNotify",out nint fn,cudaEnablePerThreadDefaultStream,out int status));
+if (fn == IntPtr.Zero || status != cudaDriverEntryPointSuccess) throw new Exception("function");
+Check(cudaGetDriverEntryPoint("cuMissing",out nint missing,cudaEnablePerThreadDefaultStream,out status));
+if (missing != IntPtr.Zero || status != cudaDriverEntryPointSymbolNotFound) throw new Exception("missing");
+if (cudaGetDriverEntryPoint("cuNotify\0junk",out missing,cudaEnableDefault) != cudaErrorInvalidValue ||
+    missing != IntPtr.Zero) throw new Exception("truncated symbol");
+const ulong wideFlags = 4294967297UL;
+Check(cudaGetDriverEntryPointByVersion("cuNotify",out missing,11010U,wideFlags,out status));
+if (status != cudaDriverEntryPointVersionNotSufficent || missing != IntPtr.Zero) throw new Exception("version");
+if (cudaGetDriverEntryPointByVersion("cuNotify",out nint found,12060U,wideFlags) != 37 || fn != found)
+    throw new Exception("runtime error");
+nint raw = Marshal.StringToCoTaskMemUTF8("cuNotify");
+try {
+    Check(cudaGetDriverEntryPoint(raw,out found,cudaEnablePerThreadDefaultStream));
+    if (found != fn) throw new Exception("raw pointer");
+} finally { Marshal.FreeCoTaskMem(raw); }
+
+cudaUUID_t id = default;
+unsafe {
+    id.bytes[0] = 11;
+    id.bytes[15] = 251;
+    if (sizeof(cudaAsyncNotificationInfo_t) != 16) throw new Exception("notification layout");
+}
+Check(cudaGetExportTable(out nint table,ref id));
+Check(cudaDeviceRegisterAsyncNotification(3,fn,new IntPtr(4886718345L),out nint handle));
+if (table == IntPtr.Zero || handle != table || cudaDeviceUnregisterAsyncNotification(3,handle) != 928)
+    throw new Exception("notification handle");
+if (cudaDeviceRegisterAsyncNotification(3,IntPtr.Zero,IntPtr.Zero,out handle) != cudaErrorInvalidValue ||
+    handle != IntPtr.Zero) throw new Exception("null callback");
+double d = 1.25;
+Check(cudaSetDoubleForDevice(ref d));
+if (d != -2.5) throw new Exception("to device");
+Check(cudaSetDoubleForHost(ref d));
+if (d != 1.25) throw new Exception("to host");
+Console.WriteLine("CUDA driver ABI passed");

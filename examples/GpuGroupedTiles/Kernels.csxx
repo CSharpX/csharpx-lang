@@ -1,0 +1,27 @@
+static unsafe class Kernels
+{
+    // Project [row,3,width] + [row,2,width] into a pair and a flat summary.
+    // The second gate deliberately reads the pre-update value of the first.
+    public static void GroupMix(float* triplets, float* pairs, float* total, int width, int count)
+    {
+        float x = TileLoadGroup(triplets,width,3,0);
+        float y = TileLoadGroup(triplets,width,3,1);
+        float z = TileLoadGroup(triplets,width,3,2);
+        float first = x + y;
+        float second = z - TileLoadGroup(pairs,width,2,0);
+        TileStoreGroup(pairs,first,count,width,2,0);
+        TileStoreGroup(pairs,second,count,width,2,1);
+        TileStore(total,first+second,count);
+    }
+
+    // A single gain row and a group of three bias rows are shared by
+    // every input row. No materialized [rows,width] copies are needed.
+    public static void RowBlend(float* matrix, float* gains, float* bias, float* output, int width, int count)
+    {
+        float x = TileLoad(matrix);
+        float gain = TileLoadRow(gains,width);
+        float first = TileLoadGroupRow(bias,width,3,0);
+        float last = TileLoadGroupRow(bias,width,3,2);
+        TileStore(output,(x+first)*gain+last,count);
+    }
+}

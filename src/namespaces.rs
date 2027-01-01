@@ -1,9 +1,13 @@
 //! Bind source spellings before generic expansion. A using directive belongs
 //! to its lexical scope, so sibling namespace blocks cannot leak imports.
+mod access;
+mod aliases;
+mod nested;
 use crate::ast::{
     self, Expr, ExprKind as E, File, Import, Loc, Qualifier, Stmt, StmtKind as S, Type,
 };
 use crate::stdlib;
+use aliases::Use as AliasUse;
 use anyhow::{Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +38,61 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
+    // Before namespace qualification, only nested types have dotted names.
+    let nested_owners: HashSet<String> = units
+        .iter()
+        .flat_map(|file| {
+            file.classes
+                .iter()
+                .map(|c| &c.name)
+                .chain(file.enums.iter().map(|e| &e.name))
+                .chain(file.structs.iter().map(|s| &s.name))
+                .filter_map(|name| {
+                    name.rsplit_once('.')
+                        .map(|(owner, _)| qualify(&file.namespace, owner))
+                })
+        })
+        .collect();
+    let mut static_members = SourceSymbols::default();
+    static_members.generic_owners.extend(
+        nested_owners
+            .iter()
+            .filter(|n| n.contains("#arity"))
+            .cloned(),
+    );
+    // Namespace binding still works with source spellings. Give overloaded
+    // generic types distinct internal owners before collecting their fields,
+    // inherited members or partial declarations.
+    for file in units.iter() {
+        let definitions = file
+            .classes
+            .iter()
+            .filter(|c| !c.name.is_empty() && ast::struct_owner(&c.name).is_none())
+            .map(|c| (&c.name, c.type_params.len()))
+            .chain(file.structs.iter().map(|s| (&s.name, s.type_params.len())));
+        for (name, arity) in definitions {
+            let set = static_members
+                .arities
+                .entry(qualify(&file.namespace, name))
+                .or_default();
+            if !set.contains(&arity) {
+                set.push(arity);
+            }
+        }
+    }
+    // An enum occupies arity zero and cannot have multiple declarations.
+    for file in units.iter() {
+        for e in &file.enums {
+            let name = qualify(&file.namespace, &e.name);
+            let set = static_members.arities.entry(name.clone()).or_default();
+            ensure!(
+                !set.contains(&0),
+                "{}: error CSXX2002: conflicting type '{name}'",
+                e.loc
+            );
+            set.push(0);
+        }
+    }
     let mut required = HashSet::new();
     let builtin_types = stdlib::types();
     let builtin_values = stdlib::value_types();
@@ -41,6 +100,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut value_types = builtin_values.clone();
     let mut ref_structs = HashSet::new();
     let mut namespaces = HashSet::from([
+        "CSharpX".to_owned(),
         "System.Buffers".to_owned(),
         "System.Buffers.Binary".to_owned(),
         "System.Buffers.Text".to_owned(),
@@ -76,6 +136,9 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "Microsoft".to_owned(),
         "Microsoft.Win32".to_owned(),
     ]);
+    if !nested_owners.is_empty() {
+        static_members.collect_access(units)?;
+    }
     for file in units.iter_mut() {
         ensure!(
             file.namespace != "System"
@@ -88,16 +151,53 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         namespaces.extend(ancestors(&file.namespace).map(str::to_owned));
         for c in &mut file.classes {
             if !c.name.is_empty() {
-                c.name = qualify(&file.namespace, &c.name);
-                types.insert(c.name.clone());
+                let full = qualify(&file.namespace, &c.name);
+                c.name = if let Some(owner) = ast::struct_owner(&full) {
+                    ast::struct_members(&static_members.symbol(owner, c.type_params.len()))
+                } else {
+                    static_members.symbol(full.clone(), c.type_params.len())
+                };
+                types.insert(full);
             }
         }
         for s in &mut file.structs {
-            s.name = qualify(&file.namespace, &s.name);
-            types.insert(s.name.clone());
+            let full = qualify(&file.namespace, &s.name);
+            s.name = static_members.symbol(full.clone(), s.type_params.len());
+            types.insert(full);
             value_types.insert(s.name.clone());
             if s.is_ref {
                 ref_structs.insert(s.name.clone());
+            }
+        }
+    }
+    let mut enums = HashMap::new();
+    for file in units.iter_mut() {
+        for decl in &mut file.enums {
+            decl.name = qualify(&file.namespace, &decl.name);
+            ensure!(
+                !matches!(decl.name.as_str(), "System" | "Console" | "var")
+                    && !namespaces.contains(&decl.name)
+                    && !builtin_types.contains(&decl.name),
+                "{}: error CSXX2002: conflicting type '{}'",
+                decl.loc,
+                decl.name
+            );
+            types.insert(decl.name.clone());
+            enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
+        }
+    }
+    // Imported members are collected from source declarations before resolving
+    // any calls, including partial declarations and referenced projects.
+    let has_static_imports = units
+        .iter()
+        .any(|file| file.imports.iter().any(|i| i.is_static));
+    if has_static_imports {
+        for (name, ty) in &enums {
+            if let Type::Enum(def) = ty {
+                static_members.values.insert(
+                    name.clone(),
+                    def.members.iter().map(|(key, _)| key.clone()).collect(),
+                );
             }
         }
     }
@@ -115,6 +215,60 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             if c.name.is_empty() {
                 continue;
             }
+            if nested_owners.contains(&c.name) {
+                // Lexical access from a nested class also includes private
+                // members. Never expose these through a using-static import.
+                let lexical = static_members
+                    .outer_values
+                    .entry(c.name.clone())
+                    .or_default();
+                lexical.extend(c.fields.iter().map(|f| f.name.clone()));
+                lexical.extend(
+                    c.methods
+                        .iter()
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                );
+                for member in c.fields.iter().map(|f| f.name.as_str()).chain(
+                    c.methods
+                        .iter()
+                        .map(|m| m.computed_property().unwrap_or(&m.name)),
+                ) {
+                    ensure!(
+                        !types.contains(&qualify(&c.name, member)),
+                        "{}: error CSXX2002: '{}' conflicts with a nested type",
+                        c.loc,
+                        member
+                    );
+                }
+            }
+            for m in c.methods.iter().filter(|m| m.extension) {
+                let owners = static_members.extensions.entry(m.name.clone()).or_default();
+                if !owners.contains(&c.name) {
+                    owners.push(c.name.clone());
+                }
+            }
+            if has_static_imports && c.type_params.is_empty() {
+                let names = static_members.methods.entry(c.name.clone()).or_default();
+                names.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| !m.instance && !m.extension && m.access.visible())
+                        .map(|m| m.name.clone()),
+                );
+                let values = static_members.values.entry(c.name.clone()).or_default();
+                values.extend(
+                    c.fields
+                        .iter()
+                        .filter(|f| (f.is_const || f.is_static) && f.access.visible())
+                        .map(|f| f.name.clone()),
+                );
+                values.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| !m.instance && m.access.visible())
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                );
+            }
             let entry = partial_members.entry(c.name.clone()).or_default();
             for f in &c.fields {
                 if !entry.contains(&f.name) {
@@ -131,21 +285,6 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
         }
     }
-    let mut enums = HashMap::new();
-    for file in units.iter_mut() {
-        for decl in &mut file.enums {
-            decl.name = qualify(&file.namespace, &decl.name);
-            ensure!(
-                !matches!(decl.name.as_str(), "System" | "Console" | "var")
-                    && !namespaces.contains(&decl.name)
-                    && types.insert(decl.name.clone()),
-                "{}: error CSXX2002: conflicting type '{}'",
-                decl.loc,
-                decl.name
-            );
-            enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
-        }
-    }
     for file in units.iter_mut() {
         for (name, loc) in file
             .classes
@@ -159,35 +298,119 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 "{loc}: error CSXX2016: '{name}' is both a namespace and a type"
             );
         }
-        for import in &mut file.imports {
-            if matches!(
-                import.path.as_str(),
-                "System"
-                    | "System.IO"
-                    | "System.Buffers"
-                    | "System.Runtime.CompilerServices"
-                    | "System.Runtime.InteropServices"
-                    | "System.Runtime.Intrinsics"
-                    | "System.Runtime.Intrinsics.X86"
-                    | "System.Runtime.Intrinsics.Arm"
-            ) {
+        aliases::prepare(
+            file,
+            &mut required,
+            &types,
+            &value_types,
+            &ref_structs,
+            &enums,
+            &namespaces,
+            &static_members,
+            !nested_owners.is_empty(),
+        )?;
+    }
+    if !nested_owners.is_empty() {
+        // Build only a shadowing index here. The actual inheritance checks
+        // (including cycles and access) still belong to the semantic pass.
+        // Collect bases before resolving bodies so declaration order and
+        // partial files do not affect the result.
+        let mut bases = HashMap::<String, Vec<String>>::new();
+        let mut visible = HashMap::<String, HashSet<String>>::new();
+        let mut lexical_methods = HashMap::<String, HashSet<String>>::new();
+        let mut inherited_methods = HashMap::<String, HashSet<String>>::new();
+        for file in units.iter() {
+            let mut resolver = file_resolver(
+                &mut required,
+                &types,
+                &value_types,
+                &ref_structs,
+                &enums,
+                &namespaces,
+                &file.namespace,
+                &file.imports,
+                &static_members,
+                true,
+            );
+            resolver.aliases = &file.aliases;
+            for c in &file.classes {
+                resolver.enclosing = Some(&c.name);
+                resolver.parameters = &c.type_params;
+                // These names shadow outer method groups even when private.
+                // Keep them out of the tables used by static imports.
+                let methods = lexical_methods.entry(c.name.clone()).or_default();
+                let inherited = inherited_methods.entry(c.name.clone()).or_default();
+                for method in &c.methods {
+                    if method.computed_property().is_none() {
+                        methods.insert(method.name.clone());
+                        if method.access != ast::Access::Private {
+                            inherited.insert(method.name.clone());
+                        }
+                    }
+                }
+                let values = visible.entry(c.name.clone()).or_default();
+                values.extend(
+                    c.fields
+                        .iter()
+                        .filter(|f| f.access != ast::Access::Private)
+                        .map(|f| f.name.clone()),
+                );
+                values.extend(
+                    c.methods
+                        .iter()
+                        .filter(|m| m.access != ast::Access::Private)
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                );
+                for (loc, base) in &c.interfaces {
+                    if let Type::Struct(name) | Type::Generic(name, _) = base
+                        && let Some(parent) = resolver.lookup_arity(
+                            loc,
+                            name,
+                            match base {
+                                Type::Generic(_, args) => args.len(),
+                                _ => 0,
+                            },
+                        )?
+                    {
+                        bases.entry(c.name.clone()).or_default().push(parent);
+                    }
+                }
+            }
+        }
+        static_members.lexical_methods = lexical_methods;
+        for (class, direct) in &bases {
+            if !nested_owners.contains(class)
+                && !class
+                    .rsplit_once('.')
+                    .is_some_and(|(outer, _)| nested_owners.contains(outer))
+            {
                 continue;
             }
-            let Some(path) = ancestors(&import.scope)
-                .map(|scope| qualify(scope, &import.path))
-                .find(|candidate| namespaces.contains(candidate))
-            else {
-                bail!(
-                    "{}: error CSXX2016: unknown namespace '{}'",
-                    import.loc,
-                    import.path
-                );
-            };
-            if path == "System.Linq" && !import.implicit {
-                required.insert(stdlib::LINQ.into());
+            let mut seen = HashSet::new();
+            let mut pending = direct.iter().collect::<Vec<_>>();
+            let names = partial_members.entry(class.clone()).or_default();
+            while let Some(base) = pending.pop() {
+                if !seen.insert(base) {
+                    continue;
+                }
+                if let Some(values) = visible.get(base) {
+                    names.extend(values.iter().cloned());
+                    if let Some(outer) = static_members.outer_values.get_mut(class) {
+                        outer.extend(values.iter().cloned());
+                    }
+                }
+                if let Some(methods) = inherited_methods.get(base) {
+                    static_members
+                        .lexical_methods
+                        .entry(class.clone())
+                        .or_default()
+                        .extend(methods.iter().cloned());
+                }
+                pending.extend(bases.get(base).into_iter().flatten());
             }
-            import.path = path;
         }
+    }
+    for file in units.iter_mut() {
         resolve_file(
             file,
             &mut required,
@@ -197,7 +420,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &enums,
             &namespaces,
             &partial_members,
+            &static_members,
+            !nested_owners.is_empty(),
         )?;
+    }
+    if !static_members.private_types.is_empty() || !static_members.internal_types.is_empty() {
+        static_members.check_signatures(units)?;
     }
     merge_partials(units)?;
     synthesize_json_contexts(units, &mut required)?;
@@ -217,7 +445,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &HashMap::new(),
             &namespaces,
             &empty_partials,
+            &SourceSymbols::default(),
+            false,
         )?;
+    }
+    if required.iter().any(|name| stdlib::list_interface(name)) {
+        merge_partials(&mut units[first_builtin..])?;
     }
     crate::functional::builtin_types(units, &required);
     Ok(())
@@ -252,7 +485,13 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
             collect_top_locals_expr(a, out);
             collect_top_locals_expr(b, out);
         }
-        E::Cell(a, b, c) | E::Choice(a, b, c) => {
+        E::Cell(base, indices) => {
+            collect_top_locals_expr(base, out);
+            for index in indices {
+                collect_top_locals_expr(index, out);
+            }
+        }
+        E::Choice(a, b, c) => {
             collect_top_locals_expr(a, out);
             collect_top_locals_expr(b, out);
             collect_top_locals_expr(c, out);
@@ -281,10 +520,8 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
                 collect_top_locals_expr(v, out);
             }
         }
-        E::NewMatrix(_, rows, cols, values) => {
-            collect_top_locals_expr(rows, out);
-            collect_top_locals_expr(cols, out);
-            for v in values {
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
+            for v in extents.iter().chain(values) {
                 collect_top_locals_expr(v, out);
             }
         }
@@ -408,6 +645,45 @@ fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn file_resolver<'a>(
+    required: &'a mut HashSet<String>,
+    types: &'a HashSet<String>,
+    value_types: &'a HashSet<String>,
+    ref_structs: &'a HashSet<String>,
+    enums: &'a HashMap<String, Type>,
+    namespaces: &'a HashSet<String>,
+    namespace: &'a str,
+    imports: &'a [Import],
+    static_members: &'a SourceSymbols,
+    has_nested: bool,
+) -> Resolver<'a> {
+    Resolver {
+        required,
+        types,
+        value_types,
+        ref_structs,
+        enums,
+        namespaces,
+        namespace,
+        enclosing: None,
+        has_nested,
+        imports,
+        aliases: &[],
+        alias_rhs: false,
+        linq_sites: Vec::new(),
+        linq: imports
+            .iter()
+            .any(|i| !i.is_static && i.path == "System.Linq"),
+        static_members,
+        parameters: &[],
+        method_params: &[],
+        struct_params: HashSet::new(),
+        values: vec![],
+        top_fn_context: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
@@ -417,6 +693,8 @@ fn resolve_file(
     enums: &HashMap<String, Type>,
     namespaces: &HashSet<String>,
     partial_members: &HashMap<String, Vec<String>>,
+    static_members: &SourceSymbols,
+    has_nested: bool,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
     if !file.top_level.is_empty() {
@@ -456,25 +734,25 @@ fn resolve_file(
         .filter(|c| c.name == ast::TOP_LEVEL_CLASS)
         .flat_map(|c| c.methods.iter().map(|m| m.name.clone()))
         .collect();
-    let mut resolver = Resolver {
+    let mut resolver = file_resolver(
         required,
         types,
         value_types,
         ref_structs,
         enums,
         namespaces,
-        namespace: &file.namespace,
-        imports: &file.imports,
-        parameters: &[],
-        method_params: &[],
-        struct_params: HashSet::new(),
-        values: vec![ValueScope::new(["args".to_owned()])],
-        top_fn_context: None,
-    };
+        &file.namespace,
+        &file.imports,
+        static_members,
+        has_nested,
+    );
+    resolver.aliases = &file.aliases;
+    resolver.values.push(ValueScope::new(["args".to_owned()]));
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
     let mut struct_fields_by_owner: HashMap<String, Vec<String>> = HashMap::new();
     for s in &mut file.structs {
+        resolver.enclosing = has_nested.then_some(&s.name);
         resolver.parameters = &s.type_params;
         resolver.struct_params = s
             .rules
@@ -500,6 +778,7 @@ fn resolve_file(
         resolver.struct_params.clear();
     }
     for class in &mut file.classes {
+        resolver.enclosing = has_nested.then_some(&class.name);
         resolver.parameters = &class.type_params;
         let class_struct_params: HashSet<String> = class
             .rules
@@ -517,6 +796,19 @@ fn resolve_file(
             resolver.ty(loc, ty)?;
         }
         for field in &mut class.fields {
+            if field.storage == ast::StaticStorage::UnqualifiedThread {
+                ensure!(
+                    resolver.namespace == "System"
+                        || resolver.namespace.starts_with("System.")
+                        || resolver
+                            .imports
+                            .iter()
+                            .any(|i| !i.is_static && i.path == "System"),
+                    "{}: error CSXX1003: [ThreadStatic] requires 'using System;' or [System.ThreadStatic]",
+                    field.loc
+                );
+                field.storage = ast::StaticStorage::Thread;
+            }
             resolver.ty(&field.loc, &mut field.ty)?;
         }
         let inherited_struct_fields = ast::struct_owner(&class.name)
@@ -583,6 +875,73 @@ fn resolve_file(
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
             }
+            if method.extension
+                && let (loc, Type::ByRef(inner, _), _) = &method.params[0]
+            {
+                // A constraint applies to a type parameter, not to a closed
+                // use such as Box<T>. Check the declaration even if unused.
+                let valid = match inner.as_ref() {
+                    Type::Struct(p) if method.type_params.contains(p) => {
+                        !method.is_in_param(0) && resolver.struct_params.contains(p)
+                    }
+                    Type::Struct(n) | Type::Generic(n, _) => resolver.value_types.contains(n),
+                    t => {
+                        t.numeric()
+                            || t.reduced_float()
+                            || matches!(t, Type::Char | Type::Bool | Type::Enum(_))
+                    }
+                };
+                ensure!(
+                    valid,
+                    "{loc}: error CSXX1003: by-reference extension receivers require a value type. Only ref permits a type parameter constrained to struct or unmanaged"
+                );
+            }
+            if method.name.starts_with("#op_") {
+                let owner = ast::struct_owner(&class.name);
+                let owner = owner.as_deref().unwrap_or(&class.name);
+                ensure!(
+                    !class.static_class || ast::struct_owner(&class.name).is_some(),
+                    "{}: error CSXX1003: static classes cannot declare operators",
+                    method.loc
+                );
+                let declaring = |ty: &Type| match ty {
+                    Type::Struct(n) | Type::Class(n) => n == owner && class.type_params.is_empty(),
+                    Type::Generic(n, args) => {
+                        n == owner
+                            && args.len() == class.type_params.len()
+                            && args
+                                .iter()
+                                .zip(&class.type_params)
+                                .all(|(arg, p)| matches!(arg, Type::Struct(n) if n == p))
+                    }
+                    _ => false,
+                };
+                if ast::conversion_operator(&method.name) {
+                    fn underlying(ty: &Type) -> &Type {
+                        if let Type::Generic(n, args) = ty
+                            && n == stdlib::NULLABLE
+                            && let [inner] = args.as_slice()
+                        {
+                            inner
+                        } else {
+                            ty
+                        }
+                    }
+                    let source = underlying(method.conversion_source());
+                    let target = underlying(&method.ret);
+                    ensure!(
+                        source != target && (declaring(source) || declaring(target)),
+                        "{}: error CSXX1003: conversion must be between '{owner}' and a different type",
+                        method.loc
+                    );
+                } else {
+                    ensure!(
+                        method.params.iter().any(|(_, ty, _)| declaring(ty)),
+                        "{}: error CSXX1003: an operand must be the declaring type '{owner}'",
+                        method.loc
+                    );
+                }
+            }
             for e in method.param_defaults.iter_mut().flatten() {
                 resolver.expr(e)?;
             }
@@ -607,6 +966,7 @@ fn resolve_file(
         resolver.struct_params.clear();
         resolver.values.pop();
     }
+    file.linq_sites = resolver.linq_sites;
     Ok(())
 }
 
@@ -626,6 +986,35 @@ impl ValueScope {
     }
 }
 
+#[derive(Default)]
+struct SourceSymbols {
+    private_types: HashSet<String>,
+    internal_types: HashSet<String>,
+    internal_roots: HashSet<String>,
+    generic_owners: HashSet<String>,
+    arities: HashMap<String, Vec<usize>>,
+    extensions: HashMap<String, Vec<String>>,
+    methods: HashMap<String, HashSet<String>>,
+    values: HashMap<String, HashSet<String>>,
+    outer_values: HashMap<String, HashSet<String>>,
+    lexical_methods: HashMap<String, HashSet<String>>,
+}
+
+impl SourceSymbols {
+    fn symbol(&self, mut name: String, arity: usize) -> String {
+        // '#' cannot be typed as part of a source identifier. Preserve all
+        // existing identities where no disambiguation is needed.
+        if arity != 0
+            && (self.arities.get(&name).is_some_and(|set| set.len() > 1)
+                || (!self.generic_owners.is_empty()
+                    && self.generic_owners.contains(&ast::type_owner(&name, arity))))
+        {
+            name = ast::type_owner(&name, arity);
+        }
+        name
+    }
+}
+
 struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
@@ -634,7 +1023,14 @@ struct Resolver<'a> {
     enums: &'a HashMap<String, Type>,
     namespaces: &'a HashSet<String>,
     namespace: &'a str,
+    enclosing: Option<&'a str>,
+    has_nested: bool,
     imports: &'a [Import],
+    aliases: &'a [ast::UsingAlias],
+    alias_rhs: bool,
+    linq_sites: Vec<(usize, usize)>,
+    linq: bool,
+    static_members: &'a SourceSymbols,
     parameters: &'a [String],
     method_params: &'a [String],
     struct_params: HashSet<String>,
@@ -673,7 +1069,145 @@ impl Resolver<'_> {
         Ok(self.enums.get(name))
     }
 
+    // Keep all declaring types in the nearest scope. The ordinary overload
+    // binder chooses between them once the argument types are known.
+    fn static_owners(
+        &self,
+        name: &str,
+        members: &HashMap<String, HashSet<String>>,
+    ) -> Option<Vec<String>> {
+        if members.is_empty()
+            || self.values.iter().any(|s| s.names.contains(name))
+            || self.is_type_param(name)
+        {
+            return None;
+        }
+        for scope in ancestors(self.namespace) {
+            let mut owners = vec![];
+            for i in self
+                .imports
+                .iter()
+                .filter(|i| i.is_static && i.scope == scope)
+            {
+                if members
+                    .get(&i.path)
+                    .is_some_and(|names| names.contains(name))
+                    && !owners.contains(&i.path)
+                {
+                    owners.push(i.path.clone());
+                }
+            }
+            if !owners.is_empty() {
+                return Some(owners);
+            }
+        }
+        None
+    }
+
+    fn static_value_owner(&self, loc: &Loc, name: &str, groups: bool) -> Result<Option<String>> {
+        if let Some(class) = self.enclosing
+            && !self.is_type_param(name)
+            && !self.values.iter().any(|s| s.names.contains(name))
+        {
+            let has_group = |scope: &str| {
+                groups
+                    && self
+                        .static_members
+                        .lexical_methods
+                        .get(scope)
+                        .is_some_and(|methods| methods.contains(name))
+            };
+            if has_group(class) {
+                return Ok(None);
+            }
+            for outer in ancestors(class)
+                .skip(1)
+                .take_while(|s| *s != self.namespace)
+            {
+                if self
+                    .static_members
+                    .outer_values
+                    .get(outer)
+                    .is_some_and(|values| values.contains(name))
+                    || has_group(outer)
+                {
+                    return Ok(Some(outer.to_owned()));
+                }
+            }
+        }
+        let Some(mut owners) = self.static_owners(name, &self.static_members.values) else {
+            return Ok(None);
+        };
+        ensure!(
+            owners.len() == 1,
+            "{loc}: error CSXX2016: ambiguous imported member '{name}' from {}",
+            owners.join(", ")
+        );
+        Ok(owners.pop())
+    }
+
+    fn static_value(&self, loc: &Loc, name: &str) -> Result<Option<E>> {
+        let Some(declaring) = self.static_value_owner(loc, name, true)? else {
+            return Ok(None);
+        };
+        if self.enums.contains_key(&declaring) {
+            return self.enum_constant(loc, &declaring, name);
+        }
+        // Qualify before delegate conversion so argument probing and lowering
+        // see the same receiver, including a generic owner's captured prefix.
+        let owner = Expr {
+            loc: loc.clone(),
+            label: None,
+            qualifier: None,
+            kind: E::TypeName(self.declaring_type(declaring)),
+        };
+        Ok(Some(E::Member(Box::new(owner), name.into())))
+    }
+
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
+        self.lookup_arity(loc, name, 0)
+    }
+
+    fn lookup_arity(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
+        let found = self.lookup_unchecked(loc, name, arity)?;
+        if let Some(symbol) = &found {
+            self.static_members
+                .check_type_access(loc, self.enclosing, symbol)?;
+        }
+        Ok(found)
+    }
+
+    fn lookup_unchecked(&self, loc: &Loc, name: &str, arity: usize) -> Result<Option<String>> {
+        if let Some(binding) = self.alias_use(loc, name)? {
+            return Ok(match binding {
+                AliasUse::Type(t) => aliases::owner(t),
+                AliasUse::Namespace => None,
+                AliasUse::Qualified(full) => self
+                    .types
+                    .contains(&full)
+                    .then(|| self.static_members.symbol(full, arity)),
+            });
+        }
+        // Keep one wrong-arity candidate only to explain a missing type
+        // argument. It must not shadow a later import of the right arity.
+        let mut mismatch = None;
+        let mut accepts = |candidate: &str| {
+            if !self.types.contains(candidate) {
+                return false;
+            }
+            if self
+                .static_members
+                .arities
+                .get(candidate)
+                .map(Vec::as_slice)
+                .or_else(|| aliases::builtin_arities(candidate))
+                .is_some_and(|set| !set.contains(&arity))
+            {
+                mismatch.get_or_insert_with(|| candidate.to_owned());
+                return false;
+            }
+            true
+        };
         if self
             .parameters
             .iter()
@@ -682,19 +1216,52 @@ impl Resolver<'_> {
         {
             return Ok(None);
         }
+        if let Some(owner) = self.enclosing {
+            for scope in ancestors(owner).take_while(|s| *s != self.namespace) {
+                let nested = qualify(scope, name);
+                if accepts(&nested) {
+                    return Ok(Some(self.static_members.symbol(nested, arity)));
+                }
+            }
+        }
         for scope in ancestors(self.namespace) {
             let local = qualify(scope, name);
-            if self.types.contains(&local) {
-                return Ok(Some(local));
+            if accepts(&local) {
+                return Ok(Some(self.static_members.symbol(local, arity)));
             }
-            if name.contains('.') {
+            if !self.has_nested && name.contains('.') {
                 continue;
             }
             let mut explicit_found = None;
             let mut implicit_found = None;
-            for import in self.imports.iter().filter(|i| i.scope == scope) {
+            for import in self
+                .imports
+                .iter()
+                .filter(|i| i.scope == scope && (!i.is_static || self.has_nested))
+            {
+                // A namespace import exposes its types, not its child namespaces.
+                // A static import can expose a directly nested public type.
+                if let Some((first, _)) = name.split_once('.') {
+                    let owner = qualify(&import.path, first);
+                    if !self.types.contains(&owner)
+                        && !self.static_members.generic_owners.contains(&owner)
+                    {
+                        continue;
+                    }
+                }
                 let candidate = qualify(&import.path, name);
-                if self.types.contains(&candidate) {
+                if accepts(&candidate) {
+                    // A using static does not import inaccessible types. Skip
+                    // these before considering ambiguity with another import.
+                    if import.is_static
+                        && !self.static_members.private_types.is_empty()
+                        && !self.static_members.type_visible(
+                            self.enclosing,
+                            &self.static_members.symbol(candidate.clone(), arity),
+                        )
+                    {
+                        continue;
+                    }
                     let slot = if import.implicit {
                         &mut implicit_found
                     } else {
@@ -711,19 +1278,89 @@ impl Resolver<'_> {
                 }
             }
             if let Some(found) = explicit_found.or(implicit_found) {
-                return Ok(Some(found));
+                return Ok(Some(self.static_members.symbol(found, arity)));
             }
         }
-        Ok(None)
+        Ok(mismatch)
     }
 
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        if let Type::Struct(name) | Type::Generic(name, _) = &*ty
+            && !self.static_members.generic_owners.is_empty()
+        {
+            let own = match &*ty {
+                Type::Generic(_, args) => args.len(),
+                _ => 0,
+            };
+            if let Some(Type::Generic(symbol, mut prefix)) = self.nested_type(loc, name, own)? {
+                if let Type::Generic(_, args) = ty {
+                    for arg in args.iter_mut() {
+                        self.ty(loc, arg)?;
+                    }
+                    prefix.append(args);
+                }
+                *ty = Type::Generic(symbol, prefix);
+                return Ok(());
+            }
+        }
+        if let Type::Struct(name) | Type::Generic(name, _) = ty
+            && let Some(binding) = self.alias_use(loc, name)?
+        {
+            match binding {
+                AliasUse::Type(t) => {
+                    ensure!(
+                        !matches!(ty, Type::Generic(..)),
+                        "{loc}: error CSXX2014: a using alias takes no type arguments"
+                    );
+                    *ty = t.clone();
+                    return Ok(());
+                }
+                AliasUse::Namespace => {
+                    bail!("{loc}: error CSXX2016: '{name}' is a namespace alias, not a type")
+                }
+                AliasUse::Qualified(full) => ensure!(
+                    self.types.contains(&full) || aliases::intrinsic(&full),
+                    "{loc}: error CSXX2016: unknown qualified type '{full}'"
+                ),
+            }
+        }
+        if let Type::Generic(name, args) = ty
+            && crate::tuples::is_tuple(name)
+        {
+            self.required
+                .insert(crate::tuples::storage(name).to_owned());
+            for arg in args {
+                self.ty(loc, arg)?;
+            }
+            return Ok(());
+        }
+        let arity = match ty {
+            Type::Generic(_, args) => args.len(),
+            _ => 0,
+        };
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if is_builtin_type_prefix(name) && self.types.contains(name) {
                     self.required.insert(name.clone());
                 }
-                if let Some(resolved) = self.lookup(loc, name)? {
+                if let Some(resolved) = self.lookup_arity(loc, name, arity)? {
+                    if self.alias_rhs {
+                        let arities = self
+                            .static_members
+                            .arities
+                            .get(&resolved)
+                            .map(Vec::as_slice)
+                            .or_else(|| aliases::builtin_arities(&resolved));
+                        ensure!(
+                            arities.is_none_or(|allowed| allowed.contains(&arity)),
+                            "{loc}: error CSXX2014: wrong number of type arguments for '{name}' in using alias"
+                        );
+                    }
+                    if resolved == stdlib::ARRAY_CLASS && arity == 0 {
+                        self.required.insert(resolved);
+                        *ty = Type::ArrayBase;
+                        return Ok(());
+                    }
                     if let Some(scalar) = Type::scalar_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
@@ -744,6 +1381,10 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     *name = resolved;
+                } else if self.alias_rhs {
+                    bail!(
+                        "{loc}: error CSXX2016: unknown type or namespace '{name}' in using alias"
+                    );
                 }
                 if matches!(name.as_str(), stdlib::SPAN | stdlib::READONLY_SPAN) {
                     let Type::Generic(_, args) = ty else {
@@ -859,16 +1500,17 @@ impl Resolver<'_> {
                     || matches!(item.as_ref(), Type::Bool | Type::Char | Type::Enum(_))
                     || matches!(
                         item.as_ref(),
-                        Type::Struct(n) | Type::Generic(n, _) if self.value_types.contains(n)
+                        Type::Struct(n) | Type::Generic(n, _) if self.value_types.contains(n) || crate::tuples::is_tuple(n)
                     );
                 if is_value {
                     self.required.insert(stdlib::NULLABLE.into());
                     *ty = Type::Generic(stdlib::NULLABLE.into(), vec![*item.clone()]);
                 }
             }
-            Type::Matrix(item) | Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => {
-                self.ty(loc, item)?
-            }
+            Type::Matrix(item, _)
+            | Type::Array(item)
+            | Type::Pointer(item)
+            | Type::ByRef(item, _) => self.ty(loc, item)?,
             _ => {}
         }
         Ok(())
@@ -1065,6 +1707,8 @@ impl Resolver<'_> {
             return Ok(None);
         }
         if (owner == "System.Math"
+            || matches!(self.alias_use(loc, owner)?, Some(AliasUse::Type(Type::Struct(n))) if n == "System.Math")
+            || matches!(self.alias_use(loc, owner)?, Some(AliasUse::Qualified(n)) if n == "System.Math")
             || (owner == "Math"
                 && (self.namespace == "System"
                     || self.namespace.starts_with("System.")
@@ -1095,7 +1739,11 @@ impl Resolver<'_> {
         if let Some(ty) = Type::integer_alias(&name) {
             return Ok(E::integer_bound(ty, member));
         }
-        let Some(ty @ Type::Enum(def)) = self.enum_type(&name)? else {
+        self.enum_constant(loc, &name, member)
+    }
+
+    fn enum_constant(&self, loc: &Loc, name: &str, member: &str) -> Result<Option<E>> {
+        let Some(ty @ Type::Enum(def)) = self.enum_type(name)? else {
             return Ok(None);
         };
         let Some((_, value)) = def.members.iter().find(|(name, _)| name == member) else {
@@ -1105,6 +1753,19 @@ impl Resolver<'_> {
             );
         };
         Ok(Some(E::ScalarConstant(ty.clone(), *value)))
+    }
+
+    fn intrinsic_import(&self, owner: &str) -> bool {
+        let namespace = match owner {
+            "File" => "System.IO",
+            "Console" | "Console.Error" | "Math" | "Boolean" | "Char" | "Byte" | "SByte"
+            | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "Single"
+            | "Double" | "Decimal" | "String" => "System",
+            _ => return false,
+        };
+        self.imports
+            .iter()
+            .any(|i| !i.is_static && i.path == namespace)
     }
 
     fn span_extension(&mut self, method: &str) -> Option<Qualifier> {
@@ -1127,7 +1788,131 @@ impl Resolver<'_> {
         }
     }
 
+    // Keep declaration and import scopes separate. A method in a nearer
+    // namespace shadows an outer one only when it is actually applicable.
+    fn extension_groups(&self, name: &str) -> Option<Qualifier> {
+        let owners = self.static_members.extensions.get(name)?;
+        let mut groups = vec![];
+        let mut seen = HashSet::new();
+        for scope in ancestors(self.namespace) {
+            let mut declared = vec![];
+            let mut imported = vec![];
+            for owner in owners {
+                let ns = owner.rsplit_once('.').map_or("", |(ns, _)| ns);
+                if seen.contains(owner) {
+                    continue;
+                }
+                if scope == ns {
+                    declared.push(owner.clone());
+                } else if self
+                    .imports
+                    .iter()
+                    .any(|i| i.scope == scope && i.path == if i.is_static { owner } else { ns })
+                {
+                    imported.push(owner.clone());
+                } else {
+                    continue;
+                }
+                seen.insert(owner);
+            }
+            groups.extend([declared, imported].into_iter().filter(|g| !g.is_empty()));
+        }
+        (!groups.is_empty()).then(|| Qualifier::Extension(groups.into_boxed_slice()))
+    }
+
+    // Only semantic lookup can distinguish "is Container.Layer" from
+    // "is Color.Red". Keep the latter available for normal constant folding.
+    fn pattern_type(&mut self, loc: &Loc, rhs: &Expr) -> Result<Option<Type>> {
+        let E::Member(owner, member) = &rhs.kind else {
+            return Ok(None);
+        };
+        let mut ty = if let Some(name) = path(rhs) {
+            let first = name.split('.').next().unwrap();
+            if self.values.iter().any(|s| s.names.contains(first))
+                || (self.nested_type(loc, &name, 0)?.is_none()
+                    && self.lookup(loc, &name)?.is_none())
+            {
+                return Ok(None);
+            }
+            Type::Struct(name)
+        } else if let E::TypeName(Type::Generic(base, args)) = &owner.kind {
+            let name = qualify(&ast::type_owner(base, args.len()), member);
+            if self.lookup_arity(loc, &name, args.len())?.is_none() {
+                return Ok(None);
+            }
+            Type::Generic(name, args.clone())
+        } else {
+            return Ok(None);
+        };
+        self.ty(loc, &mut ty)?;
+        Ok(Some(ty))
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
+        self.resolve_expr(e)?;
+        if self.linq {
+            let method = match &e.kind {
+                E::Invoke(_, method, _) | E::GenericInvoke(_, method, ..) => Some(method.as_str()),
+                E::Call(name, _) | E::GenericCall(name, ..) => name.rsplit('.').next(),
+                _ => None,
+            };
+            if method.is_some_and(crate::functional::is_linq_method) {
+                self.linq_sites.push((e.loc.line, e.loc.column));
+                self.required.insert(stdlib::LINQ.into());
+            }
+        }
+        if self.static_members.extensions.is_empty()
+            || !matches!(e.qualifier, None | Some(Qualifier::Value))
+        {
+            return Ok(());
+        }
+        match &mut e.kind {
+            E::Invoke(base, method, _) | E::GenericInvoke(base, method, _, _)
+                if !matches!(base.kind, E::TypeName(_) | E::Base) =>
+            {
+                if let Some(q) = self.extension_groups(method) {
+                    e.qualifier = Some(q);
+                }
+            }
+            E::Call(name, args) | E::GenericCall(name, _, args) => {
+                let Some((owner, method)) = ast::call_parts(name) else {
+                    return Ok(());
+                };
+                let Some(q) = self.extension_groups(method) else {
+                    return Ok(());
+                };
+                let mut parts = owner.split('.');
+                let at = |kind| Expr {
+                    loc: e.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind,
+                };
+                let first = parts.next().unwrap();
+                let mut base = at(match first {
+                    "this" => E::This,
+                    "base" => return Ok(()),
+                    _ => E::Name(first.into()),
+                });
+                for prop in parts {
+                    base = at(E::Member(Box::new(base), prop.into()));
+                }
+                self.expr(&mut base)?;
+                let args = std::mem::take(args);
+                let method = method.to_owned();
+                e.qualifier = Some(q);
+                e.kind = if let E::GenericCall(_, types, _) = &mut e.kind {
+                    E::GenericInvoke(Box::new(base), method, std::mem::take(types), args)
+                } else {
+                    E::Invoke(Box::new(base), method, args)
+                };
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn resolve_expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         let generic = matches!(e.kind, E::GenericCall(..));
         match &mut e.kind {
@@ -1156,15 +1941,19 @@ impl Resolver<'_> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, rows, cols, values) => {
+            E::NewMatrix(ty, extents, values) | E::SizedInit(ty, extents, values, _) => {
                 self.ty(loc, ty)?;
-                self.expr(rows)?;
-                self.expr(cols)?;
-                for v in values {
+                for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;
                 }
             }
-            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+            E::Cell(base, indices) => {
+                self.expr(base)?;
+                for index in indices {
+                    self.expr(index)?;
+                }
+            }
+            E::Choice(test, yes, no) => {
                 self.expr(test)?;
                 self.expr(yes)?;
                 self.expr(no)?;
@@ -1328,7 +2117,16 @@ impl Resolver<'_> {
                                 | "string"
                         ) && !self.values.iter().any(|scope| scope.names.contains(first))
                         {
-                            if !cand.contains('.') && self.is_type_param(&cand) {
+                            if let Some(ty) = self.nested_type(loc, &cand, 0)? {
+                                owner.kind = E::TypeName(ty);
+                                return Ok(());
+                            } else if let Some(AliasUse::Type(
+                                ty @ (Type::Generic(..) | Type::Task(_)),
+                            )) = self.alias_use(loc, &cand)?
+                            {
+                                owner.kind = E::TypeName(ty.clone());
+                                return Ok(());
+                            } else if !cand.contains('.') && self.is_type_param(&cand) {
                                 owner.kind = E::TypeName(Type::Struct(cand));
                             } else if let Some(resolved) = self.lookup(&owner.loc, &cand)? {
                                 if is_builtin_type_prefix(&resolved) {
@@ -1344,11 +2142,19 @@ impl Resolver<'_> {
                                     _ => resolved,
                                 };
                                 owner.kind = E::TypeName(Type::Struct(mapped));
+                            } else if self.intrinsic_import(&cand) {
+                                // A method group has no argument list yet. Keep its
+                                // lexical owner until the delegate wrapper is built.
+                                e.qualifier = Some(Qualifier::ImportedIntrinsic);
                             }
                         }
                     }
                     self.expr(owner)?;
-                    if member == "Empty"
+                    if let E::TypeName(Type::Generic(name, args)) = &owner.kind
+                        && let Some(child) = self.child_symbol(loc, name, args.len(), member, 0)?
+                    {
+                        e.kind = E::TypeName(Type::Generic(child, args.clone()));
+                    } else if member == "Empty"
                         && let E::TypeName(t) = &owner.kind
                         && (t.span_view() || t.byte_memory())
                     {
@@ -1373,9 +2179,24 @@ impl Resolver<'_> {
                     self.expr(other)?;
                 }
             }
+            E::Pattern(op, subject, rhs) if op == "==" => {
+                self.expr(subject)?;
+                if let Some(ty) = self.pattern_type(loc, rhs)? {
+                    let E::Pattern(_, operand, _) = std::mem::replace(&mut e.kind, E::Null) else {
+                        unreachable!()
+                    };
+                    e.kind = E::Present(Some(ty), operand);
+                } else {
+                    self.expr(rhs)?;
+                }
+            }
             E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {
                 self.expr(a)?;
                 self.expr(b)?;
+            }
+            E::TypeEqual(a, b, _) => {
+                self.ty(loc, a)?;
+                self.ty(loc, b)?;
             }
             E::StackAlloc(element, count) => {
                 self.ty(loc, element)?;
@@ -1399,12 +2220,7 @@ impl Resolver<'_> {
                 }
             }
             E::NameOf(target, _) => self.resolve_nameof(target)?,
-            E::GenericInvoke(base, method, parameters, args) => {
-                if self.imports.iter().any(|i| i.path == "System.Linq")
-                    && crate::functional::is_linq_method(method)
-                {
-                    self.required.insert(stdlib::LINQ.into());
-                }
+            E::GenericInvoke(base, _, parameters, args) => {
                 self.expr(base)?;
                 for ty in parameters {
                     self.ty(loc, ty)?;
@@ -1414,11 +2230,6 @@ impl Resolver<'_> {
                 }
             }
             E::Invoke(receiver, method, args) => {
-                if self.imports.iter().any(|i| i.path == "System.Linq")
-                    && crate::functional::is_linq_method(method)
-                {
-                    self.required.insert(stdlib::LINQ.into());
-                }
                 if let Some(q) = self.span_extension(method) {
                     e.qualifier = Some(q);
                 }
@@ -1462,6 +2273,71 @@ impl Resolver<'_> {
                 }
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
+                if let Some((owner, method)) = ast::call_parts(name)
+                    && !self
+                        .values
+                        .iter()
+                        .any(|v| v.names.contains(owner.split('.').next().unwrap()))
+                {
+                    let alias = self.alias_use(loc, owner)?;
+                    let closed = self.nested_type(loc, owner, 0)?.or_else(|| match &alias {
+                        Some(AliasUse::Type(t @ (Type::Generic(..) | Type::Task(_)))) => {
+                            Some((*t).clone())
+                        }
+                        _ => None,
+                    });
+                    if let Some(ty) = closed {
+                        let base = Box::new(Expr {
+                            kind: E::TypeName(ty),
+                            loc: loc.clone(),
+                            label: None,
+                            qualifier: None,
+                        });
+                        let method = method.to_owned();
+                        for a in args.iter_mut() {
+                            self.expr(a)?;
+                        }
+                        let arguments = std::mem::take(args);
+                        e.kind = if let E::GenericCall(_, types, _) = &mut e.kind {
+                            for t in types.iter_mut() {
+                                self.ty(loc, t)?;
+                            }
+                            E::GenericInvoke(base, method, std::mem::take(types), arguments)
+                        } else {
+                            E::Invoke(base, method, arguments)
+                        };
+                        return Ok(());
+                    }
+                    let canonical = match alias {
+                        Some(AliasUse::Type(Type::Struct(n))) => Some(n.clone()),
+                        Some(AliasUse::Qualified(n)) => Some(n),
+                        _ => None,
+                    };
+                    if let Some(canonical) = canonical.filter(|n| aliases::intrinsic(n)) {
+                        *name = format!("{canonical}.{method}");
+                    }
+                }
+                if !generic
+                    && matches!(
+                        name.as_str(),
+                        "Object.ReferenceEquals" | "System.Object.ReferenceEquals"
+                    )
+                    && let Some((owner, _)) = ast::call_parts(name)
+                    && (owner == "System.Object"
+                        || self.namespace == "System"
+                        || self.namespace.starts_with("System.")
+                        || self
+                            .imports
+                            .iter()
+                            .any(|i| !i.is_static && i.path == "System"))
+                    && !self
+                        .values
+                        .iter()
+                        .any(|s| s.names.contains(owner.split('.').next().unwrap()))
+                    && self.lookup(loc, owner)?.is_none()
+                {
+                    *name = "#referenceEquals".into();
+                }
                 if name == "System.Linq.Enumerable.Pair"
                     && self.imports.iter().any(|i| i.path == "System.Linq")
                 {
@@ -1595,14 +2471,8 @@ impl Resolver<'_> {
                         e.qualifier = Some(Qualifier::Type(owner.into()));
                         // Static factories and generic types of the same name have distinct arities.
                         let owner = match resolved.as_str() {
-                            stdlib::CHANNEL => stdlib::CHANNEL_FACTORY,
-                            stdlib::OPTION => stdlib::OPTION_FACTORY,
-                            stdlib::RESULT => stdlib::RESULT_FACTORY,
-                            stdlib::VECTOR128 => stdlib::VECTOR128_FACTORY,
-                            stdlib::VECTOR256 => stdlib::VECTOR256_FACTORY,
                             stdlib::VALUE_TASK => stdlib::VALUE_TASK_VOID,
-                            stdlib::IMMUTABLE_ARRAY => stdlib::IMMUTABLE_ARRAY_FACTORY,
-                            other => other,
+                            other => stdlib::static_factory(other).unwrap_or(other),
                         };
                         *name = format!("{owner}.{method}");
                     } else if let Some((resolved, rest)) = {
@@ -1613,15 +2483,30 @@ impl Resolver<'_> {
                                 break;
                             }
                         }
+                        // A dotted call may start with a property or field
+                        // brought into scope by using static. Keep the entire
+                        // value path and invoke on it exactly once.
+                        if hit.is_none()
+                            && let Some(resolved) = self.static_value_owner(loc, first, false)?
+                        {
+                            hit = Some((resolved, owner));
+                        }
                         hit
                     } {
+                        let mut path = rest.split('.');
+                        let kind = if self.enums.contains_key(&resolved) {
+                            self.enum_constant(loc, &resolved, path.next().unwrap())?
+                                .expect("resolved enum")
+                        } else {
+                            E::TypeName(self.declaring_type(resolved))
+                        };
                         let mut receiver = Expr {
                             loc: loc.clone(),
                             label: None,
                             qualifier: None,
-                            kind: E::TypeName(Type::Struct(resolved)),
+                            kind,
                         };
-                        for prop in rest.split('.') {
+                        for prop in path {
                             receiver = Expr {
                                 loc: loc.clone(),
                                 label: None,
@@ -1651,6 +2536,10 @@ impl Resolver<'_> {
                     {
                         e.qualifier = Some(q);
                     }
+                } else if e.qualifier.is_none() {
+                    e.qualifier = self
+                        .static_owners(name, &self.static_members.methods)
+                        .map(|owners| Qualifier::StaticImport(owners.into_boxed_slice()));
                 }
                 // Load the stream factories only for resolved System.IO calls.
                 // A user-defined File or a local receiver retains precedence.
@@ -1687,6 +2576,15 @@ impl Resolver<'_> {
                     && stdlib::FileOp::parse(method).is_some()
                 {
                     self.required.insert(stdlib::TASK.into());
+                }
+                // Intrinsic-only classes have no type declaration for lookup
+                // to bind. Record their lexical import on this call, before
+                // partial merging moves methods and field initializers.
+                if e.qualifier.is_none()
+                    && let Some((owner, _)) = ast::call_parts(name)
+                    && self.intrinsic_import(owner)
+                {
+                    e.qualifier = Some(Qualifier::ImportedIntrinsic);
                 }
                 // Preserve the distinction between a lambda body and a direct
                 // call argument until the receiver has been resolved. A user
@@ -1738,6 +2636,10 @@ impl Resolver<'_> {
             }
             E::Name(name) if name == "_" => self.remember_underscore(loc),
             E::Name(name) => {
+                if let Some(member) = self.static_value(loc, name)? {
+                    e.kind = member;
+                    return Ok(());
+                }
                 if let Some((fn_name, top_locals, top_methods)) = self.top_fn_context
                     && !self.values.iter().any(|scope| scope.names.contains(name))
                     && !top_methods.contains(name)
@@ -1762,7 +2664,9 @@ impl Resolver<'_> {
     }
 
     fn known_namespace(&self, cand: &str) -> bool {
-        if cand == "System" || self.namespaces.contains(cand) {
+        if self.known_namespace_exact(cand)
+            || self.aliases.iter().any(|a| a.name == cand && a.namespace)
+        {
             return true;
         }
         ancestors(self.namespace)
@@ -1775,7 +2679,7 @@ impl Resolver<'_> {
         let cand = path(target);
         match &mut target.kind {
             E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
-                if let Some(resolved) = self.lookup(&loc, name)? {
+                if let Some(resolved) = self.lookup_arity(&loc, name, args.len())? {
                     if is_builtin_type_prefix(&resolved) {
                         self.required.insert(resolved.clone());
                     }
@@ -1785,6 +2689,10 @@ impl Resolver<'_> {
             }
             E::TypeName(ty) => return self.ty(&loc, ty),
             E::Name(id) => {
+                if let Some(member) = self.static_value(&loc, id)? {
+                    target.kind = member;
+                    return Ok(());
+                }
                 if !self.values.iter().any(|scope| scope.names.contains(id))
                     && !self
                         .parameters
@@ -1792,7 +2700,14 @@ impl Resolver<'_> {
                         .chain(self.method_params)
                         .any(|p| p == id)
                 {
-                    if let Some(resolved) = self.lookup(&loc, id)? {
+                    if let Some(AliasUse::Type(t)) = self.alias_use(&loc, id)? {
+                        if matches!(t, Type::Struct(n) if aliases::intrinsic(n) && !self.types.contains(n))
+                        {
+                            target.qualifier = Some(Qualifier::Predefined);
+                        } else {
+                            target.kind = E::TypeName(t.clone());
+                        }
+                    } else if let Some(resolved) = self.lookup(&loc, id)? {
                         if is_builtin_type_prefix(&resolved) {
                             self.required.insert(resolved.clone());
                         }
@@ -1840,31 +2755,6 @@ impl Resolver<'_> {
             _ => {}
         }
         Ok(())
-    }
-}
-
-fn rename_type_params_in_type(ty: &mut Type, map: &HashMap<String, String>) {
-    match ty {
-        Type::Struct(n) | Type::Class(n) => {
-            if let Some(new_name) = map.get(n) {
-                *n = new_name.clone();
-            }
-        }
-        Type::Generic(n, args) => {
-            if let Some(new_name) = map.get(n) {
-                *n = new_name.clone();
-            }
-            for a in args {
-                rename_type_params_in_type(a, map);
-            }
-        }
-        Type::Task(inner)
-        | Type::Annotated(inner)
-        | Type::Matrix(inner)
-        | Type::Array(inner)
-        | Type::Pointer(inner)
-        | Type::ByRef(inner, _) => rename_type_params_in_type(inner, map),
-        _ => {}
     }
 }
 
@@ -1958,6 +2848,12 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                     other.loc,
                     other.name
                 );
+                ensure!(
+                    primary.type_params == other.type_params,
+                    "{}: error CSXX2002: partial declarations of '{}' must agree on type parameter names and order",
+                    other.loc,
+                    other.name
+                );
                 primary.readonly |= other.readonly;
                 primary.must_dispose |= other.must_dispose;
                 if primary.layout.is_none() {
@@ -1990,6 +2886,7 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                 }
                 primary.fields.extend(other.fields);
                 primary.field_offsets.extend(other.field_offsets);
+                primary.auto_properties.extend(other.auto_properties);
             } else {
                 primary_structs.insert(key, (fi, si));
                 si += 1;
@@ -2010,7 +2907,7 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
             let is_struct_table = ast::struct_owner(&name).is_some();
             let key = (name.clone(), units[fi].classes[ci].type_params.len());
             if let Some(&(p_fi, p_ci)) = primary_classes.get(&key) {
-                let mut other = units[fi].classes.remove(ci);
+                let other = units[fi].classes.remove(ci);
                 let primary = &mut units[p_fi].classes[p_ci];
                 ensure!(
                     is_struct_table || (primary.is_partial && other.is_partial),
@@ -2024,20 +2921,12 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
                     other.loc,
                     other.name
                 );
-                if primary.type_params != other.type_params {
-                    let map: HashMap<String, String> = other
-                        .type_params
-                        .iter()
-                        .cloned()
-                        .zip(primary.type_params.iter().cloned())
-                        .collect();
-                    for (_, ty) in &mut other.interfaces {
-                        rename_type_params_in_type(ty, &map);
-                    }
-                    for f in &mut other.fields {
-                        rename_type_params_in_type(&mut f.ty, &map);
-                    }
-                }
+                ensure!(
+                    primary.type_params == other.type_params,
+                    "{}: error CSXX2002: partial declarations of '{}' must agree on type parameter names and order",
+                    other.loc,
+                    other.name
+                );
                 primary.static_class |= other.static_class;
                 primary.abstract_class |= other.abstract_class;
                 primary.sealed |= other.sealed;
@@ -2080,6 +2969,36 @@ fn merge_partials(units: &mut [File]) -> Result<()> {
     for file in units.iter_mut() {
         for class in &mut file.classes {
             merge_partial_methods(&mut class.methods)?;
+            validate_operator_pairs(&class.methods)?;
+        }
+    }
+    Ok(())
+}
+
+// Overloaded comparisons must have an exact partner, including return
+// type. The two declarations can live in different partial class files.
+fn validate_operator_pairs(methods: &[ast::Method]) -> Result<()> {
+    for method in methods.iter().filter(|m| m.name.starts_with("#op_")) {
+        for (left, right) in [("==", "!="), ("<", ">"), ("<=", ">=")] {
+            let (token, partner) = if Some(method.name.as_str()) == ast::user_operator(left, 2) {
+                (left, right)
+            } else if Some(method.name.as_str()) == ast::user_operator(right, 2) {
+                (right, left)
+            } else {
+                continue;
+            };
+            let pair = ast::user_operator(partner, 2).unwrap();
+            ensure!(
+                methods.iter().any(|other| other.name == pair
+                    && other.ret == method.ret
+                    && other
+                        .params
+                        .iter()
+                        .map(|p| &p.1)
+                        .eq(method.params.iter().map(|p| &p.1))),
+                "{}: error CSXX1003: operator '{token}' requires a matching operator '{partner}' with identical parameter and return types",
+                method.loc
+            );
         }
     }
     Ok(())
@@ -2133,6 +3052,8 @@ fn synthesize_json_contexts(units: &mut [File], required: &mut HashSet<String>) 
                 && !class.methods.iter().any(|m| m.name == default_getter)
             {
                 let mut m = ast::Method {
+                    hides_base: false,
+                    overload_priority: 0,
                     loc: at.clone(),
                     name: default_getter,
                     instance: false,
@@ -2203,6 +3124,8 @@ fn synthesize_json_contexts(units: &mut [File], required: &mut HashSet<String>) 
                     vec![],
                 ));
                 class.methods.push(ast::Method {
+                    hides_base: false,
+                    overload_priority: 0,
                     loc: j_loc.clone(),
                     name: ast::getter_name(&prop_name),
                     instance: true,

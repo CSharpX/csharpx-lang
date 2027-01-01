@@ -1,0 +1,33 @@
+using System;
+using Alias = Shelf;
+using Closed = Box<int>;
+
+IRun layer = new Shelf.Dense();
+IRun other = new Shelf.Layer<float>();
+IRun nested = new Box<int>.Value();
+Console.WriteLine(layer is Shelf.Dense);
+Console.WriteLine(layer is not Shelf.Layer<float>);
+Console.WriteLine(other is Shelf.Layer<float>);
+Console.WriteLine(other is Alias.Dense);
+Console.WriteLine(nested is Box<int>.Value);
+Console.WriteLine(nested is Closed.Value);
+Console.WriteLine(layer switch { Shelf.Dense => 1, Shelf.Layer<float> => 2, _ => 0 });
+Console.WriteLine(other is Shelf.Dense || other is Shelf.Layer<float>);
+Color tint = Color.Red;
+int n = 7;
+IRun empty = null;
+Console.WriteLine(tint is Color.Red);
+Console.WriteLine(n is Shelf.Size);
+Console.WriteLine(empty is Shelf.Dense);
+Console.WriteLine(other is not Shelf.Dense && other is Shelf.Layer<float>);
+Console.WriteLine(layer is not Shelf.Dense || n is Shelf.Size);
+Console.WriteLine(tint is Color.Black || tint is Color.Red);
+Console.WriteLine(nested is Box<int>.Value && empty is not Shelf.Dense);
+public interface IRun { }
+public class Shelf {
+    public const int Size = 7;
+    public class Dense : IRun {}
+    public class Layer<T> : IRun {}
+}
+public class Box<T> { public class Value : IRun {} }
+public enum Color { Red, Black }

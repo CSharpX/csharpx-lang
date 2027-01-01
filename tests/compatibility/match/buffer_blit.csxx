@@ -1,0 +1,47 @@
+using System;
+byte[] raw = {2, 128, 255};
+bool[] bits = new bool[3];
+Buffer.BlockCopy(raw, 0, bits, 0, 3);
+Console.WriteLine(bits[0]);
+Console.WriteLine(bits[1]);
+Console.WriteLine(Buffer.GetByte(bits, 0));
+Console.WriteLine(Buffer.GetByte(bits, 2));
+int[] data = { 0x11223344, 0x55667700, -1 };
+Buffer.BlockCopy(data, 0, data, 1, 11);
+byte[] view = new byte[12];
+Buffer.BlockCopy(data, 0, view, 0, 12);
+Console.WriteLine(Convert.ToHexString(view));
+Buffer.BlockCopy(view, 1, view, 0, 11);
+Buffer.SetByte(view, 5, 0x8b);
+Console.WriteLine(Convert.ToHexString(view));
+short[,] grid = new short[3,2];
+Buffer.BlockCopy(view, 0, grid, 0, 12);
+Console.WriteLine(grid[0,0]);
+Console.WriteLine(grid[1,0]);
+Console.WriteLine(grid[2,1]);
+Buffer.SetByte(grid, 10, 19);
+int[,] table = new int[1,3];
+Buffer.BlockCopy(grid, 0, table, 0, 12);
+Buffer.BlockCopy(table, 0, view, 0, 12);
+Console.WriteLine(Convert.ToHexString(view));
+Console.WriteLine(Buffer.ByteLength(grid));
+Console.WriteLine(Buffer.ByteLength(new char[7]));
+Console.WriteLine(Buffer.ByteLength(new Flags[5]));
+Console.WriteLine(Buffer.ByteLength(new IntPtr[2]));
+float[] numbers = { BitConverter.Int32BitsToSingle(0x7fc00035), -0.0f, 3.25f };
+Buffer.BlockCopy(numbers, 0, view, 0, 12);
+Console.WriteLine(Convert.ToHexString(view));
+Buffer.BlockCopy(view, 12, data, 12, 0);
+byte[] missing = null;
+try { Buffer.BlockCopy(missing, 0, raw, 0, 1); } catch(ArgumentNullException) { Console.WriteLine("null"); }
+try { Buffer.GetByte(raw, 3); } catch(ArgumentOutOfRangeException) { Console.WriteLine("range"); }
+try { Buffer.BlockCopy(raw, 0, raw, -1, 1); } catch(ArgumentOutOfRangeException) { Console.WriteLine("negative"); }
+try { Buffer.BlockCopy(raw, 1, raw, 3, 1); } catch(ArgumentOutOfRangeException) { Console.WriteLine("range"); } catch(ArgumentException) { Console.WriteLine("length"); }
+try { Buffer.BlockCopy(view, 1, view, 0, int.MaxValue); } catch(ArgumentException) { Console.WriteLine("too long"); }
+try { Console.WriteLine(Buffer.ByteLength(new Half[4])); } catch(ArgumentException) { Console.WriteLine("Half"); }
+try { Console.WriteLine(Buffer.ByteLength(new decimal[4])); } catch(ArgumentException) { Console.WriteLine("decimal"); }
+try { Buffer.BlockCopy(raw, 0, new string[4], 0, 1); } catch(ArgumentException) { Console.WriteLine("managed"); }
+try { Buffer.BlockCopy(new Header[1], 0, raw, 0, 1); } catch(ArgumentException) { Console.WriteLine("struct"); }
+Console.WriteLine(Convert.ToHexString(view));
+enum Flags : ushort { None = 0 }
+struct Header { public int Length; }

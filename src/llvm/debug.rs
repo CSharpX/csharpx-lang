@@ -60,16 +60,12 @@ impl DebugInfo {
             Type::Long => "long",
             Type::ULong => "ulong",
             Type::Float => "float",
+            Type::Half => "System.Half",
+            Type::BFloat16 => "CSharpX.BFloat16",
             Type::Double => "double",
             Type::Decimal => "decimal",
             Type::String => "string*",
-            Type::Enum(e) => {
-                if e.wide {
-                    "long"
-                } else {
-                    "int"
-                }
-            }
+            Type::Enum(def) => return self.di_type(&def.underlying()),
             Type::Struct(name) => {
                 let tag = format!("struct:{name}");
                 if let Some(&id) = self.types.get(&tag) {
@@ -102,6 +98,7 @@ impl DebugInfo {
             "ushort" => {
                 self.node(r#"!DIBasicType(name: "ushort", size: 16, encoding: DW_ATE_unsigned)"#)
             }
+            "System.Half" | "CSharpX.BFloat16" => self.node(format!(r#"!DIBasicType(name: "{key}", size: 16, encoding: DW_ATE_float)"#)),
             "decimal" => {
                 self.node(r#"!DIBasicType(name: "decimal", size: 128, encoding: DW_ATE_unsigned)"#)
             }

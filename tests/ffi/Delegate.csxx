@@ -1,0 +1,67 @@
+using System;
+using System.Runtime.InteropServices;
+
+int total = 1;
+int[] sentinel = new int[] {401,402,403};
+Handler plus = delta => {
+    for (int i=0; i<50; ++i) {
+        int[] transient = new int[] {i,1};
+        total += transient[0] == i ? transient[1] : 0;
+    }
+    return total + delta;
+};
+Handler minus = delta => total - delta;
+nint p = Marshal.GetFunctionPointerForDelegate(plus);
+nint m = Marshal.GetFunctionPointerForDelegate<Handler>(minus);
+if (p == m || p != Marshal.GetFunctionPointerForDelegate(plus)) throw new Exception("pointer identity");
+Console.WriteLine(C.invoke(p,3));
+Console.WriteLine(C.invoke(m,3));
+Console.WriteLine(total);
+Console.WriteLine(sentinel[2]);
+
+Mix combine = (a,b,c,d,e) => a+b+(double)c+d+e;
+Console.WriteLine(C.mix(Marshal.GetFunctionPointerForDelegate(combine)) == 4295031293.25);
+HostFn done = x => { Marshal.WriteInt32(x,0,total); };
+nint value = Marshal.AllocHGlobal(4);
+try {
+    if (C.host(Marshal.GetFunctionPointerForDelegate(done),value) != value) throw new Exception("native size");
+    Console.WriteLine(Marshal.ReadInt32(value,0));
+}
+finally { Marshal.FreeHGlobal(value); }
+
+Read read = new Box(123).Read;
+Console.WriteLine(C.no_args(Marshal.GetFunctionPointerForDelegate(read)));
+int caught = 0;
+try { Action<nint> a = Done; Marshal.GetFunctionPointerForDelegate(a); }
+catch (ArgumentException) { caught++; }
+Handler empty = null;
+try { Marshal.GetFunctionPointerForDelegate(empty); }
+catch (ArgumentNullException) { caught++; }
+Console.WriteLine(caught);
+Console.WriteLine(C.invoke(Marshal.GetFunctionPointerForDelegate<Handler>(Triple),7));
+Console.WriteLine(C.invoke(Marshal.GetFunctionPointerForDelegate<Handler>(x=>x+13),7));
+GC.KeepAlive(read);
+GC.KeepAlive(plus);
+GC.KeepAlive(minus);
+GC.KeepAlive(combine);
+GC.KeepAlive(done);
+static void Done(nint p) {}
+static int Triple(int x) => 3*x;
+
+public class Box {
+    private int value;
+    public Box(int x) { value=x; }
+    public int Read() => value;
+}
+
+public delegate int Handler(int x);
+public delegate double Mix(sbyte a,ushort b,long c,float d,double e);
+public delegate void HostFn(nint value);
+public delegate int Read();
+
+static class C {
+    [DllImport("CALLBACK_LIBRARY")] public static extern int invoke(nint p,int x);
+    [DllImport("CALLBACK_LIBRARY")] public static extern double mix(nint p);
+    [DllImport("CALLBACK_LIBRARY")] public static extern nint host(nint p,nint data);
+    [DllImport("CALLBACK_LIBRARY")] public static extern int no_args(nint p);
+}

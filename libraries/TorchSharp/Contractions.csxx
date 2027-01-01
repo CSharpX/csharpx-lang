@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor adjoint(Tensor input) => input.adjoint();
+    public static Tensor vdot(Tensor input, Tensor target) => input.vdot(target);
+    public static Tensor tensordot(Tensor a, Tensor b, long dims = 2) => a.tensordot(b, dims);
+    public static Tensor tensordot(Tensor a, Tensor b, long[] dims1, long[] dims2) => a.tensordot(b, dims1, dims2);
+    public static Tensor tensordot(Tensor a, Tensor b, (long, long)[] dims) => a.tensordot(b, dims);
+    public static Tensor kron(Tensor input, Tensor other) => input.kron(other);
+    public static Tensor cross(Tensor input, Tensor other, long dim = 0L) => input.cross(other, dim);
+    public static Tensor chain_matmul(params Tensor[] matrices) => matrices.Length == 1 ? matrices[0] : linalg.multi_dot(matrices);
+    public static Tensor vander(Tensor x, long N = -1, bool increasing = false) => x.vander(N, increasing);
+
+    public partial class Tensor
+    {
+        public Tensor vdot(Tensor target) => torch.dot(conj(), target);
+        public Tensor tensordot(Tensor b, long dims = 2)
+        {
+            if (dims < 0 || dims > dim() || dims > b.dim())
+                throw new ArgumentOutOfRangeException("dims");
+            long[] left = new long[dims];
+            long[] right = new long[dims];
+            for (int i=0; i<left.Length; i++)
+            {
+                left[i] = dim() - dims + i;
+                right[i] = i;
+            }
+            return tensordot(b, left, right);
+        }
+
+        public Tensor tensordot(Tensor b, (long, long)[] dims)
+        {
+            if (dims == null) throw new ArgumentNullException("dims");
+            long[] left = new long[dims.Length];
+            long[] right = new long[dims.Length];
+            for (int i=0; i<dims.Length; i++)
+            {
+                left[i] = dims[i].Item1;
+                right[i] = dims[i].Item2;
+            }
+            return tensordot(b, left, right);
+        }
+
+        // Free dimensions keep their source order. Contracted axes retain
+        // the caller's pairing, including non-monotone and negative axes.
+        private long[] ContractionOrder(long[] axes, bool left, long[] output, int start)
+        {
+            int rank = dimensions.Length;
+            if (axes.Length > rank) throw new ArgumentException("Too many contraction dimensions.");
+            long[] order = new long[rank];
+            bool[] used = new bool[rank];
+            int at = left ? rank - axes.Length : 0;
+            for (int i=0; i<axes.Length; i++)
+            {
+                int axis = Axis(axes[i], rank);
+                if (used[axis]) throw new ArgumentException("Repeated contraction dimension.");
+                used[axis] = true;
+                order[at+i] = axis;
+            }
+            int dest = left ? 0 : axes.Length;
+            for (int i=0; i<rank; i++)
+            {
+                if (used[i]) continue;
+                order[dest++] = i;
+                output[start++] = dimensions[i];
+            }
+            return order;
+        }
+
+        private Tensor ContractMatrix(long[] order, int split)
+        {
+            Tensor x = this;
+            for (int i=0; i<order.Length; i++)
+                if (order[i] != i)
+                {
+                    x = permute(order);
+                    break;
+                }
+            // Preserve a simple transpose for TileMatmulLeftT / BothT.
+            if (split == 1 && order.Length == 2) return x;
+            long[] rows = new long[split];
+            long[] cols = new long[order.Length - split];
+            for (int i=0; i<rows.Length; i++) rows[i] = x.size(i);
+            for (int i=0; i<cols.Length; i++) cols[i] = x.size(split+i);
+            return x.reshape(Count(rows), Count(cols));
+        }
+
+        public Tensor tensordot(Tensor b, long[] dims1, long[] dims2)
+        {
+            if (dims1 == null || dims2 == null || dims1.Length != dims2.Length ||
+                dims1.Length > dim() || dims2.Length > b.dim())
+                throw new ArgumentException("Expected equal lists of valid contraction axes.");
+            ResolvePlacement(this,b);
+            if (dtype != b.dtype || dtype == ScalarType.Bool)
+                throw new ArgumentException("tensordot requires matching numeric dtypes.");
+            int count = dims1.Length;
+            int free = dimensions.Length - count;
+            long[] output = new long[free + b.dimensions.Length - count];
+            long[] left = ContractionOrder(dims1, true, output, 0);
+            long[] right = b.ContractionOrder(dims2, false, output, free);
+            Count(output);
+            Tensor a = this;
+            for (int i=0; i<count; i++)
+            {
+                long l = left[free+i], r = right[i];
+                if (a.size(l) == b.size(r)) continue;
+                // Sum the non-singleton side before contracting. This also
+                // handles a size zero axis paired with a singleton.
+                if (a.size(l) == 1) b = b.sum(r,true,dtype);
+                else if (b.size(r) == 1) a = a.sum(l,true,dtype);
+                else throw new ArgumentException("Contracted dimensions are incompatible.");
+            }
+            return a.ContractMatrix(left,free).mm(b.ContractMatrix(right,count)).reshape(output);
+        }
+
+        public Tensor kron(Tensor other)
+        {
+            int rank = Math.Max(dimensions.Length,other.dimensions.Length);
+            long[] a = new long[2*rank];
+            long[] b = new long[2*rank];
+            long[] output = new long[rank];
+            for (int i=0; i<rank; i++)
+            {
+                int u = i + dimensions.Length - rank;
+                int v = i + other.dimensions.Length - rank;
+                a[2*i] = u < 0 ? 1 : dimensions[u];
+                b[2*i+1] = v < 0 ? 1 : other.dimensions[v];
+                a[2*i+1] = 1;
+                b[2*i] = 1;
+                output[i] = a[2*i] * b[2*i+1];
+            }
+            Count(output);
+            return reshape(a).mul(other.reshape(b)).reshape(output);
+        }
+
+        public Tensor cross(Tensor other, long dim) => linalg.cross(this,other,dim);
+
+        public Tensor vander(long N = -1, bool increasing = false)
+        {
+            if (dim() != 1) throw new InvalidOperationException("vander expects one vector.");
+            return Vandermonde(N == -1 ? size(0) : N, increasing);
+        }
+
+        internal Tensor Vandermonde(long columns, bool increasing)
+        {
+            if (columns < 0 || columns > int.MaxValue || numel()*columns > int.MaxValue)
+                throw new ArgumentOutOfRangeException("N");
+            Tensor x = torch.is_integral(dtype) ? to_type(int64) : this;
+            Tensor one = torch.ones_like(x).unsqueeze(-1);
+            if (columns == 0) return one.narrow(-1,0,0);
+            if (columns == 1) return one;
+            long[] shape = one.shape;
+            shape[shape.Length-1] = columns-1;
+            Tensor powers = x.unsqueeze(-1).expand(shape).cumprod(-1);
+            Tensor ascending = torch.cat(new Tensor[] {one,powers}, -1);
+            if (increasing) return ascending;
+            Tensor indices = torch.arange(columns-1,-1L,-1L,device:device);
+            return ascending.index_select(-1,indices);
+        }
+    }
+
+    public static partial class linalg
+    {
+        public static Tensor vecdot(Tensor x, Tensor y, long dim = -1, Tensor? @out = null)
+        {
+            if (!x.is_floating_point() || x.dtype != y.dtype)
+                throw new ArgumentException("vecdot requires matching floating point dtypes.");
+            long rank = Math.Max(x.dim(),y.dim());
+            Tensor.Axis(dim, (int)Math.Max(1L,rank));
+            Tensor result;
+            if (x.dim() == 1 && y.dim() == 1) result = torch.vdot(x,y);
+            else result = x.conj().mul(y).sum(dim);
+            if (@out is null) return result;
+            Tensor.ResolvePlacement(result,@out);
+            if (result.dtype != @out.dtype || !Tensor.SameShape(result.shape,@out.shape))
+                throw new ArgumentException("vecdot output shape and dtype must agree.");
+            if (GradMode.Enabled && (result.requires_grad || @out.requires_grad))
+                throw new InvalidOperationException("vecdot with an output buffer does not support differentiation.");
+            return @out.copy_(result);
+        }
+
+        public static Tensor cross(Tensor input, Tensor other, long dim = -1)
+        {
+            if (input.dtype != other.dtype || input.dtype == ScalarType.Bool || input.dim() != other.dim() ||
+                input.size(dim) != 3 || other.size(dim) != 3)
+                throw new ArgumentException("cross requires matching ranks, numeric types and axes of length three.");
+            Tensor[] parts = new Tensor[3];
+            for (int i=0; i<3; i++)
+            {
+                int j = (i+1)%3, k = (i+2)%3;
+                Tensor a = input.select(dim,j).mul(other.select(dim,k));
+                Tensor b = input.select(dim,k).mul(other.select(dim,j));
+                parts[i] = a.sub(b);
+            }
+            return torch.stack(parts,dim);
+        }
+
+        public static Tensor vander(Tensor input, long? N = null)
+        {
+            if (input.dtype == ScalarType.Bool) throw new ArgumentException("linalg.vander requires numeric data.");
+            Tensor x = input.dim() == 0 ? input.unsqueeze(0) : input;
+            long columns = N ?? x.size(-1);
+            if (columns < 2) throw new ArgumentOutOfRangeException("N");
+            return x.Vandermonde(columns,true);
+        }
+
+        // Plan on dimensions before issuing any multiplication. A vector
+        // at either endpoint contributes a singleton M or N, never a batch.
+        public static Tensor multi_dot(IList<Tensor> tensors) => MatrixChain(TensorItems(tensors));
+        public static Tensor multi_dot(IEnumerable<Tensor> tensors) => MatrixChain(tensors.ToArray());
+
+        private static Tensor MatrixChain(Tensor[] xs)
+        {
+            int count = xs.Length;
+            if (count < 2 || (long)count * count > int.MaxValue)
+                throw new ArgumentException("Expected a chain of at least two matrices.");
+            long[] sizes = new long[count+1];
+            bool vectorLeft = xs[0].dim() == 1;
+            bool vectorRight = xs[count-1].dim() == 1;
+            for (int i=0; i<count; i++)
+            {
+                Tensor x = xs[i];
+                if (i == 0 && vectorLeft) x = x.unsqueeze(0);
+                if (i == count-1 && vectorRight) x = x.unsqueeze(1);
+                if (x.dim() != 2 || x.dtype != xs[0].dtype || (i != 0 && sizes[i] != x.size(0)))
+                    throw new ArgumentException("Incompatible matrix chain.");
+                Tensor.ResolvePlacement(xs[0],x);
+                sizes[i] = x.size(0);
+                sizes[i+1] = x.size(1);
+                xs[i] = x;
+            }
+            double[,] cost = new double[count,count];
+            int[,] split = new int[count,count];
+            for (int span=2; span<=count; span++)
+                for (int start=0; start<=count-span; start++)
+                {
+                    int end = start+span-1;
+                    double best = double.PositiveInfinity;
+                    for (int k=start; k<end; k++)
+                    {
+                        double candidate = cost[start,k] + cost[k+1,end]
+                            + (double)sizes[start] * sizes[k+1] * sizes[end+1];
+                        if (candidate < best)
+                        {
+                            best = candidate;
+                            split[start,end] = k;
+                        }
+                    }
+                    cost[start,end] = best;
+                }
+            Tensor result = ContractChain(xs,split,0,count-1);
+            if (vectorLeft) result = result.squeeze(0);
+            if (vectorRight) result = result.squeeze(-1);
+            return result;
+        }
+
+        private static Tensor ContractChain(Tensor[] xs, int[,] split, int first, int last)
+        {
+            if (first == last) return xs[first];
+            int k = split[first,last];
+            Tensor a = ContractChain(xs,split,first,k);
+            Tensor b = ContractChain(xs,split,k+1,last);
+            return a.mm(b);
+        }
+    }
+}

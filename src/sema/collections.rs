@@ -107,6 +107,23 @@ impl<'a> Checker<'a> {
             .map(|arg| self.expr(arg))
             .collect::<Result<Vec<_>>>()?;
         let (op, ty) = match (name, values.as_slice()) {
+            ("FlatArrayView", [source, witness])
+                if self.definition.class == stdlib::ARRAY_CLASS
+                    && source.ty == Type::ArrayBase
+                    && matches!(&witness.ty, Type::Array(element) if element.validation_witness() ||
+                        (element.shareable_element() && !matches!(**element, Type::Enum(_) | Type::Char)) ||
+                        (matches!(**element, Type::Struct(_)) && crate::native_abi::is_unmanaged_value(
+                            element, self.layouts, &mut HashSet::new()))) =>
+            {
+                (Builtin::FlatArrayView, witness.ty.clone())
+            }
+            ("RectangularCopy", [source, lengths])
+                if self.definition.class == stdlib::ARRAY_CLASS
+                    && matches!(source.ty, Type::Array(_))
+                    && matches!(&lengths.ty,Type::Array(element) if **element==Int) =>
+            {
+                (Builtin::RectangularCopy, Type::ArrayBase)
+            }
             // Specialized at the closed key type. For these scalar types
             // equality costs one comparison and cannot call user code.
             ("DirectKey", [key]) => {
@@ -115,6 +132,35 @@ impl<'a> Checker<'a> {
                     Bool | Char | SByte | Byte | Short | UShort | Int | UInt | Long | ULong
                 );
                 return Ok(constant(Bool, i64::from(direct)));
+            }
+            // A heterogeneous key must use virtual Object methods. Calling
+            // the raw identity/hash operations here would lose boxed keys.
+            ("Hash", [key]) if key.ty.object_root() && self.definition.class != stdlib::OBJECT => {
+                let slot = self.locals.len();
+                self.locals.push(key.ty.clone());
+                let receiver = local(slot, key.ty.clone());
+                let absent = null_test(receiver.clone(), true);
+                let hash = self.invoke(loc, receiver, "GetHashCode", &[], false, None)?;
+                let result = Expr {
+                    ty: Int,
+                    kind: E::Choice(
+                        Box::new(absent),
+                        Box::new(constant(Int, 0)),
+                        Some(Box::new(hash)),
+                    ),
+                };
+                return Ok(choices::sequence(slot, key.clone(), result));
+            }
+            ("Equal", [a, b]) if a.ty.object_root() && b.ty.object_root() => {
+                let id = self.symbols[&(stdlib::OBJECT, "Equals")]
+                    .iter()
+                    .find(|(_, m)| !m.instance && m.params.len() == 2)
+                    .expect("System.Object.Equals")
+                    .0;
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Call(id, values),
+                });
             }
             ("Hash", [_]) => (Builtin::Hash, Int),
             ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
@@ -301,7 +347,7 @@ impl<'a> Checker<'a> {
         let _ = indexable_type(loc, &receiver.ty)?;
         let (get, method) = self.hook(loc, &receiver.ty, "GetItem")?;
         let (set, _) = self.hook(loc, &receiver.ty, "SetItem")?;
-        let index = self.convert(loc, index, method.params[0].1.clone())?;
+        let index = self.convert_scalar(loc, index, method.params[0].1.clone())?;
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::Item {

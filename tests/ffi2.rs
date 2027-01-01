@@ -326,6 +326,22 @@ class Program
         Marshal.FreeHGlobal(rawNums);
         Console.WriteLine($"marshal:{{greeted}}:{{szMetric}}:{{roundTrip.Id}}:{{roundTrip.Score}}:{{ptrSum}}");
 
+        // Float offsets and lengths count elements. Preserve the exact bits of -0.0.
+        float[] samples = new float[] {{ 7.0f, -0.0f, 1.25f, 8.0f }};
+        float[] copied = new float[] {{ 9.0f, 0.0f, 0.0f, 10.0f }};
+        nint rawFloats = Marshal.AllocHGlobal(8);
+        Marshal.Copy(samples, 1, rawFloats, 2);
+        int sign = Marshal.ReadInt32(rawFloats);
+        Marshal.Copy(rawFloats, copied, 1, 2);
+        Marshal.Copy(rawFloats, copied, copied.Length, 0);
+        int rejected = 0;
+        try {{ Marshal.Copy(samples, 3, rawFloats, 2); }}
+        catch (ArgumentOutOfRangeException) {{ rejected++; }}
+        try {{ Marshal.Copy(rawFloats, copied, -1, 1); }}
+        catch (ArgumentOutOfRangeException) {{ rejected++; }}
+        Marshal.FreeHGlobal(rawFloats);
+        Console.WriteLine($"floats:{{sign}}:{{copied[0]}}:{{BitConverter.SingleToInt32Bits(copied[1])}}:{{copied[2]}}:{{copied[3]}}:{{rejected}}");
+
         // 4. [UnmanagedCallersOnly] callbacks (via Marshal.GetFunctionPointer & unsafe &Method)
         IntPtr cbItems = Marshal.AllocHGlobal(12);
         Marshal.Copy(new int[] {{ 2, 3, 4 }}, 0, cbItems, 3);
@@ -384,8 +400,75 @@ class Program
             "box:35:42:2:True\n\
              structs:5:7:142:25:4:4:10:8:8:3:16:6\n\
              marshal:Hello, CSharpX!:16:777:99.5:73\n\
+             floats:-2147483648:9:-2147483648:1.25:10:2\n\
              cb:96:6:20:GC-ROOT-SURVIVED\n\
              dl:False:True:True:False:DllNotFound:EntryPointNotFound\n"
+        );
+    }
+}
+
+fn callback_program(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = build_shared_c_library(dir.path(), "callbacks", include_str!("ffi/delegate.c"));
+    let code = source.replace(
+        "CALLBACK_LIBRARY",
+        &lib.to_str().unwrap().replace('\\', "\\\\"),
+    );
+    fs::write(dir.path().join("Program.csxx"), code).unwrap();
+    for profile in [None, Some("--release")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Program.csxx"])
+            .args(profile)
+            .env("CSXX_GC_STRESS", "1")
+            .env("CSXX_WORKERS", "2")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{profile:?} {result:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn delegate_pointers_use_native_scalar_abi_and_reentrant_gc_frames() {
+    callback_program(
+        include_str!("ffi/Delegate.csxx"),
+        "54\n48\n51\n403\nTrue\n51\n123\n2\n21\n20\n",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delegate_handles_expire_before_gc_reuse_and_follow_suspended_tasks() {
+    callback_program(include_str!("ffi/Weak.csxx"), "Delegate lifetime passed\n");
+}
+
+#[test]
+fn reject_nonblittable_delegates_and_ordinary_interfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    for input in [
+        "D d = x=>x; var p=Marshal.GetFunctionPointerForDelegate(d); delegate string D(string x);",
+        "D d = null; var p=Marshal.GetFunctionPointerForDelegate(d); interface D { void Invoke(int i); }",
+        "D d = null; var p=Marshal.GetFunctionPointerForDelegate(d); delegate bool D(bool b);",
+        "D d = x=>x; var p=Marshal.GetFunctionPointerForDelegate<F>(d); delegate int D(int i); delegate int F(int i);",
+    ] {
+        fs::write(
+            dir.path().join("Bad.csxx"),
+            format!("using System; using System.Runtime.InteropServices; {input}"),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{input}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("CSXX2011"),
+            "{input}: {result:?}"
         );
     }
 }

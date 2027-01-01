@@ -1,0 +1,89 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor argmax(Tensor input) => input.argmax();
+    public static Tensor argmax(Tensor input, long dim, bool keepdim = false) => input.argmax(dim, keepdim);
+    public static Tensor argmin(Tensor input) => input.argmin();
+    public static Tensor argmin(Tensor input, long dim, bool keepdim = false) => input.argmin(dim, keepdim);
+
+    public partial class Tensor
+    {
+        public Tensor argmax() => ExtremeIndex(true, -1, false);
+        public Tensor argmin() => ExtremeIndex(false, -1, false);
+        public Tensor argmax(long dim, bool keepdim = false)
+            => ExtremeIndex(true, Axis(dim, Math.Max(1,dimensions.Length)), keepdim);
+        public Tensor argmin(long dim, bool keepdim = false)
+            => ExtremeIndex(false, Axis(dim, Math.Max(1,dimensions.Length)), keepdim);
+
+        internal static long[] ReducedShape(long[] source, int axis, bool keepdim)
+        {
+            if (axis < 0 || source.Length == 0) return new long[0];
+            long[] result = new long[keepdim ? source.Length : source.Length - 1];
+            int dst = 0;
+            for (int d = 0; d < source.Length; d++)
+            {
+                if (d != axis) result[dst++] = source[d];
+                else if (keepdim) result[dst++] = 1;
+            }
+            return result;
+        }
+
+        // order is logical row-major even for transposed and sliced inputs.
+        // Equal values including signed zeros retain the lowest index.
+        private Tensor ExtremeIndex(bool maximum, int axis, bool keepdim)
+        {
+            if (dtype == ScalarType.Bool) throw new ArgumentException("argmin and argmax require numeric input.");
+            if (dimensions.Length == 0) axis = -1;
+            int width = axis == -1 ? count : (int)dimensions[axis];
+            if (width == 0) throw new ArgumentException("Cannot select an index from an empty reduction axis.");
+            var result = new Tensor(ReducedShape(dimensions, axis, keepdim), ScalarType.Int64);
+            result.version.Placement = version.Placement;
+            if (result.count == 0) return result;
+            int stride = 1;
+            if (axis >= 0)
+                for (int d = axis+1; d < dimensions.Length; d++) stride *= (int)dimensions[d];
+#if CSXX_GPU_HOST
+            if (HasFloatTile(dtype) && Accelerate(this))
+            {
+                TorchDevice.Rows(maximum ? Op.ArgMax : Op.ArgMin, this, result, width, stride, axis);
+                if (result.is_device_resident) result.version.IndexLimit = width;
+                return result;
+            }
+#endif
+            EnsureHost(false);
+            for (int row = 0; row < result.count; row++)
+            {
+                int start = row / stride * width * stride + row % stride;
+                result.version.Longs[row] = Winner(start, width, stride, maximum);
+            }
+            return result;
+        }
+
+        private int Winner(int start, int width, int stride, bool maximum)
+        {
+            int best = 0;
+            if (is_integral())
+            {
+                long value = ReadInteger(Address(start));
+                for (int j = 1; j < width; j++)
+                {
+                    long v = ReadInteger(Address(start+j*stride));
+                    if (maximum ? v > value : v < value) { value = v; best = j; }
+                }
+            }
+            else
+            {
+                double value = ReadDouble(Address(start));
+                for (int j = 1; j < width && !double.IsNaN(value); j++)
+                {
+                    double v = ReadDouble(Address(start+j*stride));
+                    if (double.IsNaN(v) || (maximum ? v > value : v < value)) { value = v; best = j; }
+                }
+            }
+            return best;
+        }
+    }
+}

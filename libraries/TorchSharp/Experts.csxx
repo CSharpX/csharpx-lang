@@ -1,0 +1,173 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            // Expert-major, then stable token-major order within each bin.
+            // restore[t,j] is the packed position of route j of token t.
+            public static (Tensor tokens, Tensor restore, Tensor offsets) moe_token_permute(
+                Tensor tokens, Tensor expert_indices, int num_experts)
+                => Tensor.PackExperts(tokens, expert_indices, num_experts);
+
+            public static Tensor moe_token_unpermute(Tensor tokens, Tensor restore, Tensor weights)
+                => Tensor.MixExperts(tokens, restore, weights);
+
+            public static Tensor moe_expert_ffn(Tensor input, Tensor w_gate, Tensor w_up, Tensor w_down)
+            {
+                Tensor.CheckExpertWeights(input, w_gate, w_up, w_down, 2);
+                return silu_mul(input.matmul(w_gate), input.matmul(w_up)).matmul(w_down);
+            }
+
+            public static Tensor moe_experts(Tensor input, Tensor weights, Tensor expert_indices,
+                                             Tensor w_gate, Tensor w_up, Tensor w_down)
+                => Tensor.ApplyExperts(input, weights, expert_indices, w_gate, w_up, w_down);
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal static void CheckExpertWeights(Tensor x, Tensor gate, Tensor up, Tensor down, int rank)
+        {
+            if (x.dim() != 2 || !x.is_floating_point() || gate.dim() != rank || down.dim() != rank ||
+                !SameShape(gate.dimensions, up.dimensions) || x.dtype != gate.dtype ||
+                x.dtype != up.dtype || x.dtype != down.dtype || x.size(1) != gate.size(-2) ||
+                gate.size(-1) != down.size(-2) || (rank == 3 && gate.size(0) != down.size(0)))
+                throw new ArgumentException("Expected [N,D], gate/up [...,D,F] and down [...,F,H] with matching dtype.");
+            ResolvePlacement(x, gate);
+            ResolvePlacement(x, up);
+            ResolvePlacement(x, down);
+        }
+
+        private static void ExpertSlots(Tensor x, Tensor ids, int experts)
+        {
+            if (x.dim() != 2 || !x.is_floating_point() || ids.dim() != 2 || ids.size(0) != x.size(0) ||
+                ids.size(1) <= 0 || experts <= 0 || experts == int.MaxValue ||
+                (ids.dtype != int64 && ids.dtype != int32))
+                throw new ArgumentException("Expected [N,D], integer [N,K] and a positive expert count.");
+            Count(new long[] { ids.count, x.size(1) });
+            if (ids.version.Placement > 0) ResolvePlacement(x, ids);
+        }
+
+        // Only device reductions with unmodified storage carry a range proof.
+        private static void CheckRoutes(Tensor ids, int limit)
+        {
+#if CSXX_GPU_HOST
+            if (ids.is_device_resident && ids.version.IndexLimit > 0 && ids.version.IndexLimit <= limit)
+            {
+                ids.CheckDeviceOwner();
+                return;
+            }
+#endif
+            ids.RequireIndices(true);
+            for (int i = 0; i < ids.count; i++) ids.CheckedIndex(i, limit, false);
+        }
+
+        private static (Tensor tokens, Tensor restore, Tensor offsets) PackWithHostMap(Tensor x, Tensor ids, int experts)
+        {
+            ids.RequireIndices(true);
+            int k = (int)ids.size(1);
+            int[] counts = new int[experts];
+            int[] bins = new int[ids.count];
+            for (int i = 0; i < ids.count; i++)
+            {
+                bins[i] = ids.CheckedIndex(i, experts, false);
+                counts[bins[i]]++;
+            }
+            long[] boundaries = new long[experts + 1];
+            for (int e = 0; e < experts; e++)
+            {
+                boundaries[e + 1] = boundaries[e] + counts[e];
+                counts[e] = (int)boundaries[e];
+            }
+            long[] inverse = new long[ids.count];
+            int[] starts = new int[x.size(1) == 0 ? 0 : ids.count];
+            int width = (int)x.size(1);
+            for (int i = 0; i < ids.count; i++)
+            {
+                int dest = counts[bins[i]];
+                counts[bins[i]]++;
+                inverse[i] = dest;
+                if (width != 0) starts[dest] = i / k * width;
+            }
+            var packed = x.GatherBlocks(ids, new long[] {ids.count, width}, starts, Math.Max(1, width));
+            var restore = torch.tensor(inverse, ids.shape, device:x.PreferredDevice);
+            var offsets = torch.tensor(boundaries, device:x.PreferredDevice);
+            return (packed, restore, offsets);
+        }
+
+        internal static (Tensor tokens, Tensor restore, Tensor offsets) PackExperts(Tensor x, Tensor ids, int experts)
+        {
+            ExpertSlots(x, ids, experts);
+#if CSXX_GPU_HOST
+            if (x.dtype == float32 && ids.dtype == int64 && x.count != 0 && Accelerate(x) &&
+                (!GradMode.Enabled || !x.tracking) && experts <= 256)
+            {
+                CheckRoutes(ids, experts);
+                return DevicePack(x, ids, experts);
+            }
+#endif
+            return PackWithHostMap(x, ids, experts);
+        }
+
+        internal static Tensor MixExperts(Tensor packed, Tensor restore, Tensor weights)
+        {
+            if (packed.dim() != 2 || restore.dim() != 2 || restore.count != packed.size(0) ||
+                restore.size(1) <= 0 || !SameShape(restore.dimensions, weights.dimensions) ||
+                !packed.is_floating_point() || !weights.is_floating_point() ||
+                (restore.dtype != int64 && restore.dtype != int32))
+                throw new ArgumentException("Expected [N*K,H] and matching [N,K] restore and weight matrices.");
+            int placement = ResolvePlacement(packed, weights);
+            if (restore.version.Placement > 0) ResolvePlacement(packed, restore);
+#if CSXX_GPU_HOST
+            if (placement >= 0 && packed.dtype == float32 && weights.dtype == float32 && restore.dtype == int64 &&
+                packed.count != 0 && (!GradMode.Enabled || (!packed.tracking && !weights.tracking)))
+            {
+                CheckRoutes(restore, restore.count);
+                return DeviceMix(packed, restore, weights, placement);
+            }
+#endif
+            long n = weights.size(0);
+            long k = weights.size(1);
+            Tensor values = packed.index_select(0, restore.reshape(-1)).reshape(n, k, packed.size(1));
+            return values.mul(weights.reshape(n, k, 1)).sum(1);
+        }
+
+        internal static Tensor ApplyExperts(Tensor x, Tensor weights, Tensor ids, Tensor gate, Tensor up, Tensor down)
+        {
+            CheckExpertWeights(x, gate, up, down, 3);
+            int experts = (int)gate.size(0);
+            ExpertSlots(x, ids, experts);
+            if (!SameShape(weights.dimensions, ids.dimensions) || !weights.is_floating_point())
+                throw new ArgumentException("Expected one weight per assignment.");
+            Count(new long[] {ids.count, gate.size(2)});
+            Count(new long[] {ids.count, down.size(2)});
+            int placement = ResolvePlacement(x, weights);
+#if CSXX_GPU_HOST
+            bool grad = GradMode.Enabled && (x.tracking || weights.tracking || gate.tracking || up.tracking || down.tracking);
+            if (!grad && placement >= 0 && Accelerate(x, gate) && Accelerate(x, up) && Accelerate(x, down) &&
+                x.dtype == float32 && weights.dtype == float32 && ids.dtype == int64 && experts <= 256 &&
+                x.count != 0 && gate.count != 0 && down.count != 0)
+            {
+                CheckRoutes(ids, experts);
+                return DeviceExperts(x, weights, ids, gate, up, down, placement);
+            }
+#endif
+            // Retain the full graph, including zero-row expert slices.
+            var parts = PackWithHostMap(x, ids, experts);
+            Tensor[] results = new Tensor[experts];
+            for (int e = 0; e < experts; e++)
+            {
+                long begin = parts.offsets.ReadCpuInt64(e);
+                long end = parts.offsets.ReadCpuInt64(e + 1);
+                Tensor chunk = parts.tokens.narrow(0, begin, end - begin);
+                results[e] = nn.functional.moe_expert_ffn(chunk, gate[e], up[e], down[e]);
+            }
+            return MixExperts(torch.cat(results), parts.restore, weights);
+        }
+    }
+}

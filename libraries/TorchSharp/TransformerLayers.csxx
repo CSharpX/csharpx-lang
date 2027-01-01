@@ -1,0 +1,71 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class TransformerEncoderLayer : nn.Module<Tensor,Tensor>,
+    nn.IModule<Tensor,Tensor,Tensor>, nn.IModule<Tensor,Tensor,Tensor,Tensor>
+{
+    private readonly TransformerParts block;
+    public MultiheadAttention self_attn => block.Self;
+    public Linear linear1 => block.First;
+    public Linear linear2 => block.Second;
+    public LayerNorm norm1 => block.Norm1;
+    public LayerNorm norm2 => block.Norm2;
+
+    internal TransformerEncoderLayer(long dim,long heads,long feed,double p,nn.Activations activation)
+        : base("TransformerEncoderLayer")
+    {
+        block = new TransformerParts(this,false,dim,heads,feed,p,activation);
+    }
+
+    internal TransformerEncoderLayer(TransformerEncoderLayer prototype) : base("TransformerEncoderLayer")
+    {
+        train(prototype.training);
+        block = new TransformerParts(this,prototype.block);
+    }
+
+    public override Tensor forward(Tensor src) => call(src,null,null);
+    public new Tensor call(Tensor src) => base.call(src);
+    public Tensor call(Tensor src,Tensor src_mask) => call(src,src_mask,null);
+    public Tensor call(Tensor src,Tensor src_mask,Tensor src_key_padding_mask)
+    {
+        EnsureActive();
+        return block.Run(src,src_mask,src_key_padding_mask,null,null,null);
+    }
+}
+
+public sealed class TransformerDecoderLayer : nn.Module<Tensor,Tensor,Tensor,Tensor,Tensor,Tensor,Tensor>,
+    nn.IModule<Tensor,Tensor,Tensor>
+{
+    private readonly TransformerParts block;
+    public MultiheadAttention self_attn => block.Self;
+    public MultiheadAttention multihead_attn => block.Cross;
+    public Linear linear1 => block.First;
+    public Linear linear2 => block.Second;
+    public LayerNorm norm1 => block.Norm1;
+    public LayerNorm norm2 => block.Norm2;
+    public LayerNorm norm3 => block.Norm3;
+
+    internal TransformerDecoderLayer(long dim,long heads,long feed,double p,nn.Activations activation)
+        : base("TransformerDecoderLayer")
+    {
+        block = new TransformerParts(this,true,dim,heads,feed,p,activation);
+    }
+
+    internal TransformerDecoderLayer(TransformerDecoderLayer prototype) : base("TransformerDecoderLayer")
+    {
+        train(prototype.training);
+        block = new TransformerParts(this,prototype.block);
+    }
+
+    public override Tensor forward(Tensor tgt,Tensor memory,Tensor tgt_mask,Tensor memory_mask,
+        Tensor tgt_key_padding_mask,Tensor memory_key_padding_mask)
+        => block.Run(tgt,tgt_mask,tgt_key_padding_mask,memory,memory_mask,memory_key_padding_mask);
+
+    public new Tensor call(Tensor tgt,Tensor memory,Tensor tgt_mask,Tensor memory_mask = null,
+        Tensor tgt_key_padding_mask = null,Tensor memory_key_padding_mask = null)
+        => base.call(tgt,memory,tgt_mask,memory_mask,tgt_key_padding_mask,memory_key_padding_mask);
+
+    public Tensor call(Tensor tgt,Tensor memory) => base.call(tgt,memory,null,null,null,null);
+}

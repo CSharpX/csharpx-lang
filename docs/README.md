@@ -1,13 +1,27 @@
 # CSharpX Documentation
 
-These guides track `main`. [Search the documentation](https://csharpx.org/docs/)
-or choose the version you are using.
+Choose the version you are using or [search the published documentation](https://csharpx.org/docs/).
+The accelerator guides below describe the experimental branch in this checkout.
 
 | Version | Where to start |
 | --- | --- |
 | 0.37.0-beta.1 · public SDK | [Install](install.md) · [First run](first-run.md) · [0.37 language reference](https://github.com/CSharpX/csharpx-lang/blob/v0.37.0-beta.1/docs/language.md) |
 | 0.42.0-beta.1 · development | [Build from source](https://github.com/CSharpX/csharpx-lang/blob/main/README.md#build-from-source) · [Migrate from 0.37](stability.md#upgrading-from-037) |
 | 1.0.0-rc.4 · internal rehearsal | [Four-host results](quality-results.md) · [Review the CI runs](release-rehearsal.md#review-the-rc4-runs) · [Requirements for 1.0](roadmap.md#release-decision) |
+
+## Accelerator experiment
+
+Use the compiler and examples from `experiment/csxx-cuda-ascend` together. The public SDK
+and the guides on `main` can differ from this branch. NVIDIA and Ascend device execution
+still needs [hardware validation](gpu-broadcast-validation.md#reproduce-on-both-hardware-families).
+
+- [CSharpX kernels and TorchSharp](gpu.md) covers source compatibility, CPU execution, CUDA, Ascend 950 and Atlas A2/A3.
+- [Broadcast matmul validation](gpu-broadcast-validation.md) separates CPU results and code generation checks from the steps to run on CUDA and Ascend hardware.
+- [API inventory](gpu-api.md), [CUDA call paths](gpu-cuda-routes.md) and [Ascend limitations](gpu-ascend-unsupported.md) distinguish matching declarations from runtime behavior.
+- [Compiler tasks](gpu-compiler-tasks.md), [implementation notes](gpu-compiler-next.md) and the [design guide](gpu-compiler.md) cover compiler changes and acceptance tests.
+- For the latest numerical work, see [renorm precision and mutation checks](gpu-compiler-next.md#p0141-precision-boundaries-in-covariance-and-complex-infinity-norms) and [two-axis broadcasting and saved values](gpu-compiler-next.md#p0142-two-axis-matrix-broadcasting-and-saved-values).
+- [tile-rs examples](gpu-tile-rs.md) and [dispatch results](gpu-tile-dispatch.md) document the sample workloads and backend choices.
+- [GPU compiler reading notes](gpu-references.md) connect 15 projects to the design and tests.
 
 ## 1. Getting started, CLI & packages
 
@@ -22,7 +36,7 @@ or choose the version you are using.
 
 - [CSharpX language guide](language.md) — Complete tour of the supported C# 14/15 subset: top-level programs, `struct : IInterface` & `static abstract`, `Option<T>` & `Result<T, TError>` with exhaustive `switch` (`CSXX2036`), `T?`, `decimal`, `yield return` iterators, `<SourceGenerator>` & pure `const` functions, positional `record` classes and `record struct`s, generics, collections, exceptions, delegates, LINQ, 14-target cross-compilation (`--target`), and native tests.
 - [C# source compatibility](compatibility.md) — Detailed feature, memory-profile, and standard-library boundary matrix plus differential testing against Roslyn.
-- [Native enums](enums.md) — `int` and `long` backed enumerations, explicit casts, bitwise flags, `HasFlag`, and string formatting.
+- [Native enums](enums.md) — nested and namespace-level enumerations with fixed-width integer storage, explicit casts, bitwise flags, `HasFlag`, and string formatting.
 - [Generic methods and type inference](generic-inference.md) — Type argument deduction from expressions, lambdas, method groups, spans, value-type interface & `static abstract` constraints, variance, and generic virtual dispatch.
 - [Delegates, closures and LINQ](functions.md) — Nominal and built-in delegates, multicast invocation, mutable capture cells, `yield return` iterators, deferred LINQ operators, joins, grouping, and single-pass array query fusion.
 - [Native JSON](json.md) — Two-pass UTF-8 validation and token scanning, `JsonDocument`, `JsonSerializer`, `[JsonSerializable]` `JsonSerializerContext`, nested positional records, structs, arrays, and dictionaries.

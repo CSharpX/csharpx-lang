@@ -5182,3 +5182,77 @@ fn graph_memory_keeps_addresses_and_fences_unpaired_allocations() {
         );
     }
 }
+
+#[test]
+fn grouped_tile_offsets_preserve_alias_extents_and_row_tails() {
+    let root = Path::new("examples/GpuGroupedTiles");
+    let mut first = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let entry = &plan["tiles"][0];
+        assert_eq!(entry["row_width_arg"], 3);
+        assert_eq!(entry["group"]["groups"], 2);
+        assert_eq!(entry["additional_stores"][0]["group"]["index"], 1);
+        assert_eq!(entry["additional_stores"][1]["output_arg"], 2);
+        assert_eq!(first.get_or_insert_with(|| entry.clone()), entry);
+        let effects = &plan["launch_abi"]["GroupMix"]["effects"];
+        assert_eq!(effects["reads"], serde_json::json!([0, 1]));
+        assert_eq!(effects["writes"], serde_json::json!([1, 2]));
+        let code = success(&mut gpu("emit", root, backend));
+        assert!(code.contains("v4 % v3 != 0") && code.contains("v4 > 715827882"));
+        if backend.starts_with("ascend-a") {
+            assert!(code.contains("const int segments") && code.contains("v3 - col"));
+            assert!(code.contains("SetGlobalBuffer(v0, (v4 * 3))"));
+        }
+    }
+    let mlir = success(&mut gpu("mlir", root, "nvidia"));
+    assert!(mlir.contains("grouped tile extent overflow") && mlir.contains("%gi3_2"));
+    assert_eq!(mlir.matches("memref.store").count(), 3);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    for (body, error) in [
+        (
+            "TileStore(a,TileLoadGroup(b,w,0,0),n);",
+            "positive group count",
+        ),
+        (
+            "TileStore(a,TileLoadGroup(b,w,2,2),n);",
+            "in-range group index",
+        ),
+        ("TileStore(a,TileLoadGroup(b,w,2,n),n);", "integer literals"),
+        (
+            "TileStoreGroup(a,TileLoadGroup(b,w,2,0),n,n,2,0);",
+            "share one width",
+        ),
+        (
+            "TileStoreGroup(a,TileLoad(a),n,w,2,1);",
+            "consistent group count",
+        ),
+        (
+            "TileStoreGroup(a,1f,n,w,2,0); TileStoreGroup(a,2f,n,w,2,0);",
+            "final operation",
+        ),
+        (
+            "TileStoreGroup(a,1f,n,w,2,0); TileStoreGroup(a,TileLoadGroup(b,w,2,0),n,w,2,1);",
+            "move every TileLoad",
+        ),
+    ] {
+        fs::write(&file,format!("static unsafe class Kernels {{public static void Bad(float* a,float* b,int w,int n) {{ {body} }} }}")).unwrap();
+        let result = gpu("check", &file, "ascend-a2").output().unwrap();
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(error),
+            "{body}: {result:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn grouped_tile_launch_checks_physical_spans_before_copying() {
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", Path::new("examples/GpuGroupedTiles"), &backend).arg("--release")),
+        "Grouped tiles passed 5 rows, 2051 lanes and 6 guards\n"
+    );
+}

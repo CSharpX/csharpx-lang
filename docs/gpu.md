@@ -2084,6 +2084,21 @@ assignments before the first store. All results observe the original input
 values. [GpuOptimizer](../examples/GpuOptimizer/Kernels.csxx) writes the
 parameter and both moments of Adam in one dispatch. Its loop includes a
 partially filled final tile and checks all four buffers, including the gradient.
+
+[`GpuGroupedTiles`](../examples/GpuGroupedTiles/Kernels.csxx) maps a
+logical `[rows,width]` slice of physical `[rows,groups,width]` data.
+`TileLoadGroup(pointer,width,groups,index)` reads one group.
+`TileStoreGroup(pointer,value,count,width,groups,index)` writes one group.
+Use literals for the group count and index, one width parameter throughout
+the entry and one group count per buffer. Different groups may be written
+on one destination, each at most once. For nonempty dispatches,
+`width > 0`, `count % width == 0`, and each buffer must hold
+`count * groups` elements within the signed 32-bit limit. Overlap checks
+use this physical size. Exact input/output aliasing requires equal pitches.
+On A2/A3 a short DMA stops at the end of **each** row. Run
+`csxx gpu run examples/GpuGroupedTiles --backend cpu --release` for an
+in-place two-group update and a simultaneous flat output.
+
 Map expressions may use float locals, scalar float parameters, constants, `+ - * /`, unary
 minus, `sqrtf`, `expf`, `logf`, `log1pf`, `expm1f`, `fabsf` and `TileRelu`.
 CPU and SIMT use the native single-precision functions. A2/A3 expand the

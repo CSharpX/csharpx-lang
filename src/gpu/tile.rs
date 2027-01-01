@@ -41,6 +41,7 @@ enum Relation {
 #[serde(rename_all = "snake_case")]
 enum Op {
     Load(usize),
+    LoadGroup(usize, Group),
     Splat(usize),
     Constant(u32),
     Neg(Value),
@@ -67,7 +68,7 @@ impl Op {
     fn operands(self) -> impl Iterator<Item = Value> {
         use Op::*;
         match self {
-            Load(_) | Splat(_) | Constant(_) => [None; 4],
+            Load(_) | LoadGroup(..) | Splat(_) | Constant(_) => [None; 4],
             Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
             | Sin(x) | Cos(x) | Expm1(x) | Log1p(x) => [Some(x), None, None, None],
             Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y), None, None],
@@ -144,6 +145,16 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
 struct Store {
     output_arg: usize,
     result: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<Group>,
+}
+
+// Physical [rows, groups, width], logical [rows, width]. Both grouping
+// constants are part of the value number. Distinct gates may share a base.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize)]
+struct Group {
+    groups: usize,
+    index: usize,
 }
 
 #[derive(Serialize)]
@@ -151,6 +162,8 @@ pub(super) struct MapPlan {
     name: String,
     dtype: &'static str,
     extent_arg: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_width_arg: Option<usize>,
     // Preserve the version 1 single-output JSON fields.
     #[serde(flatten)]
     first: Store,
@@ -171,7 +184,7 @@ impl MapPlan {
     fn buffers(&self) -> BTreeMap<usize, bool> {
         let mut buffers = BTreeMap::new();
         for node in &self.nodes {
-            if let Op::Load(i) = node.op {
+            if let Op::Load(i) | Op::LoadGroup(i, _) = node.op {
                 buffers.insert(i, false);
             }
         }
@@ -181,16 +194,40 @@ impl MapPlan {
         buffers
     }
 
-    // Equal input and output bases are legal. Shifted overlap can race
+    fn layouts(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node.op {
+                Op::Load(i) => Some((i, 1)),
+                Op::LoadGroup(i, g) => Some((i, g.groups)),
+                _ => None,
+            })
+            .chain(
+                self.stores()
+                    .map(|s| (s.output_arg, s.group.map_or(1, |g| g.groups))),
+            )
+    }
+
+    fn groups(&self, arg: usize) -> usize {
+        self.layouts()
+            .find(|&(i, _)| i == arg)
+            .expect("tile buffer layout")
+            .1
+    }
+
+    // Equal input and output bases require matching row pitches. Shifted overlap can race
     // across tiles. Two different destinations must always be disjoint.
     fn aliases(&self) -> impl Iterator<Item = (usize, usize, bool)> + '_ {
         let buffers = self.buffers();
-        self.stores().flat_map(move |store| {
-            let i = store.output_arg;
+        let outputs = buffers
+            .iter()
+            .filter_map(|(&i, &out)| out.then_some(i))
+            .collect::<Vec<_>>();
+        outputs.into_iter().flat_map(move |i| {
             let mut pairs = vec![];
             for (&j, &output) in &buffers {
                 if !output || j > i {
-                    pairs.push((i, j, output));
+                    pairs.push((i, j, output || self.groups(i) != self.groups(j)));
                 }
             }
             pairs
@@ -353,6 +390,7 @@ pub(super) fn collect(
                 locals: HashMap::new(),
                 nodes: vec![],
                 extent: None,
+                row_width: None,
                 stores: vec![],
                 line: loc.line,
             };
@@ -402,6 +440,7 @@ struct Builder<'a> {
     locals: HashMap<usize, Value>,
     nodes: Vec<Node>,
     extent: Option<usize>,
+    row_width: Option<usize>,
     stores: Vec<Store>,
     line: usize,
 }
@@ -419,15 +458,17 @@ impl Builder<'_> {
         {
             ensure!(
                 i == extent_arg
+                    || Some(i) == self.row_width
                     || *t == Type::Float
                     || matches!(t, Type::Pointer(elem) if **elem == Type::Float),
-                "tile parameters must be float*, float, or the int count passed to TileStore"
+                "tile parameters must be float*, float, the int count or a grouped tile width"
             );
         }
         let mut plan = MapPlan {
             name: name(self.function)?.to_owned(),
             dtype: "f32",
             extent_arg,
+            row_width_arg: self.row_width,
             first: stores.next().expect("extent recorded with first store"),
             additional_stores: stores.collect(),
             elements_per_tile: 0,
@@ -436,6 +477,15 @@ impl Builder<'_> {
             mask_bytes: 0,
             nodes: std::mem::take(&mut self.nodes),
         };
+        let mut layouts = BTreeMap::new();
+        for (arg, groups) in plan.layouts() {
+            ensure!(
+                layouts
+                    .insert(arg, groups)
+                    .is_none_or(|previous| previous == groups),
+                "each tile buffer must have one consistent group count"
+            );
+        }
         plan.allocate(profile)?;
         Ok(plan)
     }
@@ -449,6 +499,32 @@ impl Builder<'_> {
             "tile buffer and count arguments must be direct entry parameters"
         );
         Ok(i)
+    }
+
+    fn group(&mut self, args: &[Expr]) -> Result<Option<Group>> {
+        if args.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            args.len() == 3,
+            "expected width, group count and group index"
+        );
+        let width = self.parameter(&args[0])?;
+        ensure!(
+            *self.row_width.get_or_insert(width) == width,
+            "all grouped loads and stores must share one width parameter"
+        );
+        let (E::Const(groups), E::Const(index)) = (&args[1].kind, &args[2].kind) else {
+            bail!("group count and index must be integer literals");
+        };
+        ensure!(
+            *groups > 0 && *groups <= i32::MAX.into() && *index >= 0 && *index < *groups,
+            "expected a positive group count and an in-range group index"
+        );
+        Ok(Some(Group {
+            groups: *groups as usize,
+            index: *index as usize,
+        }))
     }
 
     fn statement(&mut self, s: &S) -> Result<()> {
@@ -484,22 +560,29 @@ impl Builder<'_> {
                     self.locals.insert(local, id);
                 }
                 E::Call(id, args)
-                    if self.functions[*id].external.as_deref() == Some("gpu_tile_store") =>
+                    if matches!(
+                        self.functions[*id].external.as_deref(),
+                        Some("gpu_tile_store" | "gpu_tile_store_group")
+                    ) =>
                 {
+                    ensure!(args.len() >= 3, "invalid tile store signature");
                     let output = self.parameter(&args[0])?;
                     let result = self.value(&args[1])?;
                     let extent = self.parameter(&args[2])?;
+                    let group = self.group(&args[3..])?;
                     ensure!(
                         *self.extent.get_or_insert(extent) == extent,
                         "all TileStore calls must use the same count parameter"
                     );
                     ensure!(
-                        !self.stores.iter().any(|s| s.output_arg == output),
+                        !self.stores.iter().any(|s| s.output_arg == output
+                            && s.group.map_or(0, |g| g.index) == group.map_or(0, |g| g.index)),
                         "TileStore must be the final operation on each output"
                     );
                     self.stores.push(Store {
                         output_arg: output,
                         result,
+                        group,
                     });
                 }
                 _ => bail!("expected a float temporary or TileStore"),
@@ -560,12 +643,17 @@ impl Builder<'_> {
                 }
             }
             E::Call(id, args) => match self.functions[*id].external.as_deref() {
-                Some("gpu_tile_load") => {
+                Some("gpu_tile_load" | "gpu_tile_load_group") => {
                     ensure!(
                         self.stores.is_empty(),
                         "move every TileLoad before the first TileStore"
                     );
-                    Op::Load(self.parameter(&args[0])?)
+                    ensure!(!args.is_empty(), "invalid tile load signature");
+                    let i = self.parameter(&args[0])?;
+                    match self.group(&args[1..])? {
+                        Some(g) => Op::LoadGroup(i, g),
+                        None => Op::Load(i),
+                    }
                 }
                 Some("gpu_tile_relu") => Op::Relu(self.value(&args[0])?),
                 Some("gpu_fabsf") => Op::Abs(self.value(&args[0])?),

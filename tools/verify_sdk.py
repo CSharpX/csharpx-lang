@@ -298,6 +298,7 @@ def verify(root):
         run("gpu", "check", "examples/TorchPrecision", "--backend", backend)
         run("gpu", "check", "examples/GpuBlocks", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
+        run("gpu", "check", "examples/GpuGroupedTiles", "--backend", backend)
         run("gpu", "check", "examples/GpuOptimizer", "--backend", backend)
         run("gpu", "check", "examples/GpuIpc", "--backend", backend)
         run("gpu", "check", "examples/GpuSymbols", "--backend", backend)
@@ -352,6 +353,8 @@ def verify(root):
         expected="Conditional graph passed 5 launches and 17 iterations\n")
     run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
         expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
+    run("gpu", "run", "examples/GpuGroupedTiles", "--backend", "cpu", "--release",
+        expected="Grouped tiles passed 5 rows, 2051 lanes and 6 guards\n")
     run("gpu", "run", "examples/GpuOptimizer", "--backend", "cpu", "--release",
         expected="Adam passed 5 updates, 3 outputs and 13 guards\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",

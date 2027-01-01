@@ -54,10 +54,19 @@ pub(in crate::gpu) fn emit(
         out,
         "    if (v{count} < 0) return 1;\n    if (v{count} == 0) return 0;"
     )?;
-    for i in plan.buffers().keys() {
+    if let Some(w) = plan.row_width_arg {
+        let max = plan.layouts().map(|(_, n)| n).max().unwrap();
         writeln!(
             out,
-            "    const uintptr_t p{i} = reinterpret_cast<uintptr_t>(v{i}), e{i} = p{i} + sizeof(float) * v{count};\n    if (!p{i} || (p{i} & 3u) || e{i} < p{i}) return 1;"
+            "    if (v{w} <= 0 || v{count} % v{w} != 0 || v{count} > {}) return 1;",
+            i32::MAX as usize / max
+        )?;
+    }
+    for i in plan.buffers().keys() {
+        let size = extent(plan, *i);
+        writeln!(
+            out,
+            "    const uintptr_t p{i} = reinterpret_cast<uintptr_t>(v{i}), e{i} = p{i} + sizeof(float) * {size};\n    if (!p{i} || (p{i} & 3u) || e{i} < p{i}) return 1;"
         )?;
     }
     for (i, j, both_outputs) in plan.aliases() {
@@ -78,11 +87,19 @@ pub(in crate::gpu) fn emit(
             writeln!(out, "    }}\n    return 0;")?;
         }
         Backend::AscendA2 => {
-            writeln!(
-                out,
-                "    int blocks = (v{count} - 1) / {} + 1;",
-                plan.elements_per_tile
-            )?;
+            if let Some(w) = plan.row_width_arg {
+                writeln!(
+                    out,
+                    "    int blocks = (v{count} / v{w}) * ((v{w} - 1) / {} + 1);",
+                    plan.elements_per_tile
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "    int blocks = (v{count} - 1) / {} + 1;",
+                    plan.elements_per_tile
+                )?;
+            }
             writeln!(
                 out,
                 "    gpu_{name}<<<blocks > 8 ? 8 : blocks, 0, stream>>>({args});"
@@ -109,11 +126,33 @@ pub(in crate::gpu) fn emit(
     Ok(())
 }
 
+fn extent(plan: &Plan, arg: usize) -> String {
+    let n = plan.extent_arg;
+    match plan.groups(arg) {
+        1 => format!("v{n}"),
+        g => format!("(v{n} * {g})"),
+    }
+}
+
+fn address(plan: &Plan, g: Option<super::Group>, base: &str) -> String {
+    match g {
+        None => base.to_string(),
+        Some(g) => {
+            let w = plan.row_width_arg.expect("group width");
+            format!("{base} + (row * {} + {}) * v{w}", g.groups - 1, g.index)
+        }
+    }
+}
+
 fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
     use Op::*;
+    if let Some(w) = plan.row_width_arg {
+        writeln!(out, "        const int64_t row = i / v{w};")?;
+    }
     for (id, node) in plan.nodes.iter().enumerate() {
         let v = match node.op {
             Load(arg) => format!("v{arg}[i]"),
+            LoadGroup(arg, g) => format!("v{arg}[{}]", address(plan, Some(g), "i")),
             Splat(arg) => format!("v{arg}"),
             Constant(bits) => format!("{:?}f", f32::from_bits(bits)),
             Neg(a) => format!("-t{a}"),
@@ -149,7 +188,13 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
         writeln!(out, "        const float t{id} = {v};")?;
     }
     for store in plan.stores() {
-        writeln!(out, "        v{}[i] = t{};", store.output_arg, store.result)?;
+        writeln!(
+            out,
+            "        v{}[{}] = t{};",
+            store.output_arg,
+            address(plan, store.group, "i"),
+            store.result
+        )?;
     }
     Ok(())
 }
@@ -189,19 +234,34 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
         writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
     }
     for id in plan.buffers().keys() {
+        let size = extent(plan, *id);
         writeln!(
             out,
-            "    AscendC::GlobalTensor<float> g{id};\n    g{id}.SetGlobalBuffer(v{id}, v{count});"
+            "    AscendC::GlobalTensor<float> g{id};\n    g{id}.SetGlobalBuffer(v{id}, {size});"
         )?;
     }
-    writeln!(
-        out,
-        "    for (int64_t base = int64_t(AscendC::GetBlockIdx()) * {width}; base < v{count}; base += int64_t(AscendC::GetBlockNum()) * {width}) {{"
-    )?;
-    writeln!(
-        out,
-        "        const int valid = v{count} - base < {width} ? int(v{count} - base) : {width};"
-    )?;
+    if let Some(w) = plan.row_width_arg {
+        // Split at row boundaries, including a short final tile in each row.
+        writeln!(
+            out,
+            "    const int segments = (v{w} - 1) / {width} + 1;
+    const int tasks = (v{count} / v{w}) * segments;
+    for (int64_t task = AscendC::GetBlockIdx(); task < tasks; task += AscendC::GetBlockNum()) {{
+        const int64_t row = task / segments;
+        const int col = int(task % segments) * {width};
+        const int64_t base = row * v{w} + col;
+        const int valid = v{w} - col < {width} ? v{w} - col : {width};"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "    for (int64_t base = int64_t(AscendC::GetBlockIdx()) * {width}; base < v{count}; base += int64_t(AscendC::GetBlockNum()) * {width}) {{"
+        )?;
+        writeln!(
+            out,
+            "        const int valid = v{count} - base < {width} ? int(v{count} - base) : {width};"
+        )?;
+    }
     writeln!(
         out,
         "        const AscendC::DataCopyExtParams bytes{{1, uint32_t(valid) * 4u, 0, 0, 0}};"
@@ -240,6 +300,10 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
         let instr = match node.op {
             Load(i) => format!(
                 "DataCopyPad(s{dst}, g{i}[base], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})"
+            ),
+            LoadGroup(i, g) => format!(
+                "DataCopyPad(s{dst}, g{i}[{}], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})",
+                address(plan, Some(g), "base")
             ),
             Splat(i) => format!("Duplicate(s{dst}, v{i}, valid)"),
             Constant(bits) => format!("Duplicate(s{dst}, {:?}f, valid)", f32::from_bits(bits)),
@@ -291,8 +355,9 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     for store in plan.stores() {
         writeln!(
             out,
-            "        AscendC::DataCopyPad(g{}[base], s{}, bytes);",
+            "        AscendC::DataCopyPad(g{}[{}], s{}, bytes);",
             store.output_arg,
+            address(plan, store.group, "base"),
             slot(store.result)
         )?;
     }

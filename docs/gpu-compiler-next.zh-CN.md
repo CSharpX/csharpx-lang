@@ -2935,3 +2935,29 @@ CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实
 **已改 `src/sema/aggregates.rs::record_value`**。元组格式化已经试过 `format_to_string`，但普通引用没有声明 `ToString()` 时原逻辑直接返回引用表达式。现在先把字段存到一个有类型、受 GC 跟踪的临时槽，后面的判空、取类型、调用自定义格式化都读同一份。空值打印空串，具体类走已有格式化方法或 `record_type_name`。基类和接口需要枚举 `contracts.concrete` 中可赋值的闭合实现，比较 `E::IsInstance` 的精确类型标签，匹配后再用 `E::AsInterface` 细化指针类型，泛型实参递归转换为运行时名称。这样也能正确处理 `Box<int>`。
 
 **验收与后续优化**。`tests/objects.rs::nullable_tuples_format_plain_references_using_the_concrete_type` 对照 Roslyn，涵盖派生类、接口、泛型、空值和有副作用的构造函数，Debug 和 Release 下副作用都只发生一次。当前方案每个字段最多生成 O(可赋值实现数) 个标签比较。大型接口宜在 LLVM 模块生成阶段按 class tag 构造只读名称表，共享访问函数。只为自定义格式化生成派发分支，空引用先跳过读 tag。此改动限于聚合值打印，完整的 `System.Object` 虚槽仍需独立实现。
+
+## P0.64 直接读写交错的多门投影，避免每步拆分与转置
+
+[tile-rs 的循环单元示例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)按门展示输入、激活和状态更新。实际 TorchSharp 的权重按门纵向拼接，投影输出是 `[B,G*H]`，其中 GRU 的 `G=3`，LSTM 的 `G=4`。直接把 `ptr + g*H` 当成 `B*H` 连续值，仅第一行正确。按行调用一次又会把每步提交数放大到批量大小。
+
+**新增语言入口与验收形状**，见 `examples/GpuGroupedTiles/Kernels.csxx`。`width` 是每个门的特征数，`count=B*width`，组数和第几个组必须是整数字面量。普通 TileLoad 和 TileStore 仍为连续访问。
+
+```csharp
+float a = TileLoadGroup(input, width, 3, 0);
+float b = TileLoadGroup(input, width, 3, 1);
+float c = TileLoadGroup(input, width, 3, 2);
+float old = TileLoadGroup(pair, width, 2, 0);
+TileStoreGroup(pair, a+b, count, width, 2, 0);
+TileStoreGroup(pair, c-old, count, width, 2, 1);
+```
+
+**可按下面顺序移植分支实现。**
+
+1. `src/gpu/check.rs` 注入两个 intrinsic，`src/gpu/effects.rs::intrinsic` 分别标读、写。仅凭函数名猜测读写会漏掉原地更新。`GroupMix` 的读集是 0、1，写集是 1、2。
+2. `src/gpu/tile.rs` 的 `Op::LoadGroup(arg,Group{groups,index})` 必须把组数和下标都纳入 CSE 键。`MapPlan.row_width_arg` 和 `Store.group` 用可选字段，未使用时不改变旧 JSON。整个入口只有一个 width 形参，同一指针参数只能有一种组数，检查 `0<=index<groups`。校验输出唯一性用 `(output_arg,index)`。所有 load 位于第一条 store 之前，所有 store 的结果保活到最后一条指令之后。
+3. `src/gpu/tile/codegen.rs` 先拒绝负 count，空提交直接成功。非空时检查正 width、整行、`count <= INT_MAX / max(groups)`。每个传入地址都以自己的 `4 * count * groups` 字节检查回绕、对齐、物理区间重叠。输出和输入完全同址也需组数相同。两输出实参不允许重叠。单独比较 `4*count` 会漏掉首组以外的覆盖。
+4. CPU、CUDA、昇腾 SIMT 的逻辑索引是 `i`，物理地址为 `i + ((i/width)*(G-1)+g)*width`，乘法前扩展至 64 位。A2/A3 设 `K=elements_per_tile`，`segments=(width-1)/K+1`，`tasks=(count/width)*segments`，`row=task/segments`，`col=(task%segments)*K`。按核数跨步遍历 task。连续搬运只覆盖 `min(K,width-col)` 个值，每一行都必须单独截尾。统一维持 64 KiB UB 上限。
+5. `src/gpu/tile/mlir.rs` 对每个 memref 校验实际元素数及字节区间，以唯一的 `(G,g)` 生成一次行内索引表达式。空提交给除法临时使用 1 作分母。不能在空值分支选择结果前无条件计算 `0%0`。
+6. `cargo test --locked --offline --test gpu -- grouped_tile_` 检查五目标计划、七种源码错误、六种提交错误、非对齐尾行和原值快照。`tools/verify_gpu_mlir.py` 与 `tools/verify_gpu_rows.py --grouped-only` 覆盖 9 组形状，包括 0、1、3、31、64、65、1025、2051、8197 列，使用 13 个哨兵。PTX 验证见 `tools/verify_gpu_ptx.py`。模型验证没有覆盖真实 CANN DMA、硬件带宽和调度开销。
+
+**后续性能建议**。针对 `width << K` 的短行场景，保留同一逻辑计划，在 AIV 选用多段 `DataCopyPad`。输入段间距为 `(G-1)*width*sizeof(float)` 字节。逐型号校验 blockCount、stride 的单位和上限，每段按 32 字节补齐，在槽分配前扣除填充的空间。若单个任务覆盖多行，最后一个任务还要检查剩余行数。先对比每行一个任务的基线，记录实际 DMA 次数和 UB 利用率，再决定阈值。

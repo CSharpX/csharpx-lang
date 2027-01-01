@@ -76,9 +76,37 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         out,
         "    %unit = arith.constant 4 : index\n    %bytes = arith.muli %n, %unit : index\n    %empty = arith.cmpi eq, %n, %lo : index"
     )?;
+    if let Some(w) = p.row_width_arg {
+        let max = p.layouts().map(|(_, n)| n).max().unwrap();
+        let cap = i32::MAX as usize / max;
+        writeln!(
+            out,
+            r#"    %positive = arith.cmpi sgt, %arg{w}, %zero : i32
+    %width_ok = arith.ori %empty, %positive : i1
+    cf.assert %width_ok, "invalid grouped tile width"
+    %raw_width = arith.index_castui %arg{w} : i32 to index
+    %row_width = arith.select %empty, %step, %raw_width : index
+    %tail = arith.remui %n, %row_width : index
+    %whole = arith.cmpi eq, %tail, %lo : index
+    cf.assert %whole, "incomplete grouped tile row"
+    %limit = arith.constant {cap} : index
+    %size_ok = arith.cmpi ule, %n, %limit : index
+    cf.assert %size_ok, "grouped tile extent overflow""#
+        )?;
+    }
     for i in p.buffers().keys() {
+        let groups = p.groups(*i);
+        let (len, bytes) = if groups == 1 {
+            ("%n".to_owned(), "%bytes".to_owned())
+        } else {
+            writeln!(
+                out,
+                "    %groups{i} = arith.constant {groups} : index\n    %size{i} = arith.muli %n, %groups{i} : index\n    %bytes{i} = arith.muli %size{i}, %unit : index"
+            )?;
+            (format!("%size{i}"), format!("%bytes{i}"))
+        };
         writeln!(out, "    %len{i} = memref.dim %arg{i}, %lo : memref<?xf32>")?;
-        writeln!(out, "    %fits{i} = arith.cmpi ule, %n, %len{i} : index")?;
+        writeln!(out, "    %fits{i} = arith.cmpi ule, {len}, %len{i} : index")?;
         writeln!(
             out,
             "    cf.assert %fits{i}, \"tile extent exceeds argument {i}\""
@@ -86,7 +114,7 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         writeln!(
             out,
             r#"    %p{i} = memref.extract_aligned_pointer_as_index %arg{i} : memref<?xf32> -> index
-    %end{i} = arith.addi %p{i}, %bytes : index
+    %end{i} = arith.addi %p{i}, {bytes} : index
     %nonnull{i} = arith.cmpi ne, %p{i}, %lo : index
     %rem{i} = arith.remui %p{i}, %unit : index
     %aligned{i} = arith.cmpi eq, %rem{i}, %lo : index
@@ -128,6 +156,37 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
     writeln!(out, "      %next = arith.addi %base, %width : index")?;
     writeln!(out, "      %end = arith.minui %next, %n : index")?;
     writeln!(out, "      scf.for %i = %base to %end step %step {{")?;
+    let address = |g: Option<super::Group>| {
+        g.map_or_else(|| "%i".into(), |g| format!("%gi{}_{}", g.groups, g.index))
+    };
+    if p.row_width_arg.is_some() {
+        writeln!(out, "        %row = arith.divui %i, %row_width : index")?;
+        let mut done = std::collections::HashSet::new();
+        let loads = p.nodes.iter().filter_map(|node| {
+            if let LoadGroup(_, g) = node.op {
+                Some(g)
+            } else {
+                None
+            }
+        });
+        for g in loads.chain(p.stores().filter_map(|s| s.group)) {
+            if !done.insert(g) {
+                continue;
+            }
+            let key = address(Some(g));
+            writeln!(
+                out,
+                "        {key}_pitch = arith.constant {} : index
+        {key}_gate = arith.constant {} : index
+        {key}_r = arith.muli %row, {key}_pitch : index
+        {key}_extra = arith.addi {key}_r, {key}_gate : index
+        {key}_offset = arith.muli {key}_extra, %row_width : index
+        {key} = arith.addi %i, {key}_offset : index",
+                g.groups - 1,
+                g.index
+            )?;
+        }
+    }
     let value = |id: usize| {
         if let Splat(arg) = p.nodes[id].op {
             format!("%arg{arg}")
@@ -140,6 +199,7 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         let binary = |op: &str, x, y| format!("arith.{op} {}, {} : f32", value(x), value(y));
         let rhs = match node.op {
             Load(i) => format!("memref.load %arg{i}[%i] : memref<?xf32>"),
+            LoadGroup(i, g) => format!("memref.load %arg{i}[{}] : memref<?xf32>", address(Some(g))),
             Splat(_) => continue,
             Constant(bits) => format!("arith.constant 0x{bits:08X} : f32"),
             Neg(x) => unary("arith.negf", x),
@@ -191,9 +251,10 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
     for store in p.stores() {
         writeln!(
             out,
-            "        memref.store {}, %arg{}[%i] : memref<?xf32>",
+            "        memref.store {}, %arg{}[{}] : memref<?xf32>",
             value(store.result),
-            store.output_arg
+            store.output_arg,
+            address(store.group)
         )?;
     }
     writeln!(out, "      }}\n    }}")?;

@@ -32,6 +32,37 @@ def compile_ir(args, temp, project):
     return ctypes.CDLL(str(library))
 
 
+def verify_grouped(kernel, mlir=True):
+    f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
+    ptr = ctypes.POINTER(f32)
+    kernel.argtypes = ([ptr, ptr, index, index, index] if mlir else [ptr])*3 + [i32, i32]
+    kernel.restype = None if mlir else ctypes.c_int
+    for rows,width in ((0,0),(1,1),(7,3),(3,31),(2,64),(4,65),(3,1025),(5,2051),(2,8197)):
+        n = rows*width
+        def values(k):
+            return (f32*(k*n+13))(*[(i%89-44+(3-k)*13)/8 for i in range(k*n)], *([-789.]*13))
+        a,b,c = (values(k) for k in (3,2,1))
+        args = [v for k,t in [(3,a),(2,b),(1,c)] for v in (t,t,0,k*n,1)] if mlir else [a,b,c]
+        if not mlir and n>0:
+            tail = ctypes.cast(ctypes.byref(a,8*n),ptr)
+            assert kernel(a,b,c,0,n)==1
+            assert kernel(a,b,c,1,2**31-1)==1
+            assert kernel(a,b,c,n+1,n)==1
+            assert kernel(a,a,c,width,n)==1
+            assert kernel(a,b,tail,width,n)==1
+            assert kernel(a,b,b,width,n)==1
+        status = kernel(*args,width,n)
+        assert mlir or status==0
+        for i in range(n):
+            offset = i//width*width
+            x,y = i+2*offset,i+offset
+            first = a[x]+a[x+width]
+            second = a[x+2*width]-(y%89-31)/8
+            assert (b[y],b[y+width],c[i])==(first,second,first+second),(i,width)
+        assert all(t[-13:]==[-789]*13 for t in [a,b,c])
+    print("GroupMix passed nine shapes with separate group pitches and in-place updates.")
+
+
 def verify_optimizer(kernel, mlir=True):
     f32, index = ctypes.c_float, ctypes.c_int64
     ptr = ctypes.POINTER(f32)
@@ -1362,6 +1393,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
+        verify_grouped(compile_ir(args, Path(temp), "GpuGroupedTiles").GroupMix)
         verify_optimizer(compile_ir(args, Path(temp), "GpuOptimizer").AdamStep)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_training_updates(library)

@@ -15,7 +15,7 @@ from verify_gpu_mlir import (
     ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, OPTIMIZERS, ROOT, tile_arity, verify_activations, verify_attention,
     verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
-    verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows, verify_training_updates,
+    verify_grouped, verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows, verify_training_updates,
 )
 
 SIMT = """
@@ -427,6 +427,10 @@ def model(compiler, clang, temp, backend):
         compiler, "gpu", "emit", ROOT / "examples" / "GpuOptimizer", "--backend", backend,
     ], text=True)
     parts.append(flat_model(adam, vector, "AdamStep"))
+    grouped = subprocess.check_output([
+        compiler, "gpu", "emit", ROOT / "examples" / "GpuGroupedTiles", "--backend", backend,
+    ], text=True)
+    parts.append(flat_model(grouped, vector, "GroupMix"))
     parts.extend(flat_model(text, vector, name) for name in OPTIMIZERS)
     for name in ("PackHalf", "PackBFloat", "UnpackHalf", "UnpackBFloat", "UnpackInt8"):
         parts.append(flat_model(text, vector, name))
@@ -547,6 +551,7 @@ def main():
     parser.add_argument("--batch-only", action="store_true")
     parser.add_argument("--cast-only", action="store_true")
     parser.add_argument("--loss-only", action="store_true")
+    parser.add_argument("--grouped-only", action="store_true")
     parser.add_argument("--optimizer-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
@@ -558,6 +563,9 @@ def main():
                 continue
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.grouped_only:
+                verify_grouped(library.GroupMix, mlir=False)
+                continue
             if args.optimizer_only:
                 verify_optimizer(library.AdamStep, mlir=False)
                 verify_training_updates(library, mlir=False)
@@ -600,6 +608,7 @@ def main():
             verify_attention(library.AttentionStrided, mlir=False, strided=True, decode=args.decode)
             if args.attention_only or args.decode:
                 continue
+            verify_grouped(library.GroupMix, mlir=False)
             verify_optimizer(library.AdamStep, mlir=False)
             verify_training_updates(library, mlir=False)
             verify_activations(library, mlir=False)

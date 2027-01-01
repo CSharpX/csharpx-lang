@@ -3947,6 +3947,47 @@ def tensor_powers(s):
         compare_vjp(s,z+"Edge",f"pow({z}A,{z}B)",a.pow(b),{z+"A":a,z+"B":b})
 
 
+def compound_pointwise(s):
+    for i,dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z = f"comp{i}"
+        grad = i < 2
+        x = s.tensor(z+"X",[[2.,-3.,.5],[4.,6.,-8.]],grad,dtype)
+        a = s.tensor(z+"A",[[1.5],[-2.25]],grad,dtype)
+        b = s.tensor(z+"B",[.25,-1.,.75],grad,dtype)
+        inputs = {z+"X":x,z+"A":a,z+"B":b} if grad else {}
+        for m in ("addcmul","addcdiv","lerp"):
+            tail = "" if m=="lerp" else ",-1.125"
+            kw = {} if m=="lerp" else {"value":-1.125}
+            expr = f"{m}({z}X,{z}A,{z}B{tail})"
+            compare_vjp(s,z+m,expr,getattr(torch,m)(x,a,b,**kw),inputs)
+            expr = f"{z}X.clone().{m}_({z}A,{z}B{tail})"
+            compare_vjp(s,z+m+"In",expr,getattr(x.clone(),m+"_")(a,b,**kw),inputs)
+            compare_vjp(s,z+m+"Same",f"{z}X.{m}({z}X,{z}X{tail})",
+                        getattr(x,m)(x,x,**kw),{z+"X":x} if grad else {})
+        s.check(z+"Default",f"{z}X.addcdiv({z}A,{z}B)",x.addcdiv(a,b))
+        s.check(z+"Row",f"{z}X.lerp({z}X.neg(),{z}B)",x.lerp(-x,b))
+        s.check(z+"Scalar",f"{z}X.lerp({z}X.neg(),tensor(0.125))",x.lerp(-x,torch.tensor(.125)))
+        s.check(z+"Perm",f"{z}X.detach().clone().t().addcmul_({z}B.detach().reshape(3,1),{z}A.detach().t(),1)",
+                x.detach().clone().T.addcmul_(b.detach().reshape(3,1),a.detach().T))
+    for i,dtype in enumerate((torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z = f"intcomb{i}"
+        data = [[2,9,240],[37,127,255]] if dtype == torch.uint8 else [[2,9,-78],[37,127,-113]]
+        if dtype == torch.int64:
+            data[0][1] = 9007199254740997
+        x = s.tensor(z+"X",data,False,dtype)
+        a = s.tensor(z+"A",[2,3,10],False,dtype)
+        for j,value in enumerate((1,-2,1.875)):
+            s.check(z+str(j),f"addcmul({z}X,{z}A,{z}X,{value})",x.addcmul(a,x,value=value))
+        s.check(z+"Update",f"{z}X.clone().addcmul_({z}A,{z}A,4)",x.clone().addcmul_(a,a,value=4))
+    x = s.tensor("mixcombX",[[2.,1.],[4.,6.]],True,torch.float64)
+    a = s.tensor("mixcombA",[2,-3],False,torch.int32)
+    b = s.tensor("mixcombB",[1.5,0.75],True,torch.float32)
+    compare_vjp(s,"mixcombReal","mixcombX.addcdiv(mixcombA,mixcombB,0.123456789012345)",
+                x.addcdiv(a,b,value=.123456789012345),{"mixcombX":x,"mixcombB":b})
+    compare_vjp(s,"mixcombMult","mixcombX.addcmul(mixcombA,mixcombB,0.123456789012345)",
+                x.addcmul(a,b,value=.123456789012345),{"mixcombX":x,"mixcombB":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4050,6 +4091,7 @@ GROUPS = (
     arithmetic_updates,
     division_modes,
     tensor_powers,
+    compound_pointwise,
 )
 
 

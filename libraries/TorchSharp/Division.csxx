@@ -139,7 +139,7 @@ public static partial class torch
     public partial class Tensor
     {
 #if CSXX_GPU_HOST
-        private Tensor IntegerOperandView(ScalarType type, long[] shape, int n)
+        private Tensor MapOperandView(ScalarType type, long[] shape, int n)
         {
             Tensor operand = CastData(type);
             if (count == n || count == 1 || SharedRowWidth(shape,n) != 0) return operand;
@@ -154,8 +154,8 @@ public static partial class torch
             {
                 Tensor result = new Tensor(shape,type);
                 int n = result.count;
-                Tensor a = left.IntegerOperandView(type,shape,n);
-                Tensor b = object.ReferenceEquals(left,right) ? a : right.IntegerOperandView(type,shape,n);
+                Tensor a = left.MapOperandView(type,shape,n);
+                Tensor b = object.ReferenceEquals(left,right) ? a : right.MapOperandView(type,shape,n);
                 int mode = op == Op.TensorPow ? 5 : DivRemMode(op);
                 // Pass a validated, nonresident scalar by value. A signed
                 // Int64 quotient by -1 still needs an overflow check.

@@ -794,6 +794,16 @@ weights in 24 steps. It checks both parameters and the mean square error.
   requiring a gradient also needs the saved output during backward.
   See [power edge cases](../tests/gpu/TorchPower.csxx) and
   `tools/verify_torchsharp.py --group tensor_powers`.
+- [Three-input operations](../libraries/TorchSharp/Compound.csxx) include
+  `addcmul`, `addcdiv`, `lerp` and their in-place tensor methods. Each
+  dense FP32 operation uses a single tile launch. `lerp` can also load
+  a weight row directly. Other repeated rows use one indexed kernel.
+  Half and bfloat16 paths use FP32 arithmetic and round the result to
+  storage. `addcmul` also handles five integer dtypes. `addcdiv` rejects
+  two integer division operands. The [lerp expression](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/Lerp.h)
+  switches endpoints at absolute weight 0.5. Endpoint dtypes must match.
+  Only a rank-zero weight can use a different dtype. See
+  [compound tests](../tests/gpu/TorchCompound.csxx) and `--group compound_pointwise`.
 - [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
   a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
   `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.

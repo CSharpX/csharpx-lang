@@ -314,6 +314,8 @@ public static partial class torch
                         }
                         else if (deltas != null)
                             delta = deltas[node.Starts[i]];
+                        else if (node.Kind == Op.AddCMul || node.Kind == Op.AddCDiv || node.Kind == Op.Lerp)
+                            delta = CompoundDerivative(node,upstream,node.Starts[i]);
                         else if (node.Kind == Op.Bounded)
                             delta = BoundDerivative(node,upstream,node.Starts[i]);
                         else delta = input.count == 0 ? torch.zeros_like(input) :

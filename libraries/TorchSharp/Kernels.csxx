@@ -2744,6 +2744,103 @@ static unsafe class Kernels
         TileStore(z, TileLoad(x) * TileLoad(y), n);
     }
 
+    public static void AddCMul(float* x, float* a, float* b, float* output, float scale, int n)
+        => TileStore(output,TileLoad(x)+scale*TileLoad(a)*TileLoad(b),n);
+
+    public static void AddCDiv(float* x, float* a, float* b, float* output, float scale, int n)
+        => TileStore(output,TileLoad(x)+scale*TileLoad(a)/TileLoad(b),n);
+
+    public static void Lerp(float* x, float* a, float* b, float* output, int n)
+    {
+        float start = TileLoad(x);
+        float end = TileLoad(a);
+        float w = TileLoad(b);
+        float diff = end-start;
+        TileStore(output,fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w),n);
+    }
+
+    public static void LerpRow(float* x, float* a, float* b, float* output, int width, int n)
+    {
+        float start = TileLoad(x);
+        float end = TileLoad(a);
+        float w = TileLoadRow(b,width);
+        float diff = end-start;
+        TileStore(output,fabsf(w)<0.5f ? start+w*diff : end-diff*(1.0f-w),n);
+    }
+
+    public static void CompoundRows(float* x, float* a, float* b, float* output, float scale,
+                                    int mode, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        float start = x[nx == n ? i : i % nx];
+        float end = a[na == n ? i : i % na];
+        float w = b[nb == n ? i : i % nb];
+        if (mode == 0) output[i] = start+scale*end*w;
+        else if (mode == 1) output[i] = start+scale*end/w;
+        else output[i] = fabsf(w)<0.5f ? start+w*(end-start) : end-(end-start)*(1.0f-w);
+    }
+
+    public static void AddCMulLong(long* x, long* a, long* b, long* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (long)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulInt(int* x, int* a, int* b, int* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (int)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulShort(short* x, short* a, short* b, short* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (short)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulSigned(sbyte* x, sbyte* a, sbyte* b, sbyte* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (sbyte)(start + (ulong)scale * left * right);
+        }
+    }
+
+    public static void AddCMulByte(byte* x, byte* a, byte* b, byte* output, long scale, int nx, int na, int nb, int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < n)
+        {
+            ulong start = (ulong)x[nx == n ? i : i % nx];
+            ulong left = (ulong)a[na == n ? i : i % na];
+            ulong right = (ulong)b[nb == n ? i : i % nb];
+            output[i] = (byte)(start + (ulong)scale * left * right);
+        }
+    }
+
     public static void RealPower(float* input, float* row, float* output, float exponent, int width, bool reverse, int n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;

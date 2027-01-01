@@ -1069,3 +1069,11 @@ fn tensor_exponents_and_in_place_power() {
         "Tensor power passed\n"
     );
 }
+
+#[test]
+fn compound_broadcast_kernels_and_updates() {
+    assert_eq!(
+        run(include_str!("gpu/TorchCompound.csxx"), true),
+        "Compound pointwise passed\n"
+    );
+}

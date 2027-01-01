@@ -38,7 +38,7 @@ public static partial class torch
         return Math.Exp(-x * x) * ScaledTail(x);
     }
 
-    private static double Complement(double x) => x < 0.0 ? 2.0 - Tail(-x) : Tail(x);
+    internal static double Complement(double x) => x < 0.0 ? 2.0 - Tail(-x) : Tail(x);
 
     private static double ErrorIntegral(double x)
     {

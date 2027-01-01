@@ -115,7 +115,7 @@ class Suite:
             actual = result.stdout.splitlines()
         if len(actual) != len(self.expected):
             raise SystemExit(f"{backend}: got {len(actual)} scalars, expected {len(self.expected)}")
-        worst = 0.0
+        worst = normalized = 0.0
         location = ""
         for raw, (name, i, expected) in zip(actual, self.expected):
             if isinstance(expected, int):
@@ -131,11 +131,14 @@ class Suite:
                 continue
             if not math.isclose(a, expected, rel_tol=2e-5, abs_tol=5e-6):
                 raise SystemExit(f"{backend}: {name}[{i}] expected {expected}, got {a}")
+            if a == expected:
+                continue
             error = abs(a - expected)
+            normalized = max(normalized, error/max(1.0,abs(expected)))
             if error > worst:
                 worst = error
                 location = f"{name}[{i}], expected {expected:.10g}, actual {a:.10g}"
-        return len(self.names), len(actual), worst, location
+        return len(self.names), len(actual), worst, location, normalized
 
 
 def matmul(s):
@@ -5159,6 +5162,56 @@ def orthogonal_polynomials(s):
     s.check("polyEntropy","special.entr(polyIX)",torch.special.entr(a))
 
 
+def gamma_functions(s):
+    for i,d in enumerate((torch.float32,torch.float64)):
+        z=f"gamma{i}"
+        x=s.tensor(z+"X",[[-8.75,-3.375,-2.5,-.625,-.125,.125,.25,.5],
+                            [.875,1.,1.5,2.,2.25,3.75,8.,35.5]],True,d)
+        compare_vjp(s,z+"Log",f"special.gammaln({z}X.mT)",torch.lgamma(x.mT),{z+"X":x})
+        compare_vjp(s,z+"Psi",f"special.psi({z}X)",torch.digamma(x),{z+"X":x})
+        for k in (0,1,2,3,5):
+            compare_vjp(s,z+f"P{k}",f"special.polygamma({k},{z}X)",torch.polygamma(k,x),{z+"X":x})
+        a=s.tensor(z+"A",[[1.75,2.5,3.,5.25,13.1,71.]],True,d)
+        for p in (1,2,4):
+            compare_vjp(s,z+f"M{p}",f"special.multigammaln({z}A,{p})",torch.mvlgamma(a,p),{z+"A":a})
+        e=s.tensor(z+"E",[[1.125],[1.5],[2.],[3.],[6.25],[15.]],False,d)
+        compare_vjp(s,z+"Z",f"special.zeta({z}E,{z}A)",torch.special.zeta(e,a),{z+"A":a})
+        neg=s.tensor(z+"Neg",[[-8.75,-1.5,-.75,-.25,.125]],False,d)
+        s.check(z+"Negative",f"special.zeta({z}E,{z}Neg)",torch.special.zeta(e,neg))
+        edge=s.tensor(z+"Edge",[-float("inf"),-3.,-2.,-1.,-0.,0.,float("inf"),float("nan")],False,d)
+        for op in ("lgamma","digamma"):
+            s.check(z+op,f"{op}({z}Edge)",getattr(torch,op)(edge))
+        for k in (1,2,3):
+            s.check(z+"EdgeP"+str(k),f"polygamma({z}Edge,{k})",torch.polygamma(k,edge))
+        for op,extra,ref in [("lgamma","",a.lgamma()),("digamma","",a.digamma()),
+                             ("polygamma",",3",a.polygamma(3)),("mvlgamma",",2",a.mvlgamma(2))]:
+            s.check(z+op+"Inplace",f"{op}_({z}A.detach().clone(){extra})",ref)
+    ints=s.tensor("gammaInts",[1,2,3,4],False,torch.int32)
+    s.check("intPsi","gammaInts.digamma()",ints.digamma())
+    s.check("intLog","gammaInts.lgamma()",ints.lgamma())
+
+
+def incomplete_gamma(s):
+    for i,d in enumerate((torch.float32,torch.float64)):
+        z=f"incGamma{i}"
+        a=s.tensor(z+"A",[[1e-8],[.05],[.25],[.5],[1],[1.25],[2],[5],[7.9],[8],[12],[40]],False,d)
+        x=s.tensor(z+"X",[[1e-6,.03,.3,.8,1.,1.5,2.,5.,12.,31.,45.,88.]],True,d)
+        compare_vjp(s,z+"Lo",f"special.gammainc({z}A,{z}X)",torch.special.gammainc(a,x),{z+"X":x})
+        compare_vjp(s,z+"Hi",f"special.gammaincc({z}A,{z}X)",torch.special.gammaincc(a,x),{z+"X":x})
+        large=s.tensor(z+"B",[[128.],[1024.],[5000.],[65535.],[65536.],[100000.],[1e8]],False,d)
+        t=large+torch.tensor([[-6.,-2.,-.1,0.,.25,1.,5.]],dtype=d)*large.sqrt()
+        y=s.tensor(z+"Y",t,False,d)
+        s.check(z+"TransitP",f"{z}B.igamma({z}Y)",large.igamma(y))
+        s.check(z+"TransitQ",f"{z}B.igammac({z}Y)",large.igammac(y))
+        s.check(z+"Both",f"{z}B.igamma({z}Y).add({z}B.igammac({z}Y))",torch.ones_like(y))
+        bad=s.tensor(z+"Bad",[-1.,0.,1.,2.,float("inf"),float("nan")],False,d)
+        s.check(z+"LimitsP",f"igamma({z}Bad.unsqueeze(1),{z}Bad)",bad.unsqueeze(1).igamma(bad))
+        s.check(z+"LimitsQ",f"igammac({z}Bad.unsqueeze(1),{z}Bad)",bad.unsqueeze(1).igammac(bad))
+        b=s.tensor(z+"D",[0.,.5,1.,2.,2.,-1.],False,d)
+        edge=s.tensor(z+"F",[.1,0.,0.,0.,float("inf"),2.],True,d)
+        compare_vjp(s,z+"Edge",f"{z}D.igamma({z}F)",b.igamma(edge),{z+"F":edge})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5297,6 +5350,8 @@ GROUPS = (
     fourier,
     general_spectra,
     orthogonal_polynomials,
+    gamma_functions,
+    incomplete_gamma,
 )
 
 
@@ -5326,10 +5381,11 @@ def main():
     print(f"CPU PyTorch reference {torch.__version__}", flush=True)
     for backend in args.backend or ["native", "cpu"]:
         total = values = 0
-        maximum = 0.0
+        maximum = scaled = 0.0
         peak = ""
         for index, suite in enumerate(suites):
-            n, count, error, location = suite.run(args.compiler, backend)
+            n, count, error, location, normalized = suite.run(args.compiler, backend)
+            scaled = max(scaled, normalized)
             total += n
             values += count
             if error > maximum:
@@ -5337,7 +5393,8 @@ def main():
             if len(suites) > 1:
                 print(f"{backend} batch {index + 1}/{len(suites)} passed ({n} tensors)", flush=True)
         detail = f" at {peak}" if peak else ""
-        print(f"{backend}: {total} tensors, {values} values, max absolute error {maximum:.3g}{detail}")
+        print(f"{backend}: {total} tensors, {values} values, max absolute error {maximum:.3g}{detail}, "
+              f"max abs(error)/max(1,abs(ref)) {scaled:.3g}")
 
 
 if __name__ == "__main__":

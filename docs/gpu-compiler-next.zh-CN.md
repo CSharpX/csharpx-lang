@@ -3467,3 +3467,9 @@ int sum = __reduce_add_sync(mask, value);
 - [12 种多项式](../libraries/TorchSharp/Kernels.Orthogonal.Shared.csxx) 共用三项递推。切比雪夫多项式在区间端点直接求值，区间内部的高次项用三角恒等式。[NIST DLMF `18.9](https://dlmf.nist.gov/18.9) 和 [`18.5](https://dlmf.nist.gov/18.5) 给出递推与显式表达式。整数输入提升为 float32，双精度在主机计算。参数和阶数可广播。非有限阶数及正向超出 int32 的阶数返回 NaN，避免无效转换和长时间循环。多项式不追踪梯度。`entr` 单独实现零点、负数和梯度，补齐 `sigmoid` 与 `sigmoid_` 别名。
 - [测试](../tests/gpu/TorchPolynomials.csxx) 检查带空洞的 `out`、与原参数别名、调整输出尺寸、非浮点输出拒绝、端点和熵边界。`orthogonal_polynomials` 在原生和模拟设备各核对 60 个张量、2213 个值。原生最大绝对误差 0.0625 位于 −802866.375，约为该位置 float32 的一个相邻间距。模拟设备最大绝对误差 3.58e-7。
 - [声明扫描器](../examples/gpu_api.rs) 统一可选参数等号两侧间距，保留字符串字面量的内部空格与等号。重新比对仅改变这 12 个多项式的匹配判定。`torch.special` 的 29 条声明在六个目标各核对 86 种实参与具名调用。
+
+## P0.124　Gamma 函数族和 Hurwitz ζ
+
+- [公开方法](../libraries/TorchSharp/Gamma.csxx) 补 28 条声明。`GammaMap` 把输入和可选第二个参数声明为只读，输出只写。单精度进入设备，半精度和 BF16 在支持的调用上先提升为单精度。双精度走主机。`lgamma`、`digamma`、`polygamma`、`mvlgamma` 支持原地和高阶梯度。按 [PyTorch special](https://docs.pytorch.org/docs/2.14/special.html) 接口，两个正则化不完全 Gamma 和 ζ 的反向只实现第二参数。第一参数求导报错。
+- [计算体](../libraries/TorchSharp/Kernels.Gamma.Shared.csxx) 采用 [Gamma 反射](https://dlmf.nist.gov/5.5)、[Stirling 展开](https://dlmf.nist.gov/5.11)、[ζ 的 Euler–Maclaurin 尾项](https://dlmf.nist.gov/25.11)、[上侧连分式](https://dlmf.nist.gov/8.9) 和[大形状参数的统一展开](https://dlmf.nist.gov/8.12)。不完全 Gamma 两侧分别求小尾部。FP32 在大形状过渡区保留 `log1p` 舍入点。`a=10⁸` 时先消去低位再舍入，会与 PyTorch FP32 差约 6.95e-5。连分式和级数设迭代上限，未收敛返回 NaN。
+- [独立检查](../tests/gpu/TorchGamma.csxx) 用超过 46 位的 mpmath 值验证双精度小尾部和大参数过渡，另查版本、设备驻留、正负零与极点。`gamma_functions` 和 `incomplete_gamma` 在两条路径各核对 88 个张量、1886 个值。最大 `|误差|/max(1,|参考值|)` 为 3.5e-6。最大绝对差出现在 −3 的三伽马函数，参考实现用有限精度正弦在极点得到约 7.31e31，差一个双精度相邻间距。判定仍用原有的相对和绝对阈值。

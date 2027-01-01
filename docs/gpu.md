@@ -1102,6 +1102,17 @@ weights in 24 steps. It checks both parameters and the mean square error.
   inverse like `Tensor.erfinv()` and PyTorch. The [pinned TorchSharp forwarding
   method](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L700)
   calls `input.erf()` in that revision.
+- [Gamma and zeta](../libraries/TorchSharp/Gamma.csxx) implement
+  `lgamma`, `digamma`, `polygamma`, `mvlgamma` and their in-place variants.
+  `igamma` and `igammac` are the lower and upper regularized integrals.
+  `torch.special` supplies the corresponding names and Hurwitz `zeta`.
+  Incomplete gamma and zeta support gradients for the second argument.
+  Requesting a derivative of the shape or exponent raises an error.
+  The [shared implementation](../libraries/TorchSharp/Kernels.Gamma.Shared.csxx)
+  uses FP32 on device and FP64 on host. Near very large gamma shapes
+  the single-precision transition retains PyTorch's `log1p` rounding.
+  The test report also prints `max(abs(actual-reference)/max(1,abs(reference)))`
+  to give absolute differences near poles some context.
 - [Special functions](../libraries/TorchSharp/Special.csxx) include
   `entr`, `sigmoid`, `sigmoid_`, the four Chebyshev families and their
   shifted variants, both Hermite conventions, Laguerre and Legendre.

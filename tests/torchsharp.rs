@@ -1293,3 +1293,11 @@ fn special_polynomials_check_endpoints_out_aliases_and_entropy_limits() {
         "Torch orthogonal polynomials passed\n"
     );
 }
+
+#[test]
+fn gamma_and_zeta_preserve_poles_tails_and_derivatives() {
+    assert_eq!(
+        run(include_str!("gpu/TorchGamma.csxx"), true),
+        "Torch gamma functions passed\n"
+    );
+}

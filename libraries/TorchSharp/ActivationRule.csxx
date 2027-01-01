@@ -27,7 +27,7 @@ internal sealed partial class ActivationRule
         C = wide ? third : (double)(float)third;
     }
 
-    private static double ExpMinusOne(double x)
+    internal static double ExpMinusOne(double x)
     {
         if (Math.Abs(x) > 0.0001) return Math.Exp(x) - 1.0;
         return x * (1.0 + x * (0.5 + x * (1.0/6.0 + x * (1.0/24.0 + x/120.0))));

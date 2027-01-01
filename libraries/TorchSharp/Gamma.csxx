@@ -1,0 +1,137 @@
+using System;
+
+namespace TorchSharp;
+
+internal enum GammaKind { Log, Poly, Multi, Zeta, Lower, Upper }
+
+public static partial class torch
+{
+    public static Tensor lgamma(Tensor input) => input.lgamma();
+    public static Tensor lgamma_(Tensor input) => input.lgamma_();
+    public static Tensor digamma(Tensor input) => input.digamma();
+    public static Tensor digamma_(Tensor input) => input.digamma_();
+    public static Tensor polygamma(Tensor input, long p) => input.polygamma(p);
+    public static Tensor polygamma_(Tensor input, long p) => input.polygamma_(p);
+    public static Tensor mvlgamma(Tensor input, long p) => input.mvlgamma(p);
+    public static Tensor mvlgamma_(Tensor input, long p) => input.mvlgamma_(p);
+
+    public static Tensor igamma(Tensor input, Tensor other) => input.igamma(other);
+    public static Tensor igammac(Tensor input, Tensor other) => input.igammac(other);
+
+    public static partial class special
+    {
+        public static Tensor gammainc(Tensor input, Tensor other) => input.igamma(other);
+        public static Tensor gammaincc(Tensor input, Tensor other) => input.igammac(other);
+        public static Tensor gammaln(Tensor input) => input.lgamma();
+        public static Tensor digamma(Tensor input) => input.digamma();
+        public static Tensor psi(Tensor input) => input.digamma();
+        public static Tensor polygamma(long n, Tensor input) => input.polygamma(n);
+        public static Tensor multigammaln(Tensor input, long p) => input.mvlgamma(p);
+        public static Tensor zeta(Tensor x, Tensor q) => x.GammaMap(GammaKind.Zeta,0,q);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor igamma(Tensor other) => GammaMap(GammaKind.Lower,0,other);
+        public Tensor igammac(Tensor other) => GammaMap(GammaKind.Upper,0,other);
+        public Tensor lgamma() => FloatInput().GammaMap(GammaKind.Log,0);
+        public Tensor lgamma_() => GammaUpdate(GammaKind.Log,0);
+        public Tensor digamma() => polygamma(0);
+        public Tensor digamma_() => polygamma_(0);
+        public Tensor polygamma(long p) => FloatInput().GammaMap(GammaKind.Poly,p);
+        public Tensor polygamma_(long p) => GammaUpdate(GammaKind.Poly,p);
+        public Tensor mvlgamma(long p) => FloatInput().GammaMap(GammaKind.Multi,p);
+        public Tensor mvlgamma_(long p) => GammaUpdate(GammaKind.Multi,p);
+
+        private Tensor GammaUpdate(GammaKind kind, long order)
+        {
+            if (!is_floating_point()) throw new ArgumentException("An in-place gamma function needs floating point storage.");
+            ValidateWrite();
+            if (tracking && GradMode.Enabled)
+            {
+                Tensor prior=SnapshotUpdate(out UpdatedView view);
+                return FinishUpdate(prior,prior.GammaMap(kind,order),view);
+            }
+            return copy_(GammaMap(kind,order));
+        }
+
+        internal Tensor GammaMap(GammaKind kind, long order, Tensor other=null)
+        {
+            if (order<0 || order>int.MaxValue || (kind==GammaKind.Multi && order==0))
+                throw new ArgumentOutOfRangeException("order");
+            int placement=ResolvePlacement(this,other);
+            bool paired=other is not null;
+            ScalarType type=paired ? torch.result_type(this,other) : dtype;
+            if (kind==GammaKind.Zeta && torch.is_integral(type))
+                return to_type(float32).GammaMap(kind,order,other.to_type(float32));
+            if (!torch.is_floating_point(type) || (kind==GammaKind.Zeta && type!=float64 && type!=float32))
+                throw new ArgumentException("Unsupported input type for this special function.");
+            long[] shape=paired ? Broadcast(dimensions,other.dimensions) : dimensions;
+            ScalarType compute=type==float64 ? float64 : float32;
+            Tensor result=new Tensor(shape,compute);
+            result.version.Placement=placement;
+            if (result.count!=0)
+            {
+                Tensor a=CastData(compute);
+                Tensor b=paired ? other.CastData(compute) : null;
+                if (!SameShape(shape,a.dimensions)) a=a.Expanded(shape);
+                if (paired && !SameShape(shape,b.dimensions)) b=b.Expanded(shape);
+#if CSXX_GPU_HOST
+                if (compute==float32 && Accelerate(this,other)) result.DeviceGamma(a,b,(int)kind,(int)order);
+                else
+#endif
+                {
+                    a.EnsureHost(false);
+                    if (paired) b.EnsureHost(false);
+                    for (int i=0;i<result.count;i++)
+                    {
+                        double x=a.ReadDouble(a.Address(i));
+                        double y=paired ? b.ReadDouble(b.Address(i)) : 0.0;
+                        result.WriteDouble(i,GammaFunctions.GammaValue(x,y,(int)kind,(int)order,compute==float64));
+                    }
+                }
+            }
+            return Track(result.CastData(type),Op.Gamma,this,other,1.0f,(int)kind,(int)order);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceGamma(Tensor a, Tensor b, int kind, int order)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x=DisposeScope.Input(a,0);
+                nint y=b is null ? IntPtr.Zero : DisposeScope.Input(b,1);
+                nint z=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=Math.Min(65535,1+(count-1)/256);
+                Cuda.Check(Kernels.GammaMap(blocks,256,x,y,z,count,kind,order,b is not null,DisposeScope.BeginDispatch()));
+                AttachDevice(z,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private static Tensor GammaGradient(GradNode node, Tensor g, Tensor x, Tensor y, bool right)
+        {
+            GammaKind kind=(GammaKind)node.Axis;
+            if (kind==GammaKind.Log) return g.mul(x.digamma());
+            if (kind==GammaKind.Poly) return g.mul(x.polygamma(1L+node.Second));
+            if (kind==GammaKind.Multi)
+            {
+                Tensor sum=x.digamma();
+                for (int i=1;i<node.Second;i++) sum=sum.add(x.sub(0.5*i).digamma());
+                return g.mul(sum);
+            }
+            if (kind==GammaKind.Lower || kind==GammaKind.Upper)
+            {
+                if (!right) throw new InvalidOperationException("The incomplete gamma shape derivative is unavailable.");
+                Tensor density=x.sub(1L).mul(y.log()).sub(y).sub(x.lgamma()).exp();
+                return SumTo(g.mul(kind==GammaKind.Upper ? density.neg() : density),y);
+            }
+            if (!right) throw new InvalidOperationException("The zeta exponent derivative is unavailable.");
+            return SumTo(g.mul(x.neg()).mul(special.zeta(x.add(1L),y)),y);
+        }
+    }
+}

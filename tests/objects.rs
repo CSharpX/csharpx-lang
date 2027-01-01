@@ -1526,3 +1526,33 @@ sealed class Leaf:Cell {
         ),
     ]);
 }
+
+#[test]
+fn nullable_tuples_format_plain_references_using_the_concrete_type() {
+    run_both(
+        r#"
+using System;
+RootCount();
+void RootCount(){
+    A x = new D();
+    A y = null;
+    I z = new B();
+    (A,A)? a = (x,y);
+    (I,A)? b = (z,new A());
+    (Box<int>,A)? pair = (new Box<int>(),new D());
+    Console.WriteLine(a.Value.ToString());
+    Console.WriteLine(b.ToString());
+    Console.WriteLine(pair.ToString());
+    Console.WriteLine((Make(),(A)null).ToString());
+    Console.WriteLine(A.Count);
+}
+A Make(){ A.Count++; return new A(); }
+class A { public static int Count; }
+sealed class D:A {}
+interface I {}
+sealed class B:I {}
+class Box<T> {}
+"#,
+        "(D, )\n(B, A)\n(Box`1[System.Int32], D)\n(A, )\n1\n",
+    );
+}

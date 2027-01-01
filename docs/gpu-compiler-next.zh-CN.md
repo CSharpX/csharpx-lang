@@ -2927,3 +2927,11 @@ CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实
 - `src/functional/types.rs::Catalog::overloads` 先替换 `Base<T>` 的类型参数，再按实例标志、泛型元数、形参类型和 `in` 位置匹配重写链。只覆盖 `param_names` 和 `has_default`。跳过这一步会使带命名 lambda 的调用在进入语义绑定之前推断失败。
 - `tests/objects.rs::override_signatures_supply_defaults_and_names_without_reordering_slots` 与 Roslyn 5.9 的输出均为 `16,5,10,10,3,10,11,3`。额外负例包括派生类使用旧参数名、派生类漏传不再可选的参数。`cargo test --locked --offline --test objects --test overloads --test inference` 共 86 项通过。
 - 后续若开放泛型虚方法，`raw_templates` 也需要在类型推断前做同一映射。参数类型比较要按类型形参序号归一化，不能以 `T` 和 `U` 的名字决定两个泛型方法是否覆盖同一槽。缓存键要依赖可见签名和相应缺省常量。
+
+## P0.63 Nullable 包含引用元组时不能把引用直接交给字符串加法
+
+`(Tensor, Tensor)? h0_c0` 触发了 `stdlib/Nullable.csxx:35` 的 `this.value.ToString()` 实例化。即使从不打印 LSTM 状态，旧版也会因为 CSXX2007 拒绝整个类库。最小例子是 `class A {}` 和 `(A,A)? state = (new A(), null);`。不要通过对 `Tensor` 增加隐式字符串转换来解决，会改变全库加号的重载选择。
+
+**已改 `src/sema/aggregates.rs::record_value`**。元组格式化已经试过 `format_to_string`，但普通引用没有声明 `ToString()` 时原逻辑直接返回引用表达式。现在先把字段存到一个有类型、受 GC 跟踪的临时槽，后面的判空、取类型、调用自定义格式化都读同一份。空值打印空串，具体类走已有格式化方法或 `record_type_name`。基类和接口需要枚举 `contracts.concrete` 中可赋值的闭合实现，比较 `E::IsInstance` 的精确类型标签，匹配后再用 `E::AsInterface` 细化指针类型，泛型实参递归转换为运行时名称。这样也能正确处理 `Box<int>`。
+
+**验收与后续优化**。`tests/objects.rs::nullable_tuples_format_plain_references_using_the_concrete_type` 对照 Roslyn，涵盖派生类、接口、泛型、空值和有副作用的构造函数，Debug 和 Release 下副作用都只发生一次。当前方案每个字段最多生成 O(可赋值实现数) 个标签比较。大型接口宜在 LLVM 模块生成阶段按 class tag 构造只读名称表，共享访问函数。只为自定义格式化生成派发分支，空引用先跳过读 tag。此改动限于聚合值打印，完整的 `System.Object` 虚槽仍需独立实现。

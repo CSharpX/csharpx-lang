@@ -754,6 +754,45 @@ impl Checker<'_> {
         {
             return self.invoke(loc, field, "ToString", &[], false, None);
         }
+        // A tuple inside Nullable<T> is formatted even when user code never
+        // calls ToString. A plain reference must not reach string + object.
+        if let Type::Class(owner) = &field.ty
+            && !self.contracts.records.contains(owner)
+        {
+            let slot = self.locals.len();
+            self.locals.push(field.ty.clone());
+            let get = || local(slot, field.ty.clone());
+            let mut value = match self.format_to_string(loc, get())? {
+                Ok(custom) => custom,
+                Err(_) => text(self.record_type_name(&field.ty)),
+            };
+            // The tag check guards the type refinement. Interfaces and
+            // references to a base class print the concrete type.
+            for (_, name) in &self.contracts.concrete {
+                if name == owner || name.starts_with('<') {
+                    continue;
+                }
+                let actual = Type::Class(name.clone());
+                if !self.contracts.accepts(&field.ty, &actual) {
+                    continue;
+                }
+                let test = Expr {
+                    ty: Bool,
+                    kind: E::IsInstance(Box::new(get()), name.clone()),
+                };
+                let cast = Expr {
+                    ty: actual.clone(),
+                    kind: E::AsInterface(Box::new(get())),
+                };
+                let desc = match self.format_to_string(loc, cast)? {
+                    Ok(custom) => custom,
+                    Err(_) => text(self.record_type_name(&actual)),
+                };
+                value = self.choice(loc, test, desc, value)?;
+            }
+            let result = self.choice(loc, null_test(get(), false), value, text(String::new()))?;
+            return Ok(choices::sequence(slot, field, result));
+        }
         // Record references and arrays render null as an empty member.
         // Capture getters once, including when only an array name is printed.
         let slot = self.locals.len();

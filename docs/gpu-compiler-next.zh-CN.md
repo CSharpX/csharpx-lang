@@ -2376,3 +2376,19 @@ moment_steps 和 lbfgs_steps 合计 423 个张量、1,599 个数值。宿主和 
 - [C 边界](../tests/gpu/cuda_driver.c)配合[调用方](../tests/gpu/CudaDriver.csxx)检查
   64 位 flags、高位 userData、符号缺失、ABI 版本不足、非零返回码、嵌入零和双精度往返。
   C 侧用真实 12.6 头文件编译，两种优化级别都通过。异步线程执行和厂商驱动仍需硬件验证。
+
+## P0.43 CPU 双进程样例暴露的标准库目录权限问题
+
+`File.SetUnixFileMode(directory, (UnixFileMode)448)` 成功后，读取同一路径曾抛
+`FileNotFoundException`。用 .NET 10.0.16、C# 14 对照，依次读取权限、`File.Exists`、
+`new FileInfo(dir).Exists`、`new FileInfo(dir).Length`，实际结果为 448、false、false、
+FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
+
+- [runtime/os_sys.c](../runtime/os_sys.c) 的 `csxx_fs_stat` 曾合并 stat 失败和目录。
+  保持参数、输出槽和 C ABI 不变，0 表示未取到，1 表示文件，2 表示得到目录的 mode。
+  目录分支只写实际权限位，屏蔽高位文件类型。
+- [stdlib/FileSystem.csxx](../stdlib/FileSystem.csxx) 的 `GetUnixFileModeCore` 可以消费
+  1 或 2。FileInfo 的五个文件专用调用点必须检查结果恰好为 1，否则仅改运行时会
+  让目录误报为零字节文件。Windows 仍使用原有平台限制。
+- [tests/os_systems.rs](../tests/os_systems.rs) 同时检查私有目录、常规文件、映射和
+  生命周期。不要靠跳过权限检查让 CPU IPC 用例通过。

@@ -271,7 +271,7 @@ public sealed class FileInfo
             long sz = 0L;
             long mt = 0L;
             int md = 0;
-            return Intrinsic.FsStat(FullName, out sz, out mt, out md) != 0;
+            return Intrinsic.FsStat(FullName, out sz, out mt, out md) == 1;
         }
     }
 
@@ -282,7 +282,7 @@ public sealed class FileInfo
             long sz = 0L;
             long mt = 0L;
             int md = 0;
-            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) != 1)
             {
                 throw new FileNotFoundException(FullName);
             }
@@ -297,7 +297,7 @@ public sealed class FileInfo
             long sz = 0L;
             long mt = 0L;
             int md = 0;
-            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) != 1)
             {
                 throw new FileNotFoundException(FullName);
             }
@@ -312,7 +312,7 @@ public sealed class FileInfo
             long sz = 0L;
             long mt = 0L;
             int md = 0;
-            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) != 1)
             {
                 throw new FileNotFoundException(FullName);
             }
@@ -323,7 +323,7 @@ public sealed class FileInfo
             long sz = 0L;
             long mt = 0L;
             int md = 0;
-            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) != 1)
             {
                 throw new FileNotFoundException(FullName);
             }

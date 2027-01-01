@@ -122,10 +122,10 @@ public static partial class Cuda
             return cudaErrorInvalidMemcpyDirection;
         if (p.srcArray != IntPtr.Zero || p.dstArray != IntPtr.Zero)
             return GpuArrays.Volume(p, queued, stream);
-        return CopyLinearVolume(p, queued, stream);
+        return CopyLinearVolume(p,queued,stream,p);
     }
 
-    internal static int CopyLinearVolume(cudaMemcpy3DParms p, bool queued, nint stream)
+    internal static int CopyLinearVolume(cudaMemcpy3DParms p, bool queued, nint stream, cudaMemcpy3DParms recorded)
     {
         cudaExtent e = p.extent;
         if (EmptyVolume(e)) return cudaSuccess;
@@ -137,6 +137,9 @@ public static partial class Cuda
         status = PrepareCopy(dst, (e.depth - 1UL) * dstride + (e.height - 1UL) * p.dstPtr.pitch + e.width,
                              src, (e.depth - 1UL) * sstride + (e.height - 1UL) * p.srcPtr.pitch + e.width, ref kind);
         if (status != 0) return status;
+        // Keep the original array handles and element units, not temporary
+        // linear aliases. Replay resolves and validates their current lifetime.
+        if (queued && GpuGraphs.Capturing(stream)) return GpuGraphs.CaptureCopy(stream,recorded);
         for (ulong i = 0UL; i < e.depth; i++)
         {
             nint d = new IntPtr(dst.ToInt64() + (long)(i * dstride));

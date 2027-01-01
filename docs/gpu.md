@@ -1065,7 +1065,9 @@ argument name. `record_offset` is relative to that argument. `raw_offset`,
 `raw_extent` ends at the last byte used, without trailing padding.
 `host_index` counts the C bridge arguments, including launch dimensions
 and stream. `host_bytes` uses 4 bytes for bool and narrow integers.
-CPU capture offsets index a third layout with eight-byte slots and no stream.
+`portable_capture_offset` indexes a third layout with eight-byte slots and
+no stream. This is used for CPU and editable Ascend captures. The CPU-only
+`cpu_capture_offset` field is preserved for older consumers.
 Only use `Cuda.Kernel` if `raw_launch` is true. A tile has its own geometry,
 and an `aclnn` entry has no C launch symbol. Null fields mark layouts that
 do not apply. [The PTX checker](../tools/verify_gpu_ptx.py) compares the
@@ -1255,25 +1257,42 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   and [graph APIs](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html).
   The current unversioned capture query links to `cudaStreamGetCaptureInfo_v2`.
   The full `_v3` overload exposes a driver-owned edge-data array.
-* Ascend uses [CANN 9.2 model running instances](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/15_model_running_instance_management.md).
+* On Ascend, `cudaStreamBeginCapture` uses [CANN 9.2 model running instances](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/15_model_running_instance_management.md).
   One immutable captured instance backs all its executable handles. Same-stream
   submissions reuse an event. Switching streams or dropping the last handle
   waits for the outstanding submission. Concurrent access to a busy instance
   returns `cudaErrorNotReady`. Retry a failed final release before freeing buffers.
-* The [CPU recorder](../runtime/gpu/GraphCpu.csxx) supports one explicit
-  stream per capture, kernels, tiles, asynchronous copies and fills including
-  pitched rows. Synchronizing that stream invalidates capture. Event joins,
-  stream-ordered allocation and launching another graph during capture
-  also invalidate it. Use `cudaStreamEndCapture` to discard an invalidated graph.
-  Legacy implicit synchronization with stream zero is outside this model.
+  The model has no editable node handles. Requesting a full dependency
+  array or updating its dependency set returns `cudaErrorNotSupported`.
+* [GpuCapture](../examples/GpuCapture/Program.csxx) uses
+  `cudaStreamBeginCaptureToGraph` on all targets. It forks through an event,
+  builds two matrices on separate streams, inserts a join node with the
+  borrowed dependency array and replays a matrix tile three times. Run
+  `csxx gpu run examples/GpuCapture --backend cpu --release`.
+* For both CPU capture APIs and Ascend capture into an existing graph, the
+  [portable recorder](../runtime/gpu/GraphCapture.csxx) builds an editable
+  DAG. Captured kernels, tiles, copies, pitched fills, external event nodes
+  and host functions use the same parameter storage as explicit nodes.
+  [Event records](../runtime/gpu/GraphEvents.csxx) snapshot dependencies.
+  Join side work back to the origin or capture end returns 904. The
+  [dependency set](../runtime/gpu/GraphFrontier.csxx) is borrowed until
+  the next stream operation or capture end. Copy handles before that point.
+  `cudaStreamSetCaptureDependencies` replaces the set. The default adds to it.
+  Only zero edge data is supported on portable backends.
+* Query and instantiate a graph during capture, keeping its nodes and
+  graph alive. Synchronization, unsupported stream-ordered allocation or
+  nested graph launches invalidate portable capture. Querying capture status
+  on stream zero during a blocking capture returns 906 without invalidating
+  it. Submitting work to stream zero creates a conflict. End invalidated
+  captures on the origin stream. The portable recorder drops graphs it
+  created. If you supplied the graph it remains yours with completed edits.
 * On CPU and Ascend use zero instantiation flags or pass
   `cudaGraphInstantiateFlagUpload` to `cudaGraphInstantiateWithParams`.
   Upload checks the handles
-  because the capture is already ready to submit. Use capture queries with
-  status, ID and graph outputs. Requesting raw CUDA dependency arrays for an
-  active capture returns `cudaErrorNotSupported`. Allocate outside capture.
-  A2/A3 ACLNN matmul may require temporary storage and synchronization.
-  Its capture and replay require a separate workspace lifetime plan.
+  because the capture is already ready to submit. Allocate outside capture.
+  A2/A3 ACLNN matmul may allocate workspace and synchronize at replay.
+  Use the editable graph path for these tiles. The RI path still requires
+  a separate workspace lifetime plan.
 
 ### Explicit graph nodes
 

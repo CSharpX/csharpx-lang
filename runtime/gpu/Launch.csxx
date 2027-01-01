@@ -182,6 +182,11 @@ public static partial class Cuda
         layout = KernelLayout(func, out string name);
         if (layout == null) return cudaErrorInvalidDeviceFunction;
         if (sharedMem != 0UL) return cudaErrorNotSupported;
+        // Tile nodes carry a unit sentinel. Their launcher computes the
+        // physical geometry from the operands, including on ACLNN.
+        if (func.ToInt64() < 0L &&
+            (grid.x != 1U || grid.y != 1U || grid.z != 1U || block.x != 1U || block.y != 1U || block.z != 1U))
+            return cudaErrorInvalidConfiguration;
         if (grid.x == 0 || grid.y == 0 || grid.z == 0 || block.x == 0 || block.y == 0 || block.z == 0 ||
             grid.x > 65535U / grid.y / grid.z || block.z > 64 || block.x > 1024U / block.y / block.z)
             return cudaErrorInvalidConfiguration;

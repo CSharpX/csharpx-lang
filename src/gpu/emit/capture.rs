@@ -1,42 +1,47 @@
-//! CPU graph commands store the same flattened, widened arguments as the
-//! compiled launchers. Each scalar has an aligned 8-byte slot. Only its own
-//! representation is loaded. A launch stream is supplied at replay time.
+//! Host bindings for typed calls, runtime launches and portable graph nodes.
+//! Narrow scalars widen at the bridge and occupy the low bytes of a slot.
+//! The runtime copies the device representation into its own aligned argv.
 use super::{Backend, Type, host_type};
 use anyhow::{Result, ensure};
 use std::fmt::Write;
 
-pub(super) struct Replay {
-    cases: String,
-    trace: bool,
+pub(super) struct Binding<'a> {
+    pub backend: Backend,
+    pub library: &'a str,
+    pub name: &'a str,
+    pub id: usize,
+    pub tile: bool,
+    pub public: bool,
+    pub trace: bool,
 }
 
-impl Replay {
-    pub fn new(trace: bool) -> Self {
-        Self {
-            cases: String::new(),
-            trace,
-        }
-    }
-
-    pub fn call(&self, name: &str, invocation: String) -> String {
-        if self.trace {
-            format!("__csxxTraceLaunch(\"{name}\", {invocation})")
+impl Binding<'_> {
+    // Public raw handles keep their established numbering. A tile manages
+    // its own launch shape and is only reachable by inspecting a graph.
+    pub fn handle(&self) -> String {
+        let value = self.id + 1;
+        if self.tile {
+            format!("new IntPtr(-{value}L)")
         } else {
-            invocation
+            format!("new IntPtr({value})")
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn binding(
-        &mut self,
+    pub fn emit(
+        &self,
         out: &mut String,
-        backend: Backend,
-        library: &str,
-        name: &str,
-        id: usize,
-        tile: bool,
         params: &[(Type, String)],
+        aclnn: Option<(&str, bool)>,
     ) -> Result<()> {
+        let Self {
+            backend,
+            library,
+            name,
+            id,
+            tile,
+            trace,
+            ..
+        } = *self;
         let mut fields = Vec::new();
         if !tile {
             for dim in ["gx", "gy", "gz", "bx", "by", "bz"] {
@@ -54,41 +59,42 @@ impl Replay {
             .collect::<Vec<_>>();
         decl.insert(stream_index, "nint stream".into());
         let decl = decl.join(", ");
+        let mut original = fields.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
+        original.insert(stream_index, "stream");
+        let original = original.join(", ");
+        let portable = backend != Backend::Nvidia;
         let invoke = format!("csxx_invoke_{id}");
-        let entry = if backend == Backend::Cpu {
-            format!("csxx_native_{id}")
+        let native = if portable || trace {
+            format!("csxx_ffi_{id}")
         } else {
             invoke.clone()
         };
-        let mut original = fields.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
-        original.insert(stream_index, "stream");
-        let native = if self.trace {
-            format!("csxx_ffi_{id}")
+        let mut call = if let Some((dtype, transposed)) = aclnn {
+            format!(
+                "CSharpX.Gpu.AscendMm.Run({original}, CSharpX.Gpu.AscendMm.{dtype}, {transposed})"
+            )
         } else {
-            entry.clone()
+            writeln!(
+                out,
+                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {native}({decl});"
+            )?;
+            format!("{native}({original})")
         };
-        writeln!(
-            out,
-            "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {native}({decl});"
-        )?;
-        if self.trace {
-            // Instrument the invocation, not CPU packet capture. A replay
-            // emits one record per executed node, using the same wrapper.
-            let call = self.call(name, format!("{native}({})", original.join(", ")));
-            writeln!(out, "    private static int {entry}({decl}) => {call};")?;
+        if trace {
+            // Emit one record per actual execution, including graph replay.
+            call = format!("__csxxTraceLaunch(\"{name}\", {call})");
         }
-        if backend != Backend::Cpu {
+        if !portable {
+            if trace {
+                writeln!(out, "    private static int {invoke}({decl}) => {call};")?;
+            }
             return Ok(());
         }
         let slots = fields.len();
-        ensure!(
-            slots <= 2048,
-            "CPU launch packet for '{name}' exceeds 16 KiB"
-        );
+        ensure!(slots <= 2048, "launch packet for '{name}' exceeds 16 KiB");
         writeln!(
             out,
-            "    private static unsafe int {invoke}({decl})\n    {{\n        if (!GpuGraphs.Capturing(stream)) return {entry}({});",
-            original.join(", ")
+            "    private static unsafe int {invoke}({decl})\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;\n        if (!capture) return {call};"
         )?;
         if !tile {
             writeln!(
@@ -97,37 +103,18 @@ impl Replay {
             )?;
         }
         writeln!(out, "        long* packet = stackalloc long[{slots}];")?;
-        let mut replay = Vec::with_capacity(slots + 1);
         for (i, (t, n, stride)) in fields.iter().enumerate() {
             if *stride != 1 {
                 writeln!(out, "        packet[{i}] = 0L;")?;
             }
             writeln!(out, "        (({t}*)packet)[{}] = {n};", i * stride)?;
-            replay.push(format!("(({t}*)data)[{}]", i * stride));
         }
-        replay.insert(stream_index, "stream".to_owned());
         writeln!(
             out,
-            "        return GpuGraphs.Record(stream, {id}, (nint)packet, {});\n    }}",
+            "        return GpuGraphs.Record(stream, {}, (nint)packet, {});\n    }}",
+            self.handle(),
             slots * 8
         )?;
-        writeln!(
-            self.cases,
-            "        if (tag == {id} && bytes == {}UL) return {entry}({});",
-            slots * 8,
-            replay.join(", ")
-        )?;
-        Ok(())
-    }
-
-    pub fn finish(self, out: &mut String) -> Result<()> {
-        if !self.cases.is_empty() {
-            writeln!(
-                out,
-                "    internal static unsafe int __csxxReplay(int tag, nint data, ulong bytes, nint stream)\n    {{\n{}        return Cuda.cudaErrorInvalidValue;\n    }}",
-                self.cases
-            )?;
-        }
         Ok(())
     }
 }

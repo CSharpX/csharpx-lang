@@ -165,6 +165,8 @@ public static partial class Cuda
 
     public static int cudaStreamQuery(nint stream)
     {
+        int conflict = GpuGraphs.Invalidate(stream);
+        if (conflict != 0) return conflict;
         int status = aclrtStreamQuery(stream, out int state);
         if (status != cudaSuccess) return status;
         return state == ACL_STREAM_STATUS_COMPLETE ? cudaSuccess : cudaErrorNotReady;
@@ -172,6 +174,8 @@ public static partial class Cuda
 
     public static int cudaEventQuery(nint evt)
     {
+        int rc = GpuGraphs.QueryEvent(evt);
+        if (rc != 0) return rc;
         int status = aclrtQueryEventStatus(evt, out int state);
         if (status != cudaSuccess) return status;
         return state == ACL_EVENT_RECORDED_STATUS_COMPLETE ? cudaSuccess : cudaErrorNotReady;
@@ -237,48 +241,28 @@ public static partial class Cuda
     public static extern int cudaSetDevice(int device);
     [DllImport("ascendcl")]
     private static extern int aclrtSynchronizeDevice();
-    public static int cudaDeviceSynchronize() => GpuPools.Synchronized(aclrtSynchronizeDevice());
+    public static int cudaDeviceSynchronize()
+    {
+        int rc = GpuGraphs.Conflict(true);
+        return rc != 0 ? rc : GpuPools.Synchronized(aclrtSynchronizeDevice());
+    }
 
     public static int cudaMalloc(out nint ptr, ulong bytes)
-        => aclrtMalloc(out ptr, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
+    {
+        ptr = IntPtr.Zero;
+        int rc = GpuGraphs.Conflict(false);
+        return rc != 0 ? rc : aclrtMalloc(out ptr,bytes,ACL_MEM_MALLOC_NORMAL_ONLY);
+    }
 
     internal static int FreePoolStorage(nint ptr) => aclrtFree(ptr);
 
     public static int cudaFree(nint ptr)
     {
         if (ptr == IntPtr.Zero) return cudaSuccess;
+        int rc = GpuGraphs.Conflict(false);
+        if (rc != 0) return rc;
         if (GpuPools.TryFree(ptr, out int status)) return status;
         return aclrtFree(ptr);
-    }
-
-    // Both ABIs use copy directions 0..3. ACL takes a separate destination
-    // capacity. A valid CUDA copy already requires at least 'bytes' there.
-    public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
-    {
-        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
-        if (status != 0 || bytes == 0UL) return status;
-        return aclrtMemcpy(dst, bytes, src, bytes, kind);
-    }
-
-    public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
-    {
-        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
-        if (status != 0 || bytes == 0UL) return status;
-        return aclrtMemcpyAsync(dst, bytes, src, bytes, kind, stream);
-    }
-
-    public static int cudaMemset(nint dst, int value, ulong bytes)
-    {
-        int status = GpuRanges.CheckSpan(dst, bytes);
-        if (status != 0 || bytes == 0UL) return status;
-        return aclrtMemset(dst, bytes, value & 255, bytes);
-    }
-
-    public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
-    {
-        int status = GpuRanges.CheckSpan(dst, bytes);
-        if (status != 0 || bytes == 0UL) return status;
-        return aclrtMemsetAsync(dst, bytes, value & 255, bytes, stream);
     }
 
     [DllImport("ascendcl")]
@@ -295,8 +279,11 @@ public static partial class Cuda
     private static extern int aclrtMemsetAsync(nint dst, ulong capacity, int value, ulong bytes, nint stream);
 
     public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
-        => flags == cudaEventWaitDefault ? aclrtStreamWaitEvent(stream, evt) :
-            (flags == cudaEventWaitExternal ? cudaErrorNotSupported : cudaErrorInvalidValue);
+    {
+        if (flags > cudaEventWaitExternal) return cudaErrorInvalidValue;
+        if (GpuGraphs.TryEvent(stream,evt,true,flags == cudaEventWaitExternal,out int rc)) return rc;
+        return flags == cudaEventWaitDefault ? aclrtStreamWaitEvent(stream,evt) : cudaErrorNotSupported;
+    }
 
     [DllImport("ascendcl", EntryPoint = "aclrtCreateStream")]
     private static extern int aclrtCreateStream(out nint stream);
@@ -319,20 +306,46 @@ public static partial class Cuda
     }
     [DllImport("ascendcl")]
     private static extern int aclrtSynchronizeStream(nint stream);
-    public static int cudaStreamSynchronize(nint stream) => GpuPools.Synchronized(aclrtSynchronizeStream(stream));
+    public static int cudaStreamSynchronize(nint stream)
+    {
+        int rc = GpuGraphs.Invalidate(stream);
+        return rc != 0 ? rc : GpuPools.Synchronized(aclrtSynchronizeStream(stream));
+    }
     [DllImport("ascendcl")]
     private static extern int aclrtStreamWaitEvent(nint stream, nint evt);
     [DllImport("ascendcl", EntryPoint = "aclrtCreateEvent")]
     public static extern int cudaEventCreate(out nint evt);
-    [DllImport("ascendcl", EntryPoint = "aclrtRecordEvent")]
-    public static extern int cudaEventRecord(nint evt, nint stream);
+    [DllImport("ascendcl")]
+    private static extern int aclrtRecordEvent(nint evt, nint stream);
+    public static int cudaEventRecord(nint evt, nint stream)
+    {
+        if (GpuGraphs.TryEvent(stream,evt,false,false,out int rc)) return rc;
+        return aclrtRecordEvent(evt,stream);
+    }
     [DllImport("ascendcl")]
     private static extern int aclrtSynchronizeEvent(nint evt);
-    public static int cudaEventSynchronize(nint evt) => GpuPools.Synchronized(aclrtSynchronizeEvent(evt));
-    [DllImport("ascendcl", EntryPoint = "aclrtEventElapsedTime")]
-    public static extern int cudaEventElapsedTime(out float ms, nint start, nint end);
-    [DllImport("ascendcl", EntryPoint = "aclrtDestroyEvent")]
-    public static extern int cudaEventDestroy(nint evt);
+    public static int cudaEventSynchronize(nint evt)
+    {
+        int rc = GpuGraphs.QueryEvent(evt);
+        return rc != 0 ? rc : GpuPools.Synchronized(aclrtSynchronizeEvent(evt));
+    }
+    [DllImport("ascendcl")]
+    private static extern int aclrtEventElapsedTime(out float ms, nint start, nint end);
+    public static int cudaEventElapsedTime(out float ms, nint start, nint end)
+    {
+        ms = 0.0f;
+        int rc = GpuGraphs.QueryEvent(start);
+        if (rc == 0) rc = GpuGraphs.QueryEvent(end);
+        return rc != 0 ? rc : aclrtEventElapsedTime(out ms,start,end);
+    }
+    [DllImport("ascendcl")]
+    private static extern int aclrtDestroyEvent(nint evt);
+    public static int cudaEventDestroy(nint evt)
+    {
+        int rc = aclrtDestroyEvent(evt);
+        if (rc == 0) GpuGraphs.ForgetEvent(evt);
+        return rc;
+    }
 
 #elif CSXX_CPU
     public const string Backend = "CPU reference";
@@ -350,7 +363,11 @@ public static partial class Cuda
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
     public static int cudaDeviceSynchronize() => GpuPools.Synchronized(GpuGraphs.Conflict(true));
     public static int cudaStreamQuery(nint stream) => ValidateStream(stream);
-    public static int cudaEventQuery(nint evt) => GpuHandles.Get(evt, true, out uint flags, out long stamp);
+    public static int cudaEventQuery(nint evt)
+    {
+        int rc = GpuGraphs.QueryEvent(evt);
+        return rc != 0 ? rc : GpuHandles.Get(evt,true,out uint flags,out long stamp);
+    }
 
     // The reference executor cannot report device-side memory or driver state.
     public static int cudaDeviceReset() => cudaErrorNotSupported;
@@ -399,47 +416,61 @@ public static partial class Cuda
         return cudaSuccess;
     }
 
-    public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
-    {
-        int status = PrepareCopy(dst, bytes, src, bytes, ref kind);
-        if (status != 0 || bytes == 0UL) return status;
-        unsafe { NativeMemory.Copy((void*)src, (void*)dst, (nuint)bytes); }
-        return cudaSuccess;
-    }
-
-    public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
-    {
-        int status = cudaStreamGetFlags(stream, out uint flags);
-        if (status != 0) return status;
-        if (!GpuGraphs.Capturing(stream)) return cudaMemcpy(dst, src, bytes, kind);
-        status = PrepareCopy(dst, bytes, src, bytes, ref kind);
-        if (status != 0 || bytes == 0UL) return status;
-        return GpuGraphs.Memory(stream, dst, src, bytes, kind, false);
-    }
-
-    public static int cudaMemset(nint dst, int value, ulong bytes)
-    {
-        int status = GpuRanges.CheckSpan(dst, bytes);
-        if (status != 0 || bytes == 0UL) return status;
-        unsafe { NativeMemory.Fill((void*)dst, (nuint)bytes, (byte)(value & 255)); }
-        return cudaSuccess;
-    }
-
-    public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
-    {
-        int status = cudaStreamGetFlags(stream, out uint flags);
-        if (status != 0) return status;
-        if (!GpuGraphs.Capturing(stream)) return cudaMemset(dst, value, bytes);
-        status = GpuRanges.CheckSpan(dst, bytes);
-        if (status != 0 || bytes == 0UL) return status;
-        return GpuGraphs.Memory(stream, dst, IntPtr.Zero, bytes, value, true);
-    }
-
 #else
 #error Define CSXX_NVIDIA, CSXX_ASCEND, or CSXX_CPU to select a GPU backend.
 #endif
 
 #if CSXX_ASCEND || CSXX_CPU
+    public static int cudaMemcpy(nint dst, nint src, ulong bytes, int kind)
+        => CopyBytes(dst,src,bytes,kind,false,IntPtr.Zero);
+    public static int cudaMemcpyAsync(nint dst, nint src, ulong bytes, int kind, nint stream)
+        => CopyBytes(dst,src,bytes,kind,true,stream);
+
+    private static int CopyBytes(nint dst, nint src, ulong bytes, int kind, bool queued, nint stream)
+    {
+#if CSXX_CPU
+        int check = cudaStreamGetFlags(stream,out uint flags);
+        if (check != 0) return check;
+#endif
+        int status = PrepareCopy(dst,bytes,src,bytes,ref kind);
+        if (status != 0 || bytes == 0UL) return status;
+        status = GpuGraphs.BeforeLaunch(stream,out bool capture);
+        if (status != 0) return status;
+        if (capture) return GpuGraphs.CaptureLinear(stream,dst,src,bytes,kind);
+#if CSXX_ASCEND
+        // Both ABIs use directions 0..3. ACL takes a separate destination
+        // capacity. A valid CUDA copy already requires at least bytes there.
+        return queued ? aclrtMemcpyAsync(dst,bytes,src,bytes,kind,stream) : aclrtMemcpy(dst,bytes,src,bytes,kind);
+#else
+        unsafe { NativeMemory.Copy((void*)src,(void*)dst,(nuint)bytes); }
+        return cudaSuccess;
+#endif
+    }
+
+    public static int cudaMemset(nint dst, int value, ulong bytes)
+        => FillBytes(dst,value,bytes,IntPtr.Zero,false);
+    public static int cudaMemsetAsync(nint dst, int value, ulong bytes, nint stream)
+        => FillBytes(dst,value,bytes,stream,true);
+
+    private static int FillBytes(nint dst, int value, ulong bytes, nint stream, bool queued)
+    {
+#if CSXX_CPU
+        int check = cudaStreamGetFlags(stream,out uint flags);
+        if (check != 0) return check;
+#endif
+        int status = GpuRanges.CheckSpan(dst,bytes);
+        if (status != 0 || bytes == 0UL) return status;
+        status = GpuGraphs.BeforeLaunch(stream,out bool capture);
+        if (status != 0) return status;
+        if (capture) return GpuGraphs.CaptureFill(stream,dst,bytes,value,bytes,1UL);
+#if CSXX_ASCEND
+        return queued ? aclrtMemsetAsync(dst,bytes,value & 255,bytes,stream) : aclrtMemset(dst,bytes,value & 255,bytes);
+#else
+        unsafe { NativeMemory.Fill((void*)dst,(nuint)bytes,(byte)(value & 255)); }
+        return cudaSuccess;
+#endif
+    }
+
     // Width and both pitches are byte counts. Padding belongs to the caller.
     public static int cudaMallocPitch(out nint ptr, out ulong pitch, ulong width, ulong height)
     {
@@ -484,6 +515,17 @@ public static partial class Cuda
         int bounds = PrepareCopy(dst, (height - 1UL) * dpitch + width,
                                  src, (height - 1UL) * spitch + width, ref kind);
         if (bounds != 0) return bounds;
+        bounds = GpuGraphs.BeforeLaunch(stream,out bool capture);
+        if (bounds != 0) return bounds;
+        if (capture)
+        {
+            cudaMemcpy3DParms p = default;
+            p.srcPtr = make_cudaPitchedPtr(src,spitch,width,height);
+            p.dstPtr = make_cudaPitchedPtr(dst,dpitch,width,height);
+            p.extent = make_cudaExtent(width,height,1UL);
+            p.kind = kind;
+            return GpuGraphs.CaptureCopy(stream,p);
+        }
 #if CSXX_ASCEND
         // The synchronous CANN 2D API only supports H2D and D2H. The async
         // form on A2/A3 and 950 additionally supports device-to-device copies.
@@ -518,6 +560,8 @@ public static partial class Cuda
         if (!ValidRectangle(dst, pitch, width, height)) return cudaErrorInvalidValue;
         int bounds = GpuRanges.CheckSpan(dst, (height - 1UL) * pitch + width);
         if (bounds != 0) return bounds;
+        if (queued && GpuGraphs.Capturing(stream))
+            return GpuGraphs.CaptureFill(stream,dst,pitch,value,width,height);
         for (ulong i = 0UL; i < height; i++)
         {
             nint d = new IntPtr(dst.ToInt64() + (long)(i * pitch));

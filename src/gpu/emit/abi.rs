@@ -1,4 +1,4 @@
-//! The plan, raw launchers and CPU capture packets share one scalar ABI.
+//! The plan, raw launchers and portable capture packets share one scalar ABI.
 //! A descriptor's byte offset inside its record is unrelated to the offset
 //! of the corresponding scalar in a kernel parameter area.
 use super::{Backend, Function, Module, Type, host_type, name, widen_integer};
@@ -75,6 +75,7 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "host_bytes":width(host)?,
                 "host_index":(!aclnn).then_some(index + if tile.is_some() {0} else {7}),
                 "cpu_capture_offset":(backend == Backend::Cpu).then_some(8*(slots+index)),
+                "portable_capture_offset":(backend != Backend::Nvidia).then_some(8*(slots+index)),
             }));
         }
         entries.insert(
@@ -86,6 +87,7 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "launcher":(!aclnn).then(||format!("gpu_launch_{entry}")),
                 "stream_index":(!aclnn).then_some(if tile.is_some() {params.len()} else {6}),
                 "cpu_capture_bytes":(backend == Backend::Cpu).then_some(8*(slots+params.len())),
+                "portable_capture_bytes":(backend != Backend::Nvidia).then_some(8*(slots+params.len())),
                 "effects":effects[id].describe(module.sync[id]),
                 "parameters":params
             }),

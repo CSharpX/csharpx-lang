@@ -1,0 +1,154 @@
+using System;
+using System.Runtime.InteropServices;
+
+#if CSXX_CPU || CSXX_ASCEND
+internal static unsafe partial class GpuGraphs
+{
+    private static GpuGraphStorage* EventOwner(nint evt)
+    {
+        if (evt == IntPtr.Zero) return (GpuGraphStorage*)IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* h = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            if (body->Events != IntPtr.Zero && (nint)Lane(body->Events,evt) != IntPtr.Zero) return body;
+            cursor = h->Next;
+        }
+        return (GpuGraphStorage*)IntPtr.Zero;
+    }
+
+    private static int FailCapture(GpuGraphStorage* body, int reason)
+    {
+        if (body->Status == Cuda.cudaStreamCaptureStatusInvalidated)
+            return Cuda.cudaErrorStreamCaptureInvalidated;
+        body->Status = Cuda.cudaStreamCaptureStatusInvalidated;
+        return reason;
+    }
+
+    internal static int QueryEvent(nint evt)
+    {
+        if (!Any()) return Cuda.cudaSuccess;
+        Enter();
+        GpuGraphStorage* body = EventOwner(evt);
+        int rc = (nint)body == IntPtr.Zero ? Cuda.cudaSuccess : FailCapture(body,Cuda.cudaErrorCapturedEvent);
+        Exit();
+        return rc;
+    }
+
+    internal static void ForgetEvent(nint evt)
+    {
+        if (!Any()) return;
+        Enter();
+        GpuGraphStorage* body = EventOwner(evt);
+        // Zero is never a valid event handle. Keep the allocation until End
+        // so that a reused native event address cannot inherit dependencies.
+        if ((nint)body != IntPtr.Zero)
+        {
+            GpuCaptureLane* e = Lane(body->Events,evt);
+            e->Key = IntPtr.Zero;
+        }
+        Exit();
+    }
+
+    // True means capture handled this operation, including any errors.
+    // A normal event takes a snapshot. An external event is a replayable
+    // node, so the dependency is on actual device work outside the graph.
+    internal static bool TryEvent(nint stream, nint evt, bool wait, bool external, out int rc)
+    {
+        rc = Cuda.cudaSuccess;
+        if (!Any()) return false;
+        rc = Legacy(stream,true);
+        if (rc != 0) return true;
+        if (evt == IntPtr.Zero)
+        {
+            rc = Cuda.cudaErrorInvalidResourceHandle;
+            return true;
+        }
+#if CSXX_CPU
+        rc = GpuHandles.Get(evt,true,out uint eventFlags,out long stamp);
+        if (rc != 0) return true;
+#endif
+        rc = Cuda.cudaStreamGetFlags(stream,out uint flags);
+        if (rc != 0) return true;
+        if (external)
+        {
+            if (!Capturing(stream)) return false;
+            int kind = wait ? Cuda.cudaGraphNodeTypeWaitEvent : Cuda.cudaGraphNodeTypeEventRecord;
+            rc = Append(stream,new GraphParams { Kind = kind, Event = evt });
+            return true;
+        }
+#if CSXX_ASCEND
+        // Query the native runtime outside the graph registry lock. Its
+        // opaque RI model cannot join a portable capture by waiting.
+        bool native = false;
+        if (wait && stream != IntPtr.Zero && !Capturing(stream))
+        {
+            rc = Cuda.cudaStreamIsCapturing(stream,out int state);
+            if (rc != 0) return true;
+            native = state != Cuda.cudaStreamCaptureStatusNone;
+        }
+#endif
+        Enter();
+        try
+        {
+            GpuGraphHandle* h = Capture(stream);
+            GpuGraphStorage* owner = EventOwner(evt);
+            if ((nint)h == IntPtr.Zero && (nint)owner == IntPtr.Zero) return false;
+            GpuGraphStorage* body = (GpuGraphStorage*)IntPtr.Zero;
+            if ((nint)h != IntPtr.Zero) body = (GpuGraphStorage*)h->Storage;
+            if (((nint)owner != IntPtr.Zero && owner->Status == Cuda.cudaStreamCaptureStatusInvalidated) ||
+                ((nint)body != IntPtr.Zero && body->Status == Cuda.cudaStreamCaptureStatusInvalidated))
+            {
+                rc = Cuda.cudaErrorStreamCaptureInvalidated;
+                return true;
+            }
+            if ((nint)owner != IntPtr.Zero && (nint)body != IntPtr.Zero && (nint)owner != (nint)body)
+            {
+                rc = FailCapture(body,Cuda.cudaErrorStreamCaptureMerge);
+                FailCapture(owner,Cuda.cudaErrorStreamCaptureMerge);
+                return true;
+            }
+            if (wait && (nint)owner == IntPtr.Zero)
+            {
+                rc = FailCapture(body,Cuda.cudaErrorStreamCaptureIsolation);
+                return true;
+            }
+            if ((nint)body == IntPtr.Zero)
+            {
+                if (!wait || stream == IntPtr.Zero)
+                {
+                    rc = FailCapture(owner,!wait ? Cuda.cudaErrorCapturedEvent : Cuda.cudaErrorStreamCaptureImplicit);
+                    return true;
+                }
+#if CSXX_ASCEND
+                if (native)
+                {
+                    rc = FailCapture(owner,Cuda.cudaErrorStreamCaptureMerge);
+                    return true;
+                }
+#endif
+                body = owner;
+                GpuCaptureLane* fork = NewLane(stream,body->Lanes);
+                fork->Blocking = (flags & Cuda.cudaStreamNonBlocking) == 0U;
+                body->Lanes = (nint)fork;
+            }
+            GpuCaptureLane* lane = Lane(body->Lanes,stream);
+            GpuCaptureLane* e = Lane(body->Events,evt);
+            if (wait)
+                rc = Change(body,lane,e->Storage,IntPtr.Zero,(ulong)e->Count,false,false);
+            else
+            {
+                if ((nint)e == IntPtr.Zero)
+                {
+                    e = NewLane(evt,body->Events);
+                    body->Events = (nint)e;
+                }
+                rc = Change(body,e,lane->Storage,IntPtr.Zero,(ulong)lane->Count,true,false);
+            }
+            return true;
+        }
+        finally { Exit(); }
+    }
+}
+#endif

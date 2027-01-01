@@ -333,6 +333,8 @@ public static partial class Cuda
         if (size == 0UL || size > (ulong)long.MaxValue ||
             (flags != cudaMemAttachGlobal && flags != cudaMemAttachHost)) return cudaErrorInvalidValue;
 #if CSXX_ASCEND
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
         if (flags != cudaMemAttachGlobal) return cudaErrorNotSupported;
         try { return aclrtMemAllocManaged(out devPtr, size, 1U); }
         catch (EntryPointNotFoundException) { return cudaErrorNotSupported; }
@@ -350,6 +352,8 @@ public static partial class Cuda
         if (bytes == 0UL || bytes > (ulong)long.MaxValue || (flags & ~7U) != 0U)
             return cudaErrorInvalidValue;
 #if CSXX_ASCEND
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
         if ((flags & ~cudaHostAllocMapped) != 0U) return cudaErrorNotSupported;
         int status = cudaGetDevice(out int ordinal);
         if (status != 0) return status;
@@ -462,6 +466,8 @@ public static partial class Cuda
     private static int ReleaseHost(nint ptr, bool external)
     {
         if (ptr == IntPtr.Zero) return external ? cudaErrorInvalidValue : cudaSuccess;
+        int conflict = GpuGraphs.Conflict(false);
+        if (conflict != 0) return conflict;
         int status = GpuRanges.Release(ptr, true, external, out GpuAllocation value);
         if (status != 0) return status;
 #if CSXX_ASCEND

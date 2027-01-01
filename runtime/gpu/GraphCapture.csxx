@@ -1,0 +1,358 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+#if CSXX_CPU || CSXX_ASCEND
+// A CPU capture and an Ascend capture into an existing graph share the
+// editable DAG. Normal Ascend capture still goes through native CANN RI.
+internal static unsafe partial class GpuGraphs
+{
+    private static int active;
+    [ThreadStatic] private static int interaction;
+    [ThreadStatic] private static long identity;
+
+    private static long ThreadIdentity()
+    {
+        if (identity == 0L) identity = Interlocked.Increment(ref sequence);
+        return identity;
+    }
+
+    internal static int Exchange(ref int mode)
+    {
+        if (mode < 0 || mode > Cuda.cudaStreamCaptureModeRelaxed) return Cuda.cudaErrorInvalidValue;
+        int previous = interaction;
+        interaction = mode;
+        mode = previous;
+        return Cuda.cudaSuccess;
+    }
+
+    private static GpuGraphHandle* Capture(nint stream)
+    {
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* item = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (body->Lanes != IntPtr.Zero && (nint)Lane(body->Lanes,stream) != IntPtr.Zero)
+                return item;
+            cursor = item->Next;
+        }
+        return (GpuGraphHandle*)IntPtr.Zero;
+    }
+
+    private static bool Any() => Interlocked.CompareExchange(ref active, 0, 0) != 0;
+
+    internal static bool Capturing(nint stream)
+    {
+        if (stream == IntPtr.Zero || !Any()) return false;
+        Enter();
+        bool yes = (nint)Capture(stream) != IntPtr.Zero;
+        Exit();
+        return yes;
+    }
+
+    // The driver permits querying the capture *state* of a legacy stream
+    // without invalidating the blocking capture. Submitting work is different.
+    internal static int Legacy(nint stream, bool submit)
+    {
+        if (stream != IntPtr.Zero || !Any()) return Cuda.cudaSuccess;
+        int rc = Cuda.cudaSuccess;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* h = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            nint next = body->Lanes;
+            while (next != IntPtr.Zero)
+            {
+                GpuCaptureLane* lane = (GpuCaptureLane*)next;
+                if (lane->Blocking)
+                {
+                    rc = Cuda.cudaErrorStreamCaptureImplicit;
+                    if (submit) body->Status = Cuda.cudaStreamCaptureStatusInvalidated;
+                    break;
+                }
+                next = lane->Next;
+            }
+            cursor = h->Next;
+        }
+        Exit();
+        return rc;
+    }
+
+    internal static int BeforeLaunch(nint stream, out bool capture)
+    {
+        capture = false;
+        if (!Any()) return Cuda.cudaSuccess;
+        if (stream == IntPtr.Zero) return Legacy(stream,true);
+        capture = Capturing(stream);
+        return Cuda.cudaSuccess;
+    }
+
+    internal static int Begin(nint stream, int mode, nint graph, nint dependencies, nint data, ulong size)
+    {
+        if (mode < 0 || mode > Cuda.cudaStreamCaptureModeRelaxed) return BadNode;
+        if (stream == IntPtr.Zero) return Cuda.cudaErrorStreamCaptureUnsupported;
+        int rc = Cuda.cudaStreamGetFlags(stream,out uint flags);
+        if (rc != 0) return rc;
+        long owner = ThreadIdentity();
+        Enter();
+        try
+        {
+            if ((nint)Capture(stream) != IntPtr.Zero) return Cuda.cudaErrorStreamCaptureUnsupported;
+            bool own = graph == IntPtr.Zero;
+            GpuGraphHandle* item;
+            GpuGraphStorage* body;
+            if (own)
+            {
+                body = NewDag();
+                item = Make((nint)body,false);
+            }
+            else
+            {
+                rc = Dag(graph,false,out nint storage);
+                if (rc != 0) return rc;
+                body = (GpuGraphStorage*)storage;
+                if (body->Parent != IntPtr.Zero || body->Lanes != IntPtr.Zero) return BadNode;
+                item = Find(graph,false);
+            }
+            GpuCaptureLane* lane = NewLane(stream,IntPtr.Zero);
+            lane->Blocking = (flags & Cuda.cudaStreamNonBlocking) == 0U;
+            rc = Change(body,lane,dependencies,data,size,true,false);
+            if (rc != 0)
+            {
+                FreeLanes((nint)lane);
+                if (own)
+                {
+                    NativeMemory.Free((void*)body);
+                    NativeMemory.Free((void*)item);
+                }
+                return rc;
+            }
+            body->Lanes = (nint)lane;
+            body->OwnCapture = own;
+            body->Stream = stream;
+            body->Owner = owner;
+            body->Mode = mode;
+            body->CaptureId = (ulong)Interlocked.Increment(ref sequence);
+            body->Status = Cuda.cudaStreamCaptureStatusActive;
+            if (own) Link(item);
+            Interlocked.Increment(ref active);
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int Info(nint stream, out int status, out ulong id, out nint graph)
+        => Info(stream,out status,out id,out graph,out nint dependencies,out nint data,out ulong count);
+
+    internal static int Info(nint stream, out int status, out ulong id, out nint graph,
+                             out nint dependencies, out nint data, out ulong count)
+    {
+        graph = IntPtr.Zero;
+        dependencies = IntPtr.Zero;
+        data = IntPtr.Zero;
+        count = 0UL;
+        id = 0UL;
+        status = Cuda.cudaStreamCaptureStatusNone;
+        int conflict = Legacy(stream,false);
+        if (conflict != 0) return conflict;
+        int rc = Cuda.cudaStreamGetFlags(stream,out uint flags);
+        if (rc != 0) return rc;
+        Enter();
+        try
+        {
+            GpuGraphHandle* item = Capture(stream);
+            if ((nint)item == IntPtr.Zero) return Cuda.cudaSuccess;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            status = body->Status;
+            if (status == Cuda.cudaStreamCaptureStatusActive)
+            {
+                graph = item->Handle;
+                id = body->CaptureId;
+                GpuCaptureLane* lane = Lane(body->Lanes,stream);
+                if (lane->Count > 0)
+                {
+                    dependencies = lane->Storage;
+                    data = IntPtr.Add(dependencies,lane->Capacity*8);
+                    count = (ulong)lane->Count;
+                }
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int End(nint stream, out nint graph)
+    {
+        graph = IntPtr.Zero;
+        int rc = Cuda.cudaStreamGetFlags(stream,out uint flags);
+        if (rc != 0) return rc;
+        long owner = ThreadIdentity();
+        Enter();
+        try
+        {
+            GpuGraphHandle* item = Capture(stream);
+            if ((nint)item == IntPtr.Zero) return Cuda.cudaErrorStreamCaptureUnmatched;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (stream != body->Stream) return Cuda.cudaErrorStreamCaptureUnmatched;
+            if (body->Mode != Cuda.cudaStreamCaptureModeRelaxed && body->Owner != owner)
+                return Cuda.cudaErrorStreamCaptureWrongThread;
+            if (body->Status == Cuda.cudaStreamCaptureStatusInvalidated)
+                rc = Cuda.cudaErrorStreamCaptureInvalidated;
+            else if (!Joined(body)) rc = Cuda.cudaErrorStreamCaptureUnjoined;
+            Interlocked.Decrement(ref active);
+            FreeLanes(body->Lanes);
+            FreeLanes(body->Events);
+            body->Lanes = IntPtr.Zero;
+            body->Events = IntPtr.Zero;
+            body->Status = Cuda.cudaStreamCaptureStatusNone;
+            if (rc == 0) graph = item->Handle;
+            else if (body->OwnCapture)
+            {
+                Unlink(item);
+                DropDag(body);
+                NativeMemory.Free((void*)body);
+                NativeMemory.Free((void*)item);
+            }
+            // On failure the caller keeps an existing editable graph with
+            // its completed edits. Never release a caller-owned graph.
+            return rc;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int Invalidate(nint stream)
+    {
+        int rc = Cuda.cudaSuccess;
+        if (!Any()) return rc;
+        if (stream == IntPtr.Zero) return Legacy(stream,true);
+        Enter();
+        GpuGraphHandle* item = Capture(stream);
+        if ((nint)item != IntPtr.Zero)
+        {
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            rc = body->Status == Cuda.cudaStreamCaptureStatusInvalidated
+                ? Cuda.cudaErrorStreamCaptureInvalidated : Cuda.cudaErrorStreamCaptureUnsupported;
+            body->Status = Cuda.cudaStreamCaptureStatusInvalidated;
+        }
+        Exit();
+        return rc;
+    }
+
+    // Conflicting synchronization always invalidates. Potentially unsafe
+    // allocation calls also honor the thread's push/pop interaction mode.
+    internal static int Conflict(bool synchronize)
+    {
+        if (!Any() || (!synchronize && interaction == Cuda.cudaStreamCaptureModeRelaxed))
+            return Cuda.cudaSuccess;
+        long owner = ThreadIdentity();
+        int rc = Cuda.cudaSuccess;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* item = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (body->Status != Cuda.cudaStreamCaptureStatusNone &&
+                (synchronize || (body->Owner == owner && body->Mode != Cuda.cudaStreamCaptureModeRelaxed) ||
+                (interaction == Cuda.cudaStreamCaptureModeGlobal && body->Mode == Cuda.cudaStreamCaptureModeGlobal)))
+            {
+                body->Status = Cuda.cudaStreamCaptureStatusInvalidated;
+                rc = Cuda.cudaErrorStreamCaptureUnsupported;
+            }
+            cursor = item->Next;
+        }
+        Exit();
+        return rc;
+    }
+
+    private static int Append(nint stream, GraphParams p)
+    {
+        bool stored = false;
+        Enter();
+        try
+        {
+            GpuGraphHandle* item = Capture(stream);
+            if ((nint)item == IntPtr.Zero) return Cuda.cudaErrorStreamCaptureUnmatched;
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (body->Status == Cuda.cudaStreamCaptureStatusInvalidated)
+                return Cuda.cudaErrorStreamCaptureInvalidated;
+            if (body->VertexCount == int.MaxValue) return BadNode;
+            GpuCaptureLane* lane = Lane(body->Lanes,stream);
+            GraphVertex* prior = (GraphVertex*)body->Tail;
+            GraphVertex* node = AppendVertex(body,p);
+            stored = true;
+            nint* ids = (nint*)lane->Storage;
+            for (int i = 0; i < lane->Count; i++)
+            {
+                GraphVertex* parent = prior->Id == ids[i] ? prior : Vertex(body,ids[i],false);
+                Connect(parent,node);
+            }
+            Advance(lane,node);
+            return Cuda.cudaSuccess;
+        }
+        finally
+        {
+            if (!stored) DropParams(p);
+            Exit();
+        }
+    }
+
+    // Flattened bridge arguments are represented as zero-padded little
+    // endian slots. Retain only the raw-device bytes for each argument.
+    internal static int Record(nint stream, nint func, nint packet, int size)
+    {
+        if (size < 0 || size > 16384 || packet == IntPtr.Zero) return BadNode;
+        string layout = Cuda.KernelLayout(func,out string name);
+        if (layout == null) return Cuda.cudaErrorInvalidDeviceFunction;
+        int count = layout.Length;
+        int skip = func.ToInt64() < 0L ? 0 : 6;
+        if (size != (count+skip)*8) return BadNode;
+        int* dims = (int*)packet;
+        cudaKernelNodeParams k = default;
+        k.func = func;
+        k.gridDim = skip == 0 ? new dim3(1) : new dim3(dims[0],dims[2],dims[4]);
+        k.blockDim = skip == 0 ? new dim3(1) : new dim3(dims[6],dims[8],dims[10]);
+        if (count > 0)
+        {
+            nint* argv = (nint*)NativeMemory.AllocZeroed((nuint)(16*count));
+            byte* src = (byte*)packet;
+            for (int i = 0; i < count; i++)
+            {
+                byte* dst = (byte*)(&argv[count+i]);
+                int width = layout[i] - '0';
+                for (int b = 0; b < width; b++) dst[b] = src[8*(i+skip)+b];
+                argv[i] = (nint)dst;
+            }
+            k.kernelParams = (nint)argv;
+        }
+        return Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeKernel, Kernel = k });
+    }
+
+    internal static int CaptureLinear(nint stream, nint dst, nint src, ulong bytes, int kind)
+        => Append(stream,Linear(dst,src,bytes,kind));
+
+    internal static int CaptureCopy(nint stream, cudaMemcpy3DParms p)
+        => Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeMemcpy, Copy = p });
+
+    internal static int CaptureFill(nint stream, nint dst, ulong pitch, int value, ulong width, ulong height)
+    {
+        cudaMemsetParams p = new cudaMemsetParams { dst = dst, pitch = pitch, value = (uint)(value & 255),
+                                                   elementSize = 1U, width = width, height = height };
+        return Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeMemset, Fill = p });
+    }
+
+    internal static int Host(nint stream, nint fn, nint userData)
+    {
+        cudaHostNodeParams host = new cudaHostNodeParams { fn = fn, userData = userData };
+        return Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeHost, Host = host });
+    }
+
+#if CSXX_CPU
+    private static int Execute(GpuGraphStorage* body, nint stream) => RunDag(body,stream);
+    private static int Release(GpuGraphStorage* body) => Cuda.cudaSuccess;
+#endif
+}
+#endif

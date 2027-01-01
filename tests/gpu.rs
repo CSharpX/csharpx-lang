@@ -1037,6 +1037,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphNodes.csxx").unwrap(),
         ),
         (
+            "GraphCapture.csxx",
+            fs::read_to_string("runtime/gpu/GraphCapture.csxx").unwrap(),
+        ),
+        (
             "GraphDag.csxx",
             fs::read_to_string("runtime/gpu/GraphDag.csxx").unwrap(),
         ),
@@ -1059,6 +1063,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
         (
             "Attributes.csxx",
             fs::read_to_string("runtime/gpu/Attributes.csxx").unwrap(),
+        ),
+        (
+            "GraphFrontier.csxx",
+            fs::read_to_string("runtime/gpu/GraphFrontier.csxx").unwrap(),
+        ),
+        (
+            "GraphEvents.csxx",
+            fs::read_to_string("runtime/gpu/GraphEvents.csxx").unwrap(),
         ),
         (
             "DeviceControl.csxx",
@@ -2358,6 +2370,12 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
         if backend == "cpu" {
             assert_eq!(abi["parameters"][3]["cpu_capture_offset"], 24);
             assert_eq!(abi["cpu_capture_bytes"], 48);
+        }
+        if backend == "nvidia" {
+            assert!(abi["portable_capture_bytes"].is_null());
+        } else {
+            assert_eq!(abi["parameters"][3]["portable_capture_offset"], 24);
+            assert_eq!(abi["portable_capture_bytes"], 48);
         }
         assert_eq!(
             plan["lowering"],
@@ -3721,6 +3739,33 @@ fn trace_launches_reports_cpu_replay_and_return_codes_only_when_requested() {
             .status
             .success()
     );
+}
+
+#[test]
+fn editable_capture_frontiers_and_cross_stream_events_preserve_dependencies() {
+    let example = Path::new("examples/GpuCapture");
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", example, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", example, &backend).arg("--release")),
+        "Two streams, editable dependencies and three matrix replays passed\n"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::copy(example.join("Kernels.csxx"), root.join("Kernels.csxx")).unwrap();
+    fs::copy(
+        "tests/gpu/CaptureDependencies.csxx",
+        root.join("Program.csxx"),
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Capture dependencies passed\n"
+        );
+    }
 }
 
 #[test]

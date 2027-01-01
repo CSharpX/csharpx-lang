@@ -1,0 +1,12 @@
+static unsafe class Kernels
+{
+    public static void Initialize(float* dst, int width, int diagonal)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < width*width)
+            dst[i] = diagonal == 0 ? (float)(i%13-6) : (i%width == i/width ? (float)diagonal : 0.0f);
+    }
+
+    public static void Product(float* a, float* b, float* c, int m, int k, int n)
+        => TileMatmul(a,b,c,m,k,n);
+}

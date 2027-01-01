@@ -115,6 +115,8 @@ public static partial class Cuda
         int status = ValidateLocation(location);
         if (status != 0) return status;
 #if CSXX_ASCEND
+        status = GpuGraphs.Invalidate(stream);
+        if (status != 0) return status;
         // Forward the original byte range. Rounding to a CANN granule here
         // can access memory the caller did not allocate.
         try { return aclrtMemManagedPrefetchAsync(devPtr, count, location, flags, stream); }

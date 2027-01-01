@@ -341,6 +341,7 @@ internal static unsafe class GpuArrays
     {
         // The extent is in array elements when either endpoint is an
         // array. A linear endpoint's X offset is still measured in bytes.
+        cudaMemcpy3DParms recorded = p;
         ArraySlice src = default;
         ArraySlice dst = default;
         int rc;
@@ -369,7 +370,7 @@ internal static unsafe class GpuArrays
                 if (p.kind < cudaMemcpyDefault) p.kind |= 1;
             }
             p.extent.width *= bytes;
-            return Cuda.CopyLinearVolume(p, queued, stream);
+            return Cuda.CopyLinearVolume(p,queued,stream,recorded);
         }
         finally
         {

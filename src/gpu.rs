@@ -414,8 +414,8 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/Graphs.csxx"),
         ),
         (
-            generated.join("GraphCpu.csxx"),
-            include_str!("../runtime/gpu/GraphCpu.csxx"),
+            generated.join("GraphCapture.csxx"),
+            include_str!("../runtime/gpu/GraphCapture.csxx"),
         ),
         (
             generated.join("Memory.csxx"),
@@ -476,6 +476,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         (
             generated.join("Attributes.csxx"),
             include_str!("../runtime/gpu/Attributes.csxx"),
+        ),
+        (
+            generated.join("GraphFrontier.csxx"),
+            include_str!("../runtime/gpu/GraphFrontier.csxx"),
+        ),
+        (
+            generated.join("GraphEvents.csxx"),
+            include_str!("../runtime/gpu/GraphEvents.csxx"),
         ),
         (
             generated.join("DeviceControl.csxx"),

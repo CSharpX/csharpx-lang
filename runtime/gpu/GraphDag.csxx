@@ -58,8 +58,7 @@ internal static unsafe partial class GpuGraphs
         return Cuda.cudaSuccess;
     }
 
-    // The caller holds gate. Captured commands / model instances have
-    // their own runtime representation and are not editable explicit DAGs.
+    // The caller holds gate. Only native CANN models are opaque.
     private static int Dag(nint handle, bool exec, out nint storage)
     {
         storage = IntPtr.Zero;
@@ -235,6 +234,7 @@ internal static unsafe partial class GpuGraphs
             GraphVertex* victim = Locate(node,out nint owner);
             if ((nint)victim == IntPtr.Zero) return BadNode;
             GpuGraphStorage* body = (GpuGraphStorage*)owner;
+            if (body->Status != Cuda.cudaStreamCaptureStatusNone) return BadNode;
             nint cursor = body->Vertices;
             nint previous = IntPtr.Zero;
             while (cursor != IntPtr.Zero)
@@ -348,7 +348,11 @@ internal static unsafe partial class GpuGraphs
                 GraphVertex* src = Vertex(body,sources[i],false);
                 GraphVertex* dst = Vertex(body,targets[i],false);
                 if (add) Connect(src,dst);
-                else Disconnect(src,dst);
+                else
+                {
+                    if (body->Lanes != IntPtr.Zero) ForgetBranch(body,src);
+                    Disconnect(src,dst);
+                }
             }
             return Cuda.cudaSuccess;
         }

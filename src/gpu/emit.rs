@@ -480,7 +480,6 @@ pub(super) fn bindings(
         )?;
     }
     module.records.bindings(&mut out, true)?;
-    let mut replay = capture::Replay::new(trace);
     let mut dynamic = dynamic::Table::default();
     for (id, f) in module.program.functions.iter().enumerate() {
         if f.external.is_some() || !module.entries.contains(name(f)?) {
@@ -508,31 +507,27 @@ pub(super) fn bindings(
                 write!(args, ", {arg}")?;
             }
         }
-        if let Some(plan) = module.tiles.get(&id) {
+        let tile = module.tiles.get(&id);
+        let binding = capture::Binding {
+            backend,
+            library,
+            name,
+            id,
+            tile: tile.is_some(),
+            public: access == "public",
+            trace,
+        };
+        dynamic.add(&mut out, &binding, &entry)?;
+        binding.emit(&mut out, &abi, tile.and_then(|p| p.acl_type(backend)))?;
+        if tile.is_some() {
             let decl = decl.trim_start_matches(", ");
             let args = args.trim_start_matches(", ");
-            if let Some((dtype, transposed)) = plan.acl_type(backend) {
-                let run = format!(
-                    "CSharpX.Gpu.AscendMm.Run({args}, stream, CSharpX.Gpu.AscendMm.{dtype}, {transposed})"
-                );
-                let call = replay.call(name, run);
-                writeln!(
-                    out,
-                    "    {access} static int @{name}({decl}, nint stream) => {call};\n    {access} static int @{name}({decl}) => @{name}({args}, IntPtr.Zero);"
-                )?;
-                continue;
-            }
-            replay.binding(&mut out, backend, library, name, id, true, &abi)?;
             writeln!(
                 out,
                 "    {access} static int @{name}({decl}) => csxx_invoke_{id}({args}, IntPtr.Zero);\n    {access} static int @{name}({decl}, nint stream) => csxx_invoke_{id}({args}, stream);"
             )?;
             continue;
         }
-        if access == "public" {
-            dynamic.add(&mut out, backend, library, name, id, &entry)?;
-        }
-        replay.binding(&mut out, backend, library, name, id, false, &abi)?;
         for (dim, axes) in [
             ("int", "grid, 1, 1, block, 1, 1"),
             ("Dim3", "grid.x, grid.y, grid.z, block.x, block.y, block.z"),
@@ -545,7 +540,6 @@ pub(super) fn bindings(
             }
         }
     }
-    replay.finish(&mut out)?;
     dynamic.finish(&mut out, backend)?;
     super::specialize::bindings(&mut out, module)?;
     out.push_str("}\n");

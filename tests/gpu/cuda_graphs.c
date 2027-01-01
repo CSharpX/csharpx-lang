@@ -50,6 +50,23 @@ cudaError_t cudaStreamGetCaptureInfo_v3(cudaStream_t s, enum cudaStreamCaptureSt
     *data = edges;
     return cudaStreamGetCaptureInfo_v2(s, status, id, graph, deps, count);
 }
+cudaError_t cudaStreamBeginCaptureToGraph(cudaStream_t s, cudaGraph_t graph,
+        const cudaGraphNode_t *deps, const cudaGraphEdgeData *data, size_t count,
+        enum cudaStreamCaptureMode mode) {
+    assert(s == S && graph == G && deps == nodes && data == edges && count == 0x100000007ULL);
+    assert(!capturing && mode == cudaStreamCaptureModeRelaxed);
+    capturing = 1;
+    return 0;
+}
+cudaError_t cudaStreamUpdateCaptureDependencies(cudaStream_t s, cudaGraphNode_t *deps, size_t n, unsigned flags) {
+    assert(s == S && deps == nodes && n == 0x100000007ULL && flags == 0 && capturing);
+    return 0;
+}
+cudaError_t cudaStreamUpdateCaptureDependencies_v2(cudaStream_t s, cudaGraphNode_t *deps,
+        const cudaGraphEdgeData *data, size_t count, unsigned flags) {
+    assert(s == S && deps == nodes && data == edges && count == 0x100000007ULL && capturing);
+    return flags == 1 ? 0 : 401;
+}
 cudaError_t cudaStreamEndCapture(cudaStream_t s, cudaGraph_t *graph) {
     assert(s == S && capturing);
     capturing = 0;

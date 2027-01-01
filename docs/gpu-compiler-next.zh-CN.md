@@ -417,11 +417,11 @@ K=8、E=32、F=128。每个输入行产生 K 个分配，`s=t*K+j` 是原顺序�
 和 [CANN 9.2](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/15_model_running_instance_management.md)
 分别处理图、可执行句柄和被捕获参数指向的存储。
 
-1. `src/gpu/emit/capture.rs::Replay::binding` 复用 `module.records.entry(f)` 展开的标量表。
+1. `src/gpu/emit/capture.rs::Binding::emit` 复用 `module.records.entry(f)` 展开的标量表。
    普通 kernel 前六项是网格和线程块，tile 入口没有这六项。每个标量按 ABI 宽度写到
    独立 8 字节槽，bool 和窄整数在主机已扩宽，Half 和 BF16 保留原位型。录制不保存流。
-   生成的 `Kernels.__csxxReplay` 匹配函数编号与总字节数，用启动时的流调用原入口。
-   只为 CPU 模拟生成这段代码。NVIDIA、昇腾走驱动原生捕获。
+   CPU 和昇腾已有图捕获通过 `GpuGraphs.Record` 转成图节点，回放共用 `Kernels.__csxxLaunch`。
+   NVIDIA 直接交给 CUDA。昇腾普通流捕获仍使用 CANN 原生模型，详见 P0.28。
 2. `runtime/gpu/Graphs.csxx` 在昇腾调用 `aclmdlRICaptureBegin/End`。`aclmdlRI` 由
    源图和所有实例共同持有。销毁源图只减一次引用。最后一个引用等待完成事件，再销毁
    事件和模型。等待失败保留事件，模型销毁失败保留实例以供重试。避免把 id、句柄、指针
@@ -917,6 +917,7 @@ python3 -c 'import json; x=json.load(open("target/abi.json")); print(x["launch_a
 | `host_index` | 14 | 显式网格的 C 入口有六个维度和一个 stream 前缀 |
 | `host_bytes` | 4 | bool 在桥接时转换为 0 或 1 |
 | `cpu_capture_offset` | 104 | 8 × (6 + 7)，重放时另传 stream |
+| `portable_capture_offset` | 104 | CPU 和昇腾已有图捕获均使用此值，NVIDIA 为 null |
 
 `Cuda.Kernel` 仅接受 `raw_launch=true` 的条目。`raw_extent` 是最后一项的末端，
 没有末尾补齐。`cudaLaunchKernel` 接受逐个指向实参存储的地址。连续字节区不能直接
@@ -1533,3 +1534,54 @@ unsafe
 验收用 `cargo test --bin csxx -- parser::`、`cargo test --test pointers --test definite`
 和 `python3 tools/probe_gpu_compiler.py target/debug/csxx --require pointer_assignment`。
 上面的程序不传参数时，Roslyn 5.9 和本分支 Debug、Release 都依次输出 8、15。
+
+## P0.28 同一个启动 ABI 支持可编辑捕获、原生驱动和 ACLNN
+
+实现集中在 [capture.rs](../src/gpu/emit/capture.rs)、[dynamic.rs](../src/gpu/emit/dynamic.rs)、
+[GraphCapture.csxx](../runtime/gpu/GraphCapture.csxx)、[GraphEvents.csxx](../runtime/gpu/GraphEvents.csxx)
+和 [GraphFrontier.csxx](../runtime/gpu/GraphFrontier.csxx)。
+[CUDA 12.6 流接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__STREAM.html)
+允许在捕获期间对图执行查询、插入、实例化等操作，禁止销毁和删除节点。
+[编程指南的跨流依赖示例](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#cross-stream-dependencies-and-events)
+说明分叉之后如何回到发起流。可直接运行 [GpuCapture](../examples/GpuCapture/Program.csxx)。
+
+### 从一次调用到可编辑的 kernel 节点
+
+1. 在 `bindings` 中先用 `records.entry` 展开形参，再建立一个 `Binding`。普通函数由
+   `grid[3],block[3],stream,args…` 进入桥接层。Tile 由 `args…,stream` 进入。
+   ACLNN 路径也要先判断捕获状态，否则生成代码会在录制时执行分配与设备调用。
+2. `gpu plan` 里的 `portable_capture_bytes` 为 `8*(prefix+leaf_count)`，
+   `prefix` 在普通函数中为 6，在 Tile 中为 0。以 `Initialize(float*,int,int)`
+   为例，包长 72 字节。指针从 48 开始，两个 int 分别从 56 和 64 开始。
+   `Product` 有三个指针和三个 int，包长 48 字节。目标都是 64 位小端。
+3. `Record` 根据设备布局复制每个叶子的低 1、2、4 或 8 字节，前一半区域存储
+   `argv` 指针，后一半区域按 8 字节对齐保存参数。禁止把栈内 `packet` 的地址放进图。
+   形参数据按值冻结，指针指向的数据按回放时的内容读取。克隆和实例化各自深拷贝。
+4. 非 NVIDIA 的 Tile 句柄用负值标记自动几何，`gridDim`、`blockDim` 固定为
+   `(1,1,1)`。检查实际几何时应读 `gpu plan`。`Cuda.Kernel(name)` 只暴露可直接
+   启动的公开函数。图中仍可重放私有实例和 Tile。回放走同一份 `__csxxLaunch`，
+   这样窄整数扩宽、bool 转换与直接调用完全一致。计数放在实际执行点。
+
+### 从事件推导图边
+
+- 每个流保存下一次提交的依赖集合。每次普通记录事件时复制集合，等待事件时做并集。
+  下次插入节点的所有入边来自这个集合，之后只保留刚插入的节点。外部事件标志则显式
+  插入等待或记录节点。依赖数组只借用到该流的下次操作，更新前先校验整个输入并复制，
+  允许将借来的同一块地址传回。非零边注解在移植后端返回 801。
+- 结束时从发起流反向遍历检查每条侧流的最后一次提交。通过旧事件合流后，侧流若又
+  写入则返回 904。显式移除的依赖按文档豁免。对同一个已有图再次录制必须分配新捕获 ID。
+  捕获失败时本实现释放内部新图，已有图仍归调用方，保留已成功的编辑。
+- 昇腾普通捕获使用 CANN 模型。已有图捕获使用主机端 DAG，提交时按拓扑顺序走同一条流。
+  它保证有依赖的任务顺序，不保证互相独立的节点并行执行。ACLNN 的工作区分配和同步
+  仍发生在回放期间。GPU/NPU 真机需要分别测量完成时间与提交耗时。
+
+### 下一步的编译器优化
+
+`__csxxLayout` 和 `__csxxLaunch` 目前各生成一串 handle 判断。对含 170 个入口的
+TorchSharp 包，可以在生成时把入口编号映射到稠密的 `0..N` 下标，保留无效值检查，
+宽度表以只读字节串加 `(start,length)` 表示。用同一张表生成解包和检查逻辑，避免在
+验证、拷贝和回放时分别查找。跨图更新时沿用原始句柄，拒绝来自其他模块的索引。
+在 CPU 下分开测量 1、100、10000 次空启动和同规模图重放，比较首尾入口的中位时延。
+要求 `cargo test --test gpu -- editable_capture graph_replay trace_launches_reports matrix_tile`
+及 `python3 tools/verify_gpu_dispatch.py target/debug/csxx --check docs/gpu-tile-dispatch.zh-CN.md`
+通过。[异常用例](../tests/gpu/CaptureDependencies.csxx) 覆盖借用、分叉、失效、更新和默认流。

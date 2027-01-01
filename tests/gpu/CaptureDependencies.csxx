@@ -1,0 +1,191 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint none = IntPtr.Zero;
+Check(cudaStreamCreateWithFlags(out nint s,cudaStreamNonBlocking));
+Check(cudaStreamCreateWithFlags(out nint t,cudaStreamNonBlocking));
+Check(cudaEventCreate(out nint fork));
+Check(cudaEventCreate(out nint joined));
+Check(cudaGraphCreate(out nint g));
+Check(cudaGraphCreate(out nint other));
+Check(cudaGraphAddEmptyNode(out nint a,g,none,0UL));
+Check(cudaGraphAddEmptyNode(out nint b,g,none,0UL));
+Check(cudaGraphAddEmptyNode(out nint foreign,other,none,0UL));
+Check(cudaMalloc(out nint x,64UL));
+Check(cudaMalloc(out nint y,64UL));
+Check(cudaMemset(x,0,64UL));
+if (cudaStreamUpdateCaptureDependencies(s,none,0UL) != cudaErrorIllegalState ||
+    cudaStreamBeginCaptureToGraph(s,g,none,none,1UL,0) != cudaErrorInvalidValue ||
+    cudaStreamBeginCaptureToGraph(s,none,none,none,0UL,0) != cudaErrorInvalidValue)
+    throw new Exception("Initial validation");
+unsafe
+{
+    nint* batch = stackalloc nint[2];
+    batch[0] = a;
+    batch[1] = foreign;
+    ulong* attributes = stackalloc ulong[2];
+    attributes[0] = 0UL;
+    attributes[1] = 1UL;
+    if (cudaStreamBeginCaptureToGraph(s,g,(nint)batch,none,2UL,0) != cudaErrorInvalidValue)
+        throw new Exception("Foreign node");
+    Check(cudaStreamBeginCaptureToGraph(s,g,(nint)batch,(nint)attributes,1UL,0));
+    if (cudaGraphDestroy(g) != cudaErrorInvalidValue || cudaGraphDestroyNode(a) != cudaErrorInvalidValue ||
+        cudaStreamBeginCaptureToGraph(t,g,none,none,0UL,0) != cudaErrorInvalidValue)
+        throw new Exception("Borrowed graph lifetime");
+    batch[0] = b;
+    if (cudaStreamUpdateCaptureDependencies(s,(nint)batch,2UL) != cudaErrorInvalidValue ||
+        cudaStreamUpdateCaptureDependencies(s,none,0UL,2U) != cudaErrorInvalidValue)
+        throw new Exception("Bad updates");
+    batch[1] = a;
+    if (cudaStreamUpdateCaptureDependencies_v2(s,(nint)batch,(nint)attributes,2UL) != cudaErrorNotSupported)
+        throw new Exception("Nondefault edge");
+    Check(cudaStreamGetCaptureInfo_v3(s,out int state,out ulong firstId,out nint active,
+        out nint deps,out nint edges,out ulong count));
+    if (state != 1 || firstId == 0UL || active != g || count != 1UL || *(nint*)deps != a || *(ulong*)edges != 0UL)
+        throw new Exception("Failed edits changed the dependency set");
+    Check(cudaStreamUpdateCaptureDependencies(s,(nint)batch,2UL));
+    Check(cudaStreamGetCaptureInfo_v3(s,out state,out ulong id,out active,out deps,out edges,out count));
+    if (count != 2UL || id != firstId || ((nint*)deps)[1] != b || ((ulong*)edges)[1] != 0UL)
+        throw new Exception("Set union");
+    Check(cudaStreamUpdateCaptureDependencies_v2(s,deps,edges,count,cudaStreamSetCaptureDependencies));
+    Check(cudaMemset2DAsync(x,16UL,23,8UL,2UL,s));
+    Check(cudaStreamGetCaptureInfo(s,out state,out id,out active,out deps,out count));
+    nint fill = *(nint*)deps;
+    Check(cudaGraphMemsetNodeGetParams(fill,out var fillParams));
+    count = 0UL;
+    Check(cudaGraphNodeGetDependencies(fill,none,ref count));
+    if (count != 2UL || fillParams.height != 2UL || fillParams.pitch != 16UL || fillParams.width != 8UL)
+        throw new Exception("Pitched fill topology");
+    Check(cudaGraphAddEmptyNode(out nint inserted,g,deps,1UL));
+    Check(cudaStreamUpdateCaptureDependencies(s,(nint)(&inserted),1UL,cudaStreamSetCaptureDependencies));
+    int scale = 2;
+    Check(Kernels.Initialize(1,16,x,4,scale,s));
+    scale = 5;
+    Check(cudaStreamGetCaptureInfo(s,out state,out id,out active,out deps,out count));
+    nint init = *(nint*)deps;
+    Check(cudaGraphKernelNodeGetParams(init,out var k));
+    nint* argv = (nint*)k.kernelParams;
+    if (count != 1UL || k.func != Kernel("Initialize") || k.blockDim.x != 16U ||
+        *(int*)(argv[2]) != 2 || *(nint*)(argv[0]) != x)
+        throw new Exception("Typed launch snapshot");
+    Check(cudaGraphInstantiate(out nint early,g));
+    Check(Kernels.Product(x,x,y,4,4,4,s));
+    Check(cudaStreamGetCaptureInfo(s,out state,out id,out active,out deps,out count));
+    nint product = *(nint*)deps;
+    Check(cudaGraphKernelNodeGetParams(product,out var tile));
+    if (tile.func == none || Kernel("Product") != none || tile.gridDim.x != 1U ||
+        tile.blockDim.y != 1U || tile.func == k.func)
+        throw new Exception("Tile identity");
+    tile.gridDim = new dim3(2);
+    if (cudaGraphKernelNodeSetParams(product,ref tile) != cudaErrorInvalidConfiguration)
+        throw new Exception("Auto grid mutation");
+    Check(cudaStreamEndCapture(s,out nint completed));
+    if (completed != g || Marshal.ReadInt32(x) != 0) throw new Exception("Capture executed");
+    Check(cudaGraphInstantiate(out nint exec,g));
+    nint* changed = stackalloc nint[3];
+    changed[0] = argv[0];
+    changed[1] = argv[1];
+    changed[2] = (nint)(&scale);
+    k.kernelParams = (nint)changed;
+    Check(cudaGraphExecKernelNodeSetParams(exec,init,ref k));
+    scale = 11;
+    Check(cudaStreamBeginCaptureToGraph(s,g,none,none,0UL,0));
+    Check(cudaStreamGetCaptureInfo(s,out state,out id,out active,out deps,out count));
+    if (id == firstId || count != 0UL || deps != none) throw new Exception("Recapture identity");
+    if (cudaStreamQuery(s) != cudaErrorStreamCaptureUnsupported ||
+        cudaStreamEndCapture(s,out completed) != cudaErrorStreamCaptureInvalidated || completed != none)
+        throw new Exception("Caller-owned graph invalidation");
+    Check(cudaGraphDestroy(g));
+    Check(cudaGraphLaunch(early,t));
+    if (*(float*)x != 2.0f) throw new Exception("Early snapshot");
+    Check(cudaGraphLaunch(exec,t));
+    if (*(float*)x != 5.0f || *(float*)y != 25.0f || ((float*)y)[1] != 0.0f)
+        throw new Exception("Kernel update and tile replay");
+    Check(cudaGraphExecDestroy(early));
+    Check(cudaGraphExecDestroy(exec));
+}
+Check(cudaGraphDestroy(other));
+
+Check(cudaStreamBeginCapture(s,0));
+Check(cudaEventRecord(fork,s));
+Check(cudaStreamWaitEvent(t,fork));
+Check(cudaStreamGetCaptureInfo(s,out int status,out ulong ownerId,out nint graph));
+Check(cudaStreamGetCaptureInfo(t,out status,out ulong forkId,out nint side));
+if (forkId != ownerId || graph != side || cudaStreamEndCapture(t,out nint result) != cudaErrorStreamCaptureUnmatched)
+    throw new Exception("Origin ownership");
+Check(cudaMemsetAsync(x,40,4UL,t));
+Check(cudaEventRecord(joined,t));
+Check(cudaMemsetAsync(x,41,4UL,t));
+Check(cudaStreamWaitEvent(s,joined));
+if (cudaStreamEndCapture(s,out result) != cudaErrorStreamCaptureUnjoined || result != none ||
+    cudaGraphDestroy(graph) != cudaErrorInvalidResourceHandle)
+    throw new Exception("Joining an old event must not cover newer side work");
+Check(cudaStreamIsCapturing(t,out status));
+if (status != 0) throw new Exception("Detached side stream");
+
+Check(cudaStreamBeginCapture(s,0));
+Check(cudaEventRecord(fork,s));
+Check(cudaStreamWaitEvent(t,fork));
+Check(cudaMemsetAsync(x,44,4UL,t));
+Check(cudaEventRecord(joined,t));
+Check(cudaStreamWaitEvent(s,joined));
+Check(cudaStreamUpdateCaptureDependencies(s,none,0UL,cudaStreamSetCaptureDependencies));
+Check(cudaStreamEndCapture(s,out graph));
+Check(cudaGraphDestroy(graph));
+
+Check(cudaStreamBeginCapture(s,0));
+Check(cudaEventRecord(fork,s));
+Check(cudaStreamBeginCapture(t,0));
+if (cudaStreamWaitEvent(t,fork) != cudaErrorStreamCaptureMerge ||
+    cudaStreamEndCapture(t,out result) != cudaErrorStreamCaptureInvalidated ||
+    cudaStreamEndCapture(s,out result) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Merge");
+Check(cudaStreamBeginCapture(s,0));
+if (cudaStreamWaitEvent(s,joined) != cudaErrorStreamCaptureIsolation ||
+    cudaStreamEndCapture(s,out result) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Isolation");
+Check(cudaStreamBeginCapture(s,0));
+Check(cudaEventRecord(fork,s));
+if (cudaEventQuery(fork) != cudaErrorCapturedEvent || cudaEventSynchronize(fork) != cudaErrorStreamCaptureInvalidated ||
+    cudaStreamEndCapture(s,out result) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Captured event sync");
+Check(cudaEventRecord(fork,t));
+Check(cudaStreamBeginCapture(s,0));
+Check(cudaStreamWaitEvent(s,fork,cudaEventWaitExternal));
+Check(cudaMemsetAsync(x,43,4UL,s));
+Check(cudaEventRecordWithFlags(joined,s,cudaEventRecordExternal));
+Check(cudaStreamEndCapture(s,out graph));
+ulong length = 0UL;
+Check(cudaGraphGetNodes(graph,none,ref length));
+if (length != 3UL) throw new Exception("External event nodes");
+Check(cudaGraphInstantiate(out nint events,graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphLaunch(events,t));
+Check(cudaGraphExecDestroy(events));
+Check(cudaEventElapsedTime(out float time,fork,joined));
+if (Marshal.ReadInt32(x) != 0x2b2b2b2b || time < 0.0f) throw new Exception("Event replay");
+Check(cudaStreamCreate(out nint blocking));
+Check(cudaStreamBeginCapture(blocking,0));
+if (cudaStreamIsCapturing(none,out status) != cudaErrorStreamCaptureImplicit ||
+    cudaStreamGetCaptureInfo(none,out status,out ownerId,out graph) != cudaErrorStreamCaptureImplicit)
+    throw new Exception("Null-stream state query");
+Check(cudaStreamIsCapturing(blocking,out status));
+if (status != 1) throw new Exception("A state query must preserve capture");
+Check(cudaMemsetAsync(x,47,4UL,t));
+if (Kernels.Initialize(1,16,x,4,9) != cudaErrorStreamCaptureImplicit ||
+    cudaStreamEndCapture(blocking,out graph) != cudaErrorStreamCaptureInvalidated ||
+    Marshal.ReadInt32(x) != 0x2f2f2f2f)
+    throw new Exception("Implicit dependency conflict");
+Check(cudaStreamBeginCapture(blocking,0));
+if (cudaMemcpy(y,x,4UL,cudaMemcpyDeviceToDevice) != cudaErrorStreamCaptureImplicit ||
+    cudaStreamEndCapture(blocking,out graph) != cudaErrorStreamCaptureInvalidated)
+    throw new Exception("Synchronous legacy copy");
+Check(cudaStreamDestroy(blocking));
+Check(cudaEventDestroy(joined));
+Check(cudaEventDestroy(fork));
+Check(cudaStreamDestroy(s));
+Check(cudaStreamDestroy(t));
+Check(cudaFree(x));
+Check(cudaFree(y));
+Console.WriteLine("Capture dependencies passed");

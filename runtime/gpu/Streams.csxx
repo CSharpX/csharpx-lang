@@ -152,10 +152,14 @@ public static partial class Cuda
     {
         if (fn == IntPtr.Zero) return cudaErrorInvalidValue;
         if (Marshal.IsLocalDelegatePointer(fn)) return cudaErrorNotSupported;
+#if CSXX_CPU || CSXX_ASCEND
+        int conflict = GpuGraphs.BeforeLaunch(stream,out bool capture);
+        if (conflict != 0) return conflict;
+        if (capture) return GpuGraphs.Host(stream,fn,userData);
+#endif
 #if CSXX_CPU
         int rc = cudaStreamGetFlags(stream, out uint flags);
         if (rc != cudaSuccess) return rc;
-        if (GpuGraphs.Capturing(stream)) return GpuGraphs.Host(stream, fn, userData);
 #if CSXX_GPU_HOST
         return Kernels.__csxxInvokeHost(fn, userData);
 #else
@@ -217,7 +221,8 @@ public static partial class Cuda
     public static int cudaEventRecordWithFlags(nint evt, nint stream, uint flags)
     {
         if (flags == cudaEventRecordDefault) return cudaEventRecord(evt, stream);
-        return flags == cudaEventRecordExternal ? cudaErrorNotSupported : cudaErrorInvalidValue;
+        if (flags != cudaEventRecordExternal) return cudaErrorInvalidValue;
+        return GpuGraphs.TryEvent(stream,evt,false,true,out int rc) ? rc : cudaErrorNotSupported;
     }
 
     private static int ValidateEventFlags(uint flags)
@@ -281,8 +286,9 @@ public static partial class Cuda
 
     public static int cudaStreamWaitEvent(nint stream, nint evt, uint flags)
     {
-        if (flags != cudaEventWaitDefault)
-            return flags == cudaEventWaitExternal ? cudaErrorNotSupported : cudaErrorInvalidValue;
+        if (flags > cudaEventWaitExternal) return cudaErrorInvalidValue;
+        if (GpuGraphs.TryEvent(stream,evt,true,flags == cudaEventWaitExternal,out int rc)) return rc;
+        if (flags == cudaEventWaitExternal) return cudaErrorNotSupported;
         int status = cudaStreamSynchronize(stream);
         return status != 0 ? status : cudaEventSynchronize(evt);
     }
@@ -301,6 +307,7 @@ public static partial class Cuda
 
     public static int cudaEventRecord(nint evt, nint stream)
     {
+        if (GpuGraphs.TryEvent(stream,evt,false,false,out int rc)) return rc;
         int status = ValidateStream(stream);
         return status != 0 ? status : GpuHandles.Record(evt);
     }
@@ -308,6 +315,9 @@ public static partial class Cuda
     public static int cudaEventElapsedTime(out float ms, nint start, nint end)
     {
         ms = 0.0f;
+        int rc = GpuGraphs.QueryEvent(start);
+        if (rc == 0) rc = GpuGraphs.QueryEvent(end);
+        if (rc != 0) return rc;
         int status = GpuHandles.Get(start, true, out uint af, out long a);
         if (status != 0) return status;
         status = GpuHandles.Get(end, true, out uint bf, out long b);
@@ -318,7 +328,12 @@ public static partial class Cuda
         return cudaSuccess;
     }
 
-    public static int cudaEventDestroy(nint evt) => GpuHandles.Remove(evt, true);
+    public static int cudaEventDestroy(nint evt)
+    {
+        int rc = GpuHandles.Remove(evt,true);
+        if (rc == 0) GpuGraphs.ForgetEvent(evt);
+        return rc;
+    }
 
     public static int cudaMallocAsync(out nint ptr, ulong bytes, nint stream)
         => GpuPools.AllocateCurrent(out ptr, bytes, stream);
@@ -397,6 +412,8 @@ public static partial class Cuda
 
     public static int cudaStreamDestroy(nint stream)
     {
+        int rc = GpuGraphs.Invalidate(stream);
+        if (rc != 0) return rc;
         int status = aclrtDestroyStream(stream);
         if (status == 0) GpuHandles.Remove(stream, false);
         return status;

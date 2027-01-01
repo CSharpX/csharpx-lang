@@ -17,11 +17,13 @@ if (cudaStreamBeginCapture(IntPtr.Zero, 0) != 900 ||
 Check(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
 Check(cudaStreamGetCaptureInfo(s, out int state, out ulong id, out nint recording));
 if (state != 1 || id == 0UL || recording == IntPtr.Zero ||
-    cudaGraphInstantiate(out nint early, recording) != 400 || early != IntPtr.Zero ||
+    cudaGraphDestroy(recording) != cudaErrorInvalidValue ||
     cudaStreamEndCapture(t, out graph) != 903 ||
     cudaStreamBeginCapture(s, 0) != 900)
     throw new Exception("Capture visibility");
 Check(cudaMemset2DAsync(data, 16UL, 7, 12UL, 2UL, s));
+Check(cudaGraphInstantiate(out nint early,recording));
+Check(cudaGraphExecDestroy(early));
 Check(cudaMemcpy2DAsync(data, 16UL, host, 16UL, 4UL, 2UL, cudaMemcpyHostToDevice, s));
 Check(cudaMemcpyAsync(host, data, 32UL, cudaMemcpyDeviceToHost, s));
 if (Marshal.ReadInt32(data, 0) != 0 || Marshal.ReadInt32(data, 16) != 0)

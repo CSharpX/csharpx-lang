@@ -346,12 +346,12 @@ internal static unsafe class GpuPools
         if (bytes == 0UL || bytes > (ulong)long.MaxValue) return cudaErrorInvalidValue;
         int rc = cudaGetDevice(out int device);
         if (rc != cudaSuccess) return rc;
-#if CSXX_CPU
         rc = GpuGraphs.Invalidate(stream);
         if (rc != cudaSuccess) return rc;
-        rc = cudaStreamGetFlags(stream, out uint flags);
-        if (rc != cudaSuccess) return rc;
         rc = GpuGraphs.Conflict(false);
+        if (rc != cudaSuccess) return rc;
+#if CSXX_CPU
+        rc = cudaStreamGetFlags(stream, out uint flags);
         if (rc != cudaSuccess) return rc;
 #else
         if (stream != IntPtr.Zero)

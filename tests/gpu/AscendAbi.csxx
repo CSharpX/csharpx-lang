@@ -250,6 +250,10 @@ Check(cudaStreamBeginCapture(ordered, captureMode));
 Check(cudaStreamGetCaptureInfo(ordered, out int captureState, out ulong captureId, out nint current));
 if (captureState != 1 || captureId != 4026531841UL || current.ToInt64() != 8589935393L)
     throw new Exception("CANN capture state");
+if (cudaStreamGetCaptureInfo_v3(ordered,out captureState,out captureId,out current,
+        out nint nativeDeps,out nint nativeEdges,out ulong nativeCount) != cudaErrorNotSupported ||
+    cudaStreamUpdateCaptureDependencies(ordered,IntPtr.Zero,0UL) != cudaErrorNotSupported)
+    throw new Exception("Opaque CANN model must not invent a dependency list");
 Check(cudaStreamEndCapture(ordered, out nint graph));
 Check(cudaStreamIsCapturing(ordered, out captureState));
 if (captureState != 0 || current != graph) throw new Exception("CANN capture handle");
@@ -267,6 +271,32 @@ Check(cudaGraphExecDestroy(secondExec));
 if (cudaGraphLaunch(firstExec, ordered) != cudaErrorInvalidResourceHandle ||
     cudaGraphExecDestroy(secondExec) != cudaErrorInvalidResourceHandle)
     throw new Exception("Released CANN graph");
+// Portable capture into an existing graph leaves ordinary RI capture intact.
+Check(cudaGraphCreate(out nint portable));
+Check(cudaGraphAddEmptyNode(out nint baseNode,portable,IntPtr.Zero,0UL));
+unsafe
+{
+    Check(cudaStreamBeginCaptureToGraph(ordered,portable,(nint)(&baseNode),IntPtr.Zero,1UL,0));
+    Check(cudaStreamGetCaptureInfo_v3(ordered,out captureState,out captureId,out current,
+        out nint incoming,out nint annotations,out ulong incomingCount));
+    if (captureState != 1 || captureId == 0UL || current != portable || incomingCount != 1UL ||
+        *(nint*)incoming != baseNode || *(ulong*)annotations != 0UL) throw new Exception("Editable CANN capture");
+    Check(cudaGraphAddEmptyNode(out nint inserted,portable,incoming,incomingCount));
+    Check(cudaStreamUpdateCaptureDependencies(ordered,(nint)(&inserted),1UL,cudaStreamSetCaptureDependencies));
+    int marker = 17;
+    Check(cudaMemsetAsync((nint)(&marker),31,4UL,ordered));
+    Check(cudaMemcpyAsync((nint)(&marker),(nint)(&marker),4UL,cudaMemcpyHostToHost,ordered));
+    Check(cudaStreamGetCaptureInfo(ordered,out captureState,out captureId,out current,out incoming,out incomingCount));
+    Check(cudaGraphMemcpyNodeGetParams(*(nint*)incoming,out var capturedCopy));
+    if (marker != 17 || capturedCopy.extent.width != 4UL || capturedCopy.kind != cudaMemcpyHostToHost)
+        throw new Exception("CANN submitted a recording early");
+    Check(cudaStreamEndCapture(ordered,out current));
+    if (current != portable) throw new Exception("CANN changed graph handle");
+    ulong vertices = 0UL;
+    Check(cudaGraphGetNodes(portable,IntPtr.Zero,ref vertices));
+    if (vertices != 4UL) throw new Exception("CANN portable graph topology");
+}
+Check(cudaGraphDestroy(portable));
 // Stop the second node after a successful prefix. Destruction must still
 // wait for that prefix and retain the handle when waiting fails.
 nint dagData = Marshal.AllocHGlobal(16);

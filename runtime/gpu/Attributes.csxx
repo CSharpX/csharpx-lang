@@ -135,9 +135,10 @@ public static partial class Cuda
         if (devPtr == IntPtr.Zero ||
             (flags != cudaMemAttachGlobal && flags != cudaMemAttachHost && flags != cudaMemAttachSingle) ||
             (flags == cudaMemAttachSingle && stream == IntPtr.Zero)) return cudaErrorInvalidValue;
-#if CSXX_CPU
         int status = GpuGraphs.Invalidate(stream);
-        return status != 0 ? status : GpuHandles.Attach(stream,devPtr,length,flags);
+        if (status != 0) return status;
+#if CSXX_CPU
+        return GpuHandles.Attach(stream,devPtr,length,flags);
 #else
         // ACL managed prefetch does not establish exclusive stream ownership.
         return cudaErrorNotSupported;

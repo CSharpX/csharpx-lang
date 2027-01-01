@@ -17,6 +17,12 @@ if (status != 1 || id3 != id || g3 != graph || deps3 != deps || count3 != count 
 Check(cudaStreamEndCapture(stream, out nint captured));
 Check(cudaStreamGetCaptureInfo(stream, out status));
 if (status != 0 || captured != graph) throw new Exception("End");
+Check(cudaStreamBeginCaptureToGraph(stream,graph,deps,edges,count,cudaStreamCaptureModeRelaxed));
+Check(cudaStreamUpdateCaptureDependencies(stream,deps,count));
+Check(cudaStreamUpdateCaptureDependencies_v2(stream,deps,edges,count,cudaStreamSetCaptureDependencies));
+if (cudaStreamUpdateCaptureDependencies_v2(stream,deps,edges,count) != cudaErrorIllegalState)
+    throw new Exception("v2 flags or status");
+Check(cudaStreamEndCapture(stream,out captured));
 Check(cudaGraphInstantiate(out nint exec, captured));
 if (exec.ToInt64() != 4294967302L ||
     cudaGraphInstantiateWithFlags(out nint other, graph, id) != 701 ||

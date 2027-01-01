@@ -1229,3 +1229,11 @@ fn symmetric_eigensystems_read_only_the_selected_triangle() {
         "Torch eigh passed\n"
     );
 }
+
+#[test]
+fn pseudo_inverse_cutoffs_and_constant_rank_derivatives() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPinv.csxx"), true),
+        "Torch pseudo-inverse passed\n"
+    );
+}

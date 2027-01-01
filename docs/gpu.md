@@ -462,6 +462,14 @@ detaching it first.
   result are the corresponding orthonormal eigenvectors. The FP32 device
   and double-precision host implementations share the symmetric Jacobi
   rotation loop. Eigenvector backward requires distinct eigenvalues.
+- [Rank and pseudo-inverse](../libraries/TorchSharp/PseudoInverse.csxx)
+  support `linalg.matrix_rank`, `linalg.pinv`, `matrix_rank` and `pinverse`.
+  A value is kept only if its magnitude exceeds both the absolute
+  tolerance and the relative tolerance times the largest magnitude.
+  Tensor tolerances broadcast over the batch axes. Real symmetric inputs
+  can use the lower triangle with `hermitian: true`. The signed eigenvalues
+  are inverted after applying the cutoff. Backward uses the constant-rank
+  Moore-Penrose derivative. No derivative is defined for a cutoff change.
 - [Matrix norms](../libraries/TorchSharp/MatrixNorms.csxx) cover
   `linalg.matrix_norm`, `linalg.norm` and `linalg.cond`. Matrix order can be
   ±1, ±2, ±infinity, `"fro"` or `"nuc"`. Axes are ordered and may be

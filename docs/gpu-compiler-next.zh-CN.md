@@ -3400,3 +3400,9 @@ int sum = __reduce_add_sync(mask, value);
 - [Eigh.csxx](../libraries/TorchSharp/Eigh.csxx) 支持 `linalg.eigh` 与 `eigvalsh`。按 [PyTorch 2.14 eigh 约定](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.eigh.html) 只使用 `UPLO` 指定的三角数据，返回升序特征值与按列排列的正交特征向量。正向接受大小写 L/U。特征值反向使用 Q diag(g) Qᵀ，向量反向使用对称化后的谱间隙公式。重特征值处不保证向量导数。
 - [Kernels.Eigh.Shared.csxx](../libraries/TorchSharp/Kernels.Eigh.Shared.csxx) 使用尺度归一化的对称 Jacobi 旋转。FP32 设备路径从流工作区取得临时矩阵，读回每批一个整数状态。主机使用 double，设备按矩阵分块。A2/A3 计划占用 16384 字节片上缓存。内存模型把未选三角填为 NaN，检查 513 组矩阵上两种 UPLO 的特征方程和单位范数。
 - [TorchEigh.csxx](../tests/gpu/TorchEigh.csxx) 覆盖极端尺度、非有限输入、重根、空维与一二阶导数。`symmetric_spectra` 比较非连续批次的值、正交性、重建以及符号不变损失的导数。原生和 CPU 模拟设备分别检查 180 个张量、5212 个数，最大绝对误差为 4.20e-5 和 4.96e-5，均发生在约 51.59 的平方结果。
+
+## P0.113　矩阵秩与 Moore–Penrose 伪逆
+
+- [PseudoInverse.csxx](../libraries/TorchSharp/PseudoInverse.csxx) 实现 `linalg.matrix_rank`、`linalg.pinv` 的标量与张量容差，`torch.pinverse`、`Tensor.pinverse` 和 `torch.matrix_rank`。最后一个旧入口按其参数执行实际运算。上游该旧入口直接抛异常。旧版 `pinverse` 默认 `rcond=1e-15`，新版相对阈值默认是矩阵长边乘元素精度。正的绝对阈值会在未指定相对阈值时关闭默认相对阈值。
+- 只保留幅度严格大于两项阈值的谱值。容差按批次广播，支持新增外层维度。一般矩阵用精简 SVD，对称矩阵按下三角求特征分解，用绝对值判定秩，求逆保留符号。伪逆反向直接使用固定秩微分，按形状调整乘法顺序，方阵临时量取较短边。阈值处不承诺可微。
+- [TorchPinv.csxx](../tests/gpu/TorchPinv.csxx) 检查四个 Moore–Penrose 条件、重复谱的二阶导数、混合精度阈值、空输入与版本失效。`pseudo_inverses` 在原生与 CPU 模拟设备各对照 116 个张量、1744 个数，最大绝对误差 2.26e-6 与 2.15e-6。六个构建目标各检查 `torch` 2720、`torch.Tensor` 1526、`torch.linalg` 159 种调用。

@@ -4841,6 +4841,41 @@ def symmetric_spectra(s):
                                 (q.square()*weight).sum()+w.mean(),{z:x})
 
 
+def pseudo_inverses(s):
+    rng = torch.Generator().manual_seed(7539)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for j,(batch,m,n) in enumerate((((),4,3),((2,),2,4),((2,2),3,3),((2,),0,2),((0,),3,2),((),3,0))):
+            z = f"pinv{t}A{j}"
+            v = torch.randn((*batch,n,m),dtype=d,generator=rng)*0.12 + torch.eye(n,m,dtype=d)
+            x = s.tensor(z,v,True,d)
+            a = x.mT
+            s.check(z+"R",f"linalg.matrix_rank({z}.mT)",torch.linalg.matrix_rank(a))
+            compare_vjp(s,z+"P",f"linalg.pinv({z}.mT)",torch.linalg.pinv(a),{z:x})
+            if x.numel():
+                compare_vjp(s,z+"T",f"{z}.mT.pinverse(0.2)",torch.linalg.pinv(x.mT,rtol=0.2),{z:x})
+                s.check(z+"Old",f"pinverse({z}.mT)",torch.linalg.pinv(a,rtol=1e-15))
+        a = torch.tensor([[[2.,0,0],[0,2.,0],[0,0,0]],[[1.,0,0],[0,-3.,0],[0,0,-0.125]]],dtype=d)
+        z = f"pinv{t}B"
+        x = s.tensor(z,a,True,d)
+        absolute = s.tensor(z+"Abs",torch.tensor([[0.],[0.2],[2.]]),False,d)
+        relative = s.tensor(z+"Rel",[0.05,0.0],False,d)
+        for hermitian in (True,False):
+            h = str(hermitian).lower()
+            for i,(args,opts) in enumerate((
+                    ("",{}), (",atol:0.125",dict(atol=0.125)), (",rtol:0.08",dict(rtol=0.08)),
+                    (f",{z}Abs",dict(atol=absolute)), (f",{z}Abs,{z}Rel",dict(atol=absolute,rtol=relative)))):
+                name = z+f"H{int(hermitian)}R{i}"
+                suffix = f"{z}{args},hermitian:{h}"
+                opts["hermitian"] = hermitian
+                # Give the rank oracle its final batch shape. PyTorch 2.14
+                # otherwise resizes a preallocated output for extra axes.
+                rank_input = x.expand(3,*x.shape) if i>=3 else x
+                s.check(name,f"linalg.matrix_rank({suffix})",torch.linalg.matrix_rank(rank_input,**opts))
+                compare_vjp(s,name+"P",f"linalg.pinv({suffix})",torch.linalg.pinv(x,**opts),{z:x})
+        s.check(z+"Old",f"matrix_rank({z},tol:0.125f,symmetric:true)",
+                torch.linalg.matrix_rank(x,atol=0.125,rtol=0,hermitian=True))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4971,6 +5006,7 @@ GROUPS = (
     matrix_norms,
     condition_numbers,
     symmetric_spectra,
+    pseudo_inverses,
 )
 
 

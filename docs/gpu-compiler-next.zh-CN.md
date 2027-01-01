@@ -3549,3 +3549,9 @@ int sum = __reduce_add_sync(mask, value);
 - [反向](../libraries/TorchSharp/PrefixExtrema.csxx) 使用前缀索引的连续性。位置 j 只有在它第一次出现时成为胜者，后续若被替换就不会再次胜出。每个胜者负责一段上游梯度，其余位置写零。总工作量随元素数线性增长。构建高阶导数图时采用可记录的 `scatter_add`。非末轴若将索引整理为另一个连续副本，需要同时保留返回值的版本。
 - [宽类型归约](../libraries/TorchSharp/Kernels.WideReduction.csxx) 按最多 512 个元素拆分。输入为 Bool、Byte、Int8、Int16、Int32、Int64 或 Float64。后续轮次按行处理临时数组，交替复用两个工作区。无符号加法保留模 2⁶⁴ 的低位。双精度均值只在最终输出除以原始长度。分段可能改变浮点舍入次序。
 - [CSharpX 测试](../tests/gpu/TorchPrefix.csxx) 同时验证驻留、位级边界、跨组重复极值、非末轴改写、二阶反向和多轮整数溢出。[AIV 模型](../tests/gpu/prefix_block.cpp) 执行实际生成的 A2 和 A3 内核，在 1、3、7、32 个核心上逆序调度。`prefix_extrema` 在原生和 CPU 模拟设备各检查 73 个张量、14,802 个值，最大绝对误差为零。SM80 汇编检查覆盖 464 个入口。模型和 PTX 检查不提供真机性能数据。
+
+## P0.137　有序查找、排序索引与条件缓冲区
+
+- [统一入口](../libraries/TorchSharp/Search.csxx) 对一维边界重复使用整表，批量输入按查询所在行选择边界。先按维数和标量规则提升类型。`searchsorted` 允许插入到末端，设备索引的上界必须记录为 `width + 1`。达到 Int32 上限时不附加证明。`argsort` 产生的上界为 `width`，写入索引或共享别名后失效，用户传入的排序索引须先检查范围。
+- [四个存储宽度](../libraries/TorchSharp/Kernels.Search.Shared.csxx) 分别生成输入、查询、可选排序索引和三个互斥输出区。校验表长度时读取同一组布尔参数，未选输出允许空指针。整数按符号位次序比较，浮点按位区分无序、相等和严格大小。普通查找越过无序项，成员判定对 NaN 返回假。
+- [实测调用端](../tests/gpu/TorchSearch.csxx) 核对 2⁵³ 附近的整数、二维边界、修改后的排序索引与设备下载次数。[AIV 模型](../tests/gpu/prefix_block.cpp) 交替传入三个不同的空指针组合，对照下界、上界和成员位图。`ordered_search` 两条路径各 69 个张量、642 个值，最大绝对误差为零。`torch` 和 `torch.Tensor` 合计 4,762 种实际调用写法通过六个编译目标。

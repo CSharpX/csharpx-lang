@@ -86,6 +86,19 @@ public static partial class torch
             return Track(result,operation,this,other);
         }
 
+        // Nonnegative IDs identify IEEE formats. Negative signed widths
+        // distinguish two's complement storage. -1 is unsigned Byte or Bool.
+        private int OrderFormat() => is_floating_point() ? WordFormat(dtype) :
+            (dtype == ScalarType.Byte || dtype == ScalarType.Bool ? -1 : -(int)element_size()*8);
+
+        private ulong OrderWord(int i, int format)
+        {
+            int at = Address(i);
+            if (format >= 0) return FloatingWord(at,format);
+            ulong mask = format == -1 ? 255UL : ulong.MaxValue >> (64+format);
+            return (ulong)ReadInteger(at)&mask;
+        }
+
         private static int WordFormat(ScalarType type)
         {
             if (type==float16) return 0;

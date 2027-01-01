@@ -3933,6 +3933,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchSearch.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch ordered search passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -7311,7 +7320,11 @@ fn prefix_and_wide_reductions_run_generated_dma_in_reversed_core_order() {
     let root = dir.path();
     let source = root.join("Kernels.csxx");
     fs::copy("libraries/TorchSharp/Kernels.Prefix.Shared.csxx", &source).unwrap();
-    for part in ["Kernels.Ieee.Shared.csxx", "Kernels.WideReduction.csxx"] {
+    for part in [
+        "Kernels.Ieee.Shared.csxx",
+        "Kernels.WideReduction.csxx",
+        "Kernels.Search.Shared.csxx",
+    ] {
         fs::copy(
             Path::new("libraries/TorchSharp").join(part),
             root.join(part),
@@ -7329,6 +7342,10 @@ fn prefix_and_wide_reductions_run_generated_dma_in_reversed_core_order() {
             "Prefix64",
             "PrefixBackward32",
             "PrefixBackward64",
+            "Locate8",
+            "Locate16",
+            "Locate32",
+            "Locate64",
             "ReduceU8",
             "ReduceI8",
             "ReduceI16",

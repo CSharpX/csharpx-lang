@@ -1357,3 +1357,11 @@ fn prefix_extrema_retain_exact_words_latest_ties_and_repeated_adjoints() {
         "Torch prefix extrema passed\n"
     );
 }
+
+#[test]
+fn ordered_search_respects_batch_bounds_exact_int64_and_mutated_sorters() {
+    assert_eq!(
+        run(include_str!("gpu/TorchSearch.csxx"), true),
+        "Torch ordered search passed\n"
+    );
+}

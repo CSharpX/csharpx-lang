@@ -5512,6 +5512,44 @@ def prefix_extrema(s):
     compare_vjp(s,"prefAxis","cummin(prefNonLast,1).values",u.cummin(1).values,{"prefNonLast":u})
 
 
+def ordered_search(s):
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,torch.int64,
+                          torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z=f"bins{i}"
+        if d.is_floating_point:
+            data=[-math.inf,-3.,-0.,0.,.5,.5,2.,math.inf]
+            samples=[math.nan,-math.inf,-3.25,-0.,0.,.125,.5,1.,2.,math.inf]
+        else:
+            lo,hi=torch.iinfo(d).min,torch.iinfo(d).max
+            data=[lo,lo+1,2,3,3,3,hi-2,hi]
+            samples=[hi,lo,lo+1,hi-1,hi-2,2,3,4,12,17]
+        a=s.tensor(z+"A",data,False,d)
+        x=s.tensor(z+"X",torch.tensor(samples,dtype=d).reshape(2,5),False,d)
+        b=s.tensor(z+"B",torch.stack([a.roll(3),a.flip(0)]),False,d)
+        idx=s.tensor(z+"Idx",b.argsort(),False,torch.int64)
+        for mode in (False,True):
+            flag=str(mode).lower()
+            name=z+flag
+            s.check(name+"B",f"{z}X.t().bucketize({z}A,{flag},{flag})",
+                    torch.bucketize(x.T.contiguous(),a,out_int32=mode,right=mode))
+            s.check(name+"S",f"searchsorted({z}B,{z}X,{flag},{flag},{z}Idx)",
+                    torch.searchsorted(b,x,out_int32=mode,right=mode,sorter=idx))
+            s.check(name+"M",f"isin({z}X,{z}A,invert:{flag})",torch.isin(x,a,invert=mode))
+        test=s.tensor(z+"T",a.repeat(7).roll(11),False,d)
+        s.check(z+"Big",f"{z}X.isin({z}T)",torch.isin(x,test))
+    a=s.tensor("binNarrow",[0,1],False,torch.int8)
+    s.check("binScalar","searchsorted(binNarrow,200)",torch.searchsorted(a,200))
+    a=s.tensor("binLarge",[2**53-1,2**53,2**53+1],False,torch.int64)
+    s.check("binLong","searchsorted(binLarge,9007199254740993L,false,false,null)",torch.searchsorted(a,2**53+1))
+    a=s.tensor("binEmpty",[],False)
+    x=s.tensor("binKeys",[[.25,4.,5.]],False)
+    s.check("binNone","bucketize(binKeys,binEmpty)",torch.bucketize(x,a))
+    s.check("binInvert","binKeys.isin(binEmpty,invert:true)",torch.isin(x,a,invert=True))
+    a=s.tensor("binInt",[-3,0,4,10],False,torch.int32)
+    s.check("binMix","searchsorted(binInt,binKeys)",torch.searchsorted(a,x))
+    s.check("binFloat","searchsorted(binInt,.1)",torch.searchsorted(a,.1))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5659,6 +5697,7 @@ GROUPS = (
     log_pairs,
     sample_calculus,
     prefix_extrema,
+    ordered_search,
 )
 
 

@@ -81,10 +81,48 @@ static void reduce(int cores) {
         assert(means[i]==bits(sum/width) && sums[i]==modular);
     }
 }
+static void search(int cores) {
+    constexpr int rows=35, width=73, queries=17, m=rows*width, n=rows*queries;
+    static __gm__ uint64_t bins[m], keys[n];
+    static __gm__ int64_t order[m], lower[n+1];
+    static __gm__ int32_t upper[n+1];
+    static __gm__ uint8_t hits[n+1];
+    lower[n]=-1;
+    upper[n]=-1;
+    hits[n]=41;
+    // Signed 64-bit words straddling the exact integer limit of Double.
+    for (int row=0; row<rows; ++row) {
+        int64_t start=(row%2 ? -9007199254741024LL : 9007199254740992LL)+row*100;
+        for (int j=0; j<width; ++j) {
+            bins[row*width+j]=uint64_t(start+(width-1-j)/2);
+            order[row*width+j]=width-1-j;
+        }
+        for (int j=0; j<queries; ++j) keys[row*queries+j]=uint64_t(start+3*j-5);
+    }
+    int blocks=(n+15)/16;
+    distributed(cores,n,partitioned_Locate64,bins,keys,order,lower,nullptr,nullptr,
+                m,n,width,queries,-64,0,true,false,false,false,false,blocks,1,1,16,1,1);
+    distributed(cores,n,partitioned_Locate64,bins,keys,order,nullptr,upper,nullptr,
+                m,n,width,queries,-64,0,true,false,false,true,true,blocks,1,1,16,1,1);
+    distributed(cores,n,partitioned_Locate64,bins,keys,nullptr,nullptr,nullptr,hits,
+                m,n,width,queries,-64,0,false,true,true,false,false,blocks,1,1,16,1,1);
+    assert(lower[n]==-1 && upper[n]==-1 && hits[n]==41);
+    for (int i=0; i<n; ++i) {
+        int less=0, equal=0;
+        for (int j=0; j<width; ++j) {
+            int64_t key=int64_t(keys[i]), item=int64_t(bins[i/queries*width+j]);
+            less+=item<key;
+            equal+=item==key;
+        }
+        assert(lower[i]==less && upper[i]==less+equal && hits[i]==(equal>0));
+    }
+}
+
 int main() {
     for (int cores : {1,3,7,32}) {
         prefix(cores,true);
         prefix(cores,false);
         reduce(cores);
+        search(cores);
     }
 }

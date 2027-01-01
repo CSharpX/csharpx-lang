@@ -326,6 +326,15 @@ detaching it first.
   selected values and Int64 indices. Only the selected positions receive
   the gradient. Int64 and Float64 comparisons preserve precision on the host.
   See [ranking and backward tests](../tests/gpu/TorchRanking.csxx).
+- [Ordered searches](../libraries/TorchSharp/Search.csxx) include
+  `bucketize`, batched `searchsorted` with an optional Int64 sorter and
+  `isin` with inversion. An unmodified device `argsort` carries its column
+  bound. Arbitrary sorters are validated on the host before launch.
+  The four device word widths preserve large integers, subnormals and
+  signed zeros. A NaN query inserts at the end and never matches a set.
+  Membership tests up to 32 keys scan directly. Larger sets sort first,
+  which may require a host sort for integers and Float64. Mixed-type inputs
+  may need host conversion. Neither membership path requires unique keys.
 - [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
   dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
   `nn.functional.topk_softmax(logits, k)` and

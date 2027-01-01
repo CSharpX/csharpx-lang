@@ -22,8 +22,7 @@ public static partial class torch
             Tensor ids = new Tensor(matrix.dimensions,int64);
             values.version.Placement = version.Placement;
             ids.version.Placement = version.Placement;
-            int format = is_floating_point() ? WordFormat(dtype) :
-                (dtype == ScalarType.Byte || dtype == ScalarType.Bool ? -1 : -(int)element_size()*8);
+            int format = OrderFormat();
             if (count != 0)
             {
 #if CSXX_GPU_HOST
@@ -54,15 +53,13 @@ public static partial class torch
         {
             EnsureHost(false);
             int width = (int)size(1);
-            ulong mask = format < -1 ? ulong.MaxValue >> (64+format) : ulong.MaxValue;
             for (int start = 0; start < count; start += width)
             {
                 ulong best = 0UL;
                 int winner = 0;
                 for (int j = 0; j < width; j++)
                 {
-                    int at = Address(start+j);
-                    ulong current = format < 0 ? (ulong)ReadInteger(at)&mask : FloatingWord(at,format);
+                    ulong current = OrderWord(start+j,format);
                     if (j == 0 || IeeeFunctions.PreferLatest(best,current,format,maximum))
                     {
                         winner = j;

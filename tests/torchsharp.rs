@@ -1157,3 +1157,11 @@ fn scalar_factories_preserve_layout_borrowed_arrays_and_out_aliases() {
         "Torch factories passed\n"
     );
 }
+
+#[test]
+fn triangular_and_cholesky_solves_preserve_broadcast_and_error_contracts() {
+    assert_eq!(
+        run(include_str!("gpu/TorchTriangular.csxx"), true),
+        "Torch triangular solve passed\n"
+    );
+}

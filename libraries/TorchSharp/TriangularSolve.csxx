@@ -1,0 +1,109 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static Tensor solve_triangular(Tensor A, Tensor B, bool upper, bool left = true,
+                                              bool unitriangular = false, Tensor? @out = null)
+        {
+            if (A.dim()<2 || B.dim()<2 || A.size(-1)!=A.size(-2) || A.dtype!=B.dtype ||
+                (A.dtype!=float32 && A.dtype!=float64) || A.size(-1)!=B.size(left ? -2 : -1))
+                throw new ArgumentException("Expected square triangular matrices and compatible real right hand sides.");
+            Tensor result = left ? A.TriangularLeft(B,upper,unitriangular)
+                                 : A.mT.TriangularLeft(B.mT,!upper,unitriangular).mT;
+            if (@out is null) return result;
+            if (@out.dtype!=result.dtype || !Tensor.SameShape(@out.shape,result.shape))
+                throw new ArgumentException("Expected matching output shape and dtype.");
+            Tensor.ResolvePlacement(@out,result);
+            return @out.copy_(result);
+        }
+    }
+
+    public partial class Tensor
+    {
+        // Solve each independent RHS column in dependency order. A shared
+        // factor or RHS can be borrowed once across all broadcast batches.
+        internal Tensor TriangularLeft(Tensor rhs, bool upper, bool unit)
+        {
+            int n = (int)size(-1);
+            int columns = (int)rhs.size(-1);
+            long[] batch = Broadcast(BatchShape(this),BatchShape(rhs));
+            long[] output = PointShape(batch,n,columns);
+            Tensor result = new Tensor(output,dtype);
+            result.version.Placement = ResolvePlacement(this,rhs);
+            if (result.count != 0)
+            {
+                int jobs = result.count/n;
+                bool sharedA = count == n*n;
+                bool sharedB = rhs.count == n*columns;
+                Tensor a = sharedA || SameShape(BatchShape(this),batch) ? this : Expanded(PointShape(batch,n,n));
+                Tensor b = sharedB || SameShape(rhs.dimensions,output) ? rhs : rhs.Expanded(output);
+#if CSXX_GPU_HOST
+                if (dtype == float32 && Accelerate(a,b))
+                    result.DeviceTriangular(a,b,n,columns,jobs,upper,unit,sharedA,sharedB);
+                else
+#endif
+                {
+                    a.EnsureHost(false);
+                    b.EnsureHost(false);
+                    for (int job=0;job<jobs;job++)
+                    {
+                        int batchIndex = job/columns;
+                        int col = job%columns;
+                        int start = sharedA ? 0 : batchIndex*n*n;
+                        int dst = batchIndex*n*columns+col;
+                        int src = sharedB ? col : dst;
+                        for (int step=0;step<n;step++)
+                        {
+                            int i = upper ? n-1-step : step;
+                            int row = start+i*n;
+                            double v = b.ReadDouble(b.Address(src+i*columns));
+                            for (int k=0;k<step;k++)
+                            {
+                                int j = upper ? n-1-k : k;
+                                v -= a.ReadDouble(a.Address(row+j))*result.ReadDouble(dst+j*columns);
+                            }
+                            if (!unit) v /= a.ReadDouble(a.Address(row+i));
+                            result.WriteDouble(dst+i*columns,v);
+                        }
+                    }
+                }
+            }
+            return Track(result,Op.TriangularSolve,this,rhs,1.0f,upper ? 1 : 0,unit ? 1 : 0);
+        }
+
+        private static Tensor TriangularDerivative(GradNode node, Tensor g, Tensor a, Tensor b, Tensor x, bool right)
+        {
+            bool upper = node.Axis != 0;
+            bool unit = node.Second != 0;
+            Tensor db = a.mT.TriangularLeft(g,!upper,unit);
+            if (right) return SumTo(db,b);
+            Tensor da = db.matmul(x.mT).neg();
+            return SumTo(upper ? da.triu(unit ? 1 : 0) : da.tril(unit ? -1 : 0),a);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceTriangular(Tensor a, Tensor b, int n, int cols, int jobs, bool upper, bool unit,
+                                      bool sharedA, bool sharedB)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint matrix = DisposeScope.Input(a,0);
+                nint rhs = DisposeScope.Input(b,1);
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks = Math.Min(65535,1+(jobs-1)/128);
+                Cuda.Check(Kernels.TriangularSolve(blocks,128,matrix,rhs,dst,n,cols,jobs,
+                                                   upper,unit,sharedA,sharedB,DisposeScope.BeginDispatch()));
+                AttachDevice(dst,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

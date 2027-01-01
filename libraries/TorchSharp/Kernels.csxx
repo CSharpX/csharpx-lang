@@ -4,6 +4,77 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    // A lane handles one batch, reading only the lower triangle. Report
+    // the first nonpositive leading minor without aborting sibling batches.
+    public static void CholeskyFactor(float* a, float* l, int* info, int n, int batches)
+    {
+        int batch = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (batch < batches)
+        {
+            int start = batch*n*n;
+            info[batch] = 0;
+            for (int i=0;i<n;i++)
+                for (int j=0;j<n;j++)
+                    l[start+i*n+j] = j<=i ? a[start+i*n+j] : 0.0f;
+            for (int j=0;j<n;j++)
+            {
+                int pivot = start+j*n;
+                float d = l[pivot+j];
+                for (int k=0;k<j;k++) d -= l[pivot+k]*l[pivot+k];
+                if (!(d>0.0f))
+                {
+                    // Keep the failed pivot and the unprocessed submatrix.
+                    info[batch] = j+1;
+                    break;
+                }
+                float root = sqrtf(d);
+                l[pivot+j] = root;
+                for (int i=j+1;i<n;i++)
+                {
+                    int row = start+i*n;
+                    float value = l[row+j];
+                    for (int k=0;k<j;k++) value -= l[row+k]*l[pivot+k];
+                    l[row+j] = value/root;
+                }
+            }
+            if (batches-batch <= stride) break;
+            batch += stride;
+        }
+    }
+
+    // Each lane owns a complete RHS column. No block synchronization or
+    // access to the unspecified triangle (including unit diagonals).
+    public static void TriangularSolve(float* a, float* b, float* x, int n, int columns, int jobs,
+                                       bool upper, bool unit, bool sharedA, bool sharedB)
+    {
+        int job = blockIdx.x*blockDim.x + threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (job < jobs)
+        {
+            int batch = job/columns;
+            int col = job%columns;
+            int matrix = sharedA ? 0 : batch*n*n;
+            int dst = batch*n*columns+col;
+            int src = sharedB ? col : dst;
+            for (int step=0;step<n;step++)
+            {
+                int i = upper ? n-1-step : step;
+                int row = matrix+i*n;
+                float v = b[src+i*columns];
+                for (int k=0;k<step;k++)
+                {
+                    int j = upper ? n-1-k : k;
+                    v -= a[row+j]*x[dst+j*columns];
+                }
+                if (!unit) v /= a[row+i];
+                x[dst+i*columns] = v;
+            }
+            if (jobs-job <= stride) break;
+            job += stride;
+        }
+    }
+
     // One lane per hidden feature. Projections remain [batch,gates*hidden].
     public static void GruGate(float* x, float* h, float* previous, float* output, int width, int n)
     {

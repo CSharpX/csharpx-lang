@@ -4497,6 +4497,62 @@ def tensor_factories(s):
     s.check("scalarFloat", "full(new long[0],0.125)",torch.full((),0.125))
 
 
+def triangular_solve(s):
+    for t,dtype in enumerate((torch.float32,torch.float64)):
+        for j in range(8):
+            left,upper,unit = bool(j&1),bool(j&2),bool(j&4)
+            z = f"triSolve{t}X{j}"
+            # Mask both the unused triangle and any implicit diagonal.
+            v = torch.arange(2*4*4,dtype=dtype).reshape(2,1,4,4)/64-0.25
+            v.diagonal(dim1=-2,dim2=-1).fill_(2)
+            mask = torch.ones((4,4),dtype=torch.bool)
+            unused = mask.tril(0 if unit else -1) if upper else mask.triu(0 if unit else 1)
+            v = v.masked_fill(unused,float("nan"))
+            a = s.tensor(z+"A",v if j%3 else v[0,0],True,dtype)
+            v = torch.arange(24,dtype=dtype).reshape(1,3,4,2)/16-1
+            if not left:
+                v = v.mT
+            b = s.tensor(z+"B",v[0,0] if j%3 == 2 else v,True,dtype)
+            expr = (f"linalg.solve_triangular({z}A,{z}B,upper:{str(upper).lower()},"
+                    f"left:{str(left).lower()},unitriangular:{str(unit).lower()})")
+            answer = torch.linalg.solve_triangular(a,b,upper=upper,left=left,unitriangular=unit)
+            compare_vjp(s,z,expr,answer,{z+"A":a,z+"B":b})
+    for i,(n,k) in enumerate(((0,3),(3,0),(1,1),(5,257))):
+        z = f"triEdge{i}"
+        a = s.tensor(z+"A",torch.eye(n),False)
+        b = s.tensor(z+"B",torch.arange(n*k).reshape(n,k),False)
+        s.check(z,f"linalg.solve_triangular({z}A,{z}B,false)",torch.linalg.solve_triangular(a,b,upper=False))
+
+
+def cholesky_solves(s):
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        for j,(n,batch,upper) in enumerate(((1,(),False),(4,(2,1),False),(4,(2,1),True),(3,(),True))):
+            z = f"chol{i}U{j}"
+            scale = torch.arange(n*n*math.prod(batch),dtype=dtype).reshape(*batch,n,n)
+            scale = (scale%11-5)/16
+            matrix = scale@scale.mT + torch.eye(n)*1.75
+            a = s.tensor(z+"A",matrix,True,dtype)
+            up = str(upper).lower()
+            l = torch.linalg.cholesky(a,upper=upper)
+            expr = f"{z}A.cholesky(upper:true)" if upper else f"linalg.cholesky({z}A)"
+            compare_vjp(s,z+"Lower",expr,l,{z+"A":a})
+            # The solve and inverse use the entire factor adjoint.
+            f = s.tensor(z+"F",l.detach(),True,dtype)
+            b = s.tensor(z+"B",torch.arange(6*n).reshape(1,3,n,2)/8,True,dtype)
+            x = torch.cholesky_solve(b,f,upper=upper)
+            compare_vjp(s,z+"Solve",f"cholesky_solve({z}B,{z}F,upper:{up})",x,{z+"F":f,z+"B":b})
+            inv = torch.cholesky_inverse(f,upper=upper)
+            compare_vjp(s,z+"Inv",f"cholesky_inverse({z}F,{up})",inv,{z+"F":f})
+        z = f"cholEx{i}"
+        a = s.tensor(z+"A",[[[4,1],[1,1]],[[4,2],[2,0]],[[0,1],[1,1]],[[4,float("nan")],[2,2]]],False,dtype)
+        l,info = torch.linalg.cholesky_ex(a)
+        s.line(f"var {z}Result = linalg.cholesky_ex({z}A);")
+        s.check(z+"L",z+"Result.L",l)
+        s.check(z+"Info",z+"Result.info",info)
+        empty = s.tensor(z+"Empty",torch.zeros(3,0,0),False,dtype)
+        s.check(z+"EmptyInfo",f"linalg.cholesky_ex({z}Empty).info",torch.linalg.cholesky_ex(empty).info)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4615,6 +4671,8 @@ GROUPS = (
     window_insertions,
     metadata_updates,
     tensor_factories,
+    triangular_solve,
+    cholesky_solves,
 )
 
 

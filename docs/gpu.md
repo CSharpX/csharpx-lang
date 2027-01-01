@@ -402,6 +402,15 @@ detaching it first.
   Same-type comparisons except FP64, Bool logic and the four byte widths
   of selection use [device kernels](../libraries/TorchSharp/DeviceMasks.csxx).
   Integer bitwise operations and special-value classification run on the host.
+- [Triangular solves](../libraries/TorchSharp/TriangularSolve.csxx) accept
+  left or right systems, broadcast batch dimensions and implicit unit
+  diagonals. A matching `@out` may be a strided view. [Cholesky](../libraries/TorchSharp/Cholesky.csxx)
+  includes `cholesky_ex`, `cholesky_inverse` and `cholesky_solve`. An
+  unchecked factorization returns Int32 status per batch. Zero means success.
+  Positive values identify the first failing leading minor (one based).
+  Checking the status requires synchronization on an accelerator. The real
+  FP32 paths use one lane per factorization or RHS column. Real FP64 uses
+  host arithmetic. All four operations support reverse mode.
 - [Contractions](../libraries/TorchSharp/Contractions.csxx) include
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.

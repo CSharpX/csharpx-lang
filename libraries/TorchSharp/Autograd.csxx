@@ -371,6 +371,9 @@ public static partial class torch
                 Tensor masked = right ? zero.where(node.Auxiliary, g) : g.where(node.Auxiliary, zero);
                 return SumTo(masked, right ? y : x);
             }
+            if (op == Op.Cholesky) return CholeskyDerivative(z,g);
+            if (op == Op.CholeskySolve) return CholeskySolveDerivative(g,x,y,z,right);
+            if (op == Op.TriangularSolve) return TriangularDerivative(node,g,x,y,z,right);
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
             if (op == Op.CumSum || op == Op.ReverseSum)
                 return g.ScanMatrix(op == Op.CumSum ? Op.ReverseSum : Op.CumSum);

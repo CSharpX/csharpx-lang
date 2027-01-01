@@ -1,0 +1,170 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor cholesky(Tensor input) => input.cholesky();
+    public static Tensor cholesky(Tensor input, bool upper) => input.cholesky(upper);
+    public static Tensor cholesky_inverse(Tensor input, bool upper = false) => input.cholesky_inverse(upper);
+    public static Tensor cholesky_solve(Tensor input, Tensor input2, bool upper = false)
+        => input.cholesky_solve(input2,upper);
+
+    public static partial class linalg
+    {
+        public static Tensor cholesky(Tensor input) => input.cholesky();
+
+        public static (Tensor L, Tensor info) cholesky_ex(Tensor input, bool check_errors = false)
+            => input.CholeskyEx(check_errors);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor cholesky(bool upper = false)
+        {
+            var factor = (upper ? mT : this).CholeskyEx(true);
+            factor.info.Dispose();
+            return upper ? factor.L.mT : factor.L;
+        }
+
+        internal int SquareOrder()
+        {
+            if (dim()<2 || size(-1)!=size(-2) || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("Expected square real matrices with Float32 or Float64 elements.");
+            return (int)size(-1);
+        }
+
+        internal void CheckFactorStatus(string operation)
+        {
+            EnsureHost(false);
+            for (int i=0;i<count;i++)
+            {
+                int status = version.Ints[i];
+                if (status != 0)
+                    throw new InvalidOperationException($"{operation} failed at batch {i}, leading minor {status}.");
+            }
+        }
+
+        internal (Tensor L, Tensor info) CholeskyEx(bool check)
+        {
+            int n = SquareOrder();
+            Tensor l = new Tensor(dimensions,dtype);
+            Tensor info = new Tensor(BatchShape(this),int32);
+            l.version.Placement = info.version.Placement = ResolvePlacement(this,null);
+            bool complete = false;
+            try
+            {
+                if (count != 0)
+                {
+#if CSXX_GPU_HOST
+                    if (dtype==float32 && Accelerate(this)) DeviceCholesky(l,info,n);
+                    else
+#endif
+                    {
+                        EnsureHost(false);
+                        for (int batch=0;batch<info.count;batch++)
+                        {
+                            int start = batch*n*n;
+                            for (int i=0;i<n;i++)
+                                for (int j=0;j<=i;j++)
+                                    l.CopyElement(this,Address(start+i*n+j),start+i*n+j);
+                            for (int j=0;j<n;j++)
+                            {
+                                int pivot = start+j*n;
+                                double d = l.ReadDouble(pivot+j);
+                                for (int k=0;k<j;k++)
+                                {
+                                    double v = l.ReadDouble(pivot+k);
+                                    d -= v*v;
+                                }
+                                if (!(d>0.0))
+                                {
+                                    // Leave the failed diagonal at its input value.
+                                    info.version.Ints[batch] = j+1;
+                                    break;
+                                }
+                                double root = Math.Sqrt(d);
+                                l.WriteDouble(pivot+j,root);
+                                for (int i=j+1;i<n;i++)
+                                {
+                                    int row = start+i*n;
+                                    double value = l.ReadDouble(row+j);
+                                    for (int k=0;k<j;k++) value -= l.ReadDouble(row+k)*l.ReadDouble(pivot+k);
+                                    l.WriteDouble(row+j,value/root);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (check) info.CheckFactorStatus("Cholesky");
+                Tensor result = Track(l,Op.Cholesky,this);
+                complete = true;
+                return (result,info);
+            }
+            finally
+            {
+                if (!complete) { l.Dispose(); info.Dispose(); }
+            }
+        }
+
+        public Tensor cholesky_inverse(bool upper = false)
+        {
+            int n = SquareOrder();
+            Tensor identity = torch.eye(n,dtype:dtype,device:PreferredDevice);
+            return identity.cholesky_solve(this,upper);
+        }
+
+        public Tensor cholesky_solve(Tensor input2, bool upper = false)
+        {
+            int n = input2.SquareOrder();
+            if (dim()<2 || size(-2)!=n || dtype!=input2.dtype)
+                throw new ArgumentException("Expected matching Cholesky factor and right hand side.");
+            Tensor l = upper ? input2.mT : input2;
+            // The factor derivative is dense, unlike two separate triangular
+            // adjoints which would project it onto the stored triangle.
+            Tensor result;
+            using (torch.no_grad())
+            {
+                using var y = l.TriangularLeft(this,false,false);
+                result = l.mT.TriangularLeft(y,true,false);
+            }
+            return Track(result,Op.CholeskySolve,l,this);
+        }
+
+        private static Tensor CholeskyDerivative(Tensor l, Tensor g)
+        {
+            Tensor lower = l.mT.matmul(g).tril();
+            Tensor sym = lower.add(lower.tril(-1L).mT).mul(0.5f);
+            Tensor tmp = l.mT.TriangularLeft(sym,true,false);
+            return l.mT.TriangularLeft(tmp.mT,true,false).mT;
+        }
+
+        private static Tensor CholeskySolveDerivative(Tensor g, Tensor l, Tensor b, Tensor x, bool right)
+        {
+            Tensor db = g.cholesky_solve(l);
+            if (right) return SumTo(db,b);
+            Tensor dx = db.matmul(x.mT);
+            return SumTo(dx.add(dx.mT).matmul(l).neg(),l);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceCholesky(Tensor l, Tensor info, int n)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input = DisposeScope.Input(this,0);
+                nint values = DisposeScope.Output((ulong)l.nbytes,out long owner);
+                nint codes = DisposeScope.Output((ulong)info.nbytes,out long statusOwner);
+                int blocks = Math.Min(65535,1+(info.count-1)/64);
+                Cuda.Check(Kernels.CholeskyFactor(blocks,64,input,values,codes,n,info.count,DisposeScope.BeginDispatch()));
+                l.AttachDevice(values,owner);
+                info.AttachDevice(codes,statusOwner);
+                if (own) { l.EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

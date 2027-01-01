@@ -3294,3 +3294,11 @@ int sum = __reduce_add_sync(mask, value);
 - `new_*` 继承设备、dtype，创建独立叶子。`*_like` 保留可密集排列的转置步长，对广播和带孔布局分配不重叠的存储。失败的命名或梯度参数要释放刚注册的张量。保留 `torch.ones` 等顶层工厂与同名实例方法的接收者区别。语义测试应检查 `x.new_zeros(2)` 后 x 不变，而 `x.zeros(2)` 会修改 x。
 - [FactoryOutput.csxx](../libraries/TorchSharp/FactoryOutput.csxx) 在转换或分配失败前不能修改旧描述符。原地扩容需要更新所有别名共享的 `StorageVersion` 数组并保留版本时钟。切片偏移量前面的元素不能覆盖。`from_array` 捕获的外部数组允许等长写入，拒绝扩容。编译器不能给不同 Tensor 对象的数组访问直接打 `noalias`。优化前须证明底层数组不同或物理访问区间不重叠。
 - [TorchFactories.csxx](../tests/gpu/TorchFactories.csxx) 覆盖类型别名、步长、位置、命名参数、异常路径的作用域计数与输出扩容。`tensor_factories` 在两种主机执行模式下各对照 152 个张量、1,402 个值。此时六个编译目标各检查 `torch` 的 634 条声明、2,504 种调用和 `Tensor` 的 568 条声明、1,497 种调用。
+
+## P0.98　三角求解与 Cholesky 分解
+
+- [TriangularSolve.csxx](../libraries/TorchSharp/TriangularSolve.csxx) 按 [solve_triangular](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.solve_triangular.html) 的左、右方向约定处理。右侧系统先转置输入，再对输出转置。每个右端列独占一个线程，求解过程中从同一列读取已写回的值。不允许把这些依赖错误地向量化成同行独立计算。若因子或右端只有一个批次，基址恒为 0。一般广播走原有步长投影。单位对角不读取对角线，未指定的三角也不能参与乘加。`@out` 当前要求形状及 dtype 匹配。
+- [Cholesky.csxx](../libraries/TorchSharp/Cholesky.csxx) 对 [cholesky_ex](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.cholesky_ex.html) 返回一个与批次形状相同的 Int32 张量，每批结果独立。`check_errors=false` 时 FP32 的分解与状态均可留在设备。开启检查要读取状态，失败报告从 1 开始的首个非正定顺序主子式。已完成的列保留，失败处的对角线未覆盖。`Kernels.CholeskyFactor` 和 `Kernels.TriangularSolve` 使用同一份 CSharpX 源码，FP64 走主机。
+- 反向先求 `dB = solve(Aᵀ,G)`，`dA = -dB Xᵀ` 投影到指定三角、去除隐式对角并按广播轴归约。Cholesky 求解的因子梯度为 `-(dB Xᵀ + X dBᵀ)L`，它是稠密的。若直接对两次三角求解分别求导，会丢失半个矩阵。保存输出及版本，在原地修改后阻止使用过期的求解结果。
+- 优化优先级是先按右端列分块，再处理大矩阵。将每个面板的三角求解与其余部分的 `B₂ -= A₂₁ X₁` 拆开，后者复用已有矩阵 tile。每批分解失败状态必须在后继更新前检查。切分前测量 `n`、列数、批次数、步长和临时区预算，保留小矩阵的单次提交。A2/A3 上不得让未对齐的相邻输出共享写回缓存行。
+- [TorchTriangular.csxx](../tests/gpu/TorchTriangular.csxx) 使用 NaN 污染禁读位置，检查未同步下载、非连续输出、错误码和保存版本。`triangular_solve` 与 `cholesky_solves` 合计检查 114 个张量、3,688 个值，包括 FP32 与 FP64 反向、空矩阵和非正定批次。sm_75 和 sm_80 分别编译 411 个 PTX 入口。

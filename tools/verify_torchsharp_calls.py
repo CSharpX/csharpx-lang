@@ -77,8 +77,8 @@ def generate(report, owner, matched_only):
         "using static TorchSharp.torch;", "using static TorchSharp.torch.nn;",
         'Console.WriteLine("Call binding probes");', "public static class Calls", "{",
     ]
-    if owner == "torch.nn.init":
-        lines.insert(5,"using static TorchSharp.torch.nn.init;")
+    if owner in ("torch.nn.init","torch.nn.utils.rnn"):
+        lines.insert(5,f"using static TorchSharp.{owner};")
     count = total = 0
     for name, items in sorted(data["upstream"].items()):
         for header in sorted({item["signature"] for item in items}):
@@ -112,7 +112,7 @@ def main():
     parser.add_argument("report", type=Path, help="gpu_api --json output")
     parser.add_argument("--backend", choices=TARGETS, action="append")
     parser.add_argument("--source", type=Path, help="save the generated CSharpX for inspection")
-    parser.add_argument("--owner", choices=("torch.nn.functional", "torch.nn", "torch.nn.init"),
+    parser.add_argument("--owner", choices=("torch.nn.functional", "torch.nn", "torch.nn.init", "torch.nn.utils.rnn"),
                         default="torch.nn.functional")
     parser.add_argument("--matched-only", action="store_true",
                         help="skip signatures listed as unmatched in the inventory")

@@ -1,0 +1,190 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static partial class utils
+        {
+            public static partial class rnn
+            {
+                public sealed class PackedSequence : IDisposable
+                {
+                    public readonly Tensor data;
+                    public readonly Tensor batch_sizes;
+                    public readonly Tensor sorted_indices;
+                    public readonly Tensor unsorted_indices;
+                    private readonly PackedLayout layout;
+                    private readonly long sizesVersion;
+                    private readonly long orderVersion;
+                    private readonly long inverseVersion;
+                    private bool disposed;
+
+                    internal PackedSequence(Tensor values, PackedLayout plan)
+                    {
+                        data = values;
+                        layout = plan;
+                        long[] counts = new long[plan.Time];
+                        for (int i=0; i<plan.Time; i++) counts[i]=plan.Active[i];
+                        batch_sizes = torch.tensor(counts,device:CPU);
+                        sizesVersion = batch_sizes.BackingStorage.Value;
+                        if (plan.Order!=null)
+                        {
+                            sorted_indices = torch.tensor(plan.Order,device:data.device);
+                            unsorted_indices = torch.tensor(plan.Inverse,device:data.device);
+                            orderVersion = sorted_indices.BackingStorage.Value;
+                            inverseVersion = unsorted_indices.BackingStorage.Value;
+                        }
+                    }
+
+                    internal PackedLayout Plan()
+                    {
+                        if (disposed) throw new ObjectDisposedException("PackedSequence");
+                        if (data.dim()==0 || data.size(0)!=layout.Count ||
+                            batch_sizes.BackingStorage.Value!=sizesVersion ||
+                            (sorted_indices is not null && (sorted_indices.BackingStorage.Value!=orderVersion ||
+                             unsorted_indices.BackingStorage.Value!=inverseVersion)))
+                            throw new InvalidOperationException("Packed metadata was modified.");
+                        return layout;
+                    }
+
+                    public void Dispose()
+                    {
+                        if (disposed) return;
+                        disposed = true;
+                        data.Dispose();
+                        batch_sizes.Dispose();
+                        if (sorted_indices is not null) sorted_indices.Dispose();
+                        if (unsorted_indices is not null) unsorted_indices.Dispose();
+                    }
+
+                    public PackedSequence MoveToOuterDisposeScope()
+                    {
+                        Plan();
+                        data.MoveToOuterDisposeScope();
+                        batch_sizes.MoveToOuterDisposeScope();
+                        if (sorted_indices is not null) sorted_indices.MoveToOuterDisposeScope();
+                        if (unsorted_indices is not null) unsorted_indices.MoveToOuterDisposeScope();
+                        return this;
+                    }
+
+                    public PackedSequence DetachFromDisposeScope() => MoveToOtherDisposeScope((DisposeScope)null);
+                    public PackedSequence MoveToOtherDisposeScope(PackedSequence other)
+                        => MoveToOtherDisposeScope(other.data.OwningDisposeScope);
+
+                    public PackedSequence MoveToOtherDisposeScope(DisposeScope? other)
+                    {
+                        Plan();
+                        data.MoveToOtherDisposeScope(other);
+                        batch_sizes.MoveToOtherDisposeScope(other);
+                        if (sorted_indices is not null) sorted_indices.MoveToOtherDisposeScope(other);
+                        if (unsorted_indices is not null) unsorted_indices.MoveToOtherDisposeScope(other);
+                        return this;
+                    }
+                }
+
+                public static PackedSequence pack_padded_sequence(torch.Tensor input, torch.Tensor lengths,
+                    bool batch_first = false, bool enforce_sorted = true)
+                {
+                    if (input.dim()<2 || lengths.dim()!=1 || !lengths.is_cpu() ||
+                        (lengths.dtype!=int64 && lengths.dtype!=int32))
+                        throw new ArgumentException("Expected padded data and a CPU vector of integer lengths.");
+                    long time = input.size(batch_first ? 1 : 0);
+                    long batch = input.size(batch_first ? 0 : 1);
+                    if (batch!=lengths.size(0) || time<=0 || batch<=0 || batch>int.MaxValue/time)
+                        throw new ArgumentException("Padded batch does not match lengths.");
+                    long[] sizes = new long[(int)batch];
+                    for (int i=0; i<sizes.Length; i++)
+                    {
+                        sizes[i] = lengths.dtype==int64 ? lengths.ReadCpuValue<long>(i) : lengths.ReadCpuValue<int>(i);
+                        if (sizes[i]>time) throw new ArgumentException("Length exceeds padded time.");
+                    }
+                    var plan = new PackedLayout(sizes,enforce_sorted);
+                    long[] rows = new long[plan.Count];
+                    for (int t=0; t<plan.Time; t++)
+                        for (int j=0; j<plan.Active[t]; j++)
+                        {
+                            int b = plan.Original(j);
+                            rows[plan.Offset[t]+j] = batch_first ? b*time+t : t*batch+b;
+                        }
+                    return new PackedSequence(PackedLayout.Select(input.flatten(0,1),rows),plan);
+                }
+
+                public static (torch.Tensor,torch.Tensor) pad_packed_sequence(PackedSequence sequence,
+                    bool batch_first = false, double padding_value = 0.0, long? total_length = null)
+                {
+                    PackedLayout plan = sequence.Plan();
+                    long length = total_length ?? (long)plan.Time;
+                    if (length<plan.Time || length>int.MaxValue/plan.Batch)
+                        throw new ArgumentException("Invalid total padded length.");
+                    int time = (int)length;
+                    long[] rows = new long[time*plan.Batch];
+                    for (int t=0; t<time; t++)
+                        for (int j=0; j<plan.Batch; j++)
+                        {
+                            int b = plan.Original(j);
+                            int pos = batch_first ? b*time+t : t*plan.Batch+b;
+                            rows[pos] = t<plan.Time && j<plan.Active[t] ? plan.Offset[t]+j : plan.Count;
+                        }
+                    Tensor data = sequence.data;
+                    if (rows.Length!=plan.Count)
+                        data = torch.cat(new Tensor[] {data,PackedLayout.Fill(data,1,padding_value)},0);
+                    Tensor padded = PackedLayout.Select(data,rows).reshape(PackedLayout.PaddedShape(data,time,plan.Batch,batch_first));
+                    return (padded,torch.tensor(plan.Lengths,device:CPU));
+                }
+
+                private static Tensor[] Batch(IEnumerable<torch.Tensor> sequences)
+                {
+                    var items = sequences.ToArray();
+                    if (items.Length==0) throw new ArgumentException("No sequences.");
+                    Tensor first = items[0];
+                    foreach (Tensor value in items)
+                    {
+                        if (value.dim()<1 || value.dim()!=first.dim() || value.dtype!=first.dtype)
+                            throw new ArgumentException("Invalid sequence rank or dtype.");
+                        for (int i=1; i<first.dim(); i++)
+                            if (value.size(i)!=first.size(i)) throw new ArgumentException("Inconsistent sequence shape.");
+                    }
+                    return items;
+                }
+
+                public static torch.Tensor pad_sequence(IEnumerable<torch.Tensor> sequences,
+                    bool batch_first = false, double padding_value = 0.0)
+                {
+                    Tensor[] items = Batch(sequences);
+                    long longest = 0;
+                    foreach (Tensor t in items) longest = Math.Max(longest,t.size(0));
+                    for (int i=0; i<items.Length; i++)
+                    {
+                        Tensor value = items[i];
+                        long extra = longest-value.size(0);
+                        if (extra!=0) items[i] = torch.cat(new Tensor[] {value,PackedLayout.Fill(value,extra,padding_value)},0);
+                    }
+                    return torch.stack(items,batch_first ? 0 : 1);
+                }
+
+                public static PackedSequence pack_sequence(IEnumerable<torch.Tensor> sequences, bool enforce_sorted = true)
+                {
+                    Tensor[] items = Batch(sequences);
+                    long[] lengths = new long[items.Length];
+                    long[] starts = new long[items.Length];
+                    for (int i=0; i<items.Length; i++)
+                    {
+                        lengths[i] = items[i].size(0);
+                        if (i>0) starts[i] = starts[i-1]+lengths[i-1];
+                    }
+                    var plan = new PackedLayout(lengths,enforce_sorted);
+                    long[] rows = new long[plan.Count];
+                    for (int t=0; t<plan.Time; t++)
+                        for (int j=0; j<plan.Active[t]; j++)
+                            rows[plan.Offset[t]+j] = starts[plan.Original(j)]+t;
+                    return new PackedSequence(PackedLayout.Select(torch.cat(items,0),rows),plan);
+                }
+            }
+        }
+    }
+}

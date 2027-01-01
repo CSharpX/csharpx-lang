@@ -1,0 +1,79 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+// Stable counting sort. The number of live rows is nonincreasing. Offsets
+// address the packed matrix directly, even when input lengths have ties.
+internal sealed class PackedLayout
+{
+    internal readonly int[] Active;
+    internal readonly int[] Offset;
+    internal readonly long[] Lengths;
+    internal readonly long[] Order;
+    internal readonly long[] Inverse;
+    internal int Batch => Lengths.Length;
+    internal int Time => Active.Length;
+    internal int Count => Offset[Time];
+
+    internal PackedLayout(long[] lengths, bool sorted)
+    {
+        int batch = lengths.Length;
+        if (batch==0) throw new ArgumentException("Cannot pack an empty batch.");
+        long max = 0;
+        long rows = 0;
+        for (int i=0; i<batch; i++)
+        {
+            if (lengths[i]<=0 || lengths[i]>=int.MaxValue)
+                throw new ArgumentException("Packed lengths must be positive.");
+            if (sorted && i>0 && lengths[i]>lengths[i-1])
+                throw new ArgumentException("Expected lengths in descending order.");
+            max = Math.Max(max,lengths[i]);
+            rows += lengths[i];
+            if (rows>int.MaxValue) throw new ArgumentException("Too many packed rows.");
+        }
+        Lengths = lengths;
+        Active = new int[(int)max];
+        Offset = new int[(int)max+1];
+        for (int i=0; i<batch; i++) Active[(int)lengths[i]-1]++;
+        for (int i=Time-2; i>=0; i--) Active[i]+=Active[i+1];
+        for (int i=0; i<Time; i++) Offset[i+1] = Offset[i]+Active[i];
+        if (!sorted)
+        {
+            Order = new long[batch];
+            Inverse = new long[batch];
+            int[] next = new int[Time+1];
+            for (int n=1; n<Time; n++) next[n]=Active[n];
+            for (int i=0; i<batch; i++)
+            {
+                int j = next[(int)lengths[i]]++;
+                Order[j] = i;
+                Inverse[i] = j;
+            }
+        }
+    }
+
+    internal int Original(int j) => Order==null ? j : (int)Order[j];
+
+    internal static long[] PaddedShape(Tensor data, int time, int batch, bool first)
+    {
+        var dims = new long[(int)data.dim()+1];
+        dims[0] = first ? batch : time;
+        dims[1] = first ? time : batch;
+        for (int i=2; i<dims.Length; i++) dims[i] = data.size(i-1);
+        return dims;
+    }
+
+    internal static Tensor Select(Tensor data, long[] indices)
+        => data.index_select(0,torch.tensor(indices,device:data.device));
+
+    internal static Tensor Fill(Tensor source, long rows, double value)
+    {
+        var dims = source.shape;
+        dims[0]=rows;
+        var pad = new Tensor(dims,source.dtype);
+        if (value!=0) pad.fill_(value);
+        pad.BackingStorage.Placement = source.BackingStorage.Placement;
+        return pad;
+    }
+}

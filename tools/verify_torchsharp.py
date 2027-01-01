@@ -3499,6 +3499,97 @@ def recurrent_cells(s):
         compare_vjp(s,z+"Y",source,y,inputs)
 
 
+def check_recurrent(s, tag, kind, layers, batch_first, bidirectional, use_bias, init, dtype,
+                    packed=False, unbatched=False, drop=0.0, training=False):
+    z = tag
+    nonlin = {"nonlinearity":"relu"} if kind=="RNN" and layers>1 else {}
+    mod = getattr(torch.nn,kind)(3,2,layers,bias=use_bias,batch_first=batch_first,
+                                dropout=drop,bidirectional=bidirectional,dtype=dtype,**nonlin)
+    mod.train(training)
+    opt = "nonLinearity:nn.NonLinearities.ReLU," if nonlin else ""
+    s.line(f"var {z} = nn.{kind}(3,2,{layers},{opt}bias:{str(use_bias).lower()},"
+           f"batchFirst:{str(batch_first).lower()},dropout:{drop},bidirectional:{str(bidirectional).lower()},"
+           f"{s.device}dtype:{dtype_name(dtype)});")
+    if not training:
+        s.line(f"{z}.eval();")
+    params = module_parameters(s,z,mod)
+    def source(label,shape):
+        values = ((torch.arange(math.prod(shape))*7+len(params))%23-11).reshape(shape)/16
+        data = s.tensor(z+label,values,True,dtype)
+        params[z+label] = data
+        return data
+    shape = (4,3) if unbatched else (3,4,3) if batch_first else (4,3,3)
+    hidden_shape = (layers*(2 if bidirectional else 1),) + (() if unbatched else (3,)) + (2,)
+    x = source("X",shape)
+    h = source("H",hidden_shape) if init else None
+    state = f",h0:{z}H" if init else ""
+    if kind=="LSTM" and init:
+        h = (h,source("C",hidden_shape))
+        state = f",h0_c0:({z}H,{z}C)"
+    first = str(batch_first).lower()
+    if packed:
+        lengths = torch.tensor([2,4,2])
+        x = torch.nn.utils.rnn.pack_padded_sequence(x,lengths,batch_first,False)
+        s.line(f"var {z}I = nn.utils.rnn.pack_padded_sequence({z}X,"
+               f"tensor(new long[] {{2,4,2}},device:CPU),{first},enforce_sorted:false);")
+        for name in ("data","sorted_indices","unsorted_indices","batch_sizes"):
+            s.check(z+"In"+name,f"{z}I.{name}",getattr(x,name))
+    expr = z+("I" if packed else "X")
+    s.line(f"{z}.flatten_parameters();")
+    s.line(f"var {z}Result = {z}.call(input:{expr}{state});")
+    out,hid = mod(x,h)
+    result = z+"Result.Item1"
+    if packed:
+        s.check(z+"Data",result+".data",out.data)
+        out,lens = torch.nn.utils.rnn.pad_packed_sequence(out,batch_first,-1.25,6)
+        s.line(f"var {z}Pad = nn.utils.rnn.pad_packed_sequence({result},{first},-1.25,total_length:6);")
+        s.check(z+"Lengths",z+"Pad.Item2",lens)
+        result = z+"Pad.Item1"
+    tensors = [out,*hid] if kind=="LSTM" else [out,hid]
+    outputs = [result]+[z+f"Result.Item{i+2}" for i in range(len(tensors)-1)]
+    for j,(value,ref) in enumerate(zip(outputs,tensors)):
+        s.check(z+f"Output{j}",value,ref)
+    combined = torch.cat([t.flatten() for t in tensors])
+    seed = s.tensor(z+"G",((torch.arange(combined.numel())*11)%17-8)/16,False,dtype)
+    compare_vjp(s,z+"Y","cat(new Tensor[] {"+",".join(v+".flatten()" for v in outputs)+"})*"+z+"G",
+                combined*seed,params)
+
+
+def recurrent_layers(s):
+    for i,args in enumerate([
+            ("RNN",1,False,False,True,False,torch.float32),
+            ("RNN",2,True,True,False,True,torch.float64),
+            ("GRU",1,True,False,True,True,torch.float32),
+            ("GRU",2,False,True,True,False,torch.float32),
+            ("LSTM",1,False,True,True,True,torch.float32),
+            ("LSTM",2,True,False,False,False,torch.float64),
+            ("LSTM",2,True,True,True,True,torch.float32)]):
+        check_recurrent(s,f"sequence{i}",*args,unbatched=i==5,drop=0.4 if i in (1,6) else 0.0)
+
+
+def packed_sequences(s):
+    for i,args in enumerate([
+            ("RNN",1,True,True,True,False,torch.float32),
+            ("GRU",2,False,True,True,True,torch.float32),
+            ("LSTM",2,True,True,True,True,torch.float32),
+            ("LSTM",1,False,False,False,False,torch.float64)]):
+        check_recurrent(s,f"packed{i}",*args,packed=True)
+    for i,first in enumerate([True,False]):
+        z = f"packList{i}"
+        xs = {z+str(j):s.tensor(z+str(j),torch.arange(n*4).reshape(n,2,2)/4-j)
+              for j,n in enumerate((1,3,2,3))}
+        items = list(xs.values())
+        seq = torch.nn.utils.rnn.pack_sequence(items,enforce_sorted=False)
+        s.line(f"var {z} = new Tensor[] {{" + ",".join(xs) + "};")
+        s.line(f"var {z}Seq = nn.utils.rnn.pack_sequence({z},enforce_sorted:false);")
+        s.check(z+"Values",z+"Seq.data",seq.data)
+        pad = torch.nn.utils.rnn.pad_sequence(items,batch_first=first,padding_value=-2.5)
+        order = str(first).lower()
+        s.check(z+"Raw",f"nn.utils.rnn.pad_sequence({z},{order},-2.5)",pad)
+        compare_vjp(s,z+"Round",f"nn.utils.rnn.pad_packed_sequence({z}Seq,{order},-2.5).Item1",
+                    pad,xs)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3589,6 +3680,8 @@ GROUPS = (
     grid_sampling,
     embedding_bags,
     recurrent_cells,
+    recurrent_layers,
+    packed_sequences,
 )
 
 

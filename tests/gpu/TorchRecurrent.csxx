@@ -42,4 +42,48 @@ try { gru.call(x,x); } catch (ArgumentException) { errors++; }
 try { lstm.call(x,(h,x)); } catch (ArgumentException) { errors++; }
 try { rnn.set_weight_ih(h,0); } catch (ArgumentException) { errors++; }
 if (errors!=3) throw new Exception("State validation");
+
+var batch = arange(36).to(target).reshape(3,4,3).requires_grad_();
+var lengths = tensor(new long[] {2,4,2},device:CPU);
+using var packed = nn.utils.rnn.pack_padded_sequence(batch,lengths,batch_first:true,enforce_sorted:false);
+if (packed.data.size(0)!=8 || packed.data[0,0].item()!=12 || packed.data[1,0].item()!=0 ||
+    packed.data[2,0].item()!=24 || packed.batch_sizes[2].item<long>()!=1 ||
+    !packed.batch_sizes.is_cpu() || packed.sorted_indices[0].item<long>()!=1 ||
+    packed.unsorted_indices[1].item<long>()!=0)
+    throw new Exception("Stable packed order");
+var unpacked = nn.utils.rnn.pad_packed_sequence(packed,true,-3,total_length:5);
+if (unpacked.Item1[1,3,2].item()!=23 || unpacked.Item1[2,2,1].item()!=-3 ||
+    unpacked.Item1[0,4,0].item()!=-3 || unpacked.Item2[1].item<long>()!=4)
+    throw new Exception("Packed padding or order");
+unpacked.Item1.sum().backward();
+if (batch.grad.sum().item()!=24 || batch.grad[0,2,1].item()!=0 || batch.grad[1,3,1].item()!=1)
+    throw new Exception("Padding leaked into backward");
+var layer = nn.LSTM(3,5,2,batchFirst:true,bidirectional:true,device:target);
+if (layer.named_parameters()[4].name!="weight_ih_l0_reverse" || layer.get_weight_ih(2).size(1)!=10)
+    throw new Exception("Direction or layer registration");
+using (no_grad())
+{
+    foreach (var p in layer.parameters()) p.zero_();
+    var initial = ones(4,3,5,device:target);
+    var result = layer.call(packed,(initial,initial));
+    if (result.Item1.data.size(1)!=10 || result.Item3[0,0,2].item()!=0.25 ||
+        result.Item3[3,1,1].item()!=0.0625 || result.Item3[2,2,1].item()!=0.25)
+        throw new Exception("Packed final state order");
+    var plain = layer.call(batch[0]);
+    if (plain.Item1.dim()!=2 || plain.Item1.size(0)!=4 || plain.Item2.size(0)!=4 || plain.Item2.dim()!=2)
+        throw new Exception("Unbatched LSTM");
+    var dropout = nn.GRU(3,2,2,dropout:1,device:target);
+    foreach (var p in dropout.parameters()) p.zero_();
+    dropout.get_weight_ih(0).fill_(0.25);
+    dropout.get_weight_ih(1).fill_(0.25);
+    var series = ones(4,3,device:target);
+    if (dropout.call(series).Item1.sum().item()!=0) throw new Exception("Train dropout");
+    dropout.eval();
+    if (dropout.call(series).Item1.sum().item()<=0) throw new Exception("Eval dropout");
+}
+try { nn.utils.rnn.pack_padded_sequence(batch,lengths,true); } catch (ArgumentException) { errors++; }
+try { nn.utils.rnn.pad_packed_sequence(packed,total_length:2); } catch (ArgumentException) { errors++; }
+try { nn.utils.rnn.pack_sequence(new Tensor[] {batch[0],batch[1].narrow(0,0,0)}); }
+catch (ArgumentException) { errors++; }
+if (errors!=6) throw new Exception("Length validation");
 Console.WriteLine("Recurrent passed");

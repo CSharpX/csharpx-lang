@@ -563,6 +563,27 @@ uses input, forget, candidate and output rows. Both returned states are
 differentiable. `--group recurrent_cells` checks all named parameter
 gradients against CPU PyTorch with identical weights.
 
+[`nn.RNN`, `nn.GRU` and `nn.LSTM`](../libraries/TorchSharp/RecurrentScan.csxx)
+accept `[time, batch, input]`, `batchFirst:true` or an unbatched
+`[time, input]` sequence. State order is layer-major then direction.
+Each direction projects all inputs with one linear operation before the
+loop. Dropout applies between layers during training. `flatten_parameters()`
+checks the lifetime and preserves optimizer references. These kernels do
+not require a separate vendor weight buffer.
+
+[`nn.utils.rnn`](../libraries/TorchSharp/PackedSequence.csxx) supports
+`pack_padded_sequence`, `pad_packed_sequence`, `pack_sequence` and
+`pad_sequence`. Pass CPU integer lengths and `enforce_sorted:false` for
+unsorted inputs. A stable counting sort builds the live batch sizes and
+the inverse permutation. Packed scans process only the active prefix and
+restore the original batch order for final states and unpacked outputs.
+Padding never contributes a gradient. `batch_sizes` and returned lengths
+stay on CPU. The other metadata follows the data device. Run
+`--group recurrent_layers --group packed_sequences` in
+[`verify_torchsharp.py`](../tools/verify_torchsharp.py) to compare dense,
+ragged and bidirectional outputs, both final states and input/parameter
+gradients against PyTorch.
+
 `nn.Linear`, `nn.LayerNorm`, `nn.RMSNorm` and `nn.Embedding` accept
 `device` and `dtype` at construction. [Embedding](../libraries/TorchSharp/Embedding.csxx)
 uses Int32 or Int64 token IDs of any rank and appends one feature dimension.

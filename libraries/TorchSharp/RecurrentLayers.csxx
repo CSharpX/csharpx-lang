@@ -1,0 +1,69 @@
+using static TorchSharp.torch;
+using PackedSequence = TorchSharp.torch.nn.utils.rnn.PackedSequence;
+
+namespace TorchSharp.Modules;
+
+public sealed class RNN : RecurrentLayer<Tensor,(Tensor,Tensor)>
+{
+    internal RNN(long inputs, long hidden, long layers, nn.NonLinearities kind, bool bias, bool batchFirst,
+        double drop, bool both, Device device, ScalarType? dtype)
+        : base("RNN",1,inputs,hidden,layers,kind,bias,batchFirst,drop,both,device,dtype) {}
+
+    public override (Tensor,Tensor) forward(Tensor input, Tensor? h0 = null)
+    {
+        var result = Scan(input,h0,null,null);
+        return (result.Item1,result.Item2);
+    }
+
+    public new (Tensor,Tensor) call(Tensor input, Tensor? h0 = null) => base.call(input,h0);
+
+    public (PackedSequence,Tensor) call(PackedSequence input, Tensor? h0 = null)
+    {
+        var result = Scan(input.data,h0,null,input);
+        return (new PackedSequence(result.Item1,input.Plan()),result.Item2);
+    }
+}
+
+public sealed class GRU : RecurrentLayer<Tensor,(Tensor,Tensor)>
+{
+    internal GRU(long inputs, long hidden, long layers, bool bias, bool batchFirst,
+        double drop, bool both, Device device, ScalarType? dtype)
+        : base("GRU",3,inputs,hidden,layers,nn.NonLinearities.Tanh,bias,batchFirst,drop,both,device,dtype) {}
+
+    public override (Tensor,Tensor) forward(Tensor input, Tensor h0 = null)
+    {
+        var result = Scan(input,h0,null,null);
+        return (result.Item1,result.Item2);
+    }
+
+    public new (Tensor,Tensor) call(Tensor input, Tensor h0 = null) => base.call(input,h0);
+
+    public (PackedSequence,Tensor) call(PackedSequence input, Tensor h0 = null)
+    {
+        var result = Scan(input.data,h0,null,input);
+        return (new PackedSequence(result.Item1,input.Plan()),result.Item2);
+    }
+}
+
+public sealed class LSTM : RecurrentLayer<(Tensor,Tensor)?,(Tensor,Tensor,Tensor)>
+{
+    internal LSTM(long inputs, long hidden, long layers, bool bias, bool batchFirst,
+        double drop, bool both, Device device, ScalarType? dtype)
+        : base("LSTM",4,inputs,hidden,layers,nn.NonLinearities.Tanh,bias,batchFirst,drop,both,device,dtype) {}
+
+    public override (Tensor,Tensor,Tensor) forward(Tensor input, (Tensor,Tensor)? h0_c0 = null)
+    {
+        var result = Scan(input,h0_c0.HasValue ? h0_c0.Value.Item1 : null,
+                          h0_c0.HasValue ? h0_c0.Value.Item2 : null,null);
+        return result;
+    }
+
+    public new (Tensor,Tensor,Tensor) call(Tensor input, (Tensor,Tensor)? h0_c0 = null) => base.call(input,h0_c0);
+
+    public (PackedSequence,Tensor,Tensor) call(PackedSequence input, (Tensor,Tensor)? h0_c0 = null)
+    {
+        var result = Scan(input.data,h0_c0.HasValue ? h0_c0.Value.Item1 : null,
+                          h0_c0.HasValue ? h0_c0.Value.Item2 : null,input);
+        return (new PackedSequence(result.Item1,input.Plan()),result.Item2,result.Item3);
+    }
+}

@@ -53,6 +53,8 @@ const OWNERS: &[&str] = &[
     "torch.nn.Module",
     "torch.nn.functional",
     "torch.nn.init",
+    "torch.nn.utils.rnn",
+    "torch.nn.utils.rnn.PackedSequence",
     "torch.random",
     "torch.optim",
     "torch.cuda",

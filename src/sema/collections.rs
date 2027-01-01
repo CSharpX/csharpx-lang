@@ -107,6 +107,13 @@ impl<'a> Checker<'a> {
             .map(|arg| self.expr(arg))
             .collect::<Result<Vec<_>>>()?;
         let (op, ty) = match (name, values.as_slice()) {
+            ("RectangularCopy", [source, lengths])
+                if self.definition.class == stdlib::ARRAY_CLASS
+                    && matches!(source.ty, Type::Array(_))
+                    && matches!(&lengths.ty,Type::Array(element) if **element==Int) =>
+            {
+                (Builtin::RectangularCopy, Type::ArrayBase)
+            }
             // Specialized at the closed key type. For these scalar types
             // equality costs one comparison and cannot call user code.
             ("DirectKey", [key]) => {

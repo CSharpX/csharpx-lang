@@ -22,6 +22,25 @@ foreach (float value in data) sum+=value;
 if (sum!=132) throw new Exception("Iteration");
 using var longData = tensor(new long[] {9007199254740993L,5},device:CPU).data<long>();
 if (longData[0]!=9007199254740993L) throw new Exception("Integer precision");
+Array one = longData.ToNDArray();
+if (one.Rank!=1 || ((long[])one)[0]!=9007199254740993L) throw new Exception("Vector copy");
+using var constant = tensor(9007199254740993L,device:CPU).data<long>();
+if (((long[])constant.ToNDArray())[0]!=9007199254740993L) throw new Exception("Scalar copy");
+var transposed = (float[,])data.ToNDArray();
+if (transposed.GetLength(0)!=3 || transposed.GetLength(1)!=2 || transposed[1,1]!=66)
+    throw new Exception("Transposed copy");
+transposed[0,1] = -99;
+if (data[0,1]==-99) throw new Exception("Shared copied array");
+var volume = arange(24,dtype:int64,device:CPU).reshape(2,3,4).narrow(2,1,2).transpose(0,2);
+using var cells = volume.data<long>();
+var copy = (long[,,])cells.ToNDArray();
+cells.Dispose();
+volume.Dispose();
+if (copy.GetLength(1)!=3 || copy[0,0,0]!=1 || copy[1,2,1]!=22)
+    throw new Exception("Sliced copy");
+using var noData = zeros(2,0,4,7,dtype:float32,device:CPU).data<float>();
+var shape = (float[,,,])noData.ToNDArray();
+if (shape.Length!=0 || shape.GetLength(3)!=7) throw new Exception("Empty 4D copy");
 using var empty = empty_like(zeros(0,device:CPU)).data<float>();
 if (empty.Count!=0 || empty.ToArray().Length!=0) throw new Exception("Empty");
 using var flags = tensor(new bool[] {true,false},device:CPU).data<bool>();
@@ -63,6 +82,8 @@ var deviceTensor = arange(6,dtype:float32,device:CUDA).reshape(2,3).t();
 long down = scope.Downloads;
 using var snapshot = deviceTensor.data<float>();
 if (scope.Downloads!=down+1 || snapshot[1,1]!=4) throw new Exception("Device snapshot");
+var mirror = (float[,])snapshot.ToNDArray();
+if (mirror[1,1]!=4 || scope.Downloads!=down+1) throw new Exception("Repeated download");
 snapshot[3]=10;
 if (deviceTensor.ReadCpuSingle(3)!=4) throw new Exception("Snapshot modified the device");
 #endif

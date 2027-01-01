@@ -79,7 +79,12 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Type::Matrix(_, _) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
+            Type::Matrix(_, _)
+                | Type::ArrayBase
+                | Type::Array(_)
+                | Type::String
+                | Type::Class(_)
+                | Type::Task(_)
         )
     }
     fn value_pattern_subject(&self) -> bool {
@@ -134,6 +139,7 @@ impl std::fmt::Display for Type {
             }
             Type::Annotated(inner) => return write!(f, "{inner}?"),
             Type::Matrix(element, rank) => return write!(f, "{element}[{}]", ",".repeat(rank - 1)),
+            Type::ArrayBase => "System.Array",
             Type::Array(element) => return write!(f, "{element}[]"),
             Type::Pointer(element) => return write!(f, "{element}*"),
             Type::ByRef(element, out) => {
@@ -709,9 +715,12 @@ fn valid_static_type(
         Type::Pointer(inner) => {
             **inner == Void || valid_static_type(inner, layouts, visited, false)
         }
-        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_, _) | Type::Task(_) => {
-            rooted
-        }
+        Type::Class(_)
+        | Type::String
+        | Type::Array(_)
+        | Type::Matrix(_, _)
+        | Type::ArrayBase
+        | Type::Task(_) => rooted,
         Type::Struct(name) => {
             if Type::span_layout(name)
                 || ty.byte_memory()
@@ -1638,6 +1647,22 @@ impl<'a> Checker<'a> {
                         // Value identity is known here, including a mismatch.
                         return Ok(constant(Bool, i64::from(*ty == value.ty)));
                     }
+                    if value.ty == Type::ArrayBase
+                        && matches!(ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        return Ok(null_test(
+                            Expr {
+                                ty: ty.clone(),
+                                kind: E::Builtin(crate::hir::Builtin::TryArrayCast, vec![value]),
+                            },
+                            false,
+                        ));
+                    }
+                    if *ty == Type::ArrayBase
+                        && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        return Ok(null_test(value, false));
+                    }
                     if open_disjoint_pattern(node, &value.ty, ty) {
                         return Ok(constant(Bool, 0));
                     }
@@ -1677,7 +1702,18 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
-                    if let (Type::Class(_), Type::Class(_)) = (&value.ty, expected)
+                    if value.ty == Type::ArrayBase
+                        && matches!(expected, Type::Array(_) | Type::Matrix(..))
+                    {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::TryArrayCast, vec![value]),
+                        };
+                    } else if *expected == Type::ArrayBase
+                        && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+                    {
+                        value = self.convert_scalar(loc, value, expected.clone())?;
+                    } else if let (Type::Class(_), Type::Class(_)) = (&value.ty, expected)
                         && value.ty != *expected
                     {
                         // finish_pattern publishes bindings only on the successful
@@ -2674,6 +2710,7 @@ impl<'a> Checker<'a> {
                             | Type::String
                             | Type::Task(_)
                             | Type::Matrix(_, _)
+                            | Type::ArrayBase
                             | Type::Array(_)
                     ),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
@@ -3062,7 +3099,9 @@ impl<'a> Checker<'a> {
                     | "ToString"
             ),
             Type::Array(_) => matches!(member, "Length" | "AsSpan" | "AsMemory"),
-            Type::Matrix(_, _) => matches!(member, "Length" | "Rank" | "GetLength"),
+            Type::Matrix(_, _) | Type::ArrayBase => {
+                matches!(member, "Length" | "Rank" | "GetLength")
+            }
             Type::Task(_) => matches!(
                 member,
                 "IsCompleted"

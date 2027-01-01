@@ -1,8 +1,8 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1311 / 1640（79.9%），按完整方法声明文本匹配 1806 / 2364（76.4%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1312 / 1640（80.0%），按完整方法声明文本匹配 1807 / 2364（76.4%）。**
 
-还差 558 条声明。其中 363 条缺少同名方法，195 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 557 条声明。其中 362 条缺少同名方法，195 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
@@ -21,7 +21,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 | 92.0% |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 | 50.0% |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
-| `Utils.TensorAccessor` | 8 | 7 | 1 | 6 | 8 / 10 | 80.0% |
+| `Utils.TensorAccessor` | 8 | 8 | 0 | 7 | 9 / 10 | 90.0% |
 | `torch` | 539 | 395 | 144 | 377 | 649 / 908 | 71.5% |
 | `torch.Tensor` | 561 | 467 | 94 | 445 | 577 / 733 | 78.7% |
 | `torch.autograd` | 4 | 4 | 0 | 4 | 6 / 6 | 100.0% |
@@ -146,13 +146,11 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `Utils.TensorAccessor`
 
-### 已同名（7）
+### 已同名（8）
 
-- `CopyFrom`、`CopyTo`、`Dispose`、`Equals`、`GetEnumerator`、`GetHashCode`、`ToArray`
+- `CopyFrom`、`CopyTo`、`Dispose`、`Equals`、`GetEnumerator`、`GetHashCode`、`ToArray`、`ToNDArray`
 
-### 缺少（1）
-
-- `ToNDArray`
+### 缺少（0）
 
 ## `torch`
 

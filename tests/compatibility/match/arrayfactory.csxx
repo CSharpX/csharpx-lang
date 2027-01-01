@@ -1,0 +1,26 @@
+using System;
+int[] dims = new int[] {2, 3, 4};
+var raw = Array.CreateInstance(typeof(float),dims);
+dims[1]=99;
+float[,,] values=(float[,,])raw;
+values[1,2,3]=9.5f;
+Console.WriteLine(raw.Rank+":"+raw.Length+":"+raw.GetLength(1)+":"+values[1,2,3]);
+var empty = System.Array.CreateInstance(typeof(byte),3,0,5,7);
+Console.WriteLine(empty.Length+":"+empty.GetLength(3));
+var words = (string[,])Factory.Matrix<string>(2,3);
+words[1,2] = "abc" + raw.Length;
+for (int i=0;i<40;i++) { string t="gc"+i; }
+Console.WriteLine(words[1,2]);
+Console.WriteLine(((int[])Array.CreateInstance(typeof(int),4))[3]);
+int rejected=0;
+try { var bad=Array.CreateInstance(typeof(float),2,-1,0); }
+catch (ArgumentOutOfRangeException) { rejected++; }
+try { var bad=Array.CreateInstance(typeof(string),new int[0]); }
+catch (ArgumentException) { rejected++; }
+try { int[] bad=null; Array.CreateInstance(typeof(byte),bad); }
+catch (ArgumentNullException) { rejected++; }
+Console.WriteLine(rejected);
+static class Factory
+{
+    public static Array Matrix<T>(int x,int y) => Array.CreateInstance(typeof(T), x,y);
+}

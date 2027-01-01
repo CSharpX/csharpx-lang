@@ -612,6 +612,9 @@ impl Catalog {
     // The source catalog precedes specialization. Compare nominal types
     // through their declared bases while keeping value arguments invariant.
     pub fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
+        if *to == Type::ArrayBase && matches!(plain(from), Type::Array(_) | Type::Matrix(..)) {
+            return true;
+        }
         if from == to || to.view_of(from) || to.memory_of(from) {
             return true;
         }
@@ -856,11 +859,12 @@ impl Catalog {
         {
             return Some(ty);
         }
-        if id == "Length"
-            && matches!(
-                plain(owner),
-                Type::Array(_) | Type::Matrix(_, _) | Type::String
-            )
+        if (id == "Length" && *plain(owner) == Type::String)
+            || (matches!(id, "Length" | "Rank")
+                && matches!(
+                    plain(owner),
+                    Type::Array(_) | Type::Matrix(..) | Type::ArrayBase
+                ))
         {
             return Some(Type::Int);
         }

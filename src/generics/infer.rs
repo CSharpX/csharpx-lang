@@ -216,6 +216,7 @@ impl Expansion {
             | Type::Double
             | Type::Decimal
             | Type::Bool
+            | Type::ArrayBase
             | Type::String => {
                 name.push_str(&ty.to_string());
                 Ok(0)

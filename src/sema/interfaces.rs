@@ -96,6 +96,9 @@ impl Contracts {
     }
 
     pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
+        if *target == Type::ArrayBase && matches!(source, Type::Array(_) | Type::Matrix(..)) {
+            return true;
+        }
         // Task<T> carries the same handle as Task. Dropping its result
         // preserves identity and faults. Arrays and type arguments remain
         // invariant so a typed array can never receive a different task.
@@ -224,6 +227,12 @@ impl Checker<'_> {
             return Ok(Expr {
                 ty,
                 kind: E::Borrow(Box::new(value)),
+            });
+        }
+        if ty == Type::ArrayBase && matches!(value.ty, Type::Array(_) | Type::Matrix(..)) {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::EraseArray, vec![value]),
             });
         }
         if self.contracts.accepts(&ty, &value.ty) {

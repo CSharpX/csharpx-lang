@@ -34,6 +34,16 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
         return buffer;
     }
 
+    public Array ToNDArray()
+    {
+        var tensor = Checked();
+        T[] data = ToArray();
+        if (tensor.dim()<2) return data;
+        var lengths = new int[tensor.dim()];
+        for (int i=0;i<lengths.Length;i++) lengths[i]=checked((int)tensor.size(i));
+        return Array.CopyToShape<T>(data,lengths);
+    }
+
     public T this[params long[] indices]
     {
         get

@@ -400,6 +400,45 @@ impl Checker<'_> {
             return self.convert(loc, value, target_ty.clone()).map(Some);
         }
 
+        if *target_ty == Type::ArrayBase && matches!(value.ty, Type::Array(_) | Type::Matrix(..)) {
+            return self.convert(loc, value, target_ty.clone()).map(Some);
+        }
+        if value.ty == Type::ArrayBase && matches!(target_ty, Type::Array(_) | Type::Matrix(..)) {
+            let attempt = |array| Expr {
+                ty: target_ty.clone(),
+                kind: E::Builtin(Builtin::TryArrayCast, vec![array]),
+            };
+            if is_as {
+                return Ok(Some(attempt(value)));
+            }
+            // Null propagates through an explicit reference cast. A failed
+            // non-null cast uses the ordinary managed InvalidCastException.
+            let slot = self.locals.len();
+            self.locals.push(Type::ArrayBase);
+            let source = local(slot, Type::ArrayBase);
+            let matches = null_test(attempt(source.clone()), false);
+            let ok = Expr {
+                ty: Bool,
+                kind: E::Binary(
+                    "||".into(),
+                    Box::new(null_test(source.clone(), true)),
+                    Box::new(matches),
+                ),
+            };
+            let success = Expr {
+                ty: target_ty.clone(),
+                kind: E::AsInterface(Box::new(source)),
+            };
+            let fail = Expr {
+                ty: target_ty.clone(),
+                kind: E::Builtin(Builtin::InvalidCast, vec![]),
+            };
+            let converted = Expr {
+                ty: target_ty.clone(),
+                kind: E::Choice(Box::new(ok), Box::new(success), Some(Box::new(fail))),
+            };
+            return Ok(Some(choices::sequence(slot, value, converted)));
+        }
         let src_com = matches!(&value.ty, Type::Class(c) if self.contracts.is_com_type(c));
         let dst_com = matches!(target_ty, Type::Class(c) if self.contracts.is_com_type(c));
         if src_com || dst_com {

@@ -2,6 +2,16 @@ namespace System;
 
 public static class Array
 {
+    public static Array CreateInstance<T>(params int[] lengths)
+        => Intrinsic.RectangularCopy((T[])null, lengths);
+
+    // Copy the vector into new storage with the same closed element type.
+    internal static Array CopyToShape<T>(T[] source, int[] lengths)
+    {
+        if (source is null) throw new ArgumentNullException("source");
+        return Intrinsic.RectangularCopy(source, lengths);
+    }
+
     public static T[] Empty<T>() => new T[0];
 
     public static void Clear<T>(T[] array)

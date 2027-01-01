@@ -220,7 +220,7 @@ fn lower(
                 .is_some_and(|(name, _)| name.contains("#worker"))
                 && f.locals[..f.param_count]
                     .iter()
-                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _)))
+                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase))
         });
     ir.shared_references = ir.shared_arrays
         || ir.gc.stream_leases
@@ -830,6 +830,7 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
         | Type::Matrix(_, _)
+        | Type::ArrayBase
         | Type::Array(_)
         | Type::Pointer(_)
         | Type::ByRef(..)
@@ -905,6 +906,8 @@ struct Emitter {
     strings: HashMap<String, usize>,
     enum_text_helpers: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
+    // Exact element type identities live in this linked program, like class tags.
+    array_tags: HashMap<Type, u32>,
     field_types: HashMap<String, Vec<Type>>,
     target_arch: ffi::TargetArch,
     target_spec: Option<crate::target::TargetSpec>,
@@ -2066,7 +2069,7 @@ impl Emitter {
             return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
         }
         if self.shared_arrays
-            && matches!(lhs, Type::Array(_) | Type::Matrix(_, _))
+            && matches!(lhs, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase)
             && matches!(op, "==" | "!=")
         {
             let eq = self.value(format_args!(

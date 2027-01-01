@@ -580,8 +580,12 @@ loss.backward();
   coordinates. Writes invalidate saved gradients. An accelerator accessor
   owns a CPU snapshot. Dispose it after use. `ToArray`, `CopyTo`, `CopyFrom`,
   spans, enumeration and typed equality are available. The accessor uses a
-  content hash, so avoid mutating it as a dictionary key. `ToNDArray` and
-  the boxed `Equals(object)` overload still need compiler support.
+  content hash, so avoid mutating it as a dictionary key. `ToNDArray()`
+  copies the logical values into independent `System.Array` storage.
+  Scalars become a one-element `T[]`. Ranks 1–32 preserve dimension
+  lengths, including zero. Cast the result back to its concrete type,
+  for example `(float[,,])accessor.ToNDArray()`. The boxed
+  `Equals(object)` overload still needs compiler support.
 - Most [integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx)
   runs on the host. Integer arithmetic preserves 64-bit values, integer sums
   default to Int64 and true division defaults to Float32. Double storage and

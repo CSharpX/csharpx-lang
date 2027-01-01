@@ -6,13 +6,11 @@
 
 | 顺序 | 谁来做 | 具体交付 | 通过条件 |
 |---|---|---|---|
-| 1 | 主机编译器 | `System.Array` 引用、元素类型凭据和秩检查 | `array_reference` 输出 11，错误类型抛异常，原矩阵和转换结果共享写入 |
-| 2 | 主机编译器 | 动态秩创建（静态 2 至 32 维已通过） | `array_rank_three` 输出 4，`TensorAccessor<T>.ToNDArray` 可保留秩复制 |
-| 3 | 主机编译器 | `object` 根类型、虚槽、装箱和拆箱 | `boxed_equals` 输出 True，`Equals(object)` 覆盖和泛型调用一致 |
-| 4 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
-| 5 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
+| 1 | 主机编译器 | `object` 根类型、虚槽、装箱和拆箱 | `boxed_equals` 输出 True，`Equals(object)` 覆盖和泛型调用一致 |
+| 2 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
+| 3 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-加入矩阵连乘和数组探针后，64 个相同探针中 NVIDIA 通过 62，Ascend SIMT 通过 61，A2、A3 各通过 60。共同的主机缺口是 `array_reference` 和 `boxed_equals`。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+64 个相同探针中 NVIDIA 通过 63，Ascend SIMT 通过 62，A2、A3 各通过 61。两项数组探针在四个目标全部通过，共同的主机缺口是 `boxed_equals`。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -49,23 +47,13 @@ Array empty = null;
 Console.WriteLine((float[,])empty == null);       // True
 ```
 
-当前的 `CSXX2017` 来自把 `System.Array` 当作静态类。不要删掉 [stdlib/ArrayOps.csxx](../stdlib/ArrayOps.csxx) 的静态泛型函数。以下改动可以作为一个独立提交。
+实验分支已完成上面的引用语义。以下是移植点。
 
-1. 在 [src/ast.rs](../src/ast.rs) 建议新增 `Type::ArrayBase`。保留 `Type::Array(T)` 和 `Type::Matrix(T)` 的精确元素类型。绑定类型名时把 `System.Array` 解析到基类类型，静态成员查找仍走旧的 `Array.Copy/Fill`。对 `new Array()` 和擦除后的直接下标给出编译错误。
-2. [src/sema/interfaces.rs](../src/sema/interfaces.rs) 的 `convert` 加入从向量和矩阵到基类的引用转换，IR 沿用同一引用和所有者。反向转换必须显式，建议新增 `CheckedArrayCast(value, element, rank)`。在 [overloads.rs](../src/sema/overloads.rs) 的 `better` 中保留精确匹配优先，测试 `F(float[,])`、`F(Array)`、`F(object)`。`null` 按候选类型之间的可转换性定优先级，无关数组类型保持歧义。
-3. [runtime/csxx.c](../runtime/csxx.c) 的 `Array` 已有对象头、长度、秩、步长和 GC 描述。建议在 `data[]` 前增加元素类型凭据，先按特化后的精确类型分配模块内唯一标识。不能用元素字节数或 GC 布局当类型凭据，`float` 和 `int` 都占 4 字节。跨模块时先对规范化的完整类型名和类型实参做驻留，不能直接比较不同模块内的序号。第一阶段只支持元素完全相等。引用数组协变需要另做每次写入的类型检查。
-4. [src/llvm.rs](../src/llvm.rs) 分配数组时现有调用是 `csxx_array`、`csxx_matrix`。建议增加带类型参数的入口，保留旧 ABI 的包装，并同步 [library.rs](../src/llvm/library.rs) 中的声明。逐个检查来自字符串、数组池、异步任务、队列和原生接口的数组，不能让无标识的数组绕过类型检查。同步 [gc.rs](../src/llvm/gc.rs) 的 `reference_layout`、临时根、闭包字段和返回值。复核 [bounds.rs](../src/llvm/bounds.rs) 的 `array_storage` 与数据偏移。检查 `CSXX_CACHE_ABI` 是否随布局变化失效。
-5. 运行时转换的顺序为下方伪代码。不要修改源对象的类型标签。`as` 在不匹配时给 null，显式转换通过现有异常机制报告错误。
-
-```text
-if p == null                     return null
-if kind(p) != array              fail
-if rank(p) != required_rank      fail
-if element(p) != required_type   fail
-return p
-```
-
-加测强制 GC 跨越 `Array a = Make();` 和后续转换的情况。`byte[]`、`bool[]` 不能互转；`int[,]` 与 `int[][]` 不能互转。验证 `Array.Copy` 仍选择原来的泛型重载。
+1. [ast.rs](../src/ast.rs) 增加 `Type::ArrayBase`。[namespaces.rs](../src/namespaces.rs) 区分类型位置的 `System.Array` 与静态泛型函数。`Array.Empty<byte>()` 与 `Array a = values;` 共存。普通赋值、参数、返回、泛型、相等比较和条件表达式走同一隐式引用转换。
+2. [interfaces.rs](../src/sema/interfaces.rs) 插入 `EraseArray`，保持数组身份。[com.rs](../src/sema/com.rs) 生成显式转换和 `as` 的分支。空引用无条件通过。秩或元素类型不匹配时，`as` 返回 null，显式转换抛 `InvalidCastException`。模式匹配只在成功分支绑定变量。
+3. [LLVM](../src/llvm/library.rs) 的 `array_element_tag` 对闭合元素类型分配当前程序的唯一非零编号。仅合并运行时允许共享表示的有符号和无符号整数对，Bool、Char、枚举和标称结构仍独立。相同宽度或相同 GC 布局不能证明同一类型。编号不能跨独立编译的模块或进程传递。以后跨模块需要稳定的类型驻留表。
+4. [csxx.c](../runtime/csxx.c) 把原先的 64 位元素步长字段分成 32 位无符号步长和 32 位类型编号，保留布局指针、任务代理与数据区偏移。超过 UInt32 的元素宽度不可表示。第一次擦除引用时对底层存储做原子登记，核对同一数组的后续登记。读取时先比对秩，再验证编号。工作线程必须解析代理到同一个存储。引用数组协变仍需逐次写入检查。
+5. 运行 [choices.rs](../tests/choices.rs) 的 `erased_arrays`。三份 Roslyn 同源程序覆盖普通引用、类型守卫、空值、闭合泛型、动态形状与 GC 压力下的字符串元素。额外测试检查同布局不同名的结构体、锯齿与矩形、由字符串拆分返回的数组。
 
 ## 2　矩形数组与 TensorAccessor
 
@@ -84,9 +72,10 @@ catch (IndexOutOfRangeException) { }
 - [sema.rs](../src/sema.rs) 复用 `array_operand` 检查每个维度和下标。普通赋值先求接收者与坐标，再求右侧值，最后检查地址。复合赋值在右侧求值前先读旧值。`ref`、自增和复合赋值不能重复执行坐标表达式。
 - [runtime/csxx.c](../runtime/csxx.c) 的 `csxx_rectangular` 先拒绝任意负维度，再处理空维，非空时在每次乘法前做除法上界检查。3 至 32 维的长度向量紧跟元素区，不占用现有向量和矩阵的头字段。奇数字节数组必须用 `memcpy` 读写未对齐的长度。工作线程通过 `array_storage` 解析代理。`csxx_at_rank` 按轴检查再计算行主序偏移。
 - [LLVM](../src/llvm.rs) 的 `dimension_vector` 在入口块分配定长 i32 坐标区，循环内复用，二阶矩阵仍调用原来的 `csxx_matrix` 与 `csxx_at2`。运行 [choices.rs](../tests/choices.rs) 可检查空轴、溢出、32 维上界、GC、共享数组、求值顺序及 [Roslyn 同源程序](../tests/compatibility/match/rectangular_ranks.csxx)。与二维一致，超大有符号下标不会丢弃高 32 位后继续写入。
-- 给 [TensorAccessor.csxx](../libraries/TorchSharp/TensorAccessor.csxx) 提供动态秩、静态元素类型的数组分配和按逻辑位置写入。`ToNDArray` 对转置、切片、空维和非零偏移分别创建独立副本。测试修改返回数组不影响张量，释放张量后副本仍有效。顺序和标量返回行为按锁定的 TorchSharp 源码核对。
+- [ArrayOps.csxx](../stdlib/ArrayOps.csxx) 用 `Array.CreateInstance(typeof(T), lengths)` 的已知元素类型特化分配，长度可以是运行时提供的 Int32 数组。`Intrinsic.RectangularCopy` 带入静态步长、GC 引用布局和元素编号，动态秩必须在 1 至 32 之间。未实现动态 `System.Type`、非零下界和引用数组协变。
+- [TensorAccessor.csxx](../libraries/TorchSharp/TensorAccessor.csxx) 先按逻辑下标把带偏移和非连续张量读到 T[]，再由 `Array.CopyToShape` 校验元素数并复制成对应秩的独立数组。标量和向量直接返回第一份副本。后续优化可把打包和复制合并，但不能暴露张量存储，也不能再下载一次显存。
 
-[上游 TensorAccessor](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Utils/TensorAccessor.cs#L59) 的标量返回长度为 1 的 `T[]`。其余输入保留各维长度。可先把 `Array.CreateInstance(typeof(T), lengths)` 的元素类型在泛型特化后静态确定，再单独处理动态 `System.Type`。
+[上游 TensorAccessor](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Utils/TensorAccessor.cs#L59) 的标量返回长度为 1 的 `T[]`。其余输入保留各维长度。
 
 ## 3　object 与装箱
 

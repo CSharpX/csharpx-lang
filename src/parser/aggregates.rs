@@ -217,7 +217,7 @@ impl Reader<'_> {
         }
         let [_, arg, _] = children.as_slice() else {
             bail!(
-                "{}: error CSXX1002: provide one or two array indices",
+                "{}: error CSXX1002: provide one index per array axis",
                 self.loc(subscript)
             );
         };

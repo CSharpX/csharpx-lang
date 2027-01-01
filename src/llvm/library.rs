@@ -361,6 +361,9 @@ declare ptr @csxx_matrix(i32,i32,i64,ptr)
 declare ptr @csxx_at2(ptr,i32,i32,i64)
 declare ptr @csxx_rectangular(i32,ptr,i64,ptr)
 declare ptr @csxx_at_rank(ptr,i32,ptr,i64)
+declare ptr @csxx_erase_array(ptr,i32)
+declare ptr @csxx_try_array(ptr,i32,i32)
+declare ptr @csxx_rectangular_copy(ptr,ptr,i64,ptr,i32)
 declare i32 @csxx_rank(ptr)
 declare i32 @csxx_dimension(ptr,i32)
 declare ptr @csxx_array(i32, i64, ptr)
@@ -853,6 +856,20 @@ impl Emitter {
         format!("ptr {owner}, ptr {data}, i32 {len}")
     }
 
+    fn array_element_tag(&mut self, element: &Type) -> u32 {
+        // Match the signed / unsigned CLI vector pairs admitted by array_pattern.
+        // Bool, Char, enums and user structs retain distinct nominal identities.
+        let key = match element {
+            Type::SByte => Type::Byte,
+            Type::UShort => Type::Short,
+            Type::UInt => Type::Int,
+            Type::ULong => Type::Long,
+            _ => element.clone(),
+        };
+        let next = u32::try_from(self.array_tags.len() + 1).expect("too many array element types");
+        *self.array_tags.entry(key).or_insert(next)
+    }
+
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
         use Builtin::*;
         match op {
@@ -1060,6 +1077,31 @@ impl Emitter {
                 let source = ty(&args[0].ty);
                 let bits = self.value(format_args!("and {source} {}, {}", values[0], values[1]));
                 self.value(format_args!("icmp eq {source} {bits}, {}", values[1]))
+            }
+            RectangularCopy => {
+                let Type::Array(element)=&args[0].ty else {unreachable!()};
+                let tag=self.array_element_tag(element);
+                let layout=self.reference_layout(element);
+                let stride=super::stride(element);
+                let array=self.value(format_args!(
+                    "call ptr @csxx_rectangular_copy(ptr {}, ptr {}, i64 {stride}, ptr {layout}, i32 {tag})",
+                    values[0],values[1]));
+                self.checked_pointer(&array);
+                array
+            }
+            EraseArray | TryArrayCast => {
+                let concrete=if matches!(op,EraseArray) { &args[0].ty } else { result };
+                let (element,rank)=match concrete {
+                    Type::Array(t)=>(t,1),
+                    Type::Matrix(t,n)=>(t,*n),
+                    _=>unreachable!(),
+                };
+                let tag=self.array_element_tag(element);
+                if matches!(op,EraseArray) {
+                    self.value(format_args!("call ptr @csxx_erase_array(ptr {}, i32 {tag})",values[0]))
+                } else {
+                    self.value(format_args!("call ptr @csxx_try_array(ptr {}, i32 {tag}, i32 {rank})",values[0]))
+                }
             }
             Rank => self.value(format_args!("call i32 @csxx_rank(ptr {})", values[0])),
             Dimension => self.value(format_args!(

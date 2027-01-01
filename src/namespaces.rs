@@ -1356,6 +1356,11 @@ impl Resolver<'_> {
                             "{loc}: error CSXX2014: wrong number of type arguments for '{name}' in using alias"
                         );
                     }
+                    if resolved == stdlib::ARRAY_CLASS && arity == 0 {
+                        self.required.insert(resolved);
+                        *ty = Type::ArrayBase;
+                        return Ok(());
+                    }
                     if let Some(scalar) = Type::scalar_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),

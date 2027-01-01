@@ -1,5 +1,8 @@
 {
   "match": {
+    "arrayfactory": { "stdout": "3:24:3:9.5\n0:7\nabc24\n0\n3\n" },
+    "arraybase": { "stdout": "17\n11\nwrong element\nTrue\nTrue\nFalse\n6\nTrue\n0\n" },
+    "arraymore": { "stdout": "True\nTrue\nTrue\nTrue\n25\n9\n8\n2\n4294967295\nTrue\nTrue\nTrue\n" },
     "rectangular_ranks": { "stdout": "3:4:0\n14:9:8\n3:42\nxy:3:2\nkept1\n" },
     "list_interfaces": { "stdout": "8\nTrue\nFalse\nTrue\n19\nTrue\n15\n2\nTrue\n1\n40\n14\n40\n44\n15\n7\n3\n7\n7\ninterface\narray\nlist\ninterface\ninterface\n3\n4\n1\n10\nTrue\nchanged\n8\nTrue\n0\n" },
     "interface_index": { "stdout": "1\n23\n23\n30\n30\n2\n7\n44\n" },

@@ -120,7 +120,10 @@ typedef struct {
     int32_t length;
     // A vector needs no row count. Only the backing array owns pool state.
     union { int32_t rows; int32_t pool_state; };
-    int64_t stride;
+    // The compiler and runtime already use signed i32 element counts.
+    // Split the old stride word without moving the layout or payload.
+    uint32_t stride;
+    uint32_t element_tag;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
     int32_t columns, rank;
 #ifdef CSXX_TASKS
@@ -1391,13 +1394,15 @@ static Array *array_with_trailer(int32_t length, int64_t element_size, const int
         runtime_fault(FAULT_OVERFLOW, "negative array length");
         return NULL;
     }
-    if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array) - trailer) / (size_t)element_size)
+    if (element_size <= 0 || element_size > UINT32_MAX ||
+        (size_t)length > (SIZE_MAX - sizeof(Array) - trailer) / (size_t)element_size)
         FAIL("invalid array size");
     Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size + trailer,
                                     GC_ARRAY, mode);
     array->length = length;
     array->rank = 1;
-    array->stride = element_size;
+    array->stride = (uint32_t)element_size;
+    array->element_tag = 0;
     array->layout = layout;
 #ifdef CSXX_TASKS
     atomic_init(&array->owners, 1);
@@ -1526,6 +1531,71 @@ void *csxx_rectangular(int32_t rank, const int32_t *shape, int64_t stride, const
     array->rank = rank;
     memcpy(array_extents(array), shape, bytes);
     return array;
+}
+
+// Exact conversions only. The first erasure publishes the concrete static
+// element type, including for arrays originating in a runtime helper. The
+// backing array is shared by all scalar aliases in worker threads.
+void *csxx_erase_array(Array *array, uint32_t tag) {
+    if (!array) return NULL;
+    Array *storage = array_storage(array);
+    uint32_t expected = 0;
+    if (!tag || (!__atomic_compare_exchange_n(&storage->element_tag, &expected, tag, 0,
+                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED) && expected != tag))
+        FAIL("conflicting array element identities");
+    return array;
+}
+
+void *csxx_try_array(Array *array, uint32_t tag, int32_t rank) {
+    if (!array || array->rank != rank || !tag) return NULL;
+    Array *storage = array_storage(array);
+    return __atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED) == tag ? array : NULL;
+}
+
+void *csxx_rectangular_copy(Array *source, Array *lengths, int64_t stride,
+                            const int64_t *layout, uint32_t tag) {
+    if (!lengths) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null array lengths");
+        return NULL;
+    }
+    if (lengths->rank != 1 || lengths->stride != sizeof(int32_t)) FAIL("invalid array lengths");
+    int32_t rank = lengths->length;
+    if (rank < 1 || rank > 32) {
+        runtime_fault(FAULT_ARGUMENT, "expected one to 32 dimensions");
+        return NULL;
+    }
+    int32_t shape[32];
+    memcpy(shape, array_storage(lengths)->data, (size_t)rank * sizeof(int32_t));
+    int32_t count = 1;
+    for (int32_t i = 0; i < rank; ++i) {
+        if (shape[i] < 0) {
+            runtime_fault(FAULT_RANGE, "negative array length");
+            return NULL;
+        }
+        if (shape[i] == 0) count = 0;
+    }
+    if (source) {
+        if (source->rank != 1 || source->stride != stride) FAIL("invalid copy source");
+        if (!can_borrow(array_storage(source))) return NULL;
+        for (int32_t i = 0; count && i < rank; ++i) {
+            if (shape[i] > INT32_MAX / count) {
+                runtime_fault(FAULT_OVERFLOW, "array length overflow");
+                return NULL;
+            }
+            count *= shape[i];
+        }
+        if (source->length != count) {
+            runtime_fault(FAULT_ARGUMENT, "array shape does not match the source");
+            return NULL;
+        }
+    }
+    Array *array = rank == 1 ? csxx_array(shape[0], stride, layout)
+        : rank == 2 ? csxx_matrix(shape[0], shape[1], stride, layout)
+        : csxx_rectangular(rank, shape, stride, layout);
+    if (!array) return NULL;
+    if (source && count)
+        memcpy(array->data, array_storage(source)->data, (size_t)count * (size_t)stride);
+    return csxx_erase_array(array, tag);
 }
 
 int32_t csxx_length(void *value) {

@@ -141,6 +141,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
             | Type::String
             | Type::Array(_)
             | Type::Matrix(_, _)
+            | Type::ArrayBase
             | Type::Task(_) => 8,
             Type::Struct(name) if stdlib::is_vector128(name) => 16,
             Type::Struct(name) if stdlib::is_vector256(name) => 32,
@@ -498,13 +499,22 @@ impl Checker<'_> {
                 kind: E::ObjectField(Box::new(base), index),
             });
         }
-        if name == "Rank" && matches!(base.ty, Type::Matrix(_, _) | Type::Array(_)) {
+        if name == "Rank"
+            && matches!(
+                base.ty,
+                Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_)
+            )
+        {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Builtin(crate::hir::Builtin::Rank, vec![base]),
             });
         }
-        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_) | Type::Matrix(_, _))
+        if name == "Length"
+            && matches!(
+                base.ty,
+                Type::String | Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase
+            )
         {
             return Ok(Expr {
                 ty: Int,

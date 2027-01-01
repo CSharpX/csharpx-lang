@@ -39,6 +39,7 @@ fn valid_result(
                 | Type::String
                 | Type::Enum(_)
                 | Type::Array(_)
+                | Type::ArrayBase
                 | Type::Matrix(_, _)
                 | Type::Class(_)
         )

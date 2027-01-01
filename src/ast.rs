@@ -84,6 +84,7 @@ pub enum Type {
     Generic(String, Vec<Type>),
     Task(Box<Type>),
     Annotated(Box<Type>),
+    ArrayBase,
     Matrix(Box<Type>, usize),
     Array(Box<Type>),
     Pointer(Box<Type>),

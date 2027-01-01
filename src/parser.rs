@@ -214,7 +214,9 @@ impl<'a> Reader<'a> {
                 "expected a using declaration with one initialized resource"
             }
             "using_statement" => "expected a using statement with one disposable resource",
-            "array_rank_specifier" => "only rank one and two arrays are supported",
+            "array_rank_specifier" => {
+                "use one length per axis or omit all lengths for a rectangular initializer"
+            }
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
             }
@@ -1526,6 +1528,29 @@ impl<'a> Reader<'a> {
                 return Ok(ExprKind::NameOf(Box::new(expr), simple));
             }
         }
+        // Resolve a static typeof(T) during generic specialization.
+        if function.kind() == "member_access_expression"
+            && let Some(arguments) = arguments
+            && let [base, _, id] = parts(function).as_slice()
+            && self.text(*id) == "CreateInstance"
+            && matches!(
+                self.text(*base),
+                "Array" | "System.Array" | "global::System.Array"
+            )
+            && let [first, rest @ ..] = named(arguments).collect::<Vec<_>>().as_slice()
+            && let [first] = parts(*first).as_slice()
+            && let Some(element) = self.compared_type(*first)?
+        {
+            let args = rest
+                .iter()
+                .map(|a| self.argument(*a, true))
+                .collect::<Result<_>>()?;
+            return Ok(ExprKind::GenericCall(
+                self.callee(function)?,
+                vec![element],
+                args,
+            ));
+        }
         let args = call_args()?;
         if matches!(
             function.kind(),
@@ -2302,7 +2327,7 @@ mod tests {
         for source in [
             "var a = new int[];",
             "int[2] x = {1,2};",
-            "int[,,] x = new int[1,2,3];",
+            "int[,,] x = new int[1,2,3] {{{1,2,3},{4,5,6}}};",
             "var x = new int[][2];",
             "var x = new int[2][1];",
             "var a = new int[2] {1,2};",
@@ -2327,6 +2352,7 @@ mod tests {
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
         read("var x = new int[2][]; int[][][] y = new int[3][][];").unwrap();
+        read("int[,,] x = new int[1,2,3]; x[0,1,2] = 42;").unwrap();
         // The binder distinguishes user indexers from arrays and matrices.
         read("a[i,j,k] = 0;").unwrap();
         read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();
@@ -2346,7 +2372,10 @@ mod tests {
                 "positional record properties",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
-            ("int[,,] values = new int[2,3,4];", "rank one and two"),
+            (
+                "int[,,] values = new int[1,1,1] {{{0}}};",
+                "omit all lengths",
+            ),
             (r#"var msg = $"value {1:C2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
             (

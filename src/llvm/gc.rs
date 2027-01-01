@@ -293,6 +293,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::ThrowValue
                 | Op::Require(_)
                 | Op::Rank
+                | Op::RectangularCopy
                 | Op::Dimension
                 | Op::Abs
                 | Op::CheckedNumericCast
@@ -465,6 +466,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
             Op::ScalarText
+            | Op::RectangularCopy
             | Op::TaskCompleted
             | Op::TaskFaulted
             | Op::PoolRent
@@ -757,7 +759,7 @@ impl Collector {
             let f = &program.functions[id];
             f.locals[..f.param_count]
                 .iter()
-                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _)))
+                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase))
         });
         if !workers.is_empty() {
             self.worker_tls = self.stable_regions(&edges, workers);
@@ -813,9 +815,12 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Task(_) | Type::Matrix(_, _) | Type::Array(_) | Type::String | Type::Class(_) => {
-                DIRECT
-            }
+            Type::Task(_)
+            | Type::Matrix(_, _)
+            | Type::ArrayBase
+            | Type::Array(_)
+            | Type::String
+            | Type::Class(_) => DIRECT,
             Type::Struct(name) => &self.fields[name],
             _ => &[],
         }

@@ -135,6 +135,7 @@ impl Emitter {
                     &vt,
                     Type::Array(_)
                         | Type::Matrix(_, _)
+                        | Type::ArrayBase
                         | Type::Class(_)
                         | Type::Decimal
                         | Type::Struct(_)

@@ -216,6 +216,47 @@ Console.WriteLine(m[1,0]+m[0,0]);
 }
 
 #[test]
+fn erased_arrays_keep_exact_runtime_type_rank_and_identity() {
+    profiles(
+        include_str!("compatibility/match/arraybase.csxx"),
+        "17\n11\nwrong element\nTrue\nTrue\nFalse\n6\nTrue\n0\n",
+    );
+    profiles(
+        include_str!("compatibility/match/arraymore.csxx"),
+        "True\nTrue\nTrue\nTrue\n25\n9\n8\n2\n4294967295\nTrue\nTrue\nTrue\n",
+    );
+    profiles(
+        include_str!("compatibility/match/arrayfactory.csxx"),
+        "3:24:3:9.5\n0:7\nabc24\n0\n3\n",
+    );
+}
+
+#[test]
+fn erased_arrays_protect_nominal_types_and_saved_references() {
+    profiles(
+        r#"using System;
+Array x = new A[2,1,1];
+((A[,,])x)[1,0,0].Label = "cell" + x.Length;
+var holder = new Holder { Value = x };
+for (int i=0;i<80;i++) { var tmp = new string[] { "gc"+i }; }
+Console.WriteLine(((A[,,])holder.Value)[1,0,0].Label);
+Console.WriteLine(x is B[,,]);
+Console.WriteLine(x is A[,]);
+Array y = new int[2][];
+Console.WriteLine(y is int[,]);
+Console.WriteLine(y is int[][]);
+Array z = new bool[] {true};
+try { var wrong=(byte[])z; } catch (InvalidCastException) { Console.WriteLine("bool"); }
+Array text = "left:right".Split(':');
+Console.WriteLine(((string[])text)[1]);
+struct A { public string Label; }
+struct B { public string Label; }
+class Holder { public Array Value; }"#,
+        "cell2\nFalse\nFalse\nFalse\nTrue\nbool\nright\n",
+    );
+}
+
+#[test]
 fn higher_rank_array_shape_identity_and_lifetime() {
     let dimensions = vec!["1"; 32].join(",");
     let indices = vec!["0"; 32].join(",");

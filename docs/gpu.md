@@ -1910,12 +1910,16 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   This executor cannot certify race freedom or hardware performance.
 - On A2/A3 a single vector core iterates logical coordinates for independent
   kernels. This path rejects shared storage, atomics and block barriers.
-  It accepts [21 scalar math functions](../runtime/gpu/aiv_math.hpp)
+  It accepts [scalar operations](../runtime/gpu/aiv_scalar.hpp) and
+  [vector-assisted functions](../runtime/gpu/aiv_math.hpp)
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,
   `log2f`, `log10f`, `hypotf`, `fabsf`, `copysignf`, `nextafterf`,
   `fminf`, `fmaxf`, `fdimf`, `floorf`, `ceilf`, `truncf`, `roundf`, `nearbyintf` and `rintf`.
-  The latter two round to nearest with ties to even. Kernels reaching these
-  functions reuse a 64-byte UB area per serial grid. This path prioritizes
+  The latter two round to nearest with ties to even. Float `%`, `%=` and
+  `fmodf` truncate the quotient. `remainderf` rounds the quotient to nearest
+  with ties to even. Scalar operations require no TPipe. Vector-assisted
+  math uses a 64-byte UB area per serial grid plus any advanced scratch.
+  This path prioritizes
   compatibility. Use tile operations for dense workloads. Other SIMT math
   functions still require a supported target.
 

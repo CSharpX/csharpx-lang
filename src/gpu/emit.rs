@@ -130,7 +130,7 @@ const AXES: &str = "gx, gy, gz, bx, by, bz";
 
 // One AIV owns all writes. Multiple scalar workers updating distinct words of
 // the same GM cache line would lose updates. A lane return exits only gpu_NAME.
-pub(super) fn aiv_math(symbol: &str) -> bool {
+pub(super) fn aiv_scalar(symbol: &str) -> bool {
     matches!(
         symbol,
         "gpu_fabsf"
@@ -145,7 +145,15 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
             | "gpu_floorf"
             | "gpu_ceilf"
             | "gpu_truncf"
-            | "gpu_expf"
+            | "gpu_fmodf"
+            | "gpu_remainderf"
+    )
+}
+
+pub(super) fn aiv_math(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "gpu_expf"
             | "gpu_logf"
             | "gpu_sqrtf"
             | "gpu_rsqrtf"
@@ -348,6 +356,15 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                 out.push_str(" AscendC::TBuf<AscendC::TPosition::VECCALC>* math = nullptr; AscendC::TBuf<AscendC::TPosition::VECCALC>* advanced = nullptr;");
             }
             out.push_str(" };\n");
+            if math
+                || module
+                    .sync
+                    .iter()
+                    .enumerate()
+                    .any(|(id, s)| s.aiv_scalar && module.program.functions[id].external.is_none())
+            {
+                out.push_str(include_str!("../../runtime/gpu/aiv_scalar.hpp"));
+            }
             if math {
                 out.push_str(include_str!("../../runtime/gpu/aiv_math.hpp"));
             }

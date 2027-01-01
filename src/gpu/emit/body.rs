@@ -476,8 +476,10 @@ impl Body<'_> {
                     format!("csxx_{name}<{elem}>")
                 }
             }
-            Some(s) if serial && super::aiv_math(s) => {
-                self.effects += 1;
+            Some(s) if serial && (super::aiv_math(s) || super::aiv_scalar(s)) => {
+                if super::aiv_math(s) {
+                    self.effects += 1;
+                }
                 values.push("lane".into());
                 format!("csxx_aiv_{}", &s[4..])
             }
@@ -593,10 +595,9 @@ fn binary(op: &str, a: &str, b: &str, result: &Type, backend: Backend) -> Result
             return Ok(format!("static_cast<{t}>({lhs} {shift} ({b} & {mask}))"));
         }
         "%" if *result == Type::Float => {
-            ensure!(
-                backend != Backend::AscendA2,
-                "float remainder is unavailable on serial Atlas A2/A3"
-            );
+            if backend == Backend::AscendA2 {
+                return Ok(format!("csxx_aiv_fmodf({a}, {b}, lane)"));
+            }
             return Ok(format!("fmodf({a}, {b})"));
         }
         "%" if *result == Type::Double => return Ok(format!("fmod({a}, {b})")),

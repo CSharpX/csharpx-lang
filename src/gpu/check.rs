@@ -399,6 +399,7 @@ pub(super) struct Sync {
     pub block: bool,
     pub vote: bool,
     pub warp: bool,
+    pub aiv_scalar: bool,
     pub aiv_math: bool,
     pub aiv_advanced: u8,
     pub aiv_workspace_bytes: usize,
@@ -433,9 +434,16 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
+        sync[id].aiv_scalar = super::emit::aiv_scalar(symbol);
         sync[id].aiv_math = super::emit::aiv_math(symbol);
         sync[id].aiv_advanced = super::tiling::mask(symbol);
         hir::walk::walk(&mut function.body, &mut |expr, _| {
+            if let hir::ExprKind::Binary(op, ..) | hir::ExprKind::Assign { op: Some(op), .. } =
+                &expr.kind
+            {
+                sync[id].aiv_scalar |=
+                    op == "%" && matches!(expr.ty, Type::Float | Type::Half | Type::BFloat16);
+            }
             private |= matches!(
                 expr.kind,
                 hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _)
@@ -463,6 +471,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             sync[caller].block |= sync[id].block;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
+            sync[caller].aiv_scalar |= sync[id].aiv_scalar;
             sync[caller].aiv_math |= sync[id].aiv_math;
             sync[caller].aiv_advanced |= sync[id].aiv_advanced;
             pending[caller] -= 1;

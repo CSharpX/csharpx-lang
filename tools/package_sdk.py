@@ -480,6 +480,7 @@ GPU_FILES = (
     "tools/verify_gpu_images.py",
     "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Memory.csxx", "runtime/gpu/Managed.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp", "runtime/gpu/aiv_math.hpp",
+    "runtime/gpu/aiv_scalar.hpp",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/AivMath.csxx", "tests/gpu/aiv_math.cpp",
     "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",

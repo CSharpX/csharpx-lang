@@ -28,7 +28,7 @@ int main() {
         y.push_back((int(rng() % 1000001) - 500000) * 0.0001f);
     }
     const int n = int(x.size());
-    std::vector<float> dst(27 * n + 2, -723.f);
+    std::vector<float> dst(31 * n + 2, -723.f);
     serial_Math(x.data(), y.data(), dst.data() + 1, n, (n+62)/63, 1, 1, 63, 1, 1);
     assert(dst.front() == -723.f && dst.back() == -723.f);
     for (int i = 0; i < n; ++i) {
@@ -44,15 +44,28 @@ int main() {
                           std::log1p(a), std::expm1(a), std::log2(a), std::log10(a), std::hypot(a,b),
                           std::erf(a), std::erfc(a), std::tanh(a), std::sin(a), std::cos(a),
                           std::floor(a), std::ceil(a), std::trunc(a),
-                          std::log1p(std::expm1(a < -0.5f ? -0.5f : a))};
-        for (int j = 0; j < 27; ++j) {
-            const float ref = expect[j], got = dst[i*27 + j + 1];
+                          std::log1p(std::expm1(a < -0.5f ? -0.5f : a)),
+                          std::fmod(a,b), std::remainder(a,b), std::fmod(a,b), std::fmod(a,b)};
+        for (int j = 0; j < 31; ++j) {
+            const float ref = expect[j], got = dst[i*31 + j + 1];
             if (std::isnan(ref) && std::isnan(got)) continue;
             if (ref == got && std::signbit(ref) == std::signbit(got)) continue;
             if (((j >= 9 && j <= 22) || j == 26) && std::isfinite(got) && std::isfinite(ref) &&
                 ref != 0 && std::abs(ref-got) <= 1.e-6f * std::abs(ref)) continue;
             std::fprintf(stderr, "row %d op %d x=%a y=%a ref=%a got=%a\n", i, j, a, b, ref, got);
             return 1;
+        }
+    }
+    // Exercise the entire exponent range, signed zeros and halfway ties
+    // without evaluating unrelated transcendental functions on raw bits.
+    for (int i=0;i<200000;i++) {
+        float a=csxx_aiv_float(rng()), b=csxx_aiv_float(rng());
+        if (i<256) { a=float(i-128)+.5f; b=(i%2)? -1.f:1.f; }
+        for (bool nearest : {false,true}) {
+            float expected=nearest?std::remainder(a,b):std::fmod(a,b);
+            float got=csxx_aiv_mod(a,b,nearest);
+            assert((std::isnan(expected) && std::isnan(got)) ||
+                   csxx_aiv_bits(expected)==csxx_aiv_bits(got));
         }
     }
 }

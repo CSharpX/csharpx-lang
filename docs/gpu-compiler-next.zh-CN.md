@@ -2637,3 +2637,28 @@ FP16、BF16、FP64 及反向。CPU 设备后端的提交次数不能换算为实
    权重有限、输出精度和梯度累加规则一致，或调用者授权相应数学优化时才替换。
    先以 `tests/gpu/TorchShuffle.csxx` 作回归。验证显式类别时一次提交、零下载，
    随后原地写入类别 5 必须抛错。克隆的未知索引推断类别时只回读 8 字节。
+
+## P0.51 AIV 标量数学、取模与工作区已经拆分
+
+反射采样的最小复现是 `float Fold(float x,float span) => x % (2.0f*span);`。
+原先 `src/gpu/emit/body.rs::binary` 拒绝 A2/A3 的浮点取余，函数调用
+`fmodf` 也没有进入内建函数白名单。用 `x-truncf(x/y)*y` 会在商很大、除数极小或临近
+整倍数时给出错误结果。`remainderf` 的商还需按最近偶数舍入。
+
+- `src/gpu/check.rs` 的 `Sync` 增加 `aiv_scalar`。外部函数按绑定后的真实符号分类，
+  HIR 遍历还要处理 `Binary("%")` 和 `Assign { op: Some("%"), .. }` 两条路径，
+  包括低精度经由 FP32 的复合赋值。沿既有被调方到调用方的拓扑序取并集。
+- `src/gpu/emit.rs` 用 `aiv_scalar` 决定是否引入
+  [纯标量头](../runtime/gpu/aiv_scalar.hpp)，用 `aiv_math` 单独决定
+  [AscendC 数学头](../runtime/gpu/aiv_math.hpp)、`lane.math` 和 64 字节临时区。
+  纯标量调用没有共享工作区写副作用。只有真正依赖向量数学的入口需要初始化这个缓冲。
+- `src/gpu/emit/body.rs` 仍走原赋值求值顺序，保证 `p[i++] %= v` 的左值只计算一次。
+  FP32 先拆符号、指数和 24 位有效数，用无符号移位减法取得精确余数。
+  IEEE 版本只需要最后一位商的奇偶性。`7 % 2 = 1`，`remainderf(7,2) = -1`，
+  `remainderf(5,2) = 1`，负数整除保留负零。输入非正规数在整数域规范化后再打包。
+
+`cargo test --test gpu -- aiv_math scalar_aiv_remainders` 同时测两种写法、嵌套
+调用、独立编译、A2/A3 的工作区声明。[AIV 主机模型](../tests/gpu/aiv_math.cpp)
+还逐位比较 20 万组 FP32 位型的两种余数。NaN 验证类别，其余包括零符号都比较位型。
+下一步可对除数为正常二的幂做强度削减。需在 IR 已证明有限、指数范围和两种舍入
+规则后再替换，保留这个模型做差分测试。

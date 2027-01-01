@@ -29,6 +29,10 @@ static unsafe class Kernels
         if (id == 23) return floorf(x);
         if (id == 24) return ceilf(x);
         if (id == 25) return truncf(x);
+        if (id == 27) return fmodf(x,y);
+        if (id == 28) return remainderf(x,y);
+        if (id == 29) return x % y;
+        if (id == 30) { x %= y; return x; }
         return Nested(x);
     }
 
@@ -36,7 +40,7 @@ static unsafe class Kernels
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= n) return;
-        for (int op = 0; op < 27; op++) dst[27 * i + op] = Eval(x[i], y[i], op);
+        for (int op = 0; op < 31; op++) dst[31 * i + op] = Eval(x[i], y[i], op);
     }
 
     public static void Copy(float* input, float* output) { output[0] = input[0]; }

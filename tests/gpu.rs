@@ -269,6 +269,35 @@ fn aiv_math_propagates_workspace_through_nested_helpers() {
 }
 
 #[test]
+fn scalar_aiv_remainders_need_no_vector_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Mod.csxx");
+    for expr in [
+        "return a % b;",
+        "a %= b; return a;",
+        "return remainderf(a,b);",
+        "return nearbyintf(a);",
+    ] {
+        fs::write(
+            &source,
+            format!(
+                "static unsafe class Kernels {{
+            static float Compute(float a, float b) {{ {expr} }}
+            public static void Run(float* p) {{ p[2] = Compute(p[0],p[1]); }}
+        }}"
+            ),
+        )
+        .unwrap();
+        for target in ["ascend-a2", "ascend-a3"] {
+            let code = success(&mut gpu("emit", &source, target));
+            assert!(code.contains("inline float csxx_aiv_fmodf("));
+            assert!(!code.contains("AscendC::TPipe"));
+            assert!(!code.contains("kernel_operator.h"));
+        }
+    }
+}
+
+#[test]
 fn invalid_kernels_fail_before_emission() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Bad.csxx");

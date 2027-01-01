@@ -1077,3 +1077,11 @@ fn compound_broadcast_kernels_and_updates() {
         "Compound pointwise passed\n"
     );
 }
+
+#[test]
+fn tracked_views_rebase_updates_on_their_nonleaf_base() {
+    assert_eq!(
+        run(include_str!("gpu/TorchViewUpdates.csxx"), true),
+        "View updates passed\n"
+    );
+}

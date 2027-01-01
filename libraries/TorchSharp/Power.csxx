@@ -55,8 +55,8 @@ public static partial class torch
             }
             double scalar = exponent.RealNumber();
             if (!update) return torch.pow(this,scalar);
-            Tensor prior = StartUpdate(this,is_floating_point() ? dtype : float32);
-            return FinishUpdate(prior,torch.pow(prior,scalar));
+            Tensor prior = StartUpdate(this,is_floating_point() ? dtype : float32,out UpdatedView view);
+            return FinishUpdate(prior,torch.pow(prior,scalar),view);
         }
 
         public Tensor pow(Scalar exponent) => ScalarPower(exponent,false);

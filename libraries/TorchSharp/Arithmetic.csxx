@@ -117,8 +117,9 @@ public static partial class torch
 
         // The prior value keeps the original incoming edges. A tracked update
         // can then use ordinary differentiable operations without a self-edge.
-        private Tensor StartUpdate(Tensor right, ScalarType kind, Tensor third = null)
+        private Tensor StartUpdate(Tensor right, ScalarType kind, out UpdatedView view, Tensor third = null)
         {
+            view = null;
             ResolvePlacement(this,right);
             if (third is not null)
             {
@@ -133,15 +134,9 @@ public static partial class torch
             CheckUpdateAlias(right);
             if (third is not null) CheckUpdateAlias(third);
             if (!GradMode.Enabled || (!tracking && !right.tracking && (third is null || !third.tracking))) return this;
-            if (released || (tracking && (is_leaf || (history.Left is not null && history.Left.version == version))))
-                throw new InvalidOperationException("Use no_grad() before modifying a tracked leaf or view.");
             CheckUpdateGraph(right);
             if (third is not null) CheckUpdateGraph(third);
-            Tensor prior = detach().clone();
-            prior.version.Value = version.Value;
-            prior.history = history;
-            prior.tracking = tracking;
-            return prior;
+            return SnapshotUpdate(out view);
         }
 
         private Tensor UpdateOperand(Tensor prior, Tensor operand)
@@ -153,11 +148,12 @@ public static partial class torch
             return operand.detach().clone();
         }
 
-        private Tensor FinishUpdate(Tensor prior, Tensor result)
+        private Tensor FinishUpdate(Tensor prior, Tensor result, UpdatedView view)
         {
             if (object.ReferenceEquals(this,prior)) return copy_(result);
             if (result.dtype != dtype) result = result.to_type(dtype);
             using (no_grad()) copy_(result);
+            if (view != null) prior = view.Before;
             // A history snapshot preserves graph topology, but cannot make
             // a mutation of an output saved for backward valid.
             if (prior.history != null)
@@ -166,6 +162,19 @@ public static partial class torch
                 if (op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
                     (op == Op.TensorPow && prior.history.NeedRight) || op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
                     prior.history.OverwrittenSavedValue = true;
+            }
+            if (view != null)
+            {
+                // The destination already contains the updated bytes. Record
+                // index_copy's two edges without repeating the device write.
+                if (result.history != null && result.history.Kind == Op.TensorPow && result.history.NeedRight)
+                {
+                    result.history.WrittenStorage = version;
+                    result.history.WrittenVersion = version.Value;
+                }
+                Track(view.Root,Op.IndexCopy,prior,result,1.0f,view.Width);
+                view.Root.history.LogicalOffsets = view.Offsets;
+                return this;
             }
             history = result.history;
             tracking = result.tracking;
@@ -185,7 +194,7 @@ public static partial class torch
             if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
                 throw new ArgumentException("Subtraction with a bool tensor is not supported.");
             double scale = exact == null ? 1.0 : ArithmeticScale(kind,exact);
-            Tensor prior = StartUpdate(right,kind);
+            Tensor prior = StartUpdate(right,kind,out UpdatedView view);
             if (object.ReferenceEquals(prior,this) && dtype == kind && dtype == right.dtype)
             {
 #if CSXX_GPU_HOST
@@ -208,7 +217,7 @@ public static partial class torch
             // for the left adjoint. Addition and subtraction do not.
             if ((op == Op.Mul || op == Op.Div || op == Op.TensorPow) && prior.tracking && version == right.version && result.history != null)
                 result.history.OverwrittenSavedValue = true;
-            return FinishUpdate(prior,result);
+            return FinishUpdate(prior,result,view);
         }
     }
 }

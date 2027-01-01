@@ -89,7 +89,8 @@ public static partial class torch
             long mult = torch.is_integral(kind) ? CompoundMultiplier(value,kind) : 1L;
             double scale = value == null ? 1.0 : value.RealNumber();
             long[] shape = Broadcast(Broadcast(dimensions,a.dimensions),b.dimensions);
-            Tensor x = update ? StartUpdate(a,kind,b) : this;
+            UpdatedView view = null;
+            Tensor x = update ? StartUpdate(a,kind,out view,b) : this;
             bool selfA = a.version == version;
             bool selfB = b.version == version;
             if (update)
@@ -121,7 +122,7 @@ public static partial class torch
                                (selfB && (a.tracking || op == Op.Lerp && x.tracking || op == Op.AddCDiv && b.tracking))))
                     node.OverwrittenSavedValue = true;
             }
-            return update ? FinishUpdate(x,result) : result;
+            return update ? FinishUpdate(x,result,view) : result;
         }
 
         private void HostCompound(Tensor x, Tensor a, Tensor b, Op op, double scale, long mult)

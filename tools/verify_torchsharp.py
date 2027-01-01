@@ -3967,8 +3967,8 @@ def compound_pointwise(s):
         s.check(z+"Default",f"{z}X.addcdiv({z}A,{z}B)",x.addcdiv(a,b))
         s.check(z+"Row",f"{z}X.lerp({z}X.neg(),{z}B)",x.lerp(-x,b))
         s.check(z+"Scalar",f"{z}X.lerp({z}X.neg(),tensor(0.125))",x.lerp(-x,torch.tensor(.125)))
-        s.check(z+"Perm",f"{z}X.detach().clone().t().addcmul_({z}B.detach().reshape(3,1),{z}A.detach().t(),1)",
-                x.detach().clone().T.addcmul_(b.detach().reshape(3,1),a.detach().T))
+        s.check(z+"Perm",f"{z}X.clone().t().addcmul_({z}B.reshape(3,1),{z}A.t(),1)",
+                x.clone().T.addcmul_(b.reshape(3,1),a.T))
     for i,dtype in enumerate((torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
         z = f"intcomb{i}"
         data = [[2,9,240],[37,127,255]] if dtype == torch.uint8 else [[2,9,-78],[37,127,-113]]
@@ -3986,6 +3986,72 @@ def compound_pointwise(s):
                 x.addcdiv(a,b,value=.123456789012345),{"mixcombX":x,"mixcombB":b})
     compare_vjp(s,"mixcombMult","mixcombX.addcmul(mixcombA,mixcombB,0.123456789012345)",
                 x.addcmul(a,b,value=.123456789012345),{"mixcombX":x,"mixcombB":b})
+
+
+def tracked_view_updates(s):
+    # A sibling alias created before the write should see the updated base
+    # and the derivative of the entire update, including untouched elements.
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        for j in range(7):
+            z = f"rebased{i}x{j}"
+            x = s.tensor(z+"X",torch.arange(1,13).reshape(3,4)/8,True,dtype)
+            a = s.tensor(z+"A",1.75,True,dtype)
+            b = s.tensor(z+"B",-.25,True,dtype)
+            base = x.clone()
+            sibling = base[:,1:]
+            s.line(f"var {z}Base = {z}X.clone();")
+            s.line(f"var {z}Sibling = {z}Base.narrow(1,1,3);")
+            expr = ["t()","slice(1,0,4,2)","narrow(0,1,2)","t().select(0,2)",
+                    "diagonal()","view(2,2,3).permute(1,2,0).select(1,1)","narrow(0,1,0)"][j]
+            view = [base.T,base[:,::2],base[1:],base.T[2],base.diagonal(),
+                    base.view(2,2,3).permute(1,2,0)[:,1],base[1:1]][j]
+            s.line(f"var {z}View = {z}Base.{expr};")
+            if j==0:
+                view.addcmul_(a,b,value=2.25)
+                op = f"addcmul_({z}A,{z}B,2.25)"
+            elif j==1:
+                view.lerp_(a,b)
+                op = f"lerp_({z}A,{z}B)"
+            elif j==2:
+                view.mul_(b.neg()).pow_(a)
+                op = f"mul_({z}B.neg()).pow_({z}A)"
+            elif j==3:
+                view.addcdiv_(a,b)
+                op = f"addcdiv_({z}A,{z}B)"
+            else:
+                view.mul_(a).add_(b)
+                op = f"mul_({z}A).add_({z}B)"
+            s.line(f"{z}View.{op};")
+            s.check(z+"base",z+"Base",base)
+            s.check(z+"view",z+"View",view)
+            s.check(z+"sibling",z+"Sibling",sibling)
+            compare_vjp(s,z+"loss",f"{z}Base.square().sum().add({z}View.sum()).add({z}Sibling.sum())",
+                        base.square().sum()+view.sum()+sibling.sum(),{z+"X":x,z+"A":a,z+"B":b})
+
+
+def view_update_higher(s):
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        z = f"rebasedHigher{i}"
+        x = s.tensor(z+"X",[[.5,1.5,.75],[2.5,2.,1.25]],True,dtype)
+        w = s.tensor(z+"W",[[.5],[1.25]],True,dtype)
+        base = x.mul(1.25)
+        view = base[:,::2]
+        view.mul_(w).pow_(2)
+        loss = base.square().sum() + view.sum()
+        dx,dw = torch.autograd.grad(loss,(x,w),create_graph=True)
+        hx,hw = torch.autograd.grad(dx.sum()+dw.sum(),(x,w))
+        s.line(f"var {z}Base = {z}X.mul(1.25f);")
+        s.line(f"var {z}View = {z}Base.slice(1,0,3,2);")
+        s.line(f"{z}View.mul_({z}W).pow_(2);")
+        s.line(f"var {z}Loss = {z}Base.square().sum().add({z}View.sum());")
+        s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}Loss }},new Tensor[] {{ {z}X,{z}W }},"
+               f"create_graph:true,retain_graph:true);")
+        s.check(z+"DX",z+"D[0]",dx)
+        s.check(z+"DW",z+"D[1]",dw)
+        s.line(f"var {z}H = autograd.grad(new Tensor[] {{ {z}D[0].sum()+{z}D[1].sum() }},"
+               f"new Tensor[] {{ {z}X,{z}W }});")
+        s.check(z+"HX",z+"H[0]",hx)
+        s.check(z+"HW",z+"H[1]",hw)
 
 
 GROUPS = (
@@ -4092,6 +4158,8 @@ GROUPS = (
     division_modes,
     tensor_powers,
     compound_pointwise,
+    tracked_view_updates,
+    view_update_higher,
 )
 
 

@@ -65,6 +65,10 @@ internal sealed class GradNode
     internal long RightVersion;
     internal long OutputVersion;
     internal bool OverwrittenSavedValue;
+    // A view update may retain a separate computation result. Its saved
+    // output must still be invalidated by writes through the original alias.
+    internal StorageVersion WrittenStorage;
+    internal long WrittenVersion;
     internal Tensor Auxiliary;
     internal long AuxiliaryVersion;
     internal int[] LogicalOffsets;

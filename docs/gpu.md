@@ -764,10 +764,15 @@ weights in 24 steps. It checks both parameters and the mean square error.
   overlaps. A dense resident FP32 destination can reuse the same tile for
   reading and writing, including row broadcasts. For a differentiable
   non-leaf the library snapshots the prior value and rebinds its gradient
-  edges. An update through a tracked view, or an operand whose graph
-  already depends on the destination, is currently rejected. A saved
-  value overwritten by a self-multiply fails during backward. See
-  [arithmetic tests](../tests/gpu/TorchArithmetic.csxx).
+  edges. [Updates through tracked views](../libraries/TorchSharp/ViewUpdates.csxx)
+  of a non-leaf record an indexed write on the original base. Earlier
+  sibling views and later consumers see the updated storage. The map
+  groups aligned contiguous runs. A transposed or diagonal view may
+  require one logical offset per element and a full base snapshot.
+  A tracked leaf, its views and a separate operand whose graph already
+  depends on the destination are still rejected. A saved value overwritten
+  by a self-multiply fails during backward. See [arithmetic tests](../tests/gpu/TorchArithmetic.csxx)
+  and [view mutation tests](../tests/gpu/TorchViewUpdates.csxx).
 - [Division and residues](../libraries/TorchSharp/Division.csxx) accept
   `div` and `divide` with `RoundingMode.None`, `trunc` or `floor`, plus
   `true_divide`, `floor_divide`, `fmod`, `remainder` and in-place variants.

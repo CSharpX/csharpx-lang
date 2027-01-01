@@ -3105,3 +3105,14 @@ int sum = __reduce_add_sync(mask, value);
 - **编译器可直接复现的陷阱。** `p=z*d` 紧跟 `num-p` 和一项乘积残差。若只把后一个减法和原乘法融合，残差被计入两次。固定种子 287 的 Clang 模型里，最差误差从 80 ULP 降到 2 ULP 以内。当前用 `csxx_pow::rounded` 在两个需要截断的乘积处强制保留 FP32 中间值。
 - **后续优化位置。** 若向 Tile IR 增加高精度算子，给乘法结点保留收缩策略。普通乘加、明确的 `fmaf` 和必须独立舍入的乘法应有不同的 CSE 键。只允许第一类按配置融合。第二类用目标 FMA 或严格等效实现。第三类在 LLVM 不带 `contract` 或 `fast`，生成 C++ 时局部抑制 contraction。不能给整个函数无条件打开快速数学，零符号和 NaN 路径可观察。
 - `cargo test --test gpu -- aiv_math_propagates` 同时以 `-ffp-contract=off` 和 `fast` 编译模型，每种模式检查 240 万组幂。有限非零参照允许 5 ULP，NaN 核对类别，零和无穷核对符号。本机模型中的 Exp 用标准数学函数。仍需把相同输入送到设备，单独测毕昇优化和 AscendC Exp 的误差。
+
+## P0.76　可求导视图的原地更新
+
+**本分支已实现。** [ViewUpdates.csxx](../libraries/TorchSharp/ViewUpdates.csxx) 与 [Arithmetic.csxx](../libraries/TorchSharp/Arithmetic.csxx) 对 `x.clone().t().addcmul_(a,b,value)` 这类更新保留基张量、既有兄弟视图及新消费者的梯度。叶张量及其视图、广播重叠写入、部分重叠的另一操作数和依赖目标的另一计算图仍拒绝。`no_grad` 有独立的原地写路径。
+
+1. 沿 `View/Permute/Slice/Diagonal/Expand` 的共享存储边找基张量。复制旧值和既有梯度边，防止写回后的图指回自身。按逻辑坐标生成源偏移。对齐且连续的尾轴合并成一块，未对齐的偏移不能向下取整。
+2. 在旧基张量快照上创建 `Take` 边，原地运算转为对快照的可求导运算。先通过原视图写回一次，再对基张量记录 `IndexCopy` 的两个输入，避免再次执行写回。反向中未修改区域沿旧基张量传递，修改区域经 `GatherBlocks` 传给新结果。多个兄弟视图的贡献累加一次。
+3. 若 `pow_` 的张量指数需要梯度，计算结果会被保存。写回后继续跟踪用户可见存储的版本，再次修改时反向报错。只校验临时结果的版本会漏掉该错误。
+4. 用 `tools/verify_torchsharp.py --group tracked_view_updates --group view_update_higher` 对照 FP32 和 FP64 的原值、别名、空切片、非单位步长、跨轴组合及二阶梯度。`tests/gpu/TorchViewUpdates.csxx` 覆盖拒绝路径。
+
+**进一步优化。** 目前拷贝整个基张量，非连续更新还可能需要逐元素偏移表。建议给设备 IR 提供以 `baseOffset, sizes[], strides[]` 描述的仿射 gather 和 scatter。先证明布局无内部重叠，再将单位连续尾轴合并成块。对仅依赖形状的旧梯度节点保留图快照，按需复制会被原地覆盖的旧输入。不能跳过存储版本检查。用修改 4096 行中 1 行的用例测旧值暂存字节数和传输次数，并对照这里的二阶梯度。

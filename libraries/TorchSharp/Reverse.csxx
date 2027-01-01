@@ -113,7 +113,7 @@ public static partial class torch
 
         private void ValidateSaved(GradNode node)
         {
-            if (node.OverwrittenSavedValue)
+            if (node.OverwrittenSavedValue || (node.WrittenStorage != null && node.WrittenStorage.Value != node.WrittenVersion))
                 throw new InvalidOperationException("An in-place operation changed a tensor needed for backward.");
             if (node.Parents != null && node.Left is null)
             {
@@ -128,7 +128,7 @@ public static partial class torch
             // Metadata-only aliases need their geometry, not the original
             // storage values. Downstream operations still validate their own
             // saved versions, including when max_norm updated a shared view.
-            if ((node.Kind==Op.View || node.Kind==Op.Permute || node.Kind==Op.Slice || node.Kind==Op.Expand) &&
+            if ((node.Kind==Op.View || node.Kind==Op.Permute || node.Kind==Op.Slice || node.Kind==Op.Diagonal || node.Kind==Op.Expand) &&
                 node.Left.version==version) return;
             // A bag retains max winners. Only the gradient of per-sample
             // weights reads the table. Plain embedding stores coordinates.

@@ -1,0 +1,34 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{1,2,3,4,5,6},new long[]{2,3},device:target,requires_grad:true);
+var w = tensor(new float[]{2,3},device:target,requires_grad:true);
+var basis = x.clone();
+var sibling = basis.select(1,1);
+var view = basis.t().narrow(0,1,2);
+var changed = view.mul_(w).add_(1);
+if (!object.ReferenceEquals(view,changed) || basis.ReadCpuSingle(0)!=1 ||
+    basis.ReadCpuSingle(2)!=7 || sibling.ReadCpuSingle(0)!=5 || sibling.ReadCpuSingle(1)!=16)
+    throw new Exception("View updates did not reach every alias");
+var loss = basis.sum().add(sibling.sum()).add(view.sum());
+loss.backward();
+// Columns 0,1,2 have multiplicities 1,3,2 in the combined loss.
+if (x.grad.ReadCpuSingle(0)!=1 || x.grad.ReadCpuSingle(1)!=6 || x.grad.ReadCpuSingle(2)!=4 ||
+    x.grad.ReadCpuSingle(3)!=1 || x.grad.ReadCpuSingle(4)!=9 || x.grad.ReadCpuSingle(5)!=6 ||
+    w.grad.ReadCpuSingle(0)!=12 || w.grad.ReadCpuSingle(1)!=27)
+    throw new Exception("Untouched entries or sibling gradients");
+int errors = 0;
+try { x.t().select(1,1).add_(1); } catch (InvalidOperationException) { errors++; }
+try { x.clone().expand(2,2,3).mul_(2); } catch (InvalidOperationException) { errors++; }
+try { var e = x.exp(); e.t().add_(1); e.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { var q = x.clone(); q.t().pow_(w); q.select(1,0).add_(1); q.sum().backward(); }
+catch (InvalidOperationException) { errors++; }
+try { var t = x.clone(); t.narrow(1,1,2).add_(t.narrow(1,0,2)); } catch (InvalidOperationException) { errors++; }
+if (errors!=5 || x.ReadCpuSingle(3)!=4) throw new Exception("Invalid tracked view mutation");
+Console.WriteLine("View updates passed");

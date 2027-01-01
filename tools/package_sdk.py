@@ -398,6 +398,7 @@ GPU_FILES = (
     "tests/gpu/TorchDistance.csxx",
     "tests/gpu/TorchConv.csxx",
     "tests/gpu/TorchPool.csxx",
+    "tests/gpu/TorchResize.csxx",
     "tests/gpu/TorchActivation.csxx",
     "tests/gpu/TorchChannelNorm.csxx",
     "tests/gpu/AttributeState.csxx",

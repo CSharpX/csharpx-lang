@@ -12,6 +12,8 @@
 enum class mem_dsb_t { DSB_DDR };
 #include "block_model.hpp"
 #define csxx_aiv_expf(x, lane) std::exp(x)
+#define csxx_aiv_fabsf(x, lane) std::fabs(x)
+#define csxx_aiv_floorf(x, lane) std::floor(x)
 void asc_init() {}
 void asc_dcci_entire_out() {}
 void asc_sync_data_barrier(mem_dsb_t) {}
@@ -296,7 +298,75 @@ static void spatial_pool(bool adaptive, bool maximum, bool include, int precisio
     assert(output[m]==-99 && ids[m]==-99 && delta[n]==-99);
 }
 
+// Check partitioned AIV execution with non-divisible lengths, folded
+// borders, untouched guards, empty adjoint rows and independently ordered
+// cores. The PyTorch suite checks the individual coefficients.
+static void resize(int filter, bool corners, int h, int w) {
+    constexpr int H=13,W=23,planes=3;
+    const int pixels=planes*H*W, size=planes*h*w;
+    auto scale=[&](int a,int b) {
+        return corners ? (b==1 ? 0.f : float(a-1)/(b-1)) : float(a)/b;
+    };
+    float sy=scale(H,h), sx=scale(W,w);
+    static __gm__ float norm[Capacity];
+    int taps=filter>=4 ? w+h : 0;
+    norm[taps]=-117;
+    if (taps) distributed(3,taps,partitioned_ResizeNormalize,norm,
+        H,h,filter,sy,corners,W,w,filter,sx,corners,taps,0,(taps+255)/256,1,1,256,1,1);
+    for (int i=0;i<pixels;++i) input[i]=float((7*i+5)%19-9)*.125f;
+    for (int i=0;i<size;++i) grad[i]=float((41*i+3)%17-8)*.25f;
+    output[size]=delta[pixels]=-119;
+    auto windows=[&](bool inverse) {
+        int length=inverse ? size : pixels, n=inverse ? pixels : size;
+        distributed(5,n,partitioned_ResizeWindows,inverse ? grad : input,inverse ? delta : output,norm,
+            1,1,0,1.f,false,H,h,filter,sy,corners,W,w,filter,sx,corners,
+            length,n,taps,inverse,0,(n+255)/256,1,1,256,1,1);
+    };
+    if (filter<2) {
+        distributed(7,size,partitioned_ResizeNearest,input,output,1,1,0,1.f,false,
+            H,h,filter,sy,false,W,w,filter,sx,false,pixels,size,0,(size+255)/256,1,1,256,1,1);
+        for (int i=0;i<size;++i) {
+            float shift=filter ? .5f : 0.f;
+            int x=int((i%w+shift)*sx), y=int((i/w%h+shift)*sy);
+            assert(output[i]==input[(i/(w*h)*H+y)*W+x]);
+        }
+    } else windows(false);
+    windows(true);
+    double lhs=0, rhs=0;
+    for (int i=0;i<size;++i) lhs+=double(output[i])*grad[i];
+    for (int i=0;i<pixels;++i) rhs+=double(input[i])*delta[i];
+    assert(std::abs(lhs-rhs)<3e-4);
+    for (int i=0;i<pixels;++i) input[i]=1;
+    windows(false);
+    for (int i=0;i<size;++i) assert(std::abs(output[i]-1)<1e-5f);
+    assert(output[size]==-119 && delta[pixels]==-119 && norm[taps]==-117);
+}
+
+static void resize_bytes() {
+    constexpr int planes=173, n=3*planes;
+    static __gm__ uint8_t bytes[planes*4], image[n+1];
+    static __gm__ int32_t weights[18];
+    const int w[]={0,12,13, 0,13,15, 1,15,16, 0,16,18,
+                   16384,8192,8192,16384,8192,8192};
+    for (int i=0;i<18;++i) weights[i]=w[i];
+    // The central pixel rounds 0.5 up twice. A single final rounding
+    // would round 0.25 down and fail this case.
+    for (int i=0;i<planes;++i) bytes[4*i+1]=1;
+    image[n]=254;
+    distributed(3,n,partitioned_ResizeBytes,bytes,image,weights,
+        1,1,0,1.f,false,2,1,2,2.f,false,2,3,2,2.f/3,false,
+        planes*4,n,18,14,14,0,3,1,1,256,1,1);
+    for (int i=0;i<n;++i) assert(image[i]==(i%3!=0));
+    assert(image[n]==254);
+}
+
 int main() {
+    resize_bytes();
+    for (int mode=0;mode<6;++mode) {
+        resize(mode,false,21,37);
+        resize(mode,false,4,7);
+        if (mode>=2) resize(mode,true,1,19);
+    }
     for (bool adaptive : {false,true}) for (int precision : {0,1,2}) {
         spatial_pool(adaptive,true,false,precision);
         spatial_pool(adaptive,false,true,precision);

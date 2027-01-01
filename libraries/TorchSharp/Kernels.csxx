@@ -4,6 +4,237 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    // A resize has separable, monotone support on each spatial axis.
+    // The same metadata describes the forward map and its transpose.
+    public struct ResizeDim
+    {
+        public int pixels;
+        public int grid;
+        public int filter;
+        public float ratio;
+        public bool corners;
+    }
+
+    private static int ResizePoint(ResizeDim a,int at)
+    {
+        float shift = a.filter == 1 ? 0.5f : 0.0f;
+        float v = ((float)at + shift)*a.ratio;
+        if (v >= (float)a.pixels) return a.pixels-1;
+        return (int)v;
+    }
+
+    private static float ResizeCenter(ResizeDim a,int at)
+    {
+        if (a.corners && a.filter < 4) return (float)at*a.ratio;
+        float center = ((float)at+0.5f)*a.ratio - 0.5f;
+        return a.filter == 2 && center < 0.0f ? 0.0f : center;
+    }
+
+    private static int ResizeSupport(ResizeDim a,int at,bool end)
+    {
+        if (a.filter < 2) return ResizePoint(a,at) + (end ? 1 : 0);
+        float point = ResizeCenter(a,at);
+        if (a.filter >= 4)
+        {
+            float radius = (a.filter == 4 ? 1.0f : 2.0f)*(a.ratio > 1.0f ? a.ratio : 1.0f);
+            float bound = point + (end ? radius : -radius) + 1.0f;
+            if (bound <= 0.0f) return 0;
+            return bound >= (float)a.pixels ? a.pixels : (int)bound;
+        }
+        int baseIndex = (int)floorf(point);
+        if (end)
+        {
+            int extent = a.filter == 2 ? 2 : 3;
+            return baseIndex >= a.pixels-extent ? a.pixels : baseIndex+extent;
+        }
+        int first = baseIndex - (a.filter == 3 ? 1 : 0);
+        return first < 0 ? 0 : first;
+    }
+
+    // The first destination whose exclusive upper bound passes a pixel
+    // starts the inverse row. The first lower bound past it ends the row.
+    // This also handles empty rows, fractional scales and folded borders.
+    private static int ResizeBound(ResizeDim a,int at,bool inverse,bool end)
+    {
+        if (!inverse) return ResizeSupport(a,at,end);
+        if (a.pixels == 1) return end ? a.grid : 0;
+        int lo = 0;
+        int hi = a.grid;
+        while (lo < hi)
+        {
+            int middle = lo + (hi-lo)/2;
+            if (ResizeSupport(a,middle,!end) > at) hi = middle;
+            else lo = middle+1;
+        }
+        return lo;
+    }
+
+    private static float ResizeBasis(float delta,int filter)
+    {
+        float x = fabsf(delta);
+        if (filter == 2 || filter == 4) return x < 1.0f ? 1.0f-x : 0.0f;
+        float a = filter == 3 ? -0.75f : -0.5f;
+        if (x < 1.0f) return ((a+2.0f)*x-(a+3.0f))*x*x + 1.0f;
+        if (x < 2.0f) return ((a*x-5.0f*a)*x+8.0f*a)*x-4.0f*a;
+        return 0.0f;
+    }
+
+    private static float ResizeTap(ResizeDim a,int at,int sample,bool inverse)
+    {
+        if (a.filter < 2) return 1.0f;
+        int pixel = inverse ? at : sample;
+        int dest = inverse ? sample : at;
+        float center = ResizeCenter(a,dest);
+        float delta = (float)pixel-center;
+        if (a.filter >= 4)
+            return ResizeBasis(a.ratio > 1.0f ? delta/a.ratio : delta,a.filter);
+        if (a.pixels == 1) return 1.0f;
+        float value = ResizeBasis(delta,a.filter);
+        // Fold taps outside the image into the nearest border pixel.
+        if (pixel == 0)
+        {
+            value += ResizeBasis(delta-1.0f,a.filter);
+            if (a.filter == 3) value += ResizeBasis(delta-2.0f,a.filter);
+        }
+        if (pixel == a.pixels-1)
+        {
+            value += ResizeBasis(delta+1.0f,a.filter);
+            if (a.filter == 3) value += ResizeBasis(delta+2.0f,a.filter);
+        }
+        return value;
+    }
+
+    private static float ResizeDenominator(ResizeDim a,int at)
+    {
+        int first = ResizeSupport(a,at,false);
+        int end = ResizeSupport(a,at,true);
+        float total = 0.0f;
+        for (int i = first; i < end; i++) total += ResizeTap(a,at,i,false);
+        return total == 0.0f ? 0.0f : 1.0f/total;
+    }
+
+    // One normalization per output coordinate, shared across all rows,
+    // channels and images. Required only for antialiasing.
+    public static void ResizeNormalize(float* table,ResizeDim y,ResizeDim x,int n,int offset)
+    {
+        BlockWrite(table,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int i = local+offset;
+        table[i] = i < x.grid ? ResizeDenominator(x,i) : ResizeDenominator(y,i-x.grid);
+    }
+
+    private static int ResizeNearestIndex(ResizeDim z,ResizeDim y,ResizeDim x,int at)
+    {
+        int i = ResizePoint(x,at%x.grid);
+        int j = ResizePoint(y,(at/x.grid)%y.grid);
+        int k = ResizePoint(z,(at/x.grid/y.grid)%z.grid);
+        int plane = at/x.grid/y.grid/z.grid;
+        return ((plane*z.pixels+k)*y.pixels+j)*x.pixels+i;
+    }
+
+    public static void ResizeNearest(float* input,float* output,ResizeDim z,ResizeDim y,ResizeDim x,
+                                     int length,int n,int offset)
+    {
+        BlockRead(input,length);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        output[at] = input[ResizeNearestIndex(z,y,x,at)];
+    }
+
+    private static int ResizeBytePass(int total,int shift)
+    {
+        int value = (total + (1 << (shift-1))) >> shift;
+        return value < 0 ? 0 : value > 255 ? 255 : value;
+    }
+
+    // Each coefficient row has a source position and two offsets into
+    // the packed int table. No intermediate image or floating point
+    // conversion is needed. Preserve the per-axis byte rounding.
+    public static void ResizeBytes(byte* input,byte* output,int* table,ResizeDim z,ResizeDim y,ResizeDim x,
+                                   int length,int n,int entries,int shiftY,int shiftX,int offset)
+    {
+        BlockRead(input,length);
+        BlockRead(table,entries);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        if (entries == 0)
+        {
+            output[at] = input[ResizeNearestIndex(z,y,x,at)];
+            return;
+        }
+        int ix = (at%x.grid)*3;
+        int iy = (x.grid+at/x.grid%y.grid)*3;
+        int baseX = table[ix];
+        int baseY = table[iy];
+        int x0 = table[ix+1];
+        int x1 = table[ix+2];
+        int y0 = table[iy+1];
+        int y1 = table[iy+2];
+        int top = at/x.grid/y.grid*y.pixels+baseY;
+        int sum = 0;
+        for (int b = y0; b < y1; b++)
+        {
+            int row = (top+(b-y0))*x.pixels + baseX;
+            int horizontal = 0;
+            for (int a = x0; a < x1; a++) horizontal += (int)input[row+(a-x0)]*table[a];
+            sum += ResizeBytePass(horizontal,shiftX)*table[b];
+        }
+        output[at] = (byte)ResizeBytePass(sum,shiftY);
+    }
+
+    public static void ResizeWindows(float* input,float* output,float* table,ResizeDim z,ResizeDim y,ResizeDim x,
+                                     int length,int n,int weights,bool inverse,int offset)
+    {
+        BlockRead(input,length);
+        BlockRead(table,weights);
+        BlockWrite(output,n);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= n-offset) return;
+        int at = local+offset;
+        int nx = inverse ? x.pixels : x.grid;
+        int ny = inverse ? y.pixels : y.grid;
+        int nz = inverse ? z.pixels : z.grid;
+        int w = inverse ? x.grid : x.pixels;
+        int h = inverse ? y.grid : y.pixels;
+        int d = inverse ? z.grid : z.pixels;
+        int i = at%nx;
+        int j = at/nx%ny;
+        int k = at/nx/ny%nz;
+        int origin = at/nx/ny/nz*d;
+        int x0 = ResizeBound(x,i,inverse,false);
+        int x1 = ResizeBound(x,i,inverse,true);
+        int y0 = ResizeBound(y,j,inverse,false);
+        int y1 = ResizeBound(y,j,inverse,true);
+        int z0 = ResizeBound(z,k,inverse,false);
+        int z1 = ResizeBound(z,k,inverse,true);
+        float result = 0.0f;
+        for (int a = z0; a < z1; a++)
+        {
+            float vertical = 0.0f;
+            for (int b = y0; b < y1; b++)
+            {
+                int row = ((origin+a)*h+b)*w;
+                float horizontal = 0.0f;
+                for (int c = x0; c < x1; c++)
+                {
+                    float wx = ResizeTap(x,i,c,inverse);
+                    if (weights > 0) wx *= table[inverse ? c : i];
+                    horizontal += input[row+c]*wx;
+                }
+                float wy = ResizeTap(y,j,b,inverse);
+                if (weights > 0) wy *= table[x.grid+(inverse ? b : j)];
+                vertical += horizontal*wy;
+            }
+            result += vertical*ResizeTap(z,k,a,inverse);
+        }
+        output[at] = result;
+    }
+
     public struct WindowAxis
     {
         public int pixels;

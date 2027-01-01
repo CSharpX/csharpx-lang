@@ -1,0 +1,91 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Kernels.ResizeDim ResizeParameters(ResizeAxis a,bool inverse)
+            => new Kernels.ResizeDim { pixels=a.Input, grid=a.Output, filter=a.Kind, corners=a.Corners,
+                                       ratio=(float)a.Scale(inverse) };
+
+        private static void PackResizeWeights(int[] data,ResizeWeights w,int row,int start)
+        {
+            for (int i = 0; i < w.First.Length; i++)
+            {
+                int at = 3*(row+i);
+                data[at] = w.First[i];
+                data[at+1] = start+w.Rows[i];
+                data[at+2] = start+w.Rows[i+1];
+            }
+            for (int i = 0; i < w.Values.Length; i++) data[start+i] = (int)w.Values[i];
+        }
+
+        private void ResizeDevice(Tensor output,ResizePlan plan,bool inverse)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                var x = ResizeParameters(plan.X,inverse);
+                var y = ResizeParameters(plan.Y,inverse);
+                var z = ResizeParameters(plan.Z,inverse);
+                nint source = DisposeScope.Input(this,0);
+                nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
+                nint normalizer = IntPtr.Zero;
+                int weights = 0;
+                int shiftX = 0;
+                int shiftY = 0;
+                if (dtype == uint8 && !plan.Nearest)
+                {
+                    var wx = new ResizeWeights(plan.X,false,true,true);
+                    var wy = new ResizeWeights(plan.Y,false,true,true);
+                    shiftX = wx.Bits;
+                    shiftY = wy.Bits;
+                    int startX = checked(3*(x.grid+y.grid));
+                    int startY = checked(startX+wx.Values.Length);
+                    weights = checked(startY+wy.Values.Length);
+                    using var packed = new Tensor(new long[] { weights },int32);
+                    PackResizeWeights(packed.version.Ints,wx,0,startX);
+                    PackResizeWeights(packed.version.Ints,wy,x.grid,startY);
+                    normalizer = DisposeScope.Input(packed,1);
+                }
+                else if (plan.Antialias)
+                {
+                    weights = checked(x.grid+y.grid);
+                    normalizer = DisposeScope.Workspace(1,4UL*(ulong)weights);
+                    int start = 0;
+                    while (start < weights)
+                    {
+                        int length = Math.Min(weights-start,65535*256);
+                        nint queue = DisposeScope.BeginDispatch();
+                        Cuda.Check(Kernels.ResizeNormalize((length+255)/256,256,normalizer,y,x,weights,start,queue));
+                        start += length;
+                    }
+                }
+                int n = output.count;
+                int offset = 0;
+                while (offset < n)
+                {
+                    int chunk = Math.Min(n-offset,65535*256);
+                    int blocks = (chunk+255)/256;
+                    nint stream = DisposeScope.BeginDispatch();
+                    if (dtype == uint8)
+                        Cuda.Check(Kernels.ResizeBytes(blocks,256,source,dst,normalizer,z,y,x,
+                                                        count,n,weights,shiftY,shiftX,offset,stream));
+                    else if (plan.Nearest && !inverse)
+                        Cuda.Check(Kernels.ResizeNearest(blocks,256,source,dst,z,y,x,count,n,offset,stream));
+                    else Cuda.Check(Kernels.ResizeWindows(blocks,256,source,dst,normalizer,z,y,x,
+                                                           count,n,weights,inverse,offset,stream));
+                    offset += chunk;
+                }
+                output.AttachDevice(dst,owner);
+                if (own) output.EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

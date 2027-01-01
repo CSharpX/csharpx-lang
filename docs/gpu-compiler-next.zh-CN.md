@@ -2567,3 +2567,48 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
   对 `dim3`、`cudaExtent`、`cudaPitchedPtr`、64 字节 IPC 句柄传参的寄存器拆分、
   对齐与间接传值策略。不要以当前 ARM64 结果推断 Linux x86_64 或 Windows LLP64。
   裸指针所指对象的个数、所有权、驱动异步语义继续由专项测试覆盖。
+
+## P0.49 把按轴缩放的边界查找提到可复用的位置
+
+[tile-rs 公开设计](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)的缩放分解覆盖
+最近邻、线性插值、双三次权重、加权求和、三线性插值。现在的
+[几何](../libraries/TorchSharp/ResizePlan.csxx)、
+[设备调度](../libraries/TorchSharp/DeviceResample.csxx) 和
+[同源内核](../libraries/TorchSharp/Kernels.csxx) 可以作为编译器的真实输入。
+
+| 入口 | 读写与并行轴 | 需要保留的行为 |
+|---|---|---|
+| `ResizeNearest` | 每个输出一个直接索引 | legacy floor 与 half-pixel nearest-exact 有区别 |
+| `ResizeNormalize` | `outW+outH` 个独立分母 | 只覆盖截断后的有效采样范围 |
+| `ResizeWindows` | 正向按输出、逆向按输入分工 | 逆向只对覆盖该输入的窗口求和，空区间写 0 |
+| `ResizeBytes` | 输入输出 u8，系数 i32 | 水平先舍入、饱和，再对垂直结果舍入、饱和 |
+
+### 具体如何改编译器
+
+1. 在 `src/gpu/tile.rs` 的 `Plan` 增加按轴窗口节点，先只识别无副作用的直接调用。
+   从已完成类型检查的 `ResizeDim` 抽取 `pixels, grid, filter, ratio, corners`。
+   轴的几何参数属于整次 launch。`offset + blockIdx.x * blockDim.x + threadIdx.x`
+   经除余得到的坐标属于每个元素。不要把运行时的 ratio 写进源码哈希。按 kind、
+   inverse 和是否使用表分支，保留动态长度。标量候选只在能证明各调用无外部写时内联。
+2. 对源点 `i`，正向窗口为单调覆盖区间 `[lo(d),hi(d))`。逆向从首个
+   `hi(d)>i` 遍历到首个 `lo(d)>i` 之前。按 `lo + (hi-lo)/2` 二分，
+   每次只需一个边界。把 `ResizeBound(axis,i,inverse,end)` 提到内层累加循环外。
+   进一步尝试把每个轴的两列结果预计算为 i32。缓存代价是 `8 * sum(axis_lengths)`
+   字节，复用倍数是其他维长度的乘积。N、C 和其他轴都小的情形应保留直接计算。
+3. 在 `src/gpu/tile/mlir.rs` 的同行循环记录中，分开标记 `scf.for` 的
+   迭代域、独立写目标和 `iter_args` 的 FP32 累加器。对 A2/A3 仅当坐标区间
+   连续时批量搬运。用 `BUDGET` 扣除双缓冲、对齐、权重和临时区后再选连续宽度。
+   跨块复用表须经过同流的前一个 kernel。核间没有普通块内屏障的可见性保证。
+4. 对 `int[]` 打包表检查 `[first, absolute_begin, absolute_end]`，所有长度、前缀和与
+   字节数的乘积在宿主用宽整数检查后再收窄。禁止把 `round(X)` 与下一轴合并为单次
+   浮点舍入。`[0,1,0,0]` 从 `2×2` 到 `1×3` 必须输出 `[0,1,1]`。
+5. 兼容目标用 [ATen 2.14](https://github.com/pytorch/pytorch/tree/v2.14.0/aten/src/ATen/native/cpu)
+   的前向和 VJP 分别校验。显式缩放 1.23 倍从 4 取整到 4，常规双三次的前向仍使用
+   原比例，整幅未改尺寸时反向拷贝。抗锯齿在未改尺寸的轴跳过前向，反向仍按比例。
+   不能只看输入输出 shape 决定消除全部运算。
+
+`tests/gpu/TorchResize.csxx` 给出计数基线。常量 FP32 图像经历双线性、抗锯齿
+双三次、最近邻精确采样时，已有输入共四次提交，无额外上传、下载、显式流同步。
+`tests/gpu/ranking_model.cpp` 验证 AIV 生成代码、尾部和伴随内积。
+`tools/verify_torchsharp.py --group interpolation` 对照 98 个张量，含 byte、
+FP16、BF16、FP64 及反向。CPU 设备后端的提交次数不能换算为实卡耗时。

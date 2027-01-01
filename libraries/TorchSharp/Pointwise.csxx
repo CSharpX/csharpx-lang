@@ -12,7 +12,7 @@ internal enum Op
     Ignored, Where, Bounded, Take, Embedding,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
-    Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy, Pool, PoolBackward, ChannelNorm, PairMap, ClassMargin, Ctc, NoLossDoubleBackward
+    Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy, Pool, PoolBackward, Resize, ResizeBackward, ChannelNorm, PairMap, ClassMargin, Ctc, NoLossDoubleBackward
 }
 
 public static partial class torch

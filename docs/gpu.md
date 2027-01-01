@@ -704,6 +704,19 @@ weights in 24 steps. It checks both parameters and the mean square error.
   odd dimensions. Scatter currently validates the indices on the host and
   picks the last source at a collision. Upstream permits nondeterministic
   results for repeated unpool indices. Use distinct winners for portability.
+- [Upsample and interpolate](../libraries/TorchSharp/Interpolation.csxx)
+  accept one to three spatial axes. Nearest, nearest-exact, linear,
+  bilinear, bicubic and trilinear share the same CSharpX geometry on
+  NVIDIA and Ascend. Area delegates to adaptive average pooling. See
+  [the PyTorch reference](https://docs.pytorch.org/docs/2.14/generated/torch.nn.functional.interpolate.html)
+  for the mode, scale and alignment conventions. A resident FP32 pass
+  needs one launch, plus one for antialias normalization. The transpose
+  gathers the contributing output ranges without atomics. Reduced types
+  use FP32 device computation. Antialiasing supports 2D FP32, FP64 and
+  byte images. FP64 uses the host path. Byte interpolation uploads one
+  packed coefficient table for linear or cubic filtering and rounds each
+  axis independently. [TorchResize](../tests/gpu/TorchResize.csxx)
+  checks device residency, byte ties and the adjoint on a non-square image.
 - [Rounding](../libraries/TorchSharp/Rounding.csxx) supports `round` with
   positive and negative decimals, `trunc`, `fix`, `floor`, `ceil`, `frac` and
   their in-place methods. [Torch rounding](https://docs.pytorch.org/docs/2.14/generated/torch.round.html)

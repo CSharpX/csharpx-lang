@@ -981,3 +981,11 @@ fn optimizer_states_follow_parameters_and_preserve_gradient_versions() {
         "Optimizer updates and ownership passed\n"
     );
 }
+
+#[test]
+fn interpolation_support_and_gradients_use_saved_geometry() {
+    assert_eq!(
+        run(include_str!("gpu/TorchResize.csxx"), true),
+        "Interpolation geometry and gradients passed\n"
+    );
+}

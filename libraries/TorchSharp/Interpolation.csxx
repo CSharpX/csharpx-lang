@@ -1,0 +1,107 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public enum UpsampleMode
+    {
+        Nearest = 0, Linear = 1, Bilinear = 2, Bicubic = 3, Trilinear = 4
+    }
+
+    public enum InterpolationMode
+    {
+        Nearest = 0, Linear = 1, Bilinear = 2, Bicubic = 3, Trilinear = 4, Area = 5, NearestExact = 6
+    }
+
+    public static partial class nn
+    {
+        public static Upsample Upsample(long[]? size = null, double[]? scale_factor = null,
+            UpsampleMode mode = UpsampleMode.Nearest, bool? align_corners = null, bool? recompute_scale_factor = null)
+            => new Upsample(size,scale_factor,mode,align_corners,recompute_scale_factor);
+
+        public static partial class functional
+        {
+            public static Tensor interpolate(Tensor x, long[]? size = null, double[]? scale_factor = null,
+                InterpolationMode mode = InterpolationMode.Nearest, bool? align_corners = null,
+                bool recompute_scale_factor = false, bool antialias = false)
+            {
+                if (x is null) throw new ArgumentNullException("x");
+                var plan = new ResizePlan(x.shape,size,scale_factor,mode,align_corners,recompute_scale_factor,antialias);
+                if (plan.Area)
+                    return Pool(x,plan.Rank,false,null,null,null,null,false,false,null,plan.Spatial,out Tensor ignored);
+                return x.Resample(plan,false);
+            }
+
+            public static Tensor upsample(Tensor input, long[]? size = null, double[]? scale_factor = null,
+                UpsampleMode mode = UpsampleMode.Nearest, bool align_corners = false)
+            {
+                if ((int)mode < 0 || (int)mode > 4) throw new ArgumentException("Invalid upsample mode.");
+                if (mode == UpsampleMode.Nearest && !align_corners)
+                    return interpolate(input,size,scale_factor);
+                return interpolate(input,size,scale_factor,(InterpolationMode)mode,align_corners);
+            }
+
+            public static Tensor upsample_bilinear(Tensor x, long[]? size = null, double[]? scale_factor = null,
+                bool align_corners = false)
+                => interpolate(x,size,scale_factor,InterpolationMode.Bilinear,align_corners);
+
+            public static Tensor upsample_nearest(Tensor x, long[]? size = null, double[]? scale_factor = null,
+                bool align_corners = false)
+                => upsample(x,size,scale_factor,UpsampleMode.Nearest,align_corners);
+
+            private static long[] ResizeLength(long? value)
+                => value.HasValue ? new long[] { value.Value } : null;
+
+            private static double[] ResizeFactor(double? value)
+                => value.HasValue ? new double[] { value.Value } : null;
+
+            private static Tensor NearestForward(Tensor input,int rank,long[] sizes,double[] factors)
+            {
+                if (input is null || input.dim() != rank+2) throw new ArgumentException("Nearest input rank.");
+                return interpolate(input,sizes,factors);
+            }
+
+            public static Tensor upsample_nearest1d(Tensor input, long? outputSize, double? scaleFactor)
+                => NearestForward(input,1,ResizeLength(outputSize),ResizeFactor(scaleFactor));
+
+            public static Tensor upsample_nearest2d(Tensor input, long[]? outputSizes = null, double[]? scaleFactors = null)
+                => NearestForward(input,2,outputSizes,scaleFactors);
+
+            public static Tensor upsample_nearest3d(Tensor input, long[]? outputSizes = null, double[]? scaleFactors = null)
+                => NearestForward(input,3,outputSizes,scaleFactors);
+
+            private static Tensor NearestBackward(Tensor g,int rank,long[] input,long[] output,double[] factors)
+            {
+                if (g is null || g.dim() != rank+2 || input == null ||
+                    (input.Length != rank && input.Length != rank+2))
+                    throw new ArgumentException("Nearest gradient rank or input size.");
+                long[] image = g.shape;
+                long[] grid = new long[rank];
+                if (input.Length != rank && (input[0] != image[0] || input[1] != image[1]))
+                    throw new ArgumentException("Nearest gradient batch or channel count.");
+                for (int i = 0; i < rank; i++)
+                {
+                    grid[i] = image[i+2];
+                    image[i+2] = input[input.Length-rank+i];
+                }
+                if (output == null && factors == null) output = grid;
+                var plan = new ResizePlan(image,output,factors,InterpolationMode.Nearest,null,false,false);
+                return g.Resample(plan,true);
+            }
+
+            public static Tensor upsample_nearest1d_backward(Tensor grad_output, long? outputSize,
+                long inputSize, double? scaleFactor)
+                => NearestBackward(grad_output,1,new long[] { inputSize },ResizeLength(outputSize),ResizeFactor(scaleFactor));
+
+            public static Tensor upsample_nearest2d_backward(Tensor grad_output, long[] inputSizes,
+                long[]? outputSizes = null, double[]? scaleFactors = null)
+                => NearestBackward(grad_output,2,inputSizes,outputSizes,scaleFactors);
+
+            public static Tensor upsample_nearest3d_backward(Tensor grad_output, long[] inputSizes,
+                long[]? outputSizes = null, double[]? scaleFactors = null)
+                => NearestBackward(grad_output,3,inputSizes,outputSizes,scaleFactors);
+        }
+    }
+}

@@ -2536,6 +2536,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchResize.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Interpolation geometry and gradients passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -4537,7 +4546,18 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     let template = code[..insert].rfind("template<").unwrap();
     let end = insert + code[insert..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[template..end]);
+    for (start, _) in code.match_indices("__aicore__ inline ") {
+        let tail = &code[start..];
+        let first = tail.lines().next().unwrap();
+        if first.contains(" gpu_Resize") && !first.contains(" void ") {
+            header.push_str(&tail[..tail.find("\n}\n").unwrap() + 3]);
+        }
+    }
     for name in [
+        "ResizeNearest",
+        "ResizeBytes",
+        "ResizeWindows",
+        "ResizeNormalize",
         "PoolWindows",
         "PoolTranspose",
         "PoolSelect",

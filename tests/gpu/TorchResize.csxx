@@ -1,0 +1,78 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var plane = ones(new long[] { 2,3,13,23 },device:target,requires_grad:true);
+using var resized = nn.Upsample(size:new long[] { 21,37 },mode:UpsampleMode.Bilinear,align_corners:false);
+#if CSXX_GPU_HOST
+long dispatch = scope.Dispatches;
+long uploads = scope.Uploads;
+long sync = scope.StreamSynchronizations;
+#endif
+var zoom = resized.call(plane);
+var aa = interpolate(zoom,new long[] { 3,7 },mode:InterpolationMode.Bicubic,antialias:true);
+var sample = interpolate(aa,new long[] { 17,29 },mode:InterpolationMode.NearestExact);
+#if CSXX_GPU_HOST
+if (!sample.is_device_resident || scope.Dispatches-dispatch != 4 || scope.Uploads != uploads ||
+    scope.Downloads != 0 || scope.StreamSynchronizations != sync)
+    throw new Exception("Resize should retain inputs and compute axis weights on the device.");
+#endif
+ReadOnlySpan<long> shape = resized.size;
+ReadOnlySpan<double> factors = resized.scale_factor;
+if (shape.Length != 2 || shape[0] != 21 || factors.Length != 0 || resized.mode != UpsampleMode.Bilinear)
+    throw new Exception("Upsample properties.");
+sample.sum().backward();
+#if CSXX_GPU_HOST
+if (scope.Downloads != 0 || !plane.grad.is_device_resident) throw new Exception("Resize gradient left the device.");
+#endif
+if (Math.Abs(sample.sum().item()-2958.0f)>0.01f || Math.Abs(plane.grad.sum().item()-2958.0f)>0.01f)
+    throw new Exception("Constant image or adjoint mass changed.");
+
+var x = tensor(new float[] { 0,1,2,3 },new long[] { 1,1,4 },device:target,requires_grad:true);
+var sizes = new long[] { 8 };
+var r = upsample_nearest1d(x,8,null);
+var u = interpolate(x,sizes,mode:InterpolationMode.Linear,align_corners:true);
+sizes[0] = 1;
+var first = interpolate(x,scale_factor:new double[] { 1.23 });
+var exact = interpolate(x,scale_factor:new double[] { 1.23 },mode:InterpolationMode.NearestExact);
+if (first.ReadCpuSingle(1) != 0 || exact.ReadCpuSingle(1) != 1 ||
+    r.ReadCpuSingle(7) != 3 || u.ReadCpuSingle(7) != 3)
+    throw new Exception("Resizing coordinates.");
+u.sum().backward();
+if (Math.Abs(x.grad.sum().item()-8.0f)>1e-5f) throw new Exception("Resize must snapshot the geometry.");
+using var byScale = nn.Upsample(scale_factor:new double[] { 1.75 },mode:UpsampleMode.Linear);
+if (byScale.call(x).size(-1) != 7) throw new Exception("Scale-based module size.");
+var nearest = upsample_nearest1d_backward(ones(1,1,2,device:target),2,4,null);
+if (nearest.ReadCpuSingle(0) != 1 || nearest.ReadCpuSingle(1) != 0 || nearest.ReadCpuSingle(2) != 1 ||
+    nearest.ReadCpuSingle(3) != 0) throw new Exception("Uncovered input pixels must receive zero.");
+var bytes = tensor(new byte[] { 0,1,0,0 },new long[] { 1,1,2,2 },device:target);
+#if CSXX_GPU_HOST
+long reads = scope.Downloads;
+long sends = scope.Uploads;
+#endif
+var pixels = interpolate(bytes,new long[] { 1,3 },mode:InterpolationMode.Bilinear);
+#if CSXX_GPU_HOST
+if (!pixels.is_device_resident || scope.Uploads != sends+1 || scope.Downloads != reads)
+    throw new Exception("Byte interpolation uploads only the fixed-point table.");
+#endif
+if (pixels.dtype != uint8 || pixels.ReadCpuByte(0) != 0 || pixels.ReadCpuByte(1) != 1 ||
+    pixels.ReadCpuByte(2) != 1) throw new Exception("Byte passes must round separately.");
+int errors = 0;
+try { interpolate(x); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { 7 },new double[] { 2.0 }); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { -1 }); } catch (ArgumentException) { errors++; }
+try { interpolate(x,scale_factor:new double[] { double.NaN }); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { 5 },mode:InterpolationMode.Bilinear); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { 5 },mode:InterpolationMode.Nearest,align_corners:true); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { 5 },recompute_scale_factor:true); } catch (ArgumentException) { errors++; }
+try { interpolate(x,new long[] { 5 },mode:InterpolationMode.Linear,antialias:true); } catch (ArgumentException) { errors++; }
+try { upsample_nearest1d_backward(x,3,2,null); } catch (ArgumentException) { errors++; }
+try { upsample_nearest2d(x,new long[] { 3,2 }); } catch (ArgumentException) { errors++; }
+if (errors != 10) throw new Exception("Resize validation.");
+Console.WriteLine("Interpolation geometry and gradients passed");

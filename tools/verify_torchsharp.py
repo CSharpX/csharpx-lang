@@ -3111,6 +3111,101 @@ def lbfgs_steps(s):
         s.line("}")
 
 
+def interpolation(s):
+    modes = dict(nearest="Nearest", linear="Linear", bilinear="Bilinear", bicubic="Bicubic",
+                 trilinear="Trilinear", area="Area", **{"nearest-exact": "NearestExact"})
+    cases = [
+        ("nearest", (2,2,5), (9,), None, False, False),
+        ("nearest", (1,2,4), (1.23,), None, False, False),
+        ("nearest", (1,1,4), (2.23,), None, False, False),
+        ("nearest-exact", (1,2,4), (1.23,), None, False, False),
+        ("nearest", (1,2,5,7), (1.43,0.8), None, False, False),
+        ("nearest-exact", (2,2,4,5), (7,2), None, False, False),
+        ("nearest", (2,1,3,2,5), (5,1,8), None, False, False),
+        ("nearest-exact", (1,2,2,3,4), (0.9,1.8,1.4), None, True, False),
+        ("linear", (2,3,7), (11,), True, False, False),
+        ("linear", (1,2,9), (0.47,), False, False, False),
+        ("linear", (1,2,9), (0.47,), False, True, False),
+        ("bilinear", (1,2,5,7), (8,3), False, False, False),
+        ("bilinear", (1,2,4,1), (1,8), True, False, False),
+        ("bicubic", (2,1,3,4), (9,7), False, False, False),
+        ("bicubic", (2,1,1,6), (2,1), True, False, False),
+        ("bicubic", (1,1,6,5), (1.34,1.9), False, False, False),
+        ("bicubic", (1,1,4,4), (1.23,1.23), False, False, False),
+        ("bicubic", (1,1,4,4), (1.23,1.5), False, False, False),
+        ("bilinear", (1,1,4,4), (1.23,1.5), False, False, True),
+        ("bicubic", (1,1,4,4), (1.23,1.23), False, False, True),
+        ("trilinear", (1,2,3,4,5), (6,2,7), False, False, False),
+        ("trilinear", (1,1,5,2,3), (1,3,4), True, False, False),
+        ("area", (2,1,4), (7,), None, False, False),
+        ("area", (1,2,3,6), (1.7,0.61), None, False, False),
+        ("area", (2,1,4,3,2), (1,2,3), None, False, False),
+        ("bilinear", (1,2,8,13), (3,5), False, False, True),
+        ("bicubic", (1,2,9,11), (3,5), False, False, True),
+        ("bilinear", (1,2,7,5), (2,9), True, False, True),
+        ("bicubic", (2,2,7,3), (12,2), True, False, True),
+        ("bicubic", (1,1,3,4), (1,1), True, False, True),
+        ("bilinear", (0,3,5,4), (8,7), False, False, False),
+        ("bilinear", (1,2,7,5), (5,11), False, False, False, torch.float64),
+        ("bicubic", (2,1,5,4), (3,7), False, False, True, torch.float64),
+        ("nearest-exact", (2,2,5,6), (3,7), None, False, False, torch.float16),
+        ("nearest", (1,1,4,3,5), (5,4,3), None, False, False, torch.bfloat16),
+        ("bilinear", (1,2,2,4), (4,8), False, False, False, torch.float16),
+        ("trilinear", (1,1,2,3,4), (4,6,8), False, False, False, torch.bfloat16),
+    ]
+    for mode in ["nearest","nearest-exact","bilinear","bicubic"]:
+        for aa in ([False,True] if mode in ("bilinear","bicubic") else [False]):
+            cases.append((mode,(1,2,5,8),(9,3),None if "nearest" in mode else False,False,aa,torch.uint8))
+    for i,(mode,shape,arg,align,recompute,aa,*types) in enumerate(cases):
+        dtype = types[0] if types else torch.float32
+        z = f"resize{i}"
+        grad = dtype != torch.uint8
+        data = torch.randint(-12,13,shape)/8 if grad else torch.randint(0,256,shape)
+        x = s.tensor(z+"X",data,grad,dtype)
+        scaled = isinstance(arg[0],float)
+        opt = "scale_factor" if scaled else "size"
+        kind = "double" if scaled else "long"
+        ac = str(align).lower() if align is not None else "null"
+        config = f"{opt}: new {kind}[] {{ {', '.join(map(str,arg))} }}, mode: InterpolationMode.{modes[mode]}"
+        config += f", align_corners: {ac}, recompute_scale_factor: {str(recompute).lower()}, antialias: {str(aa).lower()}"
+        reverse = i in (5,11,15,24,28)
+        inp = x.transpose(-1,-2) if reverse else x
+        src = z+"X"+(".transpose(-1,-2)" if reverse else "")
+        y = F.interpolate(inp,mode=mode,align_corners=align,recompute_scale_factor=recompute,
+                          antialias=aa,**{opt:arg})
+        s.line(f"var {z}Y = nn.functional.interpolate({src},{config});")
+        s.check(z+"Y",z+"Y",y)
+        if not grad:
+            continue
+        second = i in (0,5,8,13,16,19,21,22)
+        v = s.tensor(z+"V",torch.randint(-7,8,y.shape)/4,second,dtype)
+        dx = torch.autograd.grad(y,x,v,create_graph=second)[0]
+        s.line(f"var {z}G = autograd.grad(new Tensor[] {{ {z}Y }}, new Tensor[] {{ {z}X }}, "
+               f"new Tensor[] {{ {z}V }}, create_graph:{str(second).lower()})[0];")
+        s.check(z+"D",z+"G",dx)
+        if second:
+            dd = torch.autograd.grad(dx.sum(),v)[0]
+            s.check(z+"H",f"autograd.grad(new Tensor[] {{ {z}G.sum() }},new Tensor[] {{ {z}V }})[0]",dd)
+        if i in (0,4,6):
+            rank = len(shape)-2
+            if rank == 1:
+                args = "9,null"
+                back = "9,5,null"
+            else:
+                args = f"null,new double[] {{ {', '.join(map(str,arg))} }}" if scaled else f"new long[] {{ {', '.join(map(str,arg))} }}"
+                back = f"{z}X.shape,"+args
+            s.check(z+"F",f"nn.functional.upsample_nearest{rank}d({z}X,{args})",y)
+            s.check(z+"B",f"nn.functional.upsample_nearest{rank}d_backward({z}V,{back})",dx)
+    x = s.tensor("usX",torch.randn(2,1,3,7),False)
+    s.line("var usSize = new long[] { 6,4 };")
+    s.line("var usL = nn.Upsample(usSize, mode:UpsampleMode.Bilinear, align_corners:true);")
+    expected = F.interpolate(x,(6,4),mode="bilinear",align_corners=True)
+    s.check("usM","usL.call(usX)",expected)
+    s.check("usBF","nn.functional.upsample_bilinear(usX,usSize,align_corners:true)",expected)
+    s.check("usN","nn.functional.upsample_nearest(usX,usSize)",F.interpolate(x,(6,4)))
+    s.check("usF","nn.functional.upsample(usX,usSize)",F.interpolate(x,(6,4)))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3194,6 +3289,7 @@ GROUPS = (
     schedule_steps,
     moment_steps,
     lbfgs_steps,
+    interpolation,
 )
 
 

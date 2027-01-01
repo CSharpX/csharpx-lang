@@ -1,0 +1,99 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        internal Tensor Resample(ResizePlan plan,bool inverse)
+        {
+            RequireValid();
+            long[] size = inverse ? plan.Image : plan.Result;
+            if (!SameShape(dimensions,inverse ? plan.Result : plan.Image))
+                throw new ArgumentException("Interpolation gradient shape mismatch.");
+            if (!is_floating_point() && (dtype != uint8 || inverse || !plan.Nearest && plan.Rank != 2))
+                throw new ArgumentException("Expected floating point input, a byte image or nearest-neighbor byte data.");
+            if (plan.Antialias && (dtype == float16 || dtype == bfloat16))
+                throw new ArgumentException("Antialiasing requires float, double or byte images.");
+            Tensor data;
+#if CSXX_GPU_HOST
+            if (count != 0 && (HasFloatTile(dtype) || dtype == uint8) && Accelerate(this))
+            {
+                data = new Tensor(size,dtype == uint8 ? uint8 : float32);
+                data.version.Placement = version.Placement;
+                if (dtype == uint8) ResizeDevice(data,plan,false);
+                else CastData(float32).ResizeDevice(data,plan,inverse);
+            }
+            else
+#endif
+            {
+                data = new Tensor(size,dtype);
+                if (count > 0) ResizeHost(data,plan,inverse);
+            }
+            Tensor result = Track(data,inverse ? Op.ResizeBackward : Op.Resize,this);
+            if (result.history != null) result.history.Resize = plan;
+            return result;
+        }
+
+        private void ResizeHost(Tensor output,ResizePlan plan,bool inverse)
+        {
+            EnsureHost(false);
+            bool bytes = dtype == uint8;
+            bool wide = dtype == float64 || bytes;
+            var x = new ResizeWeights(plan.X,inverse,wide,bytes);
+            var y = new ResizeWeights(plan.Y,inverse,wide,bytes);
+            var z = new ResizeWeights(plan.Z,inverse,wide,bytes);
+            int w = plan.X.Input;
+            int h = plan.Y.Input;
+            int pixels = w*h*plan.Z.Input;
+            int planes = (inverse ? output.count : count)/pixels;
+            int at = 0;
+            float[] sums = inverse && !wide ? (dtype == float32 ? output.version.Full : new float[output.count]) : null;
+            for (int plane = 0; plane < planes; plane++)
+            for (int d = 0; d < plan.Z.Output; d++)
+            for (int j = 0; j < plan.Y.Output; j++)
+            for (int i = 0; i < plan.X.Output; i++)
+            {
+                double gradient = inverse ? ReadDouble(Address(at)) : 0.0;
+                double value = 0.0;
+                for (int c = z.Rows[d]; c < z.Rows[d+1]; c++)
+                {
+                    int depth = z.First[d]+(c-z.Rows[d]);
+                    double vertical = 0.0;
+                    for (int b = y.Rows[j]; b < y.Rows[j+1]; b++)
+                    {
+                        int row = y.First[j]+(b-y.Rows[j]);
+                        int origin = plane*pixels+(depth*h+row)*w+x.First[i];
+                        double horizontal = 0.0;
+                        for (int a = x.Rows[i]; a < x.Rows[i+1]; a++)
+                        {
+                            int loc = origin+(a-x.Rows[i]);
+                            if (!inverse) horizontal += ReadDouble(Address(loc))*x.Values[a];
+                            else
+                            {
+                                double addend = gradient*z.Values[c]*y.Values[b]*x.Values[a];
+                                if (wide) output.version.Doubles[loc] += addend;
+                                else sums[loc] += (float)addend;
+                            }
+                        }
+                        if (bytes) horizontal = BytePass(horizontal,x.Bits);
+                        vertical += horizontal*y.Values[b];
+                    }
+                    if (bytes) vertical = BytePass(vertical,y.Bits);
+                    value += vertical*z.Values[c];
+                }
+                if (!inverse) output.WriteDouble(at,bytes ? BytePass(value,z.Bits) : value);
+                at++;
+            }
+            if (inverse && !wide && dtype != float32)
+                for (int i = 0; i < output.count; i++) output.Write(i,sums[i]);
+        }
+
+        private static int BytePass(double value,int bits)
+        {
+            int rounded = ((int)value + (1 << (bits-1))) >> bits;
+            return rounded < 0 ? 0 : rounded > 255 ? 255 : rounded;
+        }
+    }
+}

@@ -831,6 +831,15 @@ fn torch_broadcast_matmul_submits_one_product_per_contraction() {
         ],
         "{log}"
     );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchBatchHistory.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Batch history passed\n"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

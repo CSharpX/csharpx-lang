@@ -8,7 +8,12 @@ public static partial class torch
     // Promote a left vector to one row and a right vector to one column.
     // Remove those axes again when constructing the result, including a scalar dot.
     public static Tensor matmul(Tensor input, Tensor target)
-        => input.is_complex() ? ComplexProduct(input,target) : Tensor.Track(Product(input, target), Op.Matmul, input, target);
+        => input.is_complex() ? ComplexProduct(input,target) : Tensor.TrackProduct(Product(input, target), input, target);
+
+    // The output prefix must have two nontrivial axes. Missing leading
+    // axes are singletons, including a rank-three input paired with rank four.
+    private static bool RepeatsOneBatchAxis(Tensor x)
+        => (x.dim() < 4 || x.size(-4) == 1) != (x.dim() < 3 || x.size(-3) == 1);
 
     private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
     {
@@ -88,8 +93,7 @@ public static partial class torch
                 RightOuter = right.Length == 2 ? (int)right[0] : 1,
                 RightInner = right.Length == 0 ? 1 : (int)right[right.Length-1]
             };
-            if ((layout.LeftOuter == 1) != (layout.LeftInner == 1) ||
-                (layout.RightOuter == 1) != (layout.RightInner == 1))
+            if (RepeatsOneBatchAxis(input) || RepeatsOneBatchAxis(other))
             {
                 if (!HasFloatTile(input.dtype))
                     throw new NotSupportedException("Two-axis broadcast matmul on a device requires Float32, Float16 or BFloat16. Select CPU explicitly for other real dtypes.");

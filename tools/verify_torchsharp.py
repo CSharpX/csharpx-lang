@@ -115,7 +115,7 @@ class Suite:
                   f"if (!double.IsNaN(lane)) Console.WriteLine(BitConverter.{convert}lane)); }}")
         self.expected.extend((name+"Bits",i,w) for i,w in enumerate(words) if not skip[i])
 
-    def run(self, compiler, backend):
+    def run(self, compiler, backend, cuda_arch=None):
         with tempfile.TemporaryDirectory(prefix="csxx-torch-") as tmp:
             root = Path(tmp)
             library = root / "Lib"
@@ -128,6 +128,8 @@ class Suite:
                 '</ItemGroup></Project>', encoding="utf-8")
             (root / "Program.csxx").write_text("\n".join(self.statements), encoding="utf-8")
             cmd = ["run", root] if backend == "native" else ["gpu", "run", root, "--backend", backend]
+            if cuda_arch is not None and backend == "nvidia":
+                cmd.extend(["--cuda-arch", cuda_arch])
             result = subprocess.run([compiler, *cmd, "--release"], capture_output=True, text=True, timeout=300)
             if result.returncode != 0:
                 raise SystemExit(result.stderr or f"compiler returned {result.returncode}")
@@ -5669,6 +5671,52 @@ def renorm_precision(s):
             compare_vjp(s,z+str(j)+"R",expr,out,{z+"X":x})
 
 
+def matmul_broadcast_history(s):
+    # Bmm reads a copy if the expanded prefix cannot be flattened as a
+    # view. In-place writes through the original storage are then legal.
+    # A non-broadcast, dense operand still shares its version counter.
+    for case, (ba, bb) in enumerate((((2,1),(1,3)), ((2,3),(1,3)), ((2,1),(2,3)))):
+        for edit, name in enumerate(("A","B","Y")):
+            z = f"editMM{case}_{edit}"
+            a = s.tensor(z+"A",torch.arange(math.prod(ba)*15).reshape(*ba,3,5)%7-3)
+            b = s.tensor(z+"B",torch.arange(math.prod(bb)*35).reshape(*bb,5,7)%11-5)
+            y = a @ b
+            with torch.no_grad():
+                (a,b,y)[edit].add_(2.)
+            s.line(f"var {z}Y=matmul({z}A,{z}B); using(no_grad()) {z}{name}.add_(2.0f);")
+            try:
+                y.sum().backward()
+            except RuntimeError as error:
+                if "modified by an inplace operation" not in str(error):
+                    raise
+                s.line(f"bool {z}Failed=false; try {{ {z}Y.sum().backward(); }} "
+                       f"catch (InvalidOperationException) {{ {z}Failed=true; }} "
+                       f"if (!{z}Failed || {z}A.grad is not null || {z}B.grad is not null) "
+                       f'throw new Exception("{z} accepted modified matrix or committed partial gradients");')
+            else:
+                s.line(f"{z}Y.sum().backward();")
+                s.check(z+"DA",z+"A.grad",a.grad)
+                s.check(z+"DB",z+"B.grad",b.grad)
+            s.check(z+"Edited",z+name,(a,b,y)[edit])
+
+    # A padded left view and a physical right transpose. The snapshots
+    # must preserve graph edges for a mixed Hessian-vector product.
+    a = s.tensor("curveMMA",(torch.arange(42).reshape(2,1,3,7)%11-5)/8)
+    b = s.tensor("curveMMB",(torch.arange(105).reshape(1,3,7,5)%7-3)/8)
+    v = s.tensor("curveMMV",(torch.arange(42).reshape(a.shape)%5-2)/4,False)
+    y = a[...,1:6] @ b.transpose(-1,-2)
+    da,db = torch.autograd.grad(y.square().sum(),(a,b),create_graph=True)
+    ha,hb = torch.autograd.grad((da*v).sum()+db.sum(),(a,b))
+    s.line("var curveMMY=curveMMA.narrow(3,1,5).matmul(curveMMB.transpose(-1,-2));")
+    s.line("var curveMMD=autograd.grad(new Tensor[]{curveMMY.square().sum()},"
+           "new Tensor[]{curveMMA,curveMMB},create_graph:true,retain_graph:true);")
+    s.line("var curveMMH=autograd.grad(new Tensor[]{(curveMMD[0]*curveMMV).sum()+curveMMD[1].sum()},"
+           "new Tensor[]{curveMMA,curveMMB});")
+    for label,expr,ref in (("Y","Y",y), ("DA","D[0]",da), ("DB","D[1]",db),
+                           ("HA","H[0]",ha), ("HB","H[1]",hb)):
+        s.check("curveMM"+label,"curveMM"+expr,ref)
+
+
 def matmul_two_batch_axes(s):
     # Singleton axes on either side, prefix padding and offsets. Each gradient
     # must reduce exactly the broadcast axes of the corresponding operand.
@@ -5863,6 +5911,7 @@ GROUPS = (
     statistics_and_renorm,
     renorm_precision,
     matmul_two_batch_axes,
+    matmul_broadcast_history,
 )
 
 
@@ -5872,11 +5921,14 @@ def main():
     parser.add_argument("--scoped", action="store_true", help="Keep intermediate results in a device scope")
     parser.add_argument("--device", choices=("CPU", "CUDA"), help="Set the device of all input fixtures")
     parser.add_argument("--backend", action="append", choices=("native", "cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"))
+    parser.add_argument("--cuda-arch", help="CUDA target for the nvidia run, e.g. sm_80")
     parser.add_argument("--group", action="append", choices=[test.__name__ for test in GROUPS],
                         help="Limit the reference to one or more test groups")
     parser.add_argument("--batch-size", type=int, default=96,
                         help="Start a fresh consumer after this many checks, keeping each group intact (0 for one project)")
     args = parser.parse_args()
+    if args.cuda_arch is not None and "nvidia" not in (args.backend or []):
+        parser.error("--cuda-arch requires --backend nvidia")
     if args.batch_size < 0:
         parser.error("--batch-size cannot be negative")
     torch.set_num_threads(1)
@@ -5895,7 +5947,7 @@ def main():
         maximum = scaled = 0.0
         peak = ""
         for index, suite in enumerate(suites):
-            n, count, error, location, normalized = suite.run(args.compiler, backend)
+            n, count, error, location, normalized = suite.run(args.compiler, backend, args.cuda_arch)
             scaled = max(scaled, normalized)
             total += n
             values += count

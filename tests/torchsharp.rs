@@ -1391,4 +1391,8 @@ fn broadcast_matrix_operands_keep_both_axes_and_reduce_their_gradients() {
         ),
         "Broadcast matmul passed (126 outputs, 150 gradients)\n"
     );
+    assert_eq!(
+        run(include_str!("gpu/TorchBatchHistory.csxx"), true),
+        "Batch history passed\n"
+    );
 }

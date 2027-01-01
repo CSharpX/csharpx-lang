@@ -96,6 +96,7 @@ internal sealed class GradNode
     internal Tensor Right;
     internal bool NeedLeft;
     internal bool NeedRight;
+    internal bool PartialMatrixBatch;
     internal float Scale;
     internal double Order;
     internal int Axis;
@@ -320,6 +321,46 @@ public static partial class torch
             return g;
         }
 
+        // PyTorch expands batch prefixes and reshapes them to a single
+        // batch for bmm. This needs a copy exactly when the two expanded
+        // strides cannot form one affine sequence. Save just the original
+        // matrices in that case, never the repeated batch. A dense physical
+        // transpose can also be copied without running a gather.
+        private Tensor SaveBatchOperand(long inner)
+        {
+            long outerStride = dim() < 4 || size(-4) == 1 ? 0 : stride(-4);
+            long innerStride = size(-3) == 1 ? 0 : stride(-3);
+            if (outerStride % inner == 0 && outerStride / inner == innerStride) return this;
+            Tensor copy;
+            using (no_grad())
+            {
+#if CSXX_GPU_HOST
+                if (is_device_resident && !dense && TorchDevice.TransposeCandidate(this,(int)size(-2)))
+                {
+                    Tensor physical = transpose(-2,-1);
+                    copy = physical.is_contiguous() ? physical.clone().transpose(-2,-1) : clone();
+                }
+                else
+#endif
+                    copy = clone();
+            }
+            return Track(copy, Op.MatrixSnapshot, this);
+        }
+
+        internal static Tensor TrackProduct(Tensor result, Tensor a, Tensor b)
+        {
+            if (!GradMode.Enabled || (!a.tracking && !b.tracking) || result.dim() != 4 ||
+                a.dim() < 3 || b.dim() < 3 || a.count == 0 || b.count == 0 ||
+                result.size(0) <= 1 || result.size(1) <= 1 ||
+                (!RepeatsOneBatchAxis(a) && !RepeatsOneBatchAxis(b)))
+                return Track(result,Op.Matmul,a,b);
+            Tensor x = b.tracking ? a.SaveBatchOperand(result.size(1)) : a;
+            Tensor y = a.tracking ? b.SaveBatchOperand(result.size(1)) : b;
+            Tensor tracked = Track(result,Op.Matmul,x,y);
+            tracked.history.PartialMatrixBatch = true;
+            return tracked;
+        }
+
         private static Tensor MatrixGradient(Tensor g, Tensor x, Tensor y, bool right)
         {
             Tensor a = x.dim() == 1 ? x.reshape(1, -1) : x;
@@ -405,6 +446,7 @@ public static partial class torch
             if (op == Op.Cholesky) return CholeskyDerivative(z,g);
             if (op == Op.CholeskySolve) return CholeskySolveDerivative(g,x,y,z,right);
             if (op == Op.TriangularSolve) return TriangularDerivative(node,g,x,y,z,right);
+            if (op == Op.MatrixSnapshot) return g;
             if (op == Op.Matmul) return MatrixGradient(g, x, y, right);
             if (op == Op.CumSum || op == Op.ReverseSum)
                 return g.ScanMatrix(op == Op.CumSum ? Op.ReverseSum : Op.CumSum);

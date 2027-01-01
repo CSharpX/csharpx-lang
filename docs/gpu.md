@@ -371,6 +371,14 @@ detaching it first.
   and a backward recurrence for gradients, including inputs with multiple zeros.
   An explicit `create_graph:true` builds a differentiable graph per column.
   See [the tests](../tests/gpu/TorchScans.csxx) for zero and empty inputs.
+- [Sampled data](../libraries/TorchSharp/Calculus.csxx) includes `diff` with
+  optional endpoints, `gradient` with uniform signed integer spacing, first-
+  and second-order edge stencils, `trapezoid`, `trapz` and `cumulative_trapezoid`.
+  Pass `dim:` for a single derivative or `dims:` for ordered axes. Trapezoids
+  accept a constant step, shared 1D coordinates or broadcastable coordinates.
+  Gradients flow through both samples and coordinates. `nansum` skips NaNs
+  without clamping infinities. An all-NaN slice has an undefined `nanmean`
+  and undefined input gradients. Complex NaN reductions are unsupported.
 - [Integer indexing](../libraries/TorchSharp/Indexing.csxx) returns a shared
   view, including rank-zero tensors for `x[i,j].item<float>()`. Negative
   indices, prefix selection, broadcast assignment, `select`, `narrow` and

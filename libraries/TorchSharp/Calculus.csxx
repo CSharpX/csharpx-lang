@@ -1,0 +1,167 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor diff(Tensor input, long n = 1, long dim = -1, Tensor? prepend = null, Tensor? append = null)
+        => input.diff(n,dim,prepend,append);
+
+    // Omitting dim/dims must select one overload, including gradient(x,edge_order:2).
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public static ICollection<Tensor> gradient(Tensor input, int spacing = 1, long? dim = null, int edge_order = 1)
+        => GradientAxes(input,spacing,dim == null ? null : new long[] { dim.Value },edge_order);
+    public static ICollection<Tensor> gradient(Tensor input, int spacing = 1, long[]? dims = null, int edge_order = 1)
+        => GradientAxes(input,spacing,dims,edge_order);
+
+    private static ICollection<Tensor> GradientAxes(Tensor input, int spacing, long[] dims, int order)
+    {
+        if (order != 1 && order != 2) throw new ArgumentOutOfRangeException("edge_order");
+        if (input.dtype == ScalarType.Byte || input.dtype == ScalarType.Bool)
+            throw new ArgumentException("gradient requires signed or floating samples.");
+        int rank = (int)input.dim();
+        int n = dims == null ? rank : dims.Length;
+        bool[] seen = new bool[rank];
+        int[] axes = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int axis = dims == null ? i : Tensor.Axis(dims[i],rank);
+            if (seen[axis]) throw new ArgumentException("Duplicate gradient dimension.");
+            if (input.size(axis) <= order) throw new ArgumentException("Insufficient samples at the boundary.");
+            seen[axis] = true;
+            axes[i] = axis;
+        }
+        var result = new List<Tensor>(n);
+        for (int i = 0; i < n; i++)
+        {
+            int d = axes[i];
+            long len = input.size(d);
+            Tensor middle = (input.narrow(d,2,len-2) - input.narrow(d,0,len-2)) / (2.0*spacing);
+            Tensor left = input.narrow(d,0,1);
+            Tensor right = input.narrow(d,len-1,1);
+            Tensor next = input.narrow(d,1,1);
+            Tensor prior = input.narrow(d,len-2,1);
+            Tensor first = order == 1 ? next-left : -1.5*left + 2L*next - 0.5*input.narrow(d,2,1);
+            Tensor last = order == 1 ? right-prior : 1.5*right - 2L*prior + 0.5*input.narrow(d,len-3,1);
+            result.Add(cat(new Tensor[] {first/(double)spacing,middle,last/(double)spacing},d));
+        }
+        return result;
+    }
+
+    public static Tensor trapezoid(Tensor y, Tensor x, long dim = -1) => y.trapezoid(x,dim);
+    public static Tensor trapezoid(Tensor y, double dx = 1, long dim = -1) => y.trapezoid(dx,dim);
+    public static Tensor trapz(Tensor y, Tensor x, long dim = -1) => y.trapezoid(x,dim);
+    public static Tensor trapz(Tensor y, double dx = 1, long dim = -1) => y.trapezoid(dx,dim);
+    public static Tensor cumulative_trapezoid(Tensor y, Tensor x, long dim = -1) => y.cumulative_trapezoid(x,dim);
+    public static Tensor cumulative_trapezoid(Tensor y, double dx = 1, long dim = -1) => y.cumulative_trapezoid(dx,dim);
+    public static Tensor nanmean(Tensor input, int? dim = null, bool keepdim = false, ScalarType? dtype = null)
+        => input.nanmean(dim,keepdim,dtype);
+    public static Tensor nansum(Tensor input) => input.nansum();
+
+    public partial class Tensor
+    {
+        private Tensor IgnoreNan()
+        {
+            int format = WordFormat(dtype);
+            Tensor clean = IeeeMap(this,dtype,WordOp.Replace,0UL,
+                EncodeWord(double.PositiveInfinity,format),EncodeWord(double.NegativeInfinity,format));
+            return Track(clean,Op.RemoveNan,this);
+        }
+
+        public Tensor nansum()
+        {
+            if (is_complex()) throw new ArgumentException("nansum expects real samples.");
+            return is_integral() ? sum() : IgnoreNan().sum();
+        }
+
+        public Tensor nanmean(int? dim = null, bool keepdim = false, ScalarType? dtype = null)
+        {
+            ScalarType target = dtype ?? this.dtype;
+            if (!is_floating_point() || !torch.is_floating_point(target))
+                throw new ArgumentException("nanmean requires real floating input and output.");
+            long[] axes = dim == null ? null : new long[] { dim.Value };
+            Tensor missing = isnan();
+            Tensor clean = IgnoreNan();
+            Tensor total = SumRows(clean,axes,keepdim,target,Op.Sum);
+            Tensor valid = SumRows(missing.logical_not(),axes,keepdim,null,Op.Sum);
+            // The integer divisor is evaluated in the accumulation dtype.
+            // In particular, a count of 65,536 is not infinity for a Half mean.
+            if (target == float16 || target == torch.bfloat16)
+                return (total.to_type(float32) / valid.to_type(float32)).to_type(target);
+            return total / valid;
+        }
+
+        public Tensor diff(long n = 1, long dim = -1, Tensor? prepend = null, Tensor? append = null)
+        {
+            if (n < 0) throw new ArgumentOutOfRangeException("n");
+            int axis = Axis(dim,dimensions.Length);
+            if ((prepend is not null && prepend.dim() != dimensions.Length) ||
+                (append is not null && append.dim() != dimensions.Length))
+                throw new ArgumentException("diff expects matching ranks for prepend and append.");
+            if (n == 0) return clone();
+            Tensor value = this;
+            if (prepend is not null) value = torch.cat(new Tensor[] {prepend,value},axis);
+            if (append is not null) value = torch.cat(new Tensor[] {value,append},axis);
+            // Once the result is empty, retain the zero adjoint without
+            // constructing a long chain of shrinking intermediates.
+            if (n >= value.size(axis)) return value.narrow(axis,0,0).clone();
+            for (long i = 0; i < n; i++)
+            {
+                long width = value.size(axis)-1;
+                Tensor a = value.narrow(axis,0,width);
+                Tensor b = value.narrow(axis,1,width);
+                value = value.dtype == ScalarType.Bool ? b.ne(a) : b-a;
+            }
+            return value;
+        }
+
+        public Tensor trapezoid(Tensor x, long dim = -1)
+            => Integrate(x ?? throw new ArgumentNullException("x"),1.0,dim,false);
+        public Tensor trapezoid(double dx = 1, long dim = -1) => Integrate(null,dx,dim,false);
+        public Tensor cumulative_trapezoid(Tensor x, long dim = -1)
+            => Integrate(x ?? throw new ArgumentNullException("x"),1.0,dim,true);
+        public Tensor cumulative_trapezoid(double dx = 1, long dim = -1) => Integrate(null,dx,dim,true);
+
+        private Tensor Integrate(Tensor x, double dx, long dim, bool cumulative)
+        {
+            int d = Axis(dim,dimensions.Length);
+            if (dtype == ScalarType.Bool || (x is not null && x.dtype == ScalarType.Bool))
+                throw new ArgumentException("Trapezoidal integration requires numerical samples.");
+            long length = size(d);
+            if (length == 0 && !cumulative)
+            {
+                var plan = new ReductionPlan(dimensions,new long[] { d },false);
+                Tensor zero = new Tensor(plan.Output,dtype);
+                zero.version.Placement = version.Placement;
+                return zero;
+            }
+            if (x is null && !cumulative)
+            {
+                Tensor edges = select(d,0) + select(d,length-1);
+                return (sum((long)d) - edges*0.5)*dx;
+            }
+
+            long count = Math.Max(0L,length-1);
+            Tensor pair = narrow(d,0,count) + narrow(d,length == 0 ? 0L : 1L,count);
+            if (x is not null)
+            {
+                int rank = dimensions.Length;
+                if (x.dim() == 1)
+                {
+                    if (x.size(0) != length) throw new ArgumentException("Expected one coordinate per sample.");
+                    long[] shape = new long[rank];
+                    for (int i = 0; i < rank; i++) shape[i] = i == d ? length : 1L;
+                    x = x.reshape(shape);
+                }
+                else while (x.dim() < rank) x = x.unsqueeze(0);
+                pair = pair * x.diff(1L,d);
+            }
+            if (!cumulative) return pair.sum((long)d) / 2.0;
+            Tensor areas = pair * (dx*0.5);
+            return areas.is_complex()
+                ? torch.complex(areas.real.cumsum(d),areas.imag.cumsum(d))
+                : areas.cumsum(d);
+        }
+    }
+}

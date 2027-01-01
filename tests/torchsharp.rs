@@ -1341,3 +1341,11 @@ fn logarithmic_pairs_and_double_tensor_powers() {
         "Torch log pairs passed\n"
     );
 }
+
+#[test]
+fn sampled_data_preserves_boundary_stencils_nonuniform_grids_and_missing_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchCalculus.csxx"), true),
+        "Torch calculus passed\n"
+    );
+}

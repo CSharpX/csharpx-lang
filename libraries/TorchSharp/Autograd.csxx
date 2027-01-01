@@ -421,6 +421,9 @@ public static partial class torch
             // floating type for the backward pass, even for Double inputs.
             if (op == Op.Frexp) return g.div(node.Auxiliary.to_type(float32).exp2());
             if (op == Op.Ldexp) return SumTo(g.mul(y.to_type(float32).exp2()),x);
+            // Multiplication preserves the undefined gradient of an all-NaN
+            // mean. A select would incorrectly replace infinity times zero.
+            if (op == Op.RemoveNan) return g.mul(x.isnan().logical_not().to_type(g.dtype));
             if (op == Op.NanToNum) return g.mul(x.isfinite().to_type(g.dtype));
             if (op == Op.Heaviside) throw new InvalidOperationException("heaviside does not implement a derivative.");
             if (op == Op.NextAfter || op == Op.CopySign)

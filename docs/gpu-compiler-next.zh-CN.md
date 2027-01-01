@@ -3536,3 +3536,9 @@ int sum = __reduce_add_sync(mask, value);
 - [图参数](../runtime/gpu/GraphData.csxx) 深复制两个数组。[通用 V2 节点](../runtime/gpu/GraphGeneric.csxx) 和专用入口共用校验。替换时先拷贝再释放，允许将 GetParams 的结果传回 SetParams。可执行图固定数量。昇腾用 `cudaStreamBeginCaptureToGraph` 走显式图，原生 RI 捕获拒绝复用单次回调包。
 - 编译器下一步可在动态导入表里按 `(library, EntryPoint, calling convention, ABI signature)` 合并完全相同的声明。现在两份相同的 `csharpx_close_fd` 或两份同库同入口的 `aclrtSynchronizeStream` 会触发 CSXX2011。保留各个 CSharpX 声明的可见性和源码位置，只让 LLVM 声明及动态地址缓存共用。对同名但指针宽度、结构体按值传递、整数位宽或调用约定不同的声明，继续拒绝并给出两处位置。回归用两个类中的私有声明、同名不同库和冲突签名各一例。
 - `cargo test --release --test gpu -- external_semaphores external_cuda_abi` 在 [调用侧](../tests/gpu/ExternalSemaphores.csxx) 使用真实文件描述符和 [模拟驱动](../tests/gpu/drm_sync.c)。独立的 [Linux 检查](../tools/verify_gpu_semaphores.py) 用 `drmSyncobjQuery` 在父进程核对点 4,294,967,299，二值对象用零超时确认已复位。无设备时跳过，不计真机通过。
+
+## P0.135　离散采样、数值积分和缺失值归约
+
+- [采样算子](../libraries/TorchSharp/Calculus.csxx) 复用切片、拼接和归约。`diff` 对布尔输入使用异或，零阶返回独立副本，阶数达到采样长度时只构造空视图及其梯度边。`gradient` 支持有符号的整数等距步长、按给定顺序的多轴、中心差分和一阶或二阶单侧边界。上游两个重载均标记为未实现，见 [TorchSharp 源码](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L940)。本库在单轴重载上使用 `OverloadResolutionPriority(1)`，让只传张量、步长或命名参数 `edge_order` 时保持无歧义，显式 `dims` 仍选多轴重载。
+- 等距积分扣除两个半端点。变距积分对坐标做差，保持坐标反向边。`nanmean` 以整数统计有效元素，半精度除法前把计数提升到 Float32。只把 NaN 改成零，保留正负无穷。[反向](../libraries/TorchSharp/Autograd.csxx) 乘有效掩码，确保全缺失行中无穷乘零得 NaN。
+- [专项用例](../tests/gpu/TorchCalculus.csxx) 核对非等距积分对两组输入的偏导、边界斜率、零阶副本、超长差分和 65,536 个半精度样本。`sample_calculus` 逐项对照四种实浮点格式以及布尔、整数和复数样本。原生与 CPU 模拟设备各通过 103 个张量、944 个值，最大绝对误差为零。

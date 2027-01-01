@@ -5429,6 +5429,44 @@ def log_pairs(s):
         s.check(z+"Limit",f"logaddexp({z}Edge,{z}EdgeB)",torch.logaddexp(a,b))
 
 
+def sample_calculus(s):
+    s.statements.insert(1,"using System.Linq;")
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z=f"calc{i}"
+        a=s.tensor(z+"A",[[1.,math.nan,3.,-1.],[math.nan]*4,[4.,2.,1.,3.]],True,d)
+        compare_vjp(s,z+"Total",f"nansum({z}A)",torch.nansum(a),{z+"A":a})
+        compare_vjp(s,z+"Mean",f"{z}A.nanmean(-1,true)",torch.nanmean(a,-1,True),{z+"A":a})
+        s.check(z+"Wide",f"nanmean({z}A,keepdim:true,dtype:float64)",torch.nanmean(a,keepdim=True,dtype=torch.float64))
+        x=s.tensor(z+"X",[0.,1.,1.5,3.,5.],True,d)
+        y=s.tensor(z+"Y",[[1.,2.,4.,3.,-1.],[-1.,0.,8.,2.,0.],[3.,5.,2.,6.,4.]],True,d)
+        pad=s.tensor(z+"P",[[2.],[3.],[-1.]],True,d)
+        compare_vjp(s,z+"Second",f"diff({z}Y,2,-1,{z}P,{z}P)",torch.diff(y,2,-1,prepend=pad,append=pad),
+                    {z+"Y":y,z+"P":pad})
+        for op in ("cumulative_trapezoid","trapezoid"):
+            fn=getattr(torch,op)
+            compare_vjp(s,z+op,f"{op}({z}Y.t(),{z}X,0)",fn(y.T,x,dim=0),{z+"Y":y,z+"X":x})
+            compare_vjp(s,z+op+"Dx",f"{z}Y.{op}(-.5,0)",fn(y,dx=-.5,dim=0),{z+"Y":y})
+        s.check(z+"Trapz",f"trapz({z}Y,{z}X.reshape(1,5))",torch.trapz(y,x.reshape(1,5)))
+        for j,g in enumerate(torch.gradient(y,spacing=-2,dim=(-1,0),edge_order=2)):
+            compare_vjp(s,z+f"Grad{j}",f"gradient({z}Y,-2,dims:new long[]{{-1,0}},edge_order:2).ToArray()[{j}]",
+                        g,{z+"Y":y})
+    mask=s.tensor("calcMask",[True,True,False,False,True],False,torch.bool)
+    s.check("calcXor","calcMask.diff(2)",torch.diff(mask,2))
+    s.check("calcBitSum","calcMask.nansum()",torch.nansum(mask))
+    ints=s.tensor("calcInt",[[1,3,7,4],[1,2,5,3]],False,torch.int64)
+    s.check("calcGrad","gradient(calcInt,dim:-1).ToArray()[0]",torch.gradient(ints,dim=-1)[0])
+    s.check("calcWhole","trapz(calcInt)",torch.trapz(ints))
+    s.check("calcShort","calcInt.diff(8)",torch.diff(ints,8))
+    empty=s.tensor("calcEmpty",torch.empty(2,0,3))
+    s.check("calcVoid","calcEmpty.trapezoid(dim:1)",torch.trapezoid(empty,dim=1))
+    s.check("calcVoidCum","cumulative_trapezoid(calcEmpty,dim:1)",torch.cumulative_trapezoid(empty,dim=1))
+    s.check("calcVoidNan","calcEmpty.nanmean(1)",torch.nanmean(empty,1))
+    c=s.tensor("calcCx",[1-3j,4+2j,2-1j,1+1j],False,torch.complex128)
+    s.check("calcComplexIntegral","calcCx.cumulative_trapezoid(.5)",torch.cumulative_trapezoid(c,dx=.5))
+    s.check("calcComplexGrad","gradient(calcCx).ToArray()[0]",torch.gradient(c)[0])
+    s.check("calcComplexDiff","calcCx.diff(2)",torch.diff(c,2))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5574,6 +5612,7 @@ GROUPS = (
     ieee_words,
     binary_exponents,
     log_pairs,
+    sample_calculus,
 )
 
 

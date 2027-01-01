@@ -41,6 +41,7 @@ internal static unsafe partial class GpuGraphs
     {
         GpuGraphStorage* body = (GpuGraphStorage*)NativeMemory.AllocZeroed((nuint)sizeof(GpuGraphStorage));
         body->Explicit = true;
+        body->MemoryId = Interlocked.Increment(ref memorySequence);
         body->References = 1;
         return body;
     }
@@ -235,7 +236,7 @@ internal static unsafe partial class GpuGraphs
             GraphVertex* victim = Locate(node,out nint owner);
             if ((nint)victim == IntPtr.Zero) return BadNode;
             GpuGraphStorage* body = (GpuGraphStorage*)owner;
-            if (body->Status != Cuda.cudaStreamCaptureStatusNone) return BadNode;
+            if (body->Status != Cuda.cudaStreamCaptureStatusNone || body->HasMemory) return BadNode;
             nint cursor = body->Vertices;
             nint previous = IntPtr.Zero;
             while (cursor != IntPtr.Zero)
@@ -270,34 +271,44 @@ internal static unsafe partial class GpuGraphs
         finally { Exit(); }
     }
 
+    // The graph registry must stay locked while inspecting parent handles.
+    private static int Insertion(nint graph, nint dependencies, ulong count, nint edgeData, out nint storage)
+    {
+        int rc = Dag(graph,false,out storage);
+        if (rc != 0) return rc;
+        if (count != 0UL && dependencies == IntPtr.Zero) return BadNode;
+        GpuGraphStorage* body = (GpuGraphStorage*)storage;
+        if (count > (ulong)body->VertexCount || body->VertexCount == int.MaxValue) return BadNode;
+        if (edgeData != IntPtr.Zero)
+        {
+            ulong* annotations = (ulong*)edgeData;
+            for (int i = 0; i < (int)count; i++)
+                if (annotations[i] != 0UL) return Cuda.cudaErrorNotSupported;
+        }
+        nint* ids = (nint*)dependencies;
+        for (int i = 0; i < (int)count; i++)
+        {
+            if ((nint)Vertex(body,ids[i],false) == IntPtr.Zero) return BadNode;
+            for (int j = 0; j < i; j++) if (ids[j] == ids[i]) return BadNode;
+        }
+        return Cuda.cudaSuccess;
+    }
+
     internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data)
         => Add(out node,graph,dependencies,count,data,IntPtr.Zero);
 
     internal static int Add(out nint node, nint graph, nint dependencies, ulong count, GraphParams data, nint edgeData)
     {
         node = IntPtr.Zero;
-        if (count != 0UL && dependencies == IntPtr.Zero) return BadNode;
         int rc = ValidateParams(data);
         if (rc != 0) return rc;
         Enter();
         try
         {
-            rc = Dag(graph,false,out nint storage);
+            rc = Insertion(graph,dependencies,count,edgeData,out nint storage);
             if (rc != 0) return rc;
             GpuGraphStorage* body = (GpuGraphStorage*)storage;
-            if (count > (ulong)body->VertexCount || body->VertexCount == int.MaxValue) return BadNode;
-            if (edgeData != IntPtr.Zero)
-            {
-                ulong* annotations = (ulong*)edgeData;
-                for (int i = 0; i < (int)count; i++)
-                    if (annotations[i] != 0UL) return Cuda.cudaErrorNotSupported;
-            }
             nint* ids = (nint*)dependencies;
-            for (int i = 0; i < (int)count; i++)
-            {
-                if ((nint)Vertex(body,ids[i],false) == IntPtr.Zero) return BadNode;
-                for (int j = 0; j < i; j++) if (ids[j] == ids[i]) return BadNode;
-            }
             GraphVertex* prior = (GraphVertex*)body->Tail;
             rc = SnapshotNode(body,data,false,out GraphParams paramsCopy,out nint problem);
             if (rc != 0) return rc;
@@ -324,6 +335,7 @@ internal static unsafe partial class GpuGraphs
             if (rc != 0) return rc;
             if (count == 0UL) return Cuda.cudaSuccess;
             GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            if (!add && body->HasMemory) return BadNode;
             ulong n = (ulong)body->VertexCount;
             if (from == IntPtr.Zero || to == IntPtr.Zero || count > n*n || count > (ulong)(int.MaxValue / 8))
                 return BadNode;
@@ -515,6 +527,7 @@ internal static unsafe partial class GpuGraphs
     {
         problem = IntPtr.Zero;
         snapshot = default;
+        if (MemoryNode(data.Kind)) return BindMemory(owner,data,executable,out snapshot);
         if (data.Kind != Cuda.cudaGraphNodeTypeGraph)
         {
             snapshot = Snapshot(data);
@@ -561,7 +574,9 @@ internal static unsafe partial class GpuGraphs
     {
         storage = IntPtr.Zero;
         problem = IntPtr.Zero;
+        if (body->HasMemory && (!executable || parent != IntPtr.Zero)) return Cuda.cudaErrorNotSupported;
         GpuGraphStorage* copy = NewDag();
+        if (executable) copy->MemoryId = body->MemoryId;
         copy->Parent = parent;
         bool success = false;
         try
@@ -598,6 +613,7 @@ internal static unsafe partial class GpuGraphs
             if (executable)
             {
                 int rc = Schedule(copy,out problem);
+                if (rc == 0) rc = ValidateMemoryOrder(copy,out problem);
                 if (rc != 0) return rc;
             }
             storage = (nint)copy;
@@ -673,6 +689,7 @@ internal static unsafe partial class GpuGraphs
 
     internal static int Replace(nint exec, nint node, bool executable, GraphParams data)
     {
+        if (MemoryNode(data.Kind)) return Cuda.cudaErrorNotSupported;
         int rc = ValidateParams(data);
         if (rc != 0) return rc;
         Enter();

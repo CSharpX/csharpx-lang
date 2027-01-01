@@ -30,6 +30,15 @@ struct cudaMemcpy3DParms {
     struct { size_t width,height,depth; } extent;
     enum cudaMemcpyKind kind;
 };
+struct cudaMemLocation { int type, id; };
+struct cudaMemPoolProps {
+    int allocType, handleTypes; struct cudaMemLocation location; void* win32SecurityAttributes;
+    size_t maxSize; uint16_t usage; unsigned char reserved[54];
+};
+struct cudaMemAllocNodeParams {
+    struct cudaMemPoolProps poolProps; const void *accessDescs;
+    size_t accessDescCount, bytesize; void *dptr;
+};
 struct cudaGraphNodeParams {
     int type, reserved0[3];
     union {
@@ -38,6 +47,8 @@ struct cudaGraphNodeParams {
         struct { int flags, reserved[3]; struct cudaMemcpy3DParms copyParams; } memcpy;
         struct cudaMemsetParams memset;
         struct { cudaEvent_t event; } eventWait;
+        struct cudaMemAllocNodeParams alloc;
+        struct { void *dptr; } free;
     };
     long long reserved2;
 };
@@ -64,8 +75,44 @@ cudaError_t cudaGraphExecUpdate(cudaGraphExec_t e, cudaGraph_t g, cudaGraphExecU
     assert(e==E && g==C);
     info->result=2; info->errorNode=B; info->errorFromNode=A; return 910;
 }
+cudaError_t cudaGraphAddMemAllocNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
+                                      size_t count, struct cudaMemAllocNodeParams *p) {
+    assert(g==G && *deps==A && count==W && p->poolProps.location.id==17);
+    assert(p->accessDescs==SRC && p->accessDescCount==W && p->bytesize==W+7);
+    p->dptr=DST;
+    *out=B;
+    return 0;
+}
+cudaError_t cudaGraphMemAllocNodeGetParams(cudaGraphNode_t node, struct cudaMemAllocNodeParams *out) {
+    assert(node==B);
+    memset(out,0,sizeof(*out));
+    out->accessDescCount=W;
+    out->bytesize=W+7;
+    out->poolProps.location.id=17;
+    out->dptr=DST;
+    return 0;
+}
+cudaError_t cudaGraphAddMemFreeNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
+                                     size_t count, void *dptr) {
+    assert(g==G && *deps==A && count==W && dptr==DST); *out=B; return 0;
+}
+cudaError_t cudaGraphMemFreeNodeGetParams(cudaGraphNode_t node, void *dptr_out) {
+    assert(node==B); *(void **)dptr_out=DST; return 0;
+}
 cudaError_t cudaGraphAddNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
                              size_t n, struct cudaGraphNodeParams *p) {
+    if ((int)p->type==10) {
+        assert(g==G && *deps==A && n==W && p->alloc.bytesize==W);
+        assert(p->alloc.poolProps.location.id==17);
+        p->alloc.dptr=DST;
+        *out=B;
+        return 0;
+    }
+    if ((int)p->type==11) {
+        assert(g==G && *deps==A && n==W && p->free.dptr==DST);
+        *out=B;
+        return 0;
+    }
     assert(g==G && *deps==A && n==W && p->type==0 && p->kernel.func==SRC);
     assert(p->kernel.gridDim.z==31 && p->kernel.sharedMemBytes==12 && (void *)p->kernel.kernelParams==DST);
     assert(!p->reserved0[0] && !p->reserved2);

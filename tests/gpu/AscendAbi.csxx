@@ -345,6 +345,52 @@ try
             throw new Exception("Graph halfword fill");
 }
 finally { Marshal.FreeHGlobal(dagData); }
+
+// A failed launch may have a pending prefix. Roll back logical ownership
+// but retain the reservation until the event drains and the driver frees it.
+unsafe
+{
+    Check(cudaGraphCreate(out nint allocating));
+    cudaMemAllocNodeParams req = default;
+    req.poolProps.allocType = cudaMemAllocationTypePinned;
+    req.poolProps.location.type = cudaMemLocationTypeDevice;
+    req.poolProps.location.id = 1;
+    req.bytesize = 320UL;
+    Check(cudaGraphAddMemAllocNode(out nint memNode,allocating,IntPtr.Zero,0UL,ref req));
+    if (cudaMemset(req.dptr,1,1UL) != cudaErrorInvalidValue ||
+        cudaFree(IntPtr.Add(req.dptr,1)) != cudaErrorInvalidValue)
+        throw new Exception("Invalid graph memory access reached the driver");
+    var write = new cudaMemsetParams { dst=req.dptr, width=1UL, height=1UL, elementSize=4U, value=0xdeadbeefU };
+    Check(cudaGraphAddMemsetNode(out nint writer,allocating,(nint)(&memNode),1UL,ref write));
+    Check(cudaGraphInstantiate(out nint job,allocating));
+    if (cudaGraphLaunch(job,ordered) != 790) throw new Exception("Memory graph submission failure");
+    ulong used = 1UL;
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrUsedMemCurrent,(nint)(&used)));
+    if (used != 0UL) throw new Exception("Failed launch left a live allocation");
+    write.value = 0x12345678U;
+    Check(cudaGraphExecMemsetNodeSetParams(job,writer,ref write));
+    Check(cudaGraphDestroy(allocating));
+    Check(cudaGraphLaunch(job,ordered));
+    if (cudaMemset(IntPtr.Add(req.dptr,319),33,2UL) != cudaErrorInvalidValue)
+        throw new Exception("Graph memory overrun reached the driver");
+    if (cudaGraphExecDestroy(job) != 791) throw new Exception("Memory graph fence failure");
+    Check(cudaGraphExecDestroy(job));
+    if (Marshal.ReadInt32(req.dptr) != 0x12345678 || cudaFree(req.dptr) != 792)
+        throw new Exception("Unpaired graph allocation or release failure");
+    Check(cudaFree(req.dptr));
+
+    Check(cudaGraphCreate(out allocating));
+    Check(cudaStreamBeginCaptureToGraph(ordered,allocating,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+    Check(cudaMallocAsync(out nint address,320UL,ordered));
+    Check(cudaFreeAsync(address,ordered));
+    Check(cudaStreamEndCapture(ordered,out nint doneAllocating));
+    Check(cudaGraphDestroy(doneAllocating));
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrReservedMemCurrent,(nint)(&used)));
+    if (used != 320UL) throw new Exception("Driver failure lost reservation");
+    Check(cudaDeviceGraphMemTrim(1));
+    Check(cudaDeviceGetGraphMemAttribute(1,cudaGraphMemAttrReservedMemCurrent,(nint)(&used)));
+    if (used != 0UL) throw new Exception("Trim did not retry release");
+}
 Cuda.Check(Cuda.cudaStreamSynchronize(ordered));
 Cuda.Check(Cuda.cudaStreamDestroy(ordered));
 

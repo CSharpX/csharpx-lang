@@ -211,6 +211,11 @@ internal static unsafe partial class GpuGraphs
 
     private static int UpdateDag(GpuGraphStorage* current, GpuGraphStorage* graph, ref cudaGraphExecUpdateResultInfo info)
     {
+        if (current->HasMemory || graph->HasMemory)
+        {
+            info.result = Cuda.cudaGraphExecUpdateErrorNotSupported;
+            return Cuda.cudaErrorGraphExecUpdateFailure;
+        }
         // Snapshot and validate every new argument before modifying any old
         // one. Keep original handles, disabled bits and the Ascend fence.
         int rc = Duplicate(graph,true,out nint storage,out nint problem);

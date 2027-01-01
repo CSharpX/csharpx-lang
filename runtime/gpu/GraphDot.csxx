@@ -56,6 +56,8 @@ internal static unsafe partial class GpuGraphs
     {
         GraphParams p = v->Data;
         if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) output.Append("Empty");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemAlloc) output.Append("MemAlloc");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeMemFree) output.Append("MemFree");
         else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) output.Append("ChildGraph");
         else if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
         {

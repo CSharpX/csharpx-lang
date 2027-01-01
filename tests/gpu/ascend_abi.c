@@ -14,6 +14,8 @@ static unsigned selected, event_flags;
 static int fail_wait, configured, pool_allocations, pool_failed;
 static int peer, peer_copies, peer_async, peer_planes;
 static int dag_event, dag_words, dag_bytes, dag_waits;
+static void *graph_storage;
+static int mem_event, mem_fences, mem_attempts, mem_releases, mem_allocs;
 static int capturing, graph_live, dispatches, fence, waits, releases;
 #define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
 
@@ -56,6 +58,11 @@ int aclmdlRIExecuteAsync(void *model, void *s) {
     return 0;
 }
 int aclrtRecordEvent(void *event, void *s) {
+    if (event == &mem_event) {
+        assert(s == &stream && active && graph_storage && mem_event == mem_attempts);
+        ++mem_event;
+        return 0;
+    }
     if (event == &dag_event) {
         assert(s == &stream && active && dag_event == 1 && dag_words == 3 && dag_bytes == 4);
         dag_event = 2;
@@ -67,6 +74,10 @@ int aclrtRecordEvent(void *event, void *s) {
     return 0;
 }
 int aclrtSynchronizeEvent(void *event) {
+    if (event == &mem_event) {
+        assert(mem_event == 3 && graph_storage);
+        return !mem_fences++ ? 791 : 0;
+    }
     if (event == &dag_event) {
         assert(dag_event == 2);
         return !dag_waits++ ? 774 : 0;
@@ -397,6 +408,12 @@ int aclrtStreamGetPriority(void *s, uint32_t *priority) {
     return 0;
 }
 int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
+    if (graph_storage) {
+        assert(flags == 1 && mem_event == 0 && dag_event == 3);
+        mem_event = 1;
+        *e = &mem_event;
+        return 0;
+    }
     if (!graph_live && releases == 2 && !dag_event) {
         assert(flags == 1);
         dag_event = 1;
@@ -414,6 +431,11 @@ int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
     return 0;
 }
 int aclrtDestroyEvent(void *e) {
+    if (e == &mem_event) {
+        assert(mem_event == 3 && mem_fences == 2);
+        mem_event = 4;
+        return 0;
+    }
     if (e == &dag_event) {
         assert(dag_event == 2 && dag_waits == 1);
         dag_event = 3;
@@ -426,6 +448,12 @@ int aclrtDestroyEvent(void *e) {
     return 0;
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
+    if (size == 320) {
+        assert(!graph_storage && policy == 2);
+        ++mem_allocs;
+        graph_storage = *ptr = malloc(size);
+        return 0;
+    }
     if (size == 256) {
         assert(!array_storage && policy == 2);
         array_storage = *ptr = malloc(size);
@@ -437,6 +465,13 @@ int aclrtMalloc(void **ptr, size_t size, int policy) {
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (graph_storage && ptr == graph_storage) {
+        assert(mem_event == 4 && mem_fences == 2);
+        if (!(mem_releases++ % 2)) return 792;
+        free(ptr);
+        graph_storage = NULL;
+        return 0;
+    }
     if (array_storage && ptr == array_storage) {
         if (!array_frees++) return 978;
         free(ptr);
@@ -475,6 +510,16 @@ int aclrtDestroyStream(void *s) {
     return 0;
 }
 int aclrtMemsetD32Async(void *dst, size_t cap, uint32_t value, size_t n, void *s) {
+    if (graph_storage && dst == graph_storage) {
+        assert(active && s == &stream && n == 1 && cap == 4 && mem_event == mem_attempts+1);
+        if (!mem_attempts++) {
+            assert(value == 0xdeadbeefU);
+            return 790;
+        }
+        assert(value == 0x12345678U);
+        *(uint32_t*)dst = value;
+        return 0;
+    }
     assert(dag_event == 1 && n == 1 && cap == 4 && s == &stream && active);
     ++dag_words;
     if (value == 0xdeadbeef) return 775;
@@ -554,4 +599,5 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(!references && finished == 2 && copies == 2 && async_copies == 2);
     assert(!array_storage && array_fences == 3 && array_frees == 2);
     assert(pool_allocations == 2 && pool_failed == 2);
+    assert(!graph_storage && mem_attempts == 2 && mem_allocs == 2 && mem_releases == 4);
 }

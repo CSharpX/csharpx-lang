@@ -298,6 +298,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuDag", "--backend", backend)
         run("gpu", "check", "examples/GpuGraph", "--backend", backend)
         run("gpu", "check", "examples/GpuCapture", "--backend", backend)
+        run("gpu", "check", "examples/GpuGraphMemory", "--backend", backend)
         run("gpu", "check", "examples/GpuDevices", "--backend", backend)
         run("gpu", "check", "examples/GpuScratch", "--backend", backend)
         run("gpu", "check", "examples/GpuDescriptors", "--backend", backend)
@@ -330,6 +331,8 @@ def verify(root):
         expected="42 independent blocks and 84 padding elements passed\n")
     run("gpu", "run", "examples/GpuCapture", "--backend", "cpu", "--release",
         expected="Two streams, editable dependencies and three matrix replays passed\n")
+    run("gpu", "run", "examples/GpuGraphMemory", "--backend", "cpu", "--release",
+        expected="Graph allocations passed, 513 values and four replays\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
         expected="Explicit graph, clone, updates and seven replays passed\n")
     run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",

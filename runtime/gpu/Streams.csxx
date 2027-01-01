@@ -340,6 +340,7 @@ public static partial class Cuda
 
     public static int cudaFreeAsync(nint ptr, nint stream)
     {
+        if (GpuGraphs.Capturing(stream)) return GpuGraphs.CaptureFree(stream,ptr);
         int status = cudaStreamSynchronize(stream);
         return status == 0 ? cudaFree(ptr) : status;
     }
@@ -437,6 +438,7 @@ public static partial class Cuda
 
     public static int cudaFreeAsync(nint ptr, nint stream)
     {
+        if (GpuGraphs.Capturing(stream)) return GpuGraphs.CaptureFree(stream,ptr);
         int status = cudaStreamSynchronize(stream);
         if (status != 0) return status;
         return ptr == IntPtr.Zero ? cudaSuccess : cudaFree(ptr);

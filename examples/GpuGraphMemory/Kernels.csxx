@@ -1,0 +1,8 @@
+static unsafe class Kernels
+{
+    public static void AddIndex(int* values, int length)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < length) values[i] += i * 3 + 7;
+    }
+}

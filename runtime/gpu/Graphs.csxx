@@ -236,6 +236,7 @@ internal struct GpuGraphHandle
     internal nint Handle;
     internal nint Storage;
     internal nint NativeUsers;
+    internal ulong Flags;
     internal bool Exec;
 }
 
@@ -244,6 +245,8 @@ internal struct GpuGraphStorage
     internal int References;
     internal bool Busy;
     internal bool Explicit;
+    internal bool HasMemory;
+    internal long MemoryId;
     internal nint Parent;
     internal nint EmbeddedHandle;
     internal int VertexCount;
@@ -341,8 +344,11 @@ internal static unsafe partial class GpuGraphs
         problem = IntPtr.Zero;
         if ((flags & ~15UL) != 0UL || (flags & Cuda.cudaGraphInstantiateFlagUpload) != 0UL)
             return Cuda.cudaErrorInvalidValue;
-        if (flags != 0UL) return Cuda.cudaErrorNotSupported;
+        if ((flags & Cuda.cudaGraphInstantiateFlagAutoFreeOnLaunch) != 0UL &&
+            (flags & Cuda.cudaGraphInstantiateFlagDeviceLaunch) != 0UL) return Cuda.cudaErrorInvalidValue;
+        if ((flags & ~Cuda.cudaGraphInstantiateFlagAutoFreeOnLaunch) != 0UL) return Cuda.cudaErrorNotSupported;
         GpuGraphHandle* item = Make(IntPtr.Zero, true);
+        item->Flags = flags;
         int rc = Cuda.cudaErrorInvalidResourceHandle;
         Enter();
         try
@@ -352,6 +358,7 @@ internal static unsafe partial class GpuGraphs
             {
                 GpuGraphStorage* body = (GpuGraphStorage*)source->Storage;
                 if (body->Busy) rc = Cuda.cudaErrorNotReady;
+                else if (body->HasMemory && InstanceCount(body) != 0) rc = Cuda.cudaErrorInvalidValue;
                 else
                 {
                     if (body->Explicit)
@@ -389,7 +396,9 @@ internal static unsafe partial class GpuGraphs
     {
         flags = 0UL;
         Enter();
-        bool found = (nint)Find(exec, true) != IntPtr.Zero;
+        GpuGraphHandle* item = Find(exec,true);
+        bool found = (nint)item != IntPtr.Zero;
+        if (found) flags = item->Flags;
         Exit();
         return found ? Cuda.cudaSuccess : Cuda.cudaErrorInvalidResourceHandle;
     }
@@ -428,16 +437,32 @@ internal static unsafe partial class GpuGraphs
             Exit();
             return Cuda.cudaSuccess;
         }
+        if (body->HasMemory)
+        {
+            rc = PlanMemory(body,item->Flags);
+            if (rc != 0)
+            {
+                FinishMemory(body,false);
+                Exit();
+                return rc;
+            }
+        }
         body->Busy = true;
         Exit();
         // Never hold the registry lock around device calls or CPU kernels.
-        try { rc = Execute(body, stream); }
+        bool success = false;
+        try
+        {
+            rc = Execute(body, stream);
+            success = rc == Cuda.cudaSuccess;
+        }
         finally
         {
             Enter();
 #if CSXX_ASCEND
             if (body->Pending) body->Submission = Interlocked.Increment(ref submissions);
 #endif
+            if (body->HasMemory) FinishMemory(body,success);
             body->Busy = false;
             Exit();
         }

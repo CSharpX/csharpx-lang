@@ -1783,3 +1783,75 @@ env  = NewObject(lambda, fields=[(capture, Load(slot))])
   再赋值的情况。当前模型在这一路径可能诊断单元未赋值。建议在首次确定写入的控制流
   汇合处按需创建单元，不能把所有分配提到循环外。最后把 `out` 的类型证据统一交给
   语义绑定器发布，让无源码签名的库内建与用户重载共享推断结果。
+
+## P0.32 给图内存保留独立的地址、逻辑区间与物理所有权
+
+按 [CUDA 12.6 图节点接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
+与[内存节点的生命周期](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#graph-memory-nodes)
+实现。对照 `cuda_runtime_api.h` 中 `cudaGraphAddMemAllocNode` 上方的约束以及
+`driver_types.h` 中的 `cudaMemAllocNodeParams`、`cudaMemAllocNodeParamsV2`。
+NVIDIA 走 cudart，CPU 与昇腾可编辑图走 [GraphMemory.csxx](../runtime/gpu/GraphMemory.csxx)。
+在昇腾上用 `cudaStreamBeginCaptureToGraph` 进入可编辑图，普通原生 CANN 模型捕获仍是独立路径。
+
+### 先把这三个实体分开
+
+| 实体 | 定义时机 | 活跃期和约束 |
+|---|---|---|
+| 图地址 | 添加节点时写回 `ref p` 的 `dptr` | 复制 access descriptor，实例化和反复启动都沿用同一地址。查询得到的列表借用自节点 |
+| 逻辑分配 | 执行到 alloc 节点时增加 Used | 同图 free 必须有从 alloc 出发的依赖路径。无同图 free 时可跨图消费、显式释放，或在下一次启动前自动释放 |
+| 保留的物理存储 | CPU 或 CANN 当前在添加节点时预留，增加 Reserved | 源图、可执行图和未完成设备工作都可能仍需此地址。引用归零且逻辑上空闲时，在注册表锁外尝试回收 |
+
+`cudaGraphNodeParams` 联合体的 payload 从偏移 16 开始。`accessDescCount` 和 `bytesize`
+都对应 64 位目标的 `size_t`，不能沿用 32 位 kernel 参数。`ref` 的输出在发布成功后写回。
+[GraphDag.csxx](../runtime/gpu/GraphDag.csxx) 的 `Insertion` 在申请设备内存前检查
+父节点、重复边及注解，申请后重新持锁校验。拒绝一开始就无效的父节点不能污染内存高水位。
+`cudaMallocFromPoolAsync` 在捕获时只使用池的分配属性，源池销毁不影响图。不要把同一
+块同时记入池和图的高水位。
+
+### 重放与失败路径
+
+```text
+lock
+for node in topological_order:
+    acquire reservation.guard once for this executable, or fail busy
+    on first visit remember active, freedByOther and a simulated state
+    alloc requires inactive or AutoFreeOnLaunch
+    free requires active
+    update the simulated state
+on preflight error release all guards acquired by this attempt
+unlock
+submit in dependency order, updating used bytes at alloc and free
+record completion fence even for a partially submitted prefix
+lock
+restore logical state on submission failure, drop guards and release busy
+unlock
+```
+
+- [Graphs.csxx](../runtime/gpu/Graphs.csxx) 的 `Submit` 在任何前置 memset、host node
+  或 kernel 之前运行 `PlanMemory`。同一个地址只允许一个重放实例修改其逻辑状态。
+  `FinishMemory` 能撤销使用量变化，已经执行的写入无法回滚。跨流消费者必须显式建立事件依赖。
+- [GraphUsers.csxx](../runtime/gpu/GraphUsers.csxx) 的 `Exit` 在解锁后释放资源。
+  提交失败后继续保留已入队操作的事件，事件等待失败时允许再次销毁。
+  `cudaFree` 回收失败恢复可重试的使用状态，后台丢弃空闲块失败保留 Reserved，
+  `cudaDeviceGraphMemTrim` 可重试。shutdown 先检查所有持有者，避免返回 busy 时
+  提前释放用户仍可读写的其他裸地址。
+- [GraphMemory.csxx 测试](../tests/gpu/GraphMemory.csxx) 有两个线程争抢同一地址、
+  捕获作废、跨图释放、守卫回滚和无配对的最后一次启动。
+  [AscendAbi.csxx](../tests/gpu/AscendAbi.csxx) 人工注入提交 790、等待 791、释放 792，
+  这些值是测试桩的哨兵。`tools/verify_cuda_layout.py` 对照 12.6 头文件检查
+  40 个类型、288 个字段、416 个常量。用 [GpuGraphMemory](../examples/GpuGraphMemory)
+  跑四次，每次读回并校验 513 个元素。
+
+### 编译器下一步可直接实现的检查
+
+1. 在 kernel 参数展平之前为每个指针保存 `{baseArg, byteOffset, byteLength, access}`。
+   从 tile 的读写集合、元素大小、动态 shape 和 stride 推导区间。偏移和长度用
+   checked 64 位计算。遇到指针逃逸、未知调用或动态索引无法证明范围时标记 unknown。
+   今天能检查 memcpy、memset 与显式 free，任意用户 kernel 的裸地址解引用尚无这样的信息。
+2. 在实例化前按拓扑序计算可达性。对同一地址的每个已知 use，要求 `alloc → use` 和
+   `use → free` 都有路径。不要只比较节点编号或一次拓扑排序的位置。跨图释放计入
+   外部依赖，不能假定本图顺序足以证明跨流时序。为反例输出节点 id、参数号和首个缺失的依赖。
+3. 给设备后端增加可选的分离式地址保留与映射接口。先保留地址，只有能证明
+   `free(A) → alloc(B)` 且没有跨图逃逸、外部消费者或在途事件，才可复用物理页。
+   不支持该能力的机器继续使用当前的整块保留。分别测量 Used、Reserved、高水位、
+   拒绝次数、预检耗时和驱动分配次数。逻辑使用量归零不等于物理显存已回收。

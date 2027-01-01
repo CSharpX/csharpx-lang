@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
@@ -15,6 +15,7 @@ TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cuda
          "cudaMemcpyNodeParams", "cudaChildGraphNodeParams", "cudaEventWaitNodeParams", "cudaEventRecordNodeParams",
          "dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",
+         "cudaMemAllocNodeParams", "cudaMemAllocNodeParamsV2", "cudaMemFreeNodeParams",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
          "cudaChannelFormatDesc", "cudaArrayMemoryRequirements", "cudaArraySparseProperties")
 

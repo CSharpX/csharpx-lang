@@ -258,7 +258,10 @@ internal static unsafe partial class GpuGraphs
     {
         bool start = retired != IntPtr.Zero && !drainingUsers;
         if (start) drainingUsers = true;
+        nint releases = reclaimed;
+        reclaimed = IntPtr.Zero;
         Interlocked.Exchange(ref gate,0);
+        if (releases != IntPtr.Zero) ReclaimMemory(releases,false);
         if (start)
         {
             try { Task.Run(() => DispatchUsers()); }

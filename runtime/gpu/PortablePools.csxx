@@ -346,6 +346,19 @@ internal static unsafe class GpuPools
         if (bytes == 0UL || bytes > (ulong)long.MaxValue) return cudaErrorInvalidValue;
         int rc = cudaGetDevice(out int device);
         if (rc != cudaSuccess) return rc;
+        if (GpuGraphs.Capturing(stream))
+        {
+            PortablePool* captured = Acquire(handle);
+            if ((nint)captured == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
+            try
+            {
+                if (captured->Device != device) return cudaErrorNotSupported;
+                // A captured allocation belongs to the graph. It does not
+                // draw storage from, or keep a reference to, this pool.
+                return GpuGraphs.CaptureAllocation(out result,bytes,device,stream);
+            }
+            finally { Drop(captured); }
+        }
         rc = GpuGraphs.Invalidate(stream);
         if (rc != cudaSuccess) return rc;
         rc = GpuGraphs.Conflict(false);

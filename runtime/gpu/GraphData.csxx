@@ -14,6 +14,9 @@ internal struct GraphParams
     internal nint Event;
     internal nint Child;
     internal nint ChildStorage;
+    internal nint Address;
+    internal nint Reservation;
+    internal bool OtherMemory;
 }
 
 public static partial class Cuda
@@ -76,6 +79,7 @@ internal static unsafe partial class GpuGraphs
 
     private static int ValidateParams(GraphParams p)
     {
+        if (MemoryNode(p.Kind)) return p.Address == IntPtr.Zero ? BadNode : Cuda.cudaSuccess;
         if (p.Kind == Cuda.cudaGraphNodeTypeGraph)
             return p.Child == IntPtr.Zero ? BadNode : Cuda.cudaSuccess;
         if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) return Cuda.cudaSuccess;
@@ -126,6 +130,7 @@ internal static unsafe partial class GpuGraphs
 
     private static void DropParams(GraphParams p)
     {
+        if (p.Reservation != IntPtr.Zero) DropMemory(p);
         if (p.ChildStorage != IntPtr.Zero)
         {
             GpuGraphStorage* child = (GpuGraphStorage*)p.ChildStorage;
@@ -157,6 +162,7 @@ internal static unsafe partial class GpuGraphs
     private static int RunFill(cudaMemsetParams p, nint stream)
     {
         int rc = Cuda.CheckGraphFill(p);
+        if (rc == 0) rc = CheckLive(p.dst,IntPtr.Zero);
         if (rc != 0) return rc;
         ulong bytes = p.width * p.elementSize;
         ulong pitch = p.height == 1UL ? bytes : p.pitch;
@@ -215,6 +221,7 @@ internal static unsafe partial class GpuGraphs
             if (v->Disabled) continue;
             GraphParams p = v->Data;
             if (p.Kind == Cuda.cudaGraphNodeTypeEmpty) continue;
+            if (p.Reservation != IntPtr.Zero) { RunMemory(p); continue; }
             int rc;
             if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
             {

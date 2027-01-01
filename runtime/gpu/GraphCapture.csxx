@@ -282,6 +282,12 @@ internal static unsafe partial class GpuGraphs
             if (body->VertexCount == int.MaxValue) return BadNode;
             GpuCaptureLane* lane = Lane(body->Lanes,stream);
             GraphVertex* prior = (GraphVertex*)body->Tail;
+            if (MemoryNode(p.Kind))
+            {
+                int rc = BindMemory(body,p,false,out GraphParams bound);
+                if (rc != 0) return rc;
+                p = bound;
+            }
             GraphVertex* node = AppendVertex(body,p);
             stored = true;
             nint* ids = (nint*)lane->Storage;

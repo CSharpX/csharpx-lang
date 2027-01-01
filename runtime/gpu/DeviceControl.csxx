@@ -231,9 +231,11 @@ public static partial class Cuda
     public static int cudaSetValidDevices(nint device_arr, int len) => cudaErrorNotSupported;
     public static int cudaDeviceGetNvSciSyncAttributes(nint nvSciSyncAttrList, int device, int flags) => cudaErrorNotSupported;
     public static int cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope) => cudaErrorNotSupported;
-    public static int cudaDeviceGraphMemTrim(int device) => cudaErrorNotSupported;
-    public static int cudaDeviceGetGraphMemAttribute(int device, int attr, nint value) => cudaErrorNotSupported;
-    public static int cudaDeviceSetGraphMemAttribute(int device, int attr, nint value) => cudaErrorNotSupported;
+    public static int cudaDeviceGraphMemTrim(int device) => GpuGraphs.TrimMemory(device,false);
+    public static int cudaDeviceGetGraphMemAttribute(int device, int attr, nint value)
+        => GpuGraphs.MemoryAttribute(device,attr,value,false);
+    public static int cudaDeviceSetGraphMemAttribute(int device, int attr, nint value)
+        => GpuGraphs.MemoryAttribute(device,attr,value,true);
 #endif
 
     public static unsafe int cudaDeviceGetPCIBusId(out string pciBusId, int device)

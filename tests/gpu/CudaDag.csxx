@@ -51,6 +51,30 @@ unsafe
     Check(cudaGraphAddMemcpyNode1D(out nint node,graph,input,n,dst,src,width,cudaMemcpyDeviceToHost));
     Check(cudaGraphMemcpyNodeSetParams1D(node,dst,src,width,cudaMemcpyDeviceToHost));
     Check(cudaGraphExecMemcpyNodeSetParams1D(e,node,dst,src,width,cudaMemcpyDeviceToHost));
+    {
+        cudaMemAllocNodeParams alloc = default;
+        alloc.poolProps.location.id = 17;
+        alloc.accessDescs = src;
+        alloc.accessDescCount = width;
+        alloc.bytesize = width + 7UL;
+        Check(cudaGraphAddMemAllocNode(out nint made,graph,input,width,ref alloc));
+        Check(cudaGraphMemAllocNodeGetParams(made,out var loaded));
+        Check(cudaGraphAddMemFreeNode(out nint released,graph,input,width,alloc.dptr));
+        Check(cudaGraphMemFreeNodeGetParams(released,out nint address));
+        if (made != b || released != b || alloc.dptr != dst || loaded.dptr != dst || address != dst ||
+            loaded.bytesize != width + 7UL || loaded.accessDescCount != width ||
+            loaded.poolProps.location.id != 17) throw new Exception("Memory node ABI");
+        cudaGraphNodeParams generic = default;
+        generic.type = cudaGraphNodeTypeMemAlloc;
+        generic.alloc.bytesize = width;
+        generic.alloc.poolProps.location.id = 17;
+        Check(cudaGraphAddNode(out made,graph,input,width,ref generic));
+        if (generic.alloc.dptr != dst) throw new Exception("Generic allocation ABI");
+        generic = default;
+        generic.type = cudaGraphNodeTypeMemFree;
+        generic.free.dptr = dst;
+        Check(cudaGraphAddNode(out released,graph,input,width,ref generic));
+    }
     var k = new cudaKernelNodeParams { func=src, gridDim=new dim3(3,5,7), blockDim=new dim3(11,13,17),
                                       sharedMemBytes=31U, kernelParams=dst };
     var copy = new cudaMemcpy3DParms { srcArray=src,dstArray=dst,extent=make_cudaExtent(width,2UL,4UL) };

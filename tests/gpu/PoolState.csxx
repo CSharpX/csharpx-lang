@@ -60,9 +60,14 @@ if (cudaMallocFromPoolAsync(out nint a, 1UL, pool, new IntPtr(31337)) != 400 ||
     cudaMallocFromPoolAsync(out a, 0UL, pool, s) != 1 || a != IntPtr.Zero)
     throw new Exception("Invalid allocation");
 Check(cudaStreamBeginCapture(s, 0));
-if (cudaMallocFromPoolAsync(out a, 1UL, pool, s) != 900 ||
-    cudaStreamEndCapture(s, out nint invalidGraph) != 901)
-    throw new Exception("Unsupported capture");
+Check(cudaMallocFromPoolAsync(out a, 1UL, pool, s));
+Check(cudaFreeAsync(a, s));
+Check(cudaStreamEndCapture(s, out nint graph));
+Check(cudaGraphInstantiate(out nint exec, graph));
+Check(cudaGraphLaunch(exec, s));
+Check(cudaGraphDestroy(graph));
+Check(cudaGraphExecDestroy(exec));
+PoolTest.Expect(pool, 0UL, 0UL, 0UL, 0UL);
 Check(cudaMallocAsync(out a, 48UL, s));
 Check(cudaMallocFromPoolAsync(out nint b, 80UL, pool, t));
 if (cudaMallocAsync(out nint extra, 1UL, t) != cudaErrorMemoryAllocation || extra != IntPtr.Zero ||

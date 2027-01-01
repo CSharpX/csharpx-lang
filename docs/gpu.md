@@ -1124,7 +1124,7 @@ for valid sizes. CANN applies these settings process-wide. A later change may
 require a device reset and reselection to take effect. A failed initialization
 releases the acquired runtime reference. Earlier successful limit writes can
 remain in effect. The CPU model and A2/A3 report `cudaErrorUnsupportedLimit`.
-CUDA-specific cache partition, shared bank, resource interop, graph memory and
+CUDA-specific cache partition, shared bank, resource interop and
 RDMA controls return `cudaErrorNotSupported` outside NVIDIA.
 
 [Peers.csxx](../runtime/gpu/Peers.csxx) forwards
@@ -1294,19 +1294,51 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   `cudaStreamSetCaptureDependencies` replaces the set. The default adds to it.
   Only zero edge data is supported on portable backends.
 * Query and instantiate a graph during capture, keeping its nodes and
-  graph alive. Synchronization, unsupported stream-ordered allocation or
+  graph alive. Synchronization, synchronous device allocation or
   nested graph launches invalidate portable capture. Querying capture status
   on stream zero during a blocking capture returns 906 without invalidating
   it. Submitting work to stream zero creates a conflict. End invalidated
   captures on the origin stream. The portable recorder drops graphs it
   created. If you supplied the graph it remains yours with completed edits.
-* On CPU and Ascend use zero instantiation flags or pass
+* CPU and Ascend support `cudaGraphInstantiateFlagAutoFreeOnLaunch`. Pass
   `cudaGraphInstantiateFlagUpload` to `cudaGraphInstantiateWithParams`.
   Upload checks the handles
-  because the capture is already ready to submit. Allocate outside capture.
+  because the capture is already ready to submit. Use the editable path
+  for graph-owned allocations. Allocate outside opaque RI capture.
   A2/A3 ACLNN matmul may allocate workspace and synchronize at replay.
   Use the editable graph path for these tiles. The RI path still requires
   a separate workspace lifetime plan.
+
+### Graph memory nodes
+
+Run `csxx gpu run examples/GpuGraphMemory --backend cpu --release` or
+select a device backend. [GpuGraphMemory](../examples/GpuGraphMemory/Program.csxx)
+captures an asynchronous allocation, fill, kernel, copy and free. It checks
+the address returned by both nodes, destroys the original graph and replays
+the executable four times. [GraphMemory.csxx](../runtime/gpu/GraphMemory.csxx)
+also provides explicit allocation and free nodes and the `alloc` and `free`
+arms of `cudaGraphNodeParams`. Use `ref` for creation and `out` for queries.
+Treat the returned access descriptor pointer as borrowed from the node.
+
+* NVIDIA uses [CUDA graph memory nodes](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#graph-memory-nodes).
+  CPU and editable Ascend graphs reserve storage when recording a node.
+  The address remains stable. The portable runtime counts live bytes as
+  used and physical allocations as reserved. It releases idle unreferenced
+  storage eagerly. `cudaDeviceGraphMemTrim` can retry failed driver frees.
+  A live graph's reserved address may occupy device memory between replays.
+  The portable allocator does not alias separate nonoverlapping lifetimes.
+* Order a local free after its allocation by a dependency path. With no
+  local free, the caller can free the result, launch another graph to free
+  it, or instantiate with `cudaGraphInstantiateFlagAutoFreeOnLaunch`.
+  The last option only frees outstanding allocations on the next launch.
+  Free the final live allocation explicitly, even after dropping the graph.
+* Graphs containing these nodes cannot be cloned, made into children or
+  instantiated twice concurrently. Removing their edges and nodes is
+  rejected. The portable path supports the current device and no IPC
+  handles. It rejects peer grants and whole-graph updates for these graphs.
+  Changes to ordinary compatible nodes remain available. Launch preflight
+  protects allocation state. A driver error after a partial submission
+  cannot undo earlier writes. Synchronize concurrent consumers explicitly.
 
 ### Graph user objects
 
@@ -1344,7 +1376,7 @@ or select the target device. Check all seven results against 259 integers.
 
 * NVIDIA uses the [CUDA 12.6 graph API](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html).
   The CPU and Ascend implementations provide empty, kernel, copy, fill, native
-  host function, event record and event wait nodes in explicit graphs.
+  host function, event record, event wait, allocation and free nodes in explicit graphs.
   [GraphDag.csxx](../runtime/gpu/GraphDag.csxx) validates each batch of
   dependencies, takes a snapshot at instantiation and rejects cycles.
   Independent nodes share a single submission stream in topological order.

@@ -1099,6 +1099,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphUsers.csxx").unwrap(),
         ),
         (
+            "GraphMemory.csxx",
+            fs::read_to_string("runtime/gpu/GraphMemory.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2832,6 +2836,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphDot.csxx",
         "Attributes.csxx",
         "GraphUsers.csxx",
+        "GraphMemory.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
@@ -4422,4 +4427,28 @@ Console.WriteLine("Private GPU records");
     .unwrap();
     let bad = gpu("bindings", &file, "nvidia").output().unwrap();
     assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("CSXX2017"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn graph_memory_keeps_addresses_and_fences_unpaired_allocations() {
+    let example = Path::new("examples/GpuGraphMemory");
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", example, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", example, &backend).arg("--release")),
+        "Graph allocations passed, 513 values and four replays\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::copy(example.join("Kernels.csxx"), root.join("Kernels.csxx")).unwrap();
+    fs::copy("tests/gpu/GraphMemory.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Graph reservation tests passed\n"
+        );
+    }
 }

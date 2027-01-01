@@ -63,6 +63,8 @@ public unsafe struct cudaGraphNodeParams
     [FieldOffset(16)] public cudaChildGraphNodeParams graph;
     [FieldOffset(16)] public cudaEventWaitNodeParams eventWait;
     [FieldOffset(16)] public cudaEventRecordNodeParams eventRecord;
+    [FieldOffset(16)] public cudaMemAllocNodeParamsV2 alloc;
+    [FieldOffset(16)] public cudaMemFreeNodeParams free;
     [FieldOffset(248)] public long reserved2;
 }
 
@@ -85,6 +87,8 @@ public static partial class Cuda
         node = IntPtr.Zero;
         int rc = GpuGraphs.Decode(p,out GraphParams data);
         if (rc != 0) return rc;
+        if (p.type == cudaGraphNodeTypeMemAlloc)
+            return GpuGraphs.AllocateGeneric(out node,graph,dependencies,edgeData,count,ref p);
         return GpuGraphs.Add(out node,graph,dependencies,count,data,edgeData);
     }
     public static int cudaGraphNodeSetParams(nint node, ref cudaGraphNodeParams p)
@@ -149,6 +153,12 @@ internal static unsafe partial class GpuGraphs
         {
             used = sizeof(cudaEventRecordNodeParams);
             data.Event = p.eventRecord.@event;
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeMemAlloc) used = sizeof(cudaMemAllocNodeParamsV2);
+        else if (p.type == Cuda.cudaGraphNodeTypeMemFree)
+        {
+            used = sizeof(cudaMemFreeNodeParams);
+            data.Address = p.free.dptr;
         }
         else if (p.type != Cuda.cudaGraphNodeTypeEmpty)
         {

@@ -307,10 +307,10 @@ public static partial class Cuda
     }
 
 #if CSXX_CPU
-    private static int AllocateCpu(out nint ptr, ulong size, int kind, uint flags)
+    private static int AllocateCpu(out nint ptr, ulong size, int kind, uint flags, bool graph = false)
     {
         ptr = IntPtr.Zero;
-        int conflict = GpuGraphs.Conflict(false);
+        int conflict = graph ? 0 : GpuGraphs.Conflict(false);
         if (conflict != 0) return conflict;
         if (size == 0UL || size > (ulong)long.MaxValue) return cudaErrorInvalidValue;
         GpuAllocation value = default;

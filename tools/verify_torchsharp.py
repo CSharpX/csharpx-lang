@@ -2547,6 +2547,134 @@ def activation_reduced(s):
         s.check(key+"Alias",key+"Alias",F.hardswish(values))
 
 
+def channel_norm_stats(s):
+    rng = torch.Generator().manual_seed(821)
+    for i, (fn, shape, dtype) in enumerate((
+        (F.batch_norm, (5,3), torch.float32),
+        (F.batch_norm, (3,4,5), torch.float64),
+        (F.batch_norm, (2,3,3,2,4), torch.float32),
+        (F.instance_norm, (2,3,17), torch.float32),
+        (F.instance_norm, (3,4,2,5), torch.float64),
+    )):
+        z = f"cstats{i}"
+        c = shape[1]
+        x = s.tensor(z+"X", torch.randn(shape,generator=rng,dtype=dtype), True, dtype)
+        g = s.tensor(z+"G", torch.randn(shape,generator=rng,dtype=dtype), False, dtype)
+        w = s.tensor(z+"W", torch.randn(c,generator=rng,dtype=dtype), True, dtype)
+        b = s.tensor(z+"B", torch.randn(c,generator=rng,dtype=dtype), True, dtype)
+        m = s.tensor(z+"M", torch.randn(c,generator=rng,dtype=dtype), False, dtype)
+        v = s.tensor(z+"V", torch.rand(c,generator=rng,dtype=dtype) + .25, False, dtype)
+        args = f"{z}X,{z}M,{z}V,{z}W,{z}B"
+        for train in (True,False):
+            p = z + ("Train" if train else "Eval")
+            y = fn(x,m,v,w,b,train,.31,.0023)
+            s.line(f"var {p} = nn.functional.{fn.__name__}({args},{str(train).lower()},0.31,0.0023);")
+            s.check(p,p,y)
+            s.check(p+"mean",z+"M",m)
+            s.check(p+"var",z+"V",v)
+            (y*g).sum().backward()
+            s.line(f"({p}*{z}G).sum().backward();")
+            for suffix, t in zip("XWB",(x,w,b)):
+                s.check(p+suffix,z+suffix+".grad",t.grad)
+
+
+def channel_norm_groups(s):
+    rng = torch.Generator().manual_seed(174)
+    for i, (shape, groups) in enumerate((((3,6),2),((2,6,7),1),((2,6,3,5),3),((3,4,2,1,3),4))):
+        z = f"cgroups{i}"
+        x = s.tensor(z+"X",torch.randn(shape,generator=rng))
+        g = s.tensor(z+"G",torch.randn(shape,generator=rng),False)
+        w = s.tensor(z+"W",torch.randn(shape[1],generator=rng))
+        b = s.tensor(z+"B",torch.randn(shape[1],generator=rng))
+        y = F.group_norm(x,groups,w,b,.0002)
+        s.line(f"var {z}Y = nn.functional.group_norm({z}X,{groups},{z}W,{z}B,eps:0.0002);")
+        s.check(z+"Y",z+"Y",y)
+        (y*g).sum().backward()
+        s.line(f"({z}Y*{z}G).sum().backward();")
+        for suffix, t in zip("XWB",(x,w,b)):
+            s.check(z+suffix,z+suffix+".grad",t.grad)
+    for i, (shape, size) in enumerate((((2,5,3),3),((2,3,5,2),4),((1,4,2,3,1),7))):
+        z = f"cresponse{i}"
+        x = s.tensor(z+"X",torch.randn(shape,generator=rng))
+        g = s.tensor(z+"G",torch.randn(shape,generator=rng),False)
+        y = F.local_response_norm(x,size,.21,.6,1.3)
+        expr = (f"nn.LocalResponseNorm({size},0.21,0.6,1.3).forward({z}X)" if i == 0 else
+                f"nn.functional.local_response_norm({z}X,{size},0.21,0.6,1.3)")
+        s.line(f"var {z}Y = {expr};")
+        s.check(z+"Y",z+"Y",y)
+        (y*g).sum().backward()
+        s.line(f"({z}Y*{z}G).sum().backward();")
+        s.check(z+"X",z+"X.grad",x.grad)
+
+
+def channel_norm_modules(s):
+    rng = torch.Generator().manual_seed(899)
+    for i, layer in enumerate((torch.nn.BatchNorm1d,torch.nn.BatchNorm2d,torch.nn.BatchNorm3d,
+                               torch.nn.InstanceNorm1d,torch.nn.InstanceNorm2d,torch.nn.InstanceNorm3d)):
+        z = f"clayer{i}"
+        shape = ((2,3) if i < 3 else (3,)) + (3,)*(1+i%3)
+        x = s.tensor(z+"X",torch.randn(shape,generator=rng),False)
+        m = layer(3,affine=True,track_running_stats=True)
+        s.line(f"var {z} = nn.{layer.__name__}(3, affine:true, track_running_stats:true, {s.device}eps:1e-5);")
+        if i < 3:
+            m.momentum = None
+            s.line(f"{z}.momentum = null;")
+        for step in range(2):
+            y = m(x + step)
+            s.check(z+str(step),f"{z}.forward({z}X.add({step}.0f))",y)
+        for attr in ("running_mean","running_var","num_batches_tracked"):
+            s.check(z+attr,z+"."+attr,getattr(m,attr))
+        m.eval()
+        s.line(f"var {z}Copy = nn.{layer.__name__}(3, affine:true, track_running_stats:true, {s.device}eps:1e-5);")
+        s.line(f"{z}Copy.load_state_dict({z}.state_dict()); {z}Copy.eval();")
+        s.check(z+"Restored",f"{z}Copy.forward({z}X)",m(x))
+        m.reset_parameters()
+        s.line(f"{z}Copy.reset_parameters();")
+        s.check(z+"Reset",f"{z}Copy.forward({z}X)",m(x))
+        if i == 3:
+            s.check(z+"Untracked",f"nn.InstanceNorm1d(3).forward({z}X)",layer(3)(x))
+    x = s.tensor("cgModuleX",torch.randn(2,6,3,4,generator=rng),False)
+    s.check("cgModule",f"nn.GroupNorm(2,6,{s.device}eps:0.01).forward(cgModuleX)",torch.nn.GroupNorm(2,6,eps=.01)(x))
+    s.line("var cnUntracked = nn.BatchNorm2d(6,affine:false,track_running_stats:false); cnUntracked.eval();")
+    s.check("cgUntracked","cnUntracked.forward(cgModuleX)",torch.nn.BatchNorm2d(6,affine=False,track_running_stats=False).eval()(x))
+
+
+def channel_norm_reduced(s):
+    rng = torch.Generator().manual_seed(773)
+    for i, dtype in enumerate((torch.float16,torch.bfloat16)):
+        z = f"cmixed{i}"
+        x = s.tensor(z+"X",torch.randn(3,4,9,generator=rng),True,dtype)
+        w = s.tensor(z+"W",torch.randn(4,generator=rng))
+        b = s.tensor(z+"B",torch.randn(4,generator=rng))
+        m = s.tensor(z+"M",torch.randn(4,generator=rng),False)
+        v = s.tensor(z+"V",torch.rand(4,generator=rng),False)
+        y = F.batch_norm(x,m,v,w,b,True)
+        s.line(f"var {z}Y = nn.functional.batch_norm({z}X,{z}M,{z}V,{z}W,{z}B,training:true);")
+        s.check(z+"group", f"nn.functional.group_norm({z}X,2,{z}W,{z}B)",F.group_norm(x,2,w,b))
+        s.check(z+"train",z+"Y",y)
+        s.check(z+"mean",z+"M",m)
+        s.check(z+"var",z+"V",v)
+        s.check(z+"infer",f"nn.functional.batch_norm({z}X,{z}M,{z}V,{z}W,{z}B)",F.batch_norm(x,m,v,w,b))
+        g = s.tensor(z+"G",torch.randn(x.shape,generator=rng),False,dtype)
+        (y*g).sum().backward()
+        s.line(f"({z}Y*{z}G).sum().backward();")
+        for suffix, t in zip("XWB",(x,w,b)):
+            s.check(z+suffix,z+suffix+".grad",t.grad)
+    constant = s.tensor("cconstant",torch.ones(3,4,2))
+    s.check("cconstant0","nn.functional.instance_norm(cconstant,eps:0.0)",F.instance_norm(constant,eps=0))
+    for i, shape in enumerate(((0,4,3),(2,4,0))):
+        z = f"cempty{i}"
+        x = s.tensor(z+"X",torch.empty(shape))
+        w = s.tensor(z+"W",torch.ones(4))
+        y = F.batch_norm(x,None,None,w,training=True)
+        s.line(f"var {z}Y = nn.functional.batch_norm({z}X,null,null,{z}W,training:true);")
+        y.sum().backward()
+        s.line(f"{z}Y.sum().backward();")
+        s.check(z+"out",z+"Y",y)
+        s.check(z+"dx",z+"X.grad",x.grad)
+        s.check(z+"dw",z+"W.grad",w.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2611,6 +2739,10 @@ GROUPS = (
     activation_derivatives,
     clamp_bounds,
     activation_reduced,
+    channel_norm_stats,
+    channel_norm_groups,
+    channel_norm_modules,
+    channel_norm_reduced,
 )
 
 

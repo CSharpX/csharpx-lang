@@ -1,0 +1,61 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+const int n = 3, c = 6, s = 137;
+var values = new float[n*c*s];
+for (int i = 0; i < values.Length; i++) values[i] = (i % 61 - 30) * 0.125f + i / s;
+var x = tensor(values,new long[] {n,c,s},device:target);
+using var batch = nn.BatchNorm1d(c,momentum:0.25,device:target);
+using var instance = nn.InstanceNorm1d(c,affine:true,device:target);
+using var group = nn.GroupNorm(3,c,device:target);
+using var guard = no_grad();
+#if CSXX_GPU_HOST
+long calls = scope.Dispatches;
+long waits = scope.StreamSynchronizations;
+long downloads = scope.Downloads;
+long packed = scope.DevicePackBytes;
+long uploads = scope.UploadBytes;
+#endif
+var b = batch.call(x);
+batch.eval();
+var e = batch.call(x);
+var a = instance.call(x);
+var g = group.call(x);
+#if CSXX_GPU_HOST
+if (args.Length != 0 && args[0] == "--profile")
+    Console.WriteLine($"calls={scope.Dispatches-calls} waits={scope.StreamSynchronizations-waits} downloads={scope.Downloads-downloads} uploads={scope.UploadBytes-uploads} packs={scope.DevicePackBytes-packed}");
+#endif
+
+for (int mode = 0; mode < 4; mode++)
+{
+    var actual = (mode == 0 ? b : mode == 1 ? e : mode == 2 ? a : g).values;
+    int rows = mode < 2 ? c : mode == 2 ? n*c : n*3;
+    int width = values.Length / rows;
+    for (int r = 0; r < rows; r++)
+    {
+        double mean = 0, m2 = 0;
+        for (int j = 0; j < width; j++)
+        {
+            int pos = mode < 2 ? (j / s * c + r) * s + j % s : r * width + j;
+            double d = values[pos] - mean;
+            mean += d / (j+1);
+            m2 += d * (values[pos] - mean);
+        }
+        double variance = mode == 1 ? 0.75 + 0.25*m2/(width-1) : m2/width;
+        if (mode == 1) mean *= 0.25;
+        for (int j = 0; j < width; j++)
+        {
+            int pos = mode < 2 ? (j / s * c + r) * s + j % s : r * width + j;
+            double expected = (values[pos] - mean) / Math.Sqrt(variance + 1e-5);
+            if (!(Math.Abs(actual[pos] - expected) < 0.00002))
+                throw new Exception($"Unexpected normalization at mode {mode}, index {pos}.");
+        }
+    }
+}
+Console.WriteLine("BatchNorm train/eval, InstanceNorm and GroupNorm passed for 2466 inputs");

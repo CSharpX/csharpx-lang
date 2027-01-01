@@ -46,7 +46,7 @@ public static partial class torch
             return Track(output, op, left, right, alpha);
         }
 
-        internal Tensor NumericUnary(Op op, float parameter)
+        internal Tensor NumericUnary(Op op, double parameter)
         {
             if (dtype == ScalarType.Bool && op != Op.Square)
                 throw new ArgumentException("This operation does not accept bool tensors.");
@@ -82,7 +82,10 @@ public static partial class torch
                 result.version.Doubles[i] = y;
             }
             if (dtype == ScalarType.Bool) result.version.Placement = version.Placement;
-            return dtype == ScalarType.Bool ? result : Track(result, op, this, null, parameter);
+            if (dtype == ScalarType.Bool) return result;
+            result = Track(result, op, this, null, (float)parameter);
+            if (op == Op.Pow && result.history != null) result.history.Order = parameter;
+            return result;
         }
 
         internal Tensor NumericReduction(long[] shape, int axis, int width, int stride, Op op)

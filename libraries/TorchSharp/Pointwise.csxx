@@ -127,6 +127,8 @@ public static partial class torch
     public static Tensor softplus(Tensor input) => input.softplus();
     public static Tensor sin(Tensor input) => Unary(input, Op.Sin);
     public static Tensor cos(Tensor input) => Unary(input, Op.Cos);
+    public static Tensor pow(Tensor input, double exponent)
+        => input.dtype == float64 ? input.NumericUnary(Op.Pow,exponent) : Unary(input,Op.Pow,(float)exponent);
     public static Tensor pow(Tensor input, float exponent) => Unary(input, Op.Pow, exponent);
     public static Tensor reciprocal(Tensor input) => div(tensor(1.0f), input);
     public static Tensor rsqrt(Tensor input) => reciprocal(sqrt(input));
@@ -222,6 +224,7 @@ public static partial class torch
         public Tensor tanh() => torch.tanh(this);
         public Tensor sin() => torch.sin(this);
         public Tensor cos() => torch.cos(this);
+        public Tensor pow(double exponent) => torch.pow(this, exponent);
         public Tensor pow(float exponent) => torch.pow(this, exponent);
         public Tensor rsqrt() => torch.rsqrt(this);
         public Tensor reciprocal() => torch.reciprocal(this);

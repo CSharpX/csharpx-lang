@@ -1,0 +1,214 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+internal enum ChannelReduction { Batch, Instance, Group }
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static BatchNorm1d BatchNorm1d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
+            => new BatchNorm1d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static BatchNorm2d BatchNorm2d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
+            => new BatchNorm2d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static BatchNorm3d BatchNorm3d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
+            => new BatchNorm3d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static InstanceNorm1d InstanceNorm1d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
+            => new InstanceNorm1d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static InstanceNorm2d InstanceNorm2d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
+            => new InstanceNorm2d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static InstanceNorm3d InstanceNorm3d(long num_features, double eps = 1e-5, double momentum = 0.1,
+            bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
+            => new InstanceNorm3d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
+
+        public static GroupNorm GroupNorm(long num_groups, long num_channels, double eps = 1e-5,
+            bool affine = true, Device? device = null, ScalarType? dtype = null)
+            => new GroupNorm(num_groups,num_channels,eps,affine,device,dtype);
+
+        public static LocalResponseNorm LocalResponseNorm(long size, double alpha = 0.0001,
+            double beta = 0.75, double k = 1.0)
+            => new LocalResponseNorm(size,alpha,beta,k);
+
+        public static partial class functional
+        {
+            public static Tensor batch_norm(Tensor input, Tensor? running_mean, Tensor? running_var,
+                Tensor? weight = null, Tensor? bias = null, bool training = false,
+                double momentum = 0.1, double eps = 1e-5)
+                => NormalizeChannels(input,ChannelReduction.Batch,1L,weight,bias,
+                    running_mean,running_var,training,momentum,eps);
+
+            public static Tensor instance_norm(Tensor input, Tensor? running_mean = null, Tensor? running_var = null,
+                Tensor? weight = null, Tensor? bias = null, bool use_input_stats = true,
+                double momentum = 0.1, double eps = 1e-5)
+                => NormalizeChannels(input,ChannelReduction.Instance,1L,weight,bias,
+                    running_mean,running_var,use_input_stats,momentum,eps);
+
+            public static Tensor group_norm(Tensor input, long num_groups, Tensor? weight = null,
+                Tensor? bias = null, double eps = 1e-5)
+                => NormalizeChannels(input,ChannelReduction.Group,num_groups,weight,bias,
+                    null,null,true,0.0,eps);
+
+            public static Tensor local_response_norm(Tensor input, long size,
+                double alpha = 0.0001, double beta = 0.75, double k = 1.0)
+            {
+                if (input.dim() < 3 || !input.is_floating_point() || size <= 0 || size > int.MaxValue)
+                    throw new ArgumentException("Expected [N,C,...] floating data and a positive window size.");
+                if (input.numel() == 0) return input.clone();
+                ScalarType compute = input.dtype == float64 ? float64 : float32;
+                long channels = input.size(1);
+                Tensor x = input.to_type(compute);
+                Tensor planes = x.reshape(input.size(0),channels,-1).transpose(1,2);
+                // PyTorch places the extra zero at the low end for even windows.
+                Tensor padded = pad(planes.square(),new long[] { size/2, (size-1)/2 });
+                Tensor average = avg_pool1d(padded,size,1L);
+                Tensor scale = average.mul(torch.tensor(alpha,dtype:compute)).add(torch.tensor(k,dtype:compute));
+                Tensor divisor = scale.pow(beta).transpose(1,2).reshape(input.shape);
+                return x.div(divisor).to_type(input.dtype);
+            }
+        }
+    }
+
+    private static void CheckChannelVector(Tensor input, Tensor value, bool buffer)
+    {
+        if (value is null) return;
+        if (value.dim() != 1 || value.size(0) != input.size(1) ||
+            (value.dtype != input.dtype && !(HasFloatTile(input.dtype) && value.dtype == float32)))
+            throw new ArgumentException("Normalization expects one compatible floating value per channel.");
+        if (buffer && value.requires_grad)
+            throw new ArgumentException("Running statistics cannot require gradients.");
+        Tensor.ResolvePlacement(input,value);
+    }
+
+    private static Tensor ChannelAffine(Tensor x, Tensor weight, Tensor bias, ScalarType resultType)
+    {
+        if (weight is not null) x = x.mul(weight.reshape(1,x.size(1),1));
+        if (bias is not null) x = x.add(bias.reshape(1,x.size(1),1));
+        return x.to_type(resultType);
+    }
+
+    private static void UpdateRunning(Tensor runningMean, Tensor runningVar, Tensor mean,
+        Tensor variance, long samples, long batch, bool instance, double momentum)
+    {
+        if (runningMean is null) return;
+        using var guard = torch.no_grad();
+        long channels = runningMean.size(0);
+        if (instance)
+        {
+            mean = mean.reshape(batch,channels).mean(0);
+            variance = variance.reshape(batch,channels).mean(0);
+        }
+        ScalarType type = mean.dtype;
+        Tensor retain = torch.tensor(1.0-momentum,dtype:type);
+        Tensor update = torch.tensor(momentum,dtype:type);
+        // Forward divides by M. The buffer stores the average of variances
+        // corrected within each row, including each individual instance.
+        Tensor corrected = torch.tensor(momentum * samples / (samples - 1),dtype:type);
+        Tensor nextMean = runningMean.to_type(type).mul(retain).add(mean.reshape(channels).mul(update));
+        Tensor nextVar = runningVar.to_type(type).mul(retain).add(variance.reshape(channels).mul(corrected));
+        runningMean.copy_(nextMean.to_type(runningMean.dtype));
+        runningVar.copy_(nextVar.to_type(runningVar.dtype));
+    }
+
+    private static Tensor NormalizeChannels(Tensor input, ChannelReduction reduction, long groups,
+        Tensor weight, Tensor bias, Tensor runningMean, Tensor runningVar, bool useInput,
+        double momentum, double eps)
+    {
+        if (input.dim() < 2 || !input.is_floating_point())
+            throw new ArgumentException("Channel normalization expects floating data of shape [N,C,...].");
+        long batch = input.size(0);
+        long channels = input.size(1);
+        bool instance = reduction == ChannelReduction.Instance;
+        bool grouped = reduction == ChannelReduction.Group;
+        bool acrossBatch = reduction == ChannelReduction.Batch;
+        if (groups < 1 || groups > int.MaxValue || channels % groups != 0)
+            throw new ArgumentException("num_groups must be positive and divide the channel count.");
+        if ((runningMean is null) != (runningVar is null) || (!useInput && runningMean is null))
+            throw new ArgumentException("Provide both running statistics for inference.");
+        CheckChannelVector(input,weight,false);
+        CheckChannelVector(input,bias,false);
+        CheckChannelVector(input,runningMean,true);
+        CheckChannelVector(input,runningVar,true);
+        if (runningMean is not null && runningMean.dtype != runningVar.dtype)
+            throw new ArgumentException("Running statistics must have the same dtype.");
+        bool one = true;
+        bool empty = false;
+        for (int i = 2; i < input.dim(); i++)
+        {
+            if (input.size(i) != 1L) one = false;
+            if (input.size(i) == 0L) empty = true;
+        }
+        if (useInput && one && (instance || (batch == 1 && (!grouped || channels == groups))))
+            throw new ArgumentException("Expected more than one value for the normalization statistics.");
+        if (acrossBatch && (eps < 0.0 || (useInput && eps == 0.0)))
+            throw new ArgumentException("BatchNorm requires positive eps in training and nonnegative eps in evaluation.");
+        if (grouped && (empty || channels == 0))
+            throw new ArgumentException("GroupNorm requires positive channel and spatial extents.");
+        if (!grouped && (channels == 0 || (instance && batch == 0)) && (weight is not null || bias is not null))
+            throw new ArgumentException("Cannot index an empty affine coefficient vector.");
+        ScalarType compute = input.dtype == float64 ? float64 : float32;
+        Tensor values = input.to_type(compute);
+        if (input.numel() == 0)
+        {
+            if (instance && useInput && batch == 0 && runningMean is not null)
+            {
+                runningMean.fill_(double.NaN);
+                runningVar.fill_(double.NaN);
+            }
+            Tensor result = values.clone().reshape(batch,channels,0);
+            return ChannelAffine(result,weight,bias,input.dtype).reshape(input.shape);
+        }
+
+        long spatial = input.numel() / batch / channels;
+        Tensor x = values.reshape(batch,channels,spatial);
+        Tensor normalized;
+        Tensor epsilon = torch.tensor(eps,dtype:compute);
+        if (!useInput)
+        {
+            // Training may update the buffers before this graph is differentiated.
+            Tensor avg = runningMean.to_type(compute,copy:true).reshape(1,channels,1);
+            Tensor varValue = runningVar.to_type(compute,copy:true).reshape(1,channels,1);
+            // Form the two per-channel coefficients before broadcasting.
+            // The order also determines tie rounding on conversion to FP16.
+            Tensor scale = varValue.add(epsilon).rsqrt();
+            if (weight is not null) scale = scale.mul(weight.reshape(1,channels,1));
+            Tensor shift = avg.mul(scale);
+            Tensor offset = bias is null ? shift.neg() : bias.reshape(1,channels,1).sub(shift);
+            return x.mul(scale).add(offset).to_type(input.dtype).reshape(input.shape).contiguous();
+        }
+        else
+        {
+            long rows = acrossBatch ? channels : batch * (instance ? channels : groups);
+            long width = input.numel() / rows;
+            Tensor matrix = acrossBatch ? x.transpose(0,1).reshape(rows,width) : x.reshape(rows,width);
+            // RowVarMean already has separate MLIR, SIMT and vector backends.
+            var stats = matrix.var_mean(1L,unbiased:false,keepdim:true);
+            Tensor variance = stats.Item1;
+            Tensor mean = stats.Item2;
+            Tensor centered = matrix.sub(mean);
+            Tensor inverse;
+            if (instance && eps == 0.0)
+            {
+                Tensor constant = variance.eq(0);
+                inverse = variance.masked_fill(constant,1L).rsqrt().masked_fill(constant,0L);
+            }
+            else inverse = variance.add(epsilon).rsqrt();
+            Tensor row = centered.mul(inverse);
+            normalized = acrossBatch ? row.reshape(channels,batch,spatial).transpose(0,1) :
+                                       row.reshape(batch,channels,spatial);
+            UpdateRunning(runningMean,runningVar,mean,variance,width,batch,instance,momentum);
+        }
+        return ChannelAffine(normalized,weight,bias,input.dtype).reshape(input.shape).contiguous();
+    }
+}

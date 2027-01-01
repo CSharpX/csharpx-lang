@@ -206,6 +206,21 @@ public static partial class torch
                 state.Add(new NamedBuffer(name, tensor, persistent));
             }
 
+            // A mutable module buffer must keep its state_dict key and
+            // its position when an application replaces the tensor.
+            protected void SetBuffer(string name, Tensor value)
+            {
+                EnsureActive();
+                for (int i = 0; i < state.Count; i++)
+                    if (state[i].name == name)
+                    {
+                        if (value is null) state.RemoveAt(i);
+                        else state[i] = new NamedBuffer(name, value, state[i].persistent);
+                        return;
+                    }
+                if (value is not null) register_buffer(name,value);
+            }
+
             public virtual NamedModule[] named_children()
             {
                 EnsureActive();

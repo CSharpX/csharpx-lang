@@ -611,6 +611,15 @@ weights in 24 steps. It checks both parameters and the mean square error.
   With `create_graph:true` derivatives use tensor operations. Hardsigmoid
   rejects second derivatives as in PyTorch 2.14. Reduced Softsign and
   Tanhshrink round the intermediate denominator and tanh output.
+- [Channel normalization](../libraries/TorchSharp/ChannelNorm.csxx) exposes
+  `nn.BatchNorm1d/2d/3d`, `nn.InstanceNorm1d/2d/3d`, `nn.GroupNorm`,
+  `nn.LocalResponseNorm` and their `nn.functional` counterparts. The modules
+  register affine parameters and persistent running statistics with
+  `state_dict`. BatchNorm accepts `momentum = null` for a cumulative average.
+  Training uses population variance for the output and Bessel correction
+  within each contributing row for the running variance. Evaluation uses
+  the running state when available. See [TorchChannelNorm](../examples/TorchChannelNorm/Program.csxx)
+  for a four-way check with independent scalar reference calculations.
 - [Clamp](../libraries/TorchSharp/Clamp.csxx) supports scalar and broadcast
   tensor bounds, `clip`, `clamp_min`, `clamp_max` and in-place forms.
   Following [PyTorch 2.14](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/csrc/autograd/FunctionsManual.cpp#L1345-L1428),

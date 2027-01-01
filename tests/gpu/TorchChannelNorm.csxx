@@ -1,0 +1,71 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = tensor(new float[] {1,3,2,8,5,7,4,6},new long[] {2,2,2},device:target,requires_grad:true);
+using var layer = nn.BatchNorm1d(num_features:2,eps:0.25,momentum:0.25,device:target);
+if (layer.parameters().Length != 2 || layer.buffers().Length != 3 ||
+    layer.state_dict().Count != 5 || layer.num_batches_tracked.dtype != int64)
+    throw new Exception("BatchNorm state registration.");
+var y = layer.call(x);
+var expected = tensor(new float[] {-3,-1,-3,3,1,3,-1,1},new long[] {2,2,2},device:target).div(MathF.Sqrt(5.25f));
+if (!allclose(y,expected,atol:1e-6) || !y.is_contiguous() ||
+    !allclose(layer.running_mean,tensor(new float[] {1,1.25f},device:target)) ||
+    !allclose(layer.running_var,ones(2,device:target).mul(29f/12f)))
+    throw new Exception("Population variance and unbiased running variance.");
+layer.eval();
+var eval = layer.call(x);
+layer.train();
+layer.momentum = null;
+layer.call(x.add(1L));
+if (layer.num_batches_tracked.item<long>() != 2L ||
+    !allclose(layer.running_mean,tensor(new float[]{3,3.625f},device:target)))
+    throw new Exception("Cumulative moving average.");
+eval.sum().backward();
+if (!allclose(x.grad,ones_like(x).div(MathF.Sqrt(29f/12f+0.25f)),atol:1e-6))
+    throw new Exception("Inference backward lost the original running statistics.");
+layer.zero_grad();
+y.sum().backward();
+if (!allclose(layer.bias.grad,ones(2,device:target).mul(4L)) ||
+    !allclose(layer.weight.grad,zeros(2,device:target),atol:1e-6))
+    throw new Exception("Affine gradients.");
+var next = ones(2,device:target);
+layer.running_mean = next;
+if (!object.ReferenceEquals(layer.state_dict()["running_mean"],next) || layer.buffers().Length != 3)
+    throw new Exception("Buffer replacement.");
+layer.reset_parameters();
+if (!allclose(next,zeros(2,device:target)) || layer.num_batches_tracked.item<long>() != 0L)
+    throw new Exception("Reset running state.");
+
+using var single = nn.InstanceNorm1d(2);
+using var groups = nn.GroupNorm(2,2,affine:false);
+if (!allclose(single.call(x[0]),groups.call(x)[0],atol:1e-6) ||
+    single.parameters().Length != 0 || single.buffers().Length != 0)
+    throw new Exception("Unbatched InstanceNorm matches GroupNorm with C groups.");
+var constant = ones(2,3,4,device:target);
+if (!allclose(nn.functional.instance_norm(constant,eps:0.0),zeros_like(constant)))
+    throw new Exception("InstanceNorm of a constant row.");
+var d = tensor(1.375,dtype:float64,device:target,requires_grad:true);
+double exponent = 1.0123456789123;
+var power = d.pow(exponent);
+power.backward();
+if (!(Math.Abs(power.item<double>()-Math.Pow(1.375,exponent)) < 1e-13 &&
+      Math.Abs(d.grad.item<double>()-exponent*Math.Pow(1.375,exponent-1)) < 1e-13))
+    throw new Exception("The exponent and its derivative require full double precision.");
+int errors = 0;
+try { nn.functional.batch_norm(x,null,null); } catch (ArgumentException) { errors++; }
+try { nn.functional.batch_norm(x,null,null,training:true,eps:0); } catch (ArgumentException) { errors++; }
+try { nn.functional.batch_norm(x,layer.weight,layer.running_var); } catch (ArgumentException) { errors++; }
+try { nn.functional.instance_norm(x,layer.running_mean); } catch (ArgumentException) { errors++; }
+try { nn.functional.instance_norm(x.narrow(2,0,1)); } catch (ArgumentException) { errors++; }
+try { nn.functional.group_norm(x,3); } catch (ArgumentException) { errors++; }
+try { nn.functional.local_response_norm(x,0); } catch (ArgumentException) { errors++; }
+try { nn.BatchNorm2d(2).call(x); } catch (ArgumentException) { errors++; }
+try { nn.GroupNorm(0,2); } catch (ArgumentException) { errors++; }
+if (errors != 9) throw new Exception("Channel normalization validation.");
+Console.WriteLine("Channel normalization passed");

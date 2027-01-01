@@ -338,6 +338,9 @@ public static partial class torch
             if (op == Op.Log) return g.div(x);
             if (op == Op.Sqrt) return g.div(z.mul(2.0f));
             if (op == Op.Square) return g.mul(x).mul(2.0f);
+            if (op == Op.Pow && x.dtype == float64)
+                return node.Order == 0.0 ? torch.zeros_like(x) :
+                    g.mul(x.pow(node.Order - 1.0)).mul(torch.tensor(node.Order,dtype:float64));
             if (op == Op.Pow)
                 return node.Scale == 0.0f ? torch.zeros_like(x) : g.mul(x.pow(node.Scale - 1.0f)).mul(node.Scale);
             if (op == Op.Sin) return g.mul(x.cos());

@@ -957,3 +957,11 @@ fn piecewise_clamp_in_place_aliases_and_saved_bounds() {
         "Activation, clamp and alias checks passed\n"
     );
 }
+
+#[test]
+fn channel_norm_state_and_precision() {
+    assert_eq!(
+        run(include_str!("gpu/TorchChannelNorm.csxx"), true),
+        "Channel normalization passed\n"
+    );
+}

@@ -1251,6 +1251,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/DriverInterop.csxx").unwrap(),
         ),
         (
+            "Ipc.csxx",
+            fs::read_to_string("runtime/gpu/Ipc.csxx").unwrap(),
+        ),
+        (
+            "CpuIpc.csxx",
+            fs::read_to_string("runtime/gpu/CpuIpc.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -3072,6 +3080,30 @@ fn driver_cuda_abi_preserves_query_status_and_foreign_notification_handle() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn two_process_ipc_preserves_guards_and_closes_imports_before_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuIpc").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "IPC passed 2 processes, 2051 updates and 13 guards\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ipc_cuda_abi_preserves_by_value_memory_and_event_handles() {
+    mock_cuda_abi("cuda_ipc.c", "CudaIpc.csxx", "CUDA ipc ABI passed\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -3120,6 +3152,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphMemory.csxx",
         "Textures.csxx",
         "DriverInterop.csxx",
+        "Ipc.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

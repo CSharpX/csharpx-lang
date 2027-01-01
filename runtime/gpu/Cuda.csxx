@@ -153,6 +153,7 @@ public static partial class Cuda
     public static int cudaDeviceReset()
     {
         int status = cudaGetDevice(out int device);
+        if (status == cudaSuccess) status = GpuIpc.BeforeReset(device);
         if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
@@ -214,7 +215,8 @@ public static partial class Cuda
 
     public static int cudaShutdown(int device)
     {
-        int status = GpuImages.Reclaim(device);
+        int status = GpuIpc.BeforeReset(device);
+        if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
@@ -270,7 +272,8 @@ public static partial class Cuda
         if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
         if (GpuGraphs.FreeMemory(ptr,out int graphStatus)) return graphStatus;
         if (GpuPools.TryFree(ptr, out int status)) return status;
-        return aclrtFree(ptr);
+        rc = GpuIpc.Close(ptr, true);
+        return rc == cudaSuccess ? aclrtFree(ptr) : rc;
     }
 
     [DllImport("ascendcl")]
@@ -412,7 +415,7 @@ public static partial class Cuda
     }
 
     public static int cudaMalloc(out nint ptr, ulong bytes)
-        => AllocateCpu(out ptr, bytes, cudaMemoryTypeDevice, 0U);
+        => CpuIpc.Enabled ? CpuIpc.Allocate(out ptr,bytes) : AllocateCpu(out ptr, bytes, cudaMemoryTypeDevice, 0U);
 
     public static int cudaFree(nint ptr)
     {
@@ -424,6 +427,12 @@ public static partial class Cuda
         if (GpuPools.TryFree(ptr, out int released)) return released;
         int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
         if (status != 0) return status;
+        if (value.shared)
+        {
+            status = CpuIpc.Close(ptr,false,true);
+            GpuRanges.Finish(ptr,ptr,status == 0);
+            return status;
+        }
         if (value.kind == cudaMemoryTypeManaged) GpuRanges.FreeManaged(value);
         else Marshal.FreeHGlobal(ptr);
         GpuRanges.Finish(ptr, IntPtr.Zero, true);

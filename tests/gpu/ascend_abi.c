@@ -21,6 +21,73 @@ static int mem_event, mem_fences, mem_attempts, mem_releases, mem_allocs;
 static int capturing, graph_live, dispatches, fence, waits, releases;
 #define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
 
+// CANN memory keys are 64 bytes plus NUL. Imported and exported addresses
+// close by key, but only the exporting process frees the original allocation.
+typedef struct { unsigned char reserved[64]; } ipc_event_handle;
+static unsigned char ipc_storage[417];
+static int ipc_granted, ipc_export, ipc_import, ipc_closed, ipc_freed, ipc_opened, ipc_destroyed;
+
+int aclrtDeviceGetBareTgid(int32_t *pid) { *pid = 83417; return 0; }
+
+int aclrtMemGetAddressRange(void *ptr, void **base, size_t *size) {
+    assert(ptr == ipc_storage || ptr == ipc_storage+1);
+    *base = ipc_storage;
+    *size = sizeof(ipc_storage);
+    return 0;
+}
+
+int aclrtIpcMemGetExportKey(void *ptr, size_t size, char *key, size_t len, uint64_t flags) {
+    assert(ptr == ipc_storage && size == sizeof(ipc_storage) && len == 65 && !flags);
+    assert(ipc_export < 2);
+    if (!ipc_export++) return 888;
+    memset(key, 'X', 64);
+    key[63] = 'Z';
+    key[64] = 0;
+    return 0;
+}
+
+int aclrtIpcMemSetImportPid(const char *key, int32_t *pid, size_t n) {
+    assert(key[0] == 'X' && key[63] == 'Z' && key[64] == 0 && n == 1 && *pid == 83417);
+    ipc_granted++;
+    return 0;
+}
+
+int aclrtIpcMemImportByKey(void **ptr, const char *key, uint64_t flags) {
+    assert(ipc_granted == 1 && flags == 1 && ipc_import < 2);
+    assert(key[0] == 'Y' && key[63] == 'Z' && key[64] == 0);
+    *ptr = &ipc_import;
+    return ipc_import++ ? 0 : 889;
+}
+
+int aclrtIpcMemClose(const char *key) {
+    assert(ipc_import == 2 && key[63] == 'Z' && key[64] == 0);
+    if (key[0] == 'Y') {
+        assert(ipc_closed < 2);
+        return ipc_closed++ ? 0 : 890;
+    }
+    assert(key[0] == 'X' && ipc_closed >= 2 && ipc_closed < 4);
+    return ipc_closed++ == 2 ? 891 : 0;
+}
+
+int aclrtCreateEventExWithFlag(void **e, uint32_t flag) {
+    assert(flag == 64 && ipc_freed == 1);
+    *e = &ipc_export;
+    return 0;
+}
+
+int aclrtIpcGetEventHandle(void *event, ipc_event_handle *h) {
+    assert(event == &ipc_export);
+    for (int i=0; i<64; i++) h->reserved[i] = (unsigned char)(i*5+3);
+    return 0;
+}
+
+int aclrtIpcOpenEventHandle(ipc_event_handle h, void **event) {
+    assert(!ipc_opened++);
+    for (int i=0; i<64; i++) assert(h.reserved[i] == (unsigned char)(i*5+3));
+    *event = &ipc_opened;
+    return 0;
+}
+
 int gpu_invoke_host(void (*fn)(void*), void *data) {
     fn(data);
     return 0;
@@ -230,7 +297,7 @@ int aclrtFreeHost(void *ptr) {
 struct attr { uint32_t id; int type; uint32_t page_size, reserved[4]; };
 int aclrtPointerGetAttributes(const void *ptr, struct attr *attr) {
     *attr = (struct attr){1, 0, 4096, {0, 0, 0, 9}};
-    if (ptr == DEVICE_BASE) attr->type = 1;
+    if (ptr == DEVICE_BASE || ptr == ipc_storage || ptr == ipc_storage+1) attr->type = 1;
     else if (ptr == PLAIN_BASE) attr->type = 2;
     else if (ptr == MANAGED_BASE) attr->type = 3;
     else if (ptr != HOST_BASE) return 9005;
@@ -306,7 +373,7 @@ int aclrtMemcpyAsync(void *dst, size_t capacity, const void *src, size_t bytes, 
     return 0;
 }
 int aclrtGetDeviceCount(uint32_t *count) { assert(references > 0); *count = 2; return 0; }
-int aclrtResetDevice(int device) { assert(device == 1); ++finished; return 0; }
+int aclrtResetDevice(int device) { assert(device == 1 && ipc_destroyed == 2); ++finished; return 0; }
 int aclrtPeekAtLastError(int level) { assert(level == 0); return pending; }
 int aclrtGetLastError(int level) {
     int value = aclrtPeekAtLastError(level);
@@ -446,6 +513,11 @@ int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
     return 0;
 }
 int aclrtDestroyEvent(void *e) {
+    if (e == &ipc_export || e == &ipc_opened) {
+        assert(ipc_opened && ipc_destroyed < 2);
+        ++ipc_destroyed;
+        return 0;
+    }
     if (e == &mem_event) {
         assert(mem_event == 3 && mem_fences == 2);
         mem_event = 4;
@@ -463,6 +535,11 @@ int aclrtDestroyEvent(void *e) {
     return 0;
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
+    if (size == sizeof(ipc_storage)) {
+        assert(policy == 2 && !ipc_freed);
+        *ptr = ipc_storage;
+        return 0;
+    }
     if (size==104) {
         assert(array_storage && !image_storage && policy==2);
         image_storage=*ptr=malloc(size);
@@ -485,6 +562,10 @@ int aclrtMalloc(void **ptr, size_t size, int policy) {
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (ptr == ipc_storage) {
+        assert(ipc_closed == 4 && !ipc_freed++);
+        return 0;
+    }
     if (image_storage && ptr==image_storage) {
         if (image_frees++==1) return 981;
         free(ptr);

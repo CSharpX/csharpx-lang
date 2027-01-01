@@ -112,7 +112,15 @@ internal static unsafe partial class GpuHandles
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         Enter();
         GpuHandleInfo* p = Find(evt, true);
-        if ((nint)p != IntPtr.Zero) p->Stamp = now;
+        if ((nint)p != IntPtr.Zero)
+        {
+            if ((p->Flags & Cuda.cudaEventInterprocess) != 0U && CpuIpc.CanRecord(evt) != 0)
+            {
+                Exit();
+                return Cuda.cudaErrorInvalidResourceHandle;
+            }
+            p->Stamp = now;
+        }
         Exit();
         return (nint)p == IntPtr.Zero ? Cuda.cudaErrorInvalidResourceHandle : Cuda.cudaSuccess;
     }
@@ -229,7 +237,12 @@ public static partial class Cuda
     {
         if ((flags & ~7U) != 0U) return cudaErrorInvalidValue;
         if ((flags & cudaEventInterprocess) != 0U)
-            return (flags & cudaEventDisableTiming) == 0U ? cudaErrorInvalidValue : cudaErrorNotSupported;
+        {
+            if ((flags & cudaEventDisableTiming) == 0U) return cudaErrorInvalidValue;
+#if CSXX_CPU
+            if (!CpuIpc.Enabled) return cudaErrorNotSupported;
+#endif
+        }
         return cudaSuccess;
     }
 #endif
@@ -298,6 +311,7 @@ public static partial class Cuda
     {
         evt = IntPtr.Zero;
         int status = ValidateEventFlags(flags);
+        if (status == 0 && (flags & cudaEventInterprocess) != 0U) return CpuIpc.CreateEvent(out evt);
         if (status == 0) evt = GpuHandles.Add(IntPtr.Zero, flags, true);
         return status;
     }
@@ -330,6 +344,12 @@ public static partial class Cuda
 
     public static int cudaEventDestroy(nint evt)
     {
+        if (CpuIpc.Enabled && GpuHandles.Get(evt,true,out uint flags,out long stamp) == 0 &&
+            (flags & cudaEventInterprocess) != 0U)
+        {
+            int close = CpuIpc.Close(evt,true,false);
+            if (close != 0) return close;
+        }
         int rc = GpuHandles.Remove(evt,true);
         if (rc == 0) GpuGraphs.ForgetEvent(evt);
         return rc;
@@ -348,6 +368,9 @@ public static partial class Cuda
     [DllImport("ascendcl", EntryPoint = "aclrtLaunchHostFunc")]
     private static extern int LaunchHost(nint stream, nint fn, nint args);
 
+    private const uint ACL_EVENT_IPC = 64U;
+    [DllImport("ascendcl")]
+    private static extern int aclrtCreateEventExWithFlag(out nint evt, uint flags);
     private const uint ACL_EVENT_SYNC = 1U;
     private const uint ACL_EVENT_TIME_LINE = 8U;
 
@@ -425,6 +448,7 @@ public static partial class Cuda
         evt = IntPtr.Zero;
         int status = ValidateEventFlags(flags);
         if (status != 0) return status;
+        if ((flags & cudaEventInterprocess) != 0U) return aclrtCreateEventExWithFlag(out evt, ACL_EVENT_IPC);
         uint mode = ACL_EVENT_SYNC;
         if ((flags & cudaEventDisableTiming) == 0U) mode |= ACL_EVENT_TIME_LINE;
         return aclrtCreateEventWithFlag(out evt, mode);

@@ -2392,3 +2392,39 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
   让目录误报为零字节文件。Windows 仍使用原有平台限制。
 - [tests/os_systems.rs](../tests/os_systems.rs) 同时检查私有目录、常规文件、映射和
   生命周期。不要靠跳过权限检查让 CPU IPC 用例通过。
+
+## P0.44 64 字节 IPC 句柄的 ABI 和资源生命周期
+
+[最小双进程程序](../examples/GpuIpc/Program.csxx)中，两个进程运行同一份原生程序。
+父进程分配独立的 2 MiB 块，在设备上给每个元素减 3，记录事件并经管道传递句柄。
+子进程打开同一映射两次，先关闭一次，等待来自父进程的事件，给每个元素加 7，
+同步并关闭其余导入。父进程等子进程退出才读取和释放。不要把设备指针的数值直接传给子进程。
+参见 [CUDA 12.6 IPC 注意事项](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#interprocess-communication)。
+
+1. [Ipc.csxx](../runtime/gpu/Ipc.csxx) 的两个句柄都是只含 `fixed byte reserved[64]`
+   的值类型，大小 64、对齐 1。`Get` 写入 out 槽，`Open` 的句柄按值传递。
+   检查 [llvm/ffi.rs](../src/llvm/ffi.rs) 的聚合分类，在 SysV x86-64 上要用栈上传值
+   的 byval 约定，AArch64 用调用方副本的地址。不要把源变量地址直接当成可变 ref。
+   [CUDA C 对照](../tests/gpu/cuda_ipc.c) 检查每个字节、后续 flags 位置和超过 32 位的地址。
+   CANN 事件路径颠倒参数顺序，须分别测试导出和导入。创建时单独传
+   `ACL_EVENT_IPC = 0x40`，不与 SYNC、TIME_LINE 做或运算。
+2. [CANN 内存导出](https://www.hiascend.com/doc_center/source/en/canncommercial/850/API/appdevgapi/aclcppdevg_03_1934.html)
+   的密钥输出区固定 65 字节。核对设备、基址和长度后在栈上分配 65 字节并清零。
+   导出 flags 为 0，保留 PID 认证。句柄仅存前 64 字节，导入、授权和关闭前重建末尾的零。
+   额外的进程 ID 由接收方调用 `aclrtDeviceGetBareTgid` 获得，
+   发送方按[信任列表接口](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/850/API/appdevgapi/aclcppdevg_03_1935.html)
+   只授权这个进程。参数是 `int32_t*` 与 `size_t`，不能把单个 pid 当指针。
+3. `GpuIpc` 用设备、地址、密钥、角色和引用计数记录映射。发布前后短暂持锁，
+   不要锁住驱动调用。失败回滚尚未发布的节点。重复打开只增加计数，
+   最后一次关闭调用 `aclrtIpcMemClose`。若失败保留引用并撤销 busy，以便再次关闭。
+   导入地址拒绝 `cudaFree`，导出地址拒绝 `cudaIpcCloseMemHandle`。
+   释放原分配前先关导出，当前设备仍有共享映射时拒绝 reset。
+4. CPU 用 [MemoryMappedFile](../stdlib/MemoryMappedFile.csxx) 和 [CpuIpc](../runtime/gpu/CpuIpc.csxx)
+   实际跨进程读写。目录由样例单独创建，Unix 权限 0700。元数据区与载荷分离，
+   校验句柄版本、类型、完整 64 字节标识和文件长度，路径只由固定长度十六进制 ID 构成。
+   这只适合受信任的测试进程，不能替代硬件访问控制。当前一个进程内的视图由创建它的
+   工作线程维护，事件在同步执行模型中已完成。
+5. Debug 和 Release 双进程核对 2,051 个结果与 13 个保护元素。额外拒绝篡改和过期句柄，
+   最后删除空目录。CANN 替身强制首次导出、导入、关闭导入、关闭导出分别失败并检查重试。
+   [布局工具](../tools/verify_cuda_layout.py) 已对照 CUDA 12.6。设备 IPC 仍需两进程真机验证，
+   尤其关注硬件支持表中不具备 IPC 事件的型号。

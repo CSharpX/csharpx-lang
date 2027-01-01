@@ -1,0 +1,162 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+bool receiver = args.Length == 1 && args[0] == "--receive";
+#if CSXX_CPU
+// The CPU executor needs shared mappings from allocation time. Only this
+// example and the child opt in, using a fresh directory for each run.
+string directory = null;
+if (!receiver)
+{
+    directory = Path.Combine(Path.GetTempPath(),"csxx-ipc-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory,(UnixFileMode)448);
+    Environment.SetEnvironmentVariable("CSXX_GPU_IPC_DIR",directory);
+}
+#endif
+try
+{
+    Check(cudaInit(0));
+    try
+    {
+        if (receiver) Transfer.Receive();
+        else Transfer.Send();
+    }
+    finally { Check(cudaShutdown(0)); }
+}
+finally
+{
+#if CSXX_CPU
+    if (!receiver) Directory.Delete(directory);
+#endif
+}
+if (!receiver) Console.WriteLine("IPC passed 2 processes, 2051 updates and 13 guards");
+
+static unsafe class Transfer
+{
+    private const int Count = 2051;
+    private const int Length = Count + 13;
+    private const ulong Bytes = (ulong)Length * 4UL;
+
+    private static string Encode(byte* handle)
+    {
+        var bytes = new byte[64];
+        for (int i = 0; i < 64; i++) bytes[i] = handle[i];
+        return Convert.ToHexString(bytes);
+    }
+
+    private static void Decode(byte* handle)
+    {
+        var bytes = Convert.FromHexString(Console.ReadLine());
+        if (bytes.Length != 64) throw new Exception("Invalid IPC handle");
+        for (int i = 0; i < 64; i++) handle[i] = bytes[i];
+    }
+
+    private static void Add(nint address, int delta, nint stream)
+        => Check(Kernels.Add(new Dim3((Count+63)/64,1,1),new Dim3(64,1,1),address,Count,delta,stream));
+
+    public static void Receive()
+    {
+        int pid = 0;
+        if (IpcRequiresProcessId) Check(cudaIpcGetProcessId(out pid));
+        Console.WriteLine(pid);
+        cudaIpcMemHandle_t memory = default;
+        cudaIpcEventHandle_t signal = default;
+        Decode((byte*)(&memory));
+        Decode((byte*)(&signal));
+#if CSXX_CPU
+        cudaIpcMemHandle_t forged = memory;
+        forged.reserved[21] ^= 1;
+        if (cudaIpcOpenMemHandle(out nint invalid,forged,cudaIpcMemLazyEnablePeerAccess) != cudaErrorInvalidValue ||
+            invalid != IntPtr.Zero || cudaIpcOpenMemHandle(out invalid,memory,0U) != cudaErrorInvalidValue)
+            throw new Exception("Invalid mapping handle or flags");
+#endif
+        nint first = IntPtr.Zero;
+        nint second = IntPtr.Zero;
+        nint evt = IntPtr.Zero;
+        nint stream = IntPtr.Zero;
+        try
+        {
+            Check(cudaIpcOpenMemHandle(out first,memory,cudaIpcMemLazyEnablePeerAccess));
+            Check(cudaIpcOpenMemHandle(out second,memory,cudaIpcMemLazyEnablePeerAccess));
+            if (first != second) throw new Exception("IPC import must share its mapping");
+            Check(cudaIpcCloseMemHandle(first));
+            first = IntPtr.Zero;
+            Check(cudaIpcOpenEventHandle(out evt,signal));
+            Check(cudaStreamCreate(out stream));
+#if CSXX_CPU
+            if (cudaFree(second) != cudaErrorInvalidValue || cudaEventRecord(evt,stream) != cudaErrorInvalidResourceHandle)
+                throw new Exception("Only the creator can free or record");
+#endif
+            Check(cudaStreamWaitEvent(stream,evt));
+            Add(second,7,stream);
+            Check(cudaStreamSynchronize(stream));
+        }
+        finally
+        {
+            if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+            if (evt != IntPtr.Zero) Check(cudaEventDestroy(evt));
+            if (second != IntPtr.Zero) Check(cudaIpcCloseMemHandle(second));
+            if (first != IntPtr.Zero) Check(cudaIpcCloseMemHandle(first));
+        }
+    }
+
+    public static void Send()
+    {
+        var launch = new ProcessStartInfo(Environment.ProcessPath);
+        launch.ArgumentList.Add("--receive");
+        launch.RedirectStandardInput = true;
+        launch.RedirectStandardOutput = true;
+        using var child = Process.Start(launch);
+        cudaIpcMemHandle_t memory = default;
+        cudaIpcEventHandle_t signal = default;
+        nint host = IntPtr.Zero;
+        nint ptr = IntPtr.Zero;
+        nint evt = IntPtr.Zero;
+        nint stream = IntPtr.Zero;
+        try
+        {
+            int pid = int.Parse(child.ReadOutputLine());
+            Check(cudaMallocHost(out host,Bytes));
+            // Use a dedicated allocation rounded to CUDA's 2 MiB sharing boundary.
+            Check(cudaMalloc(out ptr,2097152UL));
+            Check(cudaStreamCreate(out stream));
+            Check(cudaEventCreateWithFlags(out evt,cudaEventDisableTiming | cudaEventInterprocess));
+            Check(cudaIpcGetMemHandle(out memory,ptr));
+            if (IpcRequiresProcessId) Check(cudaIpcSetImportPid(memory,pid));
+            Check(cudaIpcGetEventHandle(out signal,evt));
+            for (int i = 0; i < Length; i++) Marshal.WriteInt32(host,4*i,i*3-100);
+            Check(cudaMemcpy(ptr,host,Bytes,cudaMemcpyHostToDevice));
+            Add(ptr,-3,stream);
+            Check(cudaEventRecord(evt,stream));
+            child.WriteInputLine(Encode((byte*)(&memory)));
+            child.WriteInputLine(Encode((byte*)(&signal)));
+            child.CloseInput();
+            if (!child.WaitForExit(60000) || child.ExitCode != 0) throw new Exception("IPC receiver failed");
+            Check(cudaMemcpy(host,ptr,Bytes,cudaMemcpyDeviceToHost));
+            for (int i = 0; i < Length; i++)
+                if (Marshal.ReadInt32(host,4*i) != i*3-100+(i < Count ? 4 : 0))
+                    throw new Exception($"IPC mismatch at {i}");
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill();
+                child.WaitForExit();
+            }
+            if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+            if (evt != IntPtr.Zero) Check(cudaEventDestroy(evt));
+            if (ptr != IntPtr.Zero) Check(cudaFree(ptr));
+            if (host != IntPtr.Zero) Check(cudaFreeHost(host));
+        }
+#if CSXX_CPU
+        if (cudaIpcOpenMemHandle(out nint abandoned,memory,cudaIpcMemLazyEnablePeerAccess) != cudaErrorInvalidValue ||
+            abandoned != IntPtr.Zero || cudaIpcOpenEventHandle(out abandoned,signal) != cudaErrorInvalidValue ||
+            abandoned != IntPtr.Zero) throw new Exception("Stale IPC handle reopened");
+#endif
+    }
+}

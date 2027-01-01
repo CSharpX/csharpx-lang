@@ -507,6 +507,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/DriverInterop.csxx"),
         ),
         (
+            generated.join("Ipc.csxx"),
+            include_str!("../runtime/gpu/Ipc.csxx"),
+        ),
+        (
+            generated.join("CpuIpc.csxx"),
+            include_str!("../runtime/gpu/CpuIpc.csxx"),
+        ),
+        (
             generated.join("DeviceControl.csxx"),
             include_str!("../runtime/gpu/DeviceControl.csxx"),
         ),

@@ -1,0 +1,231 @@
+#if CSXX_CPU
+using System;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using static Cuda;
+
+// Opt-in two-process model for the synchronous executor. Each process must
+// point CSXX_GPU_IPC_DIR at the same dedicated, private temporary directory.
+// Use an actual mapping from allocation time so exporting never changes a
+// live pointer. Keep managed views in the creating worker's heap.
+internal sealed unsafe class CpuIpc
+{
+    [ThreadStatic] private static CpuIpc first;
+    [ThreadStatic] private static bool initialized;
+    [ThreadStatic] private static string directory;
+
+    private string path;
+    private byte[] key;
+    private MemoryMappedViewAccessor view;
+    private nint address;
+    private bool isEvent;
+    private bool imported;
+    private int references;
+    private CpuIpc next;
+
+    private const int Header = 256;
+    private const uint EventFlags = cudaEventInterprocess | cudaEventDisableTiming;
+
+    internal static bool Enabled
+    {
+        get
+        {
+            if (!initialized)
+            {
+                directory = Environment.GetEnvironmentVariable("CSXX_GPU_IPC_DIR");
+                initialized = true;
+            }
+            return !string.IsNullOrEmpty(directory);
+        }
+    }
+
+    private static bool PrivateDirectory()
+    {
+        if (!Enabled || !Path.IsPathRooted(directory) || !Directory.Exists(directory)) return false;
+        if (!OperatingSystem.IsWindows() && ((int)File.GetUnixFileMode(directory) & 63) != 0) return false;
+        return true;
+    }
+
+    private static byte[] Token(bool evt)
+    {
+        byte[] value = new byte[64];
+        value[0] = 1;
+        value[1] = evt ? (byte)2 : (byte)1;
+        byte[] id = Guid.NewGuid().ToByteArray();
+        byte[] check = Guid.NewGuid().ToByteArray();
+        for (int i = 0; i < 16; i++)
+        {
+            value[2+i] = id[i];
+            value[18+i] = check[i];
+        }
+        return value;
+    }
+
+    private static string Name(byte[] token)
+    {
+        // Only hexadecimal characters from the ID become part of the path.
+        var id = new byte[16];
+        for (int i = 0; i < 16; i++) id[i] = token[i+2];
+        return Path.Combine(directory,"csxx-ipc-" + Convert.ToHexString(id));
+    }
+
+    private static byte[] ReadToken(byte* data)
+    {
+        byte[] result = new byte[64];
+        for (int i = 0; i < 64; i++) result[i] = data[i];
+        return result;
+    }
+
+    private static bool Same(byte[] a, byte[] b)
+    {
+        for (int i = 0; i < 64; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    private static int Map(out nint ptr, ulong bytes, byte[] token, bool evt, bool importing)
+    {
+        ptr = IntPtr.Zero;
+        if (!Enabled) return cudaErrorNotSupported;
+        if (!PrivateDirectory() || token[0] != 1 || token[1] != (evt ? 2 : 1)) return cudaErrorInvalidValue;
+        if (!importing && (bytes == 0UL || bytes > (ulong)long.MaxValue - (ulong)Header)) return cudaErrorInvalidValue;
+        if (importing)
+        {
+            for (var p = first; p != null; p = p.next)
+            {
+                if (!Same(p.key,token)) continue;
+                if (!p.imported || p.references == int.MaxValue) return cudaErrorInvalidValue;
+                if (evt) break;
+                p.references++;
+                ptr = p.address;
+                return 0;
+            }
+        }
+        string file = Name(token);
+        if (File.Exists(file) != importing) return cudaErrorInvalidValue;
+        var region = new CpuIpc();
+        bool committed = false;
+        bool created = false;
+        try
+        {
+            using var map = importing ? MemoryMappedFile.CreateFromFile(file,FileMode.Open) :
+                MemoryMappedFile.CreateFromFile(file,(long)bytes + Header);
+            created = !importing;
+            var view = map.CreateViewAccessor();
+            region.view = view;
+            if (view.Capacity <= Header) return cudaErrorInvalidValue;
+            if (importing)
+            {
+                if (!Same(ReadToken(view.AsPointer()),token) ||
+                    view.ReadInt64(64) != view.Capacity - Header) return cudaErrorInvalidValue;
+                bytes = (ulong)(view.Capacity - Header);
+            }
+            else
+            {
+                view.WriteArray(0,token,0,64);
+                view.Write(64,(long)bytes);
+            }
+            region.isEvent = evt;
+            region.imported = importing;
+            region.path = file;
+            region.key = token;
+            region.references = 1;
+            if (evt) region.address = GpuHandles.Add(IntPtr.Zero,EventFlags,true);
+            else
+            {
+                nint address = (nint)(view.AsPointer() + Header);
+                var value = new GpuAllocation { address=address, bytes=bytes, kind=cudaMemoryTypeDevice, shared=true };
+                int rc = GpuRanges.Reserve(value);
+                if (rc != 0) return rc;
+                GpuRanges.Finish(address,address,false);
+                region.address = address;
+            }
+            region.next = first;
+            first = region;
+            committed = true;
+            ptr = region.address;
+            return cudaSuccess;
+        }
+        catch (IOException) { return importing ? cudaErrorInvalidValue : cudaErrorMemoryAllocation; }
+        finally
+        {
+            if (!committed)
+            {
+                if (region.view != null) region.view.Dispose();
+                if (created) File.Delete(file);
+            }
+        }
+    }
+
+    internal static int Allocate(out nint address, ulong bytes)
+    {
+        address = IntPtr.Zero;
+        int rc = GpuGraphs.Conflict(false);
+        return rc != 0 ? rc : Map(out address,bytes,Token(false),false,false);
+    }
+
+    internal static int CreateEvent(out nint evt) => Map(out evt,8UL,Token(true),true,false);
+
+    internal static int Open(out nint ptr, byte* data, bool evt)
+    {
+        ptr = IntPtr.Zero;
+        int rc = GpuGraphs.Conflict(false);
+        return rc != 0 ? rc : Map(out ptr,0UL,ReadToken(data),evt,true);
+    }
+
+    internal static int Export(nint address, byte* destination, bool evt)
+    {
+        if (address == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (!Enabled) return cudaErrorNotSupported;
+        for (var p = first; p != null; p = p.next)
+        {
+            if (p.address != address || p.isEvent != evt || p.imported) continue;
+            for (int i = 0; i < 64; i++) destination[i] = p.key[i];
+            return cudaSuccess;
+        }
+        return cudaErrorInvalidValue;
+    }
+
+    // CPU work completes before the issuing API returns. An unrecorded
+    // event is already complete. Only the creator may record a new point.
+    internal static int CanRecord(nint evt)
+    {
+        for (var p = first; p != null; p = p.next)
+            if (p.isEvent && p.address == evt)
+                return p.imported ? cudaErrorInvalidResourceHandle : cudaSuccess;
+        return cudaErrorInvalidResourceHandle;
+    }
+
+    internal static int Close(nint address, bool evt, bool freeing)
+    {
+        if (address == IntPtr.Zero) return cudaErrorInvalidValue;
+        if (!Enabled) return cudaErrorNotSupported;
+        CpuIpc previous = null;
+        CpuIpc p = first;
+        while (p != null && (p.address != address || p.isEvent != evt))
+        {
+            previous = p;
+            p = p.next;
+        }
+        if (p == null || (!evt && p.imported == freeing)) return cudaErrorInvalidValue;
+        if (p.references > 1)
+        {
+            p.references--;
+            return 0;
+        }
+        if (!evt && !freeing)
+        {
+            int rc = GpuGraphs.Conflict(false);
+            if (rc != 0) return rc;
+            if (GpuImages.Holds(address)) return cudaErrorNotReady;
+            rc = GpuRanges.Release(address,false,false,out GpuAllocation value);
+            if (rc != 0) return rc;
+            GpuRanges.Finish(address,IntPtr.Zero,true);
+        }
+        if (previous == null) first = p.next;
+        else previous.next = p.next;
+        p.view.Dispose();
+        if (!p.imported) File.Delete(p.path);
+        return cudaSuccess;
+    }
+}
+#endif

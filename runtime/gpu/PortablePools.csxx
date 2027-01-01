@@ -313,7 +313,11 @@ internal static unsafe class GpuPools
         try
         {
             fresh = (PoolBlock*)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
+#if CSXX_CPU
+            int status = AllocateCpu(out nint ptr,bytes,cudaMemoryTypeDevice,0U);
+#else
             int status = cudaMalloc(out nint ptr, bytes);
+#endif
             if (status != cudaSuccess) return status;
             fresh->Address = ptr;
             fresh->Bytes = bytes;
@@ -453,6 +457,24 @@ internal static unsafe class GpuPools
         Exit();
         return ReleasePhysical(pool, block);
     }
+
+#if CSXX_ASCEND
+    internal static bool OwnsBlock(nint ptr)
+    {
+        Enter();
+        for (PortablePool* pool = (PortablePool*)first; pool != null; pool = (PortablePool*)pool->Next)
+        {
+            for (PoolBlock* p = (PoolBlock*)pool->Blocks; p != null; p = (PoolBlock*)p->Next)
+            {
+                if (p->Address != ptr) continue;
+                Exit();
+                return true;
+            }
+        }
+        Exit();
+        return false;
+    }
+#endif
 
     internal static bool TryFree(nint ptr, out int status)
     {

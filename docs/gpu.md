@@ -1208,7 +1208,36 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
   leaves the allocation live. See CANN 9.2 [streams](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/06_stream_management.md)
   and [events](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md).
 * Outside capture, CPU calls finish synchronously and use monotonic host
-  timestamps. CPU and Ascend reject IPC events and external capture flags.
+  timestamps. IPC events must have timing disabled.
+
+### Interprocess memory and events
+
+`csxx gpu run examples/GpuIpc --backend cpu --release` launches a second
+copy of the same CSharpX executable. The parent sends two 64-byte handles
+through the child process pipe. The child waits for the producer's event,
+updates 2,051 integers, and releases both imports before the parent reads
+back the result and checks 13 untouched guards. Use `--backend nvidia`,
+`ascend`, `ascend-a2` or `ascend-a3` on a machine that supports both forms of
+IPC. Both processes use device 0. Handles are backend specific and sensitive.
+Share a dedicated allocation with a trusted process only.
+
+[Ipc.csxx](../runtime/gpu/Ipc.csxx) forwards [CUDA IPC](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html)
+directly. On Ascend, when `IpcRequiresProcessId` is true, the receiver calls
+`cudaIpcGetProcessId` and the owner grants that physical PID access through
+`cudaIpcSetImportPid` before sharing the handle. CANN PID validation stays on.
+Use a device allocation base, close every imported reference, then free the
+exported allocation. Device reset reports not ready while a share remains live.
+The [CANN 9.2 event table](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/runtimeapi/docs/en/api_ref/07_event_management.md)
+lists IPC events for 950PR and Atlas A2/A3, with exclusions including 950DT.
+Driver errors propagate on unsupported configurations.
+
+The [CPU model](../runtime/gpu/CpuIpc.csxx) uses actual shared file mappings
+only when `CSXX_GPU_IPC_DIR` names a dedicated private directory before
+allocation. The example creates and removes its own directory. Keep all
+operations on the creating worker in each process. Imported events are
+already complete in this synchronous executor and cannot be recorded.
+The model validates data sharing and ownership. It cannot validate hardware
+stream timing or the device PID trust list.
 
 ### Stream and graph attributes
 

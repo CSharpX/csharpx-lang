@@ -299,6 +299,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuBlocks", "--backend", backend)
         run("gpu", "check", "examples/GpuTile", "--backend", backend)
         run("gpu", "check", "examples/GpuOptimizer", "--backend", backend)
+        run("gpu", "check", "examples/GpuIpc", "--backend", backend)
         run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
@@ -343,6 +344,8 @@ def verify(root):
         expected="Two streams, editable dependencies and three matrix replays passed\n")
     run("gpu", "run", "examples/GpuGraphMemory", "--backend", "cpu", "--release",
         expected="Graph allocations passed, 513 values and four replays\n")
+    run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
+        expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
     run("gpu", "run", "examples/GpuOptimizer", "--backend", "cpu", "--release",
         expected="Adam passed 5 updates, 3 outputs and 13 guards\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",

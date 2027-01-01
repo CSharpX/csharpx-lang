@@ -23,6 +23,7 @@ Cuda.Check(Cuda.cudaProbeDeviceCount(out int during));
 if (during != 2) throw new Exception("Nested device probe");
 Cuda.Check(Cuda.cudaInit(1));
 if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
+IpcProbe.Run();
 nint one = new IntPtr(1);
 nint two = new IntPtr(2);
 if (cudaHostAlloc(out nint host, 16UL, cudaHostAllocMapped) != 9001 || host != IntPtr.Zero ||
@@ -518,4 +519,43 @@ static class StreamHost
     }
     [UnmanagedCallersOnly]
     public static void Finish(nint data) { Marshal.WriteInt32(data,0,1234); }
+}
+
+static class IpcProbe
+{
+    public static unsafe void Run()
+    {
+        Check(cudaMalloc(out nint p,417UL));
+        if (!IpcRequiresProcessId || cudaIpcGetMemHandle(out cudaIpcMemHandle_t local,new IntPtr(p.ToInt64()+1)) != 1 ||
+            cudaIpcGetMemHandle(out local,p) != 888 || local.reserved[63] != 0)
+            throw new Exception("IPC export rollback");
+        Check(cudaIpcGetMemHandle(out local,p));
+        Check(cudaIpcGetMemHandle(out cudaIpcMemHandle_t same,p));
+        if (same.reserved[63] != 90 || local.reserved[0] != 88 || cudaDeviceReset() != cudaErrorNotReady ||
+            cudaIpcCloseMemHandle(p) != 1 || cudaIpcSetImportPid(local,0) != 1)
+            throw new Exception("IPC export lifetime");
+        Check(cudaIpcGetProcessId(out int pid));
+        Check(cudaIpcSetImportPid(local,pid));
+        cudaIpcMemHandle_t remote = local;
+        remote.reserved[0] = 89;
+        const uint lazy = cudaIpcMemLazyEnablePeerAccess;
+        if (cudaIpcOpenMemHandle(out nint q,local,lazy) != 1 || cudaIpcOpenMemHandle(out q,remote,0U) != 1 ||
+            cudaIpcOpenMemHandle(out q,remote,lazy) != 889 || q != IntPtr.Zero)
+            throw new Exception("IPC import rollback");
+        Check(cudaIpcOpenMemHandle(out q,remote,lazy));
+        Check(cudaIpcOpenMemHandle(out nint again,remote,lazy));
+        if (again != q || q == IntPtr.Zero || cudaFree(q) != 1 || cudaIpcSetImportPid(remote,pid) != 1)
+            throw new Exception("IPC import lifetime");
+        Check(cudaIpcCloseMemHandle(q));
+        if (cudaIpcCloseMemHandle(q) != 890) throw new Exception("IPC close failure");
+        Check(cudaIpcCloseMemHandle(q));
+        if (cudaIpcCloseMemHandle(q) != 1 || cudaFree(p) != 891) throw new Exception("IPC stale or failed close");
+        Check(cudaFree(p));
+        if (cudaEventCreateWithFlags(out nint evt,cudaEventInterprocess) != 1) throw new Exception("Timing on IPC");
+        Check(cudaEventCreateWithFlags(out evt,cudaEventInterprocess | cudaEventDisableTiming));
+        Check(cudaIpcGetEventHandle(out cudaIpcEventHandle_t data,evt));
+        Check(cudaIpcOpenEventHandle(out nint imported,data));
+        Check(cudaEventDestroy(imported));
+        Check(cudaEventDestroy(evt));
+    }
 }

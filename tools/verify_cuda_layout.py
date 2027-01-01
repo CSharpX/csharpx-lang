@@ -7,8 +7,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "DeviceControl", "DeviceProperties", "Peers")
-TYPES = ("cudaAsyncNotificationInfo_t", "cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "DeviceControl", "DeviceProperties", "Peers")
+TYPES = ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
          "cudaGraphNodeParams", "cudaKernelNodeParamsV2", "cudaMemsetParamsV2", "cudaHostNodeParamsV2",
@@ -50,7 +50,7 @@ def generate(work):
 
     count = 0
     for i, name in enumerate(TYPES):
-        ty = name if name in ("cudaAsyncNotificationInfo_t", "cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData",
+        ty = name if name in ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData",
                               "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
                               "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo") else f"struct {name}"
         match = re.search(rf"\bstruct {name}\s*\{{(.*?)\n\}}", text, re.DOTALL)

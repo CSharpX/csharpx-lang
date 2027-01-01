@@ -329,23 +329,92 @@ fn compare<'a>(owner: &'a str, upstream: &'a Methods, local: &'a Methods) -> Rep
     }
 }
 
+#[derive(Default)]
+struct Counts {
+    owners: usize,
+    names: usize,
+    common: usize,
+    headers: usize,
+    matched: usize,
+    no_name: usize,
+}
+
+fn percent(n: usize, total: usize) -> String {
+    if total == 0 {
+        return "—".to_owned();
+    }
+    format!("{:.1}%", n as f64 * 100.0 / total as f64)
+}
+
+// Weight every distinct (owner, declaration) equally. A missing
+// overload on a present name needs different work from an absent API.
+fn counts(report: &[Report<'_>]) -> Counts {
+    let mut c = Counts::default();
+    for r in report {
+        let (Some(total), Some(matched)) = (r.upstream_headers, r.matched_overloads) else {
+            continue;
+        };
+        c.owners += 1;
+        c.names += r.upstream_names;
+        c.common += r.common_names;
+        c.headers += total;
+        c.matched += matched;
+        c.no_name += r
+            .missing
+            .iter()
+            .flat_map(|&name| &r.upstream[name])
+            .map(|d| &d.signature)
+            .collect::<BTreeSet<_>>()
+            .len();
+    }
+    c
+}
+
 fn markdown(report: &[Report<'_>]) {
     println!("# CUDA Runtime 与 TorchSharp 方法差距表\n");
+    let t = counts(report);
+    let different = t.headers - t.matched - t.no_name;
+    println!(
+        "**TorchSharp 的 {} 个类型中，按类型和方法名匹配 {} / {}（{}），按完整方法声明文本匹配 {} / {}（{}）。**\n",
+        t.owners,
+        t.common,
+        t.names,
+        percent(t.common, t.names),
+        t.matched,
+        t.headers,
+        percent(t.matched, t.headers)
+    );
+    println!(
+        "还差 {} 条声明。其中 {} 条缺少同名方法，{} 条已有同名方法，需核对重载、参数名、默认值和类型写法。\n",
+        t.headers - t.matched,
+        t.no_name,
+        different
+    );
+    if let Some(c) = report.iter().find(|r| r.owner == "Cuda") {
+        println!(
+            "CUDA Runtime 同名方法 {} / {}（{}）。这个数字仅覆盖指定头文件的函数名。实际设备支持、错误码、数值精度与性能需单独验证。\n",
+            c.common_names,
+            c.upstream_names,
+            percent(c.common_names, c.upstream_names)
+        );
+    }
     println!(
         "由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。"
     );
     println!("每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、");
     println!("静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。");
-    println!("最后一列按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。");
+    println!(
+        "声明匹配率按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。"
+    );
     println!(
         "统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。\n"
     );
     println!(
-        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 |\n|---|---:|---:|---:|---:|---:|"
+        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 | 声明匹配率 |\n|---|---:|---:|---:|---:|---:|---:|"
     );
     for r in report {
         println!(
-            "| `{}` | {} | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} | {} |",
             r.owner,
             r.upstream_names,
             r.common_names,
@@ -356,7 +425,10 @@ fn markdown(report: &[Report<'_>]) {
             r.matched_overloads
                 .zip(r.upstream_headers)
                 .map(|(matches, total)| format!("{matches} / {total}"))
-                .unwrap_or_else(|| "—".into())
+                .unwrap_or_else(|| "—".into()),
+            r.matched_overloads
+                .zip(r.upstream_headers)
+                .map_or_else(|| "—".into(), |(matches, total)| percent(matches, total))
         );
     }
     for r in report {
@@ -444,6 +516,17 @@ fn main() -> Result<()> {
     } else if options.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
+        let t = counts(&report);
+        println!(
+            "TorchSharp ({} types)    names {}/{} ({})    overloads {}/{} ({})",
+            t.owners,
+            t.common,
+            t.names,
+            percent(t.common, t.names),
+            t.matched,
+            t.headers,
+            percent(t.matched, t.headers)
+        );
         println!(
             "Owner                     Upstream    Common   Missing   Matched header    Overloads"
         );
@@ -535,5 +618,15 @@ mod tests {
         assert_eq!(api.len(), 2);
         assert!(compare("Cuda", &api, &api).matched_overloads.is_none());
         assert!(api.contains_key("cudaGetFuncBySymbol"));
+        let empty = Methods::new();
+        let t = counts(&[
+            compare("Cuda", &api, &api),
+            report,
+            compare("torch.Tensor", &table["torch.Tensor"], &empty),
+        ]);
+        assert_eq!((t.owners, t.common, t.names), (2, 1, 2));
+        assert_eq!((t.matched, t.headers, t.no_name), (1, 3, 1));
+        assert_eq!(percent(t.matched, t.headers), "33.3%");
+        assert_eq!(percent(0, 0), "—");
     }
 }

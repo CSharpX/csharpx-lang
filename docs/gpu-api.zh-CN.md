@@ -1,37 +1,43 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1048 / 1640（63.9%），按完整方法声明文本匹配 1287 / 2364（54.4%）。**
+
+还差 1077 条声明。其中 693 条缺少同名方法，384 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+
+CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。实际设备支持、错误码、数值精度与性能需单独验证。
+
 由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。
 每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、
 静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。
-最后一列按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。
+声明匹配率按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。
 统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。
 
-| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 |
-|---|---:|---:|---:|---:|---:|
-| `Cuda` | 303 | 303 | 0 | — | — |
-| `DisposeScope` | 9 | 9 | 0 | 9 | 25 / 27 |
-| `LifetimeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 |
-| `ModuleExtensionMethods` | 15 | 13 | 2 | 13 | 18 / 20 |
-| `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 |
-| `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 |
-| `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 |
-| `Utils.TensorAccessor` | 8 | 7 | 1 | 6 | 8 / 10 |
-| `torch` | 539 | 277 | 262 | 239 | 336 / 908 |
-| `torch.Tensor` | 561 | 344 | 217 | 313 | 399 / 733 |
-| `torch.autograd` | 4 | 4 | 0 | 2 | 2 / 6 |
-| `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 |
-| `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 |
-| `torch.linalg` | 38 | 2 | 36 | 1 | 1 / 48 |
-| `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 |
-| `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 |
-| `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 |
-| `torch.nn.functional` | 131 | 131 | 0 | 131 | 157 / 157 |
-| `torch.nn.init` | 18 | 18 | 0 | 18 | 18 / 18 |
-| `torch.nn.utils.rnn` | 4 | 4 | 0 | 4 | 4 / 4 |
-| `torch.nn.utils.rnn.PackedSequence` | 4 | 4 | 0 | 4 | 5 / 5 |
-| `torch.optim` | 12 | 12 | 0 | 12 | 24 / 35 |
-| `torch.random` | 5 | 5 | 0 | 5 | 5 / 5 |
-| `torch.special` | 53 | 12 | 41 | 12 | 12 / 53 |
+| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 | 声明匹配率 |
+|---|---:|---:|---:|---:|---:|---:|
+| `Cuda` | 303 | 303 | 0 | — | — | — |
+| `DisposeScope` | 9 | 9 | 0 | 9 | 25 / 27 | 92.6% |
+| `LifetimeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
+| `ModuleExtensionMethods` | 15 | 13 | 2 | 13 | 18 / 20 | 90.0% |
+| `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 | 92.0% |
+| `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 | 50.0% |
+| `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
+| `Utils.TensorAccessor` | 8 | 7 | 1 | 6 | 8 / 10 | 80.0% |
+| `torch` | 539 | 277 | 262 | 239 | 336 / 908 | 37.0% |
+| `torch.Tensor` | 561 | 344 | 217 | 313 | 399 / 733 | 54.4% |
+| `torch.autograd` | 4 | 4 | 0 | 2 | 2 / 6 | 33.3% |
+| `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 | 83.3% |
+| `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 | 0.0% |
+| `torch.linalg` | 38 | 2 | 36 | 1 | 1 / 48 | 2.1% |
+| `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 | 100.0% |
+| `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 | 100.0% |
+| `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 | 53.3% |
+| `torch.nn.functional` | 131 | 131 | 0 | 131 | 157 / 157 | 100.0% |
+| `torch.nn.init` | 18 | 18 | 0 | 18 | 18 / 18 | 100.0% |
+| `torch.nn.utils.rnn` | 4 | 4 | 0 | 4 | 4 / 4 | 100.0% |
+| `torch.nn.utils.rnn.PackedSequence` | 4 | 4 | 0 | 4 | 5 / 5 | 100.0% |
+| `torch.optim` | 12 | 12 | 0 | 12 | 24 / 35 | 68.6% |
+| `torch.random` | 5 | 5 | 0 | 5 | 5 / 5 | 100.0% |
+| `torch.special` | 53 | 12 | 41 | 12 | 12 / 53 | 22.6% |
 
 ## `Cuda`
 

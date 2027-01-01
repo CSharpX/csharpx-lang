@@ -412,6 +412,7 @@ GPU_FILES = (
     "tests/compatibility/match/nested_interface.csxx",
     "tests/compatibility/match/reference_tuple.csxx",
     "tests/compatibility/match/qualified_patterns.csxx",
+    "tests/compatibility/match/inherited_enumeration.csxx",
     "src/gpu/tile/quantized.rs", "src/gpu/tile/quantized/round.hpp",
     "src/gpu/tile/quantized/pack.mlir", "src/gpu/tile/quantized/linear.mlir",
     "src/gpu/tile/quantized/pack_cpu.hpp", "src/gpu/tile/quantized/linear_cpu.hpp",

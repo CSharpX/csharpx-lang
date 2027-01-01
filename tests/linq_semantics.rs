@@ -46,6 +46,14 @@ shared!(linq_sum_order);
 shared!(linq_sum_overflow);
 
 #[test]
+fn inherited_sequence_supports_captured_foreach_and_query_methods() {
+    profiles(
+        include_str!("compatibility/match/inherited_enumeration.csxx"),
+        "15\n14\n83\nFalse\n4\n10\n20\n",
+    );
+}
+
+#[test]
 fn sum_uses_the_projection_width_and_builtin_faults_with_only_the_linq_import() {
     profiles(
         r#"using System.Linq;

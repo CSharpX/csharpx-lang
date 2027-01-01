@@ -428,13 +428,17 @@ impl Context<'_> {
         let actual = self
             .expr(right, None)?
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: cannot infer {method} inner sequence"))?;
-        let inner = element(&actual)
+        let inner = self
+            .catalog
+            .sequence_element(&actual)
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: {method} expects an inner sequence"))?;
         ensure!(
             explicit.get(1).is_none_or(|ty| plain(ty) == plain(&inner)),
             "{at}: error CSXX2026: incompatible {method} inner type '{inner}'"
         );
-        *right = source(at, right.clone(), &actual, &inner)?;
+        if element(&actual).is_some() {
+            *right = source(at, right.clone(), &actual, &inner)?;
+        }
         let mut params = vec![item.clone(), inner.clone()];
         if !zipped {
             let key = self.selector_type(&mut args[1], &item, explicit.get(2), method)?;
@@ -701,7 +705,9 @@ impl Context<'_> {
         method: &str,
         mut args: Vec<Expr>,
     ) -> Result<(Expr, Type)> {
-        let mut item = element(ty)
+        let mut item = self
+            .catalog
+            .sequence_element(ty)
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: expected an enumerable source"))?;
         if let Some(first) = explicit.first() {
             let arity = match method {
@@ -725,7 +731,13 @@ impl Context<'_> {
                 "{at}: error CSXX2026: {method} expects a source of '{first}', found '{item}'"
             );
         }
-        let mut input = source(at, receiver, ty, &item)?;
+        // Custom classes already implement the projected IEnumerable<T>.
+        // Let the binder convert it directly, with no array/list wrapper.
+        let mut input = if element(ty).is_some() {
+            source(at, receiver, ty, &item)?
+        } else {
+            receiver
+        };
         if matches!(
             method,
             "Join" | "LeftJoin" | "RightJoin" | "GroupJoin" | "Zip"

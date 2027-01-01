@@ -550,6 +550,10 @@ impl Catalog {
         })
     }
 
+    pub fn sequence_element(&self, ty: &Type) -> Option<Type> {
+        element(ty).or_else(|| element(&self.projection(ty, stdlib::SEQUENCE)?))
+    }
+
     fn projection(&self, ty: &Type, target: &str) -> Option<Type> {
         let mut found = None;
         for (_, shape, map) in self.hierarchy(ty) {

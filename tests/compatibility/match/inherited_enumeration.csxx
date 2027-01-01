@@ -1,0 +1,44 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+var seq = new Numbers(3, 5, 7);
+int total = 0;
+foreach (var item in seq)
+{
+    Func<int> capture = () => item;
+    total += capture();
+}
+Console.WriteLine(total);
+Console.WriteLine(seq.Where(x => x > 3).Select(x => x + 1).Sum());
+Console.WriteLine(seq.Zip(seq, (a,b) => a*b).Sum());
+Console.WriteLine(seq.Contains(3));
+Console.WriteLine(seq.Steps);
+foreach (var n in new Plain()) Console.WriteLine(n);
+class Sequence<T> : IEnumerable<T>
+{
+    private T[] values;
+    public int Steps;
+    public Sequence(T[] values) { this.values = values; }
+    public IEnumerator<T> GetEnumerator()
+    {
+        Steps++;
+        return values.AsEnumerable().GetEnumerator();
+    }
+#if !CSHARPX
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+#endif
+}
+class Numbers : Sequence<int>
+{
+    public Numbers(params int[] values) : base(values) {}
+    public bool Contains(int value) => false;
+}
+class Plain : PatternBase {}
+class PatternBase { public Cursor GetEnumerator() => new Cursor(); }
+class Cursor : CursorBase {}
+class CursorBase
+{
+    private int k;
+    public bool MoveNext() => ++k < 3;
+    public int Current => k*10;
+}

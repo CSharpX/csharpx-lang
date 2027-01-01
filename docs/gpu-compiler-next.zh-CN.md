@@ -2821,3 +2821,26 @@ Roslyn 与 Debug/Release 逐项比对 15 个结果，包括 `is not`、短路、
 switch、泛型别名、枚举和整型常量。外部访问私有类型仍报 CSXX2017。
 单独运行 `cargo test --test choices -- qualified_type` 和
 `cargo test --test objects -- private_nested_types`。
+
+## P0.58 foreach、闭包和 LINQ 的继承集合元素推断
+
+`foreach (var layer in nn.ModuleList<Linear>(d))` 报 CSXX2010。
+`GetEnumerator` 在泛型基类中定义，旧的预检查只看最终具体类，手写调用该方法却能成功。
+
+- `src/sema/aggregates.rs` 构造循环时沿 `contracts.chain(name)` 查找 GetEnumerator。
+  保留结构体成员表回退和现有 `invoke`，由它检查可见性及重载。Current 统一交给
+  `member`，优先采用离当前类型最近的声明。同一层先选 `#get_Current`，再选
+  CSharpX 内部的 `Current()`。不能在每轮复制值类型迭代器，继续使用原来的本地槽和 Dispose 清理。
+- `src/functional/types.rs::Catalog::sequence_element` 先匹配内建数组和集合。
+  未匹配时对继承链做 `projection(actual, stdlib::SEQUENCE)`，每经过一层都代入
+  当前实参，例如 `Numbers -> Sequence<int> -> IEnumerable<int>`。只有唯一投影才使用。
+  `src/functional.rs` 在进入循环体前就给迭代变量装上元素类型，闭包才能捕获正确的变量。
+- `src/functional/expressions.rs` 先筛可能的 LINQ 名称再查投影，避免所有实例调用都遍历
+  基类。保留可用的实例方法。`src/functional/linq.rs` 普通查询和 Join / Zip 内序列同样处理。
+  自定义实现已经满足接口，直接让绑定器做转换，避免多一次物化和重复枚举。
+
+`cargo test --test linq_semantics -- inherited_sequence` 在 GC 压力下跑两档。
+`tests/compatibility/match/inherited_enumeration.csxx` 对照 Roslyn，期望
+`15,14,83,False,4,10,20`。其中 False 验证自定义 Contains 优先于扩展，
+4 验证 foreach、Where 及 Zip 两侧总共取了四次枚举器。
+CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实现该接口。

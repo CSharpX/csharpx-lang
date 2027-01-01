@@ -566,7 +566,7 @@ impl Context<'_> {
                 let src = self.expr(source, None)?;
                 let item = ty.clone().or_else(|| match src.as_ref()? {
                     t if t.span_view() => t.view_element(),
-                    t => element(t),
+                    t => self.catalog.sequence_element(t),
                 });
                 if ty.is_none() && self.in_iterator {
                     *ty = item.clone();

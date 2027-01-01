@@ -1090,7 +1090,10 @@ impl Context<'_> {
         args: &[Expr],
         explicit: &[Type],
     ) -> bool {
-        if !matches!(e.qualifier, Some(Qualifier::Extension(_))) {
+        let user_sequence = element(owner).is_none();
+        if !matches!(e.qualifier, Some(Qualifier::Extension(_)))
+            && (!user_sequence || self.catalog.methods(owner, method).is_empty())
+        {
             return false;
         }
         if !self.catalog.imports_linq(&e.loc) {
@@ -1209,9 +1212,10 @@ impl Context<'_> {
                     || ty
                         .as_ref()
                         .is_some_and(|t| self.catalog.signature(t).is_some())
-                    || ty
-                        .as_ref()
-                        .is_some_and(|t| element(t).is_some() && super::linq::extension(t, last))
+                    || ty.as_ref().is_some_and(|t| {
+                        super::linq::extension(t, last)
+                            && self.catalog.sequence_element(t).is_some()
+                    })
                     || ty
                         .as_ref()
                         .and_then(|t| self.catalog.field(t, last))
@@ -1314,8 +1318,8 @@ impl Context<'_> {
             return Ok(Some(ty));
         }
         if let Some(base) = obj.as_ref()
-            && element(&owner).is_some()
             && super::linq::extension(&owner, &method)
+            && self.catalog.sequence_element(&owner).is_some()
             && !self.source_query(e, &owner, &method, &args, &explicit)
         {
             ensure!(

@@ -430,10 +430,14 @@ impl Checker<'_> {
         if let Some(prop_owner) = prop_owner {
             let getter_id = ast::getter_name(name);
             if name == "Current"
-                && !self
-                    .symbols
-                    .contains_key(&(prop_owner.as_str(), getter_id.as_str()))
-                && self.symbols.contains_key(&(prop_owner.as_str(), "Current"))
+                && self.contracts.chain(&prop_owner).find_map(|decl| {
+                    if self.symbols.contains_key(&(decl, getter_id.as_str())) {
+                        return Some(false);
+                    }
+                    self.symbols
+                        .contains_key(&(decl, "Current"))
+                        .then_some(true)
+                }) == Some(true)
             {
                 return self.invoke(loc, base, "Current", &[], false, None);
             }
@@ -1344,7 +1348,10 @@ impl Checker<'_> {
                 if matches!(
                     name.split('<').next(),
                     Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
-                ) || self.symbols.contains_key(&(name.as_str(), "GetEnumerator"))
+                ) || self
+                    .contracts
+                    .chain(name)
+                    .any(|decl| self.symbols.contains_key(&(decl, "GetEnumerator")))
                     || matches!(ty_source, Type::Struct(_))
                         && self.symbols.contains_key(&(
                             ast::struct_members(name).as_str(),
@@ -1363,22 +1370,11 @@ impl Checker<'_> {
                     cond.ty == Bool,
                     "{loc}: error CSXX2010: MoveNext must return bool"
                 );
-                let table;
-                let owner = match &iter_type {
-                    Type::Class(c) => c.as_str(),
-                    Type::Struct(c) => {
-                        table = ast::struct_members(c);
-                        table.as_str()
-                    }
-                    _ => bail!("{loc}: error CSXX2010: invalid enumerator '{iter_type}'"),
-                };
-                let item = if self.symbols.contains_key(&(owner, "Current"))
-                    && !self.symbols.contains_key(&(owner, "#get_Current"))
-                {
-                    self.invoke(loc, iter(), "Current", &[], false, None)?
-                } else {
-                    self.member(loc, iter(), "Current")?
-                };
+                ensure!(
+                    matches!(iter_type, Type::Class(_) | Type::Struct(_)),
+                    "{loc}: error CSXX2010: invalid enumerator '{iter_type}'"
+                );
+                let item = self.member(loc, iter(), "Current")?;
                 (item, 0, cond, None)
             }
             Type::Class(name) if stdlib::collection(name) => {

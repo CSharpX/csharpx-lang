@@ -488,8 +488,10 @@ detaching it first.
   `corrcoef` and `renorm` on both `torch` and `Tensor`. Renormalization
   retains the selected axis and computes a norm over all other axes. Its
   backward pass combines the direct and norm gradients before rounding to
-  the input dtype. Run `tools/verify_torchsharp.py` with
-  `--group statistics_and_renorm --group renorm_precision`. These operations
+  the input dtype. Backward needs the input values. A write to the output
+  under `no_grad()` is allowed unless another operation saved those values.
+  Run `tools/verify_torchsharp.py` with `--group statistics_and_renorm
+  --group renorm_precision --group renorm_history`. These operations
   can involve host data access, including weight validation.
 - [Comparisons](../libraries/TorchSharp/Comparison.csxx) return Bool tensors.
   Use `x is null` for null tests and `object.ReferenceEquals(x, y)` for
@@ -648,8 +650,10 @@ detaching it first.
   product when the rows of A can be merged. A physical [B,K,M] transpose
   keeps the batch axis. A partial broadcast with two nontrivial batch axes
   uses the [four-extent overload](#dense-matrix-tiles) for FP32, FP16 and BF16.
-  For this nonempty device path, other real dtypes require explicit CPU
-  placement. Higher-rank partial broadcasts of these three floating types
+  FP64 uses a separate [CSharpX kernel](../libraries/TorchSharp/Kernels.BroadcastMatmul64.csxx)
+  with double-precision multiplication and accumulation. For this nonempty
+  device path, integer matrices require explicit CPU placement.
+  Higher-rank partial broadcasts of FP32, FP16 and BF16
   use individual device calls with offsets, visible as `CSXX_MATMUL_OFFSETS`
   with tracing. A strided view may require packing. Complex products
   compose real products. These rules do not guarantee device residency
@@ -3059,6 +3063,16 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   for the [forward and gradient example](../examples/TorchBatchBroadcast/Program.csxx).
   See the [validation report](gpu-broadcast-validation.zh-CN.md) for
   supported layouts, errors and hardware commands.
+- TorchSharp uses `BroadcastMatmulDouble` for FP64 partial broadcasts with
+  two nontrivial batch axes. This raw kernel takes the checked output
+  extents, four singleton flags and two transpose flags. NVIDIA uses native
+  double precision. Ascend uses CSharpX software FP64 with the SIMT or
+  block DMA path. `gpu plan` reports the kernel in `launch_abi` with
+  `software_fp64` set on Ascend. The three typed matrix tiles above keep
+  their separate precision contracts. Run `cargo test --test gpu --
+  broadcast_double_runs_generated_products_without_narrowing` for host
+  checks of the emitted bodies and `verify_gpu_ptx.py` to check the
+  FP64 instructions on CUDA. Both checks can run without vendor devices.
 - `csxx gpu plan examples/GpuMatmul --backend nvidia` shows the register
   and block shapes. The [SIMT emitter](../src/gpu/tile/matrix.rs) masks
   reduction tails, uses two barriers for each K tile and writes four guarded

@@ -17,6 +17,11 @@ Scalar truth = true;
 if (!truth.ToBoolean() || truth.Type != ScalarType.Bool || ((short)22).ToScalar().ToInt16() != 22 ||
     0.25f.ToScalar().ToDouble() != 0.25 || (1.0f,-2.0f).ToScalar().ToComplexFloat32().Imaginary != -2.0f)
     throw new Exception("Scalar conversions");
+var number = new System.Numerics.Complex(1.00000000001, -2.00000000001);
+Scalar z = number;
+if (z.Type != complex128 || z.ToComplexFloat64() != number ||
+    number.ToScalar().ToComplexFloat64() != number || value.ToComplexFloat64().Imaginary != 0)
+    throw new Exception("Complex scalar conversion lost precision");
 int rejected = 0;
 try { value.ToByte(); } catch (OverflowException) { rejected++; }
 value.Dispose();

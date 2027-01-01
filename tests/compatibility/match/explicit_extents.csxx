@@ -1,0 +1,10 @@
+using System;
+const int Rows = 1+1;
+var a = new int[Rows,1+2] {{1,2,3},{4,5,6}};
+var b = new int[0,3] {};
+var c = new int[2,0,5] {{},{}};
+var d = new long[1+1] {7,8};
+Console.WriteLine(a[1,2]);
+Console.WriteLine(b.GetLength(1));
+Console.WriteLine(c.GetLength(2));
+Console.WriteLine(d[0]+d[1]);

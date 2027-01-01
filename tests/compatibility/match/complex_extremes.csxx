@@ -1,0 +1,16 @@
+using System;
+using System.Numerics;
+
+var z = Complex.Zero;
+Console.WriteLine(Complex.IsRealNumber(z));
+Console.WriteLine(Complex.IsImaginaryNumber(z));
+Console.WriteLine(Complex.IsImaginaryNumber(Complex.ImaginaryOne));
+Console.WriteLine(Complex.IsNaN(new Complex(double.NaN,double.PositiveInfinity)));
+Console.WriteLine(Complex.Abs(new Complex(double.NaN,double.PositiveInfinity)) == double.PositiveInfinity);
+Console.WriteLine(Complex.Sqrt(new Complex(-1.0,-0.0)).Imaginary);
+Console.WriteLine(Complex.Abs(Complex.Exp(Complex.ImaginaryOne * Math.PI) + 1.0)<1e-12);
+Console.WriteLine(Complex.Abs(Complex.One/Complex.ImaginaryOne+Complex.ImaginaryOne)<1e-12);
+Console.WriteLine(Complex.Abs(Complex.Sqrt(new Complex(1e280,1e280)))>1e140);
+var values = new Complex[2,2] {{new Complex(1.0,2.0),Complex.One},{Complex.ImaginaryOne,Complex.Zero}};
+Console.WriteLine(values[0,0].Real==1.0 && values[1,0].Imaginary==1.0);
+Console.WriteLine(values[0,0].Equals(new Complex(1.0,2.0)));

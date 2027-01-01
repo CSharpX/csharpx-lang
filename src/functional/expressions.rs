@@ -206,14 +206,18 @@ impl Context<'_> {
                 }
                 elem.map(|t| Type::Array(Box::new(t)))
             }
-            E::NewMatrix(t, extents, items) => {
+            E::NewMatrix(t, extents, items) | E::SizedInit(t, extents, items, _) => {
                 for arg in extents.iter_mut() {
                     self.expr(arg, None)?;
                 }
                 for v in items {
                     self.expr(v, Some(t))?;
                 }
-                Some(Type::Matrix(Box::new(t.clone()), extents.len()))
+                if extents.len() == 1 {
+                    Some(Type::Array(Box::new(t.clone())))
+                } else {
+                    Some(Type::Matrix(Box::new(t.clone()), extents.len()))
+                }
             }
             E::With(base, fields) => {
                 let owner = self.expr(base, None)?;

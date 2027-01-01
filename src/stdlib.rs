@@ -69,6 +69,7 @@ pub const STRING_COMPARISON: &str = "System.StringComparison";
 pub const STRING_SPLIT_OPTIONS: &str = "System.StringSplitOptions";
 pub const MIDPOINT_ROUNDING: &str = "System.MidpointRounding";
 pub const RANDOM: &str = "System.Random";
+pub const COMPLEX: &str = "System.Numerics.Complex";
 pub const BIT_OPERATIONS: &str = "System.Numerics.BitOperations";
 pub const CONVERT: &str = "System.Convert";
 pub const OBJECT: &str = "System.Object";
@@ -328,6 +329,7 @@ pub fn value_types() -> HashSet<String> {
         PANIC_HANDLER_ATTR,
         VECTOR128,
         VECTOR256,
+        COMPLEX,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -384,6 +386,7 @@ pub fn types() -> HashSet<String> {
         PANIC_HANDLER_ATTR,
         VECTOR128,
         VECTOR256,
+        COMPLEX,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -1072,6 +1075,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             RANDOM,
             "stdlib/Random.csxx",
             include_str!("../stdlib/Random.csxx"),
+        ),
+        (
+            COMPLEX,
+            "stdlib/Complex.csxx",
+            include_str!("../stdlib/Complex.csxx"),
         ),
         (
             BIT_OPERATIONS,

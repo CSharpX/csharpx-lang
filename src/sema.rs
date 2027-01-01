@@ -1126,25 +1126,7 @@ impl<'a> Checker<'a> {
                 Stmt::Block(vec![])
             }
             S::Const(ty, name, init) => {
-                self.validate_nameofs_in_expr(init)?;
-                let mut env = consts::ConstEnv {
-                    current_class: self.definition.class.clone(),
-                    entries: self.const_entries,
-                    table: self.consts,
-                    evaluated: Some(self.const_values),
-                    cache: None,
-                    visiting: None,
-                    local_consts: Some(&self.scopes),
-                    fn_locals: Vec::new(),
-                    fuel: 10_000,
-                    contracts: self.contracts,
-                    layouts: self.layouts,
-                    objects: self.objects,
-                    statics: self.statics,
-                    symbols: self.symbols,
-                    expansion: self.expansion,
-                };
-                let folded = env.eval_as(init, ty, 0, self.overflow)?;
+                let folded = self.local_constant(init, ty)?;
                 self.declare_const(loc, name, ty, folded)?;
                 Stmt::Block(vec![])
             }
@@ -2065,13 +2047,27 @@ impl<'a> Checker<'a> {
                 let receiver = self.expr(base)?;
                 self.member_access(loc, receiver, name, matches!(base.kind, A::Base))
             }
-            A::NewMatrix(item, dims, values) => {
+            A::NewMatrix(item, dims, values) | A::SizedInit(item, dims, values, _) => {
+                let dims = dims.iter().enumerate().map(|(i, dim)| {
+                    let A::SizedInit(_, _, _, observed) = &node.kind else {
+                        return self.array_operand(dim, true);
+                    };
+                    let size = self.local_constant(dim, &Int)?;
+                    let E::Const(n) = size.kind else {
+                        bail!("{}: error CSXX2010: expected a constant int array length", dim.loc);
+                    };
+                    ensure!(n >= 0, "{}: error CSXX2010: negative array length", dim.loc);
+                    if let Some(actual) = observed[i] {
+                        ensure!(actual as i64 == n,
+                            "{}: error CSXX2010: expected {n} elements on axis {}, found {actual}", dim.loc, i + 1);
+                    }
+                    Ok(size)
+                }).collect::<Result<Vec<_>>>()?;
+                if dims.len() == 1 {
+                    return self.array(loc, Some(item), None, values);
+                }
                 let ty = Type::Matrix(Box::new(item.clone()), dims.len());
                 self.validate_type(loc, &ty)?;
-                let dims = dims
-                    .iter()
-                    .map(|dim| self.array_operand(dim, true))
-                    .collect::<Result<_>>()?;
                 let values = values
                     .iter()
                     .map(|v| self.value_as(v, item.clone()))
@@ -3456,6 +3452,28 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         self.resolve_nameof_type(loc, target).map(|_| ())
+    }
+
+    fn local_constant(&mut self, init: &ast::Expr, ty: &Type) -> Result<Expr> {
+        self.validate_nameofs_in_expr(init)?;
+        let mut env = consts::ConstEnv {
+            current_class: self.definition.class.clone(),
+            entries: self.const_entries,
+            table: self.consts,
+            evaluated: Some(self.const_values),
+            cache: None,
+            visiting: None,
+            local_consts: Some(&self.scopes),
+            fn_locals: Vec::new(),
+            fuel: 10_000,
+            contracts: self.contracts,
+            layouts: self.layouts,
+            objects: self.objects,
+            statics: self.statics,
+            symbols: self.symbols,
+            expansion: self.expansion,
+        };
+        env.eval_as(init, ty, 0, self.overflow)
     }
 
     fn validate_nameofs_in_expr(&mut self, expr: &ast::Expr) -> Result<()> {

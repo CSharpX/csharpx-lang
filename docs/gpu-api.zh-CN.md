@@ -1,8 +1,8 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1333 / 1640（81.3%），按完整方法声明文本匹配 1862 / 2364（78.8%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1334 / 1640（81.3%），按完整方法声明文本匹配 1864 / 2364（78.8%）。**
 
-还差 502 条声明。其中 331 条缺少同名方法，171 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 500 条声明。其中 330 条缺少同名方法，170 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
@@ -18,7 +18,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | `DisposeScope` | 9 | 9 | 0 | 9 | 26 / 27 | 96.3% |
 | `LifetimeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 | 18 / 20 | 90.0% |
-| `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 | 92.0% |
+| `ScalarExtensionMethods` | 14 | 14 | 0 | 14 | 25 / 25 | 100.0% |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 | 50.0% |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
 | `Utils.TensorAccessor` | 8 | 8 | 0 | 8 | 10 / 10 | 100.0% |
@@ -114,14 +114,12 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `ScalarExtensionMethods`
 
-### 已同名（13）
+### 已同名（14）
 
-- `ToBFloat16`、`ToBFloat16Scalar`、`ToBoolean`、`ToByte`、`ToComplexFloat32`、`ToDouble`、`ToHalf`、`ToInt16`
-- `ToInt32`、`ToInt64`、`ToSByte`、`ToScalar`、`ToSingle`
+- `ToBFloat16`、`ToBFloat16Scalar`、`ToBoolean`、`ToByte`、`ToComplexFloat32`、`ToComplexFloat64`、`ToDouble`、`ToHalf`
+- `ToInt16`、`ToInt32`、`ToInt64`、`ToSByte`、`ToScalar`、`ToSingle`
 
-### 缺少（1）
-
-- `ToComplexFloat64`
+### 缺少（0）
 
 ## `TensorExtensionMethods`
 

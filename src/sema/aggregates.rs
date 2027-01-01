@@ -957,7 +957,7 @@ impl Checker<'_> {
                 (Some(t), _) if matches!(v.qualifier, Some(ast::Qualifier::Collection)) => {
                     self.value_as(v, t.clone())
                 }
-                (Some(t), A::Default(None)) => self.value_as(v, t.clone()),
+                (Some(t), A::Default(None) | A::TargetNew(..)) => self.value_as(v, t.clone()),
                 _ => self.expr(v),
             })
             .collect::<Result<Vec<_>>>()?;

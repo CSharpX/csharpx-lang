@@ -71,6 +71,7 @@ public sealed class Scalar : IDisposable
     public static implicit operator Scalar(float value) => new Scalar((double)value,0.0,false);
     public static implicit operator Scalar(double value) => new Scalar(value,0.0,false);
     public static implicit operator Scalar((float, float) value) => new Scalar(value.Item1,value.Item2,true);
+    public static implicit operator Scalar(System.Numerics.Complex value) => new Scalar(value.Real,value.Imaginary,true);
 
     public void Dispose() { disposed = true; }
 }
@@ -88,6 +89,7 @@ public static class ScalarExtensionMethods
     public static Scalar ToScalar(this float value) => value;
     public static Scalar ToScalar(this double value) => value;
     public static Scalar ToScalar(this (float, float) value) => value;
+    public static Scalar ToScalar(this System.Numerics.Complex value) => value;
     public static Scalar ToBFloat16Scalar(this float value) => (BFloat16)value;
     public static bool ToBoolean(this Scalar value) => value.Truth();
     public static byte ToByte(this Scalar value) => (byte)value.Integer(byte.MinValue,byte.MaxValue);
@@ -100,6 +102,7 @@ public static class ScalarExtensionMethods
     public static float ToSingle(this Scalar value) => (float)value.RealNumber();
     public static double ToDouble(this Scalar value) => value.RealNumber();
     public static (float Real, float Imaginary) ToComplexFloat32(this Scalar value) => ((float)value.RealPart(), (float)value.ImaginaryPart());
+    public static System.Numerics.Complex ToComplexFloat64(this Scalar value) => new System.Numerics.Complex(value.RealPart(),value.ImaginaryPart());
 }
 
 public static partial class torch

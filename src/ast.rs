@@ -889,6 +889,9 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     Cell(Box<Expr>, Vec<Expr>),
     NewMatrix(Type, Vec<Expr>, Vec<Expr>),
+    // Explicit lengths with an initializer. An axis below an empty row
+    // has no observed length, so its declared size must survive lowering.
+    SizedInit(Type, Vec<Expr>, Vec<Expr>, Vec<Option<usize>>),
     StackAlloc(Type, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),

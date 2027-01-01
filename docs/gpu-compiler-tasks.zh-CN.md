@@ -125,6 +125,24 @@ cargo test --locked --offline --test torchsharp -- tensor_accessors
 - `wide_array` 已通过。移植 [aggregates.rs](../src/sema/aggregates.rs) 的 `array_operand`、`array` 和 `index`，以及 [sema.rs](../src/sema.rs) 的 `NewMatrix` 与 `Cell` 分支。只改变数组维度和数组下标，字符串、Span 和自定义索引器继续按各自签名处理。[对照程序](../tests/compatibility/match/wide_array.csxx) 检查隐式转换、复合赋值、异常与求值顺序。数组总元素数仍受 Int32 限制。超宽矩形下标的策略见 [P0.83](gpu-compiler-next.zh-CN.md#p083宽整数数组维度与下标)。
 - `outer_method_group` 已通过。将 [namespaces.rs](../src/namespaces.rs) 的 `lexical_methods` 与 `static_value_owner` 一同移植，保持 `static_value` 对词法作用域的限定早于方法组推断与委托转换。[正例](../tests/compatibility/match/outer_method_group.csxx) 覆盖重载、继承、遮蔽、委托相等和泛型参数捕获。[反例](../tests/compatibility/reject/outer_instance_group.csxx) 仍应报告 CSXX2017。
 
+### 3.2　复数值类型和显式数组长度
+
+下面的用例已在实验分支实现，可作为移植时的最小检查。
+
+```cs
+using System;
+using System.Numerics;
+const int Rows = 1 + 1;
+var z = new Complex[Rows,1] {{Complex.One},{Complex.ImaginaryOne}};
+Console.WriteLine((z[0,0] * z[1,0]).Imaginary);  // 1
+Console.WriteLine(new int[2,0,5] {{},{}}.GetLength(2)); // 5
+```
+
+1. 在 [数组解析](../src/parser/aggregates.rs) 中，`sized_init` 复用 `matrix_elements`。`SizedInit` 保存原始维度表达式、扁平元素和每轴观察到的长度。空数组下面的轴为 `None`，不能推成零。类型推断、命名空间解析、泛型替换和迭代器遍历必须包含两个表达式列表。
+2. 在 [语义检查](../src/sema.rs) 中将局部常量的环境抽出为 `local_constant`。只有同时带初始化器时才按常量 `int` 求值、拒绝负数、逐轴比对。单独的 `new T[n]` 仍接受运行时表达式。秩一回到 `array`，其余复用 `Matrix`，无需新增 LLVM 分配路径。
+3. 在 [标准库注册](../src/stdlib.rs) 中加入 [Complex](../stdlib/Complex.csxx)。主机复数为两个 `double` 的值类型。不要自动把这个结构体传给设备内核。后续 Tile 优化可把交错的 `float` 对在加载后拆成两条向量，在写出前重新交错。地址按物理分量计算，最后一块分别验证实部和虚部的掩码。共轭只改变虚部符号，必须保留有符号零。
+4. 执行 `cargo test --test choices`，再用 `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix complex`。把前缀换为 `explicit_extents` 和 `extent_` 可分别核对显式长度正例和六个反例。
+
 ## 4　设备编译器与 tile-rs 的对应改动
 
 [33 个公开计算样例](gpu-tile-rs.zh-CN.md)用同一套 `.csxx` 实现。[逐项调用表](gpu-tile-dispatch.zh-CN.md)把已经测得的 CPU 后端提交与静态设备计划分列。可以用它作为下面优化的基线。参考的是 [tile-rs](https://github.com/yijunyu/tile-rs) 的[公开文档和样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)，未审阅非公开的 Rust 后端实现。

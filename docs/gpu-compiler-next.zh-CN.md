@@ -3418,3 +3418,8 @@ int sum = __reduce_add_sync(mask, value);
 - [LDL.csxx](../libraries/TorchSharp/LDL.csxx) 实现 `ldl_factor`、`ldl_factor_ex`、`ldl_solve`，元组字段保持 TorchSharp 的 `LU` 拼写。仅支持实对称输入，`hermitian` 两种取值相同。参照 [LAPACK 对称分解](https://github.com/Reference-LAPACK/lapack/blob/v3.12.1/SRC/dsytf2.f) 和[求解约定](https://netlib.org/lapack/double/dsytrs.f)，下三角按 Bunch–Kaufman 选择 1×1、2×2 主元。矩阵奇异时记录首个零主元的一基下标，不检查错误时不回读。反向与当前 PyTorch 一样明确拒绝。
 - [Kernels.LDL.Shared.csxx](../libraries/TorchSharp/Kernels.LDL.Shared.csxx) 正序交替做置换和前代，解小对角块，再逆序回代和撤销交换。调用者可传任意 Int32 主元。在取负或形成地址之前检查位置、范围以及成对的负编码。`int.MinValue`、不成对编码和已经消去的行号均被拦截。每个右端列独立执行，每个矩阵只有首列写入状态。A2/A3 分解与求解分别使用 11264 和 18432 字节片上缓存。
 - [TorchLDL.csxx](../tests/gpu/TorchLDL.csxx) 和生成代码内存模型检查无回读、异常、保护区、批次与列。`ldl_factors` 逐项对比 54 个张量、858 个数，最大绝对误差原生 4.77e-6，CPU 模拟设备 3.81e-6。此机 PyTorch 2.14 在 `[2,1,4,4]` 因子和 `[1,3,4,3]` 右端直接广播时触发 SIGBUS。参考端显式展开 LD、主元和右端，并核对 AX=B。CSharpX 端仍直接传入未展开的批次。
+
+## P0.116　复数标量与显式长度初始化
+
+- [Complex.csxx](../stdlib/Complex.csxx) 实现 `System.Numerics.Complex` 的主机值类型和常用算术、三角、指数、幂、对数操作。模长和平方根按最大分量缩放。范围不含完整的 .NET 泛型数值接口、格式化或全部特殊值规则。[Scalar.csxx](../libraries/TorchSharp/Scalar.csxx) 支持从双精度复数隐式转换、`ToScalar` 和 `ToComplexFloat64`，标量扩展方法清单 25/25。
+- `new Complex[2,2] {{…},{…}}` 可以保留显式形状。常量折叠和初始化个数检查分开进行，源代码与移植点见[编译器待办第 3.2 节](gpu-compiler-tasks.zh-CN.md)。两个复数程序、一个数组程序、六个非法数组用例与 Roslyn 5.9 一致。主机标量和张量设备存储需分开验证。

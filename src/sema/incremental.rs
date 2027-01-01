@@ -126,7 +126,7 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
             }
             normalize_expr_locs(term, base_line);
         }
-        E::NewMatrix(_, extents, values) => {
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
             for v in extents.iter_mut().chain(values) {
                 normalize_expr_locs(v, base_line);
             }

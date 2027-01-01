@@ -27,6 +27,30 @@ fn profiles(source: &str, expected: &str) {
 }
 
 #[test]
+fn complex_arithmetic_matches_roslyn() {
+    profiles(
+        include_str!("compatibility/match/complex_arithmetic.csxx"),
+        "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n",
+    );
+}
+
+#[test]
+fn complex_extremes_matches_roslyn() {
+    profiles(
+        include_str!("compatibility/match/complex_extremes.csxx"),
+        "True\nTrue\nTrue\nFalse\nTrue\n1\nTrue\nTrue\nTrue\nTrue\nTrue\n",
+    );
+}
+
+#[test]
+fn explicit_extents_matches_roslyn() {
+    profiles(
+        include_str!("compatibility/match/explicit_extents.csxx"),
+        "6\n3\n5\n15\n",
+    );
+}
+
+#[test]
 fn boxed_object_dispatch_and_payloads_match_roslyn() {
     profiles(
         include_str!("compatibility/match/boxed_exact.csxx"),
@@ -191,6 +215,30 @@ fn diagnoses_bad_patterns_shapes_and_skipped_writes() {
         ),
         ("string s = null; int x = s?.Length;", "CSXX2003"),
         ("var x = default;", "target type"),
+        (
+            include_str!("compatibility/reject/extent_order.csxx"),
+            "CSXX2010",
+        ),
+        (
+            include_str!("compatibility/reject/extent_dynamic.csxx"),
+            "CSXX2009",
+        ),
+        (
+            include_str!("compatibility/reject/extent_wide.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/extent_empty.csxx"),
+            "CSXX2010",
+        ),
+        (
+            include_str!("compatibility/reject/extent_vector.csxx"),
+            "CSXX2010",
+        ),
+        (
+            include_str!("compatibility/reject/extent_ragged.csxx"),
+            "CSXX1003",
+        ),
         ("int[,] bad = {{1}, {1,2}};", "equal row lengths"),
         ("int[,,] bad = {{{1}}, {{1,2}}};", "equal row lengths"),
         (

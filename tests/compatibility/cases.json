@@ -1,5 +1,8 @@
 {
   "match": {
+    "explicit_extents": { "stdout": "6\n3\n5\n15\n" },
+    "complex_extremes": { "stdout": "True\nTrue\nTrue\nFalse\nTrue\n1\nTrue\nTrue\nTrue\nTrue\nTrue\n" },
+    "complex_arithmetic": { "stdout": "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" },
     "arraybounds": { "stdout": "0:5:-1\n6:2:0:2\n9:0:8\n0:1\nlower\nupper\nlength\n" },
     "captured_out": { "stdout": "1\n5\n19\n24\n24\n1\n21\n2\nretained\n37\n42\n42\n50\n51\n" },
     "inherited_enumeration": { "stdout": "15\n14\n83\nFalse\n4\n10\n20\n" },
@@ -257,6 +260,12 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "extent_order": { "roslyn": "CS0847", "csxx": "CSXX2010" },
+    "extent_dynamic": { "roslyn": "CS0150", "csxx": "CSXX2009" },
+    "extent_wide": { "roslyn": "CS0150", "csxx": "CSXX2003" },
+    "extent_empty": { "roslyn": "CS0248", "csxx": "CSXX2010" },
+    "extent_vector": { "roslyn": "CS0847", "csxx": "CSXX2010" },
+    "extent_ragged": { "roslyn": "CS0847", "csxx": "CSXX1003" },
     "boxed_span": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "boxed_ref": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "boxed_as": { "roslyn": "CS0077", "csxx": "CSXX2003" },

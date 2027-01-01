@@ -277,7 +277,7 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, extents, values) => {
+            E::NewMatrix(ty, extents, values) | E::SizedInit(ty, extents, values, _) => {
                 self.ty(loc, ty)?;
                 for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;

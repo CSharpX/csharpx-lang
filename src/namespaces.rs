@@ -520,7 +520,7 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
                 collect_top_locals_expr(v, out);
             }
         }
-        E::NewMatrix(_, extents, values) => {
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
             for v in extents.iter().chain(values) {
                 collect_top_locals_expr(v, out);
             }
@@ -1941,7 +1941,7 @@ impl Resolver<'_> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, extents, values) => {
+            E::NewMatrix(ty, extents, values) | E::SizedInit(ty, extents, values, _) => {
                 self.ty(loc, ty)?;
                 for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;

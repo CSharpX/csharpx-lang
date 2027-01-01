@@ -81,7 +81,9 @@ pub(super) fn expr_has_await(e: &Expr) -> bool {
         E::NewArray(_, len, items) => {
             len.as_deref().is_some_and(expr_has_await) || items.iter().any(expr_has_await)
         }
-        E::NewMatrix(_, extents, values) => extents.iter().chain(values).any(expr_has_await),
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
+            extents.iter().chain(values).any(expr_has_await)
+        }
         E::StackAlloc(_, n) => expr_has_await(n),
         E::Switch(arms, def) => {
             arms.iter()
@@ -1511,7 +1513,7 @@ fn rewrite_this_in_expr(e: &mut Expr, replacement: &str, on_this_field: bool) {
                 rewrite_this_in_expr(i, replacement, on_this_field);
             }
         }
-        E::NewMatrix(_, extents, values) => {
+        E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
             for v in extents.iter_mut().chain(values) {
                 rewrite_this_in_expr(v, replacement, on_this_field);
             }
@@ -1806,7 +1808,7 @@ impl SyncStateCompiler {
                     self.rewrite_expr(i);
                 }
             }
-            E::NewMatrix(_, extents, values) => {
+            E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
                 for v in extents.iter_mut().chain(values) {
                     self.rewrite_expr(v);
                 }

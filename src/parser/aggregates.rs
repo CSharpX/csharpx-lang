@@ -119,6 +119,13 @@ impl Reader<'_> {
         Ok(ExprKind::NewMatrix(ty, sizes, values))
     }
 
+    fn sized_init(&self, ty: Type, lengths: Vec<Expr>, init: Node) -> Result<ExprKind> {
+        let mut observed = vec![None; lengths.len()];
+        let mut values = Vec::new();
+        self.matrix_elements(init, &mut observed, &mut values)?;
+        Ok(ExprKind::SizedInit(ty, lengths, values, observed))
+    }
+
     pub(super) fn new_array(&self, node: Node) -> Result<ExprKind> {
         let children = parts(node);
         if node.kind() == "implicit_array_creation_expression" {
@@ -145,6 +152,9 @@ impl Reader<'_> {
                 [init] if lengths.is_empty() && init.kind() == "initializer_expression" => {
                     self.matrix_init(ty, arity, *init)
                 }
+                [init] if lengths.len() == arity && init.kind() == "initializer_expression" => {
+                    self.sized_init(ty, lengths, *init)
+                }
                 _ => Err(self.unsupported(rank)),
             };
         }
@@ -155,13 +165,16 @@ impl Reader<'_> {
                 Some(Box::new(self.expr(n)?)),
                 vec![],
             )),
+            (Some(n), [init]) if init.kind() == "initializer_expression" => {
+                self.sized_init(ty, vec![self.expr(n)?], *init)
+            }
             (None, [init]) => self.array_init(Some(ty), *init),
             (None, []) => bail!(
                 "{}: error CSXX1003: an array requires a size or an initializer",
                 self.loc(node)
             ),
             _ => bail!(
-                "{}: error CSXX1002: omit the array size when providing an initializer",
+                "{}: error CSXX1002: unsupported array initializer",
                 self.loc(node)
             ),
         }

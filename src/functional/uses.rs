@@ -295,7 +295,7 @@ impl Uses {
                     self.expr(e);
                 }
             }
-            E::NewMatrix(_, extents, values) => {
+            E::NewMatrix(_, extents, values) | E::SizedInit(_, extents, values, _) => {
                 for v in extents.iter().chain(values) {
                     self.expr(v);
                 }

@@ -5266,6 +5266,38 @@ def bessel_functions(s):
         s.check("besInt"+name,f"special.{name}(besInt)",getattr(torch.special,name)(v))
 
 
+def integer_bits(s):
+    actions = ("bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_left_shift", "bitwise_right_shift", "gcd", "lcm")
+    for j,d in enumerate((torch.uint8,torch.int8,torch.int16,torch.int32,torch.int64)):
+        z=f"bitmap{j}"
+        info=torch.iinfo(d)
+        m=info.bits
+        x=s.tensor(z+"X",[[info.min, info.min+1, info.max,72,9,0,-7 if j else 129]],False,d)
+        y=s.tensor(z+"Y",[0,1,2,3,m-1,m,m+1,-1 if j else 255,info.max],False,d)
+        for name in actions:
+            f=getattr(torch,name)
+            s.check(z+name,f"{name}({z}X.mT,{z}Y)",f(x.mT,y))
+            s.check(z+name+"In",f"{z}X.clone().{name}_({z}X)",getattr(x.clone(),name+"_")(x))
+        s.check(z+"Not",f"{z}X.bitwise_not()",~x)
+        s.check(z+"Ne",f"{z}X.clone().not_equal_({z}X)",x.clone().not_equal_(x))
+        s.check(z+"Le",f"{z}X.clone().less_equal_({z}X)",x.clone().less_equal_(x))
+    for j,(left,right) in enumerate(((torch.bool,torch.int8),(torch.int8,torch.uint8),(torch.int16,torch.int64),
+                                     (torch.int32,torch.bool),(torch.int64,torch.int16))):
+        z=f"bitmix{j}"
+        a=s.tensor(z+"A",[[[1,9,0]],[[7,5,6]]],False,left)
+        b=s.tensor(z+"B",[[4],[0],[2],[8]],False,right)
+        for name in actions:
+            s.check(z+name,f"{z}A.{name}({z}B)",getattr(torch,name)(a,b))
+    a=s.tensor("bitsLarge",[2**61+7,-(2**61+7),2**62+1,2**62+4,0],False,torch.int64)
+    b=s.tensor("bitsOther",[-5,10,61,-7,0],False,torch.int64)
+    for name in actions:
+        s.check("bitsWide"+name,f"{name}_(bitsLarge.clone(),bitsOther)",getattr(torch,name)(a,b))
+    a=s.tensor("bitsSmall",[101,120,74,3],False,torch.int8)
+    b=s.tensor("bitsZero",257,False,torch.int64)
+    for name in actions:
+        s.check("bitsNarrow"+name,f"{name}(bitsSmall,bitsZero)",getattr(torch,name)(a,b))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5407,6 +5439,7 @@ GROUPS = (
     gamma_functions,
     incomplete_gamma,
     bessel_functions,
+    integer_bits,
 )
 
 

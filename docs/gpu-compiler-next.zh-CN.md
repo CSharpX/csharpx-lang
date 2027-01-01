@@ -3502,3 +3502,10 @@ int sum = __reduce_add_sync(mask, value);
 - [系数生成器](../tools/generate_bessel.py) 使用 mpmath 的 58 位十进制精度和 48 个 Chebyshev 节点，分别按单、双精度截断。运行 `python3 tools/generate_bessel.py --check` 可复核系数。运行时是 Clenshaw 递推，无 Python 依赖。若编译器加入乘加收缩，请保留显式窄化位置，尤其在 `Ai(-x)` 的相位、零点附近和 8 附近切换区对照误差。
 - PyTorch 2.14 本机 ARM64 CPU 的 BF16 `i0e(0)` 在标量尾部为 0.9921875，在向量区为 1。CSharpX 对 Half、BFloat16 统一采用 FP32 运算后舍入。短输入同时检查上游原始值与提升精度值之间的差距，长输入直接对照上游。`bessel_functions` 两条路径各 140 个张量、8,416 个值，最大 `|误差|/max(1,|参照|)` 为 1.68e-6。最大绝对差 1.56e290 来自 `I0(709)`，参照值约 1.23e306。
 - [专项测试](../tests/gpu/TorchBessel.csxx) 同时验证驻留、类型检查、缩放渐近值和导数。四个硬件目标通过生成检查，SM80 检查 434 个 PTX 入口。真机的三角函数误差、次正规数刷新和吞吐量仍待实测。
+
+## P0.130　任意位宽移位和整数公因数
+
+- [Bitwise.csxx](../libraries/TorchSharp/Bitwise.csxx) 先按 `result_type` 选择位宽，零维标量按目标整数类型窄化后再参与计算。支持 UInt8、Int8、Int16、Int32、Int64，同类型内核重用设备上的输入。混合类型转换和部分非连续视图仍可能通过主机。
+- [共享实现](../libraries/TorchSharp/Kernels.Bits.Shared.csxx) 按块声明两个只读区和一个不重叠写区。行或标量广播只读取实际长度。负移位和越宽移位须在生成 LLVM 移位之前分支，左移使用无符号数，右移按源值符号扩展。不能改用 C# 默认的移位计数掩码。
+- `gcd` 和 `lcm` 通过无符号绝对值避免对 Int64 最小值直接取负。小整数的绝对值在输入宽度内截断，Int8、Int16 最小值可能留负号。用余数来源追踪最终符号，`gcd(-128,127)` 对 Int8 返回 -1。`lcm` 先除后乘，32、64 位在截断后取绝对值。编译器应保持无符号除法、余数和环绕乘法，不能添加 `nsw` 或 `nuw`。
+- [回归用例](../tests/gpu/TorchIntegerBits.csxx) 检查设备驻留、同一张量读写、共享存储的两列、部分重叠拒绝、空广播与越宽移位。`integer_bits` 在原生和 CPU 模拟设备上各对照 PyTorch 134 个张量、3,458 个值，逐整数完全相同。

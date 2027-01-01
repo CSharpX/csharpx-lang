@@ -13,56 +13,123 @@ public static partial class torch
     public static Tensor bitwise_not(Tensor input) => input.bitwise_not();
     public static Tensor bitwise_not_(Tensor input) => input.bitwise_not_();
 
+    public static Tensor bitwise_left_shift(Tensor left, Tensor right) => left.bitwise_left_shift(right);
+    public static Tensor bitwise_left_shift_(Tensor left, Tensor right) => left.bitwise_left_shift_(right);
+    public static Tensor bitwise_right_shift(Tensor left, Tensor right) => left.bitwise_right_shift(right);
+    public static Tensor bitwise_right_shift_(Tensor left, Tensor right) => left.bitwise_right_shift_(right);
+    public static Tensor gcd(Tensor left, Tensor right) => left.gcd(right);
+    public static Tensor gcd_(Tensor left, Tensor right) => left.gcd_(right);
+    public static Tensor lcm(Tensor input, Tensor other) => input.lcm(other);
+    public static Tensor lcm_(Tensor input, Tensor other) => input.lcm_(other);
+
     public partial class Tensor
     {
-        public Tensor bitwise_and(Tensor other) => Bitwise(other, Test.And);
-        public Tensor bitwise_and_(Tensor other) => CopyBits(bitwise_and(other));
+        private enum Bits { And, Or, Xor, Not, ShiftLeft, ShiftRight, Gcd, Lcm }
+        public Tensor bitwise_left_shift(Tensor other) => Bitwise(other, Bits.ShiftLeft);
+        public Tensor bitwise_left_shift_(Tensor other) => CopyBits(other,Bits.ShiftLeft);
+        public Tensor bitwise_right_shift(Tensor other) => Bitwise(other, Bits.ShiftRight);
+        public Tensor bitwise_right_shift_(Tensor other) => CopyBits(other,Bits.ShiftRight);
+        public Tensor gcd(Tensor other) => Bitwise(other, Bits.Gcd);
+        public Tensor gcd_(Tensor other) => CopyBits(other,Bits.Gcd);
+        public Tensor lcm(Tensor other) => Bitwise(other, Bits.Lcm);
+        public Tensor lcm_(Tensor other) => CopyBits(other,Bits.Lcm);
+        public Tensor bitwise_and(Tensor other) => Bitwise(other, Bits.And);
+        public Tensor bitwise_and_(Tensor other) => CopyBits(other,Bits.And);
         public static Tensor operator &(Tensor left, Tensor right) => left.bitwise_and(right);
         public static Tensor operator &(Tensor left, long right) => left.bitwise_and(Wrapped(left, right));
         public static Tensor operator &(long left, Tensor right) => right.bitwise_and(Wrapped(right, left));
-        public Tensor bitwise_or(Tensor other) => Bitwise(other, Test.Or);
-        public Tensor bitwise_or_(Tensor other) => CopyBits(bitwise_or(other));
+        public Tensor bitwise_or(Tensor other) => Bitwise(other, Bits.Or);
+        public Tensor bitwise_or_(Tensor other) => CopyBits(other,Bits.Or);
         public static Tensor operator |(Tensor left, Tensor right) => left.bitwise_or(right);
         public static Tensor operator |(Tensor left, long right) => left.bitwise_or(Wrapped(left, right));
         public static Tensor operator |(long left, Tensor right) => right.bitwise_or(Wrapped(right, left));
-        public Tensor bitwise_xor(Tensor other) => Bitwise(other, Test.Xor);
-        public Tensor bitwise_xor_(Tensor other) => CopyBits(bitwise_xor(other));
+        public Tensor bitwise_xor(Tensor other) => Bitwise(other, Bits.Xor);
+        public Tensor bitwise_xor_(Tensor other) => CopyBits(other,Bits.Xor);
         public static Tensor operator ^(Tensor left, Tensor right) => left.bitwise_xor(right);
         public static Tensor operator ^(Tensor left, long right) => left.bitwise_xor(Wrapped(left, right));
         public static Tensor operator ^(long left, Tensor right) => right.bitwise_xor(Wrapped(right, left));
-        public Tensor bitwise_not() => Bitwise(this, Test.Not);
-        public Tensor bitwise_not_() => CopyBits(bitwise_not());
+        public Tensor bitwise_not() => Bitwise(this, Bits.Not);
+        public Tensor bitwise_not_() => CopyBits(this,Bits.Not);
         public static Tensor operator ~(Tensor value) => value.bitwise_not();
 
-        private Tensor CopyBits(Tensor result)
+        private Tensor CopyBits(Tensor other, Bits op)
         {
+            ValidateWrite();
+            CheckUpdateAlias(other);
+            Tensor result=Bitwise(other,op);
+            if (!SameShape(dimensions,result.dimensions)) throw new ArgumentException("In-place operations cannot change the target shape.");
             if (!torch.can_cast(result.dtype, dtype))
                 throw new ArgumentException("The bitwise result cannot be cast to the target.");
             return copy_(result);
         }
 
-        private Tensor Bitwise(Tensor other, Test op)
+        private Tensor Bitwise(Tensor other, Bits op)
         {
             if (!is_integral() || !other.is_integral())
-                throw new ArgumentException("Bitwise operations expect integer or bool tensors.");
-            if (dtype == ScalarType.Bool && other.dtype == ScalarType.Bool) return Compare(this, other, op);
-            long[] shape = torch.Broadcast(dimensions, other.dimensions);
-            var output = new Tensor(shape, torch.result_type(this, other));
-            output.version.Placement = ResolvePlacement(this, other);
-            Tensor left = Expanded(shape);
-            Tensor right = other.Expanded(shape);
-            EnsureHost(false);
-            other.EnsureHost(false);
-            for (int i = 0; i < output.count; i++)
+                throw new ArgumentException("Bitwise, gcd and lcm operations require integral inputs.");
+            ScalarType type=torch.result_type(this,other);
+            if (type==ScalarType.Bool)
             {
-                long x = ReadInteger(left.Address(i));
-                long y = other.ReadInteger(right.Address(i));
-                if (op == Test.And) output.WriteInteger(i, x & y);
-                else if (op == Test.Or) output.WriteInteger(i, x | y);
-                else if (op == Test.Xor) output.WriteInteger(i, x ^ y);
-                else output.WriteInteger(i, ~x);
+                if (op==Bits.And) return Compare(this,other,Test.And);
+                if (op==Bits.Or) return Compare(this,other,Test.Or);
+                if (op==Bits.Xor) return Compare(this,other,Test.Xor);
+                if (op==Bits.Not) return Compare(this,other,Test.Not);
+                throw new ArgumentException("Shifts, gcd and lcm need a non-bool result type.");
+            }
+            int placement=ResolvePlacement(this,other);
+            long[] shape=torch.Broadcast(dimensions,other.dimensions);
+            var output=new Tensor(shape,type);
+            output.version.Placement=placement;
+            if (dimensionNames!=null || other.dimensionNames!=null) output.InferNames(this,other,Op.Add,-1);
+            if (output.count==0) return output;
+#if CSXX_GPU_HOST
+            if (placement>=0)
+            {
+                output.DeviceBits(this,other,(int)op);
+                return output;
+            }
+#endif
+            Tensor left=CastData(type).Expanded(shape);
+            Tensor right=other.CastData(type).Expanded(shape);
+            left.EnsureHost(false);
+            right.EnsureHost(false);
+            int width=(int)output.ElementSize*8;
+            for (int i=0;i<output.count;i++)
+            {
+                long x=left.ReadInteger(left.Address(i));
+                long y=right.ReadInteger(right.Address(i));
+                output.WriteInteger(i,IntegerFunctions.BitWord(x,y,(int)op,width));
             }
             return output;
         }
+
+#if CSXX_GPU_HOST
+        private void DeviceBits(Tensor left, Tensor right, int op)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor a=left.MapOperandView(dtype,dimensions,count);
+                Tensor b=object.ReferenceEquals(left,right) ? a : right.MapOperandView(dtype,dimensions,count);
+                nint x=DisposeScope.Input(a,0);
+                nint y=object.ReferenceEquals(a,b) ? x : DisposeScope.Input(b,1);
+                nint dst=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=1+(count-1)/256;
+                nint stream=DisposeScope.BeginDispatch();
+                int rc;
+                if (dtype==torch.int64) rc=Kernels.BitMapLong(blocks,256,x,y,dst,a.count,b.count,count,op,stream);
+                else if (dtype==torch.int32) rc=Kernels.BitMapInt(blocks,256,x,y,dst,a.count,b.count,count,op,stream);
+                else if (dtype==torch.int16) rc=Kernels.BitMapShort(blocks,256,x,y,dst,a.count,b.count,count,op,stream);
+                else if (dtype==torch.int8) rc=Kernels.BitMapSigned(blocks,256,x,y,dst,a.count,b.count,count,op,stream);
+                else if (dtype==torch.uint8) rc=Kernels.BitMapByte(blocks,256,x,y,dst,a.count,b.count,count,op,stream);
+                else throw new ArgumentException("Unknown integer tensor type.");
+                Cuda.Check(rc);
+                AttachDevice(dst,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
     }
 }

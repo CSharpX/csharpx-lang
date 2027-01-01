@@ -1309,3 +1309,11 @@ fn bessel_airy_scaled_outputs_and_second_derivatives() {
         "Torch Bessel and Airy passed\n"
     );
 }
+
+#[test]
+fn integer_bits_gcd_lcm_retain_width_and_guard_overlapping_views() {
+    assert_eq!(
+        run(include_str!("gpu/TorchIntegerBits.csxx"), true),
+        "Torch integer bits passed\n"
+    );
+}

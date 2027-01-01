@@ -67,6 +67,7 @@ public static partial class torch
         public Tensor ne(long target) => ne(Wrapped(this, target));
         public Tensor ne(double target) => ne(Wrapped(this, target));
         public Tensor ne_(Tensor target) => copy_(ne(target));
+        public Tensor not_equal_(Tensor target) => ne_(target);
         public static Tensor operator !=(Tensor left, Tensor right) => left.ne(right);
         public static Tensor operator !=(Tensor left, long right) => left.ne(right);
         public static Tensor operator !=(long left, Tensor right) => Wrapped(right, left).ne(right);
@@ -89,6 +90,7 @@ public static partial class torch
         public Tensor le(long target) => le(Wrapped(this, target));
         public Tensor le(double target) => le(Wrapped(this, target));
         public Tensor le_(Tensor target) => copy_(le(target));
+        public Tensor less_equal_(Tensor target) => le_(target);
         public static Tensor operator <=(Tensor left, Tensor right) => left.le(right);
         public static Tensor operator <=(Tensor left, long right) => left.le(right);
         public static Tensor operator <=(long left, Tensor right) => Wrapped(right, left).le(right);

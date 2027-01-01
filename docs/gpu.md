@@ -440,7 +440,12 @@ detaching it first.
   broadcast gradients and checks that the condition was not modified.
   Same-type comparisons except FP64, Bool logic and the four byte widths
   of selection use [device kernels](../libraries/TorchSharp/DeviceMasks.csxx).
-  Integer bitwise operations and special-value classification run on the host.
+  [Integer maps](../libraries/TorchSharp/Kernels.Bits.Shared.csxx) run
+  `& | ^ ~`, `bitwise_left_shift`, `bitwise_right_shift`, `gcd` and `lcm`
+  in five integer storage types. Shift counts outside the result width
+  produce zero for left shifts or the sign extension for right shifts.
+  Mixed-type conversions and some strided inputs can stage through the host.
+  Special-value classification runs on the host.
 - [Triangular solves](../libraries/TorchSharp/TriangularSolve.csxx) accept
   left or right systems, broadcast batch dimensions and implicit unit
   diagonals. A matching `@out` may be a strided view. [Cholesky](../libraries/TorchSharp/Cholesky.csxx)

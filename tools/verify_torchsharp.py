@@ -3206,6 +3206,68 @@ def interpolation(s):
     s.check("usF","nn.functional.upsample(usX,usSize)",F.interpolate(x,(6,4)))
 
 
+def shuffle_and_bilinear(s):
+    for i,(name,shape,k,dtype) in enumerate([
+        ("pixel_shuffle",(12,3,7),2,torch.float32),
+        ("pixel_shuffle",(2,1,9,5,2),3,torch.float64),
+        ("pixel_shuffle",(1,8,2,3),2,torch.float16),
+        ("pixel_shuffle",(0,8,2,4),2,torch.float32),
+        ("pixel_shuffle",(2,4,3,2),2,torch.uint8),
+        ("pixel_unshuffle",(2,3,10,6),2,torch.float32),
+        ("pixel_unshuffle",(1,2,3,6,9),3,torch.float64),
+        ("pixel_unshuffle",(2,3,4,6),2,torch.bfloat16),
+        ("pixel_unshuffle",(0,4,2,2),2,torch.float32),
+        ("pixel_unshuffle",(2,4,2,6),2,torch.int64),
+        ("channel_shuffle",(2,6,7),2,torch.float32),
+        ("channel_shuffle",(1,9,3,2,5),3,torch.float64),
+        ("channel_shuffle",(1,4,2,3),2,torch.int32),
+    ]):
+        z = f"shuffle{i}"
+        grad = dtype.is_floating_point
+        x = s.tensor(z+"X",torch.randint(0,17,shape),grad,dtype)
+        expr = z+"X"
+        a = x
+        if len(shape)>3 and shape[0] != 0:
+            a = a.transpose(-1,-2)
+            expr += ".transpose(-1,-2)"
+        if name == "channel_shuffle":
+            y = torch.channel_shuffle(a,k)
+            call = f"{expr}.channel_shuffle({k})"
+        else:
+            y = getattr(F,name)(a,k)
+            call = f"nn.functional.{name}({expr},{k})"
+        s.line(f"var {z}Y = {call};")
+        s.check(z+"Y",z+"Y",y)
+        # ATen 2.14 cannot form the inverse shuffle for empty batches.
+        # Check those output shapes here and the empty VJP in TorchShuffle.
+        if grad and y.numel():
+            v = s.tensor(z+"V",torch.randint(-4,8,y.shape),False,dtype)
+            dx = torch.autograd.grad(y,x,v)[0]
+            s.check(z+"G",f"autograd.grad(new Tensor[] {{ {z}Y }},new Tensor[] {{ {z}X }},new Tensor[] {{ {z}V }})[0]",dx)
+
+    for i,(shape,classes) in enumerate([((2,3),7),((6,7),-1),((),-1),((0,3),11),((1,3,2),5)]):
+        z = f"labels{i}"
+        x = s.tensor(z,torch.randint(0,5,shape),False,torch.int64)
+        arg = z
+        if i == 1:
+            arg += ".t()"
+            x = x.t()
+        s.check(z+"Hot",f"nn.functional.one_hot({arg},{classes})",F.one_hot(x,classes))
+
+    for i,(batch,a,b,m,dtype,bias) in enumerate([
+        ((),5,3,4,torch.float32,False), ((2,4),3,7,5,torch.float32,True),
+        ((3,),3,5,2,torch.float64,True), ((2,1,2),7,3,2,torch.float16,False),
+        ((4,),3,2,5,torch.bfloat16,True), ((0,),3,2,4,torch.float32,False),
+    ]):
+        z = f"bilinear{i}"
+        args = {}
+        for suffix,dims in [("X",batch+(a,)),("Y",batch+(b,)),("W",(m,a,b)),("B",(m,))]:
+            if suffix != "B" or bias:
+                args[z+suffix] = s.tensor(z+suffix,torch.randint(-4,5,dims)/8,True,dtype)
+        ref = F.bilinear(*args.values())
+        compare_vjp(s,z+"Out",f"nn.functional.bilinear({', '.join(args)})",ref,args)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3290,6 +3352,7 @@ GROUPS = (
     moment_steps,
     lbfgs_steps,
     interpolation,
+    shuffle_and_bilinear,
 )
 
 

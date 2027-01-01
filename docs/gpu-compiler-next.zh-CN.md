@@ -2612,3 +2612,28 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
 `tests/gpu/ranking_model.cpp` 验证 AIV 生成代码、尾部和伴随内积。
 `tools/verify_torchsharp.py --group interpolation` 对照 98 个张量，含 byte、
 FP16、BF16、FP64 及反向。CPU 设备后端的提交次数不能换算为实卡耗时。
+
+## P0.50 索引值域怎样跨视图、别名和内核传播
+
+[OneHot.csxx](../libraries/TorchSharp/OneHot.csxx) 是可复现的消同步场景。
+`argmax(1)` 在长度 4 的轴上生成 Int64 索引，`one_hot(ids,4)` 已知安全。
+若调用 `one_hot(ids)`，仍须根据真正出现的最大值确定末轴长度，不能直接分配 4 列。
+
+1. 让 `src/gpu/tile.rs` 的索引产生节点导出一个结果契约
+   `value_range = [0, axis_len)`，只对已验证非空的 reduction 注册。
+   结果类型为 Int64，比较上界成功前不要窄化到 i32 或 FP32。空行、带 -1 哨兵、
+   用户提供的全局坐标都不满足此契约。
+2. 在主机端按 `(storage_id, mutation_version)` 保存事实。切片、转置、detach、
+   无拷贝 reshape 保留上界，复制到新存储时只传递完全写满的区间。
+   反方向传递须证明覆盖整个存储。局部 view 的最大值不能用于父张量。
+   现成的落点是 `Autograd.csxx` 的 `IndexLimit` 和 `DeviceViews.csxx` 的
+   `MarkDeviceWrite`。所有写别名、取得可写指针、Host 数组暴露及不透明 FFI 都要失效。
+3. 若 `0 < bound <= classes`，直接发 `ClassEncode`。其余情况下，已有有效的主机
+   镜像可直接扫描。只在设备上的输入用 `ClassPeak` 先并行再归约，负数作为错误
+   哨兵优先传递，只拷贝一个 8 字节标量。拒绝负标签、超过 int.MaxValue 的输出轴、
+   元素总数溢出和空张量自动推断。显式类别数的空输入保留前缀形状。
+4. 做图融合时，`one_hot(argmax(x),K)` 后若只接矩阵乘，可识别按行取数的候选。
+   浮点输入含 NaN 或无穷时，未选中项的 `0 * NaN` 会改变结果。只有能证明所有
+   权重有限、输出精度和梯度累加规则一致，或调用者授权相应数学优化时才替换。
+   先以 `tests/gpu/TorchShuffle.csxx` 作回归。验证显式类别时一次提交、零下载，
+   随后原地写入类别 5 必须抛错。克隆的未知索引推断类别时只回读 8 字节。

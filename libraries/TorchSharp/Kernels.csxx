@@ -4,6 +4,28 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    public static void ClassPeak(long* input,long* peaks,int n,int lanes)
+    {
+        int lane = blockIdx.x*blockDim.x+threadIdx.x;
+        if (lane >= lanes) return;
+        long peak = 0L;
+        for (long position = lane; position < n; position += lanes)
+        {
+            long label = input[(int)position];
+            if (label < 0L) { peak = -1L; break; }
+            if (label > peak) peak = label;
+        }
+        peaks[lane] = peak;
+    }
+
+    public static void ClassEncode(long* input,long* output,int width,int count,int offset)
+    {
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= count-offset) return;
+        at += offset;
+        output[at] = input[at/width] == at%width ? 1L : 0L;
+    }
+
     // A resize has separable, monotone support on each spatial axis.
     // The same metadata describes the forward map and its transpose.
     public struct ResizeDim

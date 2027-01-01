@@ -989,3 +989,11 @@ fn interpolation_support_and_gradients_use_saved_geometry() {
         "Interpolation geometry and gradients passed\n"
     );
 }
+
+#[test]
+fn permutations_bilinear_and_one_hot() {
+    assert_eq!(
+        run(include_str!("gpu/TorchShuffle.csxx"), true),
+        "Shuffle classes and bilinear passed\n"
+    );
+}

@@ -1,0 +1,100 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private Tensor ClassOutput(long classes, long highest)
+        {
+            if (classes == -1)
+            {
+                if (count == 0 || highest >= int.MaxValue)
+                    throw new ArgumentException("Cannot infer an empty or oversized class dimension.");
+                classes = highest+1;
+            }
+            if (classes < 1 || classes > int.MaxValue || count > 0 && (highest < 0 || highest >= classes))
+                throw new ArgumentException("Class indices must be nonnegative and less than num_classes.");
+            long[] size = new long[dimensions.Length+1];
+            for (int i = 0; i < dimensions.Length; i++) size[i] = dimensions[i];
+            size[dimensions.Length] = classes;
+            var result = new Tensor(size, int64);
+            result.version.Placement = version.Placement;
+            return result;
+        }
+
+        private long ClassLimit()
+        {
+            EnsureHost(false);
+            long limit = -1;
+            for (int i = 0; i < count; i++)
+            {
+                long value = version.Longs[Address(i)];
+                if (value < 0) return -1;
+                if (value > limit) limit = value;
+            }
+            return limit;
+        }
+
+        internal Tensor EncodedClasses(long classes)
+        {
+            RequireValid();
+            if (dtype != int64) throw new ArgumentException("one_hot requires Int64 indices.");
+#if CSXX_GPU_HOST
+            if (count != 0 && Accelerate(this)) return DeviceClasses(classes);
+#endif
+            var result = ClassOutput(classes, ClassLimit());
+            int width = (int)result.size(-1);
+            for (int i = 0; i < count; i++)
+                result.version.Longs[i*width+(int)version.Longs[Address(i)]] = 1;
+            return result;
+        }
+
+#if CSXX_GPU_HOST
+        private Tensor DeviceClasses(long classes)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint source = DisposeScope.Input(this, 0);
+                long highest;
+                // A known host mirror is safe to inspect without waiting.
+                // A computed index tensor transfers a single checked scalar.
+                if (is_device_resident && version.IndexLimit > 0 && classes >= version.IndexLimit)
+                    highest = version.IndexLimit-1L;
+                else if (!version.Pending) highest = ClassLimit();
+                else
+                {
+                    int blocks = Math.Min(16, 1+(count-1)/8192);
+                    int lanes = blocks*256;
+                    nint parts = DisposeScope.Workspace(1, 8UL*(ulong)lanes);
+                    using var peak = new Tensor(new long[] { 1 }, int64);
+                    nint single = DisposeScope.Output(8UL, out long scalarOwner);
+                    Cuda.Check(Kernels.ClassPeak(blocks, 256, source, parts, count, lanes, DisposeScope.BeginDispatch()));
+                    Cuda.Check(Kernels.ClassPeak(1, 1, parts, single, lanes, 1, DisposeScope.BeginDispatch()));
+                    peak.AttachDevice(single, scalarOwner);
+                    highest = peak.ReadCpuInt64(0);
+                }
+                var result = ClassOutput(classes, highest);
+                nint dst = DisposeScope.Output((ulong)result.nbytes, out long owner);
+                int width = (int)result.size(-1);
+                int start = 0;
+                while (start < result.count)
+                {
+                    int n = Math.Min(result.count-start, 65535*256);
+                    Cuda.Check(Kernels.ClassEncode((n+255)/256, 256, source, dst, width, result.count, start,
+                                                     DisposeScope.BeginDispatch()));
+                    start += n;
+                }
+                result.AttachDevice(dst, owner);
+                result.version.IndexLimit = 2;
+                if (own) result.EnsureHost(true);
+                return result;
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

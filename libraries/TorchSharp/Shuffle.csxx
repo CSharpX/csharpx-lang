@@ -1,0 +1,95 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public static PixelShuffle PixelShuffle(long upscale_factor) => new PixelShuffle(upscale_factor);
+        public static PixelUnshuffle PixelUnshuffle(long downscale_factor) => new PixelUnshuffle(downscale_factor);
+        public static ChannelShuffle ChannelShuffle(long groups) => new ChannelShuffle(groups);
+        public static Identity Identity() => new Identity();
+        public static Bilinear Bilinear(long in1_features, long in2_features, long out_features, bool hasBias = true,
+                                        Device? device = null, ScalarType? dtype = null)
+            => new Bilinear(in1_features, in2_features, out_features, hasBias, device, dtype);
+
+        public static partial class functional
+        {
+            public static Tensor pixel_shuffle(Tensor input, long upscale_factor)
+                => input.ReorderPixels(upscale_factor, true);
+            public static Tensor pixel_unshuffle(Tensor input, long downscale_factor)
+                => input.ReorderPixels(downscale_factor, false);
+            public static Tensor one_hot(Tensor x, long num_classes = -1)
+                => x.EncodedClasses(num_classes);
+
+            public static Tensor bilinear(Tensor input1, Tensor input2, Tensor weight, Tensor? bias = null)
+            {
+                long[] size = input1.shape;
+                int last = size.Length-1;
+                if (last < 0 || input2.ndim != size.Length || weight.ndim != 3 ||
+                    size[last] != weight.size(1) || input2.size(-1) != weight.size(2) ||
+                    size[last] == 0 || input2.size(-1) == 0)
+                    throw new ArgumentException("Bilinear expects [..., I], [..., J] and [O, I, J].");
+                for (int i = 0; i < last; i++)
+                    if (size[i] != input2.size(i)) throw new ArgumentException("Bilinear batch dimensions must agree.");
+                long m = weight.size(0);
+                long a = weight.size(1);
+                long b = weight.size(2);
+                if (bias is not null && (bias.ndim != 1 || bias.size(0) != m))
+                    throw new ArgumentException("Bilinear requires one bias per output.");
+                if (input1.dtype != weight.dtype || input2.dtype != weight.dtype ||
+                    bias is not null && bias.dtype != weight.dtype)
+                    throw new ArgumentException("Bilinear dtypes must agree.");
+                // Contract the first feature axis using one matrix product.
+                // Keeping the remaining batch dimensions explicit lets the
+                // second contraction use the existing batched GEMM adjoint.
+                long batch = input1.numel()/a;
+                size[last] = m;
+                Tensor.Count(size);
+                var left = input1.reshape(batch, a).matmul(weight.permute(1, 0, 2).reshape(a, m*b));
+                var y = left.reshape(batch, m, b).matmul(input2.reshape(batch, b, 1)).reshape(size);
+                return bias is null ? y : y.add(bias);
+            }
+        }
+    }
+
+    public partial class Tensor
+    {
+        public Tensor channel_shuffle(long groups)
+        {
+            long[] size = shape;
+            if (size.Length < 3 || groups <= 0 || groups > int.MaxValue || size[1]%groups != 0)
+                throw new ArgumentException("ChannelShuffle expects N, C, ... with C divisible by groups.");
+            if (count == 0) return alias();
+            long tail = count/(size[0]*size[1]);
+            return reshape(size[0], groups, size[1]/groups, tail).permute(0, 2, 1, 3).clone().view(size);
+        }
+
+        internal Tensor ReorderPixels(long factor, bool up)
+        {
+            long[] size = shape;
+            int last = size.Length-1;
+            if (last < 2 || factor <= 0 || factor > int.MaxValue)
+                throw new ArgumentException("Expected [..., C, H, W] and a positive pixel factor.");
+            long c = size[last-2];
+            long h = size[last-1];
+            long w = size[last];
+            long block = factor*factor;
+            if (up ? c%block != 0 : h%factor != 0 || w%factor != 0)
+                throw new ArgumentException("Pixel factor does not divide the channels or spatial extent.");
+            if (!up && count == 0) return clone();
+            size[last-2] = up ? c/block : checked(c*block);
+            size[last-1] = up ? h*factor : h/factor;
+            size[last] = up ? w*factor : w/factor;
+            Count(size);
+            if (count == 0) return clone().reshape(size);
+            long batch = count/(c*h*w);
+            var split = up ? reshape(batch, c/block, factor, factor, h, w).permute(0, 1, 4, 2, 5, 3) :
+                             reshape(batch, c, h/factor, factor, w/factor, factor).permute(0, 1, 3, 5, 2, 4);
+            // Factors of one also return independent storage.
+            return split.clone().view(size);
+        }
+    }
+}

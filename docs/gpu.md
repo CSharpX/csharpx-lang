@@ -704,6 +704,16 @@ weights in 24 steps. It checks both parameters and the mean square error.
   odd dimensions. Scatter currently validates the indices on the host and
   picks the last source at a collision. Upstream permits nondeterministic
   results for repeated unpool indices. Use distinct winners for portability.
+- [Pixel and channel shuffles, Identity and Bilinear](../libraries/TorchSharp/Shuffle.csxx)
+  share view, layout-copy and matrix operations with the rest of the
+  library. Identity returns an alias. Pixel shuffle returns separate
+  storage even for factor one. For zero-sized batches the inverse uses
+  the saved input shape, including cases where ATen 2.14 rejects the
+  gradient. [One-hot encoding](../libraries/TorchSharp/OneHot.csxx)
+  accepts Int64 labels. With a known upper bound such as a fresh
+  `argmax` and enough classes, encoding is one launch with no readback.
+  For unknown device labels it reads one Int64 for range validation or
+  width inference. See [TorchShuffle](../tests/gpu/TorchShuffle.csxx).
 - [Upsample and interpolate](../libraries/TorchSharp/Interpolation.csxx)
   accept one to three spatial axes. Nearest, nearest-exact, linear,
   bilinear, bicubic and trilinear share the same CSharpX geometry on

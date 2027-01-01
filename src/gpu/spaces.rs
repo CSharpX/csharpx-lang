@@ -160,6 +160,16 @@ pub(super) fn infer(
     order: &[usize],
 ) -> Result<Vec<Signature>> {
     let mut summaries = vec![Signature::default(); program.functions.len()];
+    // Only the entry may declare shared arrays. Both its lane locals and
+    // these arrays live in UB. Ordinary scalar helpers stay polymorphic.
+    for (id, f) in program.functions.iter().enumerate() {
+        if f.external
+            .as_deref()
+            .is_some_and(|s| s.starts_with("gpu_shared_"))
+        {
+            summaries[id].output = Private;
+        }
+    }
     for &id in order {
         let f = &mut program.functions[id];
         let entry = entries.contains(emit::name(f)?);

@@ -104,10 +104,44 @@ host polling or unsynchronized concurrent launches.
 NVIDIA, Ascend SIMT and CPU retain their normal atomic operations. A2/A3
 use one serial AIV and return the previous value for each logical lane.
 The order is one valid serialization. A parallel backend may allocate
-tickets in a different order. A2/A3 reject unmarked atomic updates,
-partitioned block I/O with atomics, shared arrays and barriers. The
+tickets in a different order. A2/A3 reject unmarked atomic updates and
+partitioned block I/O with atomics or collectives. The
 compiler tracks calls through helpers and reports `grid_exclusive` in the
 effects metadata. The assertion itself emits no device call.
+
+## A2 and A3 software collectives
+
+The same [warp and vote example](../examples/GpuCollectives/Kernels.csxx)
+and [block reduction](../examples/GpuReduction/Kernels.csxx) compile for
+all targets. On A2/A3 one AIV runs the grid and advances the live lanes
+in phases. A phase finishes each lane's arguments before any result is
+consumed. A helper with a collective receives copies of the arguments in
+UB. An ordinary helper uses its scalar calling convention.
+
+- `ascend-serial-warp` needs space for at most 32 logical lanes. It
+  supports active masks, votes, matches, integer reductions, shuffles
+  and warp barriers. A short last warp ignores absent lanes. Disjoint
+  masks in a converged call work on A2/A3. Use a full or proven active
+  mask for the same source to work on 950.
+- `ascend-serial-block` retains the whole block for shared storage or
+  block synchronization. It supports the same warp operations within
+  each group of 32. Thread x varies fastest, followed by y, then z.
+- Read `launch_abi.<entry>.aiv_frame` in `csxx gpu plan`. For example,
+  `csxx gpu plan examples/GpuCollectives --backend ascend-a2` shows
+  `bytes_per_lane` including nested calls, `shared_bytes` rounded up
+  to 32 bytes, `math_bytes`, `lanes_per_phase`, `max_block_threads` and
+  the total `ub_bytes`. A launch above the reported limit returns 9.
+  A combined frame that cannot hold a single warp fails at compile time.
+- Use uniform control flow for collectives. Put a conditional collective
+  in a uniform `if` statement, keep the return at the end, and express
+  collective loop exits in the condition. A grouped function cannot
+  allocate a private `stackalloc` array or return a pointer. A scalar
+  helper may use private scratch that stays within the call. The path
+  preserves the one-grid ownership rule for atomic operations.
+
+The [Clang model](../tests/gpu/aiv_collectives.cpp) runs generated device
+bodies with distinct address spaces and guards the UB workspace. Validate
+vendor compilation, limits and throughput separately on each target.
 
 ## One-layer transformer
 
@@ -2076,7 +2110,7 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   or update it during the call. Pointers to pointers and returning a
   pointer to a local are unsupported. A value written through an alias
   may vary across lanes even when initialized to a constant.
-- Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)`, `SharedUInt(n)` and
+- All targets support `SharedInt(n)`, `SharedUInt(n)` and
   `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
   per block. All lanes must reach every `__syncthreads()` in the same order.
   `__syncthreads_count`, `__syncthreads_and` and `__syncthreads_or` accept
@@ -2085,7 +2119,8 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   four bytes of the block budget for votes. Vendor compilation conservatively
   rejects barriers under potentially lane-dependent control flow. Put the
   condition on the data so that every lane reaches the collective.
-  `__threadfence()` and `__threadfence_block()` order memory operations.
+  Under `CSXX_SIMT` (CPU, NVIDIA and 950), `__threadfence()` and
+  `__threadfence_block()` order memory operations.
   See [GpuAtomics](../examples/GpuAtomics/Kernels.csxx) for a histogram and
   read-modify-write checks. All atomic functions return the previous value.
   `atomicAdd` and `atomicExch` support `int`, `uint` and `float`.
@@ -2118,15 +2153,15 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   Its [shuffle](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_shfl_functions/asc_shfl.md)
   receives a computed absolute source lane. Votes use [asc_ballot](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_vote_functions/asc_ballot.md).
   A full-mask `__syncwarp` uses a stronger block barrier. Partial or unproven
-  masks are rejected. A2/A3 have no SIMT warp operations in this path.
+  masks are rejected. A2/A3 use [software collectives](#a2-and-a3-software-collectives).
 - [Reduction](../examples/GpuReduction/Kernels.csxx) checks 1003 elements
   with a neutral value in inactive lanes. The expected sum is 503506.
   The CPU reference serializes blocks and creates OS threads for barriers.
   Thread creation failure returns 701 and a mismatched barrier can return 719.
   This executor cannot certify race freedom or hardware performance.
 - On A2/A3 a single vector core iterates logical coordinates for independent
-  kernels. This path rejects shared storage, cross-grid atomics and block
-  barriers. See [exclusive grid updates](#atomic-updates-inside-one-grid).
+  kernels. It also supports software warp and block phases. For atomics
+  see [exclusive grid updates](#atomic-updates-inside-one-grid).
   It accepts [scalar operations](../runtime/gpu/aiv_scalar.hpp) and
   [vector-assisted functions](../runtime/gpu/aiv_math.hpp)
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,

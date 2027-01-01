@@ -12,6 +12,49 @@ pub(super) use abi::width;
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
 
+/// UB for serial AIV collectives. All arrays start at a 32-byte boundary,
+/// so the actual stride rounds the number of concurrent lanes up to 32.
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(super) struct Frame {
+    bytes_per_lane: usize,
+    shared_bytes: usize,
+    math_bytes: usize,
+    lanes_per_phase: usize,
+    max_block_threads: usize,
+    ub_bytes: usize,
+}
+
+impl Frame {
+    fn new(sync: super::check::Sync, peak: usize, shared: usize) -> Result<Self> {
+        let math_bytes = if sync.aiv_math {
+            64 + sync.aiv_workspace_bytes
+        } else {
+            0
+        };
+        let shared_bytes = shared.next_multiple_of(32);
+        let free = super::tile::BUDGET.saturating_sub(math_bytes + shared_bytes);
+        ensure!(
+            free >= peak.max(32),
+            "AIV collective exceeds 64 KiB for 32 lanes (lane arrays {peak}, shared {shared_bytes}, math {math_bytes} bytes)"
+        );
+        let whole = sync.shared || sync.block;
+        let groups = if whole {
+            (free / peak.max(1)).min(32)
+        } else {
+            1
+        };
+        let lanes_per_phase = groups * 32;
+        Ok(Self {
+            bytes_per_lane: peak / 32,
+            shared_bytes,
+            math_bytes,
+            lanes_per_phase,
+            max_block_threads: if whole { lanes_per_phase } else { 1024 },
+            ub_bytes: (shared_bytes + groups * peak).max(32) + math_bytes,
+        })
+    }
+}
+
 pub(super) fn name(f: &Function) -> Result<&str> {
     f.source
         .as_ref()
@@ -108,12 +151,39 @@ fn signature(
             result = "auto".into();
         }
     }
+    let wave = backend == Backend::AscendA2 && module.sync[id].grouped();
+    if wave {
+        ensure!(
+            blocks.is_none(),
+            "AIV collectives and partitioned block staging require separate entries"
+        );
+        if !entry {
+            ensure!(
+                !matches!(f.ret, Type::Pointer(_)),
+                "AIV warp helpers cannot return a pointer to a lane frame"
+            );
+            for (i, param) in parameters.iter_mut().enumerate() {
+                let (t, _) = param.rsplit_once(' ').context("invalid lane parameter")?;
+                *param = format!("csxx_aiv::Array<{t}> c{i}");
+            }
+            if f.ret != Type::Void {
+                parameters.push(format!("csxx_aiv::Array<{result}> results"));
+                result = "void".into();
+            }
+        }
+    }
     module.globals.parameters(&mut parameters, id, backend)?;
     if !entry && vote && backend == Backend::Ascend {
         parameters.push("__ubuf__ int32_t* csxx_votes".into());
     }
     if backend == Backend::AscendA2 {
-        parameters.push("const GpuLane& lane".into());
+        if wave {
+            parameters.push(
+                "const GpuLane& origin, int start, int count, __ubuf__ uint8_t* storage".into(),
+            );
+        } else {
+            parameters.push("const GpuLane& lane".into());
+        }
         if let Some(plan) = blocks {
             plan.signature(&mut parameters);
         }
@@ -191,7 +261,7 @@ fn aiv_grid(
         args.join(", ")
     )?;
     out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
-    if sync.aiv_math || blocks.is_some() {
+    if sync.aiv_math || blocks.is_some() || sync.frame.is_some() {
         out.push_str("    AscendC::TPipe pipe;\n");
     }
     if sync.aiv_math {
@@ -212,7 +282,25 @@ fn aiv_grid(
         out.push_str("}\n");
         return Ok(());
     }
+    if let Some(frame) = sync.frame {
+        writeln!(
+            out,
+            "    AscendC::TBuf<AscendC::TPosition::VECCALC> state;\n    pipe.InitBuffer(state, {});\n    auto* storage = reinterpret_cast<__ubuf__ uint8_t*>(state.Get<uint8_t>().GetPhyAddr());",
+            frame.ub_bytes - frame.math_bytes
+        )?;
+    }
     for (group, prefix) in [("blockIdx", "g"), ("threadIdx", "b")] {
+        if group == "threadIdx" && sync.grouped() {
+            if sync.block || sync.shared {
+                args.push("0, bx * by * bz, storage".into());
+            } else {
+                out.push_str("    for (int first = 0; first < bx * by * bz; first += 32)\n");
+                args.push(
+                    "first, bx * by * bz - first < 32 ? bx * by * bz - first : 32, storage".into(),
+                );
+            }
+            break;
+        }
         for axis in ["z", "y", "x"] {
             let i = format!("lane.{group}.{axis}");
             writeln!(out, "    for ({i} = 0; {i} < {prefix}{axis}; ++{i})")?;
@@ -264,6 +352,15 @@ fn launcher(
     )?;
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
+    if let Some(frame) = module.sync[id].frame
+        && frame.max_block_threads < 1024
+    {
+        writeln!(
+            out,
+            "    if (bx * by * bz > {}) return 9;",
+            frame.max_block_threads
+        )?;
+    }
     if let Some(plan) = blocks {
         plan.host_guard(out)?;
     }
@@ -328,7 +425,7 @@ fn launcher(
     Ok(())
 }
 
-pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
+pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
     super::uniform::validate(module, backend)?;
     let mut out = String::from("// Generated from CSharpX device HIR.\n#include <stdint.h>\n");
     if let Some(label) = &module.math_profile {
@@ -348,7 +445,11 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
                 f.external.is_none() && !module.tiles.contains_key(&i) && module.sync[i].aiv_math
             });
             out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\n");
-            if math || !module.tiles.is_empty() || !module.blocks.is_empty() {
+            if math
+                || !module.tiles.is_empty()
+                || !module.blocks.is_empty()
+                || module.order.iter().any(|&i| module.sync[i].grouped())
+            {
                 out.push_str("#include \"kernel_operator.h\"\n");
             }
             out.push_str("struct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim;");
@@ -392,8 +493,13 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].vote) {
         out.push_str(include_str!("../../runtime/gpu/ascend_vote.hpp"));
     }
-    if funcs.clone().any(|(id, _)| module.sync[id].warp) {
-        if backend == Backend::Ascend {
+    let waves = funcs.clone().any(|(id, _)| module.sync[id].grouped());
+    if waves {
+        if backend == Backend::AscendA2 {
+            module.records.ub_accessors(&mut out)?;
+            out.push_str(include_str!("../../runtime/gpu/aiv_warp.hpp"));
+        }
+        if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].warp) {
             out.push_str(include_str!("../../runtime/gpu/ascend_warp.hpp"));
         }
         if matches!(backend, Backend::Ascend | Backend::Nvidia)
@@ -476,8 +582,9 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     module.globals.declarations(&mut out, backend)?;
     let infer_pointers = backend == Backend::AscendA2 && !module.spaces.is_empty();
+    let ordered = infer_pointers || (backend == Backend::AscendA2 && waves);
     for (id, f) in funcs.clone() {
-        if !infer_pointers && !module.entries.contains(name(f)?) {
+        if !ordered && !module.entries.contains(name(f)?) {
             writeln!(
                 out,
                 "{};",
@@ -486,11 +593,12 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         }
     }
     // A helper with a deduced return must precede every call.
-    let order = if infer_pointers {
+    let order = if ordered {
         module.order.clone()
     } else {
         funcs.map(|(id, _)| id).collect()
     };
+    let mut frames = vec![Frame::default(); module.program.functions.len()];
     for id in order {
         let f = &module.program.functions[id];
         if let Some(plan) = module.tiles.get(&id) {
@@ -516,10 +624,13 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         if let Some(abi) = &abi {
             out.push_str(&abi.init);
         }
-        uses_reduced |= body::emit(&mut out, module, id, backend, entry)?;
+        uses_reduced |= body::emit(&mut out, module, id, backend, entry, &mut frames)?;
         out.push_str("}\n");
         if let Some(abi) = abi {
             if backend == Backend::AscendA2 {
+                if module.sync[id].grouped() {
+                    module.sync[id].frame = Some(frames[id]);
+                }
                 aiv_grid(
                     &mut out,
                     module,

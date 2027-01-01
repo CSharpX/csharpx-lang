@@ -307,9 +307,9 @@ fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
     assert!(ascend.contains("asc_atomic_add("));
     assert!(ascend.contains("aclrtGetLastError("));
 
-    let out = gpu("check", sum, "ascend-a2").output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unavailable on serial Atlas"));
+    let aiv = success(&mut gpu("emit", sum, "ascend-a2"));
+    assert!(aiv.contains("csxx_aiv::field<int32_t>(storage + 0)"));
+    assert!(aiv.contains("csxx_grid_add_int("));
     let add = Path::new("examples/GpuVectorAdd/Kernels.csxx");
     let a2 = success(&mut gpu("emit", add, "ascend-a2"));
     assert!(a2.contains("__global__ __vector__ void serial_Add("));
@@ -786,7 +786,7 @@ fn launch_effects_follow_pointer_origins_through_loops_calls_and_atomics() {
         assert_eq!(abi["Reverse"]["effects"]["reads"], serde_json::json!([1]));
         assert_eq!(abi["Reverse"]["effects"]["writes"], serde_json::json!([0]));
     }
-    for backend in ["cpu", "nvidia", "ascend"] {
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
         let plan: serde_json::Value = serde_json::from_str(&success(&mut gpu(
             "plan",
             Path::new("examples/GpuReduction"),
@@ -1824,7 +1824,7 @@ fn unsafe_block_control_flow_is_rejected_before_vendor_compilation() {
             ),
         )
         .unwrap();
-        for backend in ["nvidia", "ascend"] {
+        for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
             let out = gpu("emit", &source, backend).output().unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(
@@ -1904,7 +1904,10 @@ fn simt_collectives_are_transitive_and_share_reserved_scratch() {
     );
     success(&mut Command::new(executable));
     let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
-    if matches!(backend.as_str(), "cpu" | "ascend" | "nvidia") {
+    if matches!(
+        backend.as_str(),
+        "cpu" | "ascend" | "nvidia" | "ascend-a2" | "ascend-a3"
+    ) {
         let dir = tempfile::tempdir().unwrap();
         for file in ["Kernels.csxx", "Program.csxx"] {
             fs::copy(root.join(file), dir.path().join(file)).unwrap();
@@ -1913,6 +1916,159 @@ fn simt_collectives_are_transitive_and_share_reserved_scratch() {
             success(gpu("run", dir.path(), &backend).arg("--release")),
             "SIMT collectives passed\n"
         );
+    }
+}
+
+#[test]
+fn aiv_collective_diagnostics_fail_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Wave.csxx");
+    let locals = (0..130)
+        .map(|i| format!("int x{i} = threadIdx.x;"))
+        .collect::<String>();
+    let budget = format!("int* s = SharedInt(12288); {locals} __syncthreads(); s[0] = x129;");
+    for (body, error) in [
+        ("if (threadIdx.x > 0) __syncwarp();", "divergent"),
+        ("int x = __shfl_sync(1u, 42, 0, 6);", "power of two"),
+        ("int x = __reduce_add_sync(0u, 1);", "cannot be zero"),
+        ("int* p = stackalloc int[3]; __syncthreads();", "stackalloc"),
+        (
+            "int x = blockIdx.x == 0 ? __shfl_sync(1u,1,0) : 0;",
+            "uniform if",
+        ),
+        (budget.as_str(), "64 KiB"),
+    ] {
+        fs::write(
+            &file,
+            format!("static unsafe class Kernels {{ public static void Entry() {{ {body} }} }}"),
+        )
+        .unwrap();
+        let out = gpu("emit", &file, "ascend-a2").output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && message.contains(error)
+                && message.contains("Wave.csxx:"),
+            "{error} / {message}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
+    let model = tempfile::tempdir().unwrap();
+    let path = model.path().join("Kernels.csxx");
+    let collectives = include_str!("../examples/GpuCollectives/Kernels.csxx");
+    let reduction = include_str!("../examples/GpuReduction/Kernels.csxx");
+    let extra = r#"
+    static int Fold(uint mask, int* x)
+    {
+        int v = *x;
+        (*x)++;
+        return __reduce_add_sync(mask, v);
+    }
+
+    public struct Unit { public int n; }
+    public struct Nested { public Unit u; public bool valid; }
+    static Nested Update(Nested d) {
+        d.u.n += __syncthreads_count(d.valid);
+        return d;
+    }
+    public static void Rec(int* dst, Nested d) {
+        d.u.n += threadIdx.x;
+        Nested f = d;
+        f.valid = (threadIdx.x & 1) == 0;
+        Nested result = Update(f);
+        Unit u = result.u;
+        dst[threadIdx.x] = u.n + (d.valid ? 1 : 0);
+    }
+
+    static void Inc(int* p) { *p += threadIdx.x; }
+    public static void Changes(int* output, int seed, int offset)
+    {
+        Inc(&seed);
+        offset += threadIdx.x;
+        output += threadIdx.x;
+        int v = __syncthreads_count(seed > 4);
+        *output = seed + offset + v;
+    }
+
+    public static void Mixed(int* outp, int* data, int* pred, float* keys)
+    {
+        int i = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int n = blockDim.x * blockDim.y * blockDim.z;
+        int pos = i;
+        uint mask = __activemask();
+        uint peers = (i & 1) == 0 ? 0x55555555u : 0xaaaaaaaau;
+        int value = i;
+        int local = Fold(peers, &value);
+        int prior = Fold(mask, &data[i]);
+        uint any = __match_any_sync(mask, keys[i]);
+        uint all = __match_all_sync(mask, keys[i], &pred[i]);
+        uint whole = __shfl_sync(mask, mask, 0);
+        int yes = __syncthreads_count((i % 3) != 0);
+        outp[pos++] += __reduce_add_sync(mask, outp[i]++);
+        outp[n + i] = pos == i + 1 && value == pos && whole == mask
+            ? prior + local + yes : -1;
+        outp[n * 2 + i] = (int)any;
+        outp[n * 3 + i] = (int)all;
+        outp[n * 4 + i] = __reduce_max_sync(mask, __reduce_add_sync(peers, i));
+    }
+"#;
+    let source = format!(
+        "{}\n{extra}\n{}",
+        collectives.trim_end().strip_suffix('}').unwrap(),
+        reduction.split_once('{').unwrap().1
+    );
+    fs::write(&path, source).unwrap();
+    for backend in ["ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &path, backend))).unwrap();
+        assert_eq!(plan["dispatch"]["Groups"], "ascend-serial-warp");
+        assert_eq!(plan["dispatch"]["Mixed"], "ascend-serial-block");
+        let abi = &plan["launch_abi"];
+        assert_eq!(abi["Sum"]["aiv_frame"]["shared_bytes"], 128);
+        assert_eq!(abi["Sum"]["aiv_frame"]["bytes_per_lane"], 20);
+        assert_eq!(abi["Vote"]["aiv_frame"]["max_block_threads"], 1024);
+        assert_eq!(abi["Warp"]["aiv_frame"]["lanes_per_phase"], 32);
+        assert_eq!(abi["Warp"]["aiv_frame"]["max_block_threads"], 1024);
+        let limit = abi["Mixed"]["aiv_frame"]["max_block_threads"]
+            .as_u64()
+            .unwrap();
+        assert!((128..1024).contains(&limit));
+        let cpp = success(&mut gpu("emit", &path, backend));
+        assert!(cpp.contains(&format!("if (bx * by * bz > {limit}) return 9;")));
+        if backend == "ascend-a3" {
+            continue;
+        }
+        let mut body = String::new();
+        let mut launcher = false;
+        for line in cpp[cpp.find("struct GpuDim").unwrap()..].lines() {
+            if line.starts_with("extern \"C\" int gpu_launch_") {
+                launcher = true;
+            }
+            if !launcher {
+                body.push_str(line);
+                body.push('\n');
+            }
+            if line == "}" {
+                launcher = false;
+            }
+        }
+        fs::write(model.path().join("aiv_body.hpp"), body).unwrap();
+        let executable = model.path().join("collectives");
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+        success(
+            Command::new(clang)
+                .args(["-std=c++17", "-fno-exceptions", "-Werror", "-O2", "-I"])
+                .arg(model.path())
+                .arg("tests/gpu/aiv_collectives.cpp")
+                .arg("-o")
+                .arg(&executable),
+        );
+        success(&mut Command::new(executable));
     }
 }
 
@@ -4619,7 +4775,7 @@ fn gpu_structs_diagnose_unsupported_fields_and_track_field_divergence() {
             if (t.shape.width > 0) __syncthreads();
         }
     }";
-    for backend in ["nvidia", "ascend"] {
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
         fs::write(&file, src).unwrap();
         success(&mut gpu("check", &file, backend));
         fs::write(

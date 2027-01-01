@@ -415,6 +415,8 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Sync {
     pub block: bool,
+    pub shared: bool,
+    pub frame: Option<super::emit::Frame>,
     pub vote: bool,
     pub warp: bool,
     pub warp_match_reduce: bool,
@@ -424,6 +426,12 @@ pub(super) struct Sync {
     pub aiv_math: bool,
     pub aiv_advanced: u8,
     pub aiv_workspace_bytes: usize,
+}
+
+impl Sync {
+    pub fn grouped(self) -> bool {
+        self.block || self.shared || self.warp
+    }
 }
 
 struct CallSummary {
@@ -482,6 +490,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         }
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
+        sync[id].shared = symbol.starts_with("gpu_shared_");
         sync[id].warp = symbol.starts_with("gpu_warp_");
         sync[id].warp_match_reduce =
             symbol.starts_with("gpu_warp_match_") || symbol.starts_with("gpu_warp_reduce_");
@@ -521,11 +530,13 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         );
     }
     while let Some(id) = ready.pop() {
+        private |= sync[id].shared && !callers[id].is_empty();
         if program.functions[id].external.is_none() {
             order.push(id);
         }
         for &caller in &callers[id] {
             sync[caller].block |= sync[id].block;
+            sync[caller].shared |= sync[id].shared;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
             sync[caller].warp_match_reduce |= sync[id].warp_match_reduce;
@@ -582,12 +593,7 @@ pub(super) fn check(
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let record_names = super::records::names(&files[0].structs)?;
     let entries = declarations(&files[0].classes[0])?;
-    files[0].classes[0].fields.extend(
-        builtins
-            .fields
-            .into_iter()
-            .filter(|p| simt || p.name != "warpSize"),
-    );
+    files[0].classes[0].fields.extend(builtins.fields);
     files[0].classes[0].methods.extend(intrinsics);
     files[0].classes.extend(classes);
     let class_count = files[0].classes.len();

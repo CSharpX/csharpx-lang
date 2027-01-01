@@ -25,7 +25,7 @@ pub(super) fn field_label(parent: &str, index: usize) -> String {
 pub(super) struct Layout {
     #[serde(skip)]
     access: Access,
-    size: usize,
+    pub(super) size: usize,
     align: usize,
     leaves: usize,
     fields: Vec<Field>,
@@ -269,6 +269,35 @@ impl Records {
                     f.offset
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    // C++ implicitly declares copy constructors and operator= for a
+    // private 'this'. Crossing UB must copy the leaves explicitly.
+    pub fn ub_accessors(&self, out: &mut String) -> Result<()> {
+        for name in &self.order {
+            let id = symbol(name);
+            let mut read = Vec::new();
+            let mut write = String::new();
+            for (i, field) in self.layouts[name].fields.iter().enumerate() {
+                if matches!(field.ty, Type::Struct(_)) {
+                    read.push(format!("csxx_ub_read(&p->f{i})"));
+                    writeln!(write, "    csxx_ub_write(&p->f{i}, value.f{i});")?;
+                } else {
+                    read.push(format!("p->f{i}"));
+                    writeln!(write, "    p->f{i} = value.f{i};")?;
+                }
+            }
+            writeln!(
+                out,
+                "__aicore__ inline {id} csxx_ub_read(const __ubuf__ {id}* p) {{ return {id}{{{}}}; }}",
+                read.join(", ")
+            )?;
+            writeln!(
+                out,
+                "__aicore__ inline {id} csxx_ub_write(__ubuf__ {id}* p, {id} value) {{\n{write}    return value;\n}}"
+            )?;
         }
         Ok(())
     }

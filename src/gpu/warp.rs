@@ -7,7 +7,7 @@ use std::fmt::Write;
 mod masks;
 pub(super) use masks::Masks;
 
-const SHUFFLES: &[&str] = &[
+pub(super) const SHUFFLES: &[&str] = &[
     "shfl_sync",
     "shfl_up_sync",
     "shfl_down_sync",
@@ -75,14 +75,13 @@ pub(super) fn declare(out: &mut String) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn lower(
+pub(super) fn check<'a>(
     module: &Module,
     caller: usize,
     backend: Backend,
-    symbol: &str,
+    symbol: &'a str,
     args: &[Expr],
-    values: &mut Vec<String>,
-) -> Result<String> {
+) -> Result<&'a str> {
     let (op, _) = symbol
         .strip_prefix("gpu_warp_")
         .and_then(|s| s.split_once("__"))
@@ -107,6 +106,18 @@ pub(super) fn lower(
             "shuffle width must be a power of two from 1 to 32"
         );
     }
+    Ok(op)
+}
+
+pub(super) fn lower(
+    module: &Module,
+    caller: usize,
+    backend: Backend,
+    symbol: &str,
+    args: &[Expr],
+    values: &mut Vec<String>,
+) -> Result<String> {
+    let op = check(module, caller, backend, symbol, args)?;
     if op.starts_with("match_") || op.starts_with("reduce_") {
         return Ok(format!("csxx_warp_{op}"));
     }

@@ -3,6 +3,8 @@ static unsafe class Kernels
     // Launch one-dimensional blocks of 32 threads.
     public static void Sum(int* data, int* total, int count)
     {
+        // The stream owns total from the memset through the copy back.
+        GridExclusive();
         int* scratch = SharedInt(32);
         int lane = threadIdx.x;
         int i = blockIdx.x * blockDim.x + lane;

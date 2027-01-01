@@ -5,6 +5,7 @@ use super::{Backend, Module, ty};
 use crate::hir::{Builtin as B, Expr, ExprKind as E, Stmt as S, Type};
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
+mod wave;
 
 struct Body<'a> {
     module: &'a Module,
@@ -20,6 +21,7 @@ struct Body<'a> {
     uses_reduced: bool,
     signature: Option<&'a Signature>,
     blocks: Option<&'a super::BlockPlan>,
+    wave: Option<wave::Slots>,
 }
 
 pub(super) fn emit(
@@ -28,6 +30,7 @@ pub(super) fn emit(
     id: usize,
     backend: Backend,
     entry: bool,
+    frames: &mut [super::Frame],
 ) -> Result<bool> {
     let f = &module.program.functions[id];
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
@@ -43,6 +46,7 @@ pub(super) fn emit(
         temps: 0,
         effects: 0,
         uses_reduced: false,
+        wave: None,
         signature: module.spaces.get(id),
         blocks: if backend == Backend::AscendA2 {
             module.blocks.get(&id)
@@ -53,6 +57,16 @@ pub(super) fn emit(
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
+    }
+    if backend == Backend::AscendA2 && module.sync[id].grouped() {
+        let peak = wave::emit(&mut body, &f.body, frames).with_context(|| {
+            format!("{}:{}: AIV wave generation", loc.file.display(), body.line)
+        })?;
+        frames[id] = super::Frame::new(module.sync[id], peak, body.shared_bytes as usize)
+            .with_context(|| format!("{loc}: AIV collective frame"))?;
+        out.push_str(&body.declarations);
+        out.push_str(&body.code);
+        return Ok(body.uses_reduced);
     }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
         let declaration = match body.signature {
@@ -172,7 +186,11 @@ impl Body<'_> {
         };
         match space {
             Space::Global | Space::Null => ty(t, self.backend),
+            Space::Private if self.wave.is_some() => {
+                Ok(format!("__ubuf__ {}*", ty(inner, self.backend)?))
+            }
             Space::Private => Ok(format!("{}*", ty(inner, self.backend)?)),
+            Space::Slot(i) if self.wave.is_some() && !self.entry => Ok(format!("P{i}")),
             Space::Slot(i) => Ok(format!("decltype(v{i})")),
         }
     }
@@ -197,7 +215,43 @@ impl Body<'_> {
         Ok(tmp)
     }
 
+    fn broadcast(&self, i: usize) -> bool {
+        self.entry && self.module.effects[self.function].lane_params.get(i) == Some(&false)
+    }
+
+    fn local(&self, i: usize) -> String {
+        if self.wave.is_some() && !self.broadcast(i) {
+            format!("c{i}[li]")
+        } else {
+            format!("v{i}")
+        }
+    }
+
+    fn lane_place(&self, e: &Expr) -> Option<String> {
+        if self
+            .wave
+            .as_ref()?
+            .values
+            .contains_key(&std::ptr::from_ref(e))
+        {
+            return None;
+        }
+        match &e.kind {
+            E::Load(i) if !self.broadcast(*i) => Some(self.local(*i)),
+            E::Field(base, i) => Some(format!("{}.f{i}", self.lane_place(base)?)),
+            _ => None,
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Result<String> {
+        if let Some(slots) = &self.wave
+            && let Some(value) = slots.values.get(&std::ptr::from_ref(e))
+        {
+            return Ok(value.clone());
+        }
+        if let Some(place) = self.lane_place(e) {
+            return Ok(wave::read(&e.ty, place));
+        }
         let t = ty(&e.ty, self.backend)?;
         Ok(match &e.kind {
             E::Const(n) => match e.ty {
@@ -214,13 +268,13 @@ impl Body<'_> {
             E::Float(x) if e.ty == Type::Float && (*x as f32).is_finite() => {
                 format!("{:?}f", *x as f32)
             }
-            E::Load(i) => format!("v{i}"),
+            E::Load(i) => self.local(*i),
             E::Address(i) => {
                 ensure!(
                     matches!(&e.ty, Type::Pointer(t) if !matches!(**t, Type::Pointer(_))),
                     "device address-of requires a non-pointer local"
                 );
-                format!("(&v{i})")
+                format!("(&{})", self.local(*i))
             }
             E::Null if matches!(e.ty, Type::Pointer(_)) => "nullptr".into(),
             E::Builtin(B::PtrCast, args)
@@ -263,6 +317,10 @@ impl Body<'_> {
                 format!("({})", writes.join(", "))
             }
             E::Builtin(B::StackBytes(count), args) if args.is_empty() => {
+                ensure!(
+                    self.wave.is_none(),
+                    "move stackalloc to a scalar helper outside the AIV collective"
+                );
                 let Type::Pointer(inner) = &e.ty else {
                     bail!("device stackalloc requires an explicit unmanaged pointer");
                 };
@@ -368,7 +426,10 @@ impl Body<'_> {
         postfix: bool,
     ) -> Result<String> {
         let before = self.effects;
-        let mut lhs = self.expr(target)?;
+        let mut lhs = match self.lane_place(target) {
+            Some(place) => place,
+            None => self.expr(target)?,
+        };
         let rhs = self.expr(value)?;
         let mut sequence = vec![];
         // Capture the address once, before evaluating a potentially mutating RHS.
@@ -382,7 +443,16 @@ impl Body<'_> {
         let mut old = None;
         let rhs = if let Some(op) = op {
             let mut previous = lhs.clone();
-            if postfix || self.effects != before {
+            if let Some(slot) = self
+                .wave
+                .as_ref()
+                .and_then(|w| w.old.get(&std::ptr::from_ref(target)))
+            {
+                previous.clone_from(slot);
+                if postfix {
+                    old = Some(slot.clone());
+                }
+            } else if postfix || self.effects != before {
                 let tmp = self.temp(target)?;
                 sequence.push(format!("{tmp} = {lhs}"));
                 previous = tmp.clone();
@@ -411,6 +481,8 @@ impl Body<'_> {
             && let Some(i) = self.blocks.and_then(|plan| plan.access(p, true))
         {
             sequence.push(format!("io{i}.Write(&{lhs}, {rhs})"));
+        } else if self.wave.is_some() && matches!(target.ty, Type::Struct(_)) {
+            sequence.push(wave::write(&target.ty, &lhs, &rhs));
         } else {
             sequence.push(format!("{lhs} = {rhs}"));
         }
@@ -498,7 +570,7 @@ impl Body<'_> {
                 self.effects += 1;
                 format!("csxx_grid_{}", &s["gpu_atomic_".len()..])
             }
-            Some(s) if serial => bail!(
+            Some(s) if serial && !(s.starts_with("gpu_shared_") && self.wave.is_some()) => bail!(
                 "{} is unavailable on serial Atlas A2/A3",
                 s.trim_start_matches("gpu_")
             ),
@@ -578,7 +650,15 @@ impl Body<'_> {
                 };
                 let array = format!("shared_{}", self.shared_bytes);
                 self.shared_bytes += count * 4;
-                writeln!(self.declarations, "    {storage} {elem} {array}[{count}];")?;
+                if serial {
+                    writeln!(
+                        self.declarations,
+                        "    auto* {array} = csxx_aiv::field<{elem}>(storage + {});",
+                        self.shared_bytes - count * 4
+                    )?;
+                } else {
+                    writeln!(self.declarations, "    {storage} {elem} {array}[{count}];")?;
+                }
                 return Ok(array);
             }
             Some(s) => s

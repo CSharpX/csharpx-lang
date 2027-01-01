@@ -101,6 +101,9 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "parameters":params
             }),
         );
+        if let Some(frame) = module.sync[id].frame {
+            entries.get_mut(entry).unwrap()["aiv_frame"] = serde_json::to_value(frame)?;
+        }
     }
     Ok(entries)
 }

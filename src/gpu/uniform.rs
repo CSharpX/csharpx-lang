@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use std::collections::HashSet;
 
 pub(super) fn validate(module: &Module, backend: Backend) -> Result<()> {
-    if !matches!(backend, Backend::Nvidia | Backend::Ascend) || module.barriers.is_empty() {
+    if backend == Backend::Cpu || module.barriers.is_empty() {
         return Ok(());
     }
     let functions = &module.program.functions;
@@ -154,7 +154,7 @@ impl Analysis<'_> {
                 let callee = &self.module.program.functions[*id];
                 let symbol = callee.external.as_deref();
                 let needs_convergence =
-                    sync.block || (sync.warp && self.backend == Backend::Ascend);
+                    sync.block || (sync.warp && self.backend != Backend::Nvidia);
                 if guarded && needs_convergence {
                     let (caller, loc) = self.module.program.functions[self.function]
                         .source

@@ -808,8 +808,15 @@ pub(super) fn describe(
     } else {
         lowering
     };
-    for entry in launch_abi.keys() {
-        dispatch.insert(*entry, scalar);
+    for (entry, abi) in &launch_abi {
+        let mode = if abi.get("aiv_frame").is_none() {
+            scalar
+        } else if abi["effects"]["block_sync"] == true || abi["aiv_frame"]["shared_bytes"] != 0 {
+            "ascend-serial-block"
+        } else {
+            "ascend-serial-warp"
+        };
+        dispatch.insert(*entry, mode);
     }
     let mut blocks = BTreeMap::new();
     for (&id, plan) in &module.blocks {

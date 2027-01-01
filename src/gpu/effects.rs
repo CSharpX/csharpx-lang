@@ -18,6 +18,9 @@ pub(super) struct Summary {
     params: Vec<u8>,
     globals: Vec<u8>,
     pub(super) indirect_writes: Vec<usize>,
+    /// An entry argument can remain uniform unless its own slot changes
+    /// or its address escapes. Writing through a pointer does not change it.
+    pub(super) lane_params: Vec<bool>,
 }
 
 impl Summary {
@@ -106,6 +109,7 @@ struct Flow<'a> {
     locals: usize,
     sources: Vec<Vec<usize>>,
     uses: Vec<u8>,
+    lane_params: Vec<bool>,
     unknown: bool,
 }
 
@@ -125,7 +129,12 @@ impl Flow<'_> {
             // A non-pointer slot cannot itself be a cursor. Reuse its
             // index as the origin of a private address, even for a by-value
             // argument. Strip its private effects before publishing the ABI.
-            E::Address(i) => return vec![*i],
+            E::Address(i) => {
+                if let Some(lane) = self.lane_params.get_mut(*i) {
+                    *lane = true;
+                }
+                return vec![*i];
+            }
             E::Static(i) if *i >= 12 => {
                 let origin = self.locals + *i - 12;
                 self.uses[origin] |= REFERENCED;
@@ -144,6 +153,15 @@ impl Flow<'_> {
                     self.mark(&slots, if op.is_some() { BOTH } else { WRITE });
                     self.visit(value);
                 } else {
+                    let mut root = &**target;
+                    while let E::Field(parent, _) = &root.kind {
+                        root = parent;
+                    }
+                    if let E::Load(i) = root.kind
+                        && let Some(lane) = self.lane_params.get_mut(i)
+                    {
+                        *lane = true;
+                    }
                     let dst = self.visit(target);
                     let src = self.visit(value);
                     if pointer {
@@ -227,6 +245,7 @@ impl Flow<'_> {
             }
         });
         if self.unknown {
+            self.lane_params.fill(true);
             for usage in &mut self.uses[self.locals..] {
                 *usage |= BOTH | RETURNED;
             }
@@ -262,6 +281,7 @@ impl Flow<'_> {
             params: self.uses,
             globals,
             indirect_writes,
+            lane_params: self.lane_params,
         }
     }
 }
@@ -298,6 +318,7 @@ pub(super) fn infer(program: &mut hir::Program, order: &[usize]) -> Vec<Summary>
             locals: f.locals.len(),
             sources: vec![Vec::new(); n],
             uses: vec![0; n],
+            lane_params: vec![false; f.param_count],
             unknown: false,
         }
         .solve(f);

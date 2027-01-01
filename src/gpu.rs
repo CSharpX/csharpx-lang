@@ -32,7 +32,7 @@ enum Backend {
     /// Ascend 950PR/950DT SIMT, CANN 9.2.
     #[value(alias = "huawei")]
     Ascend,
-    /// Atlas A2/A3 (dav-2201), serial compatibility mode for independent lanes.
+    /// Atlas A2/A3 (dav-2201), AIV scalar, collective and tiled execution.
     #[value(alias = "ascend-a3")]
     AscendA2,
     /// Synchronous host reference executor.
@@ -315,7 +315,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     if matches!(action, Action::Plan | Action::Mlir) {
         if action == Action::Plan {
             // Validate target-specific field types and actual launch signatures.
-            emit::device(&module, backend)?;
+            emit::device(&mut module, backend)?;
             println!(
                 "{}",
                 tile::describe(&mut module, backend, cuda_arch.as_ref())?
@@ -329,7 +329,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let device = emit::device(&module, backend)?;
+    let device = emit::device(&mut module, backend)?;
     if action == Action::Emit {
         print!("{device}");
         return Ok(ExitCode::SUCCESS);

@@ -14,12 +14,20 @@ internal sealed class PoolAxis
     internal readonly int Pad;
     internal readonly int Dilation;
 
-    internal PoolAxis(long pixels, long taps, long stride, long pad, long dilation, bool ceil, long bins)
+    internal PoolAxis(long pixels, long taps, long stride, long pad, long dilation, bool ceil, long bins,
+                      bool fractional = false)
     {
         if (pixels <= 0 || pixels > int.MaxValue) throw new ArgumentException("Pooling needs positive spatial dimensions.");
         Pixels = (int)pixels;
         if (bins >= 0)
         {
+            if (fractional)
+            {
+                if (taps < 1 || taps > pixels || bins + taps - 1 > pixels)
+                    throw new ArgumentException("Fractional pooling needs kernel + output - 1 <= input.");
+                // Positive taps with zero stride describe a sampled sequence.
+                Taps = (int)taps;
+            }
             Grid = (int)bins;
             Dilation = 1;
             return;
@@ -74,9 +82,11 @@ internal sealed class PoolPlan
     internal readonly int Override;
     internal readonly bool Include;
     internal readonly bool Maximum;
+    internal readonly int SampleRank;
 
     internal PoolPlan(Tensor input, int rank, bool maximum, long[] kernel, long[] strides,
-                      long[] padding, long[] dilation, bool ceil, bool include, long? divisor, long[] adaptive)
+                      long[] padding, long[] dilation, bool ceil, bool include, long? divisor, long[] adaptive,
+                      bool fractional = false)
     {
         if (input is null) throw new ArgumentNullException("input");
         input.RequireValid();
@@ -88,6 +98,7 @@ internal sealed class PoolPlan
         if (input.size(-rank-1) == 0 && (adaptive == null || (maximum && dims == rank + 2)))
             throw new ArgumentException("Invalid channel count for pooling.");
         Maximum = maximum;
+        SampleRank = fractional ? rank : 0;
         Include = include;
         if (divisor.HasValue)
         {
@@ -112,7 +123,7 @@ internal sealed class PoolPlan
         {
             if (rank == 3 && !maximum && bins == null && k[i] > size[i])
                 throw new ArgumentException("Average pool kernel exceeds input.");
-            var axis = new PoolAxis(size[i],k[i],s[i],p[i],d[i],ceil,bins == null ? -1 : bins[i]);
+            var axis = new PoolAxis(size[i],k[i],s[i],p[i],d[i],ceil,bins == null ? -1 : bins[i],fractional);
             axes[3 - rank + i] = axis;
             grid[i] = axis.Grid;
             Output[Output.Length - rank + i] = axis.Grid;

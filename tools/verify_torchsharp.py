@@ -3268,6 +3268,53 @@ def shuffle_and_bilinear(s):
         compare_vjp(s,z+"Out",f"nn.functional.bilinear({', '.join(args)})",ref,args)
 
 
+def fractional_pooling(s):
+    cases = [
+        ((2,3,8,13),(3,2),(4,6),torch.float32),
+        ((3,9,7),(2,3),(4,5),torch.float32),
+        ((1,3,13,10),(3,4),(.65,.48),torch.float64),
+        ((2,3,10,11),(3,3),(1,4),torch.float16),
+        ((1,2,18,17),(2,4),(9,8),torch.bfloat16),
+        ((0,3,7,8),(2,2),(2,3),torch.float32),
+        ((1,2,7,8),(2,2),(0,2),torch.float32),
+        ((2,3,7,5,9),(2,3,2),(5,2,4),torch.float32),
+        ((2,6,8,5),(3,3,2),(3,2,4),torch.float32),
+        ((1,2,5,6,9),(2,3,3),(.6,.35,.6),torch.float64),
+        ((1,2,5,8,7),(2,2,2),(3,4,1),torch.float16),
+        ((2,3,6,8,9),(2,3,4),(3,4,3),torch.bfloat16),
+    ]
+    for i,(shape,kernel,arg,dtype) in enumerate(cases):
+        r = len(kernel)
+        z = f"fractional{i}"
+        data = torch.randint(-8,9,shape)/4
+        x = s.tensor(z+"X",data,True,dtype)
+        ratio = isinstance(arg[0],float)
+        option = "output_ratio" if ratio else "output_size"
+        kind = "double" if ratio else "long"
+        call = f"nn.functional.fractional_max_pool{r}d_with_indices"
+        spatial = ", ".join(map(str,kernel))
+        extent = ", ".join(map(str,arg))
+        torch.manual_seed(76358+i)
+        s.line(f"manual_seed({76358+i});")
+        view = i in (1,8)
+        src = z+"X"+(".transpose(-2,-1)" if view else "")
+        y,ids = getattr(F,f"fractional_max_pool{r}d")(x.transpose(-2,-1) if view else x,kernel,
+                                                       return_indices=True,**{option:arg})
+        s.line(f"var {z} = {call}({src}, new long[] {{ {spatial} }}, {option}:new {kind}[] {{ {extent} }});")
+        s.check(z+"Y",z+".Values",y)
+        s.check(z+"Ids",z+".Indices",ids)
+        v = s.tensor(z+"V",torch.randint(-9,9,y.shape,generator=torch.Generator().manual_seed(i+3))/8,True,dtype)
+        double = i in (0,1,7)
+        dx = torch.autograd.grad(y,x,v,create_graph=double)[0]
+        s.line(f"var {z}G = autograd.grad(new Tensor[] {{ {z}.Values }}, new Tensor[] {{ {z}X }}, "
+               f"new Tensor[] {{ {z}V }}, create_graph:{str(double).lower()})[0];")
+        s.check(z+"D",z+"G",dx)
+        if double:
+            dd = torch.autograd.grad(dx.sum(),v)[0]
+            s.check(z+"H",f"autograd.grad(new Tensor[] {{ {z}G.sum() }},new Tensor[] {{ {z}V }})[0]",dd)
+        s.check(z+"Rng","rand(4)",torch.rand(4))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3353,6 +3400,7 @@ GROUPS = (
     lbfgs_steps,
     interpolation,
     shuffle_and_bilinear,
+    fractional_pooling,
 )
 
 

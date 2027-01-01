@@ -4541,11 +4541,6 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     let end_fp =
         code.find("#undef CSXX_CPU_REDUCED\n").unwrap() + "#undef CSXX_CPU_REDUCED\n".len();
     header.push_str(&code[end..end_fp]);
-    let pool = code.find("__aicore__ inline float gpu_PoolRound(").unwrap();
-    let last = code
-        .find("__aicore__ inline void gpu_PoolTranspose(")
-        .unwrap();
-    header.push_str(&code[pool..last]);
     let begin = code.find("__aicore__ inline bool gpu_Earlier(").unwrap();
     let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[begin..end]);
@@ -4558,7 +4553,10 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     for (start, _) in code.match_indices("__aicore__ inline ") {
         let tail = &code[start..];
         let first = tail.lines().next().unwrap();
-        if first.contains(" gpu_Resize") && !first.contains(" void ") {
+        let spatial = [" gpu_Resize", " gpu_Pool", " gpu_Fractional"]
+            .iter()
+            .any(|prefix| first.contains(prefix));
+        if spatial && !first.contains(" void ") {
             header.push_str(&tail[..tail.find("\n}\n").unwrap() + 3]);
         }
     }
@@ -4567,6 +4565,7 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         "ResizeBytes",
         "ResizeWindows",
         "ResizeNormalize",
+        "FractionalWindows",
         "PoolWindows",
         "PoolTranspose",
         "PoolSelect",

@@ -20,19 +20,22 @@ public static partial class torch
             positions = choose ? new Tensor(plan.Output,int64) : selected;
             if (choose) positions.version.Placement = version.Placement;
             long[] size = inverse ? plan.Image : plan.Output;
+            using var samples = choose && plan.SampleRank > 0 ?
+                torch.rand(new long[] { count/plan.Pixels,plan.SampleRank },dtype:dtype,device:CPU) : null;
             Tensor data;
 #if CSXX_GPU_HOST
             if (count > 0 && Count(size) > 0 && HasFloatTile(dtype) && Accelerate(this))
             {
                 data = new Tensor(size,float32);
                 data.version.Placement = version.Placement;
-                CastData(float32).PoolDevice(data,positions,plan,inverse,choose,dtype == float16 ? 1 : dtype == bfloat16 ? 2 : 0);
+                CastData(float32).PoolDevice(data,positions,plan,inverse,choose,dtype == float16 ? 1 : dtype == bfloat16 ? 2 : 0,
+                                             samples is null ? null : samples.CastData(float32));
             }
             else
 #endif
             {
                 data = new Tensor(size,dtype);
-                if (count > 0 && data.count > 0) PoolHost(data,positions,plan,inverse,choose);
+                if (count > 0 && data.count > 0) PoolHost(data,positions,plan,inverse,choose,samples);
             }
             Tensor result = Track(data,inverse ? Op.PoolBackward : Op.Pool,this);
             if (result.history != null)
@@ -50,7 +53,25 @@ public static partial class torch
             return x;
         }
 
-        private void PoolHost(Tensor output, Tensor indices, PoolPlan p, bool inverse, bool choose)
+        private int FractionalStart(PoolAxis axis, int i, double sample)
+        {
+            int span = axis.Pixels-axis.Taps;
+            if (i == axis.Grid-1) return span;
+            if (dtype == float64)
+            {
+                double scale = (double)span/(axis.Grid-1);
+                return Math.Min(span,(int)((i+sample)*scale)-(int)(sample*scale));
+            }
+            float alpha = PoolRound(PoolRound(span)/PoolRound(axis.Grid-1));
+            float point = PoolRound(PoolRound(i)+(float)sample);
+            float left = PoolRound(point*alpha);
+            float basePoint = PoolRound((float)sample*alpha);
+            if (!(left >= 0.0f) || !(basePoint >= 0.0f)) return 0;
+            if (left >= int.MaxValue || basePoint >= int.MaxValue) return span;
+            return Math.Clamp((int)left-(int)basePoint,0,span);
+        }
+
+        private void PoolHost(Tensor output, Tensor indices, PoolPlan p, bool inverse, bool choose, Tensor samples)
         {
             EnsureHost(false);
             if (p.Maximum && !choose) indices.EnsureHost(false);
@@ -64,6 +85,10 @@ public static partial class torch
             {
                 int origin = plane * p.Pixels;
                 int dst = plane * p.Patches;
+                int seed = plane*p.SampleRank;
+                double sx = samples is null ? 0.0 : samples.ReadDouble(seed+(p.SampleRank == 2 ? 0 : 2));
+                double sy = samples is null ? 0.0 : samples.ReadDouble(seed+1);
+                double sz = samples is null || p.SampleRank == 2 ? 0.0 : samples.ReadDouble(seed);
                 for (int k = 0; k < z.Grid; k++)
                 for (int j = 0; j < y.Grid; j++)
                 for (int i = 0; i < x.Grid; i++)
@@ -79,12 +104,12 @@ public static partial class torch
                         else sums[loc] = PoolRound(sums[loc] + (float)ReadDouble(Address(at)));
                         continue;
                     }
-                    int firstZ = z.Start(k);
-                    int firstY = y.Start(j);
-                    int firstX = x.Start(i);
-                    int endZ = z.End(k);
-                    int endY = y.End(j);
-                    int endX = x.End(i);
+                    int firstZ = samples is null ? z.Start(k) : FractionalStart(z,k,sz);
+                    int firstY = samples is null ? y.Start(j) : FractionalStart(y,j,sy);
+                    int firstX = samples is null ? x.Start(i) : FractionalStart(x,i,sx);
+                    int endZ = samples is null ? z.End(k) : firstZ+z.Taps;
+                    int endY = samples is null ? y.End(j) : firstY+y.Taps;
+                    int endX = samples is null ? x.End(i) : firstX+x.Taps;
                     int divisor = p.Maximum ? 1 : p.Denominator(k,j,i);
                     int selected = (firstZ * y.Pixels + firstY) * x.Pixels + firstX;
                     double best = double.NegativeInfinity;

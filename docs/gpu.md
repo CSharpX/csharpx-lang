@@ -687,6 +687,17 @@ weights in 24 steps. It checks both parameters and the mean square error.
   or `B * Cout * kernel_volume * input_volume` for transposed convolution.
   Half and BF16 windows preserve bits on extraction and sum overlaps in FP32.
   Float64 window operations run on the host.
+- [FractionalMaxPool2d and FractionalMaxPool3d](../libraries/TorchSharp/FractionalPool.csxx)
+  take a kernel and exactly one output size or ratio. Each plane receives
+  two or three samples from the shared generator. Source order is W,H
+  for [2D](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/FractionalMaxPool2d.cpp)
+  and D,H,W for [3D](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/FractionalMaxPool3d.cpp).
+  The last window ends at the input boundary even for one output.
+  The first pass uploads the samples and computes FP32 values and Int64
+  winners together. The reverse pass bounds possible intervals and
+  checks saved indices. It consumes no random numbers. The second
+  derivative gathers from the same winners. The seed sequence follows
+  CPU PyTorch. Each vendor's native RNG can produce a different sequence.
 - [Pooling](../libraries/TorchSharp/Pooling.csxx) handles fixed and adaptive
   average and max pooling in one to three dimensions. Both functional and
   module forms accept an optional batch. Use `forward_with_indices` or the

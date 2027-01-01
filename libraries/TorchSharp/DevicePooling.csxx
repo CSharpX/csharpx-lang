@@ -11,7 +11,8 @@ public static partial class torch
             => new Kernels.WindowAxis { pixels=a.Pixels, grid=a.Grid, taps=a.Taps,
                                         stride=a.Stride, dilation=a.Dilation, pad=a.Pad };
 
-        private void PoolDevice(Tensor output, Tensor indices, PoolPlan plan, bool inverse, bool choose, int precision)
+        private void PoolDevice(Tensor output, Tensor indices, PoolPlan plan, bool inverse, bool choose, int precision,
+                                Tensor samples)
         {
             bool own = !DisposeScope.Active;
             DisposeScope scope = own ? torch.NewDisposeScope() : null;
@@ -21,6 +22,7 @@ public static partial class torch
                 var y = PoolParameters(plan.Y);
                 var x = PoolParameters(plan.X);
                 nint source = DisposeScope.Input(this,0);
+                nint seeds = samples is null ? IntPtr.Zero : DisposeScope.Input(samples,2);
                 nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
                 nint ids = IntPtr.Zero;
                 long indexOwner = 0L;
@@ -37,6 +39,9 @@ public static partial class torch
                     if (inverse)
                         status = Kernels.PoolTranspose(blocks,256,source,ids,dst,z,y,x,count,n,
                                                        plan.Override,plan.Include,plan.Maximum,offset,precision,stream);
+                    else if (samples is not null)
+                        status = Kernels.FractionalWindows(blocks,256,source,dst,ids,seeds,z,y,x,count,n,
+                                                           plan.SampleRank,precision,offset,float.NegativeInfinity,stream);
                     else if (plan.Maximum && !choose)
                         status = Kernels.PoolSelect(blocks,256,source,ids,dst,plan.Pixels,plan.Patches,count,n,offset,stream);
                     else status = Kernels.PoolWindows(blocks,256,source,dst,ids,z,y,x,count,n,

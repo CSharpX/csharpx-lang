@@ -298,6 +298,55 @@ static void spatial_pool(bool adaptive, bool maximum, bool include, int precisio
     assert(output[m]==-99 && ids[m]==-99 && delta[n]==-99);
 }
 
+static __gm__ float seeds[64];
+
+// Fractional origins depend on the plane. Compare the bounded reverse
+// gather against a scatter over the actual saved winners.
+static void fractional_pool(int rank, int precision) {
+    const int planes=7, Z=rank==2?1:9, z=rank==2?1:4, kz=rank==2?1:3;
+    constexpr int H=17,W=31,h=7,w=13,ky=5,kx=4;
+    const int pixels=H*W*Z, patches=h*w*z, n=planes*pixels, m=planes*patches;
+    auto round=[&](float v) {
+        if (precision==1) return csxx_f16_f32(csxx_f32_f16(v));
+        if (precision==2) return csxx_bf16_f32(csxx_f32_bf16(v));
+        return v;
+    };
+    auto start=[&](int i,int src,int dst,int kernel,float sample) {
+        if (i==dst-1) return src-kernel;
+        float scale=round(float(src-kernel)/(dst-1));
+        return int(round(round(i+sample)*scale))-int(round(sample*scale));
+    };
+    for (int p=0;p<planes*rank;p++) seeds[p]=round(((p*127+33)%256)/256.f);
+    for (int i=0;i<n;i++) input[i]=float((83*i+92)%47-18)*.25f;
+    input[0]=input[1]=NAN;
+    ids[m]=output[m]=delta[n]=-730;
+    distributed(5,2*m,partitioned_FractionalWindows,input,output,ids,seeds,
+        Z,z,kz,rank==2?1:0,1,0, H,h,ky,0,1,0, W,w,kx,0,1,0,
+        n,m,rank,precision,0,-INFINITY,(m+255)/256,1,1,256,1,1);
+    std::vector<float> ref(n,0);
+    for (int i=0;i<m;i++) {
+        int p=i/patches, base=p*pixels;
+        int x0=start(i%w,W,w,kx,seeds[p*rank+(rank==2?0:2)]);
+        int y0=start((i/w)%h,H,h,ky,seeds[p*rank+1]);
+        int z0=start((i/(w*h))%z,Z,z,kz,seeds[p*rank]);
+        float best=-INFINITY;
+        int winner=-1;
+        for (int a=z0;a<z0+kz;a++) for (int b=y0;b<y0+ky;b++) for (int c=x0;c<x0+kx;c++) {
+            int index=(a*H+b)*W+c;
+            float value=input[base+index];
+            if (value>best || std::isnan(value)) { best=value; winner=index; }
+        }
+        assert(winner==ids[i] && (best==output[i] || (std::isnan(best)&&std::isnan(output[i]))));
+        grad[i]=round((i%7-2)*.13f);
+        ref[base+winner]=round(ref[base+winner]+grad[i]);
+    }
+    distributed(7,n,partitioned_PoolTranspose,grad,ids,delta,
+        Z,z,kz,rank==2?1:0,1,0, H,h,ky,0,1,0, W,w,kx,0,1,0,
+        m,n,0,false,true,0,precision, (n+255)/256,1,1,256,1,1);
+    for (int i=0;i<n;i++) assert(delta[i]==ref[i]);
+    assert(output[m]==-730 && ids[m]==-730 && delta[n]==-730);
+}
+
 // Check partitioned AIV execution with non-divisible lengths, folded
 // borders, untouched guards, empty adjoint rows and independently ordered
 // cores. The PyTorch suite checks the individual coefficients.
@@ -362,6 +411,7 @@ static void resize_bytes() {
 
 int main() {
     resize_bytes();
+    for (int rank : {2,3}) for (int precision : {0,1,2}) fractional_pool(rank,precision);
     for (int mode=0;mode<6;++mode) {
         resize(mode,false,21,37);
         resize(mode,false,4,7);

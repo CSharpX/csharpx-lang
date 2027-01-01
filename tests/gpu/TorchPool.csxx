@@ -51,4 +51,41 @@ if (adaptive_avg_pool2d(a,(0,3)).numel() != 0) throw new Exception("Empty output
 if (avg_pool2d_backward(ones(1,2,2,3,device:target),a,new long[] { 2,2 }).ReadCpuSingle(5) != 1)
     throw new Exception("TorchSharp avg_pool2d_backward defaults to unit stride.");
 if (lp_pool2d(a,2,2).ReadCpuSingle(0) != 2) throw new Exception("L2 pooling.");
+
+manual_seed(157);
+var image = ones(2,3,8,11,device:target,requires_grad:true);
+using var fraction = nn.FractionalMaxPool2d((2,3),output_size:(4,6));
+#if CSXX_GPU_HOST
+long calls = scope.Dispatches;
+long reads = scope.Downloads;
+long bytes = scope.UploadBytes;
+#endif
+var fractionalResult = fraction.forward_with_indices(image);
+#if CSXX_GPU_HOST
+if (!fractionalResult.Values.is_device_resident || !fractionalResult.Indices.is_device_resident || scope.Downloads != reads ||
+    scope.Dispatches != calls+1 || scope.UploadBytes != bytes+48)
+    throw new Exception("Fractional pooling should only upload two random samples per plane.");
+#endif
+fraction.kernel_size[0] = 6;
+fraction.output_size[1] = 1;
+fractionalResult.Values.sum().backward();
+#if CSXX_GPU_HOST
+if (scope.Downloads != reads || !image.grad.is_device_resident) throw new Exception("Fractional reverse gather.");
+#endif
+if (fractionalResult.Indices.ReadCpuInt64(23) != 74 || image.grad.sum().item() != 144)
+    throw new Exception("Final interval or saved geometry.");
+using var volume = nn.FractionalMaxPool3d(2,output_ratio:0.5);
+var bank = ones(new long[] {2,3,5,7},device:target);
+if (volume.call(bank).numel() != 12 || fractional_max_pool3d(bank,(2,2,3),(1,2,3)).numel() != 12)
+    throw new Exception("Volumetric fractional pooling.");
+if (fractional_max_pool2d(image,2,output_ratio:0.5).numel() != 120 ||
+    fractional_max_pool2d(image,(2,2),output_ratio:(0.5,0.25)).numel() != 48)
+    throw new Exception("Fractional ratio conversion.");
+var single = fractional_max_pool3d_with_indices(bank,2,1);
+if (single.Indices.ReadCpuInt64(0) != 61) throw new Exception("Single-window offset.");
+try { fractional_max_pool2d(image,2); } catch (ArgumentException) { failures++; }
+try { fractional_max_pool2d(image,2,3,0.5); } catch (ArgumentException) { failures++; }
+try { fractional_max_pool2d(image,4,6); } catch (ArgumentException) { failures++; }
+try { fractional_max_pool3d(bank,2,output_ratio:double.NaN); } catch (ArgumentException) { failures++; }
+if (failures != 12) throw new Exception("Fractional pooling validation.");
 Console.WriteLine("Pooling edge cases passed");

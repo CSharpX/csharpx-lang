@@ -291,16 +291,52 @@ static unsafe class Kernels
         return n < a.taps ? n : a.taps;
     }
 
-    private static int PoolFirstOutput(WindowAxis a, int i)
+    // A sample lies in [0,1). For the transpose, bound the two rounded
+    // products independently. No RNG state or per-patch table survives.
+    private static int FractionalOrigin(WindowAxis a, int t, float sample, int precision, int bound)
+    {
+        int span = a.pixels-a.taps;
+        if (t == a.grid-1) return span;
+        float alpha = PoolRound(PoolRound((float)span,precision)/PoolRound((float)(a.grid-1),precision),precision);
+        float basePoint = bound < 0 ? 1.0f : bound > 0 ? 0.0f : sample;
+        float offset = bound < 0 ? 0.0f : bound > 0 ? 1.0f : sample;
+        float point = PoolRound(PoolRound((float)t,precision)+offset,precision);
+        float left = PoolRound(point*alpha,precision);
+        float first = PoolRound(basePoint*alpha,precision);
+        if (!(left >= 0.0f) || !(first >= 0.0f)) return bound > 0 ? span : 0;
+        if (left >= 2147483648.0f || first >= 2147483648.0f) return bound < 0 ? 0 : span;
+        int start = (int)left-(int)first;
+        return start < 0 ? 0 : start > span ? span : start;
+    }
+
+    private static int FractionalBound(WindowAxis a, int i, int precision, bool end)
+    {
+        // FP16 products can overflow for very long spatial axes.
+        if (precision == 1 && a.pixels > 32752) return end ? a.grid : 0;
+        int lo = 0;
+        int hi = a.grid;
+        int target = end ? i : i-a.taps;
+        while (lo < hi)
+        {
+            int mid = lo+(hi-lo)/2;
+            if (FractionalOrigin(a,mid,0.0f,precision,end ? -1 : 1) > target) hi = mid;
+            else lo = mid+1;
+        }
+        return lo;
+    }
+
+    private static int PoolFirstOutput(WindowAxis a, int i, int precision)
     {
         if (a.taps == 0) return (int)((long)i * a.grid / a.pixels);
+        if (a.stride == 0) return FractionalBound(a,i,precision,false);
         int left = i + a.pad - (a.taps - 1) * a.dilation;
         return left <= 0 ? 0 : (left - 1) / a.stride + 1;
     }
 
-    private static int PoolOutputEnd(WindowAxis a, int i)
+    private static int PoolOutputEnd(WindowAxis a, int i, int precision)
     {
         if (a.taps == 0) return (int)(((long)(i + 1) * a.grid + a.pixels - 1) / a.pixels);
+        if (a.stride == 0) return FractionalBound(a,i,precision,true);
         int last = (i + a.pad) / a.stride + 1;
         return last < a.grid ? last : a.grid;
     }
@@ -347,6 +383,37 @@ static unsafe class Kernels
         output[at] = result;
     }
 
+    public static void FractionalWindows(float* input, float* output, long* indices, float* samples,
+                                         WindowAxis z, WindowAxis y, WindowAxis x, int length, int n,
+                                         int rank, int precision, int offset, float empty)
+    {
+        BlockRead(input,length);
+        BlockRead(samples,n/(x.grid*y.grid*z.grid)*rank);
+        BlockWrite(output,n);
+        BlockWrite(indices,n);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/(x.grid*y.grid*z.grid);
+        int origin = plane*(x.pixels*y.pixels*z.pixels);
+        int seed = plane*rank;
+        int left = FractionalOrigin(x,at%x.grid,samples[seed+(rank == 2 ? 0 : 2)],precision,0);
+        int top = FractionalOrigin(y,(at/x.grid)%y.grid,samples[seed+1],precision,0);
+        int front = rank == 2 ? 0 : FractionalOrigin(z,(at/(x.grid*y.grid))%z.grid,samples[seed],precision,0);
+        int winner = (front*y.pixels+top)*x.pixels+left;
+        float best = empty;
+        for (int a = front; a < front+z.taps; a++)
+        for (int b = top; b < top+y.taps; b++)
+        for (int c = left; c < left+x.taps; c++)
+        {
+            int pos = (a*y.pixels+b)*x.pixels+c;
+            float v = input[origin+pos];
+            if (v > best || v != v) { best = v; winner = pos; }
+        }
+        output[at] = best;
+        indices[at] = winner;
+    }
+
     // Match the scalar storage of the gradient update, even though the
     // input and output bridges use FP32 for all three precisions.
     private static float PoolRound(float v, int precision)
@@ -372,13 +439,16 @@ static unsafe class Kernels
         int j = (local / x.pixels) % y.pixels;
         int k = local / (x.pixels * y.pixels);
         int first = at / pixels * (z.grid * y.grid * x.grid);
-        int endX = PoolOutputEnd(x,i);
-        int endY = PoolOutputEnd(y,j);
-        int endZ = PoolOutputEnd(z,k);
+        int startX = PoolFirstOutput(x,i,precision);
+        int startY = PoolFirstOutput(y,j,precision);
+        int startZ = PoolFirstOutput(z,k,precision);
+        int endX = PoolOutputEnd(x,i,precision);
+        int endY = PoolOutputEnd(y,j,precision);
+        int endZ = PoolOutputEnd(z,k,precision);
         float sum = 0.0f;
-        for (int a = PoolFirstOutput(z,k); a < endZ; a++)
-        for (int b = PoolFirstOutput(y,j); b < endY; b++)
-        for (int c = PoolFirstOutput(x,i); c < endX; c++)
+        for (int a = startZ; a < endZ; a++)
+        for (int b = startY; b < endY; b++)
+        for (int c = startX; c < endX; c++)
         {
             int pos = first + (a * y.grid + b) * x.grid + c;
             if (maximum)

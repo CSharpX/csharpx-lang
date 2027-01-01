@@ -2479,3 +2479,29 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
 - 保留 `Place { root, projections, address_space, readonly }` 到赋值、复合更新、
   `ref/out`、原子与返回分析结束，最后再选择具体指针。诊断应同时标出写入表达式与字段声明。
   真机验收需检查 CUDA 常量段、CANN 无缓存读写顺序、两条流可见性和多设备复用。
+
+## P0.46 C 头文件的宏别名、嵌套联合体和固定数组
+
+[ExternalResources.csxx](../runtime/gpu/ExternalResources.csxx) 接入 CUDA 12.6
+的 23 个外部资源入口。这个例子适合做自动绑定生成器的验收输入。
+
+1. 先让目标平台的 Clang 预处理 `cuda_runtime_api.h`。保留预处理前的名字作为 CSharpX
+   方法名，同时保存预处理后的真实链接名。默认流模式下 `cudaSignalExternalSemaphoresAsync`
+   和 `cudaWaitExternalSemaphoresAsync` 分别指向带 `_v2` 的入口。
+   用 `DllImport(…, EntryPoint = …)` 固定后者。只抄表面函数名会让第二个数组元素错位。
+   后续若支持 per-thread default stream，必须在同一个配置下重新解析所有相关入口。
+2. 对匿名 struct 和 union 生成有名值类型。联合体各成员显式放在偏移 0，用最严格成员
+   对齐和最大成员占用决定尺寸。`handle.fd` 只有 4 字节，`handle.win32` 由两个
+   8 字节句柄组成，整个 `handle` 是 16 字节。`@params` 的 `@` 只存在于 CSharpX
+   源文本。生成 `offsetof` 检查时还原 C 字段 `params`。不要对来自外部的指针做 GC 跟踪。
+3. 信号和等待结构的 `flags` 都在偏移 72。外层 `reserved[16]` 从偏移 76 开始，
+   LP64 下两种结构体的步长都是 144 字节。等待结构的 `keyedMutex.timeoutMs` 为无符号
+   32 位，内部尾填充影响 `reserved[10]` 的起点。不能靠总大小比较发现子字段错位。
+4. [布局工具](../tools/verify_cuda_layout.py) 递归核对子结构、联合体、保留数组及外层对齐。
+   [二进制测试](../tests/gpu/cuda_external.c) 与 [调用端](../tests/gpu/CudaExternal.csxx)
+   传两个句柄、双元素数组、最高位置位的时间线值、超过 4 GiB 的映射和非零返回码。
+   普通图节点用 `cudaExternalSemaphore{Signal,Wait}NodeParams`，通用图联合体使用
+   `NodeParamsV2`，两种入口均要按各自头文件类型生成。
+5. 无对应资源格式的后端返回 `cudaErrorNotSupported` 并清空输出。不要把外部图形
+   fd 强转为 CANN 的跨设备共享句柄。真实导入还需 Vulkan 或 D3D 生产者与 NVIDIA
+   消费者交替执行，核对导入失败的 fd 所有权、映射释放顺序及信号量的跨队列可见性。

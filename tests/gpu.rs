@@ -1263,6 +1263,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/Symbols.csxx").unwrap(),
         ),
         (
+            "ExternalResources.csxx",
+            fs::read_to_string("runtime/gpu/ExternalResources.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -3216,6 +3220,16 @@ fn symbols_cuda_abi_preserves_offsets_stream_and_graph_handles() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn external_cuda_abi_preserves_nested_unions_array_stride_and_v2_entry_points() {
+    mock_cuda_abi(
+        "cuda_external.c",
+        "CudaExternal.csxx",
+        "CUDA external ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -3266,6 +3280,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "DriverInterop.csxx",
         "Ipc.csxx",
         "Symbols.csxx",
+        "ExternalResources.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

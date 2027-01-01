@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "Symbols", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "Symbols", "ExternalResources", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
@@ -18,7 +18,11 @@ TYPES = ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInf
          "cudaMemAllocNodeParams", "cudaMemAllocNodeParamsV2", "cudaMemFreeNodeParams",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
          "cudaChannelFormatDesc", "cudaArrayMemoryRequirements", "cudaArraySparseProperties",
-         "cudaResourceDesc", "cudaTextureDesc", "cudaResourceViewDesc")
+         "cudaResourceDesc", "cudaTextureDesc", "cudaResourceViewDesc",
+         "cudaExternalMemoryHandleDesc", "cudaExternalMemoryBufferDesc", "cudaExternalMemoryMipmappedArrayDesc",
+         "cudaExternalSemaphoreHandleDesc", "cudaExternalSemaphoreSignalParams", "cudaExternalSemaphoreWaitParams",
+         "cudaExternalSemaphoreSignalNodeParams", "cudaExternalSemaphoreWaitNodeParams",
+         "cudaExternalSemaphoreSignalNodeParamsV2", "cudaExternalSemaphoreWaitNodeParamsV2")
 
 
 def run(*cmd):
@@ -49,6 +53,24 @@ def generate(work):
         cs.append(f"Console.WriteLine((long)({managed}));")
 
     count = 0
+
+    def external_fields(ty, name, root, typ, path):
+        # Walk anonymous C subobjects using their named CSharpX types.
+        # Check both array lengths and every overlaid union member.
+        nonlocal count
+        inner = re.search(rf"\bstruct {typ}\s*\{{(.*?)\n\}}", text, re.DOTALL)
+        for sub_type, sub, length in re.findall(r"public (?:fixed )?(\w+) (@?\w+)(?:\[(\d+)\])?;", inner[1]):
+            member = path + "." + sub
+            native = member.replace("@", "")
+            count += 1
+            suffix = "[0]" if length else ""
+            check(f"{name}.{native} offset", f"offsetof({ty},{native})",
+                  f"(long)(nint)(&{root}.{member}{suffix}) - (long)(nint)(&{root})")
+            check(f"{name}.{native} size", f"sizeof((({ty}*)0)->{native})",
+                  f"sizeof({sub_type}) * {length or 1}")
+            if sub_type.startswith("cudaExternal"):
+                external_fields(ty, name, root, sub_type, member)
+
     for i, name in enumerate(TYPES):
         ty = name if name in ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaUUID_t", "cudaLaunchConfig_t", "cudaGraphEdgeData",
                               "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
@@ -72,6 +94,8 @@ def generate(work):
                   f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
             check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{native_field})",
                   f"sizeof({elem}) * {length or 1}")
+            if name.startswith("cudaExternal") and elem.startswith("cudaExternal"):
+                external_fields(ty, name, f"s{i}", elem, field)
             if name == "cudaResourceDesc" and field == "res":
                 for variant, member in (("Array","array"), ("Mipmap","mipmap"),
                                         ("Linear","linear"), ("Pitch2D","pitch2D")):

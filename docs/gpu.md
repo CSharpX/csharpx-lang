@@ -1257,6 +1257,30 @@ must keep indices within the allocated capacity and coordinate concurrent
 writes. Run `python3 tools/verify_gpu_images.py target/debug/csxx` to check
 the generated Ascend code against the host model.
 
+### External memory, graphics resources and semaphores
+
+[ExternalResources.csxx](../runtime/gpu/ExternalResources.csxx) binds CUDA
+12.6 external memory, graphics mapping, external semaphore and semaphore
+graph calls on NVIDIA. Supply handles created by a compatible graphics API.
+For example, a buffer imported from Vulkan uses a `cudaExternalMemoryHandleDesc`
+with `type = cudaExternalMemoryHandleTypeOpaqueFd`, the actual allocation
+size in `size` and a freshly exported descriptor in `handle.fd`. Follow the
+[CUDA import ownership rules](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EXTRES__INTEROP.html).
+On successful opaque fd import the driver takes ownership of the fd.
+Release mapped external buffers with `cudaFree`, mipmaps with
+`cudaFreeMipmappedArray`, then release the import with `cudaDestroyExternalMemory`.
+Graphics resources have a separate map, use, unmap and unregister lifecycle.
+Never free a borrowed graphics mapping with `cudaFree`.
+
+The async semaphore calls take native addresses of equally long handle and
+parameter arrays. Zero the entire payload including reserved fields first.
+For timeline semaphores, set `p.@params.fence.value`. Signal and wait use the
+v2 binary entry points. Complete pending operations before destroying the
+semaphores. The ABI probes [use test handles](../tests/gpu/CudaExternal.csxx)
+and do not exercise an actual graphics driver. CPU and Ascend return
+`cudaErrorNotSupported` without consuming the OS handle. Use the IPC path
+below to share vendor allocations between compatible processes.
+
 ### Interprocess memory and events
 
 `csxx gpu run examples/GpuIpc --backend cpu --release` launches a second

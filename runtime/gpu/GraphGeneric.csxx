@@ -63,6 +63,8 @@ public unsafe struct cudaGraphNodeParams
     [FieldOffset(16)] public cudaChildGraphNodeParams graph;
     [FieldOffset(16)] public cudaEventWaitNodeParams eventWait;
     [FieldOffset(16)] public cudaEventRecordNodeParams eventRecord;
+    [FieldOffset(16)] public cudaExternalSemaphoreSignalNodeParamsV2 extSemSignal;
+    [FieldOffset(16)] public cudaExternalSemaphoreWaitNodeParamsV2 extSemWait;
     [FieldOffset(16)] public cudaMemAllocNodeParamsV2 alloc;
     [FieldOffset(16)] public cudaMemFreeNodeParams free;
     [FieldOffset(248)] public long reserved2;

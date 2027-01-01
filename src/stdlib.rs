@@ -1315,7 +1315,14 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || linq
                 && matches!(
                     name,
-                    LINQ | LIST | HASH_SET | GENERIC_QUEUE | STACK | EXCEPTION | DICTIONARY | PAIR
+                    LINQ | LIST
+                        | HASH_SET
+                        | GENERIC_QUEUE
+                        | STACK
+                        | EXCEPTION
+                        | DICTIONARY
+                        | PAIR
+                        | DISPOSABLE
                 )
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || binary_io && matches!(name, BINARY_READER | BINARY_PRIMITIVES | ENCODING)

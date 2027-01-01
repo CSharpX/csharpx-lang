@@ -155,6 +155,85 @@ sealed class History<T> : IEnumerable<int> {
 }
 
 #[test]
+fn suspended_foreach_and_linq_dispose_exactly_once_on_all_exits() {
+    let dir = tempdir().unwrap();
+    let app = dir.path().join("IteratorDispose.csxx");
+    fs::write(
+        &app,
+        r#"
+using System;
+using System.Linq;
+using System.Collections.Generic;
+static class Probe
+{
+    public static int Trace;
+    public static IEnumerable<int> Values(int mark, bool fail=false)
+    {
+        try {
+            yield return mark;
+            yield return mark+1;
+        }
+        finally {
+            Trace = Trace*10+mark;
+            if (fail) throw new InvalidOperationException("cleanup");
+        }
+    }
+    public static IEnumerable<int> Nested(int mode)
+    {
+        foreach (int i in Values(1)) {
+            foreach (int j in Values(2,mode==4)) {
+                yield return i+j;
+                if (mode==1) yield break;
+                if (mode==2) throw new InvalidOperationException("advance");
+                if (mode==3) break;
+            }
+        }
+    }
+    public static int Main()
+    {
+        var cursor=Nested(0).GetEnumerator();
+        if (!cursor.MoveNext() || cursor.Current != 3 || Trace!=0) return 1;
+        cursor.Dispose();
+        cursor.Dispose();
+        if (Trace!=21 || cursor.MoveNext()) return 2;
+        for (int mode=0; mode<5; mode++) {
+            Trace=0;
+            var it=Nested(mode).GetEnumerator();
+            bool failed=false;
+            try { while (it.MoveNext()) { if (mode==4) it.Dispose(); } }
+            catch (InvalidOperationException) { failed=true; }
+            if (failed!=(mode==2 || mode==4)) return 10+mode;
+            if (Trace!=(mode==0 || mode==3 ? 221 : 21)) return 20+mode;
+            it.Dispose();
+            if (Trace!=(mode==0 || mode==3 ? 221 : 21)) return 30+mode;
+        }
+        Trace=0;
+        foreach (int i in Values(3).Where(n=>n>0).Select(n=>n*2)) break;
+        if (Trace!=3) return 40;
+        Trace=0;
+        if (!Values(4).Any() || Trace!=4) return 41;
+        Trace=0;
+        if (Values(5).Select(n=>n+1).First()!=6 || Trace!=5) return 42;
+        Trace=0;
+        foreach (int i in Values(1).SelectMany(n=>Values(2))) break;
+        if (Trace!=21) return 43;
+        Trace=0;
+        foreach (int i in Values(6).Concat(Values(7))) { if (i==8) break; }
+        if (Trace!=67) return 44;
+        Trace=0;
+        foreach (int i in Values(1).Zip(Values(2),(a,b)=>a+b)) break;
+        if (Trace!=21) return 45;
+        return 0;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = csxx().arg("run").arg(&app).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
 fn yield_iterators_infinite_streams_disposal_and_async_enumerable() {
     let dir = tempdir().unwrap();
     let app = dir.path().join("IteratorsApp.csxx");

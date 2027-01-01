@@ -8,7 +8,7 @@ namespace System.Collections.Generic
         IEnumerator<T> GetEnumerator();
     }
 
-    public interface IEnumerator<out T>
+    public interface IEnumerator<out T> : IDisposable
     {
         bool MoveNext();
         T Current();
@@ -35,6 +35,7 @@ namespace System.Linq
             if (set != null) return new Source<T>(set.ToArray());
             return new Source<T>(items);
         }
+        public void Dispose() { }
         public bool MoveNext()
         {
             if (index >= items.Length) return false;
@@ -56,6 +57,7 @@ namespace System.Linq
             size = count;
         }
         public IEnumerator<T> GetEnumerator() => new Generator<T>(item, size);
+        public void Dispose() { }
         public bool MoveNext()
         {
             if (index >= size) return false;
@@ -78,6 +80,7 @@ namespace System.Linq
             size = count;
         }
         public IEnumerator<int> GetEnumerator() => new RangeIterator(first, size);
+        public void Dispose() { }
         public bool MoveNext()
         {
             if (index >= size) return false;
@@ -109,8 +112,16 @@ namespace System.Linq
             take = taking;
         }
         public IEnumerator<T> GetEnumerator() => new Filter<T>(source, test, indexed, skip, take);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (done) return false;
             if (cursor == null) cursor = source.GetEnumerator();
             while (cursor.MoveNext())
@@ -150,8 +161,16 @@ namespace System.Linq
             indexed = withIndex;
         }
         public IEnumerator<U> GetEnumerator() => new Projection<T, U>(source, map, indexed);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null) cursor = source.GetEnumerator();
             if (!cursor.MoveNext()) return false;
             T item = cursor.Current();
@@ -205,11 +224,26 @@ namespace System.Linq
             if (indexedLists != null) return Enumerable.FromList<U>(indexedLists.Invoke(item, index++));
             return indexedSequences.Invoke(item, index++);
         }
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            try { if (inner != null) inner.Dispose(); }
+            finally { if (outer != null) outer.Dispose(); }
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (outer == null) outer = source.GetEnumerator();
             while (inner == null || !inner.MoveNext())
             {
+                if (inner != null)
+                {
+                    var exhausted = inner;
+                    inner = null;
+                    exhausted.Dispose();
+                }
                 if (!outer.MoveNext()) return false;
                 item = outer.Current();
                 var next = Next();
@@ -235,8 +269,16 @@ namespace System.Linq
             remaining = take;
         }
         public IEnumerator<T> GetEnumerator() => new Window<T>(source, offset, remaining);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (remaining == 0) return false;
             if (cursor == null) cursor = source.GetEnumerator();
             while (offset > 0)
@@ -264,8 +306,16 @@ namespace System.Linq
             size = count;
         }
         public IEnumerator<T[]> GetEnumerator() => new Chunks<T>(source, size);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null) cursor = source.GetEnumerator();
             if (!cursor.MoveNext()) return false;
             // Grow with the input even if the requested size is int.MaxValue.
@@ -303,8 +353,16 @@ namespace System.Linq
             head++;
             if (head == ring.Count) head = 0;
         }
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null)
             {
                 cursor = source.GetEnumerator();
@@ -355,8 +413,16 @@ namespace System.Linq
             fallback = value;
         }
         public IEnumerator<T> GetEnumerator() => new Defaulted<T>(source, fallback);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (done) return false;
             bool first = cursor == null;
             if (first) cursor = source.GetEnumerator();
@@ -390,8 +456,17 @@ namespace System.Linq
             project = selector;
         }
         public IEnumerator<R> GetEnumerator() => new Zipped<T, U, R>(first, second, project);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            try { if (right != null) right.Dispose(); }
+            finally { if (left != null) left.Dispose(); }
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (done) return false;
             if (left == null)
             {
@@ -436,8 +511,16 @@ namespace System.Linq
             intersect = matching;
         }
         public IEnumerator<T> GetEnumerator() => new Unique<T, K>(source, key, other, intersect);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null)
             {
                 seen = new Dictionary<LookupKey<K>, bool>();
@@ -471,12 +554,23 @@ namespace System.Linq
             right = b;
         }
         public IEnumerator<T> GetEnumerator() => new Combined<T>(left, right);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null) cursor = left.GetEnumerator();
             if (cursor.MoveNext()) return true;
             if (second) return false;
             second = true;
+            var exhausted = cursor;
+            cursor = null;
+            exhausted.Dispose();
             cursor = right.GetEnumerator();
             return cursor.MoveNext();
         }
@@ -744,8 +838,16 @@ namespace System.Linq
             project = selector;
         }
         public IEnumerator<R> GetEnumerator() => new GroupResults<K, U, R>(source, project);
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (cursor == null) cursor = source.GetEnumerator();
             if (!cursor.MoveNext()) return false;
             var row = cursor.Current();
@@ -809,8 +911,16 @@ namespace System.Linq
                 bucket.Add(item);
             }
         }
+        private bool closed;
+        public void Dispose()
+        {
+            if (closed) return;
+            closed = true;
+            if (cursor != null) cursor.Dispose();
+        }
         public bool MoveNext()
         {
+            if (closed) return false;
             if (finished) return false;
             if (cursor == null) cursor = outer.GetEnumerator();
             while (true)
@@ -1052,7 +1162,11 @@ namespace System.Linq
             foreach (var item in Required<T>(source)) count = AddChecked(count, 1L);
             return count;
         }
-        public static bool Any<T>(IEnumerable<T> source) => Required<T>(source).GetEnumerator().MoveNext();
+        public static bool Any<T>(IEnumerable<T> source)
+        {
+            using var iter = Required<T>(source).GetEnumerator();
+            return iter.MoveNext();
+        }
         public static bool All<T>(IEnumerable<T> source, Func<T, bool> predicate)
         {
             if (predicate == null) throw new InvalidOperationException("Sequence predicate cannot be null.");
@@ -1067,7 +1181,7 @@ namespace System.Linq
         public static bool SequenceEqual<T>(IEnumerable<T> first, IEnumerable<T> second)
         {
             Required<T>(first);
-            var right = Required<T>(second).GetEnumerator();
+            using var right = Required<T>(second).GetEnumerator();
             foreach (var value in first)
             {
                 if (!right.MoveNext() || !Intrinsic.Equal(value, right.Current())) return false;
@@ -1096,7 +1210,7 @@ namespace System.Linq
         }
         public static T Last<T>(IEnumerable<T> source)
         {
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
             T last = iter.Current();
             while (iter.MoveNext()) last = iter.Current();
@@ -1110,7 +1224,7 @@ namespace System.Linq
         }
         public static T Single<T>(IEnumerable<T> source)
         {
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
             T item = iter.Current();
             if (iter.MoveNext()) throw new InvalidOperationException("Sequence contains multiple elements.");
@@ -1118,7 +1232,7 @@ namespace System.Linq
         }
         public static T SingleOrDefault<T>(IEnumerable<T> source, T fallback)
         {
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext()) return fallback;
             T item = iter.Current();
             if (iter.MoveNext()) throw new InvalidOperationException("Sequence contains multiple elements.");
@@ -1139,7 +1253,7 @@ namespace System.Linq
         internal static T Reduce<T>(IEnumerable<T> source, Func<T, T, T> reduce)
         {
             if (reduce == null) throw new InvalidOperationException("Sequence accumulator cannot be null.");
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
             T value = iter.Current();
             while (iter.MoveNext()) value = reduce.Invoke(value, iter.Current());
@@ -1148,7 +1262,7 @@ namespace System.Linq
         internal static T ExtremeBy<T, K>(IEnumerable<T> source, Func<T, K> key, Comparison<K> compare, bool max)
         {
             if (key == null) throw new InvalidOperationException("Key selector cannot be null.");
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext())
             {
                 if (NullKey<T>(default(T))) return default(T);
@@ -1172,7 +1286,7 @@ namespace System.Linq
         }
         internal static T Extreme<T>(IEnumerable<T> source, Comparison<T> compare, bool max)
         {
-            var iter = Required<T>(source).GetEnumerator();
+            using var iter = Required<T>(source).GetEnumerator();
             if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
             T best = iter.Current();
             while (iter.MoveNext())

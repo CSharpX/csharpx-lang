@@ -620,9 +620,6 @@ fn lower_iterator_method(
             at.clone(),
             Type::Generic(stdlib::ITERATOR.into(), vec![elem_ty.clone()]),
         ));
-        iter_class
-            .interfaces
-            .push((at.clone(), Type::Class(stdlib::DISPOSABLE.into())));
     }
 
     iter_class
@@ -1604,6 +1601,7 @@ struct LoopTargets {
     finally_depth: usize,
 }
 
+#[derive(Clone)]
 struct FinallyRegion {
     flag_field: String,
     cleanup: Stmt,
@@ -1844,30 +1842,44 @@ impl SyncStateCompiler {
         Ok(())
     }
 
+    fn enter_finally(&mut self, at: &Loc, cleanup: Stmt) {
+        let flag = format!("#fin{}", self.all_finally.len());
+        self.fields.push(field(at, flag.clone(), Type::Bool));
+        self.push_stmt(assign_this_field(at, &flag, bool_lit(at, true)));
+        let region = FinallyRegion {
+            flag_field: flag,
+            cleanup,
+        };
+        self.active_finally.push(region.clone());
+        self.all_finally.push(region);
+    }
+
+    fn leave_finally(&mut self, at: &Loc) {
+        self.emit_unwind_finally(at, self.active_finally.len() - 1);
+        self.active_finally.pop();
+    }
+
+    fn cleanup(at: &Loc, region: &FinallyRegion) -> Stmt {
+        Stmt {
+            loc: at.clone(),
+            kind: S::If(
+                this_field(at, &region.flag_field),
+                Box::new(Stmt {
+                    loc: at.clone(),
+                    kind: S::Block(vec![
+                        // Clear before calling user code, even if Dispose throws.
+                        assign_this_field(at, &region.flag_field, bool_lit(at, false)),
+                        region.cleanup.clone(),
+                    ]),
+                }),
+                None,
+            ),
+        }
+    }
+
     fn emit_unwind_finally(&mut self, at: &Loc, target_depth: usize) {
-        let regions: Vec<FinallyRegion> = self.active_finally[target_depth..]
-            .iter()
-            .rev()
-            .map(|r| FinallyRegion {
-                flag_field: r.flag_field.clone(),
-                cleanup: r.cleanup.clone(),
-            })
-            .collect();
-        for region in regions {
-            self.push_stmt(Stmt {
-                loc: at.clone(),
-                kind: S::If(
-                    this_field(at, &region.flag_field),
-                    Box::new(Stmt {
-                        loc: at.clone(),
-                        kind: S::Block(vec![
-                            assign_this_field(at, &region.flag_field, bool_lit(at, false)),
-                            region.cleanup,
-                        ]),
-                    }),
-                    None,
-                ),
-            });
+        for i in (target_depth..self.active_finally.len()).rev() {
+            self.push_stmt(Self::cleanup(at, &self.active_finally[i]));
         }
     }
 
@@ -2225,6 +2237,23 @@ impl SyncStateCompiler {
                     ),
                 );
                 self.push_stmt(assign_this_field(at, &enum_field, get_enum));
+                // A suspended foreach owns its cursor until normal completion,
+                // break, yield break, failure or disposal by the consumer.
+                let close = expr(
+                    at,
+                    E::Invoke(
+                        Box::new(this_field(at, &enum_field)),
+                        "Dispose".into(),
+                        vec![],
+                    ),
+                );
+                self.enter_finally(
+                    at,
+                    Stmt {
+                        loc: at.clone(),
+                        kind: S::Expr(close),
+                    },
+                );
 
                 self.scopes.push(HashMap::new());
                 let elem_field = self.declare_hoisted(at, id, item_ty);
@@ -2280,6 +2309,7 @@ impl SyncStateCompiler {
                 self.scopes.pop();
 
                 self.cur_state = exit_state;
+                self.leave_finally(at);
             }
             S::Try {
                 body,
@@ -2295,34 +2325,9 @@ impl SyncStateCompiler {
                 if let Some(fin) = finally {
                     let mut fin_stmt = (**fin).clone();
                     self.rewrite_non_yielding_stmt(&mut fin_stmt)?;
-                    let flag_id = format!("#fin{}", self.all_finally.len());
-                    self.fields.push(field(at, flag_id.clone(), Type::Bool));
-                    self.push_stmt(assign_this_field(at, &flag_id, bool_lit(at, true)));
-                    let region = FinallyRegion {
-                        flag_field: flag_id.clone(),
-                        cleanup: fin_stmt.clone(),
-                    };
-                    self.active_finally.push(FinallyRegion {
-                        flag_field: region.flag_field.clone(),
-                        cleanup: region.cleanup.clone(),
-                    });
-                    self.all_finally.push(region);
+                    self.enter_finally(at, fin_stmt);
                     self.compile_stmt(body)?;
-                    self.active_finally.pop();
-                    self.push_stmt(Stmt {
-                        loc: at.clone(),
-                        kind: S::If(
-                            this_field(at, &flag_id),
-                            Box::new(Stmt {
-                                loc: at.clone(),
-                                kind: S::Block(vec![
-                                    assign_this_field(at, &flag_id, bool_lit(at, false)),
-                                    fin_stmt,
-                                ]),
-                            }),
-                            None,
-                        ),
-                    });
+                    self.leave_finally(at);
                 } else {
                     self.compile_stmt(body)?;
                 }
@@ -2452,7 +2457,7 @@ impl SyncStateCompiler {
             loc: at.clone(),
             kind: S::Return(Some(bool_lit(at, false))),
         });
-        Stmt {
+        let body = Stmt {
             loc: at.clone(),
             kind: S::While(
                 bool_lit(at, true),
@@ -2461,26 +2466,53 @@ impl SyncStateCompiler {
                     kind: S::Block(loop_body),
                 }),
             ),
+        };
+        if self.all_finally.is_empty() {
+            return body;
+        }
+        // A failing MoveNext must unwind before returning to a manual caller.
+        // A normal yield suspends and keeps every active region alive.
+        Stmt {
+            loc: at.clone(),
+            kind: S::Try {
+                body: Box::new(body),
+                catches: vec![Catch {
+                    loc: at.clone(),
+                    ty: None,
+                    name: None,
+                    body: Stmt {
+                        loc: at.clone(),
+                        kind: S::Block(vec![
+                            self.finish_dispose(at),
+                            Stmt {
+                                loc: at.clone(),
+                                kind: S::Throw(None),
+                            },
+                        ]),
+                    },
+                }],
+                finally: None,
+            },
         }
     }
 
-    fn finish_dispose(&mut self, at: &Loc) -> Stmt {
+    fn finish_dispose(&self, at: &Loc) -> Stmt {
         let mut stmts = vec![assign_this_field(at, "#state", int_lit(at, -1))];
-        for region in self.all_finally.iter().rev() {
-            stmts.push(Stmt {
+        // Protect each outer region from exceptions in an inner cleanup.
+        if let Some(unwind) = self
+            .all_finally
+            .iter()
+            .map(|r| Self::cleanup(at, r))
+            .reduce(|outer, inner| Stmt {
                 loc: at.clone(),
-                kind: S::If(
-                    this_field(at, &region.flag_field),
-                    Box::new(Stmt {
-                        loc: at.clone(),
-                        kind: S::Block(vec![
-                            assign_this_field(at, &region.flag_field, bool_lit(at, false)),
-                            region.cleanup.clone(),
-                        ]),
-                    }),
-                    None,
-                ),
-            });
+                kind: S::Try {
+                    body: Box::new(inner),
+                    catches: vec![],
+                    finally: Some(Box::new(outer)),
+                },
+            })
+        {
+            stmts.push(unwind);
         }
         Stmt {
             loc: at.clone(),

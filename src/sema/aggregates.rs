@@ -1472,6 +1472,20 @@ impl Checker<'_> {
         {
             let iter_ty = Type::Class(src_cls.clone());
             let disp_ty = Type::Class(stdlib::DISPOSABLE.into());
+            if iter_ty == disp_ty || self.contracts.accepts(&disp_ty, &iter_ty) {
+                // IEnumerator<T> inherits IDisposable. The static contract
+                // eliminates the per-loop chain of concrete type tests.
+                let present = null_test(local(iter_slot, iter_ty.clone()), false);
+                let dispose =
+                    self.invoke(loc, local(iter_slot, iter_ty), "Dispose", &[], false, None)?;
+                let cleanup = Stmt::If(present, Box::new(Stmt::Expr(dispose)), None);
+                statements.push(Stmt::Try {
+                    body: Box::new(for_stmt),
+                    catches: vec![],
+                    finally: Some(Box::new(cleanup)),
+                });
+                return Ok(Stmt::Block(statements));
+            }
             let mut matching = Vec::new();
             for (_, concrete) in &self.contracts.concrete {
                 let concrete_ty = Type::Class(concrete.clone());

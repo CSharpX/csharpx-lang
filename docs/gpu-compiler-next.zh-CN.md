@@ -3059,3 +3059,12 @@ int sum = __reduce_add_sync(mask, value);
 2. 在 `call_parts` 分离路径后，先调用 `self.variable(first, &at)` 完成词法查找。只有首段确实绑定到值且 `self.in_iterator` 成立，才沿用现有路径构造 `E::Invoke` 或 `E::GenericInvoke`。多级成员按顺序构造 `E::Member`，保留方法类型实参。类型路径如 `Math.Abs` 继续按静态调用解析。不要在字符串上直接替换同名标识符。
 3. `src/functional/iterators.rs::rewrite_expr` 把接收对象提升到状态机字段。重写 `E::Name` 和 `E::This` 时只替换 `kind`。如果覆盖整个 `Expr`，`local.Read(second:other,first:i)` 会丢失标签，既可能静默改变参数顺序，又可能选错重载。
 4. `cargo test --test phase3_async_generators` 验证普通调用、显式泛型、从参数取字段后调用、逆序命名参数、跨挂起点状态和静态对照。`TensorAccessor<T>.GetEnumerator` 使用这一修复，按逻辑下标访问步长布局，避免每个元素都创建一份 `params long[]`。
+
+## P0.72 枚举器静态释放契约与跨 yield 的清理
+
+**触发场景。** `var it = t.data<float>().GetEnumerator(); it.MoveNext(); it.Dispose();` 在方法绑定时曾报 `CSXX2008`。生成的迭代器类已有 `Dispose` 实现，静态类型 `IEnumerator<T>` 缺少继承边。只改接口声明还会留下悬挂的内部枚举器。
+
+1. `stdlib/Linq.csxx` 的 `IEnumerator<out T> : IDisposable` 与 `src/stdlib.rs` 的 LINQ 依赖同步更新。数组和区间枚举器无需释放资源。组合算子将关闭动作转发给已经获取的输入。先置 `closed`，再调外部代码，防止二次释放。`Zip` 和 `SelectMany` 在 `finally` 中关闭先取得的外层输入。`Concat` 切换源、`SelectMany` 切换内部迭代时先释放旧游标。`Any`、`First` 等手工取枚举器的终端操作使用 `using`，包括短路返回路径。
+2. `src/sema/aggregates.rs` 普通 `foreach` 检查 `contracts.accepts(IDisposable, iter_ty)`。若静态继承关系成立，只生成空值判断及调用，无需枚举整个程序的具体类型。模式枚举器没有静态保证时仍保留动态判断。值类型枚举器复用可写槽，避免在副本上调用 `MoveNext` 或 `Dispose`。
+3. `src/functional/iterators.rs::SyncStateCompiler` 为含挂起点的 `foreach` 注册与用户 `try/finally` 相同的清理区。`GetEnumerator` 成功后才置标志，`continue` 保留资源，`break` 跳到统一出口。`yield return` 只保存状态。`yield break`、耗尽、抛错和外部 `Dispose` 都从内到外清理。执行清理前清除标志。若内层释放抛错，嵌套的 `finally` 仍执行外层释放。带清理区的 `MoveNext` 在异常时自行展开并重新抛出，即使调用者没有使用 `foreach` 也生效。
+4. `tests/phase3_async_generators.rs::suspended_foreach_and_linq_dispose_exactly_once_on_all_exits` 以 2、1 表示内层和外层，检查跨挂起点的自然结束、break、yield break、异常和重复 Dispose。提前释放的轨迹必须是 21，两次完整内层循环为 221。额外覆盖过滤、投影、Any、First、SelectMany、Concat、Zip。

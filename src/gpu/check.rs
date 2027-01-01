@@ -19,6 +19,7 @@ pub(super) struct Module {
     pub math_profile: Option<String>,
     /// Leaf-first order for pointer effects and AIV helper code generation.
     pub order: Vec<usize>,
+    pub effects: Vec<super::effects::Summary>,
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
     pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
@@ -492,7 +493,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             }
             private |= matches!(
                 expr.kind,
-                hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _)
+                hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _) | hir::ExprKind::Address(_)
             );
             if let hir::ExprKind::Call(callee, _) = expr.kind {
                 callers[callee].push(id);
@@ -605,7 +606,6 @@ pub(super) fn check(
     super::image::resolve(&mut program, &image_intrinsics);
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let mut summary = check_calls(&mut program, &entries)?;
-    globals.collect(&mut program, &summary.order)?;
     let handles = super::handles::collect(&mut program, &summary.order)?;
     let spaces = if summary.private && !simt {
         super::spaces::infer(&mut program, &entries, &summary.order)?
@@ -613,6 +613,11 @@ pub(super) fn check(
         Vec::new()
     };
     let blocks = super::blocks::collect(&mut program, &entries, &summary.order)?;
+    // Block binding removes staging declarations. Infer real accesses once
+    // on the normalized HIR for all consumers, including the launch ABI.
+    let effects = super::effects::infer(&mut program, &summary.order);
+    globals.collect(&program, &summary.order, &effects)?;
+    super::blocks::validate_effects(&program, &blocks, &effects)?;
     let tiles = super::tile::collect(&mut program, &entries, profile, !simt)?;
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
@@ -675,6 +680,7 @@ pub(super) fn check(
         sync: summary.sync,
         math_profile: profile.label.clone(),
         order: summary.order,
+        effects,
         spaces,
         tiles,
         blocks,
@@ -697,7 +703,7 @@ mod tests {
 
     #[test]
     fn device_statics_track_readonly_aliases_and_transitive_helpers() -> Result<()> {
-        let mut module = compile(
+        let module = compile(
             "private const int N = 4;
              public static readonly int[] source = new int[N];
              private static int[] hidden = new int[N];
@@ -707,7 +713,7 @@ mod tests {
              public static void OnlyRead(int* p) { Store(p); }
              public static void Both() { Store(hidden); sum += hidden[0]; }",
         )?;
-        let effects = super::super::effects::infer(&mut module.program, &module.order);
+        let effects = &module.effects;
         for (id, f) in module.program.functions.iter().enumerate() {
             if f.external.is_some() {
                 continue;

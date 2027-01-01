@@ -14,25 +14,29 @@ const RETURNED: u8 = 8;
 const REFERENCED: u8 = 16;
 
 #[derive(Default)]
-pub(super) struct Summary(Vec<u8>, Vec<u8>);
+pub(super) struct Summary {
+    params: Vec<u8>,
+    globals: Vec<u8>,
+    pub(super) indirect_writes: Vec<usize>,
+}
 
 impl Summary {
     pub(super) fn global(&self, i: usize) -> (bool, bool) {
-        (self.1[i] != 0, self.1[i] & WRITE != 0)
+        (self.globals[i] != 0, self.globals[i] & WRITE != 0)
     }
 
     pub(super) fn global_effects(&self, i: usize) -> Value {
-        let bits = self.1[i];
+        let bits = self.globals[i];
         json!({"read": bits & READ != 0, "write": bits & WRITE != 0, "atomic": bits & ATOMIC != 0})
     }
 
     pub(super) fn exclusive_access(&self, index: usize, write: bool) -> bool {
-        self.0[index] == if write { WRITE } else { READ }
+        self.params[index] == if write { WRITE } else { READ }
     }
 
     pub(super) fn describe(&self, sync: Sync) -> Value {
         let inputs = |mask| {
-            self.0
+            self.params
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &v)| (v & mask != 0).then_some(i))
@@ -115,6 +119,10 @@ impl Flow<'_> {
         let pointer = matches!(e.ty, Type::Pointer(_));
         match &e.kind {
             E::Load(i) if pointer => return vec![*i],
+            // A non-pointer slot cannot itself be a cursor. Reuse its
+            // index as the origin of a private address, even for a by-value
+            // argument. Strip its private effects before publishing the ABI.
+            E::Address(i) => return vec![*i],
             E::Static(i) if *i >= 12 => {
                 let origin = self.locals + *i - 12;
                 self.uses[origin] |= REFERENCED;
@@ -164,7 +172,7 @@ impl Flow<'_> {
             }
             E::Call(id, args) => {
                 let mut result = Vec::new();
-                for (index, &bits) in self.calls[*id].1.iter().enumerate() {
+                for (index, &bits) in self.calls[*id].globals.iter().enumerate() {
                     let origin = self.locals + index;
                     self.uses[origin] |= bits & !RETURNED;
                     if pointer && bits & RETURNED != 0 {
@@ -173,7 +181,7 @@ impl Flow<'_> {
                 }
                 for (i, arg) in args.iter().enumerate() {
                     let actual = self.visit(arg);
-                    let bits = self.calls[*id].0[i];
+                    let bits = self.calls[*id].params[i];
                     self.mark(&actual, bits & !RETURNED);
                     if pointer && bits & RETURNED != 0 {
                         result.extend(actual);
@@ -237,8 +245,21 @@ impl Flow<'_> {
             }
         }
         let globals = self.uses.split_off(self.locals);
+        let mut indirect_writes = Vec::new();
+        for (i, ty) in f.locals.iter().enumerate() {
+            if !matches!(ty, Type::Pointer(_)) {
+                if self.unknown || self.uses[i] & WRITE != 0 {
+                    indirect_writes.push(i);
+                }
+                self.uses[i] = 0;
+            }
+        }
         self.uses.truncate(f.param_count);
-        Summary(self.uses, globals)
+        Summary {
+            params: self.uses,
+            globals,
+            indirect_writes,
+        }
     }
 }
 
@@ -250,8 +271,8 @@ pub(super) fn infer(program: &mut hir::Program, order: &[usize]) -> Vec<Summary>
             let Some(symbol) = &f.external else {
                 return Summary::default();
             };
-            Summary(
-                f.locals[..f.param_count]
+            Summary {
+                params: f.locals[..f.param_count]
                     .iter()
                     .enumerate()
                     .map(|(i, t)| {
@@ -262,8 +283,8 @@ pub(super) fn infer(program: &mut hir::Program, order: &[usize]) -> Vec<Summary>
                         }
                     })
                     .collect(),
-                Vec::new(),
-            )
+                ..Summary::default()
+            }
         })
         .collect();
     for &id in order {

@@ -216,6 +216,7 @@ fn aiv_address_inference_separates_instantiations_and_rejects_mixed_slots() {
     };
     for example in [
         "g = p;",
+        "int scalar = 1; g = &scalar;",
         "int* cursor = n == 1 ? g : p;",
         "long distance = g - p;",
         "int* cursor = Indirect(p,g);",
@@ -244,6 +245,46 @@ fn aiv_address_inference_separates_instantiations_and_rejects_mixed_slots() {
     // NVIDIA permits generic address-space joins on the same device.
     fs::write(&file, source("int* cursor = n == 1 ? g : p; *cursor = n;")).unwrap();
     success(&mut gpu("check", &file, "nvidia"));
+}
+
+#[test]
+fn address_taken_locals_are_private_and_may_vary_after_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    let source = |after: &str| {
+        format!(
+            r#"static unsafe class Kernels {{
+    static int Read(int* p) => *p;
+    static int* Alias(int* p) => p;
+    static void Set(int* p) {{ *Alias(p) = threadIdx.x; }}
+    public static void Local(int* output) {{
+        int flag = 0;
+        {after}
+        output[threadIdx.x] = flag;
+    }}
+}}"#
+        )
+    };
+    fs::write(&file, source("Set(&flag);")).unwrap();
+    let aiv = success(&mut gpu("emit", &file, "ascend-a2"));
+    assert!(aiv.contains("(&v1)"));
+    fs::write(
+        &file,
+        source("int before = Read(&flag); if (flag == 0) __syncthreads();"),
+    )
+    .unwrap();
+    for backend in ["nvidia", "ascend"] {
+        success(&mut gpu("check", &file, backend));
+    }
+    fs::write(&file, source("Set(&flag); if (flag != 0) __syncthreads();")).unwrap();
+    for backend in ["nvidia", "ascend"] {
+        let result = gpu("check", &file, backend).output().unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr).contains("possibly divergent"),
+            "{backend} {result:?}"
+        );
+    }
 }
 
 #[test]

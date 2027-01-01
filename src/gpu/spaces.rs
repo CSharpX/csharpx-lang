@@ -38,7 +38,7 @@ fn space(summaries: &[Signature], e: &Expr) -> Result<Space> {
         E::Load(i) => Slot(*i),
         E::Static(i) if *i >= 12 => Global,
         E::Null | E::Builtin(Builtin::DefaultValue, _) => Null,
-        E::Builtin(Builtin::StackBytes(_), _) => Private,
+        E::Builtin(Builtin::StackBytes(_), _) | E::Address(_) => Private,
         E::Sequence(_, value) => space(summaries, value)?,
         E::Assign { target, .. } => space(summaries, target)?,
         E::Binary(op, a, _) if matches!(op.as_str(), "ptr+" | "ptr-") => space(summaries, a)?,

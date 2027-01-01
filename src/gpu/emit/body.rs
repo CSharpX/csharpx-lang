@@ -213,6 +213,13 @@ impl Body<'_> {
                 format!("{:?}f", *x as f32)
             }
             E::Load(i) => format!("v{i}"),
+            E::Address(i) => {
+                ensure!(
+                    matches!(&e.ty, Type::Pointer(t) if !matches!(**t, Type::Pointer(_))),
+                    "device address-of requires a non-pointer local"
+                );
+                format!("(&v{i})")
+            }
             E::Null if matches!(e.ty, Type::Pointer(_)) => "nullptr".into(),
             E::Builtin(B::PtrCast, args)
                 if e.ty == Type::ULong && matches!(args[0].ty, Type::Pointer(_)) =>

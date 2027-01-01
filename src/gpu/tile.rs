@@ -802,8 +802,7 @@ pub(super) fn describe(
         Backend::AscendA2 => "ascend-vector",
     };
     let mut dispatch = BTreeMap::new();
-    let effects = super::effects::infer(&mut module.program, &module.order);
-    let launch_abi = super::emit::launch_abi(module, backend, &effects)?;
+    let launch_abi = super::emit::launch_abi(module, backend, &module.effects)?;
     let scalar = if backend == Backend::AscendA2 {
         "ascend-serial"
     } else {

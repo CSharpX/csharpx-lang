@@ -16,7 +16,16 @@ pub(super) fn validate(module: &Module, backend: Backend) -> Result<()> {
         backend,
         locals: functions
             .iter()
-            .map(|f| vec![false; f.locals.len()])
+            .enumerate()
+            .map(|(id, f)| {
+                let mut varying = vec![false; f.locals.len()];
+                // A write through an alias can depend on the current lane.
+                // Merely passing an address to a read-only helper cannot.
+                for &i in &module.effects[id].indirect_writes {
+                    varying[i] = true;
+                }
+                varying
+            })
             .collect(),
         results: vec![false; functions.len()],
         loops: HashSet::new(),
@@ -82,6 +91,7 @@ impl Analysis<'_> {
             E::Const(_) | E::Float(_) => false,
             E::Static(i) => *i < 3, // threadIdx, then blockIdx, blockDim, gridDim
             E::Load(i) => self.locals[self.function][*i],
+            E::Address(_) => true,
             E::Deref(p) => {
                 self.expr(p, guarded)?;
                 true

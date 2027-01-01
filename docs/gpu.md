@@ -2051,6 +2051,11 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   Use small buffers and inspect device reports for spills and hardware limits.
   Keep a pointer in one address space throughout its lifetime. Do not
   issue device atomics against thread-private addresses.
+- Pass a mutable value by address with `int pred = 0; Set(&pred);`.
+  The pointer refers to the original per-thread slot. A helper may read
+  or update it during the call. Pointers to pointers and returning a
+  pointer to a local are unsupported. A value written through an alias
+  may vary across lanes even when initialized to a constant.
 - Under `CSXX_SIMT` (CPU, NVIDIA and 950), use `SharedInt(n)`, `SharedUInt(n)` and
   `SharedFloat(n)` with positive constant lengths totalling at most 48 KiB
   per block. All lanes must reach every `__syncthreads()` in the same order.

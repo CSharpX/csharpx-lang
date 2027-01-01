@@ -318,19 +318,24 @@ pub(super) fn collect(
             plans.insert(id, plan);
         }
     }
-    if !plans.is_empty() {
-        let effects = effects::infer(program, order);
-        for (&id, plan) in &plans {
-            for (&i, span) in &plan.spans {
-                ensure!(
-                    effects[id].exclusive_access(i, span.writes()),
-                    "{}: incompatible block effects for parameter {i}",
-                    emit::name(&program.functions[id])?
-                );
-            }
+    Ok(plans)
+}
+
+pub(super) fn validate_effects(
+    program: &Program,
+    plans: &BTreeMap<usize, Plan>,
+    effects: &[effects::Summary],
+) -> Result<()> {
+    for (&id, plan) in plans {
+        for (&i, span) in &plan.spans {
+            ensure!(
+                effects[id].exclusive_access(i, span.writes()),
+                "{}: incompatible block effects for parameter {i}",
+                emit::name(&program.functions[id])?
+            );
         }
     }
-    Ok(plans)
+    Ok(())
 }
 
 impl Plan {

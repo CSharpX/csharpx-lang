@@ -3021,3 +3021,13 @@ TileStore(output,(x+first)*gain+last,count);
 3. `rows/vector.rs::column_vector` 将每个 AIV 负责的列分段向上对齐到 8 个 float，每段最多 1024 个，末段按实际长度搬运。输入和累加各占 4096 字节。累加区清零，每次 `DataCopyPad → Add` 后复用输入区，最后可选 `Muls` 再写回。每个 AIV 独占输出列，避免原子加。短列避免多开空块。
 4. `libraries/TorchSharp/Device.csxx` 只在连续输入、`stride==numel/width`、`width<=64` 且目标为 sum/mean 时使用。这里 width 是被归约的维度。64 是当前控制线性累加误差及串行深度的策略，后续在真机按 dtype 和列数校准。长矩阵继续走树形归约。空张量在上层处理。`Reverse.csxx` 里 LSTM 两个偏置的梯度共享归约，叶节点累积时各自 clone。GRU 的候选偏置有不同的导数。
 5. `tools/verify_gpu_mlir.py::verify_columns` 和 `tools/verify_gpu_rows.py --grouped-only` 测 14 种形状及特殊值。`tools/verify_torchsharp.py --group column_reductions --group recurrent_higher` 检查 64/65 分界、前导单例、低精度、空值和二阶导。上述案例下 GRU 反向变为 18 次提交及 5 次打包，LSTM 为 24 次及 6 次。计数由 CPU 执行器记录，实际带宽和延迟请在设备侧单独采样。
+
+## P0.69 设备代码允许对局部值取址，追踪地址空间和别名写入
+
+**触发样例。** CUDA 的 `uint matched = __match_all_sync(mask, key, &pred);` 需要一个线程私有的 `int` 输出。另一个最小用例是 `int flag = 0; Set(&flag); if (flag != 0) __syncthreads();`，其中 `Set(int* p)` 执行 `*p = threadIdx.x;`。第二例必须在编译时拒绝，否则部分线程无法到达屏障。
+
+1. `src/sema.rs` 已经把 `&local` 绑定成 `ExprKind::Address(slot)`，`sema/pointers.rs` 对返回局部地址和越作用域赋值报 CSXX2015。沿用这条路径。`src/gpu/emit/body.rs::expr` 输出 `(&v{slot})`，保留原本的栈槽。若先拷贝到表达式临时值再取址，写回会丢失。设备端目前拒绝指针的指针，字段/数组的 `Borrow` 另行处理。
+2. `gpu/check.rs` 的私有存储检测同时识别 `Address` 和 `StackBytes`，没有 `stackalloc` 也要启动 `gpu/spaces.rs`。`space(Address) = Private`。当 `int* a = data; a = &flag;` 混合 GM 与局部指针时，AIV 保留冲突诊断。由参数推导的模板可以分别实例化，禁止将局部指针强转为 `volatile __gm__ int*`。
+3. `gpu/effects.rs::Flow::visit` 把非指针局部值的槽号用作私有来源。沿着赋值、帮助函数返回别名、循环回边反向传播读写位。`Set(&flag)` 不会把所有输入数组都标为读写。`gpu/uniform.rs::expr` 将可被间接写入的槽及取址表达式标成可能随 lane 变化，循环和间接调用的既有不动点计算负责传播。即使初始值固定，别名写入后也不能放心地用它控制屏障。
+4. 在 `Flow::solve` 里将非指针槽的写位提取成 `Summary.indirect_writes`，清除这些槽的访问位，再按形参数量截断。按值传入的标量即使在函数内被取址也不能算宿主缓冲区。未知 HIR 保守标记。先让 `blocks::collect` 删掉声明标记，再跑一次 `effects::infer`。结果供只读全局检查、块内访问检查、收敛检查和启动 ABI 共用。回归同时覆盖 `Read(&flag)` 不改变原值和通过返回别名的 `Alias` 写入。下一步可在调用点专门化只读形参，进一步证明 `if (Read(&flag) == 0)` 本身也是一致的。
+5. `cargo test --test gpu -- private_arrays aiv_address address_taken_locals` 覆盖 `examples/GpuScratch` 的指针别名读写、AIV C++ 模型、不含数组的私有地址和间接写入后分歧屏障。`tools/verify_gpu_ptx.py` 同时检查设备 PTX 和主机启动器。

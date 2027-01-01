@@ -21,7 +21,11 @@ static unsafe class Kernels
         if (cursor != tail || *(++cursor) != 5 || *cursor-- != 5 || *cursor != i) return;
         if (Choose(input, data, true) != input || Maybe(tail, false) != null) return;
         tail[k++] += Read(local, 2);
-        data[i] = Read(input, 0) + Read(tail, 0) + Read(local, 3) + k;
+        int sum = Read(input, 0) + Read(tail, 0);
+        Add(&sum, Read(local, 3));
+        int* result = &sum;
+        *result += k;
+        data[i] = sum;
     }
 
     static int* Offset(int* p, int i)
@@ -30,6 +34,7 @@ static unsafe class Kernels
         return p;
     }
     static int Read(int* p, int i) => p[i];
+    static void Add(int* p, int value) { *p += value; }
     static int* Choose(int* p, int* q, bool first) => first ? p : q;
     static int* Maybe(int* p, bool available)
     {

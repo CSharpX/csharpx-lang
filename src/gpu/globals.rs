@@ -238,11 +238,15 @@ impl Globals {
         Ok(())
     }
 
-    pub fn collect(&mut self, program: &mut hir::Program, order: &[usize]) -> Result<()> {
+    pub fn collect(
+        &mut self,
+        program: &hir::Program,
+        order: &[usize],
+        effects: &[effects::Summary],
+    ) -> Result<()> {
         if self.fields.is_empty() {
             return Ok(());
         }
-        let effects = effects::infer(program, order);
         self.uses.resize_with(program.functions.len(), Vec::new);
         for &id in order {
             for (index, field) in self.fields.iter().enumerate() {

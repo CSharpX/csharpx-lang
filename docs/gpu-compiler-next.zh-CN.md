@@ -2844,3 +2844,43 @@ switch、泛型别名、枚举和整型常量。外部访问私有类型仍报 C
 `15,14,83,False,4,10,20`。其中 False 验证自定义 Contains 优先于扩展，
 4 验证 foreach、Where 及 Zip 两侧总共取了四次枚举器。
 CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实现该接口。
+
+## P0.59 开放类型的 is 模式要把来源保留到特化之后
+
+`static T As<T>(Base x) where T:class { if (x is T y) return y; return null; }`
+调用 `As<Foreign>` 时，若两个类无继承关系，封闭特化原先报 CSXX2007。
+在 Roslyn 中该泛型体合法，运行时不匹配。类似需求出现在 ModuleList 的注册校验中。
+
+- `src/functional/expressions.rs::open_pattern` 在替换前对源和目标调用
+  `unresolved(type, type_params, empty_map)`。要递归检查 `Box<T>`，
+  不能只比较短名称。沿用单独的数组规则。`src/ast.rs` 保留 `OpenTypePattern`
+  和旧序列化名别名。`src/generics/rewrite.rs` 延续 struct 目标的标记。
+- `src/sema.rs` 在 Present/Capture 两处保持一致。对实际类、接口查运行时交集，
+  互斥的字符串、类或标量在守卫处给 false，不可到达的捕获使用目标类型的 default。
+  求值仍由外层 Bind 执行一次，不可删除原表达式的副作用。
+- `src/sema/com.rs::instance_matches` 增加布尔参数，只有来源明确的开放模式
+  才能跳过封闭类型的静态互斥诊断。仍要枚举能同时赋给两种类型的具体类。
+  这也保护了空引用检查。`as` 和显式转换始终传 false，COM 对象另处理。
+- `tests/compatibility/match/open_reference_patterns.csxx` 的 13 个结果与 Roslyn 相同，
+  最后两项是命中 2 次、输入求值 6 次。`tests/objects.rs` 另验证
+  `class C<T> { bool Bad(A a) => a is B b; }` 仍报 CSXX2007。方法所在类型有
+  泛型形参并不足以允许无关的封闭类型声明模式。运行
+  `cargo test --test objects -- generic_reference_patterns generic_array_patterns`。
+
+这一步不实现 `object` 装箱。`void Put(object value)` 目前会在
+`src/parser.rs::Reader::ty` 收到 CSXX1002。需要支持 BCL 非泛型集合前，建议把
+`System.Object` 单独做成托管类型，分开处理引用上转与值装箱。可按以下顺序写。
+
+1. 给 `src/ast.rs::Type` 增加 Object，统一处理 `object` 与 `System.Object`。
+   在 `src/sema.rs` 把它纳入引用根、空值转换和重载排序。精确类型和普通引用上转
+   优先于装箱，`int f(int)` 必须赢过 `int f(object)`。禁止 pointer、ref struct、
+   Span 进入 object。GPU kernel 参数白名单继续拒绝托管对象。
+2. 在 HIR 分开表示保持同一地址的引用上转、首次装箱和检查类型的拆箱。
+   `Box(T)` 的布局由现有类型描述符、对齐后的载荷和 GC 引用布局组成。
+   `Nullable<T>` 没有值时装成 null，有值装内层 T。装箱前保证包含引用的临时结构
+   已进入 GC 根，分配后再拷贝载荷。不要把原始数组、字符串数据地址当通用对象头。
+3. `unbox.any T` 检查运行时类型标识，不能根据相同位宽把 int 拆为 float。
+   无装箱的引用上转必须通过 `ReferenceEquals`，值类型两次独立装箱则必须返回 false。
+   对 `object o = 42; o is int i`、`object o = (int?)null`、带字符串字段的
+   struct、`object[]` 混合数组分别在 `CSXX_GC_STRESS=1` 下跑 Debug 和 Release。
+   此后再接非泛型 IEnumerator.Current、ICollection.CopyTo 和显式接口实现。

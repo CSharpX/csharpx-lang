@@ -893,6 +893,18 @@ fn operator_lookup_stops_at_the_first_applicable_base_per_operand() {
 }
 
 #[test]
+fn generic_reference_patterns_keep_provenance_after_specialization() {
+    run_both(
+        include_str!("compatibility/match/open_reference_patterns.csxx"),
+        "5\nTrue\n5\nTrue\nTrue\n-1\n7\nFalse\nTrue\nTrue\n-1\n2\n6\n",
+    );
+    reject(&[(
+        "var x = new C<int>().No(new A()); class A {} class B {} class C<T> { public bool No(A a) => a is B unrelated; }",
+        "CSXX2007",
+    )]);
+}
+
+#[test]
 fn generic_array_patterns_preserve_nullability_aliases_and_side_effects() {
     run_both(
         include_str!("compatibility/match/array_extension.csxx"),

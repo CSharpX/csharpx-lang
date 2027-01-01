@@ -445,7 +445,7 @@ impl Checker<'_> {
         let src_ty = value.ty.clone();
         self.locals.push(src_ty.clone());
 
-        let matches_target = self.instance_matches(loc, &src_ty, target_ty, slot)?;
+        let matches_target = self.instance_matches(loc, &src_ty, target_ty, slot, false)?;
 
         let casted = Expr {
             ty: target_ty.clone(),
@@ -490,27 +490,31 @@ impl Checker<'_> {
         src_ty: &Type,
         target_ty: &Type,
         slot: usize,
+        open_pattern: bool,
     ) -> Result<Expr> {
         let (Type::Class(src), Type::Class(dst)) = (src_ty, target_ty) else {
             unreachable!()
         };
-        let src_iface = self.contracts.is_interface(src);
-        let dst_iface = self.contracts.is_interface(dst);
-        if !src_iface && !dst_iface {
-            ensure!(
-                self.contracts.derives(dst, src),
-                "{loc}: error CSXX2003: cannot convert '{src}' to '{dst}'"
-            );
-        } else if !src_iface && dst_iface && self.contracts.sealed_classes.contains(src) {
-            bail!("{loc}: error CSXX2003: sealed type '{src}' does not implement '{dst}'");
-        } else if src_iface
-            && !dst_iface
-            && self.contracts.sealed_classes.contains(dst)
-            && !self.contracts.accepts(src_ty, target_ty)
-        {
-            bail!("{loc}: error CSXX2003: sealed type '{dst}' does not implement '{src}'");
+        // C# permits a test between open types that may become unrelated
+        // after specialization. In that case the matching set is empty.
+        if !open_pattern {
+            let src_iface = self.contracts.is_interface(src);
+            let dst_iface = self.contracts.is_interface(dst);
+            if !src_iface && !dst_iface {
+                ensure!(
+                    self.contracts.derives(dst, src),
+                    "{loc}: error CSXX2003: cannot convert '{src}' to '{dst}'"
+                );
+            } else if !src_iface && dst_iface && self.contracts.sealed_classes.contains(src) {
+                bail!("{loc}: error CSXX2003: sealed type '{src}' does not implement '{dst}'");
+            } else if src_iface
+                && !dst_iface
+                && self.contracts.sealed_classes.contains(dst)
+                && !self.contracts.accepts(src_ty, target_ty)
+            {
+                bail!("{loc}: error CSXX2003: sealed type '{dst}' does not implement '{src}'");
+            }
         }
-
         let mut matching = Vec::new();
         for (_, concrete) in &self.contracts.concrete {
             let concrete_ty = Type::Class(concrete.clone());

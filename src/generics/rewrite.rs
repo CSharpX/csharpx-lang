@@ -312,7 +312,7 @@ impl<'a> Rewrite<'a> {
             E::Capture(ty, name, value) => {
                 if let Some(ty) = ty {
                     if matches!(ty, Type::Struct(p) if self.value_parameters.contains(p)) {
-                        expr.qualifier = Some(Qualifier::ValueTypePattern);
+                        expr.qualifier = Some(Qualifier::OpenTypePattern);
                     }
                     self.ty(loc, ty)?;
                 }
@@ -322,7 +322,7 @@ impl<'a> Rewrite<'a> {
             E::Present(ty, value) => {
                 if let Some(ty) = ty {
                     if matches!(ty, Type::Struct(p) if self.value_parameters.contains(p)) {
-                        expr.qualifier = Some(Qualifier::ValueTypePattern);
+                        expr.qualifier = Some(Qualifier::OpenTypePattern);
                     }
                     self.ty(loc, ty)?;
                 }
@@ -487,7 +487,7 @@ impl<'a> Rewrite<'a> {
                     }
                     Some(
                         Qualifier::Collection
-                        | Qualifier::ValueTypePattern
+                        | Qualifier::OpenTypePattern
                         | Qualifier::ArrayTypePattern
                         | Qualifier::SharedPool
                         | Qualifier::OutDiscard

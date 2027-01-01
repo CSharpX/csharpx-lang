@@ -104,8 +104,8 @@ tree-sitter 语法里可能先生成 `((&p).grid)[i++]`。只移动第一层 `&`
   `(&p)[i]` 的情况。显式括号仍然生效。`src/sema.rs` 的 `Checker::expr` 只对
   指针下标产生的 `Deref(ptr)` 取回地址。数组、字符串和 Span 不能绕过生命周期检查。
   验收看 `tests/gpu.rs` 中的 `atomicAdd(&data[i++], 9)`，同时检查旧值、新值和自增次数。
-- `src/generics/rewrite.rs` 在替换类型参数前保留 `ValueTypePattern`，只标记
-  `where T : struct` 的模式目标。`src/sema.rs` 中的 `Present` 比较实参类型，
+- `src/generics/rewrite.rs` 为 `where T : struct` 的模式目标保留 `OpenTypePattern`。
+  开放引用类型的标记另见 [P0.59](gpu-compiler-next.zh-CN.md)。`src/sema.rs` 中的 `Present` 比较实参类型，
   `Capture` 保留正确的目标类型，`Bind` 只求值一次。`float` 对 `int` 匹配失败，
   即使两者宽度相同。`tests/torchsharp.rs` 覆盖空张量、多元素、错误类型和副作用。
   这个实现不开放 `(T)x` 强转，不依赖装箱，也不放宽一般的运行时类型测试。

@@ -814,7 +814,8 @@ pub enum Qualifier {
     Type(Box<str>),                // Original spelling before namespace expansion.
     StaticImport(Box<[String]>),   // Declaring types in the nearest using-static scope.
     Extension(Box<[Vec<String>]>), // Declaring types, grouped in lexical lookup order.
-    ValueTypePattern,              // Test involved an open value type before specialization.
+    #[serde(alias = "ValueTypePattern")]
+    OpenTypePattern, // Source or target was open before specialization.
     ArrayTypePattern,              // Test involved an array with an open element type.
     ImportedIntrinsic, // Unqualified System or System.IO call bound before merging partials.
     OutCell(Box<Type>), // Synthesized storage for an out local captured by a closure.

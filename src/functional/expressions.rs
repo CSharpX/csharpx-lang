@@ -10,12 +10,16 @@ impl Context<'_> {
     fn open_pattern(&self, source: Option<&Type>, target: Option<&Type>) -> Option<Qualifier> {
         let source = source?;
         let target = target?;
-        let open = |ty: &Type| matches!(ty, Type::Struct(n) if self.type_params.contains(n));
+        if self.type_params.is_empty() {
+            return None;
+        }
+        let empty = HashMap::new();
+        let open = |ty: &Type| unresolved(ty, self.type_params, &empty);
         match (source, target) {
             (Type::Array(a), Type::Array(b)) if open(a) || open(b) => {
                 Some(Qualifier::ArrayTypePattern)
             }
-            _ if open(source) => Some(Qualifier::ValueTypePattern),
+            _ if open(source) || open(target) => Some(Qualifier::OpenTypePattern),
             _ => None,
         }
     }

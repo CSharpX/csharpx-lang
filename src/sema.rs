@@ -1627,13 +1627,16 @@ impl<'a> Checker<'a> {
                             constant(Bool, 0)
                         });
                     }
-                    if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
+                    if matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
                         && value.ty.value_pattern_subject()
                         && !spans::is_ref_like_type(&value.ty, self.layouts)
                     {
                         // The enclosing Bind evaluates the subject exactly once.
                         // Value identity is known here, including a mismatch.
                         return Ok(constant(Bool, i64::from(*ty == value.ty)));
+                    }
+                    if open_disjoint_pattern(node, &value.ty, ty) {
+                        return Ok(constant(Bool, 0));
                     }
                     if let (Type::Class(src), Type::Class(dst)) = (&value.ty, ty)
                         && src != dst
@@ -1644,7 +1647,8 @@ impl<'a> Checker<'a> {
                             return Ok(null_test(value, false));
                         }
                         let slot = self.locals.len();
-                        let matches = self.instance_matches(loc, &value.ty, ty, slot)
+                        let open = matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern));
+                        let matches = self.instance_matches(loc, &value.ty, ty, slot, open)
                             .map_err(|_| anyhow!(
                                 "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}' or a possible runtime subtype", value.ty
                             ))?;
@@ -1684,10 +1688,11 @@ impl<'a> Checker<'a> {
                         if !ok {
                             value.kind = E::Null;
                         }
-                    } else if matches!(node.qualifier, Some(ast::Qualifier::ValueTypePattern))
-                        && value.ty.value_pattern_subject()
-                        && !spans::is_ref_like_type(&value.ty, self.layouts)
-                        && value.ty != *expected
+                    } else if open_disjoint_pattern(node, &value.ty, expected)
+                        || (matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
+                            && value.ty.value_pattern_subject()
+                            && !spans::is_ref_like_type(&value.ty, self.layouts)
+                            && value.ty != *expected)
                     {
                         // The preceding Present guard is false. Type-check the
                         // unreachable binding as T without a cast or a bitcopy.
@@ -3395,8 +3400,17 @@ fn local(index: usize, ty: Type) -> Expr {
     }
 }
 
-// Compiler-generated null tests, patterns and conditional access must not
-// invoke a record's user-defined equality operator.
+fn open_disjoint_pattern(node: &ast::Expr, source: &Type, target: &Type) -> bool {
+    // String is a dedicated reference representation. No class or
+    // primitive scalar can become a string by testing its runtime type.
+    matches!(node.qualifier, Some(ast::Qualifier::OpenTypePattern))
+        && (matches!(
+            (source, target),
+            (Type::Class(_), Type::String) | (Type::String, Type::Class(_))
+        ) || (matches!(source, Type::Class(_) | Type::String)
+            && (target.numeric() || matches!(target, Bool | Char | Type::Enum(_)))))
+}
+
 // A closed generic value array has a known runtime element layout. The
 // CLR treats signed/unsigned integer array pairs as the same storage for
 // is/as. This does not grant an implicit conversion for assignment.
@@ -3427,6 +3441,8 @@ fn array_pattern(node: &ast::Expr, source: &Type, target: &Type) -> Option<bool>
     ))
 }
 
+// Compiler-generated null tests, patterns and conditional access must not
+// invoke a record's user-defined equality operator.
 fn null_test(value: Expr, equal: bool) -> Expr {
     debug_assert!(value.ty.reference());
     Expr {

@@ -19,6 +19,7 @@ pub(super) struct Contracts {
     pub(super) struct_interfaces: HashMap<String, HashSet<String>>,
     pub(super) concrete: Vec<(Loc, String)>,
     pub(super) parents: HashMap<String, String>,
+    pub(super) declared_interfaces: HashMap<String, Vec<String>>,
     pub(super) bases: HashMap<String, HashSet<String>>,
     pub(super) abstracts: HashSet<String>,
     pub(super) sealed_classes: HashSet<String>,
@@ -608,7 +609,7 @@ impl Checker<'_> {
             if class.starts_with('<') {
                 continue;
             }
-            let source = if let Some(owner) = self
+            let (source, contract) = if let Some(owner) = self
                 .contracts
                 .adapted
                 .get(interface)
@@ -635,12 +636,27 @@ impl Checker<'_> {
                     "{loc}: error CSXX2018: incompatible variant slot for '{}'",
                     overloads::signature(interface, method)
                 );
-                source
+                (source, owner)
             } else {
-                method
+                (method, interface)
             };
+            // A hidden member does not remap an interface unless the derived
+            // class explicitly reimplements the contract (or a subinterface).
+            let owner = self
+                .contracts
+                .chain(class)
+                .find(|name| {
+                    self.contracts
+                        .declared_interfaces
+                        .get(*name)
+                        .is_some_and(|list| {
+                            list.iter().any(|i| self.contracts.derives(i, contract))
+                        })
+                })
+                .unwrap_or(class);
             let Some((id, implementation)) =
-                self.contracts.implementation(self.symbols, class, source)
+                self.contracts
+                    .slot_implementation(self.symbols, class, owner, source)
             else {
                 bail!(
                     "{loc}: error CSXX2018: '{class}' does not implement '{}'",

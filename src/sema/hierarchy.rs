@@ -12,6 +12,7 @@ fn same_params(a: &Method, b: &Method) -> bool {
 
 fn implicit_ctor(class: &Class) -> Method {
     Method {
+        hides_base: false,
         overload_priority: 0,
         contracts: vec![],
         is_async: false,
@@ -165,6 +166,12 @@ impl Contracts {
                         "{loc}: error CSXX2020: '{name}' cannot be used as this base class"
                     );
                     contracts.parents.insert(c.name.clone(), name.clone());
+                } else {
+                    contracts
+                        .declared_interfaces
+                        .entry(c.name.clone())
+                        .or_default()
+                        .push(name.clone());
                 }
             }
         }
@@ -355,6 +362,37 @@ impl Contracts {
         })
     }
 
+    // The most derived override wins only inside the selected slot. A new
+    // declaration starts a separate slot, including any overrides below it.
+    pub(super) fn slot_implementation<'a>(
+        &self,
+        symbols: &Symbols<'a>,
+        concrete: &str,
+        owner: &str,
+        method: &Method,
+    ) -> Option<Candidate<'a>> {
+        let mut candidate = None;
+        for class in self.chain(concrete) {
+            if class == owner {
+                return candidate.or_else(|| self.implementation(symbols, owner, method));
+            }
+            if let Some(&entry) = symbols
+                .get(&(class, method.name.as_str()))
+                .and_then(|group| group.iter().find(|(_, m)| same_params(method, m)))
+            {
+                if matches!(
+                    entry.1.dispatch,
+                    Dispatch::Override | Dispatch::SealedOverride
+                ) {
+                    candidate.get_or_insert(entry);
+                } else {
+                    candidate = None;
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn bind(
         &mut self,
         definitions: &[Definition],
@@ -404,8 +442,9 @@ impl Contracts {
                 );
             } else if let Some((_, base)) = parent {
                 ensure!(
-                    base.access == Access::Private,
-                    "{}: error CSXX2020: '{}' hides an inherited method, use override on a virtual method",
+                    base.access == Access::Private
+                        || (m.hides_base && base.dispatch != Dispatch::Abstract),
+                    "{}: error CSXX2020: '{}' hides an inherited method, use override for its slot or new for a separate non-abstract member",
                     m.loc,
                     m.name
                 );
@@ -428,7 +467,7 @@ impl Contracts {
             for (loc, concrete) in &self.concrete {
                 if self.derives(concrete, &def.class) {
                     let (target, method) = self
-                        .implementation(symbols, concrete, m)
+                        .slot_implementation(symbols, concrete, &def.class, m)
                         .expect("inherited slot");
                     ensure!(
                         method.dispatch != Dispatch::Abstract,

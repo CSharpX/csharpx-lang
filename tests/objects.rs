@@ -1429,3 +1429,52 @@ fn pointer_returning_calls_are_writable_places_and_evaluate_once() {
         "12\n2\n52\n40\n5\n58\n723\n723\n9\n83\n83\n11\n20\n",
     );
 }
+
+#[test]
+fn hidden_methods_keep_independent_slots_defaults_and_interface_maps() {
+    run_both(
+        r#"
+using System;
+var c = new Cell(); Console.WriteLine(c.call("hi").Item1);Console.WriteLine(c.call("hi",("a","b")).Item2);
+var d = new D();
+A a = d;
+B b = d;
+I i = d;
+I j = new E();
+Console.WriteLine(d.F());
+Console.WriteLine(b.F());
+Console.WriteLine(a.F());
+Console.WriteLine(i.F());
+Console.WriteLine(j.F());
+Console.WriteLine(d.CallBase());
+Console.WriteLine(D.Static());
+Console.WriteLine(d.Other(6));
+interface I { int F(); }
+class A : I { public virtual int F()=>1; public static int Static()=>5; public int Other(int i)=>i; }
+class B : A { public override int F()=>2; }
+class C : B { public new virtual int F()=>3; public new static int Static()=>8; public int CallBase()=>base.F(); public int Other(string s)=>7; }
+sealed class D : C { public override int F()=>4; }
+sealed class E : C, I {}
+abstract class M<T,U,V>{public abstract V forward(T x,U y);public V call(T x,U y)=>forward(x,y);}
+sealed class Cell:M<string,(string,string)?,(string,string)> {
+public override (string,string) forward(string input, (string,string)? z)=>z ?? (input,"z");
+public new (string,string) call(string input, (string,string)? z=null)=>base.call(input,z);}
+"#,
+        "hi\nb\n4\n2\n2\n2\n3\n2\n8\n6\n",
+    );
+    reject(&[
+        ("return; class C {public new new int M()=>1;}", "CSXX1003"),
+        (
+            "return; class A {public virtual int M()=>1;} class B:A {public new override int M()=>2;}",
+            "CSXX1003",
+        ),
+        (
+            "return; abstract class A {public abstract int M();} abstract class B:A {public new int M()=>2;}",
+            "CSXX2020",
+        ),
+        (
+            "return; class A {public virtual int M()=>1;} class B:A {public new int M()=>2;} class D:B{public override int M()=>3;}",
+            "CSXX2020",
+        ),
+    ]);
+}

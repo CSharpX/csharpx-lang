@@ -236,6 +236,7 @@ pub(crate) fn check_round(
             definitions.push(Definition {
                 class: top_class,
                 method: Method {
+                    hides_base: false,
                     overload_priority: 0,
                     contracts: vec![],
                     is_async: false,

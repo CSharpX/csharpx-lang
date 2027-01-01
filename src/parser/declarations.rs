@@ -54,6 +54,7 @@ pub(super) struct Modifiers {
     pub(super) is_const: bool,
     pub(super) abstract_class: bool,
     pub(super) sealed: bool,
+    pub(super) hides_base: bool,
     pub(super) dispatch: Dispatch,
     pub(super) external: bool,
     pub(super) readonly: bool,
@@ -126,6 +127,16 @@ impl Reader<'_> {
         {
             let word = self.text(*modifier);
             match word {
+                "new"
+                    if kind == "method_declaration"
+                        && !flags.hides_base
+                        && node
+                            .parent()
+                            .and_then(|n| n.parent())
+                            .is_some_and(|c| c.kind() == "class_declaration") =>
+                {
+                    flags.hides_base = true;
+                }
                 "static"
                     if !flags.is_static
                         && !flags.is_const
@@ -297,6 +308,11 @@ impl Reader<'_> {
             }
             decl = rest;
         }
+        ensure!(
+            !flags.hides_base || flags.dispatch != Dispatch::Override,
+            "{}: error CSXX1003: 'new' and 'override' are mutually exclusive",
+            self.loc(node)
+        );
         flags.explicit_access = access.is_some();
         flags.access = access.unwrap_or_default();
         if kind == "class_declaration" {
@@ -1425,6 +1441,7 @@ impl Reader<'_> {
                     },
                 };
                 methods.push(Method {
+                    hides_base: false,
                     overload_priority: 0,
                     contracts: vec![],
                     loc: prop_loc.clone(),
@@ -1508,6 +1525,7 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                hides_base: false,
                                 overload_priority: 0,
                                 contracts: vec![],
                                 loc: prop_loc.clone(),
@@ -1566,6 +1584,7 @@ impl Reader<'_> {
                                 ),
                             };
                             methods.push(Method {
+                                hides_base: false,
                                 overload_priority: 0,
                                 contracts: vec![],
                                 loc: self.loc(*kw),
@@ -1669,6 +1688,7 @@ impl Reader<'_> {
             ),
         };
         Ok(Method {
+            hides_base: false,
             overload_priority: 0,
             contracts: vec![],
             loc: self.loc(*id),
@@ -1726,6 +1746,7 @@ impl Reader<'_> {
             stmts.push(body);
         }
         Method {
+            hides_base: false,
             overload_priority: 0,
             contracts: vec![],
             is_async: false,
@@ -1787,6 +1808,7 @@ impl Reader<'_> {
             })
             .collect();
         Method {
+            hides_base: false,
             overload_priority: 0,
             contracts: vec![],
             is_async: false,
@@ -2729,6 +2751,7 @@ impl Reader<'_> {
                     return Err(self.unsupported(*arrow));
                 };
                 methods.push(Method {
+                    hides_base: false,
                     overload_priority: 0,
                     loc: prop_loc,
                     name: getter_name(&prop_name),
@@ -2778,6 +2801,7 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                hides_base: false,
                                 overload_priority: 0,
                                 loc: prop_loc.clone(),
                                 name: getter_name(&prop_name),
@@ -2815,6 +2839,7 @@ impl Reader<'_> {
                                     _ => return Err(self.unsupported(accessor)),
                                 };
                             methods.push(Method {
+                                hides_base: false,
                                 overload_priority: 0,
                                 loc: self.loc(*kw),
                                 name: crate::ast::setter_name(&prop_name),
@@ -3086,6 +3111,7 @@ impl Reader<'_> {
             param_marshals,
         }));
         Ok(Method {
+            hides_base: false,
             overload_priority: priority.unwrap_or(0),
             contracts: vec![],
             is_async: false,
@@ -3587,6 +3613,7 @@ impl Reader<'_> {
             body
         };
         Ok(Method {
+            hides_base: flags.hides_base,
             overload_priority: priority.unwrap_or(0),
             contracts,
             extension,

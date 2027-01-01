@@ -2903,3 +2903,16 @@ CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实
   在 CPU、NVIDIA、昇腾 SIMT、A2、A3 检查 plan 范围和实际 emit，
   覆盖 `stride==0 && !p.narrow || extra && stride!=0` 和两个拒绝用例。
   `GpuBlocks` 另用 Clang 校验分区搬运和尾部哨兵。
+
+## P0.61 用 new 隐藏普通方法时保留独立虚槽和接口映射
+
+**实际触发点**见 [TorchSharp 的 LSTM.call](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/Recurrent/LSTM.cs)。通用 `Module<T,U,R>.call(T,U)` 完成生命周期检查。派生类用 `public new R call(T input, U state = null) => base.call(input, state);` 增加可选状态。原解析器在 `new` 报 CSXX1003，直接删除关键字又会遇到 CSXX2020。简单地放开检查会导致通过基类引用调用子类的隐藏方法，返回类型不同甚至破坏 ABI。
+
+**分支已修的代码可以单独移植。**
+
+1. `src/ast.rs::Method.hides_base` 用 `#[serde(default)]` 兼容缺省值，所有合成方法显式设为 `false`。`src/parser/declarations.rs::modifiers` 只允许类的方法声明用一次 `new`，拒绝与 `override` 同用。保留 `dispatch` 独立标记，`new virtual` 需要新槽。
+2. `src/sema/hierarchy.rs::Contracts::bind` 继续校验最近基类的可见性、参数、返回类型和 `sealed`。对 `new` 放行同签名声明，但不能隐藏尚未实现的抽象方法。`slot_implementation` 按“具体类 → 所选槽起点”遍历。记住首个 override，遇到普通声明或另一条新虚槽清空候选。到达起点才返回候选或原实现。`base.F()` 继续静态绑定直接父类链，不经过虚派发。
+3. `Contracts.declared_interfaces` 记录每个类自己写出的接口。`src/sema/interfaces.rs` 对每个实现类沿父链找最近一次直接声明目标接口或其子接口的位置，按该位置选槽。未重新声明接口的派生类只能覆盖原槽，不能通过隐藏重映射。泛型变体用适配前的契约查表。
+4. `tests/objects.rs::hidden_methods_keep_independent_slots_defaults_and_interface_maps` 和 Roslyn 5.9 都输出 `hi,b,4,2,2,2,3,2,8,6`。测试包括 `(string,string)?` 的空值与非空值、两条虚槽、显式重新实现、基类静态方法、其他重载和四组负例。执行 `cargo test --locked --offline --test objects`。规范见 [类成员](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/classes)和[接口重实现 19.6.7](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/interfaces#1967-interface-re-implementation)。
+
+**后续范围**。未写 `new` 的同签名隐藏仍按项目原有严格诊断处理。若要兼容 Roslyn 警告，先在诊断系统中区分 CS0108、CS0114 和冗余 `new` 的 CS0109。字段、事件、属性、嵌套类型需分别按名称查找规则实现，不能套用同参数方法的虚槽逻辑。

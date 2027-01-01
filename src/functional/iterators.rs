@@ -358,6 +358,7 @@ fn lower_async_value_task_method(method: &mut Method, serial: usize) -> Option<M
         .collect();
     let helper_task_ty = Type::Task(Box::new(inner_res));
     let helper = Method {
+        hides_base: false,
         overload_priority: 0,
         extension: false,
         contracts: vec![],
@@ -2528,6 +2529,7 @@ fn make_method(
     body: Stmt,
 ) -> Method {
     Method {
+        hides_base: false,
         overload_priority: 0,
         extension: false,
         contracts: vec![],

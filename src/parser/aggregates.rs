@@ -358,6 +358,7 @@ impl Reader<'_> {
             if !methods.iter().any(|m| m.name == "<ctor>") {
                 let stmts = initializers.iter().map(assign_stmt).collect();
                 methods.push(Method {
+                    hides_base: false,
                     overload_priority: 0,
                     contracts: vec![],
                     is_async: false,

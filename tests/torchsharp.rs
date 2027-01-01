@@ -1301,3 +1301,11 @@ fn gamma_and_zeta_preserve_poles_tails_and_derivatives() {
         "Torch gamma functions passed\n"
     );
 }
+
+#[test]
+fn bessel_airy_scaled_outputs_and_second_derivatives() {
+    assert_eq!(
+        run(include_str!("gpu/TorchBessel.csxx"), true),
+        "Torch Bessel and Airy passed\n"
+    );
+}

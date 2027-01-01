@@ -1,0 +1,208 @@
+// Kinds 0..3 are I0, I0e, I1, I1e. Kinds 4..7 use K in the same
+// order. 8..11 are J0, J1, Y0, Y1. 12 is spherical j0 and 13 is Ai.
+// The generated companion holds only the smooth, scaled amplitudes.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real BExp(Real x) => expf(x);
+    private static Real BLog(Real x) => logf(x);
+    private static Real BRoot(Real x) => sqrtf(x);
+    private static Real BSin(Real x) => sinf(x);
+    private static Real BCos(Real x) => cosf(x);
+    private static Real BWidth(Real x, bool wide) => x;
+    private static Real BPi() => 3.141592654f;
+    private static Real BLogOffset() => -0.11593151566f;
+    private static Real BAiZero() => 0.3550280539f;
+    private static Real BAiSlope() => -0.2588194038f;
+    private static Real BRoot32() => 5.656854249f;
+
+    public static void BesselMap(float* x, float* output, int count, int kind)
+    {
+        BlockRead(x,count);
+        BlockWrite(output,count);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        int step=gridDim.x*blockDim.x;
+        while (i<count)
+        {
+            output[i]=BesselValue(x[i],kind,false);
+            if (count-i<=step) break;
+            i+=step;
+        }
+    }
+
+    private static Real BesselValue(Real x, int kind, bool wide)
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static partial class BesselFunctions
+{
+    private static Real BExp(Real x) => Math.Exp(x);
+    private static Real BLog(Real x) => Math.Log(x);
+    private static Real BRoot(Real x) => Math.Sqrt(x);
+    private static Real BSin(Real x) => Math.Sin(x);
+    private static Real BCos(Real x) => Math.Cos(x);
+    private static Real BWidth(Real x, bool wide) => wide ? x : (float)x;
+    private static Real BPi() => Math.PI;
+    private static Real BLogOffset() => -0.11593151565841244881;
+    private static Real BAiZero() => 0.35502805388781723926;
+    private static Real BAiSlope() => -0.25881940379280679841;
+    private static Real BRoot32() => 5.6568542494923801952;
+
+    internal static Real BesselValue(Real x, int kind, bool wide)
+#endif
+    {
+        if (x!=x) return x;
+        Real a=x<0.0f ? -x : x;
+        if (a-a!=0.0f)
+        {
+            if (kind==12 || kind==1 || (x>0.0f && kind>=4 && kind<8)) return 0.0f;
+            if (kind==3) return 1.0f/x;
+            return x-x;
+        }
+        if (kind<4)
+        {
+            if (a==0.0f) return kind<2 ? 1.0f : 0.0f;
+            Real value=BModifiedI(a,kind>=2,(kind&1)!=0,wide);
+            return x<0.0f && kind>=2 ? -value : value;
+        }
+        if (kind<8)
+        {
+            if (x<0.0f) return (x-x)/(x-x);
+            if (x==0.0f) return 1.0f/(x*x);
+            return BModifiedK(x,kind>=6,(kind&1)!=0);
+        }
+        if (kind<12)
+        {
+            if (kind>=10 && x<0.0f) return (x-x)/(x-x);
+            if (x==0.0f)
+            {
+                if (kind==8) return 1.0f;
+                if (kind==9) return x;
+                return -1.0f/(x*x);
+            }
+            Real value=BCylinder(a,(kind&1)!=0,kind>=10,wide);
+            return x<0.0f && kind==9 ? -value : value;
+        }
+        if (kind==12) return x==0.0f ? 1.0f : BSin(x)/x;
+        return BAiry(x,wide);
+    }
+
+    private static Real BModifiedI(Real a, bool first, bool scaled, bool wide)
+    {
+        if (a>=8.0f)
+        {
+            Real t=16.0f/a-1.0f;
+            Real y=(first ? BScaledI1(t) : BScaledI0(t))/BRoot(a);
+            return scaled ? y : y*BWidth(BExp(a),wide);
+        }
+        Real r=0.25f*a*a;
+        Real term=first ? 0.5f*a : 1.0f;
+        Real sum=term;
+        int order=first ? 1 : 0;
+        for (int k=1;k<=40;k++)
+        {
+            term*=r/(k*(k+order));
+            Real next=sum+term;
+            if (next==sum) break;
+            sum=next;
+        }
+        return scaled ? sum*BExp(-a) : sum;
+    }
+
+    private static Real BModifiedK(Real a, bool first, bool scaled)
+    {
+        if (a>=2.0f)
+        {
+            Real t=4.0f/a-1.0f;
+            Real y=(first ? BScaledK1(t) : BScaledK0(t))/BRoot(a);
+            return scaled ? y : y*BExp(-a);
+        }
+        Real series=BSeries(a,first,true,true);
+        return scaled ? series*BExp(a) : series;
+    }
+
+    // The signed power series shares terms for J0/J1 and I0/I1.
+    // Their logarithmic companions also need the harmonic numbers.
+    // Differentiate the order-zero series analytically for Y1 and K1.
+    private static Real BSeries(Real x, bool first, bool companion, bool modified)
+    {
+        Real r=(modified ? 0.25f : -0.25f)*x*x;
+        Real term=1.0f;
+        Real zero=1.0f;
+        Real one=1.0f;
+        Real harmonic=0.0f;
+        Real extra=0.0f;
+        Real slope=0.0f;
+        for (int k=1;k<=32;k++)
+        {
+            term*=r/(k*k);
+            Real next=zero+term;
+            one+=term/(k+1);
+            if (companion)
+            {
+                harmonic+=1.0f/k;
+                extra+=term*harmonic;
+                slope+=term*(k*harmonic);
+            }
+            if (next==zero) break;
+            zero=next;
+        }
+        one*=0.5f*x;
+        if (!companion) return first ? one : zero;
+        Real l=BLog(x)+BLogOffset();
+        if (modified)
+            return first ? (zero-2.0f*slope)/x+l*one : extra-l*zero;
+        Real factor=2.0f/BPi();
+        return first ? factor*(l*one+(2.0f*slope-zero)/x) : factor*(l*zero-extra);
+    }
+
+    private static Real BCylinder(Real a, bool first, bool second, bool wide)
+    {
+        if (a<4.0f) return BSeries(a,first,second,false);
+        Real t=8.0f/a-1.0f;
+        Real p=first ? BHankelP1(t) : BHankelP0(t);
+        Real q=(first ? BHankelQ1(t) : BHankelQ0(t))/a;
+        Real shift=first ? 0.75f : 0.25f;
+        Real angle=BWidth(a-BWidth(BPi()*shift,wide),wide);
+        Real c=BCos(angle);
+        Real s=BSin(angle);
+        return (second ? p*s+q*c : p*c-q*s)/BRoot(a);
+    }
+
+    private static Real BAiry(Real x, bool wide)
+    {
+        if (x>=2.0f)
+        {
+            if (x>104.0f) return 0.0f;
+            Real root=BRoot(x);
+            Real phase=x*root;
+            Real t=BRoot32()/phase-1.0f;
+            return BAiryPositive(t)*BExp(-2.0f*phase/3.0f)/BRoot(root);
+        }
+        if (x<= -3.0f)
+        {
+            Real a=-x;
+            Real root=BWidth(BRoot(a),wide);
+            Real phase=BWidth(BWidth(2.0f*a*root,wide)/3.0f,wide);
+            Real angle=BWidth(phase+BWidth(BPi()*0.25f,wide),wide);
+            Real t=54.0f/(a*a*a)-1.0f;
+            return (BAiryP(t)*BSin(angle)-BAiryQ(t)*BCos(angle)/phase)/BRoot(root);
+        }
+        Real r=x*x*x;
+        Real u=BAiZero();
+        Real v=BAiSlope()*x;
+        Real sum=u+v;
+        for (int k=3;k<=72;k+=3)
+        {
+            u*=r/((k-1)*k);
+            v*=r/(k*(k+1));
+            Real next=sum+(u+v);
+            if (sum==next && k>15) break;
+            sum=next;
+        }
+        return sum;
+    }
+}

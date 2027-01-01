@@ -392,6 +392,7 @@ public static partial class torch
             if (op == Op.PseudoInverse) return PseudoInverseGradient(g,x,z);
             if (op == Op.Eigh) return EighGradient(node,g,x,z);
             if (op == Op.Eig) return EigGradient(node,g,x,z);
+            if (op == Op.Bessel) return BesselGradient(g,x,node.Axis);
             if (op == Op.Gamma) return GammaGradient(node,g,x,y,right);
             if (op == Op.Entr) return g.mul(x.log().add(1.0f).neg());
             if (op == Op.Svd) return SvdGradient(node,g,x);

@@ -1123,6 +1123,16 @@ weights in 24 steps. It checks both parameters and the mean square error.
   inverse like `Tensor.erfinv()` and PyTorch. The [pinned TorchSharp forwarding
   method](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L700)
   calls `input.erf()` in that revision.
+- [Bessel and Airy](../libraries/TorchSharp/Bessel.csxx) support `torch.i0`,
+  `i0_` and all 16 related `torch.special` methods. Only the I0/I1 pair
+  and their exponentially scaled forms track gradients. The longer
+  `modified_bessel_i*` names expose the separate nondifferentiable operations.
+  A [shared kernel](../libraries/TorchSharp/Kernels.Bessel.Shared.csxx)
+  computes in FP32 on device. Half and BFloat16 inputs round once at output.
+  This avoids a length-dependent BF16 result seen with CPU PyTorch's `i0e`
+  scalar tail. Double inputs use FP64 on host. Regenerate the scaled amplitude
+  tables with `python3 tools/generate_bessel.py` (mpmath 1.3.0) or pass
+  `--check` to compare them with the checked-in tables.
 - [Gamma and zeta](../libraries/TorchSharp/Gamma.csxx) implement
   `lgamma`, `digamma`, `polygamma`, `mvlgamma` and their in-place variants.
   `igamma` and `igammac` are the lower and upper regularized integrals.

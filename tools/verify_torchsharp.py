@@ -5212,6 +5212,60 @@ def incomplete_gamma(s):
         compare_vjp(s,z+"Edge",f"{z}D.igamma({z}F)",b.igamma(edge),{z+"F":edge})
 
 
+def bessel_functions(s):
+    fixed = ("airy_ai", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1",
+             "modified_bessel_i0", "modified_bessel_i1", "modified_bessel_k0",
+             "modified_bessel_k1", "scaled_modified_bessel_k0", "scaled_modified_bessel_k1",
+             "spherical_bessel_j0")
+    variable = ("i0","i0e","i1","i1e")
+    for i,d in enumerate((torch.float32,torch.float64)):
+        z=f"bes{i}"
+        x=s.tensor(z+"X",[[-35.,-12.,-8.,-5.,-4.,-3.,-2.,-1.,-.25,-1e-10],
+                          [-0.,0.,1e-10,1.e-4,.125,.25,.75,1.,1.9,1.999],
+                          [2.,2.4,3.,3.999,4.,4.1,5.,7.999,8.,8.5],
+                          [12.,21.,25.,35.,47.,53.,66.,71.,79.,81.]],True,d)
+        edges=s.tensor(z+"Edge",[-float("inf"), -1e5,-1000.,-125.,-89.,-88.,88.,89.,95.,100.,
+                                  110.,709.,710.,1000.,1e5,float("inf"),float("nan")],False,d)
+        for name in fixed+variable:
+            f=getattr(torch.special,name)
+            s.check(z+name+"X",f"special.{name}({z}X.mT)",f(x.mT))
+            s.check(z+name+"Edge",f"special.{name}({z}Edge)",f(edges))
+        a=s.tensor(z+"A",[-4.,-1.,-.3,0.,.25,.75,3.5,9.],True,d)
+        for name in variable:
+            fn=getattr(torch.special,name)
+            first=torch.autograd.grad(fn(a).sum(),a,create_graph=True)[0]
+            second=torch.autograd.grad(first.sum(),a)[0]
+            call=f"special.{name}({z}A)"
+            g=z+name+"G"
+            s.line(f"var {g}=autograd.grad(new Tensor[] {{ {call}.sum() }}, new Tensor[] {{ {z}A }},create_graph:true)[0];")
+            s.check(g,g,first)
+            s.check(g+"2",f"autograd.grad(new Tensor[] {{ {g}.sum() }},new Tensor[] {{ {z}A }})[0]",second)
+        s.check(z+"inplace",f"i0_({z}A.detach().clone())",torch.i0(a))
+        sweep = torch.linspace(-42,42,193,dtype=d)
+        grid = s.tensor(z+"Grid",sweep,False,d)
+        for name in fixed+variable:
+            s.check(z+name+"Grid",f"special.{name}({z}Grid)",getattr(torch.special,name)(grid))
+    for i,d in enumerate((torch.float16,torch.bfloat16)):
+        z=f"besLow{i}"
+        v=s.tensor(z,[-5.,-2.,-.1,0.,.5,1.,3.,7.5],False,d)
+        for name in variable:
+            fn = getattr(torch.special,name)
+            short = fn(v)
+            if name == "i0e":
+                # On Arm PyTorch 2.14, bf16 i0e(0) gives 0.9921875 for a
+                # scalar tail, 1 for a vector lane. Use fp32 opmath for both
+                # lengths on all CSharpX backends. Compare both upstream paths.
+                promoted = fn(v.float()).to(d)
+                torch.testing.assert_close(short,promoted,rtol=2*torch.finfo(d).eps,atol=0)
+                short = promoted
+                full = s.tensor(z+"Vec",v.repeat(8),False,d)
+                s.check(z+name+"Vec",f"special.{name}({z}Vec)",fn(full))
+            s.check(z+name,f"special.{name}({z})",short)
+    v=s.tensor("besInt",[-1,0,1,3,10],False,torch.int32)
+    for name in fixed+variable:
+        s.check("besInt"+name,f"special.{name}(besInt)",getattr(torch.special,name)(v))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5352,6 +5406,7 @@ GROUPS = (
     orthogonal_polynomials,
     gamma_functions,
     incomplete_gamma,
+    bessel_functions,
 )
 
 

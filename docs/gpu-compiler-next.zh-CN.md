@@ -3494,3 +3494,11 @@ int sum = __reduce_add_sync(mask, value);
 
 - [约束分析](../src/gpu/atomic.rs) 只放行可证明不读取旧值的 int 加、减、最小、最大和 float 加。使用 [SetAtomicAdd](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/910beta3/API/ascendcopapi/atlasascendc_api_07_0210.html)、[SetAtomicMin](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/82RC1alpha001/API/ascendcopapi/atlasascendc_api_07_0285.html) 和 [SetAtomicMax](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/82RC1alpha001/API/ascendcopapi/atlasascendc_api_07_0284.html)。传输参照华为的[非对齐写回说明](https://www.hiascend.com/zh/developer/techArticles/20250627-1)。[CSharpX 例子](../examples/GpuAtomicScatter/Kernels.csxx) 展示两个流和独占收尾共用嵌套辅助函数。
 - [并发模型](../tests/gpu/atomic_dma.cpp) 分别模拟 1、2、7、32 核，每组运行两个网格，检查 49,188 次四字节传输、三维索引、屏障顺序、写回模式复位、边界保护字与收尾旧值。含 9 类拒绝用例。CPU 后端双流示例通过。四个硬件目标各 64/64 探针通过，NVIDIA SM80 已检查 433 个 PTX 入口。型号相关的指令兼容性、极值和竞争行为仍须在真机执行。
+
+## P0.129　Bessel、Airy 和稳定的缩放值
+
+- [16 个 special 入口和 i0 原地更新](../libraries/TorchSharp/Bessel.csxx) 把 `torch.special` 声明匹配数提高到 53/53。`i0`、`i1`、`i0e`、`i1e` 通过组合张量运算保留二阶图，`I1(x)/x` 在原点取极限 1/2。`modified_bessel_i0` 和 `modified_bessel_i1` 和其余十个带 `@out` 的函数不跟踪梯度。对跨步、同存储、零长输出重建分别做了检测。
+- [CSharpX 共享实现](../libraries/TorchSharp/Kernels.Bessel.Shared.csxx) 的设备端用 `BlockRead`、`BlockWrite` 和 FP32。主机保留 Double 精度，单精度振荡项按输入精度化简相位。小参数使用 [Bessel 展开](https://dlmf.nist.gov/10.8)、[修改型展开](https://dlmf.nist.gov/10.31) 和 [Airy 级数](https://dlmf.nist.gov/9.4)。大参数先分离 [J/Y 的振幅和相位](https://dlmf.nist.gov/10.17)、[I/K 的指数因子](https://dlmf.nist.gov/10.40) 及 [Ai 的两个分支](https://dlmf.nist.gov/9.7)，直接求缩放值以避免先溢出。
+- [系数生成器](../tools/generate_bessel.py) 使用 mpmath 的 58 位十进制精度和 48 个 Chebyshev 节点，分别按单、双精度截断。运行 `python3 tools/generate_bessel.py --check` 可复核系数。运行时是 Clenshaw 递推，无 Python 依赖。若编译器加入乘加收缩，请保留显式窄化位置，尤其在 `Ai(-x)` 的相位、零点附近和 8 附近切换区对照误差。
+- PyTorch 2.14 本机 ARM64 CPU 的 BF16 `i0e(0)` 在标量尾部为 0.9921875，在向量区为 1。CSharpX 对 Half、BFloat16 统一采用 FP32 运算后舍入。短输入同时检查上游原始值与提升精度值之间的差距，长输入直接对照上游。`bessel_functions` 两条路径各 140 个张量、8,416 个值，最大 `|误差|/max(1,|参照|)` 为 1.68e-6。最大绝对差 1.56e290 来自 `I0(709)`，参照值约 1.23e306。
+- [专项测试](../tests/gpu/TorchBessel.csxx) 同时验证驻留、类型检查、缩放渐近值和导数。四个硬件目标通过生成检查，SM80 检查 434 个 PTX 入口。真机的三角函数误差、次正规数刷新和吞吐量仍待实测。

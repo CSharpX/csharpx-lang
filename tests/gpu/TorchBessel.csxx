@@ -1,0 +1,68 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var device=CPU;
+#if CSXX_GPU_HOST
+device=CUDA;
+#endif
+var x=tensor(new float[]{-5,0,1.5f,2,7.5f},device:device,requires_grad:true);
+var ai=special.airy_ai(x);
+var j=special.bessel_j0(x);
+var a=i0(x);
+var b=special.i1(x);
+var e=special.i0e(x);
+#if CSXX_GPU_HOST
+if (!ai.is_device_resident || !j.is_device_resident || !a.is_device_resident ||
+    !b.is_device_resident || !e.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Device Bessel and Airy");
+#endif
+if (ai.requires_grad || j.requires_grad || special.modified_bessel_i0(x).requires_grad ||
+    !a.requires_grad || !b.requires_grad || !e.requires_grad)
+    throw new Exception("Differentiable I family");
+var expected=tensor(new float[]{.350761009f,.355028054f,.071749497f,.0349241304f,1.917256e-7f},device:device);
+if (!ai.allclose(expected,atol:1e-6) ||
+    !j.allclose(tensor(new float[]{-.177596771f,1,.511827672f,.223890779f,.266339658f},device:device),atol:1e-6))
+    throw new Exception("Piecewise evaluation");
+var g=autograd.grad(new Tensor[]{a.sum()},new Tensor[]{x},create_graph:true)[0];
+var h=autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!g.allclose(b,atol:1e-6) || h.ReadCpuSingle(1)!=0.5f)
+    throw new Exception("I0 second derivative at zero");
+var copy=x.mul(1L);
+if (!object.ReferenceEquals(i0_(copy),copy) || !copy.allclose(a,atol:1e-6))
+    throw new Exception("In-place I0");
+var grad=autograd.grad(new Tensor[]{copy.sum()},new Tensor[]{x})[0];
+if (!grad.allclose(b,atol:1e-6)) throw new Exception("In-place I0 gradient");
+
+var slab=full(new long[]{5,2},-77.0f,device:device);
+var col=slab.select(1,1);
+var dst=special.bessel_j0(x,@out:col);
+if (!object.ReferenceEquals(dst,col) || !col.allclose(j,atol:1e-6) ||
+    !slab.select(1,0).allclose(full_like(x,-77.0f))) throw new Exception("Strided destination");
+var alias=x.detach().clone();
+if (!object.ReferenceEquals(special.airy_ai(alias,@out:alias),alias) ||
+    !alias.allclose(ai,atol:1e-6)) throw new Exception("Aliased input");
+var resized=empty(0,dtype:float64,device:device);
+if (!object.ReferenceEquals(special.bessel_j0(x,@out:resized),resized) ||
+    !resized.allclose(j.to_type(float64),atol:1e-6)) throw new Exception("Resize and convert");
+
+// Independent rounded high precision values from mpmath at 55 decimal places.
+var wide=tensor(new double[]{-9.2,2.0,50.0,1000.0},device:device);
+var airy=special.airy_ai(wide);
+if (Math.Abs(airy.ReadCpuDouble(0)-.16526800465147903)>3e-14 ||
+    Math.Abs(airy.ReadCpuDouble(2)/4.5849417240748285e-104-1)>1e-13 ||
+    Math.Abs(special.scaled_modified_bessel_k1(wide).ReadCpuDouble(1)-1.0334768470686886)>3e-15 ||
+    Math.Abs(special.i0e(wide).ReadCpuDouble(3)-.012617240455891257)>1e-16)
+    throw new Exception("Scaled asymptotics");
+var half=x.detach().to_type(float16);
+if (half.i0().dtype!=float16 || special.i1e(half).dtype!=float16 ||
+    special.i0e(half.to_type(bfloat16)).dtype!=bfloat16)
+    throw new Exception("Reduced precision I family");
+int errors=0;
+try { special.bessel_y0(half); } catch (ArgumentException) { errors++; }
+try { special.modified_bessel_i1(half); } catch (ArgumentException) { errors++; }
+try { zeros(3,dtype:int32).i0_(); } catch (ArgumentException) { errors++; }
+try { special.airy_ai(x,@out:zeros(5,dtype:int64,device:device)); } catch (ArgumentException) { errors++; }
+if (errors!=4) throw new Exception("Bessel validation");
+Console.WriteLine("Torch Bessel and Airy passed");

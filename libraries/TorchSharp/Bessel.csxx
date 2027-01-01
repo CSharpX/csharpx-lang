@@ -1,0 +1,105 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor i0(Tensor input) => input.i0();
+    public static Tensor i0_(Tensor input) => input.i0_();
+
+    public static partial class special
+    {
+        public static Tensor i0(Tensor input) => input.i0();
+        public static Tensor i0e(Tensor input) => input.Bessel(1,true);
+        public static Tensor i1(Tensor input) => input.Bessel(2,true);
+        public static Tensor i1e(Tensor input) => input.Bessel(3,true);
+
+        public static Tensor modified_bessel_i0(Tensor input, Tensor? @out = null) => input.Bessel(0,false,@out);
+        public static Tensor modified_bessel_i1(Tensor input, Tensor? @out = null) => input.Bessel(2,false,@out);
+        public static Tensor modified_bessel_k0(Tensor input, Tensor? @out = null) => input.Bessel(4,false,@out);
+        public static Tensor scaled_modified_bessel_k0(Tensor input, Tensor? @out = null) => input.Bessel(5,false,@out);
+        public static Tensor modified_bessel_k1(Tensor input, Tensor? @out = null) => input.Bessel(6,false,@out);
+        public static Tensor scaled_modified_bessel_k1(Tensor input, Tensor? @out = null) => input.Bessel(7,false,@out);
+        public static Tensor bessel_j0(Tensor input, Tensor? @out = null) => input.Bessel(8,false,@out);
+        public static Tensor bessel_j1(Tensor input, Tensor? @out = null) => input.Bessel(9,false,@out);
+        public static Tensor bessel_y0(Tensor input, Tensor? @out = null) => input.Bessel(10,false,@out);
+        public static Tensor bessel_y1(Tensor input, Tensor? @out = null) => input.Bessel(11,false,@out);
+        public static Tensor spherical_bessel_j0(Tensor input, Tensor? @out = null) => input.Bessel(12,false,@out);
+        public static Tensor airy_ai(Tensor input, Tensor? @out = null) => input.Bessel(13,false,@out);
+    }
+
+    public partial class Tensor
+    {
+        public Tensor i0() => Bessel(0,true);
+        public Tensor i0_()
+        {
+            if (!is_floating_point()) throw new ArgumentException("i0_ needs floating point storage.");
+            ValidateWrite();
+            if (tracking && GradMode.Enabled)
+            {
+                Tensor prior=SnapshotUpdate(out UpdatedView view);
+                return FinishUpdate(prior,prior.i0(),view);
+            }
+            return copy_(i0());
+        }
+
+        internal Tensor Bessel(int kind, bool differentiable, Tensor destination=null)
+        {
+            Tensor x=FloatInput();
+            int placement=ResolvePlacement(x,destination);
+            if (!x.is_floating_point() || (!differentiable && x.dtype!=float32 && x.dtype!=float64))
+                throw new ArgumentException("Unsupported dtype for this special function.");
+            ScalarType compute=x.dtype==float64 ? float64 : float32;
+            Tensor result=new Tensor(x.dimensions,compute);
+            result.version.Placement=placement;
+            if (result.count!=0)
+            {
+                Tensor data=x.CastData(compute);
+#if CSXX_GPU_HOST
+                if (compute==float32 && Accelerate(x)) result.DeviceBessel(data,kind);
+                else
+#endif
+                {
+                    data.EnsureHost(false);
+                    for (int i=0;i<result.count;i++)
+                        result.WriteDouble(i,BesselFunctions.BesselValue(data.ReadDouble(data.Address(i)),kind,compute==float64));
+                }
+            }
+            if (!differentiable) return SpecialOutput(result,destination);
+            return Track(result.CastData(x.dtype),Op.Bessel,x,null,1.0f,kind);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceBessel(Tensor x, int kind)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input=DisposeScope.Input(x,0);
+                nint output=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=Math.Min(65535,1+(count-1)/256);
+                Cuda.Check(Kernels.BesselMap(blocks,256,input,output,count,kind,DisposeScope.BeginDispatch()));
+                AttachDevice(output,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private static Tensor BesselGradient(Tensor g, Tensor x, int kind)
+        {
+            // Keep all operations visible to create_graph. The removable
+            // singularity of I1(x)/x at zero has limit 1/2.
+            if (kind==0) return g.mul(special.i1(x));
+            if (kind==1) return g.mul(special.i1e(x).sub(x.sign().mul(special.i0e(x))));
+            bool scaled=kind==3;
+            Tensor first=scaled ? special.i1e(x) : special.i1(x);
+            Tensor zero=scaled ? special.i0e(x) : x.i0();
+            Tensor nonzero=x.abs().gt(0.0);
+            Tensor factor=zero.sub(first.div(x.where(nonzero,1L)));
+            if (scaled) factor=factor.sub(x.sign().mul(first));
+            return g.mul(factor.where(nonzero,0.5));
+        }
+    }
+}

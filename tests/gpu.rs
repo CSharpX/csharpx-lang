@@ -903,7 +903,10 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
-        let safe = tiles.iter().find(|t| t["name"] == "RowSafeSoftmax").unwrap();
+        let safe = tiles
+            .iter()
+            .find(|t| t["name"] == "RowSafeSoftmax")
+            .unwrap();
         assert_eq!(safe["operation"], "safe_softmax");
         assert_eq!(safe["scratch_bytes"], row["scratch_bytes"]);
         assert_eq!(safe["normalization_input_scans"], serde_json::json!([1, 2]));
@@ -5212,7 +5215,8 @@ fn grouped_tile_offsets_preserve_alias_extents_and_row_tails() {
     for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
-        let entry = &plan["tiles"][0];
+        let tiles = plan["tiles"].as_array().unwrap();
+        let entry = tiles.iter().find(|t| t["name"] == "GroupMix").unwrap();
         assert_eq!(entry["row_width_arg"], 3);
         assert_eq!(entry["group"]["groups"], 2);
         assert_eq!(entry["additional_stores"][0]["group"]["index"], 1);
@@ -5221,19 +5225,38 @@ fn grouped_tile_offsets_preserve_alias_extents_and_row_tails() {
         let effects = &plan["launch_abi"]["GroupMix"]["effects"];
         assert_eq!(effects["reads"], serde_json::json!([0, 1]));
         assert_eq!(effects["writes"], serde_json::json!([1, 2]));
+        let blend = tiles.iter().find(|t| t["name"] == "RowBlend").unwrap();
+        assert_eq!(blend["row_width_arg"], 4);
+        let row = &plan["launch_abi"]["RowBlend"]["effects"];
+        assert_eq!(row["reads"], serde_json::json!([0, 1, 2]));
+        assert_eq!(row["writes"], serde_json::json!([3]));
         let code = success(&mut gpu("emit", root, backend));
         assert!(code.contains("v4 % v3 != 0") && code.contains("v4 > 715827882"));
+        assert!(code.contains("v5 % v4 != 0 || v4 > 715827882"));
         if backend.starts_with("ascend-a") {
             assert!(code.contains("const int segments") && code.contains("v3 - col"));
             assert!(code.contains("SetGlobalBuffer(v0, (v4 * 3))"));
+            assert!(code.contains("SetGlobalBuffer(v2, (v4 * 3))"));
+            assert!(code.contains("g2[col + 2 * v4]"));
         }
     }
     let mlir = success(&mut gpu("mlir", root, "nvidia"));
     assert!(mlir.contains("grouped tile extent overflow") && mlir.contains("%gi3_2"));
-    assert_eq!(mlir.matches("memref.store").count(), 3);
+    assert!(mlir.contains("broadcast row extent overflow") && mlir.contains("%arg2[%col2]"));
+    assert_eq!(mlir.matches("memref.store").count(), 4);
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Kernels.csxx");
     for (body, error) in [
+        ("TileStore(a,TileLoadRow(a,w),n);", "row layout"),
+        ("TileStore(a,TileLoad(b)+TileLoadRow(b,w),n);", "row layout"),
+        (
+            "TileStore(a,TileLoadRow(b,w)+TileLoadRow(b,n),n);",
+            "share one width",
+        ),
+        (
+            "TileStore(a,TileLoadGroupRow(b,w,2,2),n);",
+            "in-range group index",
+        ),
         (
             "TileStore(a,TileLoadGroup(b,w,0,0),n);",
             "positive group count",
@@ -5275,6 +5298,6 @@ fn grouped_tile_launch_checks_physical_spans_before_copying() {
     let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
     assert_eq!(
         success(gpu("run", Path::new("examples/GpuGroupedTiles"), &backend).arg("--release")),
-        "Grouped tiles passed 5 rows, 2051 lanes and 6 guards\n"
+        "Grouped tiles passed 5 rows, 2051 lanes and 10 guards\n"
     );
 }

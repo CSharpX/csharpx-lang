@@ -38,6 +38,14 @@ try
         Kernels.GroupMix(a,b,b,width,count,stream)!=cudaErrorInvalidValue)
         throw new Exception("Invalid grouped layout accepted.");
     Check(Kernels.GroupMix(a,b,c,width,count,stream));
+    Check(Kernels.RowBlend(c,a,b,c,0,0,stream));
+    nint tail = new IntPtr(b.ToInt64() + (3L*width-1)*4);
+    if (Kernels.RowBlend(c,a,b,a,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,b,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,tail,width,count,stream)!=cudaErrorInvalidValue ||
+        Kernels.RowBlend(c,a,b,c,int.MaxValue,int.MaxValue,stream)!=cudaErrorInvalidValue)
+        throw new Exception("Invalid broadcast layout accepted.");
+    Check(Kernels.RowBlend(c,a,b,c,width,count,stream));
     Check(cudaStreamSynchronize(stream));
     for (int i=0; i<count; i++)
     {
@@ -50,6 +58,11 @@ try
         expected[1][dst+width] = second;
         expected[2][i] = first+second;
     }
+    for (int i=0; i<count; i++)
+    {
+        int col=i%width;
+        expected[2][i]=(expected[2][i]+expected[1][col])*expected[0][col]+expected[1][2*width+col];
+    }
     var actual = new float[capacity];
     for (int j=0; j<3; j++)
     {
@@ -58,7 +71,7 @@ try
         for (int i=0; i<capacity; i++)
             if (actual[i]!=expected[j][i]) throw new Exception($"Group mismatch in buffer {j} at {i}.");
     }
-    Console.WriteLine("Grouped tiles passed 5 rows, 2051 lanes and 6 guards");
+    Console.WriteLine("Grouped tiles passed 5 rows, 2051 lanes and 10 guards");
 }
 finally
 {

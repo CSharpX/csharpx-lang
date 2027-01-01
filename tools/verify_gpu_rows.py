@@ -15,7 +15,7 @@ from verify_gpu_mlir import (
     ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, OPTIMIZERS, ROOT, tile_arity, verify_activations, verify_attention,
     verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
-    RECURRENT, verify_recurrent, verify_grouped, verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows, verify_training_updates,
+    RECURRENT, verify_recurrent, verify_grouped, verify_row_blend, verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows, verify_training_updates,
 )
 
 SIMT = """
@@ -431,6 +431,7 @@ def model(compiler, clang, temp, backend):
         compiler, "gpu", "emit", ROOT / "examples" / "GpuGroupedTiles", "--backend", backend,
     ], text=True)
     parts.append(flat_model(grouped, vector, "GroupMix"))
+    parts.append(flat_model(grouped, vector, "RowBlend"))
     parts.extend(flat_model(text, vector, name) for name in (*OPTIMIZERS, *RECURRENT))
     for name in ("PackHalf", "PackBFloat", "UnpackHalf", "UnpackBFloat", "UnpackInt8"):
         parts.append(flat_model(text, vector, name))
@@ -565,6 +566,7 @@ def main():
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
             if args.grouped_only:
                 verify_grouped(library.GroupMix, mlir=False)
+                verify_row_blend(library.RowBlend, mlir=False)
                 verify_recurrent(library, mlir=False)
                 continue
             if args.optimizer_only:
@@ -610,6 +612,7 @@ def main():
             if args.attention_only or args.decode:
                 continue
             verify_grouped(library.GroupMix, mlir=False)
+            verify_row_blend(library.RowBlend, mlir=False)
             verify_recurrent(library, mlir=False)
             verify_optimizer(library.AdamStep, mlir=False)
             verify_training_updates(library, mlir=False)

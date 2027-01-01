@@ -77,8 +77,7 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         "    %unit = arith.constant 4 : index\n    %bytes = arith.muli %n, %unit : index\n    %empty = arith.cmpi eq, %n, %lo : index"
     )?;
     if let Some(w) = p.row_width_arg {
-        let max = p.layouts().map(|(_, n)| n).max().unwrap();
-        let cap = i32::MAX as usize / max;
+        let cap = p.extent_cap(false);
         writeln!(
             out,
             r#"    %positive = arith.cmpi sgt, %arg{w}, %zero : i32
@@ -93,15 +92,29 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
     %size_ok = arith.cmpi ule, %n, %limit : index
     cf.assert %size_ok, "grouped tile extent overflow""#
         )?;
-    }
-    for i in p.buffers().keys() {
-        let groups = p.groups(*i);
-        let (len, bytes) = if groups == 1 {
-            ("%n".to_owned(), "%bytes".to_owned())
-        } else {
+        if p.layouts().any(|(_, l)| l.broadcast) {
+            let row_cap = p.extent_cap(true);
+            // A no-op has zero physical row length, even though the safe
+            // denominator for the row alignment check above is one.
             writeln!(
                 out,
-                "    %groups{i} = arith.constant {groups} : index\n    %size{i} = arith.muli %n, %groups{i} : index\n    %bytes{i} = arith.muli %size{i}, %unit : index"
+                r#"    %row_size = arith.select %empty, %lo, %raw_width : index
+    %row_limit = arith.constant {row_cap} : index
+    %row_ok = arith.cmpi ule, %row_size, %row_limit : index
+    cf.assert %row_ok, "broadcast row extent overflow""#
+            )?;
+        }
+    }
+    for i in p.buffers().keys() {
+        let layout = p.layout(*i);
+        let groups = layout.groups;
+        let (len, bytes) = if groups == 1 && !layout.broadcast {
+            ("%n".to_owned(), "%bytes".to_owned())
+        } else {
+            let extent = if layout.broadcast { "%row_size" } else { "%n" };
+            writeln!(
+                out,
+                "    %groups{i} = arith.constant {groups} : index\n    %size{i} = arith.muli {extent}, %groups{i} : index\n    %bytes{i} = arith.muli %size{i}, %unit : index"
             )?;
             (format!("%size{i}"), format!("%bytes{i}"))
         };
@@ -162,6 +175,23 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
     if p.row_width_arg.is_some() {
         writeln!(out, "        %row = arith.divui %i, %row_width : index")?;
         let mut done = std::collections::HashSet::new();
+        let mut rows = std::collections::HashSet::new();
+        for node in &p.nodes {
+            if let LoadRow(_, g) = node.op {
+                if rows.is_empty() {
+                    writeln!(out, "        %col = arith.remui %i, %row_width : index")?;
+                }
+                if rows.insert(g.index) && g.index != 0 {
+                    let k = g.index;
+                    writeln!(
+                        out,
+                        "        %gate{k} = arith.constant {k} : index
+        %shift{k} = arith.muli %gate{k}, %row_width : index
+        %col{k} = arith.addi %col, %shift{k} : index"
+                    )?;
+                }
+            }
+        }
         let loads = p.nodes.iter().filter_map(|node| {
             if let LoadGroup(_, g) = node.op {
                 Some(g)
@@ -199,6 +229,14 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         let binary = |op: &str, x, y| format!("arith.{op} {}, {} : f32", value(x), value(y));
         let rhs = match node.op {
             Load(i) => format!("memref.load %arg{i}[%i] : memref<?xf32>"),
+            LoadRow(i, g) => {
+                let col = if g.index == 0 {
+                    "%col".into()
+                } else {
+                    format!("%col{}", g.index)
+                };
+                format!("memref.load %arg{i}[{col}] : memref<?xf32>")
+            }
             LoadGroup(i, g) => format!("memref.load %arg{i}[{}] : memref<?xf32>", address(Some(g))),
             Splat(_) => continue,
             Constant(bits) => format!("arith.constant 0x{bits:08X} : f32"),

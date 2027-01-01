@@ -2991,3 +2991,21 @@ class R {
 Roslyn 5.9、C# 14 诊断 `CS0121`。常量零既可转成 `Kind?`，也可经隐式运算符转成 `S`，两个候选都使用默认参数。去掉两条声明末尾的 `device` 和 `grad` 后，第一条刚好用完形参，反而有唯一结果。这里不应修改 `prefers`、`better` 或给库方法加优先级。实际写法为 `arange(0,1,step:0)`（运行时应拒绝零步长）和 `arange(0,1,dtype:0)`（Byte 类型）。
 
 分支在 `src/sema/overloads.rs::resolve_generic_call_ordered` 的 `CSXX2008` 分支调用 `ambiguity_hint`。它直接读两份 `Applicable.order`，按实参出现次序比较 `formal`，用 `overrides` 还原可见签名后取 `effective_param_name`。两侧形参名必须不同。改用其中一侧的名字后，如果另一侧找不到该名字，或原位置的必填形参会空缺，就能排除另一侧。对两个方向都要检查，避免误导互换可选参数名的重载。已命名参数、展开的 `params` 和扩展方法隐藏的接收者不参与。提示列出第几个实参，起点为 1。该路径不重绑实参、不重跑泛型推断。回归命令为 `cargo test --test overloads -- ambiguous_`。
+
+## P0.67 把共享偏置行作为独立的 Tile 输入布局
+
+[tile-rs 的循环单元和投影示例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)中，同一组参数跨 batch 重用。原来的 `TileLoadGroup` 每行都前进 `G * W`，不能把只有 `G * W` 个数的偏置直接传进去。最小例见 `examples/GpuGroupedTiles/Kernels.csxx::RowBlend`。
+
+```csharp
+float x = TileLoad(matrix);
+float gain = TileLoadRow(gains,width);
+float first = TileLoadGroupRow(bias,width,3,0);
+float last = TileLoadGroupRow(bias,width,3,2);
+TileStore(output,(x+first)*gain+last,count);
+```
+
+1. `src/gpu/check.rs` 加两个签名。`effects.rs` 标记第一个形参只读。`tile.rs::Builder` 复用 `set_width` 和常量分组校验，无组时视作 `G=1,g=0`。把 `LoadRow(arg,Group)` 作为独立值编号，避免与正常按行推进的 `LoadGroup` 合并。
+2. `MapPlan::layouts` 的元素为 `(arg,BufferLayout{groups,broadcast})`。同一形参只能对应一种布局。对普通输入及所有写入检查 `count<=INT_MAX/G`，对共享行检查 `width<=INT_MAX/G`。两个上限必须分开。举例，`width=256,count=1<<30` 的普通矩阵和三个偏置行在索引上是合法的，不能用 `3*count` 拒绝。
+3. `tile/codegen.rs` 提交入口先处理负数与空提交，再验证整行、4 字节对齐、地址回绕及逐对重叠。普通输入和输出同址可做原地更新。任何可写区间与共享行相交都要拒绝，因为第二个线程块可能尚未读取偏置。紧贴在偏置末尾的缓冲区必须通过。
+4. CPU、CUDA 和 SIMT 先求 `row=i/width`、`col=i-row*width`。偏置物理下标为 `g*width+col`。AIV 沿用每行独立分块的 `col` 和 `valid`，`SetGlobalBuffer` 只声明实际的 `G*width`，每段用 `DataCopyPad` 搬入。`tile/mlir.rs` 将空提交的共享行长度置零，除数临时置一，复用同组偏移量。MLIR 用 `arith.remui` 得到列号，按物理长度验证 memref。
+5. `tests/gpu.rs` 的 `grouped_tile_` 用例覆盖五种目标、11 个编译期反例和 10 个提交期反例。`tools/verify_gpu_mlir.py::verify_row_blend` 和 `tools/verify_gpu_rows.py --grouped-only` 把 gains、bias、matrix 紧邻放在一个数组里，在长度 0、1、31、65、1025、2051、8197 等场景逐项核对原地结果、只读内容和哨兵。

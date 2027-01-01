@@ -54,7 +54,10 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
         return BOTH | ATOMIC;
     }
     let inputs = match symbol {
-        "gpu_tile_load" | "gpu_tile_load_group" => return READ,
+        "gpu_tile_load"
+        | "gpu_tile_load_group"
+        | "gpu_tile_load_row"
+        | "gpu_tile_load_group_row" => return READ,
         "gpu_tile_store" | "gpu_tile_store_group" => return WRITE,
         name if name.starts_with("gpu_tile_triangle_") => 1,
         name if name.starts_with("gpu_tile_cast_") => 1,

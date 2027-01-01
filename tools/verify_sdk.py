@@ -354,7 +354,7 @@ def verify(root):
     run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
         expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
     run("gpu", "run", "examples/GpuGroupedTiles", "--backend", "cpu", "--release",
-        expected="Grouped tiles passed 5 rows, 2051 lanes and 6 guards\n")
+        expected="Grouped tiles passed 5 rows, 2051 lanes and 10 guards\n")
     run("gpu", "run", "examples/GpuOptimizer", "--backend", "cpu", "--release",
         expected="Adam passed 5 updates, 3 outputs and 13 guards\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",

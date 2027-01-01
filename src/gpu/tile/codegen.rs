@@ -55,12 +55,14 @@ pub(in crate::gpu) fn emit(
         "    if (v{count} < 0) return 1;\n    if (v{count} == 0) return 0;"
     )?;
     if let Some(w) = plan.row_width_arg {
-        let max = plan.layouts().map(|(_, n)| n).max().unwrap();
-        writeln!(
-            out,
-            "    if (v{w} <= 0 || v{count} % v{w} != 0 || v{count} > {}) return 1;",
-            i32::MAX as usize / max
-        )?;
+        let mut check = format!("v{w} <= 0 || v{count} % v{w} != 0");
+        for (arg, broadcast) in [(count, false), (w, true)] {
+            let cap = plan.extent_cap(broadcast);
+            if cap != i32::MAX as usize {
+                write!(check, " || v{arg} > {cap}")?;
+            }
+        }
+        writeln!(out, "    if ({check}) return 1;")?;
     }
     for i in plan.buffers().keys() {
         let size = extent(plan, *i);
@@ -127,8 +129,13 @@ pub(in crate::gpu) fn emit(
 }
 
 fn extent(plan: &Plan, arg: usize) -> String {
-    let n = plan.extent_arg;
-    match plan.groups(arg) {
+    let layout = plan.layout(arg);
+    let n = if layout.broadcast {
+        plan.row_width_arg.expect("row width")
+    } else {
+        plan.extent_arg
+    };
+    match layout.groups {
         1 => format!("v{n}"),
         g => format!("(v{n} * {g})"),
     }
@@ -144,14 +151,27 @@ fn address(plan: &Plan, g: Option<super::Group>, base: &str) -> String {
     }
 }
 
+fn row_address(plan: &Plan, g: super::Group) -> String {
+    let w = plan.row_width_arg.expect("row width");
+    if g.index == 0 {
+        "col".to_owned()
+    } else {
+        format!("col + {} * v{w}", g.index)
+    }
+}
+
 fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
     use Op::*;
     if let Some(w) = plan.row_width_arg {
         writeln!(out, "        const int64_t row = i / v{w};")?;
+        if plan.layouts().any(|(_, l)| l.broadcast) {
+            writeln!(out, "        const int64_t col = i - row * v{w};")?;
+        }
     }
     for (id, node) in plan.nodes.iter().enumerate() {
         let v = match node.op {
             Load(arg) => format!("v{arg}[i]"),
+            LoadRow(arg, g) => format!("v{arg}[{}]", row_address(plan, g)),
             LoadGroup(arg, g) => format!("v{arg}[{}]", address(plan, Some(g), "i")),
             Splat(arg) => format!("v{arg}"),
             Constant(bits) => format!("{:?}f", f32::from_bits(bits)),
@@ -300,6 +320,10 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
         let instr = match node.op {
             Load(i) => format!(
                 "DataCopyPad(s{dst}, g{i}[base], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})"
+            ),
+            LoadRow(i, g) => format!(
+                "DataCopyPad(s{dst}, g{i}[{}], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})",
+                row_address(plan, g)
             ),
             LoadGroup(i, g) => format!(
                 "DataCopyPad(s{dst}, g{i}[{}], bytes, AscendC::DataCopyPadExtParams<float>{{false, 0, 0, 0.0f}})",

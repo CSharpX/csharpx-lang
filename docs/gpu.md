@@ -2160,6 +2160,17 @@ On A2/A3 a short DMA stops at the end of **each** row. Run
 `csxx gpu run examples/GpuGroupedTiles --backend cpu --release` for an
 in-place two-group update and a simultaneous flat output.
 
+`TileLoadRow(buffer,width)` reads `buffer[i % width]` and
+`TileLoadGroupRow(buffer,width,groups,index)` reads
+`buffer[index * width + i % width]`. A repeated row occupies exactly
+`width * groups` elements. This extent has its own signed 32-bit bound
+independent of the batch size. A repeated row is read-only and every
+store must be disjoint from it, even with identical pointers. `RowBlend`
+in the example applies a shared gain and two of three bias rows while
+updating its dense input in place. The reference checks allocate the
+three matrices adjacently, so treating a shared row as a full dense
+matrix fails the test.
+
 Map expressions may use float locals, scalar float parameters, constants, `+ - * /`, unary
 minus, `sqrtf`, `expf`, `logf`, `log1pf`, `expm1f`, `fabsf` and `TileRelu`.
 CPU and SIMT use the native single-precision functions. A2/A3 expand the

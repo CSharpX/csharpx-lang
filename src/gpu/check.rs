@@ -40,6 +40,10 @@ static unsafe class Kernels {
     static extern float TileLoad(float* source);
     [DllImport("__Internal", EntryPoint = "gpu_tile_store")]
     static extern void TileStore(float* target, float value, int count);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_load_row")]
+    static extern float TileLoadRow(float* source, int width);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_load_group_row")]
+    static extern float TileLoadGroupRow(float* source, int width, int groups, int group);
     [DllImport("__Internal", EntryPoint = "gpu_tile_load_group")]
     static extern float TileLoadGroup(float* source, int width, int groups, int group);
     [DllImport("__Internal", EntryPoint = "gpu_tile_store_group")]

@@ -32,6 +32,44 @@ def compile_ir(args, temp, project):
     return ctypes.CDLL(str(library))
 
 
+def verify_row_blend(kernel, mlir=True):
+    f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
+    ptr = ctypes.POINTER(f32)
+    kernel.argtypes = ([ptr, ptr, index, index, index] if mlir else [ptr])*4 + [i32, i32]
+    kernel.restype = None if mlir else ctypes.c_int
+    for rows, width in ((0,0),(0,11),(1,1),(17,3),(5,31),(3,65),(3,1025),(5,2051),(2,8197)):
+        n = rows*width
+        shared = width if n else 0
+        # These three regions touch. An extent computed from the batch
+        # size instead of the row width would report a spurious overlap.
+        guard = [-1234.0]*11
+        gains = [(j%13-5)/8 for j in range(shared)]
+        bias = [(j%19+1)/32 for j in range(3*shared)]
+        x = [(i%113-56)/16 for i in range(n)]
+        values = gains+bias+x+guard
+        buf = (f32*len(values))(*values)
+        def at(i):
+            return ctypes.cast(ctypes.byref(buf,i*4),ptr)
+        a, b, matrix = at(0), at(shared), at(4*shared)
+        args = [matrix,a,b,matrix]
+        if mlir:
+            args = [v for t,k in zip(args,(n,shared,shared*3,n)) for v in (t,t,0,k,1)]
+        elif n:
+            before = list(buf)
+            for dst in (a,b,at(4*shared-1)):
+                assert kernel(matrix,a,b,dst,width,n)==1
+            assert kernel(matrix,a,b,matrix,2**31-1,2**31-1)==1
+            assert kernel(matrix,a,b,matrix,0,n)==1 and list(buf)==before
+        status = kernel(*args,width,n)
+        assert mlir or status==0
+        for i in range(n):
+            j = i%width
+            expected = (x[i]+bias[j])*gains[j]+bias[2*width+j]
+            assert matrix[i]==expected,(rows,width,i,matrix[i],expected)
+        assert list(buf[:4*shared])==gains+bias and list(buf[-11:])==guard
+    print("RowBlend passed nine shapes with adjacent broadcast rows, aliases and guards.")
+
+
 def verify_grouped(kernel, mlir=True):
     f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
     ptr = ctypes.POINTER(f32)
@@ -1471,7 +1509,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
-        verify_grouped(compile_ir(args, Path(temp), "GpuGroupedTiles").GroupMix)
+        grouped = compile_ir(args, Path(temp), "GpuGroupedTiles")
+        verify_grouped(grouped.GroupMix)
+        verify_row_blend(grouped.RowBlend)
         verify_optimizer(compile_ir(args, Path(temp), "GpuOptimizer").AdamStep)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_recurrent(library)

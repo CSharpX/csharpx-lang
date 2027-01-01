@@ -42,6 +42,7 @@ enum Relation {
 enum Op {
     Load(usize),
     LoadGroup(usize, Group),
+    LoadRow(usize, Group),
     Splat(usize),
     Constant(u32),
     Neg(Value),
@@ -68,7 +69,7 @@ impl Op {
     fn operands(self) -> impl Iterator<Item = Value> {
         use Op::*;
         match self {
-            Load(_) | LoadGroup(..) | Splat(_) | Constant(_) => [None; 4],
+            Load(_) | LoadGroup(..) | LoadRow(..) | Splat(_) | Constant(_) => [None; 4],
             Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
             | Sin(x) | Cos(x) | Expm1(x) | Log1p(x) => [Some(x), None, None, None],
             Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y), None, None],
@@ -157,6 +158,14 @@ struct Group {
     index: usize,
 }
 
+// A shared row is immutable across all logical rows of a launch. It
+// occupies width*groups elements, independent of the batch dimension.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BufferLayout {
+    groups: usize,
+    broadcast: bool,
+}
+
 #[derive(Serialize)]
 pub(super) struct MapPlan {
     name: String,
@@ -184,7 +193,7 @@ impl MapPlan {
     fn buffers(&self) -> BTreeMap<usize, bool> {
         let mut buffers = BTreeMap::new();
         for node in &self.nodes {
-            if let Op::Load(i) | Op::LoadGroup(i, _) = node.op {
+            if let Op::Load(i) | Op::LoadGroup(i, _) | Op::LoadRow(i, _) = node.op {
                 buffers.insert(i, false);
             }
         }
@@ -194,25 +203,47 @@ impl MapPlan {
         buffers
     }
 
-    fn layouts(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    fn layouts(&self) -> impl Iterator<Item = (usize, BufferLayout)> + '_ {
+        let dense = |groups| BufferLayout {
+            groups,
+            broadcast: false,
+        };
         self.nodes
             .iter()
-            .filter_map(|node| match node.op {
-                Op::Load(i) => Some((i, 1)),
-                Op::LoadGroup(i, g) => Some((i, g.groups)),
+            .filter_map(move |node| match node.op {
+                Op::Load(i) => Some((i, dense(1))),
+                Op::LoadGroup(i, g) => Some((i, dense(g.groups))),
+                Op::LoadRow(i, g) => Some((
+                    i,
+                    BufferLayout {
+                        groups: g.groups,
+                        broadcast: true,
+                    },
+                )),
                 _ => None,
             })
             .chain(
                 self.stores()
-                    .map(|s| (s.output_arg, s.group.map_or(1, |g| g.groups))),
+                    .map(move |s| (s.output_arg, dense(s.group.map_or(1, |g| g.groups)))),
             )
     }
 
-    fn groups(&self, arg: usize) -> usize {
+    fn layout(&self, arg: usize) -> BufferLayout {
         self.layouts()
             .find(|&(i, _)| i == arg)
             .expect("tile buffer layout")
             .1
+    }
+
+    // Bound count and width independently. A large shared row group count
+    // must not shrink the maximum legal batch size for ordinary tensors.
+    fn extent_cap(&self, broadcast: bool) -> usize {
+        let groups = self
+            .layouts()
+            .filter_map(|(_, l)| (l.broadcast == broadcast).then_some(l.groups))
+            .max()
+            .unwrap_or(1);
+        i32::MAX as usize / groups
     }
 
     // Equal input and output bases require matching row pitches. Shifted overlap can race
@@ -227,7 +258,7 @@ impl MapPlan {
             let mut pairs = vec![];
             for (&j, &output) in &buffers {
                 if !output || j > i {
-                    pairs.push((i, j, output || self.groups(i) != self.groups(j)));
+                    pairs.push((i, j, output || self.layout(i) != self.layout(j)));
                 }
             }
             pairs
@@ -478,12 +509,12 @@ impl Builder<'_> {
             nodes: std::mem::take(&mut self.nodes),
         };
         let mut layouts = BTreeMap::new();
-        for (arg, groups) in plan.layouts() {
+        for (arg, layout) in plan.layouts() {
             ensure!(
                 layouts
-                    .insert(arg, groups)
-                    .is_none_or(|previous| previous == groups),
-                "each tile buffer must have one consistent group count"
+                    .insert(arg, layout)
+                    .is_none_or(|previous| previous == layout),
+                "each tile buffer must have one consistent group count and row layout"
             );
         }
         plan.allocate(profile)?;
@@ -501,6 +532,15 @@ impl Builder<'_> {
         Ok(i)
     }
 
+    fn set_width(&mut self, arg: &Expr) -> Result<()> {
+        let width = self.parameter(arg)?;
+        ensure!(
+            *self.row_width.get_or_insert(width) == width,
+            "all grouped loads and stores must share one width parameter"
+        );
+        Ok(())
+    }
+
     fn group(&mut self, args: &[Expr]) -> Result<Option<Group>> {
         if args.is_empty() {
             return Ok(None);
@@ -509,11 +549,7 @@ impl Builder<'_> {
             args.len() == 3,
             "expected width, group count and group index"
         );
-        let width = self.parameter(&args[0])?;
-        ensure!(
-            *self.row_width.get_or_insert(width) == width,
-            "all grouped loads and stores must share one width parameter"
-        );
+        self.set_width(&args[0])?;
         let (E::Const(groups), E::Const(index)) = (&args[1].kind, &args[2].kind) else {
             bail!("group count and index must be integer literals");
         };
@@ -643,16 +679,34 @@ impl Builder<'_> {
                 }
             }
             E::Call(id, args) => match self.functions[*id].external.as_deref() {
-                Some("gpu_tile_load" | "gpu_tile_load_group") => {
+                Some(
+                    op @ ("gpu_tile_load"
+                    | "gpu_tile_load_group"
+                    | "gpu_tile_load_row"
+                    | "gpu_tile_load_group_row"),
+                ) => {
                     ensure!(
                         self.stores.is_empty(),
                         "move every TileLoad before the first TileStore"
                     );
                     ensure!(!args.is_empty(), "invalid tile load signature");
                     let i = self.parameter(&args[0])?;
-                    match self.group(&args[1..])? {
-                        Some(g) => Op::LoadGroup(i, g),
-                        None => Op::Load(i),
+                    if op == "gpu_tile_load_row" {
+                        ensure!(args.len() == 2, "expected source and row width");
+                        self.set_width(&args[1])?;
+                        Op::LoadRow(
+                            i,
+                            Group {
+                                groups: 1,
+                                index: 0,
+                            },
+                        )
+                    } else {
+                        match self.group(&args[1..])? {
+                            Some(g) if op == "gpu_tile_load_group_row" => Op::LoadRow(i, g),
+                            Some(g) => Op::LoadGroup(i, g),
+                            None => Op::Load(i),
+                        }
                     }
                 }
                 Some("gpu_tile_relu") => Op::Relu(self.value(&args[0])?),

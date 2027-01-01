@@ -177,7 +177,17 @@ Console.WriteLine(new int[2,0,5] {{},{}}.GetLength(2)); // 5
 
 实验分支已实现 `BlockUpdate(ptr,n)`。移植时按 [blocks.rs](../src/gpu/blocks.rs) 的 `Access::Update`、[effects.rs](../src/gpu/effects.rs) 的读写集合、[emit/body.rs](../src/gpu/emit/body.rs) 的求值顺序、[staging.hpp](../src/gpu/blocks/staging.hpp) 的缓存一致性依次接入。不要把 update 当作只写输出。调用它的线程可能读取启动前的数据。`gpu plan` 的 `launch_abi.effects` 必须同时记录读和写，资源预算每个 update 加 5120 字节。跨线程依赖、原子操作和指针逃逸不能套用此路径。
 
-可继续做两个优化。先统计每个指针的 DMA 次数和有效字节，在 `tests/gpu/block_model.hpp` 中分别累加读页、写段和字节数，用 `tests/gpu/update_model.cpp` 中的行主序矩阵和交错右端列作为基准。再识别 `base + job * stride + local` 形式。只有能证明 `0 <= local < stride` 且整个区间由同一线程拥有时，才可将相邻片段合并回写。不可跨行列式批次、尾部或交错的右端列回写未修改元素。读页失效前必须处理尚未落盘的写段。保持读写范围检查和指针求值次数。
+[分块声明](../src/gpu/blocks.rs) 已支持 `BlockRead(p,n,2)` 和 `BlockWrite(p,n,2)`。每个跨度以 `windows` 记录窗口数。通过 `DataCopyPad` 的基址累加每个指针的次数和字节数，读入与写回分开统计。[模型](../tests/gpu/update_model.cpp) 的 2048 点基二末级固定 1 个 AIV、4 个 block、每个 block 256 个逻辑线程、9216 字节缓冲，输入和输出各 4096 个 float。两份内核只改窗口声明。
+
+| 测量项 | 单窗口 | 输入和输出各两个窗口 |
+|---|---:|---:|
+| 输入读取 | 2048 次，8388608 字节 | 8 次，16384 字节 |
+| 旋转因子读取 | 2 次，8192 字节 | 2 次，8192 字节 |
+| 输出写回 | 2048 次，16384 字节 | 32 次，16384 字节 |
+
+这些是模型按请求字节统计的结果。真机另测对齐、屏障时间及吞吐。顺序访问拆分窗口可能增加调用次数，因此保留单窗口默认值。
+
+下一步可以在 `bind` 完成直接索引校验后识别 `base + job * stride + local` 形式。先收集每个循环内按根参数分组的访存，提取步长和常量偏移。连续访问维持单窗口。两个间隔至少一页、各自连续的访问序列才尝试拆分，动态间距未知时尊重显式声明。用行主序矩阵和交错右端列补对照。只有能证明 `0 <= local < stride` 且整个区间由同一线程拥有时，才可将相邻片段合并回写。不可跨批次、尾部或交错的右端列回写未修改元素。`BlockUpdate` 读页失效前必须处理尚未落盘的写段。保持读写范围检查和指针求值次数。
 
 ```sh
 cargo test --locked --test gpu -- staged_blocks block_update independent_blocks

@@ -70,6 +70,10 @@ the installed software and chip. These are experimental targets.
 `threadIdx` and `Dim3` API. Place one `BlockRead(ptr, elements)`,
 `BlockWrite(ptr, elements)` or `BlockUpdate(ptr, elements)` per pointer
 at the beginning of a kernel.
+For two interleaved streams use `BlockRead(ptr, elements, 2)` or
+`BlockWrite(ptr, elements, 2)`. The optional window count must be a
+constant 1 (default) or 2. It never changes the total storage budget or
+launch signature. `BlockUpdate` accepts only the two-argument form.
 The author guarantees independent blocks, valid indices, complete input
 storage and unique output ownership. The compiler checks direct indexed
 access and rejects aliases through helper calls and pointer rebinding.
@@ -91,7 +95,12 @@ On A2/A3 `gpu plan` reports `ascend-block-dma` and the buffer expressions in
 in x-major order. Logical lanes run sequentially on their owner core.
 Each input has a 4096-byte read cache. Each output combines adjacent writes
 up to 1024 bytes before a padded DMA. A gap or the end of the partition
-flushes the exact logical byte count. An update buffer reserves both
+flushes the exact logical byte count. The two-window variant splits each
+selected buffer in half, retaining two read pages or two disjoint runs of
+writes, with least-recently-used replacement. Writes inside either pending
+run replace the buffered value before testing for an append. See
+[the FFT butterfly](../libraries/TorchSharp/Kernels.Fourier.Shared.csxx).
+An update buffer reserves both
 regions, forwards pending writes to loads and refreshes resident values.
 Replacing a read page flushes pending writes. Only the modified runs are
 stored, even if a read page spans the work of several cores. See the

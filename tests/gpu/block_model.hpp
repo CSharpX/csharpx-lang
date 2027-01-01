@@ -5,7 +5,12 @@
 namespace AscendC {
 enum class TPosition { VECCALC };
 inline int block, cores, bytes;
-inline size_t loads, writes;
+inline size_t loads, writes, load_bytes, write_bytes;
+struct Traffic { size_t loads=0, writes=0, load_bytes=0, write_bytes=0; };
+inline std::unordered_map<uintptr_t, Traffic> traffic;
+template<class T> Traffic& transfers(__gm__ T* base) {
+    return traffic[reinterpret_cast<uintptr_t>(base)];
+}
 inline std::unordered_set<uintptr_t> touched;
 // Mutable spans can write the same address again, but only on the same core.
 inline bool updates = false;
@@ -16,11 +21,12 @@ template<int pipe> void PipeBarrier() { static_assert(pipe == 0); }
 
 template<class T> struct GlobalTensor {
     __gm__ T* ptr = nullptr;
+    __gm__ T* base = nullptr;
     int count = 0;
-    void SetGlobalBuffer(__gm__ T* p, int n) { assert(p && n>0); ptr = p; count = n; }
+    void SetGlobalBuffer(__gm__ T* p, int n) { assert(p && n>0); base = ptr = p; count = n; }
     GlobalTensor operator[](int i) const {
         assert(i >= 0 && i < count);
-        return {ptr+i, count-i};
+        return {ptr+i, base, count-i};
     }
 };
 template<class T> struct LocalTensor {
@@ -56,6 +62,10 @@ template<class T> void DataCopyPad(LocalTensor<T> dst, GlobalTensor<T> src,
     assert(!pad.pad && p.count==1 && p.bytes && p.bytes%sizeof(T)==0);
     assert(count<=src.count && count<=dst.count);
     ++loads;
+    load_bytes += p.bytes;
+    auto& record = transfers(src.base);
+    ++record.loads;
+    record.load_bytes += p.bytes;
     for (int j=0; j<count; ++j) dst.SetValue(j, src.ptr[j]);
 }
 template<class T> void DataCopyPad(GlobalTensor<T> dst, LocalTensor<T> src, DataCopyExtParams p) {
@@ -63,6 +73,10 @@ template<class T> void DataCopyPad(GlobalTensor<T> dst, LocalTensor<T> src, Data
     assert(p.count==1 && p.bytes && p.bytes%sizeof(T)==0);
     assert(count<=src.count && count<=dst.count);
     ++writes;
+    write_bytes += p.bytes;
+    auto& record = transfers(dst.base);
+    ++record.writes;
+    record.write_bytes += p.bytes;
     for (int j=0; j<count; ++j) {
         const auto address = reinterpret_cast<uintptr_t>(dst.ptr+j);
         bool first = touched.insert(address).second;
@@ -78,7 +92,9 @@ template<class F, class... Args>
 void distributed(int cores, size_t stores, F f, Args... args) {
     AscendC::touched.clear();
     AscendC::writers.clear();
+    AscendC::traffic.clear();
     AscendC::loads = AscendC::writes = 0;
+    AscendC::load_bytes = AscendC::write_bytes = 0;
     AscendC::cores = cores;
     // Reverse order catches hidden dependencies on lower numbered cores.
     for (AscendC::block = cores - 1; AscendC::block >= 0; --AscendC::block) f(args...);

@@ -11,6 +11,19 @@ static unsafe partial class Kernels
         values[i] += before+(j-i);
     }
 
+    public static void WindowOverwrite(float* values, int n)
+    {
+        BlockWrite(values,n,2);
+        if (n<2050) return;
+        values[2]=1;
+        values[1]=2;
+        values[2]=3;  // Overwrites the first run and abuts the second.
+        values[3]=4;
+        values[2049]=5;
+        values[1]=6;  // Overwrites a run after eviction.
+        values[2049]=7;
+    }
+
     public static void PageUpdate(float* values, int n)
     {
         BlockUpdate(values,n);

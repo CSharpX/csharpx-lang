@@ -86,8 +86,42 @@ void check_fourier(int cores) {
     assert(src[2*L]==-55 && tmp[2*L]==-55 && dst[2*L]==-55 && roots[12]==-55);
 }
 
+// Count DataCopyPad calls and payload, including the final tail flush.
+// Unit twiddles isolate indexing and make the expected result exact.
+template<class Kernel>
+void check_butterfly_traffic(Kernel kernel, size_t reads, size_t stores, size_t bytes) {
+    constexpr int L=2048;
+    static __gm__ float src[2*L+1], roots[2*L+1], dst[2*L+1];
+    for (int i=0;i<2*L;i++) {
+        src[i]=float(i);
+        roots[i]=float(1-i%2);
+        dst[i]=-55;
+    }
+    src[2*L]=roots[2*L]=dst[2*L]=-55;
+    distributed(1,2*L,kernel,src,roots,dst,L,L/2,2,L,1.0f,4,1,1,256,1,1);
+    for (int i=0;i<L;i++) {
+        assert(dst[i]==float(2*i+L) && dst[i+L]==float(-L));
+    }
+    assert(src[2*L]==-55 && roots[2*L]==-55 && dst[2*L]==-55);
+    assert(AscendC::bytes==9216);
+    assert(AscendC::transfers(roots).loads==2);
+    assert(AscendC::transfers(roots).load_bytes==8192);
+    assert(AscendC::transfers(src).loads==reads-2);
+    assert(AscendC::transfers(src).load_bytes==bytes-8192);
+    assert(AscendC::transfers(dst).writes==stores);
+    assert(AscendC::transfers(dst).load_bytes==0);
+    assert(AscendC::loads==reads && AscendC::writes==stores);
+    assert(AscendC::load_bytes==bytes && AscendC::write_bytes==2*L*sizeof(float));
+}
+
 int main() {
-    AscendC::updates = true;
+    check_butterfly_traffic(partitioned_SingleWindow,2050,2048,8396800);
+    check_butterfly_traffic(partitioned_FourierStage,10,32,24576);
+    AscendC::updates=true;
+    for (int j=0;j<=N;j++) a[j]=-55;
+    distributed(1,4,partitioned_WindowOverwrite,a,2050,1,1,1,1,1,1);
+    assert(a[1]==6 && a[2]==3 && a[3]==4 && a[2049]==7);
+    assert(a[0]==-55 && a[4]==-55 && a[2048]==-55 && a[2050]==-55);
     for (int cores : {1, 2, 7, 32}) {
         AscendC::updates=false;
         check_projection<uint8_t>(cores,partitioned_Gather8);

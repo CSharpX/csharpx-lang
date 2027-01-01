@@ -39,6 +39,13 @@ pub(super) fn declare(out: &mut String) -> Result<()> {
                 r#"[DllImport("__Internal", EntryPoint = "gpu_block_{mode}_{suffix}")]
     static extern void {word}({ty}* buffer, int elements);"#
             )?;
+            if mode != "update" {
+                writeln!(
+                    out,
+                    r#"[DllImport("__Internal", EntryPoint = "gpu_block_{mode}_windows_{suffix}")]
+    static extern void {word}({ty}* buffer, int elements, int windows);"#
+                )?;
+            }
         }
     }
     Ok(())
@@ -56,6 +63,7 @@ struct Span {
     access: Access,
     elements: String,
     bytes: usize,
+    windows: usize,
     #[serde(skip)]
     guard: String,
     #[serde(skip)]
@@ -79,6 +87,8 @@ impl Span {
     }
     fn kind(&self) -> &str {
         match self.access {
+            Access::Read if self.windows == 2 => "CsxxBlockWindowReader",
+            Access::Write if self.windows == 2 => "CsxxBlockWindowWriter",
             Access::Read => "CsxxBlockReader",
             Access::Write => "CsxxBlockWriter",
             Access::Update => "CsxxBlockUpdate",
@@ -218,8 +228,15 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         let Some((access, line, args)) = declaration(s, markers) else {
             break;
         };
-        let [ptr, count] = args else {
-            bail!("invalid block declaration")
+        let (ptr, count, windows) = match args {
+            [ptr, count] => (ptr, count, 1),
+            [ptr, count, choice] if access != Access::Update => {
+                let E::Const(windows @ (1 | 2)) = choice.kind else {
+                    bail!("line {line}: block windows must be a constant 1 or 2")
+                };
+                (ptr, count, windows as usize)
+            }
+            _ => bail!("invalid block declaration"),
         };
         let E::Load(i) = ptr.kind else {
             bail!("line {line}: block declarations require a direct entry parameter")
@@ -233,6 +250,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         };
         let span = Span {
             access,
+            windows,
             elements: extent(count, f.param_count, false)
                 .with_context(|| format!("line {line}: invalid block extent"))?,
             bytes: match access {

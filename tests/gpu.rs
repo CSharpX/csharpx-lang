@@ -117,6 +117,18 @@ fn staged_blocks_reject_partial_contracts_escaping_pointers_and_invalid_sizes() 
     let decl = "BlockRead(x,n); BlockWrite(y,n);";
     for (body, reason) in [
         (
+            "BlockRead(x,n,0); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "windows must be a constant 1 or 2",
+        ),
+        (
+            "BlockRead(x,n); BlockWrite(y,n,3); y[0]=x[0];".to_string(),
+            "windows must be a constant 1 or 2",
+        ),
+        (
+            "BlockRead(x,n,n); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "windows must be a constant 1 or 2",
+        ),
+        (
             "BlockWrite(y,n); y[0]=x[0];".to_string(),
             "missing BlockRead",
         ),
@@ -6796,8 +6808,15 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     ] {
         fs::write(root.join(name), source).unwrap();
     }
+    // Keep a one-window control built from exactly the same butterfly.
+    let control = include_str!("../libraries/TorchSharp/Kernels.Fourier.Shared.csxx")
+        .replace("FourierStage", "SingleWindow")
+        .replace("count*2,2);", "count*2);");
+    fs::write(root.join("Kernels.Control.Shared.csxx"), control).unwrap();
     let names = [
         "FourierStage",
+        "SingleWindow",
+        "WindowOverwrite",
         "GatherLanes32",
         "GatherLanes64",
         "Gather8",
@@ -6830,7 +6849,13 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         assert_eq!(plan["block_plans"]["JacobiEigh"]["staging_bytes"], 16384);
         assert_eq!(plan["block_plans"]["LDLFactor"]["staging_bytes"], 11264);
         assert_eq!(plan["block_plans"]["LDLSolve"]["staging_bytes"], 18432);
-        assert_eq!(plan["block_plans"]["FourierStage"]["staging_bytes"], 9216);
+        for (name, windows) in [("FourierStage", 2), ("SingleWindow", 1)] {
+            let stage = &plan["block_plans"][name];
+            assert_eq!(stage["staging_bytes"], 9216);
+            assert_eq!(stage["spans"]["0"]["windows"], windows);
+            assert_eq!(stage["spans"]["1"]["windows"], 1);
+            assert_eq!(stage["spans"]["2"]["windows"], windows);
+        }
         for name in names.iter().filter(|name| name.starts_with("Gather")) {
             assert_eq!(plan["block_plans"][name]["staging_bytes"], 5120);
             let effects = &plan["launch_abi"][name]["effects"];

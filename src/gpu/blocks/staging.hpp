@@ -63,6 +63,64 @@ template<class T, int Capacity> struct CsxxBlockWriter {
     }
 };
 
+// Split the existing per-buffer budget for interleaved streams. A hit
+// keeps both pages resident. Only misses evict the least recent page.
+template<class T, int Capacity> struct CsxxBlockWindowReader {
+    CsxxBlockReader<T, Capacity / 2> first, second;
+    bool firstRecent;
+    __aicore__ inline void Init(volatile __gm__ T* ptr, int n, AscendC::LocalTensor<T> buffer) {
+        first.Init(ptr, n, buffer);
+        second.Init(ptr, n, buffer[Capacity / 2]);
+        firstRecent = false;
+    }
+    __aicore__ inline T Read(volatile __gm__ T* ptr) {
+        const int64_t i = ptr - first.base;
+        if (i < 0 || i >= first.size) return T(0);
+        const bool hit1 = i >= first.begin && i < first.end;
+        const bool hit2 = i >= second.begin && i < second.end;
+        firstRecent = hit1 || (!hit2 && !firstRecent);
+        if (firstRecent) return first.Read(ptr);
+        return second.Read(ptr);
+    }
+};
+
+// Keep two exact contiguous runs. An overwrite must update its current
+// run even if the other run ends there, or flush order could undo it.
+template<class T, int Capacity> struct CsxxBlockWindowWriter {
+    CsxxBlockWriter<T, Capacity / 2> first, second;
+    bool firstRecent;
+    __aicore__ inline void Init(volatile __gm__ T* ptr, int n, AscendC::LocalTensor<T> buffer) {
+        first.Init(ptr, n, buffer);
+        second.Init(ptr, n, buffer[Capacity / 2]);
+        firstRecent = false;
+    }
+    __aicore__ inline void Flush() {
+        first.Flush();
+        second.Flush();
+    }
+    __aicore__ inline T Write(volatile __gm__ T* ptr, T value) {
+        const int64_t i = ptr - first.base;
+        if (i < 0 || i >= first.size) return value;
+        const int a = int(i) - first.begin, b = int(i) - second.begin;
+        if (a >= 0 && a < first.used) {
+            first.page.SetValue(a, value);
+            firstRecent = true;
+            return value;
+        }
+        if (b >= 0 && b < second.used) {
+            second.page.SetValue(b, value);
+            firstRecent = false;
+            return value;
+        }
+        // Write also flushes a full run before starting its next segment.
+        const bool extend1 = first.used && a == first.used;
+        const bool extend2 = second.used && b == second.used;
+        firstRecent = extend1 || (!extend2 && !firstRecent);
+        if (firstRecent) return first.Write(ptr, value);
+        return second.Write(ptr, value);
+    }
+};
+
 // A block owns every element it mutates until kernel completion. Cache
 // incoming reads but write *only* the exact runs of touched elements.
 // Neighboring elements in the same read page may belong to other cores.

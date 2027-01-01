@@ -3448,3 +3448,9 @@ int sum = __reduce_add_sync(mask, value);
 - [FourierStage](../libraries/TorchSharp/Kernels.Fourier.Shared.csxx) 声明两个只读跨度和一个只写跨度。所有长度按物理标量计，复数输入占两倍元素数。分块缓冲共 9216 字节。
 - [DeviceViews](../libraries/TorchSharp/DeviceViews.csxx) 在反向写回时同时交换指针和物理长度。四种位宽的 [Gather](../libraries/TorchSharp/Kernels.Gather.csxx) 与两种 [GatherLanes](../libraries/TorchSharp/Kernels.Complex.csxx) 的源始终只读、目的始终只写，偏移和步长仍描述原始视图。每个入口用 5120 字节。写回要求目标投影互不重叠。
 - 五个后端检查读写集合与缓冲预算。A2、A3 的七个入口均为 `ascend-block-dma`。[Clang 模型](../tests/gpu/update_model.cpp) 倒序调度 1、2、7、32 个核，覆盖 513 行混合基直接 DFT 对照、逆步长、符号位、非零起点与写回空洞。复数和傅里叶的三组差分在原生与 CPU 模拟设备各核对 323 个张量、19706 个值。模型不验证芯片时序。连续缓存页在间隔较大的交替访问下仍会重复装载。
+
+## P0.121　交替访存的双窗口
+
+- [声明解析](../src/gpu/blocks.rs) 为 `BlockRead` 和 `BlockWrite` 增加常量参数 `windows`。原写法默认为 1，2 表示两个等分窗口。其他值或运行时参数当场报错。`BlockUpdate` 继续只用一个读页和一个写段。
+- [AIV 生成代码](../src/gpu/blocks/staging.hpp) 在缺页时替换最近最少使用的窗口。写入先检查是否已在任一待写段内，再判断是否顺序追加，避免交界地址被后一次冲刷覆盖。总缓冲、主机参数、线程映射和其他后端不变。
+- [实测方法与表格](gpu-compiler-tasks.zh-CN.md#44分块读改写和后续优化) 用同一份蝶形源码生成两组代码。2048 点末级单核模型读取 8396800 → 24576 字节，输出均为 16384 字节。测试还覆盖非法窗口、相邻待写段、驱逐后覆盖、尾部哨兵、混合基和倒序分核。此处不推断实卡加速比。

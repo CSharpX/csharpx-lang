@@ -8,9 +8,9 @@ static unsafe partial class Kernels
     public static void FourierStage(float* input, float* roots, float* output, int width,
                                     int groups, int radix, int count, float scale)
     {
-        BlockRead(input,count*2);
+        BlockRead(input,count*2,2);
         BlockRead(roots,width*2);
-        BlockWrite(output,count*2);
+        BlockWrite(output,count*2,2);
         int i=blockIdx.x*blockDim.x+threadIdx.x;
         int step=gridDim.x*blockDim.x;
 #else

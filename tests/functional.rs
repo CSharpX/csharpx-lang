@@ -33,6 +33,14 @@ fn siblings_nesting_and_escaping_cells() {
 }
 
 #[test]
+fn captured_out_declarations_share_storage_across_callbacks_and_workers() {
+    run(
+        include_str!("compatibility/match/captured_out.csxx"),
+        "1\n5\n19\n24\n24\n1\n21\n2\nretained\n37\n42\n42\n50\n51\n",
+    );
+}
+
+#[test]
 fn for_and_foreach_captures_instance_binding_and_method_groups() {
     run(
         include_str!("compatibility/match/delegates.csxx"),
@@ -174,8 +182,20 @@ fn unsafe_or_ambiguous_conversions_have_source_diagnostics() {
             "CSXX2025",
         ),
         (
-            r#"using System; int.TryParse("1", out int n); Func<int> f=()=>n;"#,
+            r#"using System; int.TryParse("1", out int n); Func<int> f=static () => n;"#,
             "CSXX2025",
+        ),
+        (
+            "using System; class C { public static Func<int> Escape(out int n) { n=1; return () => n; } }",
+            "CSXX2025",
+        ),
+        (
+            r#"using System; bool b=false; bool ok=b && int.TryParse("1",out int n); Func<int> f=()=>n;"#,
+            "CSXX2021",
+        ),
+        (
+            r#"using System; int.TryParse("1",out long n); Func<long> f=()=>n;"#,
+            "CSXX2021",
         ),
         (
             "using System; class C { public static Func<int> Escape(ref int n) => () => n; }",

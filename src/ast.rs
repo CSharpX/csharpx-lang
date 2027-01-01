@@ -815,6 +815,7 @@ pub enum Qualifier {
     ValueTypePattern,              // Test involved an open value type before specialization.
     ArrayTypePattern,              // Test involved an array with an open element type.
     ImportedIntrinsic, // Unqualified System or System.IO call bound before merging partials.
+    OutCell(Box<Type>), // Synthesized storage for an out local captured by a closure.
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -305,6 +305,9 @@ impl<'a> Rewrite<'a> {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
                 }
+                if let Some(Qualifier::OutCell(cell)) = &mut expr.qualifier {
+                    self.ty(loc, cell)?;
+                }
             }
             E::Capture(ty, name, value) => {
                 if let Some(ty) = ty {
@@ -488,6 +491,7 @@ impl<'a> Rewrite<'a> {
                         | Qualifier::ArrayTypePattern
                         | Qualifier::SharedPool
                         | Qualifier::OutDiscard
+                        | Qualifier::OutCell(_)
                         | Qualifier::Deconstruction
                         | Qualifier::IterationDiscard
                         | Qualifier::CaseGuard

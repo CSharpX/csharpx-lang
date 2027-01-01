@@ -1717,3 +1717,69 @@ stat(i) = G == 0 ? channel(i) : (i/S)/(C/G)
   `channel_norm_groups`、`channel_norm_modules`、`channel_norm_reduced`、
   `channel_norm_higher` 共 170 个张量，6,559 个标量。新增真机测试要同时记录
   分支选型、启动次数、H2D/D2H、UB、寄存器与实际耗时，并分别检查 A2/A3 和 SIMT。
+
+## P0.31 在调用点声明的 out 局部可以进入闭包
+
+[图内存并发用例](../tests/gpu/GraphMemory.csxx) 同时启动两个释放图。下面的 `left`
+是调用方自己的句柄局部。原实现无条件在 `E::OutVar` 上报 `CSXX2025`，连纯读取都会失败。
+
+```csharp
+Check(cudaGraphInstantiate(out nint left, graph));
+var task = Task.Run(() => cudaGraphLaunch(left));
+int rightResult = cudaGraphLaunch(right);
+int leftResult = task.Result;
+```
+
+[C# 变量规范](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/variables)
+规定了输出形参和局部变量的不同生命周期。
+[匿名函数与实参求值](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions)
+决定了何时能读取局部，以及每次循环是否应保留不同的变量实例。
+直接移除报错只能解决部分只读情况，简单复制会使 `n = 4; f();` 仍然读到之前的值。
+
+### 已实现的改动
+
+1. 在 [functional/uses.rs](../src/functional/uses.rs) 按声明位置与名字记录
+   `captured, shared, written`。声明本身不算后续改写，再次以 `ref n` 或 `out n`
+   使用算写。沿用 [workers.rs](../src/functional/workers.rs) 的可跨线程类型判断。
+   对仅被工作线程读取的可传值句柄，保留值传递，避免分配共享单元。仍要由用户保证
+   `cudaGraphExecDestroy` 晚于最后一次调用返回，闭包不会延长原生句柄的生命。
+2. 在 [expressions.rs](../src/functional/expressions.rs) 的 `out_binding` 处理
+   显式类型。`out var` 在 `arguments` 的全部候选经过命名参数重排、泛型替换且输出
+   类型一致后再绑定。标量 `TryParse` 没有源码签名，专门从接收者补类型。
+   `out _` 不绑定名字。不要把 `out T` 签名改成 `out Cell<T>`。
+3. 在 [ast.rs](../src/ast.rs) 给需要引用语义的声明附加 `Qualifier::OutCell`。
+   [generics/rewrite.rs](../src/generics/rewrite.rs) 同时实例化元素和单元，
+   避免 `Copy<T>` 闭包字段为 `#Cell<int>`，实参存储仍是开放类型。
+   复用 [functional.rs](../src/functional.rs) 的 `cell_type`，单线程 `#Cell<T>`，
+   可写标量跨线程 `#Shared<T>`。共享字符串按引用传递沿用 `CSXX2027`。
+4. 在 [sema/references.rs](../src/sema/references.rs) 校验真实输出类型与
+   `Value` 字段，再生成下面的 HIR。分配落在实参的实际求值位置，保持前后实参的副作用顺序，
+   在调用及后续实参分配时由局部槽作 GC 根。`#Shared` 的 LLVM 路径要求恰好一个初值字段。
+
+```text
+slot = uninitialized(name, closed_cell_type)
+init = NewObject(closed_cell_type, fields=[(0, default(T))])
+addr = ObjectField(Assign(Load(slot), init), 0)
+arg  = Borrow(addr, out=true)                        // 实参仍为 out T
+read = ObjectField(Load(slot), 0)
+env  = NewObject(lambda, fields=[(capture, Load(slot))])
+```
+
+5. [sema/flow.rs](../src/sema/flow.rs) 识别编译器私有单元的这个目标形状，求值
+   `init` 后先收集写入槽。等同一调用的所有实参处理完才把槽标为确定赋值。不能在
+   分配零初始化对象时提前标记。短路分支未执行时仍应诊断未赋值读取。
+   [iterators.rs](../src/functional/iterators.rs) 的 `rewrite_expr` 要把状态机字段
+   提升为单元类型。下次 `MoveNext` 到达声明会创建新单元，旧委托仍持有上一个单元。
+
+### 验收和后续优化
+
+- [captured_out.csxx](../tests/compatibility/match/captured_out.csxx) 在 Roslyn 5.9、
+  CSharpX Debug、Release 下的 14 行结果一致。`cargo test --test functional`
+  开启 `CSXX_GC_STRESS=1` 和单 worker，覆盖兄弟闭包、重复 out、泛型、循环、
+  迭代器、读句柄和可写共享计数。真正的 `ref/out` 形参、静态捕获、错误输出类型和漏赋值仍拒绝。
+- 下个优化点是为每个逻辑局部独立维护 `StorageId` 和 `AssignedId`。在 CFG 的
+  正常返回边更新 `AssignedId`，异常边保留调用前的集合。这样可以覆盖
+  `bool ok = flag && Try(out int n); n = 3; Func<int> f = () => n;` 这种绕过调用后
+  再赋值的情况。当前模型在这一路径可能诊断单元未赋值。建议在首次确定写入的控制流
+  汇合处按需创建单元，不能把所有分配提到循环外。最后把 `out` 的类型证据统一交给
+  语义绑定器发布，让无源码签名的库内建与用户重载共享推断结果。

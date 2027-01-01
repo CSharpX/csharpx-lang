@@ -1686,6 +1686,26 @@ impl SyncStateCompiler {
                     *e = this_field(&at, &fld);
                 }
             }
+            E::OutVar(_, id) if matches!(e.qualifier, Some(Qualifier::OutCell(_))) => {
+                // The iterator and each escaping delegate share the cell.
+                // Replacing its field on a later MoveNext must leave an
+                // earlier delegate's cell alive.
+                let Some(Qualifier::OutCell(cell)) = e.qualifier.take() else {
+                    unreachable!()
+                };
+                let fld = self.declare_hoisted(&at, id, *cell.clone());
+                let init = expr(
+                    &at,
+                    E::NewInstance(
+                        *cell,
+                        vec![],
+                        vec![("Value".into(), expr(&at, E::Default(None)))],
+                    ),
+                );
+                let dst = this_field(&at, &fld);
+                let owner = expr(&at, E::Assign(Box::new(dst), "=".into(), Box::new(init)));
+                e.kind = E::ByRef(Box::new(member(owner, "Value")), true);
+            }
             E::OutVar(Some(ty), id) if id != "_" && !id.starts_with("#discard") => {
                 let fld = self.declare_hoisted(&at, id, ty.clone());
                 *e = expr(&at, E::ByRef(Box::new(this_field(&at, &fld)), true));

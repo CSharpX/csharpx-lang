@@ -289,7 +289,9 @@ impl Checker<'_> {
 
     pub(super) fn argument(&mut self, node: &ast::Expr) -> Result<Option<Expr>> {
         match &node.kind {
-            A::OutVar(declared, name) if name == "_" => {
+            A::OutVar(declared, name)
+                if name == "_" && !matches!(node.qualifier, Some(ast::Qualifier::OutCell(_))) =>
+            {
                 // An escaped @_ is an ordinary local, in scope throughout
                 // the block. A typed declaration can be reused in this call.
                 if let Some(ty) = declared {
@@ -349,6 +351,39 @@ impl Checker<'_> {
                 declared == element.as_ref(),
                 "{loc}: error CSXX2021: out argument must have type '{element}'"
             );
+        }
+        if let Some(ast::Qualifier::OutCell(cell)) = &node.qualifier
+            && let A::OutVar(_, name) = &node.kind
+        {
+            let Type::Class(class) = cell.as_ref() else {
+                bail!("{loc}: error CSXX2025: unresolved capture cell for '{name}'")
+            };
+            let (index, field) = self.object_field(loc, class, "Value", false)?;
+            ensure!(
+                &field.ty == element.as_ref(),
+                "{loc}: error CSXX2021: out argument must have type '{element}'"
+            );
+            let slot = self.uninitialized(loc, name, *cell.clone())?;
+            // Allocate where the argument is evaluated, including on
+            // subsequent loop iterations. The slot roots the cell while
+            // later arguments or the callee trigger a collection.
+            let zero = Expr {
+                ty: *element.clone(),
+                kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+            };
+            let init = Expr {
+                ty: *cell.clone(),
+                kind: E::NewObject {
+                    constructor: None,
+                    args: vec![],
+                    fields: vec![(index, zero)],
+                },
+            };
+            let target = Expr {
+                ty: *element.clone(),
+                kind: E::ObjectField(Box::new(store(slot, init)), index),
+            };
+            return self.borrow(loc, target, true);
         }
         let slot = if matches!(node.qualifier, Some(ast::Qualifier::OutDiscard)) {
             // Every output needs distinct, typed, GC-traced storage. No

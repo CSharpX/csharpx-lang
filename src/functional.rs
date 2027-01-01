@@ -393,7 +393,7 @@ impl Context<'_> {
         }
     }
 
-    fn cell(&mut self, at: &Loc, ty: Type, value: Expr, shared: bool) -> (Type, Expr) {
+    fn cell_type(&mut self, at: &Loc, ty: Type, shared: bool) -> Type {
         let class_name = if shared { "#Shared" } else { "#Cell" };
         if !self.generated.iter().any(|c| c.name == class_name) {
             let mut cell = class(at, class_name.into());
@@ -402,7 +402,11 @@ impl Context<'_> {
                 .push(field(at, "Value".into(), Type::Struct("#T".into())));
             self.generated.push(cell);
         }
-        let cell = Type::Generic(class_name.into(), vec![ty]);
+        Type::Generic(class_name.into(), vec![ty])
+    }
+
+    fn cell(&mut self, at: &Loc, ty: Type, value: Expr, shared: bool) -> (Type, Expr) {
+        let cell = self.cell_type(at, ty, shared);
         let init = expr(
             at,
             E::NewInstance(cell.clone(), vec![], vec![("Value".into(), value)]),

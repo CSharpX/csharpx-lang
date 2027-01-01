@@ -368,12 +368,7 @@ impl Context<'_> {
                 self.expr(lhs, None)?
             }
             E::OutVar(t, id) => {
-                ensure!(
-                    !self.captures.get(&at, id).captured,
-                    "{at}: error CSXX2025: declare and initialize '{id}' before passing it as out to capture it"
-                );
-                self.vars
-                    .insert(id.clone(), Binding::plain(&at, id, t.clone()));
+                self.out_binding(&at, id, t.clone(), &mut e.qualifier)?;
                 t.clone()
             }
             E::Position(value, index, arity, _) => self.expr(value, None)?.and_then(|owner| {
@@ -681,6 +676,39 @@ impl Context<'_> {
             return Ok(expected.cloned());
         }
         Ok(result)
+    }
+
+    // Keep the source argument as an out declaration. Overload resolution
+    // and definite assignment must still see T, even when the storage is a
+    // field of a fresh cell. Inferred declarations are finalized once all
+    // viable overloads agree on T.
+    fn out_binding(
+        &mut self,
+        at: &Loc,
+        id: &str,
+        ty: Option<Type>,
+        qualifier: &mut Option<Qualifier>,
+    ) -> Result<()> {
+        if matches!(qualifier, Some(Qualifier::OutDiscard)) {
+            return Ok(());
+        }
+        let mut b = Binding::plain(at, id, ty);
+        if b.ty.is_some() && self.should_box(at, id, &mut b)? {
+            let t = b.ty.clone().unwrap();
+            ensure!(
+                !matches!(
+                    t,
+                    Type::ByRef(..) | Type::Pointer(_) | Type::Void | Type::Null
+                ),
+                "{at}: error CSXX2025: cannot capture '{id}' of type '{t}'"
+            );
+            *qualifier = Some(Qualifier::OutCell(Box::new(
+                self.cell_type(at, t, b.shared),
+            )));
+            b.cell = true;
+        }
+        self.vars.insert(id.into(), b);
+        Ok(())
     }
 
     fn check_write(&self, e: &Expr) -> Result<()> {
@@ -1035,9 +1063,8 @@ impl Context<'_> {
                 });
                 if let Some(Some(Type::ByRef(ty, true))) = targets.next()
                     && targets.all(|other| matches!(other, Some(Type::ByRef(t, true)) if t == ty))
-                    && let Some(var) = self.vars.get_mut(id)
                 {
-                    var.ty = Some(*ty);
+                    self.out_binding(&arg.loc, id, Some(*ty), &mut arg.qualifier)?;
                 }
             }
         }
@@ -1339,6 +1366,19 @@ impl Context<'_> {
             last_arg.qualifier = None;
             last_arg.kind = E::NewArray(Some(elem.clone()), None, taken);
             methods.retain(|m| matches!(m.params.last(), Some(Type::Array(_))));
+        }
+        // Primitive TryParse is an intrinsic without a source Signature.
+        // Supply the missing contextual type only for a captured out var.
+        if methods.is_empty()
+            && method == "TryParse"
+            && let Type::Struct(name) = &owner
+            && let Some(t) =
+                Type::scalar_alias(name).or_else(|| Type::scalar_alias(&format!("System.{name}")))
+            && let Some(arg) = args.last_mut()
+            && let E::OutVar(slot @ None, id) = &mut arg.kind
+            && self.captures.get(&arg.loc, id).captured
+        {
+            *slot = Some(t);
         }
         if method == "Deconstruct"
             && let Some((record, params)) = parts(&owner)

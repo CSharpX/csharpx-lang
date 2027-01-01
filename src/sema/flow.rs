@@ -322,7 +322,23 @@ impl Flow<'_> {
             if let E::Borrow(target) = &arg.kind
                 && matches!(arg.ty, Type::ByRef(_, true))
             {
-                if let Some(slot) = self.destination(target, state)? {
+                // (cell = new #Cell<T>()).Value is the synthesized
+                // destination of a captured out declaration. Allocation
+                // alone does not make the source variable readable.
+                if let E::ObjectField(owner, 0) = &target.kind
+                    && matches!(&owner.ty, Type::Class(n) if n.starts_with("#Cell<") || owner.ty.shared_cell())
+                    && let E::Assign {
+                        target: dest,
+                        value,
+                        op: None,
+                        ..
+                    } = &owner.kind
+                    && let E::Load(slot) = dest.kind
+                    && matches!(value.kind, E::NewObject { .. })
+                {
+                    self.value(value, state)?;
+                    writes.push(slot);
+                } else if let Some(slot) = self.destination(target, state)? {
                     writes.push(slot);
                 }
             } else {

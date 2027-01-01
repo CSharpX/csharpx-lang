@@ -266,6 +266,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         );
         input.parent().context("missing project directory")?
     };
+    let mut standalone = false;
     let project = if single
         || (matches!(
             action,
@@ -278,6 +279,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             && !fs::read_dir(root)?.any(|entry| {
                 entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "csxxproj"))
             }) {
+            standalone = true;
             root.join("Program.csxx")
         } else {
             input.clone()
@@ -363,10 +365,21 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
 
     let mut project = project.context("missing GPU host project")?;
-    project.files.retain(|file| !sources.paths.contains(file));
+    if standalone {
+        // Loading Program.csxx alone deliberately skips siblings. Only
+        // import explicitly shared companions of its partial device module.
+        for path in sources.shared {
+            project.file_owners.insert(path.clone(), 0);
+            project.own_files.push(path.clone());
+            project.files.push(path);
+        }
+    }
+    project
+        .files
+        .retain(|file| !sources.device_only.contains(file));
     project
         .own_files
-        .retain(|file| !sources.paths.contains(file));
+        .retain(|file| !sources.device_only.contains(file));
     project.name.push_str(&format!(".{}", backend.name()));
     if trace_launches {
         project.name.push_str(".trace");

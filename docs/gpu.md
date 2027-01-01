@@ -1508,6 +1508,35 @@ loads only files from the same source directory and project. When inspecting
 the module, pass `Kernels.csxx` or its directory. A non-partial entry keeps
 single-file behavior. A library with a dual CPU/device build can wrap the
 contents of each device file in `#if CSXX_GPU`.
+
+To share a numerical algorithm with a host reference, use a companion
+whose name ends in `.Shared.csxx`, for example `Kernels.Product.Shared.csxx`.
+The GPU compiler reads the file with `CSXX_GPU`. The host compiler reads
+the same file without that symbol. Give the host class a different name
+to avoid a collision with the generated launch bindings. Both views can
+reuse a common body and independently choose precision and address space.
+
+```cs
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels {
+    private static Real Product(Real x, Real y)
+#else
+using Real = double;
+static class Reference {
+    public static Real Product(Real x, Real y)
+#endif
+    {
+        return x*y;
+    }
+}
+```
+
+Ordinary companions and the entry remain device-only during `gpu run`.
+In standalone directories only the shared companions are added to the
+host sources alongside `Program.csxx`. Source projects keep their normal
+file ownership and per-project preprocessor options.
+
 See [vector addition](../examples/GpuVectorAdd/Program.csxx) for upload,
 launch, synchronization, download and cleanup.
 

@@ -3375,3 +3375,9 @@ int sum = __reduce_add_sync(mask, value);
 - [staging.hpp](../src/gpu/blocks/staging.hpp) 在 A2/A3 为每个读改写参数预留 4096 字节读页与 1024 字节连续写段。优先从尚未提交的写段转发，换页前刷写，命中读页的写同步更新片上值。只回写实际修改区间，避免覆盖其他核心拥有的相邻列。复合赋值先求地址，再取旧值，再求右操作数。`values[j++]++` 只对下标自增一次。
 - [Kernels.Linalg.csxx](../libraries/TorchSharp/Kernels.Linalg.csxx) 的 QR、反射器、LU、行置换、Cholesky、行列式和三角求解均按独立的矩阵或右端列分配。A2/A3 启动时每块一个任务，使少量矩阵也能分给多个核心。单个矩阵分解内部仍为顺序执行。
 - [update_model.cpp](../tests/gpu/update_model.cpp) 直接编译 A2 生成体，反序运行 1、2、7、32 个模拟核心。检查 513 批矩阵、交错列、末尾保护值、跨页回读、复合赋值与重复写入所属核心。8 组 PyTorch 差分共 656 个张量、10802 个数，最大绝对误差原生 1.53e-5，CPU 模拟设备 6.68e-6。未测真实 DMA、流水同步和加速比。
+
+## P0.109　主机与设备共用同一份算法
+
+- [sources.rs](../src/gpu/sources.rs) 将显式以 `.Shared.csxx` 结尾的部分类文件与普通设备源分开。设备解析使用 `CSXX_GPU`，主机解析不定义该符号。接口、精度与存储方式可以在文件顶部条件编译，共用后面的数值循环。主机类型名要避开自动生成的 `Kernels` 启动绑定。
+- [gpu.rs](../src/gpu.rs) 对已有项目保留文件归属与预处理设置。无项目文件的独立目录只为 `Program.csxx` 添加已选中的共享文件。原来的单文件入口与普通设备分片不进入主机。两条编译路径各自检查声明，设备缓存键覆盖整个共享源。
+- `cargo test --test gpu -- shared_device_companion partial_device` 检查五个目标、目录与项目入口、文件级别名、错误位置和缓存失效。共享乘法在主机使用 double，在设备使用 float，对照 2051 个值及 13 个保护元素。

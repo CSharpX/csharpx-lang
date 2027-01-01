@@ -6,7 +6,8 @@ use anyhow::{Context, Result, ensure};
 
 pub(super) struct Sources {
     pub units: Vec<File>,
-    pub paths: Vec<PathBuf>,
+    pub device_only: Vec<PathBuf>,
+    pub shared: Vec<PathBuf>,
     pub stamp: String,
 }
 
@@ -64,7 +65,8 @@ impl Sources {
     pub fn read(path: &Path, project: Option<&Project>, simt: bool) -> Result<Self> {
         let mut parts = Self {
             units: Vec::new(),
-            paths: Vec::new(),
+            device_only: Vec::new(),
+            shared: Vec::new(),
             stamp: String::new(),
         };
         parts.push(path, simt)?;
@@ -82,8 +84,19 @@ impl Sources {
         let source =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         self.units.push(parse(path, &source, simt)?);
-        self.paths.push(path.to_owned());
         let name = path.file_name().context("missing kernel filename")?;
+        // Shared companions present a common algorithm to both compilers.
+        // The host sees the #else branch of #if CSXX_GPU. The entry and
+        // ordinary companions are still strictly device-only.
+        let shared = self.units.len() > 1
+            && name
+                .to_str()
+                .is_some_and(|name| name.ends_with(".Shared.csxx"));
+        if shared {
+            self.shared.push(path.to_owned());
+        } else {
+            self.device_only.push(path.to_owned());
+        }
         self.stamp = cache::key(&[
             self.stamp.as_bytes(),
             name.as_encoded_bytes(),

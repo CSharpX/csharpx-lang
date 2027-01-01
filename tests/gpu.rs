@@ -6595,6 +6595,57 @@ static unsafe partial class Kernels {
 }
 
 #[test]
+fn shared_device_companion_builds_same_math_in_host_and_kernel_contexts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let src = include_str!("../examples/GpuTile/Kernels.csxx")
+        .replace("unsafe class", "unsafe partial class")
+        .replace("TileLoad(x) * scale", "Product(TileLoad(x), scale)");
+    fs::write(root.join("Kernels.csxx"), src).unwrap();
+    let part = root.join("Kernels.Product.Shared.csxx");
+    let shared = r#"#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels {
+    private static Real Product(Real x, Real y)
+#else
+using Real = double;
+static class Reference {
+    public static Real Product(Real x, Real y)
+#endif
+    {
+        return x*y;
+    }
+}
+"#;
+    fs::write(&part, shared).unwrap();
+    let program = include_str!("../examples/GpuTile/Program.csxx")
+        .replace("x[i] * 2.0f", "(float)Reference.Product(x[i],2.0)");
+    assert!(program.contains("Reference.Product"));
+    fs::write(root.join("Program.csxx"), program).unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    assert_eq!(
+        success(&mut gpu("run", root, "cpu")),
+        "Tile: 2051 values, 13 guards\n"
+    );
+    // A project already contains the file. It must see the host definition
+    // exactly once, while ordinary device files remain hidden.
+    fs::write(
+        root.join("Shared.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk" />"#,
+    )
+    .unwrap();
+    success(&mut gpu("check", root, "cpu"));
+    // Changing only the host declaration must invalidate the host cache.
+    fs::write(&part, shared.replace("class Reference", "class Changed")).unwrap();
+    let bad = gpu("check", root, "cpu").output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("Reference"));
+    success(&mut gpu("plan", root, "cpu"));
+}
+
+#[test]
 fn referenced_partial_device_symbols_keep_initializers_and_project_ownership() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -36,6 +36,7 @@ fn actual(summaries: &[Signature], term: Space, args: &[Expr]) -> Result<Space> 
 fn space(summaries: &[Signature], e: &Expr) -> Result<Space> {
     Ok(match &e.kind {
         E::Load(i) => Slot(*i),
+        E::Static(i) if *i >= 12 => Global,
         E::Null | E::Builtin(Builtin::DefaultValue, _) => Null,
         E::Builtin(Builtin::StackBytes(_), _) => Private,
         E::Sequence(_, value) => space(summaries, value)?,

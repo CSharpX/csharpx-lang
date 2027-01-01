@@ -2428,3 +2428,54 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
    最后删除空目录。CANN 替身强制首次导出、导入、关闭导入、关闭导出分别失败并检查重试。
    [布局工具](../tools/verify_cuda_layout.py) 已对照 CUDA 12.6。设备 IPC 仍需两进程真机验证，
    尤其关注硬件支持表中不具备 IPC 事件的型号。
+
+## P0.45 让静态设备变量跨后端保留同一套调用协议
+
+[示例](../examples/GpuSymbols/Kernels.csxx) 的 `Apply(int* input)` 只收一个参数。
+`Affine` 间接读两个 readonly 符号，`Apply` 另外写输出数组并读改写计数器。
+直接把这些字段放到 C# 宿主的静态区会把宿主地址交给设备。若把它们当普通形参，
+已有的 `argv`、捕获包和图节点更新也会改变。实验分支已经实现以下路径。
+
+1. 在 [Globals::parse](../src/gpu/globals.rs) 收集字段与合成的静态构造器。
+   `public const int Width = 64` 保留为编译期常量。`new int[Width]` 提取出
+   `{element: int, count: 64, bytes: 256}`，把设备字段改为不可重新赋值的 `int*`，
+   移走已消费的构造器。标量也用指针表示，但在后续 HIR 把读、写和取地址还原成
+   对同一个左值的操作。禁止静态构造器执行用户代码、非零初始化、指针字段、
+   负数或溢出长度。只读区按元素对齐后累加，超过 64 KiB 直接报错。
+2. [Globals::lower](../src/gpu/globals.rs) 在语义绑定之后保留 12 个坐标内建量的
+   原有编号。`n` 是真实设备字段数，`new_id = old_id < n ? old_id + 12 : old_id - n`。
+   同时将静态表左旋 `n` 项。用前序改写把标量 `Static(k)` 变成
+   `Deref(Static(k):T*)`，只处理一次。把 `counter++` 展开成临时指针加一次读改写。
+3. 在 [effects.rs](../src/gpu/effects.rs) 为每个设备符号分配独立的别名槽
+   `locals.len() + static_id - 12`。沿调用图自底向上合并读写、原子、引用与返回值的
+   来源。即便通过 `int* p = Helper(); p[0] = 7;` 间接写，也应在调用到只读存储时
+   拒绝。即便 helper 只做地址比较，也要传入这个指针。`global_effects` 进入
+   `launch_abi.globals`，主机可以逐个看出字节数、只读性、读写和实参位置。
+4. [emit.rs](../src/gpu/emit.rs) 对 NVIDIA 生成设备变量和宿主取符号入口。
+   其余目标只传递这个函数传递闭包中实际使用的变量，按声明顺序追加指针。
+   AIV 的地址空间仍为 `volatile __gm__ T*`，helper 的隐藏参数位于 `lane` 之前。
+   `Apply` 的 `raw_extent=8`、`portable_capture_bytes=56`，隐藏参数索引为 8 至 11。
+   [capture.rs](../src/gpu/emit/capture.rs) 为同一组参数只查一次设备号，直接嵌入
+   已知容量。不要把首次启动的设备指针固化进捕获包。
+5. [Symbols.csxx](../runtime/gpu/Symbols.csxx) 按设备号和符号 ID 惰性分配。
+   在锁内占位，在锁外调用分配、清零、释放。若清零失败且释放也失败，保留失败地址，
+   下次先归还再试，绝不暴露未初始化内存。验证范围用
+   `offset > size || bytes > size - offset`。便携图把符号拷贝转成线性节点，
+   因而通用查询和二次更新尚不保留源符号种类。CANN RI 捕获前先查地址以完成初始化。
+6. 复现 `cargo test --test gpu -- device_symbols symbols_cuda_abi ascend_ffi`。
+   `python3 tools/verify_gpu_images.py target/debug/csxx` 使用 Clang address_space(1)
+   验证 AIV 指针和三套昇腾生成物。样例首次捕获时引用四个字段，回放两次后计数应为 2，
+   随后显式图更新输入、输出到原分配的不同位置，检查旧地址未被覆盖。
+   最后直接启动，计数为 5。另有双设备隔离、清零失败后释放也失败、重试和重置检查。
+
+### 建议主线前端提供的接口
+
+- 给 `Static` 加可选 `DeviceStorage { space, element, count, align, initializer }`，
+  让 `Builtin::ThreadIdx(Axis)` 独立于字段编号。届时可删去上面的旋转与 12 个硬编码槽。
+  关键不变量是名称绑定后 `FieldId` 不再因目标平台改变。
+- 在绑定 `.Length` 和 `.LongLength` 时，若接收者为固定的设备字段，直接生成 `i32` 和
+  `i64` 常数。不要把 `p = GetAlias()` 之后的裸指针推断为同长度数组，指针可能有偏移。
+  数组构造表达式可以共用常量折叠器，处理 `new float[Rows * Cols]`、`checked` 和枚举。
+- 保留 `Place { root, projections, address_space, readonly }` 到赋值、复合更新、
+  `ref/out`、原子与返回分析结束，最后再选择具体指针。诊断应同时标出写入表达式与字段声明。
+  真机验收需检查 CUDA 常量段、CANN 无缓存读写顺序、两条流可见性和多设备复用。

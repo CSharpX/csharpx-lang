@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
+EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
             "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuDag", "TorchMatmul")
 
@@ -89,6 +89,8 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         if widths != ["64", "8", "8", "16", "32", "64", "16"]:
             raise RuntimeError(f"Unexpected parameter widths: {widths}")
     checks = {
+        "GpuSymbols": [r"\.const\s+\.align 4 \.b8 csxx_data0\[256\]", r"ld\.const\.",
+                       r"\.global\s+\.align 4 \.b8 csxx_data2\[256\]", r"st\.global\."],
         "GpuTextures": [r"tex\.1d\.v4\.s32\.s32", r"tex\.level\.2d\.", r"sust\.b\.2d\.",
                         r"suld\.b\.2d\.b32\.clamp", r"suld\.b\.2d\.b32\.zero"],
         "TextureOps": [r"tex\.3d\.", r"tex\.level\.a2d\.", r"tex\.a1d\.",

@@ -8,6 +8,7 @@ mod dynamic;
 use super::{Backend, blocks::Plan as BlockPlan, check::Module, records::Entry};
 use crate::hir::{Function, Type};
 pub(super) use abi::launch_abi;
+pub(super) use abi::width;
 use anyhow::{Context, Result, bail};
 use std::fmt::Write;
 
@@ -64,14 +65,16 @@ pub(super) fn params(f: &Function, backend: Backend) -> Result<Vec<String>> {
 }
 
 fn signature(
-    f: &Function,
-    symbol: &str,
+    module: &Module,
+    id: usize,
     interface: Option<&Entry>,
     backend: Backend,
     vote: bool,
     infer_pointers: bool,
     blocks: Option<&BlockPlan>,
 ) -> Result<String> {
+    let f = &module.program.functions[id];
+    let symbol = &module.symbols[id];
     let entry = interface.is_some();
     let qualifier = match (backend, entry) {
         (Backend::Cpu, _) => "static",
@@ -105,6 +108,7 @@ fn signature(
             result = "auto".into();
         }
     }
+    module.globals.parameters(&mut parameters, id, backend)?;
     if !entry && vote && backend == Backend::Ascend {
         parameters.push("__ubuf__ int32_t* csxx_votes".into());
     }
@@ -155,12 +159,17 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
 
 fn aiv_grid(
     out: &mut String,
-    f: &Function,
+    module: &Module,
+    id: usize,
     abi: &Entry,
     sync: super::check::Sync,
     blocks: Option<&BlockPlan>,
 ) -> Result<()> {
+    let f = &module.program.functions[id];
     let mut args = abi.declarations(Backend::AscendA2)?;
+    module
+        .globals
+        .parameters(&mut args, id, Backend::AscendA2)?;
     args.push(DIMS.into());
     writeln!(
         out,
@@ -188,6 +197,7 @@ fn aiv_grid(
         }
     }
     let mut args: Vec<_> = abi.params.iter().map(|p| p.name.clone()).collect();
+    module.globals.args(&mut args, id, Backend::AscendA2);
     args.push("lane".into());
     if let Some(plan) = blocks {
         plan.grid(out, name(f)?, &mut args)?;
@@ -217,12 +227,14 @@ fn widen_integer(t: &Type) -> bool {
 
 fn launcher(
     out: &mut String,
-    f: &Function,
+    module: &Module,
+    id: usize,
     abi: &Entry,
     backend: Backend,
     barriers: bool,
     blocks: Option<&BlockPlan>,
 ) -> Result<()> {
+    let f = &module.program.functions[id];
     let name = name(f)?;
     let mut inputs = vec![DIMS.to_owned(), "void* stream".into()];
     // Use i32 for a boolean at the C ABI boundary. C++, LLVM i1 and C#
@@ -233,6 +245,9 @@ fn launcher(
             ty(abi::bridge_type(&p.ty), Backend::Cpu)?,
             p.name
         ));
+    }
+    if backend != Backend::Nvidia {
+        module.globals.parameters(&mut inputs, id, Backend::Cpu)?;
     }
     writeln!(
         out,
@@ -254,6 +269,7 @@ fn launcher(
             p.name.clone()
         });
     }
+    module.globals.args(&mut args, id, backend);
     match backend {
         Backend::Cpu => {
             writeln!(
@@ -374,21 +390,14 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         });
         out.push_str(include_str!("../../runtime/gpu/image.hpp"));
     }
+    module.globals.declarations(&mut out, backend)?;
     let infer_pointers = backend == Backend::AscendA2 && !module.spaces.is_empty();
     for (id, f) in funcs.clone() {
         if !infer_pointers && !module.entries.contains(name(f)?) {
             writeln!(
                 out,
                 "{};",
-                signature(
-                    f,
-                    &module.symbols[id],
-                    None,
-                    backend,
-                    module.sync[id].vote,
-                    false,
-                    None
-                )?
+                signature(module, id, None, backend, module.sync[id].vote, false, None)?
             )?;
         }
     }
@@ -411,8 +420,8 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             out,
             "\n{} {{",
             signature(
-                f,
-                &module.symbols[id],
+                module,
+                id,
                 abi.as_ref(),
                 backend,
                 module.sync[id].vote,
@@ -427,11 +436,19 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
         out.push_str("}\n");
         if let Some(abi) = abi {
             if backend == Backend::AscendA2 {
-                aiv_grid(&mut out, f, &abi, module.sync[id], module.blocks.get(&id))?;
+                aiv_grid(
+                    &mut out,
+                    module,
+                    id,
+                    &abi,
+                    module.sync[id],
+                    module.blocks.get(&id),
+                )?;
             }
             launcher(
                 &mut out,
-                f,
+                module,
+                id,
                 &abi,
                 backend,
                 module.barriers.contains(&id),
@@ -500,6 +517,7 @@ pub(super) fn bindings(
     internal static extern int __csxxInvokeCallback(nint stream, nint fn, nint data);"#
         )?;
     }
+    module.globals.bindings(&mut out, library, backend)?;
     module.records.bindings(&mut out, true)?;
     let mut dynamic = dynamic::Table::default();
     for (id, f) in module.program.functions.iter().enumerate() {
@@ -544,6 +562,7 @@ pub(super) fn bindings(
             &abi,
             tile.and_then(|p| p.acl_type(backend)),
             &module.images[id],
+            &module.globals,
         )?;
         if tile.is_some() {
             let decl = decl.trim_start_matches(", ");

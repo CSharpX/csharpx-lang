@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run generated Ascend image kernels and CSharpX bindings on a CPU CANN model."""
+"""Run generated Ascend image and device symbol kernels on a CPU CANN model."""
 
 import argparse
 from pathlib import Path
@@ -14,6 +14,8 @@ CASES = [
      "Surface, texture, linear fetch and mip filtering passed"),
     (ROOT/"tests/gpu/TextureOps.csxx", ROOT/"tests/gpu/TextureSampling.csxx",
      "Image dimensions, formats and boundaries passed"),
+    (ROOT/"examples/GpuSymbols/Kernels.csxx", ROOT/"examples/GpuSymbols/Program.csxx",
+     "Device symbols passed 64 values and 5 launches"),
 ]
 
 
@@ -27,7 +29,7 @@ def model(code):
         # The host compiler would normally marshal device pointers at
         # <<<...>>>. Mark only pointer parameters of this simulated bridge.
         code = re.sub(r'^extern "C" int gpu_launch_.*$', lambda m: re.sub(
-            r'\b(\w+)\* (v\d+)\b',r'__gm__ \1* \2',m[0]),code,flags=re.M)
+            r'\b(\w+)\* ((?:v|csxx_data)\d+)\b',r'__gm__ \1* \2',m[0]),code,flags=re.M)
         code = code.replace("<<<1, 0, stream>>>", "")
     # Preserve the emitted scalar grid loops. The SIMT code expects
     # built-in coordinates supplied by the device launch instead.
@@ -51,6 +53,8 @@ def run(args, target, kernels, host, expected, work):
     bridge = re.search(r'\[DllImport\("(.+?)", EntryPoint = "gpu_invoke_host"', bindings)[1]
     (work/"Bindings.csxx").write_text(bindings.replace(bridge,str(lib)))
     flags = "CSXX_GPU_HOST;CSXX_ASCEND"
+    if "__csxxSymbolBytes(" in bindings:
+        flags += ";CSXX_GPU_SYMBOLS"
     if target != "ascend":
         flags += ";CSXX_ASCEND_A2"
     (work/"Images.csxxproj").write_text(

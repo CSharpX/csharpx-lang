@@ -4,6 +4,7 @@ mod blocks;
 mod check;
 mod effects;
 mod emit;
+mod globals;
 mod image;
 mod records;
 mod spaces;
@@ -374,6 +375,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
                 | "CSXX_CPU"
                 | "CSXX_ASCEND_A2"
                 | "CSXX_GPU_HOST"
+                | "CSXX_GPU_SYMBOLS"
                 | "CSXX_GPU_TRACE"
                 | "CSXX_SIMT"
                 | "CSXX_GPU"
@@ -381,6 +383,9 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         "gpu selects CSXX_NVIDIA, CSXX_ASCEND or CSXX_CPU automatically"
     );
     let mut defines = vec![define.to_owned(), "CSXX_GPU_HOST".into()];
+    if !module.globals.fields.is_empty() {
+        defines.push("CSXX_GPU_SYMBOLS".into());
+    }
     if trace_launches {
         defines.push("CSXX_GPU_TRACE".into());
     }
@@ -513,6 +518,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         (
             generated.join("CpuIpc.csxx"),
             include_str!("../runtime/gpu/CpuIpc.csxx"),
+        ),
+        (
+            generated.join("Symbols.csxx"),
+            include_str!("../runtime/gpu/Symbols.csxx"),
         ),
         (
             generated.join("DeviceControl.csxx"),

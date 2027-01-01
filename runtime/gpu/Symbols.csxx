@@ -1,0 +1,375 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using static Cuda;
+
+public static partial class Cuda
+{
+    public const int cudaErrorInvalidSymbol = 13;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGetSymbolAddress(out nint devPtr, nint symbol);
+    [DllImport("cudart")]
+    public static extern int cudaGetSymbolSize(out ulong size, nint symbol);
+#else
+    public static int cudaGetSymbolSize(out ulong size, nint symbol)
+    {
+#if CSXX_GPU_SYMBOLS
+        size = Kernels.__csxxSymbolBytes(symbol);
+#else
+        size = 0UL;
+#endif
+        return size == 0UL ? cudaErrorInvalidSymbol : cudaSuccess;
+    }
+
+    public static int cudaGetSymbolAddress(out nint devPtr, nint symbol)
+    {
+        devPtr = IntPtr.Zero;
+        int rc = cudaGetSymbolSize(out ulong size,symbol);
+        return rc == cudaSuccess ? GpuSymbols.Resolve(symbol,size,out devPtr) : rc;
+    }
+
+    private static int SymbolSpan(nint symbol, ulong offset, ulong count, int kind, bool to, out nint address)
+    {
+        address = IntPtr.Zero;
+        int rc = cudaGetSymbolSize(out ulong size,symbol);
+        if (rc != cudaSuccess) return rc;
+        if (offset > size || count > size - offset) return cudaErrorInvalidValue;
+        if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToDevice &&
+            kind != (to ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost))
+            return cudaErrorInvalidMemcpyDirection;
+        rc = GpuSymbols.Resolve(symbol,size,out nint basePtr);
+        if (rc == 0) address = new IntPtr(basePtr.ToInt64() + (long)offset);
+        return rc;
+    }
+
+    internal static unsafe int InitSymbol(out nint ptr, ulong bytes, int device)
+    {
+        int rc = ReserveGraphStorage(out ptr,bytes,device);
+        if (rc != 0) { ptr = IntPtr.Zero; return rc; }
+        // Module initialization must not become a node in the first
+        // capturing stream. Storage is private until this call finishes.
+#if CSXX_ASCEND
+        return aclrtMemset(ptr,bytes,0,bytes);
+#else
+        NativeMemory.Fill((void*)ptr,(nuint)bytes,0);
+        return cudaSuccess;
+#endif
+    }
+#endif
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaMemcpyToSymbol")]
+    private static extern int MemcpyToSymbol(nint symbol, nint src,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaMemcpyToSymbol(nint symbol, nint src,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyHostToDevice)
+    {
+#if CSXX_NVIDIA
+        return MemcpyToSymbol(symbol, src, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,true,out nint address);
+        return rc == 0 ? cudaMemcpy(address, src, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaMemcpyFromSymbol")]
+    private static extern int MemcpyFromSymbol(nint dst, nint symbol,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaMemcpyFromSymbol(nint dst, nint symbol,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyDeviceToHost)
+    {
+#if CSXX_NVIDIA
+        return MemcpyFromSymbol(dst, symbol, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,false,out nint address);
+        return rc == 0 ? cudaMemcpy(dst, address, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaMemcpyToSymbolAsync")]
+    private static extern int MemcpyToSymbolAsync(nint symbol, nint src,
+        ulong count, ulong offset, int kind, nint stream);
+#endif
+    public static int cudaMemcpyToSymbolAsync(nint symbol, nint src,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyHostToDevice, nint stream = default)
+    {
+#if CSXX_NVIDIA
+        return MemcpyToSymbolAsync(symbol, src, count, offset, kind, stream);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,true,out nint address);
+        return rc == 0 ? cudaMemcpyAsync(address, src, count, kind, stream) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaMemcpyFromSymbolAsync")]
+    private static extern int MemcpyFromSymbolAsync(nint dst, nint symbol,
+        ulong count, ulong offset, int kind, nint stream);
+#endif
+    public static int cudaMemcpyFromSymbolAsync(nint dst, nint symbol,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyDeviceToHost, nint stream = default)
+    {
+#if CSXX_NVIDIA
+        return MemcpyFromSymbolAsync(dst, symbol, count, offset, kind, stream);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,false,out nint address);
+        return rc == 0 ? cudaMemcpyAsync(dst, address, count, kind, stream) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphAddMemcpyNodeToSymbol")]
+    private static extern int GraphAddMemcpyNodeToSymbol(out nint node, nint graph, nint dependencies, ulong numDependencies, nint symbol, nint src,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphAddMemcpyNodeToSymbol(out nint node, nint graph, nint dependencies, ulong numDependencies, nint symbol, nint src,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyHostToDevice)
+    {
+#if CSXX_NVIDIA
+        return GraphAddMemcpyNodeToSymbol(out node, graph, dependencies, numDependencies, symbol, src, count, offset, kind);
+#else
+        node = IntPtr.Zero;
+        int rc = SymbolSpan(symbol,offset,count,kind,true,out nint address);
+        return rc == 0 ? cudaGraphAddMemcpyNode1D(out node, graph, dependencies, numDependencies, address, src, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphAddMemcpyNodeFromSymbol")]
+    private static extern int GraphAddMemcpyNodeFromSymbol(out nint node, nint graph, nint dependencies, ulong numDependencies, nint dst, nint symbol,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphAddMemcpyNodeFromSymbol(out nint node, nint graph, nint dependencies, ulong numDependencies, nint dst, nint symbol,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyDeviceToHost)
+    {
+#if CSXX_NVIDIA
+        return GraphAddMemcpyNodeFromSymbol(out node, graph, dependencies, numDependencies, dst, symbol, count, offset, kind);
+#else
+        node = IntPtr.Zero;
+        int rc = SymbolSpan(symbol,offset,count,kind,false,out nint address);
+        return rc == 0 ? cudaGraphAddMemcpyNode1D(out node, graph, dependencies, numDependencies, dst, address, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphMemcpyNodeSetParamsToSymbol")]
+    private static extern int GraphMemcpyNodeSetParamsToSymbol(nint node, nint symbol, nint src,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphMemcpyNodeSetParamsToSymbol(nint node, nint symbol, nint src,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyHostToDevice)
+    {
+#if CSXX_NVIDIA
+        return GraphMemcpyNodeSetParamsToSymbol(node, symbol, src, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,true,out nint address);
+        return rc == 0 ? cudaGraphMemcpyNodeSetParams1D(node, address, src, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphMemcpyNodeSetParamsFromSymbol")]
+    private static extern int GraphMemcpyNodeSetParamsFromSymbol(nint node, nint dst, nint symbol,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphMemcpyNodeSetParamsFromSymbol(nint node, nint dst, nint symbol,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyDeviceToHost)
+    {
+#if CSXX_NVIDIA
+        return GraphMemcpyNodeSetParamsFromSymbol(node, dst, symbol, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,false,out nint address);
+        return rc == 0 ? cudaGraphMemcpyNodeSetParams1D(node, dst, address, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphExecMemcpyNodeSetParamsToSymbol")]
+    private static extern int GraphExecMemcpyNodeSetParamsToSymbol(nint exec, nint node, nint symbol, nint src,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphExecMemcpyNodeSetParamsToSymbol(nint exec, nint node, nint symbol, nint src,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyHostToDevice)
+    {
+#if CSXX_NVIDIA
+        return GraphExecMemcpyNodeSetParamsToSymbol(exec, node, symbol, src, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,true,out nint address);
+        return rc == 0 ? cudaGraphExecMemcpyNodeSetParams1D(exec, node, address, src, count, kind) : rc;
+#endif
+    }
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaGraphExecMemcpyNodeSetParamsFromSymbol")]
+    private static extern int GraphExecMemcpyNodeSetParamsFromSymbol(nint exec, nint node, nint dst, nint symbol,
+        ulong count, ulong offset, int kind);
+#endif
+    public static int cudaGraphExecMemcpyNodeSetParamsFromSymbol(nint exec, nint node, nint dst, nint symbol,
+        ulong count, ulong offset = 0UL, int kind = cudaMemcpyDeviceToHost)
+    {
+#if CSXX_NVIDIA
+        return GraphExecMemcpyNodeSetParamsFromSymbol(exec, node, dst, symbol, count, offset, kind);
+#else
+        int rc = SymbolSpan(symbol,offset,count,kind,false,out nint address);
+        return rc == 0 ? cudaGraphExecMemcpyNodeSetParams1D(exec, node, dst, address, count, kind) : rc;
+#endif
+    }
+}
+
+#if CSXX_ASCEND || CSXX_CPU
+// The public ID describes a declaration, never a process pointer. Each
+// device gets independent storage which stays live through graph replay.
+internal static unsafe class GpuSymbols
+{
+    private struct Slot
+    {
+        internal nint Next;
+        internal nint Id;
+        internal nint Address;
+        internal int Device;
+        internal bool Ready;
+        internal bool Busy;
+    }
+    private static nint head;
+    private static int gate;
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate,1,0) != 0) {}
+    }
+
+    private static void Exit() => Interlocked.Exchange(ref gate,0);
+
+    internal static bool Holds(nint address)
+    {
+        Enter();
+        for (Slot* p = (Slot*)head; p != null; p = (Slot*)p->Next)
+        {
+            if (p->Address != address) continue;
+            Exit();
+            return true;
+        }
+        Exit();
+        return false;
+    }
+
+    private static Slot* Find(nint symbol,int device)
+    {
+        for (Slot* p = (Slot*)head; p != null; p = (Slot*)p->Next)
+            if (p->Id == symbol && p->Device == device) return p;
+        return null;
+    }
+
+    private static void Finish(Slot* slot, bool remove)
+    {
+        Enter();
+        if (remove)
+        {
+            Slot* prev = null;
+            for (Slot* p = (Slot*)head; p != slot; p = (Slot*)p->Next) prev = p;
+            if (prev == null) head = slot->Next;
+            else prev->Next = slot->Next;
+        }
+        else slot->Busy = false;
+        Exit();
+        if (remove) NativeMemory.Free(slot);
+    }
+
+    internal static int Resolve(nint symbol,ulong size,out nint address)
+    {
+        address = IntPtr.Zero;
+        int rc = cudaGetDevice(out int device);
+        return rc == 0 ? ResolveOnDevice(symbol,size,device,out address) : rc;
+    }
+
+    // Generated launches know the sizes. Use one device snapshot for
+    // every hidden argument of the same kernel, including graph replay.
+    internal static int ResolveOnDevice(nint symbol,ulong size,int device,out nint address)
+    {
+        address = IntPtr.Zero;
+        int rc = 0;
+        Slot* fresh = null;
+        Slot* slot = null;
+        while (true)
+        {
+            Enter();
+            slot = Find(symbol,device);
+            if (slot == null && fresh != null)
+            {
+                slot = fresh;
+                slot->Device = device;
+                slot->Id = symbol;
+                slot->Busy = true;
+                slot->Next = head;
+                head = (nint)slot;
+                Exit();
+                break;
+            }
+            if (slot != null && !slot->Busy && slot->Ready)
+            {
+                address = slot->Address;
+                Exit();
+                if (fresh != null) NativeMemory.Free(fresh);
+                return cudaSuccess;
+            }
+            bool wait = slot != null && slot->Busy;
+            if (slot != null && !wait) slot->Busy = true;
+            Exit();
+            if (wait) { Thread.Sleep(0); continue; }
+            if (slot != null)
+            {
+                if (fresh != null) NativeMemory.Free(fresh);
+                break;
+            }
+            fresh = (Slot*)NativeMemory.AllocZeroed((nuint)sizeof(Slot));
+        }
+        // A failed memset followed by a failed free leaves a retained
+        // address. Release it before retrying, never return uninitialized data.
+        nint ptr = slot->Address;
+        try
+        {
+            if (ptr != IntPtr.Zero)
+            {
+                rc = ReleaseGraphStorage(ptr);
+                if (rc != 0) return rc;
+                ptr = IntPtr.Zero;
+            }
+            rc = InitSymbol(out ptr,size,device);
+            if (rc == 0) address = ptr;
+            else if (ptr != IntPtr.Zero && ReleaseGraphStorage(ptr) == 0) ptr = IntPtr.Zero;
+            return rc;
+        }
+        finally
+        {
+            Enter();
+            slot->Address = ptr;
+            slot->Ready = address != IntPtr.Zero;
+            Exit();
+            Finish(slot,ptr == IntPtr.Zero);
+        }
+    }
+
+    internal static int Reclaim(int device)
+    {
+        while (true)
+        {
+            Enter();
+            Slot* slot = (Slot*)head;
+            while (slot != null && slot->Device != device) slot = (Slot*)slot->Next;
+            if (slot == null) { Exit(); return cudaSuccess; }
+            if (slot->Busy) { Exit(); return cudaErrorNotReady; }
+            slot->Busy = true;
+            Exit();
+            int rc = ReleaseGraphStorage(slot->Address);
+            Finish(slot,rc == 0);
+            if (rc != 0) return rc;
+        }
+    }
+}
+#endif

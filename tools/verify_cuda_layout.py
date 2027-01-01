@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "Symbols", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",

@@ -1,0 +1,37 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaSetDevice(0));
+if (cudaGetSymbolAddress(out nint failed,Kernels.Output) != 933 || failed != IntPtr.Zero)
+    throw new Exception("Uninitialized storage escaped");
+Check(cudaGetSymbolAddress(out nint zero,Kernels.Output));
+Check(cudaSetDevice(1));
+Check(cudaGetSymbolAddress(out nint one,Kernels.Output));
+if (one == zero) throw new Exception("Symbol crossed devices");
+for (int i = 0; i < 4; i++)
+{
+    int ordinal = i%2;
+    Check(cudaSetDevice(ordinal));
+    Check(cudaGetSymbolAddress(out nint output,Kernels.Output));
+    Check(cudaGetSymbolAddress(out nint runs,Kernels.Runs));
+    Check(cudaGetSymbolAddress(out nint shift,Kernels.Shift));
+    Check(cudaGetSymbolAddress(out nint scale,Kernels.Coefficients));
+    if (output != (ordinal == 0 ? zero : one) || Marshal.ReadInt32(runs) != i/2 ||
+        Marshal.ReadInt32(output,0) != 0) throw new Exception("Persistent symbol address or zero fill");
+    // These pointers are ordinary host addresses only inside the CANN test double.
+    Marshal.WriteInt32(scale,252,7);
+    Marshal.WriteInt32(shift,10+ordinal);
+    int value = -3;
+    unsafe { Check(Kernels.Apply(new Dim3(1,1,1),new Dim3(64,1,1),(nint)(&value),IntPtr.Zero)); }
+    if (Marshal.ReadInt32(output,252) != -11+ordinal) throw new Exception("Hidden parameter order");
+}
+Check(cudaDeviceReset());
+Check(cudaSetDevice(0));
+Check(cudaGetSymbolAddress(out nint retained,Kernels.Output));
+if (retained!=zero || Marshal.ReadInt32(retained,252)!=-11) throw new Exception("Reset crossed devices");
+Check(cudaDeviceReset());
+Check(cudaGetSymbolAddress(out nint fresh,Kernels.Runs));
+if (Marshal.ReadInt32(fresh) != 0) throw new Exception("Reset must clear state");
+Check(cudaDeviceReset());
+Console.WriteLine("Ascend symbol storage passed");

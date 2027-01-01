@@ -1259,6 +1259,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/CpuIpc.csxx").unwrap(),
         ),
         (
+            "Symbols.csxx",
+            fs::read_to_string("runtime/gpu/Symbols.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -3104,6 +3108,114 @@ fn ipc_cuda_abi_preserves_by_value_memory_and_event_handles() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn ascend_device_symbols_are_isolated_retryable_and_bound_to_the_selected_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join(format!("libsymbol_test{}", std::env::consts::DLL_SUFFIX));
+    success(
+        Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()))
+            .args([
+                "-std=c11",
+                "-fPIC",
+                "-shared",
+                "tests/gpu/ascend_symbols.c",
+                "-o",
+            ])
+            .arg(&library),
+    );
+    let bindings = success(&mut gpu(
+        "bindings",
+        Path::new("examples/GpuSymbols"),
+        "ascend-a2",
+    ));
+    let host = bindings
+        .lines()
+        .find(|s| s.contains("gpu_launch_Apply"))
+        .unwrap()
+        .split('"')
+        .nth(1)
+        .unwrap();
+    fs::write(
+        root.join("Bindings.csxx"),
+        bindings.replace(host, library.to_str().unwrap()),
+    )
+    .unwrap();
+    fs::write(
+        root.join("Probe.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+        <DefineConstants>CSXX_ASCEND;CSXX_GPU_HOST;CSXX_ASCEND_A2;CSXX_GPU_SYMBOLS</DefineConstants>
+        </PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    for item in fs::read_dir("runtime/gpu").unwrap() {
+        let file = item.unwrap().path();
+        if file.extension().is_some_and(|s| s == "csxx") {
+            let source = fs::read_to_string(&file)
+                .unwrap()
+                .replace("\"ascendcl\"", &format!("{library:?}"));
+            fs::write(root.join(file.file_name().unwrap()), source).unwrap();
+        }
+    }
+    fs::copy("tests/gpu/AscendSymbols.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(
+                Command::new(env!("CARGO_BIN_EXE_csxx"))
+                    .arg("run")
+                    .arg(root)
+                    .args(profile)
+            ),
+            "Ascend symbol storage passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn device_symbols_keep_public_abi_and_replay_graph_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuSymbols").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3", "cpu"] {
+        success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let apply = &plan["launch_abi"]["Apply"];
+        assert_eq!(apply["source_count"], 1);
+        assert_eq!(apply["raw_extent"], 8);
+        assert_eq!(apply["globals"][0]["constant"], true);
+        assert_eq!(apply["globals"][0]["effects"]["read"], true);
+        assert_eq!(apply["globals"][2]["effects"]["write"], true);
+        assert_eq!(apply["globals"][3]["effects"]["read"], true);
+        assert_eq!(apply["globals"][3]["effects"]["write"], true);
+        if backend == "nvidia" {
+            assert!(apply["globals"][0]["host_index"].is_null());
+        } else {
+            assert_eq!(apply["globals"][0]["host_index"], 8);
+            assert_eq!(apply["portable_capture_bytes"], 56);
+        }
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Device symbols passed 64 values and 5 launches\n"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn symbols_cuda_abi_preserves_offsets_stream_and_graph_handles() {
+    mock_cuda_abi(
+        "cuda_symbols.c",
+        "CudaSymbols.csxx",
+        "CUDA symbols ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -3153,6 +3265,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Textures.csxx",
         "DriverInterop.csxx",
         "Ipc.csxx",
+        "Symbols.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

@@ -17,6 +17,9 @@ void asc_init() {}
 void asc_dcci_entire_out() {}
 void asc_sync_data_barrier(mem_dsb_t) {}
 static std::map<uintptr_t,size_t> deviceBlocks,hostBlocks;
+static int streamToken;
+static bool active;
+static std::map<void*,bool> events;
 static bool inside(void const* p,size_t n) {
     const auto k=uintptr_t(p);
     auto it=deviceBlocks.upper_bound(k);
@@ -26,7 +29,45 @@ static bool inside(void const* p,size_t n) {
 }
 extern "C" {
 int aclInit(const char*) { return 0; }
-int aclFinalizeReference(void*) { assert(deviceBlocks.empty() && hostBlocks.empty()); return 0; }
+int aclFinalizeReference(void*) {
+    assert(deviceBlocks.empty() && hostBlocks.empty() && events.empty() && !active);
+    return 0;
+}
+int aclrtCreateStream(void** s) {
+    assert(!active);
+    active=true;
+    *s=&streamToken;
+    return 0;
+}
+int aclrtSynchronizeStream(void* s) { assert(active && s==&streamToken); return 0; }
+int aclmdlRICaptureGetInfo(void* s,int* status,void** model) {
+    aclrtSynchronizeStream(s);
+    *status=0;
+    *model=nullptr;
+    return 0;
+}
+int aclrtCreateEventWithFlag(void** e,unsigned flags) {
+    *e=std::malloc(1);
+    assert(flags==1 && *e && events.emplace(*e,false).second);
+    return 0;
+}
+int aclrtRecordEvent(void* e,void* s) {
+    aclrtSynchronizeStream(s);
+    events.at(e)=true;
+    return 0;
+}
+int aclrtQueryEventStatus(void* e,int* state) { *state=events.at(e); return 0; }
+int aclrtSynchronizeEvent(void* e) { assert(events.at(e)); return 0; }
+int aclrtDestroyEvent(void* e) {
+    assert(events.erase(e)==1);
+    std::free(e);
+    return 0;
+}
+int aclrtDestroyStream(void* s) {
+    aclrtSynchronizeStream(s);
+    active=false;
+    return 0;
+}
 int aclrtGetDevice(int* d) { *d=0; return 0; }
 int aclrtSetDevice(int d) { assert(!d); return 0; }
 int aclrtResetDevice(int d) { assert(!d); return 0; }
@@ -63,6 +104,15 @@ int aclrtMemcpy(void* dst,size_t capacity,const void* src,size_t size,int kind) 
     assert(size<=capacity && kind==int(inside(dst,size))+2*int(inside(src,size)));
     std::memcpy(dst,src,size);
     return 0;
+}
+int aclrtMemset(void* dst,size_t capacity,int value,size_t n) {
+    assert(n<=capacity && inside(dst,n));
+    std::memset(dst,value,n);
+    return 0;
+}
+int aclrtMemcpyAsync(void* dst,size_t capacity,const void* src,size_t size,int kind,void* stream) {
+    aclrtSynchronizeStream(stream);
+    return aclrtMemcpy(dst,capacity,src,size,kind);
 }
 int aclrtMemcpy2d(void* dst,size_t dp,const void* src,size_t sp,size_t width,size_t rows,int kind) {
     assert(dp>=width && sp>=width);

@@ -276,6 +276,7 @@ impl Body<'_> {
                 let axis = ["x", "y", "z"][i % 3];
                 format!("static_cast<int32_t>({prefix}{object}.{axis})")
             }
+            E::Static(i) => format!("csxx_data{}", i - 12),
             E::Deref(p) => {
                 if let Some(i) = self.blocks.and_then(|plan| plan.access(p, false)) {
                     format!("io{i}.Read({})", self.expr(p)?)
@@ -438,6 +439,7 @@ impl Body<'_> {
         let callee = match symbol {
             None => {
                 self.effects += 1;
+                self.module.globals.args(&mut values, id, self.backend);
                 if serial {
                     values.push("lane".into());
                 } else if ascend && self.module.sync[id].vote {

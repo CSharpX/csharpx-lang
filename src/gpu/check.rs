@@ -23,6 +23,7 @@ pub(super) struct Module {
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
     pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
     pub images: Vec<super::image::Uses>,
+    pub globals: super::globals::Globals,
 }
 
 // Parse declarations separately so source locations are unchanged and user code
@@ -354,9 +355,8 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
             && class.static_class
             && !class.is_partial
             && class.type_params.is_empty()
-            && class.fields.is_empty()
             && class.json_serializable.is_empty(),
-        "{}: expected a non-generic static class Kernels with methods only",
+        "{}: expected a non-generic static class Kernels",
         class.loc
     );
     let mut entries = HashSet::new();
@@ -508,6 +508,7 @@ pub(super) fn check(
     let builtins = classes.remove(0);
     let mut intrinsics = builtins.methods;
     let image_intrinsics = super::image::templates(&mut intrinsics);
+    let mut globals = super::globals::Globals::parse(&mut files[0].classes[0])?;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let record_names = super::records::names(&files[0].structs)?;
     let entries = declarations(&files[0].classes[0])?;
@@ -536,9 +537,11 @@ pub(super) fn check(
     }
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
+    globals.lower(&mut program)?;
     super::image::resolve(&mut program, &image_intrinsics);
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let mut summary = check_calls(&mut program, &entries)?;
+    globals.collect(&mut program, &summary.order)?;
     let images = super::image::collect(&mut program, &summary.order)?;
     let spaces = if summary.private && !simt {
         super::spaces::infer(&mut program, &entries, &summary.order)?
@@ -555,6 +558,10 @@ pub(super) fn check(
             continue;
         }
         let name = super::emit::name(f)?;
+        ensure!(
+            globals.used(id).is_empty() || (!tiles.contains_key(&id) && !blocks.contains_key(&id)),
+            "{name}: pass device symbols explicitly to block-staged or whole-tile entries"
+        );
         ensure!(
             !tiles.contains_key(&id) || !blocks.contains_key(&id),
             "{name}: block staging and whole-kernel tiles require separate entries"
@@ -592,6 +599,7 @@ pub(super) fn check(
         records,
         symbols,
         images,
+        globals,
         generic,
         entries,
         barriers: summary.barriers,
@@ -616,6 +624,79 @@ mod tests {
             &[],
             &Default::default(),
         )
+    }
+
+    #[test]
+    fn device_statics_track_readonly_aliases_and_transitive_helpers() -> Result<()> {
+        let mut module = compile(
+            "private const int N = 4;
+             public static readonly int[] source = new int[N];
+             private static int[] hidden = new int[N];
+             public static int sum;
+             static int Get(int i) => source[i];
+             static void Store(int* p) { p[threadIdx.x] = Get(threadIdx.x); }
+             public static void OnlyRead(int* p) { Store(p); }
+             public static void Both() { Store(hidden); sum += hidden[0]; }",
+        )?;
+        let effects = super::super::effects::infer(&mut module.program, &module.order);
+        for (id, f) in module.program.functions.iter().enumerate() {
+            if f.external.is_some() {
+                continue;
+            }
+            let used = module.globals.used(id);
+            match super::super::emit::name(f)? {
+                "OnlyRead" | "Get" | "Store" => {
+                    assert_eq!(used, [0]);
+                    assert_eq!(effects[id].global(0), (true, false));
+                }
+                "Both" => {
+                    assert_eq!(used, [0, 1, 2]);
+                    assert_eq!(effects[id].global(1), (true, true));
+                    assert_eq!(effects[id].global(2), (true, true));
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut source = String::new();
+        module
+            .globals
+            .bindings(&mut source, "probe", super::super::Backend::Cpu)?;
+        assert!(
+            source.contains("@source") && !source.contains("@hidden") && !source.contains("@N")
+        );
+        for code in [
+            "public static void Wrong() { values[0] = 1; }",
+            "public static void Wrong() { int* ptr = values + 1; ptr[0]++; }",
+            "static void Put(int* p) { p[0]=2; } public static void Wrong() { Put(values); }",
+            "static int* Alias() => values; public static void Wrong() { Alias()[0]=3; }",
+            "public static void Wrong() { atomicAdd(values,2); }",
+        ] {
+            let err = compile(&format!(
+                "static readonly int[] values = new int[4]; {code}"
+            ))
+            .err()
+            .expect("readonly write");
+            assert!(
+                format!("{err:#}").contains("readonly symbol"),
+                "{code}: {err:#}"
+            );
+        }
+        for declaration in [
+            "static int[] a;",
+            "static float[] a = new int[5];",
+            "static int[] a = new int[0];",
+            "static readonly double[] a = new double[8193];",
+            "static int* a;",
+            "static int[] a = new int[3]; static Kernels() { a[0]=1; }",
+            "static int[] a = new int[2147483647];",
+            "static int Value {get;set;}",
+        ] {
+            assert!(
+                compile(&format!("{declaration} public static void K() {{}}")).is_err(),
+                "{declaration}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -726,7 +807,7 @@ mod tests {
             "public static void Wrong() { Other(); } public static void Other() {}",
             "public static void Wrong() { A(); } static void A() { B(); } static void B() { A(); }",
             "public static void Wrong() {} static float sinf(float x) => x;",
-            "public static void Wrong() {} static int x;",
+            "public static void Wrong() {} static int x = 1;",
         ] {
             assert!(compile(methods).is_err(), "{methods}");
         }

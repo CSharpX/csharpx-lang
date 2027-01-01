@@ -157,6 +157,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         return status == cudaSuccess ? aclrtResetDevice(device) : status;
     }
@@ -219,6 +220,7 @@ public static partial class Cuda
         if (status == cudaSuccess) status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         if (status == cudaSuccess) status = GpuPools.Reclaim(device, true);
         if (status != cudaSuccess) return status;
         status = aclrtResetDevice(device);
@@ -270,6 +272,7 @@ public static partial class Cuda
         int rc = GpuGraphs.Conflict(false);
         if (rc != 0) return rc;
         if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
+        if (GpuSymbols.Holds(ptr)) return cudaErrorInvalidValue;
         if (GpuGraphs.FreeMemory(ptr,out int graphStatus)) return graphStatus;
         if (GpuPools.TryFree(ptr, out int status)) return status;
         rc = GpuIpc.Close(ptr, true);
@@ -373,6 +376,7 @@ public static partial class Cuda
         int status = GpuImages.Reclaim(device);
         if (status == cudaSuccess) status = GpuGraphs.CloseMemory(device);
         if (status == cudaSuccess) status = GpuArrays.Reclaim(device);
+        if (status == cudaSuccess) status = GpuSymbols.Reclaim(device);
         return status == cudaSuccess ? GpuPools.Reclaim(device, true) : status;
     }
     public static int cudaSetDevice(int device) => device == 0 ? cudaSuccess : InvalidDevice;
@@ -423,6 +427,7 @@ public static partial class Cuda
         int conflict = GpuGraphs.Conflict(false);
         if (conflict != 0) return conflict;
         if (GpuImages.Holds(ptr)) return cudaErrorNotReady;
+        if (GpuSymbols.Holds(ptr)) return cudaErrorInvalidValue;
         if (GpuGraphs.FreeMemory(ptr,out int graphStatus)) return graphStatus;
         if (GpuPools.TryFree(ptr, out int released)) return released;
         int status = GpuRanges.Release(ptr, false, false, out GpuAllocation value);
@@ -556,6 +561,11 @@ public static partial class Cuda
         bounds = GpuGraphs.CheckLive(dst,src);
         if (bounds != 0) return bounds;
 #if CSXX_ASCEND
+        // Graph replay represents a one-dimensional symbol transfer as a
+        // volume with a single row. Keep its byte offset and use the same
+        // 1D primitive as a direct cudaMemcpyAsync, without any pitch.
+        if (height == 1UL && queued)
+            return aclrtMemcpyAsync(dst,width,src,width,kind,stream);
         // The synchronous CANN 2D API only supports H2D and D2H. The async
         // form on A2/A3 and 950 additionally supports device-to-device copies.
         if (width <= 5000000UL && height <= 5242880UL && kind != cudaMemcpyHostToHost)

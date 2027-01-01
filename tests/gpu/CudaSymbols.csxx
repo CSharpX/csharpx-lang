@@ -1,0 +1,24 @@
+using System;
+using static Cuda;
+
+nint symbol = new IntPtr(4294967297L);
+const ulong bytes = 4294967305UL;
+const ulong offset = 8589934656UL;
+Check(cudaGetSymbolAddress(out nint data,symbol));
+Check(cudaGetSymbolSize(out ulong size,symbol));
+if (size != offset+bytes || data.ToInt64()!=4294967298L) throw new Exception("Symbol size/address");
+nint graph = new IntPtr(4294967299L);
+nint exec = new IntPtr(4294967300L);
+nint stream = new IntPtr(4294967301L);
+Check(cudaMemcpyToSymbol(symbol,data,bytes,offset));
+Check(cudaMemcpyFromSymbol(data,symbol,bytes,offset));
+Check(cudaMemcpyToSymbolAsync(symbol,data,bytes,offset,stream:stream));
+Check(cudaMemcpyFromSymbolAsync(data,symbol,bytes,offset));
+Check(cudaGraphAddMemcpyNodeToSymbol(out nint upload,graph,IntPtr.Zero,0UL,symbol,data,bytes,offset));
+Check(cudaGraphAddMemcpyNodeFromSymbol(out nint download,graph,IntPtr.Zero,0UL,data,symbol,bytes,offset));
+Check(cudaGraphMemcpyNodeSetParamsToSymbol(upload,symbol,data,bytes,offset));
+Check(cudaGraphMemcpyNodeSetParamsFromSymbol(download,data,symbol,bytes,offset));
+Check(cudaGraphExecMemcpyNodeSetParamsToSymbol(exec,upload,symbol,data,bytes,offset));
+if (cudaGraphExecMemcpyNodeSetParamsFromSymbol(exec,download,data,symbol,bytes,offset) != 533)
+    throw new Exception("Status");
+Console.WriteLine("CUDA symbols ABI passed");

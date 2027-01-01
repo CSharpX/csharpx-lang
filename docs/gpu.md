@@ -1210,6 +1210,53 @@ priority ranges, handle IDs, pinned allocation and `cudaEventRecordWithFlags`.
 * Outside capture, CPU calls finish synchronously and use monotonic host
   timestamps. IPC events must have timing disabled.
 
+### Device variables and symbols
+
+The [symbol example](../examples/GpuSymbols/Kernels.csxx) defines storage
+once per module and device. A literal or a `const int` supplies the capacity.
+Use a scalar for a single element. All storage starts at zero.
+
+```csharp
+static unsafe class Kernels
+{
+    public const int Width = 64;
+    public static readonly int[] Factors = new int[Width];
+    public static int Total;
+
+    public static void Count(int* input)
+    {
+        if (threadIdx.x == 0) Total += Factors[0] * input[0];
+    }
+}
+```
+
+The generated host properties `Kernels.Factors` and `Kernels.Total` are
+opaque `nint` symbols. Pass them to `cudaGetSymbolSize`, `cudaGetSymbolAddress`
+or `cudaMemcpyToSymbol` and `cudaMemcpyFromSymbol`. The last two support
+async calls, graph nodes and graph updates. Count and offset are **bytes**.
+Use a pinned buffer and wait on the stream before reusing it. A device
+address returned by the runtime is borrowed. Its lifetime ends at reset.
+Only a device write is forbidden for `readonly` fields. Upload constants on
+the host before consuming them. See the [host program](../examples/GpuSymbols/Program.csxx).
+
+CUDA emits `__device__` and `__constant__` storage. The portable paths use
+one allocation per referenced field and device. The graph launcher resolves
+hidden arguments again during replay. A portable symbol-copy node is
+represented as a validated linear copy, so its queried type and update
+constraints follow the linear node. For native CANN RI capture, resolve the
+addresses before capture to avoid first-use allocation inside RI. The
+example exercises the editable `cudaStreamBeginCaptureToGraph` path.
+
+This subset supports numeric scalars and one-dimensional numeric arrays in
+ordinary kernels. Readonly fields share a 64 KiB limit. Array rebinding,
+managed array operations, explicit initializers other than `new T[capacity]`,
+static constructors, and symbols in tile or block kernels are unsupported.
+Use `const int` for device indexing limits. The compiler checks writes
+through aliases including helper returns. As with device pointers, callers
+must keep indices within the allocated capacity and coordinate concurrent
+writes. Run `python3 tools/verify_gpu_images.py target/debug/csxx` to check
+the generated Ascend code against the host model.
+
 ### Interprocess memory and events
 
 `csxx gpu run examples/GpuIpc --backend cpu --release` launches a second

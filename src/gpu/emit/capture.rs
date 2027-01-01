@@ -33,6 +33,7 @@ impl Binding<'_> {
         params: &[(Type, String)],
         aclnn: Option<(&str, bool)>,
         images: &super::super::image::Uses,
+        symbols: &super::super::globals::Globals,
     ) -> Result<()> {
         let Self {
             backend,
@@ -73,6 +74,14 @@ impl Binding<'_> {
                 *slot = format!("image{index}");
             }
         }
+        // Hidden storage is resolved on every replay for the selected
+        // device. It does not change the user's raw or captured layout.
+        let globals = symbols.hidden(id, backend);
+        let mut native_decl = decl.clone();
+        for i in globals {
+            write!(native_decl, ", nint global{i}")?;
+            original.push(format!("global{i}"));
+        }
         let original = original.join(", ");
         let invoke = format!("csxx_invoke_{id}");
         let native = if portable || trace {
@@ -87,7 +96,7 @@ impl Binding<'_> {
         } else {
             writeln!(
                 out,
-                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {native}({decl});"
+                "    [DllImport(\"{library}\", EntryPoint = \"gpu_launch_{name}\")]\n    private static extern int {native}({native_decl});"
             )?;
             format!("{native}({original})")
         };
@@ -102,11 +111,28 @@ impl Binding<'_> {
             return Ok(());
         }
         let slots = fields.len();
-        ensure!(slots <= 2048, "launch packet for '{name}' exceeds 16 KiB");
+        ensure!(
+            slots + globals.len() <= 2048,
+            "launch packet for '{name}' including hidden symbols exceeds 16 KiB"
+        );
         writeln!(
             out,
             "    private static unsafe int {invoke}({decl})\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;"
         )?;
+        if !globals.is_empty() {
+            writeln!(
+                out,
+                "        status = Cuda.cudaGetDevice(out int symbolDevice);\n        if (status != 0) return status;"
+            )?;
+        }
+        for &i in globals {
+            let token = super::super::globals::Globals::token(i);
+            let bytes = symbols.fields[i].bytes;
+            writeln!(
+                out,
+                "        status = GpuSymbols.ResolveOnDevice(new System.IntPtr({token}L), {bytes}UL, symbolDevice, out nint global{i});\n        if (status != 0) return status;"
+            )?;
+        }
         if images.is_empty() {
             writeln!(out, "        if (!capture) return {call};")?;
         } else {

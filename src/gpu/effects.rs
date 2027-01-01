@@ -11,11 +11,21 @@ const WRITE: u8 = 2;
 const BOTH: u8 = READ | WRITE;
 const ATOMIC: u8 = 4;
 const RETURNED: u8 = 8;
+const REFERENCED: u8 = 16;
 
 #[derive(Default)]
-pub(super) struct Summary(Vec<u8>);
+pub(super) struct Summary(Vec<u8>, Vec<u8>);
 
 impl Summary {
+    pub(super) fn global(&self, i: usize) -> (bool, bool) {
+        (self.1[i] != 0, self.1[i] & WRITE != 0)
+    }
+
+    pub(super) fn global_effects(&self, i: usize) -> Value {
+        let bits = self.1[i];
+        json!({"read": bits & READ != 0, "write": bits & WRITE != 0, "atomic": bits & ATOMIC != 0})
+    }
+
     pub(super) fn exclusive_access(&self, index: usize, write: bool) -> bool {
         self.0[index] == if write { WRITE } else { READ }
     }
@@ -82,6 +92,7 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
 
 struct Flow<'a> {
     calls: &'a [Summary],
+    locals: usize,
     sources: Vec<Vec<usize>>,
     uses: Vec<u8>,
     unknown: bool,
@@ -100,6 +111,11 @@ impl Flow<'_> {
         let pointer = matches!(e.ty, Type::Pointer(_));
         match &e.kind {
             E::Load(i) if pointer => return vec![*i],
+            E::Static(i) if *i >= 12 => {
+                let origin = self.locals + *i - 12;
+                self.uses[origin] |= REFERENCED;
+                return vec![origin];
+            }
             E::Load(_) | E::Const(_) | E::Static(_) | E::Float(_) | E::Null => {}
             E::Deref(base) => {
                 let slots = self.visit(base);
@@ -144,6 +160,13 @@ impl Flow<'_> {
             }
             E::Call(id, args) => {
                 let mut result = Vec::new();
+                for (index, &bits) in self.calls[*id].1.iter().enumerate() {
+                    let origin = self.locals + index;
+                    self.uses[origin] |= bits & !RETURNED;
+                    if pointer && bits & RETURNED != 0 {
+                        result.push(origin);
+                    }
+                }
                 for (i, arg) in args.iter().enumerate() {
                     let actual = self.visit(arg);
                     let bits = self.calls[*id].0[i];
@@ -189,6 +212,9 @@ impl Flow<'_> {
             }
         });
         if self.unknown {
+            for usage in &mut self.uses[self.locals..] {
+                *usage |= BOTH | RETURNED;
+            }
             for (i, ty) in f.locals[..f.param_count].iter().enumerate() {
                 if matches!(ty, Type::Pointer(_)) {
                     self.uses[i] |= BOTH | RETURNED;
@@ -206,8 +232,9 @@ impl Flow<'_> {
                 }
             }
         }
+        let globals = self.uses.split_off(self.locals);
         self.uses.truncate(f.param_count);
-        Summary(self.uses)
+        Summary(self.uses, globals)
     }
 }
 
@@ -231,14 +258,16 @@ pub(super) fn infer(program: &mut hir::Program, order: &[usize]) -> Vec<Summary>
                         }
                     })
                     .collect(),
+                Vec::new(),
             )
         })
         .collect();
     for &id in order {
         let f = &mut program.functions[id];
-        let n = f.locals.len();
+        let n = f.locals.len() + program.statics.len().saturating_sub(12);
         calls[id] = Flow {
             calls: &calls,
+            locals: f.locals.len(),
             sources: vec![Vec::new(); n],
             uses: vec![0; n],
             unknown: false,

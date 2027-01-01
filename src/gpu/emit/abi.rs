@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) fn width(ty: &Type) -> Result<usize> {
+pub(in crate::gpu) fn width(ty: &Type) -> Result<usize> {
     Ok(match ty {
         Type::Bool | Type::Byte | Type::SByte => 1,
         Type::Half | Type::BFloat16 | Type::Short | Type::UShort => 2,
@@ -89,6 +89,13 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "cpu_capture_bytes":(backend == Backend::Cpu).then_some(8*(slots+params.len())),
                 "portable_capture_bytes":(backend != Backend::Nvidia).then_some(8*(slots+params.len())),
                 "effects":effects[id].describe(module.sync[id]),
+                "globals":module.globals.used(id).iter().enumerate().map(|(position,&i)| {
+                    let symbol = &module.globals.fields[i];
+                    json!({"name":symbol.name,"type":symbol.ty.to_string(),"bytes":symbol.bytes,
+                        "count":symbol.count, "constant":symbol.constant,
+                        "host_index":(backend != Backend::Nvidia).then_some(7+params.len()+position),
+                        "effects":effects[id].global_effects(i)})
+                }).collect::<Vec<_>>(),
                 "images":super::super::image::describe(&module.images[id]),
                 "parameters":params
             }),

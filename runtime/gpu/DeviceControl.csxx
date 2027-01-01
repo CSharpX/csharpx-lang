@@ -210,18 +210,31 @@ public static partial class Cuda
         return cudaErrorUnsupportedLimit;
     }
 
+    // Only the kernel layout determines the shared allocation. The CPU
+    // and Ascend emitters expose no independent CUDA partition preference.
     public static int cudaDeviceGetCacheConfig(out int pCacheConfig)
     {
         pCacheConfig = cudaFuncCachePreferNone;
-        return cudaErrorNotSupported;
+        return cudaSuccess;
     }
-    public static int cudaDeviceSetCacheConfig(int cacheConfig) => cudaErrorNotSupported;
+    public static int cudaDeviceSetCacheConfig(int cacheConfig)
+        => cacheConfig >= cudaFuncCachePreferNone && cacheConfig <= cudaFuncCachePreferEqual
+            ? cudaSuccess : cudaErrorInvalidValue;
     public static int cudaDeviceGetSharedMemConfig(out int pConfig)
     {
+#if CSXX_ASCEND
+        // The UB bank layout is not a CUDA four/eight-byte bank mode.
         pConfig = cudaSharedMemBankSizeDefault;
         return cudaErrorNotSupported;
+#else
+        // The reference backend models shared int, uint and float words.
+        pConfig = cudaSharedMemBankSizeFourByte;
+        return cudaSuccess;
+#endif
     }
-    public static int cudaDeviceSetSharedMemConfig(int config) => cudaErrorNotSupported;
+    public static int cudaDeviceSetSharedMemConfig(int config)
+        => config >= cudaSharedMemBankSizeDefault && config <= cudaSharedMemBankSizeEightByte
+            ? cudaSuccess : cudaErrorInvalidValue;
     public static int cudaDeviceGetTexture1DLinearMaxWidth(out ulong maxWidthInElements, ref cudaChannelFormatDesc fmtDesc, int device)
     {
         maxWidthInElements = 0;

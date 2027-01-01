@@ -110,9 +110,25 @@ if (pciDevice != 1 || shortDevice != 0 || noFunction != 2 || domainId != 10 || b
     cudaDeviceGetAttribute(out int malformed, cudaDevAttrPciBusId, 2) != cudaErrorInvalidValue || malformed != 0 ||
     cudaDeviceGetByPCIBusId(out int lost, "0:000:") != cudaErrorInvalidValue ||
     cudaDeviceGetByPCIBusId(out lost, "0:101:3.0") != cudaErrorInvalidValue ||
-    cudaDeviceGetByPCIBusId(out lost, "ff:00.0") != 512 ||
-    cudaDeviceGetCacheConfig(out int cache) != cudaErrorNotSupported || cache != 0)
+    cudaDeviceGetByPCIBusId(out lost, "ff:00.0") != 512)
     throw new Exception("PCI ID mapping");
+Check(cudaThreadSetCacheConfig(cudaFuncCachePreferShared));
+Check(cudaDeviceGetCacheConfig(out int cache));
+Check(cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte));
+// The first graph tile in GpuMatmul has no raw public kernel handle.
+nint tiled = new IntPtr(-1L);
+Check(cudaFuncGetName(out string tileName, tiled));
+if (tileName != "Matmul" || Kernel(tileName) != IntPtr.Zero)
+    throw new Exception("Unexpected graph tile metadata");
+Check(cudaFuncSetCacheConfig(tiled, cudaFuncCachePreferL1));
+Check(cudaFuncSetSharedMemConfig(tiled, cudaSharedMemBankSizeFourByte));
+if (cache != cudaFuncCachePreferNone ||
+    cudaDeviceGetSharedMemConfig(out int bank) != cudaErrorNotSupported || bank != cudaSharedMemBankSizeDefault ||
+    cudaThreadSetCacheConfig(4) != cudaErrorInvalidValue ||
+    cudaFuncSetSharedMemConfig(IntPtr.Zero, 1) != cudaErrorInvalidDeviceFunction ||
+    cudaFuncSetSharedMemConfig(tiled, -1) != cudaErrorInvalidValue ||
+    cudaFuncSetCacheConfig(tiled, 4) != cudaErrorInvalidValue)
+    throw new Exception("Ascend fixed cache policy");
 Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 1));
 if (prop.pciDomainID != 10 || prop.pciBusID != 189 || prop.pciDeviceID != 15)
     throw new Exception("PCI property fields");

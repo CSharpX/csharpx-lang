@@ -244,8 +244,10 @@ public static partial class Cuda
         return cudaErrorNotSupported;
     }
     public static int cudaFuncSetAttribute(nint func, int attr, int value) => cudaErrorNotSupported;
-    public static int cudaFuncSetCacheConfig(nint func, int cacheConfig) => cudaErrorNotSupported;
-    public static int cudaFuncSetSharedMemConfig(nint func, int config) => cudaErrorNotSupported;
+    public static int cudaFuncSetCacheConfig(nint func, int cacheConfig)
+        => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetCacheConfig(cacheConfig);
+    public static int cudaFuncSetSharedMemConfig(nint func, int config)
+        => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetSharedMemConfig(config);
     public static int cudaLaunchCooperativeKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
         => cudaErrorNotSupported;
     public static int cudaLaunchCooperativeKernelMultiDevice(nint launchParamsList, uint numDevices, uint flags)

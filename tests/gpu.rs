@@ -4058,6 +4058,13 @@ var f = Kernel("Affine");
 var g = new dim3(1);
 var b = new Dim3(16, 2, 1);
 Check(cudaGetKernel(out nint handle,f));
+Check(cudaFuncSetCacheConfig(f,cudaFuncCachePreferShared));
+Check(cudaFuncSetSharedMemConfig(f,cudaSharedMemBankSizeDefault));
+if (cudaFuncSetCacheConfig(IntPtr.Zero,0) != cudaErrorInvalidDeviceFunction ||
+    cudaFuncSetSharedMemConfig(IntPtr.Zero,0) != cudaErrorInvalidDeviceFunction ||
+    cudaFuncSetCacheConfig(f,-1) != cudaErrorInvalidValue ||
+    cudaFuncSetSharedMemConfig(f,3) != cudaErrorInvalidValue)
+    throw new Exception("Kernel cache policy");
 if (handle != f || cudaLaunchKernel(IntPtr.Zero,g,b,IntPtr.Zero) != cudaErrorInvalidDeviceFunction ||
     cudaFuncGetParamInfo(f,7UL,out ulong size,out ulong offset) != cudaErrorInvalidValue ||
     cudaLaunchKernel(f,g,b,IntPtr.Zero) != cudaErrorInvalidValue ||
@@ -4797,8 +4804,19 @@ if (prop.Name != Backend || prop.warpSize != 32 || prop.multiProcessorCount != 1
     cudaGetErrorName(cudaErrorUnsupportedLimit) != "cudaErrorUnsupportedLimit" ||
     cudaDeviceSetLimit(cudaLimitStackSize, 512UL) != cudaErrorUnsupportedLimit ||
     cudaDeviceGetPCIBusId(out string pci, 0) != cudaErrorNotSupported || pci != "" ||
-    cudaThreadGetCacheConfig(out int config) != cudaErrorNotSupported || config != cudaFuncCachePreferNone ||
+    cudaThreadGetCacheConfig(out int config) != cudaSuccess || config != cudaFuncCachePreferNone ||
     cudaInitDevice(0, 0U, 0U) != cudaErrorNotSupported) throw new Exception("Reference capabilities");
+for (int i = 0; i <= 3; i++) {
+    Check(cudaDeviceSetCacheConfig(i));
+    Check(cudaThreadSetCacheConfig(i));
+    if (i < 3) Check(cudaDeviceSetSharedMemConfig(i));
+}
+Check(cudaDeviceGetCacheConfig(out config));
+Check(cudaDeviceGetSharedMemConfig(out int bank));
+if (config != cudaFuncCachePreferNone || bank != cudaSharedMemBankSizeFourByte ||
+    cudaThreadSetCacheConfig(-1) != cudaErrorInvalidValue || cudaDeviceSetCacheConfig(4) != cudaErrorInvalidValue ||
+    cudaDeviceSetSharedMemConfig(-1) != cudaErrorInvalidValue || cudaDeviceSetSharedMemConfig(3) != cudaErrorInvalidValue)
+    throw new Exception("Reference cache policy");
 Check(cudaMalloc(out nint src, 48UL));
 Check(cudaMalloc(out nint dst, 48UL));
 try {

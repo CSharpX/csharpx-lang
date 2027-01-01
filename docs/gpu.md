@@ -1495,8 +1495,18 @@ for valid sizes. CANN applies these settings process-wide. A later change may
 require a device reset and reselection to take effect. A failed initialization
 releases the acquired runtime reference. Earlier successful limit writes can
 remain in effect. The CPU model and A2/A3 report `cudaErrorUnsupportedLimit`.
-CUDA-specific cache partition, shared bank, resource interop and
-RDMA controls return `cudaErrorNotSupported` outside NVIDIA.
+The CPU and Ascend emitters decide the shared allocation from the kernel.
+They accept valid device, legacy thread and per-function cache preferences
+as hints, following the [CUDA fixed-partition rules](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html).
+The cache preference reads back as `cudaFuncCachePreferNone`. These hints
+do not resize the [SIMT data cache](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/programming_guide/programming_model/ai_core_simt_programming/memory_hierarchy.md) or change UB layout.
+The [bank width setters](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE__DEPRECATED.html)
+validate the enum and leave the fixed layout unchanged. A function hint
+also requires a recognized kernel handle. The CPU model reports four-byte
+shared words. Ascend reports `cudaErrorNotSupported` for the width query
+because its [UB bank organization](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/operator_practice/simd_operator_optimization/memory_access/avoid_ub_bank_conflict/avoid_bank_conflict_npu_arch_3510.md)
+cannot be expressed by the CUDA four/eight-byte modes. External resource
+interop and RDMA controls remain unsupported outside NVIDIA.
 
 [DriverInterop.csxx](../runtime/gpu/DriverInterop.csxx) exposes the CUDA 12.6
 [driver entry point queries](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DRIVER__ENTRY__POINT.html).

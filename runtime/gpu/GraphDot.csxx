@@ -101,6 +101,14 @@ internal static unsafe partial class GpuGraphs
                 output.Append(" pitch=").Append(f.pitch).Append(" dst=").Append(f.dst.ToInt64());
             }
         }
+        else if (GpuSemaphores.IsNode(p.Kind))
+        {
+            bool signal = p.Kind == Cuda.cudaGraphNodeTypeExtSemaphoreSignal;
+            output.Append(signal ? "ExternalSemaphoresSignal" : "ExternalSemaphoresWait");
+            uint mask = signal ? Cuda.cudaGraphDebugDotFlagsExtSemasSignalNodeParams
+                               : Cuda.cudaGraphDebugDotFlagsExtSemasWaitNodeParams;
+            if ((flags & mask) != 0U) output.Append("\\nnumExtSems=").Append((int)p.SemaphoreCount);
+        }
         else if (p.Kind == Cuda.cudaGraphNodeTypeHost)
         {
             output.Append("Host");

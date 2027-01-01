@@ -366,7 +366,7 @@ public static partial class Cuda
     }
 #elif CSXX_ASCEND
     [DllImport("ascendcl", EntryPoint = "aclrtLaunchHostFunc")]
-    private static extern int LaunchHost(nint stream, nint fn, nint args);
+    internal static extern int LaunchHost(nint stream, nint fn, nint args);
 
     private const uint ACL_EVENT_IPC = 64U;
     [DllImport("ascendcl")]

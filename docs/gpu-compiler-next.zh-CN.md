@@ -3528,3 +3528,11 @@ int sum = __reduce_add_sync(mask, value);
 - [布尔选择](gpu-compiler-tasks.zh-CN.md#41标量辅助函数进入-tile-ir) 允许同一个 Tile 函数根据启动参数决定对数底数。[实数计算](../libraries/TorchSharp/PairMath.csxx) 先提取较大项，使用 `log1p` 保留较小项。相等的无穷输入直接返回同号无穷。前向和普通反向各有一个 FP32 设备入口，构建高阶导数图时保留组合公式。
 - [复数计算](../libraries/TorchSharp/ComplexExponents.csxx) 由实部选择基准，保留基准项相位所在的周期，分开处理两侧同为负无穷或正无穷的情况。`logaddexp2` 只接受实浮点结果。`float_power` 固定提升到 Double 或 ComplexDouble，原地更新要求目标已有所需精度。复数张量幂独立处理零底数及共轭导数。
 - [实数样例](../tests/gpu/TorchLogPairs.csxx) 覆盖极端输入、驻留、混合二阶导数和原地幂更新。`log_pairs` 两条路径各 65 个张量、595 个值，最大归一化差值 1.52e-7。`complex_arithmetic` 与 `tensor_powers` 合计 208 个张量、5,224 个值，两条路径最大归一化差值 3.52e-7。静态检查包括 346 个库入口、218 个 Tile 和 452 个 SM80 PTX 入口。四个硬件目标均通过 65 个编译探针。
+
+## P0.134　跨进程信号量、异步回调和图快照
+
+- [导入层](../runtime/gpu/DrmSync.csxx) 对照 [CUDA 12.6 外部资源约定](https://docs.nvidia.com/cuda/archive/12.6.3/cuda-runtime-api/group__CUDART__EXTRES__INTEROP.html) 和 [Linux DRM syncobj](https://docs.kernel.org/gpu/drm-mm.html)。先探测动态库、符号及渲染节点能力，再执行 `drmSyncobjFDToHandle`。失败后调用方保有原 FD，成功后每个导入持有独立的 DRM 文件和句柄。这里不对普通 Vulkan FD、单次 sync_file 栅栏、图形内存或厂商间缓存一致性作保证。
+- [批处理](../runtime/gpu/ExternalSemaphores.csxx) 先核对所有键、数量、重复项、标志和时间线值。向上对齐到 8 字节后保存每项的强引用和 64 位数值。CPU 直接执行，昇腾用 [aclrtLaunchHostFunc](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/API/runtimeapi/aclcppdevg_03_1959.html) 排入流。回调只用原生数据和 DRM，最后一次原子写发布完成状态。宿主在设备、流和提交序号都匹配时报告异步错误。销毁仍在使用的句柄返回 600。生产者必须能独立运行，避免等待自身工作线程。
+- [图参数](../runtime/gpu/GraphData.csxx) 深复制两个数组。[通用 V2 节点](../runtime/gpu/GraphGeneric.csxx) 和专用入口共用校验。替换时先拷贝再释放，允许将 GetParams 的结果传回 SetParams。可执行图固定数量。昇腾用 `cudaStreamBeginCaptureToGraph` 走显式图，原生 RI 捕获拒绝复用单次回调包。
+- 编译器下一步可在动态导入表里按 `(library, EntryPoint, calling convention, ABI signature)` 合并完全相同的声明。现在两份相同的 `csharpx_close_fd` 或两份同库同入口的 `aclrtSynchronizeStream` 会触发 CSXX2011。保留各个 CSharpX 声明的可见性和源码位置，只让 LLVM 声明及动态地址缓存共用。对同名但指针宽度、结构体按值传递、整数位宽或调用约定不同的声明，继续拒绝并给出两处位置。回归用两个类中的私有声明、同名不同库和冲突签名各一例。
+- `cargo test --release --test gpu -- external_semaphores external_cuda_abi` 在 [调用侧](../tests/gpu/ExternalSemaphores.csxx) 使用真实文件描述符和 [模拟驱动](../tests/gpu/drm_sync.c)。独立的 [Linux 检查](../tools/verify_gpu_semaphores.py) 用 `drmSyncobjQuery` 在父进程核对点 4,294,967,299，二值对象用零超时确认已复位。无设备时跳过，不计真机通过。

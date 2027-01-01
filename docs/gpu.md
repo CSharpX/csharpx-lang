@@ -1899,8 +1899,8 @@ validate the enum and leave the fixed layout unchanged. A function hint
 also requires a recognized kernel handle. The CPU model reports four-byte
 shared words. Ascend reports `cudaErrorNotSupported` for the width query
 because its [UB bank organization](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/programug/Ascendcopdevg/docs/en/guide/operator_practice/simd_operator_optimization/memory_access/avoid_ub_bank_conflict/avoid_bank_conflict_npu_arch_3510.md)
-cannot be expressed by the CUDA four/eight-byte modes. External resource
-interop and RDMA controls remain unsupported outside NVIDIA.
+cannot be expressed by the CUDA four/eight-byte modes. External graphics
+memory and RDMA controls remain unsupported outside NVIDIA.
 
 [DriverInterop.csxx](../runtime/gpu/DriverInterop.csxx) exposes the CUDA 12.6
 [driver entry point queries](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DRIVER__ENTRY__POINT.html).
@@ -2016,9 +2016,41 @@ parameter arrays. Zero the entire payload including reserved fields first.
 For timeline semaphores, set `p.@params.fence.value`. Signal and wait use the
 v2 binary entry points. Complete pending operations before destroying the
 semaphores. The ABI probes [use test handles](../tests/gpu/CudaExternal.csxx)
-and do not exercise an actual graphics driver. CPU and Ascend return
-`cudaErrorNotSupported` without consuming the OS handle. Use the IPC path
-below to share vendor allocations between compatible processes.
+and do not exercise an actual graphics driver.
+
+On Linux the CPU and Ascend paths can import a whole [DRM syncobj](https://docs.kernel.org/gpu/drm-mm.html#drm-sync-objects)
+via `cudaExternalSemaphoreHandleTypeOpaqueFd` (binary) or
+`cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd`. The exporter must
+supply a DRM opaque object FD. A sync_file exports one fence and is
+incompatible. A Vulkan opaque descriptor need not be a DRM syncobj.
+The import requires libdrm.so.2, access to a render node and the relevant
+kernel capability. It consumes the descriptor only on success. External
+memory, graphics mappings and other semaphore types still return
+`cudaErrorNotSupported`. Use IPC below to share vendor allocations.
+
+Submit distinct handles, zero flags and a zero binary value. Signal
+strictly increasing positive timeline points. Waiting for zero is immediate.
+A binary wait consumes one signal. Arrange an independent producer or signal
+first. CPU waits block the submitting thread. Ascend waits block an ACL
+host worker and must never depend on a callback queued behind the wait.
+These are host waits and provide no external mapping cache maintenance.
+
+Explicit graphs and `cudaStreamBeginCaptureToGraph` copy both input arrays.
+Keep imports alive through every launch. An executable update must preserve
+the semaphore count. Native CANN RI capture rejects the single-use callback.
+Synchronize the stream or device to observe async DRM failures before
+destroying the imports. See the [test double](../tests/gpu/drm_sync.c)
+and the [Linux owner test](../tools/verify_gpu_semaphores.py).
+
+```sh
+python3 tools/verify_gpu_semaphores.py target/release/csxx --backend cpu
+python3 tools/verify_gpu_semaphores.py target/release/csxx --backend ascend-a2
+```
+
+The owner test exports two descriptors to a separate CSharpX process.
+The child waits, runs a kernel and signals a 64-bit point. The owner checks
+the binary reset and queries the timeline. Exit 77 means a missing Linux DRM
+prerequisite. Use `--check-only` for compile checks without the driver.
 
 ### Interprocess memory and events
 

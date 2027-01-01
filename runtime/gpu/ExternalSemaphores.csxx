@@ -1,0 +1,351 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// The registry owns open DRM render files, never the caller's array storage.
+// Graphs retain opaque keys. Submissions acquire strong references separately
+// so replacing a graph node cannot change the work already queued on a stream.
+internal static unsafe class GpuSemaphores
+{
+    private struct Slot
+    {
+        internal nint Key;
+        internal nint Next;
+        internal int Fd;
+        internal uint Token;
+        internal bool Timeline;
+        internal int Users;
+        internal long Seen;
+    }
+
+    private struct Batch
+    {
+        internal int Count;
+        internal bool Signal;
+#if CSXX_ASCEND
+        internal int Status;
+        internal int Device;
+        internal nint Stream;
+        internal nint Next;
+        internal long Order;
+        internal int Done;
+#endif
+    }
+
+    private struct Item
+    {
+        internal nint Owner;
+        internal ulong Point;
+    }
+
+    private static int gate;
+    private static long sequence;
+    private static long validation;
+    private static nint first;
+#if CSXX_ASCEND
+    private static nint pending;
+    private static long submissions;
+#endif
+
+    private static void Enter()
+    {
+        while (Interlocked.CompareExchange(ref gate,1,0) != 0) {}
+    }
+
+    private static void Exit() => Interlocked.Exchange(ref gate,0);
+
+    internal static int Import(out nint key, cudaExternalSemaphoreHandleDesc desc)
+    {
+        key = IntPtr.Zero;
+        bool timeline = desc.type == cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd;
+        if (!timeline && desc.type != cudaExternalSemaphoreHandleTypeOpaqueFd) return cudaErrorNotSupported;
+        if (desc.flags != 0U || desc.handle.fd < 0) return cudaErrorInvalidValue;
+        Slot* slot = (Slot*)NativeMemory.AllocZeroed((nuint)sizeof(Slot));
+        int rc = DrmSync.Import(desc.handle.fd,timeline,out int fd,out uint token);
+        if (rc != cudaSuccess)
+        {
+            NativeMemory.Free((void*)slot);
+            return rc;
+        }
+        slot->Key = new IntPtr(0x5100000000000000L + Interlocked.Increment(ref sequence));
+        slot->Fd = fd;
+        slot->Token = token;
+        slot->Timeline = timeline;
+        CloseFd(desc.handle.fd);
+        Enter();
+        slot->Next = first;
+        first = (nint)slot;
+        key = slot->Key;
+        Exit();
+        return cudaSuccess;
+    }
+
+    internal static int Destroy(nint key)
+    {
+        Enter();
+        Reap(false,0,IntPtr.Zero,false,0L);
+        nint previous = IntPtr.Zero;
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            Slot* slot = (Slot*)cursor;
+            if (slot->Key == key)
+            {
+                if (slot->Users != 0)
+                {
+                    Exit();
+                    return cudaErrorNotReady;
+                }
+                if (previous == IntPtr.Zero) first = slot->Next;
+                else ((Slot*)previous)->Next = slot->Next;
+                Exit();
+                int rc = DrmSync.Close(slot->Fd,slot->Token);
+                NativeMemory.Free((void*)slot);
+                return rc;
+            }
+            previous = cursor;
+            cursor = slot->Next;
+        }
+        Exit();
+        return cudaErrorInvalidResourceHandle;
+    }
+
+    internal static bool IsNode(int kind)
+        => kind == cudaGraphNodeTypeExtSemaphoreSignal || kind == cudaGraphNodeTypeExtSemaphoreWait;
+
+    internal static GraphParams Node(bool signal, nint handles, nint args, uint count)
+        => new GraphParams {
+            Kind = signal ? cudaGraphNodeTypeExtSemaphoreSignal : cudaGraphNodeTypeExtSemaphoreWait,
+            Semaphores = handles, SemaphoreParams = args, SemaphoreCount = count
+        };
+
+    private static int Stride(int kind)
+        => kind == cudaGraphNodeTypeExtSemaphoreSignal ?
+           sizeof(cudaExternalSemaphoreSignalParams) : sizeof(cudaExternalSemaphoreWaitParams);
+
+    // Always copy both arrays, including when the input came from GetParams
+    // and still points into the node that is about to be replaced.
+    internal static GraphParams Snapshot(GraphParams p)
+    {
+        int n = (int)p.SemaphoreCount;
+        int keys = n * sizeof(nint);
+        int args = n * Stride(p.Kind);
+        byte* copy = (byte*)NativeMemory.Alloc((nuint)(keys + args));
+        NativeMemory.Copy((void*)p.Semaphores,copy,(nuint)keys);
+        NativeMemory.Copy((void*)p.SemaphoreParams,copy+keys,(nuint)args);
+        p.Semaphores = (nint)copy;
+        p.SemaphoreParams = (nint)(copy+keys);
+        return p;
+    }
+
+    private static bool ValidArrays(GraphParams p)
+        => p.Semaphores != IntPtr.Zero && p.SemaphoreParams != IntPtr.Zero &&
+           p.SemaphoreCount != 0U && p.SemaphoreCount <= (uint)(int.MaxValue / (sizeof(nint) + Stride(p.Kind)));
+
+    // Called with the registry locked. Resolve every key before pinning any
+    // object. A duplicate binary wait would consume its own pending signal.
+    private static int Resolve(GraphParams p, nint items)
+    {
+        long stamp = ++validation;
+        nint* keys = (nint*)p.Semaphores;
+        Item* entries = (Item*)items;
+        for (int i = 0; i < (int)p.SemaphoreCount; i++)
+        {
+            nint cursor = first;
+            while (cursor != IntPtr.Zero && ((Slot*)cursor)->Key != keys[i])
+                cursor = ((Slot*)cursor)->Next;
+            if (cursor == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
+            Slot* slot = (Slot*)cursor;
+            if (slot->Seen == stamp) return cudaErrorInvalidValue;
+            slot->Seen = stamp;
+            ulong point;
+            if (p.Kind == cudaGraphNodeTypeExtSemaphoreSignal)
+            {
+                cudaExternalSemaphoreSignalParams* args = (cudaExternalSemaphoreSignalParams*)p.SemaphoreParams;
+                if (args[i].flags != 0U) return cudaErrorInvalidValue;
+                point = args[i].@params.fence.value;
+                // In the DRM ABI a signal at point zero sets a binary fence.
+                if (slot->Timeline && point == 0UL) return cudaErrorInvalidValue;
+            }
+            else
+            {
+                cudaExternalSemaphoreWaitParams* args = (cudaExternalSemaphoreWaitParams*)p.SemaphoreParams;
+                if (args[i].flags != 0U) return cudaErrorInvalidValue;
+                point = args[i].@params.fence.value;
+            }
+            if (!slot->Timeline && point != 0UL) return cudaErrorInvalidValue;
+            if (items != IntPtr.Zero)
+            {
+                entries[i].Owner = cursor;
+                entries[i].Point = point;
+            }
+        }
+        return cudaSuccess;
+    }
+
+    internal static int Validate(GraphParams p)
+    {
+        if (!ValidArrays(p)) return cudaErrorInvalidValue;
+        Enter();
+        int rc = Resolve(p,IntPtr.Zero);
+        Exit();
+        return rc;
+    }
+
+    private static int ItemOffset() => (sizeof(Batch) + 7) & ~7;
+
+    private static Item* Items(Batch* batch)
+        => (Item*)((byte*)batch + ItemOffset());
+
+    private static void Release(Batch* batch)
+    {
+        Item* entries = Items(batch);
+        for (int i = 0; i < batch->Count; i++)
+        {
+            Slot* slot = (Slot*)entries[i].Owner;
+            slot->Users--;
+        }
+        batch->Count = 0;
+    }
+
+    private static int Apply(Batch* batch)
+    {
+        Item* entries = Items(batch);
+        for (int i = 0; i < batch->Count; i++)
+        {
+            Slot* slot = (Slot*)entries[i].Owner;
+            int rc = DrmSync.Apply(slot->Fd,slot->Token,slot->Timeline,batch->Signal,entries[i].Point);
+            if (rc != cudaSuccess) return rc;
+        }
+        return cudaSuccess;
+    }
+
+#if CSXX_ASCEND
+    // Never call ACL, take registry locks or free memory on an ACL worker.
+    [UnmanagedCallersOnly]
+    private static void Process(nint state)
+    {
+        Batch* batch = (Batch*)state;
+        batch->Status = Apply(batch);
+        Interlocked.Exchange(ref batch->Done,1);
+    }
+
+    internal static long BeforeSync()
+    {
+        Enter();
+        long through = pending == IntPtr.Zero ? 0L : submissions;
+        Exit();
+        return through;
+    }
+
+    internal static int AfterSync(int rc, nint stream, bool deviceWide, long through)
+    {
+        if (rc != cudaSuccess || through == 0L) return rc;
+        rc = cudaGetDevice(out int device);
+        if (rc != cudaSuccess) return rc;
+        Enter();
+        rc = Reap(true,device,stream,deviceWide,through);
+        Exit();
+        return rc;
+    }
+#endif
+
+    // Under the lock. Completed failures release pins immediately but stay
+    // reportable until synchronization covers this device, stream and order.
+    private static int Reap(bool sync, int device, nint stream, bool deviceWide, long through)
+    {
+        int rc = cudaSuccess;
+#if CSXX_ASCEND
+        nint previous = IntPtr.Zero;
+        nint cursor = pending;
+        while (cursor != IntPtr.Zero)
+        {
+            Batch* batch = (Batch*)cursor;
+            nint next = batch->Next;
+            if (Interlocked.CompareExchange(ref batch->Done,0,0) != 0)
+            {
+                if (batch->Count != 0) Release(batch);
+                if (batch->Status == cudaSuccess || (sync && batch->Device == device &&
+                    (deviceWide || batch->Stream == stream) && batch->Order <= through))
+                {
+                    if (previous == IntPtr.Zero) pending = next;
+                    else ((Batch*)previous)->Next = next;
+                    if (batch->Status != cudaSuccess) rc = batch->Status;
+                    NativeMemory.Free((void*)batch);
+                    cursor = next;
+                    continue;
+                }
+            }
+            previous = cursor;
+            cursor = next;
+        }
+#endif
+        return rc;
+    }
+
+    internal static int Submit(GraphParams p, nint stream)
+    {
+        if (!ValidArrays(p)) return cudaErrorInvalidValue;
+        int rc = GpuGraphs.BeforeLaunch(stream,out bool capture);
+        if (rc != cudaSuccess) return rc;
+        if (capture) return GpuGraphs.CaptureSemaphores(stream,p);
+#if CSXX_CPU
+        rc = cudaStreamGetFlags(stream,out uint flags);
+#else
+        // A replayable native RI capture cannot own our single-use packet.
+        // cudaStreamBeginCaptureToGraph goes through CaptureSemaphores above.
+        if (stream != IntPtr.Zero)
+        {
+            rc = cudaStreamIsCapturing(stream,out int status);
+            if (rc != cudaSuccess) return rc;
+            if (status != cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+        }
+        rc = cudaGetDevice(out int device);
+#endif
+        if (rc != cudaSuccess) return rc;
+        int count = (int)p.SemaphoreCount;
+        Batch* batch = (Batch*)NativeMemory.AllocZeroed((nuint)(ItemOffset() + count*sizeof(Item)));
+        batch->Signal = p.Kind == cudaGraphNodeTypeExtSemaphoreSignal;
+        Item* entries = Items(batch);
+        Enter();
+        Reap(false,0,IntPtr.Zero,false,0L);
+        rc = Resolve(p,(nint)entries);
+        if (rc == cudaSuccess)
+        {
+            batch->Count = count;
+            for (int i = 0; i < count; i++)
+            {
+                Slot* slot = (Slot*)entries[i].Owner;
+                slot->Users++;
+            }
+        }
+        Exit();
+        if (rc == cudaSuccess)
+        {
+#if CSXX_ASCEND
+            batch->Device = device;
+            batch->Stream = stream;
+            rc = Cuda.LaunchHost(stream,Marshal.GetFunctionPointer(GpuSemaphores.Process),(nint)batch);
+            if (rc == cudaSuccess)
+            {
+                Enter();
+                batch->Order = Interlocked.Increment(ref submissions);
+                batch->Next = pending;
+                pending = (nint)batch;
+                Exit();
+                return cudaSuccess;
+            }
+#else
+            rc = Apply(batch);
+#endif
+            Enter();
+            Release(batch);
+            Exit();
+        }
+        NativeMemory.Free((void*)batch);
+        return rc;
+    }
+}
+#endif

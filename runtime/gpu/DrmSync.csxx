@@ -1,0 +1,107 @@
+#if CSXX_CPU || CSXX_ASCEND
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+// Linux DRM opaque syncobj FDs share the whole object. A sync_file FD
+// exports a single fence and must never be accepted as an opaque semaphore.
+// libdrm is optional. Probe the whole required API before consuming an FD.
+internal static unsafe class DrmSync
+{
+    [DllImport("libdrm.so.2")]
+    private static extern int drmOpenRender(int minor);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmClose(int fd);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmGetCap(int fd, ulong capability, out ulong supported);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjFDToHandle(int fd, int objectFd, out uint handle);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjDestroy(int fd, uint handle);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjSignal(int fd, uint* handles, uint count);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjWait(int fd, uint* handles, uint count,
+                                             long timeout, uint flags, out uint first);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjReset(int fd, uint* handles, uint count);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjTimelineSignal(int fd, uint* handles, ulong* points, uint count);
+    [DllImport("libdrm.so.2")]
+    private static extern int drmSyncobjTimelineWait(int fd, uint* handles, ulong* points, uint count,
+                                                     long timeout, uint flags, out uint first);
+
+    private static bool Has(nint library, string symbol)
+        => NativeLibrary.TryGetExport(library,symbol,out nint address);
+
+    private static bool Available(bool timeline)
+    {
+        if (!NativeLibrary.TryLoad("libdrm.so.2",out nint library)) return false;
+        try
+        {
+            if (!Has(library,"drmOpenRender") || !Has(library,"drmClose") ||
+                !Has(library,"drmGetCap") || !Has(library,"drmSyncobjFDToHandle") ||
+                !Has(library,"drmSyncobjDestroy")) return false;
+            if (timeline) return Has(library,"drmSyncobjTimelineWait") && Has(library,"drmSyncobjTimelineSignal");
+            return Has(library,"drmSyncobjSignal") && Has(library,"drmSyncobjWait") && Has(library,"drmSyncobjReset");
+        }
+        finally { NativeLibrary.Free(library); }
+    }
+
+    internal static int Import(int source, bool timeline, out int fd, out uint handle)
+    {
+        fd=-1;
+        handle=0U;
+        if (source<0) return cudaErrorInvalidValue;
+        if (!Available(timeline)) return cudaErrorNotSupported;
+        int result=cudaErrorNotSupported;
+        // No primary or control nodes. A fresh render file owns its own
+        // handle namespace and stays open for this import's lifetime.
+        for (int minor=128;minor<192;minor++)
+        {
+            int device=drmOpenRender(minor);
+            if (device<0) continue;
+            ulong capability=timeline ? 0x14UL : 0x13UL;
+            if (drmGetCap(device,capability,out ulong supported)==0 && supported!=0UL)
+            {
+                if (drmSyncobjFDToHandle(device,source,out uint token)==0)
+                {
+                    fd=device;
+                    handle=token;
+                    return cudaSuccess;
+                }
+                result=cudaErrorInvalidResourceHandle;
+            }
+            drmClose(device);
+        }
+        return result;
+    }
+
+    internal static int Close(int fd, uint handle)
+    {
+        int rc=drmSyncobjDestroy(fd,handle);
+        int closed=drmClose(fd);
+        return rc==0 && closed==0 ? cudaSuccess : cudaErrorOperatingSystem;
+    }
+
+    internal static int Apply(int fd, uint handle, bool timeline, bool signal, ulong point)
+    {
+        const uint WaitForSubmit=2U;
+        int rc;
+        if (timeline)
+        {
+            // Point zero is already reached and is not a binary fence wait.
+            if (!signal && point==0UL) return cudaSuccess;
+            rc=signal ? drmSyncobjTimelineSignal(fd,&handle,&point,1U)
+                      : drmSyncobjTimelineWait(fd,&handle,&point,1U,long.MaxValue,WaitForSubmit,out _);
+        }
+        else if (signal) rc=drmSyncobjSignal(fd,&handle,1U);
+        else
+        {
+            rc=drmSyncobjWait(fd,&handle,1U,long.MaxValue,WaitForSubmit,out _);
+            if (rc==0) rc=drmSyncobjReset(fd,&handle,1U);
+        }
+        return rc==0 ? cudaSuccess : cudaErrorOperatingSystem;
+    }
+}
+#endif

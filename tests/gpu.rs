@@ -1870,6 +1870,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/ExternalResources.csxx").unwrap(),
         ),
         (
+            "DrmSync.csxx",
+            fs::read_to_string("runtime/gpu/DrmSync.csxx").unwrap(),
+        ),
+        (
+            "ExternalSemaphores.csxx",
+            fs::read_to_string("runtime/gpu/ExternalSemaphores.csxx").unwrap(),
+        ),
+        (
             "GraphConditional.csxx",
             fs::read_to_string("runtime/gpu/GraphConditional.csxx").unwrap(),
         ),
@@ -4737,6 +4745,67 @@ fn symbols_cuda_abi_preserves_offsets_stream_and_graph_handles() {
         "CudaSymbols.csxx",
         "CUDA symbols ABI passed\n",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn external_semaphores_own_fds_capture_arrays_and_fence_pending_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir
+        .path()
+        .join(format!("libsync{}", std::env::consts::DLL_SUFFIX));
+    success(
+        Command::new(std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into()))
+            .args(["-std=c11", "-fPIC", "-shared", "tests/gpu/drm_sync.c", "-o"])
+            .arg(&library),
+    );
+    for (backend, symbols) in [
+        ("ascend-a2", "CSXX_ASCEND;CSXX_ASCEND_A2"),
+        ("cpu", "CSXX_CPU"),
+    ] {
+        let root = dir.path().join(backend);
+        fs::create_dir(&root).unwrap();
+        let project = format!(
+            r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
+            <DefineConstants>{symbols};CSXX_GPU_HOST</DefineConstants>
+        </PropertyGroup></Project>"#
+        );
+        fs::write(root.join("Probe.csxxproj"), project).unwrap();
+        let bindings = success(&mut gpu(
+            "bindings",
+            Path::new("examples/GpuMatmul"),
+            backend,
+        ));
+        fs::write(root.join("Bindings.csxx"), bindings).unwrap();
+        let mock = |file: &Path| {
+            fs::read_to_string(file)
+                .unwrap()
+                .replace("\"ascendcl\"", &format!("{library:?}"))
+                .replace("\"libdrm.so.2\"", &format!("{library:?}"))
+        };
+        for entry in fs::read_dir("runtime/gpu").unwrap() {
+            let path = entry.unwrap().path();
+            // AscendMm is already emitted inside the device bindings.
+            if path.extension().is_some_and(|ext| ext == "csxx") && !path.ends_with("AscendMm.csxx")
+            {
+                fs::write(root.join(path.file_name().unwrap()), mock(&path)).unwrap();
+            }
+        }
+        fs::write(
+            root.join("Program.csxx"),
+            mock(Path::new("tests/gpu/ExternalSemaphores.csxx")),
+        )
+        .unwrap();
+        assert_eq!(
+            success(
+                Command::new(env!("CARGO_BIN_EXE_csxx"))
+                    .arg("run")
+                    .arg(root)
+                    .arg("--release")
+            ),
+            "External semaphores passed\n"
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

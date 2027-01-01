@@ -12,6 +12,9 @@ internal struct GraphParams
     internal cudaMemsetParams Fill;
     internal cudaHostNodeParams Host;
     internal nint Event;
+    internal nint Semaphores;
+    internal nint SemaphoreParams;
+    internal uint SemaphoreCount;
     internal nint Child;
     internal nint ChildStorage;
     internal ulong Condition;
@@ -70,6 +73,7 @@ internal static unsafe partial class GpuGraphs
     private static bool Updatable(GraphParams old, GraphParams next)
     {
         if (old.Kind != next.Kind) return false;
+        if (GpuSemaphores.IsNode(old.Kind)) return old.SemaphoreCount == next.SemaphoreCount;
         if (old.Kind == Cuda.cudaGraphNodeTypeConditional) return old.ConditionType == next.ConditionType;
         if (old.Kind == Cuda.cudaGraphNodeTypeMemcpy)
             return OneDimensional(old.Copy) && OneDimensional(next.Copy) && old.Copy.kind == next.Copy.kind;
@@ -82,6 +86,7 @@ internal static unsafe partial class GpuGraphs
 
     private static int ValidateParams(GraphParams p)
     {
+        if (GpuSemaphores.IsNode(p.Kind)) return GpuSemaphores.Validate(p);
         if (MemoryNode(p.Kind)) return p.Address == IntPtr.Zero ? BadNode : Cuda.cudaSuccess;
         if (p.Kind == Cuda.cudaGraphNodeTypeGraph)
             return p.Child == IntPtr.Zero ? BadNode : Cuda.cudaSuccess;
@@ -106,6 +111,7 @@ internal static unsafe partial class GpuGraphs
 
     private static GraphParams Snapshot(GraphParams p)
     {
+        if (GpuSemaphores.IsNode(p.Kind)) return GpuSemaphores.Snapshot(p);
         if (p.Kind != Cuda.cudaGraphNodeTypeKernel) return p;
         cudaKernelNodeParams k = p.Kernel;
         string layout = Cuda.KernelLayout(k.func,out string name);
@@ -133,6 +139,8 @@ internal static unsafe partial class GpuGraphs
 
     private static void DropParams(GraphParams p)
     {
+        if (GpuSemaphores.IsNode(p.Kind) && p.Semaphores != IntPtr.Zero)
+            NativeMemory.Free((void*)p.Semaphores);
         if (p.Reservation != IntPtr.Zero) DropMemory(p);
         if (p.ChildStorage != IntPtr.Zero)
         {
@@ -233,6 +241,7 @@ internal static unsafe partial class GpuGraphs
                     ? Cuda.cudaLaunchCooperativeKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream)
                     : Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
             }
+            else if (GpuSemaphores.IsNode(p.Kind)) rc = GpuSemaphores.Submit(p,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) rc = RunDag((GpuGraphStorage*)p.ChildStorage,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeConditional) rc = RunCondition(p,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) rc = Cuda.cudaMemcpy3DAsync(p.Copy,stream);

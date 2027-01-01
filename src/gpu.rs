@@ -560,6 +560,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/ExternalResources.csxx"),
         ),
         (
+            generated.join("DrmSync.csxx"),
+            include_str!("../runtime/gpu/DrmSync.csxx"),
+        ),
+        (
+            generated.join("ExternalSemaphores.csxx"),
+            include_str!("../runtime/gpu/ExternalSemaphores.csxx"),
+        ),
+        (
             generated.join("GraphConditional.csxx"),
             include_str!("../runtime/gpu/GraphConditional.csxx"),
         ),

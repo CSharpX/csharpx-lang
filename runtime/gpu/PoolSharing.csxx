@@ -5,6 +5,12 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using static Cuda;
 
+public static partial class Cuda
+{
+    [DllImport("__Internal", EntryPoint = "csharpx_close_fd")]
+    internal static extern void CloseFd(int fd);
+}
+
 // A POSIX descriptor identifies a pool, never a device address. The sender
 // retains the sole writable descriptor. Recipients read its unlinked file
 // using positional I/O, so dup and SCM_RIGHTS never share a seek cursor.
@@ -14,8 +20,6 @@ internal static unsafe partial class GpuPools
     private static extern int NewFile(nint name, out int reader);
     [DllImport("__Internal", EntryPoint = "csharpx_duplicate_reader")]
     private static extern int Duplicate(int fd);
-    [DllImport("__Internal", EntryPoint = "csharpx_close_fd")]
-    private static extern void CloseFile(int fd);
     [DllImport("__Internal", EntryPoint = "csharpx_transfer_at")]
     private static extern int Transfer(int fd, long offset, nint data, int bytes, int write);
 
@@ -49,8 +53,8 @@ internal static unsafe partial class GpuPools
 
     private static void CloseFiles(PortablePool* pool)
     {
-        if (pool->Reader >= 0) CloseFile(pool->Reader);
-        if (pool->Writer >= 0) CloseFile(pool->Writer);
+        if (pool->Reader >= 0) CloseFd(pool->Reader);
+        if (pool->Writer >= 0) CloseFd(pool->Writer);
     }
 
     private static int CreateFiles(PortablePool* pool,int device)
@@ -109,7 +113,7 @@ internal static unsafe partial class GpuPools
                 header.Format != PoolFormat || header.Backend != Backend) return cudaErrorInvalidValue;
             return Make(out result,header.Device,0UL,false,false,false,fd);
         }
-        finally { if (result == IntPtr.Zero) CloseFile(fd); }
+        finally { if (result == IntPtr.Zero) CloseFd(fd); }
     }
 
     private static long Position(cudaMemPoolPtrExportData token) => *(long*)(&token);

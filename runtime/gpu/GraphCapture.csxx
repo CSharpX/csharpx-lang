@@ -272,6 +272,12 @@ internal static unsafe partial class GpuGraphs
         return rc;
     }
 
+    internal static int CaptureSemaphores(nint stream, GraphParams p)
+    {
+        int rc = GpuSemaphores.Validate(p);
+        return rc == 0 ? Append(stream,Snapshot(p)) : rc;
+    }
+
     private static int Append(nint stream, GraphParams p, GpuLaunchHints hints = default)
     {
         bool stored = false;

@@ -144,6 +144,16 @@ internal static unsafe partial class GpuGraphs
             used = sizeof(cudaHostNodeParamsV2);
             data.Host = *(cudaHostNodeParams*)(&p.host);
         }
+        else if (p.type == Cuda.cudaGraphNodeTypeExtSemaphoreSignal)
+        {
+            used = sizeof(cudaExternalSemaphoreSignalNodeParamsV2);
+            data = GpuSemaphores.Node(true,p.extSemSignal.extSemArray,p.extSemSignal.paramsArray,p.extSemSignal.numExtSems);
+        }
+        else if (p.type == Cuda.cudaGraphNodeTypeExtSemaphoreWait)
+        {
+            used = sizeof(cudaExternalSemaphoreWaitNodeParamsV2);
+            data = GpuSemaphores.Node(false,p.extSemWait.extSemArray,p.extSemWait.paramsArray,p.extSemWait.numExtSems);
+        }
         else if (p.type == Cuda.cudaGraphNodeTypeGraph)
         {
             used = sizeof(cudaChildGraphNodeParams);

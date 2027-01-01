@@ -221,8 +221,8 @@ public static partial class Cuda
     [DllImport("cudart")]
     public static extern int cudaGraphExecExternalSemaphoresWaitNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams);
 #else
-    // CUDA graphics handles and opaque Vulkan/D3D/NvSci imports have no
-    // corresponding CANN or CPU handle. Never consume a caller-owned fd here.
+    // The portable semaphore path accepts only Linux DRM syncobj handles.
+    // Other external memory and graphics imports retain caller ownership.
     public static int cudaImportExternalMemory(out nint extMem, ref cudaExternalMemoryHandleDesc memHandleDesc)
          { extMem = IntPtr.Zero;return cudaErrorNotSupported; }
     public static int cudaExternalMemoryGetMappedBuffer(out nint devPtr, nint extMem, ref cudaExternalMemoryBufferDesc bufferDesc)
@@ -232,13 +232,13 @@ public static partial class Cuda
     public static int cudaDestroyExternalMemory(nint extMem)
         => cudaErrorNotSupported;
     public static int cudaImportExternalSemaphore(out nint extSem, ref cudaExternalSemaphoreHandleDesc semHandleDesc)
-         { extSem = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuSemaphores.Import(out extSem,semHandleDesc);
     public static int cudaSignalExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default)
-        => cudaErrorNotSupported;
+        => GpuSemaphores.Submit(GpuSemaphores.Node(true,extSemArray,paramsArray,numExtSems),stream);
     public static int cudaWaitExternalSemaphoresAsync(nint extSemArray, nint paramsArray, uint numExtSems, nint stream = default)
-        => cudaErrorNotSupported;
+        => GpuSemaphores.Submit(GpuSemaphores.Node(false,extSemArray,paramsArray,numExtSems),stream);
     public static int cudaDestroyExternalSemaphore(nint extSem)
-        => cudaErrorNotSupported;
+        => GpuSemaphores.Destroy(extSem);
     public static int cudaGraphicsUnregisterResource(nint resource)
         => cudaErrorNotSupported;
     public static int cudaGraphicsResourceSetMapFlags(nint resource, uint flags)
@@ -254,20 +254,38 @@ public static partial class Cuda
     public static int cudaGraphicsResourceGetMappedMipmappedArray(out nint mipmappedArray, nint resource)
          { mipmappedArray = IntPtr.Zero;return cudaErrorNotSupported; }
     public static int cudaGraphAddExternalSemaphoresSignalNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
-         { node = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuGraphs.Add(out node,graph,dependencies,count,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
     public static int cudaGraphExternalSemaphoresSignalNodeGetParams(nint node, out cudaExternalSemaphoreSignalNodeParams nodeParams)
-         { nodeParams = default;return cudaErrorNotSupported; }
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeExtSemaphoreSignal,out GraphParams data);
+        nodeParams = new cudaExternalSemaphoreSignalNodeParams {
+            extSemArray = data.Semaphores, paramsArray = data.SemaphoreParams, numExtSems = data.SemaphoreCount
+        };
+        return rc;
+    }
     public static int cudaGraphExternalSemaphoresSignalNodeSetParams(nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
-        => cudaErrorNotSupported;
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
     public static int cudaGraphExecExternalSemaphoresSignalNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreSignalNodeParams nodeParams)
-        => cudaErrorNotSupported;
+        => GpuGraphs.Replace(exec,node,true,
+            GpuSemaphores.Node(true,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
     public static int cudaGraphAddExternalSemaphoresWaitNode(out nint node, nint graph, nint dependencies, ulong count, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
-         { node = IntPtr.Zero;return cudaErrorNotSupported; }
+        => GpuGraphs.Add(out node,graph,dependencies,count,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
     public static int cudaGraphExternalSemaphoresWaitNodeGetParams(nint node, out cudaExternalSemaphoreWaitNodeParams nodeParams)
-         { nodeParams = default;return cudaErrorNotSupported; }
+    {
+        int rc = GpuGraphs.Read(node,cudaGraphNodeTypeExtSemaphoreWait,out GraphParams data);
+        nodeParams = new cudaExternalSemaphoreWaitNodeParams {
+            extSemArray = data.Semaphores, paramsArray = data.SemaphoreParams, numExtSems = data.SemaphoreCount
+        };
+        return rc;
+    }
     public static int cudaGraphExternalSemaphoresWaitNodeSetParams(nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
-        => cudaErrorNotSupported;
+        => GpuGraphs.Replace(IntPtr.Zero,node,false,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
     public static int cudaGraphExecExternalSemaphoresWaitNodeSetParams(nint exec, nint node, ref cudaExternalSemaphoreWaitNodeParams nodeParams)
-        => cudaErrorNotSupported;
+        => GpuGraphs.Replace(exec,node,true,
+            GpuSemaphores.Node(false,nodeParams.extSemArray,nodeParams.paramsArray,nodeParams.numExtSems));
 #endif
 }

@@ -467,6 +467,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         Builtin(
             Op::ScalarText
             | Op::RectangularCopy
+            | Op::FlatArrayView
             | Op::TaskCompleted
             | Op::TaskFaulted
             | Op::PoolRent

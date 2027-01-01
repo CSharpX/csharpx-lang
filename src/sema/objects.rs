@@ -889,23 +889,38 @@ impl Checker<'_> {
         if matches!(
             receiver.ty,
             Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_)
-        ) && name == "GetLength"
-            && let [axis] = args
+        ) && matches!(
+            name,
+            "GetLength" | "GetLongLength" | "GetLowerBound" | "GetUpperBound"
+        ) && let [axis] = args
         {
             if let Some(lbl) = axis.label.as_deref() {
                 ensure!(
                     lbl == "dimension",
-                    "{}: error CSXX2008: 'Array.GetLength' has no parameter named '{lbl}'",
+                    "{}: error CSXX2008: 'Array.{name}' has no parameter named '{lbl}'",
                     axis.loc
                 );
             }
-            return Ok(Expr {
+            let length = Expr {
                 ty: Int,
                 kind: E::Builtin(
                     crate::hir::Builtin::Dimension,
                     vec![receiver, self.value_as(axis, Int)?],
                 ),
-            });
+            };
+            return match name {
+                "GetLongLength" => convert(loc, length, Long),
+                "GetUpperBound" => Ok(Expr {
+                    ty: Int,
+                    kind: E::Binary("-".into(), Box::new(length), Box::new(constant(Int, 1))),
+                }),
+                // Lower bounds are zero, but null and axis checks still run.
+                "GetLowerBound" => Ok(Expr {
+                    ty: Int,
+                    kind: E::Sequence(Box::new(length), Box::new(constant(Int, 0))),
+                }),
+                _ => Ok(length),
+            };
         }
         let number = receiver.ty.numeric() || receiver.ty.reduced_float();
         if (number || matches!(receiver.ty, Bool | Char))

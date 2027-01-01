@@ -3638,6 +3638,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchBuffers.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Shared array buffers passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();

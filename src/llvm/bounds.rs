@@ -155,9 +155,9 @@ impl Emitter {
     // Task-enabled runtimes can proxy a scalar vector. Each proxy retains
     // a stable physical backing allocation. GC still traces the local owner.
     pub(super) fn array_storage(&mut self, owner: &str) -> String {
-        // Only array parameters of a spawned body can produce proxies.
-        // Native stream transfers never expose their internal proxies to generated code.
-        if !self.task_layout || !self.shared_arrays {
+        // Flat views also indirect through the physical scalar allocation.
+        // They do not by themselves require atomic worker loads/stores.
+        if !self.array_views && (!self.task_layout || !self.shared_arrays) {
             return owner.to_owned();
         }
         let storage = self.value(format_args!("getelementptr i8, ptr {owner}, i64 64"));
@@ -169,7 +169,11 @@ impl Emitter {
     }
 
     pub(super) fn payload(&mut self, storage: &str) -> String {
-        let offset = if self.task_layout { 80 } else { 64 };
+        let offset = if self.task_layout || self.array_views {
+            80
+        } else {
+            64
+        };
         self.value(format_args!(
             "getelementptr i8, ptr {storage}, i64 {offset}"
         ))

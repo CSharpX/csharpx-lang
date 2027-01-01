@@ -107,6 +107,14 @@ impl<'a> Checker<'a> {
             .map(|arg| self.expr(arg))
             .collect::<Result<Vec<_>>>()?;
         let (op, ty) = match (name, values.as_slice()) {
+            ("FlatArrayView", [source, witness])
+                if self.definition.class == stdlib::ARRAY_CLASS
+                    && source.ty == Type::ArrayBase
+                    && matches!(&witness.ty, Type::Array(element) if element.validation_witness() ||
+                        (element.shareable_element() && !matches!(**element, Type::Enum(_) | Type::Char))) =>
+            {
+                (Builtin::FlatArrayView, witness.ty.clone())
+            }
             ("RectangularCopy", [source, lengths])
                 if self.definition.class == stdlib::ARRAY_CLASS
                     && matches!(source.ty, Type::Array(_))

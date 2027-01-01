@@ -28,6 +28,9 @@ internal sealed class StorageVersion
     internal bool Saved;
 #endif
     internal ScalarType Kind;
+    // Valid backing indices are [First, Length). A frombuffer subrange
+    // can start after index zero of the referenced managed array.
+    internal int First;
     internal int Length;
     internal bool Borrowed;
 
@@ -35,6 +38,7 @@ internal sealed class StorageVersion
     // Only the backing arrays and element metadata change.
     internal void AdoptArrays(StorageVersion source)
     {
+        First = source.First;
         Length = source.Length;
         Kind = source.Kind;
         Borrowed = source.Borrowed;

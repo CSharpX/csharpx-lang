@@ -614,6 +614,7 @@ pub fn lower_product_for_target(
         http: used(stdlib::HTTP_CLIENT),
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
+        array_views: program.array_views,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
         ffi: used(stdlib::INT_PTR)
@@ -668,6 +669,7 @@ pub fn lower_product_for_fuzz(
         http: used(stdlib::HTTP_CLIENT),
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
+        array_views: program.array_views,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
         ffi: used(stdlib::INT_PTR)

@@ -84,7 +84,7 @@ public static partial class torch
 
         public long[] stride() => CopyShape(steps);
         public long stride(int dim) => steps[Axis(dim, steps.Length)];
-        public long storage_offset() => origin;
+        public long storage_offset() => origin - version.First;
         public Tensor contiguous() => dense ? this : clone();
 
         // Dense chunks may be split or merged within each chunk. A discontinuity
@@ -130,7 +130,7 @@ public static partial class torch
 
         private float[] Packed()
         {
-            bool expose = version.Full != null && dense && origin == 0 && count == StorageLength;
+            bool expose = version.Full != null && dense && origin == 0 && count == version.Full.Length;
             EnsureHost(expose);
             if (expose) return version.Full;
             float[] data = new float[count];

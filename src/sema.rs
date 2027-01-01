@@ -669,7 +669,21 @@ pub(crate) fn check_round(
         init_stmts.push(prev_body);
         functions[entry_id].body = Stmt::Block(init_stmts);
     }
+    // A flat view uses the same backing allocation as an array worker
+    // proxy. Derive the layout from typed bodies, including cached ones.
+    let array_views = definitions
+        .iter()
+        .zip(&mut functions)
+        .filter(|(definition, _)| definition.class == crate::stdlib::ARRAY_CLASS)
+        .any(|(_, function)| {
+            let mut found = false;
+            crate::hir::walk::walk(&mut function.body, &mut |expr, _| {
+                found |= matches!(expr.kind, E::Builtin(crate::hir::Builtin::FlatArrayView, _));
+            });
+            found
+        });
     Ok(Program {
+        array_views,
         memory_profile,
         array_bounds: Vec::new(),
         stream_classes: classes
@@ -2027,11 +2041,14 @@ impl<'a> Checker<'a> {
                     return self.invoke(loc, array, ast::INDEX_GET, indices, false, None);
                 }
                 let Type::Matrix(item, rank) = &array.ty else {
-                    bail!("{loc}: error CSXX2010: multiple indices require a rectangular array");
+                    bail!(
+                        "{loc}: error CSXX2010: {} indices require a rectangular array",
+                        indices.len()
+                    );
                 };
                 if indices.len() != *rank {
                     bail!(
-                        "{loc}: error CSXX2010: expected {rank} array indices, got {}",
+                        "{loc}: error CSXX2010: expected {rank} array indices, got {} indices",
                         indices.len()
                     );
                 }
@@ -3098,10 +3115,17 @@ impl<'a> Checker<'a> {
                     | "GetHashCode"
                     | "ToString"
             ),
-            Type::Array(_) => matches!(member, "Length" | "AsSpan" | "AsMemory"),
-            Type::Matrix(_, _) | Type::ArrayBase => {
-                matches!(member, "Length" | "Rank" | "GetLength")
-            }
+            Type::Array(_) if matches!(member, "AsSpan" | "AsMemory") => true,
+            Type::Matrix(_, _) | Type::ArrayBase | Type::Array(_) => matches!(
+                member,
+                "Length"
+                    | "LongLength"
+                    | "Rank"
+                    | "GetLength"
+                    | "GetLongLength"
+                    | "GetLowerBound"
+                    | "GetUpperBound"
+            ),
             Type::Task(_) => matches!(
                 member,
                 "IsCompleted"

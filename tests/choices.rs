@@ -257,6 +257,78 @@ class Holder { public Array Value; }"#,
 }
 
 #[test]
+fn erased_array_bounds_and_scalar_aliases_survive_gc_and_worker_transfer() {
+    profiles(
+        include_str!("compatibility/match/arraybounds.csxx"),
+        "0:5:-1\n6:2:0:2\n9:0:8\n0:1\nlower\nupper\nlength\n",
+    );
+    profiles(
+        r#"using System;
+using System.Runtime.InteropServices;
+var m = new int[2,2,2];
+m[1,0,1] = 71;
+Array erased = m;
+int[] v = Array.TryGetFlatView<int>(erased);
+if (v.Rank != 1 || v.Length != 8 || v[5] != 71 || erased.Rank != 3 || erased is int[]) throw new Exception("shape");
+v[7] = -12;
+if (m[1,1,1] != -12 || Array.TryGetFlatView<float>(erased) != null ||
+    Array.TryGetFlatView<uint>(erased) != null || !(erased is uint[,,])) throw new Exception("identity");
+Array alias = v;
+if (object.ReferenceEquals(erased,alias) || !object.ReferenceEquals(v, Array.TryGetFlatView<int>(alias))) throw new Exception("ref");
+var u = Array.TryGetFlatView<int>(erased);
+if (object.ReferenceEquals(u,v)) throw new Exception("two");
+m[0,0,0] = 155;
+if (u[0]!=155 || v[0]!=155) throw new Exception("storage");
+var z = Create.Make();
+if (z[2]!=173 || z[0]!=129) throw new Exception("lifetime");
+var signed = new sbyte[1,2];
+signed[0,0]=-128;
+Array src = signed;
+var bytes = Array.TryGetFlatView<sbyte>(src);
+if (bytes[0]!=-128 || Array.TryGetFlatView<byte>(src)!=null || !(src is byte[,])) throw new Exception("signed");
+var shared = new byte[2,4];
+Array a = shared;
+var linear = Array.TryGetFlatView<byte>(a);
+linear.AsSpan().Fill(12);
+if (shared[1,2]!=12) throw new Exception("span");
+shared[1,1] = 99;
+using var stream = new System.IO.MemoryStream(linear);
+var contents = stream.ToArray();
+if (contents[5]!=99 || contents[0]!=12) throw new Exception("stream");
+nint ptr = Marshal.AllocHGlobal(8);
+try { Marshal.Copy(linear,0,ptr,8); if (Marshal.ReadByte(ptr,5)!=99) throw new Exception("marshal"); }
+finally { Marshal.FreeHGlobal(ptr); }
+Console.WriteLine("vector views passed");
+static class Create
+{
+    public static int[] Make()
+    {
+        var a = new int[1,1,3,1];
+        a[0,0,0,0] = 129;
+        a[0,0,2,0] = 173;
+        return Array.TryGetFlatView<int>(a);
+    }
+}"#,
+        "vector views passed\n",
+    );
+    profiles(
+        r#"using System;
+using System.Threading.Tasks;
+var matrix = new byte[2,2,2];
+matrix[0,1,0] = 40;
+var view = Array.TryGetFlatView<byte>(matrix);
+var worker = await Task.Run(() => {
+    view[2] += 1;
+    matrix[1,1,1] = 77;
+    return view[7] + matrix[0,1,0];
+});
+if (worker != 118 || view[7] != 77 || matrix[0,1,0] != 41) throw new Exception("worker");
+Console.WriteLine("worker views passed");"#,
+        "worker views passed\n",
+    );
+}
+
+#[test]
 fn higher_rank_array_shape_identity_and_lifetime() {
     let dimensions = vec!["1"; 32].join(",");
     let indices = vec!["0"; 32].join(",");

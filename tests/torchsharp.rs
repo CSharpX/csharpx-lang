@@ -1189,3 +1189,11 @@ fn qr_modes_reflector_products_and_derivative_restrictions() {
         "Torch QR passed\n"
     );
 }
+
+#[test]
+fn array_factories_borrow_rectangular_storage_and_bound_buffer_offsets() {
+    assert_eq!(
+        run(include_str!("gpu/TorchBuffers.csxx"), true),
+        "Shared array buffers passed\n"
+    );
+}

@@ -510,16 +510,22 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::Rank, vec![base]),
             });
         }
-        if name == "Length"
-            && matches!(
-                base.ty,
-                Type::String | Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase
-            )
+        if (name == "Length" && base.ty == Type::String)
+            || (matches!(name, "Length" | "LongLength")
+                && matches!(
+                    base.ty,
+                    Type::Array(_) | Type::Matrix(_, _) | Type::ArrayBase
+                ))
         {
-            return Ok(Expr {
+            let length = Expr {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
-            });
+            };
+            return if name == "LongLength" {
+                convert(loc, length, Long)
+            } else {
+                Ok(length)
+            };
         }
         if let Type::Struct(s) = &base.ty
             && !self

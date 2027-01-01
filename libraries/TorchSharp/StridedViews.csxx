@@ -79,9 +79,10 @@ public static partial class torch
         {
             if ((dense && origin == 0 && count == StorageLength && SameShape(steps,DenseStrides(dimensions))) ||
                 !LayoutInjective()) return clone();
-            using var storage = new Tensor(this,new long[]{StorageLength},new long[]{1},0);
+            int first = version.First;
+            using var storage = new Tensor(this,new long[]{StorageLength-first},new long[]{1},first);
             using var copied = storage.clone();
-            Tensor result = new Tensor(copied,dimensions,steps,origin);
+            Tensor result = new Tensor(copied,dimensions,steps,origin-first);
             result.dimensionNames = dimensionNames;
             return result;
         }
@@ -107,11 +108,11 @@ public static partial class torch
         {
             RequireValid();
             if (strides == null) throw new ArgumentNullException("strides");
-            if (storageOffset < 0 || storageOffset > int.MaxValue)
+            if (storageOffset < 0 || storageOffset > int.MaxValue-version.First)
                 throw new ArgumentOutOfRangeException("storageOffset");
             if (HasChannels) throw new NotSupportedException("as_strided requires uniform quantization.");
             // TorchSharp passes zero as an absolute offset when omitted.
-            Tensor result = new Tensor(this,size,strides,(int)storageOffset);
+            Tensor result = new Tensor(this,size,strides,version.First+(int)storageOffset);
             result.checkOverlap = true;
             return Track(result,Op.StridedView,this);
         }

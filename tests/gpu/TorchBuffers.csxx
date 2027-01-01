@@ -1,0 +1,98 @@
+using System;
+using CSharpX;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+
+var cells = new long[2,2,2];
+cells[1,0,1] = 9007199254740993L;
+Array erased = cells;
+var same = from_array(rawArray:erased);
+var other = as_tensor(data:cells);
+var named = from_array(erased,dtype:int64,names:new string[]{"N","L","W"});
+if (same.dtype != int64 || same.dim()!=3 || same.size(2)!=2 || named.names[1]!="L" ||
+    other.ReadCpuValue<long>(5)!=9007199254740993L) throw new Exception("Typed alias");
+cells[1,0,1] = long.MinValue+135;
+if (same.ReadCpuValue<long>(5)!=long.MinValue+135 || other.ReadCpuValue<long>(5)!=long.MinValue+135)
+    throw new Exception("Storage was copied");
+named[0,1,0].fill_(long.MaxValue);
+if (cells[0,1,0]!=long.MaxValue || same.ReadCpuValue<long>(2)!=long.MaxValue)
+    throw new Exception("Tensor writes");
+var selected = frombuffer(rawArray:erased,offset:2,count:4,dtype:int64);
+if (selected.dim()!=1 || selected.numel()!=4 || selected.storage_offset()!=0 ||
+    selected.ReadCpuValue<long>(0)!=long.MaxValue || selected.ReadCpuValue<long>(3)!=long.MinValue+135)
+    throw new Exception("Element offsets");
+if (selected[2].storage_offset()!=2) throw new Exception("Relative offset");
+selected.as_strided(new long[]{2},new long[]{2}).fill_(52L);
+if (cells[0,1,0]!=52 || cells[1,0,0]!=52 || cells[0,0,0]!=0 || cells[1,1,0]!=0)
+    throw new Exception("Buffer window");
+var suffix = frombuffer(cells,int64,offset:6);
+if (suffix.numel()!=2 || frombuffer(erased,int64,count:0,offset:7).numel()!=0)
+    throw new Exception("Suffix");
+var half = new Half[,]{{(Half)1.25f,(Half)2.5f}};
+var bf = new BFloat16[1,1,1,1,1];
+var fp = from_array(rawArray:bf);
+fp.fill_(3.25f);
+if (fp.dim()!=5 || fp.dtype!=bfloat16 || (float)bf[0,0,0,0,0]!=3.25f ||
+    (float)frombuffer(half,float16,offset:1).item<Half>()!=2.5f) throw new Exception("Reduced");
+var raw = new float[,]{{1,2,3},{4,5,6}};
+var prefix = frombuffer(raw,float32,count:3);
+var detached = frombuffer(raw,float64,count:2,offset:1);
+var leaf = frombuffer(raw,float32,count:2,offset:1,requires_grad:true);
+if (prefix.values.Length!=3 || detached.dtype!=float64 || !leaf.requires_grad) throw new Exception("Copy");
+raw[0,1]=7;
+if (detached.ReadCpuValue<double>(0)!=2 || leaf.ReadCpuSingle(0)!=7) throw new Exception("Conversion alias");
+leaf.square().sum().backward();
+if (leaf.grad.ReadCpuSingle(0)!=14 || leaf.grad.ReadCpuSingle(1)!=6) throw new Exception("Buffer gradient");
+var flat = from_array(rawArray:raw);
+var packed = flat.values;
+packed[3] = 17;
+if (raw[1,0]!=17 || packed.Rank!=1 || raw.Rank!=2) throw new Exception("Packed alias");
+
+var flags = new bool[,]{{false,true}};
+var signed = new sbyte[,]{{(sbyte)-3}};
+var unsigned = new byte[,]{{255}};
+var narrow = new short[,]{{(short)-1}};
+var integers = new int[,]{{16}};
+if (!from_array(rawArray:flags).ReadCpuValue<bool>(1) ||
+    as_tensor(data:signed).item<sbyte>()!=-3 || as_tensor(data:unsigned).item<byte>()!=255 ||
+    from_array(narrow).item<short>()!=-1 || from_array(integers).item<int>()!=16 ||
+    from_array(new double[,]{{1.0000000000000002}}).item<double>()!=1.0000000000000002)
+    throw new Exception("Storage inference");
+var zero = from_array(rawArray:new int[1,0,2,3,4]);
+if (zero.size(1)!=0 || zero.size(4)!=4 || zero.numel()!=0) throw new Exception("Empty axis");
+var transfer = from_array(rawArray:raw,dtype:float32,device:target,requires_grad:true);
+#if CSXX_GPU_HOST
+raw[0,0] = 12;
+if (!transfer.is_cuda || transfer.ReadCpuSingle(0)!=1) throw new Exception("Device copy");
+#endif
+transfer.square().sum().backward();
+if (transfer.grad.ReadCpuSingle(3)!=34) throw new Exception("Transfer derivative");
+float[] backing = { -100, 2, 3, 4, 5, -200 };
+var borrowed = frombuffer(backing,float32,offset:1,count:4);
+var weight = nn.Parameter(borrowed.view(2,2));
+var module = nn.Linear(weight);
+module.register_buffer("tied",weight.T);
+module.to(CPU,float64);
+if (borrowed.dtype!=float64 || weight.storage_offset()!=0 || weight[1,0].storage_offset()!=2 ||
+    borrowed.as_strided(new long[]{1},new long[]{1}).item<double>()!=2 ||
+    module.get_buffer("tied")[0,1].item<double>()!=4) throw new Exception("Module window");
+borrowed.fill_(0.5);
+if (backing[1]!=2 || backing[5]!=-200 || weight[0,0].item<double>()!=0.5)
+    throw new Exception("Converted module isolation");
+int errors = 0;
+try { frombuffer(cells,int64,offset:8); } catch (ArgumentException) { errors++; }
+try { frombuffer(cells,int64,offset:-1); } catch (ArgumentException) { errors++; }
+try { frombuffer(cells,int64,count:long.MaxValue,offset:1); } catch (IndexOutOfRangeException) { errors++; }
+try { frombuffer(new byte[0],uint8); } catch (ArgumentException) { errors++; }
+try { selected.as_strided(new long[]{5},new long[]{1}); } catch (ArgumentException) { errors++; }
+try { prefix.zeros(4); } catch (InvalidOperationException) { errors++; }
+try { from_array(rawArray:new uint[1,2]); } catch (NotSupportedException) { errors++; }
+try { Array absent = null; as_tensor(data:absent); } catch (ArgumentNullException) { errors++; }
+if (errors!=8) throw new Exception($"Missing input validation {errors}");
+Console.WriteLine("Shared array buffers passed");

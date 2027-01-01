@@ -81,7 +81,8 @@ public static partial class torch
 #if CSXX_GPU_HOST
             if (is_device_resident) CheckDeviceOwner();
 #endif
-            var whole = new Tensor(this, new long[] { StorageLength }, new long[] { 1 }, 0);
+            int first = version.First;
+            var whole = new Tensor(this, new long[] { StorageLength-first }, new long[] { 1 }, first);
             if (quantizer != null)
             {
                 if (type != dtype) throw new ArgumentException("Quantized module buffers retain their dtype.");
@@ -89,6 +90,15 @@ public static partial class torch
                 type = version.Kind;
             }
             var result = whole.CastData(type);
+            if (first > 0)
+            {
+                // Tied views keep their physical origins across a module
+                // move. Recreate the pitch without reading outside a slice.
+                var padded = new Tensor(new long[]{StorageLength},type);
+                using var visible = new Tensor(padded,new long[]{StorageLength-first},new long[]{1},first);
+                using (no_grad()) { visible.copy_(result); }
+                result = padded;
+            }
             if (target != null) result = result.to(target, non_blocking:non_blocking);
 #if CSXX_GPU_HOST
             // A cast in a temporary inner scope may replace a long-lived
@@ -103,6 +113,7 @@ public static partial class torch
                 }
             }
 #endif
+            result.version.First = version.First;
             return result.version;
         }
     }

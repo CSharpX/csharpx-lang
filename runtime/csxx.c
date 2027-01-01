@@ -126,7 +126,7 @@ typedef struct {
     uint32_t element_tag;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
     int32_t columns, rank;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     // A remote handle retains only this allocation's untraced scalar data.
     // Mark bits, GC links and object lists are always private to one heap.
     void *storage;
@@ -163,7 +163,7 @@ typedef struct Frame {
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(offsetof(Array, pool_state) == 36, "LLVM array pool state ABI mismatch");
 _Static_assert(offsetof(Array, length) == 32, "LLVM array length ABI mismatch");
-#ifndef CSXX_TASKS
+#if !defined(CSXX_TASKS) && !defined(CSXX_ARRAY_VIEWS)
 _Static_assert(offsetof(Array, data) == 64, "LLVM scalar array ABI mismatch");
 #else
 _Static_assert(offsetof(Array, storage) == 64, "LLVM array storage ABI mismatch");
@@ -549,16 +549,23 @@ static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
 static void release_token(Object *object);
 static void release_shared(Object *object);
-static Array *array_storage(Array *a) {
-    return a && a->storage ? a->storage : a;
-}
-int32_t csxx_array_equal(void *a, void *b) {
-    return array_storage(a) == array_storage(b);
-}
 static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
 static uint32_t identity_hash(void) { return ++next_identity; }
+#endif
+
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
+static Array *array_storage(Array *a) {
+    return a && a->storage ? a->storage : a;
+}
+int32_t csxx_array_equal(void *a, void *b) {
+    // A worker retains the originating header identity. Two independent
+    // linear views of the same storage have distinct header identities.
+    return a == b || (a && b && ((Array *)a)->object.identity == ((Array *)b)->object.identity &&
+                      array_storage(a) == array_storage(b));
+}
+#else
 static Array *array_storage(Array *a) { return a; }
 #endif
 #ifdef CSXX_LISTENER
@@ -707,7 +714,7 @@ static void dispose_objects(Object *list) {
 #endif
         if (object->kind == GC_ARRAY) {
             Array *storage = array_storage((Array *)object);
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
             if ((void *)storage != (void *)object) free(object);
             if (atomic_fetch_sub_explicit(&storage->owners, 1, memory_order_acq_rel) != 1)
                 continue;
@@ -862,7 +869,7 @@ static int reusable_array(Array *array) {
     // Only the unshared owner can take an array out of circulation.
     // Proxies and rented storage must follow their regular release path.
     if (pool_state(array)) return 0;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     return !array->storage &&
         atomic_load_explicit(&array->owners, memory_order_acquire) == 1;
 #else
@@ -1404,7 +1411,7 @@ static Array *array_with_trailer(int32_t length, int64_t element_size, const int
     array->stride = (uint32_t)element_size;
     array->element_tag = 0;
     array->layout = layout;
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_ARRAY_VIEWS)
     atomic_init(&array->owners, 1);
 #endif
     return array;
@@ -1541,7 +1548,8 @@ void *csxx_erase_array(Array *array, uint32_t tag) {
     Array *storage = array_storage(array);
     uint32_t expected = 0;
     if (!tag || (!__atomic_compare_exchange_n(&storage->element_tag, &expected, tag, 0,
-                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED) && expected != tag))
+                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED) &&
+                 ((expected ^ tag) & UINT32_C(0x7fffffff))))
         FAIL("conflicting array element identities");
     return array;
 }
@@ -1549,8 +1557,28 @@ void *csxx_erase_array(Array *array, uint32_t tag) {
 void *csxx_try_array(Array *array, uint32_t tag, int32_t rank) {
     if (!array || array->rank != rank || !tag) return NULL;
     Array *storage = array_storage(array);
-    return __atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED) == tag ? array : NULL;
+    uint32_t stored = __atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED);
+    return ((stored ^ tag) & UINT32_C(0x7fffffff)) == 0 ? array : NULL;
 }
+
+#ifdef CSXX_ARRAY_VIEWS
+// Only scalar, reference-free payloads are eligible. A new heap-local
+// vector header owns one reference to the physical backing allocation.
+// No dimensions or element types on existing arrays are modified.
+void *csxx_flat_array_view(Array *source, uint32_t tag, int64_t stride) {
+    if (!source || !tag || source->layout || source->stride != stride) return NULL;
+    Array *storage = array_storage(source);
+    if (__atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED) != tag) return NULL;
+    if (source->rank == 1) return source;
+    Array *view = allocate(sizeof(Array), GC_ARRAY);
+    view->length = source->length;
+    view->rank = 1;
+    view->stride = source->stride;
+    view->storage = storage;
+    atomic_fetch_add_explicit(&storage->owners, 1, memory_order_relaxed);
+    return view;
+}
+#endif
 
 void *csxx_rectangular_copy(Array *source, Array *lengths, int64_t stride,
                             const int64_t *layout, uint32_t tag) {
@@ -1647,9 +1675,7 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
         return NULL;
     }
     if (element_size != array->stride) FAIL("array element size mismatch");
-#ifdef CSXX_TASKS
     array = array_storage(array);
-#endif
     if (element_size == 1 && !can_borrow(array)) return NULL;
     return array->data + (size_t)index * (size_t)element_size;
 }
@@ -4705,11 +4731,7 @@ static FILE *open_file(const Text *path, char mode) {
 static Array *byte_storage(Array *array) {
     if (!array || array->rank != 1 || array->stride != 1 || array->layout)
         FAIL("expected a byte array");
-#ifdef CSXX_TASKS
     return array_storage(array);
-#else
-    return array;
-#endif
 }
 
 static int bytes_shared(Array *array) {

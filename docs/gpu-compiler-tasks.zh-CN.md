@@ -51,7 +51,7 @@ Console.WriteLine((float[,])empty == null);       // True
 
 1. [ast.rs](../src/ast.rs) 增加 `Type::ArrayBase`。[namespaces.rs](../src/namespaces.rs) 区分类型位置的 `System.Array` 与静态泛型函数。`Array.Empty<byte>()` 与 `Array a = values;` 共存。普通赋值、参数、返回、泛型、相等比较和条件表达式走同一隐式引用转换。
 2. [interfaces.rs](../src/sema/interfaces.rs) 插入 `EraseArray`，保持数组身份。[com.rs](../src/sema/com.rs) 生成显式转换和 `as` 的分支。空引用无条件通过。秩或元素类型不匹配时，`as` 返回 null，显式转换抛 `InvalidCastException`。模式匹配只在成功分支绑定变量。
-3. [LLVM](../src/llvm/library.rs) 的 `array_element_tag` 对闭合元素类型分配当前程序的唯一非零编号。仅合并运行时允许共享表示的有符号和无符号整数对，Bool、Char、枚举和标称结构仍独立。相同宽度或相同 GC 布局不能证明同一类型。编号不能跨独立编译的模块或进程传递。以后跨模块需要稳定的类型驻留表。
+3. [LLVM](../src/llvm/library.rs) 的 `array_element_tag` 对闭合元素类型分配当前程序的非零编号。低 31 位表示 CLI 允许的数组类型转换组，最高位区分组内原始整数类型。`is`、`as` 比较组别，张量输入检查完整编号，区分 `sbyte` 和 `byte`。Bool、Char、枚举和标称结构仍独立。相同宽度或相同 GC 布局不能证明同一类型。编号不能跨独立编译的模块或进程传递。
 4. [csxx.c](../runtime/csxx.c) 把原先的 64 位元素步长字段分成 32 位无符号步长和 32 位类型编号，保留布局指针、任务代理与数据区偏移。超过 UInt32 的元素宽度不可表示。第一次擦除引用时对底层存储做原子登记，核对同一数组的后续登记。读取时先比对秩，再验证编号。工作线程必须解析代理到同一个存储。引用数组协变仍需逐次写入检查。
 5. 运行 [choices.rs](../tests/choices.rs) 的 `erased_arrays`。三份 Roslyn 同源程序覆盖普通引用、类型守卫、空值、闭合泛型、动态形状与 GC 压力下的字符串元素。额外测试检查同布局不同名的结构体、锯齿与矩形、由字符串拆分返回的数组。
 
@@ -76,6 +76,12 @@ catch (IndexOutOfRangeException) { }
 - [TensorAccessor.csxx](../libraries/TorchSharp/TensorAccessor.csxx) 先按逻辑下标把带偏移和非连续张量读到 T[]，再由 `Array.CopyToShape` 校验元素数并复制成对应秩的独立数组。标量和向量直接返回第一份副本。后续优化可把打包和复制合并，但不能暴露张量存储，也不能再下载一次显存。
 
 [上游 TensorAccessor](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Utils/TensorAccessor.cs#L59) 的标量返回长度为 1 的 `T[]`。其余输入保留各维长度。
+
+### 2.1　矩形数组的零复制视图
+
+`Array.TryGetFlatView<T>` 是内部函数。仅允许无托管引用的数值和布尔数组。原向量匹配时直接返回，其他秩共享现有存储并分配一维头部。引用身份与底层字节的所有权独立。只有出现该内建调用或任务代理时，64 位目标才使用带 `storage` 和 `owners` 的 80 字节头。检查 [bounds.rs](../src/llvm/bounds.rs) 中的局部向量和字段快路径，必须先解析真实数据地址。仅创建本地视图不会要求每次标量读写都加原子指令。
+
+`Length` 与 `GetLength` 保持 Int32。`LongLength` 与 `GetLongLength` 对检查后的尺寸做 Int64 扩展。`GetLowerBound` 在接收者及轴校验成功后返回 0，`GetUpperBound` 返回维度长度减一。对照 [arraybounds.csxx](../tests/compatibility/match/arraybounds.csxx) 并以 `CSXX_GC_STRESS=1` 运行 [choices.rs](../tests/choices.rs) 的 `erased_array` 测试。现阶段独立的引用数组协变仍未实现。
 
 ## 3　object 与装箱
 

@@ -565,7 +565,19 @@ loss.backward();
   [typed tensor inputs](../libraries/TorchSharp/TypedInputs.csxx) include
   rank 2, 3 and 4 rectangular arrays in all ten real storage types.
   They preserve zero-length dimensions and take a row-major snapshot.
-  `tensor` copies arrays, `from_array` shares them. FP16/BF16
+  `tensor` copies arrays. [Array inputs](../libraries/TorchSharp/ArrayInputs.csxx)
+  accept `System.Array` in the ten real types, with rank 1 through 32.
+  `from_array` and `as_tensor` share compatible CPU storage. A dtype change
+  or device transfer gives independent storage. `frombuffer` exposes a
+  bounded, flat CPU window. As in the pinned
+  [managed factory](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs#L352)
+  and [native implementation](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSTensorFactories.cpp#L211),
+  count and offset are measured in source elements. The dtype requests a
+  numerical conversion. A negative count takes the suffix. The start must
+  identify an existing element, including when count is zero. The window's
+  first visible element has storage offset zero. Retain the original array
+  for writes, since `values` can be a packed copy for partial windows.
+  FP16/BF16
   transfers and offsets count two bytes per element. Scoped dense conversions
   use device kernels. The host `values` projection of a reduced type is a copy.
 - `to_type`, `type_as`, `to`, `half`, `bfloat16` and `@float` propagate

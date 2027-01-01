@@ -3341,3 +3341,11 @@ int sum = __reduce_add_sync(mask, value);
 - 分配记录用文件位置和新生成的标识匹配，销毁时先清空，空位链复用记录。池引用保护底层文件，块上的 `Busy` 防并发释放。全局锁只维护链表和计数，文件 I/O 和驱动调用在锁外。共享块绕过普通缓存。导入方只关闭映射，导出方才释放设备存储。若关闭失败，保留池记录和账目供重试，已撤销的标识不能复用。
 - 导入进程通过 `cudaIpcGetProcessId` 提供物理 PID，导出进程在 `IpcRequiresProcessId` 时调用 `cudaMemPoolSetImportPid`。驱动拒绝授权必须原样返回。普通 IPC 和池映射均有角色标记，禁止混用释放函数。CPU 用私有目录和独立进程验证数据更新，不模拟设备 PID 白名单。
 - [双进程示例](../examples/GpuPoolIpc/Program.csxx) 验证错误池、旧代、篡改、重复导入、销毁后延迟释放。模拟 CANN 覆盖授权失败和导入、导出双方的首次关闭失败。实机还需测驱动支持、单独分配的映射范围、命名空间中的物理 PID 和异步释放完成顺序。
+
+## P0.104　System.Array 输入与共享窗口
+
+- [ArrayInputs.csxx](../libraries/TorchSharp/ArrayInputs.csxx) 增加 `from_array` 两个重载、`as_tensor(Array)` 和 `frombuffer`。同类型 CPU 数据保留对原数组的读写。转换类型或传到设备时使用独立结果。十种实数、整数和布尔类型均不经 FP32 中转。尚未接入复数和非零下界数组。
+- `FlatArrayView` 由标准库内部泛型特化。类型检查只放行受支持的标量和泛型验证阶段的占位符。在布局确定之前检查已绑定的 `System.Array` 函数体，包括从编译缓存加载的函数体。LLVM 与运行时共同选择带存储代理的数组头部。普通本地视图只增加一次存储间接寻址，不强制引入 Task 运行时。GC 仅在最后一个持有者退出后回收实际存储，禁止提前进入复用池。
+- 对照 [上游工厂](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs#L352) 和 [原生函数](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSTensorFactories.cpp#L211)，先按原数组元素校验 `offset` 与 `count`。任何负数数量都取剩余元素，偏移必须小于总长度。转换类型使用源值做数值转换。不能用目标类型宽度推进源指针。
+- `StorageVersion.First` 保存可见区域的物理起点，`Length` 为不含在内的结束位置。对外报告的 `storage_offset()` 相对起点计算，`as_strided` 在边界检查前恢复物理下标。模块转换保留其他别名的物理下标，重建前缀时无需读取窗口外数据。部分窗口不能通过 `values` 暴露完整父数组。
+- [TorchBuffers.csxx](../tests/gpu/TorchBuffers.csxx) 验证超出 FP64 精确整数区间的内容、共享改写、半精度、命名维、模块转换、移到设备后的隔离与反向传播。配合 [编译器验收程序](gpu-compiler-tasks.zh-CN.md) 第 2.1 节验证 GC、跨线程、Span、MemoryStream 和 Marshal.Copy。

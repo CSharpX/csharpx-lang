@@ -363,6 +363,7 @@ declare ptr @csxx_rectangular(i32,ptr,i64,ptr)
 declare ptr @csxx_at_rank(ptr,i32,ptr,i64)
 declare ptr @csxx_erase_array(ptr,i32)
 declare ptr @csxx_try_array(ptr,i32,i32)
+declare ptr @csxx_flat_array_view(ptr, i32, i64)
 declare ptr @csxx_rectangular_copy(ptr,ptr,i64,ptr,i32)
 declare i32 @csxx_rank(ptr)
 declare i32 @csxx_dimension(ptr,i32)
@@ -867,7 +868,10 @@ impl Emitter {
             _ => element.clone(),
         };
         let next = u32::try_from(self.array_tags.len() + 1).expect("too many array element types");
-        *self.array_tags.entry(key).or_insert(next)
+        // CLI casts compare the low 31 bits. Interop also needs the
+        // original declared signedness to infer a buffer's numeric dtype.
+        let sign = if &key == element { 0 } else { 1 << 31 };
+        *self.array_tags.entry(key).or_insert(next) | sign
     }
 
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
@@ -1077,6 +1081,13 @@ impl Emitter {
                 let source = ty(&args[0].ty);
                 let bits = self.value(format_args!("and {source} {}, {}", values[0], values[1]));
                 self.value(format_args!("icmp eq {source} {bits}, {}", values[1]))
+            }
+            FlatArrayView => {
+                let Type::Array(element) = result else { unreachable!() };
+                let tag = self.array_element_tag(element);
+                let stride = super::stride(element);
+                self.value(format_args!(
+                    "call ptr @csxx_flat_array_view(ptr {}, i32 {tag}, i64 {stride})", values[0]))
             }
             RectangularCopy => {
                 let Type::Array(element)=&args[0].ty else {unreachable!()};

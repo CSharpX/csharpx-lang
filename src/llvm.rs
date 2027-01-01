@@ -245,6 +245,7 @@ fn lower(
     ir.local_vectors =
         !debug && !program.array_bounds.is_empty() && ir.target_arch != ffi::TargetArch::Wasm32;
     ir.task_layout = program.tasks;
+    ir.array_views = program.array_views;
     if ir.local_vectors {
         ir.globals
             .push_str("declare i32 @csxx_private_equal(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn\n");
@@ -879,6 +880,7 @@ struct Emitter {
     kernel: bool,
     local_vectors: bool,
     task_layout: bool,
+    array_views: bool,
     has_pool: bool,
     inline: bool,
     local_tls: bool,

@@ -1,0 +1,41 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{0,4,2,0},new long[]{2,2},device:target,requires_grad:true);
+var d = det(x);
+var p = slogdet(x);
+#if CSXX_GPU_HOST
+if (!d.is_device_resident || !p.res.is_device_resident || !p.logabsdet.is_device_resident ||
+    scope.Downloads!=0 || scope.StreamSynchronizations!=0)
+    throw new Exception("Unexpected sync for determinant");
+#endif
+if (d.item<float>()!=-8.0f || p.res.item<float>()!=-1.0f ||
+    Math.Abs(p.logabsdet.item<float>()-Math.Log(8.0))>1e-5 || !float.IsNaN(logdet(x).item<float>()))
+    throw new Exception("Sign");
+if (!p.res.requires_grad ||
+    autograd.grad(new Tensor[]{p.res},new Tensor[]{x},allow_unused:true)[0] is not null)
+    throw new Exception("Sign edge");
+var g = autograd.grad(new Tensor[]{d},new Tensor[]{x},create_graph:true,retain_graph:true)[0];
+if (!g.allclose(tensor(new float[]{0,-2,-4,0},new long[]{2,2},device:target)))
+    throw new Exception("Cofactor");
+var h = autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!h.allclose(tensor(new float[]{1,-1,-1,1},new long[]{2,2},device:target)))
+    throw new Exception("Second derivative");
+var emptySquare = empty(0,0,dtype:float64,device:target);
+var e = linalg.slogdet(emptySquare);
+if (emptySquare.det().item<double>()!=1.0 || e.Item1.item<double>()!=1.0 || e.Item2.item<double>()!=0.0)
+    throw new Exception("Empty determinant");
+var bad = 0;
+var first = autograd.grad(new Tensor[]{x.det()},new Tensor[]{x},create_graph:true)[0];
+try { autograd.grad(new Tensor[]{first.sum()},new Tensor[]{x}); }
+catch (InvalidOperationException) { bad++; }
+try { det(zeros(3,2)); } catch (ArgumentException) { bad++; }
+try { slogdet(zeros(2,2,dtype:int32)); } catch (ArgumentException) { bad++; }
+if (bad!=3) throw new Exception("Invalid determinant or released graph");
+Console.WriteLine("Torch determinants passed");

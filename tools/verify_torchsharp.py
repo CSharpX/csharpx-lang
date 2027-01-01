@@ -4613,6 +4613,34 @@ def linear_systems(s):
         compare_vjp(s,z+"Inv",f"linalg.tensorinv({z}A,2L)",torch.linalg.tensorinv(a,ind=2),{z+"A":a})
 
 
+def determinants(s):
+    rng = torch.Generator().manual_seed(3108)
+    for t,dtype in enumerate((torch.float32,torch.float64)):
+        for i,(shape,n) in enumerate((((),1),((),4),((2,3),3),((3,),0),((0,2),3))):
+            name = f"det{t}B{i}"
+            a = torch.randn((*shape,n,n),generator=rng,dtype=dtype)*0.07 + torch.eye(n,dtype=dtype)
+            if i==2: a[0] = a[0].flip(-2)
+            x = s.tensor(name+"X",a,True,dtype)
+            for j,(method,op) in enumerate((("linalg.det",torch.det),("logdet",torch.logdet))):
+                compare_vjp(s,name+str(j),f"{method}({name}X.mT)",op(x.mT),{name+"X":x})
+            u,v = torch.linalg.slogdet(x)
+            s.line(f"var {name}F = slogdet({name}X);")
+            s.check(name+"Sign",name+"F.res",u)
+            compare_vjp(s,name+"Log",name+"F.logabsdet",v,{name+"X":x})
+        for i,a in enumerate(([[0]],[[1,2],[2,4]],[[0,0],[0,1]])):
+            name = f"det{t}S{i}"
+            x = s.tensor(name+"X",a,True,dtype)
+            compare_vjp(s,name,name+"X.det()",torch.det(x),{name+"X":x})
+            s.check(name+"NegInf",name+"X.logdet()",torch.logdet(x))
+        for i,value in enumerate((1e-24,1e24) if not t else (1e-180,1e180)):
+            name = f"det{t}E{i}"
+            x = s.tensor(name+"X",torch.eye(3,dtype=dtype)*value,False,dtype)
+            sign,logabs = torch.linalg.slogdet(x)
+            s.line(f"var {name}F = linalg.slogdet({name}X);")
+            s.check(name+"S",name+"F.Item1",sign)
+            s.check(name+"L",name+"F.Item2",logabs)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4735,6 +4763,7 @@ GROUPS = (
     cholesky_solves,
     lu_factors,
     linear_systems,
+    determinants,
 )
 
 

@@ -157,13 +157,66 @@ public static partial class torch
                 throw new InvalidOperationException("A saved tensor changed after the forward pass.");
         }
 
+        // Keep only edge identities after freeing the saved intermediates.
+        // Without this route, a filtered second backward can silently drop
+        // one contribution to x when a different edge to x is still live.
+        // Each retired node is shared by all paths through it. These paths
+        // hold neither Tensor handles nor saved storage.
+        private sealed class ReleasedRoute
+        {
+            internal long Id;
+            internal ReleasedRoute Left;
+            internal ReleasedRoute Right;
+            internal ReleasedRoute[] Parents;
+        }
+
+        private ReleasedRoute RememberRoute(Dictionary<long,ReleasedRoute> paths)
+        {
+            if (retired!=null) return retired;
+            var path = new ReleasedRoute();
+            path.Id = id;
+            GradNode node = history;
+            if (node==null) return path;
+            if (node.Parents!=null)
+            {
+                path.Parents = new ReleasedRoute[node.Parents.Length];
+                for (int i=0;i<node.Parents.Length;i++) path.Parents[i]=paths[node.Parents[i].id];
+            }
+            else
+            {
+                if (node.NeedLeft) path.Left = paths[node.Left.id];
+                if (node.NeedRight) path.Right = paths[node.Right.id];
+            }
+            return path;
+        }
+
+        private bool ReleasedEdgeNeeded(HashSet<long> route, HashSet<long> seen)
+        {
+            if (route==null) return true;
+            var stack = new Stack<ReleasedRoute>();
+            stack.Push(retired);
+            while (stack.Count!=0)
+            {
+                ReleasedRoute path = stack.Pop();
+                if (route.Contains(path.Id)) return true;
+                if (!seen.Add(path.Id)) continue;
+                if (path.Left!=null) stack.Push(path.Left);
+                if (path.Right!=null) stack.Push(path.Right);
+                if (path.Parents!=null)
+                    foreach (var parent in path.Parents) stack.Push(parent);
+            }
+            return false;
+        }
+
         // Postorder traversal avoids recursion on deep graphs. A filtered
         // backward visits only edges leading to requested inputs, so it never
         // executes or releases the backward rules of unrelated branches.
         private static void PlanReverse(Tensor[] outputs, Dictionary<long, int> pending,
-                                        HashSet<long> route, HashSet<long> propagate)
+                                        HashSet<long> route, HashSet<long> propagate,
+                                        Dictionary<long,ReleasedRoute> paths)
         {
             var visiting = new HashSet<long>();
+            var checkedPaths = new HashSet<long>();
             var stack = new Stack<Tensor>();
             foreach (var root in outputs) stack.Push(root);
             while (stack.Count > 0)
@@ -186,8 +239,9 @@ public static partial class torch
                     continue;
                 }
                 pending.Add(item.id, 0);
-                if (item.released && Needed(item, route))
+                if (item.released && item.ReleasedEdgeNeeded(route,checkedPaths))
                     throw new InvalidOperationException("The graph has been released. Use retain_graph on the first backward call.");
+                if (paths!=null) paths.Add(item.id,item.RememberRoute(paths));
                 if (node == null || !RouteEdges(node, pending, route)) continue;
                 item.ValidateSaved(node);
                 if (route != null) route.Add(item.id);
@@ -265,7 +319,8 @@ public static partial class torch
         {
             var pending = new Dictionary<long, int>();
             var propagate = new HashSet<long>();
-            PlanReverse(outputs, pending, route, propagate);
+            Dictionary<long,ReleasedRoute> paths = retainGraph ? null : new Dictionary<long,ReleasedRoute>();
+            PlanReverse(outputs, pending, route, propagate, paths);
             if (!allowUnused && inputs != null)
                 foreach (Tensor input in inputs)
                     if (!pending.ContainsKey(input.id))
@@ -353,7 +408,7 @@ public static partial class torch
                 if (!retainGraph)
                 {
                     item.history = null;
-                    item.released = true;
+                    item.retired = paths[item.id];
                 }
             }
 

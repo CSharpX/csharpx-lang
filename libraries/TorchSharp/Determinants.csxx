@@ -1,0 +1,139 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor det(Tensor input) => input.det();
+    public static Tensor logdet(Tensor input) => input.logdet();
+
+    public static (Tensor res, Tensor logabsdet) slogdet(Tensor A)
+    {
+        var pair = A.Determinants(true);
+        return (pair.sign,pair.value);
+    }
+
+    public static partial class linalg
+    {
+        public static Tensor det(Tensor input) => input.det();
+        public static (Tensor, Tensor) slogdet(Tensor input)
+        {
+            var pair = input.Determinants(true);
+            return (pair.sign,pair.value);
+        }
+    }
+
+    public partial class Tensor
+    {
+        public Tensor det() => Determinants(false).value;
+        public Tensor logdet()
+        {
+            var pair = Determinants(true);
+            return pair.value.masked_fill(pair.sign.lt(0L),double.NaN);
+        }
+
+        internal (Tensor sign, Tensor value) Determinants(bool logarithm)
+        {
+            int n = SquareOrder();
+            long[] batch = BatchShape(this);
+            Tensor values = new Tensor(batch,dtype);
+            Tensor signs = logarithm ? new Tensor(batch,dtype) : null;
+            values.version.Placement = ResolvePlacement(this,null);
+            if (logarithm) signs.version.Placement = values.version.Placement;
+            using (torch.no_grad())
+            {
+                if (n==0)
+                {
+                    if (logarithm) signs.fill_(1L);
+                    else values.fill_(1L);
+                }
+#if CSXX_GPU_HOST
+                else if (values.count!=0 && dtype==float32 && Accelerate(this))
+                    values.DeviceDeterminant(this,signs,n,logarithm);
+#endif
+                else if (values.count!=0)
+                {
+                    var f = LUFactor(true,false);
+                    try
+                    {
+                        f.LU.EnsureHost(false);
+                        f.pivots.EnsureHost(false);
+                        for (int b=0;b<values.count;b++)
+                        {
+                            double sign = 1.0;
+                            double value = logarithm ? 0.0 : 1.0;
+                            for (int i=0;i<n;i++)
+                            {
+                                double d = f.LU.ReadDouble(b*n*n+i*(n+1));
+                                if (f.pivots.version.Ints[b*n+i]!=i+1) sign = -sign;
+                                if (logarithm)
+                                {
+                                    sign *= d>0.0 ? 1.0 : (d<0.0 ? -1.0 : 0.0);
+                                    value += Math.Log(Math.Abs(d));
+                                }
+                                else value *= d;
+                            }
+                            if (logarithm) signs.WriteDouble(b,sign);
+                            values.WriteDouble(b,logarithm ? value : sign*value);
+                        }
+                    }
+                    finally { f.info.Dispose(); f.pivots.Dispose(); f.LU.Dispose(); }
+                }
+            }
+            values = Track(values,logarithm ? Op.LogAbsDet : Op.Determinant,this);
+            if (logarithm)
+            {
+                // In the real case the sign participates in a multi-output
+                // operation, but has no gradient edge to its input.
+                signs = Track(signs,Op.Ignored,this);
+                if (signs.history!=null) signs.history.NeedLeft = false;
+            }
+            return (signs,values);
+        }
+
+        private static Tensor DeterminantGradient(Tensor g, Tensor x, Tensor result, bool logarithm)
+        {
+            if (x.count==0) return torch.zeros_like(x);
+            if (!logarithm && x.size(-1)==1) return g.reshape(x.dimensions);
+            var pair = linalg.inv_ex(x.mT);
+            pair.info.Dispose();
+            Tensor scale = logarithm ? g : g.mul(result);
+            Tensor grad = pair.L.mul(scale.unsqueeze(-1).unsqueeze(-1));
+            if (logarithm) return grad;
+            return grad.masked_fill(result.eq(0L).unsqueeze(-1).unsqueeze(-1),0L);
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceDeterminant(Tensor input, Tensor signs, int n, bool logarithm)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint source = DisposeScope.Input(input,0);
+                // Stream-ordered scratch keeps the LU temporary local to these two submissions.
+                nint packed = DisposeScope.Workspace(1,(ulong)input.nbytes);
+                nint swaps = DisposeScope.Workspace(2,(ulong)count*(ulong)n*4UL);
+                nint info = DisposeScope.Workspace(3,(ulong)count*4UL);
+                int batchBlocks = Math.Min(65535,1+(count-1)/64);
+                Cuda.Check(Kernels.LUFactor(batchBlocks,64,source,packed,swaps,info,n,n,n,count,true,
+                                            DisposeScope.BeginDispatch()));
+                nint values = DisposeScope.Output((ulong)nbytes,out long owner);
+                long signOwner = 0;
+                nint sign = logarithm ? DisposeScope.Output((ulong)nbytes,out signOwner) : values;
+                int blocks = Math.Min(65535,1+(count-1)/128);
+                Cuda.Check(Kernels.Determinant(blocks,128,packed,swaps,values,sign,n,count,logarithm,
+                                               DisposeScope.BeginDispatch()));
+                AttachDevice(values,owner);
+                if (logarithm) signs.AttachDevice(sign,signOwner);
+                if (own)
+                {
+                    EnsureHost(true);
+                    if (logarithm) signs.EnsureHost(true);
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

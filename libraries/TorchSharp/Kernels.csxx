@@ -4,6 +4,35 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    // LU stores one-based swaps. Accumulate the logarithm directly so the
+    // intermediate determinant never overflows or underflows in slogdet.
+    public static void Determinant(float* lu, int* pivots, float* values, float* signs,
+                                   int n, int batches, bool logarithm)
+    {
+        int batch = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (batch<batches)
+        {
+            float sign = 1.0f;
+            float value = logarithm ? 0.0f : 1.0f;
+            for (int i=0;i<n;i++)
+            {
+                float diag = lu[batch*n*n+i*(n+1)];
+                if (pivots[batch*n+i]!=i+1) sign = -sign;
+                if (logarithm)
+                {
+                    sign *= diag>0.0f ? 1.0f : (diag<0.0f ? -1.0f : 0.0f);
+                    value += logf(fabsf(diag));
+                }
+                else value *= diag;
+            }
+            if (logarithm) signs[batch] = sign;
+            values[batch] = logarithm ? value : sign*value;
+            if (batches-batch<=stride) break;
+            batch += stride;
+        }
+    }
+
     public static void LUFactor(float* input, float* lu, int* pivots, int* info,
                                 int m, int n, int r, int batches, bool pivot)
     {

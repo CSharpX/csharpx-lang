@@ -1173,3 +1173,11 @@ fn lu_factors_solve_pivot_order_and_singular_status() {
         "Torch LU passed\n"
     );
 }
+
+#[test]
+fn real_determinants_logarithms_and_retained_higher_order_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchDeterminants.csxx"), true),
+        "Torch determinants passed\n"
+    );
+}

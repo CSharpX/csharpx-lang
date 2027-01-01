@@ -74,4 +74,19 @@ var tail = deep;
 for (int i = 0; i < 2048; i++) tail = tail.neg();
 var answer = autograd.grad(new Tensor[] {tail}, new Tensor[] {deep})[0];
 if (answer.item() != 1) throw new Exception("Iterative backward");
+
+// An already-released path and a live path reach the same leaf. Pruning
+// the former would produce a plausible but incomplete gradient.
+var shared = x.square();
+var expired = shared.square();
+autograd.grad(new Tensor[] {expired}, new Tensor[] {x});
+var mixed = expired + x.square() + y.square();
+bool rejected = false;
+try { autograd.grad(new Tensor[] {mixed}, new Tensor[] {x}, allow_unused:true); }
+catch (InvalidOperationException) { rejected = true; }
+if (!rejected || x.grad.item()!=3) throw new Exception("Partial derivative after release");
+var live = autograd.grad(new Tensor[] {mixed},new Tensor[] {y})[0];
+if (live.item()!=6) throw new Exception("Unrelated released edge");
+var hidden = autograd.grad(new Tensor[] {tail}, new Tensor[] {unused},allow_unused:true);
+if (hidden[0] is not null) throw new Exception("Unused input under a released root");
 Console.WriteLine("Reverse graph passed");

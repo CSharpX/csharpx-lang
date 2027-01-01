@@ -420,6 +420,12 @@ detaching it first.
   solves keep internal pivots on device. Checking status or validating
   externally supplied pivots may download them. Packed LU backward
   assumes a nonsingular leading square factor and locally fixed pivots.
+- [Determinants](../libraries/TorchSharp/Determinants.csxx) compute
+  `det`, `logdet` and `slogdet` in FP32 or FP64. The log path
+  accumulates log magnitudes independently of permutation parity. For
+  negative real determinants `logdet` gives NaN. `slogdet` still gives a
+  real sign and log magnitude. Use both `create_graph:true` and
+  `retain_graph:true` when differentiating the determinant twice.
 - [Contractions](../libraries/TorchSharp/Contractions.csxx) include
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.

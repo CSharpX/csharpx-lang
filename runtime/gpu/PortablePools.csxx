@@ -12,6 +12,11 @@ internal struct PortablePool
     internal nint Next;
     internal nint Handle;
     internal nint Blocks;
+    internal int Reader;
+    internal int Writer;
+    internal int Writing;
+    internal long NextSlot;
+    internal long FreeSlot;
     internal int Device;
     internal int Users;
     internal int Options;
@@ -33,12 +38,14 @@ internal struct PoolBlock
 {
     internal nint Next;
     internal nint Address;
+    internal long Slot;
+    internal bool Published;
     internal ulong Bytes;
     internal bool Idle;
     internal bool Busy;
 }
 
-internal static unsafe class GpuPools
+internal static unsafe partial class GpuPools
 {
     private static int gate;
     private static long sequence;
@@ -99,7 +106,11 @@ internal static unsafe class GpuPools
             else ((PortablePool*)previous)->Next = pool->Next;
         }
         Exit();
-        if (remove) NativeMemory.Free(pool);
+        if (remove)
+        {
+            CloseFiles(pool);
+            NativeMemory.Free(pool);
+        }
     }
 
     private static nint Lookup(int device, bool onlyDefault)
@@ -119,12 +130,19 @@ internal static unsafe class GpuPools
         return found;
     }
 
-    private static int Make(out nint result, int device, ulong maximum, bool builtin, bool onlyDefault)
+    private static int Make(out nint result, int device, ulong maximum, bool builtin, bool onlyDefault, bool shared = false, int imported = -1)
     {
         result = IntPtr.Zero;
         int status = Device(device);
         if (status != cudaSuccess) return status;
         PortablePool* pool = (PortablePool*)NativeMemory.AllocZeroed((nuint)sizeof(PortablePool));
+        pool->Reader = imported;
+        pool->Writer = -1;
+        if (shared)
+        {
+            status = CreateFiles(pool,device);
+            if (status != 0) { NativeMemory.Free(pool); return status; }
+        }
         pool->Device = device;
         pool->Default = builtin;
         pool->Maximum = maximum == 0UL ? ulong.MaxValue : maximum;
@@ -162,9 +180,10 @@ internal static unsafe class GpuPools
             return cudaErrorInvalidValue;
         for (int i = 0; i < 54; i++)
             if (props.reserved[i] != 0) return cudaErrorInvalidValue;
-        if (props.handleTypes != cudaMemHandleTypeNone || props.usage != 0 ||
-            props.location.type != cudaMemLocationTypeDevice) return cudaErrorNotSupported;
-        return Make(out result, props.location.id, props.maxSize, false, false);
+        if ((props.handleTypes != cudaMemHandleTypeNone && props.handleTypes != SupportedHandles()) ||
+            props.usage != 0 || props.location.type != cudaMemLocationTypeDevice) return cudaErrorNotSupported;
+        return Make(out result, props.location.id, props.maxSize, false, false,
+                    props.handleTypes == cudaMemHandleTypePosixFileDescriptor);
     }
 
     internal static int Select(int device, nint handle)
@@ -174,7 +193,7 @@ internal static unsafe class GpuPools
         Enter();
         PortablePool* target = Find(handle);
         if ((nint)target == IntPtr.Zero) { Exit(); return cudaErrorInvalidResourceHandle; }
-        if (target->Device != device) { Exit(); return cudaErrorInvalidValue; }
+        if (Imported(target) || target->Device != device) { Exit(); return cudaErrorInvalidValue; }
         nint cursor = first;
         while (cursor != IntPtr.Zero)
         {
@@ -314,7 +333,9 @@ internal static unsafe class GpuPools
         {
             fresh = (PoolBlock*)NativeMemory.AllocZeroed((nuint)sizeof(PoolBlock));
 #if CSXX_CPU
-            int status = AllocateCpu(out nint ptr,bytes,cudaMemoryTypeDevice,0U);
+            nint ptr;
+            int status = pool->Writer >= 0 ? CpuIpc.Allocate(out ptr,bytes,true) :
+                AllocateCpu(out ptr,bytes,cudaMemoryTypeDevice,0U);
 #else
             int status = cudaMalloc(out nint ptr, bytes);
 #endif
@@ -356,6 +377,7 @@ internal static unsafe class GpuPools
             if ((nint)captured == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
             try
             {
+                if (Imported(captured)) return cudaErrorInvalidValue;
                 if (captured->Device != device) return cudaErrorNotSupported;
                 // A captured allocation belongs to the graph. It does not
                 // draw storage from, or keep a reference to, this pool.
@@ -384,6 +406,7 @@ internal static unsafe class GpuPools
         if ((nint)pool == IntPtr.Zero) return cudaErrorInvalidResourceHandle;
         try
         {
+            if (Imported(pool)) return cudaErrorInvalidValue;
             if (pool->Device != device) return cudaErrorNotSupported;
             return AllocateHeld(out result, pool, bytes);
         }
@@ -417,7 +440,7 @@ internal static unsafe class GpuPools
     // leave both the caller's allocation and accounting intact for retry.
     private static int ReleasePhysical(PortablePool* pool, PoolBlock* block)
     {
-        int status = Cuda.FreePoolStorage(block->Address);
+        int status = pool->Reader >= 0 ? ReleaseShared(pool,block) : Cuda.FreePoolStorage(block->Address);
         Enter();
         if (block->Idle) pool->Trimming -= block->Bytes;
         if (status == cudaSuccess)
@@ -433,6 +456,8 @@ internal static unsafe class GpuPools
 
     private static int ReleaseHeld(PortablePool* pool, PoolBlock* block)
     {
+        // Even a same-sized reuse must start with a new IPC key.
+        if (pool->Reader >= 0) return ReleasePhysical(pool,block);
 #if CSXX_CPU
         // Mark cached addresses unavailable to pointer queries and copies
         // until the same allocation is loaned out again.

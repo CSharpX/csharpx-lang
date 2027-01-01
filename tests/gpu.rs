@@ -1662,6 +1662,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/PortablePools.csxx").unwrap(),
         ),
         (
+            "PoolSharing.csxx",
+            fs::read_to_string("runtime/gpu/PoolSharing.csxx").unwrap(),
+        ),
+        (
             "Volume.csxx",
             fs::read_to_string("runtime/gpu/Volume.csxx").unwrap(),
         ),
@@ -3613,11 +3617,7 @@ Console.WriteLine(errors);
         success(gpu("run", root, &backend).arg("--release")),
         "Torch triangular solve passed\n"
     );
-    fs::write(
-        root.join("Program.csxx"),
-        include_str!("gpu/TorchLU.csxx"),
-    )
-    .unwrap();
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchLU.csxx")).unwrap();
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Torch LU passed\n"
@@ -3631,11 +3631,7 @@ Console.WriteLine(errors);
         success(gpu("run", root, &backend).arg("--release")),
         "Torch determinants passed\n"
     );
-    fs::write(
-        root.join("Program.csxx"),
-        include_str!("gpu/TorchQR.csxx"),
-    )
-    .unwrap();
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchQR.csxx")).unwrap();
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Torch QR passed\n"
@@ -5706,6 +5702,24 @@ fn explicit_graph_clones_schedule_dependencies_and_freeze_kernel_parameters() {
 #[test]
 fn pool_cuda_abi_preserves_sizes_access_and_export_records() {
     mock_cuda_abi("cuda_pools.c", "CudaPools.csxx", "CUDA pool ABI passed\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pool_ipc_keeps_the_export_live_until_the_import_stream_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(Path::new("examples/GpuPoolIpc").join(file), root.join(file)).unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Pool IPC passed 2 processes, 2051 updates and 13 guards\n"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

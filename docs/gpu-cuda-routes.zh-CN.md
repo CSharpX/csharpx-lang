@@ -7,10 +7,10 @@
 | 目标 | CUDA | ACL | 本地 | 部分 801 | 801 |
 |---|---:|---:|---:|---:|---:|
 | nvidia | 302 | 0 | 1 | 0 | 0 |
-| cpu | 0 | 0 | 260 | 1 | 42 |
-| ascend | 0 | 225 | 37 | 0 | 41 |
-| ascend-a2 | 0 | 221 | 41 | 0 | 41 |
-| ascend-a3 | 0 | 221 | 41 | 0 | 41 |
+| cpu | 0 | 0 | 264 | 1 | 38 |
+| ascend | 0 | 228 | 38 | 0 | 37 |
+| ascend-a2 | 0 | 224 | 42 | 0 | 37 |
+| ascend-a3 | 0 | 224 | 42 | 0 | 37 |
 
 - **801** 表示所有重载在直接函数体内的每个 i32 返回值都是常量 `cudaErrorNotSupported`。
   **部分 801** 表示只有部分重载满足此条件。这两列优先统计。
@@ -33,7 +33,7 @@ python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-route
 | `cudaArrayGetMemoryRequirements` | 1 | [CUDA](../runtime/gpu/Arrays.csxx#L134) | [本地](../runtime/gpu/Arrays.csxx#L180) | [本地](../runtime/gpu/Arrays.csxx#L180) | [本地](../runtime/gpu/Arrays.csxx#L180) | [本地](../runtime/gpu/Arrays.csxx#L180) |
 | `cudaArrayGetPlane` | 1 | [CUDA](../runtime/gpu/Arrays.csxx#L132) | [本地](../runtime/gpu/Arrays.csxx#L178) | [本地](../runtime/gpu/Arrays.csxx#L178) | [本地](../runtime/gpu/Arrays.csxx#L178) | [本地](../runtime/gpu/Arrays.csxx#L178) |
 | `cudaArrayGetSparseProperties` | 1 | [CUDA](../runtime/gpu/Arrays.csxx#L138) | [本地](../runtime/gpu/Arrays.csxx#L184) | [本地](../runtime/gpu/Arrays.csxx#L184) | [本地](../runtime/gpu/Arrays.csxx#L184) | [本地](../runtime/gpu/Arrays.csxx#L184) |
-| `cudaChooseDevice` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L277) | [本地](../runtime/gpu/DeviceProperties.csxx#L564) | [ACL](../runtime/gpu/DeviceProperties.csxx#L564) | [ACL](../runtime/gpu/DeviceProperties.csxx#L564) | [ACL](../runtime/gpu/DeviceProperties.csxx#L564) |
+| `cudaChooseDevice` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L277) | [本地](../runtime/gpu/DeviceProperties.csxx#L565) | [ACL](../runtime/gpu/DeviceProperties.csxx#L565) | [ACL](../runtime/gpu/DeviceProperties.csxx#L565) | [ACL](../runtime/gpu/DeviceProperties.csxx#L565) |
 | `cudaCreateChannelDesc` | 1 | [本地](../runtime/gpu/Arrays.csxx#L81) | [本地](../runtime/gpu/Arrays.csxx#L81) | [本地](../runtime/gpu/Arrays.csxx#L81) | [本地](../runtime/gpu/Arrays.csxx#L81) | [本地](../runtime/gpu/Arrays.csxx#L81) |
 | `cudaCreateSurfaceObject` | 2 | [CUDA](../runtime/gpu/Textures.csxx#L146) | [本地](../runtime/gpu/Textures.csxx#L146) | [ACL](../runtime/gpu/Textures.csxx#L146) | [ACL](../runtime/gpu/Textures.csxx#L146) | [ACL](../runtime/gpu/Textures.csxx#L146) |
 | `cudaCreateTextureObject` | 5 | [CUDA](../runtime/gpu/Textures.csxx#L132) | [本地](../runtime/gpu/Textures.csxx#L132) | [ACL](../runtime/gpu/Textures.csxx#L132) | [ACL](../runtime/gpu/Textures.csxx#L132) | [ACL](../runtime/gpu/Textures.csxx#L132) |
@@ -239,12 +239,12 @@ python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-route
 | `cudaMemGetInfo` | 1 | [CUDA](../runtime/gpu/Cuda.csxx#L89) | [801](../runtime/gpu/Cuda.csxx#L383) | [ACL](../runtime/gpu/Cuda.csxx#L167) | [ACL](../runtime/gpu/Cuda.csxx#L167) | [ACL](../runtime/gpu/Cuda.csxx#L167) |
 | `cudaMemPoolCreate` | 2 | [CUDA](../runtime/gpu/Pools.csxx#L49) | [本地](../runtime/gpu/Pools.csxx#L49) | [ACL](../runtime/gpu/Pools.csxx#L49) | [ACL](../runtime/gpu/Pools.csxx#L49) | [ACL](../runtime/gpu/Pools.csxx#L49) |
 | `cudaMemPoolDestroy` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L111) | [本地](../runtime/gpu/Pools.csxx#L141) | [ACL](../runtime/gpu/Pools.csxx#L141) | [ACL](../runtime/gpu/Pools.csxx#L141) | [ACL](../runtime/gpu/Pools.csxx#L141) |
-| `cudaMemPoolExportPointer` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L129) | [801](../runtime/gpu/Pools.csxx#L159) | [801](../runtime/gpu/Pools.csxx#L159) | [801](../runtime/gpu/Pools.csxx#L159) | [801](../runtime/gpu/Pools.csxx#L159) |
-| `cudaMemPoolExportToShareableHandle` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L125) | [801](../runtime/gpu/Pools.csxx#L155) | [801](../runtime/gpu/Pools.csxx#L155) | [801](../runtime/gpu/Pools.csxx#L155) | [801](../runtime/gpu/Pools.csxx#L155) |
+| `cudaMemPoolExportPointer` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L129) | [本地](../runtime/gpu/Pools.csxx#L159) | [ACL](../runtime/gpu/Pools.csxx#L159) | [ACL](../runtime/gpu/Pools.csxx#L159) | [ACL](../runtime/gpu/Pools.csxx#L159) |
+| `cudaMemPoolExportToShareableHandle` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L125) | [本地](../runtime/gpu/Pools.csxx#L155) | [本地](../runtime/gpu/Pools.csxx#L155) | [本地](../runtime/gpu/Pools.csxx#L155) | [本地](../runtime/gpu/Pools.csxx#L155) |
 | `cudaMemPoolGetAccess` | 2 | [CUDA](../runtime/gpu/Pools.csxx#L52) | [本地](../runtime/gpu/Pools.csxx#L52) | [ACL](../runtime/gpu/Pools.csxx#L52) | [ACL](../runtime/gpu/Pools.csxx#L52) | [ACL](../runtime/gpu/Pools.csxx#L52) |
 | `cudaMemPoolGetAttribute` | 3 | [CUDA](../runtime/gpu/Pools.csxx#L117) | [本地](../runtime/gpu/Pools.csxx#L147) | [本地](../runtime/gpu/Pools.csxx#L147) | [本地](../runtime/gpu/Pools.csxx#L147) | [本地](../runtime/gpu/Pools.csxx#L147) |
-| `cudaMemPoolImportFromShareableHandle` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L127) | [801](../runtime/gpu/Pools.csxx#L157) | [801](../runtime/gpu/Pools.csxx#L157) | [801](../runtime/gpu/Pools.csxx#L157) | [801](../runtime/gpu/Pools.csxx#L157) |
-| `cudaMemPoolImportPointer` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L131) | [801](../runtime/gpu/Pools.csxx#L161) | [801](../runtime/gpu/Pools.csxx#L161) | [801](../runtime/gpu/Pools.csxx#L161) | [801](../runtime/gpu/Pools.csxx#L161) |
+| `cudaMemPoolImportFromShareableHandle` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L127) | [本地](../runtime/gpu/Pools.csxx#L157) | [ACL](../runtime/gpu/Pools.csxx#L157) | [ACL](../runtime/gpu/Pools.csxx#L157) | [ACL](../runtime/gpu/Pools.csxx#L157) |
+| `cudaMemPoolImportPointer` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L131) | [本地](../runtime/gpu/Pools.csxx#L161) | [ACL](../runtime/gpu/Pools.csxx#L161) | [ACL](../runtime/gpu/Pools.csxx#L161) | [ACL](../runtime/gpu/Pools.csxx#L161) |
 | `cudaMemPoolSetAccess` | 2 | [CUDA](../runtime/gpu/Pools.csxx#L55) | [本地](../runtime/gpu/Pools.csxx#L55) | [ACL](../runtime/gpu/Pools.csxx#L55) | [ACL](../runtime/gpu/Pools.csxx#L55) | [ACL](../runtime/gpu/Pools.csxx#L55) |
 | `cudaMemPoolSetAttribute` | 3 | [CUDA](../runtime/gpu/Pools.csxx#L115) | [本地](../runtime/gpu/Pools.csxx#L145) | [本地](../runtime/gpu/Pools.csxx#L145) | [本地](../runtime/gpu/Pools.csxx#L145) | [本地](../runtime/gpu/Pools.csxx#L145) |
 | `cudaMemPoolTrimTo` | 1 | [CUDA](../runtime/gpu/Pools.csxx#L113) | [本地](../runtime/gpu/Pools.csxx#L143) | [ACL](../runtime/gpu/Pools.csxx#L143) | [ACL](../runtime/gpu/Pools.csxx#L143) | [ACL](../runtime/gpu/Pools.csxx#L143) |

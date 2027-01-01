@@ -301,6 +301,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuGroupedTiles", "--backend", backend)
         run("gpu", "check", "examples/GpuOptimizer", "--backend", backend)
         run("gpu", "check", "examples/GpuIpc", "--backend", backend)
+        run("gpu", "check", "examples/GpuPoolIpc", "--backend", backend)
         run("gpu", "check", "examples/GpuSymbols", "--backend", backend)
         run("gpu", "check", "examples/GpuConditional", "--backend", backend)
         run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
@@ -352,6 +353,8 @@ def verify(root):
         expected="Device symbols passed 64 values and 5 launches\n")
     run("gpu", "run", "examples/GpuConditional", "--backend", "cpu", "--release",
         expected="Conditional graph passed 5 launches and 17 iterations\n")
+    run("gpu", "run", "examples/GpuPoolIpc", "--backend", "cpu", "--release",
+        expected="Pool IPC passed 2 processes, 2051 updates and 13 guards\n")
     run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
         expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
     run("gpu", "run", "examples/GpuGroupedTiles", "--backend", "cpu", "--release",

@@ -109,6 +109,7 @@ internal static unsafe class GpuIpc
         internal int Device;
         internal int References;
         internal bool Exported;
+        internal bool Pooled;
         internal bool Busy;
     }
 
@@ -187,7 +188,7 @@ internal static unsafe class GpuIpc
         if (remove) NativeMemory.Free(entry);
     }
 
-    internal static int Export(out cudaIpcMemHandle_t handle, nint ptr)
+    internal static int Export(out cudaIpcMemHandle_t handle, nint ptr, bool pool = false)
     {
         handle = default;
         if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
@@ -198,20 +199,21 @@ internal static unsafe class GpuIpc
         // Registered host and graph allocations already have an owner.
         rc = GpuRanges.Query(ptr, out GpuAllocation info, out long offset, out bool mapped);
         if (rc != 0) return rc;
-        if (info.kind != 0 || GpuPools.OwnsBlock(ptr)) return cudaErrorInvalidValue;
+        if (info.kind != 0 || GpuPools.OwnsBlock(ptr) != pool) return cudaErrorInvalidValue;
         Mapping* entry = (Mapping*)NativeMemory.AllocZeroed((nuint)sizeof(Mapping));
         Enter();
         for (Mapping* p = (Mapping*)head; p != null; p = (Mapping*)p->Next)
         {
             if (p->Address != ptr) continue;
             if (p->Busy) rc = cudaErrorNotReady;
-            else if (!p->Exported || p->Device != device) rc = cudaErrorInvalidValue;
+            else if (!p->Exported || p->Pooled != pool || p->Device != device) rc = cudaErrorInvalidValue;
             else handle = p->Key;
             Exit();
             NativeMemory.Free(entry);
             return rc;
         }
         entry->Address = ptr;
+        entry->Pooled = pool;
         Link(entry, device, true);
         Exit();
         bool published = false;
@@ -258,7 +260,7 @@ internal static unsafe class GpuIpc
         finally { Finish(entry, false); }
     }
 
-    internal static int Import(out nint ptr, cudaIpcMemHandle_t handle, uint flags)
+    internal static int Import(out nint ptr, cudaIpcMemHandle_t handle, uint flags, bool pool = false)
     {
         ptr = IntPtr.Zero;
         byte* key = stackalloc byte[65];
@@ -273,7 +275,7 @@ internal static unsafe class GpuIpc
         {
             if (p->Device != device || !Same(p->Key, handle)) continue;
             if (p->Busy) rc = cudaErrorNotReady;
-            else if (p->Exported || p->References == int.MaxValue) rc = cudaErrorInvalidValue;
+            else if (p->Pooled != pool || p->Exported || p->References == int.MaxValue) rc = cudaErrorInvalidValue;
             else
             {
                 p->References++;
@@ -284,6 +286,7 @@ internal static unsafe class GpuIpc
             return rc;
         }
         entry->Key = handle;
+        entry->Pooled = pool;
         Link(entry, device, false);
         Exit();
         bool published = false;
@@ -301,7 +304,7 @@ internal static unsafe class GpuIpc
         finally { Finish(entry, !published); }
     }
 
-    internal static int Close(nint ptr, bool freeing)
+    internal static int Close(nint ptr, bool freeing, bool pool = false)
     {
         if (ptr == IntPtr.Zero) return cudaErrorInvalidValue;
         if (!freeing)
@@ -318,7 +321,7 @@ internal static unsafe class GpuIpc
             Exit();
             return freeing ? cudaSuccess : cudaErrorInvalidValue;
         }
-        if (entry->Busy || entry->Exported != freeing)
+        if (entry->Busy || entry->Exported != freeing || entry->Pooled != pool)
         {
             int error = entry->Busy ? cudaErrorNotReady : cudaErrorInvalidValue;
             Exit();

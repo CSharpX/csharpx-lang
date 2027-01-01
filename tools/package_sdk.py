@@ -471,7 +471,7 @@ GPU_FILES = (
     "tests/gpu/cuda_conditional.c", "tests/gpu/CudaConditional.csxx",
     "tests/gpu/ConditionalState.csxx", "tests/gpu/AscendConditional.csxx",
     "tests/gpu/cuda_devices.c", "tests/gpu/CudaDevices.csxx",
-    "runtime/gpu/Pools.csxx", "runtime/gpu/PortablePools.csxx",
+    "runtime/gpu/Pools.csxx", "runtime/gpu/PortablePools.csxx", "runtime/gpu/PoolSharing.csxx",
     "runtime/gpu/Arrays.csxx", "runtime/gpu/PortableArrays.csxx",
     "runtime/gpu/Launch.csxx",
     "runtime/gpu/GraphNodes.csxx",

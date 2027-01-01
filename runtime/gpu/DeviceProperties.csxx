@@ -455,7 +455,7 @@ public static partial class Cuda
             int rc = cudaGetDeviceCount(out int count);
             if (rc != 0) return rc;
             if (device >= count) return cudaErrorInvalidDevice;
-            value = attr == cudaDevAttrMemoryPoolsSupported ? 1 : cudaMemHandleTypeNone;
+            value = attr == cudaDevAttrMemoryPoolsSupported ? 1 : GpuPools.SupportedHandles();
             return cudaSuccess;
         }
 #if CSXX_ASCEND
@@ -500,6 +500,7 @@ public static partial class Cuda
         if (status != 0) return status;
         prop.multiProcessorCount = cores;
         prop.memoryPoolsSupported = 1;
+        prop.memoryPoolSupportedHandleTypes = (uint)GpuPools.SupportedHandles();
         prop.cooperativeLaunch = 1;
         prop.textureAlignment = (ulong)GpuImages.Alignment;
         prop.texturePitchAlignment = 1UL;

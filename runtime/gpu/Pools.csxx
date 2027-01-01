@@ -153,12 +153,20 @@ public static partial class Cuda
     public static int cudaMallocFromPoolAsync(out nint ptr, ulong size, nint memPool, nint stream)
         => GpuPools.Allocate(out ptr, size, memPool, stream);
     public static int cudaMemPoolExportToShareableHandle(nint shareableHandle, nint memPool, int handleType, uint flags)
-        => cudaErrorNotSupported;
+        => GpuPools.ExportPool(shareableHandle,memPool,handleType,flags);
     public static int cudaMemPoolImportFromShareableHandle(out nint memPool, nint shareableHandle, int handleType, uint flags)
-        { memPool = IntPtr.Zero; return cudaErrorNotSupported; }
+        => GpuPools.ImportPool(out memPool,shareableHandle,handleType,flags);
     public static int cudaMemPoolExportPointer(out cudaMemPoolPtrExportData exportData, nint ptr)
-        { exportData = default; return cudaErrorNotSupported; }
+        => GpuPools.ExportBlock(out exportData,ptr,0);
     public static int cudaMemPoolImportPointer(out nint ptr, nint memPool, ref cudaMemPoolPtrExportData exportData)
-        { ptr = IntPtr.Zero; return cudaErrorNotSupported; }
+        => GpuPools.ImportBlock(out ptr,memPool,exportData);
+#endif
+
+    // CANN must authorize each physical importer PID for each exported allocation.
+    public static int cudaMemPoolSetImportPid(nint ptr, int pid)
+#if CSXX_ASCEND
+        => pid <= 0 ? cudaErrorInvalidValue : GpuPools.ExportBlock(out _,ptr,pid);
+#else
+        => cudaErrorNotSupported;
 #endif
 }

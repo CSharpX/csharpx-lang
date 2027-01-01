@@ -3333,3 +3333,11 @@ int sum = __reduce_add_sync(mask, value);
 - `System.Array` 擦除时保留原引用。数组头中的 `element_tag` 与秩共同校验转换。元素标签来自程序内的准确类型，同宽有符号和无符号整型遵循 CLI 数组转换约定，Bool、浮点、枚举、结构体不按字节宽度互转。暂未启用引用数组协变。`Array.CreateInstance` 的元素类型来自编译期可识别的 `typeof(T)`，维度可在运行期确定。
 - `TensorAccessor<T>.ToNDArray()` 按视图的逻辑顺序复制并恢复维度，不共享原存储。标量使用一个元素的一维数组。[TorchData](../tests/gpu/TorchData.csxx) 覆盖非连续视图、空维和改写隔离。[TorchInputs](../tests/gpu/TorchInputs.csxx) 验证十种类型新增的 20 个三维和四维 `tensor` 重载。数组遍历、形状和精度分别验证，不能经由 FP32 中转 Int64。
 - [调用生成器](../tools/verify_torchsharp_calls.py) 在验证 `torch.linalg` 时也导入其静态成员，确保 `QRMode` 与上游嵌套定义绑定。调用探针仅用于签名与参数绑定，运行值单独通过上述测试与 PyTorch 对照。
+
+## P0.103　可共享内存池与分配的跨进程生命周期
+
+- [CUDA 12.6 内存池](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) 的导出目标是指向描述符的指针，导入参数是描述符的整数值转 `nint`。64 字节 `cudaMemPoolPtrExportData` 按值复制，传给导入接口时保留 `ref`。不能把文件描述符、设备虚拟地址和导出记录当成同一个值。NVIDIA 走原有 CUDART。
+- [PoolSharing.csxx](../runtime/gpu/PoolSharing.csxx) 的池文件只保留一份可写句柄。用 `pread`、`pwrite` 固定位置访问，避免父子进程共享文件偏移。系统层只封装匿名文件、只读复制、按位置读写和关闭，规避 Darwin ARM64 的可变参数调用约定。文件记录含完整 CANN 键，描述符仅交给受信进程，不能仅依赖分配标识符隔离同池的不同接收方。
+- 分配记录用文件位置和新生成的标识匹配，销毁时先清空，空位链复用记录。池引用保护底层文件，块上的 `Busy` 防并发释放。全局锁只维护链表和计数，文件 I/O 和驱动调用在锁外。共享块绕过普通缓存。导入方只关闭映射，导出方才释放设备存储。若关闭失败，保留池记录和账目供重试，已撤销的标识不能复用。
+- 导入进程通过 `cudaIpcGetProcessId` 提供物理 PID，导出进程在 `IpcRequiresProcessId` 时调用 `cudaMemPoolSetImportPid`。驱动拒绝授权必须原样返回。普通 IPC 和池映射均有角色标记，禁止混用释放函数。CPU 用私有目录和独立进程验证数据更新，不模拟设备 PID 白名单。
+- [双进程示例](../examples/GpuPoolIpc/Program.csxx) 验证错误池、旧代、篡改、重复导入、销毁后延迟释放。模拟 CANN 覆盖授权失败和导入、导出双方的首次关闭失败。实机还需测驱动支持、单独分配的映射范围、命名空间中的物理 PID 和异步释放完成顺序。

@@ -6557,6 +6557,61 @@ void *csxx_path_temp(void) {
 #endif
 }
 
+#if defined(__linux__) || defined(__APPLE__)
+// Fixed-arity entry points for POSIX descriptor operations. On Darwin arm64
+// the trailing arguments of open/fcntl use a different ABI from fixed args.
+// Both private descriptors and returned duplicates are close-on-exec.
+int32_t csharpx_anonymous_file(char *name, int32_t *reader) {
+    *reader = -1;
+#ifdef __linux__
+    int w = mkostemp(name, O_CLOEXEC);
+#else
+    int w = mkstemp(name);
+#endif
+    if (w < 0) return -1;
+    int r = open(name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    struct stat a, b;
+    if (unlink(name) || r < 0 || fcntl(w, F_SETFD, FD_CLOEXEC) < 0 ||
+        fstat(w, &a) || fstat(r, &b) || !S_ISREG(a.st_mode) ||
+        a.st_nlink || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+        if (r >= 0) close(r);
+        close(w);
+        return -1;
+    }
+    *reader = r;
+    return w;
+}
+
+int32_t csharpx_duplicate_reader(int32_t fd) {
+    int r = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (r < 0) return -1;
+    struct stat st;
+    if ((fcntl(r, F_GETFL) & O_ACCMODE) != O_RDONLY || fstat(r, &st) ||
+        !S_ISREG(st.st_mode) || st.st_nlink || (st.st_mode & 077)) {
+        close(r);
+        return -1;
+    }
+    return r;
+}
+
+void csharpx_close_fd(int32_t fd) { if (fd >= 0) close(fd); }
+
+int32_t csharpx_transfer_at(int32_t fd, int64_t offset, void *data, int32_t count, int32_t write_op) {
+    if (offset < 0 || count < 0 || offset > INT64_MAX - count) return -1;
+    uint8_t *p = data;
+    while (count) {
+        ssize_t n = write_op ? pwrite(fd, p, (size_t)count, offset)
+                             : pread(fd, p, (size_t)count, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        count -= (int32_t)n;
+        p += n;
+        offset += n;
+    }
+    return 0;
+}
+#endif
+
 void *csxx_path_temp_file(void) {
 #ifdef _WIN32
     wchar_t dir[MAX_PATH + 2];

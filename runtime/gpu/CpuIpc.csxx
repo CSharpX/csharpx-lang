@@ -20,6 +20,7 @@ internal sealed unsafe class CpuIpc
     private nint address;
     private bool isEvent;
     private bool imported;
+    private bool pooled;
     private int references;
     private CpuIpc next;
 
@@ -39,7 +40,7 @@ internal sealed unsafe class CpuIpc
         }
     }
 
-    private static bool PrivateDirectory()
+    internal static bool PrivateDirectory()
     {
         if (!Enabled || !Path.IsPathRooted(directory) || !Directory.Exists(directory)) return false;
         if (!OperatingSystem.IsWindows() && ((int)File.GetUnixFileMode(directory) & 63) != 0) return false;
@@ -82,7 +83,7 @@ internal sealed unsafe class CpuIpc
         return true;
     }
 
-    private static int Map(out nint ptr, ulong bytes, byte[] token, bool evt, bool importing)
+    private static int Map(out nint ptr, ulong bytes, byte[] token, bool evt, bool importing, bool pool = false)
     {
         ptr = IntPtr.Zero;
         if (!Enabled) return cudaErrorNotSupported;
@@ -93,7 +94,7 @@ internal sealed unsafe class CpuIpc
             for (var p = first; p != null; p = p.next)
             {
                 if (!Same(p.key,token)) continue;
-                if (!p.imported || p.references == int.MaxValue) return cudaErrorInvalidValue;
+                if (p.pooled != pool || !p.imported || p.references == int.MaxValue) return cudaErrorInvalidValue;
                 if (evt) break;
                 p.references++;
                 ptr = p.address;
@@ -126,6 +127,7 @@ internal sealed unsafe class CpuIpc
             }
             region.isEvent = evt;
             region.imported = importing;
+            region.pooled = pool;
             region.path = file;
             region.key = token;
             region.references = 1;
@@ -156,29 +158,29 @@ internal sealed unsafe class CpuIpc
         }
     }
 
-    internal static int Allocate(out nint address, ulong bytes)
+    internal static int Allocate(out nint address, ulong bytes, bool pool = false)
     {
         address = IntPtr.Zero;
         int rc = GpuGraphs.Conflict(false);
-        return rc != 0 ? rc : Map(out address,bytes,Token(false),false,false);
+        return rc != 0 ? rc : Map(out address,bytes,Token(false),false,false,pool);
     }
 
     internal static int CreateEvent(out nint evt) => Map(out evt,8UL,Token(true),true,false);
 
-    internal static int Open(out nint ptr, byte* data, bool evt)
+    internal static int Open(out nint ptr, byte* data, bool evt, bool pool = false)
     {
         ptr = IntPtr.Zero;
         int rc = GpuGraphs.Conflict(false);
-        return rc != 0 ? rc : Map(out ptr,0UL,ReadToken(data),evt,true);
+        return rc != 0 ? rc : Map(out ptr,0UL,ReadToken(data),evt,true,pool);
     }
 
-    internal static int Export(nint address, byte* destination, bool evt)
+    internal static int Export(nint address, byte* destination, bool evt, bool pool = false)
     {
         if (address == IntPtr.Zero) return cudaErrorInvalidValue;
         if (!Enabled) return cudaErrorNotSupported;
         for (var p = first; p != null; p = p.next)
         {
-            if (p.address != address || p.isEvent != evt || p.imported) continue;
+            if (p.address != address || p.isEvent != evt || p.imported || p.pooled != pool) continue;
             for (int i = 0; i < 64; i++) destination[i] = p.key[i];
             return cudaSuccess;
         }
@@ -195,7 +197,7 @@ internal sealed unsafe class CpuIpc
         return cudaErrorInvalidResourceHandle;
     }
 
-    internal static int Close(nint address, bool evt, bool freeing)
+    internal static int Close(nint address, bool evt, bool freeing, bool pool = false)
     {
         if (address == IntPtr.Zero) return cudaErrorInvalidValue;
         if (!Enabled) return cudaErrorNotSupported;
@@ -206,13 +208,13 @@ internal sealed unsafe class CpuIpc
             previous = p;
             p = p.next;
         }
-        if (p == null || (!evt && p.imported == freeing)) return cudaErrorInvalidValue;
+        if (p == null || p.pooled != pool || (!evt && p.imported == freeing)) return cudaErrorInvalidValue;
         if (p.references > 1)
         {
             p.references--;
             return 0;
         }
-        if (!evt && !freeing)
+        if (!evt && (!freeing || pool))
         {
             int rc = GpuGraphs.Conflict(false);
             if (rc != 0) return rc;

@@ -25,11 +25,18 @@ static int capturing, graph_live, dispatches, fence, waits, releases;
 // close by key, but only the exporting process frees the original allocation.
 typedef struct { unsigned char reserved[64]; } ipc_event_handle;
 static unsigned char ipc_storage[417];
+static unsigned char shared_pool[619];
+static int shared_grants, shared_imports, shared_closes, shared_releases;
 static int ipc_granted, ipc_export, ipc_import, ipc_closed, ipc_freed, ipc_opened, ipc_destroyed;
 
 int aclrtDeviceGetBareTgid(int32_t *pid) { *pid = 83417; return 0; }
 
 int aclrtMemGetAddressRange(void *ptr, void **base, size_t *size) {
+    if (ptr == shared_pool) {
+        *base = shared_pool;
+        *size = sizeof(shared_pool);
+        return 0;
+    }
     assert(ptr == ipc_storage || ptr == ipc_storage+1);
     *base = ipc_storage;
     *size = sizeof(ipc_storage);
@@ -37,6 +44,12 @@ int aclrtMemGetAddressRange(void *ptr, void **base, size_t *size) {
 }
 
 int aclrtIpcMemGetExportKey(void *ptr, size_t size, char *key, size_t len, uint64_t flags) {
+    if (ptr == shared_pool) {
+        assert(size == sizeof(shared_pool) && len == 65 && !flags && !shared_grants);
+        memset(key, 'P', 64);
+        key[64] = 0;
+        return 0;
+    }
     assert(ptr == ipc_storage && size == sizeof(ipc_storage) && len == 65 && !flags);
     assert(ipc_export < 2);
     if (!ipc_export++) return 888;
@@ -47,12 +60,22 @@ int aclrtIpcMemGetExportKey(void *ptr, size_t size, char *key, size_t len, uint6
 }
 
 int aclrtIpcMemSetImportPid(const char *key, int32_t *pid, size_t n) {
+    if (key[0] == 'P') {
+        assert(key[63] == 'P' && key[64] == 0 && n == 1 && *pid == 83417);
+        return shared_grants++ ? 0 : 893;
+    }
     assert(key[0] == 'X' && key[63] == 'Z' && key[64] == 0 && n == 1 && *pid == 83417);
     ipc_granted++;
     return 0;
 }
 
 int aclrtIpcMemImportByKey(void **ptr, const char *key, uint64_t flags) {
+    if (key[0] == 'P') {
+        assert(key[63] == 'P' && key[64] == 0 && flags == 1 && shared_imports == 0);
+        shared_imports++;
+        *ptr = shared_pool;
+        return 0;
+    }
     assert(ipc_granted == 1 && flags == 1 && ipc_import < 2);
     assert(key[0] == 'Y' && key[63] == 'Z' && key[64] == 0);
     *ptr = &ipc_import;
@@ -60,6 +83,10 @@ int aclrtIpcMemImportByKey(void **ptr, const char *key, uint64_t flags) {
 }
 
 int aclrtIpcMemClose(const char *key) {
+    if (key[0] == 'P') {
+        assert(key[63] == 'P' && key[64] == 0 && shared_closes < 2);
+        return shared_closes++ ? 0 : 894;
+    }
     assert(ipc_import == 2 && key[63] == 'Z' && key[64] == 0);
     if (key[0] == 'Y') {
         assert(ipc_closed < 2);
@@ -306,7 +333,7 @@ int aclrtFreeHost(void *ptr) {
 struct attr { uint32_t id; int type; uint32_t page_size, reserved[4]; };
 int aclrtPointerGetAttributes(const void *ptr, struct attr *attr) {
     *attr = (struct attr){1, 0, 4096, {0, 0, 0, 9}};
-    if (ptr == DEVICE_BASE || ptr == ipc_storage || ptr == ipc_storage+1) attr->type = 1;
+    if (ptr == DEVICE_BASE || ptr == ipc_storage || ptr == ipc_storage+1 || ptr == shared_pool) attr->type = 1;
     else if (ptr == PLAIN_BASE) attr->type = 2;
     else if (ptr == MANAGED_BASE) attr->type = 3;
     else if (ptr != HOST_BASE) return 9005;
@@ -382,7 +409,11 @@ int aclrtMemcpyAsync(void *dst, size_t capacity, const void *src, size_t bytes, 
     return 0;
 }
 int aclrtGetDeviceCount(uint32_t *count) { assert(references > 0); *count = 2; return 0; }
-int aclrtResetDevice(int device) { assert(device == 1 && ipc_destroyed == 2); ++finished; return 0; }
+int aclrtResetDevice(int device) {
+    assert(device == 1 && (shared_imports ? shared_closes == 2 : ipc_destroyed == 2));
+    ++finished;
+    return 0;
+}
 int aclrtPeekAtLastError(int level) { assert(level == 0); return pending; }
 int aclrtGetLastError(int level) {
     int value = aclrtPeekAtLastError(level);
@@ -546,6 +577,11 @@ int aclrtDestroyEvent(void *e) {
     return 0;
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
+    if (size == sizeof(shared_pool)) {
+        assert(policy == 2 && !shared_releases);
+        *ptr = shared_pool;
+        return 0;
+    }
     if (size == sizeof(ipc_storage)) {
         assert(policy == 2 && !ipc_freed);
         *ptr = ipc_storage;
@@ -573,6 +609,11 @@ int aclrtMalloc(void **ptr, size_t size, int policy) {
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (ptr == shared_pool) {
+        assert(!shared_imports && shared_grants == 2 && shared_closes == 2 && !shared_releases);
+        shared_releases++;
+        return 0;
+    }
     if (ptr == ipc_storage) {
         assert(ipc_closed == 4 && !ipc_freed++);
         return 0;
@@ -714,6 +755,11 @@ int aclnnMm(void *w, uint64_t bytes, void *e, void *s) {
 }
 
 __attribute__((destructor)) static void verify_cleanup(void) {
+    if (shared_imports) {
+        assert(shared_imports == 1 && shared_closes == 2 && !shared_releases && !references && finished == 1);
+        return;
+    }
+    assert(shared_grants == 2 && shared_releases == 1);
     assert(!peer && peer_copies == 5 && peer_async == 1 && peer_planes == 2);
     assert(configured == 2 && event_flags == 9);
     assert(!live && runs == 8 && batch_runs == 6 && !workspace && !active && synced);

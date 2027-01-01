@@ -452,6 +452,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/PortablePools.csxx"),
         ),
         (
+            generated.join("PoolSharing.csxx"),
+            include_str!("../runtime/gpu/PoolSharing.csxx"),
+        ),
+        (
             generated.join("Volume.csxx"),
             include_str!("../runtime/gpu/Volume.csxx"),
         ),

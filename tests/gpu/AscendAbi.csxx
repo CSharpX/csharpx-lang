@@ -1,8 +1,16 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Runtime.InteropServices;
 using static Cuda;
 
+if (args.Length == 2 && args[0] == "--pool")
+{
+    Check(cudaInit(1));
+    PoolIpcProbe.Import(int.Parse(args[1]));
+    Check(cudaShutdown(1));
+    return 0;
+}
 Cuda.Check(Cuda.cudaProbeDeviceCount(out int before));
 if (before != 2) throw new Exception("Uninitialized device probe");
 if (cudaInit(1, (cudaLimitMallocHeapSize, 8192UL)) != cudaErrorUnsupportedLimit)
@@ -24,6 +32,7 @@ if (during != 2) throw new Exception("Nested device probe");
 Cuda.Check(Cuda.cudaInit(1));
 if (Cuda.cudaInit(7) != 397) throw new Exception("SetDevice failure was lost");
 IpcProbe.Run();
+PoolIpcProbe.Export();
 nint one = new IntPtr(1);
 nint two = new IntPtr(2);
 if (cudaHostAlloc(out nint host, 16UL, cudaHostAllocMapped) != 9001 || host != IntPtr.Zero ||
@@ -534,6 +543,75 @@ finally
     Marshal.FreeHGlobal(output);
     Cuda.Check(Cuda.cudaShutdown(1));
     Cuda.Check(Cuda.cudaShutdown(1));
+}
+
+return 0;
+
+static unsafe class PoolIpcProbe
+{
+    private const int Fd = cudaMemHandleTypePosixFileDescriptor;
+    [DllImport("__Internal")] private static extern int dup(int fd);
+    [DllImport("__Internal")] private static extern int close(int fd);
+
+    public static void Export()
+    {
+        var location = new cudaMemLocation { type = cudaMemLocationTypeDevice, id = 1 };
+        var props = new cudaMemPoolProps { allocType = cudaMemAllocationTypePinned, location = location, handleTypes = Fd };
+        Check(cudaMemPoolCreate(out nint pool,ref props));
+        Check(cudaMallocFromPoolAsync(out nint ptr,619UL,pool));
+        if (cudaIpcGetMemHandle(out _,ptr) != cudaErrorInvalidValue ||
+            cudaMemPoolSetImportPid(ptr,0) != cudaErrorInvalidValue)
+            throw new Exception("Pool ownership");
+        int fd = -1;
+        Check(cudaMemPoolExportToShareableHandle((nint)(&fd),pool,Fd,0U));
+        int pass = dup(fd);
+        close(fd);
+        if (pass < 0) throw new Exception("Pool descriptor");
+        var start = new ProcessStartInfo(Environment.ProcessPath);
+        start.ArgumentList.Add("--pool");
+        start.ArgumentList.Add(pass.ToString());
+        start.RedirectStandardInput = true;
+        start.RedirectStandardOutput = true;
+        using var child = Process.Start(start);
+        close(pass);
+        try
+        {
+            int pid = int.Parse(child.ReadOutputLine());
+            Check(cudaMemPoolExportPointer(out cudaMemPoolPtrExportData data,ptr));
+            if (cudaMemPoolSetImportPid(ptr,pid) != 893) throw new Exception("Import permission error lost");
+            Check(cudaMemPoolSetImportPid(ptr,pid));
+            byte[] bytes = new byte[64];
+            for (int i=0;i<64;i++) bytes[i] = data.reserved[i];
+            child.WriteInputLine(Convert.ToHexString(bytes));
+            child.CloseInput();
+            if (!child.WaitForExit(60000) || child.ExitCode != 0) throw new Exception("Pool receiver");
+        }
+        finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(); } }
+        if (cudaFree(ptr) != 894) throw new Exception("Export close error lost");
+        Check(cudaMemPoolGetAttribute(pool,cudaMemPoolAttrUsedMemCurrent,out ulong used));
+        if (used != 619UL) throw new Exception("Release accounting changed on failed close");
+        Check(cudaFree(ptr));
+        Check(cudaMemPoolDestroy(pool));
+    }
+
+    public static void Import(int fd)
+    {
+        Check(cudaIpcGetProcessId(out int pid));
+        Console.WriteLine(pid);
+        Check(cudaMemPoolImportFromShareableHandle(out nint pool,new IntPtr(fd),Fd,0U));
+        close(fd);
+        var bytes = Convert.FromHexString(Console.ReadLine());
+        cudaMemPoolPtrExportData data = default;
+        for (int i=0;i<64;i++) data.reserved[i] = bytes[i];
+        Check(cudaMemPoolImportPointer(out nint ptr,pool,ref data));
+        Check(cudaMemPoolImportPointer(out nint again,pool,ref data));
+        if (ptr != again || cudaIpcCloseMemHandle(again) != cudaErrorInvalidValue)
+            throw new Exception("Imported owner");
+        Check(cudaFree(again));
+        Check(cudaMemPoolDestroy(pool));
+        if (cudaFree(ptr) != 894) throw new Exception("Import close error lost");
+        Check(cudaFree(ptr));
+    }
 }
 
 static class StreamHost

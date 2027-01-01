@@ -1869,10 +1869,11 @@ reset. Read these attributes with `out int` and `out ulong` respectively.
 NVIDIA forwards all 15 pool functions to
 [cudart](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html).
 On CPU and Ascend [PortablePools.csxx](../runtime/gpu/PortablePools.csxx)
-implements 11 of them. The reported pool capability includes this software
-implementation. It advertises no shareable handle types. The four export and
-import calls, remote write access, host locations and capture of allocations
-return `cudaErrorNotSupported` or a capture error. Select the owning device
+handles allocation, accounting and access. [PoolSharing.csxx](../runtime/gpu/PoolSharing.csxx)
+implements the four export and import functions for POSIX file descriptors.
+The reported capability includes this software implementation. Remote write
+access and host locations remain unsupported. Captured allocations belong
+to the graph and cannot be exported from the pool. Select the owning device
 before allocating. Free on the last consuming stream, or join all consumers
 with events first. No stream dependency is inferred by this allocator.
 
@@ -1889,6 +1890,39 @@ with events first. No stream dependency is inferred by this allocator.
   The Ascend adapter drains cached ACL buffers before reset. It reports
   `cudaErrorNotReady` for active leases. Retry shutdown after releasing them.
   CPU shutdown drains cache storage. CPU device reset remains unsupported.
+
+### Cross-process pool allocations
+
+`csxx gpu run examples/GpuPoolIpc --backend cpu --release` launches two
+processes. The [example](../examples/GpuPoolIpc/Program.csxx) gives a child
+one inheritable duplicate of a read-only pool descriptor. Use SCM_RIGHTS
+for an existing process. Sending the integer value alone does not transfer
+a descriptor. Use the same backend and device numbering on both sides.
+The portable format is private to this runtime. Only trusted peers should
+receive either the descriptor or any 64-byte allocation records.
+
+1. Create a pinned device pool with `cudaMemHandleTypePosixFileDescriptor`.
+   Export the pool to an `int` through a pointer. Import using the descriptor
+   **value** cast to `nint`, then close the caller's copy. Imported pools
+   cannot allocate, become a device's current pool or export new handles.
+2. Wait for the allocation and producer writes to complete. Export the base
+   pointer. When `IpcRequiresProcessId` is true, obtain the receiver's bare PID
+   with `cudaIpcGetProcessId` there, then call the extension
+   `cudaMemPoolSetImportPid(pointer,pid)` in the owner before handing over the
+   token. The CANN IPC key retains all 64 bytes. Hardware and driver support
+   for the underlying CANN IPC functions is still required.
+3. Import the token with the corresponding pool. Release every imported
+   reference with `cudaFree` or `cudaFreeAsync`, complete that stream and
+   notify the owner before it frees the original. Ordinary `cudaIpc*` handles
+   are separate. Shared allocations bypass the idle cache. A reused metadata
+   slot gets a new token. A close error keeps the allocation available for a
+   release retry and revokes the old export record.
+
+CPU sharing requires the private `CSXX_GPU_IPC_DIR` described above and
+the creating worker for all calls in each process. The example sets it
+before the first device query. The CPU check preserves 13 guards after
+2,051 updates. The [CANN ABI test](../tests/gpu/AscendAbi.csxx) checks
+authorization, close failures, release order and retries with a test double.
 
 ### Stream capture and graph replay
 

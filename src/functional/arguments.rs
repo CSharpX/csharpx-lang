@@ -70,7 +70,6 @@ pub(super) fn finish_collection(
         return Ok(());
     };
     let at = arg.loc.clone();
-    let saved_label = arg.label.clone();
     if name == stdlib::SEQUENCE {
         let vector;
         let (ty, item) = match evidence {
@@ -88,7 +87,6 @@ pub(super) fn finish_collection(
         };
         let source = std::mem::replace(arg, expr(&at, E::Null));
         *arg = super::linq::source(&at, source, ty, item)?;
-        arg.label = saved_label;
     } else if matches!(
         name,
         stdlib::LIST | stdlib::HASH_SET | stdlib::GENERIC_QUEUE | stdlib::STACK
@@ -96,6 +94,7 @@ pub(super) fn finish_collection(
         && let E::NewArray(_, _, items) = &mut arg.kind
     {
         let count = expr(&at, E::Integer(items.len().to_string()));
+        let saved_label = arg.label.take();
         let new = expr(&at, E::NewInstance(target, vec![count], vec![]));
         let entries = std::mem::take(items)
             .into_iter()

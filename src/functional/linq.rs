@@ -6,7 +6,7 @@ fn sequence(item: &Type) -> Type {
     named(stdlib::SEQUENCE, vec![item.clone()])
 }
 
-pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Expr> {
+pub(super) fn source(at: &Loc, mut value: Expr, ty: &Type, item: &Type) -> Result<Expr> {
     if matches!(
         parts(ty),
         Some((
@@ -31,7 +31,12 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
             "{at}: error CSXX2026: expected a vector, List<T>, HashSet<T> or IEnumerable<T> source"
         )
     };
-    Ok(call(at, adapter, vec![item.clone()], vec![value]))
+    // An argument name belongs to the outer call, never to the synthetic
+    // FromList/FromArray/etc. method used to adapt its value.
+    let label = value.label.take();
+    let mut adapted = call(at, adapter, vec![item.clone()], vec![value]);
+    adapted.label = label;
+    Ok(adapted)
 }
 
 pub(crate) fn is_linq_method(method: &str) -> bool {

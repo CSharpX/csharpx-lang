@@ -2227,3 +2227,22 @@ store ptr null, ptr %slot7
    将正常、异常、finally 续接和 await 恢复边都放进 CFG，计算
    `live_in = use ∪ (live_out − def)`，仅在所有后继都不再使用时清槽。
    不可只按源码最后一行使用位置释放根。
+
+## P0.39 命名实参加 IEnumerable 重载时参数名泄漏
+
+独立复现见 [linq_collections.rs](../tests/linq_collections.rs) 的
+`overload_resolution_keeps_named_sequences_on_the_outer_call`。
+`optim.NAdam(named_parameters: list)` 只在有多个候选重载时走到这里。
+给一个方法同时声明 `IEnumerable<int>` 和 `IEnumerable<string>` 也能复现。
+原先报 `System.Linq.Enumerable.FromList<int> has no parameter named 'items'`。
+
+- [functional/arguments.rs](../src/functional/arguments.rs) 的候选过滤完成后才知道
+  某个形参需要 `IEnumerable<T>`。若原始实参是 List，原先整棵 Expr 被放到
+  `FromList` 内，转换结果又复制了一次 label。内层合成调用因此收到根本不存在的命名实参。
+- 在 [functional/linq.rs](../src/functional/linq.rs) 的 `source` 统一处理
+  `let label = value.label.take()`，用不带标签的 value 构造 adapter，再把原标签写给外层。
+  已是序列时原样返回。不要对外层表达式丢掉 label，也不要在插入转换前重排有副作用的实参。
+  集合初始化器构造另一棵表达式树，只在实际替换分支取走其 label。
+- 用 C# 14 对照 List、向量、HashSet、Queue 和 Stack，前缀函数只能执行一次。
+  Debug、Release 和强制 GC 下核对结果。`functional`、`inference`、
+  `linq_collections` 和 `linq_values` 合计 42 条通过。

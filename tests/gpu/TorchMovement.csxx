@@ -1,0 +1,50 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{1,2,3,4,5,6}, new long[]{2,3},device:target);
+var f = x.t().flip(0L,1L);
+var r = x.roll(new long[]{1L});
+ReadOnlySpan<long> shifts = new long[]{1L};
+var flat = roll(input:x,shifts:shifts);
+var turn = rot90(input:x,k:1L,dims:(0L,1L));
+var moved = moveaxis(x,(0L,1L),(1L,0L));
+var reps = tensor(new long[]{0,2,1},device:CPU);
+var many = repeat_interleave(x,reps,dim:-1L,output_size:3L);
+var twice = x.repeat_interleave(2L,0L);
+#if CSXX_GPU_HOST
+if (scope.Downloads != 0 || !f.is_device_resident || !r.is_device_resident || !flat.is_device_resident ||
+    !turn.is_device_resident || !many.is_device_resident || !twice.is_device_resident)
+    throw new Exception("A data movement operator downloaded its input");
+#endif
+if (f.stride(0)!=1 || f.stride(1)!=3 || f.ReadCpuSingle(0)!=6 || f.ReadCpuSingle(5)!=1 ||
+    turn.stride(1)!=3 || turn.ReadCpuSingle(0)!=3 || r.ReadCpuSingle(0)!=4 ||
+    flat.ReadCpuSingle(0)!=6 || x.roll(1L).ReadCpuSingle(0)!=6 ||
+    many.ReadCpuSingle(1)!=2 || many.ReadCpuSingle(4)!=5 || twice.size(0)!=4)
+    throw new Exception("Layout, shift overload or interleave");
+var copy = moved.ravel();
+var alias = x.ravel();
+alias.add_(10);
+if (moved.ReadCpuSingle(0)!=11 || copy.ReadCpuSingle(0)!=1 || f.ReadCpuSingle(5)!=1)
+    throw new Exception("ravel and flip alias rules");
+var z = tensor(new float[]{1,2,3,4,5,6},new long[]{2,3},device:target,requires_grad:true);
+var repeated = z.flip(1).repeat_interleave(reps,dim:1L);
+repeated.square().sum().backward();
+if (z.grad.ReadCpuSingle(0)!=2 || z.grad.ReadCpuSingle(1)!=8 || z.grad.ReadCpuSingle(2)!=0)
+    throw new Exception("Reverse weighted positions");
+int errors = 0;
+try { x.flip(0,-2); } catch (ArgumentException) { errors++; }
+try { x.rot90(1,(1L,-1L)); } catch (ArgumentException) { errors++; }
+try { x.roll(new long[]{1,2}); } catch (ArgumentException) { errors++; }
+try { movedim(x,new long[]{0,1},new long[]{1,-1}); } catch (ArgumentException) { errors++; }
+try { x.repeat_interleave(-1L); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.repeat_interleave(reps,1L,2L); } catch (ArgumentException) { errors++; }
+try { x.repeat_interleave(tensor(new long[]{1,-1,3}),1L); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.repeat_interleave(tensor(new long[]{1,long.MaxValue,3}),1L); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors!=8) throw new Exception("Movement validation");
+Console.WriteLine("Torch movement passed");

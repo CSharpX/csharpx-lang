@@ -1125,3 +1125,11 @@ fn real_math_preserves_ieee_signs_and_tracked_view_updates() {
         "Torch real math passed\n"
     );
 }
+
+#[test]
+fn movement_operators_preserve_layout_aliases_and_weighted_positions() {
+    assert_eq!(
+        run(include_str!("gpu/TorchMovement.csxx"), true),
+        "Torch movement passed\n"
+    );
+}

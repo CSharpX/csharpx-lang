@@ -29,7 +29,7 @@ public static partial class torch
 
         private void InferNames(Tensor left, Tensor right, Op op, int axis)
         {
-            if (op == Op.Permute || op == Op.Expand || op == Op.Slice || op == Op.View ||
+            if (op == Op.Mirror || op == Op.Permute || op == Op.Expand || op == Op.Slice || op == Op.View ||
                 op == Op.Diagonal || op == Op.DiagonalScatter || op == Op.DiagonalEmbed) return;
             int rank = dimensions.Length;
             int a = left.dimensions.Length;

@@ -1,0 +1,309 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor ravel(Tensor input) => input.ravel();
+    public static Tensor tile(Tensor input, long[] dims) => input.tile(dims);
+    public static Tensor flip(Tensor input, params long[] dims) => input.flip(dims);
+    public static Tensor fliplr(Tensor input) => input.fliplr();
+    public static Tensor flipud(Tensor input) => input.flipud();
+    public static Tensor rot90(Tensor input, long k = 1, (long, long)? dims = null) => input.rot90(k,dims);
+    public static Tensor movedim(Tensor input, long source, long destination)
+        => input.movedim(new long[]{source},new long[]{destination});
+    public static Tensor movedim(Tensor input, long[] source, long[] destination) => input.movedim(source,destination);
+    public static Tensor moveaxis(Tensor input, long source, long destination) => movedim(input,source,destination);
+    public static Tensor moveaxis(Tensor input, long[] source, long[] destination) => movedim(input,source,destination);
+    public static Tensor moveaxis(Tensor input, (long, long) source, (long, long) destination)
+        => input.movedim(new long[]{source.Item1,source.Item2},new long[]{destination.Item1,destination.Item2});
+    public static Tensor moveaxis(Tensor input, (long, long, long) source, (long, long, long) destination)
+        => input.movedim(new long[]{source.Item1,source.Item2,source.Item3},
+                         new long[]{destination.Item1,destination.Item2,destination.Item3});
+    public static Tensor moveaxis(Tensor input, (long, long, long, long) source, (long, long, long, long) destination)
+        => input.movedim(new long[]{source.Item1,source.Item2,source.Item3,source.Item4},
+                         new long[]{destination.Item1,destination.Item2,destination.Item3,destination.Item4});
+    public static Tensor roll(Tensor input, long shifts, long? dims = null) => input.roll(shifts,dims);
+    public static Tensor roll(Tensor input, long[] shifts) => input.roll(shifts);
+    public static Tensor roll(Tensor input, long[] shifts, long[] dims) => input.roll(shifts,dims);
+    public static Tensor roll(Tensor input, (long, long) shifts, (long, long) dims) => input.roll(shifts,dims);
+    public static Tensor roll(Tensor input, (long, long, long) shifts, (long, long, long) dims)
+        => input.roll(shifts,dims);
+    public static Tensor roll(Tensor input, ReadOnlySpan<long> shifts, ReadOnlySpan<long> dims = default)
+        => input.roll(shifts,dims);
+    public static Tensor repeat_interleave(Tensor input, long repeats, long? dim = null, long? output_size = null)
+        => input.repeat_interleave(repeats,dim,output_size);
+    public static Tensor repeat_interleave(Tensor input, Tensor repeats, long? dim = null, long? output_size = null)
+        => input.repeat_interleave(repeats,dim,output_size);
+
+    public partial class Tensor
+    {
+        public Tensor ravel() => contiguous().view(count);
+
+        public Tensor tile(long[] reps)
+        {
+            if (reps == null) throw new ArgumentNullException("reps");
+            int pad = dimensions.Length-reps.Length;
+            if (pad <= 0) return repeat(reps);
+            long[] factors = new long[dimensions.Length];
+            for (int i = 0; i < factors.Length; i++) factors[i] = i < pad ? 1L : reps[i-pad];
+            return repeat(factors);
+        }
+
+        public Tensor moveaxis(long[] source, long[] destination) => movedim(source,destination);
+
+        public Tensor movedim(long[] source, long[] destination)
+        {
+            if (source == null || destination == null || source.Length != destination.Length)
+                throw new ArgumentException("movedim expects equal numbers of source and destination axes.");
+            int rank = Math.Max(1,dimensions.Length);
+            long[] order = new long[rank];
+            bool[] used = new bool[rank];
+            for (int i = 0; i < rank; i++) order[i] = -1;
+            for (int i = 0; i < source.Length; i++)
+            {
+                int from = Axis(source[i],rank);
+                int to = Axis(destination[i],rank);
+                if (used[from] || order[to] != -1)
+                    throw new ArgumentException("movedim axes must be unique.");
+                order[to] = from;
+                used[from] = true;
+            }
+            int next = 0;
+            for (int i = 0; i < rank; i++)
+                if (order[i] == -1)
+                {
+                    while (used[next]) next++;
+                    order[i] = next++;
+                }
+            return dimensions.Length == 0 ? alias() : permute(order);
+        }
+
+        public Tensor fliplr()
+        {
+            if (dimensions.Length < 2) throw new ArgumentException("fliplr requires two or more dimensions.");
+            return flip(1L);
+        }
+
+        public Tensor flipud()
+        {
+            if (dimensions.Length == 0) throw new ArgumentException("flipud requires a dimension.");
+            return flip(0L);
+        }
+
+        public Tensor rot90(long k = 1, (long, long)? dims = null)
+        {
+            if (dimensions.Length < 2) throw new ArgumentException("rot90 requires two or more dimensions.");
+            int first = Axis(dims.HasValue ? dims.Value.Item1 : 0L,dimensions.Length);
+            int second = Axis(dims.HasValue ? dims.Value.Item2 : 1L,dimensions.Length);
+            if (first == second) throw new ArgumentException("rot90 needs two different axes.");
+            long turns = (k%4+4)%4;
+            if (turns == 0) return clone();
+            if (turns == 2) return flip(first,second);
+            return flip(turns == 1 ? second : first).transpose(first,second);
+        }
+
+        // A flip always owns new storage. If the input is transposed, copy
+        // in physical axis order and restore the logical order as a view.
+        // Only the copy kernel sees signed strides. Public strides stay >= 0.
+        public Tensor flip(params long[] dims)
+        {
+            RequireValid();
+            if (dims == null) throw new ArgumentNullException("dims");
+            if (HasChannels) throw new NotSupportedException("flip requires uniform quantization.");
+            int rank = dimensions.Length;
+            bool[] reverse = new bool[Math.Max(rank,1)];
+            for (int i = 0; i < dims.Length; i++)
+            {
+                int axis = Axis(dims[i],reverse.Length);
+                if (reverse[axis]) throw new ArgumentException("flip axes must be unique.");
+                reverse[axis] = true;
+            }
+            if (count == 0) return Track(new Tensor(clone(),dimensions,steps,0),Op.View,this);
+            long[] order = new long[rank];
+            for (int i = 0; i < rank; i++)
+            {
+                int j = i;
+                // A broadcast axis has no physical ordering preference.
+                while (j > 0 && steps[(int)order[j-1]] != 0 && steps[(int)order[j-1]] < steps[i])
+                {
+                    order[j] = order[j-1];
+                    j--;
+                }
+                order[j] = i;
+            }
+            bool reordered = false;
+            long[] inverse = new long[rank];
+            bool[] moved = new bool[rank];
+            for (int i = 0; i < rank; i++)
+            {
+                int d = (int)order[i];
+                if (d != i) reordered = true;
+                inverse[d] = i;
+                moved[i] = reverse[d];
+            }
+            Tensor source = reordered ? permute(order) : this;
+            Tensor copy = source.MirrorCopy(moved);
+            Tensor result = reordered ? copy.permute(inverse) : copy;
+            // Singleton strides need not match the adjacent product.
+            if (source.dense && !SameShape(result.steps,steps))
+                return Track(new Tensor(result,dimensions,steps,0),Op.View,result);
+            return result;
+        }
+
+        private int MirrorAddress(int flat, bool[] reverse)
+        {
+            long address = origin;
+            for (int i = dimensions.Length-1; i >= 0; i--)
+            {
+                int extent = (int)dimensions[i];
+                int coord = flat%extent;
+                address += (reverse[i] ? extent-1-coord : coord)*steps[i];
+                flat /= extent;
+            }
+            return (int)address;
+        }
+
+        private Tensor MirrorCopy(bool[] reverse)
+        {
+            Tensor result = NewCopy(dimensions);
+#if CSXX_GPU_HOST
+            if (is_device_resident)
+            {
+                CheckDeviceOwner();
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                ProjectDevice(dst,false,reverse);
+                result.AttachDevice(dst,owner);
+            }
+            else
+#endif
+            {
+                EnsureHost(false);
+                for (int i = 0; i < count; i++) result.CopyElement(this,MirrorAddress(i,reverse),i);
+            }
+            Track(result,Op.Mirror,this);
+            if (result.history != null)
+            {
+                int n = 0;
+                for (int i = 0; i < reverse.Length; i++) if (reverse[i]) n++;
+                long[] axes = new long[n];
+                for (int i = reverse.Length-1; i >= 0; i--) if (reverse[i]) axes[--n] = i;
+                result.history.Permutation = axes;
+            }
+            return result;
+        }
+
+        public Tensor roll(long shifts, long? dims = null)
+            => Roll(new long[]{shifts},dims.HasValue ? new long[]{dims.Value} : new long[0]);
+
+        // This particular TorchSharp overload specifies axis 0. The scalar
+        // and ReadOnlySpan forms with omitted dims use flattened ordering.
+        public Tensor roll(long[] shifts) => Roll(shifts,new long[]{0});
+        public Tensor roll(long[] shifts, long[] dims) => Roll(shifts,dims);
+        public Tensor roll((long, long) shifts, (long, long) dims)
+            => Roll(new long[]{shifts.Item1,shifts.Item2},new long[]{dims.Item1,dims.Item2});
+        public Tensor roll((long, long, long) shifts, (long, long, long) dims)
+            => Roll(new long[]{shifts.Item1,shifts.Item2,shifts.Item3},new long[]{dims.Item1,dims.Item2,dims.Item3});
+        public Tensor roll(ReadOnlySpan<long> shifts, ReadOnlySpan<long> dims = default)
+            => Roll(DimensionList(shifts),DimensionList(dims));
+
+        private Tensor Roll(long[] shifts, long[] dims)
+        {
+            RequireValid();
+            if (quantizer != null) throw new NotSupportedException("roll requires an unquantized tensor.");
+            if (shifts == null || shifts.Length == 0) throw new ArgumentException("roll requires shifts.");
+            if (dims == null || dims.Length == 0)
+            {
+                if (shifts.Length != 1) throw new ArgumentException("Flattened roll expects one shift.");
+                return ravel().Roll(shifts,new long[]{0}).view(dimensions);
+            }
+            if (dims.Length != shifts.Length) throw new ArgumentException("roll shifts and axes must align.");
+            // Combine repeated axes modulo their extent before any copy.
+            // Reducing the original Int64 first also handles long.MinValue.
+            long[] offsets = new long[dimensions.Length];
+            for (int i = 0; i < dims.Length; i++)
+            {
+                int d = Axis(dims[i],dimensions.Length);
+                long n = dimensions[d];
+                if (n > 1) offsets[d] = (offsets[d]+shifts[i]%n+n)%n;
+            }
+            if (count == 0) return flip();
+            Tensor value = this;
+            for (int d = 0; d < offsets.Length; d++)
+            {
+                if (offsets[d] == 0) continue;
+                long cut = dimensions[d]-offsets[d];
+                Tensor tail = value.slice(d,cut,dimensions[d]);
+                Tensor head = value.slice(d,0,cut);
+                value = torch.cat(new Tensor[]{tail,head},d);
+            }
+            return object.ReferenceEquals(value,this) ? clone() : value;
+        }
+
+        public Tensor repeat_interleave(long repeats, long? dim = null, long? output_size = null)
+        {
+            RequireValid();
+            if (!dim.HasValue) return ravel().repeat_interleave(repeats,0L,output_size);
+            int axis = Axis(dim.Value,dimensions.Length);
+            if (repeats < 0 || repeats > int.MaxValue) throw new ArgumentOutOfRangeException("repeats");
+            if (HasChannels) throw new NotSupportedException("repeat_interleave requires uniform quantization.");
+            long[] size = shape;
+            size[axis] *= repeats;
+            if (output_size.HasValue && size[axis] != output_size.Value)
+                throw new ArgumentException("repeat_interleave output_size mismatch.");
+            Count(size);
+            Tensor extra = unsqueeze(axis+1);
+            long[] expanded = extra.shape;
+            expanded[axis+1] = repeats;
+            return extra.expand(expanded).clone().view(size);
+        }
+
+        public Tensor repeat_interleave(Tensor repeats, long? dim = null, long? output_size = null)
+        {
+            RequireValid();
+            if (repeats is null) throw new ArgumentNullException("repeats");
+            if (!dim.HasValue) return ravel().repeat_interleave(repeats,0L,output_size);
+            int axis = Axis(dim.Value,dimensions.Length);
+            if (HasChannels) throw new NotSupportedException("repeat_interleave requires uniform quantization.");
+            if (repeats.dim() > 1 || (repeats.count != 1 && repeats.count != dimensions[axis]))
+                throw new ArgumentException("repeat_interleave expects one count or a vector aligned with the axis.");
+            repeats.RequireIndices(true);
+            if (repeats.count == 1) return repeat_interleave(repeats.ReadInteger(repeats.origin),axis,output_size);
+            long total = 0;
+            for (int i = 0; i < repeats.count; i++)
+            {
+                long n = repeats.ReadInteger(repeats.Address(i));
+                if (n < 0 || n > int.MaxValue-total) throw new ArgumentOutOfRangeException("repeats");
+                total += n;
+            }
+            if (output_size.HasValue && total != output_size.Value)
+                throw new ArgumentException("repeat_interleave output_size mismatch.");
+            long[] size = shape;
+            size[axis] = total;
+            int elements = Count(size);
+            if (elements == 0) return GatherRepeats(size,new int[0],1);
+            int width = 1;
+            for (int i = axis+1; i < dimensions.Length; i++) width *= (int)dimensions[i];
+            // Preserve a block for every unchanged trailing row. Only the
+            // counts are read back, never the value tensor or the adjoint.
+            int[] starts = new int[elements/width];
+            int cursor = 0;
+            int outer = count/width/repeats.count;
+            for (int j = 0; j < outer; j++)
+                for (int i = 0; i < repeats.count; i++)
+                {
+                    int start = (j*repeats.count+i)*width;
+                    int n = (int)repeats.ReadInteger(repeats.Address(i));
+                    for (int k = 0; k < n; k++) starts[cursor++] = start;
+                }
+            return GatherRepeats(size,starts,width);
+        }
+
+        private Tensor GatherRepeats(long[] size, int[] starts, int width)
+        {
+            if (quantizer == null) return GatherBlocks(null,size,starts,width);
+            using var raw = RawCodes();
+            return raw.GatherBlocks(null,size,starts,width).BindQuantizer(quantizer);
+        }
+    }
+}

@@ -352,6 +352,7 @@ public static partial class torch
                 return x.version.Placement == 0 ? converted : converted.to(x.device);
             }
             if (op == Op.Permute) return g.permute(node.Permutation);
+            if (op == Op.Mirror) return g.flip(node.Permutation);
             if (op == Op.Diagonal)
                 return g.ScatterToZeros(x.shape,node.Step,node.Axis,node.Second);
             if (op == Op.DiagonalEmbed) return g.diagonal(node.Step,node.Axis,node.Second);

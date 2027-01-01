@@ -4284,6 +4284,75 @@ def real_derivatives(s):
             s.check(z+"DD", f"autograd.grad(new Tensor[] {{ {z}D.sum() }}, new Tensor[] {{ {z}X }})[0]", dd)
 
 
+def movements(s):
+    # A constant sum seed cannot detect a reversed permutation in backward.
+    # Use a distinct weight for each output element, including repeated rows.
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        z = f"motion{i}"
+        data = torch.arange(24).reshape(2,3,4)/8
+        x = s.tensor(z+"X", data, True, dtype)
+        items = [
+            ("flip(@,-1L,0L)", x.flip((-1,0))),
+            ("@.transpose(0,2).flip(0L,1L)", x.transpose(0,2).flip((0,1))),
+            ("fliplr(@)", x.fliplr()), ("flipud(@)", x.flipud()),
+            ("rot90(@,-1L,(2L,0L))", x.rot90(-1,(2,0))),
+            ("@.rot90(2,(-1L,1L))", x.rot90(2,(-1,1))),
+            ("@.rot90(4)", x.rot90(4)),
+            ("moveaxis(@,(2L,0L),(0L,-1L))", x.movedim((2,0),(0,-1))),
+            ("movedim(@,1L,-1L)", x.movedim(1,-1)),
+            ("@.moveaxis(new long[]{2,0},new long[]{1,-1})", x.moveaxis((2,0),(1,-1))),
+            ("@.transpose(1,2).ravel()", x.transpose(1,2).ravel()),
+            ("@.slice(1,0,3,2).ravel()", x[:,::2].ravel()),
+            ("roll(@,-7L)", x.roll(-7)),
+            ("@.roll(new long[]{1})", x.roll(1,0)),
+            ("@.roll((-2L,1L),(-1L,0L))", x.roll((-2,1),(-1,0))),
+            ("roll(@,(2L,1L,-6L),(1L,0L,1L))", x.roll((2,1,-6),(1,0,1))),
+            ("@.roll(long.MinValue,1L)", x.roll(-(2**63)%3,1)),
+            ("@.tile(new long[]{2})", x.tile((2,))),
+            ("tile(@,new long[]{2,1,2,1})", x.tile((2,1,2,1))),
+            ("@.repeat_interleave(2L,dim:-2L,output_size:6L)", x.repeat_interleave(2,-2,output_size=6)),
+            ("repeat_interleave(@,0L)", x.repeat_interleave(0)),
+            ("@.repeat_interleave(3L)", x.repeat_interleave(3)),
+        ]
+        for j, repeats in enumerate((torch.tensor([2,0,3]), torch.tensor([2],dtype=torch.int32),
+                                      torch.tensor(1), torch.tensor([0,0,0]))):
+            v = f"{z}V{j}"
+            counts = s.tensor(v,repeats,False,repeats.dtype)
+            items.append((f"repeat_interleave(@,{v},1L)",x.repeat_interleave(counts,1)))
+        for j, (expr, value) in enumerate(items):
+            b = f"{z}B{j}"
+            s.line(f"var {b} = {expr.replace('@',z+'X')};")
+            s.check(b,b,value)
+            weight = torch.arange(value.numel()).reshape(value.shape)%13-4
+            w = s.tensor(b+"W",weight,False,dtype)
+            grad, = torch.autograd.grad(value,x,w)
+            s.check(b+"D", f"autograd.grad(new Tensor[] {{ {b}.mul({b}W).sum() }}, new Tensor[] {{ {z}X }})[0]",grad)
+
+
+def movement_layouts(s):
+    for i, dtype in enumerate((torch.bool,torch.int8,torch.uint8,torch.int16,torch.int32,torch.int64,
+                              torch.float16,torch.bfloat16,torch.float32,torch.float64)):
+        a = f"motionTyped{i}"
+        values = torch.arange(24).reshape(2,3,4)
+        if dtype == torch.int64:
+            values += 2**55
+        x = s.tensor(a,values,False,dtype)
+        s.check(a+"F",f"{a}.transpose(1,2).flip(2L,0L)",x.transpose(1,2).flip((2,0)))
+        s.check(a+"R",f"{a}.roll(-2,1)",x.roll(-2,1))
+        s.check(a+"W",f"{a}.select(1,0).unsqueeze(1).expand(2,5,4).flip(1,2)",
+                x[:,0].unsqueeze(1).expand(2,5,4).flip((1,2)))
+        s.check(a+"C",f"{a}.repeat_interleave(2,1)",x.repeat_interleave(2,1))
+        s.check(a+"S",f"{a}.slice(2,0,4,2).flip(-1)",x[:,:,::2].flip((-1,)))
+    for i, shape in enumerate(((),(0,2),(2,1,0),(1,1,4),(2,3,2,2,2,2))):
+        z = f"motionShape{i}"
+        x = s.tensor(z,torch.arange(math.prod(shape)).reshape(shape),False)
+        s.check(z+"F",f"{z}.flip(-1)",x.flip((-1,)))
+        s.check(z+"R",f"{z}.roll(1L)",x.roll(1))
+        s.check(z+"V",f"ravel({z})",x.ravel())
+        s.check(z+"I",f"{z}.repeat_interleave(2L)",x.repeat_interleave(2))
+        s.check(z+"M",f"movedim({z},0L,-1L)",x.movedim(0,-1))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4396,6 +4465,8 @@ GROUPS = (
     real_math,
     real_updates,
     real_derivatives,
+    movements,
+    movement_layouts,
 )
 
 

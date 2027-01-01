@@ -102,7 +102,7 @@ public static partial class torch
 
         // reverse=true scatters from an independent dense buffer. The
         // destination has passed ValidateWrite, so no two lanes alias.
-        private void ProjectDevice(nint buffer, bool reverse)
+        private void ProjectDevice(nint buffer, bool reverse, bool[] mirror = null)
         {
             // Collapse adjacent compatible axes, including runs of broadcast
             // dimensions. A singleton's stride may exceed int.MaxValue.
@@ -113,14 +113,15 @@ public static partial class torch
             for (int i = dimensions.Length - 1; i >= 0; i--)
             {
                 if (dimensions[i] == 1) continue;
-                if (last >= 0 && steps[i] == (long)s[last] * d[last])
+                long step = mirror != null && mirror[i] ? -steps[i] : steps[i];
+                if (last >= 0 && step == (long)s[last] * d[last])
                     d[last] *= (int)dimensions[i];
                 else
                 {
                     if (last == 3) break;
                     last++;
                     d[last] = (int)dimensions[i];
-                    s[last] = (int)steps[i];
+                    s[last] = (int)step;
                 }
                 span *= (int)dimensions[i];
             }
@@ -130,7 +131,7 @@ public static partial class torch
             nint stream = DisposeScope.BeginDispatch();
             for (int first = 0; first < count; first += span)
             {
-                int start = Address(first);
+                int start = mirror == null ? Address(first) : MirrorAddress(first,mirror);
                 int status;
                 if (ElementSize == 8)
                     status = Kernels.Gather64(blocks, 256, version.Device, buffer, start, first, span,
@@ -146,7 +147,7 @@ public static partial class torch
                                               d[0], d[1], d[2], s[0], s[1], s[2], s[3], reverse, stream);
                 Cuda.Check(status);
             }
-            if (!reverse) DisposeScope.RecordPack(nbytes);
+            if (!reverse && mirror == null) DisposeScope.RecordPack(nbytes);
         }
     }
 }

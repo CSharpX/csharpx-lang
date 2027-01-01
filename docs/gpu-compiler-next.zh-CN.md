@@ -3245,3 +3245,9 @@ int sum = __reduce_add_sync(mask, value);
 - 继续优化时，在 IR 为浮点节点保留 `nnan`、`ninf`、`nsz` 的独立状态，默认三个都关闭。只有证明输入有限且不观察零的符号时才合并有符号零或折叠倒数。`atan2(-0,-1)` 的符号必须为负，测试允许不同 libm 在 π 附近相差一个 FP32 ULP。对 `sinc` 的自动求导要保留先除再 `where` 的求值顺序，提前把零输入换成 1 会将二阶导数从 NaN 改为 0。
 - `UnaryInPlace` 对可追踪非叶使用版本快照并复用 `FinishUpdate`。先写 `x.atan2_(x)` 再反传应拒绝读取被覆盖的第二个操作数。`x.asinh_()`、`acosh_`、`atanh_` 按 PyTorch 2.14 在反向报错。训练可使用非原地接口。优化别名时，先验证输入版本、偏移、步长和写区间，再消除快照。
 - 验收用 [TorchReal.csxx](../tests/gpu/TorchReal.csxx) 和 `verify_torchsharp.py` 的 `real_math`、`real_updates`、`real_derivatives`，合计每条路径 438 个张量、1,950 个值。原生和 CPU 模拟设备分别与 PyTorch 2.14 比较，包含转置选列写回、广播反向、二阶导与整数极值。`row_tiles_share_a_plan_and_emit_checked_reductions` 同时检查展开后访存次数不变及基础算子仍在。实机仍需在 NVIDIA 和昇腾上复跑。
+
+## P0.91　重排张量，保留视图和拷贝的差别
+
+- [Movement.csxx](../libraries/TorchSharp/Movement.csxx) 的 `movedim` 先把移动轴放入目标位置，再按原序填充空位。`flip` 根据物理步长选择拷贝顺序，在物理顺序上执行一次反向读取，再恢复逻辑顺序。所需元数据规模只与秩有关。`roll(long[])` 默认第 0 轴，`roll(long)` 和缺省第二参数的 `ReadOnlySpan<long>` 默认展平，这是参照源码的重载差别。
+- [DeviceViews.csxx](../libraries/TorchSharp/DeviceViews.csxx) 中的 `ProjectDevice` 已复用 `Gather8/16/32/64`，只有被翻转的非单例轴取负步长。地址先用已验证的视图算出起点，相邻轴必须满足 `outerStep == innerStep * innerExtent` 才能折叠。高秩分段需逐段重新计算起点。编译器不要给这些有符号索引乘加附加无符号不溢出假设。仅在每一个中间坐标的范围都已证明时，才缩窄成 i32。公开视图仍使用非负步长。
+- 在设备上，常数重复通过零步长展开再拷贝。向量重复只读回次数，在主机构造块索引。后续可复用前缀和并增加溢出及 `output_size` 检查。用户提供 `output_size` 时可以提前分配，但计数写入前仍须检查目标范围。`verify_torchsharp.py` 的 `movements`、`movement_layouts` 检查 179 个张量、4,886 个值，反向带位置权重，避免常数种子掩盖反转错误。

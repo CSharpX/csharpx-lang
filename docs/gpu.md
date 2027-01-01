@@ -196,6 +196,17 @@ packed snapshot. Use indexing, `SetValue`, `copy_`, `fill_` or `zero_` to write
 through views. In-place copy on a tracked tensor requires `no_grad()` or
 detaching it first.
 
+- [Movement](../libraries/TorchSharp/Movement.csxx) includes `movedim`,
+  `moveaxis`, `ravel`, `flip`, `fliplr`, `flipud`, `rot90`, `roll`, `tile`
+  and `repeat_interleave`. Axis moves share storage. Ravel shares a
+  contiguous input and packs a noncontiguous one. Flip allocates independent
+  storage and reuses the strided copy kernels with reversed reads. As in the
+  referenced TorchSharp overloads, `roll(new long[]{1})` shifts axis 0,
+  whereas `roll(1L)` and a span with omitted dimensions shift in flattened
+  order. Uniform repeats use a broadcast and a copy. Variable repeat counts
+  are checked on the host and the resulting block map is shared by gather
+  and its adjoint. Flip and interleave require uniform quantization on
+  quantized tensors. Roll accepts unquantized input.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
   variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,

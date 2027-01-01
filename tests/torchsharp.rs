@@ -1205,3 +1205,11 @@ fn matrix_exponentials_scale_batches_and_differentiate_defective_matrices() {
         "Torch matrix exponential passed\n"
     );
 }
+
+#[test]
+fn singular_values_and_batched_orthogonal_factors() {
+    assert_eq!(
+        run(include_str!("gpu/TorchSVD.csxx"), true),
+        "Torch SVD passed\n"
+    );
+}

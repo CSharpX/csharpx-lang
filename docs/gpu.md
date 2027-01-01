@@ -443,6 +443,19 @@ detaching it first.
   rank in the leading square factor, and supports reduced QR and
   complete QR when rows do not exceed columns. Use `linalg.qr` for
   differentiation through the factorization. `geqrf` has no backward rule.
+- [Singular value decomposition](../libraries/TorchSharp/SVD.csxx) supplies
+  `linalg.svd` and `linalg.svdvals` for batches of real Float32 and Float64
+  matrices. Both use a [shared Jacobi loop](../libraries/TorchSharp/Kernels.Spectral.Shared.csxx).
+  The FP32 device path reads back one status per matrix. The host computes
+  in double precision. Values are in descending order. The returned `Vh`
+  is the transpose of the right factor. Check reconstruction and
+  orthogonality, since equivalent vectors may differ in sign or in a
+  repeated subspace. Only the leading `min(m,n)` columns participate in
+  backward. Gradients of the singular vectors require separated singular
+  values, and rectangular inputs must have full rank. The current path
+  computes both factors even when only singular values are requested.
+  Nonfinite input, an unrepresentable norm or failure to converge within
+  64 sweeps reports an error.
 - [Matrix exponentials](../libraries/TorchSharp/MatrixExp.csxx) share
   `matrix_exp` across tensor, `torch` and `torch.linalg` calls. The real FP32
   path uses batched matrix products and solves. Only the column-sum norm

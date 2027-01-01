@@ -1,8 +1,8 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1316 / 1640（80.2%），按完整方法声明文本匹配 1835 / 2364（77.6%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1318 / 1640（80.4%），按完整方法声明文本匹配 1837 / 2364（77.7%）。**
 
-还差 529 条声明。其中 358 条缺少同名方法，171 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 527 条声明。其中 356 条缺少同名方法，171 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
@@ -27,7 +27,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | `torch.autograd` | 4 | 4 | 0 | 4 | 6 / 6 | 100.0% |
 | `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 | 83.3% |
 | `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 | 0.0% |
-| `torch.linalg` | 38 | 23 | 15 | 23 | 23 / 48 | 47.9% |
+| `torch.linalg` | 38 | 25 | 13 | 25 | 25 / 48 | 52.1% |
 | `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 | 100.0% |
 | `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 | 100.0% |
 | `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 | 53.3% |
@@ -335,16 +335,17 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `torch.linalg`
 
-### 已同名（23）
+### 已同名（25）
 
 - `cholesky`、`cholesky_ex`、`cross`、`det`、`diagonal`、`householder_product`、`inv`、`inv_ex`
 - `lu`、`lu_factor`、`lu_solve`、`matrix_exp`、`multi_dot`、`qr`、`slogdet`、`solve`
-- `solve_ex`、`solve_triangular`、`tensorinv`、`tensorsolve`、`vander`、`vecdot`、`vector_norm`
+- `solve_ex`、`solve_triangular`、`svd`、`svdvals`、`tensorinv`、`tensorsolve`、`vander`、`vecdot`
+- `vector_norm`
 
-### 缺少（15）
+### 缺少（13）
 
 - `cond`、`eig`、`eigh`、`eigvals`、`eigvalsh`、`ldl_factor`、`ldl_factor_ex`、`ldl_solve`
-- `lstsq`、`matrix_norm`、`matrix_rank`、`norm`、`pinv`、`svd`、`svdvals`
+- `lstsq`、`matrix_norm`、`matrix_rank`、`norm`、`pinv`
 
 ## `torch.nn`
 

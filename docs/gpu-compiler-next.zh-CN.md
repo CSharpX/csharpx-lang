@@ -3381,3 +3381,10 @@ int sum = __reduce_add_sync(mask, value);
 - [sources.rs](../src/gpu/sources.rs) 将显式以 `.Shared.csxx` 结尾的部分类文件与普通设备源分开。设备解析使用 `CSXX_GPU`，主机解析不定义该符号。接口、精度与存储方式可以在文件顶部条件编译，共用后面的数值循环。主机类型名要避开自动生成的 `Kernels` 启动绑定。
 - [gpu.rs](../src/gpu.rs) 对已有项目保留文件归属与预处理设置。无项目文件的独立目录只为 `Program.csxx` 添加已选中的共享文件。原来的单文件入口与普通设备分片不进入主机。两条编译路径各自检查声明，设备缓存键覆盖整个共享源。
 - `cargo test --test gpu -- shared_device_companion partial_device` 检查五个目标、目录与项目入口、文件级别名、错误位置和缓存失效。共享乘法在主机使用 double，在设备使用 float，对照 2051 个值及 13 个保护元素。
+
+## P0.110　批量 SVD 和奇异值
+
+- [SVD.csxx](../libraries/TorchSharp/SVD.csxx) 对齐 `torch.linalg.svd(input, fullMatrices)` 和 `svdvals(input)`。按 [PyTorch 2.14 SVD 约定](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.svd.html) 返回降序奇异值以及 U、Vh。宽矩阵利用转置复用高矩阵路径。支持多批次、非连续输入、完整和精简形状、零维与秩亏。旧的 `torch.svd` 上游声明只返回单一 Tensor 且直接抛错，未用空实现填充。
+- [Kernels.Spectral.Shared.csxx](../libraries/TorchSharp/Kernels.Spectral.Shared.csxx) 共用单边 Jacobi 旋转。每对列分别缩放后求相关系数，按列范数降序交换 U、V。只在多轮递减后相对修正已小到不可表示且相对另一个向量可忽略时清除残留次正规数。已经正交的微小列保留。缺失的正交基用坐标向量投影和两遍正交化补足。非有限输入、溢出和 64 轮未收敛显式报告。
+- 主机双精度累加，FP32 设备路径每批只需回读一个状态整数。A2/A3 计划为 `ascend-block-dma`，单核片上缓存合计 20480 字节。当前按矩阵并行，单个大矩阵仍为顺序旋转。将来可用轮转匹配，每阶段只安排互不相交的列对，阶段之间加同步。`svdvals` 目前仍计算完整的精简因子。若无需梯度，可专门省去 V 的累积与正交补。
+- U、S、Vh 各自保存同一组输出版本。逆向忽略完整因子的多余列。重奇异值或非满秩矩形的向量导数可能无定义。测试用正交性、重建和符号不变的带权损失核对。`svd_factors` 在原生与 CPU 模拟设备各对照 234 个张量、4830 个数，最大绝对误差 3.81e-6 与 4.29e-6。模型另跑 513 批的 A2 生成体。[TorchSVD.csxx](../tests/gpu/TorchSVD.csxx) 检查二阶导数、保存版本、范围与拒绝路径。

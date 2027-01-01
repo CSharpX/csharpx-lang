@@ -1,0 +1,172 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static (Tensor U, Tensor S, Tensor Vh) svd(Tensor input, bool fullMatrices = true)
+            => input.FactorSvd(fullMatrices);
+
+        public static Tensor svdvals(Tensor input) => input.FactorSvd(false).S;
+    }
+
+    public partial class Tensor
+    {
+        internal (Tensor U, Tensor S, Tensor Vh) FactorSvd(bool full)
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64))
+                throw new ArgumentException("SVD expects a batch of real Float32 or Float64 matrices.");
+            int m = (int)Math.Max(size(-2),size(-1));
+            int k = (int)Math.Min(size(-2),size(-1));
+            bool wide = size(-2)<size(-1);
+            int width = full ? m : k;
+            long[] batch = BatchShape(this);
+            Tensor left;
+            Tensor singular;
+            Tensor right;
+            using (torch.no_grad())
+            {
+                Tensor x = wide ? mT : this;
+                Tensor u = new Tensor(PointShape(batch,m,width),dtype);
+                Tensor s = new Tensor(PointShape(batch,k,-1),dtype);
+                Tensor v = new Tensor(PointShape(batch,k,k),dtype);
+                u.version.Placement = s.version.Placement = v.version.Placement = ResolvePlacement(this,null);
+                bool success = false;
+                try
+                {
+                    if (count!=0)
+                    {
+                        using var info = new Tensor(batch,int32);
+                        info.version.Placement = u.version.Placement;
+#if CSXX_GPU_HOST
+                        if (dtype==float32 && Accelerate(x)) x.DeviceSvd(u,s,v,info,m,k,width);
+                        else
+#endif
+                            x.HostSvd(u,s,v,info,m,k,width);
+                        info.EnsureHost(false);
+                        for (int b=0;b<info.count;b++)
+                        {
+                            int code=info.version.Ints[b];
+                            if (code==1) throw new InvalidOperationException($"SVD received nonfinite data at batch {b}.");
+                            if (code==2) throw new InvalidOperationException($"SVD failed to converge at batch {b}.");
+                            if (code!=0) throw new InvalidOperationException($"SVD result out of range at batch {b}.");
+                        }
+                    }
+                    else if (u.count!=0)
+                    {
+                        for (int i=0;i<u.count;i+=m*m)
+                            for (int j=0;j<m;j++) u.WriteDouble(i+j*m+j,1.0);
+                    }
+                    left = wide ? v : u;
+                    singular = s;
+                    right = wide ? u.mT : v.mT;
+                    success = true;
+                }
+                finally
+                {
+                    if (!success) { u.Dispose(); s.Dispose(); v.Dispose(); }
+                }
+            }
+            left = Track(left,Op.Svd,this,null,1.0f,0);
+            singular = Track(singular,Op.Svd,this,null,1.0f,1);
+            right = Track(right,Op.Svd,this,null,1.0f,2);
+            if (left.history!=null)
+            {
+                // Each output contributes its own edge. The other factors
+                // are saved values, not extra differentiable parents.
+                var factors = new Tensor[]{left,singular,right};
+                var versions = new long[]{left.Revision,singular.Revision,right.Revision};
+                for (int i=0;i<3;i++)
+                {
+                    factors[i].history.SavedTensors = factors;
+                    factors[i].history.SavedVersions = versions;
+                }
+            }
+            return (left,singular,right);
+        }
+
+        private void HostSvd(Tensor u, Tensor s, Tensor v, Tensor info, int m, int k, int width)
+        {
+            EnsureHost(false);
+            double[] input = new double[m*k];
+            double[] left = new double[m*width];
+            double[] singular = new double[k];
+            double[] right = new double[k*k];
+            int[] status = new int[1];
+            for (int b=0;b<info.count;b++)
+            {
+                for (int i=0;i<input.Length;i++) input[i]=ReadDouble(Address(b*m*k+i));
+                Spectral.JacobiSvd(input,left,singular,right,status,m,k,width);
+                info.version.Ints[b]=status[0];
+                if (status[0]!=0) return;
+                if (dtype==float32 && singular[0]>float.MaxValue)
+                {
+                    info.version.Ints[b]=3;
+                    return;
+                }
+                for (int i=0;i<left.Length;i++) u.WriteDouble(b*left.Length+i,left[i]);
+                for (int i=0;i<k;i++) s.WriteDouble(b*k+i,singular[i]);
+                for (int i=0;i<right.Length;i++) v.WriteDouble(b*right.Length+i,right[i]);
+            }
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceSvd(Tensor u, Tensor s, Tensor v, Tensor info, int m, int k, int width)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input = DisposeScope.Input(this,0);
+                nint left = DisposeScope.Output((ulong)u.nbytes,out long uOwner);
+                nint singular = DisposeScope.Output((ulong)s.nbytes,out long sOwner);
+                nint right = DisposeScope.Output((ulong)v.nbytes,out long vOwner);
+                nint codes = DisposeScope.Output((ulong)info.nbytes,out long statusOwner);
+                int lanes = FactorLanes(64);
+                int blocks = Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.JacobiSvd(blocks,lanes,input,left,singular,right,codes,m,k,width,
+                                              info.count,DisposeScope.BeginDispatch()));
+                u.AttachDevice(left,uOwner);
+                s.AttachDevice(singular,sOwner);
+                v.AttachDevice(right,vOwner);
+                info.AttachDevice(codes,statusOwner);
+                if (own) { u.EnsureHost(true); s.EnsureHost(true); v.EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private static Tensor SvdGradient(GradNode node, Tensor g, Tensor x)
+        {
+            if (x.count==0) return torch.zeros_like(x);
+            Tensor s = node.SavedTensors[1];
+            int k = (int)s.size(-1);
+            Tensor u = node.SavedTensors[0].narrow(-1,0,k);
+            Tensor vh = node.SavedTensors[2].narrow(-2,0,k);
+            if (node.Axis==1) return u.mul(g.unsqueeze(-2)).matmul(vh);
+
+            // Ignore arbitrary extra basis columns of a complete factor.
+            // Off-diagonal entries depend on gaps in the squared spectrum.
+            // Repeated singular values have no unique vector derivative.
+            bool left = node.Axis==0;
+            Tensor basis = left ? u : vh.mT;
+            Tensor dg = (left ? g : g.mT).narrow(-1,0,k);
+            Tensor inner = basis.mT.matmul(dg);
+            Tensor skew = inner.sub(inner.mT);
+            Tensor row = s.unsqueeze(-1);
+            Tensor col = s.unsqueeze(-2);
+            Tensor eye = torch.eye(k,dtype:x.dtype,device:x.PreferredDevice);
+            Tensor denom = col.sub(row).mul(col.add(row)).add(eye);
+            Tensor core = skew.mul(left ? col : row).div(denom);
+            Tensor result = u.matmul(core).matmul(vh);
+            if (basis.size(-2)>k)
+            {
+                Tensor projected = dg.sub(basis.matmul(inner)).div(col);
+                result = result.add(left ? projected.matmul(vh) : u.matmul(projected.mT));
+            }
+            return result;
+        }
+    }
+}

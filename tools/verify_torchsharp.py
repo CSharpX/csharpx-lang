@@ -4708,6 +4708,51 @@ def matrix_exponential(s):
                     torch.linalg.matrix_exp(x)*weights,{z:x})
 
 
+def svd_factors(s):
+    rng = torch.Generator().manual_seed(35791)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for i,(batch,m,n) in enumerate((((),5,3),((2,),3,5),((2,2),3,3),((2,),3,0),
+                                        ((0,),3,2),((),0,3),((),4,1),((),1,4),((3,),9,6))):
+            z = f"svd{t}X{i}"
+            k = min(m,n)
+            v = torch.randn((*batch,n,m),dtype=d,generator=rng)*0.13
+            for j in range(k):
+                v[...,j,j] += k-j+1
+            x = s.tensor(z,v,True,d)
+            compare_vjp(s,z+"Vals",f"linalg.svdvals({z}.mT)",torch.linalg.svdvals(x.mT),{z:x})
+            for full in (False,True):
+                label = z+("Full" if full else "Thin")
+                u,sing,vh = torch.linalg.svd(x.mT,full_matrices=full)
+                s.line(f"var {label} = linalg.svd({z}.mT,fullMatrices:{str(full).lower()});")
+                s.check(label+"S",label+".S",sing)
+                s.check(label+"OrthoU",f"{label}.U.mT.matmul({label}.U)",u.mT@u)
+                s.check(label+"OrthoV",f"{label}.Vh.matmul({label}.Vh.mT)",vh@vh.mT)
+                a = f"{label}.U.narrow(-1,0,{k})"
+                b = f"{label}.Vh.narrow(-2,0,{k})"
+                s.check(label+"A",f"{a}.mul({label}.S.unsqueeze(-2)).matmul({b})",x.mT)
+                if not k or not x.numel():
+                    continue
+                # Column signs and the full null-space basis are not unique.
+                # Weight the invariant squares to exercise both vector edges.
+                wu = s.tensor(label+"P",torch.rand((*batch,m,k),dtype=d,generator=rng),False,d)
+                wv = s.tensor(label+"Q",torch.rand((*batch,k,n),dtype=d,generator=rng),False,d)
+                value = (u[...,:k].square()*wu).sum()+(vh[...,:k,:].square()*wv).sum()+sing.mean()
+                expr = (f"{a}.square().mul({label}P).sum().add({b}.square().mul({label}Q).sum())"
+                        f".add({label}.S.mean())")
+                compare_vjp(s,label+"Loss",expr,value,{z:x})
+        # Exact dependence can leave a fixed subnormal residual in FP32.
+        # Independent tiny diagonal columns must survive this deflation.
+        z = f"svd{t}Special"
+        special = torch.tensor([[[1,2,3],[2,4,6],[3,6,9],[4,8,12]],
+                                [[3,0,0],[0,3,0],[0,0,0],[0,0,0]],
+                                [[0,0,0],[0,0,0],[0,0,0],[0,0,0]]],dtype=d)
+        matrices = s.tensor(z,special,False,d)
+        s.line(f"var {z}F = linalg.svd({z});")
+        s.check(z+"Values",z+"F.S",torch.linalg.svdvals(matrices))
+        s.check(z+"Identity",f"{z}F.U.mT.matmul({z}F.U)",torch.eye(4,dtype=d).expand(3,4,4))
+        s.check(z+"Input",f"{z}F.U.narrow(-1,0,3).mul({z}F.S.unsqueeze(-2)).matmul({z}F.Vh)",matrices)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4834,6 +4879,7 @@ GROUPS = (
     qr_factors,
     qr_products,
     matrix_exponential,
+    svd_factors,
 )
 
 

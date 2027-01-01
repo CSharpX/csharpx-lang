@@ -3666,6 +3666,11 @@ Console.WriteLine(errors);
         success(gpu("run", root, &backend).arg("--release")),
         "Torch matrix exponential passed\n"
     );
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchSVD.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch SVD passed\n"
+    );
     fs::write(
         root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
@@ -6696,6 +6701,11 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         include_str!("gpu/BlockUpdate.csxx"),
     )
     .unwrap();
+    fs::write(
+        root.join("Kernels.Spectral.Shared.csxx"),
+        include_str!("../libraries/TorchSharp/Kernels.Spectral.Shared.csxx"),
+    )
+    .unwrap();
     let names = [
         "QRFactor",
         "ApplyReflectors",
@@ -6706,6 +6716,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         "TriangularSolve",
         "Mutate",
         "PageUpdate",
+        "JacobiSvd",
     ];
     for backend in ["nvidia", "cpu", "ascend", "ascend-a2", "ascend-a3"] {
         let plan: serde_json::Value =
@@ -6715,6 +6726,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
             "update"
         );
         assert_eq!(plan["block_plans"]["Mutate"]["staging_bytes"], 5120);
+        assert_eq!(plan["block_plans"]["JacobiSvd"]["staging_bytes"], 20480);
         assert_eq!(
             plan["launch_abi"]["Mutate"]["effects"]["reads"],
             serde_json::json!([0])
@@ -6747,6 +6759,13 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     let last = code.find("struct CsxxBlockUpdate {").unwrap();
     let end = last + code[last..].find("\n};\n").unwrap() + 4;
     header.push_str(&code[start..end]);
+    for helper in ["SvdRoot", "SvdAbs"] {
+        let begin = code
+            .rfind(&format!("__aicore__ inline float gpu_{helper}("))
+            .unwrap();
+        let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
+        header.push_str(&code[begin..end]);
+    }
     for name in names {
         let begin = code
             .find(&format!("__aicore__ inline void gpu_{name}("))

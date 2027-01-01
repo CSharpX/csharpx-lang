@@ -1,0 +1,62 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{3,0,0,4,0,0},new long[]{3,2},device:target,requires_grad:true);
+var full = linalg.svd(x);
+#if CSXX_GPU_HOST
+if (!full.U.is_device_resident || !full.S.is_device_resident || !full.Vh.is_device_resident)
+    throw new Exception("Expected device factors");
+#endif
+if (full.U.size(-1)!=3 || !full.S.allclose(tensor(new float[]{4,3},device:target)) ||
+    !full.U.narrow(-1,0,2).mul(full.S).matmul(full.Vh).allclose(x))
+    throw new Exception("Tall full SVD");
+var thin = linalg.svd(x.mT,false);
+if (thin.Vh.size(-2)!=2 || !thin.U.mul(thin.S).matmul(thin.Vh).allclose(x.mT))
+    throw new Exception("Wide thin SVD");
+var g = autograd.grad(new Tensor[]{full.S.square().sum()},new Tensor[]{x},
+                      create_graph:true,retain_graph:true)[0];
+var h = autograd.grad(new Tensor[]{g.sum()},new Tensor[]{x})[0];
+if (!g.allclose(x.detach().mul(2L),atol:1e-6) ||
+    !h.allclose(ones_like(x).mul(2L),atol:2e-5))
+    throw new Exception("SVD derivatives");
+
+var deficient = tensor(new float[]{1,2,3,2,4,6,3,6,9,4,8,12},new long[]{4,3},device:target);
+var d = linalg.svd(deficient);
+if (!d.U.mT.matmul(d.U).allclose(eye(4,device:target),atol:2e-5) ||
+    !d.Vh.matmul(d.Vh.mT).allclose(eye(3,device:target),atol:2e-5) ||
+    !d.U.narrow(-1,0,3).mul(d.S).matmul(d.Vh).allclose(deficient,atol:2e-5))
+    throw new Exception("Rank-deficient basis");
+var zero = linalg.svd(zeros(2,3,5,device:target));
+if (zero.S.size(-1)!=3 || zero.Vh.size(-1)!=5 ||
+    !zero.Vh[1].matmul(zero.Vh[1].mT).allclose(eye(5,device:target)))
+    throw new Exception("Zero matrix");
+var empty = linalg.svd(zeros(2,0,3,dtype:float64,device:target));
+if (empty.S.numel()!=0 || empty.U.numel()!=0 ||
+    !empty.Vh[1].allclose(eye(3,dtype:float64,device:target)))
+    throw new Exception("Empty SVD");
+var scales = tensor(new double[]{1e180,0,0,1e-180},new long[]{2,2},device:target);
+var s = linalg.svdvals(scales);
+if (s.ReadCpuValue<double>(0)!=1e180 || s.ReadCpuValue<double>(1)!=1e-180)
+    throw new Exception("Scaled norms");
+var tiny = tensor(new float[]{1e24f,0,0,1e-24f},new long[]{2,2},device:target);
+var t = linalg.svdvals(tiny);
+if (t.ReadCpuValue<float>(0)!=1e24f || t.ReadCpuValue<float>(1)!=1e-24f)
+    throw new Exception("Tiny orthogonal column");
+int bad = 0;
+try { linalg.svd(ones(2)); } catch (ArgumentException) { bad++; }
+try { linalg.svd(ones(2,2,dtype:int32)); } catch (ArgumentException) { bad++; }
+try { linalg.svd(tensor(new float[]{float.NaN},new long[]{1,1},device:target)); }
+catch (InvalidOperationException) { bad++; }
+try { linalg.svd(tensor(new float[]{float.MaxValue,float.MaxValue},new long[]{2,1},device:target)); }
+catch (InvalidOperationException) { bad++; }
+var saved = linalg.svd(x);
+using (no_grad()) saved.U.add_(1L);
+try { saved.S.sum().backward(); } catch (InvalidOperationException) { bad++; }
+if (bad!=5) throw new Exception("SVD validation");
+Console.WriteLine("Torch SVD passed");

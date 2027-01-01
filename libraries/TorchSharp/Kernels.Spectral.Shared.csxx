@@ -1,0 +1,228 @@
+// One-sided cyclic Jacobi SVD of a tall real matrix. The columns of U
+// start as A and finish as A*V. The host and all accelerator targets run
+// exactly the same sweep, permutation and null-space completion loops.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real SvdRoot(Real x) => sqrtf(x);
+
+    public static void JacobiSvd(float* input, float* u, float* s, float* v,
+                                 int* info, int m, int k, int width, int batches)
+    {
+        BlockRead(input,batches*m*k);
+        BlockUpdate(u,batches*m*width);
+        BlockUpdate(s,batches*k);
+        BlockUpdate(v,batches*k*k);
+        BlockWrite(info,batches);
+        int b = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        Real tolerance = 4.76837158e-7f;
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static class Spectral
+{
+    private static Real SvdRoot(Real x) => Math.Sqrt(x);
+
+    internal static void JacobiSvd(double[] input, double[] u, double[] s, double[] v,
+                                   int[] info, int m, int k, int width)
+    {
+        int b = 0;
+        int step = 1;
+        int batches = 1;
+        Real tolerance = 8.881784197001252e-16;
+#endif
+        while (b<batches)
+        {
+            int ub = b*m*width;
+            int sb = b*k;
+            int vb = b*k*k;
+            int status = 0;
+            for (int i=0;i<m;i++)
+                for (int j=0;j<k;j++)
+                {
+                    Real x = input[b*m*k+i*k+j];
+                    if (x-x!=0.0f) status=1;
+                    u[ub+i*width+j]=x;
+                }
+            for (int i=0;i<k;i++)
+                for (int j=0;j<k;j++)
+                    v[vb+i*k+j]=i==j ? 1.0f : 0.0f;
+
+            bool changed = true;
+            for (int sweep=0;sweep<64 && changed && status==0;sweep++)
+            {
+                changed = false;
+                for (int p=0;p<k-1;p++)
+                    for (int q=p+1;q<k;q++)
+                    {
+                        // Scale each column separately. Squaring the original
+                        // matrix would overflow and lose small singular values.
+                        Real a=0.0f;
+                        Real d=0.0f;
+                        for (int i=0;i<m;i++)
+                        {
+                            Real x = SvdAbs(u[ub+i*width+p]);
+                            Real y = SvdAbs(u[ub+i*width+q]);
+                            if (x>a) a=x;
+                            if (y>d) d=y;
+                        }
+                        if (a==0.0f || d==0.0f) continue;
+                        Real xx=0.0f;
+                        Real yy=0.0f;
+                        Real xy=0.0f;
+                        for (int i=0;i<m;i++)
+                        {
+                            Real x = u[ub+i*width+p]/a;
+                            Real y = u[ub+i*width+q]/d;
+                            xx+=x*x;
+                            yy+=y*y;
+                            xy+=x*y;
+                        }
+                        Real correlation = xy/SvdRoot(xx*yy);
+                        if (SvdAbs(correlation)<=tolerance) continue;
+                        Real scale = a>d ? a : d;
+                        // An exactly dependent column can shrink into a
+                        // nonzero subnormal fixed point. Deflate only after
+                        // repeated sweeps, below the representable relative
+                        // correction and negligible next to the other column.
+                        // Never discard a tiny, already orthogonal column.
+                        Real small = a<d ? a : d;
+                        if (sweep>2 && small*tolerance==0.0f && small<scale*tolerance*tolerance)
+                        {
+                            int zero = a<d ? p : q;
+                            for (int i=0;i<m;i++) u[ub+i*width+zero]=0.0f;
+                            changed = true;
+                            continue;
+                        }
+                        Real left = (a/scale)*SvdRoot(xx);
+                        Real right = (d/scale)*SvdRoot(yy);
+                        Real diff = (right-left)*(right+left);
+                        Real cross = 2.0f*left*right*correlation;
+                        if (cross==0.0f) continue;
+                        Real radius = SvdRoot(diff*diff+cross*cross);
+                        Real tangent = cross/(diff+(diff<0.0f ? -radius : radius));
+                        Real cosine = 1.0f/SvdRoot(1.0f+tangent*tangent);
+                        Real sine = cosine*tangent;
+                        if (sine==0.0f) continue;
+                        changed = true;
+                        for (int i=0;i<m;i++)
+                        {
+                            Real x = u[ub+i*width+p];
+                            Real y = u[ub+i*width+q];
+                            u[ub+i*width+p]=cosine*x-sine*y;
+                            u[ub+i*width+q]=sine*x+cosine*y;
+                        }
+                        for (int i=0;i<k;i++)
+                        {
+                            Real x = v[vb+i*k+p];
+                            Real y = v[vb+i*k+q];
+                            v[vb+i*k+p]=cosine*x-sine*y;
+                            v[vb+i*k+q]=sine*x+cosine*y;
+                        }
+                    }
+            }
+            if (changed && status==0) status=2;
+
+            // Normalize before sorting, using the scaled norm to avoid
+            // losing tiny columns or overflowing an intermediate square.
+            for (int j=0;j<k;j++)
+            {
+                Real scale=0.0f;
+                for (int i=0;i<m;i++)
+                {
+                    Real mag=SvdAbs(u[ub+i*width+j]);
+                    if (mag>scale) scale=mag;
+                }
+                Real norm=0.0f;
+                if (scale!=0.0f)
+                {
+                    Real sum=0.0f;
+                    for (int i=0;i<m;i++)
+                    {
+                        Real x=u[ub+i*width+j]/scale;
+                        sum+=x*x;
+                    }
+                    Real root=SvdRoot(sum);
+                    norm=scale*root;
+                    for (int i=0;i<m;i++)
+                        u[ub+i*width+j]=(u[ub+i*width+j]/scale)/root;
+                }
+                if (norm-norm!=0.0f && status==0) status=3;
+                s[sb+j]=norm;
+            }
+            for (int p=0;p<k-1;p++)
+            {
+                int q=p;
+                for (int j=p+1;j<k;j++)
+                    if (s[sb+j]>s[sb+q]) q=j;
+                if (q==p) continue;
+                Real singular=s[sb+p];
+                s[sb+p]=s[sb+q];
+                s[sb+q]=singular;
+                for (int i=0;i<m;i++)
+                {
+                    Real x=u[ub+i*width+p];
+                    u[ub+i*width+p]=u[ub+i*width+q];
+                    u[ub+i*width+q]=x;
+                }
+                for (int i=0;i<k;i++)
+                {
+                    Real x=v[vb+i*k+p];
+                    v[vb+i*k+p]=v[vb+i*k+q];
+                    v[vb+i*k+q]=x;
+                }
+            }
+
+            // Complete an orthonormal basis for zero columns and full U.
+            // Pick the coordinate with the largest unused projection, then
+            // apply two modified Gram-Schmidt passes to limit roundoff.
+            for (int j=0;j<width && status==0;j++)
+            {
+                if (j<k && s[sb+j]!=0.0f) continue;
+                int best=0;
+                Real least=2.0f;
+                for (int i=0;i<m;i++)
+                {
+                    Real used=0.0f;
+                    for (int h=0;h<j;h++)
+                    {
+                        Real x=u[ub+i*width+h];
+                        used+=x*x;
+                    }
+                    if (used<least) { least=used; best=i; }
+                }
+                for (int i=0;i<m;i++) u[ub+i*width+j]=i==best ? 1.0f : 0.0f;
+                for (int pass=0;pass<2;pass++)
+                    for (int h=0;h<j;h++)
+                    {
+                        Real dot=0.0f;
+                        for (int i=0;i<m;i++)
+                            dot+=u[ub+i*width+j]*u[ub+i*width+h];
+                        for (int i=0;i<m;i++)
+                            u[ub+i*width+j]-=dot*u[ub+i*width+h];
+                    }
+                Real sum=0.0f;
+                for (int i=0;i<m;i++)
+                {
+                    Real x=u[ub+i*width+j];
+                    sum+=x*x;
+                }
+                if (!(sum>0.0f)) status=3;
+                else
+                {
+                    Real norm=SvdRoot(sum);
+                    for (int i=0;i<m;i++) u[ub+i*width+j]/=norm;
+                }
+            }
+            info[b]=status;
+            if (batches-b<=step) break;
+            b+=step;
+        }
+    }
+
+    private static Real SvdAbs(Real x) => x<0.0f ? -x : x;
+}

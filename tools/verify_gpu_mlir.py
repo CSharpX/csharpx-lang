@@ -22,7 +22,7 @@ def compile_ir(args, temp, project):
         return args.llvm_bin / name if args.llvm_bin else name
 
     module = subprocess.check_output([
-        args.compiler, "gpu", "mlir", ROOT / "examples" / project, "--backend", "nvidia",
+        args.compiler, "gpu", "mlir", ROOT / "examples" / project, "--backend", args.backend,
     ])
     llvm = subprocess.check_output([tool("mlir-opt"), *PASSES], input=module)
     ir = subprocess.check_output([tool("mlir-translate"), "--mlir-to-llvmir"], input=llvm)
@@ -1246,6 +1246,8 @@ def verify_matrices(library, mlir=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
+    parser.add_argument("--backend", choices=("cpu","nvidia","ascend","ascend-a2","ascend-a3"),
+                        default="nvidia", help="Select the tile lowering before executing on the host")
     parser.add_argument("--llvm-bin", type=Path, help="Directory with mlir-opt, mlir-translate and clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:

@@ -613,14 +613,53 @@ fn launch_effects_follow_pointer_origins_through_loops_calls_and_atomics() {
     }
 }
 
+fn compare_tile_mlir(backend: &str, expected: &str, actual: &str, expand_math: bool) {
+    let functions = actual.split("func.func @").collect::<Vec<_>>();
+    let baseline = expected.split("func.func @").collect::<Vec<_>>();
+    assert_eq!(functions.len(), baseline.len(), "{backend}");
+    for (wanted, found) in baseline.into_iter().zip(functions) {
+        let header = wanted.lines().next();
+        assert_eq!(found.lines().next(), header, "{backend}");
+        let log = wanted.contains("math.log1p ");
+        let exp = wanted.contains("math.expm1 ");
+        if expand_math && (log || exp) {
+            assert!(!found.contains("math.expm1 ") && !found.contains("math.log1p "));
+            assert!(!exp || found.contains("math.exp "), "{header:?}");
+            assert!(!log || found.contains("math.log "), "{header:?}");
+            assert!(
+                found.contains("arith.select") && found.contains("math.absf"),
+                "{header:?}"
+            );
+            assert_eq!(
+                found.matches("memref.store ").count(),
+                wanted.matches("memref.store ").count()
+            );
+        } else {
+            assert_eq!(found, wanted, "{backend} {header:?}");
+        }
+    }
+}
+
 #[test]
 fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     let root = Path::new("libraries/TorchSharp/Kernels.csxx");
     let ir = success(&mut gpu("mlir", root, "nvidia"));
+    let mut vector_ir: Option<String> = None;
     assert!(ir.contains("iter_args(%m") && ir.contains("iter_args(%s"));
     assert!(ir.contains("row dimensions overflow") && ir.contains("row output too small"));
     for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
-        assert_eq!(success(&mut gpu("mlir", root, backend)), ir);
+        let actual = success(&mut gpu("mlir", root, backend));
+        // A2 and A3 expand log1p/expm1 before CSE and scratch allocation.
+        // Other lowering, including every row reduction, must stay identical.
+        let vector = matches!(backend, "ascend-a2" | "ascend-a3");
+        let expected = vector_ir
+            .as_deref()
+            .filter(|_| vector)
+            .unwrap_or(ir.as_str());
+        compare_tile_mlir(backend, expected, &actual, vector && vector_ir.is_none());
+        if vector {
+            vector_ir = Some(actual);
+        }
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
         let tiles = plan["tiles"].as_array().unwrap();

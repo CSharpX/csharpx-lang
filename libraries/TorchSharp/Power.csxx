@@ -39,6 +39,11 @@ public static partial class torch
         private Tensor ScalarPower(Scalar exponent, bool update)
         {
             if (exponent == null) throw new ArgumentNullException("exponent");
+            if (torch.is_complex(exponent.Type))
+            {
+                Tensor power = ArithmeticScalar(exponent);
+                return update ? pow_(power) : pow(power);
+            }
             if (is_integral() && torch.is_integral(exponent.Type))
             {
                 long index = exponent.ToInt64();
@@ -55,7 +60,7 @@ public static partial class torch
             }
             double scalar = exponent.RealNumber();
             if (!update) return torch.pow(this,scalar);
-            Tensor prior = StartUpdate(this,is_floating_point() ? dtype : float32,out UpdatedView view);
+            Tensor prior = StartUpdate(this,is_floating_point() || is_complex() ? dtype : float32,out UpdatedView view);
             return FinishUpdate(prior,torch.pow(prior,scalar),view);
         }
 

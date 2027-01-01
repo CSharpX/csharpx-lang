@@ -3430,3 +3430,9 @@ int sum = __reduce_add_sync(mask, value);
 - [view_as_complex](https://docs.pytorch.org/docs/2.14/generated/torch.view_as_complex.html) 的最后一维长度为 2、步幅为 1。检查其余步幅与相对偏移为偶数。`conj` 切换逻辑符号。`conj().imag` 修改时写入反号，`real` 和 `imag` 的反向传播分别回到对应分量。复数输出要求用户传入复数梯度。`randn` 按两个实数分量各一半方差生成。`complex_views` 对照 PyTorch 2.14 的 65 个张量、6188 个值，包含生成器状态。原生和 CPU 模拟设备最大绝对误差均为 2.38e-7。
 - [Kernels.Complex.csxx](../libraries/TorchSharp/Kernels.Complex.csxx) 使用 32/64 位整数通道的 gather 和 scatter。每个线程负责一个逻辑元素，保留有符号零和 NaN 的位模式。`complex128` 可以在设备上做拷贝和转置，不代表昇腾有双精度算术能力。模块迁移按共享物理存储处理，避免先注册的共轭视图把整个权重反号。
 - [TorchComplex.csxx](../tests/gpu/TorchComplex.csxx) 验证正反例与回写。`Memory<Complex>` 尚未注册，当前编译器的长期 `Memory` 只支持字节范围。用户态的 `Span<T>` 不能直接作为替代，因为需要跨调用保存所有者。下一步应为通用 `Memory<T>` 保留类型化数组所有者、元素起点和元素数量，应用 `Slice` 时检查偏移相加，生成 `Span` 时才取地址。
+
+## P0.118　复数矩阵乘法和常用复数算术
+
+- [ComplexMath.csxx](../libraries/TorchSharp/ComplexMath.csxx) 在两个实数视图上复用已验证的内核。`matmul(A+iB,C+iD)` 通过 AC−BD 与 AD+BC 组合，每次乘法都支持向量、矩阵和广播批次。`dot` 不共轭，`vdot` 先对左向量共轭。实值目标的反向传播沿实部和虚部两路回传，复数输出仍需同类种子。
+- `hypot` 和除法按较大分量缩放。反三角函数通过上半平面反射保持割线的方向。`angle` 保留原点两分量的符号位，原点梯度为零。复数允许相等和近似相等比较，不允许排序。`complex_arithmetic` 原生与 CPU 模拟设备各对照 126 个张量、4408 个值，最大绝对误差 9.54e-7。[复数测试](../tests/gpu/TorchComplexMath.csxx) 额外检查单精度矩阵乘法到损失归约没有回读、共轭点积、FP64 极端模长和负零。
+- 四次实数乘法需要中间缓冲区。后续在 Tile IR 中识别来自同一存储、起始偏移相差一、内步长同为二的分量。保持实部和虚部的乘加顺序，将交错读取提到 K 循环内部并复用，尾部用复数逻辑长度掩码。浮点模式允许重新结合之前，不改为仅三次乘法的代数变换。全套超越函数的特殊值、复数分解和性能尚待独立验收。

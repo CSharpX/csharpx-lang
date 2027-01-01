@@ -93,8 +93,8 @@ public static partial class torch
     public static Tensor arccosh_(Tensor input) => input.acosh_();
     public static Tensor arctanh(Tensor input) => input.atanh();
     public static Tensor arctanh_(Tensor input) => input.atanh_();
-    public static Tensor sgn(Tensor input) => input.sign();
-    public static Tensor sgn_(Tensor input) => input.sign_();
+    public static Tensor sgn(Tensor input) => input.sgn();
+    public static Tensor sgn_(Tensor input) => input.sgn_();
     public static Tensor positive(Tensor input) => input.positive();
     public static Tensor signbit(Tensor input) => Tensor.Compare(input,input,Test.SignBit);
 
@@ -157,8 +157,8 @@ public static partial class torch
         public Tensor arccosh_() => acosh_();
         public Tensor arctanh() => atanh();
         public Tensor arctanh_() => atanh_();
-        public Tensor sgn() => sign();
-        public Tensor sgn_() => sign_();
+        public Tensor sgn() => is_complex() ? ComplexSign() : sign();
+        public Tensor sgn_() => is_complex() ? copy_(ComplexSign()) : sign_();
         public Tensor atan2(Tensor other) => Binary(this,other,Op.Atan2,1.0f);
         public Tensor atan2_(Tensor other) => UpdateArithmetic(other,Op.Atan2);
         public Tensor arctan2(Tensor other) => atan2(other);

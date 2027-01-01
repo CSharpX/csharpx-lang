@@ -19,10 +19,27 @@ public static partial class torch
 
     public partial class Tensor
     {
-        public Tensor expm1() => FloatInput().Activate(ActivationKind.Expm1,false);
-        public Tensor expm1_() => Activate(ActivationKind.Expm1,true);
-        public Tensor log1p() => FloatInput().Activate(ActivationKind.Log1p,false);
-        public Tensor log1p_() => Activate(ActivationKind.Log1p,true);
+        public Tensor expm1()
+        {
+            if (!is_complex()) return FloatInput().Activate(ActivationKind.Expm1,false);
+            Tensor angle = imag;
+            Tensor a = real.expm1();
+            Tensor cosineOffset = angle.mul(0.5f).sin().square().mul(-2.0f);
+            return torch.complex(a*angle.cos()+cosineOffset,(a+1L)*angle.sin());
+        }
+        public Tensor expm1_() => is_complex() ? copy_(expm1()) : Activate(ActivationKind.Expm1,true);
+        public Tensor log1p()
+        {
+            if (!is_complex()) return FloatInput().Activate(ActivationKind.Log1p,false);
+            Tensor a = real;
+            Tensor b = imag;
+            Tensor x = a+1L;
+            Tensor small = a.abs().lt(0.5).logical_and(b.abs().lt(0.5));
+            Tensor near = (a*(a+2L)+b.square()).where(small,0L).log1p()*0.5;
+            Tensor far = torch.hypot(x.where(small.logical_not(),1L),b.where(small.logical_not(),0L)).log();
+            return torch.complex(near.where(small,far),b.atan2(x));
+        }
+        public Tensor log1p_() => is_complex() ? copy_(log1p()) : Activate(ActivationKind.Log1p,true);
         public Tensor logit(double? eps = null) => FloatInput().LogOdds(eps,false);
         public Tensor logit_(double? eps = null) => LogOdds(eps,true);
 

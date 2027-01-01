@@ -34,9 +34,10 @@ public static partial class torch
         ScalarType type = result_type(left, right);
         if (type == ScalarType.Bool && (DivRemOp(op) || op == Op.TensorPow))
             throw new ArgumentException("Power, rounding and remainder require a numeric dtype.");
-        if (exact != null) alpha = (float)ArithmeticScale(type,exact);
         if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
             throw new ArgumentException("Subtraction with a bool tensor is not supported.");
+        if (is_complex(type)) return ComplexBinary(left,right,op,type,alpha,exact);
+        if (exact != null) alpha = (float)ArithmeticScale(type,exact);
         if (!HasFloatTile(type))
         {
             if ((op == Op.Div || op == Op.Atan2) && is_integral(type))
@@ -87,6 +88,7 @@ public static partial class torch
 
     private static Tensor Unary(Tensor input, Op op, float parameter = 1.0f)
     {
+        if (input.is_complex()) return ComplexUnary(input,op,parameter);
         if (input.dtype == float64) return input.NumericUnary(op, parameter);
         if (input.is_integral())
         {
@@ -155,7 +157,7 @@ public static partial class torch
     public static Tensor sin(Tensor input) => Unary(input, Op.Sin);
     public static Tensor cos(Tensor input) => Unary(input, Op.Cos);
     public static Tensor pow(Tensor input, double exponent)
-        => input.dtype == float64 ? input.NumericUnary(Op.Pow,exponent) : Unary(input,Op.Pow,(float)exponent);
+        => input.is_complex() ? ComplexPower(input,exponent) : input.dtype == float64 ? input.NumericUnary(Op.Pow,exponent) : Unary(input,Op.Pow,(float)exponent);
     public static Tensor pow(Tensor input, float exponent) => Unary(input, Op.Pow, exponent);
     public static Tensor reciprocal(Tensor input) => Unary(input, Op.Reciprocal);
     public static Tensor rsqrt(Tensor input) => Unary(input, Op.Rsqrt);

@@ -48,6 +48,9 @@ public static partial class torch
         {
             if (value == null) throw new ArgumentNullException("value");
             if (value.Type == ScalarType.Bool) return torch.tensor(value.Truth());
+            if (torch.is_complex(value.Type))
+                return torch.tensor(value.RealPart(),value.ImaginaryPart(),
+                    dtype:dtype == float64 || dtype == complex128 ? complex128 : complex64);
             if (torch.is_integral(value.Type)) return Wrapped(this,value.ToInt64());
             return Wrapped(this,value.RealNumber());
         }
@@ -197,7 +200,7 @@ public static partial class torch
             if ((op == Op.Div || op == Op.Atan2) && torch.is_integral(kind)) kind = float32;
             if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
                 throw new ArgumentException("Subtraction with a bool tensor is not supported.");
-            double scale = exact == null ? 1.0 : ArithmeticScale(kind,exact);
+            double scale = exact == null || torch.is_complex(kind) ? 1.0 : ArithmeticScale(kind,exact);
             Tensor prior = StartUpdate(right,kind,out UpdatedView view);
             if (object.ReferenceEquals(prior,this) && dtype == kind && dtype == right.dtype)
             {

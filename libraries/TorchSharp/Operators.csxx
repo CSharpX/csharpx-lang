@@ -19,7 +19,7 @@ public static partial class torch
             return input.dim() == 0 ? torch.tensor(value, dtype: input.dtype) : torch.tensor(value);
         }
         internal static Tensor Wrapped(Tensor input, double value)
-            => torch.tensor(value, dtype: input.is_floating_point() ? input.dtype : ScalarType.Float32);
+            => torch.tensor(value, dtype: input.is_floating_point() ? input.dtype : input.dtype==complex128 ? float64 : ScalarType.Float32);
 
         public static Tensor operator +(Tensor left, long right) => torch.add(left, Wrapped(left, right));
         public static Tensor operator +(long left, Tensor right) => torch.add(Wrapped(right, left), right);

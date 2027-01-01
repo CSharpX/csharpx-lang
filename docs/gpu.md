@@ -508,7 +508,13 @@ detaching it first.
   `chain_matmul` and `linalg.multi_dot` choose a matrix-chain order using
   the shapes. `multi_dot(IList<Tensor>)` snapshots references before reshaping the endpoints.
   The `IEnumerable<Tensor>` overload remains available.
-  `cross` takes a tensor for each operand. These contractions were initially tested on real tensors.
+  `cross` takes a tensor for each operand.
+  [Complex arithmetic](../libraries/TorchSharp/ComplexMath.csxx) uses
+  four real products for complex `matmul`, including batched inputs.
+  `vdot` conjugates its first input and `dot` preserves both operands.
+  `abs`, `angle`, `sgn`, elementary functions, comparisons, `where`, `sum`
+  and `mean` operate on paired lanes. Ordering and complex ReLU are rejected.
+  The `complex_arithmetic` group checks both components and gradients.
   `torch.matmul`, `mm` and `mv` use `target:`. `bmm` uses `batch2:`.
   [BLAS updates](../libraries/TorchSharp/Blas.csxx) include `addmm_`,
   `addmv_`, `addr_`, `addbmm_` and `baddbmm_`. An addend may broadcast

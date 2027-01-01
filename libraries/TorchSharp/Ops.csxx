@@ -8,7 +8,7 @@ public static partial class torch
     // Promote a left vector to one row and a right vector to one column.
     // Remove those axes again when constructing the result, including a scalar dot.
     public static Tensor matmul(Tensor input, Tensor target)
-        => Tensor.Track(Product(input, target), Op.Matmul, input, target);
+        => input.is_complex() ? ComplexProduct(input,target) : Tensor.Track(Product(input, target), Op.Matmul, input, target);
 
     private static Tensor ProductStorage(long[] shape, Tensor input, Tensor other)
     {
@@ -297,6 +297,7 @@ public static partial class torch
 
     private static Tensor Reduce(Tensor input, long dim, bool keepdim, bool average)
     {
+        if (input.is_complex()) return complex(Reduce(input.real,dim,keepdim,average),Reduce(input.imag,dim,keepdim,average));
         long[] source = input.shape;
         int axis = Tensor.Axis(dim, Math.Max(1, source.Length));
         if (source.Length == 0) return ReduceAll(input, average ? Op.Mean : Op.Sum);

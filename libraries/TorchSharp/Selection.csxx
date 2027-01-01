@@ -29,6 +29,12 @@ public static partial class torch
             ResolvePlacement(condition, y);
             if (placement == 0 || maskPlacement > 0) placement = maskPlacement;
             ScalarType kind = torch.result_type(this, y);
+            if (torch.is_complex(kind))
+            {
+                ScalarType lane = kind == complex128 ? float64 : float32;
+                return torch.complex(ComponentOf(this,lane,false).where(condition,ComponentOf(y,lane,false)),
+                                     ComponentOf(this,lane,true).where(condition,ComponentOf(y,lane,true)));
+            }
             Tensor result = new Tensor(size, kind);
             result.version.Placement = placement;
             Tensor mask = condition.Expanded(size);

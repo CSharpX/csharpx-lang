@@ -38,7 +38,7 @@ public static partial class torch
         private Tensor UnaryInPlace(Op op)
         {
             RequireValid();
-            if (dtype == ScalarType.Bool || (is_integral() && op != Op.Neg && op != Op.Abs && op != Op.Relu))
+            if ((complexLayout && op == Op.Abs) || dtype == ScalarType.Bool || (is_integral() && op != Op.Neg && op != Op.Abs && op != Op.Relu))
                 throw new ArgumentException("Cannot store this result in the input dtype.");
             ValidateWrite();
             if (GradMode.Enabled && tracking)

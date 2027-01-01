@@ -5003,6 +5003,49 @@ def complex_views(s):
     s.check("cvState","cvEngine.get_state()",g.get_state())
 
 
+def complex_arithmetic(s):
+    for i,dtype in enumerate((torch.complex64,torch.complex128)):
+        z = f"cm{i}"
+        lane = torch.float32 if i==0 else torch.float64
+        a = s.tensor(z+"A",torch.randn(2,1,3,4,dtype=dtype)/3+0.2j,True,dtype)
+        b = s.tensor(z+"B",torch.randn(1,5,4,3,dtype=dtype)/3+0.4,True,dtype)
+        x = s.tensor(z+"X",torch.randn(3,1,dtype=dtype)/3+0.5,True,dtype)
+        y = s.tensor(z+"Y",torch.randn(1,4,dtype=dtype)/3+0.8j,True,dtype)
+        s.check(z+"Matmul",f"matmul({z}A,{z}B)",a@b)
+        s.check(z+"Norm",f"{z}A.mH.matmul({z}A)",a.mH@a)
+        s.check(z+"Mean",f"{z}A.mean(new long[]{{0,-2}},true)",a.mean((0,-2),True))
+        s.check(z+"Sum",f"{z}A.sum(-1)",a.sum(-1))
+        s.check(z+"All",f"{z}A.sum()",a.sum())
+        s.check(z+"Mixed",f"{z}X+{z}Y.imag",x+y.imag)
+        s.check(z+"Alpha",f"{z}X.add({z}Y,new System.Numerics.Complex(-0.5,0.7))",x+(-0.5+0.7j)*y)
+        s.check(z+"Product",f"{z}X*{z}Y",x*y)
+        s.check(z+"Div",f"{z}X/{z}Y",x/y)
+        s.check(z+"Power",f"{z}X.pow({z}Y)",x.pow(y))
+        s.check(z+"Root",f"{z}X.pow(0.5)",x.pow(0.5))
+        s.check(z+"Select",f"{z}X.where({z}X.real.gt(0L),{z}Y)",torch.where(x.real>0,x,y))
+        s.check(z+"Hypot",f"hypot({z}X.real,{z}Y.imag)",torch.hypot(x.real,y.imag))
+        for op in ("abs","angle","sgn","neg","exp","exp2","expm1","sqrt","rsqrt","log","log2","log10",
+                   "log1p","sin","cos","tan","sinh","cosh","tanh","square","sigmoid","reciprocal",
+                   "asin","acos","atan","asinh","acosh","atanh"):
+            s.check(z+op,f"{z}A.{op}()",getattr(torch,op)(a))
+        compare_vjp(s,z+"MatGrad",f"matmul({z}A,{z}B).view_as_real().square()",
+                    torch.view_as_real(a@b).square(),{z+"A":a,z+"B":b})
+        compare_vjp(s,z+"DivGrad",f"({z}X/{z}Y).imag", (x/y).imag,{z+"X":x,z+"Y":y})
+        compare_vjp(s,z+"MixGrad",f"({z}X*{z}Y).abs()+({z}X+{z}Y).angle()",
+                    (x*y).abs()+(x+y).angle(),{z+"X":x,z+"Y":y})
+        compare_vjp(s,z+"RootGrad",f"{z}Y.sqrt().real",y.sqrt().real,{z+"Y":y})
+        raw = [0j, -2+0j, -3j, 2+3j, complex(float("inf"),0),complex(float("nan"),1)]
+        edge = s.tensor(z+"Edge",raw,False,dtype)
+        for op in ("isreal","isfinite","isnan","isinf","angle","abs","sqrt"):
+            s.check(z+"Edge"+op,f"{z}Edge.{op}()",getattr(torch,op)(edge))
+        s.check(z+"Close",f"{z}Edge.isclose({z}Edge,nanEqual:true)", torch.isclose(edge,edge,equal_nan=True))
+        s.check(z+"Eq",f"{z}Edge.eq(0L)",edge==0)
+        s.check(z+"Ne",f"{z}Edge.ne({z}Edge)",edge!=edge)
+        large = 1e30 if i == 0 else 1e200
+        p = s.tensor(z+"Big",[large,1.0/large],False,lane)
+        s.check(z+"Stable",f"{z}Big.hypot({z}Big)",torch.hypot(p,p))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5137,6 +5180,7 @@ GROUPS = (
     least_squares,
     ldl_factors,
     complex_views,
+    complex_arithmetic,
 )
 
 

@@ -92,6 +92,12 @@ public static partial class torch
     private static Tensor SumRows(Tensor input, long[] dims, bool keepdim, ScalarType? type, Op op)
     {
         ScalarType target = type ?? (op == Op.Sum && input.is_integral() ? int64 : input.dtype);
+        if (is_complex(target))
+        {
+            ScalarType lane = target == complex128 ? float64 : float32;
+            return complex(SumRows(ComponentOf(input,lane,false),dims,keepdim,lane,op),
+                           SumRows(ComponentOf(input,lane,true),dims,keepdim,lane,op));
+        }
         if (op == Op.Mean && !is_floating_point(target))
             throw new ArgumentException("mean requires a floating dtype.");
         // NumericReduction already uses an Int64 accumulator for integral

@@ -1,0 +1,47 @@
+using System;
+using System.Numerics;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var device=CPU;
+#if CSXX_GPU_HOST
+device=CUDA;
+#endif
+var x = tensor(new (float,float)[,] {{(1,2),(-2,3)},{(3,-1),(2,-4)}},device:device,requires_grad:true);
+var y = tensor(new (float,float)[,] {{(4,-1),(1,0)},{(-1,2),(2,1)}},device:device,requires_grad:true);
+var z = matmul(x,y);
+var loss = z.view_as_real().square().sum();
+#if CSXX_GPU_HOST
+if (!z.is_device_resident || !loss.is_device_resident || scope.Downloads!=0)
+    throw new Exception("complex product must remain resident");
+#endif
+loss.backward();
+if (loss.item<float>()!=536 || z[1,1].item<(float,float)>().Item2!=-7 ||
+    x.grad[1,0].item<(float,float)>().Item1!=156 || y.grad[0,0].item<(float,float)>().Item2!=32)
+    throw new Exception("complex GEMM and gradients");
+if (vdot(x[0],y[1]).ToScalar().ToComplexFloat64()!=new Complex(2,-4) ||
+    dot(x[0],y[1]).ToScalar().ToComplexFloat64()!=new Complex(-12,4))
+    throw new Exception("conjugating vs bilinear dot product");
+var v = tensor(new Complex[]{new Complex(-2,-0.0),new Complex(-2,0.0),Complex.Zero,
+              new Complex(0,-3), new Complex(1e200,1e200)},device:device);
+var phase = angle(v);
+var root = v.sqrt();
+if (phase.ReadCpuDouble(0)!=-Math.PI || phase.ReadCpuDouble(1)!=Math.PI ||
+    root.imag.ReadCpuDouble(0)>=0.0 || root.imag.ReadCpuDouble(1)<=0.0 ||
+    phase.ReadCpuDouble(2)!=0.0 || !double.IsFinite(v.abs().ReadCpuDouble(4)))
+    throw new Exception("complex branch cuts or scaled magnitude");
+if (!(v[4]/v[4]).allclose(tensor(Complex.One,device:device))) throw new Exception("scaled division");
+var zero = tensor(Complex.Zero,device:device,requires_grad:true);
+(zero.angle()+zero.abs()+zero.sgn().real).backward();
+if (zero.grad.item<Complex>()!=Complex.Zero) throw new Exception("origin adjoint");
+var m = x.detach().clone();
+m.mul_(new Complex(0,1));
+if (m[0,0].ToScalar().ToComplexFloat64()!=new Complex(-2,1)) throw new Exception("complex scalar update");
+int rejected=0;
+try { v.relu(); } catch (ArgumentException) { rejected++; }
+try { v.lt(v); } catch (ArgumentException) { rejected++; }
+try { v.abs_(); } catch (ArgumentException) { rejected++; }
+try { x.matmul(y.to_type(complex128)); } catch (ArgumentException) { rejected++; }
+if (rejected!=4) throw new Exception("Unsupported complex operations");
+Console.WriteLine("Complex products, branch cuts and gradients passed");

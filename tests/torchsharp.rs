@@ -1261,3 +1261,11 @@ fn complex_aliases_and_conjugate_gradients() {
         "Complex storage and conjugate views passed\n"
     );
 }
+
+#[test]
+fn complex_products_branch_cuts_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchComplexMath.csxx"), true),
+        "Complex products, branch cuts and gradients passed\n"
+    );
+}

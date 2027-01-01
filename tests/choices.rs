@@ -592,6 +592,14 @@ record Point(int X);"#,
 }
 
 #[test]
+fn qualified_type_tests_keep_enum_and_constant_patterns_around_short_circuiting() {
+    profiles(
+        include_str!("compatibility/match/qualified_patterns.csxx"),
+        "True\nTrue\nTrue\nFalse\nTrue\nTrue\n1\nTrue\nTrue\nTrue\nFalse\nTrue\nTrue\nTrue\nTrue\n",
+    );
+}
+
+#[test]
 fn class_and_interface_patterns_narrow_the_same_object_in_guards_and_captures() {
     profiles(
         include_str!("compatibility/match/reference_patterns.csxx"),

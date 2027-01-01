@@ -2798,3 +2798,26 @@ CSXX2017、与外层同名的 CSXX2002、捕获和派发。
 `var t = (x,y);` 时，冲突还可能被前置的 CSXX2007 “cannot infer tuple element”
 遮住。先用显式 `new Tuple<int,int>(1,2)` 检查声明和工厂绑定，再检查上下文推断。
 Roslyn 与本分支 Debug/Release 对照见 `tests/compatibility/match/reference_tuple.csxx`。
+
+## P0.57 带限定名的类型模式、枚举与常量必须在绑定时消除歧义
+
+容器的参数为 `nn.IModule<Tensor,Tensor>` 时，`if (module is torch.nn.Module)`
+原先报 CSXX2003，提示没有静态属性 Module。同一测试加局部绑定
+`module is torch.nn.Module owner` 却能通过。最小复现可直接取
+`tests/compatibility/match/qualified_patterns.csxx`。实现已经落在以下位置。
+
+1. `src/parser/choices.rs::pattern_atom` 对 `is Shelf.Layer<float>` 的末段
+   `generic_name` 使用 `named_type`。普通末段如 `is Shelf.Dense` 暂时保留
+   `Pattern("==", subject, rhs)`，因为 `Color.Red` 有相同语法树。
+2. `src/parser.rs` 和 `Reader::qualified_is` 修正另一棵树。对于
+   `a is X.Y || b is X.Z<T>`，语法树可能把 `.Y` 挂在整棵
+   `is_pattern_expression` 外。只在直接接于未加括号的常量模式时把后缀归还给模式。
+   保留 not，`E::Bind` 只求值一次，泛型父段沿用累计 arity。
+3. `src/namespaces.rs::Resolver::pattern_type` 在模式相等分支检查限定名、别名、
+   闭合外层类型、本地遮蔽和访问权限。找到类型才转换为 `E::Present`。
+   查不到则沿用常量折叠。关系模式、普通运算符以及显式括号内的布尔表达式不重写。
+
+Roslyn 与 Debug/Release 逐项比对 15 个结果，包括 `is not`、短路、空接口引用、
+switch、泛型别名、枚举和整型常量。外部访问私有类型仍报 CSXX2017。
+单独运行 `cargo test --test choices -- qualified_type` 和
+`cargo test --test objects -- private_nested_types`。

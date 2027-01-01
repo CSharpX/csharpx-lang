@@ -1772,6 +1772,34 @@ impl Resolver<'_> {
         (!groups.is_empty()).then(|| Qualifier::Extension(groups.into_boxed_slice()))
     }
 
+    // Only semantic lookup can distinguish "is Container.Layer" from
+    // "is Color.Red". Keep the latter available for normal constant folding.
+    fn pattern_type(&mut self, loc: &Loc, rhs: &Expr) -> Result<Option<Type>> {
+        let E::Member(owner, member) = &rhs.kind else {
+            return Ok(None);
+        };
+        let mut ty = if let Some(name) = path(rhs) {
+            let first = name.split('.').next().unwrap();
+            if self.values.iter().any(|s| s.names.contains(first))
+                || (self.nested_type(loc, &name, 0)?.is_none()
+                    && self.lookup(loc, &name)?.is_none())
+            {
+                return Ok(None);
+            }
+            Type::Struct(name)
+        } else if let E::TypeName(Type::Generic(base, args)) = &owner.kind {
+            let name = qualify(&ast::type_owner(base, args.len()), member);
+            if self.lookup_arity(loc, &name, args.len())?.is_none() {
+                return Ok(None);
+            }
+            Type::Generic(name, args.clone())
+        } else {
+            return Ok(None);
+        };
+        self.ty(loc, &mut ty)?;
+        Ok(Some(ty))
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         self.resolve_expr(e)?;
         if self.linq {
@@ -2097,6 +2125,17 @@ impl Resolver<'_> {
                 }
                 if let Some(other) = other {
                     self.expr(other)?;
+                }
+            }
+            E::Pattern(op, subject, rhs) if op == "==" => {
+                self.expr(subject)?;
+                if let Some(ty) = self.pattern_type(loc, rhs)? {
+                    let E::Pattern(_, operand, _) = std::mem::replace(&mut e.kind, E::Null) else {
+                        unreachable!()
+                    };
+                    e.kind = E::Present(Some(ty), operand);
+                } else {
+                    self.expr(rhs)?;
                 }
             }
             E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {

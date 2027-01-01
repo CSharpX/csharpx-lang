@@ -334,6 +334,17 @@ impl Reader<'_> {
                         E::Present(Some(self.pattern_type(literal)?), Box::new(subject.clone())),
                     ));
                 }
+                // The grammar parses "value is Outer.Inner<T>" as a member
+                // expression. A generic final segment cannot be a constant.
+                if node.kind() == "constant_pattern"
+                    && literal.kind() == "member_access_expression"
+                    && self.field(literal, "name")?.kind() == "generic_name"
+                {
+                    return Ok(self.at(
+                        node,
+                        E::Present(Some(self.named_type(literal)?), Box::new(subject.clone())),
+                    ));
+                }
                 let expr = self.expr(literal)?;
                 ensure!(
                     matches!(
@@ -574,6 +585,80 @@ impl Reader<'_> {
             Box::new(test),
             properties.flags().collect(),
         ))
+    }
+
+    // Around && and || the grammar can attach the dotted suffix to the
+    // whole is-expression. Only move a bare constant pattern's members.
+    // Parenthesized tests, calls and properties of computed bools stay put.
+    pub(super) fn qualified_is(&self, node: Node) -> Result<Option<E>> {
+        let mut root = node;
+        while root.kind() == "member_access_expression" {
+            root = self.field(root, "expression")?;
+        }
+        if root.kind() != "is_pattern_expression" {
+            return Ok(None);
+        }
+        let pattern = self.field(root, "pattern")?;
+        let negative = pattern.kind() == "negated_pattern";
+        let inner = if negative {
+            named(pattern)
+                .next()
+                .ok_or_else(|| self.unsupported(pattern))?
+        } else {
+            pattern
+        };
+        if inner.kind() != "constant_pattern" {
+            return Ok(None);
+        }
+        let head = self.only_child(inner)?;
+        if !matches!(
+            head.kind(),
+            "identifier" | "generic_name" | "member_access_expression"
+        ) {
+            return Ok(None);
+        }
+        let mut tail = vec![];
+        let mut cursor = node;
+        while cursor != root {
+            tail.push(self.field(cursor, "name")?);
+            cursor = self.field(cursor, "expression")?;
+        }
+        let (id, subject) = self.subject(node);
+        let kind = if tail.iter().any(|s| s.kind() == "generic_name") {
+            let (mut path, mut args) = match self.named_type(head)? {
+                Type::Struct(n) => (n, vec![]),
+                Type::Generic(n, args) => (n, args),
+                _ => return Err(self.unsupported(head)),
+            };
+            for segment in tail.into_iter().rev() {
+                path = crate::ast::type_owner(&path, args.len());
+                path.push('.');
+                if segment.kind() == "generic_name" {
+                    let (name, more) = self.generic_name(segment)?;
+                    path.push_str(&name);
+                    args.extend(more);
+                } else {
+                    path.push_str(&self.ident(segment)?);
+                }
+            }
+            E::Present(Some(Type::Generic(path, args)), Box::new(subject))
+        } else {
+            let mut rhs = self.receiver(head)?;
+            for segment in tail.into_iter().rev() {
+                rhs = Box::new(self.at(segment, E::Member(rhs, self.ident(segment)?)));
+            }
+            E::Pattern("==".into(), Box::new(subject), rhs)
+        };
+        let mut test = self.at(node, kind);
+        if negative {
+            test = self.at(node, E::Unary("!".into(), Box::new(test)));
+        }
+        Ok(Some(E::Bind(
+            id,
+            self.operand(self.field(root, "expression")?)?,
+            Box::new(test),
+            vec![],
+        )))
     }
 
     pub(super) fn is_pattern(&self, node: Node) -> Result<E> {

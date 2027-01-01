@@ -1658,6 +1658,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(node)),
             },
             "alias_qualified_name" => E::Name(self.callee(node)?),
+            "member_access_expression" if let Some(test) = self.qualified_is(node)? => test,
             "member_access_expression" | "pointer_member_access_expression" | "qualified_name" => {
                 match parts(node).as_slice() {
                     [base, dot, id]

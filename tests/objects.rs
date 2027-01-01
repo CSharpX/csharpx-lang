@@ -1261,6 +1261,10 @@ fn nested_interfaces_capture_outer_arguments_and_dispatch_by_arity() {
 fn private_nested_types_do_not_escape_their_declaring_scope() {
     reject(&[
         (
+            "A a = new A(); bool x = a is A.B; class A { private class B {} }",
+            "CSXX2017",
+        ),
+        (
             "A.B x = null; class A { private interface B {} }",
             "CSXX2017",
         ),

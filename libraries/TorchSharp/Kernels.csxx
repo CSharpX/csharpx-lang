@@ -4,6 +4,64 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    // One lane per hidden feature. Projections remain [batch,gates*hidden].
+    public static void GruGate(float* x, float* h, float* previous, float* output, int width, int n)
+    {
+        float r = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,0)+TileLoadGroup(h,width,3,0))));
+        float z = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,1)+TileLoadGroup(h,width,3,1))));
+        float v = tanhf(TileLoadGroup(x,width,3,2)+r*TileLoadGroup(h,width,3,2));
+        TileStore(output,v+z*(TileLoad(previous)-v),n);
+    }
+
+    public static void GruGateGrad(float* x, float* h, float* previous, float* grad,
+        float* dx, float* dh, float* dprevious, int width, int n)
+    {
+        float r = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,0)+TileLoadGroup(h,width,3,0))));
+        float z = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,3,1)+TileLoadGroup(h,width,3,1))));
+        float hn = TileLoadGroup(h,width,3,2);
+        float v = tanhf(TileLoadGroup(x,width,3,2)+r*hn);
+        float g = TileLoad(grad);
+        float dv = g*(1.0f-z)*(1.0f-v*v);
+        float dr = dv*hn*r*(1.0f-r);
+        float dz = g*(TileLoad(previous)-v)*z*(1.0f-z);
+        TileStoreGroup(dx,dr,n,width,3,0);
+        TileStoreGroup(dx,dz,n,width,3,1);
+        TileStoreGroup(dx,dv,n,width,3,2);
+        TileStoreGroup(dh,dr,n,width,3,0);
+        TileStoreGroup(dh,dz,n,width,3,1);
+        TileStoreGroup(dh,dv*r,n,width,3,2);
+        TileStore(dprevious,g*z,n);
+    }
+
+    public static void LstmGate(float* x, float* h, float* old, float* output, float* cell, int width, int n)
+    {
+        float i = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,0)+TileLoadGroup(h,width,4,0))));
+        float f = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,1)+TileLoadGroup(h,width,4,1))));
+        float v = tanhf(TileLoadGroup(x,width,4,2)+TileLoadGroup(h,width,4,2));
+        float o = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,3)+TileLoadGroup(h,width,4,3))));
+        float c = f*TileLoad(old)+i*v;
+        TileStore(output,o*tanhf(c),n);
+        TileStore(cell,c,n);
+    }
+
+    public static void LstmGateGrad(float* x, float* h, float* old, float* grad, float* gradCell,
+        float* projection, float* dprevious, int width, int n)
+    {
+        float i = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,0)+TileLoadGroup(h,width,4,0))));
+        float f = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,1)+TileLoadGroup(h,width,4,1))));
+        float v = tanhf(TileLoadGroup(x,width,4,2)+TileLoadGroup(h,width,4,2));
+        float o = 1.0f / (1.0f + expf(-(TileLoadGroup(x,width,4,3)+TileLoadGroup(h,width,4,3))));
+        float prev = TileLoad(old);
+        float c = tanhf(f*prev+i*v);
+        float g = TileLoad(grad);
+        float dc = TileLoad(gradCell)+g*o*(1.0f-c*c);
+        TileStoreGroup(projection,dc*v*i*(1.0f-i),n,width,4,0);
+        TileStoreGroup(projection,dc*prev*f*(1.0f-f),n,width,4,1);
+        TileStoreGroup(projection,dc*i*(1.0f-v*v),n,width,4,2);
+        TileStoreGroup(projection,g*c*o*(1.0f-o),n,width,4,3);
+        TileStore(dprevious,dc*f,n);
+    }
+
     public struct BagShape
     {
         public int rows;

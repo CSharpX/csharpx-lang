@@ -92,6 +92,9 @@ public static partial class torch
             int length = g.dim() < x.dim() ? 1 : (int)g.size(axis);
             int inner = 1;
             for (int i = axis + 1; i < x.dim(); i++) inner *= (int)x.size(i);
+#if CSXX_GPU_HOST
+            if (result.RestoreSlice(g,axis,node.Second,length,inner,node.Step)) return result;
+#endif
             g.EnsureHost(false);
             for (int i = 0; i < g.count; i++)
             {

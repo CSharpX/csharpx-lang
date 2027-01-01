@@ -584,6 +584,29 @@ stay on CPU. The other metadata follows the data device. Run
 ragged and bidirectional outputs, both final states and input/parameter
 gradients against PyTorch.
 
+[`DeviceRecurrent`](../libraries/TorchSharp/DeviceRecurrent.csxx) fuses
+the FP32 GRU or LSTM gates and their first derivatives using grouped maps.
+LSTM emits two dense state planes and shares the same gradient between
+the two projected inputs. `create_graph:true` recomputes the gates using
+differentiable operations. Other dtypes use the composed path. Rectangular
+slice adjoints use a zero fill and pitched device copy. A non-unit slice
+with multiple outer rows can still take the host path.
+
+The [recurrent test](../tests/gpu/TorchRecurrent.csxx) counts submissions
+after placing the inputs and parameters. These are CPU executor counts,
+including copies and the reduction that seeds backward. The measurement
+uses three rows, 17 input features and 65 hidden features.
+
+| Cell | Composed forward / backward | Fused forward / backward | Fused backward uploads / downloads |
+|---|---:|---:|---:|
+| GRU | 22 / 46 | 7 / 20 | 1 / 0 |
+| LSTM | 20 / 52 | 7 / 27 | 1 / 0 |
+
+Use `verify_gpu_rows.py --grouped-only` and `verify_gpu_mlir.py` to
+compare the four gate kernels with finite differences at seven widths.
+Use `verify_torchsharp.py --group recurrent_higher --group device_slice_gradients`
+for higher derivatives, shared states and slice adjoints.
+
 `nn.Linear`, `nn.LayerNorm`, `nn.RMSNorm` and `nn.Embedding` accept
 `device` and `dtype` at construction. [Embedding](../libraries/TorchSharp/Embedding.csxx)
 uses Int32 or Int64 token IDs of any rank and appends one feature dimension.

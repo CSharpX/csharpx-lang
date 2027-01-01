@@ -86,4 +86,37 @@ try { nn.utils.rnn.pad_packed_sequence(packed,total_length:2); } catch (Argument
 try { nn.utils.rnn.pack_sequence(new Tensor[] {batch[0],batch[1].narrow(0,0,0)}); }
 catch (ArgumentException) { errors++; }
 if (errors!=6) throw new Exception("Length validation");
+
+// Exercise a partial vector and multiple rows with distinct live states.
+// All uploads before the measurement are explicit parameter/input creation.
+#if CSXX_GPU_HOST
+var gx = ones(3,17,device:CUDA,requires_grad:true);
+var gh = ones(3,65,device:CUDA,requires_grad:true);
+var gc = ones(3,65,device:CUDA,requires_grad:true);
+var gate3 = nn.GRUCell(17,65,device:CUDA);
+var gate4 = nn.LSTMCell(17,65,device:CUDA);
+long before = scope.Dispatches;
+long up = scope.Uploads;
+long down = scope.Downloads;
+var gy = gate3.call(gx,gh);
+if (scope.Dispatches-before>7 || scope.Uploads!=up || scope.Downloads!=down)
+    throw new Exception("GRU gate dispatch");
+before = scope.Dispatches;
+gy.sum().backward();
+if (scope.Dispatches-before>20 || scope.Uploads-up>1 || scope.Downloads!=down)
+    throw new Exception("GRU reverse dispatch");
+before = scope.Dispatches;
+up = scope.Uploads;
+var pair = gate4.call(gx,(gh,gc));
+if (scope.Dispatches-before>7 || scope.Uploads!=up || scope.Downloads!=down)
+    throw new Exception("LSTM gate dispatch");
+before = scope.Dispatches;
+(pair.Item1+pair.Item2).sum().backward();
+if (scope.Dispatches-before>27 || scope.Uploads-up>1 || scope.Downloads!=down)
+    throw new Exception("LSTM reverse dispatch");
+var saved = gate4.call(gx,(gh,gc));
+using (no_grad()) gc.fill_(2.0);
+try { saved.Item2.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=7) throw new Exception("Cell state mutation went unnoticed");
+#endif
 Console.WriteLine("Recurrent passed");

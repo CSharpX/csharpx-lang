@@ -28,6 +28,14 @@ internal static class RecurrentMath
             Tensor sum = x + h;
             return (activation==nn.NonLinearities.Tanh ? sum.tanh() : sum.relu(),null);
         }
+#if CSXX_GPU_HOST
+        Tensor fused = Tensor.RecurrentGate(x,h,gates==4 ? cell : previous,gates==4);
+        if (fused is not null)
+        {
+            if (gates==4) return (fused.select(0,0),fused.select(0,1));
+            return (fused,null);
+        }
+#endif
         if (gates==3)
         {
             // PyTorch resets the projected hidden vector including its bias.

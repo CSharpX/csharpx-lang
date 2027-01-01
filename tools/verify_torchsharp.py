@@ -3590,6 +3590,49 @@ def packed_sequences(s):
                     pad,xs)
 
 
+def recurrent_higher(s):
+    for j,kind in enumerate(["GRUCell","LSTMCell"]):
+        z = "cellHigher"+str(j)
+        m = getattr(torch.nn,kind)(3,2)
+        s.line(f"var {z} = nn.{kind}(3,2,{s.device}dtype:float32);")
+        module_parameters(s,z,m)
+        x = s.tensor(z+"X",[[.5,.75,-.7],[-.1,.7,-.2]])
+        h = s.tensor(z+"H",[[.3,.7],[-.1,.4]])
+        v = s.tensor(z+"V",[[.3,-.7,.2],[.1,.4,-.5]],False)
+        # Reusing the same h for hidden and cell tests two distinct edges.
+        if kind=="GRUCell":
+            y = m(x,h)
+            s.line(f"var {z}Y = {z}.call({z}X,{z}H);")
+        else:
+            hot,c = m(x,(h,h))
+            y = hot+c*0.25
+            s.line(f"var {z}Pair = {z}.call({z}X,({z}H,{z}H));")
+            s.line(f"var {z}Y = {z}Pair.Item1+{z}Pair.Item2*0.25;")
+        s.check(z+"OnlyH",f"autograd.grad(new Tensor[] {{ {z}Y.sum() }},"
+                f"new Tensor[] {{ {z}H }},retain_graph:true)[0]",
+                torch.autograd.grad(y.sum(),h,retain_graph=True)[0])
+        dx,dh = torch.autograd.grad(y.sum(),(x,h),create_graph=True)
+        s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}Y.sum() }},"
+               f"new Tensor[] {{ {z}X,{z}H }},create_graph:true,retain_graph:true);")
+        s.check(z+"DX",z+"D[0]",dx)
+        s.check(z+"DH",z+"D[1]",dh)
+        compare_vjp(s,z+"Second",f"({z}D[0]*{z}V).sum()+{z}D[1].sum()",(dx*v).sum()+dh.sum(),
+                    {z+"X":x,z+"H":h})
+
+
+def device_slice_gradients(s):
+    for i,(axis,start,stop,step) in enumerate([(0,1,7,2),(1,1,4,1),(1,1,6,2),(2,0,4,1)]):
+        z = f"sliceGrad{i}"
+        x = s.tensor(z+"X",torch.arange(7*6*5).reshape(7,6,5)/32)
+        indices = [slice(None)]*3
+        indices[axis] = slice(start,stop,step)
+        a = x[tuple(indices)]
+        v = s.tensor(z+"V",torch.linspace(-1,2,a.numel()).reshape(a.shape).transpose(0,2),False)
+        seed = v.transpose(0,2)
+        compare_vjp(s,z+"Y",f"{z}X.slice({axis},{start},{stop},{step})*{z}V.transpose(0,2)",
+                    a*seed,{z+"X":x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3682,6 +3725,8 @@ GROUPS = (
     recurrent_cells,
     recurrent_layers,
     packed_sequences,
+    recurrent_higher,
+    device_slice_gradients,
 )
 
 

@@ -348,7 +348,13 @@ public static partial class torch
             }
             if (op == Op.Expand) return SumTo(g, x);
             if (op == Op.Add || op == Op.Sub)
-                return right ? SumTo(g.mul(op == Op.Add ? node.Scale : -node.Scale), y) : SumTo(g, x);
+            {
+                if (!right) return SumTo(g,x);
+                float scale = op==Op.Add ? node.Scale : -node.Scale;
+                // A bias addition normally contributes the unscaled upstream
+                // gradient. Avoid staging a broadcast tensor of ones.
+                return SumTo(scale==1.0f ? g : scale==-1.0f ? g.neg() : g.mul(scale),y);
+            }
             if (op == Op.NoLossDoubleBackward)
                 throw new InvalidOperationException("A second derivative is unavailable for this loss.");
             if (op == Op.Ctc) return CtcGradient(node,z,g);

@@ -63,6 +63,73 @@ def verify_grouped(kernel, mlir=True):
     print("GroupMix passed nine shapes with separate group pitches and in-place updates.")
 
 
+RECURRENT = ("GruGate", "GruGateGrad", "LstmGate", "LstmGateGrad")
+
+
+def verify_recurrent(library, mlir=True):
+    """Independent two-sided finite differences of scalar cell outputs."""
+    f32, index = ctypes.c_float, ctypes.c_int64
+    ptr = ctypes.POINTER(f32)
+
+    def launch(name, width, n, *buffers):
+        kernel = getattr(library, name)
+        sig = [ptr, ptr, index, index, index] if mlir else [ptr]
+        kernel.argtypes = sig*len(buffers)+[ctypes.c_int32]*2
+        kernel.restype = None if mlir else ctypes.c_int
+        args = [x for t in buffers for x in (t,t,0,len(t)-13,1)] if mlir else buffers
+        status = kernel(*args,width,n)
+        assert mlir or status==0
+        assert all(t[-13:]==[-789.]*13 for t in buffers)
+
+    def sigma(t):
+        return 1/(1+math.exp(-t))
+    for gates,name in [(3,"GruGate"),(4,"LstmGate")]:
+        for width in (1,3,65,511,512,513,2051):
+            n = width*3
+            def buf(k, phase=None):
+                a = (f32*(n*k+13))()
+                if phase is not None:
+                    a[:n*k] = [((j*17+phase)%53-26)/32 for j in range(n*k)]
+                a[-13:] = [-789.]*13
+                return a
+            x,h,old = buf(gates,2),buf(gates,19),buf(1,30)
+            out,cell,do,dc = buf(1),buf(1),buf(1,13),buf(1,7)
+            dx,dh,ds = buf(gates),buf(gates),buf(1)
+            if gates==3:
+                launch(name,width,n,x,h,old,out)
+                launch(name+"Grad",width,n,x,h,old,do,dx,dh,ds)
+            else:
+                launch(name,width,n,x,h,old,out,cell)
+                launch(name+"Grad",width,n,x,h,old,do,dc,dx,ds)
+                dh=dx
+            for j in range(n):
+                offsets = [j+(j//width*(gates-1)+gate)*width for gate in range(gates)]
+                args = [x[i] for i in offsets]+[h[i] for i in offsets]+[old[j]]
+                def forward(values):
+                    a,b,s = values[:gates],values[gates:-1],values[-1]
+                    p = [u+v for u,v in zip(a,b)]
+                    if gates==3:
+                        r,z = sigma(p[0]),sigma(p[1])
+                        return (1-z)*math.tanh(a[2]+r*b[2])+z*s,0
+                    c = sigma(p[1])*s+sigma(p[0])*math.tanh(p[2])
+                    return sigma(p[3])*math.tanh(c),c
+                y,c = forward(args)
+                assert abs(y-out[j])<3e-6 and abs(c-cell[j])<3e-6,(name,width,j)
+                if j%37 and j%width not in (0,width-1):
+                    continue
+                actual = [dx[i] for i in offsets]+[dh[i] for i in offsets]+[ds[j]]
+                for k,got in enumerate(actual):
+                    step = 1e-5
+                    args[k] += step
+                    yp,cp = forward(args)
+                    args[k] -= 2*step
+                    ym,cm = forward(args)
+                    args[k] += step
+                    expected = ((yp-ym)*do[j]+(cp-cm)*dc[j])/(2*step)
+                    assert abs(got-expected)<4e-6,(name,width,j,k,got,expected)
+    print("GRU and LSTM gates passed seven widths, directional gradients and guards.")
+
+
 def verify_optimizer(kernel, mlir=True):
     f32, index = ctypes.c_float, ctypes.c_int64
     ptr = ctypes.POINTER(f32)
@@ -1396,6 +1463,7 @@ def main():
         verify_grouped(compile_ir(args, Path(temp), "GpuGroupedTiles").GroupMix)
         verify_optimizer(compile_ir(args, Path(temp), "GpuOptimizer").AdamStep)
         library = compile_ir(args, Path(temp), "TorchMatmul")
+        verify_recurrent(library)
         verify_training_updates(library)
         verify_quantized(library)
         verify_casts(library)

@@ -34,6 +34,35 @@ public static partial class torch
             return new IntPtr(version.Device.ToInt64() + origin * ElementSize);
         }
 
+        // Adjoint of narrow/select. A single rectangular copy restores the
+        // selected columns in a zero buffer. The source may itself be pitched.
+        private bool RestoreSlice(Tensor source, int axis, int first, int length, int inner, long step)
+        {
+            if (!DisposeScope.Active || version.Placement<0 || count==0 || source.count==0)
+                return false;
+            long pitch = dimensions[axis]*inner*ElementSize;
+            long width = (long)length*inner*ElementSize;
+            long rows = nbytes/pitch;
+            int suffix = axis;
+            if (step!=1 && length>1)
+            {
+                if (rows!=1) return false;
+                width = (long)inner*ElementSize;
+                pitch = step*width;
+                rows = length;
+                suffix++;
+            }
+            nint src = DisposeScope.PitchedInput(source,suffix,(ulong)width,out ulong srcPitch);
+            nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+            if (source.count!=count)
+                Cuda.Check(Cuda.cudaMemsetAsync(dst,0,(ulong)nbytes,DisposeScope.BeginDispatch()));
+            nint start = new IntPtr(dst.ToInt64()+(long)first*inner*ElementSize);
+            Cuda.Check(Cuda.cudaMemcpy2DAsync(start,(ulong)pitch,src,srcPitch,(ulong)width,(ulong)rows,
+                Cuda.cudaMemcpyDeviceToDevice,DisposeScope.BeginDispatch()));
+            AttachDevice(dst,owner);
+            return true;
+        }
+
         private bool JoinDevice(Tensor[] inputs, int axis, int inner)
         {
             if (!DisposeScope.Active || count == 0 || version.Placement < 0) return false;

@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    private static double ArithmeticScale(ScalarType type, Scalar alpha)
+    {
+        if (alpha.Type == ScalarType.Bool && type != ScalarType.Bool)
+            throw new ArgumentException("Boolean alpha requires a boolean result.");
+        if (is_integral(type) && !is_integral(alpha.Type))
+            throw new ArgumentException("Integer arithmetic needs an integral alpha.");
+        return alpha.RealNumber();
+    }
+
+    private static Scalar RequiredScale(Scalar value)
+    {
+        if (value == null) throw new ArgumentNullException("alpha");
+        return value;
+    }
+
+    public static Tensor add(Tensor left, Tensor right, Scalar alpha) => Binary(left,right,Op.Add,1.0f,RequiredScale(alpha));
+    public static Tensor add(Tensor left, Scalar right) => left.add(right);
+    public static Tensor add(Tensor left, Scalar right, Scalar alpha) => left.add(right,alpha);
+    public static Tensor add_(Tensor left, Tensor right) => left.add_(right);
+    public static Tensor add_(Tensor left, Scalar right) => left.add_(right);
+    public static Tensor add_(Tensor left, Tensor right, Scalar alpha) => left.add_(right,alpha);
+    public static Tensor add_(Tensor left, Scalar right, Scalar alpha) => left.add_(right,alpha);
+    public static Tensor sub(Tensor left, Scalar right) => left.sub(right);
+    public static Tensor sub_(Tensor left, Tensor right) => left.sub_(right);
+    public static Tensor sub_(Tensor left, Scalar right) => left.sub_(right);
+    public static Tensor subtract(Tensor left, Tensor right) => left.sub(right);
+    public static Tensor subtract(Tensor left, Scalar right) => left.sub(right);
+    public static Tensor subtract_(Tensor left, Tensor right) => left.sub_(right);
+    public static Tensor subtract_(Tensor left, Scalar right) => left.sub_(right);
+    public static Tensor mul(Tensor left, Scalar right) => left.mul(right);
+    public static Tensor mul_(Tensor left, Tensor right) => left.mul_(right);
+    public static Tensor mul_(Tensor left, Scalar right) => left.mul_(right);
+    public static Tensor multiply(Tensor left, Tensor right) => left.mul(right);
+    public static Tensor multiply(Tensor left, Scalar right) => left.mul(right);
+    public static Tensor multiply_(Tensor left, Tensor right) => left.mul_(right);
+    public static Tensor multiply_(Tensor left, Scalar right) => left.mul_(right);
+
+    public partial class Tensor
+    {
+        private Tensor ArithmeticScalar(Scalar value)
+        {
+            if (value == null) throw new ArgumentNullException("value");
+            if (value.Type == ScalarType.Bool) return torch.tensor(value.Truth());
+            if (torch.is_integral(value.Type)) return Wrapped(this,value.ToInt64());
+            return Wrapped(this,value.RealNumber());
+        }
+
+        public Tensor add(Scalar scalar) => torch.add(this,ArithmeticScalar(scalar));
+        public Tensor add(Scalar scalar, Scalar alpha) => torch.add(this,ArithmeticScalar(scalar),alpha);
+        public Tensor add(Tensor target, Scalar alpha) => torch.add(this,target,alpha);
+        public Tensor add_(Scalar scalar) => add_(ArithmeticScalar(scalar));
+        public Tensor add_(Scalar scalar, Scalar alpha) => add_(ArithmeticScalar(scalar),alpha);
+        public Tensor add_(Tensor target) => UpdateArithmetic(target,Op.Add);
+        public Tensor add_(Tensor target, Scalar alpha) => UpdateArithmetic(target,Op.Add,RequiredScale(alpha));
+        public Tensor sub(Scalar target) => torch.sub(this,ArithmeticScalar(target));
+        public Tensor sub_(Scalar target) => sub_(ArithmeticScalar(target));
+        public Tensor sub_(Tensor target) => UpdateArithmetic(target,Op.Sub);
+        public Tensor subtract(Tensor target) => sub(target);
+        public Tensor subtract(Scalar target) => sub(target);
+        public Tensor subtract_(Tensor target) => sub_(target);
+        public Tensor subtract_(Scalar target) => sub_(target);
+        public Tensor mul(Scalar target) => torch.mul(this,ArithmeticScalar(target));
+        public Tensor mul_(Scalar target) => mul_(ArithmeticScalar(target));
+        public Tensor mul_(Tensor target) => UpdateArithmetic(target,Op.Mul);
+        public Tensor multiply(Tensor target) => mul(target);
+        public Tensor multiply(Scalar target) => mul(target);
+
+        // Reject overlapping traversals before launching. Two disjoint views
+        // of a single storage are legal even if their bounding intervals overlap.
+        private void CheckUpdateAlias(Tensor other)
+        {
+            if (count == 0 || other.count == 0 || version != other.version) return;
+            if (origin == other.origin && SameShape(dimensions,other.dimensions) &&
+                (dense && other.dense || SameShape(steps,other.steps))) return;
+            if (Address(count-1) < other.origin || other.Address(other.count-1) < origin) return;
+            if (!dense || !other.dense)
+            {
+                var used = new HashSet<int>();
+                for (int i = 0; i < other.count; i++) used.Add(other.Address(i));
+                int j = 0;
+                while (j < count && !used.Contains(Address(j))) j++;
+                if (j == count) return;
+            }
+            throw new InvalidOperationException("In-place arithmetic would partially overlap its input. Clone the source first.");
+        }
+
+        // Replacing the history of a tensor that is already an ancestor of a
+        // different operand would create a cycle. Keep existing graph edges intact.
+        private void CheckUpdateGraph(Tensor other)
+        {
+            if (object.ReferenceEquals(this,other) || other.history == null) return;
+            var seen = new HashSet<long>();
+            var work = new Stack<Tensor>();
+            work.Push(other);
+            while (work.Count != 0)
+            {
+                Tensor item = work.Pop();
+                if (!seen.Add(item.id)) continue;
+                if (item.version == version)
+                    throw new InvalidOperationException("An input graph already depends on the in-place destination.");
+                GradNode node = item.history;
+                if (node == null) continue;
+                if (node.Left is not null) work.Push(node.Left);
+                if (node.Right is not null) work.Push(node.Right);
+                if (node.Auxiliary is not null) work.Push(node.Auxiliary);
+                if (node.Parents != null)
+                    foreach (Tensor parent in node.Parents) work.Push(parent);
+            }
+        }
+
+        // The prior value keeps the original incoming edges. A tracked update
+        // can then use ordinary differentiable operations without a self-edge.
+        private Tensor StartUpdate(Tensor right, ScalarType kind, Tensor third = null)
+        {
+            ResolvePlacement(this,right);
+            if (third is not null)
+            {
+                ResolvePlacement(this,third);
+                ResolvePlacement(right,third);
+            }
+            ValidateWrite();
+            long[] shape = Broadcast(dimensions,right.dimensions);
+            if (third is not null) shape = Broadcast(shape,third.dimensions);
+            if (!SameShape(dimensions,shape)) throw new ArgumentException("An in-place operation cannot change the destination shape.");
+            if (!torch.can_cast(kind,dtype)) throw new ArgumentException("Cannot store the result in the destination dtype.");
+            CheckUpdateAlias(right);
+            if (third is not null) CheckUpdateAlias(third);
+            if (!GradMode.Enabled || (!tracking && !right.tracking && (third is null || !third.tracking))) return this;
+            if (released || (tracking && (is_leaf || (history.Left is not null && history.Left.version == version))))
+                throw new InvalidOperationException("Use no_grad() before modifying a tracked leaf or view.");
+            CheckUpdateGraph(right);
+            if (third is not null) CheckUpdateGraph(third);
+            Tensor prior = detach().clone();
+            prior.version.Value = version.Value;
+            prior.history = history;
+            prior.tracking = tracking;
+            return prior;
+        }
+
+        private Tensor UpdateOperand(Tensor prior, Tensor operand)
+        {
+            if (object.ReferenceEquals(prior,this)) return operand;
+            if (object.ReferenceEquals(operand,this)) return prior;
+            if (operand.version != version) return operand;
+            if (operand.tracking) throw new InvalidOperationException("Two tracked operands share the update destination.");
+            return operand.detach().clone();
+        }
+
+        private Tensor FinishUpdate(Tensor prior, Tensor result)
+        {
+            if (object.ReferenceEquals(this,prior)) return copy_(result);
+            if (result.dtype != dtype) result = result.to_type(dtype);
+            using (no_grad()) copy_(result);
+            // A history snapshot preserves graph topology, but cannot make
+            // a mutation of an output saved for backward valid.
+            if (prior.history != null)
+            {
+                Op op = prior.history.Kind;
+                if (op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
+                    op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
+                    prior.history.OverwrittenSavedValue = true;
+            }
+            history = result.history;
+            tracking = result.tracking;
+            if (history != null)
+            {
+                history.OutputVersion = version.Value;
+                SaveForBackward();
+            }
+            return this;
+        }
+
+        private Tensor UpdateArithmetic(Tensor right, Op op, Scalar exact = null)
+        {
+            ScalarType kind = torch.result_type(this,right);
+            if (op == Op.Div && torch.is_integral(kind)) kind = float32;
+            if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
+                throw new ArgumentException("Subtraction with a bool tensor is not supported.");
+            double scale = exact == null ? 1.0 : ArithmeticScale(kind,exact);
+            Tensor prior = StartUpdate(right,kind);
+            if (object.ReferenceEquals(prior,this) && dtype == kind && dtype == right.dtype)
+            {
+#if CSXX_GPU_HOST
+                if (count > 0 && dense && dtype == float32 && is_device_resident && Accelerate(this,right))
+                {
+                    int width = right.count == 1 && count > 1 ? 1 : right.SharedRowWidth(dimensions,count);
+                    Tensor input = width != 0 || right.count == count ? right : right.Expanded(dimensions);
+                    nint data = BorrowDevice();
+                    nint other = object.ReferenceEquals(input,this) ? data : DisposeScope.Input(input,0);
+                    TorchDevice.UpdateBinary(op,data,other,(float)scale,count,width);
+                    MarkDeviceWrite();
+                    return this;
+                }
+#endif
+                if (is_floating_point() && (op == Op.Add || op == Op.Sub) && SameShape(dimensions,right.dimensions))
+                    return AddScaledInPlace(right,op == Op.Add ? scale : -scale);
+            }
+            Tensor result = Binary(prior,UpdateOperand(prior,right),op,1.0f,exact);
+            // Multiplication and division need the original second operand
+            // for the left adjoint. Addition and subtraction do not.
+            if ((op == Op.Mul || op == Op.Div) && prior.tracking && version == right.version && result.history != null)
+                result.history.OverwrittenSavedValue = true;
+            return FinishUpdate(prior,result);
+        }
+    }
+}

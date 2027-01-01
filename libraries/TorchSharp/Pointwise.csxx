@@ -26,18 +26,19 @@ public static partial class torch
         return Tensor.Track(result, Op.Expand, input);
     }
 
-    private static Tensor Binary(Tensor left, Tensor right, Op op, float alpha)
+    private static Tensor Binary(Tensor left, Tensor right, Op op, float alpha, Scalar exact = null)
     {
         long[] shape = Broadcast(left.shape, right.shape);
         ScalarType type = result_type(left, right);
+        if (exact != null) alpha = (float)ArithmeticScale(type,exact);
+        if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
+            throw new ArgumentException("Subtraction with a bool tensor is not supported.");
         if (!HasFloatTile(type))
         {
             if (op == Op.Div && is_integral(type))
                 return Binary(left.CastData(float32), right.CastData(float32), op, alpha);
-            return Tensor.NumericBinary(left, right, shape, op, alpha, type);
+            return Tensor.NumericBinary(left, right, shape, op, alpha, type, exact);
         }
-        if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
-            throw new ArgumentException("Subtraction with a bool tensor is not supported.");
         Tensor result = zeros(shape);
 #if CSXX_GPU_HOST
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
@@ -119,9 +120,10 @@ public static partial class torch
         return Tensor.Track(result, op, input, null, parameter);
     }
 
-    public static Tensor add(Tensor left, Tensor right, float alpha = 1.0f) => Binary(left, right, Op.Add, alpha);
-    public static Tensor add(Tensor left, float right, float alpha = 1.0f) => add(left, tensor(right), alpha);
-    public static Tensor sub(Tensor left, Tensor right, float alpha = 1.0f) => Binary(left, right, Op.Sub, alpha);
+    public static Tensor add(Tensor left, Tensor right) => Binary(left, right, Op.Add, 1.0f);
+    public static Tensor add(Tensor left, float right) => add(left, Tensor.Wrapped(left, (double)right));
+    public static Tensor sub(Tensor left, Tensor right) => Binary(left, right, Op.Sub, 1.0f);
+    public static Tensor sub(Tensor left, Tensor right, float alpha) => Binary(left, right, Op.Sub, alpha);
     public static Tensor sub(Tensor left, float right, float alpha = 1.0f) => sub(left, tensor(right), alpha);
     public static Tensor mul(Tensor left, Tensor right) => Binary(left, right, Op.Mul, 1.0f);
     public static Tensor mul(Tensor left, float right) => mul(left, tensor(right));

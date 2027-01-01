@@ -202,11 +202,12 @@ public static partial class torch
         public Tensor mm(Tensor other) => torch.mm(this, other);
         public Tensor mv(Tensor other) => torch.mv(this, other);
         public Tensor dot(Tensor other) => torch.dot(this, other);
-        public Tensor add(Tensor other, float alpha = 1.0f) => torch.add(this, other, alpha);
-        public Tensor add(float other, float alpha = 1.0f) => torch.add(this, other, alpha);
-        public Tensor sub(Tensor other, float alpha = 1.0f) => torch.sub(this, other, alpha);
+        public Tensor add(Tensor target) => torch.add(this, target);
+        public Tensor add(float other) => torch.add(this, other);
+        public Tensor sub(Tensor target) => torch.sub(this, target);
+        public Tensor sub(Tensor other, float alpha) => torch.sub(this, other, alpha);
         public Tensor sub(float other, float alpha = 1.0f) => torch.sub(this, other, alpha);
-        public Tensor mul(Tensor other) => torch.mul(this, other);
+        public Tensor mul(Tensor target) => torch.mul(this, target);
         public Tensor mul(float other) => torch.mul(this, other);
         public Tensor div(Tensor other) => torch.div(this, other);
         public Tensor div(float other) => torch.div(this, other);

@@ -714,6 +714,17 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `using var guard = autograd.detect_anomaly();` checks backward outputs for
   NaNs and reports the operation and element index. This can read device data
   on the host. Forward stack traces are unavailable.
+- [Arithmetic updates](../libraries/TorchSharp/Arithmetic.csxx) include
+  `add_` with optional scalar scale, `sub_`, `mul_`, `subtract_` and
+  `torch.multiply_`. They return the same handle, preserve view storage,
+  and reject unsafe casts, shape expansion of the destination and partial
+  overlaps. A dense resident FP32 destination can reuse the same tile for
+  reading and writing, including row broadcasts. For a differentiable
+  non-leaf the library snapshots the prior value and rebinds its gradient
+  edges. An update through a tracked view, or an operand whose graph
+  already depends on the destination, is currently rejected. A saved
+  value overwritten by a self-multiply fails during backward. See
+  [arithmetic tests](../tests/gpu/TorchArithmetic.csxx).
 - [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
   a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
   `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.

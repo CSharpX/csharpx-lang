@@ -39,13 +39,13 @@ public static partial class torch
         public static Tensor operator /(Tensor left, double right) => torch.div(left, Wrapped(left, right));
         public static Tensor operator /(double left, Tensor right) => torch.div(Wrapped(right, left), right);
 
-        public Tensor add(long other, float alpha = 1.0f) => torch.add(this, Wrapped(this, other), alpha);
+        public Tensor add(long other) => torch.add(this, Wrapped(this, other));
         public Tensor sub(long other, float alpha = 1.0f) => torch.sub(this, Wrapped(this, other), alpha);
         public Tensor mul(long other) => torch.mul(this, Wrapped(this, other));
         public Tensor div(long other) => torch.div(this, Wrapped(this, other));
     }
 
-    public static Tensor add(Tensor input, long other, float alpha = 1.0f) => input.add(other, alpha);
+    public static Tensor add(Tensor input, long other) => input.add(other);
     public static Tensor sub(Tensor input, long other, float alpha = 1.0f) => input.sub(other, alpha);
     public static Tensor mul(Tensor input, long other) => input.mul(other);
     public static Tensor div(Tensor input, long other) => input.div(other);

@@ -3842,6 +3842,37 @@ def column_reductions(s):
                         target,{name+"X":x})
 
 
+def arithmetic_updates(s):
+    for i, dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,
+                               torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z = f"axpy{i}"
+        x = s.tensor(z+"X",[[2,3,4],[6,7,8]],False,dtype)
+        y = s.tensor(z+"Y",[4,2,1],False,dtype)
+        s.check(z+"Add",f"add_({z}X.clone(),{z}Y,alpha:3)",x.clone().add_(y,alpha=3))
+        s.check(z+"Sub",f"subtract_({z}X.clone(),{z}Y)",x.clone().sub_(y))
+        s.check(z+"Mul",f"multiply_({z}X.clone(),{z}Y)",x.clone().mul_(y))
+        s.check(z+"Scalar",f"{z}X.clone().add_(2,3).mul_(4).sub_(1)",x.clone().add_(2,alpha=3).mul_(4).sub_(1))
+        s.check(z+"Stride",f"{z}X.clone().t().subtract_(1).mul_(2)",x.clone().t().sub_(1).mul_(2))
+        s.check(z+"Column",f"{z}X.clone().mul_({z}X.narrow(1,0,1))",x.clone().mul_(x[:,:1]))
+    b = s.tensor("axpyBool",[True,False,True],False,torch.bool)
+    s.check("BoolUpdate","axpyBool.clone().mul_(false).add_(true)",b.clone().mul_(False).add_(True))
+    big = s.tensor("axpyLong",[9007199254740997,-14,7],False,torch.int64)
+    s.check("LongUpdate","axpyLong.clone().add_(axpyLong,9007199254740993L)",big.clone().add_(big,alpha=9007199254740993))
+    for i, dtype in enumerate((torch.float32,torch.float64)):
+        z = f"axgrad{i}"
+        x = s.tensor(z+"X",[[0.5,1.5,-3.],[-5.,7.,11.]],True,dtype)
+        b = s.tensor(z+"B",[.125,-1.,1.5],True,dtype)
+        inputs = {z+"X":x,z+"B":b}
+        out = x.mul(2).add_(b,alpha=1.125).mul_(b).sub_(x)
+        compare_vjp(s,z+"Chain",f"{z}X.mul(2).add_({z}B,alpha:1.125).mul_({z}B).sub_({z}X)",out,inputs)
+        out = x.clone()
+        out.add_(out)
+        s.line(f"var {z}Self = {z}X.clone();")
+        compare_vjp(s,z+"Alias",f"{z}Self.add_({z}Self)",out,{z+"X":x})
+        out = x.detach().clone().mul_(b)
+        compare_vjp(s,z+"Start",f"{z}X.detach().clone().mul_({z}B)",out,{z+"B":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3942,6 +3973,7 @@ GROUPS = (
     range_factories,
     broadcast_rows,
     column_reductions,
+    arithmetic_updates,
 )
 
 

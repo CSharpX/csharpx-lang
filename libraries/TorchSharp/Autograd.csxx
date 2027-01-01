@@ -64,6 +64,7 @@ internal sealed class GradNode
     internal long LeftVersion;
     internal long RightVersion;
     internal long OutputVersion;
+    internal bool OverwrittenSavedValue;
     internal Tensor Auxiliary;
     internal long AuxiliaryVersion;
     internal int[] LogicalOffsets;
@@ -196,6 +197,7 @@ public static partial class torch
             node.RightVersion = right is null ? 0L : right.version.Value;
             node.OutputVersion = output.version.Value;
             node.Scale = scale;
+            if (operation == Op.Add || operation == Op.Sub) node.Order = scale;
             node.Axis = axis;
             node.Second = second;
             output.history = node;
@@ -364,10 +366,10 @@ public static partial class torch
             if (op == Op.Add || op == Op.Sub)
             {
                 if (!right) return SumTo(g,x);
-                float scale = op==Op.Add ? node.Scale : -node.Scale;
+                double scale = op==Op.Add ? node.Order : -node.Order;
                 // A bias addition normally contributes the unscaled upstream
                 // gradient. Avoid staging a broadcast tensor of ones.
-                return SumTo(scale==1.0f ? g : scale==-1.0f ? g.neg() : g.mul(scale),y);
+                return SumTo(scale==1.0 ? g : scale==-1.0 ? g.neg() : g.mul(Wrapped(g,scale)),y);
             }
             if (op == Op.NoLossDoubleBackward)
                 throw new InvalidOperationException("A second derivative is unavailable for this loss.");

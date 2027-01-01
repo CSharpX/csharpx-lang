@@ -1037,3 +1037,11 @@ fn typed_range_factories() {
         "Typed ranges passed\n"
     );
 }
+
+#[test]
+fn typed_arithmetic_updates_preserve_storage_and_saved_graphs() {
+    assert_eq!(
+        run(include_str!("gpu/TorchArithmetic.csxx"), true),
+        "Arithmetic passed\n"
+    );
+}

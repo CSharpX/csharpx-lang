@@ -176,6 +176,13 @@ internal static partial class TorchDevice
         }
     }
 
+    internal static void UpdateBinary(Op op, nint data, nint rhs, float alpha, int count, int width)
+    {
+        nint stream = DisposeScope.BeginDispatch();
+        Cuda.Check(width == 0 ? Map(op,data,rhs,data,count,alpha,stream)
+                              : MapRow(op,data,rhs,data,alpha,width,count,false,stream));
+    }
+
     private static int MapRow(Op op,nint x,nint row,nint z,float alpha,int width,int n,bool reverse,nint stream)
     {
         if (op == Op.Add) return reverse ? Kernels.RowAdd(x,row,z,alpha,width,n,stream)

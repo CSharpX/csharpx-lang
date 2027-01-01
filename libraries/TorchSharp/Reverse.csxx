@@ -113,6 +113,8 @@ public static partial class torch
 
         private void ValidateSaved(GradNode node)
         {
+            if (node.OverwrittenSavedValue)
+                throw new InvalidOperationException("An in-place operation changed a tensor needed for backward.");
             if (node.Parents != null && node.Left is null)
             {
                 if (version.Value != node.OutputVersion)

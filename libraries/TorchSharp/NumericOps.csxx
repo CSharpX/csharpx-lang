@@ -8,7 +8,7 @@ public static partial class torch
     {
         // Host path for storage types without a floating tile. Keep Int64
         // arithmetic in integer registers, including intermediate products.
-        internal static Tensor NumericBinary(Tensor left, Tensor right, long[] shape, Op op, float alpha, ScalarType type)
+        internal static Tensor NumericBinary(Tensor left, Tensor right, long[] shape, Op op, float alpha, ScalarType type, Scalar exact)
         {
             ResolvePlacement(left, right);
             Tensor a = left.Expanded(shape);
@@ -16,14 +16,15 @@ public static partial class torch
             a.EnsureHost(false);
             b.EnsureHost(false);
             Tensor output = new Tensor(shape, type);
+            double factor = exact == null ? (double)alpha : exact.RealNumber();
             if (type == ScalarType.Float64)
             {
                 for (int i = 0; i < output.count; i++)
                 {
                     double x = a.ReadDouble(a.Address(i));
                     double y = b.ReadDouble(b.Address(i));
-                    if (op == Op.Add) output.version.Doubles[i] = x + alpha * y;
-                    else if (op == Op.Sub) output.version.Doubles[i] = x - alpha * y;
+                    if (op == Op.Add) output.version.Doubles[i] = x + factor * y;
+                    else if (op == Op.Sub) output.version.Doubles[i] = x - factor * y;
                     else if (op == Op.Mul) output.version.Doubles[i] = x * y;
                     else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
                     else output.version.Doubles[i] = x / y;
@@ -33,17 +34,20 @@ public static partial class torch
             {
                 if (op == Op.Sub && (a.dtype == ScalarType.Bool || b.dtype == ScalarType.Bool))
                     throw new ArgumentException("Subtraction with a bool tensor is not supported.");
-                if (alpha != (long)alpha) throw new ArgumentException("Expected an integral alpha.");
+                if (exact == null && alpha != (long)alpha) throw new ArgumentException("Expected an integral alpha.");
+                long multiple = exact == null ? (long)alpha : exact.ToInt64();
                 for (int i = 0; i < output.count; i++)
                 {
                     long x = a.ReadInteger(a.Address(i));
                     long y = b.ReadInteger(b.Address(i));
-                    if (op == Op.Add) output.WriteInteger(i, unchecked(x + (long)alpha * y));
-                    else if (op == Op.Sub) output.WriteInteger(i, unchecked(x - (long)alpha * y));
+                    if (op == Op.Add) output.WriteInteger(i, unchecked(x + multiple * y));
+                    else if (op == Op.Sub) output.WriteInteger(i, unchecked(x - multiple * y));
                     else output.WriteInteger(i, unchecked(x * y));
                 }
             }
-            return Track(output, op, left, right, alpha);
+            Tensor result = Track(output, op, left, right, alpha);
+            if (result.history != null && (op == Op.Add || op == Op.Sub)) result.history.Order = factor;
+            return result;
         }
 
         internal Tensor NumericUnary(Op op, double parameter)

@@ -1,0 +1,66 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] { 1, 2, -3, 4, 5, -6 }, new long[] { 2, 3 }, device: target);
+var row = tensor(new float[] { 1, 2, 3 }, device: target);
+var view = x.detach();
+#if CSXX_GPU_HOST
+long before = scope.Dispatches;
+long down = scope.Downloads;
+#endif
+var modified = add_(left:x, right:row, alpha:2);
+modified.mul_(2).subtract_(row);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != before+3 || scope.Downloads != down || !x.is_device_resident)
+    throw new Exception("Expected three resident updates without a download");
+#endif
+if (view.ReadCpuSingle(0)!=5 || view.ReadCpuSingle(3)!=11 || view.ReadCpuSingle(5)!=-3)
+    throw new Exception("Shared broadcast update");
+if (!object.ReferenceEquals(modified,x)) throw new Exception("In-place identity");
+var ints = tensor(new long[] { 0, 1, -1 });
+ints.add_(2L,9007199254740993L);
+if (ints.ReadCpuInt64(1) != 18014398509481987L) throw new Exception("Integer scale");
+var frozen = ints.clone();
+var leaf = tensor(new float[] {2,-3},device:target,requires_grad:true);
+var chain = leaf.mul(2);
+chain.mul_(leaf).add_(leaf,0.25);
+chain.sum().backward();
+if (leaf.grad.ReadCpuSingle(0)!=8.25f || leaf.grad.ReadCpuSingle(1)!=-11.75f || chain.is_leaf)
+    throw new Exception("Non-leaf gradient history");
+var scalar = tensor(new double[] {0.0},requires_grad:true);
+double precise = 1.0000000002328306;
+var shifted = add(tensor(new double[] {0.0}),scalar,alpha:precise);
+shifted.sum().backward();
+if (scalar.grad.item<double>()!=precise) throw new Exception("Gradient scale lost precision");
+var dense = arange(0,8,dtype:float32,device:target);
+dense.slice(0,0,8,2).add_(dense.slice(0,1,8,2));
+if (dense.ReadCpuSingle(4)!=9 || dense.ReadCpuSingle(7)!=7) throw new Exception("Disjoint strides");
+var matrix = x.t();
+matrix.mul_(tensor(new float[] {2,3},device:target));
+if (x.ReadCpuSingle(2)!=6 || x.ReadCpuSingle(5)!=-9) throw new Exception("Non-contiguous write");
+int errors = 0;
+try { ints.add_(1,1.0); } catch (ArgumentException) { errors++; }
+try { ints.mul_(0.5); } catch (ArgumentException) { errors++; }
+try { ints.add_(ones(3,3,dtype:int64)); } catch (ArgumentException) { errors++; }
+try { leaf.sub_(1); } catch (InvalidOperationException) { errors++; }
+try { leaf.view(1,2).add_(1); } catch (InvalidOperationException) { errors++; }
+try { dense.narrow(0,1,7).add_(dense.narrow(0,0,7)); } catch (InvalidOperationException) { errors++; }
+try { tensor(true).sub_(true); } catch (ArgumentException) { errors++; }
+try { zeros(1).expand(4).mul_(2); } catch (InvalidOperationException) { errors++; }
+var squared = leaf.mul(2);
+squared.mul_(squared);
+try { squared.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var overwritten = leaf.exp();
+overwritten.add_(3);
+try { overwritten.sum().backward(); } catch (InvalidOperationException) { errors++; }
+var saved = leaf.square().sum();
+using (no_grad()) leaf.add_(1.0f);
+try { saved.backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=11 || ints.ReadCpuInt64(0)!=frozen.ReadCpuInt64(0)) throw new Exception("In-place guards");
+Console.WriteLine("Arithmetic passed");

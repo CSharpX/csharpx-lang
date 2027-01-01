@@ -1,0 +1,36 @@
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    // The three floating matrix tiles have FP32 accumulators. A double
+    // contraction uses one output per lane and the target's FP64 arithmetic.
+    // Pass the *output* prefix and singleton flags. No pair of conflicting
+    // input prefixes can reach the raw memory access via this ABI.
+    public static void BroadcastMatmulDouble(double* a, double* b, double* c,
+        int m, int k, int n, int outer, int inner, bool shareA0, bool shareA1,
+        bool shareB0, bool shareB1, bool ta, bool tb)
+    {
+        BlockRead(a,(shareA0 ? 1 : outer)*(shareA1 ? 1 : inner)*m*k);
+        BlockRead(b,(shareB0 ? 1 : outer)*(shareB1 ? 1 : inner)*k*n);
+        BlockWrite(c,outer*inner*m*n);
+        int count = outer*inner*m*n;
+        int step = gridDim.x*blockDim.x;
+        int p = blockIdx.x*blockDim.x+threadIdx.x;
+        while (p < count)
+        {
+            int col = p%n;
+            int row = p/n%m;
+            int batch = p/n/m;
+            int i = batch/inner;
+            int j = batch%inner;
+            int x = ((shareA0 ? 0 : i)*(shareA1 ? 1 : inner) + (shareA1 ? 0 : j))*m*k;
+            int y = ((shareB0 ? 0 : i)*(shareB1 ? 1 : inner) + (shareB1 ? 0 : j))*k*n;
+            double total = 0.0;
+            for (int d=0; d<k; d++)
+                total += a[x+(ta ? d*m+row : row*k+d)] * b[y+(tb ? col*k+d : d*n+col)];
+            c[p] = total;
+            if (step >= count-p) return;
+            p += step;
+        }
+    }
+}
+#endif

@@ -548,7 +548,7 @@ GPU_FILES = (
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/AivMath.csxx", "tests/gpu/aiv_math.cpp",
     "tests/gpu/Fused.csxx", "tests/gpu/fused_aiv.cpp",
     "tests/gpu/Binary64.csxx", "tests/gpu/binary64_block.cpp",
-    "tests/gpu/SoftDouble.csxx", "tests/gpu/soft_double.cpp",
+    "tests/gpu/SoftDouble.csxx", "tests/gpu/soft_double.cpp", "tests/gpu/broadcast_double.cpp",
     "src/gpu/builtins/soft64.csxx", "src/gpu/soft64.rs",
     "src/gpu/builtins/fma.csxx", "tests/gpu/block_model.hpp", "tests/gpu/prefix_block.cpp",
     "src/gpu/builtins/gamma.csxx", "tests/gpu/GammaScalar.csxx", "tests/gpu/gamma_scalar.cpp",

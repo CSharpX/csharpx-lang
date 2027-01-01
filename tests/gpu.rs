@@ -836,9 +836,22 @@ fn torch_broadcast_matmul_submits_one_product_per_contraction() {
         include_str!("gpu/TorchBatchHistory.csxx"),
     )
     .unwrap();
+    let history = gpu("run", root, &backend)
+        .args(["--release", "--trace-launches"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&history.stderr);
+    assert!(history.status.success(), "{log}");
     assert_eq!(
-        success(gpu("run", root, &backend).arg("--release")),
+        String::from_utf8_lossy(&history.stdout),
         "Batch history passed\n"
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|s| *s == "CSXX_GPU_LAUNCH|BroadcastMatmulDouble|0")
+            .count(),
+        1,
+        "{log}"
     );
 }
 
@@ -7462,6 +7475,57 @@ fn generated_binary64_expressions_match_host_bits_and_rounding() {
             "315876 binary64 pairs passed\n",
             "{backend}"
         );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn broadcast_double_runs_generated_products_without_narrowing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("libraries/TorchSharp/Kernels.BroadcastMatmul64.csxx");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    for (backend, mode) in [
+        ("cpu", "-DHOST_EXECUTOR"),
+        ("nvidia", "-DMODEL_CUDA"),
+        ("ascend", "-DMODEL_ASCEND"),
+        ("ascend-a2", "-DMODEL_AIV"),
+        ("ascend-a3", "-DMODEL_AIV"),
+    ] {
+        let code = success(&mut gpu("emit", source, backend));
+        let header = if backend == "cpu" {
+            code
+        } else {
+            // Keep all generated device helpers. Only the vendor headers
+            // and host launcher require a vendor toolchain.
+            let launch = code
+                .find("extern \"C\" int gpu_launch_BroadcastMatmulDouble")
+                .unwrap();
+            let end = launch + code[launch..].find("\n}\n").unwrap() + 3;
+            let start = code[..launch].rfind("#include").unwrap();
+            let start = start + code[start..].find('\n').unwrap() + 1;
+            format!("{}{}", &code[start..launch], &code[end..])
+        };
+        fs::write(root.join("broadcast_double.hpp"), header).unwrap();
+        let model = root.join(backend);
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-O2",
+                    "-ffp-contract=off",
+                    "-pthread",
+                    mode,
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/broadcast_double.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(model));
     }
 }
 

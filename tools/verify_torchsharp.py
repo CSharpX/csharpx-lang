@@ -5725,7 +5725,7 @@ def matmul_two_batch_axes(s):
     cases = [((2,1),(1,3),False,False), ((1,3),(2,1),True,False),
              ((2,3),(2,1),False,True), ((2,1),(2,3),True,True),
              ((3,),(2,1),False,False), ((2,3),(3,),False,True)]
-    for i,dtype in enumerate((torch.float32,torch.float16,torch.bfloat16)):
+    for i,dtype in enumerate((torch.float32,torch.float16,torch.bfloat16,torch.float64)):
         for j,(ba,bb,ta,tb) in enumerate(cases):
             z=f"broadMM{i}_{j}"
             shape_a=(*ba,5,3) if ta else (*ba,3,5)
@@ -5751,6 +5751,13 @@ def matmul_two_batch_axes(s):
             s.check(z+"DB",z+"B.grad",b.grad)
             s.check(z+"Left",z+"A",a)
             s.check(z+"Right",z+"B",b)
+    # An FP32 load or accumulator would cancel every output to zero.
+    eps=2.0**-40
+    x=s.tensor("broadExactA",torch.tensor([1+eps,-1,1+3*eps,-1],dtype=torch.float64).reshape(2,1,1,2),
+               False,torch.float64)
+    y=s.tensor("broadExactB",torch.tensor([1,1,2,2,-4,-4],dtype=torch.float64).reshape(1,3,2,1),
+               False,torch.float64)
+    s.check_words("broadExact","matmul(broadExactA,broadExactB)",x@y)
     for j,(sa,sb) in enumerate([((0,1,3,5),(1,3,5,7)),((2,1,3,0),(1,3,0,7)),
                                 ((2,1,0,5),(1,3,5,7)),((2,1,3,5),(1,3,5,0))]):
         z=f"emptyMM{j}"

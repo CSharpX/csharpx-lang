@@ -95,8 +95,8 @@ public static partial class torch
             };
             if (RepeatsOneBatchAxis(input) || RepeatsOneBatchAxis(other))
             {
-                if (!HasFloatTile(input.dtype))
-                    throw new NotSupportedException("Two-axis broadcast matmul on a device requires Float32, Float16 or BFloat16. Select CPU explicitly for other real dtypes.");
+                if (!HasFloatTile(input.dtype) && input.dtype != float64)
+                    throw new NotSupportedException("Two-axis broadcast matmul on a device requires Float64, Float32, Float16 or BFloat16. Select CPU explicitly for integer matrices.");
                 return TorchDevice.Run(Op.Matmul, input, other, result, 1.0f, rows, depth, cols, batch:layout);
             }
         }

@@ -10,6 +10,8 @@ import sys
 PROJECT = Path(__file__).resolve().parents[1] / "examples" / "TorchBatchBroadcast"
 ENGINES = {"cpu": "host-matmul", "nvidia": "cuda-simt-matmul", "ascend": "ascend-simt-matmul",
            "ascend-a2": "aclnnMatmul", "ascend-a3": "aclnnMatmul"}
+DOUBLE_ENGINES = {"cpu": "host-loop", "nvidia": "cuda-simt", "ascend": "ascend-simt",
+                  "ascend-a2": "ascend-block-dma", "ascend-a3": "ascend-block-dma"}
 PRODUCTS = ["BroadcastMatmul", "BroadcastMatmulT", "BroadcastMatmulLeftT"]
 SUCCESS = "Broadcast matmul passed (126 outputs, 150 gradients)"
 FIELDS = "a b c m k n leftOuter leftInner rightOuter rightInner".split()
@@ -46,6 +48,19 @@ def check_plan(plan, backend, arch):
                     or [p["field_path"] for p in entry["parameters"]] != [[field] for field in FIELDS]
                     or effects["reads"] != [0, 1] or effects["writes"] != [2] or effects["atomics"]):
                 raise SystemExit(f"{name}: unexpected parameters or memory effects")
+    # FP64 uses one CSharpX kernel with transpose flags. A floating-point
+    # matrix tile would silently narrow the accumulator to FP32.
+    name = "BroadcastMatmulDouble"
+    entry = plan["launch_abi"][name]
+    effects = entry["effects"]
+    fields = "a b c m k n outer inner shareA0 shareA1 shareB0 shareB1 ta tb".split()
+    engines["f64"] = DOUBLE_ENGINES[backend]
+    if (name in tiles or plan["dispatch"][name] != engines["f64"]
+            or entry["software_fp64"] != backend.startswith("ascend") or entry["source_count"] != len(fields)
+            or [p["type"] for p in entry["parameters"]] != ["double*"]*3+["int"]*5+["bool"]*6
+            or [p["field_path"] for p in entry["parameters"]] != [[field] for field in fields]
+            or effects["reads"] != [0, 1] or effects["writes"] != [2] or effects["atomics"]):
+        raise SystemExit(f"{name}: unexpected engine, precision, parameters or memory effects")
     return engines
 
 

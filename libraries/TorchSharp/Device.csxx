@@ -101,6 +101,18 @@ internal static partial class TorchDevice
         {
             int a0 = batch.LeftOuter, a1 = batch.LeftInner;
             int b0 = batch.RightOuter, b1 = batch.RightInner;
+            if (dtype == ScalarType.Float64)
+            {
+                // Shape checking has already bounded the positive output
+                // count by Int32.MaxValue. Keep the grid stride in range.
+                int outer = a0 == 1 ? b0 : a0;
+                int inner = a1 == 1 ? b1 : a1;
+                int count = outer*inner*rows*cols;
+                int blocks = Math.Min(65535,1+(count-1)/128);
+                Cuda.Check(Kernels.BroadcastMatmulDouble(blocks,128,left,right,output,rows,depth,cols,outer,inner,
+                    a0==1,a1==1,b0==1,b1==1,transposeLeft,transposeRight,stream));
+                return;
+            }
             if (transposeLeft && transposeRight)
             {
                 if (dtype == ScalarType.Float16)
@@ -346,7 +358,8 @@ internal static partial class TorchDevice
         bool transposeLeft = false, transposeRight = false;
         if (op == Op.Matmul)
         {
-            if (!torch.HasFloatTile(input.dtype) || input.dtype != other.dtype || result.dtype != input.dtype)
+            bool wide = batch.LeftOuter != 0 && input.dtype == ScalarType.Float64;
+            if ((!wide && !torch.HasFloatTile(input.dtype)) || input.dtype != other.dtype || result.dtype != input.dtype)
                 throw new ArgumentException("Matrix storage types must agree.");
             bool sharedInput = object.ReferenceEquals(input, other);
             input = PhysicalMatrix(input, rows, out transposeLeft);

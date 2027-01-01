@@ -78,12 +78,12 @@ var low = right.detach().half();
 var boolean = right.detach().gt(0);
 var flag = slice.detach().gt(0);
 #if CSXX_GPU_HOST
-var wideLeft = slice.detach().to_type(float64);
-var wideRight = right.detach().to_type(float64);
+var integerLeft = slice.detach().to_type(int64);
+var integerRight = right.detach().to_type(int64);
 long before = scope.Dispatches;
 bool unsupported = false;
-try { wideLeft.matmul(wideRight); } catch (NotSupportedException) { unsupported = true; }
-if (!unsupported) throw new Exception("Wide product moved to the host without a diagnostic");
+try { integerLeft.matmul(integerRight); } catch (NotSupportedException) { unsupported = true; }
+if (!unsupported) throw new Exception("Integer product moved to the host without a diagnostic");
 #endif
 try { slice.matmul(wrongOuter); } catch (ArgumentException) { errors++; }
 try { right.matmul(wrongInner); } catch (ArgumentException) { errors++; }
@@ -95,7 +95,7 @@ if (errors != 6) throw new Exception("Invalid matrix input accepted");
 #if CSXX_GPU_HOST
 if (before != scope.Dispatches) throw new Exception("Invalid input reached a launcher");
 #endif
-var explicitHost = slice.detach().cpu().to_type(float64).matmul(right.detach().cpu().to_type(float64));
-if (explicitHost.dtype != float64 || explicitHost.ReadCpuDouble(0) != result.ReadCpuSingle(0))
-    throw new Exception("Explicit wide host calculation failed");
+var explicitHost = slice.detach().cpu().to_type(int64).matmul(right.detach().cpu().to_type(int64));
+if (explicitHost.dtype != int64 || explicitHost.ReadCpuInt64(0) != result.ReadCpuSingle(0))
+    throw new Exception("Explicit integer host calculation failed");
 Console.WriteLine("Broadcast matmul passed (126 outputs, 150 gradients)");

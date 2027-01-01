@@ -42,7 +42,8 @@ def verify_parameters(compiler, source, flags, name, ptx):
     plan = json.loads(subprocess.check_output(
         [compiler, "gpu", "plan", source, "--backend", "nvidia", *flags]))
     found = set()
-    for symbol, params in re.findall(r"\.visible\s+\.entry\s+(\w+)\s*\(([^)]*)\)", ptx):
+    for signature in re.finditer(r"\.visible\s+\.entry\s+(\w+)\s*\(([^)]*)\)", ptx):
+        symbol, params = signature.groups()
         # Only kernels at global scope are generated. Read the identifier
         # length from Clang's Itanium name, excluding the argument encoding.
         prefix = re.match(r"_Z(\d+)", symbol)
@@ -57,9 +58,18 @@ def verify_parameters(compiler, source, flags, name, ptx):
         expected = [8*leaf["raw_bytes"] for leaf in abi["parameters"]]
         if actual != expected or params.count(".param") != len(expected):
             raise RuntimeError(f"{name}.{entry} PTX {actual} disagrees with gpu plan {expected}")
+        if entry == "BroadcastMatmulDouble":
+            # Inspect just this entry. Other kernels have both FP32 and
+            # FP64 arithmetic and would mask an accidental narrowing here.
+            body = ptx[signature.end():ptx.index("\n}", signature.end())]
+            ops = set(re.findall(r"\b(add|mul|fma)(?:\.rn)?\.f64\b", body))
+            if ("fma" not in ops and not {"add", "mul"} <= ops) or re.search(r"\.f32\b", body):
+                raise RuntimeError(f"{name}.{entry} expected a double-precision contraction")
     missing = set(plan["launch_abi"]) - found
     if missing:
         raise RuntimeError(f"{name} missing PTX entries {sorted(missing)}")
+    if name == "TorchMatmul" and "BroadcastMatmulDouble" not in found:
+        raise RuntimeError("TorchMatmul missing FP64 broadcast kernel")
 
 
 def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):

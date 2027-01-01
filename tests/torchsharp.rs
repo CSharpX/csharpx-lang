@@ -1133,3 +1133,11 @@ fn movement_operators_preserve_layout_aliases_and_weighted_positions() {
         "Torch movement passed\n"
     );
 }
+
+#[test]
+fn checked_strided_views_accumulate_windows_and_copy_storage_for_scatter() {
+    assert_eq!(
+        run(include_str!("gpu/TorchStrided.csxx"), true),
+        "Torch strided views passed\n"
+    );
+}

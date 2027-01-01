@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 internal enum Op
 {
-    Fold, Unfold, Mirror, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div, DivTrunc, DivFloor, FloorDivide, Fmod, Remainder,
+    Fold, Unfold, StridedView, WindowView, InsertWindow, Mirror, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div, DivTrunc, DivFloor, FloorDivide, Fmod, Remainder,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg, Atan2,
     Asin, Acos, Atan, Asinh, Acosh, Atanh, Sinh, Cosh, Tan, Exp2, Log2, Log10, Rsqrt, Reciprocal, Sinc, Deg2Rad, Rad2Deg, Sign,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,

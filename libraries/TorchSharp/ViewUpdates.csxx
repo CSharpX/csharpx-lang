@@ -28,7 +28,8 @@ public static partial class torch
                 GradNode node = root.history;
                 if (node.Left is null || node.Left.version != version) break;
                 if (node.Kind != Op.View && node.Kind != Op.Permute && node.Kind != Op.Slice &&
-                    node.Kind != Op.Diagonal && node.Kind != Op.Expand)
+                    node.Kind != Op.Diagonal && node.Kind != Op.Expand && node.Kind != Op.StridedView &&
+                    node.Kind != Op.WindowView)
                     throw new InvalidOperationException("Unsupported shared-storage update.");
                 root = node.Left;
             }

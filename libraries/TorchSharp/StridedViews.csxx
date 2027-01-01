@@ -1,0 +1,277 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor empty_strided(long[] size, long[] strides, ScalarType? dtype = null, Device? device = null,
+                                       bool requires_grad = false, string[]? names = null)
+    {
+        int elements = Tensor.Count(size);
+        if (strides == null || strides.Length != size.Length) throw new ArgumentException("Expected one stride per axis.");
+        long storage = elements == 0 ? 0L : 1L;
+        for (int i = 0; i < strides.Length; i++)
+        {
+            if (strides[i] < 0) throw new ArgumentOutOfRangeException("strides");
+            if (elements == 0 || size[i] == 1) continue;
+            if (strides[i] > (int.MaxValue-storage)/(size[i]-1L))
+                throw new ArgumentOutOfRangeException("Strided allocation exceeds the array length limit.");
+            storage += (size[i]-1L)*strides[i];
+        }
+        // Place the backing allocation before constructing the leaf. Holes
+        // in the requested layout must survive both device and host access.
+        using var data = torch.empty(storage,dtype:dtype,device:device);
+        return data.as_strided(size,strides).SetNames(names).requires_grad_(requires_grad);
+    }
+
+    public static Tensor select_scatter(Tensor input, Tensor src, long dim, long index)
+        => input.select_scatter(src,dim,index);
+    public static Tensor slice_scatter(Tensor input, Tensor src, long dim = 0L, long? start = null,
+                                       long? end = null, long step = 1L)
+        => input.slice_scatter(src,dim,start,end,step);
+
+    public partial class Tensor
+    {
+        private bool checkOverlap;
+
+        public Tensor select_scatter(Tensor src, long dim, long index)
+        {
+            int axis = Axis(dim,dimensions.Length);
+            long width = dimensions[axis];
+            if (index < 0) index += width;
+            if (index < 0 || index >= width) throw new ArgumentOutOfRangeException("index");
+            return CheckedWindowInsert(src,axis,(int)index,1,1L,true);
+        }
+
+        public Tensor slice_scatter(Tensor src, long dim = 0L, long? start = null, long? end = null, long step = 1L)
+        {
+            int axis = Axis(dim,dimensions.Length);
+            int width = (int)dimensions[axis];
+            long begin = start ?? 0L;
+            long finish = end ?? width;
+            if (step <= 0) throw new ArgumentOutOfRangeException("step");
+            begin = begin < 0 ? Math.Max(0L,begin+width) : Math.Min(begin,width);
+            finish = finish < 0 ? Math.Max(0L,finish+width) : Math.Min(finish,width);
+            long length = finish <= begin ? 0L : 1L+(finish-begin-1L)/step;
+            return CheckedWindowInsert(src,axis,(int)begin,(int)length,step,false);
+        }
+
+        private Tensor CheckedWindowInsert(Tensor src, int axis, int start, int length, long step, bool remove)
+        {
+            if (quantizer != null || src.quantizer != null)
+                throw new NotSupportedException("Window insertion requires unquantized tensors.");
+            ResolvePlacement(this,src);
+            using (no_grad())
+            {
+                using var view = Window(axis,start,length,step,remove);
+                if (!SameShape(view.dimensions,src.dimensions))
+                    throw new ArgumentException("Source must exactly match the selected window.");
+            }
+            return InsertWindow(src.to_type(dtype),axis,start,step);
+        }
+
+        // Copy storage before the write, even if src is a view of this tensor.
+        // Retain every gap and the absolute storage offset unless two logical
+        // positions share the same address and need to be separated.
+        private Tensor CopyLayout()
+        {
+            if ((dense && origin == 0 && count == StorageLength && SameShape(steps,DenseStrides(dimensions))) ||
+                !LayoutInjective()) return clone();
+            using var storage = new Tensor(this,new long[]{StorageLength},new long[]{1},0);
+            using var copied = storage.clone();
+            Tensor result = new Tensor(copied,dimensions,steps,origin);
+            result.dimensionNames = dimensionNames;
+            return result;
+        }
+
+        private Tensor InsertWindow(Tensor src, int axis, int start, long step)
+        {
+            Tensor result;
+            using (no_grad())
+            {
+                result = CopyLayout();
+                bool remove = src.dimensions.Length < dimensions.Length;
+                int length = remove ? 1 : (int)src.dimensions[axis];
+                using var view = result.Window(axis,start,length,step,remove);
+                view.copy_(src);
+            }
+            Track(result,Op.InsertWindow,this,src,1.0f,axis,start);
+            if (result.history != null) result.history.Step = step;
+            return result;
+        }
+
+
+        public Tensor as_strided(long[] size, long[] strides, long storageOffset = 0L)
+        {
+            RequireValid();
+            if (strides == null) throw new ArgumentNullException("strides");
+            if (storageOffset < 0 || storageOffset > int.MaxValue)
+                throw new ArgumentOutOfRangeException("storageOffset");
+            if (HasChannels) throw new NotSupportedException("as_strided requires uniform quantization.");
+            // TorchSharp passes zero as an absolute offset when omitted.
+            Tensor result = new Tensor(this,size,strides,(int)storageOffset);
+            result.checkOverlap = true;
+            return Track(result,Op.StridedView,this);
+        }
+
+        public Tensor unfold(long dimension, long size, long step)
+        {
+            RequireValid();
+            int rank = dimensions.Length;
+            int axis = Axis(dimension,Math.Max(1,rank));
+            long width = rank == 0 ? 1L : dimensions[axis];
+            if (step <= 0) throw new ArgumentOutOfRangeException("step");
+            if (size < 0 || size > width) throw new ArgumentOutOfRangeException("size");
+            if (HasChannels) throw new NotSupportedException("unfold requires uniform quantization.");
+            long[] output = new long[rank+1];
+            long[] layout = new long[rank+1];
+            for (int i = 0; i < rank; i++)
+            {
+                output[i] = i == axis ? (width-size)/step+1 : dimensions[i];
+                layout[i] = i == axis ? ProductStride(steps[i],step) : steps[i];
+            }
+            output[rank] = size;
+            layout[rank] = rank == 0 ? 1L : steps[axis];
+            Tensor result = new Tensor(this,output,layout,origin);
+            result.checkOverlap = checkOverlap || (rank != 0 && step < size && output[axis] > 1);
+            Track(result,Op.WindowView,this,null,1.0f,axis,(int)size);
+            if (result.history != null) result.history.Step = step;
+            return result;
+        }
+
+        // A stride larger than the total span of all faster axes proves
+        // disjointness. Interleaved gaps can still be injective, so a failed
+        // proof needs an exact test, not a blanket rejection.
+        private bool LayoutInjective()
+        {
+            if (dense || count < 2) return true;
+            for (int i = 0; i < dimensions.Length; i++)
+                if (dimensions[i] > 1 && steps[i] == 0) return false;
+            if (!checkOverlap) return true;
+            int[] order = new int[dimensions.Length];
+            int n = 0;
+            for (int i = 0; i < dimensions.Length; i++)
+            {
+                if (dimensions[i] <= 1) continue;
+                int j = n;
+                while (j > 0 && steps[order[j-1]] > steps[i])
+                {
+                    order[j] = order[j-1];
+                    j--;
+                }
+                order[j] = i;
+                n++;
+            }
+            long span = 0;
+            for (int i = 0; i < n; i++)
+            {
+                int d = order[i];
+                if (steps[d] <= span)
+                {
+                    var seen = new HashSet<int>();
+                    for (int k = 0; k < count; k++)
+                    {
+                        int address = Address(k);
+                        if (!seen.Add(address)) return false;
+                    }
+                    break;
+                }
+                span += (dimensions[d]-1)*steps[d];
+            }
+            checkOverlap = false;
+            return true;
+        }
+
+        // Unfold describes logical windows in the input, even if that input
+        // is expanded. Unlike as_strided, its adjoint must not merge rows
+        // just because they happen to alias in the underlying storage.
+        private static Tensor WindowViewGradient(GradNode node, Tensor g, Tensor x, Tensor z)
+        {
+            int[] offsets = new int[g.count];
+            if (g.count > 0 && x.dimensions.Length > 0)
+            {
+                int axis = node.Axis;
+                int size = node.Second;
+                int width = (int)x.dimensions[axis];
+                int windows = (int)z.dimensions[axis];
+                int suffix = 1;
+                for (int i = axis+1; i < x.dimensions.Length; i++) suffix *= (int)x.dimensions[i];
+                for (int i = 0; i < g.count; i++)
+                {
+                    int row = i/size;
+                    int group = row/suffix;
+                    long source = (group/windows)*width + (group%windows)*node.Step + i%size;
+                    offsets[i] = (int)(source*suffix + row%suffix);
+                }
+            }
+            return GatherGradient(g,x,offsets,1,null);
+        }
+
+        // Sum output cotangents by physical address. Divide that sum among
+        // logical input positions sharing one address. Storage outside the
+        // input view can be read, but has no edge back to that view.
+        private static Tensor StridedViewGradient(Tensor g, Tensor x, Tensor z)
+        {
+            int[] owners = null;
+            int[] copies = null;
+            bool shared = false;
+            Dictionary<int,int> first = null;
+            if (!x.dense)
+            {
+                first = new Dictionary<int,int>();
+                owners = new int[x.count];
+                copies = new int[x.count];
+                for (int i = 0; i < x.count; i++)
+                {
+                    int address = x.Address(i);
+                    if (first.TryGetValue(address,out int position))
+                    {
+                        owners[i] = position;
+                        shared = true;
+                    }
+                    else
+                    {
+                        first[address] = i;
+                        owners[i] = i;
+                    }
+                    copies[owners[i]]++;
+                }
+            }
+            int[] starts = new int[z.count];
+            int kept = 0;
+            for (int i = 0; i < starts.Length; i++)
+            {
+                int address = z.Address(i);
+                int owner = address-x.origin;
+                if (x.dense)
+                {
+                    if (owner < 0 || owner >= x.count) owner = -1;
+                }
+                else if (!first.TryGetValue(address,out owner)) owner = -1;
+                starts[i] = owner;
+                if (owner >= 0) kept++;
+            }
+            if (kept != starts.Length)
+            {
+                int[] selected = new int[kept];
+                int[] targets = new int[kept];
+                int cursor = 0;
+                for (int i = 0; i < starts.Length; i++)
+                    if (starts[i] >= 0)
+                    {
+                        selected[cursor] = i;
+                        targets[cursor++] = starts[i];
+                    }
+                g = g.GatherBlocks(null,new long[]{kept},selected,1);
+                starts = targets;
+            }
+            Tensor delta = GatherGradient(g,x,starts,1,null);
+            if (!shared) return delta;
+            int[] factors = new int[x.count];
+            for (int i = 0; i < factors.Length; i++) factors[i] = copies[owners[i]];
+            Tensor divisor = torch.tensor(factors,x.shape,dtype:delta.dtype,device:delta.PreferredDevice);
+            return delta.GatherBlocks(null,x.shape,owners,1).div(divisor);
+        }
+    }
+}

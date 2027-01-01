@@ -353,6 +353,8 @@ public static partial class torch
             }
             if (op == Op.Permute) return g.permute(node.Permutation);
             if (op == Op.Mirror) return g.flip(node.Permutation);
+            if (op == Op.WindowView) return WindowViewGradient(node,g,x,z);
+            if (op == Op.StridedView) return StridedViewGradient(g,x,z);
             if (op == Op.Diagonal)
                 return g.ScatterToZeros(x.shape,node.Step,node.Axis,node.Second);
             if (op == Op.DiagonalEmbed) return g.diagonal(node.Step,node.Axis,node.Second);
@@ -363,6 +365,13 @@ public static partial class torch
             }
             if (op == Op.Triangle) return g.Triangle(node.Axis,node.Second != 0,false);
             if (op == Op.Slice) return SliceGradient(node, g, x);
+            if (op == Op.InsertWindow)
+            {
+                if (!right)
+                    return g.InsertWindow(torch.zeros(y.shape,g.dtype,g.PreferredDevice),node.Axis,node.Second,node.Step);
+                bool remove = y.dim() < g.dim();
+                return g.Window(node.Axis,node.Second,remove ? 1 : (int)y.size(node.Axis),node.Step,remove);
+            }
             if (op == Op.SliceScatter)
             {
                 bool select = x.dim() < g.dim();

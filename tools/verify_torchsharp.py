@@ -4353,6 +4353,78 @@ def movement_layouts(s):
         s.check(z+"M",f"movedim({z},0L,-1L)",x.movedim(0,-1))
 
 
+def strided_views(s):
+    cases = [
+        ("", "as_strided(new long[]{3,3},new long[]{1,1})", lambda x:x.as_strided((3,3),(1,1),0)),
+        ("", "as_strided(new long[]{3,2},new long[]{2,3},1)", lambda x:x.as_strided((3,2),(2,3),1)),
+        (".slice(0,2,8)", "as_strided(new long[]{5},new long[]{2})", lambda x:x[2:8].as_strided((5,),(2,),0)),
+        (".slice(0,0,10,2)", "as_strided(new long[]{4},new long[]{1},1)", lambda x:x[::2].as_strided((4,),(1,),1)),
+        (".expand(3,10)", "as_strided(new long[]{2,3},new long[]{1,2})", lambda x:x.expand(3,10).as_strided((2,3),(1,2),0)),
+        (".as_strided(new long[]{3,3},new long[]{1,1})", "as_strided(new long[]{3},new long[]{1})",
+         lambda x:x.as_strided((3,3),(1,1),0).as_strided((3,),(1,),0)),
+        ("", "as_strided(new long[]{4,5},new long[]{0,1},1)", lambda x:x.as_strided((4,5),(0,1),1)),
+        (".slice(0,2,2)", "as_strided(new long[]{2},new long[]{1},1)", lambda x:x[2:2].as_strided((2,),(1,),1)),
+        ("", "unfold(0,4,2)", lambda x:x.unfold(0,4,2)),
+        ("", "unfold(-1,0,2)", lambda x:x.unfold(-1,0,2)),
+        (".view(2,5).t()", "unfold(0,3,1)", lambda x:x.view(2,5).t().unfold(0,3,1)),
+        (".view(2,5).t()", "unfold(-1,2,2)", lambda x:x.view(2,5).t().unfold(-1,2,2)),
+        (".expand(3,10)", "unfold(0,2,1)", lambda x:x.expand(3,10).unfold(0,2,1)),
+        (".unfold(0,5,2)", "unfold(1,3,2)", lambda x:x.unfold(0,5,2).unfold(1,3,2)),
+    ]
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        for j,(prefix,expr,fn) in enumerate(cases):
+            z = f"stview{i}J{j}"
+            x = s.tensor(z+"X",torch.arange(10)/8,True,dtype)
+            y = fn(x)
+            s.line(f"var {z} = {z}X{prefix}.{expr};")
+            s.check(z,z,y)
+            w = s.tensor(z+"W",torch.arange(y.numel()).reshape(y.shape)+1,False,dtype)
+            d, = torch.autograd.grad(y.square(),x,w,create_graph=True)
+            s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}.square().mul({z}W).sum() }}, "
+                   f"new Tensor[] {{ {z}X }}, retain_graph:true, create_graph:true)[0];")
+            s.check(z+"D",z+"D",d)
+            if d.requires_grad:
+                dd, = torch.autograd.grad(d.sum(),x)
+                s.check(z+"DD",f"autograd.grad(new Tensor[] {{ {z}D.sum() }}, new Tensor[] {{ {z}X }})[0]",dd)
+        for j in (0,1):
+            z = f"stscalar{i}J{j}"
+            x = s.tensor(z+"X",3.,True,dtype)
+            compare_vjp(s,z,f"{z}X.unfold(-1L,{j}L,2L)",x.unfold(-1,j,2),{z+"X":x})
+        z = f"stupdate{i}"
+        x = s.tensor(z+"X",torch.arange(10)/4,True,dtype)
+        y = x.mul(2)
+        y.as_strided((2,3),(1,3),1).mul_(2)
+        s.line(f"var {z}Y = {z}X.mul(2L);")
+        s.line(f"{z}Y.as_strided(new long[]{{2,3}},new long[]{{1,3}},1L).mul_(2L);")
+        compare_vjp(s,z,z+"Y",y,{z+"X":x})
+
+
+def window_insertions(s):
+    examples = [
+        ("", (3,), "select_scatter(@,!,1L,-2L)", lambda a,b:a.select_scatter(b,1,-2)),
+        (".t()", (3,), "@.select_scatter(!,0L,1L)", lambda a,b:a.t().select_scatter(b,0,1)),
+        ("", (3,2), "slice_scatter(@,!,dim:-1L,start:-4L,end:4L,step:2L)", lambda a,b:a.slice_scatter(b,-1,-4,4,2)),
+        (".slice(1,1,4)", (2,3), "@.slice_scatter(!,step:2L)", lambda a,b:a[:,1:].slice_scatter(b,step=2)),
+        (".slice(1,0,4,2)", (3,1), "@.slice_scatter(!,dim:1L,start:1L)", lambda a,b:a[:,::2].slice_scatter(b,1,1)),
+        ("", (0,4), "@.slice_scatter(!,dim:0L,start:2L,end:1L)", lambda a,b:a.slice_scatter(b,0,2,1)),
+        (".select(0,0).expand(3,4)", (4,), "@.select_scatter(!,0L,1L)", lambda a,b:a[0].expand(3,4).select_scatter(b,0,1)),
+    ]
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        for j, (prefix,shape,expr,fn) in enumerate(examples):
+            z = f"window{i}J{j}"
+            a = s.tensor(z+"A",torch.arange(12).reshape(3,4),True,dtype)
+            b = s.tensor(z+"B",-1-torch.arange(math.prod(shape)).reshape(shape),True,dtype)
+            out = fn(a,b)
+            s.line(f"var {z} = {expr.replace('@',z+'A'+prefix).replace('!',z+'B')};")
+            s.check(z,z,out)
+            w = s.tensor(z+"W",torch.arange(out.numel()).reshape(out.shape)+1,False,dtype)
+            compare_vjp(s,z+"L",z+".square().mul("+z+"W)",out.square().mul(w),{z+"A":a,z+"B":b})
+            s.check(z+"After",z+"A",a)
+    a = s.tensor("insertMixed",torch.arange(10).reshape(2,5))
+    b = s.tensor("insertInt",[2,4],False,torch.int64)
+    s.check("insertCast","insertMixed.select_scatter(insertInt,1,3)",a.select_scatter(b,1,3))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4467,6 +4539,8 @@ GROUPS = (
     real_derivatives,
     movements,
     movement_layouts,
+    strided_views,
+    window_insertions,
 )
 
 

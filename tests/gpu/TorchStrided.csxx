@@ -1,0 +1,64 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[]{0,1,2,3,4,5,6,7,8,9},device:target);
+long[] size = new long[]{3,2};
+long[] strides = new long[]{2,3};
+var view = x.as_strided(size,strides,storageOffset:1L);
+size[0] = 0;
+strides[0] = 0;
+if (view.storage_offset()!=1 || view.size(0)!=3 || view.stride(0)!=2)
+    throw new Exception("View must retain its own descriptor");
+var overlap = x.unfold(-1,4,2);
+var snapshot = overlap.contiguous();
+var blocks = x.unfold(0,2,2);
+blocks.add_(1L);
+view.mul_(2L);
+var allocated = empty_strided(size:new long[]{2,3},strides:new long[]{1,4},device:target);
+allocated.copy_(x.slice(0,0,6).view(2,3));
+#if CSXX_GPU_HOST
+if (!snapshot.is_device_resident || !x.is_device_resident || !allocated.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Strided copy fell back to host");
+#endif
+if (snapshot.ReadCpuSingle(4)!=2 || view.ReadCpuSingle(0)!=4 || x.ReadCpuSingle(6)!=14 ||
+    allocated.stride(1)!=4 || allocated.ReadCpuSingle(4)!=10 || allocated.storage_offset()!=0)
+    throw new Exception("Strided storage or writeback");
+var leaf = empty_strided(new long[]{3,2},new long[]{1,4},device:target,requires_grad:true);
+leaf.sum().backward();
+if (!leaf.is_leaf || leaf.grad.sum().item()!=6) throw new Exception("Expected a strided leaf");
+var grad = ones(1,3,device:target,requires_grad:true);
+var broadcast = grad.expand(2,3);
+var repeated = broadcast.as_strided(new long[]{2,2},new long[]{1,1});
+var adjoint = autograd.grad(new Tensor[]{repeated.sum()},new Tensor[]{broadcast})[0];
+if (adjoint.ReadCpuSingle(0)!=0.5f || adjoint.ReadCpuSingle(1)!=1 || adjoint.ReadCpuSingle(5)!=0.5f)
+    throw new Exception("Shared storage derivative");
+var source = x.slice(0,1,9).view(2,4);
+var replaced = source.t().slice_scatter(zeros(2,2,device:target),dim:0L,start:1L,step:2L);
+var selected = select_scatter(input:source,src:source.select(0,1),dim:0L,index:0L);
+if (replaced.storage_offset()!=1 || replaced.stride(1)!=4 || replaced.ReadCpuSingle(2)!=0 ||
+    selected.ReadCpuSingle(0)!=12 || source.ReadCpuSingle(0)!=4)
+    throw new Exception("Independent scatter preserves holes and aliases");
+var expanded = x.slice(0,0,3).expand(4,3);
+var independent = expanded.select_scatter(zeros(3,device:target),0L,1L);
+if (!independent.is_contiguous() || independent.ReadCpuSingle(0)!=1 || independent.ReadCpuSingle(3)!=0)
+    throw new Exception("Overlapping source must materialize distinct rows");
+int errors = 0;
+try { overlap.add_(1L); } catch (InvalidOperationException) { errors++; }
+try { x.as_strided(new long[]{2,3},new long[]{2,1}).t().copy_(ones(3,2,device:target)); }
+catch (InvalidOperationException) { errors++; }
+try { x.as_strided(new long[]{5},new long[]{2},2L); } catch (ArgumentException) { errors++; }
+try { x.as_strided(new long[]{2},new long[]{-1},1L); } catch (ArgumentException) { errors++; }
+try { x.as_strided(new long[]{2},new long[]{1},-1L); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.unfold(0,11,1); } catch (ArgumentOutOfRangeException) { errors++; }
+try { x.unfold(0,1,0); } catch (ArgumentOutOfRangeException) { errors++; }
+try { empty_strided(new long[]{2},new long[]{long.MaxValue}); } catch (ArgumentOutOfRangeException) { errors++; }
+try { source.slice_scatter(ones(2,1,device:target),dim:1); } catch (ArgumentException) { errors++; }
+try { source.select_scatter(ones(4,device:target),dim:0,index:-3); } catch (ArgumentOutOfRangeException) { errors++; }
+if (errors!=10) throw new Exception("Expected checked strided view diagnostics");
+Console.WriteLine("Torch strided views passed");

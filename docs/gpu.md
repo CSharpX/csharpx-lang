@@ -207,6 +207,17 @@ detaching it first.
   are checked on the host and the resulting block map is shared by gather
   and its adjoint. Flip and interleave require uniform quantization on
   quantized tensors. Roll accepts unquantized input.
+- [Strided views](../libraries/TorchSharp/StridedViews.csxx) support
+  `empty_strided`, `as_strided`, `Tensor.unfold`, `select_scatter` and
+  `slice_scatter`. The default `storageOffset` is absolute zero, even on
+  an input with a nonzero storage offset. Sizes, address spans and
+  multiplications are checked before any access. General updates reject
+  overlapping destinations. Constant fills can write the same value more
+  than once. Scatter produces independent storage, retaining offsets and
+  gaps for injective layouts. Backward sums window contributions by logical
+  position. For `as_strided` it instead accumulates by storage offset and
+  divides among input aliases. Building the offset maps uses host memory.
+  Per-channel quantization is unsupported on arbitrary strided views.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
   variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,

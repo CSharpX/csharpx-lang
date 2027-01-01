@@ -3251,3 +3251,9 @@ int sum = __reduce_add_sync(mask, value);
 - [Movement.csxx](../libraries/TorchSharp/Movement.csxx) 的 `movedim` 先把移动轴放入目标位置，再按原序填充空位。`flip` 根据物理步长选择拷贝顺序，在物理顺序上执行一次反向读取，再恢复逻辑顺序。所需元数据规模只与秩有关。`roll(long[])` 默认第 0 轴，`roll(long)` 和缺省第二参数的 `ReadOnlySpan<long>` 默认展平，这是参照源码的重载差别。
 - [DeviceViews.csxx](../libraries/TorchSharp/DeviceViews.csxx) 中的 `ProjectDevice` 已复用 `Gather8/16/32/64`，只有被翻转的非单例轴取负步长。地址先用已验证的视图算出起点，相邻轴必须满足 `outerStep == innerStep * innerExtent` 才能折叠。高秩分段需逐段重新计算起点。编译器不要给这些有符号索引乘加附加无符号不溢出假设。仅在每一个中间坐标的范围都已证明时，才缩窄成 i32。公开视图仍使用非负步长。
 - 在设备上，常数重复通过零步长展开再拷贝。向量重复只读回次数，在主机构造块索引。后续可复用前缀和并增加溢出及 `output_size` 检查。用户提供 `output_size` 时可以提前分配，但计数写入前仍须检查目标范围。`verify_torchsharp.py` 的 `movements`、`movement_layouts` 检查 179 个张量、4,886 个值，反向带位置权重，避免常数种子掩盖反转错误。
+
+## P0.92　任意步长、重叠检测、窗口梯度
+
+- [StridedViews.csxx](../libraries/TorchSharp/StridedViews.csxx) 区分物理存储、逻辑元素和窗口。`empty_strided` 在非空时按 `1 + Σ((size[i] - 1) * stride[i])` 分配元素，零元素时跳过乘法。每一步先检查剩余容量。`as_strided` 使用绝对元素偏移，默认值 0，允许访问原视图以外、底层分配以内的元素。负步长、超出 Int32 容量或秩不一致会拒绝。
+- 编译器做并行写入时可以复用 `LayoutInjective` 的证明。除去单例轴后按步长升序，若当前步长大于所有更快维度可到达的最大偏移，当前维度的各段就互不重叠。证明失败再检查真实地址，不能简单判定冲突。例如 `size=[3,2], stride=[2,3]` 仍合法，`stride=[1,1]` 存在冲突。不能证明唯一时，不得向索引写入添加 `noalias`。`slice_scatter` 和 `select_scatter` 对重叠输入先生成独立的连续结果。
+- 自动求导中，`unfold` 从窗口位置还原输入的逻辑索引。`as_strided` 按物理地址累加，再将同地址的总和均分给输入别名。超出输入视图的值没有对应的反向边。现有 `GatherGradient` 按稳定顺序做块累加并支持再求导。后续融合应尽量用仿射公式替代主机偏移表。保留 `strided_views` 与 `window_insertions` 两组对照，合计每条路径 165 个张量、1,596 个值，另见 [TorchStrided.csxx](../tests/gpu/TorchStrided.csxx) 的分配、设备驻留、别名和越界测试。

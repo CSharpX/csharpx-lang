@@ -4996,6 +4996,19 @@ using static Cuda;
 Check(cudaGetDeviceProperties(out cudaDeviceProp prop, 0));
 Check(cudaDeviceCanAccessPeer(out int peer, 0, 0));
 Check(cudaChooseDevice(out int chosen, ref prop));
+unsafe {
+    int ordinal = 0;
+    Check(cudaSetValidDevices((nint)(&ordinal),1));
+    ordinal = 1;
+    if (cudaSetValidDevices((nint)(&ordinal),1) != cudaErrorInvalidDevice ||
+        cudaSetValidDevices((nint)(&ordinal),2) != cudaErrorInvalidValue ||
+        cudaSetValidDevices(IntPtr.Zero,1) != cudaErrorInvalidValue)
+        throw new Exception("Device priority validation");
+}
+Check(cudaInit(out int selected));
+if (selected != 0) throw new Exception("Device priority changed");
+Check(cudaShutdown(selected));
+Check(cudaSetValidDevices(IntPtr.Zero,0));
 if (prop.Name != Backend || prop.warpSize != 32 || prop.multiProcessorCount != 1 ||
     chosen != 0 || peer != 0 || cudaDeviceEnablePeerAccess(1,0U) != cudaErrorInvalidDevice ||
     cudaDeviceDisablePeerAccess(1) != cudaErrorInvalidDevice ||

@@ -184,7 +184,11 @@ public static partial class Cuda
     }
 
     private static unsafe int StartAscend(int device, (int limit, ulong value)[] limits)
+        => StartAscend(device,limits,out _);
+
+    private static unsafe int StartAscend(int device, (int limit, ulong value)[] limits, out bool retry)
     {
+        retry = false;
         PrimarySlot* p = AcquirePrimary(device);
         try
         {
@@ -205,7 +209,10 @@ public static partial class Cuda
                 p->Prepared = false;
                 p->Rollback = 0;
             }
-            else RollbackPrimary(p);
+            // Only a failed device selection with completed cleanup can
+            // fall through to another candidate. Runtime init and cleanup
+            // failures must remain visible to the caller.
+            else retry = RollbackPrimary(p) == cudaSuccess && limits == null;
             return rc;
         }
         finally { ReturnPrimary(p); }

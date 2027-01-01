@@ -6,14 +6,14 @@ const int count = 259;
 const ulong bytes = 1036UL;
 nint data = IntPtr.Zero;
 nint host = IntPtr.Zero;
-Check(cudaInit(0));
+Check(cudaInit(out int selected));
 try
 {
     Check(cudaGetDeviceCount(out int devices));
     Check(cudaGetDevice(out int current));
     Check(cudaGetDeviceProperties(out cudaDeviceProp prop, current));
     Check(cudaDeviceGetAttribute(out int cores, cudaDevAttrMultiProcessorCount, current));
-    if (devices < 1 || current != 0 || prop.Name.Length == 0 ||
+    if (devices < 1 || selected < 0 || selected >= devices || current != selected || prop.Name.Length == 0 ||
         cores <= 0 || prop.multiProcessorCount != cores)
         throw new Exception("Inconsistent device properties");
 
@@ -34,5 +34,5 @@ finally
 {
     if (host != IntPtr.Zero) cudaFreeHost(host);
     if (data != IntPtr.Zero) cudaFree(data);
-    cudaShutdown(0);
+    cudaShutdown(selected);
 }

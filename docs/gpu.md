@@ -1575,6 +1575,18 @@ buffer of at least 13 bytes. `cudaDeviceGetByPCIBusId(out int index, id)`
 accepts a full ID, an omitted domain or an omitted function. A virtual PCI ID
 is local to the VM or container. HCCS and UB may have no PCI ID at all.
 
+For automatic device selection use `Check(cudaInit(out int selected))` and
+pair it with `cudaShutdown(selected)`. [GpuDevices](../examples/GpuDevices)
+uses the selected ordinal for its properties and launch. NVIDIA delegates
+[device priorities](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html)
+to CUDART. CPU and Ascend copy `cudaSetValidDevices`'s list on the calling
+host thread. A zero length restores the default order. A rejected update
+keeps the prior list. The next automatic open tries candidates in order.
+It stops on failed runtime initialization or incomplete cleanup. Registration
+does not change the current device. `cudaInit(ordinal)` and `cudaSetDevice`
+remain explicit. Portable callers must still open a context before using
+memory or stream operations.
+
 For 950 SIMT, set stack and printf limits *before* the first device selection.
 `cudaInit(device, (cudaLimitStackSize, stackBytes), (cudaLimitPrintfFifoSize, fifoBytes))`
 does this between `aclInit` and `aclrtSetDevice`, using unsigned 64-bit byte

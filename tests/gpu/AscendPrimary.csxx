@@ -110,6 +110,69 @@ Expect(probe(3,0),selections+1);
 Expect(probe(5),-1);
 Check(cudaShutdown(0));
 Expect(probe(2),0);
+// Registering candidates does not acquire a context. Invalid partial
+// updates and mutation of the caller's storage must not affect the order.
+unsafe
+{
+    int* ids = stackalloc int[2];
+    ids[0] = 1;
+    ids[1] = 0;
+    Check(cudaSetValidDevices((nint)ids,2));
+    ids[0] = 0;
+    ids[1] = 2;
+    Expect(cudaSetValidDevices((nint)ids,2),cudaErrorInvalidDevice);
+    ids[1] = -1;
+    Expect(cudaSetValidDevices((nint)ids,2),cudaErrorInvalidDevice);
+    Expect(cudaSetValidDevices((nint)ids,3),cudaErrorInvalidValue);
+    Expect(cudaSetValidDevices(IntPtr.Zero,1),cudaErrorInvalidValue);
+    Expect(cudaSetValidDevices(IntPtr.Zero,-1),cudaErrorInvalidValue);
+    FailNext(403);
+    Expect(cudaSetValidDevices((nint)ids,1),403);
+}
+Expect(probe(2),0);
+Expect(probe(5),-1);
+Check(Task.Run(() => Stub.ResetList()).Result);
+Check(cudaInit(out int selected));
+Expect(selected,1);
+Expect(probe(5),1);
+Expect(probe(2),1);
+Check(cudaShutdown(selected));
+// A failed candidate must release both references before trying the next.
+foreach (int failure in new int[] {404,405})
+{
+    FailNext(failure);
+    Check(cudaInit(out selected));
+    Expect(selected,0);
+    Expect(probe(4,1),0);
+    Expect(probe(2),1);
+    Check(cudaShutdown(selected));
+}
+FailNext(404);
+FailNext(404);
+Expect(cudaInit(out selected),404);
+Expect(selected,-1);
+Expect(probe(2),0);
+FailNext(401);
+Expect(cudaInit(out selected),401);
+Expect(selected,-1);
+FailNext(404);
+FailNext(402);
+Expect(cudaInit(out selected),404);
+Expect(selected,-1);
+Expect(probe(2),1);
+Check(cudaInit(out selected));
+Expect(selected,1);
+Expect(probe(2),1);
+Check(cudaShutdown(selected));
+Check(cudaInit(0));
+Expect(probe(5),0);
+Check(cudaShutdown(0));
+Check(cudaSetValidDevices(IntPtr.Zero,0));
+Check(cudaInit());
+Check(cudaGetDevice(out selected));
+Expect(selected,0);
+Check(cudaShutdown(selected));
+Expect(probe(2),0);
 Console.WriteLine("Ascend primary context passed");
 
 static class Stub
@@ -118,6 +181,7 @@ static class Stub
     private static extern int Query(int key,int arg);
     public static int probe(int key,int arg = 0) => Query(key,arg);
     public static void FailNext(int code) => Expect(probe(1,code),0);
+    public static int ResetList() => cudaSetValidDevices(IntPtr.Zero,0);
     public static int Prepare()
     {
         for (int i=0; i<16; i++)

@@ -245,7 +245,31 @@ public static partial class Cuda
         return rc;
     }
     public static int cudaCtxResetPersistingL2Cache() => cudaErrorNotSupported;
-    public static int cudaSetValidDevices(nint device_arr, int len) => cudaErrorNotSupported;
+    // CUDART takes a borrowed array of int32 ordinals. Keep an immutable
+    // snapshot on the host thread and publish only after full validation.
+    [ThreadStatic] private static int[] preferredDevices;
+    public static unsafe int cudaSetValidDevices(nint device_arr, int len)
+    {
+        if (len == 0)
+        {
+            preferredDevices = null;
+            return cudaSuccess;
+        }
+        if (len < 0 || device_arr == IntPtr.Zero) return cudaErrorInvalidValue;
+        int rc = cudaProbeDeviceCount(out int count);
+        if (rc != cudaSuccess) return rc;
+        if (len > count) return cudaErrorInvalidValue;
+        int[] next = new int[len];
+        int* ids = (int*)device_arr;
+        for (int i = 0; i < len; i++)
+        {
+            int device = ids[i];
+            if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+            next[i] = device;
+        }
+        preferredDevices = next;
+        return cudaSuccess;
+    }
     public static int cudaDeviceGetNvSciSyncAttributes(nint nvSciSyncAttrList, int device, int flags) => cudaErrorNotSupported;
     public static int cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope) => cudaErrorNotSupported;
     public static int cudaDeviceGraphMemTrim(int device) => GpuGraphs.TrimMemory(device,false);
@@ -278,6 +302,47 @@ public static partial class Cuda
         nint ptr = Marshal.StringToCoTaskMemUTF8(pciBusId);
         try { return cudaDeviceGetByPCIBusId(out device, ptr); }
         finally { Marshal.FreeCoTaskMem(ptr); }
+#endif
+    }
+
+    // Request automatic selection explicitly. An ordinal passed to
+    // cudaInit(int) or cudaSetDevice(int) always takes precedence.
+    public static int cudaInit() => cudaInit(out _);
+    public static int cudaInit(out int device)
+    {
+        device = -1;
+#if CSXX_NVIDIA
+        int status = cudaGetDevice(out int current);
+        if (status != cudaSuccess) return status;
+        status = cudaInit(current);
+        if (status == cudaSuccess) device = current;
+        return status;
+#else
+        int[] choices = preferredDevices;
+        int count = 0;
+        if (choices == null)
+        {
+            int status = cudaProbeDeviceCount(out count);
+            if (status != cudaSuccess) return status;
+        }
+        else count = choices.Length;
+        int result = cudaErrorNoDevice;
+        for (int i = 0; i < count; i++)
+        {
+            int candidate = choices == null ? i : choices[i];
+#if CSXX_ASCEND
+            result = StartAscend(candidate,null,out bool retry);
+            if (result != cudaSuccess && !retry) return result;
+#else
+            result = cudaInit(candidate);
+#endif
+            if (result == cudaSuccess)
+            {
+                device = candidate;
+                return cudaSuccess;
+            }
+        }
+        return result;
 #endif
     }
 

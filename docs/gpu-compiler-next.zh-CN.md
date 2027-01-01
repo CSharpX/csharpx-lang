@@ -3280,3 +3280,10 @@ int sum = __reduce_add_sync(mask, value);
 2. [grid.hpp](../runtime/gpu/grid.hpp) 和 [aiv_warp.hpp](../runtime/gpu/aiv_warp.hpp) 都按 x 最快的顺序解码。把物理线程号依次除余 `bx, by, bz, gx, gy`，取出的余数依次为线程 x/y/z、块 x/y，最后的商为块 z。CPU 和 950 把原六维参数作为隐藏实参传给打包入口。A2/A3 把所有逻辑块放入同一次分阶段执行，网格屏障两侧的活跃数据各按线性线程号隔开。普通 warp 或块执行仍使用原始块原点。
 3. [emit.rs](../src/gpu/emit.rs) 的 `packed_lanes` 对 CPU 和 950 取 1024，A2/A3 取 `aiv_frame.max_block_threads`。该值已扣除共享、数学和活跃变量工作区。`gpu plan` 输出 `packed_grid_max_threads`。先验证每个维度以及单块线程数和网格块数，再判断 `gx*gy*gz > limit/bx/by/bz`，通过后才构造六维乘积。容量是整个网格的，不能再乘物理核心数。NVIDIA 继续使用原生网格和 CUDA occupancy。
 4. 测试 `cooperative_grid_remaps_3d_indices_only_for_eligible_calls` 在 CPU 和 950 生成代码上运行同一个坐标 helper，覆盖 96 线程打包和普通网格，以及局部屏障对打包的否决。`aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation` 用主机地址空间模型运行 A2/A3 源码，8 块共 384 和 1024 个线程，逐元素检查两次同步与缓冲区哨兵。`GridCapture.csxx` 覆盖 2×37 成功和 28×37 超额。以上均未验证芯片时序。超过片上预算的跨核同步仍需 P0.94 的阶段切分。
+
+## P0.96　按优先级选择设备与初始化失败恢复
+
+- [DeviceControl.csxx](../runtime/gpu/DeviceControl.csxx) 以 [CUDA 12.6 设备管理](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html) 为参照。NVIDIA 直接调用 CUDART。可移植后端把借用的 `int*` 复制到线程静态的 `int[]`，长度为 0 清空。非零空指针、负长度、长度超过设备数返回 1，无效序号返回 101。先检查所有元素再发布，失败后保留旧快照。设置列表不会切换上下文。
+- 自动选择走扩展 `cudaInit(out int selected)` 或 `cudaInit()`。显式序号仍然优先。ACL 路径未配置时按设备号从小到大尝试。成功后用返回值调用 `cudaShutdown(selected)`，全部失败时序号保持 -1。内存和流操作仍需要已打开的上下文。TorchSharp 的 `torch.cuda.set_device` 继续按显式序号工作。
+- [PrimaryContext.csxx](../runtime/gpu/PrimaryContext.csxx) 给 `StartAscend` 增加 `out bool retry`。只有选择设备失败且回滚完成才允许重试下一项。`aclInit` 失败或回滚未完成时保留错误，下一次打开相同序号先处理遗留的释放阶段。不要跨设备吞掉尚未释放的初始化引用。
+- [AscendPrimary.csxx](../tests/gpu/AscendPrimary.csxx) 在 GC 压力下测试指针内容改变、管理线程隔离、候选表原子更新、默认顺序、候选全部失效、单步失败和连续两步失败。C 模型退出时断言初始化计数和每个设备活动计数均为零。未来若做线程池迁移，请确保 `[ThreadStatic]` 引用数组仍由物理宿主线程持有并被 GC 扫描。

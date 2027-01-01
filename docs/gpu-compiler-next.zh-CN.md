@@ -2689,3 +2689,29 @@ NVIDIA、Ascend SIMT、A2/A3 和 CPU 上分配 4099 个票号。`GridExclusive()
 5. 进一步优化时先限定纯 `atomicAdd` 且旧值不可见的循环。仅在可证明每个 AIV
    写入不重叠的 GM 区域时分区，或为每核保留独立部分和再发第二个归约 kernel。
    旧值被使用、CAS 控制后续分支、可能有数组别名、调用者要求确定性时保留原路径。
+
+## P0.53 普通方法上的 MarshalAs 与调用约定
+
+TorchSharp 的 `scaled_dot_product_attention` 形参 `is_casual` 带
+`[MarshalAs(UnmanagedType.U1)]`。最小复现可以写成下面的普通方法。
+
+```csharp
+using System.Runtime.InteropServices;
+public static class Flags
+{
+    public static bool Read([MarshalAs(UnmanagedType.U1)] bool value = false) => value;
+}
+```
+
+`src/parser/declarations.rs::method_parameters_inner` 之前只有一个 `allow_com_attrs`
+开关。现在用 `ParameterAttrs` 表达三种语境。Managed 复用 interop 名称解析、
+参数个数和枚举成员检查，保留 bool、默认值和形参名，正常静态调用不挂 FFI。
+Com 保留原有的形参封送信息。原生导入、原生导出仍在 Reject 路径，避免静默接受
+后按错误的外部宽度传值。当前只验证普通形参，不向运行时反射公开元数据。
+
+`cargo test --bin csxx -- managed_parameter_marshaling` 检查全限定名、短名、重复、
+错误枚举、错误参数数目和外部边界。另跑 `cargo test --test com_interop`。
+Roslyn C# 14、CSharpX Debug 和 Release 都对默认值、命名实参 true 和显式 false
+取反分别输出 `False, True, True`。下一步若扩展 P/Invoke，应在 AST 中保留
+`I1/U1/Bool/VariantBool`，分别按有符号字节、无符号字节、32 位及 16 位封送。
+先用 C 函数检查返回值、ref/out 回写与符号扩展，再解禁相应原生形参。

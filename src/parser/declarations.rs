@@ -4,6 +4,13 @@ use crate::ast::*;
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterAttrs {
+    Reject,
+    Managed,
+    Com,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct Enclosing<'a> {
     pub(super) path: &'a str,
@@ -2351,7 +2358,7 @@ impl Reader<'_> {
     fn method_parameters_inner(
         &self,
         list: Node,
-        allow_com_attrs: bool,
+        attrs: ParameterAttrs,
         using_interop: bool,
     ) -> Result<(
         Vec<(Loc, Type, String)>,
@@ -2403,7 +2410,7 @@ impl Reader<'_> {
             let (param_attrs, after_attrs) = children.split_at(attr_count);
             let mut param_marshal: Option<ComMarshalAs> = None;
             if !param_attrs.is_empty() {
-                if !allow_com_attrs {
+                if attrs == ParameterAttrs::Reject {
                     return Err(self.unsupported(param_attrs[0]));
                 }
                 for &alist in param_attrs {
@@ -2420,7 +2427,7 @@ impl Reader<'_> {
                         let raw = self.callee(aname)?;
                         let short = self.parse_interop_attr_name(aname, &raw, using_interop)?;
                         match short {
-                            "In" | "Out" => {
+                            "In" | "Out" if attrs == ParameterAttrs::Com => {
                                 ensure!(
                                     aargs.is_none_or(|a| named(a).next().is_none()),
                                     "{}: error CSXX1002: [{short}] takes no arguments",
@@ -2437,8 +2444,17 @@ impl Reader<'_> {
                                     "{}: error CSXX1002: MarshalAs expects one UnmanagedType argument",
                                     self.loc(attr)
                                 );
-                                param_marshal =
-                                    Some(self.parse_unmanaged_type_arg(self.only_child(an[0])?)?);
+                                let arg = self.only_child(an[0])?;
+                                if attrs == ParameterAttrs::Managed && !using_interop {
+                                    ensure!(
+                                        self.callee(arg)?.starts_with(
+                                            "System.Runtime.InteropServices.UnmanagedType."
+                                        ),
+                                        "{}: error CSXX1003: UnmanagedType requires 'using System.Runtime.InteropServices;'",
+                                        self.loc(arg)
+                                    );
+                                }
+                                param_marshal = Some(self.parse_unmanaged_type_arg(arg)?);
                             }
                             _ => return Err(self.unsupported(attr)),
                         }
@@ -2493,7 +2509,7 @@ impl Reader<'_> {
             if receiver {
                 ensure!(
                     index == 0
-                        && !allow_com_attrs
+                        && attrs != ParameterAttrs::Com
                         && !is_scoped
                         && def_node.is_none()
                         && matches!(mod_word, None | Some("ref" | "in")),
@@ -2522,7 +2538,7 @@ impl Reader<'_> {
                 }
                 Some("params") => {
                     ensure!(
-                        !allow_com_attrs,
+                        attrs != ParameterAttrs::Com,
                         "{}: error CSXX2032: params arrays are not supported on [ComImport] methods",
                         self.loc(p)
                     );
@@ -2566,7 +2582,7 @@ impl Reader<'_> {
         }
         if let Some((kw, ty_node, id_node)) = trailing_params {
             ensure!(
-                !allow_com_attrs,
+                attrs != ParameterAttrs::Com,
                 "{}: error CSXX2032: params arrays are not supported on [ComImport] methods",
                 self.loc(kw)
             );
@@ -2617,7 +2633,8 @@ impl Reader<'_> {
         Vec<bool>,
         bool,
     )> {
-        let (p, d, i, sc, ip, _, extension) = self.method_parameters_inner(list, false, false)?;
+        let (p, d, i, sc, ip, _, extension) =
+            self.method_parameters_inner(list, ParameterAttrs::Reject, false)?;
         ensure!(
             !extension,
             "{}: error CSXX1003: 'this' parameter requires an extension method",
@@ -2928,8 +2945,13 @@ impl Reader<'_> {
         let [ty, id, list, tail @ ..] = decl else {
             return Err(self.unsupported(node));
         };
+        let attrs = if in_com_interface {
+            ParameterAttrs::Com
+        } else {
+            ParameterAttrs::Managed
+        };
         let (params, param_defaults, param_in, param_scoped, is_params, param_marshals, extension) =
-            self.method_parameters_inner(*list, in_com_interface, using_interop)?;
+            self.method_parameters_inner(*list, attrs, using_interop)?;
         ensure!(
             !extension,
             "{}: error CSXX1003: interfaces cannot declare extension methods",
@@ -3223,8 +3245,16 @@ impl Reader<'_> {
         let [list, rest @ ..] = tail else {
             return Err(self.unsupported(node));
         };
+        // A MarshalAs annotation on a managed call is metadata. Validate
+        // its spelling, but do not change the normal bool ABI or argument
+        // binding. Imports and exports need their own marshalling support.
+        let attrs = if external || is_export {
+            ParameterAttrs::Reject
+        } else {
+            ParameterAttrs::Managed
+        };
         let (params, param_defaults, param_in, param_scoped, is_params, _, extension) =
-            self.method_parameters_inner(*list, false, false)?;
+            self.method_parameters_inner(*list, attrs, using_interop)?;
         ensure!(
             !extension
                 || (flags.is_static
@@ -3486,6 +3516,49 @@ mod tests {
 
     fn read(source: &str) -> anyhow::Result<File> {
         parse(Path::new("Classes.csxx"), source)
+    }
+
+    #[test]
+    fn managed_parameter_marshaling_validates_metadata_without_changing_the_abi() {
+        let file = read(
+            r#"using System.Runtime.InteropServices;
+            public class Flags {
+                public static bool Read([MarshalAs(UnmanagedType.U1)] bool value = false) => value;
+                public static bool Read([MarshalAsAttribute(UnmanagedType.I1)] bool value, int n) => !value;
+            }"#,
+        )
+        .unwrap();
+        let method = &file.classes[0].methods[0];
+        assert!(method.ffi.is_none() && !method.external);
+        assert_eq!(method.params[0].1, Type::Bool);
+        assert!(method.param_defaults[0].is_some());
+        read(
+            r#"interface IFlags { bool Read([System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.U1)] bool value); }"#,
+        )
+        .unwrap();
+        for arg in [
+            "[MarshalAs(UnmanagedType.Missing)]",
+            "[MarshalAs(1)]",
+            "[MarshalAs(UnmanagedType.U1,UnmanagedType.I1)]",
+            "[MarshalAs(UnmanagedType.U1),MarshalAs(UnmanagedType.U1)]",
+            "[Other]",
+        ] {
+            let src = format!(
+                "using System.Runtime.InteropServices; class N {{
+                static bool F({arg} bool value) => value; }}"
+            );
+            assert!(read(&src).is_err(), "{arg}");
+        }
+        for src in [
+            "class N { static bool F([MarshalAs(UnmanagedType.U1)] bool v) => v; }",
+            r#"using System.Runtime.InteropServices; class N {
+                [DllImport("x")] static extern bool F([MarshalAs(UnmanagedType.U1)] bool v); }"#,
+            r#"using System.Runtime.InteropServices; class N {
+                [UnmanagedCallersOnly(EntryPoint="f")] static int F([MarshalAs(UnmanagedType.U1)] int v) => v; }"#,
+        ] {
+            assert!(read(src).is_err(), "{src}");
+        }
     }
 
     #[test]

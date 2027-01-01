@@ -14,7 +14,7 @@ public static partial class torch
                 throw new ArgumentException("Interpolation gradient shape mismatch.");
             if (!is_floating_point() && (dtype != uint8 || inverse || !plan.Nearest && plan.Rank != 2))
                 throw new ArgumentException("Expected floating point input, a byte image or nearest-neighbor byte data.");
-            if (plan.Antialias && (dtype == float16 || dtype == bfloat16))
+            if (plan.Antialias && (dtype == float16 || dtype == torch.bfloat16))
                 throw new ArgumentException("Antialiasing requires float, double or byte images.");
             Tensor data;
 #if CSXX_GPU_HOST

@@ -1,5 +1,6 @@
 {
   "match": {
+    "outer_method_group": { "stdout": "49\n17\nTrue\n25\n102\n24\n35\n46\n83\nnested\n" },
     "product_index": { "unsafe": true, "stdout": "17\n17\n17\n34\n17\n6\n" },
     "pointer_call_target": { "unsafe": true, "stdout": "12\n2\n52\n40\n5\n58\n723\n723\n9\n83\n83\n11\n20\n" },
     "pointer_projection": { "unsafe": true, "stdout": "17\n51\n215\nTrue\n23\n56\n23\n24\nonce\n56\n56\n56\n56\n56\n56\nTrue\n8\n" },
@@ -330,6 +331,7 @@
     "ambiguous_shape": { "roslyn": "CS0121", "csxx": "CSXX2008" },
     "inherited_ambiguity": { "roslyn": "CS0121", "csxx": "CSXX2008" },
     "method_group_widen": { "roslyn": "CS0123", "csxx": "CSXX2025" },
+    "outer_instance_group": { "roslyn": "CS0120", "csxx": "CSXX2017" },
     "method_result_widen": { "roslyn": "CS0407", "csxx": "CSXX2025" },
     "sequence_values": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "ambiguous_collection": { "roslyn": "CS0121", "csxx": "CSXX2008" },

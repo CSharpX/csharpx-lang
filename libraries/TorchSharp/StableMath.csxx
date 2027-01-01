@@ -30,7 +30,7 @@ public static partial class torch
         {
             if (dtype == float64) return x;
             if (dtype == float16) return (float)(Half)x;
-            if (dtype == bfloat16) return (float)(CSharpX.BFloat16)(float)x;
+            if (dtype == torch.bfloat16) return (float)(CSharpX.BFloat16)(float)x;
             return (float)x;
         }
 

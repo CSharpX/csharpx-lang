@@ -317,6 +317,8 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         // partial files do not affect the result.
         let mut bases = HashMap::<String, Vec<String>>::new();
         let mut visible = HashMap::<String, HashSet<String>>::new();
+        let mut lexical_methods = HashMap::<String, HashSet<String>>::new();
+        let mut inherited_methods = HashMap::<String, HashSet<String>>::new();
         for file in units.iter() {
             let mut resolver = file_resolver(
                 &mut required,
@@ -334,6 +336,18 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             for c in &file.classes {
                 resolver.enclosing = Some(&c.name);
                 resolver.parameters = &c.type_params;
+                // These names shadow outer method groups even when private.
+                // Keep them out of the tables used by static imports.
+                let methods = lexical_methods.entry(c.name.clone()).or_default();
+                let inherited = inherited_methods.entry(c.name.clone()).or_default();
+                for method in &c.methods {
+                    if method.computed_property().is_none() {
+                        methods.insert(method.name.clone());
+                        if method.access != ast::Access::Private {
+                            inherited.insert(method.name.clone());
+                        }
+                    }
+                }
                 let values = visible.entry(c.name.clone()).or_default();
                 values.extend(
                     c.fields
@@ -363,6 +377,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 }
             }
         }
+        static_members.lexical_methods = lexical_methods;
         for (class, direct) in &bases {
             if !nested_owners.contains(class)
                 && !class
@@ -383,6 +398,13 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                     if let Some(outer) = static_members.outer_values.get_mut(class) {
                         outer.extend(values.iter().cloned());
                     }
+                }
+                if let Some(methods) = inherited_methods.get(base) {
+                    static_members
+                        .lexical_methods
+                        .entry(class.clone())
+                        .or_default()
+                        .extend(methods.iter().cloned());
                 }
                 pending.extend(bases.get(base).into_iter().flatten());
             }
@@ -968,6 +990,7 @@ struct SourceSymbols {
     methods: HashMap<String, HashSet<String>>,
     values: HashMap<String, HashSet<String>>,
     outer_values: HashMap<String, HashSet<String>>,
+    lexical_methods: HashMap<String, HashSet<String>>,
 }
 
 impl SourceSymbols {
@@ -1074,11 +1097,22 @@ impl Resolver<'_> {
         None
     }
 
-    fn static_value_owner(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
+    fn static_value_owner(&self, loc: &Loc, name: &str, groups: bool) -> Result<Option<String>> {
         if let Some(class) = self.enclosing
             && !self.is_type_param(name)
             && !self.values.iter().any(|s| s.names.contains(name))
         {
+            let has_group = |scope: &str| {
+                groups
+                    && self
+                        .static_members
+                        .lexical_methods
+                        .get(scope)
+                        .is_some_and(|methods| methods.contains(name))
+            };
+            if has_group(class) {
+                return Ok(None);
+            }
             for outer in ancestors(class)
                 .skip(1)
                 .take_while(|s| *s != self.namespace)
@@ -1088,6 +1122,7 @@ impl Resolver<'_> {
                     .outer_values
                     .get(outer)
                     .is_some_and(|values| values.contains(name))
+                    || has_group(outer)
                 {
                     return Ok(Some(outer.to_owned()));
                 }
@@ -1105,14 +1140,14 @@ impl Resolver<'_> {
     }
 
     fn static_value(&self, loc: &Loc, name: &str) -> Result<Option<E>> {
-        let Some(declaring) = self.static_value_owner(loc, name)? else {
+        let Some(declaring) = self.static_value_owner(loc, name, true)? else {
             return Ok(None);
         };
         if self.enums.contains_key(&declaring) {
             return self.enum_constant(loc, &declaring, name);
         }
-        // Keep the normal qualified field access. The same assignment,
-        // accessibility and constant-folding rules apply to both spellings.
+        // Qualify before delegate conversion so argument probing and lowering
+        // see the same receiver, including a generic owner's captured prefix.
         let owner = Expr {
             loc: loc.clone(),
             label: None,
@@ -2435,7 +2470,7 @@ impl Resolver<'_> {
                         // brought into scope by using static. Keep the entire
                         // value path and invoke on it exactly once.
                         if hit.is_none()
-                            && let Some(resolved) = self.static_value_owner(loc, first)?
+                            && let Some(resolved) = self.static_value_owner(loc, first, false)?
                         {
                             hit = Some((resolved, owner));
                         }

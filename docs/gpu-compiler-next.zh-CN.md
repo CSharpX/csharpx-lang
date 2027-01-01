@@ -3180,3 +3180,9 @@ int sum = __reduce_add_sync(mask, value);
 - `linalg.cross`、`linalg.vecdot`、`vdot`、`kron`、`vander` 和 `linalg.vander` 组合已有的视图、乘法、扫描与归约。仅覆盖现有实数存储。`cross` 在两个操作数上都使用 Tensor。上游 `torch.cross` 和实例方法的第二操作数声明为 Scalar，无法表达第二个三维向量，保留为签名差异。
 - [Blas.csxx](../libraries/TorchSharp/Blas.csxx) 的 `addmm_`、`addmv_`、`addr_`、`addbmm_` 和扩展 `baddbmm_` 先求积再更新。加数不能在原地扩展，`beta=0` 不读其旧值参与计算，保留零梯度。沿用视图基张量的历史快照和版本检查。部分重叠写入会拒绝。`addmm` 与 `addmv` 保留旧版可省略的缩放参数。`matmul`、`mm`、`mv` 的右参数统一为 `target`，`bmm` 为 `batch2`。命名参数调用需检查。
 - [TorchContractions](../tests/gpu/TorchContractions.csxx) 覆盖返回身份、失败不写入、非方阵、轴对、向量端点和长条矩阵。`verify_torchsharp.py` 的 `products`、`product_updates`、`contractions`、`matmul_layouts` 对照 282 个张量、6637 个值，主机与 CPU 设备路径最大绝对误差均为 4.77×10⁻⁷。
+
+## P0.82　嵌套类型引用外层静态方法组
+
+`Outer.Inner` 内部直接写 `Apply(Square)` 与 `Apply(Outer.Square)` 的调用、委托身份和重载选择应一致。旧版在第一种写法报告 CSXX2005。[namespaces.rs](../src/namespaces.rs) 的 `resolve` 收集各分部声明和可继承的方法名，和仅包含导入可见成员的表分开。`static_value_owner` 先检查参数、局部名称及当前类型，之后逐层查找最近的外层声明。`static_value` 使用 `declaring_type` 恢复泛型实参前缀并构造 `Member(TypeName(...), name)`。这样参数预判和闭包转换接收到同一已限定表达式。方法名不能充当点分接收者的字段，也不会授予外层实例访问权。
+
+[TorchSharp 的 addbmm_](../libraries/TorchSharp/Blas.csxx) 将私有静态方法 `SumProducts` 作为更新回调。在 `Tensor` 内部需要写 `torch.bfloat16` 指定类型常量，`bfloat16` 同时是张量方法名。移植后运行 `cargo test --locked --offline --test functional --test inference --test namespaces --test using_static --test objects` 和 `TorchContractions`。参照程序在 Roslyn 5.9 / .NET 10 与 CSharpX 均输出 `49 17 True 25 102 24 35 46 83 nested`，缺少外层实例的反例分别返回 CS0120 和 CSXX2017。

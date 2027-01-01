@@ -76,7 +76,7 @@ public static partial class torch
             Tensor output;
             // ATen rounds intermediates in the input dtype for these
             // operations. A widened fused map loses those rounding points.
-            if ((type == float16 || type == bfloat16) &&
+            if ((type == float16 || type == torch.bfloat16) &&
                 (op == PairKind.BinaryEntropy || op == PairKind.LogitEntropy ||
                  op == PairKind.KL || op == PairKind.LogKL ||
                  op == PairKind.XLogY || op == PairKind.XLog1pY))

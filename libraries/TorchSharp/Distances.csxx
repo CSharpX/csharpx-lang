@@ -105,7 +105,7 @@ public static partial class torch
         }
 
         private static Tensor Accumulator(Tensor x)
-            => x.dtype == float16 || x.dtype == bfloat16 ? x.to_type(float32) : x;
+            => x.dtype == float16 || x.dtype == torch.bfloat16 ? x.to_type(float32) : x;
 
         private static Tensor RowSquares(Tensor input, int rows, int width)
         {

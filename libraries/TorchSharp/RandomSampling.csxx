@@ -149,13 +149,13 @@ public static partial class torch
                 (dtype != float64 && float.IsInfinity((float)(high - low))))
                 throw new ArgumentException("Expected finite uniform bounds and a floating dtype.");
             bool wide = dtype == float64;
-            bool reduced = dtype == float16 || dtype == bfloat16;
+            bool reduced = dtype == float16 || dtype == torch.bfloat16;
             float a = (float)low;
             float span = (float)high - a;
             float top = dtype == float16 ? (float)(Half)high :
-                (dtype == bfloat16 ? (float)(CSharpX.BFloat16)(float)high : (float)high);
+                (dtype == torch.bfloat16 ? (float)(CSharpX.BFloat16)(float)high : (float)high);
             float bottom = dtype == float16 ? (float)(Half)low :
-                (dtype == bfloat16 ? (float)(CSharpX.BFloat16)a : a);
+                (dtype == torch.bfloat16 ? (float)(CSharpX.BFloat16)a : a);
             if (!wide && (float.IsInfinity(top) || float.IsInfinity(bottom) || float.IsInfinity(span)))
                 throw new ArgumentException("Uniform range exceeds dtype.");
             int[] order = DrawOrder();
@@ -213,7 +213,7 @@ public static partial class torch
             }
             bool wide = dtype == float64;
             int main = count - count % 16;
-            int tail = dtype == float16 || dtype == bfloat16 ? main : count;
+            int tail = dtype == float16 || dtype == torch.bfloat16 ? main : count;
             long draws = main == count ? count : tail + 16L;
             uint[] words = g.DrawWords(wide ? draws * 2L : draws);
             for (int i = 0; i < main; i += 16) NormalBlock(words, i, origin + i, mean, std, wide);

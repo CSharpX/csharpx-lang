@@ -1,0 +1,7 @@
+using System;
+class Outer {
+    int Square(int n) => n * n;
+    public class Inner {
+        public Func<int,int> Get() => Square;
+    }
+}

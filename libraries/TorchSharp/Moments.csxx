@@ -120,7 +120,7 @@ public static partial class torch
                 throw new ArgumentException("Variance and standard deviation require floating data.");
             var plan = new ReductionPlan(dimensions, dims, keepdim);
             Tensor source = kind == dtype ? this : to_type(kind);
-            if (kind == float16 || kind == bfloat16) source = source.to_type(float32);
+            if (kind == float16 || kind == torch.bfloat16) source = source.to_type(float32);
             Tensor x = plan.Matrix(source);
             Tensor stat = new Tensor(new long[] { plan.Rows }, x.dtype);
             Tensor avg = new Tensor(new long[] { plan.Rows }, x.dtype);

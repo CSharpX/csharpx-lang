@@ -49,6 +49,14 @@ fn for_and_foreach_captures_instance_binding_and_method_groups() {
 }
 
 #[test]
+fn nested_method_groups_use_lexical_owners() {
+    run(
+        include_str!("compatibility/match/outer_method_group.csxx"),
+        "49\n17\nTrue\n25\n102\n24\n35\n46\n83\nnested\n",
+    );
+}
+
+#[test]
 fn immutable_invocation_lists_and_method_identity() {
     run(
         include_str!("compatibility/match/multicast.csxx"),
@@ -157,6 +165,10 @@ fn unsafe_or_ambiguous_conversions_have_source_diagnostics() {
             "CSXX2025",
         ),
         ("delegate int Bad(ref int n);", "CSXX2025"),
+        (
+            include_str!("compatibility/reject/outer_instance_group.csxx"),
+            "CSXX2017",
+        ),
         (
             include_str!("compatibility/reject/static_capture.csxx"),
             "CSXX2025",

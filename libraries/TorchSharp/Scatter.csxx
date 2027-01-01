@@ -168,7 +168,7 @@ public static partial class torch
             for (int i = 0; i < starts.Length; i++)
                 if (starts[i] < 0 || starts[i] > count - width || starts[i] % width != 0)
                     throw new ArgumentOutOfRangeException("Scatter destination out of range.");
-            if (add && !roundSteps && (dtype == float16 || dtype == bfloat16))
+            if (add && !roundSteps && (dtype == float16 || dtype == torch.bfloat16))
                 return to_type(float32).UpdateBlocks(index, source.to_type(float32), starts, width, true).to_type(dtype);
             Tensor result = new Tensor(dimensions, dtype);
             result.version.Placement = placement;

@@ -16,7 +16,7 @@ public static partial class torch
                 Tensor output = new Tensor(shape,float32);
                 output.version.Placement = ResolvePlacement(this);
                 nint dst = DisposeScope.Output((ulong)output.nbytes,out long owner);
-                int precision = dtype == float16 ? 1 : dtype == bfloat16 ? 2 : 0;
+                int precision = dtype == float16 ? 1 : dtype == torch.bfloat16 ? 2 : 0;
                 int offset = 0;
                 while (offset < output.count)
                 {

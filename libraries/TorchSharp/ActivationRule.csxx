@@ -123,7 +123,7 @@ public static partial class torch
     {
         private Tensor ActivationData(ActivationRule rule, Tensor gradient)
         {
-            if (rule.Kind == ActivationKind.Logit && gradient is null && (dtype == float16 || dtype == bfloat16))
+            if (rule.Kind == ActivationKind.Logit && gradient is null && (dtype == float16 || dtype == torch.bfloat16))
                 return ReducedLogit(rule);
 #if CSXX_GPU_HOST
             if (count > 0 && dtype != float64 && Accelerate(this, gradient))
@@ -175,7 +175,7 @@ public static partial class torch
         {
             // The derivative observes the rounded *result*. Preserve the
             // reduced add boundary and reuse the forward storage on device.
-            bool reduced = dtype == float16 || dtype == bfloat16;
+            bool reduced = dtype == float16 || dtype == torch.bfloat16;
             if (rule.Kind == ActivationKind.Expm1)
                 return GradMode.Enabled || reduced ? g.mul(output.add(1.0f)) : output.ActivationData(rule,g);
             if (rule.Kind == ActivationKind.Log1p && (GradMode.Enabled || reduced))

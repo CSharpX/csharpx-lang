@@ -1035,6 +1035,19 @@ weights in 24 steps. It checks both parameters and the mean square error.
   Implicit conversions accept real primitives, Half, BFloat16 and
   `(float,float)` and `System.Numerics.Complex`. A nonzero imaginary
   component cannot be filled into real storage.
+- [Fourier transforms](../libraries/TorchSharp/Fourier.csxx) expose
+  all 22 declarations in the pinned `torch.fft` namespace. Use
+  `fft.fft_(x)` for the forward transform and `fft.ifft(y)` for its inverse.
+  The trailing underscore follows TorchSharp's naming for a method inside
+  a class named `fft`. The operation returns a new tensor. For an odd
+  real signal length, pass that length to `irfft` to recover the original.
+  The [engine](../libraries/TorchSharp/FourierEngine.csxx) supports
+  complex64 and complex128 and corresponding real input, with integral
+  inputs promoted to FP32. Half and BFloat16 transforms are not available.
+  Complex64 device passes share a [Stockham stage](../libraries/TorchSharp/Kernels.Fourier.Shared.csxx)
+  with the host. The latter computes in FP64, including for complex64 input.
+  Twiddle generation is on the host. The `fourier` differential group covers
+  spectra, frequencies, shifts and reverse mode.
 - [Complex views](../libraries/TorchSharp/ComplexViews.csxx) support
   `complex64` and `complex128` with two adjacent real lanes. Use
   `item<(float,float)>()` or `item<System.Numerics.Complex>()` for a

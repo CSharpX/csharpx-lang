@@ -1,0 +1,55 @@
+using System;
+using System.Numerics;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var device=CPU;
+#if CSXX_GPU_HOST
+device=CUDA;
+#endif
+var x=tensor(new float[]{1,2,3,4},device:device,requires_grad:true);
+var spectrum=fft.fft_(x);
+var loss=spectrum.view_as_real().square().sum();
+#if CSXX_GPU_HOST
+if (!spectrum.is_device_resident || !loss.is_device_resident || scope.Downloads!=0)
+    throw new Exception("FFT signal left device");
+#endif
+loss.backward();
+if (spectrum[1].ToScalar().ToComplexFloat64()!=new Complex(-2,2) || loss.item<float>()!=120 ||
+    x.grad.ReadCpuSingle(0)!=8 || x.grad.ReadCpuSingle(3)!=32)
+    throw new Exception("Fourier order or adjoint");
+var grid=arange(15,dtype:float32,device:device).reshape(3,5);
+var halfPlane=fft.rfft2(grid,norm:FFTNormType.Ortho);
+if (halfPlane.size(1)!=3 || fft.irfft2(halfPlane).size(-1)!=4 ||
+    !fft.irfft2(halfPlane,s:new long[]{3,5},norm:FFTNormType.Ortho).allclose(grid,atol:1e-5))
+    throw new Exception("odd frequency reconstruction");
+var prime=arange(37,dtype:float32,device:device);
+#if CSXX_GPU_HOST
+long before=scope.Downloads;
+#endif
+var restored=fft.irfft(fft.rfft(prime),37);
+#if CSXX_GPU_HOST
+if (scope.Downloads!=before || !restored.is_device_resident) throw new Exception("Bluestein signal left device");
+#endif
+if (!restored.allclose(prime,atol:2e-5)) throw new Exception("prime convolution");
+var h=fft.ihfftn(grid,dim:new long[]{1,0},norm:FFTNormType.Forward);
+var round=fft.hfftn(h,s:new long[]{5,3},dim:new long[]{1,0},norm:FFTNormType.Forward);
+if (!round.allclose(grid,atol:1e-5)) throw new Exception("Hermitian multidimensional round trip");
+var bins=fft.fftfreq(8,0.5,dtype:float64,device:device,requires_grad:true);
+if (!bins.is_leaf || !bins.requires_grad || bins.ReadCpuDouble(4)!=-1.0 ||
+    fft.rfftfreq(8,0.5,device:device).ReadCpuSingle(4)!=1.0f)
+    throw new Exception("Nyquist bin");
+if (!fft.ifftshift(fft.fftshift(grid)).allclose(grid) ||
+    fft.fft_(tensor(new double[]{1.0,2.0},device:device),n:1)[0].item<Complex>()!=Complex.One)
+    throw new Exception("shift or trim");
+int rejected=0;
+try { fft.rfft(spectrum); } catch (ArgumentException) { rejected++; }
+try { fft.fft_(x,0); } catch (ArgumentException) { rejected++; }
+try { fft.fft2(x); } catch (ArgumentException) { rejected++; }
+try { fft.ifftn(grid,dim:new long[]{1,-1}); } catch (ArgumentException) { rejected++; }
+try { fft.hfft2(grid,s:new long[]{5}); } catch (ArgumentException) { rejected++; }
+try { fft.irfft(ones(1)); } catch (ArgumentException) { rejected++; }
+try { fft.fftfreq(3,dtype:int64); } catch (ArgumentException) { rejected++; }
+if (rejected!=7) throw new Exception("FFT validation");
+Console.WriteLine("Fourier transforms, frequencies and adjoints passed");

@@ -5046,6 +5046,55 @@ def complex_arithmetic(s):
         s.check(z+"Stable",f"{z}Big.hypot({z}Big)",torch.hypot(p,p))
 
 
+def fourier(s):
+    rng=torch.Generator().manual_seed(434)
+    for i,(real,kind) in enumerate(((torch.float32,torch.complex64),(torch.float64,torch.complex128))):
+        z=f"fourier{i}"
+        a=s.tensor(z+"A",torch.randn(2,3,5,dtype=real,generator=rng),True,real)
+        x=s.tensor(z+"X",torch.randn(2,3,5,dtype=kind,generator=rng),True,kind)
+        for j,(base,args,cs) in enumerate([
+            ("fft",{"n":8,"dim":-1},"8,-1"),
+            ("ifft",{"n":4,"dim":1},"4,1"),
+            ("rfft",{"n":7,"dim":1},"7,1"),
+            ("irfft",{"n":7,"dim":-1},"7,-1"),
+            ("hfft",{"n":6,"dim":1},"6,1"),
+            ("ihfft",{"n":6,"dim":0},"6,0"),
+        ]):
+            for r,(suffix,kw,params) in enumerate([
+                ("",args,cs),
+                ("2",{"s":(5,4),"dim":(-1,0)},"new long[]{5,4},new long[]{-1,0}"),
+                ("n",{"s":(-1,6),"dim":(1,2)},"new long[]{-1,6},new long[]{1,2}"),
+            ]):
+                method=base+suffix
+                api="fft_" if method=="fft" else method
+                mode=("backward","forward","ortho")[(i+j+r)%3]
+                value,src=(a,z+"A") if base in ("rfft","ihfft") else (x,z+"X")
+                ref=getattr(torch.fft,method)(value,**kw,norm=mode)
+                name=z+method
+                s.line(f"var {name}=fft.{api}({src},{params},FFTNormType.{mode.title()});")
+                s.check(name,name,ref)
+                seed=s.tensor(name+"Seed",torch.randn(ref.shape,dtype=ref.dtype,generator=rng),False,ref.dtype)
+                dx=torch.autograd.grad(ref,value,seed)[0]
+                s.check(name+"Grad",f"autograd.grad(new Tensor[] {{{name}}},new Tensor[] {{{src}}},"
+                        f"new Tensor[] {{{name}Seed}})[0]",dx)
+        for n in (1,4,7,12,17,37,64,99):
+            name=z+"N"+str(n)
+            p=s.tensor(name+"X",torch.randn(2,n,dtype=kind,generator=rng)/4,False,kind)
+            s.line(f"var {name}=fft.fft_({name}X);")
+            s.check(name,name,torch.fft.fft(p))
+            s.check(name+"Back",f"fft.ifft({name})",p)
+        for n in (0,1,6,9):
+            for op in ("fftfreq","rfftfreq"):
+                s.check(z+op+str(n),f"fft.{op}({n},0.25,{s.device}dtype:{dtype_name(real)})",
+                        getattr(torch.fft,op)(n,0.25,dtype=real))
+        s.check(z+"Roll",f"fft.fftshift({z}X)",torch.fft.fftshift(x))
+        s.check(z+"Unroll",f"fft.ifftshift({z}A,new long[]{{0,2}})",torch.fft.ifftshift(a,(0,2)))
+        s.check(z+"Natural",f"fft.irfftn({z}X)",torch.fft.irfftn(x))
+        s.check(z+"Default",f"fft.fftn({z}A)",torch.fft.fftn(a))
+        s.check(z+"Default2",f"fft.fft2({z}X)",torch.fft.fft2(x))
+        s.check(z+"Resize",f"fft.fftn({z}A,s:new long[]{{4,7}})",torch.fft.fftn(a,s=(4,7)))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5181,6 +5230,7 @@ GROUPS = (
     ldl_factors,
     complex_views,
     complex_arithmetic,
+    fourier,
 )
 
 

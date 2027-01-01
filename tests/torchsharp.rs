@@ -1269,3 +1269,11 @@ fn complex_products_branch_cuts_and_gradients() {
         "Complex products, branch cuts and gradients passed\n"
     );
 }
+
+#[test]
+fn fourier_mixed_radix_hermitian_and_adjoint() {
+    assert_eq!(
+        run(include_str!("gpu/TorchFFT.csxx"), true),
+        "Fourier transforms, frequencies and adjoints passed\n"
+    );
+}

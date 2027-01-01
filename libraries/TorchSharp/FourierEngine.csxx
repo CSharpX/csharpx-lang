@@ -1,0 +1,183 @@
+using System;
+
+namespace TorchSharp;
+
+public enum FFTNormType { Backward = 0, Forward = 1, Ortho = 2 }
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static double FourierScale(int width, bool inverse, FFTNormType norm)
+        {
+            if (norm == FFTNormType.Ortho) return 1.0 / Math.Sqrt(width);
+            if (norm == FFTNormType.Backward) return inverse ? 1.0 / width : 1.0;
+            if (norm == FFTNormType.Forward) return inverse ? 1.0 : 1.0 / width;
+            throw new ArgumentException("Unknown FFT normalization.");
+        }
+
+        // Return zero for a large prime remainder. The whole axis then
+        // uses Bluestein convolution instead of a quadratic prime stage.
+        private static int SmallRadix(int n)
+        {
+            if ((n & 1)==0) return 2;
+            for (int r=3;r<=31;r+=2) if (n%r==0) return r;
+            return 0;
+        }
+
+        internal Tensor FourierLast(bool inverse, FFTNormType norm)
+        {
+            int n = (int)size(-1);
+            double scale = FourierScale(n,inverse,norm);
+            if (count==0 || n==1) return clone();
+            int stages=0;
+            int remaining=n;
+            while (remaining>1)
+            {
+                int radix=SmallRadix(remaining);
+                if (radix==0) break;
+                stages++;
+                remaining/=radix;
+            }
+            Tensor result;
+            using (torch.no_grad())
+            {
+                Tensor data=detach();
+                result=remaining==1 ? data.Stockham(n,inverse,stages,scale) : data.ChirpTransform(n,inverse,scale);
+            }
+            return Track(result,Op.Fourier,this,null,1.0f,inverse ? 1 : 0,(int)norm);
+        }
+
+        private static Tensor FourierAdjoint(Tensor grad, GradNode node)
+        {
+            FFTNormType norm=(FFTNormType)node.Second;
+            FFTNormType dual=norm==FFTNormType.Backward ? FFTNormType.Forward :
+                norm==FFTNormType.Forward ? FFTNormType.Backward : FFTNormType.Ortho;
+            return grad.FourierLast(node.Axis==0,dual);
+        }
+
+        private static void FillRoots(double[] table, int width, bool inverse)
+        {
+            double sign=inverse ? 1.0 : -1.0;
+            for (int i=0;i<width;i++)
+            {
+                long quarter=4L*i;
+                if (quarter%width==0)
+                {
+                    int k=(int)(quarter/width);
+                    table[2*i]=k==0 ? 1.0 : k==2 ? -1.0 : 0.0;
+                    table[2*i+1]=k==1 ? sign : k==3 ? -sign : 0.0;
+                }
+                else
+                {
+                    double phase=sign*Math.Tau*i/width;
+                    table[2*i]=Math.Cos(phase);
+                    table[2*i+1]=Math.Sin(phase);
+                }
+            }
+        }
+
+        private Tensor Stockham(int n, bool inverse, int stages, double scale)
+        {
+            Tensor result=new Tensor(dimensions,dtype);
+            result.version.Placement=version.Placement;
+            double[] roots=new double[2*n];
+            FillRoots(roots,n,inverse);
+#if CSXX_GPU_HOST
+            if (dtype==complex64 && Accelerate(this))
+            {
+                DeviceStockham(result,roots,n,stages,(float)scale);
+                return result;
+            }
+#endif
+            EnsureHost(false);
+            double[] a=new double[2*count];
+            double[] b=new double[2*count];
+            for (int i=0;i<count;i++)
+            {
+                var value=ComplexAt(Address(i));
+                a[2*i]=value.Real;
+                a[2*i+1]=value.Imaginary;
+            }
+            int groups=1;
+            for (int pass=0;pass<stages;pass++)
+            {
+                int radix=SmallRadix(n/groups);
+                int jobs=radix==2 ? count/2 : count;
+                HostFourier.FourierStage(a,roots,b,n,groups,radix,jobs,pass==stages-1 ? scale : 1.0);
+                double[] next=a;
+                a=b;
+                b=next;
+                groups*=radix;
+            }
+            for (int i=0;i<count;i++) result.WriteComplex(i,a[2*i],a[2*i+1]);
+            return result;
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceStockham(Tensor result, double[] roots, int n, int stages, float scale)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                using var table=new Tensor(new long[]{2*n},float32);
+                for (int i=0;i<roots.Length;i++) table.version.Full[i]=(float)roots[i];
+                nint input=DisposeScope.Input(this,0);
+                nint coefficients=DisposeScope.Input(table,1);
+                nint dst=DisposeScope.Output((ulong)nbytes,out long owner);
+                nint work=stages==1 ? IntPtr.Zero : DisposeScope.Workspace(2,(ulong)nbytes);
+                int groups=1;
+                for (int pass=0;pass<stages;pass++)
+                {
+                    int radix=SmallRadix(n/groups);
+                    int jobs=radix==2 ? count/2 : count;
+                    int blocks=Math.Min(65535,1+(jobs-1)/256);
+                    nint output=((stages-pass)&1)==1 ? dst : work;
+                    Cuda.Check(Kernels.FourierStage(blocks,256,input,coefficients,output,n,groups,radix,jobs,
+                              pass==stages-1 ? scale : 1.0f,DisposeScope.BeginDispatch()));
+                    input=output;
+                    groups*=radix;
+                }
+                result.AttachDevice(dst,owner);
+                if (own) result.EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private Tensor ChirpTransform(int n, bool inverse, double scale)
+        {
+            int m=1;
+            int stages=0;
+            while (m<2L*n-1)
+            {
+                if (m>int.MaxValue/4) throw new ArgumentException("FFT convolution exceeds the array size limit.");
+                m*=2;
+                stages++;
+            }
+            if ((long)(count/n)*m>int.MaxValue/2) throw new ArgumentException("FFT workspace is too large.");
+            var chirp=new Tensor(new long[]{n},dtype);
+            var kernel=new Tensor(new long[]{m},dtype);
+            double angle=(inverse ? Math.PI : -Math.PI)/n;
+            for (int i=0;i<n;i++)
+            {
+                double phase=angle*((long)i*i%(2L*n));
+                double x=Math.Cos(phase);
+                double y=Math.Sin(phase);
+                chirp.WriteComplex(i,x,y);
+                kernel.WriteComplex(i,x,-y);
+                if (i!=0) kernel.WriteComplex(m-i,x,-y);
+            }
+            chirp.Place(PreferredDevice);
+            kernel.Place(PreferredDevice);
+            long[] tail=shape;
+            tail[tail.Length-1]=m-n;
+            Tensor padded=torch.cat(new Tensor[]{this*chirp,torch.zeros(tail,dtype:dtype,device:PreferredDevice)},-1);
+            Tensor signal=padded.Stockham(m,false,stages,1.0);
+            Tensor filter=kernel.Stockham(m,false,stages,1.0);
+            Tensor convolved=(signal*filter).Stockham(m,true,stages,scale/m);
+            return convolved.narrow(-1,0,n)*chirp;
+        }
+    }
+}

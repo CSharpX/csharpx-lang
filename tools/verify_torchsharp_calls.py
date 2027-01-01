@@ -138,7 +138,7 @@ def main():
     parser.add_argument("report", type=Path, help="gpu_api --json output")
     parser.add_argument("--backend", choices=TARGETS, action="append")
     parser.add_argument("--source", type=Path, help="save the generated CSharpX for inspection")
-    parser.add_argument("--owner", choices=("torch", "torch.Tensor", "Utils.TensorAccessor", "torch.autograd", "torch.linalg",
+    parser.add_argument("--owner", choices=("torch", "torch.Tensor", "Utils.TensorAccessor", "torch.autograd", "torch.linalg", "torch.fft", "torch.special",
                                             "torch.nn.functional", "torch.nn", "torch.nn.init", "torch.nn.utils.rnn"),
                         default="torch.nn.functional")
     parser.add_argument("--method", action="append", help="restrict checks to one or more method names")

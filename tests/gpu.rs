@@ -3730,6 +3730,11 @@ Console.WriteLine(errors);
         success(gpu("run", root, &backend).arg("--release")),
         "Complex products, branch cuts and gradients passed\n"
     );
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchFFT.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Fourier transforms, frequencies and adjoints passed\n"
+    );
     fs::write(
         root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),

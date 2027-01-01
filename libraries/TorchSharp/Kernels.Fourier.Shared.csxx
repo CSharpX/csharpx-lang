@@ -1,0 +1,76 @@
+// One Stockham stage. Each radix-two butterfly loads its two inputs once.
+// Other radices assign one DFT output to a lane. The next stage consumes
+// natural-order groups, so no initial bit reversal is needed.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    public static void FourierStage(float* input, float* roots, float* output, int width,
+                                    int groups, int radix, int jobs, float scale)
+    {
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        int step=gridDim.x*blockDim.x;
+#else
+using Real = double;
+namespace TorchSharp;
+internal static class HostFourier
+{
+    internal static void FourierStage(double[] input, double[] roots, double[] output, int width,
+                                       int groups, int radix, int jobs, double scale)
+    {
+        int i=0;
+        int step=1;
+#endif
+        int remaining=width/(groups*radix);
+        int pitch=width/radix;
+        while (i<jobs)
+        {
+            if (radix==2)
+            {
+                int row=(i/pitch)*width;
+                int pair=i%pitch;
+                int j=pair%groups;
+                int a=2*(row+pair);
+                int b=a+width;
+                int outAt=2*(row+2*(pair-j)+j);
+                int other=outAt+2*groups;
+                int index=2*j*remaining;
+                Real c=roots[index];
+                Real s=roots[index+1];
+                Real x=input[a];
+                Real y=input[a+1];
+                Real u=input[b]*c-input[b+1]*s;
+                Real v=input[b]*s+input[b+1]*c;
+                output[outAt]=(x+u)*scale;
+                output[outAt+1]=(y+v)*scale;
+                output[other]=(x-u)*scale;
+                output[other+1]=(y-v)*scale;
+            }
+            else
+            {
+                int col=i%width;
+                int start=i-col+col%groups+groups*(col/(groups*radix));
+                int delta=(col%(groups*radix))*remaining;
+                int phase=0;
+                Real re=0;
+                Real im=0;
+                for (int k=0;k<radix;k++)
+                {
+                    int at=2*(start+k*pitch);
+                    Real c=roots[2*phase];
+                    Real s=roots[2*phase+1];
+                    Real x=input[at];
+                    Real y=input[at+1];
+                    re=re+x*c-y*s;
+                    im=im+x*s+y*c;
+                    // Repeated addition avoids overflow in k*delta.
+                    phase+=delta;
+                    if (phase>=width) phase-=width;
+                }
+                output[2*i]=re*scale;
+                output[2*i+1]=im*scale;
+            }
+            i+=step;
+        }
+    }
+}

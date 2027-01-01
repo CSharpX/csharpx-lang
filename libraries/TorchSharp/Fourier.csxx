@@ -1,0 +1,196 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class fft
+    {
+        public static Tensor fft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Full,true);
+
+        public static Tensor fft_(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,false,Spectrum.Full,false);
+
+        public static Tensor fftfreq(long n, double d = 1.0, torch.ScalarType? dtype = null, torch.Device device = null, bool requires_grad = false)
+            => Tensor.Frequencies(n,d,dtype ?? float32,device,requires_grad,false);
+
+        public static Tensor fftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Full,false);
+
+        public static Tensor fftshift(Tensor input, long[] dim = null)
+            => Shift(input,dim,false);
+
+        public static Tensor hfft(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,false,Spectrum.Hermitian,false);
+
+        public static Tensor hfft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Hermitian,true);
+
+        public static Tensor hfftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Hermitian,false);
+
+        public static Tensor ifft(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,true,Spectrum.Full,false);
+
+        public static Tensor ifft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Full,true);
+
+        public static Tensor ifftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Full,false);
+
+        public static Tensor ifftshift(Tensor input, long[] dim = null)
+            => Shift(input,dim,true);
+
+        public static Tensor ihfft(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,true,Spectrum.Positive,false);
+
+        public static Tensor ihfft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Positive,true);
+
+        public static Tensor ihfftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Positive,false);
+
+        public static Tensor irfft(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,true,Spectrum.Hermitian,false);
+
+        public static Tensor irfft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Hermitian,true);
+
+        public static Tensor irfftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,true,Spectrum.Hermitian,false);
+
+        public static Tensor rfft(Tensor input, long n = -1, long dim = -1, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,new long[]{n},new long[]{dim},norm,false,Spectrum.Positive,false);
+
+        public static Tensor rfft2(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Positive,true);
+
+        public static Tensor rfftfreq(long n, double d = 1.0, torch.ScalarType? dtype = null, torch.Device device = null, bool requires_grad = false)
+            => Tensor.Frequencies(n,d,dtype ?? float32,device,requires_grad,true);
+
+        public static Tensor rfftn(Tensor input, long[] s = null, long[] dim = null, FFTNormType norm = FFTNormType.Backward)
+            => Transform(input,s,dim,norm,false,Spectrum.Positive,false);
+
+        private enum Spectrum { Full, Positive, Hermitian }
+
+        private static Tensor Shift(Tensor input, long[] dims, bool inverse)
+        {
+            int rank=(int)input.dim();
+            int count=dims==null ? rank : dims.Length;
+            long[] axes=new long[count];
+            long[] shifts=new long[count];
+            for (int i=0;i<count;i++)
+            {
+                axes[i]=dims==null ? i : Tensor.Axis(dims[i],rank);
+                long half=input.size(axes[i])/2;
+                shifts[i]=inverse ? -half : half;
+            }
+            return input.roll(shifts,axes);
+        }
+
+        private static Tensor Resize(Tensor value, int axis, long n)
+        {
+            long length=value.size(axis);
+            if (length==n) return value;
+            if (length>n) return value.narrow(axis,0,n);
+            long[] pad=value.shape;
+            pad[axis]=n-length;
+            Tensor tail=torch.zeros(pad,dtype:value.dtype,device:value.PreferredDevice);
+            return torch.cat(new Tensor[]{value,tail},axis);
+        }
+
+        private static Tensor Along(Tensor value, int axis, bool inverse, FFTNormType norm)
+        {
+            if (axis==value.dim()-1) return value.FourierLast(inverse,norm);
+            return value.transpose(axis,-1).FourierLast(inverse,norm).transpose(axis,-1);
+        }
+
+        private static Tensor Transform(Tensor input, long[] sizes, long[] dimensions, FFTNormType norm,
+                                        bool inverse, Spectrum spectrum, bool two)
+        {
+            int rank=(int)input.dim();
+            int length=dimensions!=null ? dimensions.Length : two ? 2 : sizes==null ? rank : sizes.Length;
+            if ((two && length!=2) || length>rank || (sizes!=null && sizes.Length!=length))
+                throw new ArgumentException("Expected one FFT length per transformed axis within the input rank.");
+            if (length==0 && spectrum!=Spectrum.Full)
+                throw new ArgumentException("A one-sided transform needs at least one axis.");
+            if (norm!=FFTNormType.Backward && norm!=FFTNormType.Forward && norm!=FFTNormType.Ortho)
+                throw new ArgumentException("Unknown FFT normalization.");
+            if (spectrum==Spectrum.Positive && input.is_complex())
+                throw new ArgumentException("A real signal is required for this transform.");
+            if (!input.is_integral() && !input.is_complex() && input.dtype!=float32 && input.dtype!=float64)
+                throw new ArgumentException("Unsupported FFT input dtype.");
+            int[] axes=new int[length];
+            long[] widths=new long[length];
+            bool[] seen=new bool[rank];
+            for (int i=0;i<length;i++)
+            {
+                int axis=dimensions==null ? rank-length+i : Tensor.Axis(dimensions[i],rank);
+                if (seen[axis]) throw new ArgumentException("FFT dimensions must be distinct.");
+                seen[axis]=true;
+                axes[i]=axis;
+                long n=sizes==null ? -1 : sizes[i];
+                if (n==-1)
+                {
+                    n=input.size(axis);
+                    if (spectrum==Spectrum.Hermitian && i==length-1) n=2*(n-1);
+                }
+                if (n<1 || n>int.MaxValue/2) throw new ArgumentException("Invalid FFT signal length.");
+                widths[i]=n;
+            }
+
+            Tensor x=input.is_integral() ? input.to_type(float32) : input;
+            for (int i=0;i<length;i++)
+            {
+                long n=widths[i];
+                if (spectrum==Spectrum.Hermitian && i==length-1) n=n/2+1;
+                x=Resize(x,axes[i],n);
+            }
+            if (!x.is_complex()) x=torch.complex(x,torch.zeros_like(x));
+            if (length==0) return x.clone();
+            int last=axes[length-1];
+            long full=widths[length-1];
+            if (spectrum==Spectrum.Positive)
+            {
+                // Transform the real axis first, then discard redundant
+                // frequencies before any of the remaining batch passes.
+                x=Along(x,last,inverse,norm).narrow(last,0,full/2+1);
+            }
+            for (int i=0;i<length-1;i++) x=Along(x,axes[i],inverse,norm);
+            if (spectrum==Spectrum.Positive) return x;
+            if (spectrum==Spectrum.Hermitian)
+            {
+                // After the other axes, symmetry is local to each row.
+                // Neither DC nor an even Nyquist bin can be duplicated.
+                long reflected=(full-1)/2;
+                if (reflected>0)
+                {
+                    Tensor tail=x.narrow(last,1,reflected).flip(last).conj();
+                    x=torch.cat(new Tensor[]{x,tail},last);
+                }
+                return Along(x,last,inverse,norm).real.contiguous();
+            }
+            return Along(x,last,inverse,norm);
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal static Tensor Frequencies(long n, double spacing, ScalarType kind,
+                                            Device placement, bool grad, bool oneSided)
+        {
+            if (n<0 || n>int.MaxValue) throw new ArgumentOutOfRangeException("n");
+            if (!torch.is_floating_point(kind)) throw new ArgumentException("Expected a floating frequency dtype.");
+            int length=(int)(oneSided ? n/2+1 : n);
+            Tensor bins=new Tensor(new long[]{length},kind);
+            double step=1.0/(n*spacing);
+            for (int i=0;i<length;i++)
+            {
+                long index=oneSided || i<(n+1)/2 ? i : i-n;
+                bins.WriteDouble(i,index*step);
+            }
+            return bins.Place(placement).requires_grad_(grad);
+        }
+    }
+}

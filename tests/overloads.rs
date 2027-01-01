@@ -234,6 +234,16 @@ fn reject(cases: &[(&str, &str)]) {
 fn ambiguous_or_inapplicable_overloads_report_at_the_call() {
     reject(&[
         (
+            r#"R.Range(0,1,0);
+enum Kind { Byte, Long }
+class S { public static implicit operator S(int v) => new S(); }
+class R {
+    public static void Range(S start,S stop,Kind? dtype=null,string device=null,bool grad=false) {}
+    public static void Range(S start,S stop,S step,Kind? dtype=null,string device=null,bool grad=false) {}
+}"#,
+            "CSXX2008: ambiguous call",
+        ),
+        (
             "C.F(3); class C { public static void F(int a, int b=0) {} public static void F(int a, int b=0, bool c=false) {} }",
             "CSXX2008: ambiguous call",
         ),

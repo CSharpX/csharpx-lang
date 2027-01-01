@@ -8,7 +8,7 @@ public static partial class torch
 {
     public partial class Tensor
     {
-        // A device argmax/argmin produces bounded indices. Reuse that fact
+        // Device extrema and checked arange kernels can prove bounds. Reuse that fact
         // only for read-only inference. Generic indices still go through
         // CheckedIndex and training retains the scatter map on the host.
         internal Tensor TryTokenGather(Tensor ids, long[] shape, int rows, int width)

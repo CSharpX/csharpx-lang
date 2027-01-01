@@ -450,7 +450,7 @@ fn split_views_join_edges_and_zero_coefficient_products() {
 using System;
 using TorchSharp;
 using static TorchSharp.torch;
-var x = arange(6).reshape(2,3);
+var x = arange(6,dtype:float32).reshape(2,3);
 var view = x.chunk(2,-1)[1];
 view[0] = tensor(-7.0f);
 if (x[0,2].item() != -7 || x.chunk(9,1).Length != 3 || x.tensor_split(9,1).Length != 9)
@@ -474,7 +474,7 @@ if (linspace(1,7,1).item() != 1 || logspace(1,3,3,@base:2)[2].item() != 8)
     throw new Exception("range");
 int errors = 0;
 try { arange(1,5,-1); } catch (ArgumentException) { errors++; }
-try { arange(0,1,0); } catch (ArgumentException) { errors++; }
+try { arange(0,1,step:0); } catch (ArgumentException) { errors++; }
 try { cat(new Tensor[] { zeros(3), zeros(1,3) }); } catch (ArgumentException) { errors++; }
 try { stack(new Tensor[] { zeros(3), zeros(4) }); } catch (ArgumentException) { errors++; }
 try { x.split(new long[] { 1, 0 },0); } catch (ArgumentException) { errors++; }
@@ -546,7 +546,7 @@ using static TorchSharp.torch;
 using static TorchSharp.torch.nn.functional;
 var q = ones(1,4,2,3,true);
 var k = ones(1,2,3,3,true);
-var v = arange(12).reshape(1,2,3,2).requires_grad_();
+var v = arange(12,dtype:float32).reshape(1,2,3,2).requires_grad_();
 var mask = zeros(2,3);
 mask[1].fill_(float.NegativeInfinity);
 var a = scaled_dot_product_attention(q,k,v,mask,enable_gqa:true);
@@ -1027,5 +1027,13 @@ fn attention_masks_and_independently_cloned_stacks() {
     assert_eq!(
         run(include_str!("gpu/TorchTransformerLayers.csxx"), true),
         "Transformer layers passed\n"
+    );
+}
+
+#[test]
+fn typed_range_factories() {
+    assert_eq!(
+        run(include_str!("gpu/TorchRanges.csxx"), true),
+        "Typed ranges passed\n"
     );
 }

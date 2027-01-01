@@ -158,7 +158,16 @@ detaching it first.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
   variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,
-  `linspace` and `logspace`. Ranges currently return float32, including integer sequences.
+  `linspace` and `logspace` with optional `dtype`, `device` and `requires_grad`.
+  Following [TorchSharp](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs),
+  `arange(6)` now produces Int64. Use `arange(6,dtype:float32)` for
+  differentiable coordinates. Nonintegral arguments infer the default float
+  type. Name a zero bound (`stop:0`) or a zero step (`step:0`) to avoid
+  ambiguity with the nullable dtype parameter. See [the range tests](../tests/gpu/TorchRanges.csxx).
+  In a scope, requesting an accelerator generates Int64, Int32 and exact
+  integer coordinates in FP32 directly on its stream. A bounded Int64
+  range can feed `index_select(0,ids)` without copying indices back to the
+  host. Other range factories compute on the host and honor placement.
   `empty` returns zero-initialized storage. `tensor` copies input arrays.
   `from_array` and `as_tensor(float[])` share storage.
 - [Tensor extensions](../libraries/TorchSharp/TensorExtensions.csxx) support

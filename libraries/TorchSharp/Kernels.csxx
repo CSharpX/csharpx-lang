@@ -452,6 +452,32 @@ static unsafe class Kernels
         peaks[lane] = peak;
     }
 
+    // Unsigned arithmetic defines the low bits even for descending ranges
+    // and for large strides that cross zero before reaching the last item.
+    public static void ArangeLong(ulong* output,ulong first,ulong step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = first + (ulong)i*step;
+    }
+
+    public static void ArangeInt(uint* output,uint first,uint step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = first + (uint)i*step;
+    }
+
+    public static void ArangeFloat(float* output,int first,int step,int count,int offset)
+    {
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= count-offset) return;
+        i += offset;
+        output[i] = (float)(first + i*step);
+    }
+
     public static void ClassEncode(long* input,long* output,int width,int count,int offset)
     {
         int at = blockIdx.x*blockDim.x+threadIdx.x;

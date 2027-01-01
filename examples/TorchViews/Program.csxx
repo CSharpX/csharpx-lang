@@ -16,7 +16,7 @@ using (scope)
 {
     var q = zeros(2, 8, 1, width, device: target);
     var k = zeros(2, capacity, 2, width, device: target);
-    var v = arange(2 * capacity * 2 * width).reshape(2, capacity, 2, width).to(target);
+    var v = arange(2 * capacity * 2 * width,dtype:float32).reshape(2, capacity, 2, width).to(target);
     var activeK = k.narrow(1, 5, length).transpose(1, 2);
     var activeV = v.narrow(1, 5, length).transpose(1, 2);
     var output = scaled_dot_product_attention(q, activeK, activeV, enable_gqa: true);

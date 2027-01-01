@@ -43,7 +43,7 @@ try { lstm.call(x,(h,x)); } catch (ArgumentException) { errors++; }
 try { rnn.set_weight_ih(h,0); } catch (ArgumentException) { errors++; }
 if (errors!=3) throw new Exception("State validation");
 
-var batch = arange(36).to(target).reshape(3,4,3).requires_grad_();
+var batch = arange(36,dtype:float32,device:target).reshape(3,4,3).requires_grad_();
 var lengths = tensor(new long[] {2,4,2},device:CPU);
 using var packed = nn.utils.rnn.pack_padded_sequence(batch,lengths,batch_first:true,enforce_sorted:false);
 if (packed.data.size(0)!=8 || packed.data[0,0].item()!=12 || packed.data[1,0].item()!=0 ||

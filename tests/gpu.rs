@@ -2096,7 +2096,7 @@ Tensor escaped;
 Tensor stale;
 var main = NewDisposeScope();
 using (main) {
-    var x = arange(12).reshape(3,4).square();
+    var x = arange(12,dtype:float32).reshape(3,4).square();
     if (!x.is_device_resident || main.Uploads != 1 || main.Downloads != 0) throw new Exception("initial state");
     var last = x[2].relu();
     if (main.Downloads != 0 || main.Uploads != 1 || last[0].item() != 64 ||
@@ -2197,7 +2197,7 @@ using (var projection = NewDisposeScope()) {
     if (y[0,0].item() != 1536 || z[0,32].item() != 1536) throw new Exception("Projection offset");
 }
 using (var views = NewDisposeScope()) {
-    var source = arange(192).reshape(2,3,2,2,2,4).cuda();
+    var source = arange(192,dtype:float32).reshape(2,3,2,2,2,4).cuda();
     var reverse = source.T;
     var packed = reverse.reshape(-1);
     var slice = source.slice(-1,1,4,2).transpose(1,2);
@@ -2222,7 +2222,7 @@ using (var views = NewDisposeScope()) {
     } catch (InvalidOperationException) {}
 }
 using (var low = NewDisposeScope()) {
-    var h = arange(60).reshape(5,12).to_type(float16).cuda();
+    var h = arange(60,dtype:float32).reshape(5,12).to_type(float16).cuda();
     var bf = h.to_type(bfloat16);
     var a = h.t().narrow(0,1,10).contiguous();
     var b = bf.slice(-1,1,12,2).t().to(CUDA,copy:true);
@@ -2738,6 +2738,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Transformer layers passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchRanges.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Typed ranges passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

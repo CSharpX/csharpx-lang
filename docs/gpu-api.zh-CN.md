@@ -15,7 +15,7 @@
 | `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 |
-| `torch` | 539 | 270 | 269 | 227 | 308 / 908 |
+| `torch` | 539 | 270 | 269 | 230 | 313 / 908 |
 | `torch.Tensor` | 561 | 337 | 224 | 303 | 376 / 733 |
 | `torch.autograd` | 4 | 4 | 0 | 2 | 2 / 6 |
 | `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 |

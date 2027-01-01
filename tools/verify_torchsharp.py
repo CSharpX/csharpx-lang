@@ -3762,6 +3762,29 @@ def safe_attention(s):
     compare_vjp(s,"safeBackward","safeOut",y,{"safeQ":q, "safeK":k, "safeV":v})
 
 
+def range_factories(s):
+    device = s.device
+    for j,(args,cs) in enumerate((
+        ((12,),"12"), ((1,16,3),"1,16,3"), ((57,-11,-7),"57,-11,-7"),
+        ((3,3),"3,3"), ((-1.3,6.7,1.7),"-1.3,6.7,1.7"), ((0.5,1.1,.1),"0.5,1.1,0.1"),
+        ((9007199254740993,9007199254741001),"9007199254740993L,9007199254741001L"))):
+        for k,dtype in enumerate((None, torch.int64, torch.int32, torch.float64, torch.float32,
+                                  torch.float16, torch.bfloat16, torch.int8, torch.uint8, torch.int16)):
+            if j == 6 and dtype not in (None,torch.int64,torch.int32):
+                continue
+            kwargs = "null" if dtype is None else dtype_name(dtype)
+            s.check(f"range{j}T{k}", f"arange({cs},{device}dtype:{kwargs})", torch.arange(*args,dtype=dtype))
+    for k,dtype in enumerate((torch.int64,torch.uint8,torch.float64,torch.float32,torch.float16,torch.bfloat16)):
+        for n in (0,1,11):
+            arg = f"{n},{device}dtype:{dtype_name(dtype)}"
+            lower = 0.7 if dtype == torch.uint8 else -3.7
+            s.check(f"linear{k}N{n}", f"linspace({lower},4.4,{arg})", torch.linspace(lower,4.4,n,dtype=dtype))
+            s.check(f"geometric{k}N{n}", f"logspace(1,4,{arg},@base:2)",torch.logspace(1,4,n,base=2,dtype=dtype))
+    s.line(f"var realSequence=arange(0.0,3.0,0.25,{device}requires_grad:true);")
+    s.line("realSequence.square().sum().backward();")
+    s.check("sequenceG","realSequence.grad",2*torch.arange(0,3,0.25))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3859,6 +3882,7 @@ GROUPS = (
     multihead_attention,
     transformer_layers,
     safe_attention,
+    range_factories,
 )
 
 

@@ -1478,3 +1478,51 @@ public new (string,string) call(string input, (string,string)? z=null)=>base.cal
         ),
     ]);
 }
+
+#[test]
+fn override_signatures_supply_defaults_and_names_without_reordering_slots() {
+    run_both(
+        r#"
+using System;
+var c=new Cell();
+Base<int> b=c;
+var d=new Leaf();
+Console.WriteLine(c.forward(input:7));
+Console.WriteLine(c.forward(state:2,input:3));
+Console.WriteLine(b.forward(x:5));
+Console.WriteLine(c.Apply(input:2,map:x=>x*3));
+Console.WriteLine(c.Pack(1,2,3));
+Console.WriteLine(d.forward(input:1));
+Console.WriteLine(d.CallBase());
+Console.WriteLine(c.Pick(1));
+abstract class Base<T> {
+    public abstract int forward(T x, int y=5);
+    public abstract int Apply(T x, Func<T,int> fun, int y);
+    public virtual int Pack(params int[] values)=>0;
+    public virtual int Pick(int x)=>1;
+}
+class Cell:Base<int> {
+    private const int Init=9;
+    public override int forward(int input,int state=Init)=>input+state;
+    public override int Apply(int input,Func<int,int> map,int h=4)=>map(input)+h;
+    public override int Pack(int[] a)=>a.Length;
+    public override int Pick(int x)=>2;
+    public int Pick(long x)=>3;
+}
+sealed class Leaf:Cell {
+    public int CallBase()=>base.forward(input:2);
+}
+"#,
+        "16\n5\n10\n10\n3\n10\n11\n3\n",
+    );
+    reject(&[
+        (
+            "new C().F(x:1); class A {public virtual int F(int x)=>0;} class C:A{public override int F(int a)=>a;}",
+            "CSXX2008",
+        ),
+        (
+            "new C().F(1); class A {public virtual int F(int x,int y=3)=>2;} class C:A{public override int F(int a,int b)=>a+b;}",
+            "CSXX2008",
+        ),
+    ]);
+}

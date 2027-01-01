@@ -1396,6 +1396,7 @@ impl Context<'_> {
             // signature. Preserve both types for downstream closure inference.
             methods = vec![Signature {
                 declaration_group: 0,
+                is_override: false,
                 overload_priority: 0,
                 params: params
                     .iter()
@@ -1438,6 +1439,7 @@ impl Context<'_> {
                 .collect();
             methods = vec![Signature {
                 declaration_group: 0,
+                is_override: false,
                 overload_priority: 0,
                 params: inputs,
                 param_names,

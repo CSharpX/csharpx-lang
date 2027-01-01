@@ -139,6 +139,7 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
 #[derive(Clone)]
 pub(super) struct Signature {
     pub declaration_group: usize,
+    pub is_override: bool,
     pub overload_priority: i32,
     pub params: Vec<Type>,
     pub param_names: Vec<String>,
@@ -257,6 +258,7 @@ impl Catalog {
                         .or_default()
                         .push(Signature {
                             declaration_group,
+                            is_override: false,
                             overload_priority: 0,
                             params,
                             param_names,
@@ -295,6 +297,7 @@ impl Catalog {
                     ] {
                         methods.entry(name.to_owned()).or_default().push(Signature {
                             declaration_group,
+                            is_override: false,
                             overload_priority: 0,
                             params,
                             param_names,
@@ -381,17 +384,16 @@ impl Catalog {
                     if m.computed_setter().is_some() {
                         continue;
                     }
-                    // The original slot participates in overload resolution.
-                    // Dispatch to the override happens after selecting it.
-                    if matches!(m.dispatch, Dispatch::Override | Dispatch::SealedOverride) {
-                        continue;
-                    }
                     shape
                         .methods
                         .entry(m.name.clone())
                         .or_default()
                         .push(Signature {
                             declaration_group,
+                            is_override: matches!(
+                                m.dispatch,
+                                Dispatch::Override | Dispatch::SealedOverride
+                            ),
                             overload_priority: m.overload_priority,
                             params: m.params.iter().map(|p| p.1.clone()).collect(),
                             param_names: (0..m.params.len())
@@ -872,6 +874,7 @@ impl Catalog {
     // arity, constraints, argument conversions and lambda bodies are known.
     pub fn overloads(&self, owner: &Type, id: &str, caller: Option<&str>) -> Vec<Signature> {
         let mut result = vec![];
+        let mut overrides: Vec<Signature> = vec![];
         for (depth, (decl, shape, map)) in self.hierarchy(owner).enumerate() {
             if depth > 0 && id == "<ctor>" {
                 break;
@@ -904,6 +907,28 @@ impl Catalog {
                             *bound = substitute(bound, &map);
                         }
                     }
+                }
+                // Associate overrides after substitution so Base<T>.F(T)
+                // and Derived : Base<int>.F(int) identify the same slot.
+                let same_slot = |other: &Signature| {
+                    sig.instance == other.instance
+                        && sig.params == other.params
+                        && sig.generics.len() == other.generics.len()
+                        && (0..sig.params.len()).all(|p| {
+                            (sig.in_flags.get(p) == Some(&true))
+                                == (other.in_flags.get(p) == Some(&true))
+                        })
+                };
+                if sig.is_override {
+                    if !overrides.iter().any(same_slot) {
+                        overrides.push(sig);
+                    }
+                    continue;
+                }
+                if let Some(idx) = overrides.iter().position(same_slot) {
+                    let visible = overrides.remove(idx);
+                    sig.param_names = visible.param_names;
+                    sig.has_default = visible.has_default;
                 }
                 result.push(sig);
             }

@@ -2916,3 +2916,14 @@ CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实
 4. `tests/objects.rs::hidden_methods_keep_independent_slots_defaults_and_interface_maps` 和 Roslyn 5.9 都输出 `hi,b,4,2,2,2,3,2,8,6`。测试包括 `(string,string)?` 的空值与非空值、两条虚槽、显式重新实现、基类静态方法、其他重载和四组负例。执行 `cargo test --locked --offline --test objects`。规范见 [类成员](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/classes)和[接口重实现 19.6.7](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/interfaces#1967-interface-re-implementation)。
 
 **后续范围**。未写 `new` 的同签名隐藏仍按项目原有严格诊断处理。若要兼容 Roslyn 警告，先在诊断系统中区分 CS0108、CS0114 和冗余 `new` 的 CS0109。字段、事件、属性、嵌套类型需分别按名称查找规则实现，不能套用同参数方法的虚槽逻辑。
+
+## P0.62 重写方法的参数名称与缺省值属于静态接收类型
+
+**复现**。`abstract class A { public abstract int F(int x, int y); } class B : A { public override int F(int a, int b=3) => a+b; }`。以前 `new B().F(1)` 报 CSXX2008，命名参数 `a:1` 也会找不到。反方向，基类的可选参数如果在重写方法中去掉，派生类调用仍被错误接受。实际用法是 `nn.GRUCell(...).forward(input)`，泛型基类的 `forward(input1,input2)` 没有默认参数。
+
+**分支实现**。保留两份索引，不要把 override 当成参与竞争的新重载。
+
+- `src/sema/overloads.rs::resolve_generic_call_ordered` 在收集候选时用 P0.61 的 `slot_implementation` 以静态接收类为起点解析可见方法，保存 `声明槽 id → 可见 override id`。参数个数预筛、`match_names_ext` 及缺省表达式从可见方法读取。使用可见方法所属类求值，覆盖私有常量、继承两层和 `base.forward` 的情形。`params` 展开、重载优先级、候选深度和运行时派发仍从声明槽读取。
+- `src/functional/types.rs::Catalog::overloads` 先替换 `Base<T>` 的类型参数，再按实例标志、泛型元数、形参类型和 `in` 位置匹配重写链。只覆盖 `param_names` 和 `has_default`。跳过这一步会使带命名 lambda 的调用在进入语义绑定之前推断失败。
+- `tests/objects.rs::override_signatures_supply_defaults_and_names_without_reordering_slots` 与 Roslyn 5.9 的输出均为 `16,5,10,10,3,10,11,3`。额外负例包括派生类使用旧参数名、派生类漏传不再可选的参数。`cargo test --locked --offline --test objects --test overloads --test inference` 共 86 项通过。
+- 后续若开放泛型虚方法，`raw_templates` 也需要在类型推断前做同一映射。参数类型比较要按类型形参序号归一化，不能以 `T` 和 `U` 的名字决定两个泛型方法是否覆盖同一槽。缓存键要依赖可见签名和相应缺省常量。

@@ -948,6 +948,7 @@ impl<'a> Checker<'a> {
         &mut self,
         declaring_class: &str,
         method: &Method,
+        defaults: &Method,
         expanded: bool,
         call_site_exprs: Vec<(&Loc, usize, Expr)>,
     ) -> Result<(Vec<Expr>, Option<Expr>)> {
@@ -995,7 +996,7 @@ impl<'a> Checker<'a> {
         }
         for (p, slot) in ordered.iter_mut().enumerate() {
             if slot.is_none() {
-                *slot = Some(self.eval_default_param(declaring_class, method, p)?);
+                *slot = Some(self.eval_default_param(declaring_class, defaults, p)?);
             }
         }
         Ok((
@@ -1071,6 +1072,9 @@ impl<'a> Checker<'a> {
         };
         validate_named_call_site(args)?;
         let mut raw_candidates = vec![];
+        // Retain the declaring slot's depth, params and priority. Names and
+        // optional values belong to the override visible on the static type.
+        let mut overrides = HashMap::new();
         let mut raw_templates = vec![];
         let mut found = false;
         // A using-static method group spans unrelated types at equal priority.
@@ -1120,6 +1124,18 @@ impl<'a> Checker<'a> {
                         class,
                         !method.instance || matches!(receiver, Receiver::Base),
                     ) {
+                        if owner != class
+                            && self.contracts.virtuals.contains_key(&index)
+                            && let Some((visible, _)) = self.contracts.slot_implementation(
+                                self.symbols,
+                                class,
+                                owner,
+                                method,
+                            )
+                            && visible != index
+                        {
+                            overrides.insert(index, visible);
+                        }
                         raw_candidates.push((depth, index, method));
                     }
                 }
@@ -1214,22 +1230,36 @@ impl<'a> Checker<'a> {
             "{loc}: error CSXX2008: '{}' is private or protected",
             label()
         );
-        let arity_ok = |m: &Method| {
-            args.len() >= m.min_arity() && (m.is_params || args.len() <= m.params.len())
+        let arity_ok = |m: &Method, visible: Option<&usize>| {
+            let required = if let Some(&id) = visible {
+                let names = &self.definitions[id].method;
+                (0..m.params.len())
+                    .filter(|&i| {
+                        names.param_default(i).is_none()
+                            && !(m.is_params && i + 1 == m.params.len())
+                    })
+                    .count()
+            } else {
+                m.min_arity()
+            };
+            args.len() >= required && (m.is_params || args.len() <= m.params.len())
         };
         if raw_candidates.len() + raw_templates.len() == 1 {
             let method = raw_candidates
                 .first()
                 .map_or_else(|| raw_templates[0].3, |c| c.2);
             ensure!(
-                arity_ok(method),
+                arity_ok(
+                    method,
+                    raw_candidates.first().and_then(|c| overrides.get(&c.1))
+                ),
                 "{loc}: error CSXX2008: '{}' expects {} arguments",
                 label(),
                 method.params.len()
             );
         }
-        raw_candidates.retain(|c| arity_ok(c.2));
-        raw_templates.retain(|(_, _, _, open)| arity_ok(open));
+        raw_candidates.retain(|c| arity_ok(c.2, overrides.get(&c.1)));
+        raw_templates.retain(|(_, _, _, open)| arity_ok(open, None));
         ensure!(
             !raw_candidates.is_empty() || !raw_templates.is_empty(),
             "{loc}: error CSXX2008: no overload of '{}' takes {} arguments",
@@ -1240,6 +1270,9 @@ impl<'a> Checker<'a> {
         let mut first_name_error: Option<String> = None;
         let mut candidates = Vec::with_capacity(raw_candidates.len());
         for (depth, index, method) in raw_candidates {
+            let visible = overrides
+                .get(&index)
+                .map_or(method, |&id| &self.definitions[id].method);
             for expanded in [false, true] {
                 if expanded && !method.is_params {
                     continue;
@@ -1247,8 +1280,8 @@ impl<'a> Checker<'a> {
                 match match_names_ext(
                     &callee_name,
                     args,
-                    |p| effective_param_name(method, p),
-                    |p| method.param_default(p).is_some(),
+                    |p| effective_param_name(visible, p),
+                    |p| visible.param_default(p).is_some(),
                     method.is_params,
                     expanded,
                     method.params.len(),
@@ -1518,6 +1551,7 @@ impl<'a> Checker<'a> {
         }
         let index = best.index;
         let method = best.method;
+        let visible = &self.definitions[overrides.get(&index).copied().unwrap_or(index)];
         let order = best.order.clone();
         let expanded = best.expanded;
         let best_app = best.clone();
@@ -1571,10 +1605,15 @@ impl<'a> Checker<'a> {
             };
             evaluated.push((&arg.loc, p, converted));
         }
-        let owner = ast::struct_owner(class);
-        let declaring = owner.as_deref().unwrap_or(class);
-        let (param_args, prefix) =
-            self.finalize_method_arguments(declaring, method, expanded, evaluated)?;
+        let owner = ast::struct_owner(&visible.class);
+        let declaring = owner.as_deref().unwrap_or(&visible.class);
+        let (param_args, prefix) = self.finalize_method_arguments(
+            declaring,
+            method,
+            &visible.method,
+            expanded,
+            evaluated,
+        )?;
         Ok((index, method, param_args, prefix))
     }
 }

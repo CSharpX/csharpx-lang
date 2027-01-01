@@ -109,6 +109,17 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
+    if name == "IntegerOps":
+        checks[name] = [r"prmt\.b32", r"fns\.b32"]
+        checks[name] += [rf"{op}\.b{width}" for op in ("brev", "clz", "popc") for width in (32, 64)]
+        checks[name] += [rf"shf\.{direction}\.{mode}\.b32" for direction in "lr" for mode in ("wrap", "clamp")]
+        checks[name] += [rf"mul\.hi\.{sign}{width}" for sign in "su" for width in (32, 64)]
+        target = int(re.match(r"sm_(\d+)", arch).group(1))
+        if target >= 61:
+            checks[name] += [rf"{op}\.{sign}32\.{sign}32" for op in ("dp2a\\.lo", "dp2a\\.hi", "dp4a")
+                             for sign in "su"]
+        elif re.search(r"dp(4a|2a)\.", text):
+            raise RuntimeError(f"{arch} cannot execute packed dot instructions")
     if name == "GpuCollectives":
         target = int(re.match(r"sm_(\d+)", arch).group(1))
         if target >= 70:
@@ -149,6 +160,8 @@ def main():
         directory = Path(tmp)
         inputs = [(name, ROOT / "examples" / name) for name in EXAMPLES]
         inputs.append(("Math", math_probe(directory)))
+        inputs.append(("IntegerOps", ROOT / "tests/gpu/IntegerOps.csxx"))
+        inputs.append(("DoubleBits", ROOT / "tests/gpu/DoubleBits.csxx"))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
         inputs.append(("TextureOps", ROOT / "tests/gpu/TextureOps.csxx"))
         inputs.append(("AivMath", ROOT / "tests/gpu/AivMath.csxx"))

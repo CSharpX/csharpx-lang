@@ -7,6 +7,12 @@ use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
 mod wave;
 
+#[derive(Default)]
+pub(super) struct Features {
+    pub(super) reduced: bool,
+    pub(super) integer: bool,
+}
+
 struct Body<'a> {
     module: &'a Module,
     function: usize,
@@ -18,7 +24,7 @@ struct Body<'a> {
     shared_bytes: i64,
     temps: usize,
     effects: usize,
-    uses_reduced: bool,
+    features: Features,
     signature: Option<&'a Signature>,
     blocks: Option<&'a super::BlockPlan>,
     wave: Option<wave::Slots>,
@@ -31,7 +37,7 @@ pub(super) fn emit(
     backend: Backend,
     entry: bool,
     frames: &mut [super::Frame],
-) -> Result<bool> {
+) -> Result<Features> {
     let f = &module.program.functions[id];
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
     let mut body = Body {
@@ -45,7 +51,7 @@ pub(super) fn emit(
         shared_bytes: 0,
         temps: 0,
         effects: 0,
-        uses_reduced: false,
+        features: Features::default(),
         wave: None,
         signature: module.spaces.get(id),
         blocks: if backend == Backend::AscendA2 {
@@ -66,7 +72,7 @@ pub(super) fn emit(
             .with_context(|| format!("{loc}: AIV collective frame"))?;
         out.push_str(&body.declarations);
         out.push_str(&body.code);
-        return Ok(body.uses_reduced);
+        return Ok(body.features);
     }
     for (i, t) in f.locals.iter().enumerate().skip(f.param_count) {
         let declaration = match body.signature {
@@ -79,7 +85,7 @@ pub(super) fn emit(
         .with_context(|| format!("{}:{}: GPU code generation", loc.file.display(), body.line))?;
     out.push_str(&body.declarations);
     out.push_str(&body.code);
-    Ok(body.uses_reduced)
+    Ok(body.features)
 }
 
 impl Body<'_> {
@@ -355,7 +361,7 @@ impl Body<'_> {
             E::Builtin(B::NumericCast, args) if args.len() == 1 => {
                 let value = self.expr(&args[0])?;
                 if args[0].ty.floating() && e.ty.integral() {
-                    self.uses_reduced = true;
+                    self.features.reduced = true;
                     let kind = match e.ty {
                         Type::Long => "i64",
                         Type::ULong => "u64",
@@ -372,7 +378,7 @@ impl Body<'_> {
                     (Type::BFloat16, Type::Float) => "bf16_f32",
                     _ => return Ok(format!("static_cast<{t}>({value})")),
                 };
-                self.uses_reduced = true;
+                self.features.reduced = true;
                 format!("csxx_{conversion}({value})")
             }
             E::Unary(op, x) if matches!(op.as_str(), "-" | "!" | "~") => {
@@ -461,7 +467,7 @@ impl Body<'_> {
                 }
             }
             if target.ty.reduced_float() {
-                self.uses_reduced = true;
+                self.features.reduced = true;
                 let kind = if target.ty == Type::Half {
                     "f16"
                 } else {
@@ -528,8 +534,12 @@ impl Body<'_> {
                 }
                 format!("gpu_{}", self.module.symbols[id])
             }
+            Some(s) if s.starts_with("gpu_int_") => {
+                self.features.integer = true;
+                super::super::integer::lower(s, self.backend)?
+            }
             Some(s) if s.starts_with("gpu_reduced_") => {
-                self.uses_reduced = true;
+                self.features.reduced = true;
                 let (code, _) = s[12..]
                     .split_once("__")
                     .context("invalid precision intrinsic")?;

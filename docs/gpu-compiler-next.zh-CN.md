@@ -3116,3 +3116,11 @@ int sum = __reduce_add_sync(mask, value);
 4. 用 `tools/verify_torchsharp.py --group tracked_view_updates --group view_update_higher` 对照 FP32 和 FP64 的原值、别名、空切片、非单位步长、跨轴组合及二阶梯度。`tests/gpu/TorchViewUpdates.csxx` 覆盖拒绝路径。
 
 **进一步优化。** 目前拷贝整个基张量，非连续更新还可能需要逐元素偏移表。建议给设备 IR 提供以 `baseOffset, sizes[], strides[]` 描述的仿射 gather 和 scatter。先证明布局无内部重叠，再将单位连续尾轴合并成块。对仅依赖形状的旧梯度节点保留图快照，按需复制会被原地覆盖的旧输入。不能跳过存储版本检查。用修改 4096 行中 1 行的用例测旧值暂存字节数和传输次数，并对照这里的二阶梯度。
+
+## P0.77　整数内建函数与打包点积
+
+[integer.rs](../src/gpu/integer.rs) 集中声明 32 条整数标量重载、4 条 FP32 位转换和 5 条 FP64 位转换。重载名包含返回类型，`__dp4a(int,int,int)` 与 `__dp4a(uint,uint,uint)` 必须分别绑定。四个后端共享前端声明。`emit/body.rs` 在 AIV 的通用拒绝分支前识别 `gpu_int_`，不分配同步槽或数学工作区。在参数表达式包含自增、原子或函数调用时，依然走已有的单次求值和顺序化路径。
+
+- NVIDIA 直接调用同名内建。对打包点积在 SM 6.1 起使用 PTX `dp4a` 和 `dp2a.lo/hi`，早期架构使用定宽拆包。`__fns` 的 base 也在搜索范围内，偏移为 0 时只检查 base 位。参考 [PTX 的整数指令](https://docs.nvidia.com/cuda/archive/12.6.0/parallel-thread-execution/index.html#integer-arithmetic-instructions-fns)。
+- [integer.hpp](../runtime/gpu/integer.hpp) 把每个乘积控制在有符号 32 位内，累加转成无符号模运算。`__umul64hi` 将两项交叉乘积分开求进位，避免用 64 位保存 65 位中间值。`__mul64hi` 根据两个输入的符号从无符号高位中扣除校正项。`__funnelshift_lc/rc` 对 0 和 32 单独分支，不能在 C++ 里移动整个位宽。
+- [integer_ops.cpp](../tests/gpu/integer_ops.cpp) 用 128 位参考乘法和逐字节参考索引验证，另用对照向量检查高低字拼接和非数位型。65,537 组输入，34 个输出槽，末块不足 63 线程。主机模型覆盖 CPU、SIMT 和 A2/A3 设备函数。`tools/verify_gpu_ptx.py` 核对两类移位、32/64 位高乘法、位计数和六条有符号与无符号点积。仍需在目标 SDK 组装并实机运行。

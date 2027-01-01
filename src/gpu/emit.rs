@@ -516,6 +516,7 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
     }
     let header_end = out.len();
     let mut uses_reduced = false;
+    let mut uses_integer = false;
     if backend != Backend::Nvidia
         && module
             .order
@@ -625,7 +626,9 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         if let Some(abi) = &abi {
             out.push_str(&abi.init);
         }
-        uses_reduced |= body::emit(&mut out, module, id, backend, entry, &mut frames)?;
+        let features = body::emit(&mut out, module, id, backend, entry, &mut frames)?;
+        uses_reduced |= features.reduced;
+        uses_integer |= features.integer;
         out.push_str("}\n");
         if let Some(abi) = abi {
             if backend == Backend::AscendA2 {
@@ -651,6 +654,15 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
                 module.blocks.get(&id),
             )?;
         }
+    }
+    if uses_integer {
+        let qualifier = match backend {
+            Backend::Nvidia => "#define CSXX_INT_NV\n#define CSXX_INT_INLINE __device__ inline\n",
+            Backend::Cpu => "#define CSXX_INT_CPU\n#define CSXX_INT_INLINE inline\n",
+            Backend::Ascend | Backend::AscendA2 => "#define CSXX_INT_INLINE __aicore__ inline\n",
+        };
+        out.insert_str(header_end, include_str!("../../runtime/gpu/integer.hpp"));
+        out.insert_str(header_end, qualifier);
     }
     if uses_reduced {
         let qualifier = match backend {

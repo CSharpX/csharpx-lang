@@ -32,6 +32,14 @@ CASES = {
         "static void Write(int* p) { *p = threadIdx.x; } "
         "public static void Run(int* y) { int x=0; Write(&x); y[threadIdx.x]=x; }"
     ),
+    "gpu_integer": (
+        "public static void Run(uint* x, uint* y) { int i=threadIdx.x; "
+        "uint a=__brev(x[i]); y[i]=__funnelshift_rc(a,x[i],(uint)__popc(a)); }"
+    ),
+    "gpu_packed_dot": (
+        "public static void Run(int* x, int* y) { int i=threadIdx.x; "
+        "y[i]=__dp4a(x[i],y[i],__dp2a_hi(x[i],y[i],__mulhi(x[i],y[i]))); }"
+    ),
     "gpu_warp_match": (
         "public static void Run(uint* keys, uint* groups) { int i=threadIdx.x; int pred=0; "
         "uint mask=__activemask(); uint any=__match_any_sync(mask,keys[i]); "

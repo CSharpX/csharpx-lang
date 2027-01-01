@@ -319,6 +319,68 @@ fn same_source_emits_native_launches_and_rejects_unsupported_operations() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn integer_intrinsics_match_wide_arithmetic_and_preserve_float_bits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/IntegerOps.csxx");
+    let fp64 = Path::new("tests/gpu/DoubleBits.csxx");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    let cuda = success(&mut gpu("emit", source, "nvidia"));
+    assert!(cuda.contains("__popcll(") && cuda.contains("__mul64hi("));
+    success(&mut gpu("check", fp64, "nvidia"));
+    let nested = root.join("Nested.csxx");
+    fs::write(&nested,
+        "static unsafe class Kernels { public static void F(long* x) { x[0]=__double_as_longlong(__longlong_as_double(x[0])); } }"
+    ).unwrap();
+    for target in ["ascend", "ascend-a2", "ascend-a3"] {
+        let invalid = gpu("check", &nested, target).output().unwrap();
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("FP64"));
+    }
+    for backend in ["cpu", "ascend", "ascend-a2", "ascend-a3"] {
+        let code = success(&mut gpu("emit", source, backend));
+        let (mut device, mode) = match backend {
+            "cpu" => {
+                let double = success(&mut gpu("emit", fp64, backend));
+                let start = double.find("static void gpu_DoubleBits(").unwrap();
+                (code + &double[start..], "-DHOST_EXECUTOR")
+            }
+            _ => {
+                let simt = backend == "ascend";
+                let start = code
+                    .find(if simt {
+                        "#define CSXX_INT_INLINE"
+                    } else {
+                        "struct GpuDim"
+                    })
+                    .unwrap();
+                let end = code.find("extern \"C\" int gpu_launch_IntegerOps").unwrap();
+                (
+                    code[start..end].to_owned(),
+                    if simt { "-DMODEL_SIMT" } else { "-DMODEL_AIV" },
+                )
+            }
+        };
+        device.push('\n');
+        fs::write(root.join("integer_generated.hpp"), device).unwrap();
+        let model = root.join("integer_ops");
+        success(
+            Command::new(&clang)
+                .args(["-std=c++17", "-Werror", "-O2", "-pthread", mode, "-I"])
+                .arg(root)
+                .arg("tests/gpu/integer_ops.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        assert_eq!(
+            success(&mut Command::new(&model)),
+            "integer intrinsics passed\n"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn aiv_math_propagates_workspace_through_nested_helpers() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

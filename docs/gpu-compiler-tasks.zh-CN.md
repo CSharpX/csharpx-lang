@@ -12,7 +12,7 @@
 | 4 | 设备编译器 | Tile 内联、归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 5 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-在 `ee34b03` 的编译器上复测 57 个相同探针。NVIDIA 通过 54，Ascend SIMT 通过 53，A2、A3 各通过 52。前三个是共同失败项。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+加入整数和打包点积后复测 59 个相同探针。NVIDIA 通过 56，Ascend SIMT 通过 55，A2、A3 各通过 54。前三个是共同失败项。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline

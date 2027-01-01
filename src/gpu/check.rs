@@ -258,6 +258,7 @@ fn prelude() -> Result<String> {
     let mut decls = String::new();
     super::blocks::declare(&mut decls)?;
     super::image::declare(&mut decls)?;
+    super::integer::declare(&mut decls)?;
     super::warp::declare(&mut decls)?;
     for (code, result, name, input) in [
         ("f32_f16", "System.Half", "__float2half", "float"),

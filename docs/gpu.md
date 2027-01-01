@@ -2170,6 +2170,24 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   [The intrinsic table](../src/gpu/check.rs) lists 44 single-precision math
   functions including `rsqrtf`, `fmaf`, `log1pf`, `expm1f`, `tanhf` and `erff`.
   Results can vary in the last bits across vendor math libraries.
+- [Integer intrinsics](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
+  include `__brev[ll]`, `__clz[ll]`, `__ffs[ll]`, `__popc[ll]`,
+  `__fns`, `__byte_perm`, `__funnelshift_l/lc/r/rc`, `__hadd`, `__rhadd`,
+  `__mul24`, `__mulhi`, `__mul64hi`, `__sad` and their unsigned forms.
+  Use a base from 0 through 31 for `__fns`. The sign of the offset
+  controls the search direction. The base participates for either direction.
+  `__dp2a_lo`, `__dp2a_hi` and `__dp4a` take three packed `int` or three
+  packed `uint` arguments. For signed lanes the low byte `0xff` denotes -1.
+  Accumulation wraps at 32 bits. NVIDIA emits native dot instructions from
+  SM 6.1. The [portable code](../runtime/gpu/integer.hpp) also covers
+  both Ascend implementations. Test [the generated kernels](../tests/gpu/IntegerOps.csxx)
+  with `cargo test --test gpu -- integer_intrinsics`.
+- [Bit-preserving conversions](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__CAST.html)
+  include `__float_as_int`, `__float_as_uint`, `__int_as_float` and
+  `__uint_as_float`. CPU and NVIDIA also accept `__double_as_longlong`,
+  `__longlong_as_double`, `__hiloint2double`, `__double2hiint` and
+  `__double2loint`. They reinterpret the bits, including signed zero
+  and NaN payloads. Ordinary numeric casts still perform conversions.
 - 32-lane operations include `warpSize`, `__activemask()`, `__syncwarp`,
   `__ballot_sync`, `__any_sync`, `__all_sync` and `__shfl_sync` plus the up,
   down and xor variants. Shuffle widths are powers of two from 1 to 32.

@@ -1,0 +1,10 @@
+static unsafe class Kernels
+{
+    public static void DoubleBits(long* bits, long* output)
+    {
+        int i = threadIdx.x;
+        double x = __longlong_as_double(bits[i]);
+        double y = __hiloint2double(__double2hiint(x),__double2loint(x));
+        output[i] = __double_as_longlong(y);
+    }
+}

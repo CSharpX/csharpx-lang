@@ -7,6 +7,7 @@ mod emit;
 mod globals;
 mod handles;
 mod image;
+mod integer;
 mod records;
 mod spaces;
 mod specialize;

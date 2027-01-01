@@ -402,6 +402,7 @@ GPU_FILES = (
     "tests/gpu/TorchShuffle.csxx",
     "tests/gpu/TorchRanges.csxx", "tests/gpu/TorchTransformerLayers.csxx", "tests/gpu/TorchRecurrent.csxx",
     "tests/gpu/TorchArithmetic.csxx",
+    "tests/gpu/TorchData.csxx",
     "tests/gpu/TorchContainers.csxx", "tests/gpu/TorchGrid.csxx",
     "tests/gpu/TorchActivation.csxx",
     "tests/gpu/TorchChannelNorm.csxx",

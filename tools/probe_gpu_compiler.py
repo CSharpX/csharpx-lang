@@ -11,6 +11,36 @@ import tempfile
 
 
 CASES = {
+    "array_reference": (
+        "using System; Array a = new float[2, 3]; float[,] x = (float[,])a; "
+        "Console.WriteLine(a.Rank + a.GetLength(1) + x.Length);"
+    ),
+    "array_rank_three": (
+        "using System; float[,,] a = new float[2, 0, 4]; Console.WriteLine(a.GetLength(2));"
+    ),
+    "boxed_equals": (
+        "using System; object o = new Box(); Console.WriteLine(o.Equals(o)); "
+        "sealed class Box { public override bool Equals(object obj) => obj is Box; "
+        "public override int GetHashCode() => 1; }"
+    ),
+    "iterator_receiver": (
+        "using System.Collections.Generic; var it = C.Read(new C()); it.MoveNext(); it.Dispose(); "
+        "class C { public int Count() => 7; public static IEnumerator<int> Read(C cursor) { "
+        "var copy = cursor; yield return copy.Count(); } }"
+    ),
+    "gpu_private_address": (
+        "static void Write(int* p) { *p = threadIdx.x; } "
+        "public static void Run(int* y) { int x=0; Write(&x); y[threadIdx.x]=x; }"
+    ),
+    "gpu_warp_match": (
+        "public static void Run(uint* keys, uint* groups) { int i=threadIdx.x; int pred=0; "
+        "uint mask=__activemask(); uint any=__match_any_sync(mask,keys[i]); "
+        "uint all=__match_all_sync(mask,keys[i],&pred); groups[i]=pred==1 ? all : any; }"
+    ),
+    "gpu_warp_reduce": (
+        "static int Total(uint mask) => __reduce_add_sync(mask,threadIdx.x); "
+        "public static void Run(int* y) { uint m=__activemask(); y[threadIdx.x]=Total(m); }"
+    ),
     "nested_access": (
         "var x = new Tensor<int>(); System.Console.WriteLine(x.Read(17)); "
         "class Tensor<T> { private class Storage { public T Item; } "

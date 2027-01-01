@@ -46,6 +46,7 @@ const OWNERS: &[&str] = &[
     "ModuleExtensionMethods",
     "ScalarExtensionMethods",
     "TensorExtensionMethods",
+    "Utils.TensorAccessor",
     "torch",
     "torch.Tensor",
     "torch.nn",

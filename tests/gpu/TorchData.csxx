@@ -1,0 +1,69 @@
+using System;
+using TorchSharp;
+using TorchSharp.Utils;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+var owner = arange(6,dtype:float32,device:CPU).reshape(2,3);
+using var data = owner.t().data<float>();
+if (data.Count!=6 || data.IsReadOnly || data[1,0]!=1 || data[1]!=3) throw new Exception("Layout");
+data[3]=9;
+data[2,1]=17;
+if (owner.ReadCpuSingle(4)!=9 || owner.ReadCpuSingle(5)!=17) throw new Exception("Writes");
+var values = data.ToArray();
+using var same = tensor(values,device:CPU).data<float>();
+if (data!=same || !data.Equals(same) || data.GetHashCode()!=same.GetHashCode())
+    throw new Exception("Accessor comparison");
+data.CopyFrom(new float[] {77,44,66},1,2);
+data.CopyTo(values.AsSpan(),2,3);
+if (data[1,1]!=66 || values[2]!=66 || values[3]!=2 || values[4]!=17) throw new Exception("Partial span");
+float sum=0;
+foreach (float value in data) sum+=value;
+if (sum!=132) throw new Exception("Iteration");
+using var longData = tensor(new long[] {9007199254740993L,5},device:CPU).data<long>();
+if (longData[0]!=9007199254740993L) throw new Exception("Integer precision");
+using var empty = empty_like(zeros(0,device:CPU)).data<float>();
+if (empty.Count!=0 || empty.ToArray().Length!=0) throw new Exception("Empty");
+using var flags = tensor(new bool[] {true,false},device:CPU).data<bool>();
+flags[1]=true;
+if (!flags[0] || !flags[1]) throw new Exception("Boolean");
+var aliased = owner.narrow(1,1,2).data<float>();
+ReadOnlySpan<float> replacement = new float[] {11,12,13,14};
+aliased.CopyFrom(replacement);
+if (owner.ReadCpuSingle(1)!=11 || owner.ReadCpuSingle(3)!=3 || owner.ReadCpuSingle(5)!=14)
+    throw new Exception("Offset copy");
+var it = aliased.GetEnumerator();
+if (!it.MoveNext() || it.Current!=11) throw new Exception("Enumeration start");
+aliased[1]=35;
+if (!it.MoveNext() || it.Current!=35) throw new Exception("Enumeration snapshots the data");
+it.Dispose();
+int errors=0;
+try { owner.data<double>(); } catch (ArgumentException) { errors++; }
+try { zeros(0,dtype:int8,device:CPU).data<byte>(); } catch (ArgumentException) { errors++; }
+try { tensor(1L,device:CPU).data<ulong>(); } catch (ArgumentException) { errors++; }
+try { data[-1]=2; } catch (IndexOutOfRangeException) { errors++; }
+try { var item = data[0,2]; } catch (IndexOutOfRangeException) { errors++; }
+try { data.CopyFrom(values,tensorIndex:-1); } catch (ArgumentOutOfRangeException) { errors++; }
+aliased.Dispose();
+aliased.Dispose();
+if (aliased.Count!=0 || owner.IsInvalid) throw new Exception("Borrow lifetime");
+try { var v=aliased[0]; } catch (ObjectDisposedException) { errors++; }
+var released = tensor(1.0f,device:CPU);
+var stale = released.data<float>();
+released.Dispose();
+try { var v=stale[0]; } catch (ObjectDisposedException) { errors++; }
+var tracked = tensor(2.0f,device:CPU,requires_grad:true);
+var saved = tracked.square();
+using var raw = tracked.data<float>();
+raw[0]=3;
+try { saved.backward(); } catch (InvalidOperationException) { errors++; }
+if (errors!=9) throw new Exception("Accessor guards");
+#if CSXX_GPU_HOST
+var deviceTensor = arange(6,dtype:float32,device:CUDA).reshape(2,3).t();
+long down = scope.Downloads;
+using var snapshot = deviceTensor.data<float>();
+if (scope.Downloads!=down+1 || snapshot[1,1]!=4) throw new Exception("Device snapshot");
+snapshot[3]=10;
+if (deviceTensor.ReadCpuSingle(3)!=4) throw new Exception("Snapshot modified the device");
+#endif
+Console.WriteLine("Typed data passed");

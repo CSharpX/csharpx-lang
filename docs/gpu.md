@@ -429,6 +429,15 @@ loss.backward();
   Matrix operands must have matching dtypes. FP16/BF16 arithmetic uses
   FP32 working values and rounds results to the promoted type. Optimizer updates
   and some composite operators perform additional intermediate rounding.
+- [Tensor.data<T>()](../libraries/TorchSharp/TensorData.csxx) returns a
+  [TensorAccessor<T>](../libraries/TorchSharp/TensorAccessor.csxx). On CPU,
+  index and copy operations observe view offsets and strides. One index
+  selects a logical element in row-major order. Multiple indices are
+  coordinates. Writes invalidate saved gradients. An accelerator accessor
+  owns a CPU snapshot. Dispose it after use. `ToArray`, `CopyTo`, `CopyFrom`,
+  spans, enumeration and typed equality are available. The accessor uses a
+  content hash, so avoid mutating it as a dictionary key. `ToNDArray` and
+  the boxed `Equals(object)` overload still need compiler support.
 - [Integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx) currently
   runs on the host. Integer arithmetic preserves 64-bit values, integer sums
   default to Int64 and true division defaults to Float32. Double storage and

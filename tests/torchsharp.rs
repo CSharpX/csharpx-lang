@@ -1045,3 +1045,11 @@ fn typed_arithmetic_updates_preserve_storage_and_saved_graphs() {
         "Arithmetic passed\n"
     );
 }
+
+#[test]
+fn tensor_accessors_preserve_layout_types_and_enumerator_lifetimes() {
+    assert_eq!(
+        run(include_str!("gpu/TorchData.csxx"), true),
+        "Typed data passed\n"
+    );
+}

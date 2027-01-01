@@ -39,6 +39,8 @@ pub(super) fn mask(symbol: &str) -> u8 {
         "gpu_tanhf" => 4,
         "gpu_sinf" => 8,
         "gpu_cosf" => 16,
+        // The scalar quotient shares the workspace of Sin and Cos.
+        "gpu_tanf" => 8 | 16,
         _ => 0,
     }
 }

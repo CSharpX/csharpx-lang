@@ -2287,7 +2287,11 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,
   `log2f`, `log10f`, `hypotf`, `powf`, `fabsf`, `copysignf`, `nextafterf`,
   `fminf`, `fmaxf`, `fdimf`, `floorf`, `ceilf`, `truncf`, `roundf`, `nearbyintf` and `rintf`.
-  The latter two round to nearest with ties to even. Float `%`, `%=` and
+  The latter two round to nearest with ties to even. `cbrtf`, `logbf`,
+  `ldexpf`, `scalbnf`, `atanf` and `atan2f` use scalar arithmetic. `exp2f`,
+  `tanf`, `asinf`, `acosf`, `sinhf`, `coshf`, `asinhf`, `acoshf` and `atanhf`
+  use vector assistance. `tanf` shares advanced scratch between Sin and Cos.
+  Float `%`, `%=` and
   `fmodf` truncate the quotient. `remainderf` rounds the quotient to nearest
   with ties to even. Scalar operations require no TPipe. Vector-assisted
   math uses a 64-byte UB area per serial grid plus any advanced scratch.

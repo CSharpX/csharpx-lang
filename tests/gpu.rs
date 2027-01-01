@@ -423,6 +423,7 @@ fn scalar_aiv_remainders_need_no_vector_workspace() {
         "a %= b; return a;",
         "return remainderf(a,b);",
         "return nearbyintf(a);",
+        "return cbrtf(a)+atan2f(a,b)+atanf(b)+logbf(b)+ldexpf(a,2)+scalbnf(b,-1);",
     ] {
         fs::write(
             &source,
@@ -441,6 +442,14 @@ fn scalar_aiv_remainders_need_no_vector_workspace() {
             assert!(!code.contains("kernel_operator.h"));
         }
     }
+    fs::write(
+        &source,
+        "static unsafe class Kernels { public static void Run(float* p) { p[0] = tanf(p[1]); } }",
+    )
+    .unwrap();
+    let code = success(&mut gpu("emit", &source, "ascend-a2"));
+    assert_eq!(code.matches("pipe.InitBuffer(math, 64)").count(), 1);
+    assert_eq!(code.matches("pipe.InitBuffer(advanced, 32768)").count(), 1);
 }
 
 #[test]

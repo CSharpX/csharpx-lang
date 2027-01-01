@@ -3224,3 +3224,10 @@ int sum = __reduce_add_sync(mask, value);
 - [Math.Asinh](https://learn.microsoft.com/en-us/dotnet/api/system.math.asinh?view=net-10.0)、[Math.Acosh](https://learn.microsoft.com/en-us/dotnet/api/system.math.acosh?view=net-10.0) 和 [Math.Atanh](https://learn.microsoft.com/en-us/dotnet/api/system.math.atanh?view=net-10.0) 的命名参数是 `d`，`MathF` 的三个对应入口是 `x`。在 [语义绑定](../src/sema/library.rs) 添加 `Math1` 编号 17、18、19，并在 [表达式类型预判](../src/functional/expressions.rs) 返回 double。保留 MathF 包装函数的 float 返回约定。
 - [LLVM](../src/llvm/library.rs) 的两套声明都需要 `asinh`、`acosh`、`atanh`。旧通配分支会把新编号当作截断，现已将截断固定为 16，未知编号触发编译器内部错误。沿用宿主 libm 约定及 freestanding 对 libm 的限制。
 - [边界程序](../tests/compatibility/match/inverse_hyperbolic.csxx) 与 Roslyn 5.9 / .NET 10.0.16 一致，Debug、Release 各输出 13 行 True。覆盖具名调用、微小数、负零、定义域外、两端无穷值和逆函数复合。回归命令为 `cargo test --locked --offline --test numeric_edges`。
+
+## P0.88　A2/A3 标量内核中的 FP32 数学调用
+
+1. [emit.rs](../src/gpu/emit.rs) 分开登记纯标量和需要向量辅助的符号。[tiling.rs](../src/gpu/tiling.rs) 为 `tanf` 同时登记 Sin 和 Cos，复用同一片高级 API 临时空间。单独使用 `atan2f`、`atanf`、`logbf`、`cbrtf`、`ldexpf` 和 `scalbnf` 不需要 TPipe。
+2. [aiv_scalar.hpp](../runtime/gpu/aiv_scalar.hpp) 按二进制位归一化非零有限数。先把缩放参数饱和到 ±300 再与指数求和，避免 INT_MIN 或 INT_MAX 溢出。移入次正规区只做一次就近取偶舍入。立方根先去掉 8 的整数次幂，再在 [1,8) 执行四次 Newton 迭代。`atan2f` 先归约象限，再把角缩到 ±π/8，单独检查两个无穷大及有符号零。
+3. [aiv_math.hpp](../runtime/gpu/aiv_math.hpp) 用 `sqrt((1-x)*(1+x))` 和 `atan2f` 计算 asin、acos。反双曲函数使用 log1p 避免小量消失，大输入先改写为 log 和 ln2 的和。sinh、cosh 在 exp(x) 可能提前上溢时先求 exp(x/2)。exp2 的整数指数与剩余部分分开，复用次正规舍入逻辑。
+4. [47 个操作的核函数](../tests/gpu/AivMath.csxx) 加上 [宿主模型](../tests/gpu/aiv_math.cpp) 的 175,000 组扩展输入。新增 15 个操作中，logb、ldexp 和 scalbn 按位比较，其余有限非零结果允许至多 5 ULP，同号并单独核对 NaN、无穷和有符号零。分别启用和关闭浮点收缩。实卡还需对照 CANN 的数学原语精度、异常值和非正规数处理。

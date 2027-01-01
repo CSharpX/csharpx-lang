@@ -34,6 +34,21 @@ static unsafe class Kernels
         if (id == 29) return x % y;
         if (id == 30) { x %= y; return x; }
         if (id == 31) return powf(x,y);
+        if (id == 32) return asinf(x);
+        if (id == 33) return acosf(x);
+        if (id == 34) return atanf(x);
+        if (id == 35) return atan2f(x,y);
+        if (id == 36) return tanf(x);
+        if (id == 37) return sinhf(x);
+        if (id == 38) return coshf(x);
+        if (id == 39) return asinhf(x);
+        if (id == 40) return acoshf(x);
+        if (id == 41) return atanhf(x);
+        if (id == 42) return exp2f(x);
+        if (id == 43) return cbrtf(x);
+        if (id == 44) return logbf(x);
+        if (id == 45) return ldexpf(x,17);
+        if (id == 46) return scalbnf(x,-37);
         return Nested(x);
     }
 
@@ -41,7 +56,7 @@ static unsafe class Kernels
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= n) return;
-        for (int op = 0; op < 32; op++) dst[32 * i + op] = Eval(x[i], y[i], op);
+        for (int op = 0; op < 47; op++) dst[47 * i + op] = Eval(x[i], y[i], op);
     }
 
     public static void Copy(float* input, float* output) { output[0] = input[0]; }

@@ -242,6 +242,12 @@ pub(super) fn aiv_scalar(symbol: &str) -> bool {
             | "gpu_truncf"
             | "gpu_fmodf"
             | "gpu_remainderf"
+            | "gpu_atanf"
+            | "gpu_atan2f"
+            | "gpu_logbf"
+            | "gpu_cbrtf"
+            | "gpu_ldexpf"
+            | "gpu_scalbnf"
     )
 }
 
@@ -258,6 +264,14 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
             | "gpu_log10f"
             | "gpu_powf"
             | "gpu_hypotf"
+            | "gpu_exp2f"
+            | "gpu_asinf"
+            | "gpu_acosf"
+            | "gpu_sinhf"
+            | "gpu_coshf"
+            | "gpu_asinhf"
+            | "gpu_acoshf"
+            | "gpu_atanhf"
     ) || super::tiling::mask(symbol) != 0
 }
 

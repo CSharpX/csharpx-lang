@@ -108,27 +108,10 @@ __aicore__ inline float residual(float a, float b, float product) {
     return (((ah * bh - product) + ah * bl) + al * bh) + al * bl;
 }
 
-// Scale a positive normal result with explicit ties-to-even rounding
-// into the subnormal range. An intermediate power of two can overflow.
-__aicore__ inline uint32_t scale(float v, int n) {
-    const uint32_t raw = csxx_aiv_bits(v);
-    const int e = int(raw >> 23) + n;
-    const uint32_t mantissa = raw & 0x7fffffu;
-    if (e >= 255) return 0x7f800000u;
-    if (e > 0) return (uint32_t(e) << 23) | mantissa;
-    if (e < -23) return 0;
-    const uint32_t shift = 1 - e, sig = 0x800000u | mantissa;
-    return (sig + ((1u << (shift - 1)) - 1u) + ((sig >> shift) & 1u)) >> shift;
-}
-
 __aicore__ inline uint32_t magnitude(uint32_t bits, float y, const GpuLane& lane) {
     const float ln2_hi = 0.693145751953125f, ln2_lo = 1.4286068203094172e-6f;
-    int e = int(bits >> 23) - 127;
-    if (e == -127) {
-        ++e;
-        while ((bits & 0x800000u) == 0) { bits <<= 1; --e; }
-    }
-    float m = csxx_aiv_float((bits & 0x7fffffu) | 0x3f800000u);
+    int e;
+    float m = csxx_aiv_normalize(bits,e);
     if (m > 1.4142135623730951f) { m *= 0.5f; ++e; }
     const float d = m + 1.0f, num = m - 1.0f, z = num / d;
     const float product = rounded(z,d), u = z * z;
@@ -145,7 +128,7 @@ __aicore__ inline uint32_t magnitude(uint32_t bits, float y, const GpuLane& lane
     const float tail = residual(y,log_hi,p) + y*log_lo;
     const float k = csxx_aiv_round(p * 1.4426950408889634f, true);
     const float r = (p-k*ln2_hi) + (tail-k*ln2_lo);
-    return scale(csxx_aiv_expf(r,lane), int(k));
+    return csxx_aiv_scale(csxx_aiv_expf(r,lane), int(k));
 }
 } // namespace csxx_pow
 
@@ -172,4 +155,78 @@ __aicore__ inline float csxx_aiv_powf(float x, float y, const GpuLane& lane) {
     if (y == 2.0f) return x*x;
     if (y == 0.5f) return csxx_aiv_sqrtf(x,lane);
     return csxx_aiv_float(sign | csxx_pow::magnitude(ax,y,lane));
+}
+
+__aicore__ inline float csxx_aiv_exp2f(float x, const GpuLane& lane) {
+    if (x != x) return x;
+    if (x >= 128.0f) return csxx_aiv_float(0x7f800000u);
+    if (x <= -150.0f) return 0.f;
+    float k = csxx_aiv_round(x,true);
+    float normalized = csxx_aiv_expf((x-k)*0.6931471805599453f,lane);
+    return csxx_aiv_float(csxx_aiv_scale(normalized,int(k)));
+}
+__aicore__ inline float csxx_aiv_tanf(float x, const GpuLane& lane) {
+    if (x == 0.0f) return x;
+    if ((csxx_aiv_bits(x) & 0x7fffffffu) >= 0x7f800000u) return x-x;
+    const float s = csxx_aiv_sinf(x,lane);
+    return s/csxx_aiv_cosf(x,lane);
+}
+__aicore__ inline float csxx_aiv_asinf(float x, const GpuLane& lane) {
+    float root = csxx_aiv_sqrtf((1.0f-x)*(1.0f+x),lane);
+    return csxx_aiv_atan2f(x,root,lane);
+}
+__aicore__ inline float csxx_aiv_acosf(float x, const GpuLane& lane) {
+    float root = csxx_aiv_sqrtf((1.0f-x)*(1.0f+x),lane);
+    return csxx_aiv_atan2f(root,x,lane);
+}
+
+__aicore__ inline float csxx_aiv_hyperbolic(float a, bool odd, const GpuLane& lane) {
+    if (a > 90.f) return csxx_aiv_float(0x7f800000u);
+    if (a > 88.f) {
+        // exp(a) could overflow even though the final result still fits.
+        float e = csxx_aiv_expf(0.5f*a,lane);
+        return (0.5f*e)*e;
+    }
+    if (odd && a < 0.5f) {
+        if (a < 0.000244140625f) return a;
+        float t = csxx_aiv_expm1f(a,lane);
+        return 0.5f*(t + t/(t+1.0f));
+    }
+    float e = csxx_aiv_expf(a,lane);
+    return 0.5f*(e + (odd ? -1.0f : 1.0f)/e);
+}
+__aicore__ inline float csxx_aiv_sinhf(float x, const GpuLane& lane) {
+    float value = csxx_aiv_hyperbolic(csxx_aiv_fabsf(x,lane),true,lane);
+    return csxx_aiv_copysignf(value,x,lane);
+}
+__aicore__ inline float csxx_aiv_coshf(float x, const GpuLane& lane) {
+    return csxx_aiv_hyperbolic(csxx_aiv_fabsf(x,lane),false,lane);
+}
+
+// Use log1p on the near branch. Above 4096 the correction to log(2*x)
+// is below one FP32 ulp, and squaring x risks intermediate overflow.
+__aicore__ inline float csxx_aiv_asinhf(float x, const GpuLane& lane) {
+    float a = csxx_aiv_fabsf(x,lane);
+    if (a < 0.000244140625f) return x;
+    float t;
+    if (a >= 4096.f) t = csxx_aiv_logf(a,lane) + 0.6931471805599453f;
+    else {
+        float u = a*a;
+        t = csxx_aiv_log1pf(a + u/(1.f+csxx_aiv_sqrtf(u+1.f,lane)),lane);
+    }
+    return csxx_aiv_copysignf(t,x,lane);
+}
+__aicore__ inline float csxx_aiv_acoshf(float x, const GpuLane& lane) {
+    if (x < 1.f) return csxx_aiv_float(0x7fc00000u);
+    if (x >= 4096.f) return csxx_aiv_logf(x,lane) + 0.6931471805599453f;
+    float d = x-1.f;
+    return csxx_aiv_log1pf(d + csxx_aiv_sqrtf(d*(x+1.f),lane),lane);
+}
+__aicore__ inline float csxx_aiv_atanhf(float x, const GpuLane& lane) {
+    float a = csxx_aiv_fabsf(x,lane);
+    if (a > 1.f) return csxx_aiv_float(0x7fc00000u);
+    if (a == 1.f) return csxx_aiv_copysignf(csxx_aiv_float(0x7f800000u),x,lane);
+    if (a < 0.000244140625f) return x;
+    float t = csxx_aiv_log1pf((2.f*a)/(1.f-a),lane);
+    return csxx_aiv_copysignf(0.5f*t,x,lane);
 }

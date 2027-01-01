@@ -16,7 +16,9 @@ int main() {
     std::vector<float> x, y;
     for (float a : {-INFINITY, INFINITY, NAN, -0.0f, 0.f, small, -small, 1.e-8f, -1.e-8f, -0.5f,
                     0.5f, 1.5f, 2.5f, -2.5f, 3.5f, -3.5f, 1.f, -1.f, -0.99999994f, 8388607.5f,
-                    8388608.f, 1.e-30f, 1.e30f, 88.f, -90.f}) {
+                    8388608.f, 1.e-30f, 1.e30f, 88.f, -90.f, 89.f, -89.f, 89.41598f, 89.41599f,
+                    -150.f, -149.99998f, 127.99999f, 128.f, 1.0000001f, 0.99999994f, 4096.f,
+                    0.41421356f, 0.000244140625f, 3.402823466e38f, -3.402823466e38f}) {
         for (float b : {-INFINITY, INFINITY, NAN, -0.f, 0.f, 1.f, -1.f, small, 1.e30f, 2.f, -2.f, 3.f, -3.f, 0.5f, 2.5f, 16777215.f, 16777216.f}) {
             x.push_back(a);
             y.push_back(b);
@@ -28,7 +30,7 @@ int main() {
         y.push_back((int(rng() % 1000001) - 500000) * 0.0001f);
     }
     const int n = int(x.size());
-    std::vector<float> dst(32 * n + 2, -723.f);
+    std::vector<float> dst(47 * n + 2, -723.f);
     serial_Math(x.data(), y.data(), dst.data() + 1, n, (n+62)/63, 1, 1, 63, 1, 1);
     assert(dst.front() == -723.f && dst.back() == -723.f);
     for (int i = 0; i < n; ++i) {
@@ -45,12 +47,16 @@ int main() {
                           std::erf(a), std::erfc(a), std::tanh(a), std::sin(a), std::cos(a),
                           std::floor(a), std::ceil(a), std::trunc(a),
                           std::log1p(std::expm1(a < -0.5f ? -0.5f : a)),
-                          std::fmod(a,b), std::remainder(a,b), std::fmod(a,b), std::fmod(a,b), std::pow(a,b)};
-        for (int j = 0; j < 32; ++j) {
-            const float ref = expect[j], got = dst[i*32 + j + 1];
+                          std::fmod(a,b), std::remainder(a,b), std::fmod(a,b), std::fmod(a,b), std::pow(a,b),
+                          std::asin(a), std::acos(a), std::atan(a), std::atan2(a,b), std::tan(a),
+                          std::sinh(a), std::cosh(a), std::asinh(a), std::acosh(a), std::atanh(a),
+                          std::exp2(a), std::cbrt(a), std::logb(a), std::ldexp(a,17), std::scalbn(a,-37)};
+        static_assert(sizeof(expect)/sizeof(float) == 47);
+        for (int j = 0; j < 47; ++j) {
+            const float ref = expect[j], got = dst[i*47 + j + 1];
             if (std::isnan(ref) && std::isnan(got)) continue;
             if (ref == got && std::signbit(ref) == std::signbit(got)) continue;
-            if (j == 31 && std::isfinite(got) && std::isfinite(ref) && ref != 0 && got != 0 &&
+            if (j >= 31 && j < 44 && std::isfinite(got) && std::isfinite(ref) && ref != 0 && got != 0 &&
                 std::signbit(got) == std::signbit(ref) &&
                 std::abs(int64_t(csxx_aiv_bits(ref)) - int64_t(csxx_aiv_bits(got))) <= 5) continue;
             if (((j >= 9 && j <= 22) || j == 26) && std::isfinite(got) && std::isfinite(ref) &&
@@ -66,6 +72,39 @@ int main() {
     tmp.values.resize(16);
     GpuLane lane = {};
     lane.math = &tmp;
+    // Check the scalar range reductions over the full bit space, near
+    // domain boundaries and across the subnormal/normal transition.
+    AscendC::TBuf<AscendC::TPosition::VECCALC> advanced;
+    advanced.values.resize(8192);
+    lane.advanced = &advanced;
+    for (int i=0; i<175000; ++i) {
+        float a = csxx_aiv_float(rng()), b = csxx_aiv_float(rng());
+        if (i%4 == 0) a = csxx_aiv_float((i%8 ? 0x3f800000u : 0xbf800000u) + rng()%65537 - 32768);
+        if (i%4 == 1) a = float(int(rng()%3000001)-1500000)*0.0001f;
+        const int e = i%17 == 0 ? INT32_MIN : i%17 == 1 ? INT32_MAX : int(rng()%703)-351;
+        const float reference[] = {
+            std::asin(a),std::acos(a),std::atan(a),std::atan2(a,b),std::tan(a),
+            std::sinh(a),std::cosh(a),std::asinh(a),std::acosh(a),std::atanh(a),
+            std::exp2(a),std::cbrt(a),std::logb(a),std::ldexp(a,e),std::scalbn(a,e)
+        };
+        const float actual[] = {
+            csxx_aiv_asinf(a,lane),csxx_aiv_acosf(a,lane),csxx_aiv_atanf(a,lane),
+            csxx_aiv_atan2f(a,b,lane),csxx_aiv_tanf(a,lane),csxx_aiv_sinhf(a,lane),
+            csxx_aiv_coshf(a,lane),csxx_aiv_asinhf(a,lane),csxx_aiv_acoshf(a,lane),
+            csxx_aiv_atanhf(a,lane),csxx_aiv_exp2f(a,lane),csxx_aiv_cbrtf(a,lane),
+            csxx_aiv_logbf(a,lane),csxx_aiv_ldexpf(a,e,lane),csxx_aiv_scalbnf(a,e,lane)
+        };
+        for (int j=0; j<15; ++j) {
+            float ref = reference[j], got = actual[j];
+            if (std::isnan(ref) && std::isnan(got)) continue;
+            if (csxx_aiv_bits(ref) == csxx_aiv_bits(got)) continue;
+            if (j < 12 && std::isfinite(got) && std::isfinite(ref) && ref != 0 && got != 0 &&
+                std::signbit(got) == std::signbit(ref) &&
+                std::abs(int64_t(csxx_aiv_bits(ref)) - int64_t(csxx_aiv_bits(got))) <= 5) continue;
+            std::fprintf(stderr, "row %d op %d x=%a y=%a e=%d ref=%a got=%a\n",i,j+32,a,b,e,ref,got);
+            return 1;
+        }
+    }
     std::mt19937 powers(287);
     for (int i=0; i<2400000; ++i) {
         float a = csxx_aiv_float(powers()), b = csxx_aiv_float(powers());

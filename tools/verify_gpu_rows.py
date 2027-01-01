@@ -15,7 +15,7 @@ from verify_gpu_mlir import (
     ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, ROOT, tile_arity, verify_activations, verify_attention,
     verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
-    verify_projection, verify_quantized, verify_rotary, verify_rows,
+    verify_optimizer, verify_projection, verify_quantized, verify_rotary, verify_rows,
 )
 
 SIMT = """
@@ -423,6 +423,10 @@ def model(compiler, clang, temp, backend):
     ], text=True)
     vector = backend == "ascend-a2"
     parts = [VECTOR if vector else SIMT, projection_model(text, vector)]
+    adam = subprocess.check_output([
+        compiler, "gpu", "emit", ROOT / "examples" / "GpuOptimizer", "--backend", backend,
+    ], text=True)
+    parts.append(flat_model(adam, vector, "AdamStep"))
     for name in ("PackHalf", "PackBFloat", "UnpackHalf", "UnpackBFloat", "UnpackInt8"):
         parts.append(flat_model(text, vector, name))
     for bits in (8,16,32,64):
@@ -542,6 +546,7 @@ def main():
     parser.add_argument("--batch-only", action="store_true")
     parser.add_argument("--cast-only", action="store_true")
     parser.add_argument("--loss-only", action="store_true")
+    parser.add_argument("--optimizer-only", action="store_true")
     parser.add_argument("--decode", action="store_true", help="Run just 12 query heads, two KV heads, 257 tokens")
     args = parser.parse_args()
     if args.batch_only and args.backend and set(args.backend) == {"ascend-a2"}:
@@ -552,6 +557,9 @@ def main():
                 continue
             print(f"CPU model of {backend}", flush=True)
             library = model(args.compiler.resolve(), args.clang, Path(tmp), backend)
+            if args.optimizer_only:
+                verify_optimizer(library.AdamStep, mlir=False)
+                continue
             if args.batch_only:
                 verify_batch_matrices(library, mlir=False)
                 if backend == "nvidia":
@@ -590,6 +598,7 @@ def main():
             verify_attention(library.AttentionStrided, mlir=False, strided=True, decode=args.decode)
             if args.attention_only or args.decode:
                 continue
+            verify_optimizer(library.AdamStep, mlir=False)
             verify_activations(library, mlir=False)
             verify_quantized(library, mlir=False)
             verify_movement(library, mlir=False)

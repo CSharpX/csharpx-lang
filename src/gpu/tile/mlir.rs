@@ -72,19 +72,52 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         out,
         "    %lo = arith.constant 0 : index\n    %step = arith.constant 1 : index"
     )?;
-    let mut buffers = std::collections::BTreeSet::from([p.output_arg]);
-    for node in &p.nodes {
-        if let Load(i) = node.op {
-            buffers.insert(i);
-        }
-    }
-    for i in buffers {
+    writeln!(
+        out,
+        "    %unit = arith.constant 4 : index\n    %bytes = arith.muli %n, %unit : index\n    %empty = arith.cmpi eq, %n, %lo : index"
+    )?;
+    for i in p.buffers().keys() {
         writeln!(out, "    %len{i} = memref.dim %arg{i}, %lo : memref<?xf32>")?;
         writeln!(out, "    %fits{i} = arith.cmpi ule, %n, %len{i} : index")?;
         writeln!(
             out,
             "    cf.assert %fits{i}, \"tile extent exceeds argument {i}\""
         )?;
+        writeln!(
+            out,
+            r#"    %p{i} = memref.extract_aligned_pointer_as_index %arg{i} : memref<?xf32> -> index
+    %end{i} = arith.addi %p{i}, %bytes : index
+    %nonnull{i} = arith.cmpi ne, %p{i}, %lo : index
+    %rem{i} = arith.remui %p{i}, %unit : index
+    %aligned{i} = arith.cmpi eq, %rem{i}, %lo : index
+    %nowrap{i} = arith.cmpi uge, %end{i}, %p{i} : index
+    %valid{i} = arith.andi %aligned{i}, %nowrap{i} : i1
+    %present{i} = arith.andi %valid{i}, %nonnull{i} : i1
+    %safe{i} = arith.ori %empty, %present{i} : i1
+    cf.assert %safe{i}, "invalid tile address""#
+        )?;
+    }
+    for (i, j, both_outputs) in p.aliases() {
+        let pair = format!("{i}_{j}");
+        writeln!(
+            out,
+            r#"    %lt{pair} = arith.cmpi ule, %end{i}, %p{j} : index
+    %gt{pair} = arith.cmpi ule, %end{j}, %p{i} : index
+    %apart{pair} = arith.ori %lt{pair}, %gt{pair} : i1"#
+        )?;
+        if both_outputs {
+            writeln!(
+                out,
+                "    cf.assert %apart{pair}, \"overlapping tile destinations\""
+            )?;
+        } else {
+            writeln!(
+                out,
+                r#"    %same{pair} = arith.cmpi eq, %p{i}, %p{j} : index
+    %ok{pair} = arith.ori %apart{pair}, %same{pair} : i1
+    cf.assert %ok{pair}, "partially overlapping tile buffers""#
+            )?;
+        }
     }
     writeln!(
         out,
@@ -155,11 +188,14 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
         };
         writeln!(out, "        %v{id} = {rhs}")?;
     }
-    writeln!(
-        out,
-        "        memref.store {}, %arg{}[%i] : memref<?xf32>\n      }}\n    }}",
-        value(p.result),
-        p.output_arg
-    )?;
+    for store in p.stores() {
+        writeln!(
+            out,
+            "        memref.store {}, %arg{}[%i] : memref<?xf32>",
+            value(store.result),
+            store.output_arg
+        )?;
+    }
+    writeln!(out, "      }}\n    }}")?;
     Ok(())
 }

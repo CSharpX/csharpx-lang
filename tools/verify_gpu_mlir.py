@@ -32,6 +32,37 @@ def compile_ir(args, temp, project):
     return ctypes.CDLL(str(library))
 
 
+def verify_optimizer(kernel, mlir=True):
+    f32, index = ctypes.c_float, ctypes.c_int64
+    ptr = ctypes.POINTER(f32)
+    kernel.argtypes = ([ptr, ptr, index, index, index] if mlir else [ptr]) * 4 + [f32, f32, ctypes.c_int32]
+    kernel.restype = None if mlir else ctypes.c_int
+    for n in (0, 1, 63, 64, 65, 1023, 1024, 1025, 2051, 16391):
+        storage = f32 * (n + 17)
+        values = [storage(*((i % 29 - 14) / 8 for i in range(n))),
+                  storage(*((i % 13 - 6) / 16 for i in range(n))),
+                  storage(), storage()]
+        for buffer in values:
+            buffer[n:] = [-2345] * 17
+        args = [x for buffer in values for x in (buffer, buffer, 0, n, 1)] if mlir else values
+        if not mlir and n > 1:
+            p, g, m, v = values
+            shifted = ctypes.cast(ctypes.byref(p, 4), ptr)
+            assert kernel(p, g, m, m, 1, 1, n) == 1
+            assert kernel(p, shifted, m, v, 1, 1, n) == 1
+        for step in range(1, 6):
+            status = kernel(*args, 0.01 / (1 - 0.9**step), 1 - 0.999**step, n)
+            assert mlir or status == 0
+        for i in range(n):
+            p, g = (i % 29 - 14) / 8, (i % 13 - 6) / 16
+            expected = (p - 0.05 * g / (abs(g) + 1e-8), g,
+                        g * (1 - 0.9**5), g * g * (1 - 0.999**5))
+            for buffer, ref in zip(values, expected):
+                assert abs(buffer[i] - ref) < 2e-6, (i, buffer[i], ref)
+        assert all(buf[n:] == [-2345] * 17 for buf in values)
+    print("AdamStep passed 10 lengths, five steps, three mutable outputs and guards.")
+
+
 def verify(kernel):
     # MLIR's unranked arguments are not used here. Each ranked 1D memref
     # expands to allocated, aligned, offset, size and stride in the LLVM ABI.
@@ -1219,6 +1250,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
+        verify_optimizer(compile_ir(args, Path(temp), "GpuOptimizer").AdamStep)
         library = compile_ir(args, Path(temp), "TorchMatmul")
         verify_quantized(library)
         verify_casts(library)

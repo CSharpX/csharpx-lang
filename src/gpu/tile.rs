@@ -140,13 +140,22 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct Store {
+    output_arg: usize,
+    result: Value,
+}
+
 #[derive(Serialize)]
 pub(super) struct MapPlan {
     name: String,
     dtype: &'static str,
     extent_arg: usize,
-    output_arg: usize,
-    result: Value,
+    // Preserve the version 1 single-output JSON fields.
+    #[serde(flatten)]
+    first: Store,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    additional_stores: Vec<Store>,
     elements_per_tile: usize,
     scratch_bytes: usize,
     math_scratch_bytes: usize,
@@ -155,6 +164,39 @@ pub(super) struct MapPlan {
 }
 
 impl MapPlan {
+    fn stores(&self) -> impl Iterator<Item = Store> + '_ {
+        std::iter::once(self.first).chain(self.additional_stores.iter().copied())
+    }
+
+    fn buffers(&self) -> BTreeMap<usize, bool> {
+        let mut buffers = BTreeMap::new();
+        for node in &self.nodes {
+            if let Op::Load(i) = node.op {
+                buffers.insert(i, false);
+            }
+        }
+        for store in self.stores() {
+            buffers.insert(store.output_arg, true);
+        }
+        buffers
+    }
+
+    // Equal input and output bases are legal. Shifted overlap can race
+    // across tiles. Two different destinations must always be disjoint.
+    fn aliases(&self) -> impl Iterator<Item = (usize, usize, bool)> + '_ {
+        let buffers = self.buffers();
+        self.stores().flat_map(move |store| {
+            let i = store.output_arg;
+            let mut pairs = vec![];
+            for (&j, &output) in &buffers {
+                if !output || j > i {
+                    pairs.push((i, j, output));
+                }
+            }
+            pairs
+        })
+    }
+
     fn allocate(&mut self, profile: &super::tiling::Profile) -> Result<()> {
         // A destination never overlaps a live input to the same instruction.
         // Every slot starts at a multiple of 32 bytes even in a short last tile.
@@ -164,7 +206,13 @@ impl MapPlan {
                 self.nodes[src].last_use = i;
             }
         }
-        self.nodes[self.result].last_use = self.nodes.len();
+        // Stores execute after the entire map. In particular, an early
+        // accumulator result has to survive all later calculations.
+        let end = self.nodes.len();
+        self.nodes[self.first.result].last_use = end;
+        for store in &self.additional_stores {
+            self.nodes[store.result].last_use = end;
+        }
         for (i, node) in self.nodes.iter_mut().enumerate() {
             node.slot = match ends.iter().position(|&last| last < i) {
                 Some(slot) => {
@@ -304,7 +352,8 @@ pub(super) fn collect(
                 values: HashMap::new(),
                 locals: HashMap::new(),
                 nodes: vec![],
-                store: None,
+                extent: None,
+                stores: vec![],
                 line: loc.line,
             };
             let plan = builder.build(profile).with_context(|| {
@@ -352,16 +401,18 @@ struct Builder<'a> {
     values: HashMap<Op, Value>,
     locals: HashMap<usize, Value>,
     nodes: Vec<Node>,
-    store: Option<(usize, Value, usize)>,
+    extent: Option<usize>,
+    stores: Vec<Store>,
     line: usize,
 }
 
 impl Builder<'_> {
     fn build(&mut self, profile: &super::tiling::Profile) -> Result<MapPlan> {
         self.statement(&self.function.body)?;
-        let (output_arg, result, extent_arg) = self
-            .store
-            .context("expected one final TileStore(output, value, count)")?;
+        let extent_arg = self
+            .extent
+            .context("expected at least one final TileStore(output, value, count)")?;
+        let mut stores = std::mem::take(&mut self.stores).into_iter();
         for (i, t) in self.function.locals[..self.function.param_count]
             .iter()
             .enumerate()
@@ -377,8 +428,8 @@ impl Builder<'_> {
             name: name(self.function)?.to_owned(),
             dtype: "f32",
             extent_arg,
-            output_arg,
-            result,
+            first: stores.next().expect("extent recorded with first store"),
+            additional_stores: stores.collect(),
             elements_per_tile: 0,
             scratch_bytes: 0,
             math_scratch_bytes: 0,
@@ -411,40 +462,49 @@ impl Builder<'_> {
                     self.statement(stmt)?;
                 }
             }
-            S::Expr(e) => {
-                ensure!(
-                    self.store.is_none(),
-                    "TileStore must be the final operation"
-                );
-                match &e.kind {
-                    E::Assign {
-                        target,
-                        op: None,
-                        value,
-                        postfix: false,
-                    } if target.ty == Type::Float => {
-                        let E::Load(local) = target.kind else {
-                            bail!("only local tile values may be assigned")
-                        };
-                        ensure!(
-                            local >= self.function.param_count,
-                            "cannot modify a tile parameter"
-                        );
-                        let id = self.value(value)?;
-                        self.locals.insert(local, id);
-                    }
-                    E::Call(id, args)
-                        if self.functions[*id].external.as_deref() == Some("gpu_tile_store") =>
-                    {
-                        let output = self.parameter(&args[0])?;
-                        let result = self.value(&args[1])?;
-                        let extent = self.parameter(&args[2])?;
-                        self.store = Some((output, result, extent));
-                    }
-                    _ => bail!("expected a float temporary or TileStore"),
+            S::Expr(e) => match &e.kind {
+                E::Assign {
+                    target,
+                    op: None,
+                    value,
+                    postfix: false,
+                } if target.ty == Type::Float => {
+                    ensure!(
+                        self.stores.is_empty(),
+                        "TileStore must be the final operation or a sequence of stores"
+                    );
+                    let E::Load(local) = target.kind else {
+                        bail!("only local tile values may be assigned")
+                    };
+                    ensure!(
+                        local >= self.function.param_count,
+                        "cannot modify a tile parameter"
+                    );
+                    let id = self.value(value)?;
+                    self.locals.insert(local, id);
                 }
-            }
-            _ => bail!("tile entries require straight-line code with one final TileStore"),
+                E::Call(id, args)
+                    if self.functions[*id].external.as_deref() == Some("gpu_tile_store") =>
+                {
+                    let output = self.parameter(&args[0])?;
+                    let result = self.value(&args[1])?;
+                    let extent = self.parameter(&args[2])?;
+                    ensure!(
+                        *self.extent.get_or_insert(extent) == extent,
+                        "all TileStore calls must use the same count parameter"
+                    );
+                    ensure!(
+                        !self.stores.iter().any(|s| s.output_arg == output),
+                        "TileStore must be the final operation on each output"
+                    );
+                    self.stores.push(Store {
+                        output_arg: output,
+                        result,
+                    });
+                }
+                _ => bail!("expected a float temporary or TileStore"),
+            },
+            _ => bail!("tile entries require straight-line code ending in TileStore"),
         }
         Ok(())
     }
@@ -500,7 +560,13 @@ impl Builder<'_> {
                 }
             }
             E::Call(id, args) => match self.functions[*id].external.as_deref() {
-                Some("gpu_tile_load") => Op::Load(self.parameter(&args[0])?),
+                Some("gpu_tile_load") => {
+                    ensure!(
+                        self.stores.is_empty(),
+                        "move every TileLoad before the first TileStore"
+                    );
+                    Op::Load(self.parameter(&args[0])?)
+                }
                 Some("gpu_tile_relu") => Op::Relu(self.value(&args[0])?),
                 Some("gpu_fabsf") => Op::Abs(self.value(&args[0])?),
                 Some("gpu_sqrtf") => Op::Sqrt(self.value(&args[0])?),

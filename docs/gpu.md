@@ -1781,8 +1781,14 @@ public static void AffineRelu(float* x, float* bias, float* y, float scale, int 
 Use `Kernels.AffineRelu(a, b, c, 2.0f, count, stream)` with device pointers. The
 stream is optional. Tile entries choose their own launch dimensions. Each buffer
 must contain at least `count` contiguous float32 elements. Exact in-place use is
-allowed. Overlap at shifted offsets is unsafe. Each entry ends in one `TileStore`
-and may use float locals, scalar float parameters, constants, `+ - * /`, unary
+allowed. Shifted overlaps with a destination and overlap between distinct
+destinations are rejected before submission. Each entry ends in one or more
+`TileStore` calls with the same count. Compute all loads and temporary
+assignments before the first store. All results observe the original input
+values. [GpuOptimizer](../examples/GpuOptimizer/Kernels.csxx) writes the
+parameter and both moments of Adam in one dispatch. Its loop includes a
+partially filled final tile and checks all four buffers, including the gradient.
+Map expressions may use float locals, scalar float parameters, constants, `+ - * /`, unary
 minus, `sqrtf`, `expf`, `logf`, `log1pf`, `expm1f`, `fabsf` and `TileRelu`.
 CPU and SIMT use the native single-precision functions. A2/A3 expand the
 two near-zero functions before buffer planning, using a polynomial when

@@ -54,13 +54,19 @@ pub(in crate::gpu) fn emit(
         out,
         "    if (v{count} < 0) return 1;\n    if (v{count} == 0) return 0;"
     )?;
-    writeln!(out, "    if (!v{}) return 1;", plan.output_arg)?;
-    for node in &plan.nodes {
-        if let Op::Load(arg) = node.op
-            && arg != plan.output_arg
-        {
-            writeln!(out, "    if (!v{arg}) return 1;")?;
-        }
+    for i in plan.buffers().keys() {
+        writeln!(
+            out,
+            "    const uintptr_t p{i} = reinterpret_cast<uintptr_t>(v{i}), e{i} = p{i} + sizeof(float) * v{count};\n    if (!p{i} || (p{i} & 3u) || e{i} < p{i}) return 1;"
+        )?;
+    }
+    for (i, j, both_outputs) in plan.aliases() {
+        let guard = if both_outputs {
+            String::new()
+        } else {
+            format!("p{i} != p{j} && ")
+        };
+        writeln!(out, "    if ({guard}p{i} < e{j} && p{j} < e{i}) return 1;")?;
     }
     match backend {
         Backend::Cpu => {
@@ -142,7 +148,9 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
         };
         writeln!(out, "        const float t{id} = {v};")?;
     }
-    writeln!(out, "        v{}[i] = t{};", plan.output_arg, plan.result)?;
+    for store in plan.stores() {
+        writeln!(out, "        v{}[i] = t{};", store.output_arg, store.result)?;
+    }
     Ok(())
 }
 
@@ -150,7 +158,6 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     use Op::*;
     let width = plan.elements_per_tile;
     let count = plan.extent_arg;
-    let output = plan.output_arg;
     let slot = |id: usize| plan.nodes[id].slot;
     let data_bytes = plan.scratch_bytes - plan.math_scratch_bytes - plan.mask_bytes;
     // Every instruction writes a separate, 32-byte aligned UB region.
@@ -181,13 +188,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     for i in 0..data_bytes / (width * 4) {
         writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
     }
-    let mut buffers = std::collections::BTreeSet::from([output]);
-    for node in &plan.nodes {
-        if let Load(arg) = node.op {
-            buffers.insert(arg);
-        }
-    }
-    for id in buffers {
+    for id in plan.buffers().keys() {
         writeln!(
             out,
             "    AscendC::GlobalTensor<float> g{id};\n    g{id}.SetGlobalBuffer(v{id}, v{count});"
@@ -287,10 +288,14 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             "        AscendC::{instr};\n        AscendC::PipeBarrier<PIPE_ALL>();"
         )?;
     }
-    writeln!(
-        out,
-        "        AscendC::DataCopyPad(g{output}[base], s{}, bytes);\n        AscendC::PipeBarrier<PIPE_ALL>();\n    }}",
-        slot(plan.result)
-    )?;
+    for store in plan.stores() {
+        writeln!(
+            out,
+            "        AscendC::DataCopyPad(g{}[base], s{}, bytes);",
+            store.output_arg,
+            slot(store.result)
+        )?;
+    }
+    writeln!(out, "        AscendC::PipeBarrier<PIPE_ALL>();\n    }}")?;
     Ok(())
 }

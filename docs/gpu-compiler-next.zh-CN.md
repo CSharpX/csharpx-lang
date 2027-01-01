@@ -2111,3 +2111,57 @@ csxx gpu plan examples/GpuTextures --backend ascend-a2
 python3 tools/verify_gpu_images.py target/release/csxx
 csxx gpu run examples/GpuTextures --backend cpu --release
 ```
+
+## P0.37 多个 TileStore 共享一次读入和计算
+
+[tile-rs 的优化器分类](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)把
+SGD、动量、Adagrad、RMSprop 和 Adam 放到原地缓冲区算术。Adam 一步要改写参数、
+一阶矩和二阶矩。先用 [GpuOptimizer](../examples/GpuOptimizer/Kernels.csxx) 里的固定
+系数内核检验基础语义，再把库里带超参数的版本接上去。
+
+```csharp
+float g = TileLoad(grad);
+float m = 0.9f * TileLoad(mean) + 0.1f * g;
+float v = 0.999f * TileLoad(variance) + 0.001f * g * g;
+float p = TileLoad(param) - stepSize * m / (sqrtf(v / correction) + 1e-8f);
+TileStore(mean, m, n);
+TileStore(variance, v, n);
+TileStore(param, p, n);
+```
+
+1. [tile.rs](../src/gpu/tile.rs) 的 `Builder::statement` 收集
+   `Vec<Store { output_arg, result }>`。`extent` 只记第一次的直接参数号，后续必须
+   相同，且每个目的参数只能出现一次。所有值来自同一份输入。第一个 store 之后有
+   `TileLoad` 或局部赋值要在当前位置报错，即使 CSE 碰巧已有同一条 Load。
+   诊断应提示把读移到所有写之前。不能把 `Store(a,x)` 后面的 `Load(a)` 自动提前。
+2. `MapPlan::allocate` 先遍历操作数，再把**每一个**结果的 `last_use` 设为
+   `nodes.len()`。分配槽的条件仍为 `last_use < op_index`。只保留最后一个输出会使
+   `m` 和 `v` 在计算 `p` 时被覆盖。相同 SSA 值写到不同目的地允许共享一个槽。
+   示例中每片 1,024 个元素，7 个 float32 槽占 28,672 字节。所有 SSA 临时值、
+   mask 和数学 workspace 的总和继续受 64 KiB 限制。分片时看峰值存活槽，不能
+   只按输入输出个数估算。`gpu plan` 的 `output_arg/result` 保留首个输出，
+   `additional_stores` 记录其余的顺序。`launch_abi.AdamStep.effects` 的 reads 为
+   0、1、2、3，writes 为 0、2、3。
+3. [codegen.rs](../src/gpu/tile/codegen.rs) 先处理 `n<0` 和 `n==0`。对访问的
+   每个参数检查非空、4 字节对齐和 `end = base + n*4` 的无符号回绕。对带写的
+   每对缓冲区，若 `a < endB && b < endA`，只有恰好同址且有一端只读才能继续。
+   不同的输出参数意外传同一地址会在提交前返回 `cudaErrorInvalidValue`。这一检查
+   不能代替用户的分配长度保证。MLIR 另按 `memref.dim` 检查容量，再生成相同的
+   地址断言。即使无副作用也不要给允许原地访问的形参加 `noalias`。
+4. CPU、SIMT 和 [MLIR](../src/gpu/tile/mlir.rs) 在同一循环末尾连续写出。
+   AIV 对每个结果发 `DataCopyPad`，字节数为 `valid*4`，末尾一次 `PIPE_ALL`
+   防止下个 tile 过早覆盖结果。尚可优化的是内部逐指令 `PIPE_ALL`。先标记
+   `Load=MTE2`、`math=V`、`Store=MTE3`，为每个 UB 槽记录上个写入及所有未完成
+   读取。跨流水线的 RAW、WAR、WAW 都需要事件，尤其是 CSE 与槽复用带来的 WAR。
+   先生成事件依赖表，再做同向相邻事件合并。设备端验证事件 ID 上限、尾块和多轮
+   grid-stride 复用前，应保留当前的保守同步。不要从主机模型推断吞吐量。
+5. 负例应覆盖写后新读、重复输出、不同长度参数、越界尾块和只相差一个 float 的
+   部分重叠。主机模型与 MLIR 各测 10 种长度，覆盖 0、63/64/65、1023/1024/1025
+   和 16,391。连续 5 步比较参数、原始梯度、两组状态以及每个缓冲区后的保护值。
+
+```sh
+cargo test --test gpu -- tile_ tiled_
+csxx gpu run examples/GpuOptimizer --backend cpu --release
+python3 tools/verify_gpu_mlir.py "$(command -v csxx)" --llvm-bin /path/to/llvm/bin
+python3 tools/verify_gpu_rows.py "$(command -v csxx)" --optimizer-only
+```

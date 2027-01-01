@@ -961,6 +961,69 @@ fn near_zero_tile_math_keeps_native_intrinsics_and_expands_vector_scratch_before
 }
 
 #[test]
+fn tile_stores_keep_all_outputs_live_and_share_the_input_snapshot() {
+    let root = Path::new("examples/GpuOptimizer");
+    let mut baseline = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let entry = &plan["tiles"][0];
+        let nodes = entry["nodes"].as_array().unwrap();
+        let extra = entry["additional_stores"].as_array().unwrap();
+        assert_eq!(extra.len(), 2);
+        let mut slots = std::collections::BTreeSet::new();
+        for store in std::iter::once(entry).chain(extra.iter()) {
+            let value = &nodes[store["result"].as_u64().unwrap() as usize];
+            assert_eq!(value["last_use"], nodes.len());
+            assert!(slots.insert(value["slot"].as_u64().unwrap()));
+        }
+        assert_eq!(baseline.get_or_insert_with(|| entry.clone()), entry);
+        let effects = &plan["launch_abi"]["AdamStep"]["effects"];
+        assert_eq!(effects["writes"], serde_json::json!([0, 2, 3]));
+        assert_eq!(effects["reads"], serde_json::json!([0, 1, 2, 3]));
+        assert!(entry["scratch_bytes"].as_u64().unwrap() <= 65536);
+    }
+    let mlir = success(&mut gpu("mlir", root, "ascend-a3"));
+    assert_eq!(mlir.matches("memref.store ").count(), 3);
+    assert!(mlir.rfind("memref.load ") < mlir.find("memref.store "));
+    let a2 = success(&mut gpu("emit", root, "ascend-a2"));
+    assert_eq!(a2.matches("AscendC::DataCopyPad(g").count(), 3);
+    assert!(!a2.contains("serial_AdamStep"));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    for (stmt, expected) in [
+        ("TileStore(b,TileLoad(a),n);", "move every TileLoad"),
+        ("TileStore(b,2.0f,m);", "same count"),
+        ("float x=2.0f; TileStore(b,x,n);", "final operation"),
+    ] {
+        fs::write(&file,format!("static unsafe class Kernels {{ public static void Bad(float* a,float* b,int n,int m) {{ TileStore(a,1.0f,n); {stmt} }} }}")).unwrap();
+        let out = gpu("check", &file, "ascend-a2").output().unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{stmt}: {out:?}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn tile_optimizer_updates_three_buffers_in_place_and_rejects_partial_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuOptimizer").join(file),
+            dir.path().join(file),
+        )
+        .unwrap();
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", dir.path(), &backend).arg("--release")),
+        "Adam passed 5 updates, 3 outputs and 13 guards\n"
+    );
+}
+
+#[test]
 fn tile_rejects_effects_and_aliasing_expressions() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Invalid.csxx");

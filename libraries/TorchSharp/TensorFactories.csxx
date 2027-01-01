@@ -1,0 +1,260 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    private static Scalar RequireFill(Scalar value)
+    {
+        if (value is null) throw new ArgumentNullException("value");
+        return value;
+    }
+
+    // Capture a scalar at its original width. Integral values must never
+    // travel through a floating point register on their way to Int64.
+    private static Tensor AllocateFactory(long[] size, Scalar value, ScalarType? dtype,
+                                          Device device, bool grad, string[] names)
+    {
+        ScalarType kind = dtype ?? (value != null && is_integral(value.Type) ? int64 : float32);
+        Tensor result = new Tensor(size,kind);
+        bool complete = false;
+        try
+        {
+            if (value != null) result.FillFactory(value);
+            result.SetNames(names).requires_grad_(grad).Place(device);
+            complete = true;
+            return result;
+        }
+        finally { if (!complete) result.Dispose(); }
+    }
+
+    public static Tensor BoolTensor(Tensor t) => t.to(ScalarType.Bool);
+    public static Tensor ByteTensor(Tensor t) => t.to(ScalarType.Byte);
+    public static Tensor DoubleTensor(Tensor t) => t.to(ScalarType.Float64);
+    public static Tensor FloatTensor(Tensor t) => t.to(ScalarType.Float32);
+    public static Tensor IntTensor(Tensor t) => t.to(ScalarType.Int32);
+    public static Tensor LongTensor(Tensor t) => t.to(ScalarType.Int64);
+    public static Tensor ShortTensor(Tensor t) => t.to(ScalarType.Int16);
+
+    public static Tensor empty(ReadOnlySpan<long> size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(DimensionList(size), dtype, device, requires_grad, names);
+    public static Tensor empty(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor empty(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor empty(int rows, int columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor empty(int size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor empty(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor empty(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor empty(long rows, long columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor empty(long size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => empty(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor empty(long[] size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => AllocateFactory(size, null, dtype ?? float32, device, requires_grad, names);
+    public static Tensor empty_like(Tensor input, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => input.CreateLike(null, dtype, device, requires_grad, names);
+
+    public static Tensor zeros(ReadOnlySpan<long> size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(DimensionList(size), dtype, device, requires_grad, names);
+    public static Tensor zeros(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor zeros(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor zeros(int rows, int columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor zeros(int size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor zeros(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor zeros(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor zeros(long rows, long columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor zeros(long size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => zeros(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor zeros(long[] size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => AllocateFactory(size, null, dtype ?? float32, device, requires_grad, names);
+    public static Tensor zeros_like(Tensor input, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => input.CreateLike(null, dtype, device, requires_grad, names);
+
+    public static Tensor ones(ReadOnlySpan<long> size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(DimensionList(size), dtype, device, requires_grad, names);
+    public static Tensor ones(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor ones(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor ones(int rows, int columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor ones(int size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor ones(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad, names);
+    public static Tensor ones(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad, names);
+    public static Tensor ones(long rows, long columns, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { rows, columns }, dtype, device, requires_grad, names);
+    public static Tensor ones(long size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => ones(new long[] { size }, dtype, device, requires_grad, names);
+    public static Tensor ones(long[] size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => AllocateFactory(size, 1L, dtype ?? float32, device, requires_grad, names);
+    public static Tensor ones_like(Tensor input, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => input.CreateLike(1L, dtype, device, requires_grad, names);
+
+    public static Tensor full(ReadOnlySpan<long> size, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(DimensionList(size), value, dtype, device, requires_grad, names);
+    public static Tensor full(int dim0, int dim1, int dim2, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { dim0, dim1, dim2 }, value, dtype, device, requires_grad, names);
+    public static Tensor full(int dim0, int dim1, int dim2, int dim3, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { dim0, dim1, dim2, dim3 }, value, dtype, device, requires_grad, names);
+    public static Tensor full(int rows, int columns, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { rows, columns }, value, dtype, device, requires_grad, names);
+    public static Tensor full(int size, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { size }, value, dtype, device, requires_grad, names);
+    public static Tensor full(long dim0, long dim1, long dim2, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { dim0, dim1, dim2 }, value, dtype, device, requires_grad, names);
+    public static Tensor full(long dim0, long dim1, long dim2, long dim3, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { dim0, dim1, dim2, dim3 }, value, dtype, device, requires_grad, names);
+    public static Tensor full(long rows, long columns, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { rows, columns }, value, dtype, device, requires_grad, names);
+    public static Tensor full(long size, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => full(new long[] { size }, value, dtype, device, requires_grad, names);
+    public static Tensor full(long[] size, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => AllocateFactory(size, RequireFill(value), dtype, device, requires_grad, names);
+    public static Tensor full_like(Tensor input, Scalar value, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => input.CreateLike(RequireFill(value), dtype, device, requires_grad, names);
+
+    public static Tensor eye(long rows, long columns = -1L, ScalarType? dtype = null, Device? device = null, bool requires_grad = false, string[]? names = null)
+        => Tensor.Identity(rows, columns == -1L ? rows : columns, dtype ?? float32, device, requires_grad, names);
+
+    public partial class Tensor
+    {
+        internal void FillFactory(Scalar value)
+        {
+            if (dtype == ScalarType.Bool) fill_(value.Truth());
+            else if (torch.is_integral(dtype))
+            {
+                long max = max_int_value(dtype);
+                long min = dtype == uint8 ? (torch.is_integral(value.Type) ? -255L : 0L) : -max-1L;
+                fill_(value.Integer(min,max));
+            }
+            else fill_(value.RealNumber());
+        }
+
+        internal static Tensor Identity(long rows, long columns, ScalarType kind, Device device, bool grad, string[] names)
+        {
+            Tensor result = new Tensor(new long[] { rows, columns },kind);
+            result.InitialIdentity(1L);
+            return OwnInput(result,kind,device,grad,names);
+        }
+
+        // Preserve dense permutations without copying data from the input.
+        // Materialize expanded axes and holes into independent storage.
+        private long[] LikeLayout()
+        {
+            if (count == 0 || dense) return CopyShape(steps);
+            int rank = dimensions.Length;
+            int[] order = new int[rank];
+            int active = 0;
+            for (int i=rank-1;i>=0;i--)
+            {
+                if (dimensions[i] <= 1) continue;
+                if (steps[i] == 0L) return DenseStrides(dimensions);
+                int j = active++;
+                while (j>0 && steps[order[j-1]] > steps[i])
+                {
+                    order[j] = order[j-1];
+                    j--;
+                }
+                order[j] = i;
+            }
+            long stride = 1L;
+            long[] layout = CopyShape(steps);
+            for (int i=0;i<active;i++)
+            {
+                int axis = order[i];
+                layout[axis] = stride;
+                stride *= dimensions[axis];
+            }
+            return layout;
+        }
+
+        internal Tensor CreateLike(Scalar value, ScalarType? kind, Device target, bool grad, string[] names)
+        {
+            RequireValid();
+            long[] layout = LikeLayout();
+            Tensor result = AllocateFactory(dimensions,value,kind ?? dtype,target ?? PreferredDevice,grad,
+                                            names ?? dimensionNames);
+            result.steps = layout;
+            result.dense = true;
+            long stride = 1L;
+            for (int i=dimensions.Length-1; count != 0 && i>=0; i--)
+            {
+                if (dimensions[i] > 1 && result.steps[i] != stride) result.dense = false;
+                stride *= dimensions[i];
+            }
+            return result;
+        }
+
+        public Tensor empty_like(ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => CreateLike(null, dtype, device, requires_grad, null);
+        public Tensor new_empty(ReadOnlySpan<long> size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(DimensionList(size), dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_empty(long dim0, long dim1, long dim2, long dim3, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(new long[] { dim0, dim1, dim2, dim3 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_empty(long dim0, long dim1, long dim2, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(new long[] { dim0, dim1, dim2 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_empty(long rows, long columns, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(new long[] { rows, columns }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_empty(long size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(new long[] { size }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_empty(long[] size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.empty(size, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+
+        public Tensor zeros_like(ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => CreateLike(null, dtype, device, requires_grad, null);
+        public Tensor new_zeros(ReadOnlySpan<long> size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(DimensionList(size), dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_zeros(long dim0, long dim1, long dim2, long dim3, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(new long[] { dim0, dim1, dim2, dim3 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_zeros(long dim0, long dim1, long dim2, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(new long[] { dim0, dim1, dim2 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_zeros(long rows, long columns, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(new long[] { rows, columns }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_zeros(long size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(new long[] { size }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_zeros(long[] size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.zeros(size, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+
+        public Tensor ones_like(ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => CreateLike(1L, dtype, device, requires_grad, null);
+        public Tensor new_ones(long dim0, long dim1, long dim2, long dim3, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.ones(new long[] { dim0, dim1, dim2, dim3 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_ones(long dim0, long dim1, long dim2, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.ones(new long[] { dim0, dim1, dim2 }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_ones(long rows, long columns, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.ones(new long[] { rows, columns }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_ones(long size, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.ones(new long[] { size }, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+
+        public Tensor full_like(Scalar value, ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => CreateLike(RequireFill(value), dtype, device, requires_grad, null);
+        public Tensor new_full(ReadOnlySpan<long> size, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(DimensionList(size), value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_full(long dim0, long dim1, long dim2, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(new long[] { dim0, dim1, dim2 }, value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_full(long dim0, long dim1, long dim2, long dim3, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(new long[] { dim0, dim1, dim2, dim3 }, value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_full(long rows, long columns, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(new long[] { rows, columns }, value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_full(long size, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(new long[] { size }, value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+        public Tensor new_full(long[] size, Scalar value, torch.ScalarType? dtype = null, torch.Device? device = null, bool requires_grad = false)
+            => torch.full(size, value, dtype ?? this.dtype, device ?? PreferredDevice, requires_grad);
+
+    }
+}

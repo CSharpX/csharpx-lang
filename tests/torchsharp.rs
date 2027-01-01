@@ -1149,3 +1149,11 @@ fn metadata_mutations_preserve_sibling_shapes_and_storage_versions() {
         "Torch metadata passed\n"
     );
 }
+
+#[test]
+fn scalar_factories_preserve_layout_borrowed_arrays_and_out_aliases() {
+    assert_eq!(
+        run(include_str!("gpu/TorchFactories.csxx"), true),
+        "Torch factories passed\n"
+    );
+}

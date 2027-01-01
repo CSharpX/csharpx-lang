@@ -52,17 +52,7 @@ internal sealed class ModuleTransfer
             StorageVersion result = pending[source];
             if (source != result)
             {
-                source.Full = result.Full;
-                source.Doubles = result.Doubles;
-                source.Halves = result.Halves;
-                source.BFloatValues = result.BFloatValues;
-                source.Longs = result.Longs;
-                source.Ints = result.Ints;
-                source.Shorts = result.Shorts;
-                source.Bytes = result.Bytes;
-                source.Signed = result.Signed;
-                source.Bools = result.Bools;
-                source.Kind = result.Kind;
+                source.AdoptArrays(result);
 #if CSXX_GPU_HOST
                 source.Owner = result.Owner;
                 source.Device = result.Device;

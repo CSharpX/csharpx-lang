@@ -107,8 +107,8 @@ public static partial class torch
     public static Tensor tensor(BFloat16 scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.ReducedArray(null, new BFloat16[] { scalar }, new long[0], false), dtype, device, requires_grad);
 
-    public static Tensor from_array(Half[] data) => Tensor.ReducedArray(data, null, null, false);
-    public static Tensor from_array(BFloat16[] data) => Tensor.ReducedArray(null, data, null, false);
+    public static Tensor from_array(Half[] data) => Tensor.ReducedArray(data, null, null, false).BorrowInput();
+    public static Tensor from_array(BFloat16[] data) => Tensor.ReducedArray(null, data, null, false).BorrowInput();
 
     public partial class Tensor
     {

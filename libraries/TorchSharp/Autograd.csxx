@@ -29,6 +29,26 @@ internal sealed class StorageVersion
 #endif
     internal ScalarType Kind;
     internal int Length;
+    internal bool Borrowed;
+
+    // Keep the shared store and its mutation clock alive for existing views.
+    // Only the backing arrays and element metadata change.
+    internal void AdoptArrays(StorageVersion source)
+    {
+        Length = source.Length;
+        Kind = source.Kind;
+        Borrowed = source.Borrowed;
+        Full = source.Full;
+        Doubles = source.Doubles;
+        Halves = source.Halves;
+        BFloatValues = source.BFloatValues;
+        Longs = source.Longs;
+        Ints = source.Ints;
+        Shorts = source.Shorts;
+        Bytes = source.Bytes;
+        Signed = source.Signed;
+        Bools = source.Bools;
+    }
     internal float[] Full;
     internal Half[] Halves;
     internal BFloat16[] BFloatValues;

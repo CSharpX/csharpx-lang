@@ -10,69 +10,6 @@ public static partial class torch
     private static Tensor Finish(Tensor source, ScalarType? dtype, Device device, bool grad)
         => source.CastData(dtype ?? source.dtype).Place(device).requires_grad_(grad);
 
-    public static Tensor zeros(long[] size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => new Tensor(size, dtype ?? ScalarType.Float32).Place(device).requires_grad_(requires_grad);
-    public static Tensor zeros(long size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor zeros(long rows, long columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor zeros(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor zeros(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor zeros(int size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor zeros(int rows, int columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor zeros(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor zeros(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor zeros_like(Tensor input, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => zeros(input.shape, dtype ?? input.dtype, device ?? input.PreferredDevice, requires_grad);
-
-    public static Tensor ones(long[] size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => new Tensor(size, dtype ?? ScalarType.Float32).fill_(1.0f).Place(device).requires_grad_(requires_grad);
-    public static Tensor ones(long size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor ones(long rows, long columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor ones(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor ones(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor ones(int size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor ones(int rows, int columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor ones(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor ones(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor ones_like(Tensor input, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => ones(input.shape, dtype ?? input.dtype, device ?? input.PreferredDevice, requires_grad);
-
-    public static Tensor empty(long[] size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => new Tensor(size, dtype ?? ScalarType.Float32).Place(device).requires_grad_(requires_grad);
-    public static Tensor empty(long size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor empty(long rows, long columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor empty(long dim0, long dim1, long dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor empty(long dim0, long dim1, long dim2, long dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor empty(int size, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { size }, dtype, device, requires_grad);
-    public static Tensor empty(int rows, int columns, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { rows, columns }, dtype, device, requires_grad);
-    public static Tensor empty(int dim0, int dim1, int dim2, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { dim0, dim1, dim2 }, dtype, device, requires_grad);
-    public static Tensor empty(int dim0, int dim1, int dim2, int dim3, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(new long[] { dim0, dim1, dim2, dim3 }, dtype, device, requires_grad);
-    public static Tensor empty_like(Tensor input, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => empty(input.shape, dtype ?? input.dtype, device ?? input.PreferredDevice, requires_grad);
-
     public static Tensor rand(long[] size, ScalarType? dtype = null, Device? device = null, bool requires_grad = false,
                                Generator? generator = null, string[]? names = null)
         => RandomFloats(size, dtype, device, requires_grad, generator, names, false);
@@ -139,22 +76,6 @@ public static partial class torch
     public static Tensor randn_like(Tensor input, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => RandomFloats(input.shape, dtype ?? input.dtype, device ?? input.PreferredDevice, requires_grad, null, input.DimensionNames, true);
 
-    public static Tensor full(long[] size, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => new Tensor(size, dtype ?? ScalarType.Float32).fill_(value).Place(device).requires_grad_(requires_grad);
-    public static Tensor full_like(Tensor input, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => full(input.shape, value, dtype ?? input.dtype, device ?? input.PreferredDevice, requires_grad);
-    public static Tensor full(long size, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => full(new long[] { size }, value, dtype, device, requires_grad);
-    public static Tensor full(long rows, long columns, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => full(new long[] { rows, columns }, value, dtype, device, requires_grad);
-    public static Tensor full(long dim0, long dim1, long dim2, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => full(new long[] { dim0, dim1, dim2 }, value, dtype, device, requires_grad);
-    public static Tensor full(long dim0, long dim1, long dim2, long dim3, float value, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => full(new long[] { dim0, dim1, dim2, dim3 }, value, dtype, device, requires_grad);
-    public static Tensor eye(long n, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(eye(n), dtype, device, requires_grad);
-    public static Tensor eye(long n, long m, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(eye(n, m), dtype, device, requires_grad);
     public static Tensor tensor(float scalar, Device? device = null, bool requires_grad = false)
         => tensor(scalar, null, device, requires_grad);
     public static Tensor tensor(float scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
@@ -209,7 +130,7 @@ public static partial class torch
         => tensor(data).Place(target).requires_grad_(requires_grad);
     public static Tensor tensor(float[] data, long[] dimensions, Device target, bool requires_grad = false)
         => tensor(data, dimensions).Place(target).requires_grad_(requires_grad);
-    public static Tensor full(long[] size, float value, Device target, bool requires_grad = false)
+    public static Tensor full(long[] size, Scalar value, Device target, bool requires_grad = false)
         => full(size, value).Place(target).requires_grad_(requires_grad);
     public static Tensor eye(long n, Device target, bool requires_grad = false)
         => eye(n).Place(target).requires_grad_(requires_grad);

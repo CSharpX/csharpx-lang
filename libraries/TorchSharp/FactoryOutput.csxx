@@ -1,0 +1,75 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        internal Tensor BorrowInput()
+        {
+            version.Borrowed = true;
+            return this;
+        }
+
+        // Instance factories call the ATen out variants. Preserve the
+        // receiver's storage identity and return a separate owning handle.
+        private Tensor FactoryOutput(long[] size, Scalar value, bool identity)
+        {
+            RequireValid();
+            if (tracking && GradMode.Enabled)
+                throw new InvalidOperationException("An output argument cannot require gradients.");
+            if (quantizer != null) throw new NotSupportedException("Expected unquantized output.");
+            int length = Count(size);
+            bool resize = !SameShape(size,dimensions);
+            if (resize && tracking) throw new InvalidOperationException("Cannot resize a tracked tensor.");
+            if (resize && length > int.MaxValue-origin)
+                throw new ArgumentOutOfRangeException("size");
+            if (resize && version.Borrowed && length > 0 && length > StorageLength-origin)
+                throw new InvalidOperationException("Cannot grow storage borrowed from an array.");
+            if (!resize) ValidateWrite();
+
+            // Validate all conversions and allocate before touching the old
+            // tensor. This also permits exact integer writes above 2^53.
+            using var result = new Tensor(size,dtype);
+            if (identity) result.InitialIdentity(1L);
+            else if (value != null) result.FillFactory(value);
+            if (resize)
+            {
+                EnsureHost(true);
+                if (length > 0 && length > StorageLength-origin)
+                {
+                    if (origin == 0) version.AdoptArrays(result.version);
+                    else
+                    {
+                        using var larger = new Tensor(new long[] { origin+length },dtype);
+                        for (int i=0;i<origin && i<StorageLength;i++) larger.CopyElement(this,i,i);
+                        version.AdoptArrays(larger.version);
+                    }
+                }
+                dimensions = result.dimensions;
+                steps = result.steps;
+                count = length;
+                dense = true;
+                checkOverlap = false;
+                dimensionNames = null;
+            }
+            if (identity || value != null) copy_(result);
+            else Changed();
+            return alias();
+        }
+
+        public Tensor empty(params long[] sizes)
+            => FactoryOutput(sizes, null, false);
+        public Tensor zeros(params long[] sizes)
+            => FactoryOutput(sizes, 0L, false);
+        public Tensor ones(params long[] sizes)
+            => FactoryOutput(sizes, 1L, false);
+        public Tensor full(ReadOnlySpan<long> sizes, Scalar value)
+            => FactoryOutput(DimensionList(sizes), RequireFill(value), false);
+        public Tensor full(long[] sizes, Scalar value)
+            => FactoryOutput(sizes, RequireFill(value), false);
+        public Tensor eye(long rows, long columns)
+            => FactoryOutput(new long[] { rows, columns }, null, true);
+    }
+}

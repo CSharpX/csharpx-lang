@@ -3287,3 +3287,10 @@ int sum = __reduce_add_sync(mask, value);
 - 自动选择走扩展 `cudaInit(out int selected)` 或 `cudaInit()`。显式序号仍然优先。ACL 路径未配置时按设备号从小到大尝试。成功后用返回值调用 `cudaShutdown(selected)`，全部失败时序号保持 -1。内存和流操作仍需要已打开的上下文。TorchSharp 的 `torch.cuda.set_device` 继续按显式序号工作。
 - [PrimaryContext.csxx](../runtime/gpu/PrimaryContext.csxx) 给 `StartAscend` 增加 `out bool retry`。只有选择设备失败且回滚完成才允许重试下一项。`aclInit` 失败或回滚未完成时保留错误，下一次打开相同序号先处理遗留的释放阶段。不要跨设备吞掉尚未释放的初始化引用。
 - [AscendPrimary.csxx](../tests/gpu/AscendPrimary.csxx) 在 GC 压力下测试指针内容改变、管理线程隔离、候选表原子更新、默认顺序、候选全部失效、单步失败和连续两步失败。C 模型退出时断言初始化计数和每个设备活动计数均为零。未来若做线程池迁移，请确保 `[ThreadStatic]` 引用数组仍由物理宿主线程持有并被 GC 扫描。
+
+## P0.97　命名工厂、精确标量与输出别名
+
+- [TensorFactories.csxx](../libraries/TorchSharp/TensorFactories.csxx) 与 [上游 full.cs](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/full.cs) 的声明对齐。`long / int / long[] / ReadOnlySpan<long>` 和命名可选参数共用一个入口。`full` 对整数和布尔标量默认分配 Int64，显式 dtype 优先。整数经 `Scalar.Integer` 进入整数数组。不要为减少重载数在绑定期把隐式标量统一转成 float。`9007199254740993L` 必须逐位保留。`Byte` 对 -1L 写入 255，256 必须失败。
+- `new_*` 继承设备、dtype，创建独立叶子。`*_like` 保留可密集排列的转置步长，对广播和带孔布局分配不重叠的存储。失败的命名或梯度参数要释放刚注册的张量。保留 `torch.ones` 等顶层工厂与同名实例方法的接收者区别。语义测试应检查 `x.new_zeros(2)` 后 x 不变，而 `x.zeros(2)` 会修改 x。
+- [FactoryOutput.csxx](../libraries/TorchSharp/FactoryOutput.csxx) 在转换或分配失败前不能修改旧描述符。原地扩容需要更新所有别名共享的 `StorageVersion` 数组并保留版本时钟。切片偏移量前面的元素不能覆盖。`from_array` 捕获的外部数组允许等长写入，拒绝扩容。编译器不能给不同 Tensor 对象的数组访问直接打 `noalias`。优化前须证明底层数组不同或物理访问区间不重叠。
+- [TorchFactories.csxx](../tests/gpu/TorchFactories.csxx) 覆盖类型别名、步长、位置、命名参数、异常路径的作用域计数与输出扩容。`tensor_factories` 在两种主机执行模式下各对照 152 个张量、1,402 个值。此时六个编译目标各检查 `torch` 的 634 条声明、2,504 种调用和 `Tensor` 的 568 条声明、1,497 种调用。

@@ -54,34 +54,14 @@ public static partial class torch
     public static Tensor from_array(float[] data)
     {
         if (data == null) throw new ArgumentNullException("data");
-        return new Tensor(data, new long[] { data.Length });
+        return new Tensor(data, new long[] { data.Length }).BorrowInput();
     }
 
     public static Tensor tensor(float[,] data)
         => tensor(rawArray:data, dtype:null);
 
     public static Tensor zeros(params long[] size) => new Tensor(size, ScalarType.Float32);
-    public static Tensor ones(params long[] size) => full(size, 1.0f);
-
-    public static Tensor full(long[] size, float value)
-    {
-        Tensor result = zeros(size);
-        float[] data = result.values;
-        for (int i = 0; i < data.Length; i++) data[i] = value;
-        return result;
-    }
-
-    public static Tensor full(long n, float value) => full(new long[] { n }, value);
-    public static Tensor full(long rows, long cols, float value) => full(new long[] { rows, cols }, value);
-
-    public static Tensor eye(long n) => eye(n, n);
-
-    public static Tensor eye(long n, long m)
-    {
-        Tensor result = zeros(n, m);
-        for (int i = 0; i < n && i < m; i++) result.values[i * (int)m + i] = 1.0f;
-        return result;
-    }
+    public static Tensor ones(params long[] size) => new Tensor(size, ScalarType.Float32).fill_(1L);
 
     public static Tensor rand(params long[] size)
         => RandomFloats(size, null, null, false, null, null, false);

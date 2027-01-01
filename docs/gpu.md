@@ -230,7 +230,16 @@ detaching it first.
   `no_grad()`.
 - [Factories](../libraries/TorchSharp/torch.csxx) include `tensor`, `from_array`,
   `zeros`, `ones`, `full`, `eye`, `rand`, `randn` and their supported `_like`
-  variants. [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,
+  variants. [Typed factory overloads](../libraries/TorchSharp/TensorFactories.csxx)
+  accept shapes, spans, optional dimension names, dtype and device. As in
+  [TorchSharp full](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/full.cs),
+  an integral Scalar (including bool) defaults to Int64. An explicit dtype
+  takes priority. `x.new_zeros(...)`, `x.new_ones(...)`, `x.new_full(...)`
+  and `x.new_empty(...)` inherit the receiver's dtype and device but create
+  independent leaves. `x.zeros(...)`, `x.ones(...)`, `x.empty(...)`,
+  `x.full(...)` and `x.eye(...)` instead [write to x](../libraries/TorchSharp/FactoryOutput.csxx)
+  and return an alias. Storage borrowed with `from_array` cannot grow.
+  [Ranges](../libraries/TorchSharp/Ranges.csxx) include `arange`,
   `linspace` and `logspace` with optional `dtype`, `device` and `requires_grad`.
   Following [TorchSharp](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs),
   `arange(6)` now produces Int64. Use `arange(6,dtype:float32)` for

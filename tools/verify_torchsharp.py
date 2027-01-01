@@ -4472,6 +4472,31 @@ def metadata_updates(s):
         s.check(z+"Source",z+"U",u)
 
 
+def tensor_factories(s):
+    for i,dtype in enumerate((torch.bool,torch.uint8,torch.int8,torch.int16,torch.int32,torch.int64,
+                               torch.float16,torch.bfloat16,torch.float32,torch.float64)):
+        z = f"factory{i}X"
+        d = f"{s.device}dtype:{dtype_name(dtype)}"
+        for size,args in [((3,), "3"),((2,3),"2,3"),((1,2,3),"1L,2L,3L"),((2,1,2,3),"2,1,2,3")]:
+            fill = -1 if dtype == torch.uint8 else 17
+            s.check(z+"Full"+str(len(size)),f"full({args},{fill}L,{d})",torch.full(size,fill,dtype=dtype))
+        a = torch.ones((3,4),dtype=dtype)
+        s.line(f"var {z} = ones(3,4,{d});")
+        s.check(z+"Eye",f"eye(3L,5L,{d})",torch.eye(3,5,dtype=dtype))
+        s.check(z+"Like",f"{z}.t().full_like(2L)",torch.full_like(a.T,2))
+        s.check(z+"Zero",f"{z}.new_zeros(new long[] {{2,0,5}})",a.new_zeros((2,0,5)))
+        s.check(z+"One",f"{z}.new_ones(3L,2L,1L)",a.new_ones((3,2,1)))
+        s.check(z+"New",f"{z}.new_full(4L,3L,9L)",a.new_full((4,3),9))
+        s.check(z+"Out",f"{z}.eye(3,4)",torch.eye(3,4,out=a))
+        s.check(z+"Result",z,a)
+        s.check(z+"Grow",f"{z}.full(new long[] {{3,2,3}},7L)",torch.full((3,2,3),7,out=a))
+        s.check(z+"Resized",z,a)
+        s.check(z+"Smaller",f"{z}.zeros(2,2)",torch.zeros((2,2),out=a))
+        s.check(z+"Stored",z,a)
+    s.check("scalarFull", "full(new long[0],9007199254740993L)",torch.full((),9007199254740993))
+    s.check("scalarFloat", "full(new long[0],0.125)",torch.full((),0.125))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4589,6 +4614,7 @@ GROUPS = (
     strided_views,
     window_insertions,
     metadata_updates,
+    tensor_factories,
 )
 
 

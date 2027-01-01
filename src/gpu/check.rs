@@ -91,6 +91,14 @@ static unsafe class Kernels {
     static extern void TileRowSum(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_mean")]
     static extern void TileRowMean(float* input, float* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_channel_norm")]
+    static extern void TileChannelNorm(float* x, float* weight, float* bias, float* avg, float* variance, float* y, int batch, int channels, int spatial, int groups, int flags, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_channel_eval")]
+    static extern void TileChannelEval(float* x, float* weight, float* bias, float* avg, float* variance, float* y, int batch, int channels, int spatial, int groups, int flags, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_channel_grad")]
+    static extern void TileChannelGrad(float* x, float* grad, float* weight, float* avg, float* variance, float* dx, int batch, int channels, int spatial, int groups, int flags, float eps);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_channel_param_grad")]
+    static extern void TileChannelParamGrad(float* x, float* grad, float* avg, float* variance, float* dw, float* db, int batch, int channels, int spatial, int groups, int flags, float eps);
     [DllImport("__Internal", EntryPoint = "gpu_tile_var_mean")]
     static extern void TileRowVarMean(float* input, float* variance, float* mean, int rows, int columns, int correction);
     [DllImport("__Internal", EntryPoint = "gpu_tile_std_mean")]

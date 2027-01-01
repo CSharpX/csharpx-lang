@@ -1613,3 +1613,107 @@ TorchSharp 包，可以在生成时把入口编号映射到稠密的 `0..N` 下�
    仍能 retain，再同步回收旧引用，最后销毁执行图回收新引用。
    [CPU 压力测试](../tests/gpu/GraphUsers.csxx) 也验证 1000 个析构通知。析构异步，
    不能把 `cudaStreamSynchronize` 返回当作回调已经执行的证明。
+
+## P0.30 跨批次归约直接读 NCS，不物化广播和转置
+
+**已实现的对照样本**见 [TorchChannelNorm](../examples/TorchChannelNorm/Program.csxx)。
+选取 `N=3, C=6, S=137`，输入含 2,466 个 FP32 数。参数和输入就绪后，连续执行
+BatchNorm 训练、同一模块推理、InstanceNorm 和 GroupNorm，再读回结果。固定
+`momentum=0.25`，外层 `no_grad()`，四个结果逐元素与独立的双精度 Welford 循环比较。
+运行 `csxx gpu run examples/TorchChannelNorm --backend cpu --release --trace-launches -- --profile`。
+下表来自同一主机的 GPU CPU 模拟路径，统计同一段 `DisposeScope` 的差值。
+
+| 指标 | 组合运算 `6f846d5` | 显式 tile |
+|---|---:|---:|
+| 派发（含拷贝命令） | 48 | 6 |
+| 主机等待流 | 21 | 0 |
+| 下载次数 | 2 | 0 |
+| 上传字节 | 59,736 | 0 |
+| 在设备上重排的字节 | 98,640 | 0 |
+
+初始化、取值和关作用域时的回写在测量区间外。六次派发依次是
+`AdvanceBatch, ChannelNorm, ChannelUpdate, ChannelEval, ChannelNorm, ChannelNorm`。
+这些数字不能预测驱动耗时、访存带宽或真机加速比。训练中 `momentum=null` 仍需读取计数。
+LRN 走 pad、平均池化、幂和除法的组合路径。[tile-rs 设计与算子清单](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+把归一化归入归约与归一化组合。这里的轴映射、梯度和代码生成由 CSharpX 实现。
+
+### 可以直接移植的结构和约束
+
+1. [check.rs](../src/gpu/check.rs) 注册四个内建调用。[tile.rs](../src/gpu/tile.rs) 的
+   `ChannelPlan::recognize` 在一般行归约之前匹配单一内建、每个参数都是相同序号的
+   `Load`。交换两个指针也报错。公开 kernel 形参名可改，不能依赖名字推断读写。
+   [effects.rs](../src/gpu/effects.rs) 的输入数和 [channel.rs](../src/gpu/tile/channel.rs)
+   的输出位置须一致。捕获和动态启动共享同一个形参顺序。
+
+| 内建后缀 | 只读参数 | 写入参数 |
+|---|---|---|
+| `ChannelNorm` | x, weight, bias | mean, variance, y |
+| `ChannelEval` | x, weight, bias, mean, variance | y |
+| `ChannelGrad` | x, dy, weight, mean, variance | dx |
+| `ChannelParamGrad` | x, dy, mean, variance | dw, db |
+
+2. 六个指针之后是 `int N,C,S,G,flags` 以及 `float eps`。`S` 是所有空间维度的乘积。
+   `flags` 的低四位依次表示有权重、有偏置、InstanceNorm 常量行规则和推理反向。
+   未启用的 weight/bias 传入 x 的只读地址，禁止写。先验证符号、`G == 0 || C % G == 0`
+   和 `N <= INT_MAX / C / S`，再计算长度。零批次在检查有效形状之后直接成功。
+   使用 `uintptr_t` 计算半开区间，拒绝尾指针回绕、不同输出重叠、输出和输入部分重叠。
+   MLIR 版本还检查每个 memref 的可用元素数。外部调用时应保留宿主的区间检查。
+3. `G=0` 表示每个通道跨批次求统计量，`G=C` 为每样本每通道，其他正数按组。
+   `r` 是统计行，`j` 是归约坐标。地址用 64 位临时值，防止末尾的循环步长溢出。
+
+```text
+                     rows     width M       i(r,j)
+BatchNorm            C        N*S           ((j/S)*C+r)*S + j%S
+Instance/GroupNorm   N*G      (C/G)*S       r*M + j
+dw, db               C        N*S           ((j/S)*C+r)*S + j%S
+channel(i) = i/S % C
+stat(i) = G == 0 ? channel(i) : (i/S)/(C/G)
+```
+
+4. CPU 用双精度 Welford。SIMT 与 [A2/A3](../src/gpu/tile/channel/vector.rs) 选取该行
+   第一个数为 `p`，先求 `a = sum(x-p)/M`，再求 `v = sum(((x-p)-a)^2)/M`。
+   避免 `E[x²]-E[x]²` 在大偏置下抵消。SIMT 每块 32、64、128 或 256 个线程，
+   分两级规约，跨 warp 复用共享槽前后都要同步。AIV 以连续空间切片分块，
+   `valid = min(S-pos,2048)`。每块五个 8 KiB 缓冲加 32 B 标量区，总计 40,992 B。
+   向量操作和标量 DMA 都传有效长度，禁止将尾部向上取整后写回相邻通道。
+5. 训练输出用总体方差。更新 running_var 乘 `M/(M-1)`。InstanceNorm 先按样本计算，
+   再对同一通道求平均，不能把样本之间的均值差算入方差。推理先求
+   `scale = rsqrt(var+eps)*weight` 和 `offset = bias-mean*scale`，最后 `x*scale+offset`。
+   这个次序和 [PyTorch 2.14 CPU](https://github.com/pytorch/pytorch/blob/v2.14.0/aten/src/ATen/native/cpu/batch_norm_kernel.cpp#L47-L63)
+   一致。半精度输出有正好落在两个可表示数中点的样本。不要在无精度契约时任意重排或融合乘加。
+6. [反向传播](../libraries/TorchSharp/DeviceChannelNorm.csxx) 设
+   `q=rsqrt(v+eps)`、`z=(x-mean)*q`、`d=dy*weight`。训练时
+   `dx=(d-mean(d)-z*mean(d*z))*q`，推理时 `dx=d*q`。
+   `dw=sum(dy*z)` 和 `db=sum(dy)` 按通道求和。参数反向的写入者是通道，
+   即使前向按组也不能让多个统计行无同步地写一个 dw。
+   [Reverse.csxx](../libraries/TorchSharp/Reverse.csxx) 按请求的输入裁剪边，
+   同一对象同时作为 weight 和 bias 时累计两条贡献。推理保存统计量快照，避免训练更新污染旧图。
+   `create_graph:true` 重建可微的矩，不能拿脱离计算图的均值去算二阶导数。
+
+### 下一步请按这个顺序改编译器
+
+- **把视图索引留到选核之后。** 给 tile 输入保留 `base, sizes[], strides[], storage_id, version`。
+  用单位步长、跨通道平面步长和零步长表示连续、跨批次和广播三种情况。
+  先用 `stride[last]==1` 且其他空间维可折叠的充分条件走快路径。
+  对 `var_mean((0,2),unbiased:false,keepdim:true)` 接 `sub→rsqrt→mul→affine`
+  进行匹配。输入 shape 为 `[N,C,S]`，gamma/beta 在两侧维度只允许零步长或大小 1。
+  统计量如果有额外使用者，保留 mean/variance 两个结果。遇到中间结果逃逸、存储版本变化、
+  hook、随机操作或用户要求的不同 dtype 舍入点，分段或退出匹配。当前入口是显式 tile，
+  任意用户写的 Tensor 表达式还不会自动变成这个算子。
+- **消除内循环除法。** 对 `G=0` 单独选择 `for n` 外层与 `s=lane+k*lanes` 内层，
+  将 `(n*C+r)*S`、weight、bias 提到空间循环外。对 `S=1` 不要让每个线程块只有
+  一个活跃 lane，可让 lane 跨样本或每个 warp 处理多个通道。`G>0` 先算
+  `c0=(r%G)*(C/G)`，逐通道读连续空间块。两条路径都保留大幅度浮点输入的两遍中心化。
+  将分支阈值和占用量放入 plan，由同一份运行时 shape 选择策略。
+- **减少往返和不必要的同步。** [ScopeItems.csxx](../libraries/TorchSharp/ScopeItems.csxx)
+  让模块接管叶张量，所属流关闭时对脏镜像回写一次。不得把裸设备指针带出作用域。
+  可将 `momentum=null` 的 `1 / num_batches_tracked` 改为同流读 Int64 计数，
+  由前一个 kernel 唯一递增。禁止让不同 block 并发读写同一计数。推理不需要梯度时直接借用统计量。
+  `DisposeScope.Input` 有五个按编号复用的临时槽，所有类型转换须先完成，再取裸地址。
+- **验收。** `cargo test --test gpu -- channel_tiles_check row_tiles_share`，
+  `tools/verify_gpu_rows.py ... --channel-only` 和 `tools/verify_gpu_mlir.py` 要同时通过。
+  12 种布局含 2,048/2,049 尾部、`S=1`、大偏置、无仿射、仅权重、仅偏置、
+  零方差与哨兵区。`tools/verify_torchsharp.py` 的 `channel_norm_stats`、
+  `channel_norm_groups`、`channel_norm_modules`、`channel_norm_reduced`、
+  `channel_norm_higher` 共 170 个张量，6,559 个标量。新增真机测试要同时记录
+  分支选型、启动次数、H2D/D2H、UB、寄存器与实际耗时，并分别检查 A2/A3 和 SIMT。

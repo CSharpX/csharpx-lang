@@ -629,6 +629,10 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             ("Gelu", vec![0], vec![1]),
             ("RowMaxWithIndex", vec![0], vec![1, 4]),
             ("RowCrossEntropy", vec![0, 4], vec![1]),
+            ("ChannelNorm", vec![0, 1, 2], vec![3, 4, 5]),
+            ("ChannelEval", vec![0, 1, 2, 3, 4], vec![5]),
+            ("ChannelGrad", vec![0, 1, 2, 3, 4], vec![5]),
+            ("ChannelParamGrad", vec![0, 1, 2, 3], vec![4, 5]),
             ("Index8", vec![0, 1], vec![2]),
             ("PackHalf", vec![0], vec![1]),
             ("UnpackBFloat", vec![0], vec![1]),
@@ -696,6 +700,18 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             assert_eq!(moments["scratch_bytes"], 32800);
         }
         assert!(ir.contains("moment correction must be zero or one"));
+        for (name, op) in [
+            ("ChannelNorm", "channel_norm"),
+            ("ChannelEval", "channel_eval"),
+            ("ChannelGrad", "channel_grad"),
+            ("ChannelParamGrad", "channel_param_grad"),
+        ] {
+            let channel = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(channel["operation"], op);
+            assert_eq!(channel["scratch_bytes"], 40992);
+            assert_eq!(channel["elements_per_tile"], 2048);
+        }
+        assert!(ir.contains("groups must divide channels"));
         assert_eq!(
             norm["buffers"],
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
@@ -3344,6 +3360,74 @@ try {
 }
 "#).unwrap();
     success(gpu("run", root, "cpu").arg("--release"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn channel_tiles_check_statistics_layout_aliases_and_all_gradients() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("Kernels.csxx");
+    let module = include_str!("../libraries/TorchSharp/Kernels.csxx");
+    let start = module.find("public static void ChannelNorm(").unwrap();
+    let end = module.find("public static void RowVarMean(").unwrap();
+    let source = format!("static unsafe class Kernels {{ {} }}", &module[start..end]);
+    fs::write(
+        &file,
+        source.replace("avg, variance, y,", "variance, avg, y,"),
+    )
+    .unwrap();
+    let bad = gpu("plan", &file, "cpu").output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("declaration order"));
+    fs::write(&file, source).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        r#"
+using System;
+using static Cuda;
+using System.Runtime.InteropServices;
+nint z = IntPtr.Zero;
+Check(Kernels.ChannelNorm(z,z,z,z,z,z,0,2,3,0,0,0.1f));
+Check(cudaMallocHost(out nint x,108UL));
+try
+{
+    nint m = IntPtr.Add(x,16), v = IntPtr.Add(x,24), y = IntPtr.Add(x,32);
+    nint dy = IntPtr.Add(x,48), dx = IntPtr.Add(x,64);
+    nint dw = IntPtr.Add(x,80), db = IntPtr.Add(x,88);
+    if (Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,3,0,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,0,4,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,0,8,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,0,16,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,int.MaxValue,2,1,0,0,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,2,2,0,0,0,0.1f) == 0 ||
+        Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,2,0,0.1f) == 0 ||
+        Kernels.ChannelEval(x,x,x,m,v,y,2,2,1,1,0,0.1f) == 0 ||
+        Kernels.ChannelEval(x,x,x,m,v,IntPtr.Add(x,12),2,2,1,0,0,0.1f) == 0 ||
+        Kernels.ChannelGrad(x,dy,x,m,v,new IntPtr(-4),2,2,1,0,0,0.1f) == 0 ||
+        Kernels.ChannelParamGrad(x,dy,m,v,dw,IntPtr.Add(dw,4),2,2,1,0,0,0.1f) == 0)
+        throw new Exception("Channel preflight");
+    float[] data = new float[] {1,8,3,4,0,0,0,0,0,0,0,0,1,2,3,4,0,0,0,0,0,0,0,0,91,92,93};
+    Marshal.Copy(data,0,x,data.Length);
+    Check(Kernels.ChannelNorm(x,x,x,m,v,y,2,2,1,0,0,0.0f));
+    Check(Kernels.ChannelGrad(x,dy,x,m,v,dx,2,2,1,0,0,0.0f));
+    Check(Kernels.ChannelParamGrad(x,dy,m,v,dw,db,2,2,1,0,0,0.0f));
+    Marshal.Copy(x,data,0,data.Length);
+    if (data[4]!=2 || data[5]!=6 || data[6]!=1 || data[7]!=4 ||
+        data[8]!=-1 || data[9]!=1 || data[10]!=1 || data[11]!=-1 ||
+        data[16]!=0 || data[17]!=0 || data[18]!=0 || data[19]!=0 ||
+        data[20]!=2 || data[21]!=-2 || data[22]!=4 || data[23]!=6 || data[24]!=91)
+        throw new Exception("Channel outputs or guards");
+}
+finally { cudaFreeHost(x); }
+Console.WriteLine("Channel guards");
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Channel guards\n"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

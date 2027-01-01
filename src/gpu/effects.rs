@@ -49,6 +49,9 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
         name if name.starts_with("gpu_tile_cast_") => 1,
         name if name.starts_with("gpu_tile_gather_") => 2,
         name if name.starts_with("gpu_tile_replace_rows_") => 3,
+        "gpu_tile_channel_norm" => 3,
+        "gpu_tile_channel_eval" | "gpu_tile_channel_grad" => 5,
+        "gpu_tile_channel_param_grad" => 4,
         "gpu_tile_l2_finish" if index == 2 => return BOTH,
         "gpu_tile_quantize_weights"
         | "gpu_tile_var_mean"

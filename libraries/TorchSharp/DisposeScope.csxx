@@ -459,7 +459,15 @@ public sealed unsafe partial class DisposeScope : IDisposable
         ScopeFrame* frame = Find(token);
         if ((nint)frame != top) throw new InvalidOperationException("Dispose innermost scope first.");
         closing = true;
-        try { Drain(null); }
+        try
+        {
+#if CSXX_GPU_HOST
+            try { Drain(null); }
+            finally { FlushModuleState(); }
+#else
+            Drain(null);
+#endif
+        }
         finally { ReleaseFrame(); }
     }
 

@@ -12,8 +12,8 @@ import subprocess
 import tempfile
 
 from verify_gpu_mlir import (
-    ACTIVATIONS, MOMENTS, NORM_ARGS, ROOT, verify_activations, verify_attention,
-    verify_batch_matrices, verify_casts, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
+    ACTIVATIONS, CHANNELS, MOMENTS, NORM_ARGS, ROOT, verify_activations, verify_attention,
+    verify_batch_matrices, verify_casts, verify_channels, verify_distance, verify_indices, verify_log_reductions, verify_matrices,
     verify_matrix, verify_mla, verify_moments, verify_movement, verify_norms,
     verify_projection, verify_quantized, verify_rotary, verify_rows,
 )
@@ -109,6 +109,33 @@ extern "C" void Attention(float* q, float* k, float* v, float* y, int heads, int
                                    "int64_t(heads/groups)*keys*width")):
             wrapper = wrapper.replace(size, p + "Capacity")
     return body + wrapper + "}\n"
+
+
+def channel_model(text, vector, name):
+    prefix = "__global__ __vector__" if vector else "__global__"
+    start = text.index(f"{prefix} void gpu_{name}(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    params = ", ".join(f"float* b{i}" for i in range(6))
+    args = ", ".join(f"b{i}" for i in range(6))
+    call = f"gpu_{name}({args}, n, c, s, g, flags, eps);"
+    wrapper = f'extern "C" void {name}({params}, int n, int c, int s, int g, int flags, float eps) {{\n'
+    if vector:
+        wrapper += f"""    AscendC::blocks = 2;
+    for (AscendC::block=0; AscendC::block<AscendC::blocks; ++AscendC::block)
+        {call}
+"""
+    else:
+        rows = "c" if name == "ChannelParamGrad" else "(g ? n * g : c)"
+        launcher = text.index('extern "C" int gpu_launch_' + name, end)
+        decl = text.index("const int lanes = ", launcher)
+        lanes = text[decl:text.index(";", decl)+1]
+        wrapper += f"""    const int width = n*c*s / {rows};
+    {lanes}
+    int status = gpu_launch(dim3(1), dim3(lanes), true, [=] {{ {call} }});
+    assert(status == 0);
+"""
+    return body + "\n" + wrapper + "}\n"
 
 
 def norm_model(text, vector, name, buffers):
@@ -408,6 +435,7 @@ def model(compiler, clang, temp, backend):
     parts.extend(quantized_model(text, vector, pack) for pack in (True,False))
     parts.extend(distance_model(text, vector, name) for name in ("L2Distance","L2Finish"))
     parts.extend(activation_model(text, vector, name) for name in ACTIVATIONS)
+    parts.extend(channel_model(text, vector, name) for name in CHANNELS)
     for name, buffers in NORM_ARGS.items():
         parts.append(norm_model(text, vector, name, buffers))
     for name in MOMENTS:
@@ -508,6 +536,7 @@ def main():
     parser.add_argument("--distance-only", action="store_true")
     parser.add_argument("--activation-only", action="store_true")
     parser.add_argument("--mla-only", action="store_true")
+    parser.add_argument("--channel-only", action="store_true")
     parser.add_argument("--moments-only", action="store_true")
     parser.add_argument("--movement-only", action="store_true")
     parser.add_argument("--batch-only", action="store_true")
@@ -551,6 +580,9 @@ def main():
                 verify_rotary(library, mlir=False)
                 verify_mla(library, mlir=False)
                 continue
+            if args.channel_only:
+                verify_channels(library, mlir=False)
+                continue
             if args.moments_only:
                 verify_moments(library, mlir=False)
                 continue
@@ -569,6 +601,7 @@ def main():
             verify_mla(library, mlir=False)
             verify_rows(library, mlir=False)
             verify_indices(library, mlir=False)
+            verify_channels(library, mlir=False)
             verify_norms(library, mlir=False)
             verify_moments(library, mlir=False)
             if backend != "ascend-a2":

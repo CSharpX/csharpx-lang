@@ -420,6 +420,7 @@ GPU_FILES = (
     "tests/gpu/TorchProjection.csxx", "tests/gpu/TorchMinMax.csxx", "tests/gpu/TorchScans.csxx",
     "tests/gpu/TorchAliases.csxx", "tests/gpu/TorchScatter.csxx", "tests/gpu/TorchMoments.csxx",
     "tests/compatibility/match/ref_extension.csxx", "src/gpu/tile/norm.rs",
+    "src/gpu/tile/channel.rs", "src/gpu/tile/channel/mlir.rs", "src/gpu/tile/channel/vector.rs",
     "src/gpu/tile/norm/mlir.rs", "src/gpu/tile/norm/vector.rs",
     "tests/gpu/TorchRanking.csxx", "tests/gpu/ranking_model.cpp",
     "tests/gpu/TorchExtensions.csxx", "tests/gpu/TorchJoins.csxx", "tests/gpu/TorchGenerator.csxx",

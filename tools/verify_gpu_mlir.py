@@ -817,6 +817,89 @@ def verify_attention(kernel, mlir=True, strided=False, decode=False):
         print(f"{mode} online attention passed {len(shapes)} shapes including GQA, causal, empty KV and tails.")
 
 
+CHANNELS = ("ChannelNorm", "ChannelEval", "ChannelGrad", "ChannelParamGrad")
+
+
+def verify_channels(library, mlir=True):
+    f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
+    ptr = ctypes.POINTER(f32)
+    memref = [ptr, ptr, index, index, index]
+    guard = [-1381.0] * 11
+    # Every statistic is formed by a partition of the physical addresses.
+    # This oracle does not invert the kernel's (row, j) indexing formula.
+    shapes = [(3,4,1,0,3), (2,5,19,0,0), (3,6,137,0,2), (2,3,17,3,1),
+              (2,6,31,2,3), (2,4,5,1,2), (1,3,2048,3,3), (1,2,2049,2,0),
+              (2,3,257,0,3), (2,3,3,3,7), (2,4,1,4,3), (3,4,15,0,3)]
+    for case, (n,c,s,groups,flags) in enumerate(shapes):
+        count = n*c*s
+        rows = n*groups if groups else c
+        eps = 0.0 if flags & 4 else 0.002
+        width = count // rows
+        def buf(values):
+            return (f32 * (len(values) + len(guard)))(*(values + guard))
+        def empty(size):
+            return buf([float("nan")]*size)
+        def check(label, result, expected):
+            if result[len(expected):] != guard:
+                raise SystemExit(f"{label} {case} guard overwritten")
+            for k, v in enumerate(expected):
+                if not math.isclose(result[k],v,rel_tol=5e-5,abs_tol=6e-5):
+                    raise SystemExit(f"{label} {case} at {k} expected {v}, got {result[k]}")
+        def call(name, buffers, mode):
+            kernel = getattr(library,name)
+            kernel.restype = None
+            kernel.argtypes = (memref if mlir else [ptr])*6 + [i32]*5 + [f32]
+            args = buffers
+            if mlir:
+                args = [item for b in buffers for item in (b,b,0,len(b)-len(guard),1)]
+            kernel(*args,n,c,s,groups,mode,eps)
+        w = buf([(.5-i*.375) for i in range(c)])
+        b = buf([(.25+i*.5) for i in range(c)])
+        x = buf([7.0 if flags & 4 else ((i*7)%23-11)*.125 + (65536 if case==11 else 0) for i in range(count)])
+        dy = buf([((i*13)%17-8)*.125 for i in range(count)])
+        channel = [i//s % c for i in range(count)]
+        stat = [i//s*groups//c if groups else channel[i] for i in range(count)]
+        partition = [[] for _ in range(rows)]
+        for i,t in enumerate(stat):
+            partition[t].append(x[i])
+        means = [math.fsum(row) / width for row in partition]
+        variances = [math.fsum((a-m)**2 for a in row)/width for m,row in zip(means,partition)]
+        mean, var, y = empty(rows), empty(rows), empty(count)
+        call("ChannelNorm",[x,w,b,mean,var,y],flags)
+        check("mean",mean,means)
+        check("variance",var,variances)
+        for fixed in (False,True):
+            if fixed:
+                if groups or case == 11:
+                    continue
+                mean = buf([.25-i*.75 for i in range(c)])
+                var = buf([.5+i*.5 for i in range(c)])
+                y = empty(count)
+                call("ChannelEval",[x,w,b,mean,var,y],flags)
+            inv = [0.0 if eps == 0 and v == 0 else 1/math.sqrt(v+eps) for v in var[:rows]]
+            z = [(x[i]-mean[t])*inv[t] for i,t in enumerate(stat)]
+            scale = [w[k] if flags & 1 else 1 for k in channel]
+            shift = [b[k] if flags & 2 else 0 for k in channel]
+            check("eval" if fixed else "train",y,[z[i]*scale[i]+shift[i] for i in range(count)])
+            d = [dy[i]*scale[i] for i in range(count)]
+            dsum, dot = [0.]*rows, [0.]*rows
+            gw, gb = [0.]*c, [0.]*c
+            for i,t in enumerate(stat):
+                if not fixed:
+                    dsum[t] += d[i]
+                    dot[t] += d[i]*z[i]
+                gw[channel[i]] += dy[i]*z[i]
+                gb[channel[i]] += dy[i]
+            dx, dw, db = empty(count), empty(c), empty(c)
+            mode = flags + (8 if fixed else 0)
+            call("ChannelGrad",[x,dy,w,mean,var,dx],mode)
+            call("ChannelParamGrad",[x,dy,mean,var,dw,db],mode)
+            check("dx",dx,[(d[i]-(dsum[t]+z[i]*dot[t])/width)*inv[t] for i,t in enumerate(stat)])
+            check("dw",dw,gw)
+            check("db",db,gb)
+    print(f"ChannelNorm train/eval, dx, dw, db and guards passed {len(shapes)} layouts.")
+
+
 MOMENTS = ("RowVarMean", "RowStdMean")
 
 
@@ -1039,6 +1122,7 @@ def main():
         verify_rows(library)
         verify_log_reductions(library)
         verify_indices(library)
+        verify_channels(library)
         verify_norms(library)
         verify_moments(library)
         verify_batch_matrices(library)

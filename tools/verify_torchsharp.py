@@ -2675,6 +2675,44 @@ def channel_norm_reduced(s):
         s.check(z+"dw",z+"W.grad",w.grad)
 
 
+def channel_norm_higher(s):
+    rng = torch.Generator().manual_seed(824)
+    for i, kind in enumerate(("batch_norm","instance_norm","group_norm","batch_norm")):
+        z = f"chigh{i}"
+        x = s.tensor(z+"X",torch.randn(2,4,3,5,generator=rng))
+        w = s.tensor(z+"W",torch.randn(4,generator=rng))
+        g = s.tensor(z+"G",torch.randn(2,4,3,5,generator=rng),False)
+        v = s.tensor(z+"V",torch.randn(2,4,3,5,generator=rng),False)
+        if i == 3:
+            m = s.tensor(z+"M",torch.randn(4,generator=rng),False)
+            a = s.tensor(z+"A",torch.rand(4,generator=rng)+.5,False)
+            y = F.batch_norm(x,m,a,w,w,False,eps=.03)
+            args = f"{z}X,{z}M,{z}A,{z}W,{z}W,false"
+        elif i == 2:
+            y = F.group_norm(x,2,w,w,eps=.03)
+            args = f"{z}X,2,{z}W,{z}W"
+        else:
+            y = getattr(F,kind)(x,None,None,w,w,True,eps=.03)
+            args = f"{z}X,null,null,{z}W,{z}W,true"
+        s.line(f"var {z}Y = nn.functional.{kind}({args},eps:0.03);")
+        # Use one leaf for both affine arguments. Filtered backward exercises
+        # separate routing of the data and both parameter edges.
+        fast_w, = torch.autograd.grad(y,w,g,retain_graph=True)
+        s.line(f"var {z}FW = autograd.grad(new Tensor[] {{ {z}Y }},new Tensor[] {{ {z}W }},"
+               f"new Tensor[] {{ {z}G }},retain_graph:true)[0];")
+        s.check(z+"FW",z+"FW",fast_w)
+        dx,dw = torch.autograd.grad(y,(x,w),g,create_graph=True,retain_graph=True)
+        s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}Y }},new Tensor[] {{ {z}X,{z}W }},"
+               f"new Tensor[] {{ {z}G }},create_graph:true,retain_graph:true);")
+        s.check(z+"DX",z+"D[0]",dx)
+        s.check(z+"DW",z+"D[1]",dw)
+        hx,hw = torch.autograd.grad((dx*v).sum()+dw.sum(),(x,w))
+        s.line(f"var {z}H = autograd.grad(new Tensor[] {{ ({z}D[0]*{z}V).sum()+{z}D[1].sum() }},"
+               f"new Tensor[] {{ {z}X,{z}W }});")
+        s.check(z+"HX",z+"H[0]",hx)
+        s.check(z+"HW",z+"H[1]",hw)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2743,6 +2781,7 @@ GROUPS = (
     channel_norm_groups,
     channel_norm_modules,
     channel_norm_reduced,
+    channel_norm_higher,
 )
 
 

@@ -172,6 +172,12 @@ public static partial class torch
 
         long spatial = input.numel() / batch / channels;
         Tensor x = values.reshape(batch,channels,spatial);
+#if CSXX_GPU_HOST
+        int channelGroups = !useInput || acrossBatch ? 0 : instance ? (int)channels : (int)groups;
+        Tensor fused = Tensor.TryChannelNorm(x,weight,bias,runningMean,runningVar,useInput,instance,
+            channelGroups,momentum,eps);
+        if (fused is not null) return fused.to_type(input.dtype).reshape(input.shape);
+#endif
         Tensor normalized;
         Tensor epsilon = torch.tensor(eps,dtype:compute);
         if (!useInput)

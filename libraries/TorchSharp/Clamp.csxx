@@ -79,42 +79,12 @@ public static partial class torch
             {
                 using (no_grad()) result = maximum(min).minimum(max);
                 if (GradMode.Enabled && (tracking || min.tracking || max.tracking))
-                    TrackBounds(result,min,max);
+                    TrackTernary(Op.Bounded,result,this,min,max);
             }
             if (!inplace) return result;
             if (!torch.can_cast(result.dtype,dtype) || !SameShape(dimensions,result.dimensions))
                 throw new ArgumentException("In-place clamp cannot change the input shape or dtype.");
             return copy_(result);
-        }
-
-        // All three versions are needed for backward, even when only one
-        // operand is differentiable. Keep repeated operands as distinct edges.
-        private void TrackBounds(Tensor result, Tensor min, Tensor max)
-        {
-            var node = new GradNode();
-            node.Kind = Op.Bounded;
-            node.Left = this;
-            node.Right = min;
-            node.Auxiliary = max;
-            node.LeftVersion = version.Value;
-            node.RightVersion = min.version.Value;
-            node.AuxiliaryVersion = max.version.Value;
-            node.OutputVersion = result.version.Value;
-            int edges = (tracking ? 1 : 0) + (min.tracking ? 1 : 0) + (max.tracking ? 1 : 0);
-            node.Parents = new Tensor[edges];
-            node.Starts = new int[edges];
-            int index = 0;
-            for (int i = 0; i < 3; i++)
-            {
-                Tensor input = i == 0 ? this : i == 1 ? min : max;
-                input.SaveForBackward();
-                if (!input.tracking) continue;
-                node.Parents[index] = input;
-                node.Starts[index++] = i;
-            }
-            result.SaveForBackward();
-            result.history = node;
-            result.tracking = true;
         }
 
         private static Tensor BoundDerivative(GradNode node, Tensor g, int operand)

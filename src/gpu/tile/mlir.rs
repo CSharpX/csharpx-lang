@@ -48,6 +48,7 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
             Plan::Cast(plan) => plan.mlir(&mut out)?,
             Plan::Distance(plan) => plan.mlir(&mut out)?,
             Plan::Quantized(plan) => plan.mlir(&mut out)?,
+            Plan::Channel(plan) => plan.mlir(&mut out)?,
             Plan::Norm(norm) => norm.mlir(&mut out)?,
             Plan::Rotary(plan) => plan.mlir(&mut out),
             Plan::Projection(_) => out.push_str(include_str!("projection.mlir")),

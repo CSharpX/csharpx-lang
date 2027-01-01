@@ -620,6 +620,11 @@ weights in 24 steps. It checks both parameters and the mean square error.
   within each contributing row for the running variance. Evaluation uses
   the running state when available. See [TorchChannelNorm](../examples/TorchChannelNorm/Program.csxx)
   for a four-way check with independent scalar reference calculations.
+  Pass `-- --profile` to inspect the measured region after inputs become
+  resident and before downloading outputs. Four FP32 channel tiles cover
+  training, evaluation, input and affine gradients. The CPU device model
+  submits six operations for the example, including the batch counter and
+  running statistics. See [the lowering and measurements](gpu-compiler-next.zh-CN.md#p030-跨批次归约直接读-ncs不物化广播和转置).
 - [Clamp](../libraries/TorchSharp/Clamp.csxx) supports scalar and broadcast
   tensor bounds, `clip`, `clamp_min`, `clamp_max` and in-place forms.
   Following [PyTorch 2.14](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/csrc/autograd/FunctionsManual.cpp#L1345-L1428),

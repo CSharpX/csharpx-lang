@@ -176,8 +176,8 @@ public static partial class torch
                     if (node.Auxiliary is not null) stack.Push(node.Auxiliary);
                     if (node.Parents != null)
                         foreach (Tensor parent in node.Parents) stack.Push(parent);
-                    if (node.SavedIndices != null)
-                        foreach (Tensor index in node.SavedIndices) stack.Push(index);
+                    if (node.SavedTensors != null)
+                        foreach (Tensor index in node.SavedTensors) stack.Push(index);
                 }
             }
             finally { savedReads--; }

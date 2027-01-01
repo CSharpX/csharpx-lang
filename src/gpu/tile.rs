@@ -3,6 +3,7 @@
 //! enter this graph, so deduplicating repeated reads cannot reorder writes.
 mod attention;
 mod cast;
+mod channel;
 mod codegen;
 mod distance;
 mod matrix;
@@ -93,6 +94,7 @@ pub(super) enum Plan {
     Distance(distance::DistancePlan),
     Quantized(quantized::QuantizedPlan),
     Matrix(matrix::MatrixPlan),
+    Channel(channel::ChannelPlan),
     Norm(norm::NormPlan),
     Rotary(rotary::RotaryPlan),
     Projection(projection::ProjectionPlan),
@@ -127,6 +129,7 @@ pub(super) fn emit(out: &mut String, plan: &Plan, f: &Function, backend: Backend
         Plan::Cast(plan) => plan.emit(out, backend),
         Plan::Distance(plan) => plan.emit(out, backend),
         Plan::Quantized(plan) => plan.emit(out, backend),
+        Plan::Channel(plan) => plan.emit(out, backend),
         Plan::Norm(norm) => norm.emit(out, backend),
         Plan::Rotary(rotary) => rotary.emit(out, backend),
         Plan::Projection(projection) => projection.emit(out, backend),
@@ -258,6 +261,12 @@ pub(super) fn collect(
                 .with_context(|| format!("{loc}: invalid matrix tile"))?
             {
                 tiles.insert(id, Plan::Matrix(matrix));
+                continue;
+            }
+            if let Some(plan) = channel::ChannelPlan::recognize(f, &program.functions)
+                .with_context(|| format!("{loc}: invalid channel normalization tile"))?
+            {
+                tiles.insert(id, Plan::Channel(plan));
                 continue;
             }
             if let Some(norm) = norm::NormPlan::recognize(f, &program.functions)

@@ -119,10 +119,10 @@ public static partial class torch
                     throw new InvalidOperationException("The joined tensor was modified.");
                 return;
             }
-            if (node.SavedIndices != null)
-                for (int i = 0; i < node.SavedIndices.Length; i++)
-                    if (node.SavedIndices[i].version.Value != node.IndexVersions[i])
-                        throw new InvalidOperationException("An index required for backward was modified in place.");
+            if (node.SavedTensors != null)
+                for (int i = 0; i < node.SavedTensors.Length; i++)
+                    if (node.SavedTensors[i].version.Value != node.SavedVersions[i])
+                        throw new InvalidOperationException("A saved tensor required for backward was modified in place.");
             // Embedding stores row coordinates only. A subsequent max_norm
             // pass may legitimately rescale the shared weight before backward.
             if ((node.Kind != Op.Embedding && node.Left.version.Value != node.LeftVersion) ||
@@ -281,12 +281,22 @@ public static partial class torch
                 GradNode node = item.history;
                 if (node.Parents != null)
                 {
+                    Tensor[] channel = null;
+                    if (node.Kind == Op.ChannelNorm)
+                    {
+                        var requestedEdges = new bool[3];
+                        for (int j = 0; j < node.Parents.Length; j++)
+                            requestedEdges[node.Starts[j]] = Needed(node.Parents[j],route);
+                        channel = ChannelReverse(node,upstream,requestedEdges,createGraph);
+                    }
                     for (int i = 0; i < node.Parents.Length; i++)
                     {
                         Tensor input = node.Parents[i];
                         if (!Needed(input, route)) continue;
                         Tensor delta;
-                        if (node.Kind == Op.Bounded)
+                        if (node.Kind == Op.ChannelNorm)
+                            delta = channel[node.Starts[i]];
+                        else if (node.Kind == Op.Bounded)
                             delta = BoundDerivative(node,upstream,node.Starts[i]);
                         else delta = input.count == 0 ? torch.zeros_like(input) :
                             upstream.narrow(node.Axis, node.Starts[i], input.size(node.Axis));

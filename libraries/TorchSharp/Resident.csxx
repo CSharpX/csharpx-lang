@@ -60,6 +60,19 @@ public static partial class torch
             version.Pending = true;
         }
 
+        internal void FlushModuleStorage(long owner)
+        {
+            if (version.Device == IntPtr.Zero || version.Owner != owner) return;
+            // A view may still own the storage after this handle was disposed.
+            savedReads++;
+            try { EnsureHost(false); }
+            finally { savedReads--; }
+            // ReleaseFrame owns the actual free, including on error paths.
+            version.Device = IntPtr.Zero;
+            version.Owner = 0;
+            version.Pending = false;
+        }
+
         internal nint BorrowDevice()
         {
             RequireValid();

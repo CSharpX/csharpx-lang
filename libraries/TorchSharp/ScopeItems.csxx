@@ -8,6 +8,52 @@ namespace TorchSharp;
 public sealed unsafe partial class DisposeScope
 {
     private ScopeItem head;
+#if CSXX_GPU_HOST
+    private Dictionary<StorageVersion, Tensor> moduleState;
+#endif
+
+    // A module owns the public leaf even when the caller created it in
+    // a short-lived device scope. Keep its mirror until the owning stream
+    // closes and only copy back if the device modified the storage.
+    internal static void OwnModuleLeaf(Tensor value)
+    {
+#if CSXX_GPU_HOST
+        if (value.is_device_resident && value.is_leaf && value.grad is null)
+        {
+            value.RequireValid();
+            StorageVersion storage = value.BackingStorage;
+            DisposeScope owner = current;
+            while (owner != null && owner.token != storage.Owner) owner = owner.outer;
+            if (owner == null || owner.closing) throw new InvalidOperationException("Module storage is outside its device scope.");
+            if (owner.moduleState == null) owner.moduleState = new Dictionary<StorageVersion, Tensor>();
+            owner.moduleState[storage] = value;
+            if (value.registration != null)
+            {
+                value.registration.Owner.Unlink(value.registration);
+                value.registration = null;
+                DisposeScopeManager.Statistics.TensorStatistics.DetachedFromScopeCount++;
+            }
+            return;
+        }
+#endif
+        value.DetachFromDisposeScope();
+    }
+
+#if CSXX_GPU_HOST
+    private void FlushModuleState()
+    {
+        if (moduleState == null) return;
+        Exception first = null;
+        foreach (var entry in moduleState)
+        {
+            try { entry.Value.FlushModuleStorage(token); }
+            catch (Exception error) { if (first == null) first = error; }
+        }
+        moduleState.Clear();
+        if (first != null) throw first;
+    }
+#endif
+
     private int tracked;
     private bool closing;
 

@@ -65,8 +65,8 @@ internal sealed class GradNode
     internal long AuxiliaryVersion;
     internal int[] LogicalOffsets;
     internal int[] Divisors;
-    internal Tensor[] SavedIndices;
-    internal long[] IndexVersions;
+    internal Tensor[] SavedTensors;
+    internal long[] SavedVersions;
     internal Tensor[] Parents;
     internal int[] Starts;
 }
@@ -198,6 +198,39 @@ public static partial class torch
             output.history = node;
             output.tracking = true;
             return output;
+        }
+
+        // Save all operand versions, even for constants. The same tensor
+        // may supply several operands, each contributing a separate edge.
+        private static GradNode TrackTernary(Op kind, Tensor result, Tensor x, Tensor y, Tensor z)
+        {
+            var node = new GradNode();
+            node.Kind = kind;
+            node.Left = x;
+            node.Right = y;
+            node.Auxiliary = z;
+            node.LeftVersion = x.version.Value;
+            node.RightVersion = y is null ? 0L : y.version.Value;
+            node.AuxiliaryVersion = z is null ? 0L : z.version.Value;
+            node.OutputVersion = result.version.Value;
+            int edges = (x.tracking ? 1 : 0) + (y is not null && y.tracking ? 1 : 0) +
+                        (z is not null && z.tracking ? 1 : 0);
+            node.Parents = new Tensor[edges];
+            node.Starts = new int[edges];
+            int index = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                Tensor input = i == 0 ? x : i == 1 ? y : z;
+                if (input is null) continue;
+                input.SaveForBackward();
+                if (!input.tracking) continue;
+                node.Parents[index] = input;
+                node.Starts[index++] = i;
+            }
+            result.SaveForBackward();
+            result.history = node;
+            result.tracking = true;
+            return node;
         }
 
         // Reverse the leading-axis expansion performed by broadcasting.

@@ -21,7 +21,7 @@ public abstract class NormBase : Module
         {
             SetParameter("weight",value);
             scale = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -32,7 +32,7 @@ public abstract class NormBase : Module
         {
             SetParameter("bias",value);
             offset = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -44,7 +44,7 @@ public abstract class NormBase : Module
         {
             SetBuffer("running_mean",value);
             runningMean = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -56,7 +56,7 @@ public abstract class NormBase : Module
         {
             SetBuffer("running_var",value);
             runningVar = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -68,7 +68,7 @@ public abstract class NormBase : Module
         {
             SetBuffer("num_batches_tracked",value);
             count = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -130,7 +130,7 @@ public abstract class BatchNorm : NormBase
         double factor = momentum ?? 0.0;
         if (training && track_running_stats && num_batches_tracked is not null)
         {
-            num_batches_tracked.copy_(num_batches_tracked.add(1L));
+            num_batches_tracked.AdvanceBatch();
             if (!momentum.HasValue) factor = 1.0 / num_batches_tracked.item<long>();
         }
         bool useInput = training || (running_mean is null && running_var is null);
@@ -220,7 +220,7 @@ public sealed class GroupNorm : Module
         {
             SetParameter("weight",value);
             scale = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 
@@ -231,7 +231,7 @@ public sealed class GroupNorm : Module
         {
             SetParameter("bias",value);
             offset = value;
-            if (value is not null) value.DetachFromDisposeScope();
+            if (value is not null) DisposeScope.OwnModuleLeaf(value);
         }
     }
 

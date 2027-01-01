@@ -28,6 +28,10 @@ var e = batch.call(x);
 var a = instance.call(x);
 var g = group.call(x);
 #if CSXX_GPU_HOST
+if (scope.Dispatches - calls != 6 || scope.StreamSynchronizations != waits ||
+    scope.Downloads != downloads || scope.DevicePackBytes != packed || scope.UploadBytes != uploads ||
+    !b.is_device_resident || !e.is_device_resident || !a.is_device_resident || !g.is_device_resident)
+    throw new Exception("Expected six resident launches without intermediate copies.");
 if (args.Length != 0 && args[0] == "--profile")
     Console.WriteLine($"calls={scope.Dispatches-calls} waits={scope.StreamSynchronizations-waits} downloads={scope.Downloads-downloads} uploads={scope.UploadBytes-uploads} packs={scope.DevicePackBytes-packed}");
 #endif

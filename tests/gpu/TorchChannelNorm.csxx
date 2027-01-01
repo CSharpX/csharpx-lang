@@ -57,6 +57,37 @@ power.backward();
 if (!(Math.Abs(power.item<double>()-Math.Pow(1.375,exponent)) < 1e-13 &&
       Math.Abs(d.grad.item<double>()-exponent*Math.Pow(1.375,exponent-1)) < 1e-13))
     throw new Exception("The exponent and its derivative require full double precision.");
+// A module constructed by a helper must survive that helper's scope.
+// Check that only the dirty buffers return to the host and that duplicate
+// registration or ownership of stale device addresses cannot leak through.
+TorchSharp.Modules.BatchNorm1d kept;
+using (var inner = NewDisposeScope())
+{
+    kept = nn.BatchNorm1d(2,device:target);
+    kept.call(x);
+#if CSXX_GPU_HOST
+    if (!kept.running_var.is_device_resident || inner.Downloads != 0)
+        throw new Exception("Running statistics left their device early.");
+#endif
+}
+if (kept.running_mean.is_device_resident || kept.num_batches_tracked.item<long>() != 1L ||
+    !allclose(kept.running_mean,tensor(new float[]{0.4f,0.5f},device:target)) ||
+    !allclose(kept.running_var,ones(2,device:target).mul(0.9f+2f/3f)))
+    throw new Exception("Lost module state at device scope exit.");
+kept.eval();
+if (kept.call(x).numel() != 8) throw new Exception("Invalid escaped module.");
+kept.Dispose();
+
+var gx = x.detach().clone().requires_grad_();
+var gw = ones(2,device:target,requires_grad:true);
+var gb = zeros(2,device:target,requires_grad:true);
+var gy = nn.functional.group_norm(gx,1,gw,gb);
+var gout = ones_like(gy);
+var dw = autograd.grad(new Tensor[]{gy},new Tensor[]{gw},new Tensor[]{gout},retain_graph:true)[0];
+var db = autograd.grad(new Tensor[]{gy},new Tensor[]{gb},new Tensor[]{gout},retain_graph:true)[0];
+var all = autograd.grad(new Tensor[]{gy},new Tensor[]{gx,gw,gb},new Tensor[]{gout});
+if (!allclose(dw,all[1]) || !allclose(db,all[2]) || !allclose(all[0],zeros_like(gx),atol:1e-6))
+    throw new Exception("Filtered affine gradients.");
 int errors = 0;
 try { nn.functional.batch_norm(x,null,null); } catch (ArgumentException) { errors++; }
 try { nn.functional.batch_norm(x,null,null,training:true,eps:0); } catch (ArgumentException) { errors++; }
@@ -67,5 +98,8 @@ try { nn.functional.group_norm(x,3); } catch (ArgumentException) { errors++; }
 try { nn.functional.local_response_norm(x,0); } catch (ArgumentException) { errors++; }
 try { nn.BatchNorm2d(2).call(x); } catch (ArgumentException) { errors++; }
 try { nn.GroupNorm(0,2); } catch (ArgumentException) { errors++; }
-if (errors != 9) throw new Exception("Channel normalization validation.");
+var modified = nn.functional.group_norm(gx,1,gw,gb);
+using (no_grad()) gw.fill_(2L);
+try { modified.sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors != 10) throw new Exception("Channel normalization validation.");
 Console.WriteLine("Channel normalization passed");

@@ -1889,6 +1889,49 @@ static unsafe class Kernels
     public static void RmsNorm(float* x, float* weight, float* y, int rows, int columns, float eps)
         => TileRmsNorm(x, weight, y, rows, columns, eps);
 
+    public static void AdvanceBatch(long* counter)
+    {
+        if (threadIdx.x == 0 && blockIdx.x == 0) counter[0] = counter[0] + 1L;
+    }
+
+    // Each channel has a single writer. InstanceNorm averages corrected
+    // within-instance variances, without the between-instance component.
+    public static void ChannelUpdate(float* avg, float* variance, float* runningMean, float* runningVar,
+        int channels, int instances, float retain, float update, float corrected)
+    {
+        int c = blockIdx.x * blockDim.x + threadIdx.x;
+        if (c >= channels) return;
+        float m = 0.0f;
+        float v = 0.0f;
+        for (int n = 0; n < instances; n++)
+        {
+            m += avg[n * channels + c];
+            v += variance[n * channels + c];
+        }
+        runningMean[c] = retain * runningMean[c] + update * m;
+        runningVar[c] = retain * runningVar[c] + corrected * v;
+    }
+
+    // [N,C,S]. groups == 0 reduces N*S for each C. Otherwise a row
+    // spans C/groups consecutive channels in one sample. Flags 1 and 2
+    // select weight and bias, 4 handles constant InstanceNorm rows with
+    // eps == 0, 8 differentiates evaluation with fixed statistics.
+    public static void ChannelNorm(float* x, float* weight, float* bias, float* avg, float* variance, float* y,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelNorm(x, weight, bias, avg, variance, y,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelEval(float* x, float* weight, float* bias, float* avg, float* variance, float* y,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelEval(x, weight, bias, avg, variance, y,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelGrad(float* x, float* grad, float* weight, float* avg, float* variance, float* dx,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelGrad(x, grad, weight, avg, variance, dx,batch,channels,spatial,groups,flags,eps);
+
+    public static void ChannelParamGrad(float* x, float* grad, float* avg, float* variance, float* dw, float* db,
+        int batch, int channels, int spatial, int groups, int flags, float eps)
+        => TileChannelParamGrad(x, grad, avg, variance, dw, db,batch,channels,spatial,groups,flags,eps);
+
     public static void RowVarMean(float* x, float* variance, float* mean, int rows, int columns, int correction)
         => TileRowVarMean(x, variance, mean, rows, columns, correction);
 

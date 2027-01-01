@@ -1610,8 +1610,9 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (
             Struct(n),
             "Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Atan2" | "Sinh" | "Cosh" | "Tanh"
-            | "Pow" | "Exp" | "Log" | "Log2" | "Log10" | "Sqrt" | "Cbrt" | "IEEERemainder"
-            | "CopySign" | "MaxMagnitude" | "MinMagnitude" | "FusedMultiplyAdd",
+            | "Asinh" | "Acosh" | "Atanh" | "Pow" | "Exp" | "Log" | "Log2" | "Log10" | "Sqrt"
+            | "Cbrt" | "IEEERemainder" | "CopySign" | "MaxMagnitude" | "MinMagnitude"
+            | "FusedMultiplyAdd",
         ) if matches!(n.as_str(), "Math" | "System.Math") => Some(Double),
         (Struct(n), "Sign") if matches!(n.as_str(), "Math" | "System.Math") => Some(Int),
         (Struct(n), "ReadAllBytes") if matches!(n.as_str(), "File" | "System.IO.File") => {

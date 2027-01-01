@@ -86,6 +86,26 @@ fn native_integer_casts_and_formatting_at_boundaries() {
 }
 
 #[test]
+fn inverse_hyperbolic_functions_preserve_domain_endpoints_and_signed_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Hyperbolic.csxx"),
+        include_str!("compatibility/match/inverse_hyperbolic.csxx"),
+    )
+    .unwrap();
+    for mode in [None, Some("--release")] {
+        let run = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Hyperbolic.csxx"])
+            .args(mode)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{mode:?} {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "True\n".repeat(13));
+    }
+}
+
+#[test]
 fn unsigned_arguments_and_results_preserve_high_bits_through_c() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

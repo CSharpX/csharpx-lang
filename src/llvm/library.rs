@@ -424,6 +424,9 @@ declare double @atan2(double, double) nounwind
 declare double @sinh(double) nounwind
 declare double @cosh(double) nounwind
 declare double @tanh(double) nounwind
+declare double @asinh(double) nounwind
+declare double @acosh(double) nounwind
+declare double @atanh(double) nounwind
 declare double @exp(double) nounwind
 declare double @log(double) nounwind
 declare double @log2(double) nounwind
@@ -581,6 +584,9 @@ declare double @atan2(double, double) nounwind
 declare double @sinh(double) nounwind
 declare double @cosh(double) nounwind
 declare double @tanh(double) nounwind
+declare double @asinh(double) nounwind
+declare double @acosh(double) nounwind
+declare double @atanh(double) nounwind
 declare double @exp(double) nounwind
 declare double @log(double) nounwind
 declare double @log2(double) nounwind
@@ -3027,7 +3033,11 @@ impl Emitter {
                         13 => "@cbrt",
                         14 => "@llvm.floor.f64",
                         15 => "@llvm.ceil.f64",
-                        _ => "@llvm.trunc.f64",
+                        16 => "@llvm.trunc.f64",
+                        17 => "@asinh",
+                        18 => "@acosh",
+                        19 => "@atanh",
+                        _ => unreachable!("unknown unary math operation {code}"),
                     };
                     self.value(format_args!("call double {callee}(double {})", values[0]))
                 }

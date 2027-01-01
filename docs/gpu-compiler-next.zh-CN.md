@@ -3218,3 +3218,9 @@ int sum = __reduce_add_sync(mask, value);
 - [测试驱动](../tests/gpu/ascend_primary.c) 用 C11 线程局部变量记录当前设备。测试初始化、获取设备数、选择、上下文读取、绑定、设备重置和引用释放的失败。设备重置先于引用释放。两步分别失败时下次只重试未成功的步骤。`cudaInitDevice` 对已经打开的设备幂等，`cudaInit` 可接管预热引用，之后的每次显式初始化独立计数。
 - 编译器若优化反向 FFI，保留 `[UnmanagedCallersOnly] nint(nint)` 的平台调用约定和原生指针返回宽度，线程启动函数不能绑定到调用者的托管闭包槽。`pthread_join` 或备用的 `Interlocked` 完成标记形成发布与获取边界。在此之前不能复用或回收 `PrimarySlot`。同设备串行，不同设备不共享驱动调用期间的锁。
 - 实卡上先用两块卡测试。主线程在设备 0 上绑定非默认上下文 A，反复预热设备 1，每次读回原始的 A 指针。第二线程从没有上下文的状态开始预热并检查调用后仍未绑定。再执行显式选择、分配、拷贝、核函数、同步和释放，验证每组初始化引用只释放一次，外部调用者的 A 仍能执行。模拟驱动只证明宿主代码按此顺序调用。
+
+## P0.87　补齐主机反双曲函数
+
+- [Math.Asinh](https://learn.microsoft.com/en-us/dotnet/api/system.math.asinh?view=net-10.0)、[Math.Acosh](https://learn.microsoft.com/en-us/dotnet/api/system.math.acosh?view=net-10.0) 和 [Math.Atanh](https://learn.microsoft.com/en-us/dotnet/api/system.math.atanh?view=net-10.0) 的命名参数是 `d`，`MathF` 的三个对应入口是 `x`。在 [语义绑定](../src/sema/library.rs) 添加 `Math1` 编号 17、18、19，并在 [表达式类型预判](../src/functional/expressions.rs) 返回 double。保留 MathF 包装函数的 float 返回约定。
+- [LLVM](../src/llvm/library.rs) 的两套声明都需要 `asinh`、`acosh`、`atanh`。旧通配分支会把新编号当作截断，现已将截断固定为 16，未知编号触发编译器内部错误。沿用宿主 libm 约定及 freestanding 对 libm 的限制。
+- [边界程序](../tests/compatibility/match/inverse_hyperbolic.csxx) 与 Roslyn 5.9 / .NET 10.0.16 一致，Debug、Release 各输出 13 行 True。覆盖具名调用、微小数、负零、定义域外、两端无穷值和逆函数复合。回归命令为 `cargo test --locked --offline --test numeric_edges`。

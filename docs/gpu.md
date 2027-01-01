@@ -484,6 +484,13 @@ detaching it first.
   [BLAS operations](../libraries/TorchSharp/Blas.csxx) include `inner`,
   `outer`, `ger`, `addr`, `addmv`, `addmm`, `addbmm` and `baddbmm`. A zero
   beta ignores nonfinite addend values and propagates a zero gradient.
+- [Statistics](../libraries/TorchSharp/Statistics.csxx) implements `cov`,
+  `corrcoef` and `renorm` on both `torch` and `Tensor`. Renormalization
+  retains the selected axis and computes a norm over all other axes. Its
+  backward pass combines the direct and norm gradients before rounding to
+  the input dtype. Run `tools/verify_torchsharp.py` with
+  `--group statistics_and_renorm --group renorm_precision`. These operations
+  can involve host data access, including weight validation.
 - [Comparisons](../libraries/TorchSharp/Comparison.csxx) return Bool tensors.
   Use `x is null` for null tests and `object.ReferenceEquals(x, y)` for
   reference identity. `==`, `!=`, `<`, `<=`, `>` and `>=` compare elements.
@@ -639,8 +646,14 @@ detaching it first.
   use [aclnnBatchMatMul](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnBatchMatMul.md)
   with rank-three ND descriptors. A shared 2D weight uses one taller
   product when the rows of A can be merged. A physical [B,K,M] transpose
-  keeps the batch axis. Partial broadcasts with two different repeated batch axes use
-  individual launches with explicit offsets into shared input buffers.
+  keeps the batch axis. A partial broadcast with two nontrivial batch axes
+  uses the [four-extent overload](#dense-matrix-tiles) for FP32, FP16 and BF16.
+  For this nonempty device path, other real dtypes require explicit CPU
+  placement. Higher-rank partial broadcasts of these three floating types
+  use individual device calls with offsets, visible as `CSXX_MATMUL_OFFSETS`
+  with tracing. A strided view may require packing. Complex products
+  compose real products. These rules do not guarantee device residency
+  for other operations or storage types.
   [Pointwise](../libraries/TorchSharp/Pointwise.csxx) add, sub, mul, div, neg,
   abs, exp, log, sqrt, square, sigmoid and ReLU use tile entries. Broadcast
   expansion uses host packing or a device gather. Nonempty sum, mean, softmax
@@ -3030,6 +3043,22 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   `python3 tools/verify_gpu_rows.py csxx --matrices-only` using the path to
   a built compiler. [TorchMatrixLayouts](../tests/gpu/TorchMatrixLayouts.csxx)
   exercises an offset view and shared right operands with launch tracing.
+- `TileBatchMatmul(a,b,c,m,k,n,leftOuter,leftInner,rightOuter,rightInner)`
+  preserves the two batch axes independently. For each axis the extents
+  must match or one must be 1, including the empty case `0 × 1 → 0`.
+  The output is laid out as `[outer,inner,m,n]`. The same four layouts
+  apply. The plan contains `batch_shape_args: [[6,7],[8,9]]`. SIMT
+  kernels recover the two coordinates inside the grid loop. A2/A3 use
+  one [aclnnMatmul](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnMatmul.md)
+  invocation with rank-four ND descriptors. No CSharpX-side expansion to
+  the output batch size is needed. In training, a non-flattenable batch
+  prefix can require a saved copy of the unexpanded operand for the
+  opposite gradient. The copies are separate stream operations. In
+  `no_grad()` they are skipped. The vendor operator can do internal work.
+  Run `python3 tools/verify_gpu_broadcast.py target/release/csxx --backend cpu`
+  for the [forward and gradient example](../examples/TorchBatchBroadcast/Program.csxx).
+  See the [validation report](gpu-broadcast-validation.zh-CN.md) for
+  supported layouts, errors and hardware commands.
 - `csxx gpu plan examples/GpuMatmul --backend nvidia` shows the register
   and block shapes. The [SIMT emitter](../src/gpu/tile/matrix.rs) masks
   reduction tails, uses two barriers for each K tile and writes four guarded
@@ -3215,7 +3244,7 @@ These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.
 ```sh
 python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
 python3 tools/verify_cuda_bindings.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
-python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md
+python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md --check-ascend-audit docs/gpu-ascend-unsupported.zh-CN.md
 ```
 
 The second check obtains versioned export names and signatures from Clang's

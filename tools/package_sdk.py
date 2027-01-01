@@ -406,7 +406,7 @@ GPU_FILES = (
     "tests/gpu/TorchContractions.csxx",
     "tests/gpu/TorchListInputs.csxx",
     "tests/gpu/TorchInputs.csxx",
-    "tests/gpu/TorchStatistics.csxx",
+    "tests/gpu/TorchStatistics.csxx", "tests/gpu/TorchBatchHistory.csxx",
     "tests/gpu/TorchHistogram.csxx",
     "tests/gpu/TorchSearch.csxx",
     "tests/gpu/TorchPrefix.csxx",
@@ -559,7 +559,7 @@ GPU_FILES = (
     "tools/benchmark_gpu_build.py",
     "tools/generate_bessel.py", "tools/verify_gpu_precision.py", "tools/verify_gpu_collectives.py", "tools/verify_gpu_rows.py",
     "tools/verify_gpu_ptx.py", "tools/verify_gpu_mlir.py", "tools/verify_gpu_decode.py",
-    "tools/verify_gpu_tiles.py", "tools/verify_gpu_dispatch.py",
+    "tools/verify_gpu_tiles.py", "tools/verify_gpu_dispatch.py", "tools/verify_gpu_broadcast.py",
     "tests/gpu/acl_host_queue.h", "tests/gpu/ExternalMemoryProbe.csxx", "tests/gpu/external_memory.c",
     "tools/verify_gpu_external_memory.py", "tools/verify_gpu_semaphores.py", "tests/gpu/ExternalSemaphores.csxx", "tests/gpu/drm_sync.c",
     "tests/gpu/TorchGelu.csxx", "src/gpu/tile.rs", "src/gpu/tile/codegen.rs", "src/gpu/tile/mlir.rs",
@@ -658,7 +658,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-cuda-routes.zh-CN", "gpu-ascend-unsupported.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-cuda-routes.zh-CN", "gpu-ascend-unsupported.zh-CN", "gpu-broadcast-validation.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

@@ -1,6 +1,6 @@
 # CSharpX 编译器开发清单 · CUDA 与 TorchSharp
 
-接手开发请先读[实现顺序、失败探针与验收条件](gpu-compiler-next.zh-CN.md)。
+接手开发请先读[当前待办与验收程序](gpu-compiler-tasks.zh-CN.md)。[分项记录和历史探针](gpu-compiler-next.zh-CN.md)可用于查找已实现的补丁。
 
 这份清单给维护 CSharpX 主编译器的人。基线是 `36771b5`，第一版实验实现是 `16f1beb`。
 各节以代码里的函数名定位，便于分支前进后查找。以下的 P0、P1 表示建议实现顺序。

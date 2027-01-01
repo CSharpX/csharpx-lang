@@ -2328,7 +2328,8 @@ can otherwise lose tiny inputs in `log1p` and `expm1`.
 To compile and execute the exported example independently, run
 `python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin`
 from the checkout with MLIR and Clang 22 installed.
-Start with the [compiler priorities and reproducers in Chinese](gpu-compiler-next.zh-CN.md).
+Start with the [compiler tasks and acceptance tests in Chinese](gpu-compiler-tasks.zh-CN.md).
+The [chronological compiler notes](gpu-compiler-next.zh-CN.md) include earlier probes and completed changes.
 The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
 front-end changes and proposed longer-term work.
 

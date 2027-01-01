@@ -1,5 +1,7 @@
 # 给 CSharpX 编译器作者的实现顺序
 
+**当前要写的代码**见[待办与验收程序](gpu-compiler-tasks.zh-CN.md)。下面的 P0 编号含已完成项目与历史探针。
+
 实验分支 `experiment/csxx-cuda-ascend`。下面按复现程序、改动位置和验收条件拆分任务。
 分支已写好的部分可直接查看 [开发记录](gpu-compiler.zh-CN.md)，无需照着重新实现。
 [接口清单](gpu-api.zh-CN.md) 统计公开声明，不能替代执行测试。

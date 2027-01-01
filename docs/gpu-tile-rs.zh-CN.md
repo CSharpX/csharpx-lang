@@ -3,7 +3,7 @@
 [程序](../examples/TorchTiles/Program.csxx)用 `TorchSharp.torch` 和 `torch.nn.functional` 组合计算。
 [数值参照](../tools/verify_gpu_tiles.py)用 PyTorch 重新写公式。
 [调用表](gpu-tile-dispatch.zh-CN.md)展示 CPU 模拟运行实测入口、次数及各设备的计划。
-[编译器清单](gpu-compiler-next.zh-CN.md)给出参数、地址、缓冲区和反向传播的改动位置。
+[当前编译器任务](gpu-compiler-tasks.zh-CN.md)与[分项记录](gpu-compiler-next.zh-CN.md)给出参数、地址、缓冲区和反向传播的改动位置。
 
 ## 复现
 

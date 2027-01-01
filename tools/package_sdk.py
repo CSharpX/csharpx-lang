@@ -602,7 +602,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

@@ -411,6 +411,10 @@ public static partial class torch
             if (op == Op.Median || op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
                 op == Op.MaxDim || op == Op.MinDim)
                 return ExtremeGradient(node, g, x, z);
+            // PyTorch constructs 2.0 ** int_exponents in the default
+            // floating type for the backward pass, even for Double inputs.
+            if (op == Op.Frexp) return g.div(node.Auxiliary.to_type(float32).exp2());
+            if (op == Op.Ldexp) return SumTo(g.mul(y.to_type(float32).exp2()),x);
             if (op == Op.NanToNum) return g.mul(x.isfinite().to_type(g.dtype));
             if (op == Op.Heaviside) throw new InvalidOperationException("heaviside does not implement a derivative.");
             if (op == Op.NextAfter || op == Op.CopySign)

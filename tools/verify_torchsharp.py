@@ -5353,6 +5353,46 @@ def ieee_words(s):
         s.check(z+"R",f"{z}.nan_to_num(nan:-3.0,posinf:9.0)",torch.nan_to_num(a,nan=-3.,posinf=9.))
 
 
+def binary_exponents(s):
+    for i,d in enumerate((torch.float16,torch.bfloat16,torch.float32,torch.float64)):
+        z=f"bexp{i}"
+        info=torch.finfo(d)
+        tiny=info.tiny
+        sub=tiny*info.eps
+        maximum=info.max
+        top=math.frexp(maximum)[1]
+        bottom=math.frexp(sub)[1]
+        x=s.tensor(z+"X",[[-math.inf,-maximum,-3.,-.5,-tiny,-sub,-0.,0.,sub,2*sub,3*sub,5*sub],
+                          [tiny-sub,tiny,tiny+sub,.125,.75,1.,1.+info.eps,1.5,3.5,maximum,math.inf,math.nan]],True,d)
+        m,e=torch.frexp(x.mT)
+        s.line(f"var {z}Split=frexp({z}X.mT);")
+        s.check_words(z+"Mantissa",z+"Split.Mantissa",m)
+        s.check(z+"Exponent",z+"Split.Exponent",e)
+        s.check_words(z+"Round",f"{z}Split.Mantissa.ldexp({z}Split.Exponent)",torch.ldexp(m,e))
+        s.check(z+"G",f"autograd.grad(new Tensor[] {{ {z}Split.Mantissa.sum() }},new Tensor[] {{ {z}X }})[0]",
+                torch.autograd.grad(m.sum(),x)[0])
+        k=s.tensor(z+"K",[[-2147483648],[-4097],[bottom-2],[bottom-1],[-2],[-1],[0],[1],[top-1],
+                            [top],[top+1],[4097],[2147483647]],False,torch.int32)
+        v=x.flatten()
+        s.check_words(z+"Scaled",f"ldexp({z}X.flatten(),{z}K)",torch.ldexp(v.expand(k.shape[0],-1),k))
+        a=s.tensor(z+"A",[[1.],[0.],[-1.],[3.]],True,d)
+        b=s.tensor(z+"B",[-2,0,1,5],False,torch.int64)
+        compare_vjp(s,z+"Grad",f"{z}A.ldexp({z}B)",torch.ldexp(a.expand(-1,b.shape[0]),b),{z+"A":a})
+        h=s.tensor(z+"H",[-1,0,0,1,2,-1,0,1,3,-1,2,-2],False,torch.int16)
+        s.check_words(z+"In",f"ldexp_({z}X.detach().clone(),{z}H)",torch.ldexp(x,h))
+        a=s.tensor(z+"Q",[.75,1.25,1.5,-1.,3.,.25],True,d)
+        b=s.tensor(z+"R",[1.,-.5,2.,-.25,1.25,-1.],True,d)
+        compare_vjp(s,z+"Frac",f"{z}Q.ldexp({z}R)",torch.ldexp(a,b),{z+"Q":a,z+"R":b})
+    a=s.tensor("bexpInt",[0,1,-2,3,4],False,torch.int32)
+    b=s.tensor("bexpPow",[2**32,2**31+1,-2**32,8,-1],False,torch.int64)
+    s.check_words("bexpIntScale","ldexp(bexpInt,bexpPow)",torch.ldexp(a,b))
+    for i,d in enumerate((torch.complex64,torch.complex128)):
+        z=f"bexpC{i}"
+        a=s.tensor(z,[1+2j,-3j,-3+1j],False,d)
+        b=s.tensor(z+"B",[2,-3,0],False,torch.int32)
+        s.check(z+"Scale",f"ldexp({z},{z}B)",torch.ldexp(a,b))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5496,6 +5536,7 @@ GROUPS = (
     bessel_functions,
     integer_bits,
     ieee_words,
+    binary_exponents,
 )
 
 

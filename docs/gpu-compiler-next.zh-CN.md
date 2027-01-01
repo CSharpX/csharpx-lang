@@ -3515,3 +3515,10 @@ int sum = __reduce_add_sync(mask, value);
 - [三种字宽的设备入口](../libraries/TorchSharp/Kernels.Ieee.Shared.csxx) 直接处理 16、32、64 位数据。FP16 和 BF16 用不同的指数及尾数掩码。复制符号、相邻浮点数、忽略单侧 NaN 的极值、阶跃和无穷替换均无需设备浮点运算。双精度路径也保持驻留，避免硬件对次正规数的冲零。
 - [接口与原地更新](../libraries/TorchSharp/Ieee.csxx) 支持 `nan_to_num` 默认有限边界、显式正负无穷替换值和两个复数分量。`nextafter` 的起点导数在相等时为零，其余位置为一。`copysign` 的梯度在零点归零。PyTorch 2.14 的 `fmin/fmax` 对有限相等处平分梯度，在 NaN 处两边都得上游梯度。`heaviside` 在请求反向时抛错。
 - [专项用例](../tests/gpu/TorchIeee.csxx) 通过独立的十六进制字面值核对双精度相邻值、负零、原地更新和异常。`tools/verify_torchsharp.py --group ieee_words` 在原生及 CPU 模拟设备上各检查 113 个张量的 4,431 个数值和位模式，差值为零。NaN 只比较类别。SM80 静态验证 442 个 PTX 入口。数据驻留和编译结果不能证明设备端实际带宽。
+
+## P0.132　尾数分解与整数指数缩放
+
+- [CSharpX 入口](../libraries/TorchSharp/Exponents.csxx) 提供 `torch.frexp`、`torch.ldexp`、`torch.ldexp_` 和对应实例方法。[六个设备内核](../libraries/TorchSharp/Kernels.Exponents.Shared.csxx) 按 16/32/64 位存储分组，每次分解保留两个输出的生命周期。已有 Int32 指数直接参与后续计算，其他整数指数先窄化，可能通过主机。折叠两个输出的生产者时必须检查两个消费者，尤其是反向图保存的指数。
+- 实数浮点底数配整数指数时直接调整偏置指数。移位前处理 Int32 极值、零、无穷和 NaN，对次正规数先正规化，再按中点和最低保留位做一次最近偶数舍入。`0.125 × 2^1024` 在 Double 中仍有限。整数底数配整数指数则走默认浮点类型的乘法，保留 `0 × inf` 返回 NaN 的行为。非整数指数用 `exp2` 和乘法保留梯度。
+- PyTorch 2.14 的 `frexp` 反向除以默认浮点类型下的 `2^exponent`，与把上游梯度直接交给精确位移会有差别。`exp2` 反向先在输入类型舍入梯度乘积，再用计算精度下的 `ln(2)` 相乘。优化不能把系数预先转成 Half。
+- [全位模式测试](../tests/gpu/TorchExponents.csxx) 遍历 Half 和 BF16 各 65,536 个编码。非 NaN 输入逐位恢复，NaN 比类别。另测指数被用户改写后反向拒绝、超宽指数与同流设备驻留。`binary_exponents` 原生和 CPU 模拟设备各对照 47 个张量、3,373 项，最大绝对误差 1.11e-16。四个设备目标生成检查通过，SM80 共核查 448 个 PTX 入口。

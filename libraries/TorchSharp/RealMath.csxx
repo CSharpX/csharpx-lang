@@ -203,7 +203,15 @@ public static partial class torch
             if (op == Op.Tan) return g.mul(output.square().add(1L));
             if (op == Op.Log2 || op == Op.Log10)
                 return g.div(x.mul(Wrapped(x,op == Op.Log2 ? LnTwo : LnTen)));
-            if (op == Op.Exp2) return g.mul(output).mul(Wrapped(x,LnTwo));
+            if (op == Op.Exp2)
+            {
+                // The product rounds in the input dtype. The Python scalar
+                // log(2) enters the next multiplication at opmath precision.
+                Tensor value=g.mul(output);
+                if (x.dtype==float16 || x.dtype==torch.bfloat16)
+                    return value.to_type(float32).mul((float)LnTwo).to_type(x.dtype);
+                return value.mul(Wrapped(x,LnTwo));
+            }
             if (op == Op.Rsqrt) return g.mul(output.pow(3.0f)).mul(-0.5f);
             if (op == Op.Reciprocal) return g.neg().mul(output.square());
             if (op == Op.Deg2Rad || op == Op.Rad2Deg)

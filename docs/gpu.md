@@ -451,6 +451,13 @@ detaching it first.
   preserve signed zero and step through subnormal values in the storage
   format. Float64 bit operations run directly on the device. Complex
   replacements process both components and reject complex gradients.
+- [Binary exponents](../libraries/TorchSharp/Exponents.csxx) include `frexp`,
+  `ldexp` and `ldexp_`. One launch writes both the mantissas and their Int32
+  exponents. Scaling real floating tensors by integer exponents normalizes
+  subnormals and rounds ties to even in the storage format. This does not
+  require a finite intermediate power of two. Non-integral exponents use
+  `exp2` and multiplication. The Int32 exponents from `frexp` can be consumed
+  directly by `ldexp` without staging.
 - [Triangular solves](../libraries/TorchSharp/TriangularSolve.csxx) accept
   left or right systems, broadcast batch dimensions and implicit unit
   diagonals. A matching `@out` may be a strided view. [Cholesky](../libraries/TorchSharp/Cholesky.csxx)

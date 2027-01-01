@@ -1325,3 +1325,11 @@ fn ieee_neighbors_nan_replacements_and_signed_zeros() {
         "Torch IEEE words passed\n"
     );
 }
+
+#[test]
+fn frexp_ldexp_all_half_words_and_subnormal_rounding() {
+    assert_eq!(
+        run(include_str!("gpu/TorchExponents.csxx"), true),
+        "Torch binary exponents passed\n"
+    );
+}

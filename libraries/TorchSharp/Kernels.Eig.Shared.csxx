@@ -1,0 +1,381 @@
+// Complex arithmetic uses adjacent real/imaginary lanes. One logical
+// thread owns a matrix. eigvals can skip both Q and the triangular solve.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real SchurRoot(Real x) => sqrtf(x);
+
+    public static void SchurEig(float* input, float* h, float* values, float* q, int* info,
+                                 int n, bool paired, bool vectors, int batches)
+    {
+        BlockRead(input,paired ? batches*n*n*2 : batches*n*n);
+        BlockUpdate(h,batches*n*n*2);
+        BlockWrite(values,batches*n*2);
+        BlockUpdate(q,vectors ? batches*n*n*2 : 0);
+        BlockWrite(info,batches);
+        int b=blockIdx.x*blockDim.x+threadIdx.x;
+        int step=gridDim.x*blockDim.x;
+        Real tol=1.1920929e-7f;
+        Real large=1.0e30f;
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static class GeneralSpectrum
+{
+    private static Real SchurRoot(Real x) => Math.Sqrt(x);
+
+    internal static void SchurEig(double[] input, double[] h, double[] values, double[] q, int[] info,
+                                   int n, bool paired, bool vectors)
+    {
+        int b=0;
+        int step=1;
+        int batches=1;
+        Real tol=2.220446049250313e-16;
+        Real large=1.0e280;
+#endif
+        while (b<batches)
+        {
+            int start=2*b*n*n;
+            int status=0;
+            Real scale=0;
+            bool triangular=true;
+            for (int i=0;i<n*n;i++)
+            {
+                int p=start+2*i;
+                Real x=paired ? input[p] : input[p/2];
+                Real y=paired ? input[p+1] : 0.0f;
+                if (x-x!=0.0f || y-y!=0.0f) status=1;
+                if (i/n>i%n && (x!=0.0f || y!=0.0f)) triangular=false;
+                if (SchurAbs(x)>scale) scale=SchurAbs(x);
+                if (SchurAbs(y)>scale) scale=SchurAbs(y);
+                h[p]=x;
+                h[p+1]=y;
+                if (vectors)
+                {
+                    q[p]=i/n==i%n ? 1.0f : 0.0f;
+                    q[p+1]=0.0f;
+                }
+            }
+            if (scale>0.0f && (scale>large || scale<1.0f/large) && !triangular)
+            {
+                for (int i=0;i<2*n*n;i++) h[start+i]=h[start+i]/scale;
+            }
+            else scale=1.0f;
+
+            // First reduce to upper Hessenberg form, eliminating one
+            // column bottom-up. Then chase a single shift top-down.
+            int column=triangular ? n : 0;
+            int hi=triangular ? 0 : n-1;
+            int iterations=0;
+            while (hi>0 && status==0)
+            {
+                bool reduce=column<n-2;
+                int lo=0;
+                Real shiftR=0;
+                Real shiftI=0;
+                if (!reduce)
+                {
+                    // Split at a negligible subdiagonal. Check the opposite
+                    // entry too: tiny c alone says little when b*c is large.
+                    for (int i=hi;i>0;i--)
+                    {
+                        int d=start+2*(i*n+i);
+                        int a=d-2*n-2;
+                        Real lower=SchurNorm(h[d-2],h[d-1]);
+                        bool split=lower==0.0f;
+                        if (!split)
+                        {
+                            Real bottom=SchurNorm(h[d],h[d+1]);
+                            Real top=SchurNorm(h[a],h[a+1]);
+                            if (lower<=tol*(top+bottom))
+                            {
+                                Real upper=SchurNorm(h[a+2],h[a+3]);
+                                Real gap=SchurNorm(h[a]-h[d],h[a+1]-h[d+1]);
+                                Real small=bottom<gap ? bottom : gap;
+                                Real big=bottom<gap ? gap : bottom;
+                                Real off=upper>lower ? upper : lower;
+                                Real tiny=upper>lower ? lower : upper;
+                                split=tiny*(off/(big+off))<=tol*(small*(big/(big+off)));
+                            }
+                        }
+                        if (split)
+                        {
+                            h[d-2]=0.0f;
+                            h[d-1]=0.0f;
+                            lo=i;
+                            break;
+                        }
+                    }
+                    if (lo==hi) { hi--; iterations=0; continue; }
+                    if (iterations>=96) { status=2; break; }
+                    iterations++;
+                    int last=start+2*(hi*n+hi);
+                    int prev=last-2*n-2;
+                    shiftR=h[last];
+                    shiftI=h[last+1];
+                    Real sr=h[last-2];
+                    Real si=h[last-1];
+                    if (iterations%12==0)
+                    {
+                        // Exceptional shift for cycles, e.g. a permutation.
+                        Real bump=SchurNorm(sr,si);
+                        shiftR+=0.75f*bump;
+                        shiftI+=iterations%24==0 ? -0.25f*bump : 0.25f*bump;
+                    }
+                    else
+                    {
+                        // Eigenvalue of the trailing 2x2 nearest d. Scale
+                        // delta and b*c before computing the complex root.
+                        Real dr=(h[prev]-shiftR)*0.5f;
+                        Real di=(h[prev+1]-shiftI)*0.5f;
+                        Real tr=h[prev+2];
+                        Real ti=h[prev+3];
+                        Real upper=SchurNorm(tr,ti);
+                        Real lower=SchurNorm(sr,si);
+                        Real radius=SchurRoot(upper)*SchurRoot(lower);
+                        Real unit=SchurNorm(dr,di);
+                        if (radius>unit) unit=radius;
+                        if (upper>0.0f && unit>0.0f)
+                        {
+                            Real f=radius/unit;
+                            dr/=unit;
+                            di/=unit;
+                            tr/=upper;
+                            ti/=upper;
+                            sr/=lower;
+                            si/=lower;
+                            Real cr=(tr*sr-ti*si)*f*f;
+                            Real ci=(tr*si+ti*sr)*f*f;
+                            Real zr=dr*dr-di*di+cr;
+                            Real zi=2.0f*dr*di+ci;
+                            Real mag=SchurNorm(zr,zi);
+                            Real root=SchurRoot(0.5f*(mag+SchurAbs(zr)));
+                            Real minor=root==0.0f ? 0.0f : zi/(2.0f*root);
+                            Real wr=zr>=0.0f ? root : SchurAbs(minor);
+                            Real wi=zr>=0.0f ? minor : (zi<0.0f ? -root : root);
+                            if (dr*wr+di*wi<0.0f) { wr=-wr; wi=-wi; }
+                            Real ar=dr+wr;
+                            Real ai=di+wi;
+                            Real norm=ar*ar+ai*ai;
+                            if (norm>0.0f)
+                            {
+                                shiftR-=unit*((cr*ar+ci*ai)/norm);
+                                shiftI-=unit*((ci*ar-cr*ai)/norm);
+                            }
+                        }
+                    }
+                }
+                int first=reduce ? n-2 : lo;
+                int moves=reduce ? n-column-2 : hi-lo;
+                for (int k=0;k<moves;k++)
+                {
+                    int i=reduce ? first-k : first+k;
+                    bool initial=!reduce && k==0;
+                    int col=reduce ? column : (initial ? lo : i-1);
+                    int p=start+2*(i*n+col);
+                    int r=p+2*n;
+                    Real xr=h[p]-(initial ? shiftR : 0.0f);
+                    Real xi=h[p+1]-(initial ? shiftI : 0.0f);
+                    Real yr=h[r];
+                    Real yi=h[r+1];
+                    if (yr==0.0f && yi==0.0f) continue;
+                    Real length=SchurNorm(SchurNorm(xr,xi),SchurNorm(yr,yi));
+                    Real ur=xr/length;
+                    Real ui=xi/length;
+                    Real vr=yr/length;
+                    Real vi=yi/length;
+                    // One reciprocal-norm correction limits drift over
+                    // long products of single precision similarities.
+                    Real left=ur*ur+ui*ui;
+                    Real right=vr*vr+vi*vi;
+                    Real fix=0.5f*(left>=right ? (1.0f-ur*ur-ui*ui)-right : (1.0f-vr*vr-vi*vi)-left);
+                    ur+=ur*fix;
+                    ui+=ui*fix;
+                    vr+=vr*fix;
+                    vi+=vi*fix;
+                    // G = [conj(u), conj(v); -v, u]. Eliminate below
+                    // the pivot explicitly, avoiding residue in the band.
+                    if (!initial)
+                    {
+                        h[p]=ur*xr+ui*xi+vr*yr+vi*yi;
+                        h[p+1]=0.0f;
+                        h[r]=0.0f;
+                        h[r+1]=0.0f;
+                        col++;
+                    }
+                    // Update the two diagonal entries by opposite
+                    // corrections. Using min(|u|^2,|v|^2) avoids losing
+                    // low bits when the rotation almost swaps the rows.
+                    int pp=start+2*(i*n+i);
+                    int dd=pp+2*n+2;
+                    bool swap=right>left;
+                    Real baseR=swap ? h[dd] : h[pp];
+                    Real baseI=swap ? h[dd+1] : h[pp+1];
+                    Real otherR=swap ? h[pp] : h[dd];
+                    Real otherI=swap ? h[pp+1] : h[dd+1];
+                    Real small=swap ? ur*ur+ui*ui : vr*vr+vi*vi;
+                    Real rr=ur*vr+ui*vi;
+                    Real ri=ur*vi-ui*vr;
+                    Real br=h[pp+2];
+                    Real bi=h[pp+3];
+                    Real cr=h[dd-2];
+                    Real ci=h[dd-1];
+                    Real deltaR=small*(otherR-baseR)+rr*(br+cr)-ri*(bi-ci);
+                    Real deltaI=small*(otherI-baseI)+rr*(bi+ci)+ri*(br-cr);
+                    for (int j=col;j<n;j++)
+                    {
+                        int a=start+2*(i*n+j);
+                        int d=a+2*n;
+                        Real x=h[a];
+                        Real y=h[a+1];
+                        Real z=h[d];
+                        Real w=h[d+1];
+                        h[a]=ur*x+ui*y+vr*z+vi*w;
+                        h[a+1]=ur*y-ui*x+vr*w-vi*z;
+                        h[d]=-vr*x+vi*y+ur*z-ui*w;
+                        h[d+1]=-vr*y-vi*x+ur*w+ui*z;
+                    }
+                    // Apply G^H on the right to H and, if requested, Q.
+                    int rows=reduce || i+3>n ? n : i+3;
+                    for (int j=0;j<rows;j++)
+                    {
+                        int a=start+2*(j*n+i);
+                        Real x=h[a];
+                        Real y=h[a+1];
+                        Real z=h[a+2];
+                        Real w=h[a+3];
+                        h[a]=j==i ? baseR+deltaR : x*ur-y*ui+z*vr-w*vi;
+                        h[a+1]=j==i ? baseI+deltaI : x*ui+y*ur+z*vi+w*vr;
+                        h[a+2]=j==i+1 ? otherR-deltaR : -x*vr-y*vi+z*ur+w*ui;
+                        h[a+3]=j==i+1 ? otherI-deltaI : x*vi-y*vr-z*ui+w*ur;
+                    }
+                    if (vectors)
+                        for (int j=0;j<n;j++)
+                        {
+                            int a=start+2*(j*n+i);
+                            Real x=q[a];
+                            Real y=q[a+1];
+                            Real z=q[a+2];
+                            Real w=q[a+3];
+                            q[a]=x*ur-y*ui+z*vr-w*vi;
+                            q[a+1]=x*ui+y*ur+z*vi+w*vr;
+                            q[a+2]=-x*vr-y*vi+z*ur+w*ui;
+                            q[a+3]=x*vi-y*vr-z*ui+w*ur;
+                        }
+                }
+                if (reduce) column++;
+            }
+
+            // Descending order lets the triangular solve reuse column j
+            // of H for y and replace Q[:,j] by Q*y without another matrix.
+            for (int j=n-1;j>=0 && status==0;j--)
+            {
+                int diagonal=start+2*(j*n+j);
+                Real lr=h[diagonal];
+                Real li=h[diagonal+1];
+                int at=2*(b*n+j);
+                Real valueR=lr*scale;
+                Real valueI=li*scale;
+                if (valueR-valueR!=0.0f || valueI-valueI!=0.0f) { status=3; break; }
+                values[at]=valueR;
+                values[at+1]=valueI;
+                if (!vectors) continue;
+                Real weight=1.0f;
+                for (int i=j-1;i>=0;i--)
+                {
+                    int p=start+2*(i*n+j);
+                    Real sumR=h[p]*weight;
+                    Real sumI=h[p+1]*weight;
+                    for (int k=i+1;k<j;k++)
+                    {
+                        int a=start+2*(i*n+k);
+                        int d=start+2*(k*n+j);
+                        Real x=h[a];
+                        Real y=h[a+1];
+                        Real z=h[d];
+                        Real w=h[d+1];
+                        sumR+=x*z-y*w;
+                        sumI+=x*w+y*z;
+                    }
+                    int pos=start+2*(i*n+i);
+                    Real dr=lr-h[pos];
+                    Real di=li-h[pos+1];
+                    Real gap=SchurNorm(dr,di);
+                    if (gap==0.0f)
+                    {
+                        gap=tol*SchurNorm(lr,li);
+                        if (gap==0.0f) gap=tol*SchurNorm(sumR,sumI);
+                        if (gap==0.0f) gap=1.0f;
+                        dr=gap;
+                    }
+                    dr/=gap;
+                    di/=gap;
+                    Real norm=SchurNorm(sumR,sumI);
+                    if (norm>gap)
+                    {
+                        Real change=gap/norm;
+                        weight*=change;
+                        for (int k=i+1;k<j;k++)
+                        {
+                            int d=start+2*(k*n+j);
+                            h[d]=h[d]*change;
+                            h[d+1]=h[d+1]*change;
+                        }
+                        gap=norm;
+                    }
+                    sumR/=gap;
+                    sumI/=gap;
+                    h[p]=sumR*dr+sumI*di;
+                    h[p+1]=sumI*dr-sumR*di;
+                }
+                Real squared=0;
+                for (int i=0;i<n;i++)
+                {
+                    int p=start+2*(i*n+j);
+                    Real sumR=q[p]*weight;
+                    Real sumI=q[p+1]*weight;
+                    for (int k=0;k<j;k++)
+                    {
+                        int a=start+2*(i*n+k);
+                        int d=start+2*(k*n+j);
+                        Real x=q[a];
+                        Real y=q[a+1];
+                        Real z=h[d];
+                        Real w=h[d+1];
+                        sumR+=x*z-y*w;
+                        sumI+=x*w+y*z;
+                    }
+                    q[p]=sumR;
+                    q[p+1]=sumI;
+                    squared+=sumR*sumR+sumI*sumI;
+                }
+                if (squared==0.0f || squared-squared!=0.0f) { status=3; break; }
+                Real inverse=1.0f/SchurRoot(squared);
+                for (int i=0;i<n;i++)
+                {
+                    int p=start+2*(i*n+j);
+                    q[p]=q[p]*inverse;
+                    q[p+1]=q[p+1]*inverse;
+                }
+            }
+            info[b]=status;
+            if (batches-b<=step) break;
+            b+=step;
+        }
+    }
+
+    private static Real SchurAbs(Real x) => x<0.0f ? -x : x;
+
+    private static Real SchurNorm(Real x, Real y)
+    {
+        Real a=SchurAbs(x);
+        Real b=SchurAbs(y);
+        Real m=a>b ? a : b;
+        if (m==0.0f) return 0.0f;
+        Real t=(a>b ? b : a)/m;
+        return m*SchurRoot(1.0f+t*t);
+    }
+}

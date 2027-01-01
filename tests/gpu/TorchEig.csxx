@@ -1,0 +1,55 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var target=CPU;
+#if CSXX_GPU_HOST
+target=CUDA;
+#endif
+var rotation=tensor(new float[]{0,-2,2,0},new long[]{2,2},device:target,requires_grad:true);
+var (w,v)=linalg.eig(rotation);
+#if CSXX_GPU_HOST
+if (!w.is_device_resident || !v.is_device_resident)
+    throw new Exception("Complex eigensystem residency");
+#endif
+if (w.dtype!=complex64 || v.dtype!=complex64 || !w.real.allclose(zeros_like(w.real),atol:2e-6) ||
+    !w.imag.abs().allclose(full_like(w.real,2.0f)) || Math.Abs(w.imag.sum().item<float>())>1e-6 ||
+    !rotation.to_type(complex64).matmul(v).allclose(v.mul(w),atol:2e-6))
+    throw new Exception("Conjugate pair");
+w.abs().square().sum().backward();
+if (!rotation.grad.allclose(rotation.detach().mul(2L),atol:2e-5))
+    throw new Exception("Real gradient of a complex spectrum");
+
+// A cyclic shift needs an exceptional shift to escape unshifted QR.
+var cycle=tensor(new float[]{0,1,0,0, 0,0,1,0, 0,0,0,1, 1,0,0,0},new long[]{4,4},device:target);
+var c=linalg.eig(cycle);
+if (!c.Item1.abs().allclose(ones_like(c.Item1.real),atol:5e-6) ||
+    !cycle.to_type(complex64).matmul(c.Item2).allclose(c.Item2.mul(c.Item1),atol:8e-6) ||
+    !linalg.eigvals(cycle).allclose(c.Item1,atol:2e-6))
+    throw new Exception("Cyclic shift");
+var id=eye(4,dtype:float64,device:target,requires_grad:true);
+linalg.eigvals(id).real.sum().backward();
+if (!id.grad.allclose(id.detach())) throw new Exception("Repeated spectrum trace gradient");
+var huge=tensor(new double[]{0,1e300,1e300,0},new long[]{2,2},device:target);
+var tiny=tensor(new double[]{0,1e-300,1e-300,0},new long[]{2,2},device:target);
+var unbalanced=tensor(new double[]{0,1e20,-1e-20,0},new long[]{2,2},device:target);
+if (!linalg.eigvals(huge).abs().div(1e300).allclose(ones(2,dtype:float64,device:target)) ||
+    !linalg.eigvals(tiny).abs().mul(1e300).allclose(ones(2,dtype:float64,device:target)) ||
+    !linalg.eigvals(unbalanced).imag.abs().allclose(ones(2,dtype:float64,device:target)))
+    throw new Exception("Scaled spectral problem");
+var empty=linalg.eig(zeros(2,0,0,dtype:complex128,device:target));
+if (empty.Item1.dim()!=2 || empty.Item1.dtype!=complex128 || empty.Item2.numel()!=0)
+    throw new Exception("Empty batch");
+
+int rejected=0;
+try { linalg.eig(ones(2,3)); } catch (ArgumentException) { rejected++; }
+try { linalg.eigvals(ones(2,2,dtype:int32)); } catch (ArgumentException) { rejected++; }
+try { linalg.eig(tensor(new float[]{1,float.NaN,2,3},new long[]{2,2},device:target)); }
+catch (InvalidOperationException) { rejected++; }
+try { linalg.eig(id).Item2.imag.sum().backward(); } catch (InvalidOperationException) { rejected++; }
+var saved=linalg.eig(rotation);
+using (no_grad()) saved.Item2.real.add_(1L);
+try { saved.Item1.real.sum().backward(); } catch (InvalidOperationException) { rejected++; }
+if (rejected!=5) throw new Exception($"General eigensystem validation {rejected}");
+Console.WriteLine("Torch eig passed");

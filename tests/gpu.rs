@@ -3747,6 +3747,11 @@ Console.WriteLine(errors);
         success(gpu("run", root, &backend).arg("--release")),
         "Fourier transforms, frequencies and adjoints passed\n"
     );
+    fs::write(root.join("Program.csxx"), include_str!("gpu/TorchEig.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch eig passed\n"
+    );
     fs::write(
         root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
@@ -6794,6 +6799,10 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     .unwrap();
     for (name, source) in [
         (
+            "Kernels.Eig.Shared.csxx",
+            include_str!("../libraries/TorchSharp/Kernels.Eig.Shared.csxx"),
+        ),
+        (
             "Kernels.Fourier.Shared.csxx",
             include_str!("../libraries/TorchSharp/Kernels.Fourier.Shared.csxx"),
         ),
@@ -6834,6 +6843,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         "PageUpdate",
         "JacobiSvd",
         "JacobiEigh",
+        "SchurEig",
         "LDLFactor",
         "LDLSolve",
     ];
@@ -6847,6 +6857,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         assert_eq!(plan["block_plans"]["Mutate"]["staging_bytes"], 5120);
         assert_eq!(plan["block_plans"]["JacobiSvd"]["staging_bytes"], 20480);
         assert_eq!(plan["block_plans"]["JacobiEigh"]["staging_bytes"], 16384);
+        assert_eq!(plan["block_plans"]["SchurEig"]["staging_bytes"], 16384);
         assert_eq!(plan["block_plans"]["LDLFactor"]["staging_bytes"], 11264);
         assert_eq!(plan["block_plans"]["LDLSolve"]["staging_bytes"], 18432);
         for (name, windows) in [("FourierStage", 2), ("SingleWindow", 1)] {
@@ -6899,7 +6910,16 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         .unwrap();
     let end = begin + code[begin..].find("\n}\n").unwrap() + 3;
     header.push_str(&code[begin..end]);
-    for helper in ["SvdRoot", "SvdAbs", "EigRoot", "EigAbs", "LDLAbs"] {
+    for helper in [
+        "SvdRoot",
+        "SvdAbs",
+        "EigRoot",
+        "EigAbs",
+        "LDLAbs",
+        "SchurRoot",
+        "SchurAbs",
+        "SchurNorm",
+    ] {
         let begin = code
             .rfind(&format!("__aicore__ inline float gpu_{helper}("))
             .unwrap();

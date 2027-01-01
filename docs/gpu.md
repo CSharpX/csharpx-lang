@@ -471,6 +471,16 @@ detaching it first.
   result are the corresponding orthonormal eigenvectors. The FP32 device
   and double-precision host implementations share the symmetric Jacobi
   rotation loop. Eigenvector backward requires distinct eigenvalues.
+- [General eigendecomposition](../libraries/TorchSharp/Eig.csxx) exposes
+  `linalg.eig` and `eigvals` on square batches of float32, float64,
+  complex64 and complex128. Both outputs are complex. The device path
+  uses single precision, and reads back one status per matrix. The host
+  uses double precision. Eigenvalues are unordered. Columns of the
+  eigenvector matrix have unit length and arbitrary phase. Check
+  `A V = V diag(w)` and use phase-independent losses. Eigenvector
+  gradients require distinct eigenvalues and an invertible basis.
+  `eigvals` skips the eigenvectors unless needed for backward. Invalid
+  data or failure to deflate in 96 shifts signals an error.
 - [Pivoted LDL](../libraries/TorchSharp/LDL.csxx) provides `ldl_factor`,
   `ldl_factor_ex` and `ldl_solve` in `torch.linalg` for real symmetric
   matrices. Only the lower triangle supplies data. The `LU` tuple field

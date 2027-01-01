@@ -1277,3 +1277,11 @@ fn fourier_mixed_radix_hermitian_and_adjoint() {
         "Fourier transforms, frequencies and adjoints passed\n"
     );
 }
+
+#[test]
+fn general_eigendecomposition_handles_complex_pairs_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchEig.csxx"), true),
+        "Torch eig passed\n"
+    );
+}

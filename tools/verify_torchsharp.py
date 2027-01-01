@@ -5095,6 +5095,44 @@ def fourier(s):
         s.check(z+"Resize",f"fft.fftn({z}A,s:new long[]{{4,7}})",torch.fft.fftn(a,s=(4,7)))
 
 
+def general_spectra(s):
+    # Compare both directed distances to a reference spectrum. Ordering,
+    # phase and the basis of a repeated eigenspace are not fixed.
+    rng = torch.Generator().manual_seed(5009)
+    for t,d in enumerate((torch.float32,torch.float64,torch.complex64,torch.complex128)):
+        for j,(batch,n) in enumerate((((),4),((3,),2),((2,2),5),((3,),1),((0,),4),((2,),0),((2,),9))):
+            z = f"genEig{t}X{j}"
+            a = torch.randn((*batch,n,n),dtype=d,generator=rng)*0.17
+            a += torch.diag(torch.arange(n,dtype=a.real.dtype)*1.3-(n//2))
+            x = s.tensor(z,a,True,d)
+            w,q = torch.linalg.eig(x.mH)
+            s.line(f"var {z}P = linalg.eig({z}.mH);")
+            s.line(f"var {z}W = {z}P.Item1; var {z}Q = {z}P.Item2;")
+            if x.numel()==0:
+                s.check(z+"W",z+"W",w)
+                s.check(z+"Q",z+"Q",q)
+                continue
+            # Use a double-precision oracle for the forward spectrum so
+            # the two separate float32 QR solves do not compound error.
+            reference = torch.linalg.eigvals(x.detach().mH.to(torch.complex128)).to(w.dtype)
+            s.tensor(z+"Ref",reference,False,w.dtype)
+            s.line(f"var {z}D={z}W.unsqueeze(-1).sub({z}Ref.unsqueeze(-2)).abs();")
+            s.check(z+"Fwd",z+"D.amin(-1)",torch.zeros_like(w.real))
+            s.check(z+"Rev",z+"D.amin(-2)",torch.zeros_like(w.real))
+            s.check(z+"Len",z+"Q.abs().square().sum(-2)",torch.ones_like(w.real))
+            s.check(z+"Eq",f"{z}.mH.to_type({dtype_name(q.dtype)}).matmul({z}Q).sub({z}Q.mul({z}W.unsqueeze(-2)))",
+                    torch.zeros_like(q))
+            s.check(z+"NoQ",f"linalg.eigvals({z}.detach().mH).sub({z}W)",torch.zeros_like(w))
+            if j<3:
+                # Broadcast the same row weights over every column so
+                # equivalent permutations give the same loss and gradient.
+                weight = s.tensor(z+"B",torch.rand((*batch,n,1),generator=rng,dtype=w.real.dtype),False,w.real.dtype)
+                compare_vjp(s,z+"Vec",f"{z}Q.abs().square().mul({z}B).sum().add({z}W.real.sum())",
+                            (q.abs().square()*weight).sum()+w.real.sum(),{z:x})
+                compare_vjp(s,z+"Val",f"linalg.eigvals({z}).abs().square().sum()",
+                            torch.linalg.eigvals(x).abs().square().sum(),{z:x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5231,6 +5269,7 @@ GROUPS = (
     complex_views,
     complex_arithmetic,
     fourier,
+    general_spectra,
 )
 
 

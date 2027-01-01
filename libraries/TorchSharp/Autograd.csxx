@@ -224,7 +224,7 @@ public static partial class torch
         {
             if (output.version == left.version && SharesLayout(operation))
                 output.differentiableView = true;
-            if (operation != Op.Transfer && operation != Op.SetStorage && output.version != left.version)
+            if (operation != Op.Transfer && operation != Op.SetStorage && operation != Op.Eig && output.version != left.version)
             {
                 ScalarType target = right is null ? left.dtype : torch.result_type(left, right);
                 output = output.CastData(target);
@@ -391,6 +391,7 @@ public static partial class torch
             if (op == Op.LeastSquares) return LeastSquaresGradient(x,y,g,right);
             if (op == Op.PseudoInverse) return PseudoInverseGradient(g,x,z);
             if (op == Op.Eigh) return EighGradient(node,g,x,z);
+            if (op == Op.Eig) return EigGradient(node,g,x,z);
             if (op == Op.Svd) return SvdGradient(node,g,x);
             if (op == Op.QR) return QRGradient(node,g,x,z);
             if (op == Op.Determinant || op == Op.LogAbsDet) return DeterminantGradient(g,x,z,op==Op.LogAbsDet);

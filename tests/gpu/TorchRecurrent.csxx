@@ -96,10 +96,11 @@ var gc = ones(3,65,device:CUDA,requires_grad:true);
 var gate3 = nn.GRUCell(17,65,device:CUDA);
 var gate4 = nn.LSTMCell(17,65,device:CUDA);
 long before = scope.Dispatches;
+long packs = scope.DevicePacks;
 long up = scope.Uploads;
 long down = scope.Downloads;
 var gy = gate3.call(gx,gh);
-if (scope.Dispatches-before>7 || scope.Uploads!=up || scope.Downloads!=down)
+if (scope.Dispatches-before>5 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
     throw new Exception("GRU gate dispatch");
 before = scope.Dispatches;
 gy.sum().backward();
@@ -107,8 +108,9 @@ if (scope.Dispatches-before>20 || scope.Uploads-up>1 || scope.Downloads!=down)
     throw new Exception("GRU reverse dispatch");
 before = scope.Dispatches;
 up = scope.Uploads;
+packs = scope.DevicePacks;
 var pair = gate4.call(gx,(gh,gc));
-if (scope.Dispatches-before>7 || scope.Uploads!=up || scope.Downloads!=down)
+if (scope.Dispatches-before>5 || scope.DevicePacks!=packs || scope.Uploads!=up || scope.Downloads!=down)
     throw new Exception("LSTM gate dispatch");
 before = scope.Dispatches;
 (pair.Item1+pair.Item2).sum().backward();

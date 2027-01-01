@@ -42,6 +42,17 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
+            int width = 0;
+            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div)
+            {
+                if (left.numel() == result.numel()) width = right.SharedRowWidth(shape,result.numel());
+                else if (right.numel() == result.numel()) width = left.SharedRowWidth(shape,result.numel());
+            }
+            if (width > 0)
+            {
+                TorchDevice.Run(op,left,right,result,alpha,rowWidth:width);
+                return Tensor.Track(result,op,left,right,alpha);
+            }
             var a = Tensor.SameShape(left.shape, shape) ? left : left.Expanded(shape);
             var b = Tensor.SameShape(right.shape, shape) ? right : right.Expanded(shape);
             TorchDevice.Run(op, a, b, result, alpha);
@@ -205,6 +216,23 @@ public static partial class torch
 {
     public partial class Tensor
     {
+#if CSXX_GPU_HOST
+        // Broadcast has already validated the aligned dimensions. A row
+        // can span several trailing axes. No broadcast axis may split it.
+        internal int SharedRowWidth(long[] shape, long total)
+        {
+            if (count <= 1 || count >= total) return 0;
+            int lead = shape.Length - dimensions.Length;
+            bool repeated = false;
+            for (int i = dimensions.Length - 1; i >= 0; i--)
+            {
+                if (dimensions[i] != shape[i + lead]) repeated = true;
+                if (repeated && dimensions[i] != 1) return 0;
+            }
+            return count;
+        }
+#endif
+
         public Tensor neg() => torch.neg(this);
         public Tensor abs() => torch.abs(this);
         public Tensor exp() => torch.exp(this);

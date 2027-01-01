@@ -169,11 +169,25 @@ internal static partial class TorchDevice
         }
     }
 
+    private static int MapRow(Op op,nint x,nint row,nint z,float alpha,int width,int n,bool reverse,nint stream)
+    {
+        if (op == Op.Add) return reverse ? Kernels.RowAdd(x,row,z,alpha,width,n,stream)
+                                         : Kernels.AddRow(x,row,z,alpha,width,n,stream);
+        if (op == Op.Sub) return reverse ? Kernels.RowSub(x,row,z,alpha,width,n,stream)
+                                         : Kernels.SubRow(x,row,z,alpha,width,n,stream);
+        if (op == Op.Mul) return Kernels.MulRow(x,row,z,width,n,stream);
+        if (op == Op.Div) return reverse ? Kernels.RowDiv(x,row,z,width,n,stream)
+                                         : Kernels.DivRow(x,row,z,width,n,stream);
+        throw new ArgumentException("Unsupported broadcast operation.");
+    }
+
     private static void Dispatch(Op op, nint left, nint rhs, nint output, float alpha,
                                  int rows, int depth, int cols, int[] offsets, int length, ScalarType dtype, bool transposeRight, nint stream,
-                                 int leftBatches, int rightBatches)
+                                 int leftBatches, int rightBatches, int rowWidth, bool rowFirst)
     {
-        if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeRight, stream, leftBatches, rightBatches);
+        if (rowWidth != 0)
+            Cuda.Check(MapRow(op,rowFirst ? rhs : left,rowFirst ? left : rhs,output,alpha,rowWidth,length,rowFirst,stream));
+        else if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeRight, stream, leftBatches, rightBatches);
         else if (op == Op.SumSquares) Cuda.Check(Kernels.RowSumSquares(left, output, rows, cols, stream));
         else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
         else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
@@ -190,7 +204,7 @@ internal static partial class TorchDevice
 
     internal static Tensor Run(Op op, Tensor input, Tensor other, Tensor result,
                                float alpha = 1.0f, int rows = 0, int depth = 0,
-                               int cols = 0, int[] offsets = null, int leftBatches = 1, int rightBatches = 1)
+                               int cols = 0, int[] offsets = null, int leftBatches = 1, int rightBatches = 1, int rowWidth = 0)
     {
         if (result.numel() == 0) return result;
         bool transposeRight = false;
@@ -219,7 +233,15 @@ internal static partial class TorchDevice
         ulong leftBytes = (ulong)input.nbytes;
         ulong rightBytes = other is null ? 0UL : (ulong)other.nbytes;
         ulong resultBytes = (ulong)result.nbytes;
-        if (op != Op.Matmul && op != Op.SumSquares && op != Op.Sum && op != Op.Mean && op != Op.ArgMax && op != Op.ArgMin &&
+        bool rowFirst = rowWidth != 0 && leftBytes < resultBytes;
+        if (rowWidth != 0)
+        {
+            if (rowWidth < 1 || result.dtype != ScalarType.Float32 || result.numel()%rowWidth != 0 ||
+                (rowFirst ? rightBytes : leftBytes) != resultBytes ||
+                (rowFirst ? leftBytes : rightBytes) != (ulong)rowWidth*4UL)
+                throw new ArgumentException("Invalid broadcast row shape.");
+        }
+        else if (op != Op.Matmul && op != Op.SumSquares && op != Op.Sum && op != Op.Mean && op != Op.ArgMax && op != Op.ArgMin &&
             op != Op.Max && op != Op.Min && op != Op.AMax && op != Op.AMin && op != Op.Prod &&
             (leftBytes != resultBytes || (other is not null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");
@@ -232,7 +254,7 @@ internal static partial class TorchDevice
             try
             {
                 Dispatch(op, x, y, z, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeRight,
-                    DisposeScope.BeginDispatch(), leftBatches, rightBatches);
+                    DisposeScope.BeginDispatch(), leftBatches, rightBatches, rowWidth, rowFirst);
                 complete = true;
                 result.AttachDevice(z, owner);
                 return result;
@@ -263,7 +285,7 @@ internal static partial class TorchDevice
             nint rhs = shared ? left : right;
             pending = true;
             Dispatch(op, left, rhs, output, alpha, rows, depth, cols, offsets, (int)result.numel(), result.dtype, transposeRight,
-                    IntPtr.Zero, leftBatches, rightBatches);
+                    IntPtr.Zero, leftBatches, rightBatches, rowWidth, rowFirst);
             Cuda.Check(Cuda.cudaDeviceSynchronize());
             pending = false;
             Cuda.Check(Cuda.cudaMemcpy(host, output, resultBytes, Cuda.cudaMemcpyDeviceToHost));

@@ -2610,6 +2610,29 @@ static unsafe class Kernels
         TileStore(param, updated, n);
     }
 
+    // The full tensor is x. Preserve the operand order for reverse
+    // subtraction, division and for the scale on the second argument.
+    public static void AddRow(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoad(x)+alpha*TileLoadRow(row,width),n);
+
+    public static void RowAdd(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)+alpha*TileLoad(x),n);
+
+    public static void SubRow(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoad(x)-alpha*TileLoadRow(row,width),n);
+
+    public static void RowSub(float* x, float* row, float* z, float alpha, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)-alpha*TileLoad(x),n);
+
+    public static void MulRow(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoad(x)*TileLoadRow(row,width),n);
+
+    public static void DivRow(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoad(x)/TileLoadRow(row,width),n);
+
+    public static void RowDiv(float* x, float* row, float* z, int width, int n)
+        => TileStore(z,TileLoadRow(row,width)/TileLoad(x),n);
+
     public static void Add(float* x, float* y, float* z, float alpha, int n)
     {
         TileStore(z, TileLoad(x) + alpha * TileLoad(y), n);

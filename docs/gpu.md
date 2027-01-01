@@ -543,6 +543,13 @@ building a full Boolean mask. `tril_indices` and `triu_indices` count
 the selected coordinates before allocating the row-major int32 or int64
 result on the host and can upload it to a requested device.
 
+For device add, subtract, multiply and divide, a shared operand can
+cover a full contiguous suffix of the broadcast shape. For example,
+`[B,H,S,D] + [1,1,S,D]` reads one row of length `S*D` via `TileLoadRow`.
+`[B,H,S,D] + [H,1,D]` requires the general broadcast path. A strided
+row can be packed once. The gradient retains the original operand order,
+including `alpha` on the second operand and reductions over repeated axes.
+
 [AxisJoining](../libraries/TorchSharp/AxisJoining.csxx) provides `hstack`,
 `vstack`, `dstack`, `column_stack`, `row_stack`, `block_diag`, `atleast_1d`,
 `atleast_2d` and `atleast_3d`. The three `atleast_*` functions on `torch`
@@ -631,8 +638,8 @@ uses three rows, 17 input features and 65 hidden features.
 
 | Cell | Composed forward / backward | Fused forward / backward | Fused backward uploads / downloads |
 |---|---:|---:|---:|
-| GRU | 22 / 46 | 7 / 20 | 1 / 0 |
-| LSTM | 20 / 52 | 7 / 27 | 1 / 0 |
+| GRU | 22 / 46 | 5 / 20 | 1 / 0 |
+| LSTM | 20 / 52 | 5 / 27 | 1 / 0 |
 
 Use `verify_gpu_rows.py --grouped-only` and `verify_gpu_mlir.py` to
 compare the four gate kernels with finite differences at seven widths.

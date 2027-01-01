@@ -3785,6 +3785,30 @@ def range_factories(s):
     s.check("sequenceG","realSequence.grad",2*torch.arange(0,3,0.25))
 
 
+def broadcast_rows(s):
+    for j, (a,b) in enumerate((((3,2051),(2051,)), ((3,2,5,7),(1,1,5,7)),
+        ((2,5,7),(5,1)), ((4,3,2,7),(3,1,7)), ((4,1,65),(1,65)), ((7,3,5),(5,3)))):
+        z = f"rowOp{j}"
+        x = s.tensor(z+"X",torch.rand(a)+0.5)
+        y = s.tensor(z+"Y",torch.rand(b)+0.5)
+        rhs, v = (z+"Y.T",y.T) if j==5 else (z+"Y",y)
+        prec = f"{z}X"
+        # One non-symmetric seed per operation exposes reductions over
+        # the leading dimensions of either operand.
+        for k,(l,r,t,u) in enumerate(((prec,rhs,x,v),(rhs,prec,v,x))):
+            for op in ("add","sub","mul","div"):
+                alpha = -0.375 if op in ("add","sub") else None
+                extra = "" if alpha is None else ",alpha:-0.375f"
+                out = getattr(torch,op)(t,u,**({} if alpha is None else {"alpha":alpha}))
+                name = z+op+str(k)
+                s.line(f"var {name} = {l}.{op}({r}{extra});")
+                s.check(name,name,out)
+                out.square().sum().backward()
+                s.line(f"{name}.square().sum().backward();")
+        s.check(z+"GX",z+"X.grad",x.grad)
+        s.check(z+"GY",z+"Y.grad",y.grad)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3883,6 +3907,7 @@ GROUPS = (
     transformer_layers,
     safe_attention,
     range_factories,
+    broadcast_rows,
 )
 
 

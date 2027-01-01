@@ -72,9 +72,24 @@ unsafe
     Check(cudaGraphKernelNodeSetAttribute(b,cudaKernelNodeAttributePriority,ref hint));
     Check(cudaGraphKernelNodeSetParams(copy,ref launch));
     Check(cudaGraphKernelNodeGetAttribute(copy,cudaKernelNodeAttributePriority,out var snapshot));
-    if (snapshot.priority != -4 || cudaGraphKernelNodeCopyAttributes(a,empty) != cudaErrorInvalidValue ||
-        cudaGraphKernelNodeSetAttribute(b,cudaKernelNodeAttributeCooperative,ref hint) != cudaErrorNotSupported)
-        throw new Exception("Node priority snapshot or unsupported mode");
+    if (snapshot.priority != -4 || cudaGraphKernelNodeCopyAttributes(a,empty) != cudaErrorInvalidValue)
+        throw new Exception("Node priority snapshot or invalid node");
+    Check(cudaGraphKernelNodeSetAttribute(b,cudaKernelNodeAttributeCooperative,ref hint));
+    Check(cudaGraphKernelNodeGetAttribute(b,cudaKernelNodeAttributeCooperative,out var coop));
+    if (coop.cooperative != 1) throw new Exception("Missing cooperative node attribute");
+    Check(cudaGraphInstantiate(out nint executable,graph));
+    var larger = launch;
+    larger.gridDim = new dim3(2);
+    Check(cudaGraphKernelNodeSetParams(copy,ref larger));
+    if (cudaGraphKernelNodeCopyAttributes(b,copy) != cudaErrorCooperativeLaunchTooLarge ||
+        cudaGraphKernelNodeSetAttribute(copy,cudaKernelNodeAttributeCooperative,ref hint) != cudaErrorCooperativeLaunchTooLarge ||
+        cudaGraphKernelNodeSetParams(b,ref larger) != cudaErrorCooperativeLaunchTooLarge ||
+        cudaGraphExecKernelNodeSetParams(executable,b,ref larger) != cudaErrorCooperativeLaunchTooLarge)
+        throw new Exception("Graph update must validate before publishing");
+    Check(cudaGraphKernelNodeGetAttribute(copy,cudaKernelNodeAttributeCooperative,out coop));
+    if (coop.cooperative != 0) throw new Exception("Rejected cooperative attribute leaked");
+    Check(cudaGraphLaunch(executable,none));
+    Check(cudaGraphExecDestroy(executable));
     Check(cudaGraphKernelNodeGetAttribute(b,cudaKernelNodeAttributePriority,out hint));
     if (hint.priority != 1) throw new Exception("Failed node write was visible");
     Check(cudaGraphDestroy(clone));
@@ -89,8 +104,45 @@ unsafe
     attrs[1].val = hint;
     var config = new cudaLaunchConfig_t { gridDim=launch.gridDim, blockDim=launch.blockDim,
         attrs=(nint)attrs, numAttrs=2U };
-    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorNotSupported)
-        throw new Exception("Cooperative launch must be rejected");
+    config.gridDim = new dim3(2);
+    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorCooperativeLaunchTooLarge)
+        throw new Exception("Cooperative launch exceeds portable grid");
+    config.gridDim = launch.gridDim;
+    Check(cudaLaunchKernelExC(ref config,launch.func,(nint)argv));
+    Check(cudaFuncSetAttribute(launch.func,cudaFuncAttributePreferredSharedMemoryCarveout,cudaSharedmemCarveoutDefault));
+    Check(cudaFuncSetAttribute(launch.func,cudaFuncAttributePreferredSharedMemoryCarveout,100));
+    Check(cudaFuncSetAttribute(launch.func,cudaFuncAttributeMaxDynamicSharedMemorySize,0));
+    if (cudaFuncSetAttribute(launch.func,cudaFuncAttributePreferredSharedMemoryCarveout,101)!=cudaErrorInvalidValue ||
+        cudaFuncSetAttribute(launch.func,cudaFuncAttributePreferredSharedMemoryCarveout,-2)!=cudaErrorInvalidValue ||
+        cudaFuncSetAttribute(launch.func,cudaFuncAttributeMaxDynamicSharedMemorySize,4)!=cudaErrorNotSupported ||
+        cudaFuncSetAttribute(none,cudaFuncAttributeMaxDynamicSharedMemorySize,0)!=cudaErrorInvalidDeviceFunction)
+        throw new Exception("Fixed shared memory preferences");
+    attrs[0].id = cudaLaunchAttributePreferredSharedMemoryCarveout;
+    attrs[0].val.sharedMemCarveout = 101U;
+    if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorInvalidValue)
+        throw new Exception("Carveout percentage out of range");
+    attrs[0].val.sharedMemCarveout = 81U;
+    Check(cudaStreamCreate(out nint recording));
+    config.stream = recording;
+    Check(cudaStreamBeginCapture(recording,cudaStreamCaptureModeThreadLocal));
+    Check(cudaLaunchKernelExC(ref config,launch.func,(nint)argv));
+    Check(cudaStreamEndCapture(recording,out nint captured));
+    nint recordedNode = none;
+    ulong nodes = 1UL;
+    Check(cudaGraphGetNodes(captured,(nint)(&recordedNode),ref nodes));
+    Check(cudaGraphKernelNodeGetAttribute(recordedNode,cudaKernelNodeAttributeCooperative,out coop));
+    Check(cudaGraphKernelNodeGetAttribute(recordedNode,cudaKernelNodeAttributePreferredSharedMemoryCarveout,out var carveout));
+    if (nodes != 1UL || coop.cooperative != 1 || carveout.sharedMemCarveout != 81U ||
+        cudaGraphKernelNodeSetParams(recordedNode,ref larger)!=cudaErrorCooperativeLaunchTooLarge)
+        throw new Exception("Lost attributes during capture");
+    Check(cudaGraphInstantiate(out nint recordedExec,captured));
+    Check(cudaGraphLaunch(recordedExec,recording));
+    Check(cudaStreamSynchronize(recording));
+    Check(cudaGraphExecDestroy(recordedExec));
+    Check(cudaGraphDestroy(captured));
+    Check(cudaStreamDestroy(recording));
+    config.stream = none;
+    attrs[0] = default;
     attrs[1].id = cudaLaunchAttributePriority;
     if (cudaLaunchKernelExC(ref config,launch.func,(nint)argv) != cudaErrorNotSupported)
         throw new Exception("Cannot override the stream priority on the CPU.");
@@ -101,7 +153,7 @@ unsafe
         throw new Exception("Missing attribute array");
     int* values = stackalloc int[2];
     Check(cudaMemcpy((nint)values,data,8UL,cudaMemcpyDeviceToHost));
-    if (values[0] != 9 || values[1] != 14) throw new Exception("Exactly one launch should run");
+    if (values[0] != 45 || values[1] != 70) throw new Exception("Exactly five launches should run");
     Check(cudaFree(data));
 }
 Console.WriteLine("Stream associations and graph attributes passed");

@@ -297,6 +297,7 @@ public static partial class Cuda
         if (error == cudaSuccess) return nameof(cudaSuccess);
         if (error == cudaErrorInvalidValue) return nameof(cudaErrorInvalidValue);
         if (error == cudaErrorMemoryAllocation) return nameof(cudaErrorMemoryAllocation);
+        if (error == cudaErrorCooperativeLaunchTooLarge) return nameof(cudaErrorCooperativeLaunchTooLarge);
         if (error == cudaErrorInvalidConfiguration) return nameof(cudaErrorInvalidConfiguration);
         if (error == cudaErrorInvalidPitchValue) return nameof(cudaErrorInvalidPitchValue);
         if (error == cudaErrorInvalidTexture) return nameof(cudaErrorInvalidTexture);
@@ -327,6 +328,7 @@ public static partial class Cuda
         if (error == cudaSuccess) return "no error";
         if (error == cudaErrorInvalidValue) return "invalid argument";
         if (error == cudaErrorMemoryAllocation) return "out of memory";
+        if (error == cudaErrorCooperativeLaunchTooLarge) return "too many blocks in cooperative launch";
         if (error == cudaErrorInvalidConfiguration) return "invalid configuration argument";
         if (error == cudaErrorInvalidPitchValue) return "invalid pitch argument";
         if (error == cudaErrorInvalidTexture) return "invalid texture";
@@ -440,6 +442,14 @@ public static partial class Cuda
                     attr == cudaDevAttrTexturePitchAlignment ? 1 : int.MaxValue;
             return cudaSuccess;
         }
+        if (attr == cudaDevAttrCooperativeLaunch || attr == cudaDevAttrCooperativeMultiDeviceLaunch)
+        {
+            int rc = cudaGetDeviceCount(out int count);
+            if (rc != 0) return rc;
+            if (device >= count) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrCooperativeLaunch ? 1 : 0;
+            return cudaSuccess;
+        }
         if (attr == cudaDevAttrMemoryPoolsSupported || attr == cudaDevAttrMemoryPoolSupportedHandleTypes)
         {
             int rc = cudaGetDeviceCount(out int count);
@@ -490,6 +500,7 @@ public static partial class Cuda
         if (status != 0) return status;
         prop.multiProcessorCount = cores;
         prop.memoryPoolsSupported = 1;
+        prop.cooperativeLaunch = 1;
         prop.textureAlignment = (ulong)GpuImages.Alignment;
         prop.texturePitchAlignment = 1UL;
         prop.maxTexture1DLinear = int.MaxValue;

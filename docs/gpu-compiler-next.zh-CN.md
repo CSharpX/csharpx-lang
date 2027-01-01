@@ -3263,3 +3263,11 @@ int sum = __reduce_add_sync(mask, value);
 - [MetadataUpdates.csxx](../libraries/TorchSharp/MetadataUpdates.csxx) 中 `transpose_`、`squeeze_`、`unsqueeze_` 只替换当前对象的尺寸、步长和名称。兄弟视图保持原布局。可追踪的非叶保存旧描述符供反向读取，避免为改变形状复制数据。`exp`、`relu` 等需要原输出的节点仍拒绝已被原地修改的值。
 - [Autograd.csxx](../libraries/TorchSharp/Autograd.csxx) 将 `MutationClock` 从分配记录中分离。普通视图和 `detach` 共享计数，`set_` 保留接收方的计数并切换到来源分配。模块替换存储时，`Replaced` 使所有别名之前保存的版本失效。优化器必须根据分配判断内存依赖，不能用计数器不同推断两个指针无关。`set_` 只接受类型和设备相同的非量化张量，反向显式报错。
 - 生命周期验收见 [TorchMetadata.csxx](../tests/gpu/TorchMetadata.csxx)。跨作用域重绑要先延长设备分配的寿命，再转移句柄引用。子作用域退出后仍需读到正确值。旧别名仍可读旧内容。`metadata_updates` 用带位置权重的反向和 48 个张量、520 个值对照，另需复测 PackedSequence 的顺序向量、模块迁移、优化器状态与掩码缓存。
+
+## P0.94　网格屏障、协作启动和图节点
+
+- **已接入的编译路径**　[check.rs](../src/gpu/check.rs) 对 CSharpX 扩展 `__grid_sync()` 设置 `Sync.grid`，连同 `block` 沿调用边传递。[uniform.rs](../src/gpu/uniform.rs) 多跑一次网格收敛分析，把 `blockIdx.xyz`、块投票结果、依赖它们的局部变量、返回值、循环出口都视为可能跨块不同。第二次只检查需要网格同步的调用。`if (blockIdx.x == 0) __syncthreads();` 合法，换成网格屏障必须报错。不要把两个作用域合成同一个布尔值。
+- **NVIDIA**　[emit.rs](../src/gpu/emit.rs) 发射 `cooperative_groups::this_grid().sync()`。普通 `<<<...>>>` 无法保证协作驻留。入口有 `grid_sync` 时按 [CUDA 12.6 启动约定](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EXECUTION.html) 调 `cudaLaunchCooperativeKernel`，先把主机槽位还原成原始类型，再传局部变量地址数组，空参数传 `nullptr`。例子的指针、byte、bool、short 布局应为 `8112`。不要传四个 64 位槽位的地址蒙混过关。裸函数指针由调用者选择协作入口。
+- **可移植运行时**　[Launch.csxx](../runtime/gpu/Launch.csxx) 与图节点更新共用检查。捕获、拷贝属性、替换参数、实例化和重放必须守住驻留上限，检查失败后旧参数、提示和节点数不能改变。固定分区接受共享内存比例偏好，动态分配超过实际能力返回 801。当前 CPU 和昇腾仅保证单块，超过上限返回 720。不能用多块各自的块屏障代替全局屏障，也不能让先驻留的块自旋占满所有核。
+- **下一步实现**　给 [wave.rs](../src/gpu/emit/body/wave.rs) 的每个同步点标注 `warp / block / grid`。跨网格阶段切分时先计算跨阶段活跃值，为每个线程及每个块的共享对象分配不同槽位。地址为 `((linearBlock * threads + linearLane) * stride + fieldOffset)`，乘加用检查过的 64 位字节数。一次完成所有块的写入后再读下一阶段。超出本地预算时由主机同一 stream 拆分多次启动，临时区必须活到最后一个阶段，图重放时重新绑定。不能证明阶段次序和活跃值布局时保留 720。
+- **验收**　[GpuGridSync](../examples/GpuGridSync) 用 37 线程、两次屏障、私有 helper、跨末尾回绕、两种入口。[GridCapture.csxx](../tests/gpu/GridCapture.csxx) 校验拒绝超额捕获后仍能录制、不能取消强制协作、重放逐元素相等。`cargo test --test gpu -- cooperative_`、`tools/verify_gpu_ptx.py` 对 sm_75 和 sm_80 各检查 409 项入口。设备验证还须跑相邻块读写、超额返回值和超时测试。

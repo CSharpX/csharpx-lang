@@ -6257,3 +6257,67 @@ fn grouped_tile_launch_checks_physical_spans_before_copying() {
         "Grouped tiles passed 5 rows, 2051 lanes and 10 guards\n"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn cooperative_capture_cannot_drop_the_required_grid_barrier() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::copy(
+        "examples/GpuGridSync/Kernels.csxx",
+        root.join("Kernels.csxx"),
+    )
+    .unwrap();
+    fs::copy("tests/gpu/GridCapture.csxx", root.join("Program.csxx")).unwrap();
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Captured cooperative launch passed\n"
+    );
+}
+
+#[test]
+fn cooperative_barriers_preserve_parameter_width_and_require_grid_uniformity() {
+    let root = Path::new("examples/GpuGridSync");
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let layout = &plan["launch_abi"]["Exchange"];
+        assert_eq!(layout["layout"], "8112");
+        assert_eq!(layout["effects"]["grid_sync"], true);
+        let code = success(&mut gpu("emit", root, backend));
+        if backend == "nvidia" {
+            assert!(code.contains("cooperative_groups::this_grid().sync()"));
+            assert!(code.contains("cudaLaunchCooperativeKernel("));
+            assert!(!code.contains("gpu_Exchange<<<"));
+            assert!(code.contains("static_cast<uint8_t>(v1)") && code.contains("(v2 != 0)"));
+            assert!(code.contains("static_cast<int16_t>(v3)"));
+        } else {
+            assert!(code.contains("gx != 1 || gy != 1 || gz != 1) return 720;"));
+        }
+    }
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Two cooperative launches with 37 lanes per block passed\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    for guard in [
+        "blockIdx.x == 0",
+        "threadIdx.y > 0",
+        "__syncthreads_count(blockIdx.x==1) > 0",
+    ] {
+        fs::write(&file,format!("static unsafe class Kernels {{ static void Wait() {{ __grid_sync(); }} public static void K(int* p) {{ if ({guard}) Wait(); p[threadIdx.x] = 1; }} }}")).unwrap();
+        for backend in ["cpu", "nvidia", "ascend-a2"] {
+            let output = gpu("check", &file, backend).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && stderr.contains("divergent"),
+                "{backend}: {stderr}"
+            );
+        }
+    }
+    // A block-varying guard is legal for a block-only barrier.
+    fs::write(&file,"static unsafe class Kernels { public static void K(int* p) { if (blockIdx.x == 0) __syncthreads(); __grid_sync(); p[threadIdx.x] = 1; } }").unwrap();
+    success(&mut gpu("check", &file, "nvidia"));
+}

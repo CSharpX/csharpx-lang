@@ -7,13 +7,26 @@ use anyhow::{Result, bail};
 use std::collections::HashSet;
 
 pub(super) fn validate(module: &Module, backend: Backend) -> Result<()> {
-    if backend == Backend::Cpu || module.barriers.is_empty() {
+    if module.barriers.is_empty() {
         return Ok(());
     }
+    if backend != Backend::Cpu {
+        check_scope(module, backend, false)?;
+    }
+    // A block-uniform predicate (e.g. blockIdx.x == 0) is not necessarily
+    // grid-uniform. Check grid convergence even on the CPU reference path.
+    if module.barriers.iter().any(|&id| module.sync[id].grid) {
+        check_scope(module, backend, true)?;
+    }
+    Ok(())
+}
+
+fn check_scope(module: &Module, backend: Backend, grid: bool) -> Result<()> {
     let functions = &module.program.functions;
     let mut state = Analysis {
         module,
         backend,
+        grid,
         locals: functions
             .iter()
             .enumerate()
@@ -55,6 +68,7 @@ pub(super) fn validate(module: &Module, backend: Backend) -> Result<()> {
 struct Analysis<'a> {
     module: &'a Module,
     backend: Backend,
+    grid: bool,
     locals: Vec<Vec<bool>>,
     results: Vec<bool>,
     loops: HashSet<usize>,
@@ -89,7 +103,8 @@ impl Analysis<'_> {
     fn expr(&mut self, expr: &Expr, guarded: bool) -> Result<bool> {
         Ok(match &expr.kind {
             E::Const(_) | E::Float(_) => false,
-            E::Static(i) => *i < 3, // threadIdx, then blockIdx, blockDim, gridDim
+            // threadIdx, then blockIdx, blockDim, gridDim.
+            E::Static(i) => *i < if self.grid { 6 } else { 3 },
             E::Load(i) => self.locals[self.function][*i],
             E::Address(_) => true,
             E::Deref(p) => {
@@ -153,14 +168,24 @@ impl Analysis<'_> {
                 let sync = self.module.sync[*id];
                 let callee = &self.module.program.functions[*id];
                 let symbol = callee.external.as_deref();
-                let needs_convergence =
-                    sync.block || (sync.warp && self.backend != Backend::Nvidia);
+                let needs_convergence = if self.grid {
+                    sync.grid
+                } else {
+                    sync.block || (sync.warp && self.backend != Backend::Nvidia)
+                };
                 if guarded && needs_convergence {
                     let (caller, loc) = self.module.program.functions[self.function]
                         .source
                         .as_ref()
                         .unwrap();
                     let target = callee.source.as_ref().unwrap().0.as_str();
+                    if self.grid {
+                        bail!(
+                            "{}:{}: {caller} reaches '{target}' under possibly divergent grid control flow. All blocks must reach each grid barrier.",
+                            loc.file.display(),
+                            self.line
+                        );
+                    }
                     bail!(
                         "{}:{}: {caller} reaches '{target}' under possibly divergent control flow. Move the collective outside the lane-dependent branch and mask the data.",
                         loc.file.display(),
@@ -177,7 +202,7 @@ impl Analysis<'_> {
                 }
                 match symbol {
                     None => self.results[*id],
-                    Some(_) if sync.block => false, // a block vote returns a uniform value
+                    Some(_) if sync.block => self.grid && sync.vote, // uniform per block
                     Some(name) => {
                         sync.warp
                             || name.starts_with("gpu_atomic_")

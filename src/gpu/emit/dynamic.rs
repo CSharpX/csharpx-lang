@@ -10,6 +10,7 @@ use std::fmt::Write;
 pub(super) struct Table {
     lookup: String,
     layout: String,
+    grid: String,
     calls: String,
 }
 
@@ -46,6 +47,9 @@ impl Table {
             return Ok(());
         }
 
+        if binding.grid {
+            writeln!(self.grid, "        if (func == {handle}) return true;")?;
+        }
         let mut sizes = String::new();
         let mut args = String::new();
         for (i, p) in entry.params.iter().enumerate() {
@@ -72,7 +76,7 @@ impl Table {
         };
         writeln!(
             self.calls,
-            "        if (func == {handle}) return csxx_invoke_{id}({call});"
+            "        if (func == {handle}) return csxx_invoke_{id}({call}, hints);"
         )?;
         Ok(())
     }
@@ -91,7 +95,12 @@ impl Table {
             )?;
             writeln!(
                 out,
-                "    internal static unsafe int __csxxLaunch(nint func, dim3 grid, dim3 block, nint* argv, nint stream)\n    {{\n{}        return Cuda.cudaErrorInvalidDeviceFunction;\n    }}",
+                "    internal static bool __csxxGridBarrier(nint func)\n    {{\n{}        return false;\n    }}",
+                self.grid
+            )?;
+            writeln!(
+                out,
+                "    internal static unsafe int __csxxLaunch(nint func, dim3 grid, dim3 block, nint* argv, nint stream, GpuLaunchHints hints)\n    {{\n{}        return Cuda.cudaErrorInvalidDeviceFunction;\n    }}",
                 self.calls
             )?;
         }

@@ -229,7 +229,9 @@ internal static unsafe partial class GpuGraphs
             if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
             {
                 cudaKernelNodeParams k = p.Kernel;
-                rc = Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
+                rc = v->Hints.Cooperative != 0
+                    ? Cuda.cudaLaunchCooperativeKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream)
+                    : Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
             }
             else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) rc = RunDag((GpuGraphStorage*)p.ChildStorage,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeConditional) rc = RunCondition(p,stream);

@@ -12,6 +12,7 @@ pub(super) struct Binding<'a> {
     pub name: &'a str,
     pub id: usize,
     pub tile: bool,
+    pub grid: bool,
     pub public: bool,
     pub trace: bool,
 }
@@ -126,7 +127,7 @@ impl Binding<'_> {
         );
         writeln!(
             out,
-            "    private static unsafe int {invoke}({decl})\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;"
+            "    private static unsafe int {invoke}({decl}, GpuLaunchHints hints = default)\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;"
         )?;
         if !globals.is_empty() {
             writeln!(
@@ -183,6 +184,13 @@ impl Binding<'_> {
                 "        if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 || gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;"
             )?;
         }
+        if self.grid {
+            writeln!(
+                out,
+                "        if (gx != 1 || gy != 1 || gz != 1) return Cuda.cudaErrorCooperativeLaunchTooLarge;"
+            )?;
+            writeln!(out, "        hints.Cooperative = 1;")?;
+        }
         writeln!(out, "        long* packet = stackalloc long[{slots}];")?;
         for (i, (t, n, stride)) in fields.iter().enumerate() {
             if *stride != 1 {
@@ -192,7 +200,7 @@ impl Binding<'_> {
         }
         writeln!(
             out,
-            "        return GpuGraphs.Record(stream, {}, (nint)packet, {});\n    }}",
+            "        return GpuGraphs.Record(stream, {}, (nint)packet, {}, hints);\n    }}",
             self.handle(),
             slots * 8
         )?;

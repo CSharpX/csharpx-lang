@@ -1,0 +1,72 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+Check(cudaInit(0));
+nint data = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+try
+{
+    const int threads = 37;
+    Check(cudaDeviceGetAttribute(out int capable,cudaDevAttrCooperativeLaunch,0));
+    if (capable == 0) throw new NotSupportedException("Device does not support cooperative launch");
+    // A single source uses a second block only when the backend can prove
+    // enough resident capacity. This exercises a cross-block neighbour.
+    nint kernel = Kernel("Exchange");
+    int status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int perCore,kernel,threads,0UL);
+    int blocks = 1;
+    if (status != cudaErrorNotSupported)
+    {
+        Check(status);
+        Check(cudaDeviceGetAttribute(out int cores,cudaDevAttrMultiProcessorCount,0));
+        if ((long)cores*perCore >= 2) blocks = 2;
+    }
+    int count = blocks*threads;
+    ulong bytes = (ulong)count*4UL;
+    Check(cudaMalloc(out data,bytes));
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaStreamCreate(out stream));
+    byte scale = 3;
+    bool positive = false;
+    short bias = -17;
+    unsafe
+    {
+        nint* argv = stackalloc nint[4];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            if (pass == 0) Check(Kernels.Exchange(blocks,threads,data,scale,positive,bias,stream));
+            else
+            {
+                positive = true;
+                argv[0] = (nint)(&data);
+                argv[1] = (nint)(&scale);
+                argv[2] = (nint)(&positive);
+                argv[3] = (nint)(&bias);
+                Check(cudaLaunchCooperativeKernel(kernel,new dim3(blocks),new dim3(threads),(nint)argv,0UL,stream));
+                // The portable scheduler can guarantee one resident block.
+                if (status == cudaErrorNotSupported &&
+                    (cudaLaunchCooperativeKernel(kernel,new dim3(2),new dim3(threads),(nint)argv,0UL,stream)
+                    != cudaErrorCooperativeLaunchTooLarge ||
+                    Kernels.Exchange(2,threads,data,scale,positive,bias,stream) != cudaErrorCooperativeLaunchTooLarge))
+                    throw new Exception("A grid larger than the residency limit must fail before launch");
+            }
+            Check(cudaStreamSynchronize(stream));
+            Check(cudaMemcpy(host,data,bytes,cudaMemcpyDeviceToHost));
+            for (int i = 0; i < count; i++)
+            {
+                int next = (i+1)%count;
+                int expected = (positive ? next : -next)*(int)scale+(int)bias;
+                if (Marshal.ReadInt32(host,4*i)!=expected) throw new Exception("Grid synchronization");
+            }
+        }
+    }
+    Console.WriteLine("Two cooperative launches with 37 lanes per block passed");
+}
+finally
+{
+    if (stream != IntPtr.Zero) cudaStreamDestroy(stream);
+    if (data != IntPtr.Zero) cudaFree(data);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}

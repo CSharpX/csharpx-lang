@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuConditional", "GpuBlocks", "GpuTile", "GpuGroupedTiles", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuGridAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
-            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuDag", "TorchMatmul")
+            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuGridSync", "GpuDag", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -84,6 +84,13 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
     if not entries or entries != expected:
         raise RuntimeError(f"{name} has {entries} PTX entries for {expected} launchers")
     verify_parameters(compiler, source, flags, name, text)
+    if name == "GpuGridSync":
+        if "cudaLaunchCooperativeKernel(" not in cu.read_text():
+            raise RuntimeError("Missing cooperative runtime launch")
+        if int(re.match(r"sm_(\d+)", arch).group(1)) >= 70:
+            for instruction in ("atom.add.release.gpu", "ld.acquire.gpu", "barrier.sync"):
+                if text.count(instruction) < 2:
+                    raise RuntimeError(f"Missing cooperative synchronization: {instruction}")
     if name == "GpuLaunch":
         widths = re.findall(r"^\s*\.param\s+\.u(\d+)\b", text, re.MULTILINE)
         if widths != ["64", "8", "8", "16", "32", "64", "16"]:

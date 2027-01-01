@@ -601,6 +601,18 @@ impl Body<'_> {
                 "{} is unavailable on serial Atlas A2/A3",
                 s.trim_start_matches("gpu_")
             ),
+            Some("gpu_grid_sync") => {
+                self.effects += 1;
+                // The portable launch wrapper admits just one block for
+                // these kernels, so every grid member joins this barrier.
+                match self.backend {
+                    Backend::Nvidia => "cooperative_groups::this_grid().sync",
+                    Backend::Ascend => "asc_syncthreads",
+                    Backend::Cpu => "__syncthreads",
+                    Backend::AscendA2 => bail!("grid barrier was not split into an AIV phase"),
+                }
+                .into()
+            }
             Some(s @ ("gpu_syncthreads" | "gpu_threadfence" | "gpu_threadfence_block")) => {
                 self.effects += 1;
                 let prefix = if ascend { "asc_" } else { "__" };

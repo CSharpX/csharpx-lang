@@ -1539,10 +1539,25 @@ schedule work or recycle temporary allocations.
 For 950, A2/A3 and the CPU model, the compiler emits a dispatch table to route
 the same argument list through the existing checked launcher. Those targets
 accept `cudaLaunchKernelExC` with zero dynamic shared memory. Its attribute
-array can contain `cudaLaunchAttributeIgnore`, the stream's existing priority
-and disabled features. Cooperative launch, occupancy, function resource statistics and cache
-settings require NVIDIA. Unknown, private and tile entry names return a zero
+array accepts `cudaLaunchAttributeIgnore`, the stream's existing priority,
+cooperative launch, a preferred shared memory carveout and disabled features.
+The carveout is a preference only. On a fixed memory partition it has no
+effect. Occupancy queries and function resource statistics require NVIDIA.
+Unknown, private and tile entry names return a zero
 handle. Tile plans retain control of their own geometry and temporary storage.
+
+For a [cooperative grid](../examples/GpuGridSync/Kernels.csxx), use the CSharpX
+intrinsic `__grid_sync()`. All threads in the entire grid must reach each
+barrier in the same order. The compiler checks control flow through helper
+calls, including branches on block indices and block vote results. Typed
+launchers select `cudaLaunchCooperativeKernel` on NVIDIA and pass the address
+of each original-width value. With raw CUDA handles, explicitly request
+cooperative launch and check [occupancy](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EXECUTION.html)
+before selecting a multi-block grid. The CPU and Ascend models guarantee
+residency of one block. They reject larger cooperative grids with
+`cudaErrorCooperativeLaunchTooLarge` (720) before dispatch, including during
+capture and graph updates. Capture preserves the cooperative attribute.
+Disabling it for a node that requires a grid barrier is an error.
 
 [DeviceControl.csxx](../runtime/gpu/DeviceControl.csxx) adds PCI bus IDs,
 resource limits, cache and shared bank configuration, graph memory statistics,
@@ -1742,7 +1757,7 @@ clone and graph update. Instantiating with `UseNodePriority` remains unsupported
   sets priority. The wrapper queries it through ACL and rejects changes to
   a different priority. Explicit host wait policies and managed stream
   attachment return `cudaErrorNotSupported`. Neither portable backend
-  provides CUDA L2 cache reservation, cooperative grid launch, or remote
+  provides CUDA L2 cache reservation, multi-device cooperative launch, or remote
   synchronization domains.
 
 ### Host functions

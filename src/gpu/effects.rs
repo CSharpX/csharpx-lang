@@ -47,7 +47,7 @@ impl Summary {
         };
         json!({
             "reads": inputs(READ), "writes": inputs(WRITE), "atomics": inputs(ATOMIC),
-            "block_sync": sync.block, "warp_collective": sync.warp,
+            "block_sync": sync.block, "grid_sync": sync.grid, "warp_collective": sync.warp,
             "grid_exclusive":sync.exclusive,
             "aiv_workspace_bytes":sync.aiv_workspace_bytes,
         })

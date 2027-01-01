@@ -228,6 +228,8 @@ static unsafe class Kernels {
         int vOffset, int vBatch, int vHead, int vRow, int vCapacity);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
+    [DllImport("__Internal", EntryPoint = "gpu_grid_sync")]
+    static extern void __grid_sync();
     [DllImport("__Internal", EntryPoint = "gpu_grid_exclusive")]
     static extern void GridExclusive();
     [DllImport("__Internal", EntryPoint = "gpu_graph_set_conditional")]
@@ -441,6 +443,7 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Sync {
     pub block: bool,
+    pub grid: bool,
     pub shared: bool,
     pub frame: Option<super::emit::Frame>,
     pub vote: bool,
@@ -515,7 +518,8 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             }
         }
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
-        sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
+        sync[id].grid = symbol == "gpu_grid_sync";
+        sync[id].block = sync[id].grid || sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].shared = symbol.starts_with("gpu_shared_");
         sync[id].warp = symbol.starts_with("gpu_warp_");
         sync[id].warp_match_reduce =
@@ -562,6 +566,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         }
         for &caller in &callers[id] {
             sync[caller].block |= sync[id].block;
+            sync[caller].grid |= sync[id].grid;
             sync[caller].shared |= sync[id].shared;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;

@@ -392,6 +392,10 @@ fn launcher(
     )?;
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
+    if module.sync[id].grid && backend != Backend::Nvidia {
+        // Never substitute a block barrier in a multi-block grid.
+        out.push_str("    if (gx != 1 || gy != 1 || gz != 1) return 720;\n");
+    }
     if let Some(frame) = module.sync[id].frame
         && frame.max_block_threads < 1024
     {
@@ -435,6 +439,29 @@ fn launcher(
                 )?;
             }
         }
+        Backend::Nvidia if module.sync[id].grid => {
+            // CUDART expects an array of addresses, each pointing at the
+            // original device ABI width, including narrow values and bools.
+            let mut refs = Vec::new();
+            for (i, value) in args.iter().enumerate() {
+                writeln!(out, "    auto csxx_coop_{i} = {value};")?;
+                refs.push(format!("&csxx_coop_{i}"));
+            }
+            let argv = if refs.is_empty() {
+                "nullptr"
+            } else {
+                writeln!(
+                    out,
+                    "    void* csxx_coop_args[] = {{ {} }};",
+                    refs.join(", ")
+                )?;
+                "csxx_coop_args"
+            };
+            writeln!(
+                out,
+                "    return static_cast<int>(cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(&gpu_{name}), dim3(gx,gy,gz), dim3(bx,by,bz), {argv}, 0, static_cast<cudaStream_t>(stream)));"
+            )?;
+        }
         Backend::Nvidia | Backend::Ascend => {
             let stream = if backend == Backend::Nvidia {
                 "static_cast<cudaStream_t>(stream)"
@@ -450,6 +477,7 @@ fn launcher(
     }
     match backend {
         Backend::Cpu => {}
+        Backend::Nvidia if module.sync[id].grid => {}
         Backend::Nvidia => out.push_str("    return static_cast<int>(cudaGetLastError());\n"),
         _ => out.push_str("    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);\n"),
     }
@@ -476,7 +504,14 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
             out.push_str("#include <math.h>\n");
             out.push_str(include_str!("../../runtime/gpu/cpu.hpp"));
         }
-        Backend::Nvidia => out.push_str("#include <cuda_runtime.h>\n"),
+        Backend::Nvidia => {
+            out.push_str("#include <cuda_runtime.h>\n");
+            if module.barriers.iter().any(|&id| module.sync[id].grid) {
+                // The CUDA 12.6 header otherwise includes libcu++ atomics
+                // whose __weak identifiers conflict with Darwin's ObjC macro.
+                out.push_str("#if defined(__APPLE__) && defined(__clang__) && !defined(_CG_LIMIT_INCLUDED_DEPENDENCIES)\n#define _CG_LIMIT_INCLUDED_DEPENDENCIES\n#endif\n#include <cooperative_groups.h>\n");
+            }
+        }
         Backend::Ascend => {
             out.push_str("#include \"acl/acl.h\"\n#include \"simt_api/asc_simt.h\"\n")
         }
@@ -809,6 +844,7 @@ pub(super) fn bindings(
             name,
             id,
             tile: tile.is_some(),
+            grid: module.sync[id].grid,
             public: access == "public",
             trace,
         };

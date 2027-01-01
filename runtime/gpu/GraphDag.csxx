@@ -118,6 +118,7 @@ internal static unsafe partial class GpuGraphs
         GraphVertex* v = (GraphVertex*)NativeMemory.AllocZeroed((nuint)sizeof(GraphVertex));
         v->Id = new IntPtr(0x4000000000000000L + Interlocked.Increment(ref sequence));
         v->Data = data;
+        if (data.Kind == Cuda.cudaGraphNodeTypeKernel && Cuda.NeedsGridBarrier(data.Kernel.func)) v->Hints.Cooperative = 1;
         if (body->Tail == IntPtr.Zero) body->Vertices = (nint)v;
         else
         {
@@ -735,10 +736,16 @@ internal static unsafe partial class GpuGraphs
                     return rc == Cuda.cudaErrorGraphExecUpdateFailure ? BadNode : rc;
                 }
             }
+            if (data.Kind == Cuda.cudaGraphNodeTypeKernel && v->Hints.Cooperative != 0)
+            {
+                rc = Cuda.CheckCooperativeGrid(data.Kernel.func,data.Kernel.gridDim);
+                if (rc != Cuda.cudaSuccess) return rc;
+            }
             rc = SnapshotNode((GpuGraphStorage*)owner,data,executable,out GraphParams next,out nint problem);
             if (rc != 0) return rc;
             DropParams(v->Data);
             v->Data = next;
+            if (next.Kind == Cuda.cudaGraphNodeTypeKernel && Cuda.NeedsGridBarrier(next.Kernel.func)) v->Hints.Cooperative = 1;
             return Cuda.cudaSuccess;
         }
         finally { Exit(); }

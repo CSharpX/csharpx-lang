@@ -321,6 +321,9 @@ impl Wave<'_, '_> {
         let symbol = module.program.functions[id].external.as_deref();
         let op = symbol
             .map(|s| {
+                if s == "gpu_grid_sync" {
+                    return Ok("barrier");
+                }
                 if let Some(op) = s.strip_prefix("gpu_syncthreads") {
                     return Ok(match op {
                         "" => "barrier",

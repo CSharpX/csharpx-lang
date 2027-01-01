@@ -59,6 +59,7 @@ public unsafe struct cudaFuncAttributes
 public static partial class Cuda
 {
     public const int cudaErrorInvalidDeviceFunction = 98;
+    public const int cudaErrorCooperativeLaunchTooLarge = 720;
     public const int cudaFuncAttributeMaxDynamicSharedMemorySize = 8;
     public const int cudaFuncAttributePreferredSharedMemoryCarveout = 9;
     public const int cudaFuncAttributeClusterDimMustBeSet = 10;
@@ -147,6 +148,15 @@ public static partial class Cuda
 #endif
     }
 
+    internal static bool NeedsGridBarrier(nint func)
+    {
+#if CSXX_GPU_HOST
+        return Kernels.__csxxGridBarrier(func);
+#else
+        return false;
+#endif
+    }
+
     public static int cudaFuncGetName(out string name, nint func)
         => KernelLayout(func, out name) == null ? cudaErrorInvalidDeviceFunction : cudaSuccess;
     public static int cudaGetKernel(out nint kernelPtr, nint entryFuncAddr)
@@ -190,18 +200,24 @@ public static partial class Cuda
         if (grid.x == 0 || grid.y == 0 || grid.z == 0 || block.x == 0 || block.y == 0 || block.z == 0 ||
             grid.x > 65535U / grid.y / grid.z || block.z > 64 || block.x > 1024U / block.y / block.z)
             return cudaErrorInvalidConfiguration;
+        if (NeedsGridBarrier(func) && (grid.x != 1U || grid.y != 1U || grid.z != 1U)) return cudaErrorCooperativeLaunchTooLarge;
         if (layout.Length != 0 && args == IntPtr.Zero) return cudaErrorInvalidValue;
         nint* argv = (nint*)args;
         for (int i = 0; i < layout.Length; i++) if (argv[i] == IntPtr.Zero) return cudaErrorInvalidValue;
         return cudaSuccess;
     }
 
-    public static unsafe int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
+    public static int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
+        => PortableLaunch(func,gridDim,blockDim,args,sharedMem,stream,default);
+
+    private static unsafe int PortableLaunch(nint func, dim3 gridDim, dim3 blockDim, nint args,
+                                              ulong sharedMem, nint stream, GpuLaunchHints hints)
     {
-        int rc = ValidateLaunch(func, gridDim, blockDim, args, sharedMem, out string layout);
+        int rc = ValidateLaunch(func,gridDim,blockDim,args,sharedMem,out _);
+        if (rc == cudaSuccess && hints.Cooperative != 0) rc = CheckCooperativeGrid(func,gridDim);
         if (rc != cudaSuccess) return rc;
 #if CSXX_GPU_HOST
-        return Kernels.__csxxLaunch(func, gridDim, blockDim, (nint*)args, stream);
+        return Kernels.__csxxLaunch(func,gridDim,blockDim,(nint*)args,stream,hints);
 #else
         return cudaErrorInvalidDeviceFunction;
 #endif
@@ -209,11 +225,11 @@ public static partial class Cuda
 
     public static unsafe int cudaLaunchKernelExC(ref cudaLaunchConfig_t config, nint func, nint args)
     {
+        GpuLaunchHints hints = default;
         if (config.numAttrs != 0U)
         {
             if (config.attrs == IntPtr.Zero || config.numAttrs > 2147483647U) return cudaErrorInvalidValue;
             cudaLaunchAttribute* attributes = (cudaLaunchAttribute*)config.attrs;
-            GpuLaunchHints hints = default;
             for (int i = 0; i < (int)config.numAttrs; i++)
             {
                 int attr = attributes[i].id;
@@ -233,7 +249,7 @@ public static partial class Cuda
                 if (rc != 0) return rc;
             }
         }
-        return cudaLaunchKernel(func, config.gridDim, config.blockDim, args, config.dynamicSmemBytes, config.stream);
+        return PortableLaunch(func,config.gridDim,config.blockDim,args,config.dynamicSmemBytes,config.stream,hints);
     }
 
     // CANN and the CPU simulator cannot supply CUDA occupancy or register
@@ -243,13 +259,37 @@ public static partial class Cuda
         attr = default;
         return cudaErrorNotSupported;
     }
-    public static int cudaFuncSetAttribute(nint func, int attr, int value) => cudaErrorNotSupported;
+    public static int cudaFuncSetAttribute(nint func, int attr, int value)
+    {
+        if (KernelLayout(func,out _) == null) return cudaErrorInvalidDeviceFunction;
+        // L1 and shared storage have no adjustable partition on the
+        // portable profiles. A valid preference leaves the fixed split.
+        if (attr == cudaFuncAttributePreferredSharedMemoryCarveout)
+            return value >= cudaSharedmemCarveoutDefault && value <= cudaSharedmemCarveoutMaxShared
+                ? cudaSuccess : cudaErrorInvalidValue;
+        if (attr == cudaFuncAttributeMaxDynamicSharedMemorySize)
+        {
+            if (value < 0) return cudaErrorInvalidValue;
+            return value == 0 ? cudaSuccess : cudaErrorNotSupported;
+        }
+        if (attr >= cudaFuncAttributeRequiredClusterWidth && attr <= cudaFuncAttributeClusterSchedulingPolicyPreference)
+            return cudaErrorNotSupported;
+        return cudaErrorInvalidValue;
+    }
     public static int cudaFuncSetCacheConfig(nint func, int cacheConfig)
         => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetCacheConfig(cacheConfig);
     public static int cudaFuncSetSharedMemConfig(nint func, int config)
         => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetSharedMemConfig(config);
+    // The portable scheduler guarantees residency of one logical block.
+    // A tile handle has sentinel dimensions and cannot prove that bound.
+    internal static int CheckCooperativeGrid(nint func, dim3 grid)
+    {
+        if (func.ToInt64() < 0L) return cudaErrorNotSupported;
+        return grid.x == 1U && grid.y == 1U && grid.z == 1U ? cudaSuccess : cudaErrorCooperativeLaunchTooLarge;
+    }
+
     public static int cudaLaunchCooperativeKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)
-        => cudaErrorNotSupported;
+        => PortableLaunch(func,gridDim,blockDim,args,sharedMem,stream,new GpuLaunchHints { Cooperative = 1 });
     public static int cudaLaunchCooperativeKernelMultiDevice(nint launchParamsList, uint numDevices, uint flags)
         => cudaErrorNotSupported;
     public static int cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int numBlocks, nint func, int blockSize, ulong dynamicSMemSize)

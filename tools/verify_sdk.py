@@ -321,6 +321,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuArrays", "--backend", backend)
         run("gpu", "check", "examples/GpuTextures", "--backend", backend)
         run("gpu", "check", "examples/GpuLaunch", "--backend", backend)
+        run("gpu", "check", "examples/GpuGridSync", "--backend", backend)
         run("gpu", "check", "examples/GpuGeneric", "--backend", backend)
         run("gpu", "check", "examples/GpuMixed", "--backend", backend,
             "--specialize", "Convert<System.Half,float>", "--specialize", "Convert<float,int>")
@@ -359,6 +360,8 @@ def verify(root):
         expected="Adam passed 5 updates, 3 outputs and 13 guards\n")
     run("gpu", "run", "examples/GpuDag", "--backend", "cpu", "--release",
         expected="Explicit graph, clone, updates and seven replays passed\n")
+    run("gpu", "run", "examples/GpuGridSync", "--backend", "cpu", "--release",
+        expected="Two cooperative launches with 37 lanes per block passed\n")
     run("gpu", "run", "examples/GpuLaunch", "--backend", "cpu", "--release",
         expected="Seven kernel parameters and 259 results passed\n")
     run("gpu", "run", "examples/GpuArrays", "--backend", "cpu", "--release",

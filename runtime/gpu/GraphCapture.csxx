@@ -272,7 +272,7 @@ internal static unsafe partial class GpuGraphs
         return rc;
     }
 
-    private static int Append(nint stream, GraphParams p)
+    private static int Append(nint stream, GraphParams p, GpuLaunchHints hints = default)
     {
         bool stored = false;
         Enter();
@@ -302,6 +302,7 @@ internal static unsafe partial class GpuGraphs
                 p = bound;
             }
             GraphVertex* node = AppendVertex(body,p);
+            if (p.Kind == Cuda.cudaGraphNodeTypeKernel) node->Hints = hints;
             stored = true;
             nint* ids = (nint*)lane->Storage;
             for (int i = 0; i < lane->Count; i++)
@@ -321,7 +322,7 @@ internal static unsafe partial class GpuGraphs
 
     // Flattened bridge arguments are represented as zero-padded little
     // endian slots. Retain only the raw-device bytes for each argument.
-    internal static int Record(nint stream, nint func, nint packet, int size)
+    internal static int Record(nint stream, nint func, nint packet, int size, GpuLaunchHints hints)
     {
         if (size < 0 || size > 16384 || packet == IntPtr.Zero) return BadNode;
         string layout = Cuda.KernelLayout(func,out string name);
@@ -347,7 +348,7 @@ internal static unsafe partial class GpuGraphs
             }
             k.kernelParams = (nint)argv;
         }
-        return Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeKernel, Kernel = k });
+        return Append(stream,new GraphParams { Kind = Cuda.cudaGraphNodeTypeKernel, Kernel = k },hints);
     }
 
     internal static int CaptureLinear(nint stream, nint dst, nint src, ulong bytes, int kind)

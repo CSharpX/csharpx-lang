@@ -472,3 +472,14 @@ public static partial class torch
         }
     }
 }
+
+// Sequential exposes the upstream call-only interface. Its entries are
+// registered Modules, so older callers can still query their display name.
+public static class ModuleExtensions
+{
+    public static string GetName(this torch.nn.IModule<torch.Tensor,torch.Tensor> layer)
+    {
+        if (layer is torch.nn.Module module) return module.GetName();
+        throw new ArgumentException("Expected a registered module.");
+    }
+}

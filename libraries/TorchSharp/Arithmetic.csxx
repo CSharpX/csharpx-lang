@@ -167,14 +167,15 @@ public static partial class torch
             {
                 Op op = prior.history.Kind;
                 if (op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
-                    (op == Op.TensorPow && prior.history.NeedRight) || op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
+                    (op == Op.TensorPow && prior.history.NeedRight) || SavesRealResult(op) || op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
                     prior.history.OverwrittenSavedValue = true;
             }
             if (view != null)
             {
                 // The destination already contains the updated bytes. Record
                 // index_copy's two edges without repeating the device write.
-                if (result.history != null && result.history.Kind == Op.TensorPow && result.history.NeedRight)
+                if (result.history != null && (SavesRealResult(result.history.Kind) ||
+                    (result.history.Kind == Op.TensorPow && result.history.NeedRight)))
                 {
                     result.history.WrittenStorage = version;
                     result.history.WrittenVersion = version.Value;
@@ -197,7 +198,7 @@ public static partial class torch
         {
             ScalarType kind = torch.result_type(this,right);
             if (kind == ScalarType.Bool && (DivRemOp(op) || op == Op.TensorPow)) throw new ArgumentException("Power, rounding and remainder require a numeric dtype.");
-            if (op == Op.Div && torch.is_integral(kind)) kind = float32;
+            if ((op == Op.Div || op == Op.Atan2) && torch.is_integral(kind)) kind = float32;
             if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
                 throw new ArgumentException("Subtraction with a bool tensor is not supported.");
             double scale = exact == null ? 1.0 : ArithmeticScale(kind,exact);
@@ -222,7 +223,7 @@ public static partial class torch
             Tensor result = Binary(prior,UpdateOperand(prior,right),op,1.0f,exact);
             // Products, quotients and powers need the original second operand
             // for the left adjoint. Addition and subtraction do not.
-            if ((op == Op.Mul || op == Op.Div || op == Op.TensorPow) && prior.tracking && version == right.version && result.history != null)
+            if ((op == Op.Mul || op == Op.Div || op == Op.Atan2 || op == Op.TensorPow) && prior.tracking && version == right.version && result.history != null)
                 result.history.OverwrittenSavedValue = true;
             return FinishUpdate(prior,result,view);
         }

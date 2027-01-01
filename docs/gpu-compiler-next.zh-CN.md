@@ -3238,3 +3238,10 @@ int sum = __reduce_add_sync(mask, value);
 - [A2/A3](../src/gpu/tile/real.rs) 在分配槽之前展开所有向量算子。atan2 保留两个参数的有符号零，两个无穷大先归约成斜率 1。acosh 对 x < 1 先构造非法根号，避免极大负数在平方时溢出后产生假阳性。exp2 将 x 限制在 [-150,128]，用整数幂的二进制拆分及两个相同缩放因子处理上下界。最终乘法之前不产生次正规数。
 - 模型发现 `asinh(0x1.f02bc8p-4f)` 与 `atanh(0x1.f53826p-5f)` 原先误差达 8 ULP。log1p 的多项式区间从 1/8 扩到 1/4，阶数从 8 提高到 12。单独保留 expm1 的较小区间。默认工作区配置下，这 14 个测试图中最大的 atan2 需要 61,568 字节（预算 65,536）。
 - `cargo test --locked --offline --test gpu -- tile_real_maps near_zero_tile_math` 会从生成的 Ascend C 提取向量函数，实际执行宿主模型并检查读字节数、尾部哨兵和原地结果。[MLIR 对照](../tools/verify_gpu_mlir.py) 在每个目标的主机降级结果上各比较 14 × 2,638 对输入和两种输出布局，有限非零结果允许最多 5 ULP。这里没有测量卡上耗时。
+
+## P0.90　从 TorchSharp 实数运算到有序的双输入 tile
+
+- 在 [RealMath.csxx](../libraries/TorchSharp/RealMath.csxx) 和 [Kernels.csxx](../libraries/TorchSharp/Kernels.csxx) 新增 18 个一元入口与三个 `atan2` 入口。`Binary` 完成整数提升之后，`TorchDevice.MapRow` 区分 `atan2(y,row)` 和 `atan2(row,x)`。不允许将其当作可交换运算，广播梯度各自归约到原 shape。`signbit` 与有限值分类在 FP32 路径上直接读位模式，`-0` 与 `+0` 必须可区分。
+- 继续优化时，在 IR 为浮点节点保留 `nnan`、`ninf`、`nsz` 的独立状态，默认三个都关闭。只有证明输入有限且不观察零的符号时才合并有符号零或折叠倒数。`atan2(-0,-1)` 的符号必须为负，测试允许不同 libm 在 π 附近相差一个 FP32 ULP。对 `sinc` 的自动求导要保留先除再 `where` 的求值顺序，提前把零输入换成 1 会将二阶导数从 NaN 改为 0。
+- `UnaryInPlace` 对可追踪非叶使用版本快照并复用 `FinishUpdate`。先写 `x.atan2_(x)` 再反传应拒绝读取被覆盖的第二个操作数。`x.asinh_()`、`acosh_`、`atanh_` 按 PyTorch 2.14 在反向报错。训练可使用非原地接口。优化别名时，先验证输入版本、偏移、步长和写区间，再消除快照。
+- 验收用 [TorchReal.csxx](../tests/gpu/TorchReal.csxx) 和 `verify_torchsharp.py` 的 `real_math`、`real_updates`、`real_derivatives`，合计每条路径 438 个张量、1,950 个值。原生和 CPU 模拟设备分别与 PyTorch 2.14 比较，包含转置选列写回、广播反向、二阶导与整数极值。`row_tiles_share_a_plan_and_emit_checked_reductions` 同时检查展开后访存次数不变及基础算子仍在。实机仍需在 NVIDIA 和昇腾上复跑。

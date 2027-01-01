@@ -38,11 +38,17 @@ public static partial class torch
         private Tensor UnaryInPlace(Op op)
         {
             RequireValid();
-            if (GradMode.Enabled && tracking)
-                throw new InvalidOperationException("Use no_grad() before modifying a tracked tensor.");
             if (dtype == ScalarType.Bool || (is_integral() && op != Op.Neg && op != Op.Abs && op != Op.Relu))
                 throw new ArgumentException("Cannot store this result in the input dtype.");
             ValidateWrite();
+            if (GradMode.Enabled && tracking)
+            {
+                Tensor prior = SnapshotUpdate(out UpdatedView view);
+                Tensor result = Unary(prior,op);
+                if (op == Op.Asinh || op == Op.Acosh || op == Op.Atanh)
+                    result.history.InPlaceInverseHyperbolic = true;
+                return FinishUpdate(prior,result,view);
+            }
 #if CSXX_GPU_HOST
             if (count > 0 && is_device_resident && dense && dtype == float32 && Accelerate(this))
             {

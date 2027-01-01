@@ -32,6 +32,7 @@ public static partial class torch
                     else if (op == Op.Mul) output.version.Doubles[i] = x * y;
                     else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
                     else if (op == Op.TensorPow) output.version.Doubles[i] = Math.Pow(x,y);
+                    else if (op == Op.Atan2) output.version.Doubles[i] = Math.Atan2(x,y);
                     else if (DivRemOp(op)) output.version.Doubles[i] = FloatingDivRem(x, y, op);
                     else output.version.Doubles[i] = x / y;
                 }
@@ -92,6 +93,7 @@ public static partial class torch
                 else if (op == Op.Pow && parameter == -0.5) y = 1.0 / Math.Sqrt(x);
                 else if (op == Op.Pow) y = Math.Pow(x, parameter);
                 else if (op == Op.Abs) y = Math.Abs(x);
+                else if (RealUnary(op)) y = RealValue(op,x,true);
                 else y = GaussianValue(op, x);
                 result.version.Doubles[i] = y;
             }

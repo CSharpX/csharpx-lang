@@ -5,7 +5,8 @@ namespace TorchSharp;
 internal enum Op
 {
     Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div, DivTrunc, DivFloor, FloorDivide, Fmod, Remainder,
-    Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
+    Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg, Atan2,
+    Asin, Acos, Atan, Asinh, Acosh, Atanh, Sinh, Cosh, Tan, Exp2, Log2, Log10, Rsqrt, Reciprocal, Sinc, Deg2Rad, Rad2Deg, Sign,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
     AddCMul, AddCDiv, Lerp, Tanh, Pow, TensorPow, Sin, Cos, Silu, SiluMul, Softmax, SafeSoftmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
@@ -37,7 +38,7 @@ public static partial class torch
             throw new ArgumentException("Subtraction with a bool tensor is not supported.");
         if (!HasFloatTile(type))
         {
-            if (op == Op.Div && is_integral(type))
+            if ((op == Op.Div || op == Op.Atan2) && is_integral(type))
                 return Binary(left.CastData(float32), right.CastData(float32), op, alpha);
             return Tensor.NumericBinary(left, right, shape, op, alpha, type, exact);
         }
@@ -46,7 +47,7 @@ public static partial class torch
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
             int width = 0;
-            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.TensorPow || DivRemOp(op))
+            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Atan2 || op == Op.TensorPow || DivRemOp(op))
             {
                 if (left.numel() == result.numel()) width = right.SharedRowWidth(shape,result.numel());
                 else if (right.numel() == result.numel()) width = left.SharedRowWidth(shape,result.numel());
@@ -76,6 +77,7 @@ public static partial class torch
             else if (op == Op.Mul) output[i] = x * y;
             else if (op == Op.SiluMul) output[i] = x / (1.0f + MathF.Exp(-x)) * y;
             else if (op == Op.TensorPow) output[i] = MathF.Pow(x,y);
+            else if (op == Op.Atan2) output[i] = MathF.Atan2(x,y);
             else if (DivRemOp(op)) output[i] = FloatingDivRem(x, y, op);
             else output[i] = x / y;
         }
@@ -95,7 +97,7 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
             op == Op.Square || op == Op.Sigmoid || op == Op.Silu || op == Op.Relu ||
-            op == Op.Tanh || op == Op.Pow || op == Op.Cos || op == Op.Sin || (op >= Op.Erf && op <= Op.QuickGelu)))
+            op == Op.Tanh || op == Op.Pow || op == Op.Cos || op == Op.Sin || RealUnary(op) || (op >= Op.Erf && op <= Op.QuickGelu)))
         {
             TorchDevice.Run(op, input, null, result, parameter);
             return Tensor.Track(result, op, input, null, parameter);
@@ -124,6 +126,7 @@ public static partial class torch
                 else output[i] = MathF.Pow(x, parameter);
             }
             else if (op == Op.Abs) output[i] = MathF.Abs(x);
+            else if (RealUnary(op)) output[i] = (float)RealValue(op,x,false);
             else output[i] = (float)GaussianValue(op, x);
         }
         return Tensor.Track(result, op, input, null, parameter);
@@ -153,8 +156,8 @@ public static partial class torch
     public static Tensor pow(Tensor input, double exponent)
         => input.dtype == float64 ? input.NumericUnary(Op.Pow,exponent) : Unary(input,Op.Pow,(float)exponent);
     public static Tensor pow(Tensor input, float exponent) => Unary(input, Op.Pow, exponent);
-    public static Tensor reciprocal(Tensor input) => div(tensor(1.0f), input);
-    public static Tensor rsqrt(Tensor input) => reciprocal(sqrt(input));
+    public static Tensor reciprocal(Tensor input) => Unary(input, Op.Reciprocal);
+    public static Tensor rsqrt(Tensor input) => Unary(input, Op.Rsqrt);
 
     public static Tensor softmax(Tensor input, long dim) => Normalize(input, dim, false);
     public static Tensor log_softmax(Tensor input, long dim) => Normalize(input, dim, true);

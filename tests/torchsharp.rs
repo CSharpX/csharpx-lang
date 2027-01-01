@@ -1117,3 +1117,11 @@ fn typed_arrays_lists_shapes_and_shared_construction() {
         "Typed input factories passed\n"
     );
 }
+
+#[test]
+fn real_math_preserves_ieee_signs_and_tracked_view_updates() {
+    assert_eq!(
+        run(include_str!("gpu/TorchReal.csxx"), true),
+        "Torch real math passed\n"
+    );
+}

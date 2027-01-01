@@ -4193,6 +4193,97 @@ def product_updates(s):
         s.check(name+"out",name+"X",x)
 
 
+REAL_UNARY = (
+    "asin", "acos", "atan", "asinh", "acosh", "atanh", "sinh", "cosh", "tan",
+    "exp2", "log2", "log10", "rsqrt", "reciprocal", "sinc", "deg2rad", "rad2deg", "sign",
+)
+
+
+def real_arguments(op):
+    if op == "acosh":
+        return [1.25, 1.5, 2.0, 4.0]
+    if op in ("log2", "log10", "rsqrt", "reciprocal"):
+        return [0.25, 0.75, 1.25, 2.0]
+    return [-0.75, -0.375, 0.0, 0.625]
+
+
+def real_math(s):
+    for i, dtype in enumerate((torch.float32, torch.float64, torch.float16, torch.bfloat16)):
+        for j, fn in enumerate(REAL_UNARY):
+            z = f"real{i}U{j}"
+            grad = i < 2
+            x = s.tensor(z+"X", real_arguments(fn), grad, dtype)
+            compare_vjp(s, z, f"{fn}({z}X)", getattr(torch,fn)(x), {z+"X":x} if grad else {})
+        z = f"real{i}B"
+        x = s.tensor(z+"X", [[-0.5], [0.0], [0.5]], True, dtype)
+        y = s.tensor(z+"Y", [-0.75, 0.25, 2.0], True, dtype)
+        compare_vjp(s, z, f"{z}X.arctan2({z}Y)", torch.atan2(x,y), {z+"X":x,z+"Y":y})
+        n = s.tensor(z+"N", [-math.inf, -1., -0., 0., 1., math.inf, math.nan], False, dtype)
+        for k, op in enumerate(("signbit", "isfinite", "isinf", "isneginf", "isposinf", "isnan",
+                                "isreal", "sign", "sinc", "asin", "atanh", "rsqrt", "reciprocal")):
+            s.check(f"{z}N{k}", f"{op}({z}N)", getattr(torch,op)(n))
+        s.check(z+"Q", f"arctan({z}N,{z}N)", torch.atan2(n,n))
+    for i, dtype in enumerate((torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)):
+        z = f"realI{i}"
+        a = s.tensor(z+"X", [0, 1, 7] if i < 2 else [torch.iinfo(dtype).min, -1, 0, 1, 5], False, dtype)
+        for j, op in enumerate(("sign", "signbit", "reciprocal", "atan", "exp2")):
+            s.check(f"{z}J{j}", f"{z}X.{op}()", getattr(a, op)())
+        s.check(z+"B", f"atan2({z}X,{z}X)", torch.atan2(a,a))
+        s.check(z+"I", f"sign_({z}X)", a.sign_())
+
+
+def real_updates(s):
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        for j, op in enumerate(REAL_UNARY+("exp", "sin", "cos", "log", "sqrt", "tanh", "abs")):
+            z = f"rip{i}J{j}"
+            tracked = op not in ("asinh", "acosh", "atanh")
+            data = real_arguments("log2" if op in ("log", "sqrt") else op)
+            x = s.tensor(z+"X", data, tracked, dtype)
+            y = x.mul(1)
+            s.line(f"var {z}Y = {z}X.mul(1L);")
+            out = getattr(y,op+"_")()
+            compare_vjp(s, z, f"{z}Y.{op}_()", out, {z+"X":x} if tracked else {})
+            s.check(z+"After", z+"Y", y)
+        z = f"ripV{i}"
+        x = s.tensor(z+"X", [[0.25,0.75,-0.625],[-0.125,0.375,0.5]], True, dtype)
+        y = x.mul(2)
+        s.line(f"var {z}Y = {z}X.mul(2L);")
+        s.line(f"{z}Y.t().select(0,1).atan_();")
+        y.t().select(0,1).atan_()
+        compare_vjp(s, z, f"{z}Y", y, {z+"X":x})
+        for j in range(2):
+            z = f"ripA{i}J{j}"
+            a = s.tensor(z+"A", [[0.25,-0.75], [-0.5,1.0]], True, dtype)
+            b = a.add(0.125)
+            s.line(f"var {z}B = {z}A.add(0.125f);")
+            c = b if j == 0 else s.tensor(z+"C", [-0.25,0.625], True, dtype)
+            rhs = z+("B" if j == 0 else "C")
+            # Reusing the output as the saved second argument must fail on backward.
+            # TorchReal exercises that diagnostic explicitly.
+            inputs = {} if j == 0 else {z+"A":a,z+"C":c}
+            compare_vjp(s,z,f"{z}B.atan2_({rhs})",b.atan2_(c),inputs)
+
+
+def real_derivatives(s):
+    for i, dtype in enumerate((torch.float32, torch.float64)):
+        for j, op in enumerate(REAL_UNARY[:15]+("atan2",)):
+            z = f"rgg{i}J{j}"
+            x = s.tensor(z+"X", real_arguments(op), True, dtype)
+            if op == "atan2":
+                out = torch.atan2(x,x.add(1))
+                expr = f"atan2({z}X,{z}X.add(1L))"
+            else:
+                out = getattr(torch,op)(x)
+                expr = f"{op}({z}X)"
+            s.line(f"var {z} = {expr};")
+            d, = torch.autograd.grad(out.sum(), x, create_graph=True)
+            dd, = torch.autograd.grad(d.sum(), x)
+            s.line(f"var {z}D = autograd.grad(new Tensor[] {{ {z}.sum() }}, new Tensor[] {{ {z}X }}, "
+                   "retain_graph:true, create_graph:true)[0];")
+            s.check(z+"D", z+"D", d)
+            s.check(z+"DD", f"autograd.grad(new Tensor[] {{ {z}D.sum() }}, new Tensor[] {{ {z}X }})[0]", dd)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4302,6 +4393,9 @@ GROUPS = (
     matmul_layouts,
     contractions,
     product_updates,
+    real_math,
+    real_updates,
+    real_derivatives,
 )
 
 

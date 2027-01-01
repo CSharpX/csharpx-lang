@@ -1206,7 +1206,19 @@ static unsafe class Kernels
         else if (op == 6) keep = x != 0 && y != 0;
         else if (op == 7) keep = x != 0 || y != 0;
         else if (op == 8) keep = (x != 0) != (y != 0);
-        else keep = x == 0;
+        else if (op == 9) keep = x == 0;
+        else
+        {
+            uint bits = __float_as_uint(x);
+            uint value = bits & 0x7fffffffU;
+            if (op == 10) keep = value < 0x7f800000U;
+            else if (op == 11) keep = value == 0x7f800000U;
+            else if (op == 12) keep = bits == 0x7f800000U;
+            else if (op == 13) keep = bits == 0xff800000U;
+            else if (op == 14) keep = value > 0x7f800000U;
+            else if (op == 15) keep = true;
+            else keep = (bits >> 31) != 0U;
+        }
         return (byte)(keep ? 1 : 0);
     }
 
@@ -1222,7 +1234,8 @@ static unsafe class Kernels
         else if (op == 6) keep = x != 0 && y != 0;
         else if (op == 7) keep = x != 0 || y != 0;
         else if (op == 8) keep = (x != 0) != (y != 0);
-        else keep = x == 0;
+        else if (op == 9) keep = x == 0;
+        else keep = op == 10 || op == 15 || (op == 16 && x < 0);
         return (byte)(keep ? 1 : 0);
     }
 
@@ -2971,6 +2984,39 @@ static unsafe class Kernels
     public static void Square(float* x, float* y, int n) => TileStore(y, TileLoad(x) * TileLoad(x), n);
     public static void Sin(float* x, float* y, int n) => TileStore(y, sinf(TileLoad(x)), n);
     public static void Cos(float* x, float* y, int n) => TileStore(y, cosf(TileLoad(x)), n);
+    public static void Asin(float* x, float* y, int n) => TileStore(y, asinf(TileLoad(x)), n);
+    public static void Acos(float* x, float* y, int n) => TileStore(y, acosf(TileLoad(x)), n);
+    public static void Atan(float* x, float* y, int n) => TileStore(y, atanf(TileLoad(x)), n);
+    public static void Asinh(float* x, float* y, int n) => TileStore(y, asinhf(TileLoad(x)), n);
+    public static void Acosh(float* x, float* y, int n) => TileStore(y, acoshf(TileLoad(x)), n);
+    public static void Atanh(float* x, float* y, int n) => TileStore(y, atanhf(TileLoad(x)), n);
+    public static void Sinh(float* x, float* y, int n) => TileStore(y, sinhf(TileLoad(x)), n);
+    public static void Cosh(float* x, float* y, int n) => TileStore(y, coshf(TileLoad(x)), n);
+    public static void Tan(float* x, float* y, int n) => TileStore(y, tanf(TileLoad(x)), n);
+    public static void Exp2(float* x, float* y, int n) => TileStore(y, exp2f(TileLoad(x)), n);
+    public static void Log2(float* x, float* y, int n) => TileStore(y, log2f(TileLoad(x)), n);
+    public static void Log10(float* x, float* y, int n) => TileStore(y, log10f(TileLoad(x)), n);
+    public static void Rsqrt(float* x, float* y, int n) => TileStore(y, rsqrtf(TileLoad(x)), n);
+    public static void Reciprocal(float* x, float* y, int n) => TileStore(y, 1.0f / TileLoad(x), n);
+    public static void Sinc(float* x, float* y, int n)
+    {
+        float v = TileLoad(x) * 3.141592653589793f;
+        TileStore(y,v == 0.0f ? 1.0f : sinf(v) / v,n);
+    }
+    public static void Deg2Rad(float* x, float* y, int n) => TileStore(y, TileLoad(x) * 0.017453292519943295f, n);
+    public static void Rad2Deg(float* x, float* y, int n) => TileStore(y, TileLoad(x) * 57.29577951308232f, n);
+    public static void Sign(float* x, float* y, int n)
+    {
+        float v = TileLoad(x);
+        TileStore(y,v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : 0.0f,n);
+    }
+    public static void Atan2(float* x, float* other, float* y, int n)
+        => TileStore(y,atan2f(TileLoad(x),TileLoad(other)),n);
+    public static void RowAtan2(float* x, float* row, float* y, int width, int n)
+        => TileStore(y,atan2f(TileLoadRow(row,width),TileLoad(x)),n);
+    public static void Atan2Row(float* x, float* row, float* y, int width, int n)
+        => TileStore(y,atan2f(TileLoad(x),TileLoadRow(row,width)),n);
+
     public static void Tanh(float* x, float* y, int n) => TileStore(y, tanhf(TileLoad(x)), n);
     public static void Erf(float* x, float* y, int n) => TileStore(y, erff(TileLoad(x)), n);
     public static void Erfc(float* x, float* y, int n) => TileStore(y, erfcf(TileLoad(x)), n);

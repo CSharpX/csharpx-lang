@@ -429,6 +429,16 @@ detaching it first.
   checks read back a scalar. Half precision retains rounding after each
   operation for BCE, KL and the log products. `logit`, `logit_`, `xlogy`,
   `xlogy_` and `special.xlog1py` include domain and zero-multiplier cases.
+  [Real functions](../libraries/TorchSharp/RealMath.csxx) include inverse
+  trigonometric and hyperbolic functions, `exp2`, `log2`, `log10`,
+  `sinc`, `signbit`, `deg2rad` and `rad2deg`. The two-argument TorchSharp
+  `arctan(y,x)` follows `atan2(y,x)`. Dense FP32 uses single-input tiles
+  and both orientations of row broadcasting for `atan2`. The derivative
+  graph retains the zero mask for `sinc`. At zero its first derivative is
+  zero and its second is NaN under the PyTorch 2.14 convention. A tracked
+  non-leaf can use `asinh_`, `acosh_` and `atanh_` in the forward pass,
+  but backward through those in-place operators raises an exception.
+  Use the out-of-place spelling when the gradient is needed.
   [CTC](../libraries/TorchSharp/CTCLoss.csxx) accepts real FP32 or FP64
   log probabilities, concatenated or padded targets and per-example lengths.
   It validates indices on the host. FP32 on a device scans the expanded

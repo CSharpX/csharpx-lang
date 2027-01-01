@@ -881,20 +881,46 @@ fn compare_tile_mlir(backend: &str, expected: &str, actual: &str, expand_math: b
     for (wanted, found) in baseline.into_iter().zip(functions) {
         let header = wanted.lines().next();
         assert_eq!(found.lines().next(), header, "{backend}");
-        let log = wanted.contains("math.log1p ");
-        let exp = wanted.contains("math.expm1 ");
-        if expand_math && (log || exp) {
-            assert!(!found.contains("math.expm1 ") && !found.contains("math.log1p "));
-            assert!(!exp || found.contains("math.exp "), "{header:?}");
-            assert!(!log || found.contains("math.log "), "{header:?}");
-            assert!(
-                found.contains("arith.select") && found.contains("math.absf"),
-                "{header:?}"
-            );
-            assert_eq!(
-                found.matches("memref.store ").count(),
-                wanted.matches("memref.store ").count()
-            );
+        let mut expanded = false;
+        if expand_math {
+            for (source, required) in [
+                (
+                    "math.log1p ",
+                    &["math.log ", "arith.select", "math.absf"][..],
+                ),
+                ("math.expm1 ", &["math.exp ", "arith.select", "math.absf"]),
+                ("math.log2 ", &["math.log ", "arith.mulf"]),
+                ("math.log10 ", &["math.log ", "arith.mulf"]),
+                ("math.exp2 ", &["math.exp ", "arith.mulf"]),
+                ("math.tan ", &["math.sin ", "math.cos ", "arith.divf"]),
+                ("math.sinh ", &["math.exp ", "arith.select"]),
+                ("math.cosh ", &["math.exp ", "arith.select"]),
+                ("math.asinh ", &["math.log ", "arith.select"]),
+                ("math.acosh ", &["math.log ", "arith.select"]),
+                ("math.atanh ", &["math.log ", "arith.select"]),
+                ("math.atan ", &["arith.divf", "arith.select"]),
+                ("math.atan2 ", &["arith.divf", "arith.select"]),
+                ("math.asin ", &["math.sqrt ", "arith.divf"]),
+                ("math.acos ", &["math.sqrt ", "arith.divf"]),
+                ("%sqrt", &["math.sqrt ", "arith.divf"]),
+            ] {
+                if wanted.contains(source) {
+                    expanded = true;
+                    assert!(!found.contains(source), "{header:?}: {source}");
+                    for primitive in required {
+                        assert!(found.contains(primitive), "{header:?}: {primitive}");
+                    }
+                }
+            }
+        }
+        if expanded {
+            for op in ["memref.load ", "memref.store "] {
+                assert_eq!(
+                    found.matches(op).count(),
+                    wanted.matches(op).count(),
+                    "{header:?}: {op}"
+                );
+            }
         } else {
             assert_eq!(found, wanted, "{backend} {header:?}");
         }
@@ -910,7 +936,7 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
     assert!(ir.contains("row dimensions overflow") && ir.contains("row output too small"));
     for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
         let actual = success(&mut gpu("mlir", root, backend));
-        // A2 and A3 expand log1p/expm1 before CSE and scratch allocation.
+        // A2 and A3 expand real functions before CSE and scratch allocation.
         // Other lowering, including every row reduction, must stay identical.
         let vector = matches!(backend, "ascend-a2" | "ascend-a3");
         let expected = vector_ir
@@ -3524,6 +3550,15 @@ Console.WriteLine(errors);
     assert_eq!(
         success(gpu("run", root, &backend).arg("--release")),
         "Typed input factories passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("gpu/TorchReal.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch real math passed\n"
     );
     fs::write(
         root.join("Program.csxx"),

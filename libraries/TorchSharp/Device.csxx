@@ -173,6 +173,25 @@ internal static partial class TorchDevice
         if (op == Op.Log) return Kernels.Log(x, z, n, stream);
         if (op == Op.Sqrt) return Kernels.Sqrt(x, z, n, stream);
         if (op == Op.Sin) return Kernels.Sin(x, z, n, stream);
+        if (op == Op.Atan2) return Kernels.Atan2(x,y,z,n,stream);
+        if (op == Op.Asin) return Kernels.Asin(x,z,n,stream);
+        if (op == Op.Acos) return Kernels.Acos(x,z,n,stream);
+        if (op == Op.Atan) return Kernels.Atan(x,z,n,stream);
+        if (op == Op.Asinh) return Kernels.Asinh(x,z,n,stream);
+        if (op == Op.Acosh) return Kernels.Acosh(x,z,n,stream);
+        if (op == Op.Atanh) return Kernels.Atanh(x,z,n,stream);
+        if (op == Op.Sinh) return Kernels.Sinh(x,z,n,stream);
+        if (op == Op.Cosh) return Kernels.Cosh(x,z,n,stream);
+        if (op == Op.Tan) return Kernels.Tan(x,z,n,stream);
+        if (op == Op.Exp2) return Kernels.Exp2(x,z,n,stream);
+        if (op == Op.Log2) return Kernels.Log2(x,z,n,stream);
+        if (op == Op.Log10) return Kernels.Log10(x,z,n,stream);
+        if (op == Op.Rsqrt) return Kernels.Rsqrt(x,z,n,stream);
+        if (op == Op.Reciprocal) return Kernels.Reciprocal(x,z,n,stream);
+        if (op == Op.Sinc) return Kernels.Sinc(x,z,n,stream);
+        if (op == Op.Deg2Rad) return Kernels.Deg2Rad(x,z,n,stream);
+        if (op == Op.Rad2Deg) return Kernels.Rad2Deg(x,z,n,stream);
+        if (op == Op.Sign) return Kernels.Sign(x,z,n,stream);
         if (op == Op.Cos) return Kernels.Cos(x, z, n, stream);
         if (op == Op.Tanh) return Kernels.Tanh(x, z, n, stream);
         if (op == Op.Erf) return Kernels.Erf(x, z, n, stream);
@@ -241,6 +260,8 @@ internal static partial class TorchDevice
         if (op == Op.Sub) return reverse ? Kernels.RowSub(x,row,z,alpha,width,n,stream)
                                          : Kernels.SubRow(x,row,z,alpha,width,n,stream);
         if (op == Op.Mul) return Kernels.MulRow(x,row,z,width,n,stream);
+        if (op == Op.Atan2) return reverse ? Kernels.RowAtan2(x,row,z,width,n,stream)
+                                           : Kernels.Atan2Row(x,row,z,width,n,stream);
         if (op == Op.Div) return reverse ? Kernels.RowDiv(x,row,z,width,n,stream)
                                          : Kernels.DivRow(x,row,z,width,n,stream);
         if (op == Op.TensorPow) return Kernels.RealPower((n-1)/256+1,256,x,row,z,alpha,width,reverse,n,stream);

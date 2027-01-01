@@ -3,7 +3,7 @@ using System;
 namespace TorchSharp;
 
 // The first six ordinals also select the device comparison.
-internal enum Test { EQ, NE, LT, LE, GT, GE, And, Or, Xor, Not, Finite, Inf, PosInf, NegInf, Nan, Real, Close }
+internal enum Test { EQ, NE, LT, LE, GT, GE, And, Or, Xor, Not, Finite, Inf, PosInf, NegInf, Nan, Real, SignBit, Close }
 
 public static partial class torch
 {
@@ -166,7 +166,7 @@ public static partial class torch
             Tensor a = SameShape(left.dimensions, shape) ? left : left.Expanded(shape);
             Tensor b = SameShape(right.dimensions, shape) ? right : right.Expanded(shape);
 #if CSXX_GPU_HOST
-            if (placement >= 0 && op <= Test.Not && a.dtype == b.dtype && a.dtype != ScalarType.Float64)
+            if (placement >= 0 && op <= Test.SignBit && a.dtype == b.dtype && a.dtype != ScalarType.Float64)
                 return TorchDevice.Compare(a, b, result, (int)op);
 #endif
             a.EnsureHost(false);
@@ -205,6 +205,7 @@ public static partial class torch
                     else if (op == Test.NegInf) keep = x == double.NegativeInfinity;
                     else if (op == Test.Nan) keep = double.IsNaN(x);
                     else if (op == Test.Real) keep = true;
+                    else if (op == Test.SignBit) keep = Math.CopySign(1.0,x) < 0.0;
                     else if (a.is_integral() && rtol == 0.0 && atol == 0.0) keep = a.ReadInteger(pa) == b.ReadInteger(pb);
                     else keep = x == y || (nanEqual && double.IsNaN(x) && double.IsNaN(y)) ||
                         (double.IsFinite(x) && double.IsFinite(y) && Math.Abs(x-y) <= atol + rtol * Math.Abs(y));

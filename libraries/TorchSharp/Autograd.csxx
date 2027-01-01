@@ -65,6 +65,7 @@ internal sealed class GradNode
     internal long RightVersion;
     internal long OutputVersion;
     internal bool OverwrittenSavedValue;
+    internal bool InPlaceInverseHyperbolic;
     // A view update may retain a separate computation result. Its saved
     // output must still be invalidated by writes through the original alias.
     internal StorageVersion WrittenStorage;
@@ -418,6 +419,14 @@ public static partial class torch
             if (op == Op.Activation) return x.ActivationGradient(node.Activation, g, z);
             if (op == Op.HardSigmoidBackward)
                 throw new InvalidOperationException("Derivative for hardsigmoid_backward is not implemented.");
+            if (op == Op.Atan2)
+            {
+                Tensor a = x.to_type(z.dtype);
+                Tensor b = y.to_type(z.dtype);
+                Tensor common = g.div(a.square().add(b.square()));
+                return right ? SumTo(common.mul(a).neg(),y) : SumTo(common.mul(b),x);
+            }
+            if (RealUnary(op)) return RealGradient(node,g,x,z);
             if (op == Op.Log) return g.div(x);
             if (op == Op.Sqrt) return g.div(z.mul(2.0f));
             if (op == Op.Square) return g.mul(x).mul(2.0f);

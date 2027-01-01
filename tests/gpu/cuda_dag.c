@@ -134,7 +134,7 @@ cudaError_t cudaGraphClone(cudaGraph_t *out, cudaGraph_t g) {
     assert(g==G); *out=C; return 0;
 }
 cudaError_t cudaGraphDebugDotPrint(cudaGraph_t g, const char *path, unsigned flags) {
-    assert(g==G && !strcmp(path,"嵌套 graph.dot") && flags==1028); return 0;
+    assert(g==G && !strcmp(path,"★☀ graph.dot") && flags==1028); return 0;
 }
 cudaError_t cudaGraphAddChildGraphNode(cudaGraphNode_t *out, cudaGraph_t g, const cudaGraphNode_t *deps,
                                        size_t n, cudaGraph_t child) {

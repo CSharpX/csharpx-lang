@@ -26,7 +26,7 @@ void Header(string key, int code, params int[] axes)
 }
 
 writer.Write7BitEncodedInt(13);
-Header("量化前", 0, 3);
+Header("◇◆○", 0, 3);
 writer.Write(new byte[] {0, 31, 255});
 Header("signed", 1, 3);
 writer.Write((sbyte)-128); writer.Write((sbyte)127); writer.Write((sbyte)-1);
@@ -81,7 +81,7 @@ using (var input = new BinaryReader(File.OpenRead("reference.bin")))
 }
 if (entries["i64"][0,1].item<long>() != 9007199254740993L ||
     entries["scalar"].ndim != 0 || entries["empty"].numel() != 0 ||
-    entries["量化前"][2].item<byte>() != 255 || !entries["mask"][0].item<bool>() ||
+    entries["◇◆○"][2].item<byte>() != 255 || !entries["mask"][0].item<bool>() ||
     entries["signed"][0].item<sbyte>() != -128 ||
     BitConverter.SingleToUInt32Bits(entries["float"][0,0].item<float>()) != 0x7f812345U)
     throw new Exception("Typed view");

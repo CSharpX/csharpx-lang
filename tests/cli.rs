@@ -303,7 +303,7 @@ fn relative_output_reports_can_be_launched_from_another_directory() -> std::io::
     let outside = tempfile::tempdir()?;
     success(root, &["new", "Hello"]);
     for action in ["build", "publish"] {
-        let dir = format!("outputs/{action} 目录");
+        let dir = format!("outputs/{action} ●◆");
         let result = success(root, &[action, "Hello", "-o", &dir, "--json"]);
         let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
         let path = Path::new(report["executable"].as_str().unwrap());

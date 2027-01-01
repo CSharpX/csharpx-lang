@@ -12,7 +12,7 @@ target = CUDA;
 using var scope = NewDisposeScope();
 var layer = nn.Linear(nn.Parameter(tensor(new float[] {1,2,3,4}, device:target).view(2,2)),
                       nn.Parameter(tensor(new float[] {5,6}, device:target)));
-layer.register_buffer("计数", tensor(9007199254740993L));
+layer.register_buffer("∆∑", tensor(9007199254740993L));
 layer.register_buffer("private", ones(1), persistent:false);
 var weight = layer.weight;
 var alias = weight.T;
@@ -30,7 +30,7 @@ using (var stop = no_grad())
 {
     weight.zero_();
     layer.bias.fill_(9.0f);
-    layer.get_buffer("计数").zero_();
+    layer.get_buffer("∆∑").zero_();
 }
 int errors = 0;
 using (var reader = new BinaryReader(new MemoryStream(new byte[] {3, 6, 119,101,105,103,104,116, 6,2,2,2, 0,0})))
@@ -56,10 +56,10 @@ using (var reader = new BinaryReader(archive, Encoding.UTF8, true))
     if (expected[0].item() != 8 || expected[1].item() != 13 || archive.Position != archive.Length)
         throw new Exception("Reader cursor or extension overload");
 }
-if (flags.Count != 3 || !flags["bias"] || !flags["计数"] || !flags["weight"] ||
+if (flags.Count != 3 || !flags["bias"] || !flags["∆∑"] || !flags["weight"] ||
     !object.ReferenceEquals(weight,layer.weight) || !weight.requires_grad || !is_grad_enabled() ||
     alias[1,0].item() != 2 || layer.bias[1].item() != 9 ||
-    layer.get_buffer("计数").item<long>() != 9007199254740993L)
+    layer.get_buffer("∆∑").item<long>() != 9007199254740993L)
     throw new Exception("Identity, aliases, integer precision or skip");
 archive.Position = 0;
 using (var reader = new BinaryReader(archive, Encoding.UTF8, true)) layer.load(reader);

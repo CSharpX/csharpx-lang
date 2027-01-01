@@ -8,7 +8,7 @@ using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
     w.Write7BitEncodedInt(-1);
     w.Write7BitEncodedInt64(long.MinValue);
     w.Write7BitEncodedInt64(long.MaxValue);
-    w.Write("参数.Kα👨");
+    w.Write("♣♦.Kα👨");
     w.Write("");
     w.Write((byte)240);
     w.Write((sbyte)-2);

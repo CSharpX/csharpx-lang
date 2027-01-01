@@ -6,8 +6,8 @@ var reversed = new System.Collections.Generic.List<(int parameter,string name)> 
 Console.WriteLine(named[0].name + named[0].parameter);
 Console.WriteLine(reversed[0].name + reversed[0].parameter);
 Console.WriteLine(new List<(int, string text)> { (3,"value") }[0].text);
-var qualified = new List<(string @event, int /* comment */ 数字)> { ("pair", 17) };
-Console.WriteLine(qualified[0].@event + qualified[0].数字);
+var qualified = new List<(string @event, int /* comment */ ℙℚ)> { ("pair", 17) };
+Console.WriteLine(qualified[0].@event + qualified[0].ℙℚ);
 bool required = false;
 required = true;
 if (required) {

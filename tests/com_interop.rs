@@ -34,8 +34,8 @@ NativeMockComServer.Install();
     link.SetPath("C:\\Program Files\\CSharpX\\csxx.exe");
     link.GetPath(out string gotPath);
 
-    // BSTR roundtrip with non-ASCII CJK + UTF-16 surrogate pair emoji
-    string descIn = "快捷方式-🚀-CSharpX";
+    // BSTR roundtrip with non-ASCII symbols and a UTF-16 surrogate pair
+    string descIn = "★☀◇◆-🚀-CSharpX";
     string descOut = link.EchoBstr(descIn);
 
     // VariantBool (-1 / 0) + [PreserveSig]

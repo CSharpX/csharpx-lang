@@ -144,8 +144,8 @@ server.TimeoutMilliseconds = 10000;
 server.Start("0.0.0.0", 0);
 if (server.BindAddress != "0.0.0.0") return 2;
 
-string encoded = HttpListenerRequest.UrlEncode("hello world/你好");
-if (HttpListenerRequest.UrlDecode(encoded) != "hello world/你好") return 3;
+string encoded = HttpListenerRequest.UrlEncode("hello world/☆☀");
+if (HttpListenerRequest.UrlDecode(encoded) != "hello world/☆☀") return 3;
 
 Console.WriteLine($"{server.Port}:{(hasIpv6 ? ipv6.Port : 0)}");
 
@@ -251,7 +251,7 @@ fn web_server_2_cloud_native_protocols_debug_and_release() {
         {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             s.write_all(
-                b"GET /api/%E4%BD%A0%E5%A5%BD/items?page=42&cursor=9007199254740993&active=true&tag=hello+world HTTP/1.1\r\nHost: localhost\r\nX-Trace-Id: req-7788\r\nConnection: close\r\n\r\n",
+                b"GET /api/%E2%98%86%E2%98%80/items?page=42&cursor=9007199254740993&active=true&tag=hello+world HTTP/1.1\r\nHost: localhost\r\nX-Trace-Id: req-7788\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
             let (hdrs, body) = read_http_response(&mut s, "query_headers", &mut child);
@@ -261,7 +261,7 @@ fn web_server_2_cloud_native_protocols_debug_and_release() {
             );
             assert_eq!(
                 String::from_utf8(body).unwrap(),
-                "/api/你好/items|42|9007199254740993|True|hello world|req-7788"
+                "/api/☆☀/items|42|9007199254740993|True|hello world|req-7788"
             );
         }
 
@@ -361,7 +361,7 @@ fn web_server_2_cloud_native_protocols_debug_and_release() {
             batch.extend_from_slice(&mask_ws_frame(9, b"hb", [0x12, 0x34, 0x56, 0x78]));
             batch.extend_from_slice(&mask_ws_frame(
                 1,
-                "你好 WebSocket".as_bytes(),
+                "☆☀ WebSocket".as_bytes(),
                 [0xAA, 0xBB, 0xCC, 0xDD],
             ));
             let mut bin200 = vec![0u8; 200];
@@ -378,7 +378,7 @@ fn web_server_2_cloud_native_protocols_debug_and_release() {
 
             let (op_txt, txt_data) = read_unmasked_ws_frame(&mut s);
             assert_eq!(op_txt, 1);
-            assert_eq!(String::from_utf8(txt_data).unwrap(), "echo:你好 WebSocket");
+            assert_eq!(String::from_utf8(txt_data).unwrap(), "echo:☆☀ WebSocket");
 
             let (op_bin, bin_data) = read_unmasked_ws_frame(&mut s);
             assert_eq!(op_bin, 2);

@@ -6223,7 +6223,7 @@ fn explicit_graph_clones_schedule_dependencies_and_freeze_kernel_parameters() {
             success(
                 gpu("run", root, "cpu")
                     .args(profile)
-                    .env("CSXX_GRAPH_TEST_DOT", root.join("嵌套 graph.dot"))
+                    .env("CSXX_GRAPH_TEST_DOT", root.join("★☀ graph.dot"))
             ),
             "Graph topology and node updates passed\n"
         );

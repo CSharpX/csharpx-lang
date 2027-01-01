@@ -1,9 +1,9 @@
 using System;
 
-string text = "A🚀中文:-123!";
+string text = "A🚀☂☀:-123!";
 Console.WriteLine(text.StartsWith("A🚀"));
 Console.WriteLine(text.EndsWith("3!"));
-Console.WriteLine(text.IndexOf("中"));
+Console.WriteLine(text.IndexOf("☂"));
 Console.WriteLine(text.IndexOf(":"));
 Console.WriteLine(text.IndexOf("fox"));
 Console.WriteLine(text.IndexOf(""));

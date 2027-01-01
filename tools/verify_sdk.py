@@ -24,7 +24,7 @@ SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 def verify_output_paths(root, consumer, run):
     for action in ("build", "publish"):
-        folder = f"custom {action} 目录"
+        folder = f"custom {action} ●◆"
         args = (action, str(consumer), "--release", "--output", folder)
         report = json.loads(run(*args, "--json"))
         printed = run(*args, "--print-path").removesuffix("\n")
@@ -47,7 +47,7 @@ def verify_batch_totals(consumer, run):
     batch = consumer / "Station readings.jsonl"
     lines = ['{"Station":"north","Grams":1000000}', 'null', 'bad',
              '{"Station":null,"Grams":1}', '{"Station":" ","Grams":2}',
-             '{"Station":"雪","Grams":1000}']
+             '{"Station":"❄","Grams":1000}']
     batch.write_text("\n".join(lines * 64) + "\n", encoding="utf-8")
     for path, status, out, err in [
         (batch.name, 0, "64,064.00 kg, 256 rejected\n", ""),

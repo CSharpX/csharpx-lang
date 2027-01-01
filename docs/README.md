@@ -1,7 +1,7 @@
 # CSharpX Documentation
 
-These guides track `main`. [Search the documentation](https://csharpx.org/docs/)
-or choose the version you are using.
+Choose the version you are using or [search the published documentation](https://csharpx.org/docs/).
+The accelerator guides below describe the experimental branch in this checkout.
 
 | Version | Where to start |
 | --- | --- |
@@ -11,10 +11,15 @@ or choose the version you are using.
 
 ## Accelerator experiment
 
+Use the compiler and examples from `experiment/csxx-cuda-ascend` together. The public SDK
+and the guides on `main` can differ from this branch. NVIDIA and Ascend device execution
+still needs [hardware validation](gpu-broadcast-validation.md#reproduce-on-both-hardware-families).
+
 - [CSharpX kernels and TorchSharp](gpu.md) covers source compatibility, CPU execution, CUDA, Ascend 950 and Atlas A2/A3.
 - [Broadcast matmul validation](gpu-broadcast-validation.md) separates CPU results and code generation checks from the steps to run on CUDA and Ascend hardware.
 - [API inventory](gpu-api.md), [CUDA call paths](gpu-cuda-routes.md) and [Ascend limitations](gpu-ascend-unsupported.md) distinguish matching declarations from runtime behavior.
 - [Compiler tasks](gpu-compiler-tasks.md), [implementation notes](gpu-compiler-next.md) and the [design guide](gpu-compiler.md) cover compiler changes and acceptance tests.
+- For the latest numerical work, see [renorm precision and mutation checks](gpu-compiler-next.md#p0141-precision-boundaries-in-covariance-and-complex-infinity-norms) and [two-axis broadcasting and saved values](gpu-compiler-next.md#p0142-two-axis-matrix-broadcasting-and-saved-values).
 - [tile-rs examples](gpu-tile-rs.md) and [dispatch results](gpu-tile-dispatch.md) document the sample workloads and backend choices.
 - [GPU compiler reading notes](gpu-references.md) connect 15 projects to the design and tests.
 

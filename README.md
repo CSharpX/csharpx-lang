@@ -23,8 +23,10 @@ the compiler's vector buffer assignments for a fused elementwise expression.
 The same host program can select `csxx gpu run examples/TorchMatmul --backend nvidia --release`
 or `--backend ascend` for Ascend 950. See the guide for Atlas A2/A3 and
 CPU reference execution, hardware requirements and compatibility limits.
-Review the [API inventory](docs/gpu-api.md) and [compiler implementation notes](docs/gpu-compiler.md)
-for the outstanding gaps and source-level changes.
+Review the [API inventory](docs/gpu-api.md), [compiler tasks](docs/gpu-compiler-tasks.md)
+and [implementation notes](docs/gpu-compiler-next.md) for outstanding gaps and source changes.
+The [hardware validation guide](docs/gpu-broadcast-validation.md#reproduce-on-both-hardware-families)
+lists the commands and expected results for NVIDIA and Ascend.
 
 ## Capabilities at a glance
 

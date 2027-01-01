@@ -111,13 +111,23 @@ OBSOLETE_GUIDE_SUFFIX = ".zh"
 GUIDE_PATTERN = re.compile(
     "[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in IDEOGRAPH_RANGES)
     + "]|" + re.escape(OBSOLETE_GUIDE_SUFFIX) + r"(?:-[a-z]+)?\.md\b", re.I)
+UNICODE_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|u\{[0-9a-fA-F]{1,6}\})")
+
+
+def invalid_guide_text(value):
+    def decode_escape(match):
+        point = int(match[0][2:].strip("{}"), 16)
+        return chr(point) if point <= 0x10FFFF else match[0]
+
+    decoded = UNICODE_ESCAPE.sub(decode_escape, unescape(unquote(value)))
+    return GUIDE_PATTERN.search(decoded)
 
 
 def check_guide_text(path, text):
-    if GUIDE_PATTERN.search(unescape(unquote(path))):
+    if invalid_guide_text(path):
         raise ValueError(f"{path}: use the canonical English guide filename")
     for line, content in enumerate(text.splitlines(), 1):
-        if GUIDE_PATTERN.search(unescape(unquote(content))):
+        if invalid_guide_text(content):
             raise ValueError(f"{path}:{line}: use English text and the canonical guide filename")
 
 
@@ -130,7 +140,8 @@ def check_guide_links(guides):
         anchors[name] = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
         anchors[name].update(re.findall(r'<a id="([^"]+)">', text))
     for name, text in guides.items():
-        for target, fragment in re.findall(r"\]\((gpu[\w.-]*\.md)(?:#([^)]*))?\)", text):
+        prefix = "docs/" if name == "../README.md" else ""
+        for target, fragment in re.findall(r"\]\(" + prefix + r"(gpu[\w.-]*\.md)(?:#([^)]*))?\)", text):
             if target not in anchors or (fragment and fragment not in anchors[target]):
                 raise ValueError(f"{name}: missing guide or heading {target}#{fragment}")
 
@@ -146,17 +157,20 @@ def fixtures(folder):
     for path in sorted(paths | {"README.md", "docs/README.md"}):
         text = build.read(build.ROOT / path)
         check_guide_text(path, text)
-        if path in gpu or path == "docs/README.md":
-            guides[Path(path).name] = text
+        if path in gpu or path in {"docs/README.md", "README.md"}:
+            guides["../README.md" if path == "README.md" else Path(path).name] = text
     check_guide_links(guides)
     obsolete = f"sample{OBSOLETE_GUIDE_SUFFIX}.md"
     expect_error(check_guide_text, obsolete, "Example")
     expect_error(check_guide_text, "sample.md", "Example\n" + chr(0x4E00))
     expect_error(check_guide_text, "sample.md", f"[Guide]({obsolete})")
     expect_error(check_guide_text, "sample.md", f"&#{0x20000};")
+    for escaped in (rf"\u{0x4E00:04x}", rf"\U{0x20000:08x}", rf"\u{{{0x4E00:x}}}"):
+        expect_error(check_guide_text, "sample.md", escaped)
     encoded = "".join(f"%{byte:02X}" for byte in chr(0x4E00).encode())
     expect_error(check_guide_text, "sample.md", f"[Guide]({encoded})")
     expect_error(check_guide_links, {"gpu.md": "[Missing](gpu-missing.md)"})
+    expect_error(check_guide_links, {"../README.md": "[Missing](docs/gpu-missing.md)"})
     expect_error(check_guide_links, {"gpu.md": "[Missing](gpu.md#unknown)"})
 
     data = dict(version=build.VERSION, commit="a" * 40, run_id=1, published_at="2026-01-01T00:00:00Z")

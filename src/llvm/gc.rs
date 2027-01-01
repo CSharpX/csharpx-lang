@@ -67,12 +67,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
     use crate::hir::Builtin as Op;
     use ExprKind::*;
     let mut effects = match &e.kind {
-        Cell(a, r, c) => expression(a, calls)
-            .combine(expression(r, calls))
-            .combine(expression(c, calls)),
-        Matrix(r, c, values) => expression(r, calls)
-            .combine(expression(c, calls))
-            .combine(expressions(values, calls)),
+        Cell(a, indices) => expression(a, calls).combine(expressions(indices, calls)),
+        Matrix(extents, values) => expressions(extents, calls).combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
         ObjectField(obj, _) | Length(obj) | Unary(_, obj) => expression(obj, calls),
         Field(obj, _)
@@ -761,7 +757,7 @@ impl Collector {
             let f = &program.functions[id];
             f.locals[..f.param_count]
                 .iter()
-                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _)))
         });
         if !workers.is_empty() {
             self.worker_tls = self.stable_regions(&edges, workers);
@@ -817,7 +813,7 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Task(_) | Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) => {
+            Type::Task(_) | Type::Matrix(_, _) | Type::Array(_) | Type::String | Type::Class(_) => {
                 DIRECT
             }
             Type::Struct(name) => &self.fields[name],

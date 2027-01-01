@@ -265,7 +265,13 @@ impl Uses {
                 self.expr(a);
                 self.expr(b);
             }
-            E::Choice(a, b, c) | E::Cell(a, b, c) => {
+            E::Cell(base, indices) => {
+                self.expr(base);
+                for index in indices {
+                    self.expr(index);
+                }
+            }
+            E::Choice(a, b, c) => {
                 self.expr(a);
                 self.expr(b);
                 self.expr(c);
@@ -289,11 +295,9 @@ impl Uses {
                     self.expr(e);
                 }
             }
-            E::NewMatrix(_, rows, cols, items) => {
-                self.expr(rows);
-                self.expr(cols);
-                for e in items {
-                    self.expr(e);
+            E::NewMatrix(_, extents, values) => {
+                for v in extents.iter().chain(values) {
+                    self.expr(v);
                 }
             }
             E::NewInstance(_, args, fields) => {

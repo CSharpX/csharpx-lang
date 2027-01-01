@@ -528,7 +528,7 @@ fn program_uses_os_sys(program: &hir::Program) -> bool {
                 expr_uses(recv) || entries.iter().any(|(_, xs)| xs.iter().any(expr_uses))
             }
             E::Array(len, items) => expr_uses(len) || items.iter().any(expr_uses),
-            E::Matrix(r, c, items) => expr_uses(r) || expr_uses(c) || items.iter().any(expr_uses),
+            E::Matrix(dims, items) => dims.iter().chain(items).any(expr_uses),
             E::RecordCopy(base, updates) => {
                 expr_uses(base) || updates.iter().any(|(_, v)| expr_uses(v))
             }
@@ -549,7 +549,7 @@ fn program_uses_os_sys(program: &hir::Program) -> bool {
                 value: b,
                 ..
             } => expr_uses(a) || expr_uses(b),
-            E::Cell(a, b, c) => expr_uses(a) || expr_uses(b) || expr_uses(c),
+            E::Cell(a, indices) => expr_uses(a) || indices.iter().any(expr_uses),
             E::Choice(a, b, c) => {
                 expr_uses(a) || expr_uses(b) || c.as_deref().is_some_and(expr_uses)
             }

@@ -485,7 +485,13 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
             collect_top_locals_expr(a, out);
             collect_top_locals_expr(b, out);
         }
-        E::Cell(a, b, c) | E::Choice(a, b, c) => {
+        E::Cell(base, indices) => {
+            collect_top_locals_expr(base, out);
+            for index in indices {
+                collect_top_locals_expr(index, out);
+            }
+        }
+        E::Choice(a, b, c) => {
             collect_top_locals_expr(a, out);
             collect_top_locals_expr(b, out);
             collect_top_locals_expr(c, out);
@@ -514,10 +520,8 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
                 collect_top_locals_expr(v, out);
             }
         }
-        E::NewMatrix(_, rows, cols, values) => {
-            collect_top_locals_expr(rows, out);
-            collect_top_locals_expr(cols, out);
-            for v in values {
+        E::NewMatrix(_, extents, values) => {
+            for v in extents.iter().chain(values) {
                 collect_top_locals_expr(v, out);
             }
         }
@@ -1498,9 +1502,10 @@ impl Resolver<'_> {
                     *ty = Type::Generic(stdlib::NULLABLE.into(), vec![*item.clone()]);
                 }
             }
-            Type::Matrix(item) | Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => {
-                self.ty(loc, item)?
-            }
+            Type::Matrix(item, _)
+            | Type::Array(item)
+            | Type::Pointer(item)
+            | Type::ByRef(item, _) => self.ty(loc, item)?,
             _ => {}
         }
         Ok(())
@@ -1931,15 +1936,19 @@ impl Resolver<'_> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, rows, cols, values) => {
+            E::NewMatrix(ty, extents, values) => {
                 self.ty(loc, ty)?;
-                self.expr(rows)?;
-                self.expr(cols)?;
-                for v in values {
+                for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;
                 }
             }
-            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+            E::Cell(base, indices) => {
+                self.expr(base)?;
+                for index in indices {
+                    self.expr(index)?;
+                }
+            }
+            E::Choice(test, yes, no) => {
                 self.expr(test)?;
                 self.expr(yes)?;
                 self.expr(no)?;

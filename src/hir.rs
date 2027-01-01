@@ -113,8 +113,8 @@ pub enum ExprKind {
     Binary(String, Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
-    Cell(Box<Expr>, Box<Expr>, Box<Expr>),
-    Matrix(Box<Expr>, Box<Expr>, Vec<Expr>),
+    Cell(Box<Expr>, Vec<Expr>),
+    Matrix(Vec<Expr>, Vec<Expr>),
     Item {
         receiver: Box<Expr>,
         index: Box<Expr>,

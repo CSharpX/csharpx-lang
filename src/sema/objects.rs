@@ -886,7 +886,7 @@ impl Checker<'_> {
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
             return tasks::wait(loc, receiver, true);
         }
-        if matches!(receiver.ty, Type::Matrix(_) | Type::Array(_))
+        if matches!(receiver.ty, Type::Matrix(_, _) | Type::Array(_))
             && name == "GetLength"
             && let [axis] = args
         {

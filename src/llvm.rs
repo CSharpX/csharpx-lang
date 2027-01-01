@@ -220,7 +220,7 @@ fn lower(
                 .is_some_and(|(name, _)| name.contains("#worker"))
                 && f.locals[..f.param_count]
                     .iter()
-                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_, _)))
         });
     ir.shared_references = ir.shared_arrays
         || ir.gc.stream_leases
@@ -829,7 +829,7 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Struct(_) if t.span_view() => "%csxx.span",
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
-        | Type::Matrix(_)
+        | Type::Matrix(_, _)
         | Type::Array(_)
         | Type::Pointer(_)
         | Type::ByRef(..)
@@ -1566,16 +1566,22 @@ impl Emitter {
                 };
                 self.value(format_args!("call i32 @{len}(ptr {v})"))
             }
-            ExprKind::Array(len, values) | ExprKind::Matrix(len, _, values) => {
-                let (Type::Array(item) | Type::Matrix(item)) = &expr.ty else {
+            ExprKind::Array(_, values) | ExprKind::Matrix(_, values) => {
+                let (Type::Array(item) | Type::Matrix(item, _)) = &expr.ty else {
                     unreachable!()
                 };
-                let n = self.expr(len);
-                let call = if let ExprKind::Matrix(_, col, _) = &expr.kind {
-                    let cols = self.expr(col);
-                    format!("@csxx_matrix(i32 {n}, i32 {cols}")
-                } else {
-                    format!("@csxx_array(i32 {n}")
+                let call = match &expr.kind {
+                    ExprKind::Matrix(dims, _) => {
+                        let dims: Vec<_> = dims.iter().map(|dim| self.expr(dim)).collect();
+                        if let [rows, cols] = dims.as_slice() {
+                            format!("@csxx_matrix(i32 {rows}, i32 {cols}")
+                        } else {
+                            let shape = self.dimension_vector(&dims);
+                            format!("@csxx_rectangular(i32 {}, ptr {shape}", dims.len())
+                        }
+                    }
+                    ExprKind::Array(len, _) => format!("@csxx_array(i32 {}", self.expr(len)),
+                    _ => unreachable!(),
                 };
                 let size = stride(item);
                 let layout = self.reference_layout(item);
@@ -1653,13 +1659,12 @@ impl Emitter {
                 // Direct stores check the receiver and bounds after evaluating
                 // the RHS. Compound assignments must load the old value first.
                 if op.is_none()
-                    && let ExprKind::Cell(base, row, column) = &target.kind
+                    && let ExprKind::Cell(base, indices) = &target.kind
                 {
                     let array = self.expr(base);
-                    let row = self.expr(row);
-                    let col = self.expr(column);
+                    let indices: Vec<_> = indices.iter().map(|index| self.expr(index)).collect();
                     let new = self.expr(value);
-                    let address = self.cell_slot(&array, &row, &col, &target.ty);
+                    let address = self.cell_slot(&array, &indices, &target.ty);
                     self.store_at(target, &new, &address);
                     return new;
                 }
@@ -1793,11 +1798,31 @@ impl Emitter {
         result
     }
 
-    fn cell_slot(&mut self, base: &str, row: &str, col: &str, element: &Type) -> String {
-        let address = self.value(format_args!(
-            "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {})",
-            stride(element)
-        ));
+    // Keep coordinate vectors off the managed heap. This is an entry-block
+    // alloca even when the access is nested in a long-running loop. Evaluate
+    // all operands before materializing it, in C# source order.
+    fn dimension_vector(&mut self, coordinates: &[String]) -> String {
+        let vector = self.entry_alloca(&format!("[{} x i32]", coordinates.len()), 4);
+        for (i, value) in coordinates.iter().enumerate() {
+            let slot = self.value(format_args!("getelementptr i32, ptr {vector}, i32 {i}"));
+            self.line(format_args!("store i32 {value}, ptr {slot}, align 4"));
+        }
+        vector
+    }
+
+    fn cell_slot(&mut self, base: &str, indices: &[String], element: &Type) -> String {
+        let size = stride(element);
+        let address = if let [row, col] = indices {
+            self.value(format_args!(
+                "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {size})"
+            ))
+        } else {
+            let vector = self.dimension_vector(indices);
+            self.value(format_args!(
+                "call ptr @csxx_at_rank(ptr {base}, i32 {}, ptr {vector}, i64 {size})",
+                indices.len()
+            ))
+        };
         self.checked_pointer(&address);
         address
     }
@@ -1879,11 +1904,10 @@ impl Emitter {
                 let receiver = self.expr(obj);
                 self.object_field(&obj.ty, &receiver, *field)
             }
-            ExprKind::Cell(array, row, col) => {
+            ExprKind::Cell(array, indices) => {
                 let base = self.expr(array);
-                let r = self.expr(row);
-                let c = self.expr(col);
-                self.cell_slot(&base, &r, &c, &target.ty)
+                let indices: Vec<_> = indices.iter().map(|index| self.expr(index)).collect();
+                self.cell_slot(&base, &indices, &target.ty)
             }
             ExprKind::Index(array, index) => {
                 if let Some(count) = self.inline_array_count(&array.ty) {
@@ -2042,7 +2066,7 @@ impl Emitter {
             return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
         }
         if self.shared_arrays
-            && matches!(lhs, Type::Array(_) | Type::Matrix(_))
+            && matches!(lhs, Type::Array(_) | Type::Matrix(_, _))
             && matches!(op, "==" | "!=")
         {
             let eq = self.value(format_args!(

@@ -54,7 +54,7 @@ impl Reader<'_> {
 
     pub(super) fn matrix_rank(&self, node: Node) -> Result<bool> {
         let rank = self.field(node, "rank")?;
-        if parts(rank).iter().filter(|n| n.kind() == ",").count() != 1 {
+        if !parts(rank).iter().any(|n| n.kind() == ",") {
             return Ok(false);
         }
         if self.field(node, "type")?.kind() == "array_type" {
@@ -63,41 +63,60 @@ impl Reader<'_> {
         Ok(true)
     }
 
-    pub(super) fn matrix_init(&self, ty: Type, init: Node) -> Result<ExprKind> {
-        let mut values = vec![];
-        let mut rows = 0;
-        let mut width = None;
-        for row in initializer_elements(init) {
-            if row.kind() != "initializer_expression" {
-                return Err(self.unsupported(row));
-            }
-            rows += 1;
-            let mut count = 0;
-            for item in initializer_elements(row) {
-                count += 1;
+    pub(super) fn rectangular_arity(&self, rank: Node) -> Result<usize> {
+        let arity = 1 + parts(rank).iter().filter(|n| n.kind() == ",").count();
+        if !(2..=32).contains(&arity) {
+            bail!(
+                "{}: error CSXX1003: rectangular array rank must be between 2 and 32",
+                self.loc(rank)
+            );
+        }
+        Ok(arity)
+    }
+
+    fn matrix_elements(
+        &self,
+        init: Node,
+        extents: &mut [Option<usize>],
+        values: &mut Vec<Expr>,
+    ) -> Result<()> {
+        let mut count = 0;
+        for item in initializer_elements(init) {
+            count += 1;
+            if extents.len() == 1 {
                 values.push(self.expr(item)?);
-            }
-            if width.replace(count).is_some_and(|n| n != count) {
+            } else if item.kind() == "initializer_expression" {
+                self.matrix_elements(item, &mut extents[1..], values)?;
+            } else {
                 bail!(
-                    "{}: error CSXX1003: rectangular arrays require equal row lengths",
-                    self.loc(row)
+                    "{}: error CSXX1003: expected a nested rectangular array initializer",
+                    self.loc(item)
                 );
             }
         }
-        let dim = |n: i32| {
-            Box::new(Expr {
+        if extents[0].replace(count).is_some_and(|n| n != count) {
+            bail!(
+                "{}: error CSXX1003: rectangular arrays require equal row lengths",
+                self.loc(init)
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn matrix_init(&self, ty: Type, arity: usize, init: Node) -> Result<ExprKind> {
+        let mut extents = vec![None; arity];
+        let mut values = vec![];
+        self.matrix_elements(init, &mut extents, &mut values)?;
+        let sizes = extents
+            .into_iter()
+            .map(|len| Expr {
                 loc: self.loc(init),
                 label: None,
                 qualifier: None,
-                kind: ExprKind::Integer(n.to_string()),
+                kind: ExprKind::Integer(len.unwrap_or(0).to_string()),
             })
-        };
-        Ok(ExprKind::NewMatrix(
-            ty,
-            dim(rows),
-            dim(width.unwrap_or(0)),
-            values,
-        ))
+            .collect();
+        Ok(ExprKind::NewMatrix(ty, sizes, values))
     }
 
     pub(super) fn new_array(&self, node: Node) -> Result<ExprKind> {
@@ -117,15 +136,14 @@ impl Reader<'_> {
         if self.matrix_rank(*array)? {
             let ty = self.ty(self.field(*array, "type")?, false)?;
             let rank = self.field(*array, "rank")?;
-            return match (parts(rank).as_slice(), rest) {
-                ([_, rows, _, cols, _], []) => Ok(ExprKind::NewMatrix(
-                    ty,
-                    self.operand(*rows)?,
-                    self.operand(*cols)?,
-                    vec![],
-                )),
-                ([_, _, _], [init]) if init.kind() == "initializer_expression" => {
-                    self.matrix_init(ty, *init)
+            let arity = self.rectangular_arity(rank)?;
+            let lengths = named(rank)
+                .map(|dim| self.expr(dim))
+                .collect::<Result<Vec<_>>>()?;
+            return match rest {
+                [] if lengths.len() == arity => Ok(ExprKind::NewMatrix(ty, lengths, vec![])),
+                [init] if lengths.is_empty() && init.kind() == "initializer_expression" => {
+                    self.matrix_init(ty, arity, *init)
                 }
                 _ => Err(self.unsupported(rank)),
             };
@@ -191,20 +209,11 @@ impl Reader<'_> {
         // Bracket arguments have the same multiplication/declaration
         // ambiguity as calls, e.g. map[row * pitch]. Restrict them to
         // values while using the shared argument parser.
-        if children.len() > 5 {
+        if children.len() >= 5 {
             let args = named(subscript)
                 .map(|arg| self.argument(arg, false))
                 .collect::<Result<_>>()?;
-            return Ok(self.projection(node, self.expr(base)?, |owner| {
-                ExprKind::Invoke(owner, crate::ast::INDEX_GET.into(), args)
-            }));
-        }
-        if let [_, row, _, col, _] = children.as_slice() {
-            let row = Box::new(self.argument(*row, false)?);
-            let col = Box::new(self.argument(*col, false)?);
-            return Ok(self.projection(node, self.expr(base)?, |owner| {
-                ExprKind::Cell(owner, row, col)
-            }));
+            return Ok(self.projection(node, self.expr(base)?, |owner| ExprKind::Cell(owner, args)));
         }
         let [_, arg, _] = children.as_slice() else {
             bail!(

@@ -28,7 +28,7 @@ pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
 
 pub(super) fn element(ty: &Type) -> Option<Type> {
     match plain(ty) {
-        Type::Matrix(t) | Type::Array(t) => Some(*t.clone()),
+        Type::Matrix(t, _) | Type::Array(t) => Some(*t.clone()),
         Type::Generic(n, p)
             if matches!(
                 n.as_str(),
@@ -89,7 +89,7 @@ pub(crate) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Generic(n, args) => named(n, args.iter().map(|t| substitute(t, map)).collect()),
         Type::Array(item) => Type::Array(Box::new(substitute(item, map))),
         Type::Pointer(item) => Type::Pointer(Box::new(substitute(item, map))),
-        Type::Matrix(item) => Type::Matrix(Box::new(substitute(item, map))),
+        Type::Matrix(item, rank) => Type::Matrix(Box::new(substitute(item, map)), *rank),
         Type::Task(item) => Type::Task(Box::new(substitute(item, map))),
         Type::Annotated(item) => Type::Annotated(Box::new(substitute(item, map))),
         Type::ByRef(item, out) => Type::ByRef(Box::new(substitute(item, map)), *out),
@@ -132,7 +132,7 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
         Type::Struct(n) => params.contains(n) && !map.contains_key(n),
         Type::Generic(_, args) => args.iter().any(|t| unresolved(t, params, map)),
         Type::Array(t)
-        | Type::Matrix(t)
+        | Type::Matrix(t, _)
         | Type::Task(t)
         | Type::Annotated(t)
         | Type::ByRef(t, _) => unresolved(t, params, map),
@@ -731,9 +731,12 @@ impl Catalog {
                     map.fixed.remove(n);
                 }
             }
-            (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map, Variance::Invariant),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => {
+                self.bind(a, b, params, map, Variance::Invariant)
+            }
+            (Type::Array(a), Type::Array(b)) | (Type::Task(a), Type::Task(b)) => {
+                self.bind(a, b, params, map, Variance::Invariant)
+            }
             (Type::ByRef(a, _), b) => self.bind(a, b, params, map, Variance::Invariant),
             (a @ Type::Generic(_, left), b) if a.span_view() => {
                 if let Some(element) = a.infer_view_element(b, direction == Variance::Out) {
@@ -856,7 +859,7 @@ impl Catalog {
         if id == "Length"
             && matches!(
                 plain(owner),
-                Type::Array(_) | Type::Matrix(_) | Type::String
+                Type::Array(_) | Type::Matrix(_, _) | Type::String
             )
         {
             return Some(Type::Int);

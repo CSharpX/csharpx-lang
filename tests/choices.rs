@@ -161,6 +161,15 @@ fn diagnoses_bad_patterns_shapes_and_skipped_writes() {
         ("string s = null; int x = s?.Length;", "CSXX2003"),
         ("var x = default;", "target type"),
         ("int[,] bad = {{1}, {1,2}};", "equal row lengths"),
+        ("int[,,] bad = {{{1}}, {{1,2}}};", "equal row lengths"),
+        (
+            "var a = new int[2,2,3]; a[0,1,1,1]=1;",
+            "expected 3 array indices",
+        ),
+        ("int[,,] a = new int[2,2];", "CSXX2003"),
+        ("var a = new int[2,2,-1];", "negative array length"),
+        ("var a = new int[2,2,0.5];", "CSXX2003"),
+        ("int[,,] a = { {1,2} };", "nested rectangular"),
         ("int[,] a = new int[1,2]; a[1] = 7;", "CSXX"),
         ("int[,] a = new int[-1,2];", "negative array length"),
         ("int[,] a = new int[1UL,-1L];", "negative array length"),
@@ -203,6 +212,83 @@ catch (IndexOutOfRangeException) { Console.WriteLine("col"); }
 Console.WriteLine(m[1,0]+m[0,0]);
 "#,
         "row\ncol\n0\n",
+    );
+}
+
+#[test]
+fn higher_rank_array_shape_identity_and_lifetime() {
+    let dimensions = vec!["1"; 32].join(",");
+    let indices = vec!["0"; 32].join(",");
+    profiles(
+        &format!(
+            "using System; var a=new int[{dimensions}]; a[{indices}]=123; Console.WriteLine(a.Rank+a[{indices}]);"
+        ),
+        "155\n",
+    );
+    let over = invoke(&format!("var a=new int[{dimensions},1];"), "check", false);
+    assert!(
+        !over.status.success()
+            && String::from_utf8_lossy(&over.stderr).contains("between 2 and 32")
+    );
+    profiles(
+        include_str!("compatibility/match/rectangular_ranks.csxx"),
+        "3:4:0\n14:9:8\n3:42\nxy:3:2\nkept1\n",
+    );
+    profiles(
+        r#"using System;
+using System.Threading.Tasks;
+
+var a = new byte[1,1,1,3];
+a[0,0,0,2] = 12;
+int cols = await Task.Run(() => { a[0,0,0,2] += 1; return a.GetLength(3); });
+Console.WriteLine(cols + ":" + a[0,0,0,2]);
+var result = await Factory.Cells();
+for (int i=0;i<32;i++) { string temp = "gc" + i; }
+Console.WriteLine(result.Rank + ":" + result.GetLength(2) + ":" + result[1,0,2].Label);
+struct Cell { public string Label; }
+static class Factory
+{
+    public static async Task<Cell[,,]> Cells()
+    {
+        var cells = new Cell[2,1,3];
+        cells[1,0,2].Label = "in" + await Task.Run(() => 33);
+        return cells;
+    }
+}"#,
+        "3:13\n3:3:in33\n",
+    );
+}
+
+#[test]
+fn higher_rank_arrays_check_coordinates_and_operand_order() {
+    profiles(
+        r#"using System;
+int bad = 0;
+var a = new int[1,2,3];
+try { a[0,1,3] = 10; } catch (IndexOutOfRangeException) { bad++; }
+try { a[0,-1,2] = 10; } catch (IndexOutOfRangeException) { bad++; }
+try { a[1,0,0] = 10; } catch (IndexOutOfRangeException) { bad++; }
+try { a[0,2,0] = 10; } catch (IndexOutOfRangeException) { bad++; }
+try { a.GetLength(3); } catch (IndexOutOfRangeException) { bad++; }
+long n = 4294967296L;
+try { a[0,0,n] = 10; } catch (IndexOutOfRangeException) { bad++; }
+int neg = -1;
+try { var b = new int[0,neg,3]; } catch (OverflowException) { bad++; }
+try { var c = new int[65536,65536,3]; } catch (OverflowException) { bad++; }
+var z = new byte[100,200,0,1];
+try { z[0,0,0,0] = 1; } catch (IndexOutOfRangeException) { bad++; }
+Console.WriteLine(bad);
+var events = new Log();
+try { a[events.Record(1), events.Record(2), events.Record(3)] = events.Record(4); }
+catch (IndexOutOfRangeException) { Console.WriteLine(events.Trace); }
+try { a[events.Record(5), events.Record(6), events.Record(7)] += events.Record(8); }
+catch (IndexOutOfRangeException) { Console.WriteLine(events.Trace); }
+class Log
+{
+    public int Trace;
+    public int Record(int n) { Trace=Trace*10+n; return n; }
+}"#,
+        "9\n1234\n1234567\n",
     );
 }
 

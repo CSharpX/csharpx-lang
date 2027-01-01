@@ -874,13 +874,15 @@ impl<'a> Checker<'a> {
                     },
                 }
             }
-            E::Cell(mat, r, c) => {
+            E::Cell(mat, indices) => {
                 let mat = self.hoist_value(loc, *mat, steps);
-                let r = self.hoist_value(loc, *r, steps);
-                let c = self.hoist_value(loc, *c, steps);
+                let indices = indices
+                    .into_iter()
+                    .map(|arg| self.hoist_value(loc, arg, steps))
+                    .collect();
                 Expr {
                     ty,
-                    kind: E::Cell(Box::new(mat), Box::new(r), Box::new(c)),
+                    kind: E::Cell(Box::new(mat), indices),
                 }
             }
             _ => self.hoist_value(loc, target, steps),

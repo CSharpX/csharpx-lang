@@ -79,7 +79,7 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
+            Type::Matrix(_, _) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
         )
     }
     fn value_pattern_subject(&self) -> bool {
@@ -133,7 +133,7 @@ impl std::fmt::Display for Type {
                 );
             }
             Type::Annotated(inner) => return write!(f, "{inner}?"),
-            Type::Matrix(element) => return write!(f, "{element}[,]"),
+            Type::Matrix(element, rank) => return write!(f, "{element}[{}]", ",".repeat(rank - 1)),
             Type::Array(element) => return write!(f, "{element}[]"),
             Type::Pointer(element) => return write!(f, "{element}*"),
             Type::ByRef(element, out) => {
@@ -709,7 +709,9 @@ fn valid_static_type(
         Type::Pointer(inner) => {
             **inner == Void || valid_static_type(inner, layouts, visited, false)
         }
-        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_) | Type::Task(_) => rooted,
+        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_, _) | Type::Task(_) => {
+            rooted
+        }
         Type::Struct(name) => {
             if Type::span_layout(name)
                 || ty.byte_memory()
@@ -1967,43 +1969,44 @@ impl<'a> Checker<'a> {
                 let receiver = self.expr(base)?;
                 self.member_access(loc, receiver, name, matches!(base.kind, A::Base))
             }
-            A::NewMatrix(item, rows, cols, values) => {
-                let ty = Type::Matrix(Box::new(item.clone()));
+            A::NewMatrix(item, dims, values) => {
+                let ty = Type::Matrix(Box::new(item.clone()), dims.len());
                 self.validate_type(loc, &ty)?;
-                let rows = self.array_operand(rows, true)?;
-                let cols = self.array_operand(cols, true)?;
+                let dims = dims
+                    .iter()
+                    .map(|dim| self.array_operand(dim, true))
+                    .collect::<Result<_>>()?;
                 let values = values
                     .iter()
                     .map(|v| self.value_as(v, item.clone()))
                     .collect::<Result<_>>()?;
                 Ok(Expr {
                     ty,
-                    kind: E::Matrix(Box::new(rows), Box::new(cols), values),
+                    kind: E::Matrix(dims, values),
                 })
             }
-            A::Cell(base, row, col) => {
+            A::Cell(base, indices) => {
                 let array = self.expr(base)?;
                 if self.has_indexer(&array.ty) {
-                    return self.invoke(
-                        loc,
-                        array,
-                        ast::INDEX_GET,
-                        &[(**row).clone(), (**col).clone()],
-                        false,
-                        None,
+                    return self.invoke(loc, array, ast::INDEX_GET, indices, false, None);
+                }
+                let Type::Matrix(item, rank) = &array.ty else {
+                    bail!("{loc}: error CSXX2010: multiple indices require a rectangular array");
+                };
+                if indices.len() != *rank {
+                    bail!(
+                        "{loc}: error CSXX2010: expected {rank} array indices, got {}",
+                        indices.len()
                     );
                 }
-                let Type::Matrix(item) = &array.ty else {
-                    bail!("{loc}: error CSXX2010: two indices require a rectangular array");
-                };
                 let ty = *item.clone();
+                let indices = indices
+                    .iter()
+                    .map(|i| self.array_operand(i, false))
+                    .collect::<Result<_>>()?;
                 Ok(Expr {
                     ty,
-                    kind: E::Cell(
-                        Box::new(array),
-                        Box::new(self.array_operand(row, false)?),
-                        Box::new(self.array_operand(col, false)?),
-                    ),
+                    kind: E::Cell(Box::new(array), indices),
                 })
             }
             A::Index(base, index) => self.index(loc, base, index),
@@ -2670,7 +2673,7 @@ impl<'a> Checker<'a> {
                             | Type::Enum(_)
                             | Type::String
                             | Type::Task(_)
-                            | Type::Matrix(_)
+                            | Type::Matrix(_, _)
                             | Type::Array(_)
                     ),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
@@ -3059,7 +3062,7 @@ impl<'a> Checker<'a> {
                     | "ToString"
             ),
             Type::Array(_) => matches!(member, "Length" | "AsSpan" | "AsMemory"),
-            Type::Matrix(_) => matches!(member, "Length" | "Rank" | "GetLength"),
+            Type::Matrix(_, _) => matches!(member, "Length" | "Rank" | "GetLength"),
             Type::Task(_) => matches!(
                 member,
                 "IsCompleted"

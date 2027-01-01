@@ -220,13 +220,13 @@ impl Expansion {
                 name.push_str(&ty.to_string());
                 Ok(0)
             }
-            Type::Array(inner) | Type::Matrix(inner) => {
+            Type::Array(inner) | Type::Matrix(inner, _) => {
                 let depth = self.spell(inner, name, loc)?;
-                name.push_str(if matches!(ty, Type::Matrix(_)) {
-                    "[,]"
-                } else {
-                    "[]"
-                });
+                name.push('[');
+                if let Type::Matrix(_, rank) = ty {
+                    name.push_str(&",".repeat(rank - 1));
+                }
+                name.push(']');
                 Ok(depth + 1)
             }
             Type::Task(inner) => {
@@ -359,9 +359,10 @@ impl Inference<'_> {
                     }
                 }
             }
-            (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.collect(a, b, Invariant),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => self.collect(a, b, Invariant),
+            (Type::Array(a), Type::Array(b)) | (Type::Task(a), Type::Task(b)) => {
+                self.collect(a, b, Invariant)
+            }
             (Type::ByRef(a, out), Type::ByRef(b, other)) if out == other => {
                 self.collect(a, b, Invariant)
             }
@@ -436,8 +437,8 @@ pub(crate) fn more_specific<'a>(
         match (a, b) {
             (Type::Annotated(inner), other) => compare(inner, other, left, right, seen),
             (other, Type::Annotated(inner)) => compare(other, inner, left, right, seen),
+            (Type::Matrix(a, r), Type::Matrix(b, s)) if r == s => compare(a, b, left, right, seen),
             (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
             | (Type::Pointer(a), Type::Pointer(b))
             | (Type::ByRef(a, _), Type::ByRef(b, _))
             | (Type::Task(a), Type::Task(b)) => compare(a, b, left, right, seen),
@@ -478,7 +479,7 @@ pub(super) fn signature(
             Type::ByRef(t, _) => Type::ByRef(nested(t), false),
             Type::Pointer(t) => Type::Pointer(nested(t)),
             Type::Array(t) => Type::Array(nested(t)),
-            Type::Matrix(t) => Type::Matrix(nested(t)),
+            Type::Matrix(t, rank) => Type::Matrix(nested(t), *rank),
             Type::Task(t) => Type::Task(nested(t)),
             Type::Generic(n, args) => Type::Generic(
                 crate::tuples::storage(n).to_owned(),

@@ -226,7 +226,7 @@ or collection local can supply the type to `new`, for example
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
 | `T[][]` | Jagged array. `new T[n][]` allocates n null row references. Rows can have different lengths. `int[][] a = [[1], [], [2, 3]];` supplies a type for every collection. |
-| `T[,]` | Rectangular, zero-based array with checked row and column indexes. |
+| `T[,]`, `T[,,]`, … | Rectangular, zero-based arrays of rank 2 through 32 with checked coordinates. |
 | `class` | A reference to a managed object. Assignment copies the reference. |
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
@@ -241,7 +241,11 @@ order. `Rank`, `Length` and `GetLength(axis)` return the number of axes,
 total element count and size along a zero-based axis. These members also
 work on `T[]`. Empty dimensions retain their sizes. Negative lengths,
 an element count above `int.MaxValue` and invalid coordinates fail before
-access. Jagged arrays and higher ranks are outside the subset.
+access. The compiler also accepts `int[,,] volume = {{{1, 2}}, {{3, 4}}};`
+and `new float[batch, channels, height, width]`. Each level of a nested
+rectangular initializer must have a consistent extent. Specify the
+element type explicitly. A jagged array such as `int[][]` is a different
+type. Mixed jagged and rectangular rank specifiers remain unsupported.
 
 Strings, arrays, classes and interfaces can be `null`. Arrays and ordinary class instances compare by identity. [Positional records](#positional-record-classes) compare by value. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
 

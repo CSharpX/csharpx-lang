@@ -134,7 +134,7 @@ impl Emitter {
                 } else if matches!(
                     &vt,
                     Type::Array(_)
-                        | Type::Matrix(_)
+                        | Type::Matrix(_, _)
                         | Type::Class(_)
                         | Type::Decimal
                         | Type::Struct(_)

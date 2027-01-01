@@ -6,7 +6,7 @@ use crate::hir::Builtin as B;
 // neither an unmanaged constraint nor a zero-sized GC map makes a struct
 // a primitive. Resolve the element type after generic specialization.
 fn buffer_array(ty: &Type, reduced: bool) -> bool {
-    let (Type::Array(element) | Type::Matrix(element)) = ty else {
+    let (Type::Array(element) | Type::Matrix(element, _)) = ty else {
         return false;
     };
     match element.as_ref() {
@@ -836,7 +836,7 @@ impl Checker<'_> {
             }
             (crate::stdlib::SQLITE, "Intrinsic.Run") => Some((
                 B::SqliteRun,
-                Type::Matrix(Box::new(Type::String)),
+                Type::Matrix(Box::new(Type::String), 2),
                 vec![database(), string, strings(), Int, status(), strings()],
             )),
             (crate::stdlib::POSTGRES, "Intrinsic.Open") => Some((
@@ -863,7 +863,7 @@ impl Checker<'_> {
                     "Intrinsic.Begin" => scope.clone(),
                     "Intrinsic.Execute" => Int,
                     "Intrinsic.Scalar" => Type::String,
-                    "Intrinsic.Query" => Type::Matrix(Box::new(Type::String)),
+                    "Intrinsic.Query" => Type::Matrix(Box::new(Type::String), 2),
                     _ => Void,
                 };
                 Some((
@@ -889,7 +889,7 @@ impl Checker<'_> {
             }
             (crate::stdlib::POSTGRES, "Intrinsic.Run") => Some((
                 B::PostgresRun,
-                Type::Matrix(Box::new(Type::String)),
+                Type::Matrix(Box::new(Type::String), 2),
                 vec![postgres(), string, strings(), Int, status(), strings()],
             )),
             (crate::stdlib::STREAM, "Intrinsic.Busy") => {

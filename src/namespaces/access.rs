@@ -123,7 +123,7 @@ impl SourceSymbols {
         let symbol = match ty {
             Type::Task(t)
             | Type::Annotated(t)
-            | Type::Matrix(t)
+            | Type::Matrix(t, _)
             | Type::Array(t)
             | Type::Pointer(t)
             | Type::ByRef(t, _) => return self.signature(loc, audience, t),

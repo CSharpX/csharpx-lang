@@ -39,7 +39,7 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
                 );
             }
         }
-        Type::Array(element) | Type::Matrix(element) => {
+        Type::Array(element) | Type::Matrix(element, _) => {
             ensure!(
                 !matches!(**element, Type::Pointer(_)),
                 "{loc}: error CSXX2015: pointers cannot escape into arrays"
@@ -140,7 +140,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
             | Type::Class(_)
             | Type::String
             | Type::Array(_)
-            | Type::Matrix(_)
+            | Type::Matrix(_, _)
             | Type::Task(_) => 8,
             Type::Struct(name) if stdlib::is_vector128(name) => 16,
             Type::Struct(name) if stdlib::is_vector256(name) => 32,
@@ -498,13 +498,14 @@ impl Checker<'_> {
                 kind: E::ObjectField(Box::new(base), index),
             });
         }
-        if name == "Rank" && matches!(base.ty, Type::Matrix(_) | Type::Array(_)) {
+        if name == "Rank" && matches!(base.ty, Type::Matrix(_, _) | Type::Array(_)) {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Builtin(crate::hir::Builtin::Rank, vec![base]),
             });
         }
-        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_) | Type::Matrix(_)) {
+        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_) | Type::Matrix(_, _))
+        {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
@@ -1438,7 +1439,7 @@ impl Checker<'_> {
                 };
                 indexed(item, length)?
             }
-            Type::Array(elem) | Type::Matrix(elem) => {
+            Type::Array(elem) | Type::Matrix(elem, _) => {
                 let item = Expr {
                     ty: *elem.clone(),
                     kind: E::Index(Box::new(receiver()), Box::new(index())),

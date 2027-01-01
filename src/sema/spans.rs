@@ -94,7 +94,7 @@ impl Type {
             | Self::Pointer(t)
             | Self::Annotated(t)
             | Self::Task(t)
-            | Self::Matrix(t)
+            | Self::Matrix(t, _)
             | Self::Array(t) => t.contains_span_view(),
             Self::Generic(_, args) => self.span_view() || args.iter().any(Self::contains_span_view),
             _ => self.span_view(),
@@ -163,7 +163,7 @@ pub(super) fn contains_ref_like_type(ty: &Type, layouts: &aggregates::Layouts) -
         | Type::Pointer(t)
         | Type::Annotated(t)
         | Type::Task(t)
-        | Type::Matrix(t)
+        | Type::Matrix(t, _)
         | Type::Array(t) => contains_ref_like_type(t, layouts),
         Type::Generic(_, args) => {
             is_ref_like_type(ty, layouts) || args.iter().any(|a| contains_ref_like_type(a, layouts))

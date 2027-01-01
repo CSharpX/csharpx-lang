@@ -103,10 +103,11 @@ pub(crate) fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Ex
             child(a);
             child(b);
         }
-        Cell(a, b, c) => {
-            child(a);
-            child(b);
-            child(c);
+        Cell(base, indices) => {
+            child(base);
+            for index in indices {
+                child(index);
+            }
         }
         Choice(a, b, c) => {
             child(a);
@@ -115,10 +116,10 @@ pub(crate) fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Ex
                 child(c);
             }
         }
-        Matrix(a, b, items) => {
-            child(a);
-            child(b);
-            items.iter_mut().for_each(child);
+        Matrix(extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                child(v);
+            }
         }
         Array(a, items) | InstanceCall(_, a, items) => {
             child(a);

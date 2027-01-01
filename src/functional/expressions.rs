@@ -206,13 +206,14 @@ impl Context<'_> {
                 }
                 elem.map(|t| Type::Array(Box::new(t)))
             }
-            E::NewMatrix(t, a, b, items) => {
-                self.expr(a, None)?;
-                self.expr(b, None)?;
+            E::NewMatrix(t, extents, items) => {
+                for arg in extents.iter_mut() {
+                    self.expr(arg, None)?;
+                }
                 for v in items {
                     self.expr(v, Some(t))?;
                 }
-                Some(Type::Matrix(Box::new(t.clone())))
+                Some(Type::Matrix(Box::new(t.clone()), extents.len()))
             }
             E::With(base, fields) => {
                 let owner = self.expr(base, None)?;
@@ -514,10 +515,11 @@ impl Context<'_> {
                     _ => t.as_ref().and_then(element),
                 }
             }
-            E::Cell(owner, i, j) => {
+            E::Cell(owner, indices) => {
                 let t = self.expr(owner, None)?;
-                self.expr(i, None)?;
-                self.expr(j, None)?;
+                for index in indices {
+                    self.expr(index, None)?;
+                }
                 t.as_ref().and_then(element)
             }
             E::Choice(test, a, b) => {

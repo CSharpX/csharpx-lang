@@ -419,12 +419,14 @@ impl<'a> Reader<'a> {
         if node.kind() == "array_type" {
             if self.matrix_rank(node)? {
                 let rank = self.field(node, "rank")?;
-                if parts(rank).len() != 3 {
+                let arity = self.rectangular_arity(rank)?;
+                if named(rank).next().is_some() {
                     return Err(self.unsupported(rank));
                 }
-                return Ok(Type::Matrix(Box::new(
-                    self.ty(self.field(node, "type")?, false)?,
-                )));
+                return Ok(Type::Matrix(
+                    Box::new(self.ty(self.field(node, "type")?, false)?),
+                    arity,
+                ));
             }
             let (element, size) = self.array_type(node)?;
             if size.is_some() {
@@ -691,11 +693,11 @@ impl<'a> Reader<'a> {
                         loc: self.loc(*value),
                         kind: self.array_init(Some(element.as_ref().clone()), *value)?,
                     },
-                    (Some(Type::Matrix(element)), "initializer_expression") => Expr {
+                    (Some(Type::Matrix(element, rank)), "initializer_expression") => Expr {
                         label: None,
                         qualifier: None,
                         loc: self.loc(*value),
-                        kind: self.matrix_init(element.as_ref().clone(), *value)?,
+                        kind: self.matrix_init(element.as_ref().clone(), *rank, *value)?,
                     },
                     _ => self.expr(*value)?,
                 };

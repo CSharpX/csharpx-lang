@@ -100,7 +100,13 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
             normalize_expr_locs(a, base_line);
             normalize_expr_locs(b, base_line);
         }
-        E::Choice(a, b, c) | E::Cell(a, b, c) => {
+        E::Cell(base, indices) => {
+            normalize_expr_locs(base, base_line);
+            for index in indices {
+                normalize_expr_locs(index, base_line);
+            }
+        }
+        E::Choice(a, b, c) => {
             normalize_expr_locs(a, base_line);
             normalize_expr_locs(b, base_line);
             normalize_expr_locs(c, base_line);
@@ -120,11 +126,9 @@ fn normalize_expr_locs(expr: &mut ast::Expr, base_line: Option<usize>) {
             }
             normalize_expr_locs(term, base_line);
         }
-        E::NewMatrix(_, r, c, items) => {
-            normalize_expr_locs(r, base_line);
-            normalize_expr_locs(c, base_line);
-            for item in items {
-                normalize_expr_locs(item, base_line);
+        E::NewMatrix(_, extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                normalize_expr_locs(v, base_line);
             }
         }
         E::NewArray(_, len, items) => {
@@ -484,16 +488,15 @@ fn remap_expr_fns(expr: &mut Expr, map: &HashMap<usize, usize>) {
                 remap_expr_fns(alt, map);
             }
         }
-        E::Cell(a, b, c) => {
-            remap_expr_fns(a, map);
-            remap_expr_fns(b, map);
-            remap_expr_fns(c, map);
+        E::Cell(base, indices) => {
+            remap_expr_fns(base, map);
+            for index in indices {
+                remap_expr_fns(index, map);
+            }
         }
-        E::Matrix(r, c, items) => {
-            remap_expr_fns(r, map);
-            remap_expr_fns(c, map);
-            for item in items {
-                remap_expr_fns(item, map);
+        E::Matrix(extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                remap_expr_fns(v, map);
             }
         }
         E::Array(len, items) => {

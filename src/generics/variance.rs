@@ -86,7 +86,7 @@ impl Expansion {
             }
             Type::ByRef(t, _)
             | Type::Array(t)
-            | Type::Matrix(t)
+            | Type::Matrix(t, _)
             | Type::Pointer(t)
             | Type::Task(t) => self.check_position(c, loc, t, Invariant)?,
             _ => {}

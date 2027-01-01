@@ -1385,14 +1385,16 @@ static void runtime_fault(FaultKind kind, const char *reason) {
     csxx_raise(fault_tags[kind], csxx_string(reason, (int64_t)strlen(reason)));
 }
 
-static Array *new_array(int32_t length, int64_t element_size, const int64_t *layout, int mode) {
+static Array *array_with_trailer(int32_t length, int64_t element_size, const int64_t *layout,
+                                 int mode, size_t trailer) {
     if (length < 0) {
         runtime_fault(FAULT_OVERFLOW, "negative array length");
         return NULL;
     }
-    if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array)) / (size_t)element_size)
+    if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array) - trailer) / (size_t)element_size)
         FAIL("invalid array size");
-    Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY, mode);
+    Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size + trailer,
+                                    GC_ARRAY, mode);
     array->length = length;
     array->rank = 1;
     array->stride = element_size;
@@ -1401,6 +1403,10 @@ static Array *new_array(int32_t length, int64_t element_size, const int64_t *lay
     atomic_init(&array->owners, 1);
 #endif
     return array;
+}
+
+static Array *new_array(int32_t length, int64_t element_size, const int64_t *layout, int mode) {
+    return array_with_trailer(length, element_size, layout, mode, 0);
 }
 
 void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
@@ -1489,6 +1495,39 @@ void *csxx_matrix(int32_t rows, int32_t columns, int64_t element_size, const int
     return array;
 }
 
+// Ranks above two store immutable extents after the last element, outside
+// the GC-scanned range. A byte array may leave this trailer unaligned.
+// Scalar worker proxies must read the backing array, not the proxy header.
+static unsigned char *array_extents(Array *array) {
+    return array_storage(array)->data + (size_t)array->length * (size_t)array->stride;
+}
+
+void *csxx_rectangular(int32_t rank, const int32_t *shape, int64_t stride, const int64_t *layout) {
+    if (rank < 3 || rank > 32) FAIL("invalid rectangular array rank");
+    int32_t count = 1;
+    for (int32_t i = 0; i < rank; ++i) {
+        if (shape[i] < 0) {
+            runtime_fault(FAULT_OVERFLOW, "negative array length");
+            return NULL;
+        }
+        if (!shape[i]) count = 0;
+    }
+    if (count) {
+        for (int32_t i = 0; i < rank; ++i) {
+            if (shape[i] > INT32_MAX / count) {
+                runtime_fault(FAULT_OVERFLOW, "array length overflow");
+                return NULL;
+            }
+            count *= shape[i];
+        }
+    }
+    size_t bytes = (size_t)rank * sizeof(int32_t);
+    Array *array = array_with_trailer(count, stride, layout, ZEROED, bytes);
+    array->rank = rank;
+    memcpy(array_extents(array), shape, bytes);
+    return array;
+}
+
 int32_t csxx_length(void *value) {
     if (!value) FAIL("null array reference");
     return ((Array *)value)->length;
@@ -1507,6 +1546,11 @@ int32_t csxx_dimension(void *value, int32_t axis) {
         return 0;
     }
     if (rank == 1) return array->length;
+    if (rank > 2) {
+        int32_t extent;
+        memcpy(&extent, array_extents(array) + (size_t)axis * sizeof extent, sizeof extent);
+        return extent;
+    }
     return axis == 0 ? array->rows : array->columns;
 }
 
@@ -1555,6 +1599,33 @@ void *csxx_at2(void *value, int32_t row, int32_t column, int64_t element_size) {
     }
     // Both coordinates are in range and rows * columns fits in int32_t.
     return csxx_at(array, row * array->columns + column, element_size);
+}
+
+void *csxx_at_rank(void *value, int32_t rank, const int32_t *indices, int64_t stride) {
+    Array *array = value;
+    if (!array) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return NULL;
+    }
+    if (rank < 3 || rank > 32 || array->rank != rank) FAIL("array rank mismatch");
+    // A zero extent can follow an arbitrarily large prefix. Short-circuit
+    // empty shapes before computing any partial products.
+    if (array->length == 0) {
+        runtime_fault(FAULT_INDEX, "empty array");
+        return NULL;
+    }
+    const unsigned char *dims = array_extents(array);
+    int32_t offset = 0;
+    for (int32_t i = 0; i < rank; ++i) {
+        int32_t extent;
+        memcpy(&extent, dims + (size_t)i * sizeof extent, sizeof extent);
+        if ((uint32_t)indices[i] >= (uint32_t)extent) {
+            runtime_fault(FAULT_INDEX, "array index out of bounds");
+            return NULL;
+        }
+        offset = offset * extent + indices[i];
+    }
+    return csxx_at(array, offset, stride);
 }
 
 // Accept scalar values only. The C# Length property counts UTF-16 code units.

@@ -886,7 +886,7 @@ impl Expansion {
 
     fn contains_witness(&self, ty: &Type) -> bool {
         match ty {
-            Type::Array(item) | Type::Matrix(item) | Type::Task(item) => {
+            Type::Array(item) | Type::Matrix(item, _) | Type::Task(item) => {
                 self.contains_witness(item)
             }
             Type::Struct(name) | Type::Class(name) => {
@@ -1012,7 +1012,7 @@ impl Expansion {
             | Type::Pointer(t)
             | Type::Annotated(t)
             | Type::Task(t)
-            | Type::Matrix(t)
+            | Type::Matrix(t, _)
             | Type::Array(t) => self.contains_ref_like(t),
             Type::Generic(_, args) => {
                 self.is_ref_like(ty) || args.iter().any(|a| self.contains_ref_like(a))

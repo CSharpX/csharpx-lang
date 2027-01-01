@@ -54,10 +54,12 @@ impl Reader<'_> {
             "element_binding_expression" if args.is_none() => {
                 match named(binding).collect::<Vec<_>>().as_slice() {
                     [index] => E::Index(obj, Box::new(self.argument(*index, false)?)),
-                    [row, col] => E::Cell(
+                    indices if indices.len() >= 2 => E::Cell(
                         obj,
-                        Box::new(self.argument(*row, false)?),
-                        Box::new(self.argument(*col, false)?),
+                        indices
+                            .iter()
+                            .map(|index| self.argument(*index, false))
+                            .collect::<Result<_>>()?,
                     ),
                     _ => return Err(self.unsupported(binding)),
                 }

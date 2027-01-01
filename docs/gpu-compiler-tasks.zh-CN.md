@@ -7,12 +7,12 @@
 | 顺序 | 谁来做 | 具体交付 | 通过条件 |
 |---|---|---|---|
 | 1 | 主机编译器 | `System.Array` 引用、元素类型凭据和秩检查 | `array_reference` 输出 11，错误类型抛异常，原矩阵和转换结果共享写入 |
-| 2 | 主机编译器 | 三维及以上矩形数组、动态秩创建 | `array_rank_three` 输出 4，`TensorAccessor<T>.ToNDArray` 可保留秩复制 |
+| 2 | 主机编译器 | 动态秩创建（静态 2 至 32 维已通过） | `array_rank_three` 输出 4，`TensorAccessor<T>.ToNDArray` 可保留秩复制 |
 | 3 | 主机编译器 | `object` 根类型、虚槽、装箱和拆箱 | `boxed_equals` 输出 True，`Equals(object)` 覆盖和泛型调用一致 |
 | 4 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 5 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-加入矩阵连乘和数组探针后，64 个相同探针中 NVIDIA 通过 61，Ascend SIMT 通过 60，A2、A3 各通过 59。主机端的前三项在四个目标中均未通过。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+加入矩阵连乘和数组探针后，64 个相同探针中 NVIDIA 通过 62，Ascend SIMT 通过 61，A2、A3 各通过 60。共同的主机缺口是 `array_reference` 和 `boxed_equals`。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -32,7 +32,7 @@ PY
 ```
 
 探针源文件在 [tools/probe_gpu_compiler.py](../tools/probe_gpu_compiler.py)。下面的代码分别保存为独立 `.csxx` 文件，用 `target/debug/csxx run <文件> --release` 执行。正例和异常路径都需要加入回归。
-三个完整示例已分别通过 Roslyn 5.9 与 .NET 10 的编译和执行，注释为参照输出。它们在当前 CSharpX 上仍是待实现的目标。
+三个完整示例已分别通过 Roslyn 5.9 与 .NET 10 的编译和执行，注释为参照输出。静态多维数组示例也通过了当前 CSharpX。
 
 ## 1　数组基类的类型擦除与受检转换
 
@@ -80,10 +80,10 @@ try { a[0, 3, 0] = 7; throw new Exception(); }
 catch (IndexOutOfRangeException) { }
 ```
 
-- [parser/aggregates.rs](../src/parser/aggregates.rs) 的 `array_type`、`new_array`、`index` 目前有一维和二维专用路径。建议保留快路径，新增 `RectArray(Box<Type>, rank)`、`NewRect(element, lengths, init)`、`RectIndex(base, indices)`。秩由同一个方括号内的逗号数加一决定。`T[,][]` 与 `T[][,]` 保留嵌套顺序。
-- [sema/aggregates.rs](../src/sema/aggregates.rs) 中逐个绑定长度和坐标，校验秩、坐标数及嵌套初始化器各层长度。按源顺序求值且每个表达式仅一次，读、普通赋值、复合赋值和 `ref` 取址共用同一地址计算。泛型替换、类型名编码、`is`、`typeof`、重载和诊断都要含秩。
-- 运行时建议新增 `csxx_rect(rank, lengths, stride, layout, element)`。先验证**每一维**非负，再处理空维。存在零维时总长度为 0 并保留所有维度。否则乘法前检查 `n > INT32_MAX / extent`，再校验头部、维表、对齐填充及数据字节之和不溢出。维表与数组共生命周期，不能保存调用方栈地址。保持 `Array.rows/pool_state` 联合字段在向量上的原有语义。`csxx_dimension` 现只处理秩 1、2，需要扩展。
-- LLVM 先求值全部坐标，再逐维执行 `(uint)index >= (uint)extent` 检查，成功后按 `flat = flat * extent + index` 展开。只检查最终扁平下标会把 `a[0,3,0]` 错写为 `a[1,0,0]`。经 `bounds::array_storage` 取当前存储，结合精确步长寻址。维表和填充不能进入元素扫描区域。
+- [parser/aggregates.rs](../src/parser/aggregates.rs) 支持按显式元素类型创建 2 至 32 维矩形数组。`Type::Matrix(element, rank)` 把秩带入泛型特化、类型推断和重载。`NewMatrix` 保存按源码顺序排列的维度表达式，`Cell` 保存完整坐标。矩形和锯齿混合的秩声明仍未开放。
+- [sema.rs](../src/sema.rs) 复用 `array_operand` 检查每个维度和下标。普通赋值先求接收者与坐标，再求右侧值，最后检查地址。复合赋值在右侧求值前先读旧值。`ref`、自增和复合赋值不能重复执行坐标表达式。
+- [runtime/csxx.c](../runtime/csxx.c) 的 `csxx_rectangular` 先拒绝任意负维度，再处理空维，非空时在每次乘法前做除法上界检查。3 至 32 维的长度向量紧跟元素区，不占用现有向量和矩阵的头字段。奇数字节数组必须用 `memcpy` 读写未对齐的长度。工作线程通过 `array_storage` 解析代理。`csxx_at_rank` 按轴检查再计算行主序偏移。
+- [LLVM](../src/llvm.rs) 的 `dimension_vector` 在入口块分配定长 i32 坐标区，循环内复用，二阶矩阵仍调用原来的 `csxx_matrix` 与 `csxx_at2`。运行 [choices.rs](../tests/choices.rs) 可检查空轴、溢出、32 维上界、GC、共享数组、求值顺序及 [Roslyn 同源程序](../tests/compatibility/match/rectangular_ranks.csxx)。与二维一致，超大有符号下标不会丢弃高 32 位后继续写入。
 - 给 [TensorAccessor.csxx](../libraries/TorchSharp/TensorAccessor.csxx) 提供动态秩、静态元素类型的数组分配和按逻辑位置写入。`ToNDArray` 对转置、切片、空维和非零偏移分别创建独立副本。测试修改返回数组不影响张量，释放张量后副本仍有效。顺序和标量返回行为按锁定的 TorchSharp 源码核对。
 
 [上游 TensorAccessor](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Utils/TensorAccessor.cs#L59) 的标量返回长度为 1 的 `T[]`。其余输入保留各维长度。可先把 `Array.CreateInstance(typeof(T), lengths)` 的元素类型在泛型特化后静态确定，再单独处理动态 `System.Type`。

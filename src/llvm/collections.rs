@@ -241,7 +241,7 @@ impl Emitter {
                 let same = self.queue_equal(t, a, b);
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
-            Type::Array(_) | Type::Matrix(_) if self.shared_arrays => {
+            Type::Array(_) | Type::Matrix(_, _) if self.shared_arrays => {
                 let same = self.value(format_args!("call i32 @csxx_array_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
@@ -339,7 +339,7 @@ impl Emitter {
             | Type::String
             | Type::Class(_)
             | Type::Array(_)
-            | Type::Matrix(_)
+            | Type::Matrix(_, _)
             | Type::Null => self.value(format_args!(
                 "call i32 @csxx_hash(ptr {v}, i32 {})",
                 i32::from(nested)

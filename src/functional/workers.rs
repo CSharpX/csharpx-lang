@@ -14,7 +14,7 @@ impl Binding {
 }
 
 fn handle(ty: &Type) -> bool {
-    matches!(plain(ty), Type::Array(t) | Type::Matrix(t) if t.shareable_element())
+    matches!(plain(ty), Type::Array(t) | Type::Matrix(t, _) if t.shareable_element())
         || matches!(plain(ty), Type::Struct(n) if n == stdlib::BYTE_MEMORY)
         || matches!(
             parts(ty),
@@ -127,7 +127,7 @@ impl Context<'_> {
             return Ok(false);
         }
         let parameter = |ty: &Type| matches!(ty,Type::Struct(n) if self.type_params.contains(n));
-        if handle(t) || matches!(t,Type::Array(e)|Type::Matrix(e) if parameter(e)) {
+        if handle(t) || matches!(t,Type::Array(e)|Type::Matrix(e, _) if parameter(e)) {
             return Ok(false);
         }
         ensure!(

@@ -51,7 +51,7 @@ pub(super) fn valid_const_type(ty: &Type) -> bool {
                 | Type::Enum(_)
                 | Type::Class(_)
                 | Type::Array(_)
-                | Type::Matrix(_)
+                | Type::Matrix(_, _)
         )
 }
 
@@ -299,7 +299,7 @@ impl ConstEnv<'_, '_> {
                 ty: Decimal,
                 kind: E::Decimal([0, 0]),
             },
-            Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_) => Expr {
+            Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_, _) => Expr {
                 ty: ty.clone(),
                 kind: E::Null,
             },
@@ -309,7 +309,7 @@ impl ConstEnv<'_, '_> {
 
     fn convert_const(loc: &Loc, value: Expr, target: Type, mode: Overflow) -> Result<Expr> {
         if value.ty == target {
-            if matches!(target, Type::Class(_) | Type::Array(_) | Type::Matrix(_))
+            if matches!(target, Type::Class(_) | Type::Array(_) | Type::Matrix(_, _))
                 && !matches!(value.kind, E::Null)
             {
                 bail!(
@@ -321,7 +321,7 @@ impl ConstEnv<'_, '_> {
         if value.ty == Null {
             if matches!(
                 target,
-                Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_)
+                Type::String | Type::Class(_) | Type::Array(_) | Type::Matrix(_, _)
             ) {
                 return Ok(Expr {
                     ty: target,

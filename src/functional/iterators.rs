@@ -56,9 +56,8 @@ pub(super) fn expr_has_await(e: &Expr) -> bool {
         | E::Pattern(_, a, b)
         | E::Bind(_, a, b, _)
         | E::Guard(_, a, b) => expr_has_await(a) || expr_has_await(b),
-        E::Cell(a, b, c) | E::Choice(a, b, c) => {
-            expr_has_await(a) || expr_has_await(b) || expr_has_await(c)
-        }
+        E::Cell(base, indices) => expr_has_await(base) || indices.iter().any(expr_has_await),
+        E::Choice(a, b, c) => expr_has_await(a) || expr_has_await(b) || expr_has_await(c),
         E::Call(_, args) | E::GenericCall(_, _, args) | E::Sequence(args) => {
             args.iter().any(expr_has_await)
         }
@@ -82,9 +81,7 @@ pub(super) fn expr_has_await(e: &Expr) -> bool {
         E::NewArray(_, len, items) => {
             len.as_deref().is_some_and(expr_has_await) || items.iter().any(expr_has_await)
         }
-        E::NewMatrix(_, r, c, items) => {
-            expr_has_await(r) || expr_has_await(c) || items.iter().any(expr_has_await)
-        }
+        E::NewMatrix(_, extents, values) => extents.iter().chain(values).any(expr_has_await),
         E::StackAlloc(_, n) => expr_has_await(n),
         E::Switch(arms, def) => {
             arms.iter()
@@ -1453,7 +1450,13 @@ fn rewrite_this_in_expr(e: &mut Expr, replacement: &str, on_this_field: bool) {
             rewrite_this_in_expr(a, replacement, on_this_field);
             rewrite_this_in_expr(b, replacement, on_this_field);
         }
-        E::Cell(a, b, c) | E::Choice(a, b, c) => {
+        E::Cell(base, indices) => {
+            rewrite_this_in_expr(base, replacement, on_this_field);
+            for index in indices {
+                rewrite_this_in_expr(index, replacement, on_this_field);
+            }
+        }
+        E::Choice(a, b, c) => {
             rewrite_this_in_expr(a, replacement, on_this_field);
             rewrite_this_in_expr(b, replacement, on_this_field);
             rewrite_this_in_expr(c, replacement, on_this_field);
@@ -1508,11 +1511,9 @@ fn rewrite_this_in_expr(e: &mut Expr, replacement: &str, on_this_field: bool) {
                 rewrite_this_in_expr(i, replacement, on_this_field);
             }
         }
-        E::NewMatrix(_, r, c, items) => {
-            rewrite_this_in_expr(r, replacement, on_this_field);
-            rewrite_this_in_expr(c, replacement, on_this_field);
-            for i in items {
-                rewrite_this_in_expr(i, replacement, on_this_field);
+        E::NewMatrix(_, extents, values) => {
+            for v in extents.iter_mut().chain(values) {
+                rewrite_this_in_expr(v, replacement, on_this_field);
             }
         }
         E::StackAlloc(_, n) => rewrite_this_in_expr(n, replacement, on_this_field),
@@ -1744,7 +1745,13 @@ impl SyncStateCompiler {
                 self.rewrite_expr(a);
                 self.rewrite_expr(b);
             }
-            E::Cell(a, b, c) | E::Choice(a, b, c) => {
+            E::Cell(base, indices) => {
+                self.rewrite_expr(base);
+                for index in indices {
+                    self.rewrite_expr(index);
+                }
+            }
+            E::Choice(a, b, c) => {
                 self.rewrite_expr(a);
                 self.rewrite_expr(b);
                 self.rewrite_expr(c);
@@ -1799,11 +1806,9 @@ impl SyncStateCompiler {
                     self.rewrite_expr(i);
                 }
             }
-            E::NewMatrix(_, r, c, items) => {
-                self.rewrite_expr(r);
-                self.rewrite_expr(c);
-                for i in items {
-                    self.rewrite_expr(i);
+            E::NewMatrix(_, extents, values) => {
+                for v in extents.iter_mut().chain(values) {
+                    self.rewrite_expr(v);
                 }
             }
             E::StackAlloc(_, n) => self.rewrite_expr(n),

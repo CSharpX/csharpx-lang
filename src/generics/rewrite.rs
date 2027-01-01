@@ -128,7 +128,7 @@ impl<'a> Rewrite<'a> {
                 }
             }
             Type::Task(element)
-            | Type::Matrix(element)
+            | Type::Matrix(element, _)
             | Type::Array(element)
             | Type::Pointer(element)
             | Type::ByRef(element, _) => self.ty(loc, element)?,
@@ -277,15 +277,19 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::NewMatrix(ty, rows, cols, values) => {
+            E::NewMatrix(ty, extents, values) => {
                 self.ty(loc, ty)?;
-                self.expr(rows)?;
-                self.expr(cols)?;
-                for v in values {
+                for v in extents.iter_mut().chain(values) {
                     self.expr(v)?;
                 }
             }
-            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+            E::Cell(base, indices) => {
+                self.expr(base)?;
+                for index in indices {
+                    self.expr(index)?;
+                }
+            }
+            E::Choice(test, yes, no) => {
                 self.expr(test)?;
                 self.expr(yes)?;
                 self.expr(no)?;

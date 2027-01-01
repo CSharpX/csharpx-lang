@@ -56,7 +56,7 @@ fn check_type(
         Type::Decimal if is_kernel => bail!(
             "{loc}: error CSXX2031: 'decimal' software arithmetic runtime is unavailable in {profile_label} memory profile; use integer or IEEE-754 floating-point types"
         ),
-        Type::Array(_) | Type::Matrix(_) => bail!(
+        Type::Array(_) | Type::Matrix(_, _) => bail!(
             "{loc}: error CSXX2031: managed array type '{ty}' in {context} requires the GC runtime and is unavailable in {profile_label} memory profile; use stackalloc Span<T>, [InlineArray], NativeBuffer<T>, or NativeMemory"
         ),
         Type::Task(_) => bail!(
@@ -780,7 +780,7 @@ fn check_expr(
             check_expr(x, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Length(x) => {
-            if matches!(x.ty, Type::Array(_) | Type::Matrix(_)) {
+            if matches!(x.ty, Type::Array(_) | Type::Matrix(_, _)) {
                 bail!(
                     "{loc}: error CSXX2031: managed array operations are unavailable in {profile_label} memory profile"
                 );
@@ -827,10 +827,20 @@ fn check_expr(
             check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
             check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)
         }
-        E::Cell(a, b, c) => {
-            check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
-            check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)?;
-            check_expr(c, loc, definitions, contracts, is_kernel, visited, queue)
+        E::Cell(base, indices) => {
+            check_expr(base, loc, definitions, contracts, is_kernel, visited, queue)?;
+            for index in indices {
+                check_expr(
+                    index,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
+            }
+            Ok(())
         }
         E::Choice(a, b, c) => {
             check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;

@@ -2,6 +2,47 @@ static unsafe class Kernels
 {
     private static int Count(bool selected) => __syncthreads_count(selected);
 
+    // Run on full warps and a five-lane tail. All collectives execute
+    // unconditionally before any per-lane checks (including short circuit).
+    public static void Groups(int* output)
+    {
+        int i = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+        int lanes = blockDim.x * blockDim.y * blockDim.z;
+        int lane = i % warpSize;
+        int remaining = lanes - (i - lane);
+        int n = remaining < warpSize ? remaining : warpSize;
+        int parity = lane & 1;
+        uint active = __activemask();
+        uint peers = __match_any_sync(0xffffffffu, parity);
+        uint wide = __match_any_sync(active, 7L + ((long)parity << 39));
+        uint zeros = __match_any_sync(0xffffffffu, parity == 0 ? 0.0f : -0.0f);
+        int equal = -1;
+        int mixed = -1;
+        uint all = __match_all_sync(0xffffffffu, 4294967301UL + (ulong)blockIdx.x, &equal);
+        uint none = __match_all_sync(__activemask(), (uint)parity, &mixed);
+        int total = __reduce_add_sync(active, lane - 12);
+        uint wrapped = __reduce_add_sync(0xffffffffu, 0x80000000u + (uint)lane);
+        int lo = __reduce_min_sync(0xffffffffu, lane - 12);
+        int hi = __reduce_max_sync(0xffffffffu, lane - 12);
+        uint key = 0xfffffff0u + (uint)lane;
+        uint least = __reduce_min_sync(0xffffffffu, key);
+        uint most = __reduce_max_sync(0xffffffffu, key);
+        uint bit = 1u << lane;
+        uint keep = __reduce_and_sync(0xffffffffu, ~bit);
+        uint any = __reduce_or_sync(active, bit);
+        uint xor = __reduce_xor_sync(0xffffffffu, (uint)lane);
+
+        uint expected = n == 32 ? 0xffffffffu : 31u;
+        uint group = expected & (parity == 0 ? 0x55555555u : 0xaaaaaaaau);
+        bool correct = active == expected && peers == group && wide == group && zeros == group
+            && all == expected && equal == 1 && none == 0u && mixed == 0
+            && total == n * (n - 1) / 2 - 12 * n && wrapped == (n == 32 ? 496u : 0x8000000au)
+            && lo == -12 && hi == n - 13 && least == (n == 32 ? 0u : 0xfffffff0u)
+            && most == (n == 32 ? 0xffffffffu : 0xfffffff4u)
+            && keep == ~expected && any == expected && xor == (n == 32 ? 0u : 4u);
+        output[blockIdx.x * lanes + i] = correct ? 1 : 0;
+    }
+
     public static void Vote(int* output)
     {
         int lane = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);

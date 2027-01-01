@@ -3031,3 +3031,22 @@ TileStore(output,(x+first)*gain+last,count);
 3. `gpu/effects.rs::Flow::visit` 把非指针局部值的槽号用作私有来源。沿着赋值、帮助函数返回别名、循环回边反向传播读写位。`Set(&flag)` 不会把所有输入数组都标为读写。`gpu/uniform.rs::expr` 将可被间接写入的槽及取址表达式标成可能随 lane 变化，循环和间接调用的既有不动点计算负责传播。即使初始值固定，别名写入后也不能放心地用它控制屏障。
 4. 在 `Flow::solve` 里将非指针槽的写位提取成 `Summary.indirect_writes`，清除这些槽的访问位，再按形参数量截断。按值传入的标量即使在函数内被取址也不能算宿主缓冲区。未知 HIR 保守标记。先让 `blocks::collect` 删掉声明标记，再跑一次 `effects::infer`。结果供只读全局检查、块内访问检查、收敛检查和启动 ABI 共用。回归同时覆盖 `Read(&flag)` 不改变原值和通过返回别名的 `Alias` 写入。下一步可在调用点专门化只读形参，进一步证明 `if (Read(&flag) == 0)` 本身也是一致的。
 5. `cargo test --test gpu -- private_arrays aiv_address address_taken_locals` 覆盖 `examples/GpuScratch` 的指针别名读写、AIV C++ 模型、不含数组的私有地址和间接写入后分歧屏障。`tools/verify_gpu_ptx.py` 同时检查设备 PTX 和主机启动器。
+
+## P0.70 Warp 匹配、整数归约与掩码传播
+
+**参考语义。** [CUDA 12.6 匹配](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#warp-match-functions)和[整数归约](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#warp-reduce-functions)确定参数和返回类型。[PTX match](https://docs.nvidia.com/cuda/archive/12.6.0/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-match-sync)只比较掩码中尚未退出的通道。昇腾 950 的 [asc_reduce_add](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_reduce_functions/asc_reduce_add.md)、[asc_reduce_min](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_reduce_functions/asc_reduce_min.md)、[asc_reduce_max](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_reduce_functions/asc_reduce_max.md)对活跃通道归约，接口没有显式的 CUDA 成员掩码。
+
+```csharp
+uint mask = __activemask();
+uint peers = __match_any_sync(mask, key);
+int equal = 0;
+uint unanimous = __match_all_sync(mask, key, &equal);
+int sum = __reduce_add_sync(mask, value);
+```
+
+1. `src/gpu/warp.rs::declare` 在绑定后区分匹配的 6 种类型和归约的 9 个签名。`int/uint/long/ulong/float/double` 逐位匹配，`-0.0f` 与 `+0.0f` 属于两组，相同 NaN 位型属于同一组。`double` 沿用后端的 FP64 能力检查。加法按模 2³² 回绕，最值按有无符号分别比较，位运算仅声明 `uint`。`gpu/effects.rs::intrinsic` 把 match-all 的参数 2 标为纯写，走 P0.69 的局部地址分析。
+2. `src/gpu/check.rs::check_calls` 将 `warp_match_reduce` 自叶子传到调用者。仅使用投票/交换的设备模块不用解析新的 SDK 符号。`warp/masks.rs::Masks::infer` 给每个设备函数的返回值和局部槽分配结点。每条赋值、实参到形参、return 到返回槽都增加一条定义。全 1 和直接 `__activemask()` 是种子。加载和帮助函数返回建立依赖边。未识别写入、复合赋值、宿主传参和 `indirect_writes` 阻断证明。
+3. 将有定义、未阻断且待满足边数为零的结点放入队列。弹出结点后，逐个将使用方计数减一。计数归零且未阻断时继续入队。无种子的环无法自证。时间和附加空间均为 O(槽数 + 边数)。这一步只证明掩码来源。`uniform.rs` 另行保证 950 上的调用点收敛，覆盖短路、提前退出、帮助函数和循环。当前按函数合并全部调用点，若同一 `Id(uint)` 分别接收全掩码和普通整数，两个调用都会失去证明。下一步按实参的已知/未知位图特化，限制每个函数的实例数，超限保留保守版本。
+4. `runtime/gpu/warp_device.hpp` 在 SM 70 及以上用 `__match_*_sync`，SM 80 及以上用 `__reduce_*_sync`。旧目标先 `__ballot_sync(mask,1)`，所有参与者共同枚举实际成员。950 直接用活跃集合及原生加/最值。其余归约在完整 warp 做 5 轮 XOR 蝶形，尾部按置位枚举，第一项做初始值，避免从未参与线程读取。match-all 只广播第一项再投票。match-any 按成员广播原始位。每个通道都先完成交换，再分支合并结果。
+5. `runtime/gpu/cpu.hpp::Barrier::exchange` 先将请求掩码裁到物理尾部。完整发布后，归约只算一次，匹配按每个接收者的 key 枚举。当前锁内快照写完再唤醒，避免下一轮覆盖本轮输入。操作类型、符号或宽度不一致可导致 719。CPU 的动态 `__activemask()` 仍只支持汇合点。950 拒绝未证明掩码和分歧调用。A2/A3 没有这套 SIMT 路径，使用整块归约或显式数据并行算子。
+6. `cargo test --test gpu -- simt_collectives warp_` 覆盖 3D 块、37 线程、稀疏掩码、失配、指针读写与证明反例。`tests/gpu/warp_model.cpp` 用独立循环计算期望值，演练 950 和旧版 NVIDIA 的交换算法。`tools/verify_gpu_ptx.py --arch sm_60/sm_75/sm_80` 分别检查无新指令、仅有匹配、匹配加归约三种组合（每次传一个架构）。这两种检查都不能替代在目标卡执行 `examples/GpuCollectives`。

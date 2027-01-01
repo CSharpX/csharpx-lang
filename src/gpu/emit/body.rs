@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 struct Body<'a> {
     module: &'a Module,
+    function: usize,
     backend: Backend,
     entry: bool,
     line: usize,
@@ -32,6 +33,7 @@ pub(super) fn emit(
     let (_, loc) = f.source.as_ref().context("missing GPU source location")?;
     let mut body = Body {
         module,
+        function: id,
         backend,
         entry,
         line: loc.line,
@@ -507,7 +509,14 @@ impl Body<'_> {
             }
             Some(s) if s.starts_with("gpu_warp_") => {
                 self.effects += 1;
-                super::super::warp::lower(self.module, self.backend, s, args, &mut values)?
+                super::super::warp::lower(
+                    self.module,
+                    self.function,
+                    self.backend,
+                    s,
+                    args,
+                    &mut values,
+                )?
             }
             Some(s) if s.starts_with("gpu_syncthreads_") => {
                 self.effects += 1;

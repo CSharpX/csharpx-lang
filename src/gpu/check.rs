@@ -20,6 +20,7 @@ pub(super) struct Module {
     /// Leaf-first order for pointer effects and AIV helper code generation.
     pub order: Vec<usize>,
     pub effects: Vec<super::effects::Summary>,
+    pub warp_masks: super::warp::Masks,
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
     pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
@@ -416,6 +417,7 @@ pub(super) struct Sync {
     pub block: bool,
     pub vote: bool,
     pub warp: bool,
+    pub warp_match_reduce: bool,
     pub atomic: bool,
     pub exclusive: bool,
     pub aiv_scalar: bool,
@@ -481,6 +483,8 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
+        sync[id].warp_match_reduce =
+            symbol.starts_with("gpu_warp_match_") || symbol.starts_with("gpu_warp_reduce_");
         sync[id].aiv_scalar = super::emit::aiv_scalar(symbol);
         sync[id].aiv_math = super::emit::aiv_math(symbol);
         sync[id].aiv_advanced = super::tiling::mask(symbol);
@@ -524,6 +528,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             sync[caller].block |= sync[id].block;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
+            sync[caller].warp_match_reduce |= sync[id].warp_match_reduce;
             sync[caller].atomic |= sync[id].atomic;
             sync[caller].aiv_scalar |= sync[id].aiv_scalar;
             sync[caller].aiv_math |= sync[id].aiv_math;
@@ -616,6 +621,8 @@ pub(super) fn check(
     // Block binding removes staging declarations. Infer real accesses once
     // on the normalized HIR for all consumers, including the launch ABI.
     let effects = super::effects::infer(&mut program, &summary.order);
+    let warp_masks =
+        super::warp::Masks::infer(&mut program, &summary.order, &summary.sync, &effects);
     globals.collect(&program, &summary.order, &effects)?;
     super::blocks::validate_effects(&program, &blocks, &effects)?;
     let tiles = super::tile::collect(&mut program, &entries, profile, !simt)?;
@@ -681,6 +688,7 @@ pub(super) fn check(
         math_profile: profile.label.clone(),
         order: summary.order,
         effects,
+        warp_masks,
         spaces,
         tiles,
         blocks,

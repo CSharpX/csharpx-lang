@@ -4,6 +4,8 @@ use super::{Backend, check::Module};
 use crate::hir::{Expr, ExprKind as E};
 use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
+mod masks;
+pub(super) use masks::Masks;
 
 const SHUFFLES: &[&str] = &[
     "shfl_sync",
@@ -53,11 +55,29 @@ pub(super) fn declare(out: &mut String) -> Result<()> {
             }
         }
     }
+    for ty in ["int", "uint", "long", "ulong", "float", "double"] {
+        let args = format!("uint mask, {ty} value");
+        add("match_any_sync", "uint", &args)?;
+        add("match_all_sync", "uint", &format!("{args}, int* pred"))?;
+    }
+    for ty in ["int", "uint"] {
+        for op in ["add", "min", "max", "and", "or", "xor"] {
+            if ty == "int" && matches!(op, "and" | "or" | "xor") {
+                continue;
+            }
+            add(
+                &format!("reduce_{op}_sync"),
+                ty,
+                &format!("uint mask, {ty} value"),
+            )?;
+        }
+    }
     Ok(())
 }
 
 pub(super) fn lower(
     module: &Module,
+    caller: usize,
     backend: Backend,
     symbol: &str,
     args: &[Expr],
@@ -73,12 +93,9 @@ pub(super) fn lower(
             "warp participation mask cannot be zero"
         );
         if backend == Backend::Ascend {
-            let full = matches!(mask.kind,E::Const(n) if n as u32 == u32::MAX);
-            let active = matches!(mask.kind,E::Call(id,_) if module.program.functions[id].external.as_deref()
-                .is_some_and(|s|s.starts_with("gpu_warp_activemask__")));
             ensure!(
-                full || active,
-                "Ascend SIMT requires a converged full warp mask (0xffffffffu or __activemask())"
+                module.warp_masks.covers(caller, mask),
+                "Ascend SIMT requires a converged full warp mask (0xffffffffu, __activemask() or a proven alias). Check all writes and helper arguments."
             );
         }
     }
@@ -89,6 +106,9 @@ pub(super) fn lower(
             (1..=32).contains(&n) && (n as u32).is_power_of_two(),
             "shuffle width must be a power of two from 1 to 32"
         );
+    }
+    if op.starts_with("match_") || op.starts_with("reduce_") {
+        return Ok(format!("csxx_warp_{op}"));
     }
     if backend != Backend::Ascend {
         return Ok(format!("__{op}"));

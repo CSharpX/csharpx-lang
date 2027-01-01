@@ -392,8 +392,20 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].vote) {
         out.push_str(include_str!("../../runtime/gpu/ascend_vote.hpp"));
     }
-    if backend == Backend::Ascend && funcs.clone().any(|(id, _)| module.sync[id].warp) {
-        out.push_str(include_str!("../../runtime/gpu/ascend_warp.hpp"));
+    if funcs.clone().any(|(id, _)| module.sync[id].warp) {
+        if backend == Backend::Ascend {
+            out.push_str(include_str!("../../runtime/gpu/ascend_warp.hpp"));
+        }
+        if matches!(backend, Backend::Ascend | Backend::Nvidia)
+            && funcs
+                .clone()
+                .any(|(id, _)| module.sync[id].warp_match_reduce)
+        {
+            if backend == Backend::Nvidia {
+                out.push_str("#define CSXX_NV_WARP 1\n");
+            }
+            out.push_str(include_str!("../../runtime/gpu/warp_device.hpp"));
+        }
     }
     let header_end = out.len();
     let mut uses_reduced = false;

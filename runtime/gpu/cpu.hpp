@@ -34,6 +34,27 @@ inline int lane_index() {
     return threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
 }
 
+// 0..4 are vote/barrier operations, 5..8 are shuffles. Distinguish
+// incompatible match widths and signed reductions even on the same mask.
+enum WarpKind {
+    Match32 = 9, Match64, MatchAll32, MatchAll64,
+    AddI, AddU, MinI, MinU, MaxI, MaxU, And, Or, Xor
+};
+
+inline uint32_t combine(int kind, uint32_t a, uint32_t b) {
+    switch (kind) {
+        case AddI: case AddU: return a + b;
+        case MinI: return (a ^ 0x80000000u) < (b ^ 0x80000000u) ? a : b;
+        case MinU: return a < b ? a : b;
+        case MaxI: return (a ^ 0x80000000u) > (b ^ 0x80000000u) ? a : b;
+        case MaxU: return a > b ? a : b;
+        case And: return a & b;
+        case Or: return a | b;
+        case Xor: return a ^ b;
+        default: throw Diverged{};
+    }
+}
+
 struct WarpSlot {
     uint32_t mask = 0;
     int kind = 0;
@@ -66,7 +87,8 @@ struct Barrier {
         const int width = lanes - start < 32 ? lanes - start : 32;
         mask &= 0xffffffffu >> (32 - width);
         if (cancelled || !(mask & (1u << (index & 31)))) throw Diverged{};
-        if (kind >= 5 && (source >= 32 || !(mask & (1u << source)))) throw Diverged{};
+        const bool shuffle = kind >= 5 && kind < Match32;
+        if (shuffle && (source >= 32 || !(mask & (1u << source)))) throw Diverged{};
         auto& self = slots[index];
         self = {mask, kind, bits, 0, source};
         ++parked;
@@ -79,10 +101,28 @@ struct Barrier {
             if (peer.bits) ballot |= 1u << i;
         }
         if (complete) {
+            uint32_t reduced = 0;
+            if (kind >= AddI) {
+                bool first = true;
+                for (int i = 0; i < width; ++i) {
+                    if (!(mask & (1u << i))) continue;
+                    uint32_t value = uint32_t(slots[start + i].bits);
+                    reduced = first ? value : combine(kind, reduced, value);
+                    first = false;
+                }
+            }
             for (int i = 0; i < width; ++i) {
                 if (!(mask & (1u << i))) continue;
                 auto& peer = slots[start + i];
-                if (kind >= 5) peer.result = slots[start + peer.source].bits;
+                if (kind >= AddI) peer.result = reduced;
+                else if (kind >= Match32) {
+                    uint32_t equal = 0;
+                    for (int j = 0; j < width; ++j)
+                        if ((mask & (1u << j)) && slots[start + j].bits == peer.bits)
+                            equal |= 1u << j;
+                    peer.result = kind >= MatchAll32 && equal != mask ? 0 : equal;
+                }
+                else if (shuffle) peer.result = slots[start + peer.source].bits;
                 else if (kind == 2) peer.result = ballot == mask;
                 else if (kind == 3) peer.result = ballot != 0;
                 else peer.result = ballot;
@@ -201,6 +241,38 @@ T shuffle(uint32_t mask, T value, uint32_t selector, unsigned width, int mode) {
     return value;
 }
 } // namespace csxx_cpu
+
+template<class T> uint32_t csxx_warp_match_any_sync(uint32_t mask, T value) {
+    static_assert(sizeof(T) == 4 || sizeof(T) == 8);
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(value));
+    return uint32_t(csxx_cpu::warp(mask, sizeof(T) == 4 ? csxx_cpu::Match32 : csxx_cpu::Match64, bits));
+}
+template<class T> uint32_t csxx_warp_match_all_sync(uint32_t mask, T value, int32_t* pred) {
+    static_assert(sizeof(T) == 4 || sizeof(T) == 8);
+    if (!pred) throw csxx_cpu::Diverged{};
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(value));
+    uint32_t matched = uint32_t(csxx_cpu::warp(mask, sizeof(T) == 4 ? csxx_cpu::MatchAll32 : csxx_cpu::MatchAll64, bits));
+    *pred = matched != 0;
+    return matched;
+}
+#define CSXX_CPU_REDUCE(name, type, kind) \
+    inline type csxx_warp_reduce_##name##_sync(uint32_t mask, type value) { \
+        auto bits = uint32_t(csxx_cpu::warp(mask, csxx_cpu::kind, uint32_t(value))); \
+        std::memcpy(&value, &bits, sizeof(value)); \
+        return value; \
+    }
+CSXX_CPU_REDUCE(add, int32_t, AddI)
+CSXX_CPU_REDUCE(add, uint32_t, AddU)
+CSXX_CPU_REDUCE(min, int32_t, MinI)
+CSXX_CPU_REDUCE(min, uint32_t, MinU)
+CSXX_CPU_REDUCE(max, int32_t, MaxI)
+CSXX_CPU_REDUCE(max, uint32_t, MaxU)
+CSXX_CPU_REDUCE(and, uint32_t, And)
+CSXX_CPU_REDUCE(or, uint32_t, Or)
+CSXX_CPU_REDUCE(xor, uint32_t, Xor)
+#undef CSXX_CPU_REDUCE
 
 inline uint32_t __activemask() { return uint32_t(csxx_cpu::warp(0xffffffffu, 0, 1)); }
 inline uint32_t __ballot_sync(uint32_t mask, int p) { return uint32_t(csxx_cpu::warp(mask, 1, p != 0)); }

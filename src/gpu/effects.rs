@@ -57,6 +57,9 @@ fn intrinsic(symbol: &str, index: usize) -> u8 {
     if symbol.starts_with("gpu_atomic_") {
         return BOTH | ATOMIC;
     }
+    if symbol.starts_with("gpu_warp_match_all_sync__") && index == 2 {
+        return WRITE;
+    }
     let inputs = match symbol {
         "gpu_tile_load"
         | "gpu_tile_load_group"

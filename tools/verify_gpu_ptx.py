@@ -109,6 +109,19 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
+    if name == "GpuCollectives":
+        target = int(re.match(r"sm_(\d+)", arch).group(1))
+        if target >= 70:
+            checks[name] += [rf"match\.{kind}\.sync\.b{width}" for kind in ("any", "all")
+                             for width in (32, 64)]
+        elif re.search(r"match\.(any|all)\.sync", text):
+            raise RuntimeError(f"{arch} cannot execute warp match instructions")
+        if target >= 80:
+            checks[name] += [rf"redux\.sync\.{op}\.{ty}32" for op, ty in (
+                ("add", "[su]"), ("min", "s"), ("max", "s"), ("min", "u"),
+                ("max", "u"), ("and", "b"), ("or", "b"), ("xor", "b"))]
+        elif "redux.sync." in text:
+            raise RuntimeError(f"{arch} cannot execute warp reduction instructions")
     if name in ("GpuMatmul", "TorchMatmul"):
         # Clang emits PTX on a CPU-only host. ptxas or an on-device launch
         # remains necessary to validate final assembly and execution.

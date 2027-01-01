@@ -2082,8 +2082,20 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   The CPU model accepts explicit submasks, checks sources and treats
   `__activemask()` as a converged operation over the physical warp including
   tails. Use explicit masks for divergence on the CPU.
-- Ascend 950 accepts block-uniform control flow and `0xffffffffu` or a direct
-  `__activemask()` as the mask. Its [shuffle](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_shfl_functions/asc_shfl.md)
+- `__match_any_sync(mask, value)` and `__match_all_sync(mask, value, &pred)`
+  compare bit patterns, including NaN payloads and signed zeros. They return
+  `uint` masks. Initialize `int pred = 0;` before passing its address.
+  Inputs may be 32/64-bit signed or unsigned integers, `float` or, on
+  FP64 targets, `double`. `__reduce_add_sync`, `__reduce_min_sync` and
+  `__reduce_max_sync` accept `int` and `uint`. The `and`, `or` and `xor`
+  variants accept `uint`. NVIDIA uses native match from SM 70 and native
+  integer reduction from SM 80 with shuffle fallbacks on earlier targets.
+  See [GpuCollectives](../examples/GpuCollectives/Kernels.csxx).
+- Ascend 950 accepts block-uniform control flow and `0xffffffffu`,
+  `__activemask()` or proven aliases through locals and device helpers.
+  Every definition, call and return must preserve the full active set.
+  Host-supplied masks and indirect writes invalidate this proof.
+  Its [shuffle](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_shfl_functions/asc_shfl.md)
   receives a computed absolute source lane. Votes use [asc_ballot](https://www.hiascend.com/en-sg/document/detail/en/CANNCommunityEdition/920/API/ascendcopapi/docs/en/api/SIMT-API/Warp_functions/Warp_vote_functions/asc_ballot.md).
   A full-mask `__syncwarp` uses a stronger block barrier. Partial or unproven
   masks are rejected. A2/A3 have no SIMT warp operations in this path.

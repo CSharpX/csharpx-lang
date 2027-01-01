@@ -25,6 +25,16 @@ try
     Check(cudaMemcpy(host, output, bytes, cudaMemcpyDeviceToHost));
     for (int i = 0; i < count; i++)
         if (Marshal.ReadInt32(host, i * 4) != 1) throw new Exception("Incorrect warp result");
+    for (int pass = 0; pass < 2; pass++)
+    {
+        Check(cudaMemset(output, 0, bytes));
+        if (pass == 0) Check(Kernels.Groups(grid, block, output));
+        else Check(Kernels.Groups(1, 37, output));
+        Check(cudaDeviceSynchronize());
+        Check(cudaMemcpy(host, output, bytes, cudaMemcpyDeviceToHost));
+        for (int i = 0; i < (pass == 0 ? count : 37); i++)
+            if (Marshal.ReadInt32(host, i * 4) != 1) throw new Exception("Incorrect warp match or reduction");
+    }
     Console.WriteLine("SIMT collectives passed");
 }
 finally

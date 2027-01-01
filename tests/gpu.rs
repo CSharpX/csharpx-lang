@@ -1878,6 +1878,31 @@ fn simt_collectives_are_transitive_and_share_reserved_scratch() {
     assert!(asc.contains("asc_atomic_add(votes, 1)"));
     assert_eq!(asc.matches("__ubuf__ int32_t csxx_votes[1];").count(), 1);
     assert!(asc.contains("gpu_Count(bool v0, __ubuf__ int32_t* csxx_votes)"));
+    assert!(asc.contains("asc_reduce_add(uint32_t(value))"));
+    assert!(cuda.contains("__match_all_sync(mask, value, pred)"));
+    let model = tempfile::tempdir().unwrap();
+    let start = asc.find("__global__ void gpu_Groups(").unwrap();
+    let stop = asc.find("extern \"C\" int gpu_launch_Groups(").unwrap();
+    fs::write(model.path().join("groups.hpp"), &asc[start..stop]).unwrap();
+    let executable = model.path().join("warp_model");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    success(
+        Command::new(clang)
+            .args([
+                "--driver-mode=g++",
+                "-std=c++17",
+                "-Werror",
+                "-O2",
+                "-pthread",
+                "-Iruntime/gpu",
+                "-I",
+            ])
+            .arg(model.path())
+            .arg("tests/gpu/warp_model.cpp")
+            .arg("-o")
+            .arg(&executable),
+    );
+    success(&mut Command::new(executable));
     let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
     if matches!(backend.as_str(), "cpu" | "ascend" | "nvidia") {
         let dir = tempfile::tempdir().unwrap();
@@ -1909,9 +1934,17 @@ static unsafe class Kernels {
             if (lane % 2 == 0) {
                 uint even = __ballot_sync(0x55555555u, lane < 4);
                 int v = __shfl_sync(0x55555555u, lane, 2);
-                if (even != 5u || v != 2) pass = 0;
+                uint g = __match_any_sync(0x55555555u, lane & 3);
+                int sum = __reduce_add_sync(0x55555555u, lane);
+                int min = __reduce_min_sync(0x55555555u, lane - 19);
+                if (even != 5u || v != 2 || sum != 240 || min != -19 ||
+                    g != ((lane & 3) == 0 ? 0x11111111u : 0x44444444u)) pass = 0;
             } else {
                 __syncwarp(0xaaaaaaaau);
+                int pred = 0;
+                uint same = __match_all_sync(0xaaaaaaaau, (double)(lane & 1), &pred);
+                uint odd = __reduce_or_sync(0xaaaaaaaau, 1u << lane);
+                if (same != 0xaaaaaaaau || pred != 1 || odd != same) pass = 0;
                 if (__any_sync(0xaaaaaaaau, lane == 7) != 1) pass = 0;
             }
         } else {
@@ -1925,6 +1958,10 @@ static unsafe class Kernels {
         else __syncthreads();
     }
     public static void Missing() { if (threadIdx.x == 0) __syncwarp(); }
+    public static void Mixed() {
+        if (threadIdx.x == 0) { int x = __reduce_min_sync(0xffffffffu, 0); }
+        else { uint x = __reduce_min_sync(0xffffffffu, 0u); }
+    }
     public static void WrongSource() { int x = __shfl_sync(0xffffffffu, threadIdx.x, 31); }
     public static void Width(int w) { int x = __shfl_sync(0xffffffffu, threadIdx.x, 0, w); }
 }
@@ -1941,7 +1978,7 @@ Check(cudaMalloc(out nint data, 148UL));
 try {
     Check(Kernels.Split(1,37,data));
     for(int i=0; i<37; i++) if(Marshal.ReadInt32(data,i*4) != 1) throw new Exception("mask");
-    if (Kernels.Mismatch(1,8) != 719 || Kernels.Missing(1,8) != 719 ||
+    if (Kernels.Mismatch(1,8) != 719 || Kernels.Missing(1,8) != 719 || Kernels.Mixed(1,8) != 719 ||
         Kernels.WrongSource(1,8) != 719 || Kernels.Width(1,8,3) != 719)
         throw new Exception("expected participation error");
     Console.WriteLine("passed");
@@ -1966,6 +2003,9 @@ fn warp_rejects_invalid_width_and_unsupported_masks() {
             "power of two",
         ),
         ("__any_sync(0u, 1)", "cannot be zero"),
+        ("__reduce_add_sync(0u, 1)", "cannot be zero"),
+        ("__reduce_min_sync(0x0000ffffu, 1)", "full warp mask"),
+        ("(int)__match_any_sync(0x0000ffffu, 1)", "full warp mask"),
         ("__all_sync(0x0000ffffu, 1)", "full warp mask"),
     ] {
         fs::write(&file, format!("static unsafe class Kernels {{ public static void Test(int* p) {{ p[threadIdx.x] = {expr}; }} }}")).unwrap();
@@ -1977,6 +2017,83 @@ fn warp_rejects_invalid_width_and_unsupported_masks() {
         if expr.contains("ffffu, 1)") {
             success(&mut gpu("check", &file, "nvidia"));
         }
+    }
+}
+
+#[test]
+fn warp_mask_proofs_join_calls_and_reject_unknown_or_mutated_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    let source = |step: &str| {
+        format!(
+            r#"static unsafe class Kernels {{
+    static uint Current() => __activemask();
+    static uint Id(uint x) => x;
+    static void Mutate(uint* x) {{ *x = 1u; }}
+    static int Sum(uint m) => __reduce_add_sync(m, threadIdx.x);
+    public static void Test(int* output, uint host) {{
+        uint a = Current();
+        uint b = Id(a);
+        {step}
+        int sum = Sum(b);
+        output[threadIdx.x] = __shfl_sync(b, sum, 0);
+    }}
+}}"#
+        )
+    };
+    for step in [
+        "",
+        "uint c = Id(0xffffffffu); b = c;",
+        "if (threadIdx.x > 2) b = 0xffffffffu;",
+    ] {
+        fs::write(&file, source(step)).unwrap();
+        success(&mut gpu("check", &file, "ascend"));
+    }
+    for step in [
+        "b &= 0x7fffffffu;",
+        "if (threadIdx.x == 0) a = 1u;",
+        "b = host;",
+        "if (threadIdx.x == 0) host = 0xffffffffu; b = host;",
+        "Mutate(&b);",
+        "uint* p = &a; *p = host;",
+        "int other = Sum(host);",
+        "uint other = Id(1u);",
+        "b = __ballot_sync(a, threadIdx.x < 8);",
+    ] {
+        fs::write(&file, source(step)).unwrap();
+        let result = gpu("check", &file, "ascend").output().unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr).contains("full warp mask"),
+            "{step} {result:?}"
+        );
+        success(&mut gpu("check", &file, "nvidia"));
+    }
+}
+
+#[test]
+fn warp_match_predicates_write_only_external_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+        static uint Match(int x, int* p) => __match_all_sync(0xffffffffu, x, p);
+        public static void Classify(int* x, int* predicates, uint* groups, int offset) {
+            int i = threadIdx.x;
+            uint m = Match(x[i], &offset);
+            groups[i] = m | Match(offset, predicates + i);
+        }
+    }"#,
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let effects = &plan["launch_abi"]["Classify"]["effects"];
+        assert_eq!(effects["reads"], serde_json::json!([0]));
+        assert_eq!(effects["writes"], serde_json::json!([1, 2]));
+        assert_eq!(effects["warp_collective"], true);
     }
 }
 

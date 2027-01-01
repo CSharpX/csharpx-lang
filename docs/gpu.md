@@ -456,6 +456,12 @@ detaching it first.
   computes both factors even when only singular values are requested.
   Nonfinite input, an unrepresentable norm or failure to converge within
   64 sweeps reports an error.
+- [Symmetric eigendecomposition](../libraries/TorchSharp/Eigh.csxx) exposes
+  `linalg.eigh` and `eigvalsh`. Use `UPLO: 'L'` or `'U'` to select the
+  source triangle. Real eigenvalues are ascending. Columns of the second
+  result are the corresponding orthonormal eigenvectors. The FP32 device
+  and double-precision host implementations share the symmetric Jacobi
+  rotation loop. Eigenvector backward requires distinct eigenvalues.
 - [Matrix norms](../libraries/TorchSharp/MatrixNorms.csxx) cover
   `linalg.matrix_norm`, `linalg.norm` and `linalg.cond`. Matrix order can be
   ±1, ±2, ±infinity, `"fro"` or `"nuc"`. Axes are ordered and may be

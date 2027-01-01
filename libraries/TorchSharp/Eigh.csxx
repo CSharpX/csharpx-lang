@@ -1,0 +1,135 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static (Tensor, Tensor) eigh(Tensor input, char UPLO = 'L')
+        {
+            var result = input.FactorEigh(UPLO);
+            return (result.values,result.vectors);
+        }
+
+        public static Tensor eigvalsh(Tensor input, char UPLO = 'L')
+            => input.FactorEigh(UPLO).values;
+    }
+
+    public partial class Tensor
+    {
+        internal (Tensor values, Tensor vectors) FactorEigh(char triangle)
+        {
+            int n = SquareOrder();
+            bool upper = triangle=='U' || triangle=='u';
+            if (!upper && triangle!='L' && triangle!='l')
+                throw new ArgumentException("UPLO must be L or U.");
+            long[] batch = BatchShape(this);
+            Tensor values = new Tensor(PointShape(batch,n,-1),dtype);
+            Tensor vectors = new Tensor(dimensions,dtype);
+            values.version.Placement = vectors.version.Placement = ResolvePlacement(this,null);
+            bool success = false;
+            try
+            {
+                if (count!=0)
+                {
+                    using var info = new Tensor(batch,int32);
+                    info.version.Placement = values.version.Placement;
+#if CSXX_GPU_HOST
+                    if (dtype==float32 && Accelerate(this)) DeviceEigh(values,vectors,info,n,upper);
+                    else
+#endif
+                        HostEigh(values,vectors,info,n,upper);
+                    info.EnsureHost(false);
+                    for (int b=0;b<info.count;b++)
+                    {
+                        int code = info.version.Ints[b];
+                        if (code==1) throw new InvalidOperationException($"eigh received nonfinite data at batch {b}.");
+                        if (code==2) throw new InvalidOperationException($"eigh failed to converge at batch {b}.");
+                        if (code!=0) throw new InvalidOperationException($"eigh result out of range at batch {b}.");
+                    }
+                }
+                values = Track(values,Op.Eigh,this,null,1.0f,0);
+                vectors = Track(vectors,Op.Eigh,this,null,1.0f,1);
+                if (values.history!=null)
+                {
+                    values.history.Auxiliary = vectors;
+                    values.history.AuxiliaryVersion = vectors.Revision;
+                    vectors.history.Auxiliary = values;
+                    vectors.history.AuxiliaryVersion = values.Revision;
+                }
+                success = true;
+                return (values,vectors);
+            }
+            finally
+            {
+                if (!success) { values.Dispose(); vectors.Dispose(); }
+            }
+        }
+
+        private void HostEigh(Tensor values, Tensor vectors, Tensor info, int n, bool upper)
+        {
+            EnsureHost(false);
+            double[] input = new double[n*n];
+            double[] work = new double[n*n];
+            double[] w = new double[n];
+            double[] q = new double[n*n];
+            int[] status = new int[1];
+            for (int b=0;b<info.count;b++)
+            {
+                for (int i=0;i<n*n;i++) input[i]=ReadDouble(Address(b*n*n+i));
+                SymmetricSpectrum.JacobiEigh(input,work,w,q,status,n,upper);
+                info.version.Ints[b]=status[0];
+                if (status[0]!=0) return;
+                if (dtype==float32 && (w[n-1]>float.MaxValue || w[0]<-float.MaxValue))
+                {
+                    info.version.Ints[b]=3;
+                    return;
+                }
+                for (int i=0;i<n;i++) values.WriteDouble(b*n+i,w[i]);
+                for (int i=0;i<n*n;i++) vectors.WriteDouble(b*n*n+i,q[i]);
+            }
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceEigh(Tensor values, Tensor vectors, Tensor info, int n, bool upper)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input = DisposeScope.Input(this,0);
+                nint work = DisposeScope.Workspace(4,(ulong)nbytes);
+                nint w = DisposeScope.Output((ulong)values.nbytes,out long wOwner);
+                nint q = DisposeScope.Output((ulong)vectors.nbytes,out long qOwner);
+                nint codes = DisposeScope.Output((ulong)info.nbytes,out long statusOwner);
+                int lanes = FactorLanes(64);
+                int blocks = Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.JacobiEigh(blocks,lanes,input,work,w,q,codes,n,upper,info.count,
+                                               DisposeScope.BeginDispatch()));
+                values.AttachDevice(w,wOwner);
+                vectors.AttachDevice(q,qOwner);
+                info.AttachDevice(codes,statusOwner);
+                if (own) { values.EnsureHost(true); vectors.EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+
+        private static Tensor EighGradient(GradNode node, Tensor g, Tensor x, Tensor value)
+        {
+            if (x.count==0) return torch.zeros_like(x);
+            Tensor q = node.Axis==0 ? node.Auxiliary : value;
+            if (node.Axis==0) return q.mul(g.unsqueeze(-2)).matmul(q.mT);
+            // The input is treated as symmetric in backward even though
+            // forward reads only the requested triangle. Repeated values
+            // make the corresponding eigenvector derivative undefined.
+            Tensor w = node.Auxiliary;
+            Tensor inner = q.mT.matmul(g);
+            Tensor skew = inner.sub(inner.mT).mul(0.5f);
+            Tensor eye = torch.eye(w.size(-1),dtype:x.dtype,device:x.PreferredDevice);
+            Tensor gaps = w.unsqueeze(-2).sub(w.unsqueeze(-1)).add(eye);
+            return q.matmul(skew.div(gaps)).matmul(q.mT);
+        }
+    }
+}

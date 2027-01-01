@@ -3682,6 +3682,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchEigh.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch eigh passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -6715,6 +6724,11 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         include_str!("../libraries/TorchSharp/Kernels.Spectral.Shared.csxx"),
     )
     .unwrap();
+    fs::write(
+        root.join("Kernels.Eigh.Shared.csxx"),
+        include_str!("../libraries/TorchSharp/Kernels.Eigh.Shared.csxx"),
+    )
+    .unwrap();
     let names = [
         "QRFactor",
         "ApplyReflectors",
@@ -6726,6 +6740,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         "Mutate",
         "PageUpdate",
         "JacobiSvd",
+        "JacobiEigh",
     ];
     for backend in ["nvidia", "cpu", "ascend", "ascend-a2", "ascend-a3"] {
         let plan: serde_json::Value =
@@ -6736,6 +6751,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
         );
         assert_eq!(plan["block_plans"]["Mutate"]["staging_bytes"], 5120);
         assert_eq!(plan["block_plans"]["JacobiSvd"]["staging_bytes"], 20480);
+        assert_eq!(plan["block_plans"]["JacobiEigh"]["staging_bytes"], 16384);
         assert_eq!(
             plan["launch_abi"]["Mutate"]["effects"]["reads"],
             serde_json::json!([0])
@@ -6768,7 +6784,7 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     let last = code.find("struct CsxxBlockUpdate {").unwrap();
     let end = last + code[last..].find("\n};\n").unwrap() + 4;
     header.push_str(&code[start..end]);
-    for helper in ["SvdRoot", "SvdAbs"] {
+    for helper in ["SvdRoot", "SvdAbs", "EigRoot", "EigAbs"] {
         let begin = code
             .rfind(&format!("__aicore__ inline float gpu_{helper}("))
             .unwrap();

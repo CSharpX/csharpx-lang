@@ -1221,3 +1221,11 @@ fn matrix_orders_and_condition_numbers() {
         "Torch matrix norms passed\n"
     );
 }
+
+#[test]
+fn symmetric_eigensystems_read_only_the_selected_triangle() {
+    assert_eq!(
+        run(include_str!("gpu/TorchEigh.csxx"), true),
+        "Torch eigh passed\n"
+    );
+}

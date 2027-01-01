@@ -379,6 +379,7 @@ public static partial class torch
             if (op == Op.PackedQR)
                 throw new InvalidOperationException("QR backward requires reduced QR or complete QR with rows <= columns.");
             if (op == Op.MatrixExp) return MatrixExpGradient(x,g);
+            if (op == Op.Eigh) return EighGradient(node,g,x,z);
             if (op == Op.Svd) return SvdGradient(node,g,x);
             if (op == Op.QR) return QRGradient(node,g,x,z);
             if (op == Op.Determinant || op == Op.LogAbsDet) return DeterminantGradient(g,x,z,op==Op.LogAbsDet);

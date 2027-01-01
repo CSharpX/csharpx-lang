@@ -4817,6 +4817,30 @@ def condition_numbers(s):
             s.check(z+f"Z{j}",f"linalg.cond({z}Z,{code})",torch.linalg.cond(c,order))
 
 
+def symmetric_spectra(s):
+    rng = torch.Generator().manual_seed(8392)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for j,(batch,n) in enumerate((((),4),((2,),3),((2,2),5),((3,),1),((0,),4),((2,),0),((2,),9))):
+            z = f"eigh{t}A{j}"
+            a = torch.randn((*batch,n,n),dtype=d,generator=rng)*0.17
+            a += torch.diag(torch.arange(n,dtype=d)*1.4-(n//2))
+            x = s.tensor(z,a,True,d)
+            for triangle in ("L","U"):
+                name = z+triangle
+                w,q = torch.linalg.eigh(x.mT,UPLO=triangle)
+                s.line(f"var {name} = linalg.eigh({z}.mT,UPLO:'{triangle}');")
+                s.check(name+"W",name+".Item1",w)
+                s.check(name+"I",f"{name}.Item2.mT.matmul({name}.Item2)",q.mT@q)
+                expect = x.mT.tril()+x.mT.tril(-1).mT if triangle=="L" else x.mT.triu()+x.mT.triu(1).mT
+                s.check(name+"R",f"{name}.Item2.mul({name}.Item1.unsqueeze(-2)).matmul({name}.Item2.mT)",expect)
+                compare_vjp(s,name+"Val",f"linalg.eigvalsh({z}.mT,'{triangle}').square()",
+                            torch.linalg.eigvalsh(x.mT,UPLO=triangle).square(),{z:x})
+                if x.numel():
+                    weight = s.tensor(name+"P",torch.rand(q.shape,generator=rng,dtype=d),False,d)
+                    compare_vjp(s,name+"Loss",f"{name}.Item2.square().mul({name}P).sum().add({name}.Item1.mean())",
+                                (q.square()*weight).sum()+w.mean(),{z:x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4946,6 +4970,7 @@ GROUPS = (
     svd_factors,
     matrix_norms,
     condition_numbers,
+    symmetric_spectra,
 )
 
 

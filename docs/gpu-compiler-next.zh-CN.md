@@ -3394,3 +3394,9 @@ int sum = __reduce_add_sync(mask, value);
 - [MatrixNorms.csxx](../libraries/TorchSharp/MatrixNorms.csxx) 增加 `matrix_norm` 的两个重载、`norm` 的四个重载与 `cond` 的四个重载。先用 `ReductionPlan` 验证维度与结果形状，再用 `movedim` 保持用户指定的行列顺序。±1 对每列取绝对值之和，±∞ 对每行求和。±2 和核范数用奇异值。默认无阶数的 `norm` 按元素做 L2。保留非相邻维、负维、`keepdim` 与空矩阵语义。
 - 条件数默认使用最大与最小奇异值之比，−2 使用倒数，核范数使用奇异值之和乘其倒数之和。其他阶使用 `inv_ex` 和对应矩阵范数，奇异批次独立标记无穷大。零矩阵上的奇异值比保留 NaN。对半精度矩阵只开放无需奇异值分解的范数。
 - [TorchMatrixNorm.csxx](../tests/gpu/TorchMatrixNorm.csxx) 覆盖实数、降精度、逆序维、异常、核范数反向。`matrix_norms` 与 `condition_numbers` 在两条执行路径各跑 166 个张量、2620 个数。原生最大绝对误差 9.54e-7，CPU 模拟设备 1.91e-6。当前 PyTorch 2.14 的部分 `cond` 逆向触发 `LinalgInvEx` 版本异常。对照程序先断言其前向结果与可逆样例的范数乘积一致，再对乘积求导。
+
+## P0.112　实对称矩阵特征分解
+
+- [Eigh.csxx](../libraries/TorchSharp/Eigh.csxx) 支持 `linalg.eigh` 与 `eigvalsh`。按 [PyTorch 2.14 eigh 约定](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.eigh.html) 只使用 `UPLO` 指定的三角数据，返回升序特征值与按列排列的正交特征向量。正向接受大小写 L/U。特征值反向使用 Q diag(g) Qᵀ，向量反向使用对称化后的谱间隙公式。重特征值处不保证向量导数。
+- [Kernels.Eigh.Shared.csxx](../libraries/TorchSharp/Kernels.Eigh.Shared.csxx) 使用尺度归一化的对称 Jacobi 旋转。FP32 设备路径从流工作区取得临时矩阵，读回每批一个整数状态。主机使用 double，设备按矩阵分块。A2/A3 计划占用 16384 字节片上缓存。内存模型把未选三角填为 NaN，检查 513 组矩阵上两种 UPLO 的特征方程和单位范数。
+- [TorchEigh.csxx](../tests/gpu/TorchEigh.csxx) 覆盖极端尺度、非有限输入、重根、空维与一二阶导数。`symmetric_spectra` 比较非连续批次的值、正交性、重建以及符号不变损失的导数。原生和 CPU 模拟设备分别检查 180 个张量、5212 个数，最大绝对误差为 4.20e-5 和 4.96e-5，均发生在约 51.59 的平方结果。

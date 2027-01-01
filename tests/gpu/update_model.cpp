@@ -80,6 +80,23 @@ int main() {
                     assert(near(value,x[i+j*2+k]));
                 }
         }
+        for (bool upper : {false,true}) {
+            // Poison only the triangle that the operation should ignore.
+            for (int i=0;i<N;i+=4) {
+                x[i+1]=upper ? 2 : NAN;
+                x[i+2]=upper ? NAN : 2;
+            }
+            distributed(cores,2*N+3*B,partitioned_JacobiEigh,x,a,tau,y,info,2,upper,B,37,1,1,3,1,1);
+            for (int i=0;i<N;i+=4) {
+                assert(info[i/4]==0 && near(tau[i/2],(9.f-std::sqrt(17.f))/2.f));
+                assert(near(tau[i/2+1],(9.f+std::sqrt(17.f))/2.f));
+                for (int j=0;j<2;j++) {
+                    float l=tau[i/2+j], u=y[i+j], v=y[i+2+j];
+                    assert(near(4*u+2*v,l*u) && near(2*u+5*v,l*v));
+                    assert(near(u*u+v*v,1.0f));
+                }
+            }
+        }
         assert(x[N]==-55 && a[N]==-55 && y[N]==-55 && tau[N]==-55 && r[N]==-55 && signs[N]==-55);
         assert(info[B]==-55 && pivots[2*B]==-55);
     }

@@ -665,6 +665,18 @@ impl Context<'_> {
                 .and_then(|ty| self.catalog.base(ty)),
             E::Lambda(_) => unreachable!(),
         };
+        if let Some((id, [item])) = expected.and_then(parts)
+            && stdlib::list_interface(id)
+        {
+            if matches!(e.qualifier, Some(Qualifier::Collection)) {
+                super::arguments::list_argument(e, id, item);
+                return Ok(expected.cloned());
+            }
+            if let Some(Type::Array(actual)) = &result {
+                super::arguments::list_argument(e, id, actual);
+                return Ok(expected.cloned());
+            }
+        }
         if let (Some(Type::Generic(id, args)), Some(actual)) =
             (expected.map(plain), result.as_ref())
             && id == stdlib::SEQUENCE

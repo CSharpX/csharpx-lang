@@ -2090,7 +2090,10 @@ impl Checker<'_> {
         if (crate::stdlib::collection(&self.definition.class)
             || crate::stdlib::is_priority_queue(&self.definition.class)
             || self.definition.class == crate::stdlib::ARRAY_CLASS
-            || (self.definition.class == crate::stdlib::LINQ && name == "Intrinsic.Equal"))
+            || (matches!(
+                self.definition.class.split('<').next(),
+                Some(crate::stdlib::LINQ | crate::stdlib::ARRAY_LIST_VIEW)
+            ) && name == "Intrinsic.Equal"))
             && let Some(method) = name.strip_prefix("Intrinsic.")
         {
             return self.intrinsic(loc, method, args).map(Some);

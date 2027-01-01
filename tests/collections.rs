@@ -17,6 +17,14 @@ fn build(source: &str, release: bool) -> (tempfile::TempDir, Command) {
 }
 
 #[test]
+fn list_interfaces_preserve_mutations_overload_ranking_and_enumeration() {
+    run_both(
+        include_str!("compatibility/match/list_interfaces.csxx"),
+        "8\nTrue\nFalse\nTrue\n19\nTrue\n15\n2\nTrue\n1\n40\n14\n40\n44\n15\n7\n3\n7\n7\ninterface\narray\nlist\ninterface\ninterface\n3\n4\n1\n10\nTrue\nchanged\n8\nTrue\n0\n",
+    );
+}
+
+#[test]
 fn reference_pairs_and_value_tuples_keep_distinct_identity_and_mutability() {
     run_both(
         include_str!("compatibility/match/reference_tuple.csxx"),

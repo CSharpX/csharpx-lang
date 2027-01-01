@@ -1,8 +1,8 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1107 / 1640（67.5%），按完整方法声明文本匹配 1390 / 2364（58.8%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1108 / 1640（67.6%），按完整方法声明文本匹配 1410 / 2364（59.6%）。**
 
-还差 974 条声明。其中 608 条缺少同名方法，366 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 954 条声明。其中 607 条缺少同名方法，347 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
@@ -15,19 +15,19 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 | 声明匹配率 |
 |---|---:|---:|---:|---:|---:|---:|
 | `Cuda` | 303 | 303 | 0 | — | — | — |
-| `DisposeScope` | 9 | 9 | 0 | 9 | 25 / 27 | 92.6% |
+| `DisposeScope` | 9 | 9 | 0 | 9 | 26 / 27 | 96.3% |
 | `LifetimeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 | 18 / 20 | 90.0% |
 | `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 | 92.0% |
 | `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 | 50.0% |
 | `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 | 100.0% |
 | `Utils.TensorAccessor` | 8 | 7 | 1 | 6 | 8 / 10 | 80.0% |
-| `torch` | 539 | 305 | 234 | 273 | 382 / 908 | 42.1% |
-| `torch.Tensor` | 561 | 371 | 190 | 348 | 452 / 733 | 61.7% |
-| `torch.autograd` | 4 | 4 | 0 | 2 | 2 / 6 | 33.3% |
+| `torch` | 539 | 305 | 234 | 276 | 393 / 908 | 43.3% |
+| `torch.Tensor` | 561 | 372 | 189 | 350 | 455 / 733 | 62.1% |
+| `torch.autograd` | 4 | 4 | 0 | 4 | 6 / 6 | 100.0% |
 | `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 | 83.3% |
 | `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 | 0.0% |
-| `torch.linalg` | 38 | 6 | 32 | 5 | 5 / 48 | 10.4% |
+| `torch.linalg` | 38 | 6 | 32 | 6 | 6 / 48 | 12.5% |
 | `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 | 100.0% |
 | `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 | 100.0% |
 | `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 | 53.3% |
@@ -233,7 +233,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `torch.Tensor`
 
-### 已同名（371）
+### 已同名（372）
 
 - `DetachFromDisposeScope`、`DetatchFromDisposeScope`、`Dispose`、`Load`、`MoveToOtherDisposeScope`、`MoveToOuterDisposeScope`、`ReadBytesFromStream`、`ReadCpuBFloat16`
 - `ReadCpuBool`、`ReadCpuByte`、`ReadCpuDouble`、`ReadCpuFloat16`、`ReadCpuInt16`、`ReadCpuInt32`、`ReadCpuInt64`、`ReadCpuSByte`
@@ -267,23 +267,23 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 - `matmul`、`max`、`maximum`、`mean`、`median`、`min`、`minimum`、`mm`
 - `mode`、`msort`、`mul`、`mul_`、`multinomial`、`multiply`、`mv`、`nanmedian`
 - `nanquantile`、`narrow`、`ne`、`ne_`、`neg`、`neg_`、`negative`、`nonzero`
-- `norm`、`normal_`、`not_equal`、`numel`、`outer`、`permute`、`poisson`、`pow`
-- `pow_`、`prelu`、`prod`、`q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`、`q_zero_point`
-- `quantile`、`rand_like`、`randint_like`、`randn_like`、`random_`、`reciprocal`、`refine_names`、`relu`
-- `relu6`、`relu6_`、`relu_`、`remainder`、`remainder_`、`rename`、`rename_`、`repeat`
-- `requires_grad_`、`reshape`、`retain_grad`、`round`、`round_`、`rrelu`、`rrelu_`、`rsqrt`
-- `scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`select`、`selu`、`selu_`、`short`
-- `sigmoid`、`sigmoid_`、`silu`、`silu_`、`sin`、`sin_`、`size`、`slice`
-- `softmax`、`softplus`、`sort`、`split`、`sqrt`、`sqrt_`、`square`、`squeeze`
-- `std`、`std_mean`、`storage_offset`、`stride`、`sub`、`sub_`、`subtract`、`subtract_`
-- `sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`、`tanh_`
-- `tensor_split`、`tensordot`、`threshold`、`threshold_`、`to`、`to_type`、`topk`、`trace`
-- `transpose`、`tril`、`tril_`、`triu`、`triu_`、`true_divide`、`true_divide_`、`trunc`
-- `trunc_`、`type`、`type_as`、`unbind`、`unflatten`、`uniform_`、`unsqueeze`、`vander`
-- `var`、`var_mean`、`vdot`、`view`、`view_as`、`vsplit`、`where`、`with_requires_grad`
-- `xlogy`、`xlogy_`、`zero_`
+- `nonzero_as_list`、`norm`、`normal_`、`not_equal`、`numel`、`outer`、`permute`、`poisson`
+- `pow`、`pow_`、`prelu`、`prod`、`q_per_channel_axis`、`q_per_channel_scales`、`q_per_channel_zero_points`、`q_scale`
+- `q_zero_point`、`quantile`、`rand_like`、`randint_like`、`randn_like`、`random_`、`reciprocal`、`refine_names`
+- `relu`、`relu6`、`relu6_`、`relu_`、`remainder`、`remainder_`、`rename`、`rename_`
+- `repeat`、`requires_grad_`、`reshape`、`retain_grad`、`round`、`round_`、`rrelu`、`rrelu_`
+- `rsqrt`、`scatter`、`scatter_`、`scatter_add`、`scatter_add_`、`select`、`selu`、`selu_`
+- `short`、`sigmoid`、`sigmoid_`、`silu`、`silu_`、`sin`、`sin_`、`size`
+- `slice`、`softmax`、`softplus`、`sort`、`split`、`sqrt`、`sqrt_`、`square`
+- `squeeze`、`std`、`std_mean`、`storage_offset`、`stride`、`sub`、`sub_`、`subtract`
+- `subtract_`、`sum`、`swapaxes`、`swapdims`、`t`、`take`、`take_along_dim`、`tanh`
+- `tanh_`、`tensor_split`、`tensordot`、`threshold`、`threshold_`、`to`、`to_type`、`topk`
+- `trace`、`transpose`、`tril`、`tril_`、`triu`、`triu_`、`true_divide`、`true_divide_`
+- `trunc`、`trunc_`、`type`、`type_as`、`unbind`、`unflatten`、`uniform_`、`unsqueeze`
+- `vander`、`var`、`var_mean`、`vdot`、`view`、`view_as`、`vsplit`、`where`
+- `with_requires_grad`、`xlogy`、`xlogy_`、`zero_`
 
-### 缺少（190）
+### 缺少（189）
 
 - `DecoupleFromNativeHandle`、`Equals`、`GetHashCode`、`ToString`、`UnsafeCreateTensor`、`acos`、`acos_`、`acosh`
 - `acosh_`、`angle`、`arange_out`、`arccos`、`arccos_`、`arccosh`、`arccosh_`、`arcsin`
@@ -301,14 +301,14 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 - `lgamma_`、`load`、`log10`、`log10_`、`log2`、`log2_`、`logaddexp`、`logaddexp2`
 - `logdet`、`masked_scatter`、`masked_scatter_`、`matrix_exp`、`matrix_power`、`moveaxis`、`movedim`、`mps`
 - `mvlgamma`、`mvlgamma_`、`nan_to_num`、`nan_to_num_`、`nanmean`、`nansum`、`new_empty`、`new_full`
-- `new_ones`、`new_zeros`、`nextafter`、`nextafter_`、`nonzero_as_list`、`not_equal_`、`ones`、`ones_like`
-- `op_MinusMinusGreater`、`ormqr`、`pin_memory`、`pinverse`、`polygamma`、`polygamma_`、`positive`、`rad2deg`
-- `rad2deg_`、`rand_out`、`randint_out`、`randn_out`、`randperm_out`、`ravel`、`reciprocal_`、`renorm`
-- `repeat_interleave`、`resolve_conj`、`resolve_neg`、`roll`、`rot90`、`rsqrt_`、`save`、`select_scatter`
-- `set_`、`sgn`、`sgn_`、`sign`、`sign_`、`signbit`、`sinc`、`sinc_`
-- `sinh`、`sinh_`、`slice_scatter`、`squeeze_`、`stft`、`storage`、`tan`、`tan_`
-- `tile`、`to_dense`、`to_sparse`、`tolist`、`transpose_`、`trapezoid`、`unfold`、`unique`
-- `unique_consecutive`、`unsqueeze_`、`view_as_complex`、`view_as_real`、`zeros`、`zeros_like`
+- `new_ones`、`new_zeros`、`nextafter`、`nextafter_`、`not_equal_`、`ones`、`ones_like`、`op_MinusMinusGreater`
+- `ormqr`、`pin_memory`、`pinverse`、`polygamma`、`polygamma_`、`positive`、`rad2deg`、`rad2deg_`
+- `rand_out`、`randint_out`、`randn_out`、`randperm_out`、`ravel`、`reciprocal_`、`renorm`、`repeat_interleave`
+- `resolve_conj`、`resolve_neg`、`roll`、`rot90`、`rsqrt_`、`save`、`select_scatter`、`set_`
+- `sgn`、`sgn_`、`sign`、`sign_`、`signbit`、`sinc`、`sinc_`、`sinh`
+- `sinh_`、`slice_scatter`、`squeeze_`、`stft`、`storage`、`tan`、`tan_`、`tile`
+- `to_dense`、`to_sparse`、`tolist`、`transpose_`、`trapezoid`、`unfold`、`unique`、`unique_consecutive`
+- `unsqueeze_`、`view_as_complex`、`view_as_real`、`zeros`、`zeros_like`
 
 ## `torch.autograd`
 

@@ -6,6 +6,25 @@ namespace TorchSharp;
 
 public static partial class torch
 {
+    // Capture the sequence of references, never clone the tensor storage.
+    // In particular, a matrix-chain planner may replace vector endpoints.
+    private static Tensor[] TensorItems(IList<Tensor> tensors)
+    {
+        if (tensors == null) throw new ArgumentNullException("tensors");
+        Tensor[] snapshot = new Tensor[tensors.Count];
+        tensors.CopyTo(snapshot,0);
+        return snapshot;
+    }
+
+    public static Tensor cat(IList<Tensor> tensors, long dim = 0) => cat(TensorItems(tensors),dim);
+    public static Tensor concat(IList<Tensor> tensors, long dim = 0) => cat(TensorItems(tensors),dim);
+    public static Tensor concatenate(IList<Tensor> tensors, long axis = 0) => cat(TensorItems(tensors),axis);
+    public static Tensor dstack(IList<Tensor> tensors) => dstack(TensorItems(tensors));
+    public static Tensor hstack(IList<Tensor> tensors) => hstack(TensorItems(tensors));
+    public static Tensor vstack(IList<Tensor> tensors) => vstack(TensorItems(tensors));
+    public static Tensor row_stack(IList<Tensor> tensors) => row_stack(TensorItems(tensors));
+    public static Tensor column_stack(IList<Tensor> tensors) => column_stack(TensorItems(tensors));
+
     public static Tensor cat(IEnumerable<Tensor> tensors, long dim = 0) => cat(tensors.ToArray(), dim);
     public static Tensor concat(IEnumerable<Tensor> tensors, long dim = 0) => cat(tensors.ToArray(), dim);
     public static Tensor stack(IEnumerable<Tensor> tensors, long dim = 0) => stack(tensors.ToArray(), dim);

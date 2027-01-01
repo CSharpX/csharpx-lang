@@ -1,5 +1,6 @@
 {
   "match": {
+    "list_interfaces": { "stdout": "8\nTrue\nFalse\nTrue\n19\nTrue\n15\n2\nTrue\n1\n40\n14\n40\n44\n15\n7\n3\n7\n7\ninterface\narray\nlist\ninterface\ninterface\n3\n4\n1\n10\nTrue\nchanged\n8\nTrue\n0\n" },
     "interface_index": { "stdout": "1\n23\n23\n30\n30\n2\n7\n44\n" },
     "wide_array": { "stdout": "8\nindex\nlength\nindex\nlength\nindex\nlength\nindex\nlength\ncast matrix\nunsigned\nunsigned overflow\nunchecked\nconstant length\nwide dimension\n3\n12\n1193\n101\n11931\n" },
     "outer_method_group": { "stdout": "49\n17\nTrue\n25\n102\n24\n35\n46\n83\nnested\n" },

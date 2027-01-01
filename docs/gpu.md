@@ -359,7 +359,8 @@ detaching it first.
   `tensordot` with counts, paired axes or separate axis arrays, `kron`,
   `vdot`, `linalg.vecdot`, `linalg.cross`, `vander` and `linalg.vander`.
   `chain_matmul` and `linalg.multi_dot` choose a matrix-chain order using
-  the shapes. `multi_dot` currently accepts `IEnumerable<Tensor>`.
+  the shapes. `multi_dot(IList<Tensor>)` snapshots references before reshaping the endpoints.
+  The `IEnumerable<Tensor>` overload remains available.
   `cross` takes a tensor for each operand. Complex storage is unavailable.
   `torch.matmul`, `mm` and `mv` use `target:`. `bmm` uses `batch2:`.
   [BLAS updates](../libraries/TorchSharp/Blas.csxx) include `addmm_`,
@@ -762,8 +763,8 @@ weights in 24 steps. It checks both parameters and the mean square error.
   is live. Release happens on backward unless `retain_graph: true` is passed.
 - [Multiple roots and higher derivatives](../libraries/TorchSharp/Reverse.csxx)
   use `autograd.grad(outputs, inputs, grad_outputs)` and
-  `autograd.backward(tensors, grad_tensors, inputs: targets)` with `Tensor[]`
-  instead of the upstream `IList<Tensor>`. Duplicate roots and shared paths
+  `autograd.backward(tensors, grad_tensors, inputs: targets)` with `IList<Tensor>`.
+  `grad` retains the `Tensor[]` overload for array callers. Duplicate roots and shared paths
   contribute once per edge. Requested gradients are returned in input order.
   `allow_unused: true` yields `null` for a disconnected input. `grad` leaves
   ordinary leaf gradients alone. Non-leaves with `retain_grad()` accumulate.

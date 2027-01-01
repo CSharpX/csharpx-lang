@@ -33,6 +33,10 @@ pub(super) fn element(ty: &Type) -> Option<Type> {
             if matches!(
                 n.as_str(),
                 stdlib::LIST
+                    | stdlib::ILIST
+                    | stdlib::ICOLLECTION
+                    | stdlib::READONLY_LIST
+                    | stdlib::READONLY_COLLECTION
                     | stdlib::HASH_SET
                     | stdlib::GENERIC_QUEUE
                     | stdlib::STACK
@@ -558,10 +562,30 @@ impl Catalog {
 
     fn projection(&self, ty: &Type, target: &str) -> Option<Type> {
         let mut found = None;
-        for (_, shape, map) in self.hierarchy(ty) {
-            for parent in &shape.bases {
-                if parts(parent).is_some_and(|(n, _)| n == target) {
+        // Follow inherited interfaces as well as the ordinary class chain.
+        // IList<T> -> ICollection<T> -> IEnumerable<T> is one conversion.
+        // Distinct instantiations in a diamond cannot supply a unique bound.
+        let mut pending = vec![ty.clone()];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            for (_, shape, map) in self.hierarchy(&current) {
+                for parent in &shape.bases {
+                    let Some((owner, _)) = parts(parent) else {
+                        continue;
+                    };
+                    if owner != target && !self.classes.get(owner).is_some_and(|s| s.interface) {
+                        continue;
+                    }
                     let concrete = substitute(parent, &map);
+                    if owner != target {
+                        if concrete.to_string().len() >= 4096 || visited.len() >= 128 {
+                            return None;
+                        }
+                        if visited.insert(concrete.clone()) {
+                            pending.push(concrete);
+                        }
+                        continue;
+                    }
                     if found.as_ref().is_some_and(|other| other != &concrete) {
                         return None;
                     }
@@ -606,6 +630,16 @@ impl Catalog {
                 || crate::sema::widens(src, inner)
                 || matches!(parts(inner), Some((name,_)) if crate::tuples::is_tuple(name))
                     && self.implicit(src, inner, depth + 1);
+        }
+        if let Some((target, [item])) = parts(to)
+            && stdlib::list_interface(target)
+            && let Type::Array(source) = plain(from)
+        {
+            return source.as_ref() == item
+                || matches!(target, stdlib::READONLY_LIST | stdlib::READONLY_COLLECTION)
+                    && self.reference(source)
+                    && self.reference(item)
+                    && self.implicit(source, item, depth + 1);
         }
         if let Some((stdlib::SEQUENCE, [item])) = parts(to)
             && let Some(source) = arguments::adapted_item(from)

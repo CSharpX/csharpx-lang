@@ -1101,3 +1101,11 @@ fn matrix_chains_axes_and_in_place_product_guards() {
         "Contractions passed\n"
     );
 }
+
+#[test]
+fn ilist_tensor_inputs_and_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchListInputs.csxx"), true),
+        "Tensor lists passed\n"
+    );
+}

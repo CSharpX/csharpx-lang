@@ -12,7 +12,7 @@
 | 4 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 5 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-加入矩阵连乘和数组探针后，64 个相同探针中 NVIDIA 通过 60，Ascend SIMT 通过 59，A2、A3 各通过 58。主机端的前三项以及 3.1 的列表探针尚未通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+加入矩阵连乘和数组探针后，64 个相同探针中 NVIDIA 通过 61，Ascend SIMT 通过 60，A2、A3 各通过 59。主机端的前三项在四个目标中均未通过。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -120,7 +120,7 @@ cargo test --locked --offline --test memory --test objects --test object_gc --te
 
 [probe_gpu_compiler.py](../tools/probe_gpu_compiler.py) 中的三个用例已在 .NET 10 和 Roslyn 5.9 上检查。分别输出 6、8、49。
 
-- `ilist_interface` 需要支持 `IList<int> a = new int[] {1,2}` 与 `IList<int> b = new List<int>() {3,4}`。用 `a.Count + b[1]` 验收。当前报告 CSXX2014。[multi_dot](../libraries/TorchSharp/Contractions.csxx) 暂用 `IEnumerable<Tensor>`。接口装箱时应保留原数组或列表的引用。数组允许索引读写，修改长度的方法应抛出 NotSupportedException。列表支持增删与写入。检查隐式转换、显式接口实现、索引器、枚举器与重载优先级。
+- `ilist_interface` 已通过。先移植 [接口索引器解析](../src/parser/declarations.rs)、[继承查找](../src/sema/indexers.rs) 与 [接口声明](../stdlib/ListInterfaces.csxx)，再接入 [集合参数转换](../src/functional/arguments.rs) 和 [类型投影](../src/functional/types.rs)。[接口测试](../tests/compatibility/match/interface_index.csxx) 及[集合测试](../tests/compatibility/match/list_interfaces.csxx) 分别检查继承和重载选择。[张量测试](../tests/gpu/TorchListInputs.csxx) 覆盖矩阵链与反向传播。数组通过视图共享内容，视图与数组实例的引用身份仍不同。
 - `wide_array` 已通过。移植 [aggregates.rs](../src/sema/aggregates.rs) 的 `array_operand`、`array` 和 `index`，以及 [sema.rs](../src/sema.rs) 的 `NewMatrix` 与 `Cell` 分支。只改变数组维度和数组下标，字符串、Span 和自定义索引器继续按各自签名处理。[对照程序](../tests/compatibility/match/wide_array.csxx) 检查隐式转换、复合赋值、异常与求值顺序。数组总元素数仍受 Int32 限制。超宽矩形下标的策略见 [P0.83](gpu-compiler-next.zh-CN.md#p083宽整数数组维度与下标)。
 - `outer_method_group` 已通过。将 [namespaces.rs](../src/namespaces.rs) 的 `lexical_methods` 与 `static_value_owner` 一同移植，保持 `static_value` 对词法作用域的限定早于方法组推断与委托转换。[正例](../tests/compatibility/match/outer_method_group.csxx) 覆盖重载、继承、遮蔽、委托相等和泛型参数捕获。[反例](../tests/compatibility/reject/outer_instance_group.csxx) 仍应报告 CSXX2017。
 

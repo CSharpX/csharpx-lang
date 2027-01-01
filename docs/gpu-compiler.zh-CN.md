@@ -1926,8 +1926,8 @@ SIMT 的每段使用 shuffle 上扫，段间保留补偿项 `e`，
 `isImplicit` 作为接口参数保留，当前梯度图没有 JIT 的隐式展开标记。
 
 - `broadcast_shapes` 从最后一维合并，0 与 1 合并得到 0。`broadcast_tensors`
-  返回 `List<Tensor>`，支持 Count 和索引。上游签名返回 `IList<Tensor>`，
-  CSharpX 的泛型集合接口和含托管引用的 `ReadOnlySpan<Tensor>` 尚未齐备。
+  现返回 `IList<Tensor>`，支持 Count 和索引。参见[集合接口实现](gpu-compiler-next.zh-CN.md#p084泛型列表接口与数组视图)。
+  含托管引用的 `ReadOnlySpan<Tensor>` 仍需补齐。
 - `unflatten` 在原单轴大小上推断 -1，独立检查该轴，避免其他轴长度为 0 时接受错误形状。
   普通调用支持 PyTorch 的负轴，命名形式替换单轴并验证重名。`nn.Unflatten` 可放入
   Sequential。拆分和 reshape 共用步长计算与视图反向路径。

@@ -404,6 +404,7 @@ GPU_FILES = (
     "tests/gpu/TorchArithmetic.csxx",
     "tests/gpu/TorchPower.csxx",
     "tests/gpu/TorchContractions.csxx",
+    "tests/gpu/TorchListInputs.csxx",
     "tests/gpu/TorchCompound.csxx", "tests/gpu/TorchMatrixLayouts.csxx",
     "tests/gpu/TorchViewUpdates.csxx",
     "tests/gpu/TorchDivision.csxx",

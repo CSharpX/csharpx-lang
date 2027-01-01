@@ -1,10 +1,11 @@
 namespace System.Collections.Generic;
 
-public class List<T>
+public partial class List<T>
 {
     private T[] items;
     private int version;
-    public int Count { get; private set; }
+    private int size;
+    public int Count { get => size; private set => size = value; }
 
     public int Capacity => items.Length;
 
@@ -28,7 +29,7 @@ public class List<T>
         {
             items[i] = collection[i];
         }
-        Count = n;
+        size = n;
     }
 
     public int EnsureCapacity(int capacity)
@@ -108,7 +109,7 @@ public class List<T>
         {
             Grow();
         }
-        items[Count++] = item;
+        items[size++] = item;
         version++;
     }
 
@@ -120,7 +121,7 @@ public class List<T>
         EnsureCapacity(checked(Count + n));
         for (int i = 0; i < n; i++)
         {
-            items[Count++] = collection[i];
+            items[size++] = collection[i];
         }
         version++;
     }
@@ -137,14 +138,14 @@ public class List<T>
             {
                 items[Count + i] = items[i];
             }
-            Count += n;
+            size += n;
             version++;
             return;
         }
         EnsureCapacity(checked(Count + n));
         for (int i = 0; i < n; i++)
         {
-            items[Count++] = collection.items[i];
+            items[size++] = collection.items[i];
         }
         version++;
     }
@@ -161,7 +162,7 @@ public class List<T>
             items[i] = items[i - 1];
         }
         items[index] = item;
-        Count++;
+        size++;
         version++;
     }
 
@@ -180,7 +181,7 @@ public class List<T>
         {
             items[index + i] = collection[i];
         }
-        Count += n;
+        size += n;
         version++;
     }
 
@@ -213,7 +214,7 @@ public class List<T>
     public void RemoveAt(int index)
     {
         CheckIndex(index);
-        Count--;
+        size--;
         for (int i = index; i < Count; i++)
         {
             items[i] = items[i + 1];
@@ -235,7 +236,7 @@ public class List<T>
         {
             items[i] = Intrinsic.DefaultValue(items[i]);
         }
-        Count = newCount;
+        size = newCount;
         version++;
     }
 
@@ -267,7 +268,7 @@ public class List<T>
         {
             items[i] = Intrinsic.DefaultValue(items[i]);
         }
-        Count = freeIdx;
+        size = freeIdx;
         version++;
         return removed;
     }
@@ -504,7 +505,7 @@ public class List<T>
         {
             res.items[i] = items[start + i];
         }
-        res.Count = length;
+        res.size = length;
         return res;
     }
 
@@ -514,7 +515,7 @@ public class List<T>
         {
             items[i] = Intrinsic.DefaultValue(items[i]);
         }
-        Count = 0;
+        size = 0;
         version++;
     }
 

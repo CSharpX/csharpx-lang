@@ -211,9 +211,11 @@ public static partial class torch
 
         // Plan on dimensions before issuing any multiplication. A vector
         // at either endpoint contributes a singleton M or N, never a batch.
-        public static Tensor multi_dot(IEnumerable<Tensor> tensors)
+        public static Tensor multi_dot(IList<Tensor> tensors) => MatrixChain(TensorItems(tensors));
+        public static Tensor multi_dot(IEnumerable<Tensor> tensors) => MatrixChain(tensors.ToArray());
+
+        private static Tensor MatrixChain(Tensor[] xs)
         {
-            Tensor[] xs = tensors.ToArray();
             int count = xs.Length;
             if (count < 2 || (long)count * count > int.MaxValue)
                 throw new ArgumentException("Expected a chain of at least two matrices.");

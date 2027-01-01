@@ -6,7 +6,7 @@ public static partial class torch
 {
     public static Tensor cat(Tensor[] tensors, long dim = 0) => Tensor.Join(tensors, dim);
     public static Tensor concat(Tensor[] tensors, long dim = 0) => cat(tensors, dim);
-    public static Tensor concatenate(Tensor[] tensors, long dim = 0) => cat(tensors, dim);
+    public static Tensor concatenate(Tensor[] tensors, long axis = 0) => cat(tensors, axis);
 
     public static Tensor stack(Tensor[] tensors, long dim = 0)
     {

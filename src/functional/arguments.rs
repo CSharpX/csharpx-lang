@@ -22,6 +22,10 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
             if matches!(
                 name.as_str(),
                 stdlib::LIST
+                    | stdlib::ILIST
+                    | stdlib::ICOLLECTION
+                    | stdlib::READONLY_LIST
+                    | stdlib::READONLY_COLLECTION
                     | stdlib::HASH_SET
                     | stdlib::GENERIC_QUEUE
                     | stdlib::STACK
@@ -49,6 +53,31 @@ pub(super) fn adapted_item(source: &Type) -> Option<&Type> {
     }
 }
 
+// A collection expression targeting IList<T> creates a growable List<T>.
+// An actual vector must instead keep the original fixed-size storage.
+pub(super) fn list_argument(arg: &mut Expr, target: &str, item: &Type) {
+    let at = arg.loc.clone();
+    let mut value = std::mem::replace(arg, expr(&at, E::Null));
+    let label = value.label.take();
+    let literal = matches!(value.qualifier, Some(Qualifier::Collection));
+    if literal && let E::NewArray(ty, _, _) = &mut value.kind {
+        *ty = Some(item.clone());
+        value.qualifier = None;
+    }
+    let kind = if literal && matches!(target, stdlib::ILIST | stdlib::ICOLLECTION) {
+        E::NewInstance(named(stdlib::LIST, vec![item.clone()]), vec![value], vec![])
+    } else {
+        let view = named(stdlib::ARRAY_LIST_VIEW, vec![item.clone()]);
+        E::Invoke(
+            Box::new(expr(&at, E::TypeName(view))),
+            "Wrap".into(),
+            vec![value],
+        )
+    };
+    *arg = expr(&at, kind);
+    arg.label = label;
+}
+
 // Delay materializing a list or sequence until the contextual pass selects
 // its target. In particular, a vector can be both a T[] and an IEnumerable<T>.
 pub(super) fn finish_collection(
@@ -70,7 +99,13 @@ pub(super) fn finish_collection(
         return Ok(());
     };
     let at = arg.loc.clone();
-    if name == stdlib::SEQUENCE {
+    if stdlib::list_interface(name) {
+        match evidence {
+            Evidence::Elements(_) => list_argument(arg, name, item),
+            Evidence::Value(Type::Array(actual)) => list_argument(arg, name, actual),
+            _ => {}
+        }
+    } else if name == stdlib::SEQUENCE {
         let vector;
         let (ty, item) = match evidence {
             Evidence::Elements(_) => {
@@ -395,10 +430,11 @@ impl Catalog {
         map: &mut SourceBounds,
     ) {
         let sequence;
-        let actual = if matches!(parts(formal), Some((stdlib::SEQUENCE, _)))
+        let actual = if let Some((target, _)) = parts(formal)
+            && (target == stdlib::SEQUENCE || stdlib::list_interface(target))
             && let Some(item) = adapted_item(actual)
         {
-            sequence = named(stdlib::SEQUENCE, vec![item.clone()]);
+            sequence = named(target, vec![item.clone()]);
             &sequence
         } else {
             actual

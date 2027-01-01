@@ -449,6 +449,9 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             false,
         )?;
     }
+    if required.iter().any(|name| stdlib::list_interface(name)) {
+        merge_partials(&mut units[first_builtin..])?;
+    }
     crate::functional::builtin_types(units, &required);
     Ok(())
 }

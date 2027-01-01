@@ -150,6 +150,17 @@ pub const LOOKUP: &str = "System.Linq.ILookup";
 pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
 pub const GROUPING: &str = "System.Linq.IGrouping";
 pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
+pub const ILIST: &str = "System.Collections.Generic.IList";
+pub const ICOLLECTION: &str = "System.Collections.Generic.ICollection";
+pub const READONLY_LIST: &str = "System.Collections.Generic.IReadOnlyList";
+pub const READONLY_COLLECTION: &str = "System.Collections.Generic.IReadOnlyCollection";
+pub const ARRAY_LIST_VIEW: &str = "System.Collections.Generic.ArrayListView";
+pub fn list_interface(name: &str) -> bool {
+    matches!(
+        name,
+        ILIST | ICOLLECTION | READONLY_LIST | READONLY_COLLECTION
+    )
+}
 pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
 pub const ASYNC_SEQUENCE: &str = "System.Collections.Generic.IAsyncEnumerable";
 pub const ASYNC_ITERATOR: &str = "System.Collections.Generic.IAsyncEnumerator";
@@ -439,6 +450,12 @@ pub fn types() -> HashSet<String> {
         "System.Linq.Joined",
         "System.Linq.QueryPair",
         SEQUENCE,
+        ILIST,
+        ICOLLECTION,
+        READONLY_LIST,
+        READONLY_COLLECTION,
+        ARRAY_LIST_VIEW,
+        "System.Collections.Generic.ListCursor",
         ITERATOR,
         ASYNC_SEQUENCE,
         ASYNC_ITERATOR,
@@ -879,9 +896,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         .any(|name| required.contains(*name));
     let memory =
         pools || streams || required.contains(MEMORY) || required.contains(READONLY_MEMORY);
-    let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
-        .iter()
-        .any(|name| required.contains(*name));
+    let lists = required.iter().any(|name| list_interface(name));
+    let linq = lists
+        || [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
+            .iter()
+            .any(|name| required.contains(*name));
     let has_com = files
         .iter()
         .flat_map(|f| &f.classes)
@@ -1244,6 +1263,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/List.csxx"),
         ),
         (
+            ILIST,
+            "stdlib/ListInterfaces.csxx",
+            include_str!("../stdlib/ListInterfaces.csxx"),
+        ),
+        (
             DICTIONARY,
             "stdlib/Dictionary.csxx",
             include_str!("../stdlib/Dictionary.csxx"),
@@ -1282,6 +1306,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || required.contains(SPAN);
         let simd = INTRINSICS_TYPES.iter().any(|ty| required.contains(*ty));
         if !(required.contains(name)
+            || lists && name == ILIST
             || name == VECTOR128 && simd
             || name == MATHF && math_ext
             || name == PATH && fs_ext

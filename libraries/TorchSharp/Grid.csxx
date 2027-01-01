@@ -6,7 +6,7 @@ namespace TorchSharp;
 
 public static partial class torch
 {
-    public static List<Tensor> broadcast_tensors(params Tensor[] tensors)
+    public static IList<Tensor> broadcast_tensors(params Tensor[] tensors)
     {
         if (tensors == null) throw new ArgumentNullException("tensors");
         long[] shape = new long[0];
@@ -63,5 +63,6 @@ public static partial class torch
         return stack(grids, 1);
     }
 
+    public static Tensor cartesian_prod(IList<Tensor> tensors) => cartesian_prod(TensorItems(tensors));
     public static Tensor cartesian_prod(IEnumerable<Tensor> tensors) => cartesian_prod(tensors.ToArray());
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace TorchSharp;
 
@@ -240,6 +241,8 @@ public static partial class torch
         }
 
         public Tensor argwhere() => nonzero();
+
+        public IList<Tensor> nonzero_as_list() => nonzero_indices();
 
         internal Tensor[] nonzero_indices()
         {

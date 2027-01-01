@@ -10,7 +10,14 @@ pub(super) fn source(at: &Loc, mut value: Expr, ty: &Type, item: &Type) -> Resul
     if matches!(
         parts(ty),
         Some((
-            stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP,
+            stdlib::SEQUENCE
+                | stdlib::GROUPING
+                | stdlib::ORDERED
+                | stdlib::LOOKUP
+                | stdlib::ILIST
+                | stdlib::ICOLLECTION
+                | stdlib::READONLY_LIST
+                | stdlib::READONLY_COLLECTION,
             _
         ))
     ) {
@@ -534,7 +541,8 @@ impl Context<'_> {
             }
             Type::Generic(name, params)
                 if params.len() == 1
-                    && matches!(name.as_str(), stdlib::SEQUENCE | stdlib::ORDERED) =>
+                    && (matches!(name.as_str(), stdlib::SEQUENCE | stdlib::ORDERED)
+                        || stdlib::list_interface(name)) =>
             {
                 (3, &params[0])
             }

@@ -3192,3 +3192,13 @@ int sum = __reduce_add_sync(mask, value);
 - `torch.tensordot` 直接使用 `new long[dims]`。按 [C# 语言规范的数组访问和创建](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12812-element-access) 处理整数目标。在 [array_operand](../src/sema/aggregates.rs) 优先匹配 int、uint、long、ulong 及其隐式转换。不要给一般赋值或字符串索引引入 long 到 int 的隐式窄化。
 - 现有运行时的向量和矩形数组使用 32 位非负长度。先检查负常量长度并报告 CSXX2010。动态 uint 的高位对应不可用负下标。ulong 先用 CheckedNumericCast 检查 64 位有符号地址范围。将 long 结果存到临时槽，按无符号数比较是否超过 int.MaxValue，超出时送入非法值 -1。这样多维下标按顺序只计算一次，普通越界仍由访问点检查，长度溢出抛出 OverflowException，下标越界抛出 IndexOutOfRangeException。
 - [正例](../tests/compatibility/match/wide_array.csxx) 在 .NET 10.0.16、CSharpX debug 和 release 输出一致。[单独边界测试](../tests/choices.rs) 保留一处已知差异。在本机 arm64 的 Roslyn 5.9 / .NET 10.0.16 上，矩形数组的 `m[4294967297L,0]` 会访问第 1 行，`m[0,long.MinValue]` 访问第 0 列。按规范对每个维度检查完整数值，CSharpX 拒绝这两次越界写入，避免地址截断。向量无此差异。
+
+## P0.84　泛型列表接口与数组视图
+
+[接口索引器](../tests/compatibility/match/interface_index.csxx)、[集合转换](../tests/compatibility/match/list_interfaces.csxx) 及 [TorchSharp 调用](../tests/gpu/TorchListInputs.csxx) 依次验收。前两个程序分别产生 8 行与 33 行输出，与 Roslyn 5.9 和 .NET 10.0.16 对照。
+
+1. [解析器](../src/parser/declarations.rs) 将类和接口的索引器统一交给 `indexer_signature`。getter 参数为下标，setter 在下标之后追加赋值，访问权限、默认值、params 和 ref 规则共享。保留原来的 `store_accessor` 路径，使复合赋值只捕获一次接收者和索引表达式。
+2. [语义检查](../src/sema/indexers.rs) 的 `inherited_member` 从接口的实际基接口集合选择最近的声明，菱形继承只看一次公共祖先。在 [成员访问](../src/sema/aggregates.rs) 读取属性及 [方法绑定](../src/sema/objects.rs) 调用索引器时将接收者转换至声明接口，保留真实对象。当前不同父接口各自声明同名成员且没有共同的最近声明时报告 CSXX2008，尚未合并跨接口的不同参数重载。
+3. [标准库](../stdlib/ListInterfaces.csxx) 分开实现 [IList<T>](https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.ilist-1?view=net-10.0)、ICollection<T> 和两个只读接口。仅当源程序需要这些类型时载入额外分部声明。`List<T>` 直接实现接口，枚举器保存版本号。向量由固定长度的 `ArrayListView<T>` 转发读写、Contains、IndexOf 和 CopyTo，Add、Remove、Insert、RemoveAt 与 Clear 抛出 NotSupportedException。null 保持为 null。数组和视图共享元素，转换后视图本身拥有独立引用身份，尚不支持反向强制转换回数组。
+4. [函数参数推断](../src/functional/arguments.rs) 先用原始类型选择重载，再为获选的接口插入数组视图，保留命名参数。`IList<int> items = [1,2]` 产生可增删的 List，`IList<int> items = new int[] {1,2}` 使用定长视图。[类型投影](../src/functional/types.rs) 跟随间接继承，并限制未验证泛型图的展开。可变接口保持元素类型不变，只读接口支持引用类型的协变。
+5. `torch.autograd` 的四个名称、六条声明均匹配。`grad` 另保留返回数组的数组重载。`torch.concatenate` 使用上游参数名 `axis`。`DisposeScope.Attach(IEnumerable<IDisposable>)` 返回 IReadOnlyList，应通过 Count 读取个数。`IList<Tensor>` 支持矩阵链、拼接、笛卡尔积、广播、多根反向传播和非零索引。

@@ -59,29 +59,46 @@ public static partial class torch
             return Tensor.Reverse(outputs, grad_outputs, inputs, retain_graph, create_graph, false, allow_unused);
         }
 
-        public static void backward(Tensor[] tensors, Tensor[] grad_tensors = null, bool? retain_graph = null,
-                                    bool create_graph = false, Tensor[] inputs = null)
+        private static Tensor[] OptionalItems(IList<Tensor> tensors)
+            => tensors == null ? null : TensorItems(tensors);
+
+        public static IList<Tensor> grad(IList<Tensor> outputs, IList<Tensor> inputs, IList<Tensor> grad_outputs = null,
+                                         bool retain_graph = false, bool create_graph = false, bool allow_unused = false)
+            => grad(TensorItems(outputs), TensorItems(inputs), OptionalItems(grad_outputs),
+                    retain_graph, create_graph, allow_unused);
+
+        public static void backward(IList<Tensor> tensors, IList<Tensor> grad_tensors = null, bool? retain_graph = null,
+                                    bool create_graph = false, IList<Tensor> inputs = null)
         {
-            Tensor.Reverse(tensors, grad_tensors, inputs, retain_graph ?? create_graph, create_graph, true, true);
+            Tensor.Reverse(TensorItems(tensors), OptionalItems(grad_tensors), OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
         }
 
-        public static void backward(Tensor tensor, Tensor[] grad_tensors = null, bool? retain_graph = null,
-                                    bool create_graph = false, Tensor[] inputs = null)
-            => backward(new Tensor[] { tensor }, grad_tensors, retain_graph, create_graph, inputs);
+        public static void backward(Tensor tensor, IList<Tensor> grad_tensors = null, bool? retain_graph = null,
+                                    bool create_graph = false, IList<Tensor> inputs = null)
+        {
+            Tensor.Reverse(new Tensor[] { tensor }, OptionalItems(grad_tensors), OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
+        }
 
         public static void backward(Tensor tensor, Tensor grad_tensor, bool? retain_graph = null,
-                                    bool create_graph = false, Tensor[] inputs = null)
-            => backward(tensor, new Tensor[] { grad_tensor }, retain_graph, create_graph, inputs);
+                                    bool create_graph = false, IList<Tensor> inputs = null)
+        {
+            Tensor.Reverse(new Tensor[] { tensor }, new Tensor[] { grad_tensor }, OptionalItems(inputs),
+                           retain_graph ?? create_graph, create_graph, true, true);
+        }
     }
 
     public partial class Tensor
     {
-        public void backward(Tensor gradient = null, bool retain_graph = false, bool create_graph = false,
-                             Tensor[] inputs = null)
+        public void backward() => autograd.backward(this);
+
+        public void backward(Tensor gradient, bool retain_graph = false, bool create_graph = false,
+                             IList<Tensor> inputs = null)
             => autograd.backward(this, gradient, retain_graph, create_graph, inputs);
 
-        public void backward(Tensor[] grad_tensors, bool retain_graph = false, bool create_graph = false,
-                             Tensor[] inputs = null)
+        public void backward(IList<Tensor>? grad_tensors = null, bool retain_graph = false, bool create_graph = false,
+                             IList<Tensor>? inputs = null)
             => autograd.backward(this, grad_tensors, retain_graph, create_graph, inputs);
 
         private static bool Needed(Tensor item, HashSet<long> route) => route == null || route.Contains(item.id);

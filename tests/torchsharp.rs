@@ -1013,3 +1013,11 @@ fn registered_lists_dictionaries_and_named_sequential() {
         "Module and parameter containers passed\n"
     );
 }
+
+#[test]
+fn recurrent_states_and_packed_inputs() {
+    assert_eq!(
+        run(include_str!("gpu/TorchRecurrent.csxx"), true),
+        "Recurrent passed\n"
+    );
+}

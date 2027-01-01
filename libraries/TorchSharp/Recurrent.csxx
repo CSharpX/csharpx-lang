@@ -1,0 +1,24 @@
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public enum NonLinearities { ReLU = 0, Tanh = 1 }
+
+        public static RNNCell RNNCell(long inputSize, long hiddenSize,
+            NonLinearities nonLinearity = nn.NonLinearities.Tanh, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new RNNCell(inputSize,hiddenSize,nonLinearity,bias,device,dtype);
+
+        public static GRUCell GRUCell(long inputSize, long hiddenSize, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new GRUCell(inputSize,hiddenSize,bias,device,dtype);
+
+        public static LSTMCell LSTMCell(long inputSize, long hiddenSize, bool bias = true,
+            Device? device = null, ScalarType? dtype = null)
+            => new LSTMCell(inputSize,hiddenSize,bias,device,dtype);
+    }
+}

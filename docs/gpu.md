@@ -550,6 +550,19 @@ and host-backed inputs use the general promotion path.
 
 ## Train a model
 
+[`nn.RNNCell`, `nn.GRUCell` and `nn.LSTMCell`](../libraries/TorchSharp/RecurrentCells.csxx)
+accept a feature vector or a batch matrix. Use `cell.call(x)` for a zero
+initial state, `cell.call(x,h)` for RNN/GRU and `cell.call(x,(h,c))` for
+LSTM. `weight_ih`, `weight_hh`, `bias_ih` and `bias_hh` are registered in
+state-dictionary order. The [tile-rs recurrent examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+separate the projections, gates and state update. Here both projections
+use dense trainable matrices. [GRU](https://docs.pytorch.org/docs/2.14/generated/torch.nn.GRUCell.html)
+uses reset, update and candidate rows. The reset gate multiplies the
+hidden projection including its bias. [LSTM](https://docs.pytorch.org/docs/2.14/generated/torch.nn.LSTMCell.html)
+uses input, forget, candidate and output rows. Both returned states are
+differentiable. `--group recurrent_cells` checks all named parameter
+gradients against CPU PyTorch with identical weights.
+
 `nn.Linear`, `nn.LayerNorm`, `nn.RMSNorm` and `nn.Embedding` accept
 `device` and `dtype` at construction. [Embedding](../libraries/TorchSharp/Embedding.csxx)
 uses Int32 or Int64 token IDs of any rank and appends one feature dimension.

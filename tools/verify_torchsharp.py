@@ -3445,6 +3445,60 @@ def embedding_bags(s):
                 y,{"ebZeroW":w})
 
 
+def module_parameters(s, tag, module):
+    """Use named, deterministic parameters and check every gradient by name."""
+    s.line(f"var {tag}P = {tag}.named_parameters();")
+    s.line(f"if ({tag}P.Length != {len(list(module.parameters()))}) throw new Exception(\"{tag} count\");")
+    inputs = {}
+    for j, (name, value) in enumerate(module.named_parameters()):
+        expr = f"{tag}P[{j}].parameter"
+        s.line(f'if ({tag}P[{j}].name != "{name}") throw new Exception("{tag} expected {name}");')
+        weights = s.tensor(f"{tag}W{j}", ((torch.arange(value.numel())*11+j*7)%29-14).reshape(value.shape)/32,
+                           False, value.dtype)
+        with torch.no_grad():
+            value.copy_(weights)
+        s.line(f"using (no_grad()) {{ {expr}.copy_({tag}W{j}); }}")
+        inputs[expr] = value
+    return inputs
+
+
+def recurrent_cells(s):
+    for i,(kind,nonlin,batch,bias,init,dtype) in enumerate([
+            ("RNNCell","tanh",3,True,True,torch.float32),
+            ("RNNCell","relu",0,False,False,torch.float64),
+            ("GRUCell",None,3,True,True,torch.float32),
+            ("GRUCell",None,0,False,False,torch.float64),
+            ("LSTMCell",None,3,True,True,torch.float32),
+            ("LSTMCell",None,0,False,False,torch.float64),
+            ("GRUCell",None,0,True,True,torch.float32),
+            ("LSTMCell",None,0,True,True,torch.float32)]):
+        z = f"cell{i}"
+        kwargs = {"nonlinearity":nonlin} if nonlin else {}
+        mod = getattr(torch.nn,kind)(4,5,bias=bias,dtype=dtype,**kwargs)
+        opt = "nonLinearity:nn.NonLinearities.ReLU," if nonlin=="relu" else ""
+        s.line(f"var {z} = nn.{kind}(4,5,{opt}bias:{str(bias).lower()},{s.device}dtype:{dtype_name(dtype)});")
+        inputs = module_parameters(s,z,mod)
+        def vector(name,n):
+            vals = torch.linspace(-.8,.7,(batch or 1)*n,dtype=dtype)
+            mat = s.tensor(z+name,vals.view(batch,n) if batch else vals,True,dtype)
+            inputs[z+name] = mat
+            return mat
+        x = vector("X",4)
+        h = vector("H",5) if init else None
+        state = ",h0:"+z+"H" if init else ""
+        if kind=="LSTMCell" and init:
+            h = (h,vector("C",5))
+            state = f",h0_c0:({z}H,{z}C)"
+        y = mod(x,h)
+        method = "call" if init else "forward"
+        source = f"{z}.{method}(input:{z}X{state})"
+        if kind=="LSTMCell":
+            s.line(f"var {z}Pair = {source};")
+            source = f"stack(new Tensor[] {{ {z}Pair.Item1,{z}Pair.Item2 }})"
+            y = torch.stack(y)
+        compare_vjp(s,z+"Y",source,y,inputs)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3534,6 +3588,7 @@ GROUPS = (
     affine_grids,
     grid_sampling,
     embedding_bags,
+    recurrent_cells,
 )
 
 

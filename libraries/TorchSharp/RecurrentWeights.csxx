@@ -1,0 +1,120 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+// Four slots per layer and direction, in the same order as the state dict.
+// Gate rows are concatenated (r,z,n for GRU, i,f,g,o for LSTM).
+public abstract class Recurrent<TState,TResult> : torch.nn.Module<Tensor,TState,TResult>
+{
+    private readonly Parameter[] slots;
+    private readonly bool single;
+    internal readonly int gates;
+    internal readonly int directions;
+    internal readonly nn.NonLinearities activation;
+    public long input_size { get; }
+    public long hidden_size { get; }
+    public long num_layers { get; }
+    public bool batch_first { get; }
+    public bool bidirectional => directions == 2;
+    public bool bias { get; }
+    public double dropout { get; }
+
+    internal Recurrent(string name, int chunks, long inputSize, long hiddenSize,
+        nn.NonLinearities nonLinearity, bool hasBias, Device device, ScalarType? dtype,
+        bool cell, long layers, bool batchFirst, double drop, bool both) : base(name)
+    {
+        if (inputSize<0 || inputSize>int.MaxValue || hiddenSize<=0 || hiddenSize>int.MaxValue/chunks)
+            throw new ArgumentException("Invalid recurrent input or hidden size.");
+        if (nonLinearity!=nn.NonLinearities.Tanh && nonLinearity!=nn.NonLinearities.ReLU)
+            throw new ArgumentOutOfRangeException("nonLinearity");
+        if (!(drop>=0 && drop<=1)) throw new ArgumentOutOfRangeException("dropout");
+        ScalarType kind = dtype ?? torch.float32;
+        if (!torch.is_floating_point(kind)) throw new ArgumentException("Expected floating recurrent parameters.");
+        directions = both ? 2 : 1;
+        if (layers<=0 || layers>int.MaxValue/(4*directions)) throw new ArgumentOutOfRangeException("numLayers");
+        single = cell;
+        input_size = inputSize;
+        hidden_size = hiddenSize;
+        num_layers = layers;
+        gates = chunks;
+        activation = nonLinearity;
+        bias = hasBias;
+        batch_first = batchFirst;
+        dropout = drop;
+        slots = new Parameter[(int)layers*directions*4];
+        double bound = 1.0 / Math.Sqrt((double)hiddenSize);
+        for (int k=0; k<slots.Length; k++)
+        {
+            if (!bias && k%4>=2) continue;
+            var value = new Tensor(Dimensions(k),kind);
+            nn.init.uniform_(value,-bound,bound);
+            Assign(k,new Parameter(value.Place(device)));
+        }
+    }
+
+    private long[] Dimensions(int k)
+    {
+        long rows = hidden_size*gates;
+        if (k%4>=2) return new long[] {rows};
+        long inputs = k/4<directions ? input_size : hidden_size*directions;
+        return new long[] { rows, k%4==0 ? inputs : hidden_size };
+    }
+
+    private void Assign(int k, Parameter value)
+    {
+        string key = k%4==0 ? "weight_ih" : k%4==1 ? "weight_hh" : k%4==2 ? "bias_ih" : "bias_hh";
+        if (!single)
+        {
+            key = key + "_l" + (k/4/directions).ToString();
+            if (k/4%directions!=0) key = key + "_reverse";
+        }
+        SetParameter(key,value);
+        slots[k] = value;
+    }
+
+    public void reset_parameters()
+    {
+        EnsureActive();
+        double bound = 1.0 / Math.Sqrt((double)hidden_size);
+        for (int k=0; k<slots.Length; k++)
+            if (slots[k] is not null) nn.init.uniform_(slots[k],-bound,bound);
+    }
+
+    private int Slot(long idx, int offset)
+    {
+        EnsureActive();
+        if (idx<0 || idx>=num_layers*directions) throw new ArgumentOutOfRangeException("idx");
+        return 4*(int)idx+offset;
+    }
+
+    private void Replace(long idx, int offset, Tensor value)
+    {
+        int k = Slot(idx,offset);
+        if (value is null && offset>=2) { Assign(k,null); return; }
+        long[] shape = Dimensions(k);
+        if (value is null || value.dim()!=shape.Length || !value.is_floating_point() || !value.is_leaf)
+            throw new ArgumentException("Expected a floating leaf parameter.");
+        for (int i=0; i<shape.Length; i++)
+            if (value.size(i)!=shape[i]) throw new ArgumentException("Invalid recurrent parameter shape.");
+        if (value is Parameter p) Assign(k,p);
+        else Assign(k,new Parameter(value,value.requires_grad));
+    }
+
+    public Parameter? get_weight_ih(long idx) => slots[Slot(idx,0)];
+    public Parameter? get_weight_hh(long idx) => slots[Slot(idx,1)];
+    public Parameter? get_bias_ih(long idx) => slots[Slot(idx,2)];
+    public Parameter? get_bias_hh(long idx) => slots[Slot(idx,3)];
+    public void set_weight_ih(Tensor? value, long idx) => Replace(idx,0,value);
+    public void set_weight_hh(Tensor? value, long idx) => Replace(idx,1,value);
+    public void set_bias_ih(Tensor? value, long idx) => Replace(idx,2,value);
+    public void set_bias_hh(Tensor? value, long idx) => Replace(idx,3,value);
+
+    internal Tensor Affine(Tensor x, int layer, bool hidden)
+    {
+        int k = 4*layer+(hidden ? 1 : 0);
+        if (x.dtype!=slots[k].dtype || (slots[k+2] is not null && x.dtype!=slots[k+2].dtype))
+            throw new ArgumentException("Input, state and recurrent parameters must have the same dtype.");
+        return nn.functional.linear(x,slots[k],slots[k+2]);
+    }
+}

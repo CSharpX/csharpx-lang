@@ -1,0 +1,45 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var x = ones(2,3,device:target,requires_grad:true);
+var h = ones(2,5,device:target,requires_grad:true);
+var c = ones(2,5,device:target,requires_grad:true);
+var rnn = nn.RNNCell(3,5,nn.NonLinearities.ReLU,bias:false,device:target);
+var gru = nn.GRUCell(3,5,device:target);
+var lstm = nn.LSTMCell(3,5,device:target);
+using (no_grad())
+{
+    rnn.weight_ih.fill_(1.0);
+    rnn.weight_hh.fill_(-1.0);
+    foreach (var p in gru.parameters()) p.zero_();
+    foreach (var p in lstm.parameters()) p.zero_();
+}
+if (rnn.bias_ih is not null || rnn.forward(input:x).sum().item()!=30 ||
+    rnn.call(x,h).sum().item()!=0 || rnn.call(x[0]).dim()!=1)
+    throw new Exception("Elman cell");
+if (gru.call(x).sum().item()!=0 || gru.call(input:x,h0:h).sum().item()!=5)
+    throw new Exception("GRU update");
+var state = lstm.call(x,(h,c));
+#if CSXX_GPU_HOST
+if (!state.Item1.is_device_resident || !state.Item2.is_device_resident)
+    throw new Exception("Cell left the device");
+#endif
+if (lstm.call(x).Item2.sum().item()!=0 || state.Item2.sum().item()!=5 ||
+    Math.Abs(state.Item1.sum().item()-2.3105857863)>0.00001)
+    throw new Exception("LSTM state");
+(state.Item1 + state.Item2).sum().backward();
+if (c.grad is null || Math.Abs(c.grad.sum().item()-6.96611933)>0.00001 ||
+    h.grad.sum().item()!=0 || lstm.bias_ih.grad is null || x.grad is null)
+    throw new Exception("LSTM backward");
+int errors = 0;
+try { gru.call(x,x); } catch (ArgumentException) { errors++; }
+try { lstm.call(x,(h,x)); } catch (ArgumentException) { errors++; }
+try { rnn.set_weight_ih(h,0); } catch (ArgumentException) { errors++; }
+if (errors!=3) throw new Exception("State validation");
+Console.WriteLine("Recurrent passed");

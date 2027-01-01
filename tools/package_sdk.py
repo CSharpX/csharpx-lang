@@ -400,6 +400,7 @@ GPU_FILES = (
     "tests/gpu/TorchPool.csxx",
     "tests/gpu/TorchResize.csxx",
     "tests/gpu/TorchShuffle.csxx",
+    "tests/gpu/TorchRecurrent.csxx",
     "tests/gpu/TorchContainers.csxx", "tests/gpu/TorchGrid.csxx",
     "tests/gpu/TorchActivation.csxx",
     "tests/gpu/TorchChannelNorm.csxx",

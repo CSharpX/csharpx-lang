@@ -188,6 +188,17 @@ public sealed class LayerNorm : Module
         if (bias is not null) SetParameter("bias", bias);
     }
 
+    internal LayerNorm(LayerNorm source) : base("LayerNorm")
+    {
+        normalized_shape=source.weight.shape;
+        eps=source.eps;
+        weight=TransformerParts.CopyWeight(source.weight);
+        bias=TransformerParts.CopyWeight(source.bias);
+        SetParameter("weight",weight);
+        SetParameter("bias",bias);
+        train(source.training);
+    }
+
     public override Tensor forward(Tensor input)
         => torch.nn.functional.layer_norm(input, normalized_shape, weight, bias, eps);
 }

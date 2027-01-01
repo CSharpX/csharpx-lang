@@ -1,0 +1,114 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+// Common post-norm architecture. Register directly on the owning layer to
+// keep the parameter hierarchy compatible with torch.nn state dictionaries.
+internal sealed class TransformerParts
+{
+    internal readonly MultiheadAttention Self;
+    internal readonly MultiheadAttention Cross;
+    internal readonly Linear First;
+    internal readonly Linear Second;
+    internal readonly LayerNorm Norm1;
+    internal readonly LayerNorm Norm2;
+    internal readonly LayerNorm Norm3;
+    internal readonly Dropout Inner;
+    internal readonly Dropout Drop1;
+    internal readonly Dropout Drop2;
+    internal readonly Dropout Drop3;
+    internal readonly nn.Activations Activation;
+
+    internal static Parameter CopyWeight(Tensor tensor)
+        => tensor is null ? null : new Parameter(tensor.detach().clone(),tensor.requires_grad);
+
+    internal static Linear CopyLinear(Linear source)
+    {
+        var clone = new Linear(CopyWeight(source.weight),CopyWeight(source.bias));
+        clone.train(source.training);
+        return clone;
+    }
+
+    internal TransformerParts(torch.nn.Module owner,bool decoder,long dim,long heads,long feed,
+        double probability,nn.Activations activation)
+    {
+        if (activation!=nn.Activations.ReLU && activation!=nn.Activations.GELU)
+            throw new ArgumentOutOfRangeException("activation");
+        Activation=activation;
+        Self=nn.MultiheadAttention(dim,heads,probability);
+        if (decoder) Cross=nn.MultiheadAttention(dim,heads,probability);
+        First=nn.Linear(dim,feed);
+        Inner=nn.Dropout(probability);
+        Second=nn.Linear(feed,dim);
+        Norm1=nn.LayerNorm(dim);
+        Norm2=nn.LayerNorm(dim);
+        Drop1=nn.Dropout(probability);
+        Drop2=nn.Dropout(probability);
+        if (decoder)
+        {
+            Norm3=nn.LayerNorm(dim);
+            Drop3=nn.Dropout(probability);
+        }
+        Register(owner);
+    }
+
+    private static Dropout CopyDrop(Dropout source)
+    {
+        var copy=nn.Dropout(source.p,source.inplace);
+        copy.train(source.training);
+        return copy;
+    }
+
+    internal TransformerParts(torch.nn.Module owner,TransformerParts source)
+    {
+        Activation=source.Activation;
+        Self=new MultiheadAttention(source.Self);
+        First=CopyLinear(source.First);
+        Inner=CopyDrop(source.Inner);
+        Second=CopyLinear(source.Second);
+        Norm1=new LayerNorm(source.Norm1);
+        Norm2=new LayerNorm(source.Norm2);
+        Drop1=CopyDrop(source.Drop1);
+        Drop2=CopyDrop(source.Drop2);
+        if (source.Cross!=null)
+        {
+            Cross=new MultiheadAttention(source.Cross);
+            Norm3=new LayerNorm(source.Norm3);
+            Drop3=CopyDrop(source.Drop3);
+        }
+        Register(owner);
+    }
+
+    private void Register(torch.nn.Module owner)
+    {
+        owner.register_module("self_attn",Self);
+        if (Cross!=null) owner.register_module("multihead_attn",Cross);
+        owner.register_module("linear1",First);
+        owner.register_module("dropout",Inner);
+        owner.register_module("linear2",Second);
+        owner.register_module("norm1",Norm1);
+        owner.register_module("norm2",Norm2);
+        if (Norm3!=null) owner.register_module("norm3",Norm3);
+        owner.register_module("dropout1",Drop1);
+        owner.register_module("dropout2",Drop2);
+        if (Drop3!=null) owner.register_module("dropout3",Drop3);
+    }
+
+    private Tensor Feed(Tensor input)
+    {
+        Tensor x = First.call(input);
+        x = Activation==nn.Activations.GELU ? x.gelu() : x.relu();
+        return Second.call(Inner.call(x));
+    }
+
+    internal Tensor Run(Tensor x,Tensor mask,Tensor padding,Tensor memory,Tensor crossMask,Tensor crossPadding)
+    {
+        Tensor self=Self.call(x,x,x,padding,false,mask).Item1;
+        x=Norm1.call(x+Drop1.call(self));
+        if (Cross==null) return Norm2.call(x+Drop2.call(Feed(x)));
+        Tensor context=Cross.call(x,memory,memory,crossPadding,false,crossMask).Item1;
+        x=Norm2.call(x+Drop2.call(context));
+        return Norm3.call(x+Drop3.call(Feed(x)));
+    }
+}

@@ -3633,6 +3633,122 @@ def device_slice_gradients(s):
                     a*seed,{z+"X":x})
 
 
+def multihead_attention(s):
+    # Self-attention, shared KV, independent projections, learned/zero
+    # tokens, additive masks and blocked boolean positions.
+    for i,(layout,weights,extra,zero,bias,mode,single,dtype) in enumerate([
+            ("self",True,False,False,True,"none",False,torch.float32),
+            ("self",False,False,False,True,"bool",False,torch.float32),
+            ("shared",True,False,False,True,"heads",False,torch.float64),
+            ("shared",False,True,True,True,"heads",False,torch.float32),
+            ("separate",True,True,False,False,"bool",False,torch.float32),
+            ("separate",True,False,True,True,"heads",True,torch.float64),
+            ("cross",False,False,False,True,"blocked",False,torch.float32),
+            ("cross",True,False,False,True,"bool",True,torch.float32),
+            ("self",False,False,False,False,"none",False,torch.float32)]):
+        z = f"mha{i}"
+        kd,vd = (3,5) if layout=="separate" else (4,4)
+        m = torch.nn.MultiheadAttention(4,2,dropout=.25,bias=bias,add_bias_kv=extra,add_zero_attn=zero,
+                                        kdim=kd,vdim=vd,dtype=dtype).eval()
+        s.line(f"var {z} = nn.MultiheadAttention(4,2,0.25,{str(bias).lower()},{str(extra).lower()},"
+               f"{str(zero).lower()},{kd},{vd}).to({s.device}type:{dtype_name(dtype)});")
+        s.line(f"{z}.eval();")
+        inputs = module_parameters(s,z,m)
+        b,l,t = (1 if single else 2),3,(3 if layout=="self" else 5)
+        def source(tag,n,d):
+            shape = (n,d) if single else (n,b,d)
+            data = ((torch.arange(n*b*d)*11+len(inputs))%31-15).reshape(shape)/16
+            a = s.tensor(z+tag,data,True,dtype)
+            inputs[z+tag] = a
+            return a
+        q = source("Q",l,4)
+        k = q if layout=="self" else source("K",t,kd)
+        v = k if layout in ("self","shared") else source("V",t,vd)
+        args = [z+"Q",z+("Q" if k is q else "K"),z+("Q" if v is q else "K" if v is k else "V")]
+        mask,pad = None,None
+        if mode!="none":
+            if mode=="heads":
+                shape = (b*2,l,t)
+                mask = s.tensor(z+"Mask",((torch.arange(math.prod(shape))%7-3)/8).reshape(shape),True,dtype)
+                pad = s.tensor(z+"Pad",torch.arange(b*t).reshape(b,t)/8,True,dtype)
+                inputs[z+"Mask"] = mask
+                inputs[z+"Pad"] = pad
+            else:
+                block = torch.arange(l*t).reshape(l,t)%5==3
+                if mode=="blocked":
+                    block[1,:]=True
+                mask = s.tensor(z+"Mask",block,False,torch.bool)
+                pad = s.tensor(z+"Pad",torch.arange(b*t).reshape(b,t)%7==1,False,torch.bool)
+            if single:
+                pad = pad[0]
+            args.append("key_padding_mask:"+z+"Pad"+("[0]" if single else ""))
+            args.append("attn_mask:"+z+"Mask")
+        if not weights:
+            args.append("need_weights:false")
+        out,attn = m(q,k,v,key_padding_mask=pad,need_weights=weights,attn_mask=mask)
+        s.line(f"var {z}Pair = {z}.call({', '.join(args)});")
+        s.check(z+"Out",z+"Pair.Item1",out)
+        obj = out.square().sum()
+        expr = z+"Pair.Item1.square().sum()"
+        if weights:
+            s.check(z+"Weights",z+"Pair.Item2",attn)
+            obj = obj + attn.square().sum()
+            expr += "+"+z+"Pair.Item2.square().sum()"
+        else:
+            s.line(f'if (!{z}Pair.Item2.IsInvalid) throw new Exception("{z} expected invalid weights");')
+        compare_vjp(s,z+"Loss",expr,obj,inputs)
+
+
+def transformer_layers(s):
+    for i,kind in enumerate(["EncoderLayer","DecoderLayer","Encoder","Decoder","Transformer","Transformer"]):
+        z = f"trans{i}"
+        dtype = torch.float64 if i in (0,3,5) else torch.float32
+        activation = "gelu" if i%2 else "relu"
+        layer = "DecoderLayer" if "Decoder" in kind else "EncoderLayer"
+        base = f"(4,2,7,0.2,nn.Activations.{('GELU' if i%2 else 'ReLU')})"
+        if kind=="Transformer":
+            module = torch.nn.Transformer(4,2,1,1,7,0.2,activation=activation,dtype=dtype)
+            expression = "nn.Transformer(4,2,1,1,7,0.2,nn.Activations."+("GELU" if i%2 else "ReLU")+")"
+        else:
+            module = getattr(torch.nn,"Transformer"+layer)(4,2,7,0.2,activation=activation,dtype=dtype)
+            expression = "nn.Transformer"+layer+base
+            if not kind.endswith("Layer"):
+                module = getattr(torch.nn,"Transformer"+kind)(module,2)
+                expression = "nn.Transformer"+kind+"("+expression+",2)"
+        module.eval()
+        s.line(f"var {z} = {expression}.to({s.device}type:{dtype_name(dtype)});")
+        s.line(f"{z}.eval();")
+        params = module_parameters(s,z,module)
+        def make(tag,n):
+            x = s.tensor(z+tag,((torch.arange(n*8)*7+i)%23-11).reshape(n,2,4)/16,True,dtype)
+            params[z+tag] = x
+            return x
+        x = make("X",4)
+        src_mask = s.tensor(z+"SM",torch.ones(4,4).triu(1),False,torch.bool)
+        src_pad = s.tensor(z+"SP",[[0,0,0,1],[0,1,0,0]],False,torch.bool)
+        if "Encoder" in kind:
+            y = module(x,src_mask,src_pad)
+            args = [z+"X",z+"SM",z+"SP"]
+        else:
+            t = make("T",3)
+            tgt_mask = s.tensor(z+"TM",torch.ones(3,3).triu(1),False,torch.bool)
+            tgt_pad = s.tensor(z+"TP",[[0,0,1],[0,1,0]],False,torch.bool)
+            cross = s.tensor(z+"MM",[[0,0,0,1],[1,0,0,0],[0,0,1,0]],False,torch.bool)
+            if "Decoder" in kind:
+                y = module(t,x,tgt_mask,cross,tgt_pad,src_pad)
+                args = [z+k for k in ("T","X","TM","MM","TP","SP")]
+            elif i==4:
+                y = module(x,t,src_mask,tgt_mask,cross,src_pad,tgt_pad,src_pad)
+                args = [z+k for k in ("X","T","SM","TM","MM","SP","TP","SP")]
+            else:
+                y = module(x,t)
+                args = [z+"X",z+"T"]
+        s.line(f"var {z}Y = {z}.call({', '.join(args)});")
+        s.check(z+"Out",z+"Y",y)
+        seed = s.tensor(z+"Seed",torch.linspace(-.8,.7,y.numel()).reshape(y.shape),False,dtype)
+        compare_vjp(s,z+"Loss",f"{z}Y*{z}Seed",y*seed,params)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3727,6 +3843,8 @@ GROUPS = (
     packed_sequences,
     recurrent_higher,
     device_slice_gradients,
+    multihead_attention,
+    transformer_layers,
 )
 
 

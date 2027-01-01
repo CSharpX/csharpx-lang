@@ -550,6 +550,29 @@ and host-backed inputs use the general promotion path.
 
 ## Train a model
 
+[Multihead attention](../libraries/TorchSharp/MultiheadAttention.csxx) accepts
+`[length, batch, features]` or unbatched `[length, features]` inputs. It
+uses one packed projection for a repeated Q/K/V object, a paired projection
+for shared K/V, and separate weights for custom `kdim` or `vdim`. In
+`nn.MultiheadAttention` a true entry in `attn_mask` or `key_padding_mask`
+blocks a key. In functional scaled dot product attention true allows a key.
+`.call(q,k,v)` returns a `Tuple<Tensor,Tensor>` containing the result and
+the head-averaged weights. With `need_weights:false` the module uses SDPA,
+and the second tensor has `IsInvalid` set. The unmasked evaluation path
+can use online attention under `no_grad()`.
+
+[Transformer](../libraries/TorchSharp/Transformer.csxx) composes sequence-first
+post-normalization encoder and decoder stacks with ReLU or GELU, residual
+dropout and a final normalization on each stack. Standalone
+`nn.TransformerEncoder(layer,n)` and `nn.TransformerDecoder(layer,n)`
+clone their prototype without advancing the random generator. The layers
+start with identical parameter values in separate storage. Call `.to(device)`
+on the enclosing module to move all registered parameters. The
+[module test](../tests/gpu/TorchTransformerLayers.csxx) exercises cloning,
+masks, evaluation, interface dispatch and backward. Run
+`tools/verify_torchsharp.py` with `--group multihead_attention --group transformer_layers`
+to compare outputs, input gradients and named parameter gradients to PyTorch.
+
 [`nn.RNNCell`, `nn.GRUCell` and `nn.LSTMCell`](../libraries/TorchSharp/RecurrentCells.csxx)
 accept a feature vector or a batch matrix. Use `cell.call(x)` for a zero
 initial state, `cell.call(x,h)` for RNN/GRU and `cell.call(x,(h,c))` for

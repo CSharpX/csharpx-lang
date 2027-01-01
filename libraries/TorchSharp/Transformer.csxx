@@ -1,0 +1,40 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class Transformer : nn.Module<Tensor,Tensor,Tensor>
+{
+    public TransformerEncoder encoder { get; }
+    public TransformerDecoder decoder { get; }
+    public long d_model { get; }
+    public long nhead { get; }
+
+    internal Transformer(long dim,long heads,long encoderLayers,long decoderLayers,long feed,
+                         double p,nn.Activations activation) : base("Transformer")
+    {
+        if (encoderLayers<=0 || decoderLayers<=0) throw new ArgumentException("Expected positive layer counts.");
+        d_model=dim;
+        nhead=heads;
+        encoder=new TransformerEncoder(nn.TransformerEncoderLayer(dim,heads,feed,p,activation),encoderLayers,true);
+        decoder=new TransformerDecoder(nn.TransformerDecoderLayer(dim,heads,feed,p,activation),decoderLayers,true);
+        register_module("encoder",encoder);
+        register_module("decoder",decoder);
+        foreach (Tensor parameter in parameters())
+            if (parameter.dim()>1) nn.init.xavier_uniform_(parameter);
+    }
+
+    public override Tensor forward(Tensor src, Tensor tgt) => call(src,tgt,null);
+    public new Tensor call(Tensor src, Tensor tgt) => base.call(src,tgt);
+
+    public Tensor call(Tensor src,Tensor tgt,Tensor src_mask,Tensor? tgt_mask=null,Tensor? memory_mask=null,
+        Tensor? src_key_padding_mask=null,Tensor? tgt_key_padding_mask=null,Tensor? memory_key_padding_mask=null)
+    {
+        EnsureActive();
+        if ((src.dim()!=2 && src.dim()!=3) || src.dim()!=tgt.dim() || src.size(-1)!=d_model ||
+            tgt.size(-1)!=d_model || (src.dim()==3 && src.size(1)!=tgt.size(1)))
+            throw new ArgumentException("Expected source and target sequences with compatible batches and d_model.");
+        Tensor memory = encoder.call(src,src_mask,src_key_padding_mask);
+        return decoder.call(tgt,memory,tgt_mask,memory_mask,tgt_key_padding_mask,memory_key_padding_mask);
+    }
+}

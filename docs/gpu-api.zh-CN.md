@@ -21,7 +21,7 @@
 | `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 |
 | `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 |
 | `torch.linalg` | 38 | 2 | 36 | 1 | 1 / 48 |
-| `torch.nn` | 134 | 128 | 6 | 128 | 189 / 195 |
+| `torch.nn` | 134 | 134 | 0 | 134 | 195 / 195 |
 | `torch.nn.IModule` | 1 | 1 | 0 | 1 | 6 / 6 |
 | `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 |
 | `torch.nn.functional` | 131 | 131 | 0 | 131 | 157 / 157 |
@@ -334,7 +334,7 @@
 
 ## `torch.nn`
 
-### 已同名（128）
+### 已同名（134）
 
 - `AdaptiveAvgPool1d`、`AdaptiveAvgPool2d`、`AdaptiveAvgPool3d`、`AdaptiveMaxPool1d`、`AdaptiveMaxPool2d`、`AdaptiveMaxPool3d`、`AlphaDropout`、`AvgPool1d`
 - `AvgPool2d`、`AvgPool3d`、`BCELoss`、`BCEWithLogitsLoss`、`BatchNorm1d`、`BatchNorm2d`、`BatchNorm3d`、`Bilinear`
@@ -346,16 +346,15 @@
 - `HuberLoss`、`Identity`、`InstanceNorm1d`、`InstanceNorm2d`、`InstanceNorm3d`、`KLDivLoss`、`L1Loss`、`LPPool1d`
 - `LPPool2d`、`LSTM`、`LSTMCell`、`LayerNorm`、`LeakyReLU`、`Linear`、`LocalResponseNorm`、`LogSigmoid`
 - `LogSoftmax`、`MSELoss`、`MarginRankingLoss`、`MaxPool1d`、`MaxPool2d`、`MaxPool3d`、`MaxUnpool1d`、`MaxUnpool2d`
-- `MaxUnpool3d`、`Mish`、`ModuleDict`、`ModuleList`、`MultiLabelMarginLoss`、`MultiLabelSoftMarginLoss`、`MultiMarginLoss`、`NLLLoss`
-- `PReLU`、`PairwiseDistance`、`Parameter`、`ParameterDict`、`ParameterList`、`PixelShuffle`、`PixelUnshuffle`、`PoissonNLLLoss`
-- `RNN`、`RNNCell`、`RReLU`、`ReLU`、`ReLU6`、`ReflectionPad1d`、`ReflectionPad2d`、`ReflectionPad3d`
-- `ReplicationPad1d`、`ReplicationPad2d`、`ReplicationPad3d`、`SELU`、`Sequential`、`SiLU`、`Sigmoid`、`SmoothL1Loss`
-- `SoftMarginLoss`、`Softmax`、`Softmax2d`、`Softmin`、`Softplus`、`Softshrink`、`Softsign`、`Tanh`
-- `Tanhshrink`、`Threshold`、`TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Unflatten`、`Unfold`、`Upsample`、`ZeroPad2d`
+- `MaxUnpool3d`、`Mish`、`ModuleDict`、`ModuleList`、`MultiLabelMarginLoss`、`MultiLabelSoftMarginLoss`、`MultiMarginLoss`、`MultiheadAttention`
+- `NLLLoss`、`PReLU`、`PairwiseDistance`、`Parameter`、`ParameterDict`、`ParameterList`、`PixelShuffle`、`PixelUnshuffle`
+- `PoissonNLLLoss`、`RNN`、`RNNCell`、`RReLU`、`ReLU`、`ReLU6`、`ReflectionPad1d`、`ReflectionPad2d`
+- `ReflectionPad3d`、`ReplicationPad1d`、`ReplicationPad2d`、`ReplicationPad3d`、`SELU`、`Sequential`、`SiLU`、`Sigmoid`
+- `SmoothL1Loss`、`SoftMarginLoss`、`Softmax`、`Softmax2d`、`Softmin`、`Softplus`、`Softshrink`、`Softsign`
+- `Tanh`、`Tanhshrink`、`Threshold`、`Transformer`、`TransformerDecoder`、`TransformerDecoderLayer`、`TransformerEncoder`、`TransformerEncoderLayer`
+- `TripletMarginLoss`、`TripletMarginWithDistanceLoss`、`Unflatten`、`Unfold`、`Upsample`、`ZeroPad2d`
 
-### 缺少（6）
-
-- `MultiheadAttention`、`Transformer`、`TransformerDecoder`、`TransformerDecoderLayer`、`TransformerEncoder`、`TransformerEncoderLayer`
+### 缺少（0）
 
 ## `torch.nn.IModule`
 

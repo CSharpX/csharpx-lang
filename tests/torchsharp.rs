@@ -1021,3 +1021,11 @@ fn recurrent_states_and_packed_inputs() {
         "Recurrent passed\n"
     );
 }
+
+#[test]
+fn attention_masks_and_independently_cloned_stacks() {
+    assert_eq!(
+        run(include_str!("gpu/TorchTransformerLayers.csxx"), true),
+        "Transformer layers passed\n"
+    );
+}

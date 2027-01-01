@@ -1870,6 +1870,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/ExternalResources.csxx").unwrap(),
         ),
         (
+            "ExternalMemory.csxx",
+            fs::read_to_string("runtime/gpu/ExternalMemory.csxx").unwrap(),
+        ),
+        (
             "DrmSync.csxx",
             fs::read_to_string("runtime/gpu/DrmSync.csxx").unwrap(),
         ),

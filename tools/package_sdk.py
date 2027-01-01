@@ -552,7 +552,7 @@ GPU_FILES = (
     "src/gpu/builtins/soft64.csxx", "src/gpu/soft64.rs",
     "src/gpu/builtins/fma.csxx", "tests/gpu/block_model.hpp", "tests/gpu/prefix_block.cpp",
     "src/gpu/builtins/gamma.csxx", "tests/gpu/GammaScalar.csxx", "tests/gpu/gamma_scalar.cpp",
-    "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
+    "tests/gpu/ascend_abi.c", "tests/gpu/AscendAbi.csxx", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",
     "src/gpu/tile/attention.rs", "src/gpu/tile/attention/vector.rs", "src/gpu/tile/attention/mlir.rs",
     "tools/probe_gpu_compiler.py", "tools/verify_torchsharp.py", "tools/verify_torchsharp_calls.py",
@@ -658,7 +658,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-cuda-routes.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-cuda-routes.zh-CN", "gpu-ascend-unsupported.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

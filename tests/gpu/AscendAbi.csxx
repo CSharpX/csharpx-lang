@@ -134,6 +134,7 @@ Check(cudaDeviceGetCacheConfig(out int cache));
 Check(cudaDeviceSetSharedMemConfig(cudaSharedMemBankSizeEightByte));
 // The first graph tile in GpuMatmul has no raw public kernel handle.
 nint tiled = new IntPtr(-1L);
+AscendUnsupported.Verify(tiled);
 Check(cudaFuncGetName(out string tileName, tiled));
 if (tileName != "Matmul" || Kernel(tileName) != IntPtr.Zero)
     throw new Exception("Unexpected graph tile metadata");
@@ -673,5 +674,52 @@ static class IpcProbe
         Check(cudaIpcOpenEventHandle(out nint imported,data));
         Check(cudaEventDestroy(imported));
         Check(cudaEventDestroy(evt));
+    }
+}
+
+// Verify observable failure semantics without requiring a CUDA driver.
+// Only literal returns count as 801 in the route inventory, so the
+// two forwarding occupancy calls are checked separately here.
+static class AscendUnsupported
+{
+    private static void Rejected(int status, string name)
+    {
+        if (status != cudaErrorNotSupported)
+            throw new Exception(name+" returned "+status.ToString()+" instead of 801");
+    }
+
+    public static void Verify(nint f)
+    {
+        cudaUUID_t id = default;
+        var config = new cudaLaunchConfig_t { gridDim=new dim3(1), blockDim=new dim3(32) };
+        Rejected(cudaCtxResetPersistingL2Cache(),"L2 reset");
+        Rejected(cudaDeviceFlushGPUDirectRDMAWrites(cudaFlushGPUDirectRDMAWritesTargetCurrentDevice,
+            cudaFlushGPUDirectRDMAWritesToOwner),"RDMA");
+        Rejected(cudaDeviceGetNvSciSyncAttributes(IntPtr.Zero,1,0),"NvSciSync");
+        Rejected(cudaDeviceGetSharedMemConfig(out int bank),"shared memory config");
+        Rejected(cudaDriverGetVersion(out int driver),"driver version");
+        Rejected(cudaRuntimeGetVersion(out int runtime),"runtime version");
+        Rejected(cudaGetExportTable(out nint table,ref id),"export table");
+        Rejected(cudaFuncGetAttributes(out cudaFuncAttributes attr,f),"function attributes");
+        Rejected(cudaLaunchCooperativeKernelMultiDevice(IntPtr.Zero,2U,0U),"multi-device launch");
+        Rejected(cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int count,f,32,0UL),"block capacity");
+        Rejected(cudaOccupancyAvailableDynamicSMemPerBlock(out ulong bytes,f,1,32),"dynamic shared memory");
+        Rejected(cudaOccupancyMaxPotentialClusterSize(out int size,f,ref config),"cluster size");
+        Rejected(cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(out int flagged,f,32,0UL,0U),"block capacity with flags");
+        Rejected(cudaOccupancyMaxActiveClusters(out int clusters,f,ref config),"active clusters");
+        if (bank != cudaSharedMemBankSizeDefault || driver != 0 || runtime != 0 || table != IntPtr.Zero ||
+            attr.numRegs != 0 || attr.maxThreadsPerBlock != 0 || count != 0 || bytes != 0UL ||
+            size != 0 || flagged != 0 || clusters != 0)
+            throw new Exception("Unexpected CUDA metadata after rejection");
+        nint resource = IntPtr.Zero;
+        Rejected(cudaGraphicsResourceSetMapFlags(resource,cudaGraphicsMapFlagsReadOnly),"graphics map flags");
+        Rejected(cudaGraphicsMapResources(1,IntPtr.Zero),"graphics mapping");
+        Rejected(cudaGraphicsResourceGetMappedPointer(out nint pointer,out ulong length,resource),"graphics pointer");
+        Rejected(cudaGraphicsSubResourceGetMappedArray(out nint sub,resource,0U,0U),"graphics subresource");
+        Rejected(cudaGraphicsResourceGetMappedMipmappedArray(out nint mip,resource),"graphics mipmap");
+        Rejected(cudaGraphicsUnmapResources(1,IntPtr.Zero),"graphics unmapping");
+        Rejected(cudaGraphicsUnregisterResource(resource),"graphics unregister");
+        if (pointer != IntPtr.Zero || length != 0UL || sub != IntPtr.Zero || mip != IntPtr.Zero)
+            throw new Exception("Unsupported graphics returned a mapped resource");
     }
 }

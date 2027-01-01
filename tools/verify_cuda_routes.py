@@ -207,6 +207,20 @@ def label(rows):
     return "本地"
 
 
+def check_ascend_audit(path, results):
+    # Match human-reviewed explanations to the compiler's active declaration,
+    # including source locations. Wrapper and conditional failures are separate.
+    links = re.findall(r"^\| \d+ \| `(cuda\w+)` \| \[[^\]]+\]\(\.\./runtime/gpu/([^)]*)\) \| ",
+                       path.read_text(), re.M)
+    require(len(links) == len(dict(links)), f"duplicate function in {path}")
+    for backend, report in results.items():
+        if backend.startswith("ascend"):
+            expected = {(name, rows[0]["location"]) for name, rows in report.items() if label(rows) == "801"}
+            diff = expected.symmetric_difference(links)
+            require(not diff, f"{backend}: stale literal 801 inventory in {path}: {sorted(diff)}")
+    print(f"{path}: verified {len(links)} direct 801 names and links on all Ascend targets", file=sys.stderr)
+
+
 def markdown(results):
     first = results["nvidia"]
     count = sum(len(rows) for rows in first.values())
@@ -257,6 +271,7 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--cuda-include", type=Path)
     parser.add_argument("--clang", default="clang")
+    parser.add_argument("--check-ascend-audit", type=Path, help="Check the annotated list of direct Ascend failures")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--check", type=Path)
@@ -265,6 +280,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="csxx-cuda-routes-") as temp:
         work = Path(temp)
         routes = inspect(args.compiler.resolve(), work, inventory(args, work))
+    if args.check_ascend_audit:
+        check_ascend_audit(args.check_ascend_audit, routes)
     text = markdown(routes)
     if args.check:
         if args.check.read_text() != text:

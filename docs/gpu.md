@@ -3206,6 +3206,8 @@ overload keeps TorchSharp's spelling `is_casual`. Calls using `is_causal`,
 See the [per-backend CUDA call paths](gpu-cuda-routes.zh-CN.md). The
 route check compiles identical public calls and traces the unoptimized
 LLVM IR. Its count of unconditional status 801 returns is a lower bound.
+The [Ascend failure inventory](gpu-ascend-unsupported.zh-CN.md) distinguishes
+the 19 literal returns, two forwarding wrappers and conditional failures.
 A successful compilation does not establish support for any device.
 For the 303 CUDA 12.6 host names, also test the actual binary declarations.
 These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.

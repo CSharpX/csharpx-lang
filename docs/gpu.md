@@ -2813,6 +2813,13 @@ pointer arithmetic, side effects, thread coordinates and branches that guard
 invalid addresses in ordinary kernels. `mask_bytes` in `gpu plan` counts the
 shared predicate storage within `scratch_bytes`.
 
+A [launch-wide choice](../tests/gpu/TileUniform.csxx) may test a direct
+`bool` parameter or its negation. Both branches still need to be pure.
+CPU and SIMT use a scalar choice. MLIR receives an `i1` argument. A2/A3
+select a local buffer handle before the tile loop. A `uniform` node has
+`slot: null` in the plan. Both candidate buffers stay live until the last
+use of that handle. Only lane comparisons allocate predicate storage.
+
 A map may pass loaded values to private static helpers with `float` parameters,
 straight-line `float` locals and one final `float` return. See
 [TileHelpers](../tests/gpu/TileHelpers.csxx). Helpers may call other such

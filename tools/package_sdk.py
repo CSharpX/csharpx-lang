@@ -534,6 +534,8 @@ GPU_FILES = (
     "tests/gpu/warp_model.cpp", "tests/gpu/aiv_collectives.cpp",
     "tests/gpu/IntegerOps.csxx", "tests/gpu/DoubleBits.csxx", "tests/gpu/integer_ops.cpp",
     "tests/gpu/TileHelpers.csxx",
+    "tests/gpu/TileUniform.csxx",
+    "tests/gpu/TileReal.csxx",
     "tests/gpu/DoubleCasts.csxx", "tests/gpu/AivMath.csxx", "tests/gpu/aiv_math.cpp",
     "tests/gpu/Fused.csxx", "tests/gpu/fused_aiv.cpp",
     "tests/gpu/Binary64.csxx", "tests/gpu/binary64_block.cpp",

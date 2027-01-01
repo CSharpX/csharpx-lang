@@ -67,6 +67,7 @@ enum Op {
     Sub(Value, Value),
     Mul(Value, Value),
     Div(Value, Value),
+    Uniform(usize, Value, Value),
     Select(Relation, Value, Value, Value, Value),
 }
 
@@ -89,7 +90,7 @@ impl Op {
             | Expm1(x)
             | Log1p(x)
             | Real(_, x) => [Some(x), None, None, None],
-            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) | Atan2(x, y) => {
+            Uniform(_, x, y) | Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) | Atan2(x, y) => {
                 [Some(x), Some(y), None, None]
             }
             Select(_, a, b, x, y) => [Some(a), Some(b), Some(x), Some(y)],
@@ -104,7 +105,8 @@ struct Node {
     op: Op,
     line: usize,
     last_use: usize,
-    slot: usize,
+    // A uniform choice aliases one of two slots selected at launch.
+    slot: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -312,8 +314,22 @@ impl MapPlan {
         for store in &self.additional_stores {
             self.nodes[store.result].last_use = end;
         }
+        // One scalar decision applies to the whole launch. Both candidate
+        // slots stay live until the last consumer of their alias. Descending
+        // order propagates liveness through nested and shared choices.
+        for i in (0..end).rev() {
+            if let Op::Uniform(_, a, b) = self.nodes[i].op {
+                let last = self.nodes[i].last_use;
+                for source in [a, b] {
+                    self.nodes[source].last_use = self.nodes[source].last_use.max(last);
+                }
+            }
+        }
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            node.slot = match ends.iter().position(|&last| last < i) {
+            if matches!(node.op, Op::Uniform(..)) {
+                continue;
+            }
+            node.slot = Some(match ends.iter().position(|&last| last < i) {
                 Some(slot) => {
                     ends[slot] = node.last_use;
                     slot
@@ -322,7 +338,7 @@ impl MapPlan {
                     ends.push(node.last_use);
                     ends.len() - 1
                 }
-            };
+            });
         }
         let mut ops = 0;
         for node in &self.nodes {
@@ -523,9 +539,9 @@ impl Builder<'_> {
             ensure!(
                 i == extent_arg
                     || Some(i) == self.row_width
-                    || *t == Type::Float
+                    || matches!(t, Type::Float | Type::Bool)
                     || matches!(t, Type::Pointer(elem) if **elem == Type::Float),
-                "tile parameters must be float*, float, the int count or a grouped tile width"
+                "tile parameters must be float*, float, bool, the int count or a grouped tile width"
             );
         }
         let mut plan = MapPlan {
@@ -684,6 +700,24 @@ impl Builder<'_> {
             E::Unary(op, arg) if op == "-" => Op::Neg(self.value(arg)?),
             // Every leaf is a pure per-lane float operation. No speculative
             // stores, arbitrary pointer reads, or side effects in either arm.
+            E::Choice(test, yes, Some(no))
+                if self.expansion.depth == 0
+                    && test.ty == Type::Bool
+                    && matches!(test.kind, E::Load(_) | E::Unary(..)) =>
+            {
+                let (guard, yes, no) = match &test.kind {
+                    E::Unary(op, arg) if op == "!" => (arg, no, yes),
+                    _ => (test, yes, no),
+                };
+                let E::Load(i) = guard.kind else {
+                    bail!("a uniform tile condition must be a direct bool parameter");
+                };
+                ensure!(
+                    i < self.function.param_count && self.function.locals[i] == Type::Bool,
+                    "a uniform tile condition must be a direct bool parameter"
+                );
+                Op::Uniform(i, self.value(yes)?, self.value(no)?)
+            }
             E::Choice(test, yes, Some(no)) => {
                 let E::Binary(op, lhs, rhs) = &test.kind else {
                     bail!("tile condition requires a float comparison");
@@ -852,7 +886,7 @@ impl Builder<'_> {
         self.nodes.push(Node {
             op,
             line: self.line,
-            slot: 0,
+            slot: None,
             last_use: id,
         });
         self.values.insert(op, id);

@@ -14,6 +14,7 @@ pub(in crate::gpu) fn mlir(module: &Module) -> Result<String> {
             .enumerate()
             .map(|(i, ty)| {
                 let ty = match ty {
+                    Type::Bool => "i1",
                     Type::Float => "f32",
                     Type::Int | Type::UInt => "i32",
                     Type::ULong => "i64",
@@ -273,6 +274,9 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
             Sub(x, y) => binary("subf", x, y),
             Mul(x, y) => binary("mulf", x, y),
             Div(x, y) => binary("divf", x, y),
+            Uniform(arg, x, y) => {
+                format!("arith.select %arg{arg}, {}, {} : f32", value(x), value(y))
+            }
             Select(relation, a, b, x, y) => {
                 use super::Relation::*;
                 let predicate = match relation {

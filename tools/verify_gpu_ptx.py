@@ -173,6 +173,7 @@ def main():
         inputs.append(("Math", math_probe(directory)))
         inputs.append(("IntegerOps", ROOT / "tests/gpu/IntegerOps.csxx"))
         inputs.append(("TileHelpers", ROOT / "tests/gpu/TileHelpers.csxx"))
+        inputs.append(("TileUniform", ROOT / "tests/gpu/TileUniform.csxx"))
         inputs.append(("TileReal", ROOT / "tests/gpu/TileReal.csxx"))
         inputs.append(("DoubleBits", ROOT / "tests/gpu/DoubleBits.csxx"))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))

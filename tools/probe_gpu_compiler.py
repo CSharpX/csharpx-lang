@@ -270,6 +270,10 @@ CASES = {
     ),
     "gpu_address": "public static void Increment(int* p,int i) { atomicAdd(&p[i],1); }",
     "gpu_bool": "public static void Select(int* p,bool b) { p[0] = b ? 1 : 0; }",
+    "gpu_tile_bool": (
+        "public static void SelectTile(float* x,float* y,bool first,int n) { "
+        "float a=TileLoad(x); TileStore(y,!first ? -a : a,n); }"
+    ),
     "gpu_double": "public static void Scale(double* x, double a) { x[0] *= a; }",
     "gpu_generic": "public static void Copy<T>(T* p,T* q) where T : unmanaged { p[0] = q[0]; }",
 }

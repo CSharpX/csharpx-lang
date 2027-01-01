@@ -33,6 +33,41 @@ def compile_ir(args, temp, project, source=None):
     return ctypes.CDLL(str(library))
 
 
+def verify_uniform(library):
+    """Check launch-wide choices mixed with per-lane masks and output aliases."""
+    f32, index, flag = ctypes.c_float, ctypes.c_int64, ctypes.c_bool
+    ptr = ctypes.POINTER(f32)
+    memref = [ptr,ptr,index,index,index]
+    library.Choose.argtypes = memref*3+[flag,ctypes.c_int32]
+    library.Mixed.argtypes = memref*4+[flag,flag,ctypes.c_int32]
+    library.Choose.restype = library.Mixed.restype = None
+    edge = [-0.,0.,-3.,7.,math.nan,math.inf,-math.inf,-1.]
+    def same(got, expected):
+        if math.isnan(expected):
+            assert math.isnan(got)
+        else:
+            assert struct.pack("f",got) == struct.pack("f",expected)
+    for n in (1,63,65,1024,1025,3279):
+        def refs(*tensors):
+            return [v for t in tensors for v in (t,t,0,n,1)]
+        a = [edge[j%8] for j in range(n)]
+        b = [edge[(j+3)%8] for j in range(n)]
+        buf = f32*(n+1)
+        for first in (False,True):
+            for clamp in (False,True):
+                x,y = buf(*a,77.),buf(*b,79.)
+                out,other = buf(*([83.]*(n+1))),buf(*([89.]*(n+1)))
+                library.Choose(*refs(x,y,out),first,n)
+                library.Mixed(*refs(x,y,x,other),first,clamp,n)
+                assert (x[n],y[n],out[n],other[n]) == (77.,79.,83.,89.)
+                for j in range(n):
+                    selected = a[j] if first else b[j]
+                    same(out[j], selected)
+                    same(x[j], 0. if clamp and selected < 0. else selected)
+                    same(other[j], b[j]+1. if first else a[j]-1.)
+    print("Passed uniform tile choices, nested masks and in-place outputs.")
+
+
 def verify_real(library):
     """Compare lowered scalar and AIV graphs with the platform FP32 libm."""
     f32, index = ctypes.c_float, ctypes.c_int64
@@ -1614,6 +1649,7 @@ def main():
     parser.add_argument("--llvm-bin", type=Path, help="Directory with mlir-opt, mlir-translate and clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
+        verify_uniform(compile_ir(args, Path(temp), "TileUniform", ROOT / "tests/gpu/TileUniform.csxx"))
         verify_real(compile_ir(args, Path(temp), "TileReal", ROOT / "tests/gpu/TileReal.csxx"))
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         grouped = compile_ir(args, Path(temp), "GpuGroupedTiles")

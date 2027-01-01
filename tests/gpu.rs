@@ -1254,6 +1254,85 @@ fn tile_plan_is_shared_across_backends_and_reuses_dead_slots() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn tile_uniform_choices_alias_live_slots_across_multiple_stores() {
+    let path = Path::new("tests/gpu/TileUniform.csxx");
+    let dir = tempfile::tempdir().unwrap();
+    let mut baseline = None;
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", path, backend))).unwrap();
+        let entries = &plan["tiles"];
+        assert_eq!(baseline.get_or_insert_with(|| entries.clone()), entries);
+        assert_eq!(entries[0]["name"], "Choose");
+        assert_eq!(entries[0]["scratch_bytes"], 8192);
+        assert_eq!(entries[0]["mask_bytes"], 0);
+        assert_eq!(entries[1]["mask_bytes"], 128);
+        for entry in entries.as_array().unwrap() {
+            let nodes = entry["nodes"].as_array().unwrap();
+            for (i, node) in nodes.iter().enumerate() {
+                if let Some(arms) = node["op"]["uniform"].as_array() {
+                    assert!(node["slot"].is_null());
+                    for source in &arms[1..] {
+                        let src = &nodes[source.as_u64().unwrap() as usize];
+                        assert!(src["last_use"].as_u64() >= node["last_use"].as_u64());
+                    }
+                } else {
+                    assert!(node["slot"].is_u64());
+                    for prev in &nodes[..i] {
+                        if prev["slot"] == node["slot"] {
+                            assert!(prev["last_use"].as_u64().unwrap() < i as u64);
+                        }
+                    }
+                }
+            }
+        }
+        let ir = success(&mut gpu("mlir", path, backend));
+        assert!(ir.contains("%arg3: i1"));
+        assert_eq!(ir.matches("arith.select %arg").count(), 4);
+        let code = success(&mut gpu("emit", path, backend));
+        if !backend.starts_with("ascend-a") {
+            assert!(code.contains("v3 ? t0 : t1"));
+            continue;
+        }
+        assert_eq!(code.matches("AscendC::Compare(").count(), 1);
+        let mut functions = String::new();
+        for entry in ["Choose", "Mixed"] {
+            let start = code
+                .find(&format!("__global__ __vector__ void gpu_{entry}("))
+                .unwrap();
+            let end = code[start..].find("\n}\n").unwrap() + start + 3;
+            functions.push_str(&code[start..end]);
+        }
+        fs::write(dir.path().join("tile_uniform.hpp"), functions).unwrap();
+        let model = dir.path().join("tile_uniform");
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+        success(
+            Command::new(clang)
+                .args(["-std=c++17", "-Werror", "-O2", "-I"])
+                .arg(dir.path())
+                .arg("tests/gpu/tile_uniform.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(model));
+    }
+    let invalid = dir.path().join("Kernels.csxx");
+    for expression in [
+        "flag ? TileLoad(x) : atomicAdd(x,1.0f)",
+        "flag ? x[0] : TileLoad(x)",
+    ] {
+        fs::write(&invalid,format!("static unsafe class Kernels {{ public static void Bad(float* x,float* y,bool flag,int n) {{ TileStore(y,{expression},n); }} }}")).unwrap();
+        let result = gpu("check", &invalid, "ascend-a2").output().unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("invalid tile entry"),
+            "{result:?}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn tile_conditions_share_one_mask_and_preserve_nan_and_signed_zero() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

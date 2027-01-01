@@ -10,7 +10,7 @@
 | 2 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 3 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-NVIDIA、Ascend SIMT、A2 和 A3 各通过 64/64 个现有探针。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上由 CSharpX 软件双精度实现。`gpu_address` 在 A2/A3 上使用单字原子写回。探针统计的是语义检查和代码生成，硬件执行另计。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+NVIDIA、Ascend SIMT、A2 和 A3 各通过 65/65 个现有探针。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上由 CSharpX 软件双精度实现。`gpu_address` 在 A2/A3 上使用单字原子写回。探针统计的是语义检查和代码生成，硬件执行另计。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -166,6 +166,15 @@ Console.WriteLine(new int[2,0,5] {{},{}}.GetLength(2)); // 5
 实验分支已实现首版，合并时连同 [helpers.rs](../src/gpu/tile/helpers.rs) 和 [TileHelpers.csxx](../tests/gpu/TileHelpers.csxx) 一起移植。实现与检查点见[分项记录 P0.78](gpu-compiler-next.zh-CN.md#p078纯标量辅助函数内联)。
 
 下一步建议给 `Value` 附上调用位置链，用于展示“入口行 → 辅助函数行 → 被引用的节点”。当前节点只记录行号，同一辅助函数在不同位置被内联后很难追溯来源。保留调用点和定义点，命中缓存时向来源列表追加位置，无需复制计算节点。用两个调用点共享一次 `Square` 验收。扩展到归约时，先在 `TileRowSum` 之前允许逐元素的纯变换，沿用相同的浮点控制与别名限制。未证明归约顺序一致时不要跨归约边界重排算术。
+
+#### 布尔参数控制整次启动（已实现）
+
+1. [Tile IR](../src/gpu/tile.rs) 在 `Builder::value` 识别 `flag ? a : b` 和 `!flag ? a : b`。只允许入口参数本身，校验布尔类型、参数下标和内联深度。否定时交换两个值。纯度检查遍历两个分支，任何分支内的指针下标、原子操作、写入和同步都继续报错。
+2. 节点 `Uniform(参数号, 左值号, 右值号)` 依赖两个输入，参数号没有对应的值节点。常规计算最后使用点并把所有写回结果延长到末尾，按反向拓扑序把选择节点的最后使用点传播到两个输入，之后再分配槽。`slot: null` 表示该节点只选取现有的存储。嵌套选择不能只延长一层。
+3. [代码生成](../src/gpu/tile/codegen.rs) 在 A2/A3 的循环外选取 LocalTensor 句柄。两个候选表达式仍然都计算，选择本身不分配比较掩码。不要用加 0 或乘 1 模拟拷贝，会影响负零、次正规数或 NaN。[MLIR 输出](../src/gpu/tile/mlir.rs) 用 `i1` 参数和 `arith.select`。普通逐元素比较仍然用 `cmpf`。
+4. [双输出例子](../tests/gpu/TileUniform.csxx) 和 [C++ 模型](../tests/gpu/tile_uniform.cpp) 复现嵌套、否定、输入输出重叠和尾部保护。`cargo test --release --test gpu -- tile_uniform` 核对所有目标计划、所有直接和传递依赖。两个输入直接选择时 `scratch_bytes=8192`，`mask_bytes=0`。混合逐元素比较时复用一块 128 字节掩码。`verify_gpu_mlir.py` 覆盖五个目标的本机执行。
+
+后续可以对高代价分支做运行时特化。在同一布尔参数的两个取值下分别裁剪不可达节点并重算活跃区间。保留公共读写检查，入口先通过别名校验再进入相应循环。分别统计生成代码长度、活跃缓冲区峰值和单次提交总延迟，以决定是否值得增加代码量。
 
 ### 4.2　矩阵布局与广播
 

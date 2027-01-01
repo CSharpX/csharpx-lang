@@ -194,6 +194,7 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
             Sub(a, b) => format!("t{a} - t{b}"),
             Mul(a, b) => format!("t{a} * t{b}"),
             Div(a, b) => format!("t{a} / t{b}"),
+            Uniform(arg, x, y) => format!("v{arg} ? t{x} : t{y}"),
             Select(relation, a, b, x, y) => {
                 use super::Relation::*;
                 let cmp = match relation {
@@ -225,7 +226,11 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     use Op::*;
     let width = plan.elements_per_tile;
     let count = plan.extent_arg;
-    let slot = |id: usize| plan.nodes[id].slot;
+    let slot = |id: usize| {
+        plan.nodes[id]
+            .slot
+            .map_or_else(|| format!("a{id}"), |s| s.to_string())
+    };
     let data_bytes = plan.scratch_bytes - plan.math_scratch_bytes - plan.mask_bytes;
     // Every instruction writes a separate, 32-byte aligned UB region.
     // PIPE_ALL protects both cross-pipeline dependencies and slot reuse.
@@ -254,6 +259,19 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
     }
     for i in 0..data_bytes / (width * 4) {
         writeln!(out, "    auto s{i} = arena[{}];", i * width)?;
+    }
+    // LocalTensor handles are views. The host bool is uniform across all
+    // blocks, so resolve each alias once outside the vector loop. Both source
+    // slots are protected through every consumer, including the final stores.
+    for (id, node) in plan.nodes.iter().enumerate() {
+        if let Uniform(arg, x, y) = node.op {
+            writeln!(
+                out,
+                "    auto sa{id} = v{arg} ? s{} : s{};",
+                slot(x),
+                slot(y)
+            )?;
+        }
     }
     for id in plan.buffers().keys() {
         let size = extent(plan, *id);
@@ -313,7 +331,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
         )?;
     }
     for node in &plan.nodes {
-        let dst = node.slot;
+        let Some(dst) = node.slot else { continue };
         let unary = |op: &str, a: usize| format!("{op}(s{dst}, s{}, valid)", slot(a));
         let advanced = |op: &str, a: usize| format!("{op}(s{dst}, s{}, workspace, valid)", slot(a));
         let binary = |op: &str, a: usize, b: usize| {
@@ -339,7 +357,7 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             Sqrt(a) => unary("Sqrt", a),
             Exp(a) => unary("Exp", a),
             Log(a) => unary("Ln", a),
-            Expm1(_) | Log1p(_) | Real(..) | Atan2(..) => {
+            Uniform(..) | Expm1(_) | Log1p(_) | Real(..) | Atan2(..) => {
                 unreachable!("expanded before vector allocation")
             }
             Erf(a) => advanced("Erf", a),

@@ -59,7 +59,9 @@ Console.WriteLine((float[,])empty == null);       // True
 
 `torch.Tensor.bfloat16()` 遮蔽外层 `torch.bfloat16`。在 `Tensor` 类内写 `type == bfloat16` 时，Roslyn 5.9 选择方法组并报告 CS0019。此处必须写 `type == torch.bfloat16`。原有 CSXX2005 误导调用者去声明一个局部变量。
 
-[名称检查](../src/sema/objects.rs) 的 `Checker::variable` 先保留常量、局部变量和字段的优先级。排除当前声明遮蔽后，用 `has_method` 复用继承链和可访问性检查，命中方法组则给 CSXX2025，提示调用、给出委托类型或限定成员。不要把外层同名常量当作自动回退。对委托上下文仍然先走目标类型转换，未知标识符仍报 CSXX2005。[负例和显式限定的正例](../tests/using_static.rs) 用 `cargo test --test using_static -- nested_method_group` 复现。
+[名称检查](../src/sema/objects.rs) 的 `Checker::variable` 先保留常量、局部变量和字段的优先级。排除当前声明遮蔽后，用 `has_method` 复用继承链和可访问性检查，在普通值表达式中命中方法组则给 CSXX2025，提示调用、给出委托类型或限定成员。不要把外层同名常量当作自动回退。对委托上下文仍然先走目标类型转换，未知标识符仍报 CSXX2005。[负例和显式限定的正例](../tests/using_static.rs) 用 `cargo test --test using_static -- nested_method_group` 复现。
+
+[赋值目标](../src/sema/aggregates.rs) 的裸名字走同一份 `named_binding` 查询，传 `require_storage = true`。在解构赋值 `(_, var b) = new R(1, 2)` 中，可访问的 `void _()` 使 `_` 不再是丢弃项。与 `Apply = 3` 命中 `void Apply()` 一样，该名字没有可写存储。Roslyn 5.9 在这两处报 CS1656，CSharpX 保留赋值位置的 CSXX2005 并明确写出方法组无法赋值。不要将方法名提前拦截，`int Apply = 1; Apply = 3;` 必须仍写局部变量。属性 setter 和委托目标的既有优先级也需要保留。复现用 `cargo test --test objects --test using_static -- underscore_lookup nested_method_group method_group_as_assignment`。
 
 ## 2　矩形数组与 TensorAccessor
 

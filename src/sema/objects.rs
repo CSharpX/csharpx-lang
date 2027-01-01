@@ -276,6 +276,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn variable(&mut self, loc: &Loc, name: &str) -> Result<Expr> {
+        self.named_binding(loc, name, false)
+    }
+
+    pub(super) fn named_binding(
+        &mut self,
+        loc: &Loc,
+        name: &str,
+        require_storage: bool,
+    ) -> Result<Expr> {
         if let Some(val) = self.find_const(name) {
             return Ok(val);
         }
@@ -322,6 +331,13 @@ impl Checker<'_> {
             // contexts with a delegate target. A visible method also hides
             // an outer constant of the same name in an ordinary expression.
             if self.has_method(name) {
+                // A method blocks discard lookup but provides no storage.
+                // Preserve the unbound assignment diagnostic for this case.
+                if require_storage {
+                    bail!(
+                        "{loc}: error CSXX2005: cannot assign to '{name}' because it is a method group"
+                    );
+                }
                 bail!(
                     "{loc}: error CSXX2025: '{name}' is a method group and cannot be used as a value here. Call the method, supply a delegate type, or qualify the intended member"
                 );

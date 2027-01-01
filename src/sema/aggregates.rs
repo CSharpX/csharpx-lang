@@ -1158,7 +1158,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn assignment_target(&mut self, expr: &ast::Expr, indexers: bool) -> Result<Expr> {
-        let target = self.expr(expr)?;
+        let target = match &expr.kind {
+            A::Name(name) => self.named_binding(&expr.loc, name, true)?,
+            _ => self.expr(expr)?,
+        };
         self.checked_storage(expr, target, indexers)
     }
 

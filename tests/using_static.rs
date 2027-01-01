@@ -468,11 +468,47 @@ static class Ops {
     let out = command().arg("check").arg(&src).output().unwrap();
     assert!(!out.status.success());
     let msg = String::from_utf8_lossy(&out.stderr);
-    assert!(msg.contains("'bfloat16' is a method group"), "{msg}");
+    assert!(
+        msg.contains("CSXX2025") && msg.contains("'bfloat16' is a method group"),
+        "{msg}"
+    );
     fs::write(&src, source.replace("== bfloat16", "== Ops.bfloat16")).unwrap();
     let out = command().arg("run").arg(&src).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"True\n");
+}
+
+#[test]
+fn method_group_as_assignment_target_has_no_storage_but_local_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Write.csxx");
+    let source = r#"
+System.Console.WriteLine(new C().Run());
+class C {
+    void Apply() {}
+    public int Run() { Apply = 3; return 0; }
+}
+"#;
+    fs::write(&src, source).unwrap();
+    let out = command().arg("check").arg(&src).output().unwrap();
+    assert!(!out.status.success());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        msg.contains("CSXX2005")
+            && msg.contains("cannot assign to 'Apply' because it is a method group"),
+        "{msg}"
+    );
+    fs::write(
+        &src,
+        source.replace(
+            "Apply = 3; return 0;",
+            "int Apply = 1; Apply = 3; return Apply;",
+        ),
+    )
+    .unwrap();
+    let out = command().arg("run").arg(&src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"3\n");
 }
 
 #[test]

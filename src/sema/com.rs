@@ -394,16 +394,14 @@ impl Checker<'_> {
         {
             return Ok(Some(result));
         }
-        if is_as {
-            if self.nullable_inner(target_ty).is_some() {
-                if self.standard_implicit(&value.ty, target_ty) {
-                    return self.convert(loc, value, target_ty.clone()).map(Some);
-                }
-                bail!(
-                    "{loc}: error CSXX2003: cannot convert '{}' to '{target_ty}' via 'as'",
-                    value.ty
-                );
+        if is_as && self.nullable_inner(target_ty).is_some() {
+            if self.standard_implicit(&value.ty, target_ty) {
+                return self.convert(loc, value, target_ty.clone()).map(Some);
             }
+            bail!(
+                "{loc}: error CSXX2003: cannot convert '{}' to '{target_ty}' via 'as'",
+                value.ty
+            );
         }
 
         if value.ty == Null && target_ty.reference() {

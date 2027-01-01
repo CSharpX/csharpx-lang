@@ -2884,3 +2884,22 @@ CSharpX 目前没有 BCL 非泛型集合接口，Roslyn 端用条件编译补实
    对 `object o = 42; o is int i`、`object o = (int?)null`、带字符串字段的
    struct、`object[]` 混合数组分别在 `CSXX_GC_STRESS=1` 下跑 Debug 和 Release。
    此后再接非泛型 IEnumerator.Current、ICollection.CopyTo 和显式接口实现。
+
+## P0.60 分块搬运的可选缓冲区需要统一的布尔表达式
+
+`EmbeddingBag` 的偏移量在一维输入时存在。二维输入用固定步长，Int32
+索引与 Int64 索引又分别对应不同的指针。原先
+`BlockRead(offsets, p.stride == 0 && !p.narrow ? p.bags : 0)` 在设备生成前被拒绝。
+
+- `src/gpu/blocks.rs::condition` 递归接受直接的 bool 形参或字段、`!`、
+  `&&`、`||`、直接 int 形参或字段与零的 `==` 和 `!=`。每层输出括号。
+  复用 `parameter` 得到展开后的字段名。`extent` 的 Choice 分支在
+  checked 和 device 两条路径调用同一函数，避免一端检查的大小小于另一端实际搬运量。
+- 范围本身保留非负数、乘加溢出、除零、空指针、对齐和读写重叠检查。
+  两个分支都做静态合法性检查，运行时只求实际选中的范围。条件不能用
+  `n++`、`threadIdx.x`、任意 pointer load、helper 调用或未检查的算术。
+  内核正文中的有界指针仍只允许直接下标读写。可将已加载的值传给标量 helper。
+- `cargo test --test gpu -- optional_staged staged_blocks independent_blocks`。
+  在 CPU、NVIDIA、昇腾 SIMT、A2、A3 检查 plan 范围和实际 emit，
+  覆盖 `stride==0 && !p.narrow || extra && stride!=0` 和两个拒绝用例。
+  `GpuBlocks` 另用 Clang 校验分区搬运和尾部哨兵。

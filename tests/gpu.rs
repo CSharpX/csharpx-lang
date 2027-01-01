@@ -78,6 +78,39 @@ fn independent_blocks_preserve_3d_geometry_and_check_buffers_before_launch() {
 }
 
 #[test]
+fn optional_staged_ranges_use_the_same_launch_only_boolean_guard_on_all_backends() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Optional.csxx");
+    fs::write(
+        &input,
+        r#"
+static unsafe class Kernels {
+    public struct Shape { public int size; public bool narrow; }
+    public static void Optional(int* x, int* dst, Shape p, bool extra, int stride) {
+        BlockRead(x, (stride==0 && !p.narrow || extra && stride!=0) ? p.size : 0);
+        BlockWrite(dst,p.size);
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i<p.size) dst[i] = (stride==0 && !p.narrow || extra && stride!=0) ? x[i] : 0;
+    }
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &input, backend))).unwrap();
+        let span = &plan["block_plans"]["Optional"]["spans"]["0"]["elements"];
+        let guard = span
+            .as_str()
+            .unwrap_or_else(|| panic!("no range in {plan}"));
+        for term in ["&&", "||", "!", "!= 0", "== 0"] {
+            assert!(guard.contains(term), "{guard}");
+        }
+        success(&mut gpu("emit", &input, backend));
+    }
+}
+
+#[test]
 fn staged_blocks_reject_partial_contracts_escaping_pointers_and_invalid_sizes() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Bad.csxx");
@@ -97,6 +130,14 @@ fn staged_blocks_reject_partial_contracts_escaping_pointers_and_invalid_sizes() 
         ),
         (
             "BlockRead(x,threadIdx.x); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "invalid block extent",
+        ),
+        (
+            "BlockRead(x, n!=0 && threadIdx.x==0 ? n : 0); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "invalid block extent",
+        ),
+        (
+            "BlockRead(x,n==0 || n++==0 ? n : 0); BlockWrite(y,n); y[0]=x[0];".to_string(),
             "invalid block extent",
         ),
         (

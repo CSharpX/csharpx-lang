@@ -75,7 +75,10 @@ access and rejects aliases through helper calls, pointer rebinding and
 read-modify-write. On each target the launcher checks count arithmetic,
 pointer alignment and overlap with outputs. Read-only ranges can overlap.
 Element counts and conditions may use nested int and bool fields of
-by-value kernel records. Both the host guard and AIV prologue address
+by-value kernel records. Conditions accept `!`, `&&`, `||` and direct
+integer comparisons with zero (`==` and `!=`). A condition cannot read a
+pointer, call a function, use a thread index or mutate an argument.
+Both the host guard and AIV prologue address
 the same flattened launch fields. The generated code cannot infer the
 allocated size of an arbitrary raw device pointer.
 

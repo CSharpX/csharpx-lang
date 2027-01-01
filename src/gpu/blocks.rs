@@ -92,6 +92,33 @@ fn parameter(e: &Expr, params: usize) -> Option<String> {
     }
 }
 
+// Optional staging ranges may depend on several uniform launch fields.
+// Neither branch can inspect a pointer or execute a call. In particular,
+// do not allow unchecked arithmetic to leak in through a boolean guard.
+fn condition(e: &Expr, params: usize) -> Result<String> {
+    Ok(match &e.kind {
+        E::Load(_) | E::Field(..) if e.ty == Type::Bool => {
+            parameter(e, params).context("expected a boolean parameter or field")?
+        }
+        E::Unary(op, a) if op == "!" => format!("(!{})", condition(a, params)?),
+        E::Binary(op, a, b) if matches!(op.as_str(), "&&" | "||") => {
+            format!("({} {op} {})", condition(a, params)?, condition(b, params)?)
+        }
+        E::Binary(op, a, b)
+            if matches!(op.as_str(), "==" | "!=")
+                && a.ty == Type::Int
+                && matches!(b.kind, E::Const(0)) =>
+        {
+            let name =
+                parameter(a, params).context("expected a direct integer parameter or field")?;
+            format!("({name} {op} 0)")
+        }
+        _ => bail!(
+            "block extent condition must combine bool parameters or int parameters compared with zero"
+        ),
+    })
+}
+
 // Extents are launch facts. Accept only a small, total, side-effect-free
 // expression language and emit a checked host expression before using the
 // same operands in the device prologue.
@@ -127,22 +154,7 @@ fn extent(e: &Expr, params: usize, checked: bool) -> Result<String> {
             }
         }
         E::Choice(test, yes, Some(no)) => {
-            let cond = match &test.kind {
-                E::Load(_) | E::Field(..) if test.ty == Type::Bool => {
-                    parameter(test, params).context("expected a boolean parameter or field")?
-                }
-                E::Binary(op, a, b)
-                    if op == "=="
-                        && a.ty == Type::Int
-                        && parameter(a, params).is_some()
-                        && matches!(b.kind, E::Const(0)) =>
-                {
-                    format!("{} == 0", extent(a, params, false)?)
-                }
-                _ => bail!(
-                    "block extent condition must be a bool parameter or an int parameter compared with zero"
-                ),
-            };
+            let cond = condition(test, params)?;
             format!("({cond} ? {} : {})", sub(yes)?, sub(no)?)
         }
         _ => bail!(

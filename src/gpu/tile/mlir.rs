@@ -123,6 +123,8 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
             Sqrt(x) => unary("math.sqrt", x),
             Exp(x) => unary("math.exp", x),
             Log(x) => unary("math.log", x),
+            Expm1(x) => unary("math.expm1", x),
+            Log1p(x) => unary("math.log1p", x),
             Erf(x) => unary("math.erf", x),
             Erfc(x) => unary("math.erfc", x),
             Tanh(x) => unary("math.tanh", x),

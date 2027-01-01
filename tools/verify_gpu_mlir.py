@@ -9,8 +9,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PASSES = (
-    "--canonicalize", "--cse", "--convert-scf-to-cf", "--convert-math-to-llvm",
-    "--convert-math-to-libm", "--convert-arith-to-llvm", "--convert-index-to-llvm", "--finalize-memref-to-llvm",
+    # LLVM 22's MathToLLVM expands log1p and expm1 to ordinary log/exp
+    # plus a rounded add/sub. Use libm before that lossy rewrite.
+    "--canonicalize", "--cse", "--convert-scf-to-cf", "--convert-math-to-libm",
+    "--convert-math-to-llvm", "--convert-arith-to-llvm", "--convert-index-to-llvm", "--finalize-memref-to-llvm",
     "--convert-cf-to-llvm", "--convert-func-to-llvm", "--reconcile-unrealized-casts",
 )
 
@@ -65,10 +67,26 @@ def positive(x):
     return max(x, 0.) + math.log1p(math.exp(-abs(x)))
 
 
+def real_log1p(x):
+    if x == -1.:
+        return -math.inf
+    return math.nan if x < -1. else math.log1p(x)
+
+
+def real_log1p_grad(x, g):
+    if x == -1.:
+        return math.copysign(math.inf, g) if g else math.nan
+    return g / (1.+x)
+
+
 # Each case supplies scalar kernel arguments and an independent scalar
 # reference. Gradient kernels take a second tensor of non-constant weights.
 ACTIVATIONS = {name: ((), f) for name, f in UNARY_ACTIVATIONS.items()}
 ACTIVATIONS.update({
+    "Log1p": ((), real_log1p),
+    "Log1pGrad": ((), real_log1p_grad),
+    "Expm1": ((), math.expm1),
+    "Expm1Grad": ((), lambda result,g: g*(result+1.)),
     "LeakyRelu": ((.125,), lambda x: x if x > 0 else .125*x),
     "LeakyReluGrad": ((.125,), lambda x,g: g if x > 0 else .125*g),
     "Elu": ((.75, 1.125, .5), lambda x: .84375*math.expm1(.5*x) if x <= 0 else 1.125*x),
@@ -111,6 +129,10 @@ def verify_activations(library, mlir=True):
             source = [((i*73+1) % 997 - 496)/37 for i in range(n)]
             if n >= len(edges):
                 source[-len(edges):] = edges
+            if name.startswith(("Expm1", "Log1p")):
+                close = [-.12500002, -.125, -.12499999, .12499999, .125, .12500002,
+                         -0., 0., -1e-28, 1e-28, -1e-14, 1e-14, -1e-8, 1e-8, -1., -.99999994]
+                source[:min(len(close), n)] = close[:n]
             x = (f32*(n+1))(*source, -99)
             y = (f32*(n+1))(*([91.]*(n+1)))
             g = (f32*(n+1))(*[((i*17)%33 - 16)/16 for i in range(n)], -97)
@@ -125,6 +147,10 @@ def verify_activations(library, mlir=True):
                 for j, want in enumerate(expected):
                     if math.isnan(want) and math.isnan(dst[j]):
                         continue
+                    if name in ("Expm1", "Log1p") and abs(want) < .01:
+                        if (not math.isclose(dst[j], want, rel_tol=3e-7) or
+                                math.copysign(1., dst[j]) != math.copysign(1., want)):
+                            raise AssertionError(f"{name} tiny value: expected {want}, got {dst[j]}")
                     if not math.isclose(dst[j], want, rel_tol=6e-7, abs_tol=7e-7):
                         raise AssertionError(f"{name} n={n} i={j}, expected {want} got {dst[j]}")
     print(f"Passed {len(ACTIVATIONS)} activation kernels at {len(lengths)} lengths with in-place and tail guards.")

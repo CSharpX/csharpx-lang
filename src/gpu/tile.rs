@@ -49,6 +49,8 @@ enum Op {
     Sqrt(Value),
     Exp(Value),
     Log(Value),
+    Expm1(Value),
+    Log1p(Value),
     Erf(Value),
     Erfc(Value),
     Tanh(Value),
@@ -67,7 +69,7 @@ impl Op {
         match self {
             Load(_) | Splat(_) | Constant(_) => [None; 4],
             Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
-            | Sin(x) | Cos(x) => [Some(x), None, None, None],
+            | Sin(x) | Cos(x) | Expm1(x) | Log1p(x) => [Some(x), None, None, None],
             Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y), None, None],
             Select(_, a, b, x, y) => [Some(a), Some(b), Some(x), Some(y)],
         }
@@ -200,6 +202,7 @@ pub(super) fn collect(
     program: &mut Program,
     entries: &HashSet<String>,
     profile: &super::tiling::Profile,
+    vector: bool,
 ) -> Result<BTreeMap<usize, Plan>> {
     let intrinsics: HashSet<_> = program
         .functions
@@ -295,6 +298,7 @@ pub(super) fn collect(
                 continue;
             }
             let mut builder = Builder {
+                vector,
                 functions: &program.functions,
                 function: f,
                 values: HashMap::new(),
@@ -342,6 +346,7 @@ fn single_call<'a>(
 }
 
 struct Builder<'a> {
+    vector: bool,
     functions: &'a [Function],
     function: &'a Function,
     values: HashMap<Op, Value>,
@@ -500,6 +505,8 @@ impl Builder<'_> {
                 Some("gpu_fabsf") => Op::Abs(self.value(&args[0])?),
                 Some("gpu_sqrtf") => Op::Sqrt(self.value(&args[0])?),
                 Some("gpu_expf") => Op::Exp(self.value(&args[0])?),
+                Some("gpu_expm1f") => Op::Expm1(self.value(&args[0])?),
+                Some("gpu_log1pf") => Op::Log1p(self.value(&args[0])?),
                 Some("gpu_erff") => Op::Erf(self.value(&args[0])?),
                 Some("gpu_erfcf") => Op::Erfc(self.value(&args[0])?),
                 Some("gpu_tanhf") => Op::Tanh(self.value(&args[0])?),
@@ -510,6 +517,52 @@ impl Builder<'_> {
             },
             _ => bail!("expected TileLoad, a float scalar or pure tile arithmetic"),
         };
+        if self.vector
+            && let Op::Expm1(x) | Op::Log1p(x) = op
+        {
+            return self.vector_near_zero(x, matches!(op, Op::Log1p(_)));
+        }
+        self.intern(op)
+    }
+
+    // A2/A3 have vector Exp and Ln. Subtracting 1 after Exp or adding 1
+    // before Ln loses tiny inputs. Expand only this target, before register
+    // allocation, so that CSE and UB planning see every temporary and mask.
+    fn vector_near_zero(&mut self, x: Value, log: bool) -> Result<Value> {
+        use Op::*;
+        let zero = self.intern(Constant(0.0f32.to_bits()))?;
+        let one = self.intern(Constant(1.0f32.to_bits()))?;
+        let cutoff = self.intern(Constant(0.125f32.to_bits()))?;
+        let abs = self.intern(Abs(x))?;
+        // Select is eager. Keep infinities and large magnitudes out of
+        // the polynomial even on lanes that will take the ordinary path.
+        let u = self.intern(Select(Relation::Lt, abs, cutoff, x, zero))?;
+        let coefficients: &[f32] = if log {
+            &[-0.5, 1.0 / 3.0, -0.25, 0.2, -1.0 / 6.0, 1.0 / 7.0, -0.125]
+        } else {
+            &[0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0]
+        };
+        let (last, rest) = coefficients.split_last().unwrap();
+        let mut p = self.intern(Constant(last.to_bits()))?;
+        for c in rest.iter().rev() {
+            let term = self.intern(Mul(u, p))?;
+            let a = self.intern(Constant(c.to_bits()))?;
+            p = self.intern(Add(a, term))?;
+        }
+        let term = self.intern(Mul(u, p))?;
+        let factor = self.intern(Add(one, term))?;
+        let small = self.intern(Mul(u, factor))?;
+        let large = if log {
+            let sum = self.intern(Add(one, x))?;
+            self.intern(Log(sum))?
+        } else {
+            let exp = self.intern(Exp(x))?;
+            self.intern(Sub(exp, one))?
+        };
+        self.intern(Select(Relation::Lt, abs, cutoff, small, large))
+    }
+
+    fn intern(&mut self, op: Op) -> Result<Value> {
         if let Some(&id) = self.values.get(&op) {
             return Ok(id);
         }

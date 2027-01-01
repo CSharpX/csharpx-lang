@@ -1728,13 +1728,18 @@ static unsafe class Kernels
         TileStore(y, TileLoad(x) > 0.0f ? g : slope * g, n);
     }
 
+    public static void Log1p(float* x, float* y, int n) => TileStore(y, log1pf(TileLoad(x)), n);
+    public static void Log1pGrad(float* x, float* grad, float* y, int n)
+        => TileStore(y, TileLoad(grad) / (1.0f + TileLoad(x)), n);
+    public static void Expm1(float* x, float* y, int n) => TileStore(y, expm1f(TileLoad(x)), n);
+    public static void Expm1Grad(float* result, float* grad, float* y, int n)
+        => TileStore(y, TileLoad(grad) * (TileLoad(result) + 1.0f), n);
+
     public static void Elu(float* x, float* y, float alpha, float scale, float inputScale, int n)
     {
         float t = TileLoad(x);
         float u = t <= 0.0f ? t * inputScale : 0.0f;
-        // expm1 around zero without losing the linear term.
-        float small = u * (1.0f + u * (0.5f + u * (0.166666667f + u * (0.041666667f + u * 0.008333333f))));
-        float v = fabsf(u) < 0.0625f ? small : expf(u) - 1.0f;
+        float v = expm1f(u);
         TileStore(y, t <= 0.0f ? v * (alpha * scale) : scale * t, n);
     }
 
@@ -1845,8 +1850,7 @@ static unsafe class Kernels
         float t = TileLoad(x);
         float u = beta * t;
         float e = expf(-fabsf(u));
-        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
-        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        float tail = log1pf(e);
         TileStore(y, u > threshold ? t : ((u > 0.0f ? u : 0.0f) + tail) / beta, n);
     }
 
@@ -1862,8 +1866,7 @@ static unsafe class Kernels
     {
         float t = TileLoad(x);
         float e = expf(-fabsf(t));
-        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
-        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        float tail = log1pf(e);
         TileStore(y, t * tanhf((t > 0.0f ? t : 0.0f) + tail), n);
     }
 
@@ -1871,8 +1874,7 @@ static unsafe class Kernels
     {
         float t = TileLoad(x);
         float e = expf(-fabsf(t));
-        float small = e * (1.0f - e * (0.5f - e * (0.333333333f - 0.25f * e)));
-        float tail = e < 0.015625f ? small : logf(1.0f + e);
+        float tail = log1pf(e);
         float z = tanhf((t > 0.0f ? t : 0.0f) + tail);
         float s = (t < 0.0f ? e : 1.0f) / (1.0f + e);
         TileStore(y, TileLoad(grad) * (z + t * s * (1.0f - z * z)), n);

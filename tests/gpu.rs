@@ -927,6 +927,40 @@ fn tile_conditions_share_one_mask_and_preserve_nan_and_signed_zero() {
 }
 
 #[test]
+fn near_zero_tile_math_keeps_native_intrinsics_and_expands_vector_scratch_before_allocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+    public static void Stable(float* x, float* y, int n)
+    {
+        float t = TileLoad(x);
+        TileStore(y, expm1f(t) + log1pf(t) + expm1f(t), n);
+    }
+}"#,
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &file, backend))).unwrap();
+        let tile = &plan["tiles"][0];
+        let ir = success(&mut gpu("mlir", &file, backend));
+        if matches!(backend, "ascend-a2" | "ascend-a3") {
+            assert!(tile["mask_bytes"].as_u64().unwrap() > 0);
+            assert!(tile["scratch_bytes"].as_u64().unwrap() <= 65536);
+            assert_eq!(ir.matches("math.exp ").count(), 1);
+            assert_eq!(ir.matches("math.log ").count(), 1);
+            assert_eq!(ir.matches("arith.select").count(), 3);
+        } else {
+            assert_eq!(tile["mask_bytes"], 0);
+            assert_eq!(ir.matches("math.expm1 ").count(), 1);
+            assert_eq!(ir.matches("math.log1p ").count(), 1);
+        }
+    }
+}
+
+#[test]
 fn tile_rejects_effects_and_aliasing_expressions() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Invalid.csxx");

@@ -1855,3 +1855,65 @@ unlock
    `free(A) → alloc(B)` 且没有跨图逃逸、外部消费者或在途事件，才可复用物理页。
    不支持该能力的机器继续使用当前的整块保留。分别测量 Used、Reserved、高水位、
    拒绝次数、预检耗时和驱动分配次数。逻辑使用量归零不等于物理显存已回收。
+
+## P0.33 给 log1p 和 expm1 单独保留语义
+
+tile-rs 的激活与损失函数会把多个逐元素计算合并。合并时应保留小数值语义。
+`log1p(1e-8f)` 约为 `1e-8f`，若先算 `1.0f + 1e-8f`，FP32 得到 1，随后
+`logf` 得到零。`expm1f` 在相同量级也会遇到问题。
+
+### 改动入口和指令选择
+
+- 在 [tile.rs](../src/gpu/tile.rs) 加 `Op::Log1p(Value)`、`Op::Expm1(Value)`，
+  别漏 `operands()`。`Builder::value` 在纯函数白名单中识别 `gpu_log1pf`、
+  `gpu_expm1f`，使用 `intern` 共享相同指令。CPU、NVIDIA 与昇腾 SIMT 直接调
+  对应的 FP32 数学函数。MLIR 生成
+  [math.log1p 与 math.expm1](https://mlir.llvm.org/docs/Dialects/MathOps/)。
+- A2/A3 的 `vector_near_zero` 在 `MapPlan::allocate` 之前展开。`u = abs(x) < 1/8 ? x : 0`。
+  一条分支对 `u` 用 Horner 法计算 `u*(1+u*p(u))`。log1p 使用 2 到 8 阶
+  `(-1)^(k+1)/k`，expm1 使用 2 到 6 阶 `1/k!`。另一条分支计算常规 `Ln` 或
+  `Exp`，由同一个判定选择结果。掩掉大值能避免未选中的多项式溢出。
+  用 `u` 乘最后一个因子保留负零。所有临时节点参与去重、最后使用点、槽复用和 mask 预算。
+- 默认配置下运行 `csxx gpu plan examples/TorchMatmul --backend ascend-a2`，
+  独立 Log1p 31 个节点，Expm1 25 个节点，二者每块 1,024 元素，8 个 FP32 槽和
+  128 字节掩码共 32,896 字节。Mish 用 512 元素，含高阶数学临时区共 53,312 字节。
+  这些是编译期计划，实际机器的吞吐和精度要另测。
+- [ActivationRule.csxx](../libraries/TorchSharp/ActivationRule.csxx) 对 `expm1`
+  反向复用已舍入的输出。以半精度 `x=-1` 为例，`result+1` 等于 `0.36767578125`，
+  重新算 `exp(x)` 再舍入会得到 `0.367919921875`。低精度输出的加法也要按原 dtype 舍入，
+  构造高阶梯度时要保留结果到输入的边。
+
+### 可以直接复现的 LLVM 22 降低问题
+
+```mlir
+func.func @stable(%x: f32) -> f32 {
+  %l = math.log1p %x : f32
+  %e = math.expm1 %l : f32
+  return %e : f32
+}
+```
+
+把上面内容写到 `near.mlir`，用以下命令比较两条路径。
+
+```sh
+mlir-opt --convert-math-to-llvm near.mlir
+mlir-opt --convert-math-to-libm --convert-math-to-llvm near.mlir
+```
+
+本机 LLVM 22.1.8 的第一种会出现 `llvm.fadd 1`、`llvm.intr.log`、`llvm.intr.exp`、
+`llvm.fsub 1`。只关 `approximate-log1p` 仍会提前展开 expm1。
+[验证工具](../tools/verify_gpu_mlir.py) 现在先请求 libm 调用，再处理剩余的 LLVM 操作。
+这个顺序也会把 `math.roundeven` 映射到 `roundevenf`，本机 macOS 链接时找不到该符号。
+[量化打包](../src/gpu/tile/quantized/pack.mlir) 已经保证绝对值落入 [0,127]，
+可先截断转整数，余数大于半或中点且整数为奇数时加一，再恢复符号。这一条件只适用于已清理
+NaN 并限制范围的输入。
+
+### 回归与进一步压缩
+
+`cargo test --test gpu -- near_zero_tile` 核对五个目标。`verify_gpu_mlir.py`
+与 `verify_gpu_rows.py --activation-only` 比较 14 种长度、原地覆盖和尾部哨兵，
+对小值不允许绝对误差掩盖归零，单独检查零的符号。`verify_torchsharp.py --group stable_unary`
+覆盖四个浮点 dtype、整型提升、非连续原地写回和二阶反向。下一步可在分配前标出只被
+`Add`、`Mul` 消费的单用途 splat，按目标能力改为 `Adds`、`Muls`。保留多次使用的
+常量以免增加加载次数，不跨越显式舍入或别名写入。按单个算子分别比较 UB 字节数、
+每块向量指令数和真机时间。

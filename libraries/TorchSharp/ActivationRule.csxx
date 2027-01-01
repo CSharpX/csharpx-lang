@@ -5,7 +5,7 @@ namespace TorchSharp;
 internal enum ActivationKind
 {
     Elu, HardSigmoid, HardSwish, HardTanh, Clamp, LeakyRelu, Threshold,
-    SoftSign, SoftPlus, TanhShrink, HardShrink, SoftShrink, Mish
+    SoftSign, SoftPlus, TanhShrink, HardShrink, SoftShrink, Mish, Log1p, Expm1
 }
 
 // Save scalar parameters by value. Mutating a module between its forward
@@ -33,12 +33,18 @@ internal sealed partial class ActivationRule
         return x * (1.0 + x * (0.5 + x * (1.0/6.0 + x * (1.0/24.0 + x/120.0))));
     }
 
-    private static double Positive(double x)
+    internal static double LogOnePlus(double x)
+    {
+        double v = 1.0 + x;
+        if (v == 1.0) return x;
+        if (Math.Abs(x) >= 0.5) return Math.Log(v);
+        return Math.Log(v) * (x / (v - 1.0));
+    }
+
+    internal static double Positive(double x)
     {
         double u = Math.Exp(-Math.Abs(x));
-        double v = 1.0 + u;
-        double tail = v == 1.0 ? u : Math.Log(v) * (u / (v - 1.0));
-        return (x > 0.0 ? x : 0.0) + tail;
+        return (x > 0.0 ? x : 0.0) + LogOnePlus(u);
     }
 
     private static double Logistic(double x)
@@ -49,6 +55,8 @@ internal sealed partial class ActivationRule
 
     internal double Forward(double x)
     {
+        if (Kind == ActivationKind.Log1p) return LogOnePlus(x);
+        if (Kind == ActivationKind.Expm1) return ExpMinusOne(x);
         if (Kind == ActivationKind.Elu) return x <= 0 ? A * B * ExpMinusOne(x * C) : B * x;
         if (Kind == ActivationKind.LeakyRelu) return x > 0 ? x : A * x;
         if (Kind == ActivationKind.HardSigmoid) return x <= -3 ? 0 : x >= 3 ? 1 : (x + 3.0) / 6.0;
@@ -71,6 +79,8 @@ internal sealed partial class ActivationRule
 
     internal double Backward(double x, double g)
     {
+        if (Kind == ActivationKind.Log1p) return g / (1.0 + x);
+        if (Kind == ActivationKind.Expm1) return g * (x + 1.0); // x is the saved result
         if (Kind == ActivationKind.Elu) return g * (x <= 0 ? A * B * C * Math.Exp(x*C) : B);
         if (Kind == ActivationKind.LeakyRelu) return x > 0 ? g : A * g;
         if (Kind == ActivationKind.HardSigmoid) return Math.Abs(x) < 3 ? g / 6.0 : 0.0;
@@ -152,8 +162,15 @@ public static partial class torch
             return output;
         }
 
-        private Tensor ActivationGradient(ActivationRule rule, Tensor g)
+        private Tensor ActivationGradient(ActivationRule rule, Tensor g, Tensor output)
         {
+            // The derivative observes the rounded *result*. Preserve the
+            // reduced add boundary and reuse the forward storage on device.
+            bool reduced = dtype == float16 || dtype == bfloat16;
+            if (rule.Kind == ActivationKind.Expm1)
+                return GradMode.Enabled || reduced ? g.mul(output.add(1.0f)) : output.ActivationData(rule,g);
+            if (rule.Kind == ActivationKind.Log1p && (GradMode.Enabled || reduced))
+                return g.div(add(1.0f));
             if (!GradMode.Enabled) return ActivationData(rule, g);
 
             // create_graph needs a differentiable expression for the local

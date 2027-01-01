@@ -535,7 +535,7 @@ pub(super) fn check(
         Vec::new()
     };
     let blocks = super::blocks::collect(&mut program, &entries, &summary.order)?;
-    let tiles = super::tile::collect(&mut program, &entries, profile)?;
+    let tiles = super::tile::collect(&mut program, &entries, profile, !simt)?;
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
     for (id, f) in program.functions.iter().enumerate() {

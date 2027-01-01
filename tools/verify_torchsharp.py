@@ -2713,6 +2713,37 @@ def channel_norm_higher(s):
         s.check(z+"HW",z+"H[1]",hw)
 
 
+def stable_unary(s):
+    for i, dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z = f"stableU{i}"
+        sample = torch.tensor([-1e-28,1e-28,-1e-8,1e-8,-.0,0.,-.12499999,.125,
+                               -1.0,-1.25,-.75,-.25,.03125,.25,2.,6.],dtype=dtype)
+        x = s.tensor(z, sample.view(2,8),True,dtype)
+        for fn in ("log1p","expm1"):
+            y = getattr(torch,fn)(x.t())
+            name = z+fn
+            s.line(f"var {name} = {fn}({z}.t());")
+            s.check(name,name,y)
+            d, = torch.autograd.grad(y.sum(),x)
+            s.check(name+"D",f"autograd.grad(new Tensor[] {{ {name}.sum() }}, new Tensor[] {{ {z} }})[0]",d)
+    a = s.tensor("stableInts",[0,1,2,3],False,torch.int64)
+    s.check("stableCast","special.expm1(stableInts).log1p()",torch.special.expm1(a).log1p())
+    b = s.tensor("stableView",torch.arange(12.).view(3,4)*.0625,False)
+    b.t().log1p_()
+    s.line("log1p_(stableView.t());")
+    s.check("stableWrite1","stableView",b)
+    b.expm1_()
+    s.check("stableWrite2","stableView.expm1_()",b)
+    x = s.tensor("stableHigher",[-.1,.0,.25,1.5],True,torch.float64)
+    y = torch.log1p(x)+torch.expm1(x)
+    d, = torch.autograd.grad(y.sum(),x,create_graph=True)
+    d2, = torch.autograd.grad(d.sum(),x)
+    s.line("var stableL = (stableHigher.log1p()+stableHigher.expm1()).sum();")
+    s.line("var stableD = autograd.grad(new Tensor[] {stableL}, new Tensor[] {stableHigher}, "
+           "retain_graph:true,create_graph:true)[0];")
+    s.check("stable2","autograd.grad(new Tensor[] {stableD.sum()}, new Tensor[] {stableHigher})[0]",d2)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -2782,6 +2813,7 @@ GROUPS = (
     channel_norm_modules,
     channel_norm_reduced,
     channel_norm_higher,
+    stable_unary,
 )
 
 

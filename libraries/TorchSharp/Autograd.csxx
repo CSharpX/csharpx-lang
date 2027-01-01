@@ -365,7 +365,7 @@ public static partial class torch
                 return op == Op.Silu ? g.mul(local) : SumTo(g.mul(y).mul(local), x);
             }
             if (op >= Op.Erf && op <= Op.QuickGelu) return GaussianGradient(op, g, x, z);
-            if (op == Op.Activation) return x.ActivationGradient(node.Activation, g);
+            if (op == Op.Activation) return x.ActivationGradient(node.Activation, g, z);
             if (op == Op.HardSigmoidBackward)
                 throw new InvalidOperationException("Derivative for hardsigmoid_backward is not implemented.");
             if (op == Op.Log) return g.div(x);

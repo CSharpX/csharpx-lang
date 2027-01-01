@@ -1,0 +1,26 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor expm1(Tensor input) => input.expm1();
+    public static Tensor expm1_(Tensor input) => input.expm1_();
+    public static Tensor log1p(Tensor input) => input.log1p();
+    public static Tensor log1p_(Tensor input) => input.log1p_();
+
+    public static partial class special
+    {
+        public static Tensor expm1(Tensor input) => input.expm1();
+    }
+
+    public partial class Tensor
+    {
+        public Tensor expm1() => FloatInput().Activate(ActivationKind.Expm1,false);
+        public Tensor expm1_() => Activate(ActivationKind.Expm1,true);
+        public Tensor log1p() => FloatInput().Activate(ActivationKind.Log1p,false);
+        public Tensor log1p_() => Activate(ActivationKind.Log1p,true);
+
+        private Tensor FloatInput() => is_integral() ? to_type(float32) : this;
+    }
+}

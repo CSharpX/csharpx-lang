@@ -1641,8 +1641,9 @@ CANN 函数末尾两个引用的顺序是 max、min，JSON 的 `ops.Erf[valid-1]
 
 `python3 tools/verify_gpu_rows.py target/debug/csxx --activation-only` 执行 AIV 和两种
 SIMT 的发射体，检查 9 个表达式的别名、读取次数与 12 种长度。
-`tools/verify_gpu_mlir.py` 先做 `convert-math-to-llvm`，然后用
-`convert-math-to-libm` 处理 erf/erfc 等剩余操作，最后链接 `-lm`。
+`tools/verify_gpu_mlir.py` 先做 `convert-math-to-libm`，然后用
+`convert-math-to-llvm` 处理剩余操作，最后链接 `-lm`。LLVM 22 的反向顺序会提前将
+`log1p` 和 `expm1` 展开为带消减误差的普通对数及指数，见后续笔记 P0.33。
 
 ## VQ 距离与行平方和
 
@@ -1753,7 +1754,8 @@ CSXX_TEST_CUDA_INCLUDE="$CUDA_HOME/include" cargo test --test gpu -- array_ volu
 1. 查看 `src/gpu/check.rs` 的 `TileQuantizeWeights` 和 `TileDequantLinear`，
    以及 `src/gpu/tile/quantized.rs::QuantizedPlan::recognize`。
    IR 保留 `float*` 和 `sbyte*` 的区别。`memref<?xi8>` 没有符号位语义，
-   读回负数要用 `arith.sitofp`。写入前执行 `math.roundeven`。
+   读回负数要用 `arith.sitofp`。写入前对已裁剪的绝对值用 `arith` 实现就近取整、
+   中点取偶，避开部分平台缺少的 C23 `roundevenf`。
    注意 `max(abs(w))` 只统计有限值。没有正峰值的行用 1，
    其余行的缩放下限为 FP32 最小正规数。调用端先验证所有维度，
    再用除法检查乘积，输出与任意输入的半开字节区间不得相交。

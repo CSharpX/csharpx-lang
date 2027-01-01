@@ -2,6 +2,8 @@
       %min = arith.constant 0x00800000 : f32
       %unit = arith.constant 1.0 : f32
       %edge = arith.constant 127.0 : f32
+      %half = arith.constant 0.5 : f32
+      %one_i = arith.constant 1 : i32
       scf.for %i = %lo to %m step %one {
         %base = arith.muli %i, %k : index
         %peak = scf.for %j = %lo to %k step %one iter_args(%prev = %zero) -> (f32) {
@@ -29,7 +31,19 @@
           %clean = arith.select %nan, %zero, %abs : f32
           %clip = arith.cmpf ogt, %clean, %edge : f32
           %mag = arith.select %clip, %edge, %clean : f32
-          %near = math.roundeven %mag : f32
+          // MathToLibm may request C23 roundevenf, absent in older libms.
+          // The sanitized magnitude lies in [0, 127]. Round ties to even.
+          %trunc = arith.fptoui %mag : f32 to i32
+          %basef = arith.uitofp %trunc : i32 to f32
+          %frac = arith.subf %mag, %basef : f32
+          %lsb = arith.andi %trunc, %one_i : i32
+          %odd = arith.cmpi eq, %lsb, %one_i : i32
+          %tie = arith.cmpf oeq, %frac, %half : f32
+          %higher = arith.cmpf ogt, %frac, %half : f32
+          %tie_up = arith.andi %tie, %odd : i1
+          %up = arith.ori %higher, %tie_up : i1
+          %plus = arith.addf %basef, %unit : f32
+          %near = arith.select %up, %plus, %basef : f32
           %neg = arith.negf %near : f32
           %lt = arith.cmpf olt, %scaled, %zero : f32
           %signed = arith.select %lt, %neg, %near : f32

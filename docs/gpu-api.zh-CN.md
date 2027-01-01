@@ -1,14 +1,14 @@
 # CUDA Runtime 与 TorchSharp 方法差距表
 
-**TorchSharp 的 23 个类型中，按类型和方法名匹配 1383 / 1640（84.3%），按完整方法声明文本匹配 1942 / 2364（82.1%）。**
+**TorchSharp 的 23 个类型中，按类型和方法名匹配 1398 / 1640（85.2%），按完整方法声明文本匹配 1957 / 2364（82.8%）。**
 
-还差 422 条声明。其中 281 条缺少同名方法，141 条已有同名方法，需核对重载、参数名、默认值和类型写法。
+还差 407 条声明。其中 266 条缺少同名方法，141 条已有同名方法，需核对重载、参数名、默认值和类型写法。
 
 CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。
 
 由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。
 每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、
-静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。
+静态标志、泛型参数及形参列表文本匹配的名称。比较时统一引号外的空白、逗号与默认值等号的间距。C 语言与 CSharpX 的签名不直接比较。
 声明匹配率按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。
 统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。
 
@@ -37,7 +37,7 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 | `torch.nn.utils.rnn.PackedSequence` | 4 | 4 | 0 | 4 | 5 / 5 | 100.0% |
 | `torch.optim` | 12 | 12 | 0 | 12 | 24 / 35 | 68.6% |
 | `torch.random` | 5 | 5 | 0 | 5 | 5 / 5 | 100.0% |
-| `torch.special` | 53 | 14 | 39 | 14 | 14 / 53 | 26.4% |
+| `torch.special` | 53 | 29 | 24 | 29 | 29 / 53 | 54.7% |
 
 ## `Cuda`
 
@@ -455,15 +455,15 @@ CUDA Runtime 同名方法 303 / 303（100.0%）。这个数字仅覆盖指定头
 
 ## `torch.special`
 
-### 已同名（14）
+### 已同名（29）
 
-- `erf`、`erfc`、`erfcx`、`erfinv`、`exp2`、`expit`、`expm1`、`log_softmax`
-- `logit`、`ndtr`、`ndtri`、`sinc`、`softmax`、`xlog1py`
+- `chebyshev_polynomial_t`、`chebyshev_polynomial_u`、`chebyshev_polynomial_v`、`chebyshev_polynomial_w`、`entr`、`erf`、`erfc`、`erfcx`
+- `erfinv`、`exp2`、`expit`、`expm1`、`hermite_polynomial_h`、`hermite_polynomial_he`、`laguerre_polynomial_l`、`legendre_polynomial_p`
+- `log_softmax`、`logit`、`ndtr`、`ndtri`、`shifted_chebyshev_polynomial_t`、`shifted_chebyshev_polynomial_u`、`shifted_chebyshev_polynomial_v`、`shifted_chebyshev_polynomial_w`
+- `sigmoid`、`sigmoid_`、`sinc`、`softmax`、`xlog1py`
 
-### 缺少（39）
+### 缺少（24）
 
-- `airy_ai`、`bessel_j0`、`bessel_j1`、`bessel_y0`、`bessel_y1`、`chebyshev_polynomial_t`、`chebyshev_polynomial_u`、`chebyshev_polynomial_v`
-- `chebyshev_polynomial_w`、`digamma`、`entr`、`gammainc`、`gammaincc`、`gammaln`、`hermite_polynomial_h`、`hermite_polynomial_he`
-- `i0`、`i0e`、`i1`、`i1e`、`laguerre_polynomial_l`、`legendre_polynomial_p`、`modified_bessel_i0`、`modified_bessel_i1`
-- `modified_bessel_k0`、`modified_bessel_k1`、`multigammaln`、`polygamma`、`psi`、`scaled_modified_bessel_k0`、`scaled_modified_bessel_k1`、`shifted_chebyshev_polynomial_t`
-- `shifted_chebyshev_polynomial_u`、`shifted_chebyshev_polynomial_v`、`shifted_chebyshev_polynomial_w`、`sigmoid`、`sigmoid_`、`spherical_bessel_j0`、`zeta`
+- `airy_ai`、`bessel_j0`、`bessel_j1`、`bessel_y0`、`bessel_y1`、`digamma`、`gammainc`、`gammaincc`
+- `gammaln`、`i0`、`i0e`、`i1`、`i1e`、`modified_bessel_i0`、`modified_bessel_i1`、`modified_bessel_k0`
+- `modified_bessel_k1`、`multigammaln`、`polygamma`、`psi`、`scaled_modified_bessel_k0`、`scaled_modified_bessel_k1`、`spherical_bessel_j0`、`zeta`

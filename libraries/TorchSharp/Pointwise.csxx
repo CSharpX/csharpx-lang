@@ -15,7 +15,7 @@ internal enum Op
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
     Diagonal, DiagonalScatter, DiagonalEmbed, Triangle, LogSumExp, CrossEntropy, Pool, PoolBackward, Resize, ResizeBackward,
     GridSample, GridDerivative, ChannelNorm, PairMap, ClassMargin, Ctc, NoLossDoubleBackward, TriangularSolve, Cholesky, CholeskySolve, LUFactor, PivotRows,
-    Determinant, LogAbsDet, QR, PackedQR, MatrixExp, Svd, Eigh, Eig, PseudoInverse, LeastSquares, PackedLDL
+    Determinant, LogAbsDet, QR, PackedQR, MatrixExp, Svd, Eigh, Eig, Entr, PseudoInverse, LeastSquares, PackedLDL
 }
 
 public static partial class torch

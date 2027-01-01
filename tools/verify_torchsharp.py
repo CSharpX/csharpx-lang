@@ -5133,6 +5133,32 @@ def general_spectra(s):
                             torch.linalg.eigvals(x).abs().square().sum(),{z:x})
 
 
+def orthogonal_polynomials(s):
+    families = (
+        "chebyshev_polynomial_t", "chebyshev_polynomial_u",
+        "chebyshev_polynomial_v", "chebyshev_polynomial_w",
+        "shifted_chebyshev_polynomial_t", "shifted_chebyshev_polynomial_u",
+        "shifted_chebyshev_polynomial_v", "shifted_chebyshev_polynomial_w",
+        "hermite_polynomial_h", "hermite_polynomial_he",
+        "laguerre_polynomial_l", "legendre_polynomial_p",
+    )
+    for t,d in enumerate((torch.float32,torch.float64)):
+        z=f"poly{t}"
+        x=s.tensor(z+"X",[[-1.,-.35,0.,.2,.5,.7,1.,1.125]],True,d)
+        n=s.tensor(z+"N",[[-2.,-.75,0.,1.,2.25,3.,4.,7.,9.,12.]],False,d)
+        for i,name in enumerate(families):
+            f=getattr(torch.special,name)
+            s.check(z+"B"+str(i),f"special.{name}({z}X.mT,{z}N)",f(x.mT,n))
+            s.check(z+"S"+str(i),f"special.{name}({z}X,{z}N[0,5])",f(x,n[0,5]))
+        compare_vjp(s,z+"Entr",f"special.entr({z}X)",torch.special.entr(x),{z+"X":x})
+        compare_vjp(s,z+"Sig",f"special.sigmoid({z}X)",x.sigmoid(),{z+"X":x})
+        s.check(z+"Inplace",f"special.sigmoid_({z}X.detach().clone())",x.detach().sigmoid())
+    a=s.tensor("polyIX",[[0],[1],[2]],False,torch.int32)
+    b=s.tensor("polyIN",[0,1,2,3,4,5],False,torch.int64)
+    s.check("polyIntegral","special.legendre_polynomial_p(polyIX,polyIN)",torch.special.legendre_polynomial_p(a,b))
+    s.check("polyEntropy","special.entr(polyIX)",torch.special.entr(a))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5270,6 +5296,7 @@ GROUPS = (
     complex_arithmetic,
     fourier,
     general_spectra,
+    orthogonal_polynomials,
 )
 
 

@@ -1,0 +1,50 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope=NewDisposeScope();
+var device=CPU;
+#if CSXX_GPU_HOST
+device=CUDA;
+#endif
+var x=tensor(new float[]{-1,0,1},device:device,requires_grad:true);
+var n=tensor(new float[]{3,2,3},device:device);
+var t=special.chebyshev_polynomial_t(x,n);
+var u=special.chebyshev_polynomial_u(x,n);
+var v=special.chebyshev_polynomial_v(x,n);
+var w=special.chebyshev_polynomial_w(x,n);
+#if CSXX_GPU_HOST
+if (!t.is_device_resident || !u.is_device_resident || !v.is_device_resident || !w.is_device_resident ||
+    scope.Downloads!=0) throw new Exception("Polynomial residency");
+#endif
+if (t.requires_grad || !t.allclose(tensor(new float[]{-1,-1,1},device:device)) ||
+    !u.allclose(tensor(new float[]{-4,-1,4},device:device)) ||
+    !v.allclose(tensor(new float[]{-7,-1,1},device:device)) ||
+    !w.allclose(tensor(new float[]{-1,-1,7},device:device)))
+    throw new Exception("Chebyshev endpoints");
+var target=full(new long[]{3,2},-55.0f,device:device);
+var dst=target.select(1,1);
+var result=special.hermite_polynomial_h(x,n,@out:dst);
+if (!object.ReferenceEquals(result,dst) || !dst.allclose(tensor(new float[]{4,-2,-4},device:device)) ||
+    !target.select(1,0).allclose(full_like(n,-55.0f)))
+    throw new Exception("Strided out");
+var again=special.legendre_polynomial_p(n,tensor(2,device:device),@out:n);
+if (!object.ReferenceEquals(again,n) || !n.allclose(tensor(new float[]{13,5.5f,13},device:device)))
+    throw new Exception("Aliased order and destination");
+var resized=empty(0,dtype:float64,device:device);
+var z=special.shifted_chebyshev_polynomial_t(x,tensor(3,device:device),@out:resized);
+if (!object.ReferenceEquals(z,resized) || !resized.allclose(tensor(new double[]{-99,-1,1},device:device)))
+    throw new Exception("Resized output");
+var invalid=tensor(new float[]{float.NaN,float.PositiveInfinity,2147483648.0f},device:device);
+if (!special.laguerre_polynomial_l(x,invalid).isnan().all().item<bool>())
+    throw new Exception("Invalid degree");
+var e=special.entr(x);
+e.sum().backward();
+if (!float.IsNegativeInfinity(e.ReadCpuSingle(0)) || e.ReadCpuSingle(1)!=0 ||
+    !float.IsNaN(x.grad.ReadCpuSingle(0)) || !float.IsPositiveInfinity(x.grad.ReadCpuSingle(1)) ||
+    x.grad.ReadCpuSingle(2)!=-1) throw new Exception("Entropy limits");
+bool rejected=false;
+try { special.legendre_polynomial_p(x,n,@out:zeros(3,dtype:int32,device:device)); }
+catch (ArgumentException) { rejected=true; }
+if (!rejected) throw new Exception("Integer destination");
+Console.WriteLine("Torch orthogonal polynomials passed");

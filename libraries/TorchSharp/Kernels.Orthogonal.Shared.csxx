@@ -1,0 +1,96 @@
+// Families 0..3 are T, U, V and W. 4..7 apply the same recurrence
+// to 2x-1. 8..11 are physicists' H, probabilists' He, L and P.
+#if CSXX_GPU
+using Real = float;
+static unsafe partial class Kernels
+{
+    private static Real PolyCos(Real x) => cosf(x);
+    private static Real PolySin(Real x) => sinf(x);
+    private static Real PolyAngle(Real x) => acosf(x);
+
+    public static void Orthogonal(float* x, float* orders, float* output, int count, int kind)
+    {
+        BlockRead(x,count);
+        BlockRead(orders,count);
+        BlockWrite(output,count);
+        int i=blockIdx.x*blockDim.x+threadIdx.x;
+        int stride=gridDim.x*blockDim.x;
+        while (i<count)
+        {
+            output[i]=PolynomialAt(x[i],orders[i],kind,false);
+            if (count-i<=stride) break;
+            i+=stride;
+        }
+    }
+
+    private static Real PolynomialAt(Real x, Real order, int kind, bool wide)
+#else
+using System;
+using Real = double;
+namespace TorchSharp;
+
+internal static class OrthogonalPolynomials
+{
+    private static Real PolyCos(Real x) => Math.Cos(x);
+    private static Real PolySin(Real x) => Math.Sin(x);
+    private static Real PolyAngle(Real x) => Math.Acos(x);
+
+    internal static Real PolynomialAt(Real x, Real order, int kind, bool wide)
+#endif
+    {
+        // Never cast NaN, infinity or an out-of-range order to int.
+        if (order-order!=0.0f) return order-order;
+        if (order<=-1.0f) return 0.0f;
+        if (order>=2147483648.0f) return 0.0f/(order-order);
+        int n=(int)order;
+        if (n==0) return 1.0f;
+        if (kind>=4 && kind<=7)
+        {
+            kind-=4;
+            x=2.0f*x-1.0f;
+            if (!wide) x=(float)x;
+        }
+        if (kind<4)
+        {
+            if (x==1.0f || x==-1.0f)
+            {
+                Real sign=x<0.0f && n%2!=0 ? -1.0f : 1.0f;
+                if (kind==1) return sign*(n+1.0f);
+                if ((kind==2 && x<0.0f) || (kind==3 && x>0.0f)) return sign*(2.0f*n+1.0f);
+                return sign;
+            }
+            if (n>(kind==0 ? 6 : 8) && x>-1.0f && x<1.0f)
+            {
+                Real theta=PolyAngle(x);
+                if (kind==0) return PolyCos(n*theta);
+                if (kind==1) return PolySin((n+1.0f)*theta)/PolySin(theta);
+                if (kind==2) return PolyCos((n+0.5f)*theta)/PolyCos(0.5f*theta);
+                return PolySin((n+0.5f)*theta)/PolySin(0.5f*theta);
+            }
+        }
+        if ((kind==8 || kind==9) && n>(wide ? 512 : 128)) return 0.0f/(order-order);
+        if (kind==10 && x==0.0f) return 1.0f;
+        if (kind==11 && (x==1.0f || x==-1.0f)) return n%2==0 ? 1.0f : x;
+
+        Real prev=1.0f;
+        Real value=x;
+        if (kind==1 || kind==8) value=2.0f*x;
+        if (kind==2) value=2.0f*x-1.0f;
+        if (kind==3) value=2.0f*x+1.0f;
+        if (kind==10) value=1.0f-x;
+        if (!wide) value=(float)value;
+        for (int k=1;k<n;k++)
+        {
+            Real next;
+            if (kind<4) next=2.0f*x*value-prev;
+            else if (kind==8) next=2.0f*(x*value-k*prev);
+            else if (kind==9) next=x*value-k*prev;
+            else if (kind==10) next=((2.0f*k+1.0f-x)*value-k*prev)/(k+1.0f);
+            else next=((2.0f*k+1.0f)*x*value-k*prev)/(k+1.0f);
+            if (next!=next) return next;
+            prev=value;
+            value=wide ? next : (float)next;
+        }
+        return value;
+    }
+}

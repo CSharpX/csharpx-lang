@@ -72,7 +72,8 @@ fn tokens(text: &str) -> String {
     let mut quote = None;
     let mut escape = false;
     let mut space = false;
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         if let Some(delimiter) = quote {
             if !escape && ch == delimiter {
                 quote = None;
@@ -82,10 +83,15 @@ fn tokens(text: &str) -> String {
             space = true;
             continue;
         } else {
-            if space && ch != ',' && !out.is_empty() {
+            // Treat the optional argument delimiter consistently without
+            // changing operators or string and char literal contents.
+            let default = ch == '='
+                && !out.ends_with(['!', '=', '<', '>'])
+                && !matches!(chars.peek(), Some('=' | '>'));
+            if (space || default) && ch != ',' && !out.is_empty() {
                 out.push(' ');
             }
-            space = ch == ',';
+            space = ch == ',' || default;
             if ch == '"' || ch == '\'' {
                 quote = Some(ch);
             }
@@ -402,7 +408,9 @@ fn markdown(report: &[Report<'_>]) {
         "由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。"
     );
     println!("每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、");
-    println!("静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。");
+    println!(
+        "静态标志、泛型参数及形参列表文本匹配的名称。比较时统一引号外的空白、逗号与默认值等号的间距。C 语言与 CSharpX 的签名不直接比较。"
+    );
     println!(
         "声明匹配率按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。"
     );
@@ -570,6 +578,11 @@ mod tests {
 
     #[test]
     fn header_normalization_preserves_quoted_defaults() {
+        assert_eq!(
+            tokens(r#"f(Tensor? @out =null,int n=4,string s="a=b",char c='=')"#),
+            r#"f(Tensor? @out = null, int n = 4, string s = "a=b", char c = '=')"#
+        );
+        assert_eq!(tokens("flag==true"), "flag==true");
         assert_eq!(
             tokens(r#"f((long,long) a ,string b = "a,  b",char c = ',')"#),
             r#"f((long, long) a, string b = "a,  b", char c = ',')"#

@@ -3461,3 +3461,9 @@ int sum = __reduce_add_sync(mask, value);
 - [共享内核](../libraries/TorchSharp/Kernels.Eig.Shared.csxx) 先用复数旋转约化成 Hessenberg 矩阵，再做隐式单移位 QR。每 12 次尝试一次例外移位，每个末端最多 96 次。旋转做一次模长修正，两个对角元采用方向相反的增量。按列倒序回代，复用已经消耗的上三角列，避免再申请整个矩阵。算法参阅 [LAPACK ZLAHQR](https://github.com/Reference-LAPACK/lapack/blob/master/SRC/zlahqr.f) 和 [ZTREVC](https://netlib.org/lapack/complex16/ztrevc.f)。
 - `eigvals` 在不记录梯度时省去 Q 和回代。反向对依赖相位的损失报错，通过实数分块求解共轭转置系统。特征向量梯度要求单根，接近缺陷矩阵时仍会病态。单精度设备路径每个矩阵回读一个状态，双精度走主机。A2/A3 的每核分块缓存 16384 字节，每个逻辑线程负责一个矩阵。
 - [测试](../tests/gpu/TorchEig.csxx) 覆盖共轭根、循环置换、跨量级缩放、重根迹梯度、非有限输入和版本冲突。`general_spectra` 使用双精度参照谱，双向核对最近距离，同时检查特征方程、列范数和不受排列或相位影响的损失与梯度。原生和 CPU 模拟设备各 164 个张量、4924 个值。最大绝对误差 1.53e-5 出现在约 73.83 的平方和。A2 生成代码模型额外核对 513 个批次的尾部、空 Q 指针及 7、17 阶稠密复数矩阵。
+
+## P0.123　正交多项式、熵与可选输出
+
+- [12 种多项式](../libraries/TorchSharp/Kernels.Orthogonal.Shared.csxx) 共用三项递推。切比雪夫多项式在区间端点直接求值，区间内部的高次项用三角恒等式。[NIST DLMF `18.9](https://dlmf.nist.gov/18.9) 和 [`18.5](https://dlmf.nist.gov/18.5) 给出递推与显式表达式。整数输入提升为 float32，双精度在主机计算。参数和阶数可广播。非有限阶数及正向超出 int32 的阶数返回 NaN，避免无效转换和长时间循环。多项式不追踪梯度。`entr` 单独实现零点、负数和梯度，补齐 `sigmoid` 与 `sigmoid_` 别名。
+- [测试](../tests/gpu/TorchPolynomials.csxx) 检查带空洞的 `out`、与原参数别名、调整输出尺寸、非浮点输出拒绝、端点和熵边界。`orthogonal_polynomials` 在原生和模拟设备各核对 60 个张量、2213 个值。原生最大绝对误差 0.0625 位于 −802866.375，约为该位置 float32 的一个相邻间距。模拟设备最大绝对误差 3.58e-7。
+- [声明扫描器](../examples/gpu_api.rs) 统一可选参数等号两侧间距，保留字符串字面量的内部空格与等号。重新比对仅改变这 12 个多项式的匹配判定。`torch.special` 的 29 条声明在六个目标各核对 86 种实参与具名调用。

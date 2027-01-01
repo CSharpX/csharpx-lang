@@ -1,0 +1,124 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class special
+    {
+        public static Tensor sigmoid(Tensor input) => input.sigmoid();
+        public static Tensor sigmoid_(Tensor input) => input.sigmoid_();
+        public static Tensor entr(Tensor input) => input.EntropyTerm();
+
+        public static Tensor chebyshev_polynomial_t(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,0,@out);
+        public static Tensor chebyshev_polynomial_u(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,1,@out);
+        public static Tensor chebyshev_polynomial_v(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,2,@out);
+        public static Tensor chebyshev_polynomial_w(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,3,@out);
+        public static Tensor shifted_chebyshev_polynomial_t(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,4,@out);
+        public static Tensor shifted_chebyshev_polynomial_u(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,5,@out);
+        public static Tensor shifted_chebyshev_polynomial_v(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,6,@out);
+        public static Tensor shifted_chebyshev_polynomial_w(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,7,@out);
+        public static Tensor hermite_polynomial_h(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,8,@out);
+        public static Tensor hermite_polynomial_he(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,9,@out);
+        public static Tensor laguerre_polynomial_l(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,10,@out);
+        public static Tensor legendre_polynomial_p(Tensor x, Tensor n, Tensor? @out = null)
+            => x.Orthogonal(n,11,@out);
+    }
+
+    public partial class Tensor
+    {
+        internal Tensor EntropyTerm()
+        {
+            Tensor x=FloatInput();
+            if (!x.is_floating_point()) throw new ArgumentException("entr requires real input.");
+            Tensor result;
+            using (torch.no_grad())
+            {
+                result=x.mul(x.log()).neg().where(x.ne(0L),0L);
+                result=result.where(x.lt(0L).logical_not(),double.NegativeInfinity);
+            }
+            return Track(result,Op.Entr,x);
+        }
+
+        // Polynomials and the non-differentiable special functions can
+        // write through strided out= views. Finish computing before any
+        // mutation so that out may alias an operand.
+        private static Tensor SpecialOutput(Tensor output, Tensor destination)
+        {
+            if (destination is null) return output;
+            ResolvePlacement(output,destination);
+            if (!destination.is_floating_point() && !destination.is_complex())
+                throw new ArgumentException("A floating point result requires a floating point or complex destination.");
+            using (torch.no_grad())
+            {
+                Tensor converted=output.CastData(destination.dtype);
+                if (!SameShape(output.dimensions,destination.dimensions)) return destination.set_(converted);
+                return destination.copy_(converted);
+            }
+        }
+
+        internal Tensor Orthogonal(Tensor orders, int kind, Tensor destination)
+        {
+            int placement=ResolvePlacement(this,orders);
+            ScalarType type=torch.result_type(this,orders);
+            if (torch.is_integral(type)) type=float32;
+            if (type!=float32 && type!=float64)
+                throw new ArgumentException("Orthogonal polynomials require single or double precision.");
+            long[] shape=Broadcast(dimensions,orders.dimensions);
+            Tensor result=new Tensor(shape,type);
+            result.version.Placement=placement;
+            if (result.count!=0)
+            {
+                Tensor x=CastData(type);
+                Tensor n=orders.CastData(type);
+                if (!SameShape(shape,x.dimensions)) x=x.Expanded(shape);
+                if (!SameShape(shape,n.dimensions)) n=n.Expanded(shape);
+#if CSXX_GPU_HOST
+                if (type==float32 && Accelerate(this,orders)) result.DevicePolynomial(x,n,kind);
+                else
+#endif
+                {
+                    x.EnsureHost(false);
+                    n.EnsureHost(false);
+                    for (int i=0;i<result.count;i++)
+                    {
+                        double v=OrthogonalPolynomials.PolynomialAt(x.ReadDouble(x.Address(i)),
+                                     n.ReadDouble(n.Address(i)),kind,type==float64);
+                        result.WriteDouble(i,v);
+                    }
+                }
+            }
+            return SpecialOutput(result,destination);
+        }
+
+#if CSXX_GPU_HOST
+        private void DevicePolynomial(Tensor x, Tensor orders, int kind)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint left=DisposeScope.Input(x,0);
+                nint right=DisposeScope.Input(orders,1);
+                nint output=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=Math.Min(65535,1+(count-1)/256);
+                Cuda.Check(Kernels.Orthogonal(blocks,256,left,right,output,count,kind,DisposeScope.BeginDispatch()));
+                AttachDevice(output,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

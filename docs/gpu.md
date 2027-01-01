@@ -1102,6 +1102,15 @@ weights in 24 steps. It checks both parameters and the mean square error.
   inverse like `Tensor.erfinv()` and PyTorch. The [pinned TorchSharp forwarding
   method](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L700)
   calls `input.erf()` in that revision.
+- [Special functions](../libraries/TorchSharp/Special.csxx) include
+  `entr`, `sigmoid`, `sigmoid_`, the four Chebyshev families and their
+  shifted variants, both Hermite conventions, Laguerre and Legendre.
+  [The shared polynomial kernel](../libraries/TorchSharp/Kernels.Orthogonal.Shared.csxx)
+  broadcasts the argument and order, truncates finite orders toward zero
+  and returns zero for negative integer orders. Nonfinite or out-of-range
+  positive orders yield NaN. Polynomial outputs are untracked. Float32
+  inputs can stay on device, float64 uses the host, and integral inputs
+  promote to float32. The optional `out` accepts strided destinations.
 - [In-place updates](../libraries/TorchSharp/InPlace.csxx) on a dense
   resident FP32 tensor reuse the allocation. `nn.functional.gelu(x, inplace:true)`
   returns a distinct alias. `copy_` between resident tensors of equal dtype
@@ -2972,6 +2981,7 @@ python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json -
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.Tensor --matched-only
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.autograd
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.linalg --matched-only
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.special --matched-only
 python3 tools/generate_typed_inputs.py
 ```
 
@@ -2984,7 +2994,8 @@ to isolate the input factories. For `clamp` and `clamp_` the probes
 always supply at least one typed bound because omitting both is ambiguous
 between the Tensor and Scalar overloads in C# and CSharpX.
 The source comparison normalizes
-comma spacing in generic types, parameter lists and tuples, preserving quoted defaults.
+comma spacing in generic types, parameter lists and tuples, and spacing
+around default argument delimiters. It preserves quoted defaults.
 
 For code using named arguments on older builds of this branch, update
 `nn.functional.linear(weight: …)` to `weights:` and

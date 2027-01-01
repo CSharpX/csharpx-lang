@@ -1285,3 +1285,11 @@ fn general_eigendecomposition_handles_complex_pairs_and_gradients() {
         "Torch eig passed\n"
     );
 }
+
+#[test]
+fn special_polynomials_check_endpoints_out_aliases_and_entropy_limits() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPolynomials.csxx"), true),
+        "Torch orthogonal polynomials passed\n"
+    );
+}

@@ -12,7 +12,10 @@ or choose the version you are using.
 ## Accelerator experiment
 
 - [CSharpX kernels and TorchSharp](gpu.md) covers source compatibility, CPU execution, CUDA, Ascend 950 and Atlas A2/A3.
-- [编译器开发清单](gpu-compiler.zh-CN.md) gives compiler implementation and test guidance in Chinese.
+- [Broadcast matmul validation](gpu-broadcast-validation.md) separates CPU results and code generation checks from the steps to run on CUDA and Ascend hardware.
+- [API inventory](gpu-api.md), [CUDA call paths](gpu-cuda-routes.md) and [Ascend limitations](gpu-ascend-unsupported.md) distinguish matching declarations from runtime behavior.
+- [Compiler tasks](gpu-compiler-tasks.md), [implementation notes](gpu-compiler-next.md) and the [design guide](gpu-compiler.md) cover compiler changes and acceptance tests.
+- [tile-rs examples](gpu-tile-rs.md) and [dispatch results](gpu-tile-dispatch.md) document the sample workloads and backend choices.
 - [GPU compiler reading notes](gpu-references.md) connect 15 projects to the design and tests.
 
 ## 1. Getting started, CLI & packages

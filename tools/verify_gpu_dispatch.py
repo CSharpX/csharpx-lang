@@ -106,30 +106,31 @@ def describe(plans, cases, target):
                f"{len(serial)} cases map to at least one serial A2/A3 entry")
     print(summary,flush=True)
     lines = [
-        "# tile-rs 样例调用记录",
+        "# Dispatch trace for the tile-rs examples",
         "",
-        f"由 `tools/verify_gpu_dispatch.py` 生成。实际运行目标为 `{target}`。",
-        f"33 项样例共记录 {len(calls)} 次提交，涉及 {len(set(calls))} 个不同入口。",
-        f"其余后端为 `gpu plan` 静态映射。共核对 {len(aiv)} 个公开入口的源参数布局及读写集。",
-        "此表没有统计 DMA、宿主循环、命令完成时间或厂商库内部调度。",
-        "同一项的多组对照结果都计入列出的调用。参考[公式和复现步骤](gpu-tile-rs.zh-CN.md)。",
+        f"`tools/verify_gpu_dispatch.py` ran the examples on `{target}`.",
+        f"The 33 cases submitted {len(calls)} calls to {len(set(calls))} distinct entries.",
+        f"Other targets show static `gpu plan` mappings. The check compared source parameter layouts and memory effects for {len(aiv)} public entries.",
+        "The table excludes DMA, host loops, command completion times and scheduling inside vendor libraries.",
+        "Counts include every output checked for each case. See [formulas and reproduction steps](gpu-tile-rs.md).",
         "",
-        f"A2/A3 的计划中有 {len(serial)} 项涉及串行 AIV 入口，分别为 " +
-        "、".join(f"#{n}" for n in serial) + "。" if serial else "33 项在 A2/A3 的静态计划中均未使用 `ascend-serial` 入口。",
-        "其中 `ascend-block-dma` 以 block 为单位分配核心，各核心内部依次执行逻辑线程。",
-        "这不表示所有输入尺寸、训练反向和未出现在表中的其他入口均已并行化。",
+        (f"The A2/A3 plans use a serial AIV entry in {len(serial)} cases including " +
+         ", ".join(f"#{n}" for n in serial) + "." if serial else
+         "None of the 33 static A2/A3 plans uses an `ascend-serial` entry."),
+        "`ascend-block-dma` distributes blocks across cores. Each core executes the logical threads in its block in sequence.",
+        "These mappings do not establish parallel execution for all input shapes, backward passes or other entries.",
         "",
-        "| 项 | 源码入口及次数 | NVIDIA | 昇腾 950 | 昇腾 A2/A3 |",
+        "| Case | Source entries and counts | NVIDIA | Ascend 950 | Ascend A2/A3 |",
         "|---:|---|---|---|---|",
     ]
     for i,case in cases.items():
         names = Counter(case["calls"])
-        calls = "、".join(f"`{name}`" + (f" × {n}" if n>1 else "") for name,n in names.items())
+        calls = ", ".join(f"`{name}`" + (f" × {n}" if n>1 else "") for name,n in names.items())
         paths = []
         for backend in ("nvidia","ascend","ascend-a2"):
             kinds = dict.fromkeys(plans[backend]["dispatch"][name] for name in names)
-            paths.append("、".join(f"`{k}`" for k in kinds) or "无提交")
-        lines.append(f"| {i} | {calls or '共享视图'} | " + " | ".join(paths) + " |")
+            paths.append(", ".join(f"`{k}`" for k in kinds) or "No launch")
+        lines.append(f"| {i} | {calls or 'Shared view'} | " + " | ".join(paths) + " |")
     return "\n".join(lines)+"\n"
 
 

@@ -6,9 +6,9 @@ CUDA programming model and a subset of the TorchSharp API. It does
 not load existing CUDA binaries, PTX, .NET assemblies or PyTorch models.
 There is no dependency on .NET, Python, LibTorch or the upstream TorchSharp package.
 
-The [33 tile-rs cases](gpu-tile-rs.zh-CN.md) run from
+The [33 tile-rs cases](gpu-tile-rs.md) run from
 [one CSharpX project](../examples/TorchTiles/Program.csxx). Compare the
-[observed calls and target mappings](gpu-tile-dispatch.zh-CN.md) using
+[observed calls and target mappings](gpu-tile-dispatch.md) using
 `python3 tools/verify_gpu_dispatch.py target/debug/csxx`. The independent
 numerical oracle `tools/verify_gpu_tiles.py` also needs CPU PyTorch and NumPy.
 
@@ -106,7 +106,7 @@ Replacing a read page flushes pending writes. Only the modified runs are
 stored, even if a read page spans the work of several cores. See the
 [factorization kernels](../libraries/TorchSharp/Kernels.Linalg.csxx).
 All other targets retain the original
-thread mapping. See [the compiler notes](gpu-compiler-next.zh-CN.md) for
+thread mapping. See [the compiler notes](gpu-compiler-next.md) for
 the checks, failure cases and limits.
 
 ## Atomic updates inside one grid
@@ -203,7 +203,7 @@ vendor compilation, limits and throughput separately on each target.
 [TorchTransformer](../examples/TorchTransformer/Program.csxx) runs a
 four-token greedy loop with the same CSharpX source for every backend.
 It uses synthetic weights and a 257-row vocabulary. The default is a small
-fixture. `--wide` uses the [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+fixture. `--wide` uses the [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/en/print.html)
 layer dimensions of 1,536 features, 12 query heads, two KV heads, 128 channels
 and 8,960 intermediate features. The 151,936-column selection case runs
 separately in [TorchExtrema](../tests/gpu/TorchExtrema.csxx).
@@ -366,7 +366,7 @@ detaching it first.
   final conversion to Half or BFloat16.
   See [the CSharpX tests](../tests/gpu/TorchStatistics.csxx).
 - [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
-  dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
   `nn.functional.topk_softmax(logits, k)` and
   `nn.functional.moe_routing(input, gate, k)` are CSharpX additions.
   The gate is `[hidden, experts]`. Both functions return `(weights, indices)`.
@@ -725,7 +725,7 @@ detaching it first.
   with 64 output states per item and bounded overlap. FP64 uses the host.
   CTC and class margins reject unsupported second derivatives. Try
   `csxx gpu run examples/TorchLosses --backend cpu --release -- --profile`.
-  [Compiler notes](gpu-compiler-next.zh-CN.md#p035-损失函数的舍入边界和-ctc-分块)
+  [Compiler notes](gpu-compiler-next.md#p035-loss-rounding-and-ctc-tiles)
   give the state layout, dispatch counts and oracle commands.
   [Variance and standard deviation](../libraries/TorchSharp/Moments.csxx)
   accept the same dimension arrays plus pairs and triples. For example,
@@ -794,8 +794,8 @@ loss.backward();
   Matrix operands must have matching dtypes. FP16/BF16 arithmetic uses
   FP32 working values and rounds results to the promoted type. Optimizer updates
   and some composite operators perform additional intermediate rounding.
-- [Tensor.data<T>()](../libraries/TorchSharp/TensorData.csxx) returns a
-  [TensorAccessor<T>](../libraries/TorchSharp/TensorAccessor.csxx). On CPU,
+- [`Tensor.data<T>()`](../libraries/TorchSharp/TensorData.csxx) returns a
+  [`TensorAccessor<T>`](../libraries/TorchSharp/TensorAccessor.csxx). On CPU,
   index and copy operations observe view offsets and strides. One index
   selects a logical element in row-major order. Multiple indices are
   coordinates. Writes invalidate saved gradients. An accelerator accessor
@@ -972,7 +972,7 @@ to compare outputs, input gradients and named parameter gradients to PyTorch.
 accept a feature vector or a batch matrix. Use `cell.call(x)` for a zero
 initial state, `cell.call(x,h)` for RNN/GRU and `cell.call(x,(h,c))` for
 LSTM. `weight_ih`, `weight_hh`, `bias_ih` and `bias_hh` are registered in
-state-dictionary order. The [tile-rs recurrent examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+state-dictionary order. The [tile-rs recurrent examples](https://yijunyu.github.io/ascend-rs-docs/en/print.html)
 separate the projections, gates and state update. Here both projections
 use dense trainable matrices. [GRU](https://docs.pytorch.org/docs/2.14/generated/torch.nn.GRUCell.html)
 uses reset, update and candidate rows. The reset gate multiplies the
@@ -1054,7 +1054,7 @@ negative module `padding_index` disables padding. The additional
 `nn.functional.embedding_bag` interprets `padding_idx:-1` as the last row.
 Int32 and Int64 both work for fixed and variable lengths.
 
-Building on [tile-rs row gathering](https://yijunyu.github.io/ascend-rs-docs/zh/print.html),
+Building on [tile-rs row gathering](https://yijunyu.github.io/ascend-rs-docs/en/print.html),
 [`BagReduce`](../libraries/TorchSharp/Kernels.csxx) reads selected rows
 directly into a per-column reduction. Device execution avoids the intermediate
 tokens-by-width tensor. FP16, BF16 and FP32 share FP32 accumulation, while
@@ -1215,7 +1215,7 @@ weights in 24 steps. It checks both parameters and the mean square error.
 - [GELU](../libraries/TorchSharp/Gaussian.csxx) uses the Gaussian integral by
   default. `nn.GELU(TorchSharp.Modules.GELU.Approximate.tanh)` selects the
   cubic tanh approximation. `nn.functional.quick_gelu(x)` uses the separate
-  1.702 sigmoid formula from [tile-rs](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  1.702 sigmoid formula from [tile-rs](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
   `torch.special` exposes `erf`, `erfc`, `erfcx`, `erfinv`, `ndtr`, `ndtri`,
   `expit`, `softmax` and `log_softmax`. The static `torch.erfinv` computes the
   inverse like `Tensor.erfinv()` and PyTorch. The [pinned TorchSharp forwarding
@@ -1287,7 +1287,7 @@ weights in 24 steps. It checks both parameters and the mean square error.
   resident and before downloading outputs. Four FP32 channel tiles cover
   training, evaluation, input and affine gradients. The CPU device model
   submits six operations for the example, including the batch counter and
-  running statistics. See [the lowering and measurements](gpu-compiler-next.zh-CN.md#p030-跨批次归约直接读-ncs不物化广播和转置).
+  running statistics. See [the lowering and measurements](gpu-compiler-next.md#p030-cross-batch-reductions-on-ncs-storage).
 - [Clamp](../libraries/TorchSharp/Clamp.csxx) supports scalar and broadcast
   tensor bounds, `clip`, `clamp_min`, `clamp_max` and in-place forms.
   Following [PyTorch 2.14](https://github.com/pytorch/pytorch/blob/v2.14.0/torch/csrc/autograd/FunctionsManual.cpp#L1345-L1428),
@@ -1304,7 +1304,7 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `compute_mode.donot_use_mm_for_euclid_dist` to avoid cancellation for
   nearly identical vectors. Half and BF16 inputs accumulate in FP32.
   [TorchVq](../examples/TorchVq/Program.csxx) implements the
-  [tile-rs vector quantization example](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+  [tile-rs vector quantization example](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
   `nn.functional.vq_distance(x,book)` returns squared distances.
   `nn.functional.vector_quantize(x,book)` returns the chosen vectors and Int64
   indices. Argmin breaks ties by first occurrence. Gradients for selected codes
@@ -1424,7 +1424,7 @@ weights in 24 steps. It checks both parameters and the mean square error.
   scales and bias can receive gradients. Backward materializes float codes.
   `tools/verify_gpu_rows.py --quantized-only` checks the emitted loop bodies
   and memory traffic on host models. See the
-  [compiler notes](gpu-compiler.zh-CN.md#int8-权重与投影) for the tile ABI.
+  [compiler notes](gpu-compiler.md#int8-weights-and-projections) for the tile ABI.
 - [Decode projections](../libraries/TorchSharp/Projection.csxx) use
   `nn.functional.silu_projection(x, gate, up)` or `silu_projection(x, gate_up)`
   with two [N,K] weights or one stacked [2N,K] weight. This CSharpX extension
@@ -1555,7 +1555,7 @@ can also take `--backend nvidia`, `--backend ascend` or `--backend ascend-a2`.
 ## Attention and feature normalization
 
 Two CSharpX extensions support token-by-token inference from the
-[tile-rs design](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+[tile-rs design](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
 The [cache regression](../tests/gpu/TorchKV.csxx) covers the complete sequence.
 
 ```csharp
@@ -1578,7 +1578,7 @@ and switches to a differentiable graph when any operand requires gradients.
 
 For adjacent channels, pass `interleaved:true` to `rotary_embedding`,
 `mla_prepare`, `mla_decompress_q` or `mla_compress_kv`. This matches
-example 10 of [tile-rs](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+example 10 of [tile-rs](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
 `TileRotaryInterleaved` and `TileMlaPrepareInterleaved` use the same
 arguments as their split-half variants. On A2/A3 each core reuses
 byte offsets across rows and performs the permutation locally with
@@ -1598,7 +1598,7 @@ dispatch on the supported inference path even when a prefix already exists.
 The standard SDPA causal flag continues to start at position zero.
 
 [TorchMla](../examples/TorchMla/Program.csxx) follows the four MLA stages
-in the [tile-rs examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+in the [tile-rs examples](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
 These are extensions under `torch.nn.functional`. The projection weights
 are right-hand matrices `[in,out]`. Given rotary tables of width R/2,
 `mla_decompress_q` normalizes a compressed query before projecting it and
@@ -1667,7 +1667,7 @@ select the allowed positions. All-false rows yield zero in attention.
 uses one as the divisor for an exactly zero sum of exponentials. It
 preserves NaN and positive infinity behavior. Explicit and causal masks
 stay on the stream for scoped FP32 attention, including rows with no valid
-key. See [the compiler notes](gpu-compiler-next.zh-CN.md) `P0.65` and
+key. See [the compiler notes](gpu-compiler-next.md) `P0.65` and
 `verify_torchsharp.py --group safe_attention` for the reverse-mode checks.
 
 ### Online inference and GQA decode
@@ -1675,7 +1675,7 @@ key. See [the compiler notes](gpu-compiler-next.zh-CN.md) `P0.65` and
 Run [TorchDecode](../examples/TorchDecode/Program.csxx) on the CPU executor
 with `csxx gpu run examples/TorchDecode --backend cpu --release`. Replace
 `cpu` with the target backend on a machine with its toolkit and device.
-This [tile-rs decode](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+This [tile-rs decode](https://yijunyu.github.io/ascend-rs-docs/en/print.html)
 workload uses 12 query heads, two KV heads and 128 channels. The fixture
 supplies a complete 257-token cache and checks every output element.
 For a single query at the end of an existing cache, pass all visible keys
@@ -1722,7 +1722,7 @@ also checks each declared capacity against its memref.
 ### Sampling and speculative verification
 
 [TorchSampling](../examples/TorchSampling/Program.csxx) runs the shapes of
-[tile-rs samples 31–33](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
+[tile-rs samples 31–33](https://yijunyu.github.io/ascend-rs-docs/en/print.html).
 These three operations extend `torch.nn.functional`.
 
 - `sample_top_p(logits, temperature:0.7, top_p:0.9, generator:g)` returns one
@@ -2218,7 +2218,7 @@ alive until the final stream use, including all replays of captured work.
   synchronous reverse interop on the current managed heap. Queuing one of
   these weak pointers as a host function is unsupported. The binding checks
   `Marshal.IsLocalDelegatePointer` at submission. See
-  [delegate lifetime and tests](gpu-compiler-next.zh-CN.md#p17-流回调与委托).
+  [delegate lifetime and tests](gpu-compiler-next.md#p17-stream-callbacks-and-delegates).
 - CPU finishes the function inline or records the function address and
   the payload address as a graph node. Capturing never invokes the function.
   The ordering test checks that 4 becomes `(4+7)*3+7`. The replay test
@@ -2997,9 +2997,9 @@ can otherwise lose tiny inputs in `log1p` and `expm1`.
 To compile and execute the exported example independently, run
 `python3 tools/verify_gpu_mlir.py target/debug/csxx --llvm-bin /path/to/llvm/bin`
 from the checkout with MLIR and Clang 22 installed.
-Start with the [compiler tasks and acceptance tests in Chinese](gpu-compiler-tasks.zh-CN.md).
-The [chronological compiler notes](gpu-compiler-next.zh-CN.md) include earlier probes and completed changes.
-The [compiler development guide in Chinese](gpu-compiler.zh-CN.md) describes
+Start with the [compiler tasks and acceptance tests](gpu-compiler-tasks.md).
+The [chronological compiler notes](gpu-compiler-next.md) include earlier probes and completed changes.
+The [compiler development guide](gpu-compiler.md) describes
 front-end changes and proposed longer-term work.
 
 ## Dense matrix tiles
@@ -3061,7 +3061,7 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   `no_grad()` they are skipped. The vendor operator can do internal work.
   Run `python3 tools/verify_gpu_broadcast.py target/release/csxx --backend cpu`
   for the [forward and gradient example](../examples/TorchBatchBroadcast/Program.csxx).
-  See the [validation report](gpu-broadcast-validation.zh-CN.md) for
+  See the [validation report](gpu-broadcast-validation.md) for
   supported layouts, errors and hardware commands.
 - TorchSharp uses `BroadcastMatmulDouble` for FP64 partial broadcasts with
   two nontrivial batch axes. This raw kernel takes the checked output
@@ -3104,7 +3104,7 @@ output length comes first, just as for other reductions. Adjacent SIMT
 lanes read adjacent columns. AIV adds strips of at most 1024 columns
 using 8192 bytes of scratch. For a contiguous matrix with up to 64 rows,
 `sum(0)` and `mean(0)` can skip the transpose. Longer reductions retain
-the existing tree implementation. See `P0.68` in [the compiler notes](gpu-compiler-next.zh-CN.md).
+the existing tree implementation. See `P0.68` in [the compiler notes](gpu-compiler-next.md).
 
 Single-output row entries use `TileRowSum`, `TileRowMean`, `TileRowProd`,
 `TileRowMax`, `TileRowMin`, `TileRowArgMax`, `TileRowArgMin`, `TileSoftmax`
@@ -3143,7 +3143,7 @@ Normalizations write one float per input element. Input and output must be
 disjoint. Zero rows are a no-op. Otherwise columns must be positive and
 `rows * columns` must fit a signed int. TorchSharp handles empty axes itself.
 
-The [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+The [tile-rs guide](https://yijunyu.github.io/ascend-rs-docs/en/print.html)
 illustrates rowwise maximum, shifted exponential sum and normalization.
 Here the peak and denominator span the entire row, including tails beyond 1024
 columns. CUDA and 950 choose 32, 64, 128 or 256 lanes. Warp shuffles
@@ -3181,7 +3181,7 @@ alternating order and independent caches. No device driver is required.
 
 ## API inventory
 
-The [gap table](gpu-api.zh-CN.md) compares public method names in selected
+The [gap table](gpu-api.md) compares public method names in selected
 owners against [TorchSharp at 8f4def0](https://github.com/dotnet/TorchSharp/tree/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp)
 and the [CUDA Runtime 12.6](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/index.html)
 header (`CUDART_VERSION 12060`). From a full CSharpX checkout, set
@@ -3246,10 +3246,10 @@ For code using named arguments on older builds of this branch, update
 overload keeps TorchSharp's spelling `is_casual`. Calls using `is_causal`,
 `scale` or `enable_gqa` select the extended overload.
 
-See the [per-backend CUDA call paths](gpu-cuda-routes.zh-CN.md). The
+See the [per-backend CUDA call paths](gpu-cuda-routes.md). The
 route check compiles identical public calls and traces the unoptimized
 LLVM IR. Its count of unconditional status 801 returns is a lower bound.
-The [Ascend failure inventory](gpu-ascend-unsupported.zh-CN.md) distinguishes
+The [Ascend failure inventory](gpu-ascend-unsupported.md) distinguishes
 the 19 literal returns, two forwarding wrappers and conditional failures.
 A successful compilation does not establish support for any device.
 For the 303 CUDA 12.6 host names, also test the actual binary declarations.
@@ -3258,7 +3258,7 @@ These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.
 ```sh
 python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
 python3 tools/verify_cuda_bindings.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
-python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md --check-ascend-audit docs/gpu-ascend-unsupported.zh-CN.md
+python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.md --check-ascend-audit docs/gpu-ascend-unsupported.md
 ```
 
 The second check obtains versioned export names and signatures from Clang's

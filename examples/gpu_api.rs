@@ -21,7 +21,7 @@ struct Options {
     /// Include all missing names, overloads and declaration locations in JSON.
     #[arg(long)]
     json: bool,
-    /// Generate the Chinese method and overload gap table.
+    /// Generate the method and overload inventory in Markdown.
     #[arg(long, conflicts_with_all = ["json", "find"])]
     markdown: bool,
     /// Show matching source declarations, e.g. torch.randn or Cuda.cudaMalloc.
@@ -377,11 +377,11 @@ fn counts(report: &[Report<'_>]) -> Counts {
 }
 
 fn markdown(report: &[Report<'_>]) {
-    println!("# CUDA Runtime 与 TorchSharp 方法差距表\n");
+    println!("# CUDA Runtime and TorchSharp API inventory\n");
     let t = counts(report);
     let different = t.headers - t.matched - t.no_name;
     println!(
-        "**TorchSharp 的 {} 个类型中，按类型和方法名匹配 {} / {}（{}），按完整方法声明文本匹配 {} / {}（{}）。**\n",
+        "**Across {} TorchSharp types, {} / {} ({}) method names match within their declaring type and {} / {} ({}) distinct declarations match as text.**\n",
         t.owners,
         t.common,
         t.names,
@@ -391,34 +391,36 @@ fn markdown(report: &[Report<'_>]) {
         percent(t.matched, t.headers)
     );
     println!(
-        "还差 {} 条声明。其中 {} 条缺少同名方法，{} 条已有同名方法，需核对重载、参数名、默认值和类型写法。\n",
+        "Of the {} unmatched declarations, {} have no method of the same name. The other {} require a review of overloads, parameter names, defaults and type spellings.\n",
         t.headers - t.matched,
         t.no_name,
         different
     );
     if let Some(c) = report.iter().find(|r| r.owner == "Cuda") {
         println!(
-            "CUDA Runtime 同名方法 {} / {}（{}）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。\n",
+            "CUDA Runtime matches {} / {} ({}) function names in the supplied header. The [backend call paths](gpu-cuda-routes.md) identify methods that return 801 directly. Device support, errors, precision and performance need separate tests.\n",
             c.common_names,
             c.upstream_names,
             percent(c.common_names, c.upstream_names)
         );
     }
     println!(
-        "由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。"
-    );
-    println!("每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、");
-    println!(
-        "静态标志、泛型参数及形参列表文本匹配的名称。比较时统一引号外的空白、逗号与默认值等号的间距。C 语言与 CSharpX 的签名不直接比较。"
+        "`cargo run --example gpu_api` scans the supplied source trees. See [reference versions and reproduction steps](gpu.md#api-inventory)."
     );
     println!(
-        "声明匹配率按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。"
+        "Each row counts unique public method names. A name match only establishes that a declaration exists."
     );
     println!(
-        "统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。\n"
+        "A signature match requires at least one overload with the same return type, static modifier, type parameters and formal parameter list."
     );
     println!(
-        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 | 声明匹配率 |\n|---|---:|---:|---:|---:|---:|---:|"
+        "The comparison normalizes whitespace outside quotes, including spacing around commas and default argument assignments. It does not compare C and CSharpX signatures."
+    );
+    println!(
+        "The declaration match rate divides exact textual matches by distinct upstream declarations. The scan combines conditional branches and excludes properties, constructors, operators, other types, binary interfaces and hardware behavior.\n"
+    );
+    println!(
+        "| Declaring type | Reference names | Matching names | Missing names | Names with a matching signature | Matched / total declarations | Declaration match rate |\n|---|---:|---:|---:|---:|---:|---:|"
     );
     for r in report {
         println!(
@@ -441,15 +443,15 @@ fn markdown(report: &[Report<'_>]) {
     }
     for r in report {
         println!("\n## `{}`\n", r.owner);
-        for (heading, names) in [("已同名", &r.common), ("缺少", &r.missing)] {
-            println!("### {heading}（{}）", names.len());
+        for (heading, names) in [("Matching names", &r.common), ("Missing names", &r.missing)] {
+            println!("### {heading} ({})", names.len());
             if !names.is_empty() {
                 println!();
             }
             for chunk in names.chunks(8) {
-                println!("- `{}`", chunk.join("`、`"));
+                println!("- `{}`", chunk.join("`, `"));
             }
-            if heading == "已同名" {
+            if heading == "Matching names" {
                 println!();
             }
         }

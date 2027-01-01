@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 from zipfile import ZipFile
 
 import build
@@ -103,7 +104,61 @@ def check_public_docs(folder, data):
         assert url in notes and url in report
 
 
+# Keep mathematical symbols, accented names and Unicode examples intact.
+IDEOGRAPH_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF),
+                    (0x20000, 0x2FA1F), (0x30000, 0x3347F))
+OBSOLETE_GUIDE_SUFFIX = ".zh"
+GUIDE_PATTERN = re.compile(
+    "[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in IDEOGRAPH_RANGES)
+    + "]|" + re.escape(OBSOLETE_GUIDE_SUFFIX) + r"(?:-[a-z]+)?\.md\b", re.I)
+
+
+def check_guide_text(path, text):
+    if GUIDE_PATTERN.search(unescape(unquote(path))):
+        raise ValueError(f"{path}: use the canonical English guide filename")
+    for line, content in enumerate(text.splitlines(), 1):
+        if GUIDE_PATTERN.search(unescape(unquote(content))):
+            raise ValueError(f"{path}:{line}: use English text and the canonical guide filename")
+
+
+def check_guide_links(guides):
+    # Check the simple Markdown links between the GPU guides. The site itself
+    # links to repository files, so the HTML link checker cannot follow them.
+    anchors = {}
+    for name, text in guides.items():
+        headings = re.findall(r"^#+ (.+)$", text, re.M)
+        anchors[name] = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+        anchors[name].update(re.findall(r'<a id="([^"]+)">', text))
+    for name, text in guides.items():
+        for target, fragment in re.findall(r"\]\((gpu[\w.-]*\.md)(?:#([^)]*))?\)", text):
+            if target not in anchors or (fragment and fragment not in anchors[target]):
+                raise ValueError(f"{name}: missing guide or heading {target}#{fragment}")
+
+
 def fixtures(folder):
+    paths = {p.relative_to(build.ROOT).as_posix() for p in build.guide_paths()}
+    assert paths == build.DOC_KINDS.keys(), paths ^ build.DOC_KINDS.keys()
+    assert set(build.DOC_KINDS.values()) <= build.DOC_LABELS.keys()
+    gpu = {path for path in paths if path.startswith("docs/gpu")}
+    assert "docs/gpu.md" in gpu
+    assert gpu == {path for path, kind in build.DOC_KINDS.items() if kind == "gpu"}
+    guides = {}
+    for path in sorted(paths | {"README.md", "docs/README.md"}):
+        text = build.read(build.ROOT / path)
+        check_guide_text(path, text)
+        if path in gpu or path == "docs/README.md":
+            guides[Path(path).name] = text
+    check_guide_links(guides)
+    obsolete = f"sample{OBSOLETE_GUIDE_SUFFIX}.md"
+    expect_error(check_guide_text, obsolete, "Example")
+    expect_error(check_guide_text, "sample.md", "Example\n" + chr(0x4E00))
+    expect_error(check_guide_text, "sample.md", f"[Guide]({obsolete})")
+    expect_error(check_guide_text, "sample.md", f"&#{0x20000};")
+    encoded = "".join(f"%{byte:02X}" for byte in chr(0x4E00).encode())
+    expect_error(check_guide_text, "sample.md", f"[Guide]({encoded})")
+    expect_error(check_guide_links, {"gpu.md": "[Missing](gpu-missing.md)"})
+    expect_error(check_guide_links, {"gpu.md": "[Missing](gpu.md#unknown)"})
+
     data = dict(version=build.VERSION, commit="a" * 40, run_id=1, published_at="2026-01-01T00:00:00Z")
     installers = build.packages.candidate_installers()
     names = [*installers, "SHA256SUMS"]
@@ -120,7 +175,8 @@ def fixtures(folder):
     assert "brew install" not in draft["download/index.html"]
     assert "winget install" not in draft["download/index.html"]
     assert "SHA256SUMS.sig" not in draft["download/index.html"]
-    assert f"Browse all {len(build.guide_paths())} guides" in draft["index.html"]
+    assert f"Browse all {len(paths)} guides" in draft["index.html"]
+    assert draft["docs/index.html"].count('data-kind="gpu"') == len(gpu)
     assert "release-rehearsal.md" in draft["releases/index.html"]
     assert '<article id="InventoryApi">' in draft["examples/index.html"]
     assert "InventoryClient --release -- 8091 7 3" in draft["examples/index.html"]

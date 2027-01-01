@@ -192,19 +192,19 @@ def inspect(compiler, temp, names):
     return results
 
 
-LABELS = ("CUDA", "ACL", "本地", "部分 801", "801")
+LABELS = ("CUDA", "ACL", "Local", "Some 801", "801")
 
 
 def label(rows):
     if all(x["always_801"] for x in rows):
         return "801"
     if any(x["always_801"] for x in rows):
-        return "部分 801"
+        return "Some 801"
     if any(x["cudart"] for x in rows):
         return "CUDA"
     if any(x["ascendcl"] for x in rows):
         return "ACL"
-    return "本地"
+    return "Local"
 
 
 def check_ascend_audit(path, results):
@@ -225,13 +225,13 @@ def markdown(results):
     first = results["nvidia"]
     count = sum(len(rows) for rows in first.values())
     lines = [
-        "# CUDA Runtime 12.6 的编译与调用路径",
+        "# CUDA Runtime 12.6 compilation and call paths",
         "",
-        f"每个目标都检查同一份 CSharpX 程序，包含 {len(first)} 个公开函数名、{count} 个完整参数调用。",
-        "用 [verify_cuda_routes.py](../tools/verify_cuda_routes.py) 从编译器符号表生成调用，",
-        "先执行 `gpu check`，再分析未优化的主机 LLVM IR。未加载驱动，未运行设备代码。",
+        f"Each target checks the same CSharpX program with {len(first)} public function names and {count} calls that supply all arguments.",
+        "[verify_cuda_routes.py](../tools/verify_cuda_routes.py) generates calls from the compiler symbol table,",
+        "runs `gpu check` and inspects unoptimized host LLVM IR. It loads no driver and runs no device code.",
         "",
-        "| 目标 | CUDA | ACL | 本地 | 部分 801 | 801 |",
+        "| Target | CUDA | ACL | Local | Some 801 | 801 |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for backend, methods in results.items():
@@ -239,22 +239,22 @@ def markdown(results):
         lines.append("| " + backend + " | " + " | ".join(str(counts[k]) for k in LABELS) + " |")
     lines.extend([
         "",
-        "- **801** 表示所有重载在直接函数体内的每个 i32 返回值都是常量 `cudaErrorNotSupported`。",
-        "  **部分 801** 表示只有部分重载满足此条件。这两列优先统计。",
-        "  经辅助函数、条件分支、参数验证、间接调用或运行时检查才返回错误的路径可能未计入。",
-        "- **CUDA** 或 **ACL** 表示至少一个重载经静态调用图可达 `cudart` 或 `ascendcl` 导入。",
-        "  NVIDIA 还逐个核对同名或重定向的导出和六个旧线程别名。",
-        "  在昇腾上，可能只是间接调用某个内存或流接口，不保证有对应的原生算子。",
-        "- **本地** 表示没有查到上述两类导入，可能包括生成的宿主绑定、软件实现及其他错误路径。",
-        "  禁止把几列相加换算成功能可用率。正确性、错误码、异步、并发和性能需要运行验证。",
-        "- 单元格链接指向该目标中首个匹配声明。`--json` 输出包含每个重载、其声明位置和可达导入。",
+        "- **801** means every i32 return in every overload directly returns the constant `cudaErrorNotSupported`.",
+        "  **Some 801** means only a subset of overloads meet that test. These two categories take precedence.",
+        "  This check can miss failures in helpers, branches, argument validation, indirect calls and runtime checks.",
+        "- **CUDA** and **ACL** indicate that at least one overload reaches a `cudart` or `ascendcl` import in the static call graph.",
+        "  For NVIDIA, the check also compares direct and redirected exports and six legacy thread aliases.",
+        "  An Ascend path may only reach a memory or stream helper. The import does not establish native operator support.",
+        "- **Local** means neither import was found. This includes generated host bindings, software implementations and other error paths.",
+        "  These columns cannot measure functional coverage. Correctness, errors, asynchronous behavior, concurrency and performance require execution.",
+        "- Each cell links to the first matching declaration on that target. Use `--json` for all overloads, locations and reachable imports.",
         "",
         "```sh",
-        'python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md',
+        'python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.md',
         "python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-routes.json",
         "```",
         "",
-        "| 函数 | 重载 | " + " | ".join(BACKENDS) + " |",
+        "| Function | Overloads | " + " | ".join(BACKENDS) + " |",
         "|---|---:|" + "---|" * len(BACKENDS),
     ])
     for name, overloads in first.items():

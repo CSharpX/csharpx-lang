@@ -3,7 +3,7 @@ using TorchSharp;
 using static TorchSharp.torch;
 using static TorchSharp.torch.nn.functional;
 
-// See docs/gpu-tile-rs.zh-CN.md for the formula and shape of every case.
+// See docs/gpu-tile-rs.md for the formula and shape of every case.
 // --trace is consumed by tools/verify_gpu_tiles.py. No Python library is
 // needed to build or run this CSharpX program.
 var device = CPU;

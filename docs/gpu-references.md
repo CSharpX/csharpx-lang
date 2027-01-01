@@ -8,7 +8,7 @@ build dependencies or evidence of hardware validation.
 
 ## Start with tile-rs
 
-The [tile-rs architecture guide](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)
+The [tile-rs architecture guide](https://yijunyu.github.io/ascend-rs-docs/en/print.html)
 describes lowering Rust MIR through MLIR to targets including Ascend C.
 The [public repository](https://github.com/yijunyu/tile-rs) distributes
 installers and [prebuilt releases](https://github.com/yijunyu/tile-rs/releases).

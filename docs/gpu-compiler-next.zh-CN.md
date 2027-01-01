@@ -3406,3 +3406,9 @@ int sum = __reduce_add_sync(mask, value);
 - [PseudoInverse.csxx](../libraries/TorchSharp/PseudoInverse.csxx) 实现 `linalg.matrix_rank`、`linalg.pinv` 的标量与张量容差，`torch.pinverse`、`Tensor.pinverse` 和 `torch.matrix_rank`。最后一个旧入口按其参数执行实际运算。上游该旧入口直接抛异常。旧版 `pinverse` 默认 `rcond=1e-15`，新版相对阈值默认是矩阵长边乘元素精度。正的绝对阈值会在未指定相对阈值时关闭默认相对阈值。
 - 只保留幅度严格大于两项阈值的谱值。容差按批次广播，支持新增外层维度。一般矩阵用精简 SVD，对称矩阵按下三角求特征分解，用绝对值判定秩，求逆保留符号。伪逆反向直接使用固定秩微分，按形状调整乘法顺序，方阵临时量取较短边。阈值处不承诺可微。
 - [TorchPinv.csxx](../tests/gpu/TorchPinv.csxx) 检查四个 Moore–Penrose 条件、重复谱的二阶导数、混合精度阈值、空输入与版本失效。`pseudo_inverses` 在原生与 CPU 模拟设备各对照 116 个张量、1744 个数，最大绝对误差 2.26e-6 与 2.15e-6。六个构建目标各检查 `torch` 2720、`torch.Tensor` 1526、`torch.linalg` 159 种调用。
+
+## P0.114　最小二乘
+
+- [LeastSquares.csxx](../libraries/TorchSharp/LeastSquares.csxx) 实现两个 `linalg.lstsq` 重载。精简 SVD 先算 UᵀB，按阈值倒数缩放，再乘 V。不物化整个伪逆。向量右端、矩阵右端和批次广播共用同一条路径。秩保留原始系数批次，结果取广播后的批次。
+- [TorchSharp 绑定](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSLinearAlgebra.cpp) 没有传入 driver。[PyTorch 的默认驱动](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.lstsq.html) 因平台而异。为保持跨平台一致，这里以本机 CPU 默认输出布局为准，Residuals 和 SingularValues 均为空向量。近秩亏、极端 rcond 或病态输入的结果可能和列主元 QR 不同。反向使用默认阈值的伪逆，独立验收自定义 `rcond` 截断前向谱值的情况。
+- `torch.lstsq(B,A)` 采用旧接口顺序，面向满秩二维矩阵。高矩阵用 QR 返回带变换后残差的完整右端，宽矩阵转置后用 LQ 求最小范数解。此旧入口只做前向。[TorchLeastSquares.csxx](../tests/gpu/TorchLeastSquares.csxx) 单测两条路径，`least_squares` 分别对照 84 个张量、350 个数，原生与 CPU 模拟设备最大绝对误差均为 2.62e-6。

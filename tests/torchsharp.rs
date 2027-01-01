@@ -1237,3 +1237,11 @@ fn pseudo_inverse_cutoffs_and_constant_rank_derivatives() {
         "Torch pseudo-inverse passed\n"
     );
 }
+
+#[test]
+fn least_squares_legacy_qr_and_minimum_norm_outputs() {
+    assert_eq!(
+        run(include_str!("gpu/TorchLeastSquares.csxx"), true),
+        "Torch least squares passed\n"
+    );
+}

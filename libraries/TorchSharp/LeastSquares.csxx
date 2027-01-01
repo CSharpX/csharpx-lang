@@ -1,0 +1,107 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        public static (Tensor Solution, Tensor Residuals, Tensor Rank, Tensor SingularValues) lstsq(Tensor input, Tensor other)
+            => input.LeastSquares(other,null);
+
+        public static (Tensor Solution, Tensor Residuals, Tensor Rank, Tensor SingularValues) lstsq(Tensor input, Tensor other, double rcond)
+            => input.LeastSquares(other,rcond);
+    }
+
+    // The older (B,A) API returns the packed QR/LQ and the complete
+    // overwritten RHS, including the residual rows for an overdetermined
+    // system. It assumes a full-rank unbatched matrix.
+    public static (Tensor Solution, Tensor QR) lstsq(Tensor B, Tensor A)
+    {
+        if (A.dim()!=2 || B.dim()!=2 || A.size(0)!=B.size(0) || A.dtype!=B.dtype)
+            throw new ArgumentException("Expected matrices with matching rows and element types.");
+        Tensor.ResolvePlacement(A,B);
+        long m=A.size(0);
+        long n=A.size(1);
+        using (no_grad())
+        {
+            if (m>=n)
+            {
+                var qr = A.geqrf();
+                Tensor rotated = qr.a.ormqr(qr.tau,B,true,true);
+                Tensor top = qr.a.narrow(-2,0,n).triu().TriangularLeft(rotated.narrow(-2,0,n),true,false);
+                Tensor answer = m==n ? top : cat(new Tensor[]{top,rotated.narrow(-2,n,m-n)},-2);
+                return (answer,qr.a);
+            }
+            var lq = A.mT.geqrf();
+            Tensor lower = lq.a.narrow(-2,0,m).triu().mT;
+            Tensor z = lower.TriangularLeft(B,false,false);
+            Tensor tail = zeros(new long[]{n-m,B.size(1)},dtype:B.dtype,device:B.PreferredDevice);
+            Tensor padded = cat(new Tensor[]{z,tail},-2);
+            return (lq.a.ormqr(lq.tau,padded),lq.a.mT);
+        }
+    }
+
+    public partial class Tensor
+    {
+        internal (Tensor Solution, Tensor Residuals, Tensor Rank, Tensor SingularValues) LeastSquares(
+            Tensor other, double? rcond)
+        {
+            if (dim()<2 || (dtype!=float32 && dtype!=float64) || other.dtype!=dtype ||
+                other.dim()<dim()-1 || other.dim()>dim())
+                throw new ArgumentException("Expected real matrices and compatible right hand sides.");
+            bool vector = other.dim()==dim()-1;
+            for (int i=0;vector && i<other.dim();i++) if (other.size(i)!=size(i)) vector=false;
+            Tensor rhs = vector ? other.unsqueeze(-1) : other;
+            if (rhs.dim()<2 || rhs.size(-2)!=size(-2))
+                throw new ArgumentException("Least squares requires matching row counts.");
+            ResolvePlacement(this,rhs);
+            long[] batch = torch.Broadcast(BatchShape(this),BatchShape(rhs));
+            Tensor result;
+            Tensor rank;
+            using (torch.no_grad())
+            {
+                if (count==0 || rhs.size(-1)==0)
+                {
+                    result = torch.zeros(PointShape(batch,(int)size(-1),(int)rhs.size(-1)),
+                                         dtype:dtype,device:PreferredDevice);
+                    rank = torch.zeros(BatchShape(this),dtype:int64,device:PreferredDevice);
+                }
+                else
+                {
+                    // Apply the reduced pseudo-inverse to B directly. Reuse
+                    // its spectrum for the rank, whose batch shape follows A.
+                    var f = FactorSvd(false);
+                    double limit = rcond ?? DefaultRankTolerance();
+                    Tensor cutoff = f.S.narrow(-1,0,1).mul(Tolerance(limit));
+                    Tensor keep = f.S.gt(cutoff);
+                    rank = keep.to_type(int64).sum(-1L);
+                    Tensor reciprocal = f.S.reciprocal().where(keep,0L);
+                    Tensor projected = f.U.mT.matmul(rhs);
+                    result = f.Vh.mT.matmul(projected.mul(reciprocal.unsqueeze(-1)));
+                }
+            }
+            result = Track(result,Op.LeastSquares,this,rhs);
+            if (vector) result=result.squeeze(-1L);
+            // Keep the CPU default driver's public result layout the same
+            // on all backends. It reports rank and no optional spectra.
+            Tensor residuals = Track(torch.empty(0,dtype:dtype,device:PreferredDevice),Op.LeastSquares,this,rhs);
+            if (residuals.history!=null)
+            {
+                residuals.history.NeedLeft=false;
+                residuals.history.NeedRight=false;
+            }
+            Tensor singular = torch.empty(0,dtype:dtype,device:PreferredDevice);
+            return (result,residuals,rank,singular);
+        }
+
+        private static Tensor LeastSquaresGradient(Tensor a, Tensor b, Tensor g, bool right)
+        {
+            // As in linalg.lstsq, the gradient uses the default pinv
+            // tolerance even when a custom cutoff was supplied to forward.
+            Tensor p = linalg.pinv(a);
+            if (right) return SumTo(p.mT.matmul(g),b);
+            return PseudoInverseGradient(g.matmul(b.mT),a,p);
+        }
+    }
+}

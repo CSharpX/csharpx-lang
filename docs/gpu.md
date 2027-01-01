@@ -462,6 +462,14 @@ detaching it first.
   result are the corresponding orthonormal eigenvectors. The FP32 device
   and double-precision host implementations share the symmetric Jacobi
   rotation loop. Eigenvector backward requires distinct eigenvalues.
+- [Least squares](../libraries/TorchSharp/LeastSquares.csxx) exposes
+  `linalg.lstsq(input, other)` and the overload with `rcond`. All targets
+  return the default CPU layout, with a batched solution, Int64 rank of
+  the original input, empty residuals and empty singular values. The
+  reduced SVD projects the RHS directly. Rank decisions near the threshold
+  may differ from pivoted QR. The legacy `torch.lstsq(B,A)` expects two
+  matrices and full rank. It returns the packed QR or LQ and the complete
+  overwritten RHS, including transformed residual rows for tall matrices.
 - [Rank and pseudo-inverse](../libraries/TorchSharp/PseudoInverse.csxx)
   support `linalg.matrix_rank`, `linalg.pinv`, `matrix_rank` and `pinverse`.
   A value is kept only if its magnitude exceeds both the absolute

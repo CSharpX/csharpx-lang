@@ -4876,6 +4876,35 @@ def pseudo_inverses(s):
                 torch.linalg.matrix_rank(x,atol=0.125,rtol=0,hermitian=True))
 
 
+def least_squares(s):
+    rng = torch.Generator().manual_seed(32120)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for j,(batch,rhs,m,n,cols) in enumerate((((),(),5,3,2), ((2,),(2,),3,5,0),
+                ((2,1),(1,3),4,3,2), ((1,),(2,),3,4,1), ((),(),3,3,0),
+                ((2,),(2,),0,4,2), ((2,),(2,),4,0,3), ((0,),(0,),2,3,1))):
+            z = f"ls{t}X{j}"
+            x = torch.randn((*batch,n,m),dtype=d,generator=rng)*0.2+torch.eye(n,m,dtype=d)
+            a = s.tensor(z+"A",x,True,d)
+            shape = (*rhs,m,cols) if cols else (*rhs,m)
+            b = s.tensor(z+"B",torch.randn(shape,dtype=d,generator=rng),True,d)
+            out = torch.linalg.lstsq(a.mT,b)
+            s.line(f"var {z} = linalg.lstsq({z}A.mT,{z}B);")
+            s.check(z+"R",z+".Rank",out.rank)
+            s.check(z+"E",z+".Residuals",out.residuals)
+            s.check(z+"S",z+".SingularValues",out.singular_values)
+            if 0 not in a.shape and batch==rhs:
+                compare_vjp(s,z+"Y",z+".Solution",out.solution,{z+"A":a,z+"B":b})
+            else:
+                s.check(z+"Y",z+".Solution",out.solution)
+        z = f"ls{t}Cut"
+        a = s.tensor(z+"A",[[3.,0.],[0.,0.125],[0.,0.]],True,d)
+        b = s.tensor(z+"B",[1.,2.,3.],True,d)
+        out = torch.linalg.lstsq(a,b,rcond=0.2)
+        s.line(f"var {z} = linalg.lstsq({z}A,{z}B,rcond:0.2);")
+        s.check(z+"R",z+".Rank",out.rank)
+        compare_vjp(s,z+"Y",z+".Solution",out.solution,{z+"A":a,z+"B":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5007,6 +5036,7 @@ GROUPS = (
     condition_numbers,
     symmetric_spectra,
     pseudo_inverses,
+    least_squares,
 )
 
 

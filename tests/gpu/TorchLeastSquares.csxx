@@ -1,0 +1,47 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var a = tensor(new float[]{1,0,0,1,1,1},new long[]{3,2},device:target,requires_grad:true);
+var b = tensor(new float[]{1,2,6},device:target,requires_grad:true);
+var pair = linalg.lstsq(a,b);
+#if CSXX_GPU_HOST
+if (!pair.Solution.is_device_resident) throw new Exception("Device least squares");
+#endif
+if (!pair.Solution.allclose(tensor(new float[]{2,3},device:target)) || pair.Rank.item<long>()!=2 ||
+    pair.Residuals.numel()!=0 || pair.SingularValues.numel()!=0)
+    throw new Exception("Tall solution");
+pair.Solution.sum().backward();
+if (!b.grad.allclose(tensor(new float[]{1.0f/3,1.0f/3,2.0f/3},device:target),atol:2e-6))
+    throw new Exception("RHS gradient");
+var c = b.detach().unsqueeze(-1);
+var legacy = lstsq(c,a.detach());
+if (legacy.QR.size(0)!=3 || legacy.QR.size(1)!=2 || legacy.Solution.size(0)!=3 ||
+    !legacy.Solution.narrow(0,0,2).allclose(pair.Solution.unsqueeze(-1)) ||
+    Math.Abs(legacy.Solution[2,0].square().item()-3.0f)>1e-5)
+    throw new Exception("Legacy QR and residual");
+var wide = a.detach().mT;
+var rhs = c.narrow(0,0,2);
+var lq = lstsq(rhs,wide);
+if (!wide.matmul(lq.Solution).allclose(rhs,atol:2e-6) ||
+    !lq.Solution.allclose(linalg.lstsq(wide,rhs).Solution,atol:2e-6) ||
+    !lq.QR.mT.allclose(a.detach().geqrf().a))
+    throw new Exception("Legacy wide minimum norm");
+var deficient = tensor(new float[]{1,2,2,4,3,6},new long[]{3,2},device:target);
+var d = linalg.lstsq(deficient,c);
+if (d.Rank.item<long>()!=1 || !d.Solution.allclose(linalg.pinv(deficient).matmul(c),atol:1e-6))
+    throw new Exception("Deficient minimum norm");
+var noColumns = linalg.lstsq(ones(3,2,device:target),empty(3,0,device:target));
+if (noColumns.Solution.numel()!=0 || noColumns.Rank.item<long>()!=0) throw new Exception("Zero columns");
+var bad = 0;
+try { linalg.lstsq(a,rhs); } catch (ArgumentException) { bad++; }
+try { linalg.lstsq(a,b.to_type(float64)); } catch (ArgumentException) { bad++; }
+try { linalg.lstsq(a,b.reshape(1,3,1)); } catch (ArgumentException) { bad++; }
+try { lstsq(b,a); } catch (ArgumentException) { bad++; }
+if (bad!=4) throw new Exception("Least squares validation");
+Console.WriteLine("Torch least squares passed");

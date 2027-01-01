@@ -147,6 +147,17 @@ cargo test --locked --offline --test torchsharp -- tensor_accessors
 
 下一步可以缩小循环内的保守区间。先建立带条件边、回边的阶段图，记录 use 和 def。按 `liveOut[b] = union(liveIn[s])` 和 `liveIn[b] = use[b] ∪ (liveOut[b] − def[b])` 逆序迭代至不动点。条件写不算所有路径都执行的定义。实参求值、间接写和最后的集体操作结束之前保留旧值。将每个阶段的干涉图按相同类型和地址空间分组。只在能证明所有路径都先写后读时把循环临时量降成单个标量。用 `Vote` 的重复投票、`Recycle` 的跨迭代值与被取地址的变量验收，比较 `gpu plan` 的当前基线，并保留超限诊断和错误码 9。
 
+### 4.4　分块读改写和后续优化
+
+实验分支已实现 `BlockUpdate(ptr,n)`。移植时按 [blocks.rs](../src/gpu/blocks.rs) 的 `Access::Update`、[effects.rs](../src/gpu/effects.rs) 的读写集合、[emit/body.rs](../src/gpu/emit/body.rs) 的求值顺序、[staging.hpp](../src/gpu/blocks/staging.hpp) 的缓存一致性依次接入。不要把 update 当作只写输出。调用它的线程可能读取启动前的数据。`gpu plan` 的 `launch_abi.effects` 必须同时记录读和写，资源预算每个 update 加 5120 字节。跨线程依赖、原子操作和指针逃逸不能套用此路径。
+
+可继续做两个优化。先统计每个指针的 DMA 次数和有效字节，在 `tests/gpu/block_model.hpp` 中分别累加读页、写段和字节数，用 `tests/gpu/update_model.cpp` 中的行主序矩阵和交错右端列作为基准。再识别 `base + job * stride + local` 形式。只有能证明 `0 <= local < stride` 且整个区间由同一线程拥有时，才可将相邻片段合并回写。不可跨行列式批次、尾部或交错的右端列回写未修改元素。读页失效前必须处理尚未落盘的写段。保持读写范围检查和指针求值次数。
+
+```sh
+cargo test --locked --test gpu -- staged_blocks block_update independent_blocks
+target/debug/csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2
+```
+
 ## 5　真机准入与性能记录
 
 - `gpu_double` 必须区分主机 FP64 存储和设备 FP64 运算。当前三个昇腾目标拒绝该设备探针。只有工具链、芯片和数值测试都满足后才开放对应能力。不得静默改为 FP32。

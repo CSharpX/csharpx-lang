@@ -148,6 +148,18 @@ fn staged_blocks_reject_partial_contracts_escaping_pointers_and_invalid_sizes() 
         (format!("{decl} x[1]=x[0]; y[0]=x[0];"), "read-only"),
         (format!("{decl} float* p=x; y[0]=p[0];"), "direct indexed"),
         (format!("{decl} y[0]=Get(x);"), "direct indexed"),
+        (
+            "BlockRead(x,n); BlockUpdate(y,n); y[0]=x[0];".to_string(),
+            "incompatible block effects",
+        ),
+        (
+            "BlockUpdate(x,n); BlockWrite(y,n); y[0]=x[0];".to_string(),
+            "incompatible block effects",
+        ),
+        (
+            "BlockUpdate(x,n); BlockWrite(y,n); x[0]++; y[0]=Get(x);".to_string(),
+            "direct indexed",
+        ),
     ] {
         fs::write(&input,format!("static unsafe class Kernels {{ static float Get(float* x) => x[0]; public static void Bad(float* x, float* y, int n) {{ {body} }} }}")).unwrap();
         let result = gpu("emit", &input, "ascend-a2").output().unwrap();
@@ -6616,4 +6628,93 @@ fn referenced_partial_device_symbols_keep_initializers_and_project_ownership() {
     assert!(code.contains("Coefficients") && code.contains("Output"));
     success(&mut gpu("check", root, "cpu"));
     success(&mut gpu("run", root, "cpu"));
+}
+
+#[test]
+fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let entry = root.join("Kernels.csxx");
+    fs::write(
+        &entry,
+        include_str!("../libraries/TorchSharp/Kernels.Linalg.csxx"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("Kernels.Update.csxx"),
+        include_str!("gpu/BlockUpdate.csxx"),
+    )
+    .unwrap();
+    let names = [
+        "QRFactor",
+        "ApplyReflectors",
+        "LUFactor",
+        "PivotRows",
+        "CholeskyFactor",
+        "Determinant",
+        "TriangularSolve",
+        "Mutate",
+        "PageUpdate",
+    ];
+    for backend in ["nvidia", "cpu", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &entry, backend))).unwrap();
+        assert_eq!(
+            plan["block_plans"]["Mutate"]["spans"]["0"]["access"],
+            "update"
+        );
+        assert_eq!(plan["block_plans"]["Mutate"]["staging_bytes"], 5120);
+        assert_eq!(
+            plan["launch_abi"]["Mutate"]["effects"]["reads"],
+            serde_json::json!([0])
+        );
+        assert_eq!(
+            plan["launch_abi"]["Mutate"]["effects"]["writes"],
+            serde_json::json!([0])
+        );
+        if backend.starts_with("ascend-a") {
+            for name in names {
+                assert_eq!(
+                    plan["dispatch"][name], "ascend-block-dma",
+                    "{backend}: {name}"
+                );
+            }
+        }
+    }
+    let code = success(&mut gpu("emit", &entry, "ascend-a2"));
+    let mut header = String::new();
+    for line in code
+        .lines()
+        .filter(|s| s.starts_with("struct GpuDim ") || s.starts_with("struct GpuLane "))
+    {
+        header.push_str(line);
+        header.push('\n');
+    }
+    let start = code
+        .find("template<class T, int Capacity> struct CsxxBlockReader")
+        .unwrap();
+    let last = code.find("struct CsxxBlockUpdate {").unwrap();
+    let end = last + code[last..].find("\n};\n").unwrap() + 4;
+    header.push_str(&code[start..end]);
+    for name in names {
+        let begin = code
+            .find(&format!("__aicore__ inline void gpu_{name}("))
+            .unwrap();
+        let end = code
+            .find(&format!("extern \"C\" int gpu_launch_{name}("))
+            .unwrap();
+        header.push_str(&code[begin..end]);
+    }
+    fs::write(root.join("update.hpp"), header).unwrap();
+    let executable = root.join("model");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang".into());
+    success(
+        Command::new(clang)
+            .args(["--driver-mode=g++", "-std=c++17", "-O2", "-Werror", "-I"])
+            .arg(root)
+            .arg("tests/gpu/update_model.cpp")
+            .arg("-o")
+            .arg(&executable),
+    );
+    success(&mut Command::new(executable));
 }

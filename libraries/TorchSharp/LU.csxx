@@ -276,8 +276,9 @@ public static partial class torch
                 nint values = DisposeScope.Output((ulong)lu.nbytes,out long owner);
                 nint swaps = DisposeScope.Output((ulong)pivots.nbytes,out long swapOwner);
                 nint codes = DisposeScope.Output((ulong)info.nbytes,out long codeOwner);
-                int blocks = Math.Min(65535,1+(info.count-1)/64);
-                Cuda.Check(Kernels.LUFactor(blocks,64,input,values,swaps,codes,m,n,r,info.count,pivot,
+                int lanes = FactorLanes(64);
+                int blocks = Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.LUFactor(blocks,lanes,input,values,swaps,codes,m,n,r,info.count,pivot,
                                             DisposeScope.BeginDispatch()));
                 lu.AttachDevice(values,owner);
                 pivots.AttachDevice(swaps,swapOwner);
@@ -297,8 +298,9 @@ public static partial class torch
                 nint swaps = DisposeScope.Input(pivots,1);
                 nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
                 int jobs = count/rows;
-                int blocks = Math.Min(65535,1+(jobs-1)/128);
-                Cuda.Check(Kernels.PivotRows(blocks,128,source,swaps,dst,rows,cols,r,jobs,inverse,sharedP,
+                int lanes = FactorLanes(128);
+                int blocks = Math.Min(65535,1+(jobs-1)/lanes);
+                Cuda.Check(Kernels.PivotRows(blocks,lanes,source,swaps,dst,rows,cols,r,jobs,inverse,sharedP,
                                              DisposeScope.BeginDispatch()));
                 AttachDevice(dst,owner);
                 if (own) EnsureHost(true);

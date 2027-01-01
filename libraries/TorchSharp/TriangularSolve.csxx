@@ -96,8 +96,9 @@ public static partial class torch
                 nint matrix = DisposeScope.Input(a,0);
                 nint rhs = DisposeScope.Input(b,1);
                 nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
-                int blocks = Math.Min(65535,1+(jobs-1)/128);
-                Cuda.Check(Kernels.TriangularSolve(blocks,128,matrix,rhs,dst,n,cols,jobs,
+                int lanes = FactorLanes(128);
+                int blocks = Math.Min(65535,1+(jobs-1)/lanes);
+                Cuda.Check(Kernels.TriangularSolve(blocks,lanes,matrix,rhs,dst,n,cols,jobs,
                                                    upper,unit,sharedA,sharedB,DisposeScope.BeginDispatch()));
                 AttachDevice(dst,owner);
                 if (own) EnsureHost(true);

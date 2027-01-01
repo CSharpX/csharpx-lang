@@ -62,3 +62,32 @@ template<class T, int Capacity> struct CsxxBlockWriter {
         return value;
     }
 };
+
+// A block owns every element it mutates until kernel completion. Cache
+// incoming reads but write *only* the exact runs of touched elements.
+// Neighboring elements in the same read page may belong to other cores.
+template<class T, int Reads, int Writes> struct CsxxBlockUpdate {
+    CsxxBlockReader<T, Reads> reader;
+    CsxxBlockWriter<T, Writes> writer;
+    __aicore__ inline void Init(volatile __gm__ T* ptr, int n, AscendC::LocalTensor<T> buffer) {
+        reader.Init(ptr, n, buffer);
+        writer.Init(ptr, n, buffer[Reads]);
+    }
+    __aicore__ inline void Flush() { writer.Flush(); }
+    __aicore__ inline T Read(volatile __gm__ T* ptr) {
+        const int64_t offset = ptr - reader.base;
+        if (offset < 0 || offset >= reader.size) return T(0);
+        const int i = int(offset);
+        if (i >= writer.begin && i - writer.begin < writer.used)
+            return writer.page.GetValue(i - writer.begin);
+        // A miss may bring a pending store into the new page.
+        if (i < reader.begin || i >= reader.end) writer.Flush();
+        return reader.Read(ptr);
+    }
+    __aicore__ inline T Write(volatile __gm__ T* ptr, T value) {
+        const int64_t offset = ptr - reader.base;
+        if (offset >= reader.begin && offset < reader.end)
+            reader.page.SetValue(int(offset) - reader.begin, value);
+        return writer.Write(ptr, value);
+    }
+};

@@ -67,12 +67,16 @@ the installed software and chip. These are experimental targets.
 ## Staged blocks
 
 [GpuBlocks](../examples/GpuBlocks/Kernels.csxx) keeps the usual `blockIdx`,
-`threadIdx` and `Dim3` API. Place one `BlockRead(ptr, elements)` or
-`BlockWrite(ptr, elements)` per pointer at the beginning of a kernel.
+`threadIdx` and `Dim3` API. Place one `BlockRead(ptr, elements)`,
+`BlockWrite(ptr, elements)` or `BlockUpdate(ptr, elements)` per pointer
+at the beginning of a kernel.
 The author guarantees independent blocks, valid indices, complete input
 storage and unique output ownership. The compiler checks direct indexed
-access and rejects aliases through helper calls, pointer rebinding and
-read-modify-write. On each target the launcher checks count arithmetic,
+access and rejects aliases through helper calls and pointer rebinding.
+Only `BlockUpdate` allows both reads and writes. Each mutated element
+must be private to a single logical thread for the entire launch, including
+all of its reads. The declaration supplies no cross-thread synchronization.
+On each target the launcher checks count arithmetic,
 pointer alignment and overlap with outputs. Read-only ranges can overlap.
 Element counts and conditions may use nested int and bool fields of
 by-value kernel records. Conditions accept `!`, `&&`, `||` and direct
@@ -87,7 +91,12 @@ On A2/A3 `gpu plan` reports `ascend-block-dma` and the buffer expressions in
 in x-major order. Logical lanes run sequentially on their owner core.
 Each input has a 4096-byte read cache. Each output combines adjacent writes
 up to 1024 bytes before a padded DMA. A gap or the end of the partition
-flushes the exact logical byte count. All other targets retain the original
+flushes the exact logical byte count. An update buffer reserves both
+regions, forwards pending writes to loads and refreshes resident values.
+Replacing a read page flushes pending writes. Only the modified runs are
+stored, even if a read page spans the work of several cores. See the
+[factorization kernels](../libraries/TorchSharp/Kernels.Linalg.csxx).
+All other targets retain the original
 thread mapping. See [the compiler notes](gpu-compiler-next.zh-CN.md) for
 the checks, failure cases and limits.
 

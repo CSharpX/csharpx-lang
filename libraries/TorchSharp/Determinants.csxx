@@ -115,14 +115,16 @@ public static partial class torch
                 nint packed = DisposeScope.Workspace(1,(ulong)input.nbytes);
                 nint swaps = DisposeScope.Workspace(2,(ulong)count*(ulong)n*4UL);
                 nint info = DisposeScope.Workspace(3,(ulong)count*4UL);
-                int batchBlocks = Math.Min(65535,1+(count-1)/64);
-                Cuda.Check(Kernels.LUFactor(batchBlocks,64,source,packed,swaps,info,n,n,n,count,true,
+                int batchLanes = FactorLanes(64);
+                int batchBlocks = Math.Min(65535,1+(count-1)/batchLanes);
+                Cuda.Check(Kernels.LUFactor(batchBlocks,batchLanes,source,packed,swaps,info,n,n,n,count,true,
                                             DisposeScope.BeginDispatch()));
                 nint values = DisposeScope.Output((ulong)nbytes,out long owner);
                 long signOwner = 0;
                 nint sign = logarithm ? DisposeScope.Output((ulong)nbytes,out signOwner) : values;
-                int blocks = Math.Min(65535,1+(count-1)/128);
-                Cuda.Check(Kernels.Determinant(blocks,128,packed,swaps,values,sign,n,count,logarithm,
+                int lanes = FactorLanes(128);
+                int blocks = Math.Min(65535,1+(count-1)/lanes);
+                Cuda.Check(Kernels.Determinant(blocks,lanes,packed,swaps,values,sign,n,count,logarithm,
                                                DisposeScope.BeginDispatch()));
                 AttachDevice(values,owner);
                 if (logarithm) signs.AttachDevice(sign,signOwner);

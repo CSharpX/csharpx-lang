@@ -157,8 +157,9 @@ public static partial class torch
                 nint input = DisposeScope.Input(this,0);
                 nint values = DisposeScope.Output((ulong)l.nbytes,out long owner);
                 nint codes = DisposeScope.Output((ulong)info.nbytes,out long statusOwner);
-                int blocks = Math.Min(65535,1+(info.count-1)/64);
-                Cuda.Check(Kernels.CholeskyFactor(blocks,64,input,values,codes,n,info.count,DisposeScope.BeginDispatch()));
+                int lanes = FactorLanes(64);
+                int blocks = Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.CholeskyFactor(blocks,lanes,input,values,codes,n,info.count,DisposeScope.BeginDispatch()));
                 l.AttachDevice(values,owner);
                 info.AttachDevice(codes,statusOwner);
                 if (own) { l.EnsureHost(true); info.EnsureHost(true); }

@@ -3368,3 +3368,10 @@ int sum = __reduce_add_sync(mask, value);
 - [check.rs](../src/gpu/check.rs) 保留各文件的别名作用域和诊断位置，先合并部分类，再做静态符号检查、泛型特化和 ABI 校验。设备内置函数独立解析，使 `System.Half` 和 `CSharpX.BFloat16` 在 ABI 校验前已绑定。拒绝用户外部方法和额外的主机依赖。合并的静态数组初始化仍只允许原有的固定长度语法。
 - [gpu.rs](../src/gpu.rs) 将每个设备文件名和源码计入检查缓存。设备产物仍按生成代码、目标和架构确定。见 `cargo test --locked --offline --test gpu -- partial_device`。验证五种计划、跨文件私有辅助函数、同名别名、修改辅助函数后的产物更新、子文件的错误行号，以及引用项目内多个符号的初始化和图回放。
 - 实际拆分为 [Kernels.csxx](../libraries/TorchSharp/Kernels.csxx) 和 [Kernels.Linalg.csxx](../libraries/TorchSharp/Kernels.Linalg.csxx)。QR、反射器、行列式、LU、行置换、Cholesky 和三角求解共七个入口沿用原来的调用参数。单独编译任一子文件不能替代完整模块，使用 `csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2` 可以看到合并后的入口。
+
+## P0.108　分块读改写与批量分解
+
+- 增加 `BlockUpdate(ptr,n)`，同时声明读和写。主机对所有设备检查长度、对齐和区间重叠。编译期拒绝只有读或只有写的错误标记、指针逃逸和间接访问。调用方保证同一可变元素只被一个逻辑线程读写。没有线程间同步，也不把数据竞争自动变成原子操作。
+- [staging.hpp](../src/gpu/blocks/staging.hpp) 在 A2/A3 为每个读改写参数预留 4096 字节读页与 1024 字节连续写段。优先从尚未提交的写段转发，换页前刷写，命中读页的写同步更新片上值。只回写实际修改区间，避免覆盖其他核心拥有的相邻列。复合赋值先求地址，再取旧值，再求右操作数。`values[j++]++` 只对下标自增一次。
+- [Kernels.Linalg.csxx](../libraries/TorchSharp/Kernels.Linalg.csxx) 的 QR、反射器、LU、行置换、Cholesky、行列式和三角求解均按独立的矩阵或右端列分配。A2/A3 启动时每块一个任务，使少量矩阵也能分给多个核心。单个矩阵分解内部仍为顺序执行。
+- [update_model.cpp](../tests/gpu/update_model.cpp) 直接编译 A2 生成体，反序运行 1、2、7、32 个模拟核心。检查 513 批矩阵、交错列、末尾保护值、跨页回读、复合赋值与重复写入所属核心。8 组 PyTorch 差分共 656 个张量、10802 个数，最大绝对误差原生 1.53e-5，CPU 模拟设备 6.68e-6。未测真实 DMA、流水同步和加速比。

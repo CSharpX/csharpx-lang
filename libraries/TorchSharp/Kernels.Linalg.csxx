@@ -6,6 +6,9 @@ static unsafe partial class Kernels
 {
     public static void QRFactor(float* input, float* packed, float* tau, int m, int n, int k, int batches)
     {
+        BlockRead(input,batches*m*n);
+        BlockUpdate(packed,batches*m*n);
+        BlockWrite(tau,batches*k);
         int b = blockIdx.x*blockDim.x+threadIdx.x;
         int step = gridDim.x*blockDim.x;
         while (b<batches)
@@ -65,6 +68,10 @@ static unsafe partial class Kernels
     public static void ApplyReflectors(float* packed, float* tau, float* rhs, float* output,
                                        int m, int n, int k, int cols, int jobs, bool transpose)
     {
+        BlockRead(packed,(jobs/cols)*m*n);
+        BlockRead(tau,(jobs/cols)*k);
+        BlockRead(rhs,jobs*m);
+        BlockUpdate(output,jobs*m);
         int job = blockIdx.x*blockDim.x+threadIdx.x;
         int step = gridDim.x*blockDim.x;
         while (job<jobs)
@@ -96,6 +103,10 @@ static unsafe partial class Kernels
     public static void Determinant(float* lu, int* pivots, float* values, float* signs,
                                    int n, int batches, bool logarithm)
     {
+        BlockRead(lu,batches*n*n);
+        BlockRead(pivots,batches*n);
+        BlockWrite(values,batches);
+        BlockWrite(signs,logarithm ? batches : 0);
         int batch = blockIdx.x*blockDim.x+threadIdx.x;
         int stride = gridDim.x*blockDim.x;
         while (batch<batches)
@@ -123,12 +134,16 @@ static unsafe partial class Kernels
     public static void LUFactor(float* input, float* lu, int* pivots, int* info,
                                 int m, int n, int r, int batches, bool pivot)
     {
+        BlockRead(input,batches*m*n);
+        BlockUpdate(lu,batches*m*n);
+        BlockWrite(pivots,batches*r);
+        BlockWrite(info,batches);
         int batch = blockIdx.x*blockDim.x+threadIdx.x;
         int stride = gridDim.x*blockDim.x;
         while (batch<batches)
         {
             int start = batch*m*n;
-            info[batch] = 0;
+            int status = 0;
             for (int i=0;i<m*n;i++) lu[start+i] = input[start+i];
             for (int k=0;k<r;k++)
             {
@@ -157,7 +172,7 @@ static unsafe partial class Kernels
                 float diag = lu[row+k];
                 if (diag==0.0f)
                 {
-                    if (info[batch]==0) info[batch]=k+1;
+                    if (status==0) status=k+1;
                 }
                 else
                 {
@@ -171,6 +186,7 @@ static unsafe partial class Kernels
                     }
                 }
             }
+            info[batch] = status;
             if (batches-batch<=stride) break;
             batch += stride;
         }
@@ -179,6 +195,9 @@ static unsafe partial class Kernels
     public static void PivotRows(float* a, int* pivots, float* result, int rows, int cols, int r,
                                  int jobs, bool inverse, bool sharedP)
     {
+        BlockRead(a,jobs*rows);
+        BlockRead(pivots,sharedP ? r : (jobs/cols)*r);
+        BlockUpdate(result,jobs*rows);
         int job = blockIdx.x*blockDim.x+threadIdx.x;
         int stride = gridDim.x*blockDim.x;
         while (job<jobs)
@@ -206,12 +225,15 @@ static unsafe partial class Kernels
     // the first nonpositive leading minor without aborting sibling batches.
     public static void CholeskyFactor(float* a, float* l, int* info, int n, int batches)
     {
+        BlockRead(a,batches*n*n);
+        BlockUpdate(l,batches*n*n);
+        BlockWrite(info,batches);
         int batch = blockIdx.x*blockDim.x+threadIdx.x;
         int stride = gridDim.x*blockDim.x;
         while (batch < batches)
         {
             int start = batch*n*n;
-            info[batch] = 0;
+            int status = 0;
             for (int i=0;i<n;i++)
                 for (int j=0;j<n;j++)
                     l[start+i*n+j] = j<=i ? a[start+i*n+j] : 0.0f;
@@ -223,7 +245,7 @@ static unsafe partial class Kernels
                 if (!(d>0.0f))
                 {
                     // Keep the failed pivot and the unprocessed submatrix.
-                    info[batch] = j+1;
+                    status = j+1;
                     break;
                 }
                 float root = sqrtf(d);
@@ -236,6 +258,7 @@ static unsafe partial class Kernels
                     l[row+j] = value/root;
                 }
             }
+            info[batch] = status;
             if (batches-batch <= stride) break;
             batch += stride;
         }
@@ -246,6 +269,9 @@ static unsafe partial class Kernels
     public static void TriangularSolve(float* a, float* b, float* x, int n, int columns, int jobs,
                                        bool upper, bool unit, bool sharedA, bool sharedB)
     {
+        BlockRead(a,sharedA ? n*n : (jobs/columns)*n*n);
+        BlockRead(b,sharedB ? n*columns : jobs*n);
+        BlockUpdate(x,jobs*n);
         int job = blockIdx.x*blockDim.x + threadIdx.x;
         int stride = gridDim.x*blockDim.x;
         while (job < jobs)

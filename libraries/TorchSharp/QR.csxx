@@ -223,8 +223,9 @@ public static partial class torch
                 nint output = DisposeScope.Output((ulong)nbytes,out long owner);
                 nint coeff = DisposeScope.Output((ulong)tau.nbytes,out long tauOwner);
                 int batches = count/m/n;
-                int blocks = Math.Min(65535,1+(batches-1)/64);
-                Cuda.Check(Kernels.QRFactor(blocks,64,input,output,coeff,m,n,k,batches,DisposeScope.BeginDispatch()));
+                int lanes = FactorLanes(64);
+                int blocks = Math.Min(65535,1+(batches-1)/lanes);
+                Cuda.Check(Kernels.QRFactor(blocks,lanes,input,output,coeff,m,n,k,batches,DisposeScope.BeginDispatch()));
                 packed.AttachDevice(output,owner);
                 tau.AttachDevice(coeff,tauOwner);
                 if (own) { packed.EnsureHost(true); tau.EnsureHost(true); }
@@ -244,8 +245,9 @@ public static partial class torch
                 nint source = DisposeScope.Input(rhs,2);
                 nint dest = DisposeScope.Output((ulong)output.nbytes,out long owner);
                 int jobs = rhs.count/m;
-                int blocks = Math.Min(65535,1+(jobs-1)/128);
-                Cuda.Check(Kernels.ApplyReflectors(blocks,128,packed,coeff,source,dest,m,n,k,cols,jobs,transpose,
+                int lanes = FactorLanes(128);
+                int blocks = Math.Min(65535,1+(jobs-1)/lanes);
+                Cuda.Check(Kernels.ApplyReflectors(blocks,lanes,packed,coeff,source,dest,m,n,k,cols,jobs,transpose,
                                                     DisposeScope.BeginDispatch()));
                 output.AttachDevice(dest,owner);
                 if (own) output.EnsureHost(true);

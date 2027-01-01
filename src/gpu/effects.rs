@@ -33,8 +33,9 @@ impl Summary {
         json!({"read": bits & READ != 0, "write": bits & WRITE != 0, "atomic": bits & ATOMIC != 0})
     }
 
-    pub(super) fn exclusive_access(&self, index: usize, write: bool) -> bool {
-        self.params[index] == if write { WRITE } else { READ }
+    pub(super) fn exact_access(&self, index: usize, read: bool, write: bool) -> bool {
+        let mask = (if read { READ } else { 0 }) | (if write { WRITE } else { 0 });
+        self.params[index] == mask
     }
 
     pub(super) fn describe(&self, sync: Sync) -> Value {

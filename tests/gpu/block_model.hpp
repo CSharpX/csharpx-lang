@@ -1,11 +1,15 @@
 // Model only staged DMA. Preserve Clang's distinction between GM and
 // private pointers and count every actual store, including the last flush.
 #include <unordered_set>
+#include <unordered_map>
 namespace AscendC {
 enum class TPosition { VECCALC };
 inline int block, cores, bytes;
 inline size_t loads, writes;
 inline std::unordered_set<uintptr_t> touched;
+// Mutable spans can write the same address again, but only on the same core.
+inline bool updates = false;
+inline std::unordered_map<uintptr_t, int> writers;
 inline int GetBlockIdx() { return block; }
 inline int GetBlockNum() { return cores; }
 template<int pipe> void PipeBarrier() { static_assert(pipe == 0); }
@@ -60,7 +64,10 @@ template<class T> void DataCopyPad(GlobalTensor<T> dst, LocalTensor<T> src, Data
     assert(count<=src.count && count<=dst.count);
     ++writes;
     for (int j=0; j<count; ++j) {
-        assert(touched.insert(reinterpret_cast<uintptr_t>(dst.ptr+j)).second);
+        const auto address = reinterpret_cast<uintptr_t>(dst.ptr+j);
+        bool first = touched.insert(address).second;
+        if (updates) assert(writers.emplace(address, block).first->second == block);
+        else assert(first);
         dst.ptr[j]=src.GetValue(j);
     }
 }
@@ -70,6 +77,7 @@ constexpr int PIPE_ALL = 0;
 template<class F, class... Args>
 void distributed(int cores, size_t stores, F f, Args... args) {
     AscendC::touched.clear();
+    AscendC::writers.clear();
     AscendC::loads = AscendC::writes = 0;
     AscendC::cores = cores;
     // Reverse order catches hidden dependencies on lower numbered cores.

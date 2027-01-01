@@ -81,6 +81,19 @@ public static partial class torch
 
     public partial class Tensor
     {
+#if CSXX_GPU_HOST
+        // A2/A3 execute lanes sequentially within a block. Expose each
+        // independent matrix or RHS column to the AIV block partitioner.
+        private static int FactorLanes(int threads)
+        {
+#if CSXX_ASCEND_A2
+            return 1;
+#else
+            return threads;
+#endif
+        }
+#endif
+
         public Tensor inverse()
         {
             var pair = linalg.inv_ex(this,true);

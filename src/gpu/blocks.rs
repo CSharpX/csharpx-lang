@@ -28,7 +28,11 @@ pub(super) fn declare(out: &mut String) -> Result<()> {
         "System.Half",
         "CSharpX.BFloat16",
     ] {
-        for (word, mode) in [("BlockRead", "read"), ("BlockWrite", "write")] {
+        for (word, mode) in [
+            ("BlockRead", "read"),
+            ("BlockWrite", "write"),
+            ("BlockUpdate", "update"),
+        ] {
             let suffix = ty.rsplit('.').next().unwrap();
             writeln!(
                 out,
@@ -49,7 +53,7 @@ pub(super) struct Plan {
 
 #[derive(Serialize)]
 struct Span {
-    access: &'static str,
+    access: Access,
     elements: String,
     bytes: usize,
     #[serde(skip)]
@@ -58,15 +62,26 @@ struct Span {
     scalar: String,
 }
 
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    Read,
+    Write,
+    Update,
+}
+
 impl Span {
+    fn reads(&self) -> bool {
+        self.access != Access::Write
+    }
     fn writes(&self) -> bool {
-        self.access == "write"
+        self.access != Access::Read
     }
     fn kind(&self) -> &str {
-        if self.writes() {
-            "CsxxBlockWriter"
-        } else {
-            "CsxxBlockReader"
+        match self.access {
+            Access::Read => "CsxxBlockReader",
+            Access::Write => "CsxxBlockWriter",
+            Access::Update => "CsxxBlockUpdate",
         }
     }
 }
@@ -163,9 +178,9 @@ fn extent(e: &Expr, params: usize, checked: bool) -> Result<String> {
     })
 }
 
-type Markers = HashMap<usize, bool>;
+type Markers = HashMap<usize, Access>;
 
-fn declaration<'a>(stmt: &'a S, markers: &Markers) -> Option<(bool, usize, &'a [Expr])> {
+fn declaration<'a>(stmt: &'a S, markers: &Markers) -> Option<(Access, usize, &'a [Expr])> {
     let mut s = stmt;
     let mut line = 0;
     while let S::Located(n, inner) = s {
@@ -200,7 +215,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         bail!("put block declarations at the start of the kernel body")
     };
     for s in items.iter_mut() {
-        let Some((write, line, args)) = declaration(s, markers) else {
+        let Some((access, line, args)) = declaration(s, markers) else {
             break;
         };
         let [ptr, count] = args else {
@@ -217,10 +232,14 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
             bail!("expected a pointer")
         };
         let span = Span {
-            access: if write { "write" } else { "read" },
+            access,
             elements: extent(count, f.param_count, false)
                 .with_context(|| format!("line {line}: invalid block extent"))?,
-            bytes: if write { WRITE_BYTES } else { READ_BYTES },
+            bytes: match access {
+                Access::Read => READ_BYTES,
+                Access::Write => WRITE_BYTES,
+                Access::Update => READ_BYTES + WRITE_BYTES,
+            },
             guard: extent(count, f.param_count, true)?,
             scalar: emit::ty(t, Backend::Cpu)?,
         };
@@ -229,17 +248,17 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
     }
     ensure!(
         total == spans.len(),
-        "BlockRead and BlockWrite must form an unconditional prefix of the entry"
+        "BlockRead, BlockWrite and BlockUpdate must form an unconditional prefix of the entry"
     );
     for (i, t) in f.locals[..f.param_count].iter().enumerate() {
         ensure!(
             !matches!(t, Type::Pointer(_)) || spans.contains_key(&i),
-            "missing BlockRead or BlockWrite for parameter {i}"
+            "missing BlockRead, BlockWrite or BlockUpdate for parameter {i}"
         );
     }
     ensure!(
         spans.values().any(Span::writes),
-        "expected at least one BlockWrite output"
+        "expected at least one BlockWrite or BlockUpdate output"
     );
     // Every buffer use must be the root of one direct dereference. This
     // rejects aliases through locals, helper calls and mutated base cursors,
@@ -274,7 +293,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
             "parameter {i}: use only direct indexed accesses to a block buffer"
         );
         ensure!(
-            stores[i] == if span.writes() { derefs[i] } else { 0 },
+            span.access == Access::Update || stores[i] == if span.writes() { derefs[i] } else { 0 },
             "parameter {i}: block inputs must be read-only and outputs write-only"
         );
     }
@@ -296,7 +315,13 @@ pub(super) fn collect(
         .enumerate()
         .filter_map(|(id, f)| {
             let s = f.external.as_deref()?.strip_prefix("gpu_block_")?;
-            Some((id, s.starts_with("write_")))
+            let access = match s.split_once('_')?.0 {
+                "read" => Access::Read,
+                "write" => Access::Write,
+                "update" => Access::Update,
+                _ => return None,
+            };
+            Some((id, access))
         })
         .collect();
     let mut plans = BTreeMap::new();
@@ -329,7 +354,7 @@ pub(super) fn validate_effects(
     for (&id, plan) in plans {
         for (&i, span) in &plan.spans {
             ensure!(
-                effects[id].exclusive_access(i, span.writes()),
+                effects[id].exact_access(i, span.reads(), span.writes()),
                 "{}: incompatible block effects for parameter {i}",
                 emit::name(&program.functions[id])?
             );
@@ -357,7 +382,7 @@ impl Plan {
         let i = root(p)?;
         self.spans
             .get(&i)
-            .filter(|s| s.writes() == write)
+            .filter(|s| if write { s.writes() } else { s.reads() })
             .map(|_| i)
     }
 
@@ -384,6 +409,12 @@ impl Plan {
     }
 
     fn class(s: &Span) -> String {
+        if s.access == Access::Update {
+            return format!(
+                "CsxxBlockUpdate<{0}, {READ_BYTES} / sizeof({0}), {WRITE_BYTES} / sizeof({0})>",
+                s.scalar
+            );
+        }
         format!(
             "{}<{}, {} / sizeof({})>",
             s.kind(),

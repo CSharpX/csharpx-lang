@@ -458,9 +458,18 @@ impl Body<'_> {
             slots.assign(i);
         }
         let before = self.effects;
-        let mut lhs = match self.lane_place(target) {
-            Some(place) => place,
-            None => self.expr(target)?,
+        // A mutable block span has a value-returning Read method. Preserve
+        // the original pointer as the lvalue for compound and postfix stores.
+        let staged = match &target.kind {
+            E::Deref(p) => self.blocks.and_then(|plan| plan.access(p, true)),
+            _ => None,
+        };
+        let mut lhs = match (&target.kind, staged) {
+            (E::Deref(p), Some(_)) => format!("(*{})", self.expr(p)?),
+            _ => match self.lane_place(target) {
+                Some(place) => place,
+                None => self.expr(target)?,
+            },
         };
         let rhs = self.expr(value)?;
         let mut sequence = vec![];
@@ -474,7 +483,11 @@ impl Body<'_> {
         }
         let mut old = None;
         let rhs = if let Some(op) = op {
-            let mut previous = lhs.clone();
+            let mut previous = if let Some(i) = staged {
+                format!("io{i}.Read(&{lhs})")
+            } else {
+                lhs.clone()
+            };
             if let Some(slot) = self
                 .wave
                 .as_ref()
@@ -486,7 +499,7 @@ impl Body<'_> {
                 }
             } else if postfix || self.effects != before {
                 let tmp = self.temp(target)?;
-                sequence.push(format!("{tmp} = {lhs}"));
+                sequence.push(format!("{tmp} = {previous}"));
                 previous = tmp.clone();
                 if postfix {
                     old = Some(tmp);
@@ -509,9 +522,7 @@ impl Body<'_> {
             rhs
         };
         self.effects += 1;
-        if let E::Deref(p) = &target.kind
-            && let Some(i) = self.blocks.and_then(|plan| plan.access(p, true))
-        {
+        if let Some(i) = staged {
             sequence.push(format!("io{i}.Write(&{lhs}, {rhs})"));
         } else if self.wave.is_some() && matches!(target.ty, Type::Struct(_)) {
             sequence.push(wave::write(&target.ty, &lhs, &rhs));

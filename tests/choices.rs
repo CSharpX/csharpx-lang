@@ -408,6 +408,54 @@ Console.WriteLine("worker views passed");"#,
 }
 
 #[test]
+fn flat_views_keep_struct_identity_and_backing_storage() {
+    profiles(
+        r#"using System;
+using System.Numerics;
+var source = new Complex[2,2] {{Complex.One,Complex.ImaginaryOne},{new Complex(-3,4),new Complex(5,-6)}};
+var vector = Array.TryGetFlatView<Complex>(source);
+if (vector.Length != 4 || Array.TryGetFlatView<Other>(source) != null)
+    throw new Exception("nominal type");
+if (!object.ReferenceEquals(vector,Array.TryGetFlatView<Complex>(vector)))
+    throw new Exception("vector header");
+vector[2] = new Complex(7,9);
+var entry = new Holder { Values = vector };
+if (source[1,0].Real != 7 || entry.Values[2].Imaginary != 9)
+    throw new Exception("view write");
+source[0,1] = new Complex(42,13);
+var pairs = new (float,float)[1,2] {{(1.0f,2.0f),(3.0f,4.0f)}};
+var lanes = Array.TryGetFlatView<(float,float)>(pairs);
+lanes[1] = (-8.0f,6.0f);
+if (pairs[0,1].Item2 != 6.0f || pairs[0,1].Item1 != -8.0f)
+    throw new Exception("tuple alias");
+var retained = Holder.Make();
+for (int i=0;i<64;i++) { var junk = new Complex[64]; }
+Console.WriteLine(entry.Values[1].Real);
+Console.WriteLine(retained[1].Imaginary);
+struct Other { public double X; public double Y; }
+class Holder {
+    public Complex[] Values;
+    public static Complex[] Make() {
+        var a = new Complex[1,2] {{Complex.Zero,new Complex(0,11)}};
+        return Array.TryGetFlatView<Complex>(a);
+    }
+}
+"#,
+        "42\n11\n",
+    );
+    let rejected = invoke(
+        r#"using System;
+var a = new WithReference[2,2];
+var flat = Array.TryGetFlatView<WithReference>(a);
+struct WithReference { public string Label; }"#,
+        "check",
+        false,
+    );
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("FlatArrayView"));
+}
+
+#[test]
 fn higher_rank_array_shape_identity_and_lifetime() {
     let dimensions = vec!["1"; 32].join(",");
     let indices = vec!["0"; 32].join(",");

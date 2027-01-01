@@ -46,7 +46,7 @@ impl Emitter {
                 |ir| {
                     let len = ir.raw_length(owner);
                     ir.line(format_args!("store i32 {len}, ptr %index.tmp"));
-                    let storage = if element.shareable_element() {
+                    let storage = if ir.array_views || element.shareable_element() {
                         ir.array_storage(owner)
                     } else {
                         owner.to_owned()
@@ -112,7 +112,7 @@ impl Emitter {
                     &valid,
                     &Type::Null,
                     |ir| {
-                        let storage = if target.ty.shareable_element() {
+                        let storage = if ir.array_views || target.ty.shareable_element() {
                             ir.array_storage(base)
                         } else {
                             base.to_owned()
@@ -155,7 +155,7 @@ impl Emitter {
     // Task-enabled runtimes can proxy a scalar vector. Each proxy retains
     // a stable physical backing allocation. GC still traces the local owner.
     pub(super) fn array_storage(&mut self, owner: &str) -> String {
-        // Flat views also indirect through the physical scalar allocation.
+        // Flat views also indirect through the physical allocation, including unmanaged structs.
         // They do not by themselves require atomic worker loads/stores.
         if !self.array_views && (!self.task_layout || !self.shared_arrays) {
             return owner.to_owned();

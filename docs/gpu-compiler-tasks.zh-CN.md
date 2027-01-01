@@ -143,6 +143,14 @@ Console.WriteLine(new int[2,0,5] {{},{}}.GetLength(2)); // 5
 3. 在 [标准库注册](../src/stdlib.rs) 中加入 [Complex](../stdlib/Complex.csxx)。主机复数为两个 `double` 的值类型。不要自动把这个结构体传给设备内核。后续 Tile 优化可把交错的 `float` 对在加载后拆成两条向量，在写出前重新交错。地址按物理分量计算，最后一块分别验证实部和虚部的掩码。共轭只改变虚部符号，必须保留有符号零。
 4. 执行 `cargo test --test choices`，再用 `python3 tools/verify_compat.py --compiler target/debug/csxx --prefix complex`。把前缀换为 `explicit_extents` 和 `extent_` 可分别核对显式长度正例和六个反例。
 
+### 3.3　复数数组和别名
+
+`Array.TryGetFlatView<T>` 的匹配条件已经扩展到不含托管引用的结构体，包括 `Complex` 和 `(float,float)`。移植时需同时处理三处。
+
+- [sema/collections.rs](../src/sema/collections.rs) 的 `FlatArrayView` 向 `is_unmanaged_value` 查询完整字段布局。保留标量的原始检查。不要把结构体加入 `Type::shareable_element`，那个谓词也决定工作线程里是否生成原子读写。
+- [llvm/bounds.rs](../src/llvm/bounds.rs) 的两个内联寻址分支在开启 `array_views` 时都必须先解引用物理数组，再计算元素地址。分别覆盖局部变量和可变对象字段。遗漏一处时，优化后的代码会把视图头后面的内存误当成数据。
+- [runtime/csxx.c](../runtime/csxx.c) 的 `csxx_flat_array_view` 复用精确元素标签、步幅和所有者计数。保持不含引用的限制。同宽的不同名结构体不能互转。执行 `cargo test --release --test choices -- flat_views erased_array` 检查结构体、元组、同宽异型、源对象离开作用域、包含托管引用的反例。
+
 ## 4　设备编译器与 tile-rs 的对应改动
 
 [33 个公开计算样例](gpu-tile-rs.zh-CN.md)用同一套 `.csxx` 实现。[逐项调用表](gpu-tile-dispatch.zh-CN.md)把已经测得的 CPU 后端提交与静态设备计划分列。可以用它作为下面优化的基线。参考的是 [tile-rs](https://github.com/yijunyu/tile-rs) 的[公开文档和样例](https://yijunyu.github.io/ascend-rs-docs/zh/print.html)，未审阅非公开的 Rust 后端实现。

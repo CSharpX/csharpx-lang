@@ -111,7 +111,9 @@ impl<'a> Checker<'a> {
                 if self.definition.class == stdlib::ARRAY_CLASS
                     && source.ty == Type::ArrayBase
                     && matches!(&witness.ty, Type::Array(element) if element.validation_witness() ||
-                        (element.shareable_element() && !matches!(**element, Type::Enum(_) | Type::Char))) =>
+                        (element.shareable_element() && !matches!(**element, Type::Enum(_) | Type::Char)) ||
+                        (matches!(**element, Type::Struct(_)) && crate::native_abi::is_unmanaged_value(
+                            element, self.layouts, &mut HashSet::new()))) =>
             {
                 (Builtin::FlatArrayView, witness.ty.clone())
             }

@@ -1575,7 +1575,7 @@ void *csxx_try_array(Array *array, uint32_t tag, int32_t rank) {
 }
 
 #ifdef CSXX_ARRAY_VIEWS
-// Only scalar, reference-free payloads are eligible. A new heap-local
+// Only reference-free payloads with an exact element tag are eligible. A new heap-local
 // vector header owns one reference to the physical backing allocation.
 // No dimensions or element types on existing arrays are modified.
 void *csxx_flat_array_view(Array *source, uint32_t tag, int64_t stride) {

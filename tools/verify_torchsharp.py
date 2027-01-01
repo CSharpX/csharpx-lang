@@ -5393,6 +5393,42 @@ def binary_exponents(s):
         s.check(z+"Scale",f"ldexp({z},{z}B)",torch.ldexp(a,b))
 
 
+def log_pairs(s):
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z=f"logp{i}"
+        x=s.tensor(z+"X",[[-1000.,-10.,-2.,0.,2.,1.,1000.],[-2.,-.5,1.,2.,.5,0.,1.]],True,d)
+        y=s.tensor(z+"Y",[-1000.,1.,-.5,0.,-7.,-1000.,1000.],True,d)
+        a=s.tensor(z+"A",[-math.inf,-math.inf,math.inf,math.inf,math.nan,0.],False,d)
+        b=s.tensor(z+"B",[-math.inf,math.inf,math.inf,1.,2.,math.nan],False,d)
+        for name in ("logaddexp","logaddexp2"):
+            op=getattr(torch,name)
+            compare_vjp(s,z+name,f"{name}({z}X,{z}Y)",op(x,y),{z+"X":x,z+"Y":y})
+            s.check(z+name+"edge",f"{z}A.{name}({z}B)",op(a,b))
+        u=s.tensor(z+"U",[[.5,1.25,2.0],[1.5,.125,4.]],True,d)
+        v=s.tensor(z+"V",[-2.,0.,2.5],True,d)
+        compare_vjp(s,z+"Pow",f"float_power({z}U,{z}V)",torch.float_power(u,v),{z+"U":u,z+"V":v})
+    x=s.tensor("floWeights",[-3,7,1],False,torch.int64)
+    y=s.tensor("floOrders",[-2,3,-5],False,torch.int32)
+    s.check("floInt","floWeights.float_power(floOrders)",torch.float_power(x,y))
+    for i,d in enumerate((torch.complex64,torch.complex128)):
+        z=f"clp{i}"
+        a=s.tensor(z+"A",[[.1-.5j,-1.+3j,1.+4.j],[.1+2j,-2.+.25j,-1.+.125j]],True,d)
+        b=s.tensor(z+"B",[1.-.2j,1.25+2j,1.-4.j],True,d)
+        for key in ("logaddexp","float_power"):
+            value=getattr(torch,key)(a,b)
+            name=z+key
+            s.check(name,f"{z}A.{key}({z}B)",value)
+            compare_vjp(s,name+"Real",f"{key}({z}A,{z}B).real",value.real,{z+"A":a,z+"B":b})
+        zero=s.tensor(z+"Zero",[0j],False,d)
+        orders=s.tensor(z+"Orders",[2+1j,3.,1.,.5,0.,1j,-.5,-1+2j],False,d)
+        s.check(z+"ZeroPower",f"float_power({z}Zero,{z}Orders)",torch.float_power(zero,orders))
+        a=s.tensor(z+"Edge",[1+4j,1-4j,complex(-math.inf,1),complex(math.inf,1),complex(math.inf,0),
+                               complex(0,math.nan),1+0j],False,d)
+        b=s.tensor(z+"EdgeB",[1-4j,1+4j,complex(-math.inf,2),complex(math.inf,1),complex(math.inf,0),
+                                2+0j,complex(math.inf,0)],False,d)
+        s.check(z+"Limit",f"logaddexp({z}Edge,{z}EdgeB)",torch.logaddexp(a,b))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5537,6 +5573,7 @@ GROUPS = (
     integer_bits,
     ieee_words,
     binary_exponents,
+    log_pairs,
 )
 
 

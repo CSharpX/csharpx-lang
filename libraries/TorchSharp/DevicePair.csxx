@@ -27,7 +27,9 @@ public static partial class torch
                 nint stream = DisposeScope.BeginDispatch();
                 float sign = right ? -1.0f : 1.0f;
                 int rc;
-                if (op == PairKind.XLogY || op == PairKind.XLog1pY)
+                if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+                    rc=Kernels.LogAddExpGrad(right ? b : a,right ? a : b,grad,y,op==PairKind.LogAddExp2,n,stream);
+                else if (op == PairKind.XLogY || op == PairKind.XLog1pY)
                 {
                     bool shift = op == PairKind.XLog1pY;
                     if (right) rc = Kernels.XLogTargetGrad(a,b,grad,y,shift ? 1.0f : 0.0f,n,stream);
@@ -74,7 +76,9 @@ public static partial class torch
                 nint y = DisposeScope.Output((ulong)result.nbytes,out long owner);
                 nint stream = DisposeScope.BeginDispatch();
                 int rc;
-                if (op == PairKind.XLogY) rc = Kernels.XLogY(a,b,y,n,stream);
+                if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+                    rc=Kernels.LogAddExp(a,b,y,op==PairKind.LogAddExp2,n,stream);
+                else if (op == PairKind.XLogY) rc = Kernels.XLogY(a,b,y,n,stream);
                 else if (op == PairKind.XLog1pY) rc = Kernels.XLog1pY(a,b,y,n,stream);
                 else if (op == PairKind.Huber) rc = Kernels.Huber(a,b,y,(float)arg,n,stream);
                 else if (op == PairKind.SmoothL1) rc = Kernels.SmoothL1(a,b,y,(float)arg,n,stream);

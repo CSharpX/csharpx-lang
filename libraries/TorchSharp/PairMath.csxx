@@ -7,11 +7,13 @@ namespace TorchSharp;
 internal enum PairKind
 {
     XLogY, XLog1pY, Huber, SmoothL1, BinaryEntropy, LogitEntropy,
-    SoftMargin, Hinge, KL, LogKL
+    SoftMargin, Hinge, KL, LogKL, LogAddExp, LogAddExp2
 }
 
 public static partial class torch
 {
+    public static Tensor logaddexp(Tensor left, Tensor right) => left.logaddexp(right);
+    public static Tensor logaddexp2(Tensor left, Tensor right) => left.logaddexp2(right);
     public static Tensor xlogy(Tensor x, Tensor y) => x.xlogy(y);
     public static Tensor xlogy(Tensor x, Scalar y) => x.xlogy(y);
     public static Tensor xlogy_(Tensor x, Tensor y) => x.xlogy_(y);
@@ -25,6 +27,21 @@ public static partial class torch
 
     public partial class Tensor
     {
+        public Tensor logaddexp(Tensor other)
+        {
+            ScalarType type=torch.result_type(this,other);
+            if (torch.is_complex(type)) return ComplexLogAdd(to_type(type),other.to_type(type));
+            if (!torch.is_floating_point(type)) throw new ArgumentException("logaddexp requires floating or complex data.");
+            return PairMap(other,PairKind.LogAddExp);
+        }
+
+        public Tensor logaddexp2(Tensor other)
+        {
+            if (!torch.is_floating_point(torch.result_type(this,other)))
+                throw new ArgumentException("logaddexp2 requires real floating data.");
+            return PairMap(other,PairKind.LogAddExp2);
+        }
+
         public Tensor xlogy(Tensor y) => PairMap(y,PairKind.XLogY);
         public Tensor xlogy(Scalar y) => xlogy(Wrapped(this,y.RealNumber()));
         public Tensor xlogy_(Scalar y) => xlogy_(Wrapped(this,y.RealNumber()));
@@ -37,6 +54,14 @@ public static partial class torch
 
         private static double PairValue(PairKind op, double x, double t, double a, bool wide)
         {
+            if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+            {
+                bool binary=op==PairKind.LogAddExp2;
+                if (x==t) return x+(binary ? 1.0 : LnTwo);
+                double d=-Math.Abs(x-t);
+                double tail=ActivationRule.LogOnePlus(binary ? Math.Pow(2.0,d) : Math.Exp(d));
+                return (x>t ? x : t)+(binary ? tail/LnTwo : tail);
+            }
             if (op == PairKind.Huber || op == PairKind.SmoothL1)
             {
                 double d = Math.Abs(x-t);
@@ -132,6 +157,12 @@ public static partial class torch
                 return SumTo(tile,right ? y : x);
             }
 #endif
+            if (op==PairKind.LogAddExp || op==PairKind.LogAddExp2)
+            {
+                Tensor delta=right ? x.sub(y) : y.sub(x);
+                Tensor ratio=op==PairKind.LogAddExp2 ? delta.exp2() : delta.exp();
+                return SumTo(g.div(ratio.add(1L)),right ? y : x);
+            }
             Tensor local;
             if (op == PairKind.XLogY || op == PairKind.XLog1pY)
             {

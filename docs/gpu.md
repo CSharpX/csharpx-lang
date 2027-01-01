@@ -1058,6 +1058,12 @@ weights in 24 steps. It checks both parameters and the mean square error.
   Scalar ±0.5 uses the square root or reciprocal square root. Tensor
   exponents have independent broadcast-reduced gradients. An exponent
   requiring a gradient also needs the saved output during backward.
+  `float_power` promotes both operands to Float64 or ComplexFloat64.
+  `float_power_` requires the destination to have that exact type.
+  [Logarithmic sums](../libraries/TorchSharp/PairMath.csxx) use a stable
+  shifted formula for `logaddexp` and `logaddexp2`. One launch-wide bool
+  selects the base in the real FP32 forward and derivative tiles.
+  The natural-base version also accepts complex arguments.
   See [power edge cases](../tests/gpu/TorchPower.csxx) and
   `tools/verify_torchsharp.py --group tensor_powers`.
 - [Three-input operations](../libraries/TorchSharp/Compound.csxx) include

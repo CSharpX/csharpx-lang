@@ -3522,3 +3522,9 @@ int sum = __reduce_add_sync(mask, value);
 - 实数浮点底数配整数指数时直接调整偏置指数。移位前处理 Int32 极值、零、无穷和 NaN，对次正规数先正规化，再按中点和最低保留位做一次最近偶数舍入。`0.125 × 2^1024` 在 Double 中仍有限。整数底数配整数指数则走默认浮点类型的乘法，保留 `0 × inf` 返回 NaN 的行为。非整数指数用 `exp2` 和乘法保留梯度。
 - PyTorch 2.14 的 `frexp` 反向除以默认浮点类型下的 `2^exponent`，与把上游梯度直接交给精确位移会有差别。`exp2` 反向先在输入类型舍入梯度乘积，再用计算精度下的 `ln(2)` 相乘。优化不能把系数预先转成 Half。
 - [全位模式测试](../tests/gpu/TorchExponents.csxx) 遍历 Half 和 BF16 各 65,536 个编码。非 NaN 输入逐位恢复，NaN 比类别。另测指数被用户改写后反向拒绝、超宽指数与同流设备驻留。`binary_exponents` 原生和 CPU 模拟设备各对照 47 个张量、3,373 项，最大绝对误差 1.11e-16。四个设备目标生成检查通过，SM80 共核查 448 个 PTX 入口。
+
+## P0.133　对数和与双精度幂
+
+- [布尔选择](gpu-compiler-tasks.zh-CN.md#41标量辅助函数进入-tile-ir) 允许同一个 Tile 函数根据启动参数决定对数底数。[实数计算](../libraries/TorchSharp/PairMath.csxx) 先提取较大项，使用 `log1p` 保留较小项。相等的无穷输入直接返回同号无穷。前向和普通反向各有一个 FP32 设备入口，构建高阶导数图时保留组合公式。
+- [复数计算](../libraries/TorchSharp/ComplexExponents.csxx) 由实部选择基准，保留基准项相位所在的周期，分开处理两侧同为负无穷或正无穷的情况。`logaddexp2` 只接受实浮点结果。`float_power` 固定提升到 Double 或 ComplexDouble，原地更新要求目标已有所需精度。复数张量幂独立处理零底数及共轭导数。
+- [实数样例](../tests/gpu/TorchLogPairs.csxx) 覆盖极端输入、驻留、混合二阶导数和原地幂更新。`log_pairs` 两条路径各 65 个张量、595 个值，最大归一化差值 1.52e-7。`complex_arithmetic` 与 `tensor_powers` 合计 208 个张量、5,224 个值，两条路径最大归一化差值 3.52e-7。静态检查包括 346 个库入口、218 个 Tile 和 452 个 SM80 PTX 入口。四个硬件目标均通过 65 个编译探针。

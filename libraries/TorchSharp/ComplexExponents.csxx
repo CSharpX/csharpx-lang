@@ -1,0 +1,74 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private static Tensor InfiniteExponential(Tensor z)
+        {
+            Tensor phase=z.imag;
+            Tensor infinity=torch.full_like(phase,double.PositiveInfinity);
+            Tensor x=infinity.copysign(phase.cos()).where(phase.isfinite(),infinity);
+            // exp(+inf +/- 0j) preserves the imaginary zero.
+            Tensor y=infinity.copysign(phase.sin()).where(phase.ne(0L),phase);
+            return torch.complex(x,y.where(phase.isfinite(),double.NaN));
+        }
+
+        private static Tensor ComplexLogAdd(Tensor left, Tensor right)
+        {
+            Tensor result;
+            using (torch.no_grad())
+            {
+                Tensor a=left.real;
+                Tensor b=right.real;
+                Tensor choose=a.ge(b);
+                Tensor hi=left.where(choose,right);
+                Tensor lo=right.where(choose,left);
+                // Keep the phase of the larger term, including multiples of
+                // 2*pi. Taking log(exp(x)+exp(y)) would lose that branch.
+                result=hi+(lo-hi).exp().log1p();
+                Tensor negative=a.isneginf().logical_and(b.isneginf());
+                result=right.where(negative,result);
+                Tensor positive=a.isposinf().logical_and(b.isposinf());
+                Tensor limit=(InfiniteExponential(left)+InfiniteExponential(right)).log();
+                result=limit.where(positive,result);
+                Tensor nan=left.isnan().logical_or(right.isnan());
+                Tensor invalid=torch.full_like(a,double.NaN);
+                result=torch.complex(invalid,invalid).where(nan,result);
+            }
+            return Track(result,Op.ComplexLogAdd,left,right);
+        }
+
+        internal static Tensor ComplexTensorPower(Tensor basis, Tensor power)
+        {
+            Tensor value;
+            using (torch.no_grad())
+            {
+                Tensor zero=basis.eq(0L);
+                Tensor safe=basis.where(zero.logical_not(),1L);
+                Tensor ordinary=(safe.log()*power).exp();
+                Tensor exponent=power.real;
+                Tensor invalid=torch.full_like(exponent,double.NaN);
+                Tensor re=invalid.where(exponent.ge(0L),double.PositiveInfinity);
+                Tensor special=torch.complex(re,invalid).where(exponent.le(0L),0L);
+                value=special.where(zero,ordinary);
+            }
+            return Track(value,Op.TensorPow,basis,power);
+        }
+
+        private static Tensor ComplexPowerAdjoint(Tensor g, Tensor x, Tensor y, Tensor z, bool right)
+        {
+            if (right)
+            {
+                Tensor positiveReal=y.imag.eq(0L).logical_and(y.real.ge(0L));
+                Tensor limit=x.eq(0L).logical_and(positiveReal);
+                Tensor slope=(z*x.log()).where(limit.logical_not(),0L);
+                return SumTo(g*slope.conj(),y);
+            }
+            Tensor factor=y*x.pow(y-1L);
+            return SumTo((g*factor.conj()).where(y.ne(0L),0L),x);
+        }
+    }
+}

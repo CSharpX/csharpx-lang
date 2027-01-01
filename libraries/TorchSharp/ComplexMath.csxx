@@ -74,8 +74,7 @@ public static partial class torch
         {
             Tensor basis = left.is_complex() && left.dtype==type ? left : complex(a,b);
             Tensor power = right.is_complex() && right.dtype==type ? right : complex(c,d);
-            Tensor outValue = (basis.log()*power).exp();
-            return outValue.where(power.ne(0L),1L);
+            return Tensor.ComplexTensorPower(basis,power);
         }
         throw new ArgumentException("Operation does not accept complex operands.");
     }

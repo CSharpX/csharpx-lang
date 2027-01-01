@@ -1333,3 +1333,11 @@ fn frexp_ldexp_all_half_words_and_subnormal_rounding() {
         "Torch binary exponents passed\n"
     );
 }
+
+#[test]
+fn logarithmic_pairs_and_double_tensor_powers() {
+    assert_eq!(
+        run(include_str!("gpu/TorchLogPairs.csxx"), true),
+        "Torch log pairs passed\n"
+    );
+}

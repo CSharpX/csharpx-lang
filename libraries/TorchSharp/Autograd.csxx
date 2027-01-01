@@ -411,6 +411,12 @@ public static partial class torch
             if (op == Op.Median || op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
                 op == Op.MaxDim || op == Op.MinDim)
                 return ExtremeGradient(node, g, x, z);
+            if (op==Op.ComplexLogAdd)
+            {
+                Tensor delta=right ? x-y : y-x;
+                Tensor derivative=(delta.exp()+1.0).conj();
+                return SumTo(g/derivative,right ? y : x);
+            }
             // PyTorch constructs 2.0 ** int_exponents in the default
             // floating type for the backward pass, even for Double inputs.
             if (op == Op.Frexp) return g.div(node.Auxiliary.to_type(float32).exp2());
@@ -536,6 +542,7 @@ public static partial class torch
             if (op == Op.Square) return g.mul(x).mul(2.0f);
             if (op == Op.TensorPow)
             {
+                if (z.is_complex()) return ComplexPowerAdjoint(g,x,y,z,right);
                 Tensor basis = x.to_type(z.dtype);
                 if (right)
                 {

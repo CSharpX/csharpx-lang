@@ -4,6 +4,8 @@ namespace TorchSharp;
 
 public static partial class torch
 {
+    public static Tensor float_power(Tensor input, Tensor target) => input.float_power(target);
+    public static Tensor float_power_(Tensor input, Tensor target) => input.float_power_(target);
     public static Tensor pow(Tensor left, Tensor exponent) => left.pow(exponent);
     public static Tensor pow(Tensor left, Scalar exponent) => left.pow(exponent);
     public static Tensor pow(Tensor left, long exponent) => left.pow(exponent);
@@ -32,6 +34,19 @@ public static partial class torch
 
     public partial class Tensor
     {
+        public Tensor float_power(Tensor target)
+        {
+            ScalarType type=is_complex() || target.is_complex() ? complex128 : float64;
+            return to_type(type).pow(target.to_type(type));
+        }
+
+        public Tensor float_power_(Tensor target)
+        {
+            ScalarType type=is_complex() || target.is_complex() ? complex128 : float64;
+            if (dtype!=type) throw new ArgumentException("float_power_ requires a Double or ComplexDouble destination of the result dtype.");
+            return pow_(target.to_type(type));
+        }
+
         public Tensor pow(Tensor exponent) => Binary(this,exponent,Op.TensorPow,1.0f);
         public Tensor pow_(Tensor exponent) => UpdateArithmetic(exponent,Op.TensorPow);
         public Tensor pow(long exponent) => pow(exponent.ToScalar());

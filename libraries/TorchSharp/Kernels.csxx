@@ -3278,6 +3278,22 @@ static unsafe partial class Kernels
         TileStore(y,TileLoad(grad)*value,n);
     }
 
+    public static void LogAddExp(float* x, float* other, float* y, bool binary, int n)
+    {
+        float a=TileLoad(x);
+        float b=TileLoad(other);
+        float d=-fabsf(a-b);
+        float tail=log1pf(binary ? exp2f(d) : expf(d));
+        float value=(a>b ? a : b)+(binary ? tail*1.44269504089f : tail);
+        TileStore(y,a==b ? a+(binary ? 1.0f : 0.69314718056f) : value,n);
+    }
+
+    public static void LogAddExpGrad(float* x, float* other, float* g, float* y, bool binary, int n)
+    {
+        float d=TileLoad(other)-TileLoad(x);
+        TileStore(y,TileLoad(g)/(1.0f+(binary ? exp2f(d) : expf(d))),n);
+    }
+
     public static void XLog1pYGrad(float* x, float* other, float* grad, float* y, int n)
     {
         float a = TileLoad(x);

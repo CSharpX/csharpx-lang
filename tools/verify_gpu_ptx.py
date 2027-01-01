@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
+EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuConditional", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
             "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuDag", "TorchMatmul")
 
@@ -89,6 +89,8 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         if widths != ["64", "8", "8", "16", "32", "64", "16"]:
             raise RuntimeError(f"Unexpected parameter widths: {widths}")
     checks = {
+        "GpuConditional": [r"call(?:\.uni)?\s+cudaGraphSetConditional", r"\.param \.b64 cudaGraphSetConditional_param_0",
+                           r"\.param \.b32 cudaGraphSetConditional_param_1"],
         "GpuSymbols": [r"\.const\s+\.align 4 \.b8 csxx_data0\[256\]", r"ld\.const\.",
                        r"\.global\s+\.align 4 \.b8 csxx_data2\[256\]", r"st\.global\."],
         "GpuTextures": [r"tex\.1d\.v4\.s32\.s32", r"tex\.level\.2d\.", r"sust\.b\.2d\.",

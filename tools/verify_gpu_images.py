@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run generated Ascend image and device symbol kernels on a CPU CANN model."""
+"""Run generated Ascend images, device symbols and conditional graphs on a CPU CANN model."""
 
 import argparse
 from pathlib import Path
@@ -16,6 +16,10 @@ CASES = [
      "Image dimensions, formats and boundaries passed"),
     (ROOT/"examples/GpuSymbols/Kernels.csxx", ROOT/"examples/GpuSymbols/Program.csxx",
      "Device symbols passed 64 values and 5 launches"),
+    (ROOT/"examples/GpuConditional/Kernels.csxx", ROOT/"examples/GpuConditional/Program.csxx",
+     "Conditional graph passed 5 launches and 17 iterations"),
+    (ROOT/"examples/GpuConditional/Kernels.csxx", ROOT/"tests/gpu/AscendConditional.csxx",
+     "Conditional failure recovery passed"),
 ]
 
 
@@ -45,6 +49,10 @@ def model(code):
 def run(args, target, kernels, host, expected, work):
     flags = [kernels, "--backend", target]
     source = model(output(args.compiler, "gpu", "emit", *flags))
+    if host.name == "AscendConditional.csxx":
+        source = "#define CONDITION_FAILURES\n" + source
+    elif host.parent.name == "GpuConditional":
+        source = "#define CONDITION_COUNTS\n" + source
     lib = work / ("libimages.dylib" if sys.platform == "darwin" else "libimages.so")
     subprocess.run([args.clang, "-std=c++17", "-shared", "-fPIC", "-O2", "-Werror",
                     "-I", ROOT/"tests/gpu", "-x", "c++", "-", "-o", lib],

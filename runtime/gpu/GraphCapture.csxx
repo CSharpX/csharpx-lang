@@ -114,7 +114,9 @@ internal static unsafe partial class GpuGraphs
                 rc = Dag(graph,false,out nint storage);
                 if (rc != 0) return rc;
                 body = (GpuGraphStorage*)storage;
-                if (body->Parent != IntPtr.Zero || body->Lanes != IntPtr.Zero) return BadNode;
+                if (body->Lanes != IntPtr.Zero ||
+                    (body->Parent != IntPtr.Zero && body->ConditionalBody == IntPtr.Zero) ||
+                    ConditionRoot(body)->Busy) return BadNode;
                 item = Find(graph,false);
             }
             GpuCaptureLane* lane = NewLane(stream,IntPtr.Zero);
@@ -131,6 +133,7 @@ internal static unsafe partial class GpuGraphs
                 return rc;
             }
             body->Lanes = (nint)lane;
+            if (body->InsideCondition) ConditionRoot(body)->ActiveBodies++;
             body->OwnCapture = own;
             body->Stream = stream;
             body->Owner = owner;
@@ -203,6 +206,7 @@ internal static unsafe partial class GpuGraphs
                 rc = Cuda.cudaErrorStreamCaptureInvalidated;
             else if (!Joined(body)) rc = Cuda.cudaErrorStreamCaptureUnjoined;
             Interlocked.Decrement(ref active);
+            if (body->InsideCondition) ConditionRoot(body)->ActiveBodies--;
             FreeLanes(body->Lanes);
             FreeLanes(body->Events);
             body->Lanes = IntPtr.Zero;
@@ -280,6 +284,15 @@ internal static unsafe partial class GpuGraphs
             if (body->Status == Cuda.cudaStreamCaptureStatusInvalidated)
                 return Cuda.cudaErrorStreamCaptureInvalidated;
             if (body->VertexCount == int.MaxValue) return BadNode;
+            if (body->InsideCondition)
+            {
+                int allowed = CheckBodyNode(p);
+                if (allowed != 0)
+                {
+                    body->Status = Cuda.cudaStreamCaptureStatusInvalidated;
+                    return allowed;
+                }
+            }
             GpuCaptureLane* lane = Lane(body->Lanes,stream);
             GraphVertex* prior = (GraphVertex*)body->Tail;
             if (MemoryNode(p.Kind))
@@ -357,8 +370,8 @@ internal static unsafe partial class GpuGraphs
     }
 
 #if CSXX_CPU
-    private static int Execute(GpuGraphStorage* body, nint stream) => RunDag(body,stream);
-    private static int Release(GpuGraphStorage* body) => Cuda.cudaSuccess;
+    private static int Execute(GpuGraphStorage* body, nint stream) => RunGraph(body,stream);
+    private static int Release(GpuGraphStorage* body) => ReleaseConditions(body);
 #endif
 }
 #endif

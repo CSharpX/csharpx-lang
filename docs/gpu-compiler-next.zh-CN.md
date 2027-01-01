@@ -2505,3 +2505,43 @@ FileNotFoundException。CSharpX 的 Debug 和 Release 现均一致。
 5. 无对应资源格式的后端返回 `cudaErrorNotSupported` 并清空输出。不要把外部图形
    fd 强转为 CANN 的跨设备共享句柄。真实导入还需 Vulkan 或 D3D 生产者与 NVIDIA
    消费者交替执行，核对导入失败的 fd 所有权、映射释放顺序及信号量的跨队列可见性。
+
+## P0.47 条件图的句柄、设备写和回放
+
+可运行的[主机端](../examples/GpuConditional/Program.csxx)与[设备端](../examples/GpuConditional/Kernels.csxx)
+共用同一份源码。接口以 [CUDA 12.6 Graph Management](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__GRAPH.html)
+为准。这个版本的 IF 和 WHILE 均返回一个图，不含后续版本的多分支能力。
+
+1. [check.rs](../src/gpu/check.rs) 只给内建声明标记 `gpu_graph_set_conditional`。
+   源签名是 `void cudaGraphSetConditional(ulong handle, uint value)`。
+   [handles.rs](../src/gpu/handles.rs) 在泛型闭合、记录展开前后的已绑定函数 ID 上，
+   按叶到根的拓扑序传播参数用途。对 `Set(loop, state[0])`，由 `Set` 的第 0 个参数
+   反推 `Step` 的第 1 个参数是条件句柄。在 HIR 上统计 Load/Address 次数，逐一扣除
+   已识别的句柄用途。只接受直接传参，同一个位置不能既是图像又是条件，不能当整数写回。
+   `gpu plan` 的 `launch_abi.Step.conditional_handles = [1]`，原始参数区仍为 16 字节。
+2. NVIDIA 发出 `cudaGraphSetConditional`，PTX 检查外部函数的 `.b64` 与 `.b32` 参数。
+   [编译驱动](../src/gpu.rs) 仅在实际用到该内建时给 nvcc 增加可重定位设备代码和静态
+   设备运行时链接标志。这些标志也进入缓存判定。当前机器只检查 Clang 生成物，
+   nvlink 解析与硬件条件调度仍需 NVIDIA 测试。A2/A3 写 `volatile __gm__ uint32_t*`，
+   其他昇腾目标写设备全局地址，CPU 使用 32 位原子写。应用选择单个写入线程。
+3. [GraphConditional.csxx](../runtime/gpu/GraphConditional.csxx) 在源图注册 64 位逻辑 ID，
+   单独记录归属图、默认值、标志与绑定状态。创建节点时先检查父图、依赖、尺寸、
+   祖先可见性和重复绑定。`phGraph_out` 指向子图中独立的稳定地址，
+   生命周期等于父节点。拒绝让活动捕获中的子图被连带销毁。实例化时深拷贝图和条件表，
+   只在执行器中发放连续槽位，每槽间隔 64 字节。可销毁源图再运行。
+4. [capture.rs](../src/gpu/emit/capture.rs) 的 `BindCondition` 在录制时只校验句柄，
+   在回放时通过线程上的当前执行实例把 ID 解析为设备指针。`try/finally` 恢复外层实例，
+   防止坏句柄或异常污染下一次启动。主机普通直接调用不得把任意整数转为地址。
+   [GraphUpdate.csxx](../runtime/gpu/GraphUpdate.csxx) 递归配对每个条件体并核对 IF/WHILE
+   类型。先完整验证候选快照，再一起替换条件表、节点 ID 和内核实参。失败则保留旧执行图。
+5. 默认值只在最外层启动时上传一次。在条件体递归执行中不能重新初始化。昇腾的
+   `RunCondition` 每次测试按流顺序 D2H 拷 4 字节并等待该流。含 N 次循环的 WHILE
+   单独产生 N+1 次读回。样例 5 次启动、17 次循环和 17 次内层 IF，合计 39 次判断，
+   对应 156 字节。这里瓶颈是主机同步次数，不能只看字节数。未来可在后端提供设备控制流
+   能力后，先将无主机可见副作用的单设备条件体降成设备循环，再检查有序写入、退出规则、
+   活跃缓冲区和失败路径。不要用 GPU 上的忙等代替跨 kernel 的调度依赖。
+6. `cargo test --test gpu -- conditional_graphs conditional_cuda_abi texture_handles_require`
+   覆盖回放、更新失败、跨图或过期句柄、重复实例化和非法句柄算术。
+   `python3 tools/verify_gpu_images.py target/debug/csxx` 用主机模型运行实际生成的三个
+   昇腾目标，并在第一次读回、释放设备存储时分别注入 941 和 942，验证重试与资源清理。
+   模型另检查了 5 次初始上传、39 次谓词读回。硬件的内存可见性和流等待仍需真机检验。

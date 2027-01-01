@@ -380,7 +380,38 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     let header_end = out.len();
     let mut uses_reduced = false;
-    if backend != Backend::Nvidia && module.order.iter().any(|id| !module.images[*id].is_empty()) {
+    if backend != Backend::Nvidia
+        && module
+            .order
+            .iter()
+            .any(|id| !module.handles[*id].conditions.is_empty())
+    {
+        let (qualifier, store) = match backend {
+            Backend::Cpu => (
+                "inline",
+                "__atomic_store_n(reinterpret_cast<uint32_t*>(p), v, __ATOMIC_RELAXED);",
+            ),
+            Backend::Ascend => (
+                "__aicore__ inline",
+                "*reinterpret_cast<volatile uint32_t*>(p) = v;",
+            ),
+            Backend::AscendA2 => (
+                "__aicore__ inline",
+                "*reinterpret_cast<volatile __gm__ uint32_t*>(p) = v;",
+            ),
+            Backend::Nvidia => unreachable!(),
+        };
+        writeln!(
+            out,
+            "{qualifier} void csxx_set_condition(uint64_t p, uint32_t v) {{ {store} }}"
+        )?;
+    }
+    if backend != Backend::Nvidia
+        && module
+            .order
+            .iter()
+            .any(|id| !module.handles[*id].images.is_empty())
+    {
         uses_reduced = true;
         out.push_str(match backend {
             Backend::Cpu => "#define CSXX_IMAGE_INLINE inline\n#define CSXX_IMAGE_GM\n#define CSXX_IMAGE_CPU\n",
@@ -561,7 +592,7 @@ pub(super) fn bindings(
             &mut out,
             &abi,
             tile.and_then(|p| p.acl_type(backend)),
-            &module.images[id],
+            &module.handles[id],
             &module.globals,
         )?;
         if tile.is_some() {

@@ -1,0 +1,23 @@
+using System;
+using static Cuda;
+
+Check(cudaInit(0));
+Check(cudaStreamCreate(out nint stream));
+Check(cudaGraphCreate(out nint graph,0U));
+Check(cudaGraphConditionalHandleCreate(out ulong once,graph,1U,cudaGraphCondAssignDefault));
+cudaGraphNodeParams p = default;
+p.type = cudaGraphNodeTypeConditional;
+p.conditional = new cudaConditionalNodeParams { type = cudaGraphCondTypeIf, handle = once, size = 1U };
+Check(cudaGraphAddNode(out nint test,graph,IntPtr.Zero,0UL,ref p));
+Check(cudaGraphInstantiate(out nint exec,graph));
+Check(cudaGraphDestroy(graph));
+// Fail after the default upload and before evaluating the first IF.
+// A subsequent launch must drain that prefix before reusing staging.
+if (cudaGraphLaunch(exec,stream) != 941) throw new Exception("Predicate read status");
+Check(cudaGraphLaunch(exec,stream));
+if (cudaShutdown(0) != cudaErrorNotReady) throw new Exception("Condition storage reset");
+if (cudaGraphExecDestroy(exec) != 942) throw new Exception("Device release status");
+Check(cudaGraphExecDestroy(exec));
+Check(cudaStreamDestroy(stream));
+Check(cudaShutdown(0));
+Console.WriteLine("Conditional failure recovery passed");

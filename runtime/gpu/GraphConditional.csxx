@@ -1,0 +1,343 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public struct cudaConditionalNodeParams
+{
+    public ulong handle;
+    public int type;
+    public uint size;
+    public nint phGraph_out;
+}
+
+public static partial class Cuda
+{
+    public const uint cudaGraphCondAssignDefault = 1U;
+    public const int cudaGraphCondTypeIf = 0;
+    public const int cudaGraphCondTypeWhile = 1;
+
+#if CSXX_NVIDIA
+    [DllImport("cudart")]
+    public static extern int cudaGraphConditionalHandleCreate(out ulong handle, nint graph,
+        uint defaultLaunchValue = 0U, uint flags = 0U);
+#else
+    public static int cudaGraphConditionalHandleCreate(out ulong handle, nint graph,
+        uint defaultLaunchValue = 0U, uint flags = 0U)
+        => GpuGraphs.CreateCondition(out handle,graph,defaultLaunchValue,flags);
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+// Logical IDs are safe to snapshot in argv. Each executable has an
+// independent table, device allocation and staging buffer. No device
+// calls or waits while the source-graph registry is locked.
+internal struct GraphCondition
+{
+    internal nint Next;
+    internal ulong Handle;
+    internal long Owner;
+    internal bool Bound;
+    internal uint Flags;
+    internal uint Initial;
+    internal long Offset;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private const int ConditionStride = 64;
+    [ThreadStatic] private static nint runningConditions;
+    [ThreadStatic] private static nint conditionStream;
+
+    private static GpuGraphStorage* ConditionRoot(GpuGraphStorage* body)
+    {
+        while (body->Parent != IntPtr.Zero) body = (GpuGraphStorage*)body->Parent;
+        return body;
+    }
+
+    private static GraphCondition* Condition(GpuGraphStorage* root, ulong key)
+    {
+        for (GraphCondition* c = (GraphCondition*)root->Conditions; c != null; c = (GraphCondition*)c->Next)
+            if (c->Handle == key) return c;
+        return null;
+    }
+
+    internal static int CreateCondition(out ulong handle, nint graph, uint initial, uint flags)
+    {
+        handle = 0UL;
+        if ((flags & ~Cuda.cudaGraphCondAssignDefault) != 0U) return BadNode;
+        Enter();
+        try
+        {
+            int rc = Dag(graph,false,out nint storage);
+            if (rc != 0) return rc;
+            GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            if (body->Parent != IntPtr.Zero && body->ConditionalBody == IntPtr.Zero) return BadNode;
+            GpuGraphStorage* root = ConditionRoot(body);
+            if (root->Busy || root->ConditionCount == int.MaxValue || InstanceCount(root) > 1)
+                return BadNode;
+            GraphCondition* c = (GraphCondition*)NativeMemory.AllocZeroed((nuint)sizeof(GraphCondition));
+            c->Handle = 0x4200000000000000UL + (ulong)Interlocked.Increment(ref sequence);
+            c->Initial = initial;
+            c->Flags = flags;
+            c->Owner = body->MemoryId;
+            c->Next = root->Conditions;
+            root->Conditions = (nint)c;
+            root->ConditionCount++;
+            handle = c->Handle;
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    internal static int AddCondition(out nint node, nint graph, nint dependencies, nint edgeData,
+        ulong count, ref cudaGraphNodeParams p)
+    {
+        node = IntPtr.Zero;
+        cudaConditionalNodeParams arg = p.conditional;
+        if (arg.size != 1U || (arg.type != Cuda.cudaGraphCondTypeIf && arg.type != Cuda.cudaGraphCondTypeWhile))
+            return BadNode;
+        Enter();
+        try
+        {
+            int rc = Insertion(graph,dependencies,count,edgeData,out nint storage);
+            if (rc != 0) return rc;
+            GpuGraphStorage* body = (GpuGraphStorage*)storage;
+            if (body->Parent != IntPtr.Zero && body->ConditionalBody == IntPtr.Zero) return BadNode;
+            GpuGraphStorage* root = ConditionRoot(body);
+            GraphCondition* c = Condition(root,arg.handle);
+            if (root->Busy || c == null || c->Bound) return BadNode;
+            bool visible = false;
+            int depth = 0;
+            for (GpuGraphStorage* a = body; a != null; a = (GpuGraphStorage*)a->Parent)
+            {
+                if (a->MemoryId == c->Owner) visible = true;
+                if (++depth > 64) return Cuda.cudaErrorNotSupported;
+            }
+            if (!visible) return BadNode;
+            GpuGraphStorage* child = NewDag();
+            child->Parent = storage;
+            child->InsideCondition = true;
+            GpuGraphHandle* borrowed = Make((nint)child,false);
+            child->EmbeddedHandle = (nint)borrowed;
+            child->ConditionalBody = borrowed->Handle;
+            Link(borrowed);
+            GraphParams data = new GraphParams { Kind = Cuda.cudaGraphNodeTypeConditional,
+                Condition = arg.handle, ConditionType = arg.type, ChildStorage = (nint)child };
+            GraphVertex* v = AppendVertex(body,data);
+            for (int i = 0; i < (int)count; i++)
+                Connect(Vertex(body,((nint*)dependencies)[i],false),v);
+            node = v->Id;
+            c->Bound = true;
+            // Borrowed one-element array, stable across growth of the DAG.
+            p.conditional.phGraph_out = (nint)(&child->ConditionalBody);
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    // Removing a conditional frees handles created inside its body. A
+    // handle owned by an ancestor becomes available to reattach there.
+    private static void DetachCondition(GpuGraphStorage* root, GraphParams p)
+    {
+        GraphCondition* c = Condition(root,p.Condition);
+        if (c != null) c->Bound = false;
+        GpuGraphStorage* child = (GpuGraphStorage*)p.ChildStorage;
+        for (GraphVertex* v = (GraphVertex*)child->Vertices; v != null; v = (GraphVertex*)v->Next)
+            if (v->Data.Kind == Cuda.cudaGraphNodeTypeConditional) DetachCondition(root,v->Data);
+        nint* link = &root->Conditions;
+        while (*link != IntPtr.Zero)
+        {
+            c = (GraphCondition*)(*link);
+            if (c->Owner != child->MemoryId) link = &c->Next;
+            else
+            {
+                *link = c->Next;
+                root->ConditionCount--;
+                NativeMemory.Free(c);
+            }
+        }
+    }
+
+    private static void DropConditions(GpuGraphStorage* root)
+    {
+        while (root->Conditions != IntPtr.Zero)
+        {
+            GraphCondition* c = (GraphCondition*)root->Conditions;
+            root->Conditions = c->Next;
+            NativeMemory.Free(c);
+        }
+    }
+
+    private static int CopyConditions(GpuGraphStorage* source,GpuGraphStorage* copy)
+    {
+        for (GraphCondition* c = (GraphCondition*)source->Conditions; c != null; c = (GraphCondition*)c->Next)
+        {
+            if (!c->Bound) return BadNode;
+            GraphCondition* dst = (GraphCondition*)NativeMemory.Alloc((nuint)sizeof(GraphCondition));
+            *dst = *c;
+            dst->Offset = (long)copy->ConditionCount * ConditionStride;
+            dst->Next = copy->Conditions;
+            copy->Conditions = (nint)dst;
+            copy->ConditionCount++;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static int ConditionalPointer(nint ptr)
+    {
+        int rc = GpuRanges.Query(ptr,out GpuAllocation info,out long offset,out bool mapped);
+        if (rc != 0) return rc;
+        if (info.kind == Cuda.cudaMemoryTypeHost && (info.flags & Cuda.cudaHostAllocMapped) == 0U)
+            return BadNode;
+#if CSXX_CPU
+        if (info.kind == 0) return BadNode;
+#endif
+        return Cuda.cudaSuccess;
+    }
+
+    private static int CheckBodyNode(GraphParams p)
+    {
+        if (p.Kind == Cuda.cudaGraphNodeTypeKernel || p.Kind == Cuda.cudaGraphNodeTypeEmpty ||
+            p.Kind == Cuda.cudaGraphNodeTypeGraph || p.Kind == Cuda.cudaGraphNodeTypeConditional)
+            return Cuda.cudaSuccess;
+        if (p.Kind == Cuda.cudaGraphNodeTypeMemset) return ConditionalPointer(p.Fill.dst);
+        if (p.Kind != Cuda.cudaGraphNodeTypeMemcpy || p.Copy.srcArray != IntPtr.Zero ||
+            p.Copy.dstArray != IntPtr.Zero || p.Copy.kind == Cuda.cudaMemcpyHostToHost) return BadNode;
+        int rc = ConditionalPointer(p.Copy.srcPtr.ptr);
+        return rc != 0 ? rc : ConditionalPointer(p.Copy.dstPtr.ptr);
+    }
+
+    // Capture stores the logical key. Only the currently executing graph
+    // can substitute its device address, including inside nested helpers.
+    internal static int BindCondition(ulong key,nint stream,bool capture,out ulong address)
+    {
+        address = 0UL;
+        if (capture)
+        {
+            Enter();
+            try
+            {
+                GpuGraphHandle* item = Capture(stream);
+                if (item == null) return BadGraph;
+                GpuGraphStorage* source = ConditionRoot((GpuGraphStorage*)item->Storage);
+                return Condition(source,key) == null ? BadNode : Cuda.cudaSuccess;
+            }
+            finally { Exit(); }
+        }
+        if (runningConditions == IntPtr.Zero || conditionStream != stream) return BadNode;
+        GpuGraphStorage* root = (GpuGraphStorage*)runningConditions;
+        GraphCondition* c = Condition(root,key);
+        if (c == null) return BadNode;
+        address = (ulong)(root->ConditionData.ToInt64()+c->Offset);
+        return Cuda.cudaSuccess;
+    }
+
+    private static int PrepareConditions(GpuGraphStorage* root,nint stream)
+    {
+        int rc;
+#if CSXX_ASCEND
+        int device = root->Device;
+#else
+        int device = 0;
+#endif
+        ulong bytes = (ulong)root->ConditionCount * (ulong)ConditionStride;
+        if (root->ConditionData == IntPtr.Zero)
+        {
+            rc = Cuda.ReserveGraphStorage(out nint data,bytes,device);
+            if (rc != 0) return rc;
+            root->ConditionData = data;
+            root->ConditionDevice = device;
+        }
+        if (device != root->ConditionDevice) return Cuda.cudaErrorInvalidDevice;
+#if CSXX_ASCEND
+        if (root->ConditionHost == IntPtr.Zero)
+        {
+            rc = Cuda.cudaMallocHost(out nint host,bytes);
+            if (rc != 0) return rc;
+            root->ConditionHost = host;
+        }
+        nint staging = root->ConditionHost;
+#else
+        nint staging = root->ConditionData;
+#endif
+        // Default once per outer launch. A WHILE iteration never resets
+        // the values set by earlier nodes. Unspecified initial values are
+        // zero here, but portable programs must set them upstream.
+        NativeMemory.Fill((void*)staging,(nuint)bytes,0);
+        for (GraphCondition* c = (GraphCondition*)root->Conditions; c != null; c = (GraphCondition*)c->Next)
+            if ((c->Flags & Cuda.cudaGraphCondAssignDefault) != 0U)
+                *(uint*)((byte*)staging+c->Offset) = c->Initial;
+#if CSXX_ASCEND
+        return Cuda.cudaMemcpyAsync(root->ConditionData,staging,bytes,Cuda.cudaMemcpyHostToDevice,stream);
+#else
+        return Cuda.cudaSuccess;
+#endif
+    }
+
+    private static int ReleaseConditions(GpuGraphStorage* root)
+    {
+        if (root->ConditionHost != IntPtr.Zero)
+        {
+            int rc = Cuda.cudaFreeHost(root->ConditionHost);
+            if (rc != 0) return rc;
+            root->ConditionHost = IntPtr.Zero;
+        }
+        if (root->ConditionData != IntPtr.Zero)
+        {
+            int rc = Cuda.ReleaseGraphStorage(root->ConditionData);
+            if (rc != 0) return rc;
+            root->ConditionData = IntPtr.Zero;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static int RunGraph(GpuGraphStorage* body,nint stream)
+    {
+        if (body->ConditionCount == 0 && runningConditions == IntPtr.Zero) return RunDag(body,stream);
+        if (body->ConditionCount != 0)
+        {
+            int rc = PrepareConditions(body,stream);
+            if (rc != 0) return rc;
+        }
+        nint saved = runningConditions;
+        nint previous = conditionStream;
+        runningConditions = body->ConditionCount != 0 ? (nint)body : IntPtr.Zero;
+        conditionStream = stream;
+        try { return RunDag(body,stream); }
+        finally
+        {
+            runningConditions = saved;
+            conditionStream = previous;
+        }
+    }
+
+    private static int RunCondition(GraphParams p,nint stream)
+    {
+        GpuGraphStorage* root = (GpuGraphStorage*)runningConditions;
+        if (root == null) return BadNode;
+        GraphCondition* c = Condition(root,p.Condition);
+        if (c == null) return BadNode;
+        nint device = new IntPtr(root->ConditionData.ToInt64()+c->Offset);
+#if CSXX_ASCEND
+        nint check = new IntPtr(root->ConditionHost.ToInt64()+c->Offset);
+#else
+        nint check = device;
+#endif
+        while (true)
+        {
+            int rc;
+#if CSXX_ASCEND
+            // Portable DAG replay is host controlled. Order the predicate
+            // read after all earlier work, waiting only on the launch stream.
+            rc = Cuda.cudaMemcpyAsync(check,device,4UL,Cuda.cudaMemcpyDeviceToHost,stream);
+            if (rc != 0) return rc;
+            rc = Cuda.cudaStreamSynchronize(stream);
+            if (rc != 0) return rc;
+#endif
+            if (*(uint*)check == 0U) return Cuda.cudaSuccess;
+            rc = RunDag((GpuGraphStorage*)p.ChildStorage,stream);
+            if (rc != 0 || p.ConditionType == Cuda.cudaGraphCondTypeIf) return rc;
+        }
+    }
+}
+#endif

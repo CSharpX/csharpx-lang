@@ -161,7 +161,7 @@ internal static unsafe partial class GpuGraphs
                 info.result = Cuda.cudaGraphExecUpdateErrorParametersChanged;
                 return Cuda.cudaErrorGraphExecUpdateFailure;
             }
-            if (a->Data.Kind == Cuda.cudaGraphNodeTypeGraph)
+            if (a->Data.ChildStorage != IntPtr.Zero)
             {
                 int child = PairGraph((GpuGraphStorage*)a->Data.ChildStorage,(GpuGraphStorage*)b->Data.ChildStorage,ref info);
                 if (child != 0) return child;
@@ -188,6 +188,11 @@ internal static unsafe partial class GpuGraphs
 
     private static void ApplyGraph(GpuGraphStorage* current, GpuGraphStorage* candidate)
     {
+        // PairGraph matched every body. The table and all logical keys in
+        // captured kernels must change together. Retain the allocated slots.
+        nint previousConditions = current->Conditions;
+        current->Conditions = candidate->Conditions;
+        candidate->Conditions = previousConditions;
         RetireUsers(current,current->Users);
         current->Users = candidate->Users;
         candidate->Users = IntPtr.Zero;
@@ -197,7 +202,10 @@ internal static unsafe partial class GpuGraphs
             GraphVertex* dst = (GraphVertex*)cursor;
             GraphVertex* src = (GraphVertex*)dst->Mapped;
             if (dst->Data.ChildStorage != IntPtr.Zero)
+            {
+                dst->Data.Condition = src->Data.Condition;
                 ApplyGraph((GpuGraphStorage*)dst->Data.ChildStorage,(GpuGraphStorage*)src->Data.ChildStorage);
+            }
             else
             {
                 GraphParams previous = dst->Data;
@@ -218,7 +226,7 @@ internal static unsafe partial class GpuGraphs
         }
         // Snapshot and validate every new argument before modifying any old
         // one. Keep original handles, disabled bits and the Ascend fence.
-        int rc = Duplicate(graph,true,out nint storage,out nint problem);
+        int rc = DuplicateInto(graph,true,IntPtr.Zero,out nint storage,out nint problem,current->InsideCondition);
         if (rc != 0)
         {
             info.result = Cuda.cudaGraphExecUpdateErrorTopologyChanged;
@@ -230,6 +238,11 @@ internal static unsafe partial class GpuGraphs
         {
             rc = PairGraph(current,candidate,ref info);
             if (rc != 0) return rc;
+            if (current->ConditionCount != candidate->ConditionCount)
+            {
+                info.result = Cuda.cudaGraphExecUpdateErrorTopologyChanged;
+                return Cuda.cudaErrorGraphExecUpdateFailure;
+            }
             ApplyGraph(current,candidate);
             return Cuda.cudaSuccess;
         }

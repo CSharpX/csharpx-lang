@@ -1,0 +1,112 @@
+using System;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+nint state = IntPtr.Zero;
+nint host = IntPtr.Zero;
+nint stream = IntPtr.Zero;
+nint graph = IntPtr.Zero;
+nint exec = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    Check(cudaStreamCreate(out stream));
+    Check(cudaMalloc(out state,12UL));
+    Check(cudaMallocHost(out host,12UL));
+    graph = Build(state,stream,1U);
+    Check(cudaGraphInstantiate(out exec,graph));
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    Run(exec,state,stream,host,7,1);
+    Run(exec,state,stream,host,0,0);
+    Run(exec,state,stream,host,4,1);
+
+    // The topology is unchanged but both opaque handles and the default
+    // value of the nested condition come from a new graph.
+    graph = Build(state,stream,0U);
+    Check(cudaGraphExecUpdate(exec,graph,out cudaGraphExecUpdateResultInfo info));
+    if (info.result != cudaGraphExecUpdateSuccess) throw new Exception("Conditional update");
+    Check(cudaGraphDestroy(graph));
+    graph = IntPtr.Zero;
+    Run(exec,state,stream,host,1,0);
+    Run(exec,state,stream,host,5,0);
+    Console.WriteLine("Conditional graph passed 5 launches and 17 iterations");
+}
+finally
+{
+    if (exec != IntPtr.Zero) Check(cudaGraphExecDestroy(exec));
+    if (graph != IntPtr.Zero) Check(cudaGraphDestroy(graph));
+    if (state != IntPtr.Zero) Check(cudaFree(state));
+    if (host != IntPtr.Zero) Check(cudaFreeHost(host));
+    if (stream != IntPtr.Zero) Check(cudaStreamDestroy(stream));
+    Check(cudaShutdown(0));
+}
+
+static unsafe nint Build(nint data,nint queue,uint enabledByDefault)
+{
+    Check(cudaGraphCreate(out nint root,0U));
+    bool recording = false;
+    try
+    {
+        Check(cudaGraphConditionalHandleCreate(out ulong loop,root));
+        Check(cudaGraphConditionalHandleCreate(out ulong enabled,root,enabledByDefault,cudaGraphCondAssignDefault));
+        nint* argv = stackalloc nint[2];
+        argv[0] = (nint)(&data);
+        argv[1] = (nint)(&loop);
+        var launch = new cudaKernelNodeParams {
+            func = Kernel("Begin"), gridDim = new dim3(1), blockDim = new dim3(32),
+            kernelParams = (nint)argv
+        };
+        Check(cudaGraphAddKernelNode(out nint start,root,IntPtr.Zero,0UL,ref launch));
+        cudaGraphNodeParams p = default;
+        p.type = cudaGraphNodeTypeConditional;
+        p.conditional = new cudaConditionalNodeParams { handle = loop, type = cudaGraphCondTypeWhile, size = 1U };
+        Check(cudaGraphAddNode(out nint repeat,root,(nint)(&start),1UL,ref p));
+        Check(cudaGraphNodeGetType(repeat,out int kind));
+        if (kind != cudaGraphNodeTypeConditional) throw new Exception("Conditional type");
+        nint body = *(nint*)p.conditional.phGraph_out;
+        Check(cudaStreamBeginCaptureToGraph(queue,body,IntPtr.Zero,IntPtr.Zero,0UL,cudaStreamCaptureModeThreadLocal));
+        recording = true;
+        Check(Kernels.Step(new Dim3(1,1,1),new Dim3(32,1,1),data,loop,queue));
+        int status = cudaStreamEndCapture(queue,out nint captured);
+        recording = false;
+        Check(status);
+        if (captured != body) throw new Exception("Borrowed body identity");
+        ulong count = 1UL;
+        nint step = IntPtr.Zero;
+        Check(cudaGraphGetNodes(body,(nint)(&step),ref count));
+        if (count != 1UL || step == IntPtr.Zero) throw new Exception("Captured step");
+
+        // Reset only at the start of a launch. Once disables itself, so
+        // this branch executes at most once across all WHILE iterations.
+        p = default;
+        p.type = cudaGraphNodeTypeConditional;
+        p.conditional = new cudaConditionalNodeParams { handle = enabled, type = cudaGraphCondTypeIf, size = 1U };
+        Check(cudaGraphAddNode(out nint branch,body,(nint)(&step),1UL,ref p));
+        nint yes = *(nint*)p.conditional.phGraph_out;
+        launch.func = Kernel("Once");
+        argv[1] = (nint)(&enabled);
+        Check(cudaGraphAddKernelNode(out nint once,yes,IntPtr.Zero,0UL,ref launch));
+        return root;
+    }
+    catch
+    {
+        if (recording) cudaStreamEndCapture(queue,out nint discarded);
+        cudaGraphDestroy(root);
+        throw;
+    }
+}
+
+static void Run(nint instance,nint data,nint queue,nint buffer,int iterations,int expectedOnce)
+{
+    Marshal.WriteInt32(buffer,0,iterations);
+    Marshal.WriteInt32(buffer,4,-3);
+    Marshal.WriteInt32(buffer,8,0);
+    Check(cudaMemcpyAsync(data,buffer,12UL,cudaMemcpyHostToDevice,queue));
+    Check(cudaGraphLaunch(instance,queue));
+    Check(cudaMemcpyAsync(buffer,data,12UL,cudaMemcpyDeviceToHost,queue));
+    Check(cudaStreamSynchronize(queue));
+    if (Marshal.ReadInt32(buffer,0) != 0 || Marshal.ReadInt32(buffer,4) != 2*iterations-3 ||
+        Marshal.ReadInt32(buffer,8) != expectedOnce)
+        throw new Exception($"Conditional state after {iterations} iterations");
+}

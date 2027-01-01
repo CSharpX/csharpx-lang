@@ -1455,6 +1455,38 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   Use the editable graph path for these tiles. The RI path still requires
   a separate workspace lifetime plan.
 
+### Conditional graphs
+
+The [conditional graph example](../examples/GpuConditional/Program.csxx)
+creates a WHILE node, captures one step into its body, then appends a nested
+IF node. `cudaGraphConditionalHandleCreate` returns an opaque `ulong`.
+Use `cudaGraphCondAssignDefault` for a value applied once per outer launch.
+Without this flag initialize the condition in an upstream kernel. Call
+`cudaGraphSetConditional(handle, value)` from a single device lane. Pass
+the handle directly as a `ulong` parameter through ordinary helper calls.
+The compiler rejects arithmetic on these handles. A conditional node has
+`size = 1U` in CUDA 12.6. Read the returned child handle from the borrowed
+array `p.conditional.phGraph_out`. Its parent owns it.
+
+The [CUDA 12.6 graph restrictions](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#conditional-graph-nodes)
+apply. Associate a handle with exactly one conditional. Do not clone a
+conditional graph, embed it as a child, or instantiate it twice at once.
+Prefer device buffers for body operations. Kernels, empty nodes, eligible
+linear memory copies and fills, ordinary child graphs and nested conditions
+are supported. A WHILE body must eventually clear the condition.
+
+NVIDIA uses native conditional graphs and CUDA device linking. Portable
+graphs store logical handles in captured packets. Only graph execution can
+bind them to actual addresses. The CPU executor reads the predicate after
+the preceding synchronous node. On Ascend the editable DAG uploads initial
+values once and synchronizes the launch stream for a four-byte predicate
+read on each test, including the final false WHILE test. This path needs a
+host round trip per decision. Use `cudaStreamBeginCaptureToGraph` for body
+capture. Native CANN RI models remain opaque. The portable implementation
+limits nested graphs to 64 levels. Destroy the executable before resetting
+the device. Re-run the same source with `csxx gpu run examples/GpuConditional
+--backend cpu --release` or select a hardware target.
+
 ### Graph memory nodes
 
 Run `csxx gpu run examples/GpuGraphMemory --backend cpu --release` or

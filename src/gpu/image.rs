@@ -129,7 +129,7 @@ pub(super) fn element(f: &crate::hir::Function) -> &Type {
     }
 }
 
-fn intrinsic(name: &str, f: &crate::hir::Function) -> anyhow::Result<(usize, Image)> {
+pub(super) fn intrinsic(name: &str, f: &crate::hir::Function) -> anyhow::Result<(usize, Image)> {
     let surface = name.starts_with("surf");
     let rank = if name == "tex1Dfetch" {
         0
@@ -161,69 +161,17 @@ fn intrinsic(name: &str, f: &crate::hir::Function) -> anyhow::Result<(usize, Ima
 }
 
 // Propagate access requirements from device helpers towards each entry.
-// A portable launch substitutes a device descriptor for a handle, so the
-// handle cannot also be observed as an integer, modified or copied to GM.
-pub(super) fn collect(program: &mut crate::hir::Program, order: &[usize]) -> Result<Vec<Uses>> {
-    use crate::hir::{ExprKind as E, walk};
-    use anyhow::ensure;
-    let mut uses = vec![Uses::new(); program.functions.len()];
-    for (i, f) in program.functions.iter().enumerate() {
-        if let Some(name) = f
-            .external
-            .as_deref()
-            .and_then(|s| s.strip_prefix("gpu_image_"))
+impl Image {
+    pub(super) fn merge(&mut self, other: Self) -> bool {
+        if self.surface != other.surface
+            || self.rank != other.rank
+            || self.layered != other.layered
+            || self.kind != other.kind
         {
-            let (arg, image) = intrinsic(name, f)?;
-            uses[i].insert(arg, image);
+            return false;
         }
+        self.read |= other.read;
+        self.write |= other.write;
+        true
     }
-    for &id in order {
-        let f = &mut program.functions[id];
-        let mut requirements = Vec::new();
-        let mut observed = vec![0usize; f.param_count];
-        walk::walk(&mut f.body, &mut |e, _| match &e.kind {
-            E::Call(callee, args) => {
-                for (&arg, &image) in &uses[*callee] {
-                    let source = if let E::Load(n) = args[arg].kind {
-                        Some(n)
-                    } else {
-                        None
-                    };
-                    requirements.push((source, image));
-                }
-            }
-            E::Load(n) | E::Address(n) if *n < f.param_count => observed[*n] += 1,
-            _ => {}
-        });
-        if requirements.is_empty() {
-            continue;
-        }
-        let (name, loc) = f.source.as_ref().expect("bound GPU method");
-        for (source, image) in requirements {
-            let Some(n) = source.filter(|n| *n < f.param_count && f.locals[*n] == Type::ULong)
-            else {
-                anyhow::bail!(
-                    "{loc}: {name} requires an image handle passed directly from a ulong parameter"
-                );
-            };
-            let prior = uses[id].entry(n).or_insert(image);
-            ensure!(
-                prior.surface == image.surface
-                    && prior.rank == image.rank
-                    && prior.layered == image.layered
-                    && prior.kind == image.kind,
-                "{loc}: {name} parameter {n} has conflicting image types"
-            );
-            prior.read |= image.read;
-            prior.write |= image.write;
-            observed[n] -= 1;
-        }
-        for n in uses[id].keys() {
-            ensure!(
-                observed[*n] == 0,
-                "{loc}: {name} parameter {n} must be used only as an image handle"
-            );
-        }
-    }
-    Ok(uses)
 }

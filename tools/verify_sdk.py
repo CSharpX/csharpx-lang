@@ -301,6 +301,7 @@ def verify(root):
         run("gpu", "check", "examples/GpuOptimizer", "--backend", backend)
         run("gpu", "check", "examples/GpuIpc", "--backend", backend)
         run("gpu", "check", "examples/GpuSymbols", "--backend", backend)
+        run("gpu", "check", "examples/GpuConditional", "--backend", backend)
         run("gpu", "check", "examples/GpuMatmul", "--backend", backend)
         run("gpu", "check", "examples/GpuPitch", "--backend", backend)
         run("gpu", "check", "examples/GpuStreams", "--backend", backend)
@@ -347,6 +348,8 @@ def verify(root):
         expected="Graph allocations passed, 513 values and four replays\n")
     run("gpu", "run", "examples/GpuSymbols", "--backend", "cpu", "--release",
         expected="Device symbols passed 64 values and 5 launches\n")
+    run("gpu", "run", "examples/GpuConditional", "--backend", "cpu", "--release",
+        expected="Conditional graph passed 5 launches and 17 iterations\n")
     run("gpu", "run", "examples/GpuIpc", "--backend", "cpu", "--release",
         expected="IPC passed 2 processes, 2051 updates and 13 guards\n")
     run("gpu", "run", "examples/GpuOptimizer", "--backend", "cpu", "--release",

@@ -5,6 +5,7 @@ mod check;
 mod effects;
 mod emit;
 mod globals;
+mod handles;
 mod image;
 mod records;
 mod spaces;
@@ -93,6 +94,11 @@ struct CudaArch {
     capability: u16,
 }
 
+struct CudaLink<'a> {
+    arch: Option<&'a CudaArch>,
+    conditions: bool,
+}
+
 impl CudaArch {
     fn parse(name: &str) -> std::result::Result<Self, String> {
         let invalid = || format!("expected an NVIDIA target such as sm_80 or sm_90a, got '{name}'");
@@ -128,7 +134,7 @@ impl Backend {
         output: &Path,
         device_key: &str,
         release: bool,
-        cuda_arch: Option<&CudaArch>,
+        cuda: CudaLink<'_>,
     ) -> Result<()> {
         let (variable, compiler, flags): (_, _, &[&str]) = match self {
             Self::Nvidia => (
@@ -154,7 +160,12 @@ impl Backend {
         };
         let mut cmd = Command::new(env::var_os(variable).unwrap_or_else(|| compiler.into()));
         cmd.args(flags).arg(if release { "-O2" } else { "-O0" });
-        if let Some(target) = cuda_arch {
+        if cuda.conditions && self == Self::Nvidia {
+            // cudaGraphSetConditional is provided by the CUDA device
+            // runtime. Include the nvlink step in the shared library build.
+            cmd.args(["--relocatable-device-code=true", "--cudadevrt=static"]);
+        }
+        if let Some(target) = cuda.arch {
             cmd.arg(format!("--gpu-architecture={}", target.name));
         }
         let start = std::time::Instant::now();
@@ -528,6 +539,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/ExternalResources.csxx"),
         ),
         (
+            generated.join("GraphConditional.csxx"),
+            include_str!("../runtime/gpu/GraphConditional.csxx"),
+        ),
+        (
             generated.join("DeviceControl.csxx"),
             include_str!("../runtime/gpu/DeviceControl.csxx"),
         ),
@@ -603,7 +618,13 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             &bin.join(&library),
             &key,
             release,
-            cuda_arch.as_ref(),
+            CudaLink {
+                arch: cuda_arch.as_ref(),
+                conditions: module
+                    .order
+                    .iter()
+                    .any(|&id| !module.handles[id].conditions.is_empty()),
+            },
         )?;
     }
     let executable = tools::build(

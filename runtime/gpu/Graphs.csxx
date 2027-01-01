@@ -249,6 +249,14 @@ internal struct GpuGraphStorage
     internal long MemoryId;
     internal nint Parent;
     internal nint EmbeddedHandle;
+    internal bool InsideCondition;
+    internal nint ConditionalBody;
+    internal int ActiveBodies;
+    internal nint Conditions;
+    internal int ConditionCount;
+    internal int ConditionDevice;
+    internal nint ConditionData;
+    internal nint ConditionHost;
     internal int VertexCount;
     internal nint Vertices;
     internal nint Tail;
@@ -358,7 +366,9 @@ internal static unsafe partial class GpuGraphs
             {
                 GpuGraphStorage* body = (GpuGraphStorage*)source->Storage;
                 if (body->Busy) rc = Cuda.cudaErrorNotReady;
-                else if (body->HasMemory && InstanceCount(body) != 0) rc = Cuda.cudaErrorInvalidValue;
+                else if (body->ActiveBodies != 0 || body->InsideCondition ||
+                         ((body->HasMemory || body->ConditionCount != 0) && InstanceCount(body) != 0))
+                    rc = Cuda.cudaErrorInvalidValue;
                 else
                 {
                     if (body->Explicit)
@@ -479,7 +489,7 @@ internal static unsafe partial class GpuGraphs
             return Cuda.cudaErrorInvalidResourceHandle;
         }
         GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
-        if (body->Parent != IntPtr.Zero || body->Status != Cuda.cudaStreamCaptureStatusNone)
+        if (body->Parent != IntPtr.Zero || body->Status != Cuda.cudaStreamCaptureStatusNone || body->ActiveBodies != 0)
         {
             Exit();
             return Cuda.cudaErrorInvalidValue;
@@ -595,13 +605,14 @@ internal static unsafe partial class GpuGraphs
         // race the same CANN model. The event remains valid if the old stream
         // was destroyed after submission.
         int rc;
-        if (body->Submission == 0L)
+        if (body->Submission == 0L || body->ConditionCount != 0)
         {
             rc = Cuda.cudaGetDevice(out int device);
             if (rc != 0) return rc;
+            if (body->Submission != 0L && device != body->Device) return Cuda.cudaErrorInvalidDevice;
             body->Device = device;
         }
-        if (body->Pending && (stream != body->LastStream || body->Unfenced))
+        if (body->Pending && (stream != body->LastStream || body->Unfenced || body->ConditionCount != 0))
         {
             rc = Drain(body);
             if (rc != 0) return rc;
@@ -614,7 +625,7 @@ internal static unsafe partial class GpuGraphs
         }
         // An explicit graph can fail after submitting a prefix. Fence
         // that prefix before allowing destruction or cross-stream reuse.
-        int submitted = body->Explicit ? RunDag(body,stream) : aclmdlRIExecuteAsync(body->Model, stream);
+        int submitted = body->Explicit ? RunGraph(body,stream) : aclmdlRIExecuteAsync(body->Model, stream);
         if (submitted != 0 && !body->Explicit) return submitted;
         body->LastStream = stream;
         body->Pending = true;
@@ -625,6 +636,12 @@ internal static unsafe partial class GpuGraphs
 
     private static int Release(GpuGraphStorage* body)
     {
+        if (body->ConditionCount != 0 && (body->Done != IntPtr.Zero || body->ConditionData != IntPtr.Zero))
+        {
+            int status = Cuda.cudaGetDevice(out int device);
+            if (status != 0) return status;
+            if (device != body->Device) return Cuda.cudaErrorInvalidDevice;
+        }
         int rc = Drain(body);
         if (rc != 0) return rc;
         if (body->Done != IntPtr.Zero)
@@ -633,7 +650,7 @@ internal static unsafe partial class GpuGraphs
             if (rc != 0) return rc;
             body->Done = IntPtr.Zero;
         }
-        return body->Explicit ? Cuda.cudaSuccess : aclmdlRIDestroy(body->Model);
+        return body->Explicit ? ReleaseConditions(body) : aclmdlRIDestroy(body->Model);
     }
 #endif
 }

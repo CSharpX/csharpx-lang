@@ -1,0 +1,19 @@
+using System;
+using static Cuda;
+
+nint graph = new IntPtr(4294967297L);
+nint dep = new IntPtr(4294967298L);
+Check(cudaGraphConditionalHandleCreate(out ulong first,graph));
+Check(cudaGraphConditionalHandleCreate(out ulong condition,graph,0xf0010123U,cudaGraphCondAssignDefault));
+if (first + 1UL != condition || condition != 0xf0000000abcdef12UL) throw new Exception("Handle size");
+cudaGraphNodeParams p = default;
+p.type = cudaGraphNodeTypeConditional;
+p.conditional = new cudaConditionalNodeParams { handle = condition, type = cudaGraphCondTypeWhile, size = 1U };
+unsafe
+{
+    Check(cudaGraphAddNode(out nint node,graph,(nint)(&dep),1UL,ref p));
+    if (node.ToInt64() != 4294967300L || *(nint*)p.conditional.phGraph_out != new IntPtr(4294967299L))
+        throw new Exception("Conditional body array");
+}
+if (cudaGraphConditionalHandleCreate(out ulong invalid,graph,0U,2U) != 534) throw new Exception("Native status");
+Console.WriteLine("CUDA conditional ABI passed");

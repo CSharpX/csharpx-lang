@@ -96,7 +96,8 @@ pub(in crate::gpu) fn launch_abi<'a>(
                         "host_index":(backend != Backend::Nvidia).then_some(7+params.len()+position),
                         "effects":effects[id].global_effects(i)})
                 }).collect::<Vec<_>>(),
-                "images":super::super::image::describe(&module.images[id]),
+                "images":super::super::image::describe(&module.handles[id].images),
+                "conditional_handles":module.handles[id].conditions,
                 "parameters":params
             }),
         );

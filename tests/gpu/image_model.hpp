@@ -20,6 +20,11 @@ static std::map<uintptr_t,size_t> deviceBlocks,hostBlocks;
 static int streamToken;
 static bool active;
 static std::map<void*,bool> events;
+#ifdef CONDITION_FAILURES
+static int checks, releases;
+#elif defined(CONDITION_COUNTS)
+static int checks, uploads;
+#endif
 static bool inside(void const* p,size_t n) {
     const auto k=uintptr_t(p);
     auto it=deviceBlocks.upper_bound(k);
@@ -31,6 +36,9 @@ extern "C" {
 int aclInit(const char*) { return 0; }
 int aclFinalizeReference(void*) {
     assert(deviceBlocks.empty() && hostBlocks.empty() && events.empty() && !active);
+#ifdef CONDITION_COUNTS
+    assert(uploads==5 && checks==39);
+#endif
     return 0;
 }
 int aclrtCreateStream(void** s) {
@@ -91,6 +99,9 @@ int aclrtMalloc(void** ptr,size_t size,int policy) {
     return 0;
 }
 int aclrtFree(void* ptr) {
+#ifdef CONDITION_FAILURES
+    if (deviceBlocks.at(uintptr_t(ptr))==64 && !releases++) return 942;
+#endif
     assert(deviceBlocks.erase(uintptr_t(ptr))==1);
     std::free(ptr);
     return 0;
@@ -112,6 +123,12 @@ int aclrtMemset(void* dst,size_t capacity,int value,size_t n) {
 }
 int aclrtMemcpyAsync(void* dst,size_t capacity,const void* src,size_t size,int kind,void* stream) {
     aclrtSynchronizeStream(stream);
+#ifdef CONDITION_FAILURES
+    if (kind==2 && size==4 && !checks++) return 941;
+#elif defined(CONDITION_COUNTS)
+    if (kind==2 && size==4) ++checks;
+    if (kind==1 && size==128) ++uploads;
+#endif
     return aclrtMemcpy(dst,capacity,src,size,kind);
 }
 int aclrtMemcpy2d(void* dst,size_t dp,const void* src,size_t sp,size_t width,size_t rows,int kind) {

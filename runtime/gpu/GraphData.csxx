@@ -14,6 +14,8 @@ internal struct GraphParams
     internal nint Event;
     internal nint Child;
     internal nint ChildStorage;
+    internal ulong Condition;
+    internal int ConditionType;
     internal nint Address;
     internal nint Reservation;
     internal bool OtherMemory;
@@ -68,6 +70,7 @@ internal static unsafe partial class GpuGraphs
     private static bool Updatable(GraphParams old, GraphParams next)
     {
         if (old.Kind != next.Kind) return false;
+        if (old.Kind == Cuda.cudaGraphNodeTypeConditional) return old.ConditionType == next.ConditionType;
         if (old.Kind == Cuda.cudaGraphNodeTypeMemcpy)
             return OneDimensional(old.Copy) && OneDimensional(next.Copy) && old.Copy.kind == next.Copy.kind;
         if (old.Kind == Cuda.cudaGraphNodeTypeMemset)
@@ -229,6 +232,7 @@ internal static unsafe partial class GpuGraphs
                 rc = Cuda.cudaLaunchKernel(k.func,k.gridDim,k.blockDim,k.kernelParams,k.sharedMemBytes,stream);
             }
             else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) rc = RunDag((GpuGraphStorage*)p.ChildStorage,stream);
+            else if (p.Kind == Cuda.cudaGraphNodeTypeConditional) rc = RunCondition(p,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeMemcpy) rc = Cuda.cudaMemcpy3DAsync(p.Copy,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeMemset) rc = RunFill(p.Fill,stream);
             else if (p.Kind == Cuda.cudaGraphNodeTypeHost) rc = Cuda.cudaLaunchHostFunc(stream,p.Host.fn,p.Host.userData);

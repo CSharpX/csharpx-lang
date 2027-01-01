@@ -22,7 +22,7 @@ pub(super) struct Module {
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
     pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
-    pub images: Vec<super::image::Uses>,
+    pub handles: Vec<super::handles::Uses>,
     pub globals: super::globals::Globals,
 }
 
@@ -187,6 +187,8 @@ static unsafe class Kernels {
         int vOffset, int vBatch, int vHead, int vRow, int vCapacity);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
+    [DllImport("__Internal", EntryPoint = "gpu_graph_set_conditional")]
+    static extern void cudaGraphSetConditional(ulong handle, uint value);
     [DllImport("__Internal", EntryPoint = "gpu_threadfence")]
     static extern void __threadfence();
     [DllImport("__Internal", EntryPoint = "gpu_threadfence_block")]
@@ -542,7 +544,7 @@ pub(super) fn check(
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let mut summary = check_calls(&mut program, &entries)?;
     globals.collect(&mut program, &summary.order)?;
-    let images = super::image::collect(&mut program, &summary.order)?;
+    let handles = super::handles::collect(&mut program, &summary.order)?;
     let spaces = if summary.private && !simt {
         super::spaces::infer(&mut program, &entries, &summary.order)?
     } else {
@@ -558,6 +560,11 @@ pub(super) fn check(
             continue;
         }
         let name = super::emit::name(f)?;
+        ensure!(
+            handles[id].conditions.is_empty()
+                || (!tiles.contains_key(&id) && !blocks.contains_key(&id)),
+            "{name}: update graph conditions in a separate ordinary kernel"
+        );
         ensure!(
             globals.used(id).is_empty() || (!tiles.contains_key(&id) && !blocks.contains_key(&id)),
             "{name}: pass device symbols explicitly to block-staged or whole-tile entries"
@@ -575,7 +582,7 @@ pub(super) fn check(
                 // AIV block staging owns the declared pointer spans. A surface
                 // write bypasses that staging and could race on the same GM line.
                 ensure!(
-                    !images[id].values().any(|image| image.write),
+                    !handles[id].images.values().any(|image| image.write),
                     "{name}: surface writes require a separate entry without A2/A3 block staging"
                 );
                 plan.check_scratch(*sync)?;
@@ -598,7 +605,7 @@ pub(super) fn check(
         program,
         records,
         symbols,
-        images,
+        handles,
         globals,
         generic,
         entries,

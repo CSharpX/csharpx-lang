@@ -59,6 +59,12 @@ internal static unsafe partial class GpuGraphs
         else if (p.Kind == Cuda.cudaGraphNodeTypeMemAlloc) output.Append("MemAlloc");
         else if (p.Kind == Cuda.cudaGraphNodeTypeMemFree) output.Append("MemFree");
         else if (p.Kind == Cuda.cudaGraphNodeTypeGraph) output.Append("ChildGraph");
+        else if (p.Kind == Cuda.cudaGraphNodeTypeConditional)
+        {
+            output.Append(p.ConditionType == Cuda.cudaGraphCondTypeIf ? "IF" : "WHILE");
+            if ((flags & (Cuda.cudaGraphDebugDotFlagsVerbose | Cuda.cudaGraphDebugDotFlagsConditionalNodeParams)) != 0U)
+                output.Append(" handle=").Append(p.Condition);
+        }
         else if (p.Kind == Cuda.cudaGraphNodeTypeKernel)
         {
             cudaKernelNodeParams k = p.Kernel;

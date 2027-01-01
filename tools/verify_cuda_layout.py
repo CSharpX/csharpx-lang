@@ -7,11 +7,11 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "Symbols", "ExternalResources", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DriverInterop", "Ipc", "CpuIpc", "Symbols", "ExternalResources", "GraphConditional", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaIpcMemHandle_t", "cudaIpcEventHandle_t", "cudaAsyncNotificationInfo_t", "cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
-         "cudaGraphNodeParams", "cudaKernelNodeParamsV2", "cudaMemsetParamsV2", "cudaHostNodeParamsV2",
+         "cudaGraphNodeParams", "cudaConditionalNodeParams", "cudaKernelNodeParamsV2", "cudaMemsetParamsV2", "cudaHostNodeParamsV2",
          "cudaMemcpyNodeParams", "cudaChildGraphNodeParams", "cudaEventWaitNodeParams", "cudaEventRecordNodeParams",
          "dim3", "cudaLaunchParams", "cudaLaunchConfig_t", "cudaFuncAttributes", "cudaUUID_t", "cudaDeviceProp", "cudaPos", "cudaExtent", "cudaPitchedPtr",
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",

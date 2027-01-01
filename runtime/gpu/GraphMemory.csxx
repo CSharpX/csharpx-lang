@@ -361,6 +361,16 @@ internal static unsafe partial class GpuGraphs
     internal static int CloseMemory(int device)
     {
         Enter();
+        for (GpuGraphHandle* item = (GpuGraphHandle*)first; item != null; item = (GpuGraphHandle*)item->Next)
+        {
+            GpuGraphStorage* body = (GpuGraphStorage*)item->Storage;
+            if (item->Exec && body->ConditionCount != 0 &&
+                (body->Busy || (body->ConditionData != IntPtr.Zero && body->ConditionDevice == device)))
+            {
+                Exit();
+                return Cuda.cudaErrorNotReady;
+            }
+        }
         bool any = allocations != IntPtr.Zero;
         Exit();
         return any ? TrimMemory(device,true) : Cuda.cudaSuccess;

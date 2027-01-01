@@ -454,6 +454,14 @@ impl Body<'_> {
                     .context("invalid precision intrinsic")?;
                 format!("csxx_{code}")
             }
+            Some("gpu_graph_set_conditional") => {
+                self.effects += 1;
+                if self.backend == Backend::Nvidia {
+                    "cudaGraphSetConditional".into()
+                } else {
+                    "csxx_set_condition".into()
+                }
+            }
             Some(s) if s.starts_with("gpu_image_") => {
                 self.effects += 1;
                 let op = &s["gpu_image_".len()..];

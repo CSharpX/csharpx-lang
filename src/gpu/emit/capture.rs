@@ -32,7 +32,7 @@ impl Binding<'_> {
         out: &mut String,
         params: &[(Type, String)],
         aclnn: Option<(&str, bool)>,
-        images: &super::super::image::Uses,
+        handles: &super::super::handles::Uses,
         symbols: &super::super::globals::Globals,
     ) -> Result<()> {
         let Self {
@@ -44,6 +44,7 @@ impl Binding<'_> {
             trace,
             ..
         } = *self;
+        let images = &handles.images;
         let mut fields = Vec::new();
         if !tile {
             for dim in ["gx", "gy", "gz", "bx", "by", "bz"] {
@@ -72,6 +73,13 @@ impl Binding<'_> {
                     anyhow::bail!("missing scalar image parameter {index} for '{name}'");
                 };
                 *slot = format!("image{index}");
+            }
+            for index in &handles.conditions {
+                let arg = format!("v{index}");
+                let Some(slot) = original.iter_mut().find(|s| **s == arg) else {
+                    anyhow::bail!("missing condition parameter {index} for '{name}'");
+                };
+                *slot = format!("condition{index}");
             }
         }
         // Hidden storage is resolved on every replay for the selected
@@ -131,6 +139,12 @@ impl Binding<'_> {
             writeln!(
                 out,
                 "        status = GpuSymbols.ResolveOnDevice(new System.IntPtr({token}L), {bytes}UL, symbolDevice, out nint global{i});\n        if (status != 0) return status;"
+            )?;
+        }
+        for index in &handles.conditions {
+            writeln!(
+                out,
+                "        status = GpuGraphs.BindCondition(v{index}, stream, capture, out ulong condition{index});\n        if (status != 0) return status;"
             )?;
         }
         if images.is_empty() {

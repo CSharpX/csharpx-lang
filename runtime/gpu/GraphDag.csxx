@@ -218,6 +218,7 @@ internal static unsafe partial class GpuGraphs
 
     private static void DropDag(GpuGraphStorage* body)
     {
+        DropConditions(body);
         DropUsers(body->Users);
         nint cursor = body->Vertices;
         while (cursor != IntPtr.Zero)
@@ -236,7 +237,8 @@ internal static unsafe partial class GpuGraphs
             GraphVertex* victim = Locate(node,out nint owner);
             if ((nint)victim == IntPtr.Zero) return BadNode;
             GpuGraphStorage* body = (GpuGraphStorage*)owner;
-            if (body->Status != Cuda.cudaStreamCaptureStatusNone || body->HasMemory) return BadNode;
+            if (body->Status != Cuda.cudaStreamCaptureStatusNone || body->HasMemory ||
+                ConditionRoot(body)->ActiveBodies != 0) return BadNode;
             nint cursor = body->Vertices;
             nint previous = IntPtr.Zero;
             while (cursor != IntPtr.Zero)
@@ -265,6 +267,8 @@ internal static unsafe partial class GpuGraphs
                 cursor = link->Next;
             }
             body->VertexCount--;
+            if (victim->Data.Kind == Cuda.cudaGraphNodeTypeConditional)
+                DetachCondition(ConditionRoot(body),victim->Data);
             DropVertex(victim);
             return Cuda.cudaSuccess;
         }
@@ -527,8 +531,14 @@ internal static unsafe partial class GpuGraphs
     {
         problem = IntPtr.Zero;
         snapshot = default;
+        if (owner->InsideCondition)
+        {
+            int allowed = CheckBodyNode(data);
+            if (allowed != 0) return allowed;
+        }
         if (MemoryNode(data.Kind)) return BindMemory(owner,data,executable,out snapshot);
-        if (data.Kind != Cuda.cudaGraphNodeTypeGraph)
+        bool conditional = data.Kind == Cuda.cudaGraphNodeTypeConditional;
+        if (!conditional && data.Kind != Cuda.cudaGraphNodeTypeGraph)
         {
             snapshot = Snapshot(data);
             return Cuda.cudaSuccess;
@@ -538,6 +548,7 @@ internal static unsafe partial class GpuGraphs
         {
             int rc = Dag(data.Child,false,out source);
             if (rc != 0) return rc;
+            if (((GpuGraphStorage*)source)->InsideCondition) return BadNode;
         }
         // Avoid recursive ownership, and bound native stack use for
         // deeply nested graphs. Flat node chains use iterative walks.
@@ -550,9 +561,12 @@ internal static unsafe partial class GpuGraphs
             GpuGraphStorage* item = (GpuGraphStorage*)cursor;
             cursor = item->Parent;
         }
-        int status = DuplicateInto((GpuGraphStorage*)source,executable,(nint)owner,out nint storage,out problem);
+        int status = DuplicateInto((GpuGraphStorage*)source,executable,(nint)owner,
+            out nint storage,out problem,conditional || owner->InsideCondition);
         if (status != 0) return status;
         snapshot.Kind = data.Kind;
+        snapshot.Condition = data.Condition;
+        snapshot.ConditionType = data.ConditionType;
         snapshot.ChildStorage = storage;
         if (!executable)
         {
@@ -570,18 +584,25 @@ internal static unsafe partial class GpuGraphs
     private static int Duplicate(GpuGraphStorage* body, bool executable, out nint storage, out nint problem)
         => DuplicateInto(body,executable,IntPtr.Zero,out storage,out problem);
 
-    private static int DuplicateInto(GpuGraphStorage* body, bool executable, nint parent, out nint storage, out nint problem)
+    private static int DuplicateInto(GpuGraphStorage* body, bool executable, nint parent,
+        out nint storage, out nint problem, bool insideCondition = false)
     {
         storage = IntPtr.Zero;
         problem = IntPtr.Zero;
         if (body->HasMemory && (!executable || parent != IntPtr.Zero)) return Cuda.cudaErrorNotSupported;
+        if (body->ActiveBodies != 0 || (body->InsideCondition && !insideCondition)) return BadNode;
+        if (body->ConditionCount != 0 && (!executable || parent != IntPtr.Zero || insideCondition))
+            return Cuda.cudaErrorNotSupported;
         GpuGraphStorage* copy = NewDag();
         if (executable) copy->MemoryId = body->MemoryId;
         copy->Parent = parent;
+        copy->InsideCondition = insideCondition;
         bool success = false;
         try
         {
-            int copied = CopyUsers(body->Users,out nint retained);
+            int copied = CopyConditions(body,copy);
+            if (copied != 0) return copied;
+            copied = CopyUsers(body->Users,out nint retained);
             if (copied != 0) return copied;
             copy->Users = retained;
             nint cursor = body->Vertices;
@@ -689,7 +710,8 @@ internal static unsafe partial class GpuGraphs
 
     internal static int Replace(nint exec, nint node, bool executable, GraphParams data)
     {
-        if (MemoryNode(data.Kind)) return Cuda.cudaErrorNotSupported;
+        if (MemoryNode(data.Kind) || data.Kind == Cuda.cudaGraphNodeTypeConditional)
+            return Cuda.cudaErrorNotSupported;
         int rc = ValidateParams(data);
         if (rc != 0) return rc;
         Enter();

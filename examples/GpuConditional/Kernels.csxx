@@ -1,0 +1,25 @@
+static unsafe class Kernels
+{
+    private static void Set(ulong condition, int remaining)
+        => cudaGraphSetConditional(condition, remaining > 0 ? 1U : 0U);
+
+    public static void Begin(int* state, ulong loop)
+    {
+        if (threadIdx.x == 0) Set(loop,state[0]);
+    }
+
+    public static void Step(int* state, ulong loop)
+    {
+        if (threadIdx.x != 0) return;
+        state[0]--;
+        state[1] += 2;
+        Set(loop,state[0]);
+    }
+
+    public static void Once(int* state, ulong enabled)
+    {
+        if (threadIdx.x != 0) return;
+        state[2]++;
+        cudaGraphSetConditional(enabled,0U);
+    }
+}

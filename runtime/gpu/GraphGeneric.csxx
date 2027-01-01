@@ -67,6 +67,7 @@ public unsafe struct cudaGraphNodeParams
     [FieldOffset(16)] public cudaExternalSemaphoreWaitNodeParamsV2 extSemWait;
     [FieldOffset(16)] public cudaMemAllocNodeParamsV2 alloc;
     [FieldOffset(16)] public cudaMemFreeNodeParams free;
+    [FieldOffset(16)] public cudaConditionalNodeParams conditional;
     [FieldOffset(248)] public long reserved2;
 }
 
@@ -91,6 +92,8 @@ public static partial class Cuda
         if (rc != 0) return rc;
         if (p.type == cudaGraphNodeTypeMemAlloc)
             return GpuGraphs.AllocateGeneric(out node,graph,dependencies,edgeData,count,ref p);
+        if (p.type == cudaGraphNodeTypeConditional)
+            return GpuGraphs.AddCondition(out node,graph,dependencies,edgeData,count,ref p);
         return GpuGraphs.Add(out node,graph,dependencies,count,data,edgeData);
     }
     public static int cudaGraphNodeSetParams(nint node, ref cudaGraphNodeParams p)
@@ -162,6 +165,7 @@ internal static unsafe partial class GpuGraphs
             used = sizeof(cudaMemFreeNodeParams);
             data.Address = p.free.dptr;
         }
+        else if (p.type == Cuda.cudaGraphNodeTypeConditional) used = sizeof(cudaConditionalNodeParams);
         else if (p.type != Cuda.cudaGraphNodeTypeEmpty)
         {
             if (p.type < 0 || p.type >= Cuda.cudaGraphNodeTypeCount || p.type == 12) return BadNode;

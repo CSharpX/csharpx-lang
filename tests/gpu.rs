@@ -1267,6 +1267,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/ExternalResources.csxx").unwrap(),
         ),
         (
+            "GraphConditional.csxx",
+            fs::read_to_string("runtime/gpu/GraphConditional.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2742,10 +2746,63 @@ fn texture_objects_validate_views_lifetime_graph_replay_and_sampling() {
 }
 
 #[test]
+fn conditional_graphs_bind_handles_and_snapshot_nested_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuConditional").join(file),
+            root.join(file),
+        )
+        .unwrap();
+    }
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        for name in ["Begin", "Step", "Once"] {
+            let entry = &plan["launch_abi"][name];
+            assert_eq!(entry["conditional_handles"], serde_json::json!([1]));
+            assert_eq!(entry["raw_extent"], 16);
+        }
+        let code = success(&mut gpu("emit", root, backend));
+        assert!(code.contains(if backend == "nvidia" {
+            "cudaGraphSetConditional("
+        } else {
+            "csxx_set_condition("
+        }));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Conditional graph passed 5 launches and 17 iterations\n"
+    );
+    fs::copy("tests/gpu/ConditionalState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Conditional state passed\n"
+        );
+    }
+}
+
+#[test]
 fn texture_handles_require_direct_consistent_parameters() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Kernels.csxx");
     for (method, diagnostic) in [
+        (
+            "cudaGraphSetConditional(7UL,1U);",
+            "a graph conditional handle passed directly",
+        ),
+        (
+            "cudaGraphSetConditional(t,0U); t++;",
+            "only as a graph conditional handle",
+        ),
+        (
+            "cudaGraphSetConditional(t,0U); y[0]=tex2D<float>(t,1,2);",
+            "conflicting handle types",
+        ),
         (
             "y[0]=tex2D<float>(t+1UL,1,2);",
             "passed directly from a ulong parameter",
@@ -3230,6 +3287,16 @@ fn external_cuda_abi_preserves_nested_unions_array_stride_and_v2_entry_points() 
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn conditional_cuda_abi_preserves_handle_width_and_borrowed_body_array() {
+    mock_cuda_abi(
+        "cuda_conditional.c",
+        "CudaConditional.csxx",
+        "CUDA conditional ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -3281,6 +3348,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Ipc.csxx",
         "Symbols.csxx",
         "ExternalResources.csxx",
+        "GraphConditional.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

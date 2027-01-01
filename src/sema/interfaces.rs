@@ -96,6 +96,13 @@ impl Contracts {
     }
 
     pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
+        if target.object_root() {
+            return match source {
+                Type::String | Type::Array(_) | Type::Matrix(..) | Type::ArrayBase => true,
+                Type::Class(name) => !self.is_com_type(name) && !name.starts_with('<'),
+                _ => false,
+            };
+        }
         if *target == Type::ArrayBase && matches!(source, Type::Array(_) | Type::Matrix(..)) {
             return true;
         }
@@ -229,7 +236,15 @@ impl Checker<'_> {
                 kind: E::Borrow(Box::new(value)),
             });
         }
-        if ty == Type::ArrayBase && matches!(value.ty, Type::Array(_) | Type::Matrix(..)) {
+        if ty.object_root() && self.boxable(&value.ty) {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::BoxValue, vec![value]),
+            });
+        }
+        if (ty == Type::ArrayBase || ty.object_root())
+            && matches!(value.ty, Type::Array(_) | Type::Matrix(..))
+        {
             return Ok(Expr {
                 ty,
                 kind: E::Builtin(crate::hir::Builtin::EraseArray, vec![value]),

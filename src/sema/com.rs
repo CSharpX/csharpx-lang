@@ -385,6 +385,16 @@ impl Checker<'_> {
             if value.ty == Null {
                 return self.convert(loc, value, target_ty.clone()).map(Some);
             }
+        }
+        if target_ty.object_root() && self.standard_implicit(&value.ty, target_ty) {
+            return self.convert(loc, value, target_ty.clone()).map(Some);
+        }
+        if value.ty.object_root()
+            && let Some(result) = self.object_cast(value.clone(), target_ty, is_as)
+        {
+            return Ok(Some(result));
+        }
+        if is_as {
             if self.nullable_inner(target_ty).is_some() {
                 if self.standard_implicit(&value.ty, target_ty) {
                     return self.convert(loc, value, target_ty.clone()).map(Some);

@@ -1,0 +1,2 @@
+using System;
+object v = 42; var w = v as int;

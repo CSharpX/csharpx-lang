@@ -356,6 +356,7 @@ impl<'a> Checker<'a> {
                         && crate::tuples::value(&inner)
                         && self.implicit_kind(src, &inner, user))
             })
+            || (target.object_root() && self.boxable(source))
             || self.contracts.accepts(target, source)
             || (user && self.has_user_conversion(source, target, None))
     }

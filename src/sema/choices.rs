@@ -316,7 +316,8 @@ impl Checker<'_> {
             return Ok(b.clone());
         }
         for (target, source) in [(a, b), (b, a)] {
-            if self.tuple_operand(target) && self.implicit(source, target) {
+            if (target.object_root() || self.tuple_operand(target)) && self.implicit(source, target)
+            {
                 return Ok(target.clone());
             }
         }

@@ -732,10 +732,14 @@ impl Checker<'_> {
             );
             let mut values = Vec::with_capacity(2);
             for arg in args {
-                let value = self.expr(arg)?;
+                let mut value = self.expr(arg)?;
+                if self.boxable(&value.ty) {
+                    value =
+                        self.convert_scalar(loc, value, Type::Class(crate::stdlib::OBJECT.into()))?;
+                }
                 ensure!(
                     value.ty.reference() || value.ty == Type::Null,
-                    "{loc}: error CSXX2003: ReferenceEquals expects references. Boxing '{}' is unavailable",
+                    "{loc}: error CSXX2003: ReferenceEquals expects references. Cannot box '{}'",
                     value.ty
                 );
                 values.push(value);
@@ -2089,7 +2093,10 @@ impl Checker<'_> {
         }
         if (crate::stdlib::collection(&self.definition.class)
             || crate::stdlib::is_priority_queue(&self.definition.class)
-            || self.definition.class == crate::stdlib::ARRAY_CLASS
+            || matches!(
+                self.definition.class.as_str(),
+                crate::stdlib::ARRAY_CLASS | crate::stdlib::OBJECT
+            )
             || (matches!(
                 self.definition.class.split('<').next(),
                 Some(crate::stdlib::LINQ | crate::stdlib::ARRAY_LIST_VIEW)

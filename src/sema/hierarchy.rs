@@ -174,6 +174,20 @@ impl Contracts {
                         .push(name.clone());
                 }
             }
+            // Only install the common root in programs that request
+            // System.Object. It has no layout fields or constructor work.
+            if classes.contains_key(crate::stdlib::OBJECT)
+                && c.name != crate::stdlib::OBJECT
+                && !c.interface
+                && !c.static_class
+                && c.com_import.is_none()
+                && !c.name.starts_with('<')
+            {
+                contracts
+                    .parents
+                    .entry(c.name.clone())
+                    .or_insert_with(|| crate::stdlib::OBJECT.into());
+            }
         }
         let mut layouts = HashMap::new();
         for class in files.iter().flat_map(|f| &f.classes) {
@@ -316,7 +330,10 @@ impl Contracts {
                 && !class.interface
                 && !class.static_class
                 && class.com_import.is_none()
-                && (contracts.parents.contains_key(&class.name)
+                && (contracts
+                    .parents
+                    .get(&class.name)
+                    .is_some_and(|p| p != crate::stdlib::OBJECT)
                     || class.methods.iter().any(|m| m.name == "#init"))
                 && !class.methods.iter().any(|m| m.name == "<ctor>")
             {
@@ -440,9 +457,10 @@ impl Contracts {
                     m.loc,
                     m.name
                 );
-            } else if let Some((_, base)) = parent {
+            } else if let Some((base_id, base)) = parent {
                 ensure!(
-                    base.access == Access::Private
+                    definitions[base_id].class == crate::stdlib::OBJECT
+                        || base.access == Access::Private
                         || (m.hides_base && base.dispatch != Dispatch::Abstract),
                     "{}: error CSXX2020: '{}' hides an inherited method, use override for its slot or new for a separate non-abstract member",
                     m.loc,

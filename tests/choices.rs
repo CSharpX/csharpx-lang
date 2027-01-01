@@ -27,6 +27,37 @@ fn profiles(source: &str, expected: &str) {
 }
 
 #[test]
+fn boxed_object_dispatch_and_payloads_match_roslyn() {
+    profiles(
+        include_str!("compatibility/match/boxed_exact.csxx"),
+        "True\nFalse\n17\n17\nbad number\nnull\nTrue\n36\nFalse\n36\nhi\nhi\nTrue\n6\nFalse\nTrue\nFalse\nTrue\nFalse\nFalse\nFalse\nFalse\n123\n17\nTrue\nFalse\n17\n",
+    );
+    profiles(
+        include_str!("compatibility/match/boxed_gc.csxx"),
+        "True\nTrue\nTrue\nPlain\nSystem.Object\nTrue\nTrue\nTrue\nSystem.Int32[,]\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n",
+    );
+    profiles(
+        include_str!("compatibility/match/boxed_keys.csxx"),
+        "4\nint\nlong\nstring\ncustom\nTrue\n3\nTrue\n5\nTrue a\n2\n",
+    );
+}
+
+#[test]
+fn boxed_objects_forbid_ref_like_values_and_implicit_unboxing() {
+    for source in [
+        include_str!("compatibility/reject/boxed_span.csxx"),
+        include_str!("compatibility/reject/boxed_ref.csxx"),
+        include_str!("compatibility/reject/boxed_as.csxx"),
+        include_str!("compatibility/reject/boxed_implicit.csxx"),
+    ] {
+        let out = invoke(source, "check", false);
+        assert!(!out.status.success(), "{source}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("CSXX2003"), "{error}");
+    }
+}
+
+#[test]
 fn shared_sources_preserve_order_and_skip_unselected_paths() {
     profiles(
         include_str!("compatibility/match/conditional_chain.csxx"),

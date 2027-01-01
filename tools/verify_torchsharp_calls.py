@@ -86,7 +86,8 @@ def generate(report, owner, matched_only, methods=None):
     ]
     if owner in ("torch.nn.init","torch.nn.utils.rnn","torch.linalg"):
         lines.insert(5,f"using static TorchSharp.{owner};")
-    if owner in ("torch", "torch.Tensor"):
+    accessor = owner == "Utils.TensorAccessor"
+    if owner in ("torch", "torch.Tensor") or accessor:
         lines.insert(1, "using CSharpX;")
         lines.insert(2, "using Utils = TorchSharp.Utils;")
         if owner == "torch.Tensor":
@@ -100,16 +101,17 @@ def generate(report, owner, matched_only, methods=None):
             # Close generic module containers and scalar accessors with
             # concrete types satisfying the original constraints.
             generic = f" {name}<T>(" in header
-            element = "float" if owner == "torch.Tensor" else "Linear"
-            bound = re.sub(r"\bT\b", element, header) if generic else header
+            element = "float" if owner == "torch.Tensor" or accessor else "Linear"
+            bound = re.sub(r"\bT\b", element, header) if generic or accessor else header
             # Disambiguate torch.nn.Module from the experimental Modules.Module.
             bound = re.sub(r"(?<![\w.])Module\b", "nn.Module", bound)
             callee = f"{name}<{element}>" if generic else name
-            instance = owner == "torch.Tensor" and not bound.startswith("static ")
+            instance = (owner == "torch.Tensor" or accessor) and not bound.startswith("static ")
             result, args = declaration(callee, "static "+bound if instance else bound)
             params = ", ".join(f"{arg[0].removeprefix('params ')} p{i}" for i, arg in enumerate(args))
             if instance:
-                params = "Tensor receiver"+(", "+params if params else "")
+                receiver = "Utils.TensorAccessor<float>" if accessor else "Tensor"
+                params = f"{receiver} receiver"+(", "+params if params else "")
             cases = list(expressions(args))
             if len(args) == 1 and args[0][0].startswith("params "):
                 cases.extend([("empty", []), ("expanded", ["p0[0]", "p0[1]"])])
@@ -136,7 +138,7 @@ def main():
     parser.add_argument("report", type=Path, help="gpu_api --json output")
     parser.add_argument("--backend", choices=TARGETS, action="append")
     parser.add_argument("--source", type=Path, help="save the generated CSharpX for inspection")
-    parser.add_argument("--owner", choices=("torch", "torch.Tensor", "torch.autograd", "torch.linalg",
+    parser.add_argument("--owner", choices=("torch", "torch.Tensor", "Utils.TensorAccessor", "torch.autograd", "torch.linalg",
                                             "torch.nn.functional", "torch.nn", "torch.nn.init", "torch.nn.utils.rnn"),
                         default="torch.nn.functional")
     parser.add_argument("--method", action="append", help="restrict checks to one or more method names")

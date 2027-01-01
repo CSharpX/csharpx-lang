@@ -128,9 +128,10 @@ public sealed class TensorAccessor<T> : IDisposable, IEnumerable<T> where T : un
     }
     public static bool operator !=(TensorAccessor<T> left, TensorAccessor<T> right) => !(left == right);
     public bool Equals(TensorAccessor<T> other) => this == other;
+    public override bool Equals(object obj) => obj is TensorAccessor<T> other && this == other;
 
     // Use the same logical order as Equals, independent of device and strides.
-    public int GetHashCode()
+    public override int GetHashCode()
     {
         var tensor = Checked();
         var values = tensor.AccessStorage<T>();

@@ -599,8 +599,9 @@ loss.backward();
   copies the logical values into independent `System.Array` storage.
   Scalars become a one-element `T[]`. Ranks 1–32 preserve dimension
   lengths, including zero. Cast the result back to its concrete type,
-  for example `(float[,,])accessor.ToNDArray()`. The boxed
-  `Equals(object)` overload still needs compiler support.
+  for example `(float[,,])accessor.ToNDArray()`. The `Equals(object)`
+  override uses the same logical sequence as typed equality, including
+  when the receiver is stored in an `object` variable.
 - Most [integer and FP64 math](../libraries/TorchSharp/NumericOps.csxx)
   runs on the host. Integer arithmetic preserves 64-bit values, integer sums
   default to Int64 and true division defaults to Float32. Double storage and

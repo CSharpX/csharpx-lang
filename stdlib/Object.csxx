@@ -1,0 +1,23 @@
+namespace System;
+
+public class Object
+{
+    public virtual bool Equals(object obj)
+    {
+        if (this is string text && obj is string other) return text == other;
+        return object.ReferenceEquals(this, obj);
+    }
+    public virtual int GetHashCode() => Intrinsic.Hash(this);
+    // The compiler specializes the default body with the closed class names.
+    public virtual string ToString() => "System.Object";
+
+    public static bool Equals(object objA, object objB)
+    {
+        if (object.ReferenceEquals(objA, objB)) return true;
+        if (objA is null || objB is null) return false;
+        return objA.Equals(objB);
+    }
+
+    public static bool ReferenceEquals(object objA, object objB)
+        => object.ReferenceEquals(objA, objB);
+}

@@ -357,6 +357,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::MarshalWrite { .. }
                 | Op::MarshalCopyToPtr
                 | Op::MarshalCopyFromPtr
+                | Op::UnboxValue
                 | Op::InvalidCast
                 | Op::ComCreate { .. }
                 | Op::ComQueryInterface { .. }
@@ -467,6 +468,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         Builtin(
             Op::ScalarText
             | Op::RectangularCopy
+            | Op::BoxValue
             | Op::FlatArrayView
             | Op::TaskCompleted
             | Op::TaskFaulted

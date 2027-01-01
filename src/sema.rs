@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 mod aggregates;
 mod discovery;
 pub(crate) use discovery::Discovery;
+mod boxing;
 mod callbacks;
 mod choices;
 mod collections;
@@ -631,6 +632,9 @@ pub(crate) fn check_round(
             entry.is_none(),
             "error CSXX2012: libraries cannot define an entry point"
         ),
+    }
+    if classes.contains(crate::stdlib::OBJECT) {
+        boxing::lower(&definitions, &mut functions, &contracts, expansion);
     }
     record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
     if memory_profile.is_no_gc() && !matches!(mode, Mode::Validation) {
@@ -1630,6 +1634,29 @@ impl<'a> Checker<'a> {
             }
             A::Present(expected, subject) => {
                 let value = self.expr(subject)?;
+                if let Some(target) = expected {
+                    if target.object_root()
+                        && (self.boxable(&value.ty) || self.contracts.accepts(target, &value.ty))
+                    {
+                        if self.nullable_inner(&value.ty).is_some() {
+                            return Ok(Expr {
+                                ty: Bool,
+                                kind: E::Field(Box::new(value), 1),
+                            });
+                        }
+                        return Ok(if value.ty.reference() {
+                            null_test(value, false)
+                        } else {
+                            constant(Bool, 1)
+                        });
+                    }
+                    if value.ty.object_root() {
+                        self.validate_type(loc, target)?;
+                        if let Some(test) = self.object_pattern(value.clone(), target) {
+                            return Ok(test);
+                        }
+                    }
+                }
                 if let Some(inner) = self.nullable_inner(&value.ty) {
                     if let Some(ty) = expected {
                         self.validate_type(loc, ty)?;
@@ -1716,7 +1743,26 @@ impl<'a> Checker<'a> {
                 let mut value = self.expr(subject)?;
                 if let Some(expected) = expected_ty {
                     self.validate_type(loc, expected)?;
-                    if value.ty == Type::ArrayBase
+                    if expected.object_root()
+                        && (self.boxable(&value.ty) || self.contracts.accepts(expected, &value.ty))
+                    {
+                        value = self.convert_scalar(loc, value, expected.clone())?;
+                    } else if value.ty.object_root() && self.boxable(expected) {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Builtin(crate::hir::Builtin::UnboxValue, vec![value]),
+                        };
+                    } else if value.ty.object_root()
+                        && matches!(
+                            expected,
+                            Type::Array(_) | Type::Matrix(..) | Type::ArrayBase | Type::String
+                        )
+                    {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::AsInterface(Box::new(value)),
+                        };
+                    } else if value.ty == Type::ArrayBase
                         && matches!(expected, Type::Array(_) | Type::Matrix(..))
                     {
                         value = Expr {

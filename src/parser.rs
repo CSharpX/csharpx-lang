@@ -457,6 +457,7 @@ impl<'a> Reader<'a> {
             "nint" => Ok(Type::Struct(crate::stdlib::INT_PTR.into())),
             "nuint" => Ok(Type::Struct(crate::stdlib::UINT_PTR.into())),
             "string" => Ok(Type::String),
+            "object" => Ok(Type::Struct(crate::stdlib::OBJECT.into())),
             _ if matches!(
                 node.kind(),
                 "identifier" | "qualified_name" | "alias_qualified_name" | "generic_name"
@@ -1566,11 +1567,13 @@ impl<'a> Reader<'a> {
             [base, dot, id]
                 if function.kind() == "member_access_expression" && dot.kind() == "." =>
             {
-                if base.kind() == "predefined_type"
-                    && self.text(*base) == "object"
-                    && self.text(*id) == "ReferenceEquals"
-                {
-                    return Ok(ExprKind::Call("#referenceEquals".into(), args));
+                if base.kind() == "predefined_type" && self.text(*base) == "object" {
+                    if self.text(*id) == "ReferenceEquals" {
+                        return Ok(ExprKind::Call("#referenceEquals".into(), args));
+                    }
+                    if self.text(*id) == "Equals" {
+                        return Ok(ExprKind::Call("System.Object.Equals".into(), args));
+                    }
                 }
                 if !Self::dotted_receiver(*base) || self.constructed_receiver(*base)? {
                     return self.call_member(*self.receiver(*base)?, *id, args);

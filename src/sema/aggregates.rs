@@ -725,41 +725,6 @@ impl Checker<'_> {
 
     // C# prints arrays using the element type's metadata name, even when
     // that type is itself a closed generic. Keep compiler markers private.
-    fn record_type_name(&self, ty: &Type) -> String {
-        match ty {
-            Char => "System.Char".into(),
-            SByte => "System.SByte".into(),
-            Byte => "System.Byte".into(),
-            Short => "System.Int16".into(),
-            UShort => "System.UInt16".into(),
-            Type::Half => "System.Half".into(),
-            Type::BFloat16 => "CSharpX.BFloat16".into(),
-            Int => "System.Int32".into(),
-            UInt => "System.UInt32".into(),
-            Long => "System.Int64".into(),
-            ULong => "System.UInt64".into(),
-            Float => "System.Single".into(),
-            Double => "System.Double".into(),
-            Decimal => "System.Decimal".into(),
-            Bool => "System.Boolean".into(),
-            Type::String => "System.String".into(),
-            Type::Array(inner) => format!("{}[]", self.record_type_name(inner)),
-            Type::Class(name) | Type::Struct(name)
-                if !self.expansion.closed_args(name).is_empty() =>
-            {
-                let args = self.expansion.closed_args(name);
-                let base = name.split('<').next().unwrap();
-                let arguments = args
-                    .iter()
-                    .map(|ty| self.record_type_name(ty))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("{base}`{}[{arguments}]", args.len())
-            }
-            _ => ty.to_string(),
-        }
-    }
-
     // Generated printers are also checked for unused generic records. A
     // validation-only witness cannot be formatted and never reaches LLVM.
     pub(super) fn record_value(&mut self, loc: &Loc, field: Expr) -> Result<Expr> {
@@ -785,7 +750,7 @@ impl Checker<'_> {
             let get = || local(slot, field.ty.clone());
             let mut value = match self.format_to_string(loc, get())? {
                 Ok(custom) => custom,
-                Err(_) => text(self.record_type_name(&field.ty)),
+                Err(_) => text(self.expansion.runtime_type_name(&field.ty)),
             };
             // The tag check guards the type refinement. Interfaces and
             // references to a base class print the concrete type.
@@ -807,7 +772,7 @@ impl Checker<'_> {
                 };
                 let desc = match self.format_to_string(loc, cast)? {
                     Ok(custom) => custom,
-                    Err(_) => text(self.record_type_name(&actual)),
+                    Err(_) => text(self.expansion.runtime_type_name(&actual)),
                 };
                 value = self.choice(loc, test, desc, value)?;
             }
@@ -819,7 +784,7 @@ impl Checker<'_> {
         let slot = self.locals.len();
         let array = match &field.ty {
             Type::Class(owner) if self.contracts.records.contains(owner) => None,
-            Type::Array(_) => Some(text(self.record_type_name(&field.ty))),
+            Type::Array(_) => Some(text(self.expansion.runtime_type_name(&field.ty))),
             _ => return Ok(field),
         };
         self.locals.push(field.ty.clone());
@@ -1615,5 +1580,45 @@ impl Checker<'_> {
             statements.push(for_stmt);
         }
         Ok(Stmt::Block(statements))
+    }
+}
+
+impl crate::generics::Expansion {
+    pub(super) fn runtime_type_name(&self, ty: &Type) -> String {
+        match ty {
+            Char => "System.Char".into(),
+            SByte => "System.SByte".into(),
+            Byte => "System.Byte".into(),
+            Short => "System.Int16".into(),
+            UShort => "System.UInt16".into(),
+            Type::Half => "System.Half".into(),
+            Type::BFloat16 => "CSharpX.BFloat16".into(),
+            Int => "System.Int32".into(),
+            UInt => "System.UInt32".into(),
+            Long => "System.Int64".into(),
+            ULong => "System.UInt64".into(),
+            Float => "System.Single".into(),
+            Double => "System.Double".into(),
+            Decimal => "System.Decimal".into(),
+            Bool => "System.Boolean".into(),
+            Type::String => "System.String".into(),
+            Type::Array(inner) => format!("{}[]", self.runtime_type_name(inner)),
+            Type::Matrix(inner, rank) => format!(
+                "{}[{}]",
+                self.runtime_type_name(inner),
+                ",".repeat(rank - 1)
+            ),
+            Type::Class(name) | Type::Struct(name) if !self.closed_args(name).is_empty() => {
+                let args = self.closed_args(name);
+                let base = name.split('<').next().unwrap();
+                let arguments = args
+                    .iter()
+                    .map(|ty| self.runtime_type_name(ty))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{base}`{}[{arguments}]", args.len())
+            }
+            _ => ty.to_string(),
+        }
     }
 }

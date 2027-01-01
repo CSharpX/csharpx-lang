@@ -1,5 +1,17 @@
 {
   "match": {
+    "arraybounds": { "stdout": "0:5:-1\n6:2:0:2\n9:0:8\n0:1\nlower\nupper\nlength\n" },
+    "captured_out": { "stdout": "1\n5\n19\n24\n24\n1\n21\n2\nretained\n37\n42\n42\n50\n51\n" },
+    "inherited_enumeration": { "stdout": "15\n14\n83\nFalse\n4\n10\n20\n" },
+    "inverse_hyperbolic": { "stdout": "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" },
+    "nested_interface": { "stdout": "6\n11\n13\n20\n" },
+    "open_reference_patterns": { "stdout": "5\nTrue\n5\nTrue\nTrue\n-1\n7\nFalse\nTrue\nTrue\n-1\n2\n6\n" },
+    "qualified_patterns": { "stdout": "True\nTrue\nTrue\nFalse\nTrue\nTrue\n1\nTrue\nTrue\nTrue\nFalse\nTrue\nTrue\nTrue\nTrue\n" },
+    "reference_tuple": { "stdout": "weights\ndynamic\n6\nTrue\nFalse\n" },
+    "tuple_initializers": { "stdout": "first41\nlast42\nvalue\npair17\n6\n7\n" },
+    "boxed_exact": { "stdout": "True\nFalse\n17\n17\nbad number\nnull\nTrue\n36\nFalse\n36\nhi\nhi\nTrue\n6\nFalse\nTrue\nFalse\nTrue\nFalse\nFalse\nFalse\nFalse\n123\n17\nTrue\nFalse\n17\n" },
+    "boxed_gc": { "stdout": "True\nTrue\nTrue\nPlain\nSystem.Object\nTrue\nTrue\nTrue\nSystem.Int32[,]\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" },
+    "boxed_keys": { "stdout": "4\nint\nlong\nstring\ncustom\nTrue\n3\nTrue\n5\nTrue a\n2\n" },
     "arrayfactory": { "stdout": "3:24:3:9.5\n0:7\nabc24\n0\n3\n" },
     "arraybase": { "stdout": "17\n11\nwrong element\nTrue\nTrue\nFalse\n6\nTrue\n0\n" },
     "arraymore": { "stdout": "True\nTrue\nTrue\nTrue\n25\n9\n8\n2\n4294967295\nTrue\nTrue\nTrue\n" },
@@ -245,6 +257,10 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "boxed_span": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "boxed_ref": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "boxed_as": { "roslyn": "CS0077", "csxx": "CSXX2003" },
+    "boxed_implicit": { "roslyn": "CS0266", "csxx": "CSXX2003" },
     "conversion_operator_chain": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "conversion_operator_ambiguous": { "roslyn": "CS0457", "csxx": "CSXX2003" },
     "conversion_operator_self": { "roslyn": "CS0555", "csxx": "CSXX1003" },

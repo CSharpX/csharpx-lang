@@ -131,6 +131,35 @@ impl<'a> Checker<'a> {
                 );
                 return Ok(constant(Bool, i64::from(direct)));
             }
+            // A heterogeneous key must use virtual Object methods. Calling
+            // the raw identity/hash operations here would lose boxed keys.
+            ("Hash", [key]) if key.ty.object_root() && self.definition.class != stdlib::OBJECT => {
+                let slot = self.locals.len();
+                self.locals.push(key.ty.clone());
+                let receiver = local(slot, key.ty.clone());
+                let absent = null_test(receiver.clone(), true);
+                let hash = self.invoke(loc, receiver, "GetHashCode", &[], false, None)?;
+                let result = Expr {
+                    ty: Int,
+                    kind: E::Choice(
+                        Box::new(absent),
+                        Box::new(constant(Int, 0)),
+                        Some(Box::new(hash)),
+                    ),
+                };
+                return Ok(choices::sequence(slot, key.clone(), result));
+            }
+            ("Equal", [a, b]) if a.ty.object_root() && b.ty.object_root() => {
+                let id = self.symbols[&(stdlib::OBJECT, "Equals")]
+                    .iter()
+                    .find(|(_, m)| !m.instance && m.params.len() == 2)
+                    .expect("System.Object.Equals")
+                    .0;
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Call(id, values),
+                });
+            }
             ("Hash", [_]) => (Builtin::Hash, Int),
             ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
             ("Compare", [left, right]) if left.ty == right.ty => {

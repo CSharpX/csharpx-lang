@@ -1,0 +1,2 @@
+using System;
+var v = new Ref(); object x = v; ref struct Ref { public int Id; }

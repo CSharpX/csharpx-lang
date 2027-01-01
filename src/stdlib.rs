@@ -71,6 +71,7 @@ pub const MIDPOINT_ROUNDING: &str = "System.MidpointRounding";
 pub const RANDOM: &str = "System.Random";
 pub const BIT_OPERATIONS: &str = "System.Numerics.BitOperations";
 pub const CONVERT: &str = "System.Convert";
+pub const OBJECT: &str = "System.Object";
 pub const ARRAY_CLASS: &str = "System.Array";
 pub const BUFFER: &str = "System.Buffer";
 pub const GENERIC_QUEUE: &str = "System.Collections.Generic.Queue";
@@ -419,6 +420,7 @@ pub fn types() -> HashSet<String> {
         RANDOM,
         BIT_OPERATIONS,
         CONVERT,
+        OBJECT,
         ARRAY_CLASS,
         BUFFER,
         GENERIC_QUEUE,
@@ -1080,6 +1082,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             CONVERT,
             "stdlib/Convert.csxx",
             include_str!("../stdlib/Convert.csxx"),
+        ),
+        (
+            OBJECT,
+            "stdlib/Object.csxx",
+            include_str!("../stdlib/Object.csxx"),
         ),
         (
             ARRAY_CLASS,

@@ -1182,6 +1182,19 @@ void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
     return instance;
 }
 
+// Ordinary managed classes share the Instance prefix, including resource
+// wrappers. Strings, arrays and tasks do not. A boxed value has a negative
+// tag below -2, assigned per exact closed type by the compiler.
+uint64_t csxx_object_tag(const Object *value) {
+    if (!value) return 0;
+    switch (value->kind) {
+        case GC_LITERAL: case GC_STRING: return UINT64_MAX;
+        case GC_ARRAY: return UINT64_MAX - 1;
+        case GC_TASK: return 0;
+        default: return ((const Instance *)value)->class_tag;
+    }
+}
+
 // Mirrored by NATIVE_FAULTS in src/llvm/faults.rs. The immutable table
 // is installed by main before any worker starts. A bare runtime or program
 // without a handler retains the original process-level diagnostics.
@@ -1555,7 +1568,7 @@ void *csxx_erase_array(Array *array, uint32_t tag) {
 }
 
 void *csxx_try_array(Array *array, uint32_t tag, int32_t rank) {
-    if (!array || array->rank != rank || !tag) return NULL;
+    if (!array || array->object.kind != GC_ARRAY || array->rank != rank || !tag) return NULL;
     Array *storage = array_storage(array);
     uint32_t stored = __atomic_load_n(&storage->element_tag, __ATOMIC_RELAXED);
     return ((stored ^ tag) & UINT32_C(0x7fffffff)) == 0 ? array : NULL;

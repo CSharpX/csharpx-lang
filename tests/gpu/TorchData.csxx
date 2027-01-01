@@ -14,6 +14,15 @@ var values = data.ToArray();
 using var same = tensor(values,device:CPU).data<float>();
 if (data!=same || !data.Equals(same) || data.GetHashCode()!=same.GetHashCode())
     throw new Exception("Accessor comparison");
+object accessor = data;
+if (!accessor.Equals(same) || !object.Equals(same, accessor) ||
+    accessor.GetHashCode() != same.GetHashCode() || data.Equals((object)null) ||
+    accessor.Equals(17) || object.ReferenceEquals(accessor, same))
+    throw new Exception("Accessor object dispatch");
+using var firstNaN = tensor(new float[] {float.NaN, -0.0f},device:CPU).data<float>();
+using var secondNaN = tensor(new float[] {float.NaN, 0.0f},device:CPU).data<float>();
+if (!object.Equals(firstNaN, secondNaN) || firstNaN.GetHashCode()!=secondNaN.GetHashCode())
+    throw new Exception("Accessor floating equality");
 data.CopyFrom(new float[] {77,44,66},1,2);
 data.CopyTo(values.AsSpan(),2,3);
 if (data[1,1]!=66 || values[2]!=66 || values[3]!=2 || values[4]!=17) throw new Exception("Partial span");
@@ -21,6 +30,7 @@ float sum=0;
 foreach (float value in data) sum+=value;
 if (sum!=132) throw new Exception("Iteration");
 using var longData = tensor(new long[] {9007199254740993L,5},device:CPU).data<long>();
+if (accessor.Equals(longData) || accessor.Equals(same)) throw new Exception("Accessor type or mutation");
 if (longData[0]!=9007199254740993L) throw new Exception("Integer precision");
 Array one = longData.ToNDArray();
 if (one.Rank!=1 || ((long[])one)[0]!=9007199254740993L) throw new Exception("Vector copy");
@@ -76,7 +86,8 @@ var saved = tracked.square();
 using var raw = tracked.data<float>();
 raw[0]=3;
 try { saved.backward(); } catch (InvalidOperationException) { errors++; }
-if (errors!=9) throw new Exception("Accessor guards");
+try { object key=stale; key.Equals(data); } catch (ObjectDisposedException) { errors++; }
+if (errors!=10) throw new Exception("Accessor guards");
 #if CSXX_GPU_HOST
 var deviceTensor = arange(6,dtype:float32,device:CUDA).reshape(2,3).t();
 long down = scope.Downloads;

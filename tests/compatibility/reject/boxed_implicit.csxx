@@ -1,0 +1,2 @@
+using System;
+object o = 41; int x=o;

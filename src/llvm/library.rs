@@ -363,6 +363,7 @@ declare ptr @csxx_rectangular(i32,ptr,i64,ptr)
 declare ptr @csxx_at_rank(ptr,i32,ptr,i64)
 declare ptr @csxx_erase_array(ptr,i32)
 declare ptr @csxx_try_array(ptr,i32,i32)
+declare i64 @csxx_object_tag(ptr)
 declare ptr @csxx_flat_array_view(ptr, i32, i64)
 declare ptr @csxx_rectangular_copy(ptr,ptr,i64,ptr,i32)
 declare i32 @csxx_rank(ptr)
@@ -1100,6 +1101,9 @@ impl Emitter {
                 self.checked_pointer(&array);
                 array
             }
+            BoxValue => self.box_value(&args[0].ty, &values[0]),
+            UnboxValue => self.unbox_value(result, &values[0]),
+            ObjectIs => self.object_is(&args[1].ty, &values[0]),
             EraseArray | TryArrayCast => {
                 let concrete=if matches!(op,EraseArray) { &args[0].ty } else { result };
                 let (element,rank)=match concrete {

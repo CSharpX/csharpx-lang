@@ -3349,3 +3349,9 @@ int sum = __reduce_add_sync(mask, value);
 - 对照 [上游工厂](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs#L352) 和 [原生函数](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSTensorFactories.cpp#L211)，先按原数组元素校验 `offset` 与 `count`。任何负数数量都取剩余元素，偏移必须小于总长度。转换类型使用源值做数值转换。不能用目标类型宽度推进源指针。
 - `StorageVersion.First` 保存可见区域的物理起点，`Length` 为不含在内的结束位置。对外报告的 `storage_offset()` 相对起点计算，`as_strided` 在边界检查前恢复物理下标。模块转换保留其他别名的物理下标，重建前缀时无需读取窗口外数据。部分窗口不能通过 `values` 暴露完整父数组。
 - [TorchBuffers.csxx](../tests/gpu/TorchBuffers.csxx) 验证超出 FP64 精确整数区间的内容、共享改写、半精度、命名维、模块转换、移到设备后的隔离与反向传播。配合 [编译器验收程序](gpu-compiler-tasks.zh-CN.md) 第 2.1 节验证 GC、跨线程、Span、MemoryStream 和 Marshal.Copy。
+
+## P0.105　根对象、精确拆箱与访问器虚分派
+
+- [编译器移植清单第 3 节](gpu-compiler-tasks.zh-CN.md#3object-与装箱)列出语义分析、HIR、LLVM、GC 与运行时改动。`ObjectIs` 检查封闭类型，值类型没有数值拓宽。字符串按内容比较，数组保持引用身份。类型擦除后的字符串和数组先检查对象种类，不能直接读取实例字段。按需引入 `System.Object`，不需要根对象的程序保留原先的实例标签读取路径。
+- [精确转换](../tests/compatibility/match/boxed_exact.csxx)、[泛型与 GC](../tests/compatibility/match/boxed_gc.csxx)、[容器键](../tests/compatibility/match/boxed_keys.csxx) 与 Roslyn 5.9、.NET 10 的 Debug 和 Release 输出一致。`tests/choices.rs` 还在强制 GC 下执行同一组程序。4 个反例检验栈视图逃逸、ref struct、非空值类型的 `as` 和隐式拆箱。补登记先前遗漏的 9 个兼容性样例后分别重跑。
+- `Utils.TensorAccessor` 对齐 10/10 条上游方法声明。`verify_torchsharp_calls.py --owner Utils.TensorAccessor` 使用 `float` 实例及 27 种调用，覆盖默认值与反序命名参数。`TorchData.csxx` 验证不同步长、类型不符、空值、NaN、正负零、访问器生命周期、设备快照和修改后的比较。硬件目标只检查编译。主机探针不再缺少 `boxed_equals`。

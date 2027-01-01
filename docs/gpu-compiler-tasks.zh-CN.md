@@ -6,11 +6,11 @@
 
 | 顺序 | 谁来做 | 具体交付 | 通过条件 |
 |---|---|---|---|
-| 1 | 主机编译器 | `object` 根类型、虚槽、装箱和拆箱 | `boxed_equals` 输出 True，`Equals(object)` 覆盖和泛型调用一致 |
+| 1 | 主机编译器集成 | 移植实验分支 `object` 实现，检查对象身份与 GC 描述 | 第 3 节实例、3 个正例和 4 个反例与 Roslyn 一致 |
 | 2 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 3 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-64 个相同探针中 NVIDIA 通过 63，Ascend SIMT 通过 62，A2、A3 各通过 61。两项数组探针在四个目标全部通过，共同的主机缺口是 `boxed_equals`。3.1 的三项均已通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+64 个相同探针中 NVIDIA 通过 64，Ascend SIMT 通过 63，A2、A3 各通过 62。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -102,13 +102,19 @@ sealed class Box {
 }
 ```
 
-1. 在 [parser.rs](../src/parser.rs) 的 `ty` 和限定名绑定中将 `object` 与 `System.Object` 规范化为同一根类型。`object.ReferenceEquals` 继续按静态调用处理。拒绝 `Span<T>`、栈地址和含借用字段的值逃逸到堆。先完成引用类型到根类型的赋值、返回、参数和空值路径。
-2. 为引用根类型建立 `Equals(object)`、`GetHashCode()`、`ToString()` 的虚调用入口。让已声明的覆盖占用相应槽位，区分 `new` 隐藏与 `override`。接口和类的别名应指向同一实例，默认相等按身份比较。检查 [src/llvm/objects.rs](../src/llvm/objects.rs) 的 `is_instance` 和 `instance_tag`，只有适用的实例才有类标签。数组、字符串及特殊运行时对象不能按普通类布局解引用。`Object.identity` 是对象身份，不能当作类型号。
-3. 建议新增 `BoxValue(type, value)` 与 `UnboxExact(type, ref)`。装箱复制值并登记内部引用的 GC 描述，引用类型直接传递。`Nullable<T>` 空值传 null，有值装箱 T。拆箱核对精确类型，`(long)(object)17` 抛 `InvalidCastException`，空值拆到非空值类型抛 `NullReferenceException`。对 `T` 等开放类型待特化后选择路径。仅在能证明无身份观察、无逃逸且虚调用目标唯一时消除装箱。
-4. [TensorAccessor<T>](../libraries/TorchSharp/TensorAccessor.csxx) 接入 `Equals(object)` 后增加强类型重载与覆盖共存测试。实测 `object` 静态接收、泛型约束调用、不同元素类型、同值不同步长、NaN 和释放后的访问。上游用数据地址相同作捷径，CSharpX 的快照语义需分开验收，不能持有悬垂指针。
+实验分支已实现上述程序。向主编译器移植时按以下依赖顺序检查。
+
+1. [parser.rs](../src/parser.rs) 将 `object` 绑定到 `System.Object`。通过 [stdlib.rs](../src/stdlib.rs) 按需加载 [Object.csxx](../stdlib/Object.csxx)。[hierarchy.rs](../src/sema/hierarchy.rs) 只给没有显式父类的托管类挂根，跳过接口、静态类型、COM 和编译器内部类型。根类不增加字段或构造步骤。`override` 复用虚槽，`new` 单独分派。
+2. [interfaces.rs](../src/sema/interfaces.rs) 对普通托管引用保留原指针。数组在上转时登记元素标签。字符串、数组不具备普通实例字段布局，[运行时](../runtime/csxx.c) 的 `csxx_object_tag` 先查 GC 对象种类，空值为 0，字符串和数组分别为 -1 和 -2，值类型使用其余负数。标记仅在本程序内有效。虚调用映射到根槽时保留原始指针，拆箱仍比较精确标记。
+3. [boxing.rs](../src/sema/boxing.rs) 统一处理 `is`、`as`、受检拆箱、模式变量和可空值。[objects.rs](../src/llvm/objects.rs) 使用 `stride` 与 `reference_layout` 分配带引用描述的对象。`Nullable<T>` 空值变成 null，有值复制 T。`(long)(object)17` 抛 `InvalidCastException`，空值拆到 int 抛 `NullReferenceException`。`BoxValue` 的分配和 `UnboxValue` 的异常要同步登记到 [gc.rs](../src/llvm/gc.rs)。拒绝 `Span<T>`、ref struct、裸指针和独占的原生缓冲区。结构体内部引用由 GC 跟踪。
+4. 在恢复函数缓存之后、记录相等性处理之前执行 `boxing::lower`。按本次编译用到的封闭类型生成默认比较、哈希和文本转换。不要把程序内的标签写入跨编译缓存。`Dictionary<object,T>`、`List<object>`、`HashSet<object>` 必须在根类型调用虚方法，否则两个独立装箱的 17 会得到不同键。仅在证明对象不逃逸、无身份观察且虚调用目标唯一后才能消掉堆分配。
+5. [TensorAccessor<T>](../libraries/TorchSharp/TensorAccessor.csxx) 强类型比较与 `Equals(object)` 共用逻辑顺序。相等但不同步长的访问器共用内容哈希。上游哈希调用基类，实验实现保留内容哈希。不要在键存入字典后改写其底层张量。参见 [TorchData.csxx](../tests/gpu/TorchData.csxx)。当前不承诺 CLR 的所有数值哈希位模式、任意结构体自定义虚方法、COM 或异步 Task 的类型擦除。
 
 ```sh
-cargo test --locked --offline --test memory --test objects --test object_gc --test collection_gc --test exception_gc --test generics --test torchsharp
+cargo test --locked --offline --test choices -- boxed_
+python3 tools/verify_compat.py --compiler target/debug/csxx --prefix boxed_
+cargo test --locked --offline --test memory --test objects --test object_gc --test collection_gc --test exception_gc --test generics
+cargo test --locked --offline --test torchsharp -- tensor_accessors
 ```
 
 ### 3.1　矩阵接口遇到的主机语言差异

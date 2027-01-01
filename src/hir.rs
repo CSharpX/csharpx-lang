@@ -212,6 +212,10 @@ pub enum Builtin {
     HasFlag,
     Dimension,
     Rank,
+    // Exact System.Object boxes are traced managed instances.
+    BoxValue,
+    UnboxValue,
+    ObjectIs,
     EraseArray,
     TryArrayCast,
     RectangularCopy,

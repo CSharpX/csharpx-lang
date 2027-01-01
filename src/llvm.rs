@@ -910,6 +910,7 @@ struct Emitter {
     class_tags: HashMap<String, usize>,
     // Exact element type identities live in this linked program, like class tags.
     array_tags: HashMap<Type, u32>,
+    box_tags: HashMap<Type, u64>,
     field_types: HashMap<String, Vec<Type>>,
     target_arch: ffi::TargetArch,
     target_spec: Option<crate::target::TargetSpec>,

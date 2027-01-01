@@ -347,8 +347,14 @@ fn prelude(backend: super::Backend) -> Result<String> {
             )?;
         }
     }
+    if !simt {
+        decls.push_str(include_str!("builtins/gamma.csxx"));
+    }
     for &(args, names) in MATH {
         for name in names.split_whitespace() {
+            if !simt && matches!(name, "tgammaf" | "lgammaf") {
+                continue;
+            }
             if !simt && name == "fmaf" {
                 decls.push_str(include_str!("builtins/fma.csxx"));
                 continue;
@@ -417,8 +423,8 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
     let mut entries = HashSet::new();
     for m in &class.methods {
         ensure!(
-            !m.name.starts_with("CsxxF64"),
-            "{}: CsxxF64 is reserved for binary64 device helpers",
+            !m.name.starts_with("CsxxF64") && !m.name.starts_with("CsxxGamma"),
+            "{}: CsxxF64 and CsxxGamma are reserved for device helpers",
             m.loc
         );
         ensure!(
@@ -485,7 +491,7 @@ impl Sync {
 }
 
 struct CallSummary {
-    implicit: HashSet<usize>,
+    implicit: Vec<HashSet<usize>>,
     barriers: HashSet<usize>,
     sync: Vec<Sync>,
     order: Vec<usize>,
@@ -496,8 +502,8 @@ struct CallSummary {
 // intervening calls. Counting edges also detects cycles without recursive DFS.
 fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<CallSummary> {
     let double = super::soft64::Helpers::bind(program);
-    let mut implicit = HashSet::new();
     let count = program.functions.len();
+    let mut implicit = vec![HashSet::new(); count];
     let exclusive = program
         .functions
         .iter()
@@ -563,10 +569,11 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
                 expr.kind,
                 hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _) | hir::ExprKind::Address(_)
             );
-            if let Some(callee) = double.called(expr) {
+            if let Some(callee) = double.called(expr)
+                && implicit[id].insert(callee)
+            {
                 callers[callee].push(id);
                 pending[id] += 1;
-                implicit.insert(callee);
                 sync[id].software_fp64 = true;
             }
             if let hir::ExprKind::Call(callee, _) = expr.kind {
@@ -834,6 +841,41 @@ mod tests {
             &[],
             &Default::default(),
         )
+    }
+
+    #[test]
+    fn every_scalar_math_call_emits_on_all_backends() -> Result<()> {
+        use super::super::{Backend, emit, sources};
+        let path = Path::new("math.csxx");
+        let mut code = String::from(
+            "static unsafe class Kernels { public static void MathCalls(float* data, float x, float y, float z, int n) {",
+        );
+        let mut count = 0;
+        for &(params, names) in MATH {
+            let args = params
+                .split(", ")
+                .map(|p| p.split_whitespace().last().unwrap())
+                .collect::<Vec<_>>()
+                .join(",");
+            for name in names.split_whitespace() {
+                writeln!(code, "data[{count}]={name}({args});")?;
+                count += 1;
+            }
+        }
+        code.push_str("} }");
+        assert!(count >= 47);
+        for backend in [
+            Backend::Cpu,
+            Backend::Nvidia,
+            Backend::Ascend,
+            Backend::AscendA2,
+        ] {
+            let unit = sources::parse(path, &code, backend != Backend::AscendA2)?;
+            let mut module = check_units(path, vec![unit], backend, &[], &Default::default())?;
+            let generated = emit::device(&mut module, backend)?;
+            assert!(generated.contains("gpu_launch_MathCalls("));
+        }
+        Ok(())
     }
 
     #[test]

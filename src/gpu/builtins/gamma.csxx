@@ -1,0 +1,146 @@
+// AIV scalar Gamma functions. Work in binary64 until the final conversion
+// so that the recurrence does not overflow or underflow near negative poles.
+// Only kernels that call these functions link the software arithmetic.
+private static bool CsxxGammaPole(uint a)
+{
+    int e=(int)(a>>23)-127;
+    if (e<0) return false;
+    if (e>=23) return true;
+    return (a<<(9+e))==0U;
+}
+
+// 1/Gamma(1+r) for -1/2 <= r <= 1/2. Coefficients from the expansion
+// of -log Gamma(1+r), with c[0]=1 and
+// n*c[n] = EulerGamma*c[n-1] - sum((-1)^k*zeta(k)*c[n-k], k=2..n).
+private static double CsxxGammaInv(double r)
+{
+    double p=7.782263439905071e-12;
+    p=p*r+1.0434267116911005e-10;
+    p=p*r-1.18127457048702e-9;
+    p=p*r+5.002007644469223e-9;
+    p=p*r+6.116095104481416e-9;
+    p=p*r-2.056338416977607e-7;
+    p=p*r+1.133027231981696e-6;
+    p=p*r-1.2504934821426706e-6;
+    p=p*r-2.013485478078824e-5;
+    p=p*r+0.0001280502823881162;
+    p=p*r-0.00021524167411495098;
+    p=p*r-0.0011651675918590652;
+    p=p*r+0.0072189432466631;
+    p=p*r-0.009621971527876973;
+    p=p*r-0.04219773455554433;
+    p=p*r+0.16653861138229148;
+    p=p*r-0.04200263503409524;
+    p=p*r-0.6558780715202539;
+    p=p*r+0.5772156649015329;
+    return p*r+1.0;
+}
+
+// Finite non-poles with -48 < x < 36. All intermediate products are
+// normal in binary64, even at the two nearest floats around a pole.
+private static double CsxxGammaSmall(double x)
+{
+    double scale=1.0;
+    if (x<0.5)
+    {
+        while (x<0.5) { scale*=x; x+=1.0; }
+        return 1.0/(scale*CsxxGammaInv(x-1.0));
+    }
+    while (x>1.5) { x-=1.0; scale*=x; }
+    return scale/CsxxGammaInv(x-1.0);
+}
+
+private static float tgammaf(float x)
+{
+    uint bits=__float_as_uint(x);
+    uint a=bits&0x7fffffffU;
+    if (a>0x7f800000U) return x;
+    if (a==0U) return __uint_as_float(bits|0x7f800000U);
+    if (a!=bits)
+    {
+        if (CsxxGammaPole(a)) return __uint_as_float(0x7fc00000U);
+        // |x| >= 48. The closest binary32 noninteger is at least 2^-18
+        // from a pole. Reflection bounds |Gamma(x)| below 2^-150.
+        if (a>=0x42400000U)
+        {
+            int e=(int)(a>>23)-127;
+            uint odd=((a|0x800000U)>>(23-e))&1U;
+            return __uint_as_float((1U-odd)<<31);
+        }
+    }
+    else if (a>=0x42100000U) return __uint_as_float(0x7f800000U);
+    return (float)CsxxGammaSmall((double)x);
+}
+
+// log(m * 2^e), m in [1/sqrt(2),sqrt(2)]. The argument is always a
+// positive normal double, including when the original float is subnormal.
+private static double CsxxGammaLog(double x)
+{
+    ulong bits=(ulong)__double_as_longlong(x);
+    int e=(int)(bits>>52)-1023;
+    double m=__longlong_as_double((long)((bits&0x000fffffffffffffUL)|0x3ff0000000000000UL));
+    if (m>1.4142135623730951) { m*=0.5; e++; }
+    double r=(m-1.0)/(m+1.0);
+    double t=r*r;
+    double p=0.05263157894736842;
+    p=p*t+0.058823529411764705;
+    p=p*t+0.06666666666666667;
+    p=p*t+0.07692307692307693;
+    p=p*t+0.09090909090909091;
+    p=p*t+0.1111111111111111;
+    p=p*t+0.14285714285714285;
+    p=p*t+0.2;
+    p=p*t+0.3333333333333333;
+    return (2.0*r)*(1.0+t*p)+0.6931471805599453*e;
+}
+
+// Positive arguments >= 8. Truncate the Stirling series at x^-11.
+private static double CsxxGammaLarge(double x)
+{
+    double r=1.0/x;
+    double t=r*r;
+    double p=-0.0019175269175269176;
+    p=p*t+0.0008417508417508417;
+    p=p*t-0.0005952380952380953;
+    p=p*t+0.0007936507936507937;
+    p=p*t-0.002777777777777778;
+    p=p*t+0.08333333333333333;
+    return (x-0.5)*CsxxGammaLog(x)-x+0.9189385332046727+r*p;
+}
+
+// |sin(pi*x)|/pi at a noninteger x in [12,2^23). Reduce before
+// multiplying by pi so even the nearest representable neighbors of
+// large negative poles keep all fractional bits.
+private static double CsxxGammaReflect(double x)
+{
+    double r=x-(int)x;
+    if (r>0.5) r=1.0-r;
+    double t=r*3.141592653589793;
+    t*=t;
+    double p=-8.22063524662433e-18;
+    p=p*t+2.8114572543455206e-15;
+    p=p*t-7.647163731819816e-13;
+    p=p*t+1.6059043836821613e-10;
+    p=p*t-2.505210838544172e-8;
+    p=p*t+2.7557319223985893e-6;
+    p=p*t-0.0001984126984126984;
+    p=p*t+0.008333333333333333;
+    p=p*t-0.16666666666666666;
+    return r*(1.0+t*p);
+}
+
+private static float lgammaf(float x)
+{
+    uint bits=__float_as_uint(x);
+    uint a=bits&0x7fffffffU;
+    if (a>0x7f800000U) return x;
+    if (a==0U || a==0x7f800000U || (bits!=a && CsxxGammaPole(a)))
+        return __uint_as_float(0x7f800000U);
+    if (bits==0x3f800000U || bits==0x40000000U) return 0.0f;
+    double v=(double)x;
+    if (v>=8.0) return (float)CsxxGammaLarge(v);
+    if (v<= -12.0)
+        return (float)(-CsxxGammaLog(CsxxGammaReflect(-v))-CsxxGammaLarge(1.0-v));
+    double g=CsxxGammaSmall(v);
+    return (float)CsxxGammaLog(g<0.0 ? -g : g);
+}

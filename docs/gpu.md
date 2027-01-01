@@ -2656,6 +2656,9 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   48-bit product, sticky alignment and a single nearest-even rounding.
   This path uses scalar operations only. CPU, NVIDIA and Ascend SIMT
   retain the native call.
+  [`tgammaf` and `lgammaf`](../src/gpu/builtins/gamma.csxx) use a
+  reciprocal Gamma series, recurrence and software binary64 on A2/A3.
+  They require no TPipe. Check the cost on the target hardware.
   Float `%`, `%=` and
   `fmodf` truncate the quotient. `remainderf` rounds the quotient to nearest
   with ties to even. Scalar operations require no TPipe. Vector-assisted

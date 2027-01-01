@@ -7135,3 +7135,49 @@ fn binary64_block_dma_preserves_signed_zero_and_scalar_offsets() {
     );
     success(&mut Command::new(executable));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn aiv_gamma_handles_adjacent_poles_and_avoids_unrelated_software_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/GammaScalar.csxx");
+    for backend in ["cpu", "nvidia", "ascend"] {
+        let code = success(&mut gpu("emit", source, backend));
+        assert!(code.contains("tgammaf(") && code.contains("lgammaf("));
+        assert!(!code.contains("gpu_CsxxGamma") && !code.contains("gpu_CsxxF64"));
+    }
+    let model = root.join("gamma");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    for backend in ["ascend-a2", "ascend-a3"] {
+        let code = success(&mut gpu("emit", source, backend));
+        assert!(code.contains("gpu_tgammaf(") && code.contains("gpu_lgammaf("));
+        assert!(code.contains("gpu_CsxxF64Div(") && !code.contains("gpu_CsxxF64Rem("));
+        assert!(!code.contains("pipe.InitBuffer("));
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", source, backend))).unwrap();
+        assert_eq!(plan["launch_abi"]["GammaScalar"]["software_fp64"], true);
+        let start = code.find("struct GpuDim").unwrap();
+        let launch = code
+            .find("extern \"C\" int gpu_launch_GammaScalar")
+            .unwrap();
+        let end = launch + code[launch..].find("\n}\n").unwrap() + 3;
+        fs::write(
+            root.join("gamma_scalar.hpp"),
+            format!("{}{}", &code[start..launch], &code[end..]),
+        )
+        .unwrap();
+        success(
+            Command::new(&clang)
+                .args(["--driver-mode=g++", "-std=c++17", "-Werror", "-O2", "-I"])
+                .arg(root)
+                .arg("tests/gpu/gamma_scalar.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        assert!(success(&mut Command::new(&model)).starts_with("117490 Gamma inputs passed"));
+        let other = success(&mut gpu("emit", Path::new("tests/gpu/Fused.csxx"), backend));
+        assert!(other.contains("gpu_fmaf("));
+        assert!(!other.contains("gpu_CsxxGamma") && !other.contains("gpu_CsxxF64"));
+    }
+}

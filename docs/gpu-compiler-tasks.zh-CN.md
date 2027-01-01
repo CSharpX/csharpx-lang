@@ -201,6 +201,8 @@ target/debug/csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2
 3. [fma.csxx](../src/gpu/builtins/fma.csxx) 只用整数和位重解释，保持乘积精度直到最后舍入。后续扩展 [Tile 辅助函数分析](../src/gpu/tile/helpers.rs) 时，建议为显式融合乘加增加独立的三元节点，键包含三项输入、元素类型和舍入模式。禁止用普通乘法和加法重建显式 `fmaf`。不能证明等价时回到标量实现。不要把要求独立舍入的乘法自动融合。
 4. `cargo test --locked --release --test gpu -- fused_multiply_add_rounds` 核对 A2 的生成代码。`verify_gpu_ptx.py` 要求 NVIDIA 的 Fused 样例出现 `fma.rn.f32`。真机还要按相同的输入位模式分别检查次正规值、抵消和符号位。
 
+5. [gamma.csxx](../src/gpu/builtins/gamma.csxx) 的 `tgammaf` 和 `lgammaf` 依赖软件双精度。按调用者保存隐式调用边。先判定调用者是否保留，再恢复对应的被调函数。否则任意没用到 Gamma 的内核也会引入双精度算术。`cargo test --release --test gpu -- aiv_gamma` 检查负整数两侧、正负零、反射、溢出和未引用代码消除。`cargo test --release --bin csxx -- every_scalar_math_call` 从编译器声明生成整个数学函数表。
+
 ### 4.6　移植昇腾软件双精度
 
 1. 将 [soft64.csxx](../src/gpu/builtins/soft64.csxx) 注入昇腾私有前导声明。语义检查、泛型实例化、布局、参数捕获保持 `Type::Double`，只在设备 C++ 发射阶段改为 `uint64_t`。入口标量用 `__builtin_bit_cast`，指针按地址传递。结构体展开字段和隐式全局变量参数走同一规则。

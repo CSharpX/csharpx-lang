@@ -3483,3 +3483,9 @@ int sum = __reduce_add_sync(mask, value);
 - [设备算法](../src/gpu/builtins/soft64.csxx) 将有效数对齐到第 62 位。乘法保留 106 位乘积的信息，除法用 53 轮生成额外舍入位与余数，取余按 11 位分组精确归约。次正规结果直接按最终位宽舍入到最近偶数。比较单独表示无序，位转换保留 NaN 载荷及零的符号。覆盖基本算术和转换，尚未覆盖全部双精度超越函数。
 - [生成器](../src/gpu/soft64.rs) 让主机保持原 ABI。SIMT、A2 和 A3 在设备端传递 64 位编码，CPU 和 NVIDIA 仍用原生双精度。`cudaSetDoubleForDevice` 与 `cudaSetDoubleForHost` 在 CPU 和昇腾上都保持位模式。昇腾直接返回 801 的方法由 37 个降至 35 个。`gpu plan` 的 `launch_abi.<name>.software_fp64` 包括私有被调函数内的运算。
 - [表达式模型](../tests/gpu/soft_double.cpp) 对 CPU、昇腾 SIMT、A2、A3 各核对 315,876 对输入，包括 26 种输出。另有 [DMA 调度测试](../tests/gpu/binary64_block.cpp)。[端到端精度工具](../tools/verify_gpu_precision.py) 在 CPU 后端通过 131,750 对输入共 1,054,000 个结果。原生和 CPU 各通过 517,383 个 FP32 及 256,007 个 FP64 转换输入。NVIDIA SM80 PTX 已检查双精度加、乘、除。未在 NVIDIA 或昇腾芯片上运行，软件路径的性能待测。
+
+## P0.127　A2/A3 的 tgammaf 与 lgammaf
+
+- [CSharpX 算法](../src/gpu/builtins/gamma.csxx) 用 1/Γ(1+r) 的局部级数和递推计算有限区间内的 Γ。大参数的 log|Γ| 使用 Stirling 展开，反射时先缩到距离整数最近的区间，再乘 π。特殊值按 [CUDA 12.6 单精度接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html) 处理。级数参照 [DLMF 5.7](https://dlmf.nist.gov/5.7)。
+- [隐式依赖](../src/gpu/check.rs) 从每个调用者指向对应的软件运算函数，进入叶子优先排序。[发射前](../src/gpu/tile/helpers.rs) 只恢复已使用方法的依赖。`tgammaf` 的使用不会带入 `lgammaf` 反射分支，纯 `fmaf` 也不需要软件双精度。
+- [模型](../tests/gpu/gamma_scalar.cpp) 为两个函数各产生 117,490 个输入，与主机双精度求值再转单精度对照。对 NaN 核对类别，对符号零和无穷核对位模式。有限非零容许 1 ULP。本机最大距离均为 0 ULP。当前 [MATH](../src/gpu/check.rs) 声明的 47 个函数可在五个目标编译，范围限于当前表。CANN 的真机编译、执行和时延需单独评估。

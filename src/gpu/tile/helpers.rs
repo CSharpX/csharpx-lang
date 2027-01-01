@@ -124,7 +124,7 @@ pub(in crate::gpu) fn inlined_only(
     program: &mut Program,
     tiles: &BTreeMap<usize, Plan>,
     order: &[usize],
-    implicit: &HashSet<usize>,
+    implicit: &[HashSet<usize>],
 ) -> HashSet<usize> {
     // Device functions written in CSharpX in the compiler prelude are
     // emitted only when needed. Walk callers before callees to retain
@@ -133,11 +133,10 @@ pub(in crate::gpu) fn inlined_only(
         .iter()
         .copied()
         .filter(|&id| {
-            !implicit.contains(&id)
-                && program.functions[id]
-                    .source
-                    .as_ref()
-                    .is_some_and(|(_, loc)| loc.file == std::path::Path::new("<gpu>"))
+            program.functions[id]
+                .source
+                .as_ref()
+                .is_some_and(|(_, loc)| loc.file == std::path::Path::new("<gpu>"))
         })
         .collect();
     for plan in tiles.values() {
@@ -149,6 +148,11 @@ pub(in crate::gpu) fn inlined_only(
         for &id in order.iter().rev() {
             if tiles.contains_key(&id) || hidden.contains(&id) {
                 continue;
+            }
+            // A prelude helper can itself use software operations. Retain
+            // its implicit callees only when the helper has a live caller.
+            for callee in &implicit[id] {
+                hidden.remove(callee);
             }
             hir::walk::walk(&mut program.functions[id].body, &mut |e, _| {
                 if let E::Call(callee, _) = e.kind {

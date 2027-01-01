@@ -535,6 +535,7 @@ GPU_FILES = (
     "tests/gpu/SoftDouble.csxx", "tests/gpu/soft_double.cpp",
     "src/gpu/builtins/soft64.csxx", "src/gpu/soft64.rs",
     "src/gpu/builtins/fma.csxx", "tests/gpu/block_model.hpp",
+    "src/gpu/builtins/gamma.csxx", "tests/gpu/GammaScalar.csxx", "tests/gpu/gamma_scalar.cpp",
     "tests/gpu/ascend_abi.c", "tests/gpu/ascend_vector.hpp", "tests/gpu/mma_model.hpp",
     "src/gpu/check.rs", "src/gpu/tile/matrix.rs", "src/gpu/tile/matrix/mma.rs", "examples/gpu_api.rs",
     "src/gpu/tile/attention.rs", "src/gpu/tile/attention/vector.rs", "src/gpu/tile/attention/mlir.rs",

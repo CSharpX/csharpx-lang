@@ -3093,3 +3093,13 @@ int sum = __reduce_add_sync(mask, value);
 **适合继续写的编译器优化。** 先给 `Wave::flush` 产生的阶段编号，记录每个 `cN` 的定义与最后使用。对循环回边做逆向活跃性不动点。取址、跨回边、被指针访问的槽延长到最后一次可能访问。仅在同一阶段出现的标量改用栈内局部。跨阶段的槽按区间复用同样大小和对齐的 UB 空间。保留旧布局作差分基准。验收用 `Mixed` 内核比较前后能容纳的线程数，逐项检查别名写回、条件分支和循环末次迭代。要支持条件表达式内的协作调用，先把 `?:`、`&&` 和 `||` 拆成受控基本块，在汇合点写同一结果槽。只有控制流分析证明参与集合不变时才能移动操作。
 
 **验证时抓到的地址空间错误。** 用 `struct Nested { public Unit u; public bool valid; }` 作为入参，改 `d.u.n` 后传入含投票的帮助函数并返回整个结构体。Clang 拒绝 `c1[li] = v1`，因为 C++ 合成赋值运算符的 `this` 限定在普通地址空间。修复在 `records.rs::ub_accessors` 按依赖顺序对每种记录生成 `csxx_ub_read` 和 `csxx_ub_write`，递归到数值字段。读取单个字段仍直接取址，避免读出其他尚未赋值的字段。`wave.rs::read/write` 在实参、结果、局部初值和赋值表达式上共用该转换，写函数返回右值以保留赋值表达式语义。`tests/gpu/aiv_collectives.cpp` 用 Clang 的地址空间 1 和 2 分别模拟 GM、UB。删除两处属性会让错误实现也通过，不能用空宏代替。
+
+## P0.75 乘加融合与 FP32 幂运算
+
+**已实现。** 对照 [CUDA 12.6 powf](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html) 的特殊值语义。`src/gpu/emit.rs::aiv_math` 将 `powf` 交给 `runtime/gpu/aiv_math.hpp::csxx_aiv_powf`。A2/A3 用与 Exp 共用的 64 字节缓冲，不要求双精度指令。
+
+- 先判断 1 的任意次幂、零次幂，再分流 NaN、无穷、负零和负数非整数次幂。只有绝对值小于 2²⁴ 的整数指数才可能是奇数。先检查范围再转 int。
+- 规范化底数 `x = m × 2^e`，使 m 接近 1。令 `z=(m-1)/(m+1)`，对 z 使用反双曲正切展开保留到 13 次项。分别保留除法、对数与乘以指数的低位。将最后的指数缩减到接近 0 的区间再调用 AscendC Exp。输出重新组合指数和尾数，包括非正规数的最近偶数舍入。
+- **编译器可直接复现的陷阱。** `p=z*d` 紧跟 `num-p` 和一项乘积残差。若只把后一个减法和原乘法融合，残差被计入两次。固定种子 287 的 Clang 模型里，最差误差从 80 ULP 降到 2 ULP 以内。当前用 `csxx_pow::rounded` 在两个需要截断的乘积处强制保留 FP32 中间值。
+- **后续优化位置。** 若向 Tile IR 增加高精度算子，给乘法结点保留收缩策略。普通乘加、明确的 `fmaf` 和必须独立舍入的乘法应有不同的 CSE 键。只允许第一类按配置融合。第二类用目标 FMA 或严格等效实现。第三类在 LLVM 不带 `contract` 或 `fast`，生成 C++ 时局部抑制 contraction。不能给整个函数无条件打开快速数学，零符号和 NaN 路径可观察。
+- `cargo test --test gpu -- aiv_math_propagates` 同时以 `-ffp-contract=off` 和 `fast` 编译模型，每种模式检查 240 万组幂。有限非零参照允许 5 ULP，NaN 核对类别，零和无穷核对符号。本机模型中的 Exp 用标准数学函数。仍需把相同输入送到设备，单独测毕昇优化和 AscendC Exp 的误差。

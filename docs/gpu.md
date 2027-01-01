@@ -2180,7 +2180,7 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   It accepts [scalar operations](../runtime/gpu/aiv_scalar.hpp) and
   [vector-assisted functions](../runtime/gpu/aiv_math.hpp)
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,
-  `log2f`, `log10f`, `hypotf`, `fabsf`, `copysignf`, `nextafterf`,
+  `log2f`, `log10f`, `hypotf`, `powf`, `fabsf`, `copysignf`, `nextafterf`,
   `fminf`, `fmaxf`, `fdimf`, `floorf`, `ceilf`, `truncf`, `roundf`, `nearbyintf` and `rintf`.
   The latter two round to nearest with ties to even. Float `%`, `%=` and
   `fmodf` truncate the quotient. `remainderf` rounds the quotient to nearest

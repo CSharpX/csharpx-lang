@@ -231,6 +231,7 @@ pub(super) fn aiv_math(symbol: &str) -> bool {
             | "gpu_expm1f"
             | "gpu_log2f"
             | "gpu_log10f"
+            | "gpu_powf"
             | "gpu_hypotf"
     ) || super::tiling::mask(symbol) != 0
 }

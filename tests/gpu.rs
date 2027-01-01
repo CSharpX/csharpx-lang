@@ -339,15 +339,17 @@ fn aiv_math_propagates_workspace_through_nested_helpers() {
     fs::write(root.join("aiv_body.hpp"), device).unwrap();
     let model = root.join("aiv_math");
     let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
-    success(
-        Command::new(clang)
-            .args(["-std=c++17", "-Werror", "-O2", "-I"])
-            .arg(root)
-            .arg("tests/gpu/aiv_math.cpp")
-            .arg("-o")
-            .arg(&model),
-    );
-    success(&mut Command::new(model));
+    for contract in ["-ffp-contract=off", "-ffp-contract=fast"] {
+        success(
+            Command::new(&clang)
+                .args(["-std=c++17", "-Werror", "-O2", contract, "-I"])
+                .arg(root)
+                .arg("tests/gpu/aiv_math.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(&model));
+    }
 }
 
 #[test]

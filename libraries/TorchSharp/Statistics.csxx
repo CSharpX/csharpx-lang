@@ -70,12 +70,14 @@ public static partial class torch
             int axis = Axis(dim,dimensions.Length);
             long[] reduced = new long[dimensions.Length-1];
             for (int i = 0; i < reduced.Length; i++) reduced[i] = i < axis ? i : i+1;
-            if (p != float.PositiveInfinity) return ScaleRows(p,reduced,maxnorm);
-
             Tensor value;
             using (no_grad()) value = ScaleRows(p,reduced,maxnorm);
-            value = Track(value,Op.RenormInfinity,this,null,maxnorm);
-            if (value.history != null) value.history.Permutation = reduced;
+            value = Track(value,Op.Renorm,this,null,maxnorm);
+            if (value.history != null)
+            {
+                value.history.Order = p;
+                value.history.Permutation = reduced;
+            }
             return value;
         }
 
@@ -88,7 +90,7 @@ public static partial class torch
             return mul(factor.to_type(realInput.dtype));
         }
 
-        private Tensor InfinityAdjoint(Tensor g, long[] dims, float limit)
+        private Tensor RenormAdjoint(Tensor g, long[] dims, double p, float limit)
         {
             // The backward norm uses the accumulator precision, while the
             // tie mask uses the input precision. On the CPU this distinction
@@ -102,14 +104,33 @@ public static partial class torch
                 if (dtype == float32) wide = to_type(float64);
             }
             Tensor magnitude = wide.abs();
-            Tensor norm = magnitude.VectorNorm(double.PositiveInfinity,dims,true);
+            Tensor norm = magnitude.VectorNorm(p,dims,true);
             Tensor seed = conj().mul(g);
             if (seed.is_complex()) seed = seed.real;
             Tensor dot = seed.sum(dims,true,norm.dtype);
             Tensor narrow = abs();
-            Tensor mask = narrow.eq(norm).logical_or(narrow.isnan()).to_type(norm.dtype);
-            // Preserve 0 * (dot / 0) on a scaled row with no exact matches.
-            Tensor projection = sgn().mul(dot.div(mask.sum(dims,true)).mul(mask));
+            // Keep the scale derivative and the direct derivative in one
+            // accumulator. Rounding them separately loses a bit in half types.
+            Tensor projection;
+            if (p == 1.0) projection = sgn().mul(dot);
+            else if (p == 2.0) projection = div(norm.masked_fill(norm.eq(0L),1L)).mul(dot);
+            else if (double.IsInfinity(p))
+            {
+                Tensor mask = narrow.eq(norm).logical_or(narrow.isnan()).to_type(norm.dtype);
+                // Preserve 0 * (dot / 0) when a scaled row has no exact matches.
+                projection = sgn().mul(dot.div(mask.sum(dims,true)).mul(mask));
+            }
+            else if (p < 1.0)
+            {
+                Tensor local = narrow.pow(p-1.0).masked_fill(narrow.eq(0L),0L);
+                projection = sgn().mul(local).mul(dot).mul(norm.pow(1.0-p));
+            }
+            else
+            {
+                Tensor local = p < 2.0 ? sgn().mul(narrow.pow(p-1.0)) : mul(narrow.pow(p-2.0));
+                Tensor scale = dot.div(norm.pow(p-1.0)).masked_fill(norm.eq(0L),0L);
+                projection = local.mul(scale);
+            }
             Tensor inverse = (norm+1.0e-7).reciprocal();
             Tensor scaled = g.sub(projection.mul(inverse)).mul(inverse.mul((double)limit));
             return torch.where(norm.gt((double)limit),scaled.to_type(dtype),g);

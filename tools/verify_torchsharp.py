@@ -5651,6 +5651,24 @@ def statistics_and_renorm(s):
                     x.renorm(3,axis,1.5),{"normThree":x})
 
 
+def renorm_precision(s):
+    # The zero row must pass its gradient even with maxnorm=0. The two
+    # nonzero rows distinguish a single cast of the full derivative from
+    # summing the separately rounded direct and scale terms.
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,torch.complex64,torch.complex128)):
+        x0=[[0.,0.,0.],[1.,-2.,3.],[1.,1.,0.]]
+        z=f"capZero{i}"
+        x=s.tensor(z+"X",x0,True,d)
+        for j,(p,m) in enumerate(((.5,1.),(2.,1.),(2.,0.),(math.inf,1.),(3.,.5),(1.,.5),(1.5,1.))):
+            order="float.PositiveInfinity" if math.isinf(p) else f"{p}f"
+            out=x.renorm(p,-2,m)
+            expr=f"{z}X.renorm({order},-2,{m}f)"
+            if d.is_complex:
+                expr+=".view_as_real()"
+                out=torch.view_as_real(out)
+            compare_vjp(s,z+str(j)+"R",expr,out,{z+"X":x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5801,6 +5819,7 @@ GROUPS = (
     ordered_search,
     histograms,
     statistics_and_renorm,
+    renorm_precision,
 )
 
 

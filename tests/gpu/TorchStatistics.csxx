@@ -23,6 +23,13 @@ var capped=renorm(x,2.0f,0,1);
 if (Math.Abs(capped.ReadCpuSingle(2)-0.8017837f)>1e-5f ||
     x.renorm(float.PositiveInfinity,-1,1).ReadCpuSingle(1)!=1)
     throw new Exception("Renormalization axis");
+var small=tensor(new float[]{0,0,0,1,-2,3},device:d).reshape(2,3).half().requires_grad_();
+var normalized=small.renorm(2,0,1);
+var dx=autograd.grad(new Tensor[]{normalized.sum()},new Tensor[]{small})[0];
+var checkedDx=dx.to_type(float32);
+if (normalized.dtype!=float16 || dx.dtype!=float16 || checkedDx.ReadCpuSingle(0)!=1.0f ||
+    checkedDx.ReadCpuSingle(4)!=0.343505859375f || checkedDx.ReadCpuSingle(5)!=0.1527099609375f)
+    throw new Exception("Half norm gradient must round once");
 int errors=0;
 try { x.reshape(1,2,3).cov(); } catch (ArgumentException) { errors++; }
 try { x.gt(0L).cov(); } catch (ArgumentException) { errors++; }

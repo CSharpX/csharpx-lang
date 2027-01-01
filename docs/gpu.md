@@ -362,6 +362,8 @@ detaching it first.
   rule compares input-precision magnitudes with the accumulator-precision
   norm. The CPU reference uses a wider accumulator for ComplexFloat32,
   which can yield NaN gradients for a scaled row without an exact winner.
+  For finite orders the scale and input derivatives combine before the
+  final conversion to Half or BFloat16.
   See [the CSharpX tests](../tests/gpu/TorchStatistics.csxx).
 - [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
   dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).

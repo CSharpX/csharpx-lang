@@ -357,7 +357,7 @@ public static partial class torch
             if (op == Op.Pool || op == Op.PoolBackward)
                 return g.PoolMap(node.Pool, op == Op.Pool, node.Auxiliary, out Tensor positions);
             if (op == Op.DequantLinear) return DequantGradient(g, x, y, node.Auxiliary, node.Axis, right);
-            if (op == Op.RenormInfinity) return x.InfinityAdjoint(g,node.Permutation,node.Scale);
+            if (op == Op.Renorm) return x.RenormAdjoint(g,node.Permutation,node.Order,node.Scale);
             if (op == Op.PNorm)
                 return NormGradient(x, z.unsqueeze(-1), g.unsqueeze(-1), node.Order, true);
             if (op == Op.CDist || op == Op.SquaredDistance)

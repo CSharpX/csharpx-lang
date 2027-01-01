@@ -929,7 +929,14 @@ pub(super) fn describe(
         let entry = name(&module.program.functions[id])?;
         blocks.insert(entry, plan);
         if backend == Backend::AscendA2 {
-            dispatch.insert(entry, "ascend-block-dma");
+            dispatch.insert(
+                entry,
+                if plan.atomic() {
+                    "ascend-atomic-dma"
+                } else {
+                    "ascend-block-dma"
+                },
+            );
         }
     }
     for (&id, plan) in &module.tiles {

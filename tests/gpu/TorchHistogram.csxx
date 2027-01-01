@@ -1,0 +1,72 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+using var scope=NewDisposeScope();
+var x=tensor(new float[]{-3,-2,-1,0,0.5f,1,2,2.5f,float.NaN},device:d);
+var weights=tensor(new float[]{1,1,2,3,4,5,6,7,8},device:d);
+var boundaries=tensor(new float[]{-2,0,0,1,2},device:d);
+var ids=tensor(new long[]{1,0,1,2,4,4,1,1,4},device:d);
+var fixedBins=histc(x,4,-2,2);
+var counts=ids.bincount();
+var sums=bincount(ids,weights,minlength:7);
+var pair=histogram(x,boundaries,weights,false,out var handles);
+var uniform=histogram(x,4,(min:-2.0,max:2.0),out var grid);
+#if CSXX_GPU_HOST
+if (!fixedBins.is_device_resident || !counts.is_device_resident || !sums.is_device_resident ||
+    !pair.hist.is_device_resident || !grid.hist.is_device_resident || scope.Downloads!=0)
+    throw new Exception("Unexpected histogram download");
+#endif
+if (pair.hist.ReadCpuSingle(0)!=3 || pair.hist.ReadCpuSingle(1)!=0 ||
+    handles.hist.ReadCpuSingle(2)!=7 || handles.hist.ReadCpuSingle(3)!=11)
+    throw new Exception("Repeated or rightmost edge");
+if (counts.dtype!=int64 || counts.ReadCpuInt64(1)!=4 || sums.ReadCpuSingle(4)!=17 ||
+    sums.size(0)!=7 || sums.ReadCpuSingle(6)!=0 || sums.ReadCpuSingle(1)!=16)
+    throw new Exception("Weighted bincount or minlength");
+for (int i=0;i<4;i++)
+{
+    float wanted=i<2 ? 1 : 2;
+    if (fixedBins.ReadCpuSingle(i)!=wanted || uniform.hist.ReadCpuSingle(i)!=wanted ||
+        grid.bin_edges.ReadCpuSingle(i)!=i-2) throw new Exception("Uniform histogram");
+}
+handles.hist.fill_(7L);
+handles.bin_edges.fill_(9L);
+handles.hist.Dispose();
+if (pair.hist.ReadCpuSingle(0)!=7 || pair.bin_edges.ReadCpuSingle(0)!=9 || boundaries.ReadCpuSingle(0)!=-2)
+    throw new Exception("Out handles, storage sharing or original edges");
+var sample=tensor(new int[]{-4,-2,-1,0,0,1,3,4,5,7},device:d);
+var expected=new int[]{5,5,3,4,1,5};
+for (int k=0;k<6;k++)
+{
+    var selection=histogram(sample,(HistogramBinSelector)k);
+    if (selection.hist.size(0)!=expected[k] || selection.hist.dtype!=int32 ||
+        selection.bin_edges.dtype!=float64 || !selection.bin_edges.requires_grad ||
+        selection.bin_edges.ReadCpuDouble(0)!=-4 || selection.bin_edges.ReadCpuDouble(expected[k])!=7 ||
+        selection.hist.sum().item<long>()!=10 || selection.hist.is_cuda)
+        throw new Exception("Selector "+k);
+}
+var clipped=histogram(sample,HistogramBinSelector.Sqrt,(-2.0,2.0),true);
+if (clipped.hist.dtype!=float32 || clipped.hist.size(0)!=3 ||
+    Math.Abs(clipped.hist.ReadCpuSingle(1)-0.30f)>0.00001f)
+    throw new Exception("Clipped selector density");
+var tracked=weights.requires_grad_();
+var active=histogram(x,boundaries,tracked);
+if (!active.hist.requires_grad || !active.bin_edges.requires_grad || histc(tracked).requires_grad)
+    throw new Exception("Histogram gradient policy");
+int errors=0;
+try { active.hist.sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { bincount(ids,tracked).sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { histogram(x,5); } catch (ArgumentException) { errors++; }
+try { histogram(x,5,(1.0,-1.0)); } catch (ArgumentException) { errors++; }
+try { histogram(x,ids); } catch (ArgumentException) { errors++; }
+try { histogram(x,0L); } catch (ArgumentOutOfRangeException) { errors++; }
+try { histc(ids); } catch (ArgumentException) { errors++; }
+try { bincount(sample); } catch (ArgumentException) { errors++; }
+try { bincount(ids,ids.reshape(3,3)); } catch (ArgumentException) { errors++; }
+try { bincount(tensor(new long[]{long.MaxValue},device:d)); } catch (OverflowException) { errors++; }
+if (errors!=10) throw new Exception("Invalid histogram or missing derivative was accepted");
+Console.WriteLine("Torch histograms passed");

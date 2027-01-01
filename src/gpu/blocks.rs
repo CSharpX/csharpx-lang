@@ -33,14 +33,18 @@ pub(super) fn declare(out: &mut String) -> Result<()> {
             ("BlockRead", "read"),
             ("BlockWrite", "write"),
             ("BlockUpdate", "update"),
+            ("BlockAtomic", "atomic"),
         ] {
+            if mode == "atomic" && !matches!(ty, "float" | "int") {
+                continue;
+            }
             let suffix = ty.rsplit('.').next().unwrap();
             writeln!(
                 out,
                 r#"[DllImport("__Internal", EntryPoint = "gpu_block_{mode}_{suffix}")]
     static extern void {word}({ty}* buffer, int elements);"#
             )?;
-            if mode != "update" {
+            if matches!(mode, "read" | "write") {
                 writeln!(
                     out,
                     r#"[DllImport("__Internal", EntryPoint = "gpu_block_{mode}_windows_{suffix}")]
@@ -77,6 +81,7 @@ enum Access {
     Read,
     Write,
     Update,
+    Atomic,
 }
 
 impl Span {
@@ -93,6 +98,7 @@ impl Span {
             Access::Read => "CsxxBlockReader",
             Access::Write => "CsxxBlockWriter",
             Access::Update => "CsxxBlockUpdate",
+            Access::Atomic => unreachable!("atomic targets have no block cache"),
         }
     }
 }
@@ -205,7 +211,7 @@ fn declaration<'a>(stmt: &'a S, markers: &Markers) -> Option<(Access, usize, &'a
     Some((*markers.get(id)?, line, args))
 }
 
-fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
+fn bind(f: &mut Function, markers: &Markers, atomics: &HashSet<usize>) -> Result<Option<Plan>> {
     let mut total = 0;
     walk::walk(&mut f.body, &mut |e, _| {
         if let E::Call(id, _) = e.kind
@@ -231,7 +237,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         };
         let (ptr, count, windows) = match args {
             [ptr, count] => (ptr, count, 1),
-            [ptr, count, choice] if access != Access::Update => {
+            [ptr, count, choice] if matches!(access, Access::Read | Access::Write) => {
                 let E::Const(windows @ (1 | 2)) = choice.kind else {
                     bail!("line {line}: block windows must be a constant 1 or 2")
                 };
@@ -258,6 +264,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
                 Access::Read => READ_BYTES,
                 Access::Write => WRITE_BYTES,
                 Access::Update => READ_BYTES + WRITE_BYTES,
+                Access::Atomic => 0,
             },
             guard: extent(count, f.param_count, true)?,
             scalar: emit::ty(t, Backend::AscendA2)?,
@@ -267,26 +274,44 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
     }
     ensure!(
         total == spans.len(),
-        "BlockRead, BlockWrite and BlockUpdate must form an unconditional prefix of the entry"
+        "BlockRead, BlockWrite, BlockUpdate and BlockAtomic must form an unconditional prefix of the entry"
     );
     for (i, t) in f.locals[..f.param_count].iter().enumerate() {
         ensure!(
             !matches!(t, Type::Pointer(_)) || spans.contains_key(&i),
-            "missing BlockRead, BlockWrite or BlockUpdate for parameter {i}"
+            "missing BlockRead, BlockWrite, BlockUpdate or BlockAtomic for parameter {i}"
         );
     }
     ensure!(
         spans.values().any(Span::writes),
-        "expected at least one BlockWrite or BlockUpdate output"
+        "expected at least one BlockWrite, BlockUpdate or BlockAtomic output"
     );
-    // Every buffer use must be the root of one direct dereference. This
-    // rejects aliases through locals, helper calls and mutated base cursors,
+    if spans.values().any(|s| s.access == Access::Atomic) {
+        ensure!(
+            spans
+                .values()
+                .all(|s| matches!(s.access, Access::Read | Access::Atomic)),
+            "BlockAtomic may only be combined with other atomic targets and BlockRead inputs"
+        );
+    }
+    // Each parameter use must root a direct dereference or a direct
+    // atomic destination. Count those separately: a normal load of an
+    // atomic target is unsafe even when the overall effects include RMW.
+    // This rejects aliases through locals, helper calls and mutated base cursors,
     // without constraining stackalloc buffers used by the same algorithm.
     let mut loads = vec![0usize; f.param_count];
     let mut derefs = loads.clone();
     let mut stores = loads.clone();
+    let mut updates = loads.clone();
     walk::walk(&mut f.body, &mut |e, _| match &e.kind {
         E::Load(i) if spans.contains_key(i) => loads[*i] += 1,
+        E::Call(callee, args) if atomics.contains(callee) => {
+            if let Some(i) = args.first().and_then(root)
+                && spans.contains_key(&i)
+            {
+                updates[i] += 1;
+            }
+        }
         E::Deref(p) => {
             if let Some(i) = root(p)
                 && spans.contains_key(&i)
@@ -307,6 +332,13 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
         _ => {}
     });
     for (&i, span) in &spans {
+        if span.access == Access::Atomic {
+            ensure!(
+                updates[i] > 0 && loads[i] == updates[i] && derefs[i] == 0,
+                "parameter {i}: use BlockAtomic only as a direct atomic destination"
+            );
+            continue;
+        }
         ensure!(
             loads[i] > 0 && loads[i] == derefs[i],
             "parameter {i}: use only direct indexed accesses to a block buffer"
@@ -338,9 +370,21 @@ pub(super) fn collect(
                 "read" => Access::Read,
                 "write" => Access::Write,
                 "update" => Access::Update,
+                "atomic" => Access::Atomic,
                 _ => return None,
             };
             Some((id, access))
+        })
+        .collect();
+    let atomics = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            f.external
+                .as_deref()?
+                .starts_with("gpu_atomic_")
+                .then_some(i)
         })
         .collect();
     let mut plans = BTreeMap::new();
@@ -353,7 +397,7 @@ pub(super) fn collect(
             .1
             .clone();
         if let Some(plan) =
-            bind(f, &markers).with_context(|| format!("{loc}: invalid block staging"))?
+            bind(f, &markers, &atomics).with_context(|| format!("{loc}: invalid block staging"))?
         {
             ensure!(
                 entries.contains(emit::name(f)?),
@@ -373,7 +417,11 @@ pub(super) fn validate_effects(
     for (&id, plan) in plans {
         for (&i, span) in &plan.spans {
             ensure!(
-                effects[id].exact_access(i, span.reads(), span.writes()),
+                if span.access == Access::Atomic {
+                    effects[id].exact_atomic(i)
+                } else {
+                    effects[id].exact_access(i, span.reads(), span.writes())
+                },
                 "{}: incompatible block effects for parameter {i}",
                 emit::name(&program.functions[id])?
             );
@@ -383,8 +431,23 @@ pub(super) fn validate_effects(
 }
 
 impl Plan {
+    pub(super) fn atomic(&self) -> bool {
+        self.spans.values().any(|s| s.access == Access::Atomic)
+    }
+
+    fn staged(&self) -> impl Iterator<Item = (&usize, &Span)> {
+        self.spans
+            .iter()
+            .filter(|(_, s)| s.access != Access::Atomic)
+    }
+
     pub(super) fn check_scratch(&self, sync: Sync) -> Result<()> {
         let bytes = self.staging_bytes
+            + if self.atomic() {
+                super::atomic::BUFFER_BYTES
+            } else {
+                0
+            }
             + if sync.aiv_math {
                 64 + sync.aiv_workspace_bytes
             } else {
@@ -401,6 +464,7 @@ impl Plan {
         let i = root(p)?;
         self.spans
             .get(&i)
+            .filter(|s| s.access != Access::Atomic)
             .filter(|s| if write { s.writes() } else { s.reads() })
             .map(|_| i)
     }
@@ -444,7 +508,7 @@ impl Plan {
     }
 
     pub(super) fn signature(&self, params: &mut Vec<String>) {
-        for (&i, s) in &self.spans {
+        for (&i, s) in self.staged() {
             params.push(format!("{}& io{i}", Self::class(s)));
         }
     }
@@ -459,13 +523,16 @@ impl Plan {
     }
 
     pub(super) fn grid(&self, out: &mut String, entry: &str, args: &mut Vec<String>) -> Result<()> {
+        if self.staging_bytes == 0 {
+            return Self::groups(out, entry, args);
+        }
         writeln!(
             out,
             "    AscendC::TBuf<AscendC::TPosition::VECCALC> storage;\n    pipe.InitBuffer(storage, {});",
             self.staging_bytes
         )?;
         let mut offset = 0;
-        for (&i, s) in &self.spans {
+        for (&i, s) in self.staged() {
             let scalar = &s.scalar;
             let data = if offset == 0 {
                 format!("storage.Get<{scalar}>()")
@@ -482,7 +549,7 @@ impl Plan {
             offset += s.bytes;
         }
         Self::groups(out, entry, args)?;
-        for (&i, s) in &self.spans {
+        for (&i, s) in self.staged() {
             if s.writes() {
                 writeln!(out, "    io{i}.Flush();")?;
             }

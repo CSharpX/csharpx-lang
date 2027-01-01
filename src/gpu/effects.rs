@@ -33,6 +33,10 @@ impl Summary {
         json!({"read": bits & READ != 0, "write": bits & WRITE != 0, "atomic": bits & ATOMIC != 0})
     }
 
+    pub(super) fn exact_atomic(&self, index: usize) -> bool {
+        self.params[index] == (BOTH | ATOMIC)
+    }
+
     pub(super) fn exact_access(&self, index: usize, read: bool, write: bool) -> bool {
         let mask = (if read { READ } else { 0 }) | (if write { WRITE } else { 0 });
         self.params[index] == mask

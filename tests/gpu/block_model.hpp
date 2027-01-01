@@ -1,9 +1,15 @@
-// Model only staged DMA. Preserve Clang's distinction between GM and
+// Model staged DMA. Preserve Clang's distinction between GM and
 // private pointers and count every actual store, including the last flush.
 #include <unordered_set>
 #include <unordered_map>
 namespace AscendC {
-enum class TPosition { VECCALC };
+enum class TPosition { VECCALC, VECOUT };
+inline int atomic_mode = 0;
+inline size_t atomic_writes = 0;
+template<class T> void SetAtomicAdd() { assert(!atomic_mode); atomic_mode=1; }
+template<class T> void SetAtomicMin() { assert(!atomic_mode); atomic_mode=2; }
+template<class T> void SetAtomicMax() { assert(!atomic_mode); atomic_mode=3; }
+inline void SetAtomicNone() { assert(atomic_mode); atomic_mode=0; }
 inline int block, cores, bytes;
 inline size_t loads, writes, load_bytes, write_bytes;
 struct Traffic { size_t loads=0, writes=0, load_bytes=0, write_bytes=0; };
@@ -59,7 +65,7 @@ template<class T> struct DataCopyPadExtParams { bool pad; int left,right; T fill
 template<class T> void DataCopyPad(LocalTensor<T> dst, GlobalTensor<T> src,
                                   DataCopyExtParams p, DataCopyPadExtParams<T> pad) {
     int count = p.bytes / sizeof(T);
-    assert(!pad.pad && p.count==1 && p.bytes && p.bytes%sizeof(T)==0);
+    assert(!atomic_mode && !pad.pad && p.count==1 && p.bytes && p.bytes%sizeof(T)==0);
     assert(count<=src.count && count<=dst.count);
     ++loads;
     load_bytes += p.bytes;
@@ -77,6 +83,15 @@ template<class T> void DataCopyPad(GlobalTensor<T> dst, LocalTensor<T> src, Data
     auto& record = transfers(dst.base);
     ++record.writes;
     record.write_bytes += p.bytes;
+    if (atomic_mode) {
+        assert(atomic_mode==1 && count==1 && p.bytes==4);
+        // These mixed read/scatter cases use add and bounded values.
+        // atomic_dma.cpp exercises concurrent writers and the other modes.
+        dst.ptr[0] += src.GetValue(0);
+        touched.insert(reinterpret_cast<uintptr_t>(dst.ptr));
+        ++atomic_writes;
+        return;
+    }
     for (int j=0; j<count; ++j) {
         const auto address = reinterpret_cast<uintptr_t>(dst.ptr+j);
         bool first = touched.insert(address).second;
@@ -94,9 +109,10 @@ void distributed(int cores, size_t stores, F f, Args... args) {
     AscendC::writers.clear();
     AscendC::traffic.clear();
     AscendC::loads = AscendC::writes = 0;
+    AscendC::atomic_writes = 0;
     AscendC::load_bytes = AscendC::write_bytes = 0;
     AscendC::cores = cores;
     // Reverse order catches hidden dependencies on lower numbered cores.
     for (AscendC::block = cores - 1; AscendC::block >= 0; --AscendC::block) f(args...);
-    assert(AscendC::touched.size() == stores);
+    assert(!AscendC::atomic_mode && AscendC::touched.size() == stores);
 }

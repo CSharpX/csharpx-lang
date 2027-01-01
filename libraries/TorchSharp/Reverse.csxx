@@ -361,6 +361,8 @@ public static partial class torch
                 }
                 if (!propagate.Contains(item.id)) continue;
                 GradNode node = item.history;
+                if (node.Kind == Op.Histogram || node.Kind == Op.BinCount)
+                    throw new InvalidOperationException("The derivative for histogram and bincount is not implemented.");
                 if (node.Parents != null)
                 {
                     Tensor[] deltas = null;

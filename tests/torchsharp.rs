@@ -1365,3 +1365,11 @@ fn ordered_search_respects_batch_bounds_exact_int64_and_mutated_sorters() {
         "Torch ordered search passed\n"
     );
 }
+
+#[test]
+fn histogram_edges_selectors_handles_and_checked_counts() {
+    assert_eq!(
+        run(include_str!("gpu/TorchHistogram.csxx"), true),
+        "Torch histograms passed\n"
+    );
+}

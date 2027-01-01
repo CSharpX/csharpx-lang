@@ -3942,6 +3942,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchHistogram.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch histograms passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -7572,6 +7581,106 @@ fn atomic_dma_rejects_observed_values_nonatomic_aliases_and_private_addresses() 
         ("", "atomicAdd(p,1);__syncthreads();", "collectives"),
     ] {
         fs::write(&path,format!("static unsafe class Kernels {{ {helper} public static void Update(int* p) {{ {body} }} }}")).unwrap();
+        let result = gpu("check", &path, "ascend-a2").output().unwrap();
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && message.contains(reason),
+            "{body} {message}"
+        );
+    }
+}
+
+#[test]
+fn block_atomic_runs_generated_histograms_and_launch_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("Kernels.csxx");
+    fs::copy("libraries/TorchSharp/Kernels.Histogram.csxx", &path).unwrap();
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    for backend in ["ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &path, backend))).unwrap();
+        for (name, targets) in [("HistogramF32", vec![3]), ("BinCount", vec![3, 4])] {
+            let effects = &plan["launch_abi"][name]["effects"];
+            assert_eq!(effects["atomics"], serde_json::json!(targets));
+            assert_eq!(effects["writes"], effects["atomics"]);
+            assert_eq!(effects["atomic_dma_bytes"], 32);
+            assert_eq!(plan["dispatch"][name], "ascend-atomic-dma");
+            let spans = &plan["block_plans"][name];
+            assert_eq!(spans["staging_bytes"], 3 * 4096);
+            for i in targets {
+                assert_eq!(spans["spans"][i.to_string()]["access"], "atomic");
+                assert_eq!(spans["spans"][i.to_string()]["bytes"], 0);
+            }
+        }
+        let emitted = success(&mut gpu("emit", &path, backend));
+        let body = emitted[emitted.find("struct GpuDim").unwrap()..]
+            .lines()
+            .filter(|line| !line.contains("<<<"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(root.join("histogram_dma.hpp"), body).unwrap();
+        let exe = root.join("histogram_dma");
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-ffp-contract=off",
+                    "-O2",
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/histogram_dma.cpp")
+                .arg("-o")
+                .arg(&exe),
+        );
+        success(&mut Command::new(exe));
+    }
+}
+
+#[test]
+fn block_atomic_rejects_aliases_mixed_ordinary_access_and_observed_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Kernels.csxx");
+    for (body, reason) in [
+        (
+            "BlockAtomic(y,1); int* p=y; atomicAdd(p,x[0]);",
+            "direct atomic destination",
+        ),
+        (
+            "BlockAtomic(y,1); atomicAdd(y,y[0]+x[0]);",
+            "direct atomic destination",
+        ),
+        (
+            "BlockAtomic(y,1); y[0]=0; atomicAdd(y,x[0]);",
+            "direct atomic destination",
+        ),
+        (
+            "BlockAtomic(y,1); atomicAdd(x,y[0]);",
+            "direct indexed accesses",
+        ),
+        (
+            "BlockAtomic(y,1); int previous=atomicAdd(y,x[0]);",
+            "previous value",
+        ),
+        ("BlockAtomic(y,1); atomicExch(y,x[0]);", "supports int"),
+        (
+            "BlockAtomic(y,1); atomicAdd(y,x[0]); __syncthreads();",
+            "collectives",
+        ),
+        (
+            "BlockAtomic(y,1); atomicAdd(y,x[0]); int local=0; atomicAdd(&local,2);",
+            "private storage",
+        ),
+        ("BlockAtomic(y,1); atomicAdd(y,x[0]); x[0]=1;", "read-only"),
+        (
+            "BlockWrite(y,1); atomicAdd(y,x[0]);",
+            "direct indexed accesses",
+        ),
+    ] {
+        fs::write(&path, format!("static unsafe class Kernels {{ public static void Deposit(int* x,int* y) {{ BlockRead(x,1); {body} }} }}")).unwrap();
         let result = gpu("check", &path, "ascend-a2").output().unwrap();
         let message = String::from_utf8_lossy(&result.stderr);
         assert!(

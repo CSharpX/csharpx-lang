@@ -1,0 +1,271 @@
+using System;
+
+namespace TorchSharp;
+
+public enum HistogramBinSelector : byte
+{
+    Doane = 0, Rice, Scott, Sqrt, Stone, Sturges
+}
+
+public static partial class torch
+{
+    public static Tensor bincount(Tensor input, Tensor? weights = null, long minlength = 0)
+        => input.bincount(weights,minlength);
+
+    public static Tensor histc(Tensor input, long bins = 100, long min = 0, long max = 0)
+        => input.histc(bins,min,max);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, HistogramBinSelector bins,
+        (double min, double max)? range = null, bool density = false)
+        => input.SelectedHistogram(bins,range,density);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, Tensor bins, Tensor weight = null, bool density = false)
+        => input.EdgeHistogram(bins,weight,density);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, long bins, (double min, double max)? range = null,
+        Tensor weight = null, bool density = false)
+        => input.UniformHistogram(bins,range,weight,density);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, Tensor bins, Tensor weight, bool density,
+        out (Tensor hist, Tensor bin_edges) out_tensor)
+    {
+        var pair = histogram(input,bins,weight,density);
+        out_tensor = (pair.hist.alias(),pair.bin_edges.alias());
+        return pair;
+    }
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, Tensor bins,
+        out (Tensor hist, Tensor bin_edges) out_tensor)
+        => histogram(input,bins,null,false,out out_tensor);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, long bins, (double min, double max)? range,
+        Tensor weight, bool density, out (Tensor hist, Tensor bin_edges) out_tensor)
+    {
+        var pair = histogram(input,bins,range,weight,density);
+        out_tensor = (pair.hist.alias(),pair.bin_edges.alias());
+        return pair;
+    }
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, long bins, (double min, double max)? range,
+        out (Tensor hist, Tensor bin_edges) out_tensor)
+        => histogram(input,bins,range,null,false,out out_tensor);
+
+    public static (Tensor hist, Tensor bin_edges) histogram(Tensor input, long bins,
+        out (Tensor hist, Tensor bin_edges) out_tensor)
+        => histogram(input,bins,null,null,false,out out_tensor);
+
+    public partial class Tensor
+    {
+        public Tensor bincount() => bincount(null,0);
+
+        public Tensor bincount(Tensor? weights, long minlength = 0)
+        {
+            int placement = ResolvePlacement(this,weights);
+            if (dim() != 1 || !is_integral() || dtype == ScalarType.Bool)
+                throw new ArgumentException("bincount requires a vector of nonnegative integers.");
+            if (minlength < 0 || minlength > int.MaxValue)
+                throw new ArgumentOutOfRangeException("minlength");
+            if (count == 0)
+            {
+                Tensor emptyResult = new Tensor(new long[] { minlength },int64);
+                emptyResult.version.Placement = placement;
+                return emptyResult;
+            }
+            if (weights is not null && (weights.dim() != 1 || count != weights.count || weights.is_quantized()))
+                throw new ArgumentException("Expected one weight per input element.");
+            // The output extent is data dependent. Retain the full signed
+            // integer through the bounds check, including for strided views.
+            EnsureHost(false);
+            int size = (int)minlength;
+            for (int i = 0; i < count; i++)
+            {
+                long index = ReadInteger(Address(i));
+                if (index < 0) throw new ArgumentException("bincount indices must be nonnegative.");
+                if (index >= int.MaxValue) throw new OverflowException("bincount output exceeds Int32 storage.");
+                if (index >= size) size = (int)index+1;
+            }
+
+            ScalarType type = weights is null ? int64 : weights.dtype == float32 ? float32 : float64;
+            Tensor result = new Tensor(new long[] { size },type);
+            result.version.Placement = placement;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && type != float64)
+                result.BinCountDevice(this,weights);
+            else
+#endif
+            {
+                if (weights is not null) weights.EnsureHost(false);
+                for (int i = 0; i < count; i++)
+                {
+                    int index = (int)ReadInteger(Address(i));
+                    if (weights is null) result.version.Longs[index]++;
+                    else
+                    {
+                        int src = weights.Address(i);
+                        double value = weights.complexLayout ? weights.ComplexAt(src).Real : weights.ReadDouble(src);
+                        result.WriteDouble(index,result.ReadDouble(index)+value);
+                    }
+                }
+            }
+            if (GradMode.Enabled && weights is not null && weights.tracking)
+                TrackTernary(Op.BinCount,result,this,weights,null);
+            return result;
+        }
+
+        private static int HistogramSize(long bins)
+        {
+            if (bins < 1 || bins >= int.MaxValue) throw new ArgumentOutOfRangeException("bins");
+            return (int)bins;
+        }
+
+        private (double min, double max) HistogramRange((double min, double max)? range, double padding)
+        {
+            double a = 0.0;
+            double b = 1.0;
+            if (range.HasValue)
+            {
+                a = range.Value.min;
+                b = range.Value.max;
+            }
+            else if (count != 0)
+            {
+                EnsureHost(false);
+                a = ReadDouble(Address(0));
+                b = a;
+                for (int i = 1; i < count; i++)
+                {
+                    double x = ReadDouble(Address(i));
+                    if (!double.IsFinite(x)) throw new ArgumentException("Nonfinite histogram range.");
+                    if (x < a) a = x;
+                    if (x > b) b = x;
+                }
+            }
+            if (!double.IsFinite(a) || !double.IsFinite(b) || b < a)
+                throw new ArgumentException("Histogram endpoints must be finite and ordered.");
+            if (a == b) return (a-padding,b+padding);
+            return (a,b);
+        }
+
+        public Tensor histc(long bins = 100, long min = 0, long max = 0)
+        {
+            int placement = ResolvePlacement(this);
+            int n = HistogramSize(bins);
+            if (!is_floating_point()) throw new ArgumentException("histc requires floating point input.");
+            var range = min == max ? HistogramRange(null,1.0) : HistogramRange(((double)min,(double)max),1.0);
+            double low = RoundStorage(range.min);
+            double high = RoundStorage(range.max);
+            if (!double.IsFinite(low) || !double.IsFinite(high) || low >= high)
+                throw new ArgumentException("histc range is not representable in the input dtype.");
+            return CountHistogram(n,placement,null,null,low,high);
+        }
+
+        internal (Tensor hist, Tensor bin_edges) UniformHistogram(long bins, (double min, double max)? range, Tensor weight, bool density)
+        {
+            int placement = ResolvePlacement(this,weight);
+            int n = HistogramSize(bins);
+            ValidateHistogram(weight);
+            var ends = HistogramRange(range,0.5);
+            var edges = new Tensor(new long[] { n+1 },dtype);
+            edges.InterpolateRange(ends.min,ends.max,0.0,false);
+            edges.version.Placement = placement;
+            return BuildHistogram(n,placement,edges,null,weight,density);
+        }
+
+        private void ValidateHistogram(Tensor weight)
+        {
+            if (dtype != float32 && dtype != float64)
+                throw new ArgumentException("histogram requires Float32 or Float64 input.");
+            if (weight is not null && (weight.dtype != dtype || weight.count != count))
+                throw new ArgumentException("Histogram weights must match the input dtype and element count.");
+        }
+
+        internal (Tensor hist, Tensor bin_edges) EdgeHistogram(Tensor bins, Tensor weight, bool density)
+        {
+            if (bins is null) throw new ArgumentNullException("bins");
+            int placement = ResolvePlacement(this,bins);
+            int other = ResolvePlacement(this,weight);
+            if (weight is not null) ResolvePlacement(bins,weight);
+            if (placement == 0) placement = other;
+            ValidateHistogram(weight);
+            if (bins.dim() != 1 || bins.dtype != dtype || bins.count < 2)
+                throw new ArgumentException("Expected at least two bin edges in a vector of the input dtype.");
+            Tensor edges;
+            using (no_grad()) edges = bins.clone();
+            edges.version.Placement = placement;
+            return BuildHistogram(edges.count-1,placement,edges,bins,weight,density);
+        }
+
+        private (Tensor hist, Tensor bin_edges) BuildHistogram(int n, int placement, Tensor edges, Tensor bins, Tensor weight, bool density)
+        {
+            Tensor result = CountHistogram(n,placement,edges,weight,0.0,0.0);
+            if (density)
+            {
+                using (no_grad()) result = result.div(result.sum()).div(edges.diff());
+            }
+            if (GradMode.Enabled && (tracking || (weight is not null && weight.tracking) || (bins is not null && bins.tracking)))
+            {
+                TrackTernary(Op.Histogram,result,this,weight,bins);
+                TrackTernary(Op.Histogram,edges,this,weight,bins);
+            }
+            return (result,edges);
+        }
+
+        private static int HistogramEdgeIndex(Tensor edges, double x, int n)
+        {
+            int lo = 0;
+            int hi = n-1;
+            while (lo < hi)
+            {
+                int mid = lo+(hi-lo+1)/2;
+                if (x < edges.ReadDouble(mid)) hi = mid-1;
+                else lo = mid;
+            }
+            return lo;
+        }
+
+        // histc uses a scaled position. histogram instead tests the rounded
+        // edge values and assigns a hit on the final edge to the last bin.
+        private Tensor CountHistogram(int n, int placement, Tensor edges, Tensor weight, double low, double high)
+        {
+            Tensor result = new Tensor(new long[] { n },dtype);
+            result.version.Placement = placement;
+            if (count == 0) return result;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && dtype == float32)
+            {
+                result.HistogramDevice(this,edges,weight,(float)low,(float)high);
+                return result;
+            }
+#endif
+            EnsureHost(false);
+            if (weight is not null) weight.EnsureHost(false);
+            if (edges is not null)
+            {
+                edges.EnsureHost(false);
+                low = edges.ReadDouble(0);
+                high = edges.ReadDouble(n);
+            }
+            for (int i = 0; i < count; i++)
+            {
+                double x = ReadDouble(Address(i));
+                if (!(x >= low && x <= high)) continue;
+                int index;
+                if (edges is null)
+                {
+                    double relative = RoundStorage(RoundStorage(x-low)*n);
+                    double scaled = RoundStorage(relative/RoundStorage(high-low));
+                    if (!(scaled >= 0.0 && scaled <= n)) continue;
+                    index = (int)scaled;
+                }
+                else
+                {
+                    index = HistogramEdgeIndex(edges,x,n);
+                }
+                if (index == n) index--;
+                double add = weight is null ? 1.0 : weight.ReadDouble(weight.Address(i));
+                result.WriteDouble(index,result.ReadDouble(index)+add);
+            }
+            return result;
+        }
+    }
+}

@@ -1,0 +1,72 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        private void HistogramDevice(Tensor input, Tensor edges, Tensor weight, float low, float high)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint src = DisposeScope.Input(input,0);
+                nint limits = edges is null ? IntPtr.Zero : DisposeScope.Input(edges,1);
+                nint w = weight is null ? IntPtr.Zero : DisposeScope.Input(weight,2);
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                Cuda.Check(Cuda.cudaMemsetAsync(dst,0,(ulong)nbytes,DisposeScope.BeginDispatch()));
+                for (int offset = 0; offset < input.count; )
+                {
+                    int n = Math.Min(input.count-offset,65535*128);
+                    Cuda.Check(Kernels.HistogramF32((n+127)/128,128,src,limits,w,dst,input.count,count,low,high,
+                        edges is not null,weight is not null,offset,DisposeScope.BeginDispatch()));
+                    offset += n;
+                }
+                AttachDevice(dst,owner);
+                if (own) DetachFromDisposeScope();
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void BinCountDevice(Tensor input, Tensor weight)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                bool large = input.dtype == int64;
+                bool weighted = weight is not null;
+                nint src = DisposeScope.Input(large ? input : input.CastData(int32),0);
+                nint w = weighted ? DisposeScope.Input(weight,1) : IntPtr.Zero;
+                nint dst = DisposeScope.Output((ulong)nbytes,out long owner);
+                ulong bytes = (ulong)count*4UL;
+                nint counters = weighted ? dst : DisposeScope.Workspace(2,bytes);
+                Cuda.Check(Cuda.cudaMemsetAsync(counters,0,bytes,DisposeScope.BeginDispatch()));
+                for (int offset = 0; offset < input.count; )
+                {
+                    int n = Math.Min(input.count-offset,65535*128);
+                    Cuda.Check(Kernels.BinCount((n+127)/128,128,large ? IntPtr.Zero : src,large ? src : IntPtr.Zero,
+                        w,weighted ? IntPtr.Zero : counters,weighted ? dst : IntPtr.Zero,
+                        input.count,count,large,weighted,offset,DisposeScope.BeginDispatch()));
+                    offset += n;
+                }
+                if (!weighted)
+                {
+                    for (int offset = 0; offset < count; )
+                    {
+                        int n = Math.Min(count-offset,65535*128);
+                        Cuda.Check(Kernels.BinCountWiden((n+127)/128,128,counters,dst,count,offset,DisposeScope.BeginDispatch()));
+                        offset += n;
+                    }
+                }
+                AttachDevice(dst,owner);
+                if (own) DetachFromDisposeScope();
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

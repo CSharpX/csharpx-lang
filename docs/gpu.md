@@ -133,9 +133,18 @@ nonblocking streams and reuses a helper in a final exclusive kernel.
 On A2/A3 an update-only kernel without `GridExclusive` can use
 `ascend-atomic-dma`. The result must be discarded at the call site.
 Supported operations are `atomicAdd` on `int` and `float`, plus
-`atomicSub`, `atomicMin` and `atomicMax` on `int`. The current proof
-excludes ordinary pointer loads and stores throughout the call graph,
-private addresses, collectives, block staging, tiles and resource handles.
+`atomicSub`, `atomicMin` and `atomicMax` on `int`. An unmarked kernel
+cannot use ordinary pointer loads or stores anywhere in its call graph.
+[Histogram kernels](../libraries/TorchSharp/Kernels.Histogram.csxx) also
+support a checked variant. Declare `BlockRead(input, count)` on each
+input and `BlockAtomic(output, bins)` on each Int32 or Float32 atomic
+destination. Several lanes may update the same element. Each update
+must directly target the declared pointer, with no ordinary target
+loads or stores. The host wrapper rejects overlapping output spans.
+The caller is responsible for the allocation sizes and index bounds.
+Inputs use the existing read windows. Atomic pointers bypass the cache.
+Both paths exclude private addresses, collectives, tiles and resource
+handles.
 Kernels needing an atomic return value still require exclusive ownership
 on A2/A3. Never add this promise to a shared counter.
 
@@ -335,6 +344,15 @@ detaching it first.
   Membership tests up to 32 keys scan directly. Larger sets sort first,
   which may require a host sort for integers and Float64. Mixed-type inputs
   may need host conversion. Neither membership path requires unique keys.
+- [Histograms](../libraries/TorchSharp/Histogram.csxx) support explicit
+  edges, uniform ranges, weights, density, `out` pairs and `histc`.
+  Float32 deposits and unweighted or Float32-weighted `bincount` use
+  shared device kernels. Index validation and finding the output length
+  of `bincount` currently need host access. Automatic ranges also inspect
+  input data. Other dtypes count on the host. The six managed histogram
+  selectors return CPU tensors. As in the reference, `histc` is detached,
+  while tracked histogram and weighted bincount results reject backward.
+  See [the CSharpX tests](../tests/gpu/TorchHistogram.csxx).
 - [Expert routing](../examples/TorchRouting/Program.csxx) reproduces the
   dimensions of the [tile-rs routing examples](https://yijunyu.github.io/ascend-rs-docs/zh/print.html).
   `nn.functional.topk_softmax(logits, k)` and

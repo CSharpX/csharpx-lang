@@ -1,0 +1,120 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // The managed selector overload in TorchSharp computes a CPU
+        // histogram, with Int32 counts and differentiable Float64 edges.
+        internal (Tensor hist, Tensor bin_edges) SelectedHistogram(HistogramBinSelector bins,
+            (double min, double max)? range, bool density)
+        {
+            if (is_complex() || is_quantized() || (byte)bins > (byte)HistogramBinSelector.Sturges)
+                throw new ArgumentException("Invalid histogram selector or input dtype.");
+            var ends = HistogramRange(range,0.5);
+            EnsureHost(false);
+            double[] values = new double[count];
+            int length = 0;
+            double lo = double.PositiveInfinity;
+            double hi = double.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                double x = ReadDouble(Address(i));
+                if (!(x >= ends.min && x <= ends.max)) continue;
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+                values[length++] = x;
+            }
+            double width = length < 2 || hi <= lo ? 0.0 :
+                HistogramWidth(values,length,hi-lo,bins,ends.min,ends.max);
+            double estimate = width > 0.0 ? Math.Ceiling((ends.max-ends.min)/width) : 1.0;
+            if (!(estimate >= 1.0 && estimate < int.MaxValue))
+                throw new OverflowException("Histogram width is outside the supported range.");
+            int n = (int)estimate;
+            Tensor edges = torch.linspace(ends.min,ends.max,n+1,float64,CPU,true);
+            Tensor hist = new Tensor(new long[] { n },int32);
+            hist.version.Placement = -1;
+            int[] counts = hist.version.Ints;
+            for (int i = 0; i < length; i++)
+            {
+                int index = HistogramEdgeIndex(edges,values[i],n);
+                counts[index]++;
+            }
+            if (density) hist = hist.div(edges.diff().to_type(float32)).div((long)length);
+            return (hist,edges);
+        }
+
+        private static double HistogramWidth(double[] values, int length, double span, HistogramBinSelector selector,
+            double low, double high)
+        {
+            double n = length;
+            if (selector == HistogramBinSelector.Sqrt) return span/Math.Sqrt(n);
+            if (selector == HistogramBinSelector.Rice) return span/(2.0*Math.Pow(n,1.0/3.0));
+            if (selector == HistogramBinSelector.Sturges) return span/(1.0+Math.Log2(n));
+            if (selector == HistogramBinSelector.Stone)
+                return StoneWidth(values,length,span,low,high);
+            if (selector == HistogramBinSelector.Doane && length <= 2) return 0.0;
+            double sum = 0.0;
+            for (int i = 0; i < length; i++) sum += values[i];
+            double mean = sum/n;
+            double square = 0.0;
+            for (int i = 0; i < length; i++)
+            {
+                double d = values[i]-mean;
+                square += d*d;
+            }
+            if (selector == HistogramBinSelector.Scott)
+                return Math.Pow(24.0*Math.Sqrt(Math.PI)/n,1.0/3.0)*Math.Sqrt(square/n);
+            double sigma = Math.Sqrt(square/(n-1.0));
+            if (!(sigma > 0.0)) return 0.0;
+            double skew = 0.0;
+            for (int i = 0; i < length; i++)
+            {
+                double z = (values[i]-mean)/sigma;
+                skew += z*z*z;
+            }
+            double scale = Math.Sqrt(6.0*(n-2.0)/((n+1.0)*(n+3.0)));
+            return span/(1.0+Math.Log2(n)+Math.Log2(1.0+Math.Abs(skew/n)/scale));
+        }
+
+        private static double StoneWidth(double[] values, int length, double span, double low, double high)
+        {
+            // Reuse the same counters for all candidates. TorchSharp's
+            // Enumerable.Range includes one more trial than the bound.
+            int last = Math.Max(100,(int)Math.Round(Math.Sqrt(length)))+1;
+            int[] counts = new int[last];
+            double best = double.PositiveInfinity;
+            int selected = 1;
+            for (int k = 1; k <= last; k++)
+            {
+                double step = (high-low)/k;
+                for (int i = 0; i < length; i++)
+                {
+                    double x = values[i];
+                    int left = 0;
+                    int right = k-1;
+                    while (left < right)
+                    {
+                        int mid = (left+right+1)/2;
+                        double edge = mid < (k+1)/2 ? low+mid*step : high-(k-mid)*step;
+                        if (x < edge) right = mid-1;
+                        else left = mid;
+                    }
+                    counts[left]++;
+                }
+                double squares = 0.0;
+                for (int i = 0; i < k; i++)
+                {
+                    double p = (double)counts[i]/length;
+                    squares += p*p;
+                    counts[i] = 0;
+                }
+                double score = (2.0-(length+1.0)*squares)/(span/k);
+                if (score < best) { best = score; selected = k; }
+            }
+            return span/selected;
+        }
+    }
+}

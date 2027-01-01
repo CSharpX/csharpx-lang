@@ -53,8 +53,14 @@ def declaration(name, header):
 
 
 def expressions(args):
-    positional = [f"p{i}" for i in range(len(args))]
-    named = [f"{arg[1]}:p{i}" for i, arg in enumerate(args)]
+    # Forward the mode after the label for named arguments, including
+    # references to named value tuples such as histogram's two results.
+    positional = []
+    for i, (kind, _, _) in enumerate(args):
+        mode = kind.partition(" ")[0]
+        prefix = mode + " " if mode in ("out", "ref", "in") else ""
+        positional.append(f"{prefix}p{i}")
+    named = [f"{arg[1]}:{p}" for arg, p in zip(args, positional)]
     required = [p for p, arg in zip(positional, args) if not arg[2]]
     yield "all", positional
     if args:

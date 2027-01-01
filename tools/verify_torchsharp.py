@@ -5550,6 +5550,52 @@ def ordered_search(s):
     s.check("binFloat","searchsorted(binInt,.1)",torch.searchsorted(a,.1))
 
 
+def histograms(s):
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16)):
+        z=f"statHist{i}"
+        data=[-3.,-2.,-1.875,-1.,-.25,-0.,0.,.5,1.,1.,2.,2.125,4.,math.nan,math.inf,-math.inf]
+        a=s.tensor(z+"X",torch.tensor(data).reshape(4,4),False,d)
+        x=s.tensor(z+"Y",torch.linspace(-3,5,57),False,d)
+        c=s.tensor(z+"C",[-3.5]*13,False,d)
+        e=s.tensor(z+"E",torch.empty(0,4),False,d)
+        s.check(z+"Fixed",f"histc({z}X.t(),8,-2,2)",torch.histc(a.T,8,-2,2))
+        s.check(z+"Auto",f"{z}Y.histc(11)",x.histc(11))
+        s.check(z+"Constant",f"histc({z}C,5,3,3)",c.histc(5,3,3))
+        s.check(z+"Empty",f"histc({z}E,3)",e.histc(3))
+        if d not in (torch.float32,torch.float64):
+            s.check(z+"Round",f"histc({z}C.reshape(1,13).expand(400,13),5)",c.expand(400,13).histc(5))
+            continue
+        b=s.tensor(z+"B",[-2.,-1.,-.25,0.,0.,.5,2.],False,d)
+        w=s.tensor(z+"W",torch.arange(16).reshape(4,4)/4-.25,False,d)
+        for label, expression, ref in [
+            ("Grid",f"{z}X,8,(-2.0,2.0)",torch.histogram(a,8,range=(-2.,2.))),
+            ("Count",f"{z}X.t(),{z}B",torch.histogram(a.T,b)),
+            ("Density",f"{z}X.t(),4,(-2.0,2.0),{z}W,true",
+             torch.histogram(a.T,4,range=(-2.,2.),weight=w,density=True)),
+            ("Weights",f"{z}X,{z}B,{z}W.t()",torch.histogram(a,b,weight=w.T)),
+            ("Linspace",f"{z}Y,11",torch.histogram(x,11)),
+            ("Pad",f"{z}C,3",torch.histogram(c,3)),
+            ("Empty",f"{z}E,3,density:true",torch.histogram(e,3,density=True)),
+            ("Equal",f"{z}Y,2,range:(1.0,1.0)",torch.histogram(x,2,range=(1.,1.))),
+        ]:
+            prefix=z+label+"Pair"
+            s.line(f"var {prefix}=histogram({expression});")
+            s.check(prefix+"H",prefix+".hist",ref.hist)
+            s.check(prefix+"B",prefix+".bin_edges",ref.bin_edges)
+        s.check(z+"Zero",f"histogram({z}C,{z}B,density:true).hist",torch.histogram(c,b,density=True).hist)
+    for i,d in enumerate((torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z=f"countBin{i}"
+        x=s.tensor(z+"X",[2,0,1,0,0,7,8,8,7,1,7],False,d)
+        s.check(z+"I",f"bincount({z}X,minlength:13)",torch.bincount(x,minlength=13))
+        for j,wd in enumerate((torch.float32,torch.float64,torch.int16,torch.float16,torch.bfloat16,torch.bool,torch.complex64)):
+            name=z+str(j)
+            w=s.tensor(name+"W",torch.arange(11)/4,False,wd)
+            s.check(name+"B",f"{z}X.bincount({name}W,2)",torch.bincount(x,w,minlength=2))
+    x=s.tensor("countBinE",[],False,torch.int64)
+    w=s.tensor("countBinEmptyW",[],False,torch.float32)
+    s.check("countBinEmpty","bincount(countBinE,countBinEmptyW,3)",torch.bincount(x,w,3))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5698,6 +5744,7 @@ GROUPS = (
     sample_calculus,
     prefix_extrema,
     ordered_search,
+    histograms,
 )
 
 

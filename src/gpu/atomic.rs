@@ -20,7 +20,7 @@ pub(super) fn select(module: &mut Module) -> Result<bool> {
         ensure!(
             !sync.grouped()
                 && !module.tiles.contains_key(&id)
-                && !module.blocks.contains_key(&id)
+                && module.blocks.get(&id).is_none_or(|plan| plan.atomic())
                 && module.handles[id].images.is_empty()
                 && module.handles[id].conditions.is_empty(),
             "{entry}: cross-grid atomics require an update-only A2/A3 kernel without tiles, block staging, handles or collectives"
@@ -54,6 +54,7 @@ pub(super) fn select(module: &mut Module) -> Result<bool> {
             continue;
         };
         module.sync[id].atomic_dma = module.sync[id].atomic;
+        let plan = module.blocks.get(&id);
         let mut failure = None;
         walk::roots(
             &mut module.program.functions[id].body,
@@ -64,6 +65,10 @@ pub(super) fn select(module: &mut Module) -> Result<bool> {
                         return;
                     }
                     let why = match &expr.kind {
+                        // A BlockRead loads via the per-core DMA reader.
+                        // Its checked launch interval excludes every atomic
+                        // destination. Helper pointers have no such proof.
+                        E::Deref(p) if plan.and_then(|b| b.access(p, false)).is_some() => return,
                         E::Deref(_) => "ordinary pointer loads and stores can alias the DMA target",
                         E::Address(_) | E::Builtin(Builtin::StackBytes(_), _) => {
                             "private storage cannot be an atomic DMA target"

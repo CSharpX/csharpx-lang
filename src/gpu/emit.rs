@@ -337,7 +337,11 @@ fn aiv_grid(
             "    AscendC::TBuf<AscendC::TPosition::VECOUT> updates;\n    pipe.InitBuffer(updates, {});\n    lane.updates = &updates;",
             super::atomic::BUFFER_BYTES
         )?;
-        BlockPlan::groups(out, name(f)?, &args)?;
+        if let Some(plan) = blocks {
+            plan.grid(out, name(f)?, &mut args)?;
+        } else {
+            BlockPlan::groups(out, name(f)?, &args)?;
+        }
         out.push_str("}\n");
         return Ok(());
     }
@@ -725,7 +729,8 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
                     name(f)?
                 );
                 ensure!(
-                    !module.blocks.contains_key(&id) && !module.tiles.contains_key(&id),
+                    (sync.atomic_dma || !module.blocks.contains_key(&id))
+                        && !module.tiles.contains_key(&id),
                     "GridExclusive atomics require a single serial AIV grid"
                 );
             }

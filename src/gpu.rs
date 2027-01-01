@@ -9,6 +9,7 @@ mod handles;
 mod image;
 mod integer;
 mod records;
+mod sources;
 mod spaces;
 mod specialize;
 mod tile;
@@ -304,15 +305,9 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             kernels = (*path).clone();
         }
     }
-    let source =
-        fs::read_to_string(&kernels).with_context(|| format!("reading {}", kernels.display()))?;
-    let mut module = check::check(
-        &kernels,
-        &source,
-        backend != Backend::AscendA2,
-        &specialize,
-        &profile,
-    )?;
+    let simt = backend != Backend::AscendA2;
+    let sources = sources::Sources::read(&kernels, project.as_ref(), simt)?;
+    let mut module = check::check_units(&kernels, sources.units, simt, &specialize, &profile)?;
     if matches!(action, Action::Plan | Action::Mlir) {
         if action == Action::Plan {
             // Validate target-specific field types and actual launch signatures.
@@ -368,8 +363,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
 
     let mut project = project.context("missing GPU host project")?;
-    project.files.retain(|file| file != &kernels);
-    project.own_files.retain(|file| file != &kernels);
+    project.files.retain(|file| !sources.paths.contains(file));
+    project
+        .own_files
+        .retain(|file| !sources.paths.contains(file));
     project.name.push_str(&format!(".{}", backend.name()));
     if trace_launches {
         project.name.push_str(".trace");
@@ -583,10 +580,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     // the snapshot. Also isolate GPU checks from plain host certificates
     // and include the complete device/architecture key and requested types.
     snapshot.id = cache::key(&[
-        b"gpu-host-v1",
+        b"gpu-host-v2",
         snapshot.id.as_bytes(),
         key.as_bytes(),
-        source.as_bytes(),
+        sources.stamp.as_bytes(),
         &postcard::to_allocvec(&specialize)?,
     ]);
     let analyze = || specialize::analyze_host(&snapshot, &module.generic);

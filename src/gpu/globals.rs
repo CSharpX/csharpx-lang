@@ -55,7 +55,14 @@ impl Globals {
             let StmtKind::Block(code) = body.kind else {
                 bail!("unsupported device constructor")
             };
-            for item in code {
+            // A partial class keeps each source's initializer block. Walk
+            // those blocks in order without accepting control flow or calls.
+            let mut pending: Vec<_> = code.into_iter().rev().collect();
+            while let Some(item) = pending.pop() {
+                if let StmtKind::Block(nested) = item.kind {
+                    pending.extend(nested.into_iter().rev());
+                    continue;
+                }
                 let loc = &item.loc;
                 ensure!(
                     matches!(&item.kind, StmtKind::Expr(_)),

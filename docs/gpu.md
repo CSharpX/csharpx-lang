@@ -1488,9 +1488,17 @@ model in `cargo test --test gpu aiv_ranking` includes 151936 columns.
 
 ## Write a kernel
 
-A module is one `Kernels.csxx` file. Place it beside `Program.csxx` in a
-standalone directory or in the executable's source project graph. A library
-with a dual CPU/device build can wrap its module in `#if CSXX_GPU`.
+A module starts at `Kernels.csxx`. Place it beside `Program.csxx` in a
+standalone directory or in the executable's source project graph.
+To split a module, declare `static unsafe partial class Kernels` in the
+entry file and in sibling files such as `Kernels.Spectral.csxx`. The entry
+file is read first, followed by the other parts in filename order. Each
+part has its own imports and aliases. Public entries, private helpers,
+device symbols and plain records share one device module. A source project
+loads only files from the same source directory and project. When inspecting
+the module, pass `Kernels.csxx` or its directory. A non-partial entry keeps
+single-file behavior. A library with a dual CPU/device build can wrap the
+contents of each device file in `#if CSXX_GPU`.
 See [vector addition](../examples/GpuVectorAdd/Program.csxx) for upload,
 launch, synchronization, download and cleanup.
 

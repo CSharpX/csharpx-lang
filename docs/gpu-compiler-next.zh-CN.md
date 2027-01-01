@@ -3361,3 +3361,10 @@ int sum = __reduce_add_sync(mask, value);
 - [MatrixExp.csxx](../libraries/TorchSharp/MatrixExp.csxx) 共用三个入口。参考 [PyTorch 的矩阵指数定义](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.matrix_exp.html) 和 [Al-Mohy 与 Higham 的缩放平方法](https://eprints.maths.manchester.ac.uk/1442/)。这里固定使用 13 阶对角 Padé，每个矩阵单独选择满足缩放后 1-范数至多为 4 的非负指数。用 A²、A⁴、A⁶ 组合奇偶项，求解 `(V-U)X=V+U`，按批次掩码平方。零元素保持原形状，1×1 走标量指数。
 - FP32 路径将每个矩阵的一个范数读回主机，仍有同步。非有限范数不进入缩放循环。FP64 由主机执行。BF16 提升到 FP32 后转换回来。在本机 PyTorch 2.14 的 CPU 上，BF16 的二阶幂零矩阵 `[[0,1],[0,0]]` 对角线约为 -1.30e30。实验实现按 `exp(A)=I+A` 验收。尚未验证非有限输入与上游一致，未覆盖复数。
 - 逆向取分块上三角矩阵 `[[Aᵀ,G],[0,Aᵀ]]` 指数的右上角，无需对特征向量求导。[TorchMatrixExp.csxx](../tests/gpu/TorchMatrixExp.csxx) 验证实 Jordan 块的一阶、二阶导数，混合量级输入、空维、修改后再反传与释放作用域。`verify_torchsharp.py --group matrix_exponential` 在 FP32、FP64 上覆盖 28 个张量、448 个数。原生最大绝对误差 1.53e-5，CPU 模拟设备为 6.68e-6。四个硬件目标均仅做编译检查。
+
+## P0.107　按文件拆分设备内核
+
+- [sources.rs](../src/gpu/sources.rs) 用解析结果确认 `Kernels.csxx` 使用 `static unsafe partial class Kernels`，再按文件名顺序添加同目录的 `Kernels.*.csxx`。有项目文件时按项目归属过滤。普通单文件入口不扫描同名子文件。设备源不进入主机编译，条件符号仍由原来的目标选择产生。
+- [check.rs](../src/gpu/check.rs) 保留各文件的别名作用域和诊断位置，先合并部分类，再做静态符号检查、泛型特化和 ABI 校验。设备内置函数独立解析，使 `System.Half` 和 `CSharpX.BFloat16` 在 ABI 校验前已绑定。拒绝用户外部方法和额外的主机依赖。合并的静态数组初始化仍只允许原有的固定长度语法。
+- [gpu.rs](../src/gpu.rs) 将每个设备文件名和源码计入检查缓存。设备产物仍按生成代码、目标和架构确定。见 `cargo test --locked --offline --test gpu -- partial_device`。验证五种计划、跨文件私有辅助函数、同名别名、修改辅助函数后的产物更新、子文件的错误行号，以及引用项目内多个符号的初始化和图回放。
+- 实际拆分为 [Kernels.csxx](../libraries/TorchSharp/Kernels.csxx) 和 [Kernels.Linalg.csxx](../libraries/TorchSharp/Kernels.Linalg.csxx)。QR、反射器、行列式、LU、行置换、Cholesky 和三角求解共七个入口沿用原来的调用参数。单独编译任一子文件不能替代完整模块，使用 `csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2` 可以看到合并后的入口。

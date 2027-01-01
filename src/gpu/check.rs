@@ -401,7 +401,6 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
     ensure!(
         class.name == "Kernels"
             && class.static_class
-            && !class.is_partial
             && class.type_params.is_empty()
             && class.json_serializable.is_empty(),
         "{}: expected a non-generic static class Kernels",
@@ -610,41 +609,81 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
     })
 }
 
-pub(super) fn check(
+#[cfg(test)]
+fn check(
     path: &Path,
     source: &str,
     simt: bool,
     requested: &[String],
     profile: &super::tiling::Profile,
 ) -> Result<Module> {
-    let mut defines = vec!["CSXX_GPU".to_owned()];
-    if simt {
-        defines.push("CSXX_SIMT".into());
-    }
-    let mut files = parser::parse_uncached_with_defines(path, source, &defines)?;
-    ensure!(
-        files.len() == 1
-            && files[0].namespace.is_empty()
-            && files[0].top_level.is_empty()
-            && files[0].enums.is_empty()
-            && files[0].classes.len() == 1,
-        "{}: expected a single static class Kernels in the global namespace and optional plain GPU value structs",
-        path.display()
-    );
+    let unit = super::sources::parse(path, source, simt)?;
+    check_units(path, vec![unit], simt, requested, profile)
+}
+
+pub(super) fn check_units(
+    path: &Path,
+    mut files: Vec<crate::ast::File>,
+    simt: bool,
+    requested: &[String],
+    profile: &super::tiling::Profile,
+) -> Result<Module> {
     let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
+    // Split modules have to merge partial declarations before specializing
+    // user methods. Resolve the intrinsic signatures here as well, in their
+    // own scope, so Half and BFloat16 are scalars before ABI validation.
+    if files.len() > 1 {
+        namespaces::resolve(&mut builtins)?;
+        ensure!(
+            builtins.len() == 1,
+            "unexpected host dependency in GPU prelude"
+        );
+    }
     let mut classes = builtins.remove(0).classes;
     let builtins = classes.remove(0);
     let mut intrinsics = builtins.methods;
     let image_intrinsics = super::image::templates(&mut intrinsics);
+    let split = files.len() > 1;
+    let class_count = classes.len() + 1;
+    files[0].classes.extend(classes);
+    if split {
+        // Bind aliases in each original file before merging partial bodies.
+        // Keep the intrinsics out of the user declaration and symbol checks.
+        for f in &files {
+            let c = &f.classes[0];
+            ensure!(
+                c.is_partial
+                    && c.static_class
+                    && c.name == "Kernels"
+                    && c.type_params.is_empty()
+                    && c.methods.iter().all(|m| !m.is_partial),
+                "{}: split device files require a non-generic static partial class Kernels and ordinary methods",
+                c.loc
+            );
+        }
+        let count = files.len();
+        namespaces::resolve(&mut files)?;
+        ensure!(
+            files.len() == count
+                && files[0].classes.len() == class_count
+                && files[1..].iter().all(|f| f.classes.is_empty()),
+            "{}: GPU kernels cannot depend on host libraries",
+            path.display()
+        );
+        let mut rest = files.split_off(1);
+        for f in &mut rest {
+            files[0].structs.append(&mut f.structs);
+        }
+    }
     let mut globals = super::globals::Globals::parse(&mut files[0].classes[0])?;
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let record_names = super::records::names(&files[0].structs)?;
     let entries = declarations(&files[0].classes[0])?;
     files[0].classes[0].fields.extend(builtins.fields);
     files[0].classes[0].methods.extend(intrinsics);
-    files[0].classes.extend(classes);
-    let class_count = files[0].classes.len();
-    namespaces::resolve(&mut files)?;
+    if !split {
+        namespaces::resolve(&mut files)?;
+    }
     ensure!(
         files.len() == 1 && files[0].classes.len() == class_count,
         "{}: GPU kernels cannot depend on host libraries",

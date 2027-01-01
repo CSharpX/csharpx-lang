@@ -6517,3 +6517,103 @@ fn cooperative_barriers_preserve_parameter_width_and_require_grid_uniformity() {
     fs::write(&file,"static unsafe class Kernels { public static void K(int* p) { if (blockIdx.x == 0) __syncthreads(); __grid_sync(); p[threadIdx.x] = 1; } }").unwrap();
     success(&mut gpu("check", &file, "nvidia"));
 }
+
+#[test]
+fn partial_device_modules_preserve_source_scopes_and_share_one_launch_abi() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let entry = root.join("Kernels.csxx");
+    let helper = root.join("Kernels.Helpers.csxx");
+    let kernel = root.join("Kernels.Affine.csxx");
+    let first = r#"using Number = System.Single;
+static unsafe partial class Kernels {
+    private static Number Add(Number x, Number y) => x+y;
+}
+"#;
+    let second = r#"using Number = System.Int32;
+static unsafe partial class Kernels {
+    public static void AffineRelu(float* x, float* bias, float* y, float scale, Number count) {
+        float scaled = Product(TileLoad(x),scale);
+        TileStore(y, TileRelu(Add(scaled,TileLoad(bias))), count);
+    }
+}
+"#;
+    let third = r#"static unsafe partial class Kernels {
+    private static float Product(float a, float b) => a*b;
+}
+"#;
+    fs::write(&entry, first).unwrap();
+    fs::write(&kernel, second).unwrap();
+    fs::write(&helper, third).unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("../examples/GpuTile/Program.csxx"),
+    )
+    .unwrap();
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan = success(&mut gpu("plan", &entry, backend));
+        assert!(plan.contains("AffineRelu"), "{plan}");
+    }
+    let bindings = success(&mut gpu("bindings", &entry, "cpu"));
+    assert_eq!(bindings, success(&mut gpu("bindings", root, "cpu")));
+    success(&mut gpu("check", root, "cpu"));
+    assert_eq!(
+        success(&mut gpu("run", root, "cpu")),
+        "Tile: 2051 values, 13 guards\n"
+    );
+    // A helper edit changes the device artifact despite an identical launch signature.
+    fs::write(&helper, third.replace("a*b", "a+b")).unwrap();
+    assert_ne!(bindings, success(&mut gpu("bindings", &entry, "cpu")));
+    fs::write(&helper, third.replace("a*b", "a*missing")).unwrap();
+    let bad = gpu("check", root, "cpu").output().unwrap();
+    let error = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        !bad.status.success() && error.contains("Kernels.Helpers.csxx:2:"),
+        "{error}"
+    );
+    fs::write(&helper, third.replace("partial ", "")).unwrap();
+    let bad = gpu("plan", &entry, "cpu").output().unwrap();
+    assert!(
+        !bad.status.success()
+            && String::from_utf8_lossy(&bad.stderr).contains("static partial class Kernels")
+    );
+    // A traditional single-file module ignores unrelated siblings.
+    fs::write(&entry, include_str!("../examples/GpuTile/Kernels.csxx")).unwrap();
+    success(&mut gpu("plan", &entry, "cpu"));
+}
+
+#[test]
+fn referenced_partial_device_symbols_keep_initializers_and_project_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lib = root.join("Lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(root.join("App.csxxproj"),r#"<Project Sdk="CSharpX.Sdk"><ItemGroup><ProjectReference Include="Lib/Gpu.csxxproj"/></ItemGroup></Project>"#).unwrap();
+    fs::write(lib.join("Gpu.csxxproj"),r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>"#).unwrap();
+    fs::write(lib.join("Host.csxx"), "public class Marker {}").unwrap();
+    fs::write(
+        root.join("Program.csxx"),
+        include_str!("../examples/GpuSymbols/Program.csxx"),
+    )
+    .unwrap();
+    fs::write(root.join("Kernels.Unrelated.csxx"), "class HostOnly {}").unwrap();
+    let source = include_str!("../examples/GpuSymbols/Kernels.csxx");
+    let (prefix, body) = source.split_once("    public static int[] Output").unwrap();
+    fs::write(
+        lib.join("Kernels.csxx"),
+        format!(
+            "{}\n}}",
+            prefix.replace("unsafe class", "unsafe partial class")
+        ),
+    )
+    .unwrap();
+    fs::write(
+        lib.join("Kernels.Symbols.csxx"),
+        format!("static unsafe partial class Kernels {{\n    public static int[] Output{body}"),
+    )
+    .unwrap();
+    let code = success(&mut gpu("bindings", &lib.join("Kernels.csxx"), "cpu"));
+    assert!(code.contains("Coefficients") && code.contains("Output"));
+    success(&mut gpu("check", root, "cpu"));
+    success(&mut gpu("run", root, "cpu"));
+}

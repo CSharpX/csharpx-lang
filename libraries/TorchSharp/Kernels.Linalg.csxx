@@ -1,0 +1,276 @@
+#if CSXX_GPU
+using System;
+using CSharpX;
+
+static unsafe partial class Kernels
+{
+    public static void QRFactor(float* input, float* packed, float* tau, int m, int n, int k, int batches)
+    {
+        int b = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        while (b<batches)
+        {
+            int start = b*m*n;
+            for (int i=0;i<m*n;i++) packed[start+i]=input[start+i];
+            for (int j=0;j<k;j++)
+            {
+                int d = start+j*n+j;
+                float x = packed[d];
+                float scale = 0.0f;
+                for (int i=j+1;i<m;i++)
+                {
+                    float mag = fabsf(packed[start+i*n+j]);
+                    if (mag>scale) scale=mag;
+                }
+                tau[b*k+j]=0.0f;
+                if (scale!=0.0f)
+                {
+                    if (fabsf(x)>scale) scale=fabsf(x);
+                    float sum=0.0f;
+                    for (int i=j;i<m;i++)
+                    {
+                        float term=packed[start+i*n+j]/scale;
+                        sum += term*term;
+                    }
+                    float beta = -copysignf(sqrtf(sum),x);
+                    float delta = x/scale-beta;
+                    float coeff = -delta/beta;
+                    tau[b*k+j]=coeff;
+                    packed[d]=scale*beta;
+                    for (int i=j+1;i<m;i++)
+                    {
+                        int p=start+i*n+j;
+                        packed[p]=(packed[p]/scale)/delta;
+                    }
+                    for (int t=j+1;t<n;t++)
+                    {
+                        float dot=packed[start+j*n+t];
+                        for (int i=j+1;i<m;i++)
+                            dot += packed[start+i*n+j]*packed[start+i*n+t];
+                        dot *= coeff;
+                        packed[start+j*n+t]-=dot;
+                        for (int i=j+1;i<m;i++)
+                            packed[start+i*n+t]-=dot*packed[start+i*n+j];
+                    }
+                }
+            }
+            if (batches-b<=step) break;
+            b+=step;
+        }
+    }
+
+    // Every column of B is independent. Transpose the RHS in the host
+    // descriptor for a right product. Apply the reflectors in reverse
+    // index order for Q B and in increasing index order for Q^T B.
+    public static void ApplyReflectors(float* packed, float* tau, float* rhs, float* output,
+                                       int m, int n, int k, int cols, int jobs, bool transpose)
+    {
+        int job = blockIdx.x*blockDim.x+threadIdx.x;
+        int step = gridDim.x*blockDim.x;
+        while (job<jobs)
+        {
+            int b=job/cols;
+            int start=b*m*n;
+            int dest=b*m*cols+job%cols;
+            for (int i=0;i<m;i++) output[dest+i*cols]=rhs[dest+i*cols];
+            for (int t=0;t<k;t++)
+            {
+                int j=transpose ? t : k-1-t;
+                float a=tau[b*k+j];
+                if (a!=0.0f)
+                {
+                    float dot=output[dest+j*cols];
+                    for (int i=j+1;i<m;i++) dot+=packed[start+i*n+j]*output[dest+i*cols];
+                    dot*=a;
+                    output[dest+j*cols]-=dot;
+                    for (int i=j+1;i<m;i++) output[dest+i*cols]-=packed[start+i*n+j]*dot;
+                }
+            }
+            if (jobs-job<=step) break;
+            job+=step;
+        }
+    }
+
+    // LU stores one-based swaps. Accumulate the logarithm directly so the
+    // intermediate determinant never overflows or underflows in slogdet.
+    public static void Determinant(float* lu, int* pivots, float* values, float* signs,
+                                   int n, int batches, bool logarithm)
+    {
+        int batch = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (batch<batches)
+        {
+            float sign = 1.0f;
+            float value = logarithm ? 0.0f : 1.0f;
+            for (int i=0;i<n;i++)
+            {
+                float diag = lu[batch*n*n+i*(n+1)];
+                if (pivots[batch*n+i]!=i+1) sign = -sign;
+                if (logarithm)
+                {
+                    sign *= diag>0.0f ? 1.0f : (diag<0.0f ? -1.0f : 0.0f);
+                    value += logf(fabsf(diag));
+                }
+                else value *= diag;
+            }
+            if (logarithm) signs[batch] = sign;
+            values[batch] = logarithm ? value : sign*value;
+            if (batches-batch<=stride) break;
+            batch += stride;
+        }
+    }
+
+    public static void LUFactor(float* input, float* lu, int* pivots, int* info,
+                                int m, int n, int r, int batches, bool pivot)
+    {
+        int batch = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (batch<batches)
+        {
+            int start = batch*m*n;
+            info[batch] = 0;
+            for (int i=0;i<m*n;i++) lu[start+i] = input[start+i];
+            for (int k=0;k<r;k++)
+            {
+                int row = start+k*n;
+                int best = k;
+                if (pivot)
+                {
+                    float high = fabsf(lu[row+k]);
+                    for (int i=k+1;i<m;i++)
+                    {
+                        float value = fabsf(lu[start+i*n+k]);
+                        if (value>high) { best=i; high=value; }
+                    }
+                }
+                pivots[batch*r+k]=best+1;
+                if (best!=k)
+                {
+                    int source = start+best*n;
+                    for (int j=0;j<n;j++)
+                    {
+                        float v = lu[row+j];
+                        lu[row+j] = lu[source+j];
+                        lu[source+j] = v;
+                    }
+                }
+                float diag = lu[row+k];
+                if (diag==0.0f)
+                {
+                    if (info[batch]==0) info[batch]=k+1;
+                }
+                else
+                {
+                    for (int i=k+1;i<m;i++)
+                    {
+                        int target = start+i*n;
+                        float factor = lu[target+k]/diag;
+                        lu[target+k]=factor;
+                        for (int j=k+1;j<n;j++)
+                            lu[target+j] -= factor*lu[row+j];
+                    }
+                }
+            }
+            if (batches-batch<=stride) break;
+            batch += stride;
+        }
+    }
+
+    public static void PivotRows(float* a, int* pivots, float* result, int rows, int cols, int r,
+                                 int jobs, bool inverse, bool sharedP)
+    {
+        int job = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (job<jobs)
+        {
+            int batch = job/cols;
+            int start = batch*rows*cols + job%cols;
+            for (int i=0;i<rows;i++) result[start+i*cols] = a[start+i*cols];
+            for (int j=0;j<r;j++)
+            {
+                int k = inverse ? r-1-j : j;
+                int i = pivots[sharedP ? k : batch*r+k]-1;
+                if (i!=k && i>=0 && i<rows)
+                {
+                    float v = result[start+k*cols];
+                    result[start+k*cols] = result[start+i*cols];
+                    result[start+i*cols] = v;
+                }
+            }
+            if (jobs-job<=stride) break;
+            job += stride;
+        }
+    }
+
+    // A lane handles one batch, reading only the lower triangle. Report
+    // the first nonpositive leading minor without aborting sibling batches.
+    public static void CholeskyFactor(float* a, float* l, int* info, int n, int batches)
+    {
+        int batch = blockIdx.x*blockDim.x+threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (batch < batches)
+        {
+            int start = batch*n*n;
+            info[batch] = 0;
+            for (int i=0;i<n;i++)
+                for (int j=0;j<n;j++)
+                    l[start+i*n+j] = j<=i ? a[start+i*n+j] : 0.0f;
+            for (int j=0;j<n;j++)
+            {
+                int pivot = start+j*n;
+                float d = l[pivot+j];
+                for (int k=0;k<j;k++) d -= l[pivot+k]*l[pivot+k];
+                if (!(d>0.0f))
+                {
+                    // Keep the failed pivot and the unprocessed submatrix.
+                    info[batch] = j+1;
+                    break;
+                }
+                float root = sqrtf(d);
+                l[pivot+j] = root;
+                for (int i=j+1;i<n;i++)
+                {
+                    int row = start+i*n;
+                    float value = l[row+j];
+                    for (int k=0;k<j;k++) value -= l[row+k]*l[pivot+k];
+                    l[row+j] = value/root;
+                }
+            }
+            if (batches-batch <= stride) break;
+            batch += stride;
+        }
+    }
+
+    // Each lane owns a complete RHS column. No block synchronization or
+    // access to the unspecified triangle (including unit diagonals).
+    public static void TriangularSolve(float* a, float* b, float* x, int n, int columns, int jobs,
+                                       bool upper, bool unit, bool sharedA, bool sharedB)
+    {
+        int job = blockIdx.x*blockDim.x + threadIdx.x;
+        int stride = gridDim.x*blockDim.x;
+        while (job < jobs)
+        {
+            int batch = job/columns;
+            int col = job%columns;
+            int matrix = sharedA ? 0 : batch*n*n;
+            int dst = batch*n*columns+col;
+            int src = sharedB ? col : dst;
+            for (int step=0;step<n;step++)
+            {
+                int i = upper ? n-1-step : step;
+                int row = matrix+i*n;
+                float v = b[src+i*columns];
+                for (int k=0;k<step;k++)
+                {
+                    int j = upper ? n-1-k : k;
+                    v -= a[row+j]*x[dst+j*columns];
+                }
+                if (!unit) v /= a[row+i];
+                x[dst+i*columns] = v;
+            }
+            if (jobs-job <= stride) break;
+            job += stride;
+        }
+    }
+}
+#endif

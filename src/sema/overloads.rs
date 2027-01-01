@@ -118,6 +118,54 @@ pub(crate) fn effective_param_name(method: &Method, index: usize) -> Option<&str
     }
 }
 
+// Use the two already-bound candidates, not a second binding pass. This
+// matters for overloaded factories whose callers can supply a literal zero
+// for either an enum option or a user-defined numeric conversion.
+fn ambiguity_hint(
+    args: &[ast::Expr],
+    reduced: bool,
+    left: (&Applicable<'_>, &Method),
+    right: (&Applicable<'_>, &Method),
+) -> String {
+    let ((a, visible_a), (b, visible_b)) = (left, right);
+    if a.expanded || b.expanded {
+        return String::new();
+    }
+    let receiver = usize::from(reduced);
+    for (i, ((&p, &q), arg)) in a
+        .order
+        .iter()
+        .zip(&b.order)
+        .zip(args)
+        .enumerate()
+        .skip(receiver)
+    {
+        if arg.label.is_some() || a.formal(p) == b.formal(q) {
+            continue;
+        }
+        if let (Some(x), Some(y)) = (
+            effective_param_name(visible_a, p),
+            effective_param_name(visible_b, q),
+        ) && x != y
+        {
+            // A positional argument always fills its own slot here. Naming
+            // it after a different slot leaves that required slot empty,
+            // even when the other candidate also has the specified name.
+            let excludes = |m: &Method, slot: usize, name: &str| {
+                (m.param_default(slot).is_none() && !(m.is_params && slot + 1 == m.params.len()))
+                    || (receiver..m.params.len()).all(|j| effective_param_name(m, j) != Some(name))
+            };
+            if excludes(visible_a, p, y) && excludes(visible_b, q, x) {
+                return format!(
+                    ". Argument {} can bind to '{x}' or '{y}'. Specify the intended parameter name",
+                    i + 1 - receiver
+                );
+            }
+        }
+    }
+    String::new()
+}
+
 pub(super) fn validate_named_call_site(args: &[ast::Expr]) -> Result<()> {
     let mut seen = HashSet::new();
     for arg in args {
@@ -1541,8 +1589,16 @@ impl<'a> Checker<'a> {
         for other in std::iter::once(first).chain(rest) {
             let same_entry = other.index == best.index && other.expanded == best.expanded;
             if !same_entry && !self.better(best, other, args, &values, reduced) {
+                let visible =
+                    |id: usize| &self.definitions[overrides.get(&id).copied().unwrap_or(id)].method;
+                let hint = ambiguity_hint(
+                    args,
+                    reduced,
+                    (best, visible(best.index)),
+                    (other, visible(other.index)),
+                );
                 return Err(extensions::ResolvedGroupError(format!(
-                    "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
+                    "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'{hint}",
                     signature(declaring_type(best.index), best.method),
                     signature(declaring_type(other.index), other.method)
                 ))

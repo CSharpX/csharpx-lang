@@ -241,7 +241,7 @@ class R {
     public static void Range(S start,S stop,Kind? dtype=null,string device=null,bool grad=false) {}
     public static void Range(S start,S stop,S step,Kind? dtype=null,string device=null,bool grad=false) {}
 }"#,
-            "CSXX2008: ambiguous call",
+            "Argument 3 can bind to 'dtype' or 'step'",
         ),
         (
             "C.F(3); class C { public static void F(int a, int b=0) {} public static void F(int a, int b=0, bool c=false) {} }",
@@ -330,6 +330,47 @@ fn nullable_enum_and_tensor_dimension_overloads_follow_roslyn() {
         include_str!("compatibility/match/reduce_overload.csxx"),
         "1\n2\n3\n1\n1\n",
     );
+}
+
+#[test]
+fn ambiguous_call_hints_respect_visible_names_and_skip_extension_receivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = |source| check_error(dir.path(), source);
+    let diagnostic = err(r#"
+var c = new Child();
+c.F(null);
+class Parent {
+    public virtual void F(string oldName) {}
+    public virtual void F(int[] oldArg) {}
+}
+class Child : Parent {
+    public override void F(string text) {}
+    public override void F(int[] array) {}
+}"#);
+    assert!(
+        diagnostic.contains("Argument 1 can bind to 'text' or 'array'"),
+        "{diagnostic}"
+    );
+    let diagnostic = err(r#"
+new Target().F(1, null);
+class Target {}
+static class Ext {
+    public static void F(this Target t, int n, string text) {}
+    public static void F(this Target t, int n, int[] array) {}
+}"#);
+    assert!(
+        diagnostic.contains("Argument 2 can bind to 'text' or 'array'"),
+        "{diagnostic}"
+    );
+    for source in [
+        "C.F(null); class C { public static void F(string x=null,int[] y=null){} public static void F(int[] y=null,string x=null){} }",
+        "C.F(null); class C { public static void F(string x){} public static void F(int[] x){} }",
+        "C.F(null,null); class C { public static void F(params string[] words){} public static void F(params int[][] arrays){} }",
+    ] {
+        let diagnostic = err(source);
+        assert!(diagnostic.contains("ambiguous call"), "{diagnostic}");
+        assert!(!diagnostic.contains("can bind to"), "{diagnostic}");
+    }
 }
 
 #[test]

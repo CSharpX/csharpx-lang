@@ -2973,3 +2973,21 @@ TileStoreGroup(pair, c-old, count, width, 2, 1);
 3. `rows/vector.rs` 的 AIV 在线最大值已从 `-FLT_MAX` 开始，遍历完全部 1024 元素分块后才允许把零分母替换成 1。保留单块的 `exps` 复用。`rows/mlir.rs` 用 `0xFF7FFFFF : f32`、有序比较 `olt`、`oeq` 和 `arith.select`，不要给这些运算启用 `nnan` 或 `ninf`。
 4. `libraries/TorchSharp/Attention.csxx` 直接用 `where` 在设备上把布尔允许掩码转成加性偏置。`Device.csxx` 仅在派发时使用 `Op.SafeSoftmax`，求导保留 `Op.Softmax` 的 `z * (g - sum(g*z))`，因此有限上游梯度下全屏蔽行的梯度也为零。普通 softmax、请求返回注意力权重的 MHA 继续走原有路径。
 5. 验收时运行 `cargo test --test gpu -- row_tiles_share_a_plan`、`tools/verify_gpu_mlir.py`、`tools/verify_gpu_rows.py --distance-only` 和 `tools/verify_torchsharp.py --group safe_attention --group attention --group multihead_attention`。覆盖 18 种宽度、负无穷前缀及尾块、唯一有效值为最小有限数、NaN、正无穷、输出哨兵和读次数。`tests/gpu/TorchTransformerLayers.csxx` 另检查有遮罩与无掩码两条推理路径的下载计数。真机再用 Nsight Systems 和 msprof 检查 DMA 记录及极值指数行为。
+
+## P0.66 保留重载歧义，同时指出发生冲突的实参和参数名
+
+下面是从 [TorchSharp 的范围工厂](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/Factories/Tensor.Factories.cs)缩减的复现。这里最后两个默认参数决定了绑定结果，不能在缩减时删除。
+
+```csharp
+R.Range(0,1,0);
+enum Kind { Byte, Long }
+class S { public static implicit operator S(int value) => new S(); }
+class R {
+    public static void Range(S a,S b,Kind? dtype=null,string device=null,bool grad=false) {}
+    public static void Range(S a,S b,S step,Kind? dtype=null,string device=null,bool grad=false) {}
+}
+```
+
+Roslyn 5.9、C# 14 诊断 `CS0121`。常量零既可转成 `Kind?`，也可经隐式运算符转成 `S`，两个候选都使用默认参数。去掉两条声明末尾的 `device` 和 `grad` 后，第一条刚好用完形参，反而有唯一结果。这里不应修改 `prefers`、`better` 或给库方法加优先级。实际写法为 `arange(0,1,step:0)`（运行时应拒绝零步长）和 `arange(0,1,dtype:0)`（Byte 类型）。
+
+分支在 `src/sema/overloads.rs::resolve_generic_call_ordered` 的 `CSXX2008` 分支调用 `ambiguity_hint`。它直接读两份 `Applicable.order`，按实参出现次序比较 `formal`，用 `overrides` 还原可见签名后取 `effective_param_name`。两侧形参名必须不同。改用其中一侧的名字后，如果另一侧找不到该名字，或原位置的必填形参会空缺，就能排除另一侧。对两个方向都要检查，避免误导互换可选参数名的重载。已命名参数、展开的 `params` 和扩展方法隐藏的接收者不参与。提示列出第几个实参，起点为 1。该路径不重绑实参、不重跑泛型推断。回归命令为 `cargo test --test overloads -- ambiguous_`。

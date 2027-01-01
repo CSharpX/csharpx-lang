@@ -55,6 +55,12 @@ Console.WriteLine((float[,])empty == null);       // True
 4. [csxx.c](../runtime/csxx.c) 把原先的 64 位元素步长字段分成 32 位无符号步长和 32 位类型编号，保留布局指针、任务代理与数据区偏移。超过 UInt32 的元素宽度不可表示。第一次擦除引用时对底层存储做原子登记，核对同一数组的后续登记。读取时先比对秩，再验证编号。工作线程必须解析代理到同一个存储。引用数组协变仍需逐次写入检查。
 5. 运行 [choices.rs](../tests/choices.rs) 的 `erased_arrays`。三份 Roslyn 同源程序覆盖普通引用、类型守卫、空值、闭合泛型、动态形状与 GC 压力下的字符串元素。额外测试检查同布局不同名的结构体、锯齿与矩形、由字符串拆分返回的数组。
 
+### 1.1　同名方法遮蔽外层字段的诊断（已改）
+
+`torch.Tensor.bfloat16()` 遮蔽外层 `torch.bfloat16`。在 `Tensor` 类内写 `type == bfloat16` 时，Roslyn 5.9 选择方法组并报告 CS0019。此处必须写 `type == torch.bfloat16`。原有 CSXX2005 误导调用者去声明一个局部变量。
+
+[名称检查](../src/sema/objects.rs) 的 `Checker::variable` 先保留常量、局部变量和字段的优先级。排除当前声明遮蔽后，用 `has_method` 复用继承链和可访问性检查，命中方法组则给 CSXX2025，提示调用、给出委托类型或限定成员。不要把外层同名常量当作自动回退。对委托上下文仍然先走目标类型转换，未知标识符仍报 CSXX2005。[负例和显式限定的正例](../tests/using_static.rs) 用 `cargo test --test using_static -- nested_method_group` 复现。
+
 ## 2　矩形数组与 TensorAccessor
 
 ```csharp

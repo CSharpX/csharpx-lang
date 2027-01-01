@@ -450,6 +450,32 @@ fn imported_fields_reject_ambiguous_hidden_and_readonly_members() {
 }
 
 #[test]
+fn nested_method_group_hides_an_outer_constant_in_value_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Shadow.csxx");
+    let source = r#"
+using System;
+Console.WriteLine(Ops.Tensor.Matches(15));
+static class Ops {
+    public const int bfloat16 = 15;
+    public class Tensor {
+        public Tensor bfloat16() => this;
+        public static bool Matches(int kind) => kind == bfloat16;
+    }
+}
+"#;
+    fs::write(&src, source).unwrap();
+    let out = command().arg("check").arg(&src).output().unwrap();
+    assert!(!out.status.success());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(msg.contains("'bfloat16' is a method group"), "{msg}");
+    fs::write(&src, source.replace("== bfloat16", "== Ops.bfloat16")).unwrap();
+    let out = command().arg("run").arg(&src).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"True\n");
+}
+
+#[test]
 fn nested_lookup_prefers_current_then_lexical_then_imported_members() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Nested.csxx");

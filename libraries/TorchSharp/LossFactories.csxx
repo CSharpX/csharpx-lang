@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using TorchSharp.Modules;
 
 namespace TorchSharp;
@@ -13,24 +14,25 @@ public static partial class torch
             => new L1Loss(reduction);
         public static NLLLoss NLLLoss(Tensor? weight = null, Reduction reduction = Reduction.Mean)
             => new NLLLoss(weight, reduction);
-        public static CrossEntropyLoss CrossEntropyLoss(Tensor? weight, long? ignore_index,
-            Reduction reduction) => new CrossEntropyLoss(weight,ignore_index,reduction);
+        [OverloadResolutionPriority(1)]
+        public static Modules.CrossEntropyLoss CrossEntropyLoss(Tensor? weight = null, long? ignore_index = null,
+            Reduction reduction = Reduction.Mean) => new CrossEntropyLoss(weight,ignore_index,reduction);
         public static CrossEntropyLoss CrossEntropyLoss(Tensor? weight = null, long? ignore_index = null,
             Reduction reduction = Reduction.Mean,
             double label_smoothing = 0.0)
             => new CrossEntropyLoss(weight, ignore_index, reduction, label_smoothing);
-        public static BCELoss BCELoss(Tensor? weight = null, Reduction reduction = Reduction.Mean)
+        public static Modules.BCELoss BCELoss(Tensor? weight = null, Reduction reduction = Reduction.Mean)
             => new BCELoss(weight, reduction);
-        public static BCEWithLogitsLoss BCEWithLogitsLoss(Tensor? weight = null, Reduction reduction = Reduction.Mean,
+        public static Modules.BCEWithLogitsLoss BCEWithLogitsLoss(Tensor? weight = null, Reduction reduction = Reduction.Mean,
             Tensor? pos_weights = null)
             => new BCEWithLogitsLoss(weight, reduction, pos_weights);
-        public static HuberLoss HuberLoss(double delta = 1.0, Reduction reduction = Reduction.Mean)
+        public static Modules.HuberLoss HuberLoss(double delta = 1.0, Reduction reduction = Reduction.Mean)
             => new HuberLoss(delta, reduction);
         public static SmoothL1Loss SmoothL1Loss(Reduction reduction = Reduction.Mean, double beta = 1.0)
             => new SmoothL1Loss(reduction, beta);
         public static SoftMarginLoss SoftMarginLoss(Reduction reduction = Reduction.Mean)
             => new SoftMarginLoss(reduction);
-        public static HingeEmbeddingLoss HingeEmbeddingLoss(double margin = 1.0, Reduction reduction = Reduction.Mean)
+        public static Modules.HingeEmbeddingLoss HingeEmbeddingLoss(double margin = 1.0, Reduction reduction = Reduction.Mean)
             => new HingeEmbeddingLoss(margin, reduction);
         public static KLDivLoss KLDivLoss(bool log_target = true, Reduction reduction = Reduction.Mean)
             => new KLDivLoss(log_target, reduction);
@@ -44,9 +46,9 @@ public static partial class torch
         public static GaussianNLLLoss GaussianNLLLoss(bool full = false, float eps = 1e-8f,
             Reduction reduction = Reduction.Mean)
             => new GaussianNLLLoss(full, eps, reduction);
-        public static CosineEmbeddingLoss CosineEmbeddingLoss(double margin = 0.0, Reduction reduction = Reduction.Mean)
+        public static Modules.CosineEmbeddingLoss CosineEmbeddingLoss(double margin = 0.0, Reduction reduction = Reduction.Mean)
             => new CosineEmbeddingLoss(margin, reduction);
-        public static MarginRankingLoss MarginRankingLoss(double margin = 0.0, Reduction reduction = Reduction.Mean)
+        public static Modules.MarginRankingLoss MarginRankingLoss(double margin = 0, Reduction reduction = Reduction.Mean)
             => new MarginRankingLoss(margin, reduction);
         public static TripletMarginLoss TripletMarginLoss(double margin = 1.0, long p = 2,
             double eps = 1e-06,
@@ -63,7 +65,7 @@ public static partial class torch
             => new MultiMarginLoss(p, margin, weight, reduction);
         public static MultiLabelMarginLoss MultiLabelMarginLoss(Reduction reduction = Reduction.Mean)
             => new MultiLabelMarginLoss(reduction);
-        public static CTCLoss CTCLoss(long blank = 0, bool zero_infinity = false, Reduction reduction = Reduction.Mean)
+        public static Modules.CTCLoss CTCLoss(long blank = 0, bool zero_infinity = false, Reduction reduction = Reduction.Mean)
             => new CTCLoss(blank, zero_infinity, reduction);
     }
 }

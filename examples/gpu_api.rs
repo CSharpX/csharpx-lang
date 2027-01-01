@@ -63,7 +63,33 @@ const OWNERS: &[&str] = &[
 ];
 
 fn tokens(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Tuple and generic type commas have inconsistent spacing upstream.
+    // Preserve spaces and commas in quoted defaults verbatim.
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut escape = false;
+    let mut space = false;
+    for ch in text.chars() {
+        if let Some(delimiter) = quote {
+            if !escape && ch == delimiter {
+                quote = None;
+            }
+            escape = !escape && ch == '\\';
+        } else if ch.is_whitespace() {
+            space = true;
+            continue;
+        } else {
+            if space && ch != ',' && !out.is_empty() {
+                out.push(' ');
+            }
+            space = ch == ',';
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            }
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn visit(node: Node<'_>, prefix: &str, text: &str, file: &str, out: &mut Surfaces) {
@@ -453,6 +479,14 @@ mod tests {
         assert_eq!(
             methods["cudaCopy"].first().unwrap().signature,
             "extern CUDARTAPI cudaCopy(int a, int b)"
+        );
+    }
+
+    #[test]
+    fn header_normalization_preserves_quoted_defaults() {
+        assert_eq!(
+            tokens(r#"f((long,long) a ,string b = "a,  b",char c = ',')"#),
+            r#"f((long, long) a, string b = "a,  b", char c = ',')"#
         );
     }
 

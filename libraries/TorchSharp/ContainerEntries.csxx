@@ -1,0 +1,69 @@
+using System;
+using TorchSharp.Modules;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class nn
+    {
+        public partial class Module
+        {
+            // Container access and module traversal share a single registry.
+            // Validate the replacement before touching keys or order.
+            internal int EntryCount(bool parameter)
+            {
+                EnsureActive();
+                return parameter ? weights.Count : submodules.Count;
+            }
+            internal string EntryName(int index, bool parameter)
+                => parameter ? weights[index].name : submodules[index].name;
+            internal Module EntryModule(int index) => submodules[index].module;
+            internal Parameter EntryParameter(int index) => (Parameter)weights[index].parameter;
+
+            internal void WriteModule(int index, string key, Module value, bool insert)
+            {
+                ValidateChild(value);
+                if (key is not null && (insert || key != submodules[index].name)) CheckName(key);
+                var next = new NamedModule(key ?? index.ToString(), value);
+                if (insert) submodules.Insert(index, next);
+                else submodules[index] = next;
+                if (insert && key is null) Renumber(index+1,false);
+            }
+
+            internal void WriteParameter(int index, string key, Parameter value, bool insert)
+            {
+                if (value is null) throw new ArgumentNullException("value");
+                if (key is not null && (insert || key != weights[index].name)) CheckName(key);
+                var next = new NamedParameter(key ?? index.ToString(), value);
+                if (insert) weights.Insert(index, next);
+                else weights[index] = next;
+                if (insert && key is null) Renumber(index+1,true);
+            }
+
+            private void Renumber(int start, bool parameter)
+            {
+                int n = EntryCount(parameter);
+                for (int i=start; i<n; i++)
+                {
+                    string name = i.ToString();
+                    if (parameter) weights[i] = new NamedParameter(name,weights[i].parameter);
+                    else submodules[i] = new NamedModule(name,submodules[i].module);
+                }
+            }
+
+            internal void RemoveEntry(int index, bool parameter, bool numbered)
+            {
+                if (parameter) weights.RemoveAt(index);
+                else submodules.RemoveAt(index);
+                if (numbered) Renumber(index,parameter);
+            }
+            internal void ClearEntries(bool parameter)
+            {
+                EnsureActive();
+                if (parameter) weights.Clear();
+                else submodules.Clear();
+            }
+        }
+    }
+}

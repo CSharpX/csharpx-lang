@@ -9,31 +9,31 @@ public static partial class torch
 {
     public static partial class nn
     {
-        public static BatchNorm1d BatchNorm1d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static BatchNorm1d BatchNorm1d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
             => new BatchNorm1d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static BatchNorm2d BatchNorm2d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static BatchNorm2d BatchNorm2d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
             => new BatchNorm2d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static BatchNorm3d BatchNorm3d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static BatchNorm3d BatchNorm3d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = true, bool track_running_stats = true, Device? device = null, ScalarType? dtype = null)
             => new BatchNorm3d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static InstanceNorm1d InstanceNorm1d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static InstanceNorm1d InstanceNorm1d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
             => new InstanceNorm1d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static InstanceNorm2d InstanceNorm2d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static InstanceNorm2d InstanceNorm2d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
             => new InstanceNorm2d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static InstanceNorm3d InstanceNorm3d(long num_features, double eps = 1e-5, double momentum = 0.1,
+        public static InstanceNorm3d InstanceNorm3d(long num_features, double eps = 1e-05, double momentum = 0.1,
             bool affine = false, bool track_running_stats = false, Device? device = null, ScalarType? dtype = null)
             => new InstanceNorm3d(num_features,eps,momentum,affine,track_running_stats,device,dtype);
 
-        public static GroupNorm GroupNorm(long num_groups, long num_channels, double eps = 1e-5,
+        public static GroupNorm GroupNorm(long num_groups, long num_channels, double eps = 1e-05,
             bool affine = true, Device? device = null, ScalarType? dtype = null)
             => new GroupNorm(num_groups,num_channels,eps,affine,device,dtype);
 

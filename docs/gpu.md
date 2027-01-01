@@ -819,12 +819,27 @@ weights in 24 steps. It checks both parameters and the mean square error.
   `nn.Module<Tensor,Tensor>` or its two- to six-input siblings. Call
   `RegisterComponents()` after initializing child module and `Parameter`
   fields. The compiler visits those instance fields, including private ones.
-  Register properties, container elements and buffers explicitly. See the
+  Register properties, ordinary collection elements and buffers explicitly. See the
   [shared-weight test](../tests/gpu/TorchModule.csxx) for a trainable example.
   Named queries return arrays with named members and support deconstruction.
   `parameters()` returns `Tensor[]` to retain the identity of explicit tensor
   arguments to `Linear`. Disposing a module releases its registry and prevents
   `call`. Shared children and the device allocation scope have separate lifetimes.
+- [Registered containers](../tests/gpu/TorchContainers.csxx) include
+  `nn.ModuleList<T>`, `nn.ModuleDict<T>`, their non-generic factory overloads,
+  `nn.ParameterList` and `nn.ParameterDict`. Each shares its ordered entries
+  with the module registry. Inserting or removing a list item renumbers the
+  following keys. Dictionary entries retain insertion order. State dictionaries
+  retain shared paths, and parameter enumeration deduplicates by identity.
+  Use `nn.Sequential(("dense", linear), ("relu", nn.ReLU()))` for named
+  layers. Value tuples, `System.Tuple<string,nn.Module<Tensor,Tensor>>`
+  and enumerable inputs are accepted. `seq[((int?)0,(int?)2)]` preserves
+  names and shares the selected layers. Its integer indexer now returns the
+  upstream `nn.IModule<Tensor,Tensor>`. The one- to six-input module classes
+  implement the corresponding nested interfaces.
+  Enumeration uses snapshots. The containers implement generic `IEnumerable`
+  and expose the collection operations directly. BCL `IList` and `IDictionary`
+  casts, live enumerator invalidation and `System.Range` slicing are pending.
 - [Module placement](../libraries/TorchSharp/ModulePlacement.csxx) uses ordinary
   CSharpX extension methods. With `using TorchSharp;` and `using static TorchSharp.torch;`,
   `Linear same = layer.to(CUDA, float16).cpu();` preserves the concrete type of
@@ -2233,7 +2248,15 @@ cargo run --locked --example gpu_api -- \
     --torchsharp "$TORCHSHARP/src/TorchSharp" \
     --cuda-runtime "$CUDA_HOME/include/cuda_runtime_api.h" --json > target/gpu-api.json
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.nn.init
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.nn --matched-only
 ```
+
+The default check fails for any unmatched declaration. `--matched-only`
+limits generation to matched signatures while an owner is being ported.
+Container probes include empty and expanded `params` calls and specialize
+the generic module argument with `Linear`. The source comparison normalizes
+comma spacing in generic types, parameter lists and tuples, preserving quoted defaults.
 
 For code using named arguments on older builds of this branch, update
 `nn.functional.linear(weight: …)` to `weights:` and

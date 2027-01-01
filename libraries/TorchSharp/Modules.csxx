@@ -66,22 +66,37 @@ public sealed class Linear : Module
 
 public sealed class Sequential : Module
 {
-    private readonly List<torch.nn.Module<Tensor,Tensor>> layers = new List<torch.nn.Module<Tensor,Tensor>>();
+    private readonly List<torch.nn.IModule<Tensor,Tensor>> layers = new List<torch.nn.IModule<Tensor,Tensor>>();
     public int Count => layers.Count;
-    public torch.nn.Module<Tensor, Tensor> this[int index] => layers[index < 0 ? index + Count : index];
+    public torch.nn.IModule<Tensor, Tensor> this[int index] => layers[index < 0 ? index + Count : index];
+
+    public Sequential this[(int? start, int? end) index]
+    {
+        get
+        {
+            int start = index.start ?? 0;
+            int end = index.end ?? Count;
+            if (start < 0 || end < 0 || start > Count || end > Count)
+                throw new IndexOutOfRangeException("Sequential slice out of range.");
+            var members = named_children();
+            var seq = new Sequential();
+            for (int i = start; i < end; i++) seq.append(members[i].name, layers[i]);
+            return seq;
+        }
+    }
 
     public Sequential(params torch.nn.Module<Tensor,Tensor>[] modules) : base("Sequential")
     {
         for (int i = 0; i < modules.Length; i++) append(modules[i]);
     }
 
-    public Sequential append(torch.nn.Module<Tensor,Tensor> module)
+    public Sequential append(torch.nn.IModule<Tensor, Tensor> module)
         => append(Count.ToString(), module);
 
-    public Sequential append(string name, torch.nn.Module<Tensor,Tensor> module)
+    public Sequential append(string name, torch.nn.IModule<Tensor, Tensor> module)
     {
-        if (module == null) throw new ArgumentException("Missing layer.");
-        register_module(name, module);
+        if (module is torch.nn.Module owner) register_module(name, owner);
+        else throw new ArgumentException("Expected a module.");
         layers.Add(module);
         return this;
     }

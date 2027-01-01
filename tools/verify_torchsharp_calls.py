@@ -66,27 +66,42 @@ def expressions(args):
                 yield f"optional{i}", required+[named[i]]
 
 
-def generate(report):
-    data = next(entry for entry in report if entry["owner"] == "torch.nn.functional")
-    if data["missing"] or data["unmatched_headers"]:
+def generate(report, owner, matched_only):
+    data = next(entry for entry in report if entry["owner"] == owner)
+    missing = set(data["unmatched_headers"])
+    if not matched_only and (data["missing"] or missing):
         raise ValueError(f"unmatched upstream declarations {data['unmatched_headers']}")
     lines = [
-        "using System;", "using TorchSharp;", "using TorchSharp.Modules;",
+        "using System;", "using System.Collections.Generic;", "using TorchSharp;",
+        "using TorchSharp.Modules;", "using Modules = TorchSharp.Modules;",
         "using static TorchSharp.torch;", "using static TorchSharp.torch.nn;",
         'Console.WriteLine("Call binding probes");', "public static class Calls", "{",
     ]
+    if owner == "torch.nn.init":
+        lines.insert(5,"using static TorchSharp.torch.nn.init;")
     count = total = 0
     for name, items in sorted(data["upstream"].items()):
         for header in sorted({item["signature"] for item in items}):
-            result, args = declaration(name, header)
-            params = ", ".join(f"{arg[0]} p{i}" for i, arg in enumerate(args))
-            for form, actual in expressions(args):
-                call = f"nn.functional.{name}({', '.join(actual)})"
+            if header in missing:
+                continue
+            # Close generic container probes with a real module subtype.
+            generic = f" {name}<T>(" in header
+            bound = re.sub(r"\bT\b", "Linear", header) if generic else header
+            # Disambiguate torch.nn.Module from the experimental Modules.Module.
+            bound = re.sub(r"(?<![\w.])Module\b", "nn.Module", bound)
+            callee = f"{name}<Linear>" if generic else name
+            result, args = declaration(callee, bound)
+            params = ", ".join(f"{arg[0].removeprefix('params ')} p{i}" for i, arg in enumerate(args))
+            cases = list(expressions(args))
+            if len(args) == 1 and args[0][0].startswith("params "):
+                cases.extend([("empty", []), ("expanded", ["p0[0]", "p0[1]"])])
+            for form, actual in cases:
+                call = f"{owner[6:]}.{callee}({', '.join(actual)})"
                 lines.append(f"    public static {result} Test{count}_{form}({params}) => {call};")
                 total += 1
             count += 1
     lines.append("}")
-    if count != data["upstream_headers"] or count == 0:
+    if count + len(missing) != data["upstream_headers"] or count == 0:
         raise ValueError("invalid number of overloads")
     return lines, count, total
 
@@ -97,8 +112,13 @@ def main():
     parser.add_argument("report", type=Path, help="gpu_api --json output")
     parser.add_argument("--backend", choices=TARGETS, action="append")
     parser.add_argument("--source", type=Path, help="save the generated CSharpX for inspection")
+    parser.add_argument("--owner", choices=("torch.nn.functional", "torch.nn", "torch.nn.init"),
+                        default="torch.nn.functional")
+    parser.add_argument("--matched-only", action="store_true",
+                        help="skip signatures listed as unmatched in the inventory")
     args = parser.parse_args()
-    lines, count, total = generate(json.loads(args.report.read_text(encoding="utf-8")))
+    report = json.loads(args.report.read_text(encoding="utf-8"))
+    lines, count, total = generate(report, args.owner, args.matched_only)
     code = "\n".join(lines)+"\n"
     if args.source:
         args.source.write_text(code, encoding="utf-8")
@@ -120,7 +140,7 @@ def main():
                 match = re.search(r"Program\.csxx:(\d+):",run.stderr)
                 context = lines[int(match.group(1))-1]+"\n" if match else ""
                 raise SystemExit(context+run.stderr)
-            print(f"{backend}: {count} functional signatures, {total} calls checked",flush=True)
+            print(f"{backend}: {count} {args.owner} signatures, {total} calls checked",flush=True)
 
 
 if __name__ == "__main__":

@@ -1005,3 +1005,11 @@ fn affine_grid_and_grid_sample_gradients() {
         "Affine grids and sampling gradients passed\n"
     );
 }
+
+#[test]
+fn registered_lists_dictionaries_and_named_sequential() {
+    assert_eq!(
+        run(include_str!("gpu/TorchContainers.csxx"), true),
+        "Module and parameter containers passed\n"
+    );
+}

@@ -166,11 +166,17 @@ public static partial class torch
                     return;
                 }
                 CheckName(name);
+                ValidateChild(submodule);
+                submodules.Add(new NamedModule(name, submodule));
+            }
+
+            private void ValidateChild(Module submodule)
+            {
+                if (submodule == null) throw new ArgumentNullException("submodule");
                 if (submodule.ContainsModule(this)) throw new InvalidOperationException("Cyclic module registration.");
                 submodule.RegisterComponents();
                 // Collecting fields may have registered a path back to this owner.
                 if (submodule.ContainsModule(this)) throw new InvalidOperationException("Cyclic module registration.");
-                submodules.Add(new NamedModule(name, submodule));
             }
 
             public void add_module(string name, Module module) => register_module(name, module);
@@ -369,7 +375,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, TResult> : Module
+        public interface IModule<T, TResult>
+        {
+            public TResult call(T input1);
+        }
+
+        public abstract class Module<T1, TResult> : Module, IModule<T1, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1);
@@ -380,7 +391,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, T2, TResult> : Module
+        public interface IModule<T1, T2, TResult>
+        {
+            public TResult call(T1 input1, T2 input2);
+        }
+
+        public abstract class Module<T1, T2, TResult> : Module, IModule<T1, T2, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1, T2 input2);
@@ -391,7 +407,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, T2, T3, TResult> : Module
+        public interface IModule<T1, T2, T3, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3);
+        }
+
+        public abstract class Module<T1, T2, T3, TResult> : Module, IModule<T1, T2, T3, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1, T2 input2, T3 input3);
@@ -402,7 +423,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, T2, T3, T4, TResult> : Module
+        public interface IModule<T1, T2, T3, T4, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, TResult> : Module, IModule<T1, T2, T3, T4, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4);
@@ -413,7 +439,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, T2, T3, T4, T5, TResult> : Module
+        public interface IModule<T1, T2, T3, T4, T5, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, T5, TResult> : Module, IModule<T1, T2, T3, T4, T5, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5);
@@ -424,7 +455,12 @@ public static partial class torch
             }
         }
 
-        public abstract class Module<T1, T2, T3, T4, T5, T6, TResult> : Module
+        public interface IModule<T1, T2, T3, T4, T5, T6, TResult>
+        {
+            public TResult call(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5, T6 input6);
+        }
+
+        public abstract class Module<T1, T2, T3, T4, T5, T6, TResult> : Module, IModule<T1, T2, T3, T4, T5, T6, TResult>
         {
             protected Module(string name) : base(name) { }
             public abstract TResult forward(T1 input1, T2 input2, T3 input3, T4 input4, T5 input5, T6 input6);

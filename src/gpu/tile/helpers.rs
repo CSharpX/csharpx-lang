@@ -125,7 +125,19 @@ pub(in crate::gpu) fn inlined_only(
     tiles: &BTreeMap<usize, Plan>,
     order: &[usize],
 ) -> HashSet<usize> {
-    let mut hidden = HashSet::new();
+    // Device functions written in CSharpX in the compiler prelude are
+    // emitted only when needed. Walk callers before callees to retain
+    // the entire dependency chain of every reachable implementation.
+    let mut hidden: HashSet<_> = order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            program.functions[id]
+                .source
+                .as_ref()
+                .is_some_and(|(_, loc)| loc.file == std::path::Path::new("<gpu>"))
+        })
+        .collect();
     for plan in tiles.values() {
         if let Plan::Map(map) = plan {
             hidden.extend(map.helpers.iter().copied());

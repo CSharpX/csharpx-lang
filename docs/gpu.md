@@ -2641,6 +2641,10 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   `ldexpf`, `scalbnf`, `atanf` and `atan2f` use scalar arithmetic. `exp2f`,
   `tanf`, `asinf`, `acosf`, `sinhf`, `coshf`, `asinhf`, `acoshf` and `atanhf`
   use vector assistance. `tanf` shares advanced scratch between Sin and Cos.
+  [Explicit `fmaf`](../src/gpu/builtins/fma.csxx) on A2/A3 uses a
+  48-bit product, sticky alignment and a single nearest-even rounding.
+  This path uses scalar operations only. CPU, NVIDIA and Ascend SIMT
+  retain the native call.
   Float `%`, `%=` and
   `fmodf` truncate the quotient. `remainderf` rounds the quotient to nearest
   with ties to even. Scalar operations require no TPipe. Vector-assisted

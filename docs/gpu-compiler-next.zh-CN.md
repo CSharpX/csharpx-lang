@@ -3473,3 +3473,8 @@ int sum = __reduce_add_sync(mask, value);
 - [公开方法](../libraries/TorchSharp/Gamma.csxx) 补 28 条声明。`GammaMap` 把输入和可选第二个参数声明为只读，输出只写。单精度进入设备，半精度和 BF16 在支持的调用上先提升为单精度。双精度走主机。`lgamma`、`digamma`、`polygamma`、`mvlgamma` 支持原地和高阶梯度。按 [PyTorch special](https://docs.pytorch.org/docs/2.14/special.html) 接口，两个正则化不完全 Gamma 和 ζ 的反向只实现第二参数。第一参数求导报错。
 - [计算体](../libraries/TorchSharp/Kernels.Gamma.Shared.csxx) 采用 [Gamma 反射](https://dlmf.nist.gov/5.5)、[Stirling 展开](https://dlmf.nist.gov/5.11)、[ζ 的 Euler–Maclaurin 尾项](https://dlmf.nist.gov/25.11)、[上侧连分式](https://dlmf.nist.gov/8.9) 和[大形状参数的统一展开](https://dlmf.nist.gov/8.12)。不完全 Gamma 两侧分别求小尾部。FP32 在大形状过渡区保留 `log1p` 舍入点。`a=10⁸` 时先消去低位再舍入，会与 PyTorch FP32 差约 6.95e-5。连分式和级数设迭代上限，未收敛返回 NaN。
 - [独立检查](../tests/gpu/TorchGamma.csxx) 用超过 46 位的 mpmath 值验证双精度小尾部和大参数过渡，另查版本、设备驻留、正负零与极点。`gamma_functions` 和 `incomplete_gamma` 在两条路径各核对 88 个张量、1886 个值。最大 `|误差|/max(1,|参考值|)` 为 3.5e-6。最大绝对差出现在 −3 的三伽马函数，参考实现用有限精度正弦在极点得到约 7.31e31，差一个双精度相邻间距。判定仍用原有的相对和绝对阈值。
+
+## P0.125　昇腾 A2/A3 单次舍入乘加
+
+- [CSharpX 设备实现](../src/gpu/builtins/fma.csxx) 保留 24×24 位乘积。将两个有效数的最高位对齐到位 62，保留移出部分是否非零，抵消后重新规格化，一次舍入到最近偶数。处理相反无穷、零乘无穷、同号零、溢出抵消和次正规数。语义参照 [CUDA 12.6 单精度数学函数](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html)。
+- [生成代码验证](../tests/gpu/fused_aiv.cpp) 组合 26 个绝对值与 8 种符号，另加 25 万个随机三元组和 25 万个乘积抵消样例。每种编译模式各 640608 个输入，Clang 的 `-ffp-contract=off` 和 `fast` 均与 `std::fma` 逐位相符，NaN 仅检查类别。NVIDIA 的 PTX 检查保留 `fma.rn.f32`。这项验证不包含芯片执行时间。

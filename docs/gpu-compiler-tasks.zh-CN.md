@@ -194,6 +194,13 @@ cargo test --locked --test gpu -- staged_blocks block_update independent_blocks
 target/debug/csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2
 ```
 
+### 4.5　用 CSharpX 实现缺失的设备内置函数
+
+1. [prelude](../src/gpu/check.rs) 接收 `simt`。A2/A3 对目标方法注入私有静态 CSharpX 实现，跳过相应 extern 声明。同一编译单元不能再声明同签名函数。其他目标保留原有外部入口。
+2. [inlined_only](../src/gpu/tile/helpers.rs) 先隐藏编译器提供的设备函数，再从普通调用者逆拓扑遍历，恢复可达的实现。若方法没有调用者，生成代码不应因此引入额外头文件、TPipe 或片上空间。
+3. [fma.csxx](../src/gpu/builtins/fma.csxx) 只用整数和位重解释，保持乘积精度直到最后舍入。后续扩展 [Tile 辅助函数分析](../src/gpu/tile/helpers.rs) 时，建议为显式融合乘加增加独立的三元节点，键包含三项输入、元素类型和舍入模式。禁止用普通乘法和加法重建显式 `fmaf`。不能证明等价时回到标量实现。不要把要求独立舍入的乘法自动融合。
+4. `cargo test --locked --release --test gpu -- fused_multiply_add_rounds` 核对 A2 的生成代码。`verify_gpu_ptx.py` 要求 NVIDIA 的 Fused 样例出现 `fma.rn.f32`。真机还要按相同的输入位模式分别检查次正规值、抵消和符号位。
+
 ## 5　真机准入与性能记录
 
 - `gpu_double` 必须区分主机 FP64 存储和设备 FP64 运算。当前三个昇腾目标拒绝该设备探针。只有工具链、芯片和数值测试都满足后才开放对应能力。不得静默改为 FP32。

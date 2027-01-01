@@ -114,6 +114,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuGridAtomics": [r"atom\.[^\s]*cas\.", r"atom\.[^\s]*add\.f32"],
         "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
         "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
+        "Fused": [r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
     if name == "IntegerOps":
@@ -174,6 +175,7 @@ def main():
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
         inputs.append(("TextureOps", ROOT / "tests/gpu/TextureOps.csxx"))
         inputs.append(("AivMath", ROOT / "tests/gpu/AivMath.csxx"))
+        inputs.append(("Fused", ROOT / "tests/gpu/Fused.csxx"))
         count = sum(verify(args.compiler.resolve(), args.clang, args.cuda_path.resolve(), args.arch,
                            args.sdk_version, directory, name, source) for name, source in inputs)
         print(f"{count} PTX entries verified for {args.arch}. No hardware execution.")

@@ -6966,3 +6966,56 @@ fn block_update_matches_all_factorizations_and_preserves_sibling_writes() {
     );
     success(&mut Command::new(executable));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn fused_multiply_add_rounds_only_once_in_aiv_device_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/Fused.csxx");
+    for backend in ["cpu", "nvidia", "ascend"] {
+        let code = success(&mut gpu("emit", source, backend));
+        assert!(code.contains("fmaf(") && !code.contains("gpu_fmaf("));
+    }
+    let code = success(&mut gpu("emit", source, "ascend-a2"));
+    assert!(code.contains("gpu_fmaf(") && !code.contains("pipe.InitBuffer("));
+    let a3 = success(&mut gpu("emit", source, "ascend-a3"));
+    assert!(a3.contains("gpu_fmaf("));
+    let unused = success(&mut gpu(
+        "emit",
+        Path::new("tests/gpu/AivMath.csxx"),
+        "ascend-a2",
+    ));
+    assert!(!unused.contains("gpu_fmaf("));
+    let start = code.find("struct GpuDim").unwrap();
+    let launch = code.find("extern \"C\" int gpu_launch_Fused").unwrap();
+    let end = launch + code[launch..].find("\n}\n").unwrap() + 3;
+    fs::write(
+        root.join("fused_aiv.hpp"),
+        format!("{}{}", &code[start..launch], &code[end..]),
+    )
+    .unwrap();
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    let model = root.join("fused");
+    for contract in ["-ffp-contract=off", "-ffp-contract=fast"] {
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-O2",
+                    contract,
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/fused_aiv.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        assert_eq!(
+            success(&mut Command::new(&model)),
+            "640608 fused multiply-add cases passed\n"
+        );
+    }
+}

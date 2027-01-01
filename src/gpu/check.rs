@@ -281,7 +281,7 @@ const MATH: &[(&str, &str)] = &[
     ("float x, int n", "ldexpf scalbnf"),
 ];
 
-fn prelude() -> Result<String> {
+fn prelude(simt: bool) -> Result<String> {
     let mut decls = String::new();
     super::blocks::declare(&mut decls)?;
     super::image::declare(&mut decls)?;
@@ -345,6 +345,10 @@ fn prelude() -> Result<String> {
     }
     for &(args, names) in MATH {
         for name in names.split_whitespace() {
+            if !simt && name == "fmaf" {
+                decls.push_str(include_str!("builtins/fma.csxx"));
+                continue;
+            }
             writeln!(
                 decls,
                 r#"[DllImport("__Internal", EntryPoint = "gpu_{name}")]
@@ -628,7 +632,8 @@ pub(super) fn check_units(
     requested: &[String],
     profile: &super::tiling::Profile,
 ) -> Result<Module> {
-    let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
+    let mut builtins =
+        parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude(simt)?, &[])?;
     // Split modules have to merge partial declarations before specializing
     // user methods. Resolve the intrinsic signatures here as well, in their
     // own scope, so Half and BFloat16 are scalars before ABI validation.

@@ -3,30 +3,32 @@
 由 `cargo run --example gpu_api` 扫描用户提供的源码生成。见[参照版本与重现步骤](gpu.md#api-inventory)。
 每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、
 静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。
+最后一列按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。
 统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。
 
-| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |
-|---|---:|---:|---:|---:|
-| `Cuda` | 303 | 303 | 0 | — |
-| `DisposeScope` | 9 | 9 | 0 | 9 |
-| `LifetimeStatistics` | 2 | 2 | 0 | 2 |
-| `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
-| `ScalarExtensionMethods` | 14 | 13 | 1 | 13 |
-| `TensorExtensionMethods` | 27 | 17 | 10 | 15 |
-| `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 |
-| `torch` | 539 | 270 | 269 | 227 |
-| `torch.Tensor` | 561 | 337 | 224 | 303 |
-| `torch.autograd` | 4 | 4 | 0 | 2 |
-| `torch.cuda` | 6 | 6 | 0 | 5 |
-| `torch.fft` | 22 | 0 | 22 | 0 |
-| `torch.linalg` | 38 | 2 | 36 | 1 |
-| `torch.nn` | 135 | 116 | 19 | 100 |
-| `torch.nn.Module` | 31 | 31 | 0 | 16 |
-| `torch.nn.functional` | 131 | 131 | 0 | 121 |
-| `torch.nn.init` | 18 | 18 | 0 | 18 |
-| `torch.optim` | 12 | 12 | 0 | 12 |
-| `torch.random` | 5 | 5 | 0 | 5 |
-| `torch.special` | 53 | 12 | 41 | 12 |
+| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 |
+|---|---:|---:|---:|---:|---:|
+| `Cuda` | 303 | 303 | 0 | — | — |
+| `DisposeScope` | 9 | 9 | 0 | 9 | 25 / 27 |
+| `LifetimeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 |
+| `ModuleExtensionMethods` | 15 | 13 | 2 | 13 | 18 / 20 |
+| `ScalarExtensionMethods` | 14 | 13 | 1 | 13 | 23 / 25 |
+| `TensorExtensionMethods` | 27 | 17 | 10 | 15 | 16 / 32 |
+| `ThreadDisposeScopeStatistics` | 2 | 2 | 0 | 2 | 2 / 2 |
+| `torch` | 539 | 270 | 269 | 227 | 308 / 908 |
+| `torch.Tensor` | 561 | 337 | 224 | 303 | 376 / 733 |
+| `torch.autograd` | 4 | 4 | 0 | 2 | 2 / 6 |
+| `torch.cuda` | 6 | 6 | 0 | 5 | 5 / 6 |
+| `torch.fft` | 22 | 0 | 22 | 0 | 0 / 22 |
+| `torch.linalg` | 38 | 2 | 36 | 1 | 1 / 48 |
+| `torch.nn` | 134 | 116 | 18 | 101 | 149 / 195 |
+| `torch.nn.IModule` | 1 | 0 | 1 | 0 | 0 / 6 |
+| `torch.nn.Module` | 31 | 31 | 0 | 16 | 24 / 45 |
+| `torch.nn.functional` | 131 | 131 | 0 | 131 | 157 / 157 |
+| `torch.nn.init` | 18 | 18 | 0 | 18 | 18 / 18 |
+| `torch.optim` | 12 | 12 | 0 | 12 | 24 / 35 |
+| `torch.random` | 5 | 5 | 0 | 5 | 5 / 5 |
+| `torch.special` | 53 | 12 | 41 | 12 | 12 / 53 |
 
 ## `Cuda`
 
@@ -348,11 +350,19 @@
 - `Softplus`、`Softshrink`、`Softsign`、`Tanh`、`Tanhshrink`、`Threshold`、`TripletMarginLoss`、`TripletMarginWithDistanceLoss`
 - `Unflatten`、`Unfold`、`Upsample`、`ZeroPad2d`
 
-### 缺少（19）
+### 缺少（18）
 
 - `EmbeddingBag`、`EmbeddingBag_from_pretrained`、`GRU`、`GRUCell`、`LSTM`、`LSTMCell`、`ModuleDict`、`ModuleList`
 - `MultiheadAttention`、`ParameterDict`、`ParameterList`、`RNN`、`RNNCell`、`Transformer`、`TransformerDecoder`、`TransformerDecoderLayer`
-- `TransformerEncoder`、`TransformerEncoderLayer`、`call`
+- `TransformerEncoder`、`TransformerEncoderLayer`
+
+## `torch.nn.IModule`
+
+### 已同名（0）
+
+### 缺少（1）
+
+- `call`
 
 ## `torch.nn.Module`
 

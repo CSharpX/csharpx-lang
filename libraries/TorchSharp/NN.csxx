@@ -28,14 +28,14 @@ public static partial class torch
 
         public static partial class functional
         {
-            public static Tensor linear(Tensor input, Tensor weight, Tensor? bias = null)
+            public static Tensor linear(Tensor input, Tensor weights, Tensor? bias = null)
             {
-                if (input.dim() == 0 || weight.dim() != 2 || input.size(-1) != weight.size(1))
+                if (input.dim() == 0 || weights.dim() != 2 || input.size(-1) != weights.size(1))
                     throw new ArgumentException("Linear expects input [..., in] and weights [out, in].");
-                if (bias is not null && (bias.dim() != 1 || bias.size(0) != weight.size(0)))
+                if (bias is not null && (bias.dim() != 1 || bias.size(0) != weights.size(0)))
                     throw new ArgumentException("Linear bias must have one value per output feature.");
-                if (weight.is_quantized()) return weight.QuantizedLinear(input, bias);
-                Tensor result = input.matmul(weight.t());
+                if (weights.is_quantized()) return weights.QuantizedLinear(input, bias);
+                Tensor result = input.matmul(weights.t());
                 return bias is null ? result : result.add(bias);
             }
 
@@ -43,8 +43,9 @@ public static partial class torch
             public static Tensor sigmoid(Tensor x) => x.sigmoid();
             public static Tensor sigmoid(Tensor x, bool inplace) => inplace ? x.sigmoid_().alias() : x.sigmoid();
             public static Tensor tanh(Tensor x, bool inplace = false) => inplace ? x.tanh_().alias() : x.tanh();
-            public static Tensor softmax(Tensor input, long dim) => input.softmax(dim);
-            public static Tensor log_softmax(Tensor input, long dim) => input.log_softmax(dim);
+            public static Tensor softmax(Tensor input, long dim, ScalarType? dtype = null)
+                => torch.special.softmax(input,dim,dtype);
+            public static Tensor log_softmax(Tensor x, long dim) => x.log_softmax(dim);
         }
     }
 }

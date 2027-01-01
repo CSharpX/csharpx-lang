@@ -16,7 +16,9 @@ public static partial class torch
             => new Hardtanh(min_val, max_val, inplace);
         public static LeakyReLU LeakyReLU(double negative_slope = 0.01, bool inplace = false)
             => new LeakyReLU(negative_slope, inplace);
-        public static RReLU RReLU(double lower = 0.125, double upper = 0.3333333333333333, bool inplace = false)
+        private const double one_eighth = 1.0/8.0;
+        private const double one_third = 1.0/3.0;
+        public static RReLU RReLU(double lower = one_eighth, double upper = one_third, bool inplace = false)
             => new RReLU(lower, upper, inplace);
         public static ReLU6 ReLU6(bool inplace = false) => new ReLU6(inplace);
         public static SELU SELU(bool inplace = false) => new SELU(inplace);
@@ -35,9 +37,11 @@ public static partial class torch
 
         public static partial class functional
         {
-            public static Tensor celu(Tensor x, double alpha = 1.0, bool inplace = false)
+            public static Tensor celu(Tensor x, bool inplace = false) => celu(x,1.0,inplace);
+            public static Tensor celu(Tensor x, double alpha, bool inplace = false)
                 => inplace ? x.celu_(alpha).alias() : x.celu(alpha);
-            public static Tensor elu(Tensor x, double alpha = 1.0, bool inplace = false)
+            public static Tensor elu(Tensor x, bool inplace = false) => elu(x,1.0,inplace);
+            public static Tensor elu(Tensor x, double alpha, bool inplace = false)
                 => inplace ? x.elu_(alpha).alias() : x.elu(alpha);
             public static Tensor hardshrink(Tensor x, double lambda = 0.5)
                 => x.Activate(ActivationKind.HardShrink,false,lambda);
@@ -50,7 +54,7 @@ public static partial class torch
             public static Tensor leaky_relu(Tensor input, double negative_slope = 0.01, bool inplace = false)
                 => inplace ? input.leaky_relu_(negative_slope).alias() : input.leaky_relu(negative_slope);
             public static Tensor prelu(Tensor input, Tensor weight) => input.prelu(weight);
-            public static Tensor rrelu(Tensor x, double lower = 0.125, double upper = 0.3333333333333333, bool inplace = false)
+            public static Tensor rrelu(Tensor x, double lower = one_eighth, double upper = one_third, bool inplace = false)
                 => inplace ? x.rrelu_(lower,upper).alias() : x.rrelu(lower,upper);
             public static Tensor relu6(Tensor x, bool inplace = false) => inplace ? x.relu6_().alias() : x.relu6();
             public static Tensor selu(Tensor x, bool inplace = false) => inplace ? x.selu_().alias() : x.selu();

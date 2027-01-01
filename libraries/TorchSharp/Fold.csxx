@@ -45,7 +45,7 @@ public static partial class torch
                 => fold(input, (output_size, output_size), (kernel_size, kernel_size),
                         (dilation, dilation), (padding, padding), (stride, stride));
 
-            public static Tensor fold(Tensor input, (long, long) output_size, (long, long) kernel_size,
+            public static Tensor fold(Tensor input, (long,long) output_size, (long, long) kernel_size,
                                       (long, long)? dilation = null, (long, long)? padding = null, (long, long)? stride = null)
             {
                 var plan = new WindowPlan(nn.Pair(output_size), nn.Pair(kernel_size), nn.Pair(stride ?? (1, 1)),

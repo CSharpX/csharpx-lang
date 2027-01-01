@@ -21,7 +21,7 @@ struct Options {
     /// Include all missing names, overloads and declaration locations in JSON.
     #[arg(long)]
     json: bool,
-    /// Generate the Chinese method gap table. Counts source names only.
+    /// Generate the Chinese method and overload gap table.
     #[arg(long, conflicts_with_all = ["json", "find"])]
     markdown: bool,
     /// Show matching source declarations, e.g. torch.randn or Cuda.cudaMalloc.
@@ -29,7 +29,7 @@ struct Options {
     find: Option<String>,
 }
 
-#[derive(Serialize, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Clone, Serialize, Ord, PartialOrd, Eq, PartialEq)]
 struct Declaration {
     signature: String,
     file: String,
@@ -49,6 +49,7 @@ const OWNERS: &[&str] = &[
     "torch",
     "torch.Tensor",
     "torch.nn",
+    "torch.nn.IModule",
     "torch.nn.Module",
     "torch.nn.functional",
     "torch.nn.init",
@@ -81,7 +82,11 @@ fn visit(node: Node<'_>, prefix: &str, text: &str, file: &str, out: &mut Surface
     }
     if matches!(
         node.kind(),
-        "namespace_declaration" | "class_declaration" | "struct_declaration"
+        "namespace_declaration"
+            | "class_declaration"
+            | "struct_declaration"
+            | "interface_declaration"
+            | "record_declaration"
     ) {
         let Some(name) = node.child_by_field_name("name") else {
             return;
@@ -238,6 +243,9 @@ struct Report<'a> {
     upstream_names: usize,
     common_names: usize,
     matching_headers: Option<usize>,
+    upstream_headers: Option<usize>,
+    matched_overloads: Option<usize>,
+    unmatched_headers: Option<Vec<&'a str>>,
     missing: Vec<&'a str>,
     common: Vec<&'a str>,
     additional: Vec<&'a str>,
@@ -258,11 +266,28 @@ fn compare<'a>(owner: &'a str, upstream: &'a Methods, local: &'a Methods) -> Rep
                 .any(|r| local[**key].iter().any(|l| l.signature == r.signature))
         })
         .count();
+    // A common name can hide a missing overload. Count each distinct
+    // upstream header once even if several source files repeat it.
+    let comparable = owner != "Cuda";
+    let all = upstream
+        .values()
+        .flatten()
+        .map(|d| d.signature.as_str())
+        .collect::<BTreeSet<_>>();
+    let available = local
+        .values()
+        .flatten()
+        .map(|d| d.signature.as_str())
+        .collect::<BTreeSet<_>>();
+    let missing_signatures = all.difference(&available).copied().collect::<Vec<_>>();
     Report {
         owner,
         upstream_names: upstream.len(),
         common_names: common.len(),
-        matching_headers: (owner != "Cuda").then_some(exact),
+        matching_headers: comparable.then_some(exact),
+        upstream_headers: comparable.then_some(all.len()),
+        matched_overloads: comparable.then_some(all.len() - missing_signatures.len()),
+        unmatched_headers: comparable.then_some(missing_signatures),
         missing,
         common,
         additional: local
@@ -282,21 +307,26 @@ fn markdown(report: &[Report<'_>]) {
     );
     println!("每行按公开方法名去重。名称相同只代表存在同名声明。签名列统计至少一条返回类型、");
     println!("静态标志、泛型参数及形参列表文本匹配的名称。C 语言与 CSharpX 的签名不直接比较。");
+    println!("最后一列按不同的上游声明计算，分子为文本匹配数，分母为参照总数。重复声明仅算一次。");
     println!(
         "统计合并各条件分支，未统计属性、构造函数、运算符、其他类型、二进制接口或硬件行为。\n"
     );
     println!(
-        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |\n|---|---:|---:|---:|---:|"
+        "| 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 | 已匹配声明 / 总声明 |\n|---|---:|---:|---:|---:|---:|"
     );
     for r in report {
         println!(
-            "| `{}` | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} |",
             r.owner,
             r.upstream_names,
             r.common_names,
             r.missing.len(),
             r.matching_headers
                 .map(|v| v.to_string())
+                .unwrap_or_else(|| "—".into()),
+            r.matched_overloads
+                .zip(r.upstream_headers)
+                .map(|(matches, total)| format!("{matches} / {total}"))
                 .unwrap_or_else(|| "—".into())
         );
     }
@@ -385,21 +415,27 @@ fn main() -> Result<()> {
     } else if options.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("Owner                     Upstream    Common   Missing   Matched header");
+        println!(
+            "Owner                     Upstream    Common   Missing   Matched header    Overloads"
+        );
         for r in report {
             println!(
-                "{:<25} {:>8} {:>9} {:>9} {:>9}",
+                "{:<25} {:>8} {:>9} {:>9} {:>9} {:>18}",
                 r.owner,
                 r.upstream_names,
                 r.common_names,
                 r.missing.len(),
                 r.matching_headers
                     .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                r.matched_overloads
+                    .zip(r.upstream_headers)
+                    .map(|(matches, total)| format!("{matches}/{total}"))
                     .unwrap_or_else(|| "-".into())
             );
         }
         println!(
-            "Counts distinct method names in source, combining conditional branches. No behavioral checks."
+            "Distinct names and exact overload headers across conditional branches. No behavioral checks."
         );
     }
     Ok(())
@@ -429,6 +465,7 @@ mod tests {
         let mut table = Surfaces::new();
         for src in [
             "namespace TorchSharp; public partial class torch { public static int op(int x) => x; private void secret() {} }",
+            "namespace TorchSharp; public partial class torch { public interface INested { public int other(); } }",
             "namespace TorchSharp {public partial class torch { public void op() {} public class Tensor {public T op<T>() => default;}}}",
         ] {
             let tree = parser.parse(src, None).unwrap();
@@ -445,10 +482,21 @@ mod tests {
             table["torch.Tensor"]["op"].first().unwrap().signature,
             "T op<T>()"
         );
+        let mut subset = table["torch"].clone();
+        let removed = subset.get_mut("op").unwrap().pop_last().unwrap();
+        let report = compare("torch", &table["torch"], &subset);
+        assert_eq!(report.matching_headers, Some(1));
+        assert_eq!(report.upstream_headers, Some(2));
+        assert_eq!(report.matched_overloads, Some(1));
+        assert_eq!(
+            report.unmatched_headers,
+            Some(vec![removed.signature.as_str()])
+        );
         let api = cuda(
             "// CUDARTAPI cudaFake()\nextern __host__ cudaError_t CUDARTAPI cudaMalloc(void**,size_t);\nextern x CUDARTAPI cudaMalloc();\nextern __host__ cudaError_t cudaGetFuncBySymbol(cudaFunction_t*, const void*);",
         );
         assert_eq!(api.len(), 2);
+        assert!(compare("Cuda", &api, &api).matched_overloads.is_none());
         assert!(api.contains_key("cudaGetFuncBySymbol"));
     }
 }

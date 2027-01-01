@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace TorchSharp;
 
@@ -104,8 +106,13 @@ public static partial class torch
     {
         public static partial class functional
         {
-            // TorchSharp exposes the positional argument as is_casual.
-            // Accept is_causal as a named alias for PyTorch callers too.
+            // Prefer the upstream signature when both declarations apply.
+            // Named GQA, scale and is_causal calls select the extended one.
+            [OverloadResolutionPriority(1)]
+            public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
+                Tensor? attn_mask = null, double p = 0.0, [MarshalAs(UnmanagedType.U1)] bool is_casual = false)
+                => torch.Attention(query, key, value, attn_mask, p, is_casual, false, null);
+
             public static Tensor scaled_dot_product_attention(Tensor query, Tensor key, Tensor value,
                 Tensor attn_mask = null, double p = 0.0, bool is_casual = false,
                 bool is_causal = false, bool enable_gqa = false, double? scale = null)

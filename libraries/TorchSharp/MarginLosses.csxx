@@ -61,7 +61,7 @@ public static partial class torch
             }
 
             public static Tensor multilabel_soft_margin_loss(Tensor input, Tensor target,
-                Tensor? weight = null, Reduction reduction = Reduction.Mean)
+                Tensor? weight = null,Reduction reduction = Reduction.Mean)
             {
                 if (input.dim() == 0) throw new ArgumentException("Expected a class dimension.");
                 Tensor loss = -(target * input.log_sigmoid() + (1.0 - target) * input.neg().log_sigmoid());
@@ -77,7 +77,7 @@ public static partial class torch
             }
 
             public static Tensor triplet_margin_loss(Tensor anchor, Tensor positive, Tensor negative,
-                double margin = 1.0, long p = 2, double eps = 1e-6, bool swap = false,
+                double margin = 1.0, long p = 2, double eps = 1e-06, bool swap = false,
                 Reduction reduction = Reduction.Mean)
             {
                 CheckTriplet(anchor,positive,negative,margin);

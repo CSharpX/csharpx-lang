@@ -50,4 +50,16 @@ try { t.prelu(t); } catch (ArgumentException) { errors++; }
 try { t.clamp((Tensor)null,(Tensor)null); } catch (ArgumentException) { errors++; }
 try { tensor(new long[] {1}).clamp_min_(0.5); } catch (ArgumentException) { errors++; }
 if (errors != 8) throw new Exception("Activation validation.");
+var r = nn.functional.rrelu(t);
+var probs = nn.functional.softmax(input:t,dim:0,dtype:float64);
+var logs = nn.functional.log_softmax(x:t,dim:0);
+var dense = nn.functional.linear(weights:t.reshape(1,3),input:t);
+if (Math.Abs(r[0].item()+11.0/48.0)>0.00001 || dense.item()!=2 || probs.dtype!=float64 ||
+    Math.Abs(probs[0].item()-Math.Exp(logs[0].item()))>0.00001)
+    throw new Exception("Named arguments, dtype and default slopes.");
+var q = t.reshape(1,1,3,1);
+var causal = nn.functional.scaled_dot_product_attention(q,q,q,is_casual:true);
+var extended = nn.functional.scaled_dot_product_attention(q,q,q,is_causal:true,enable_gqa:true);
+if (causal.reshape(3)[0].item()!=-1 || !causal.allclose(extended))
+    throw new Exception("Standard and extended attention overloads.");
 Console.WriteLine("Activation, clamp and alias checks passed");

@@ -46,7 +46,7 @@ public static partial class torch
                 return diff.VectorNorm(p, new long[] { -1 }, keepdim);
             }
 
-            public static Tensor normalize(Tensor input, double p = 2.0, long dim = 1, double eps = 1e-12)
+            public static Tensor normalize(Tensor input, double p = 2.0, long dim = 1L, double eps = 1e-12)
             {
                 Tensor norm = input.VectorNorm(p, new long[] { dim }, true);
                 return input.div(norm.masked_fill(norm.lt(eps), eps));

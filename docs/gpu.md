@@ -2215,10 +2215,31 @@ regenerate the table. The parser inspects C# syntax trees, combining conditional
 branches, and reads public `extern` declarations before the CUDA header's
 private version section. It compares whitespace-normalized return types,
 method names, type parameters, static modifiers and parameter lists, including
-names and defaults. The header column counts a method name once when at least
-one C# overload matches. Type aliases, constraints, inheritance, implicit
+names and defaults. `matching_headers` counts a method name once when at least
+one C# overload matches. `matched_overloads` counts individual distinct
+declarations, and `unmatched_headers` lists every remaining declaration.
+Type aliases, constraints, inheritance, implicit
 conversions and overload resolution require separate compiler tests. A match
 does not establish support for a particular backend, precision or input shape.
+
+Check calls generated directly from the upstream `torch.nn.functional` declarations.
+The generator covers positional arguments, named arguments in reverse order,
+omitted optionals and each optional supplied individually by name. Use
+`--backend native` to restrict the check to one frontend and `--source path.csxx`
+to keep the reproducer. The default checks all six build targets.
+
+```sh
+cargo run --locked --example gpu_api -- \
+    --torchsharp "$TORCHSHARP/src/TorchSharp" \
+    --cuda-runtime "$CUDA_HOME/include/cuda_runtime_api.h" --json > target/gpu-api.json
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json
+```
+
+For code using named arguments on older builds of this branch, update
+`nn.functional.linear(weight: …)` to `weights:` and
+`nn.functional.log_softmax(input: …)` to `x:`. The six-argument attention
+overload keeps TorchSharp's spelling `is_casual`. Calls using `is_causal`,
+`scale` or `enable_gqa` select the extended overload.
 
 For the 303 CUDA 12.6 host names, also test the actual binary declarations.
 These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.

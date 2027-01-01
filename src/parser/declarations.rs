@@ -3807,7 +3807,7 @@ mod tests {
             "var item = base[1];",
             "F(out 1);",
             "F(ref int x);",
-            "unsafe { int* p; }",
+            "unsafe { var p; }",
             "class C(int x) {}",
             "class C<T> where T : struct, new() {}",
             "class C { public Wrong() {} }",

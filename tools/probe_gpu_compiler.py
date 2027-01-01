@@ -139,6 +139,10 @@ CASES = {
     ),
     "operator": ("public class Tensor { public static Tensor operator +(Tensor a, Tensor b) => a; "
                  "public static Tensor Add(Tensor a, Tensor b) => a + b; }"),
+    "pointer_assignment": (
+        "unsafe { int a = 4; int b = 7; int* p; if (args.Length == 0) p = &a; else p = &b; "
+        "*p += 1; System.Console.WriteLine(*p); }"
+    ),
     "pointer_projection": (
         "unsafe { int n=23; nint* slots=stackalloc nint[1]; slots[0]=(nint)(&n); "
         "*(int*)slots[0]+=5; System.Console.WriteLine(n); }"

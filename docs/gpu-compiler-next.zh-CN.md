@@ -1491,3 +1491,45 @@ public static void Leaky(float* input, float* output, float slope, int n)
 `python3 tools/verify_torchsharp.py target/release/csxx --group piecewise_activations --group activation_derivatives --group clamp_bounds --group activation_reduced`，
 追加 `--backend cpu --device CUDA --scoped` 测设备模拟。四组合计 214 个张量、3490 个数值。
 [别名测试](../tests/gpu/TorchActivation.csxx)还覆盖边界被修改后的版本错误。
+
+## P0.27 允许在 unsafe 里先声明指针，两条路径各自赋值
+
+图捕获需要在新建图与向已有图追加这两条路径上取得同一对指针。
+可移植到主编译器的改动只有语法和语义两处。[测试](../tests/pointers.rs) 含以下最小形式。
+
+```csharp
+unsafe
+{
+    int a = 3;
+    int b = 7;
+    int* p;
+    if (args.Length == 0) p = &a;
+    else p = &b;
+    *p += 5;
+    int* q;
+    try { q = p; }
+    catch (System.Exception) { q = &b; }
+    System.Console.WriteLine(*q);
+    System.Console.WriteLine(a + b);
+}
+```
+
+1. [parser.rs](../src/parser.rs) 的 `local_declarator` 在 `[id]` 分支只拒绝 `None`，
+   让 `Some(Type::Pointer(elem))` 生成 `StmtKind::Uninitialized`。保留 `local` 对
+   `unsafe` 的要求。不能凭空生成 `null` 初值，那会使遗漏分支逃过检查。
+2. [sema.rs](../src/sema.rs) 的 `Checker::stmt` 处理 `S::Uninitialized` 时保留
+   `ByRef` 限制，指针只在 `unsafe_depth > 0` 放行。复用
+   [references.rs](../src/sema/references.rs) 的 `uninitialized`，它先调用 `declare`
+   校验类型再登记 `(slot,loc,name)`。含托管字段的结构不能作指针目标。
+3. [flow.rs](../src/sema/flow.rs) 已按控制流交集处理确定赋值。`p = rhs` 先检查
+   `rhs`，再将 `p` 的位设为真。`*p = 1` 和 `p[0] = 1` 都要先读地址。
+   `p++` 和 `p += n` 也先读再写。异常或提前返回的路径不能伪造一次赋值。
+   原有指针来源与逃逸检查独立运行，仍拒绝内层局部地址流出。
+4. 保留 `stackalloc` 的显式局部初值和大小限制。该改动只涉及已有指针和地址值的赋值。
+   目前未赋值诊断的位置可能指向所在语句块。下一步在 `E::Load` 到源码位置的旁表里
+   记录实际读点，把声明位置放到第二条提示。可用 `if (ok) p = &a; return *p;`
+   检查报错列是否精确落在最后一个 `p` 上。
+
+验收用 `cargo test --bin csxx -- parser::`、`cargo test --test pointers --test definite`
+和 `python3 tools/probe_gpu_compiler.py target/debug/csxx --require pointer_assignment`。
+上面的程序不传参数时，Roslyn 5.9 和本分支 Debug、Release 都依次输出 8、15。

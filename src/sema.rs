@@ -1082,9 +1082,15 @@ impl<'a> Checker<'a> {
             }
             S::Uninitialized(ty, name) => {
                 ensure!(
-                    !matches!(ty, Type::Pointer(_) | Type::ByRef(..)),
-                    "{loc}: error CSXX2015: pointers require an initializer"
+                    !matches!(ty, Type::ByRef(..)),
+                    "{loc}: error CSXX2015: by-reference locals require an initializer"
                 );
+                ensure!(
+                    !matches!(ty, Type::Pointer(_)) || self.unsafe_depth > 0,
+                    "{loc}: error CSXX2015: a pointer local requires an explicit pointer type in unsafe code"
+                );
+                // A typed pointer is tracked like any other local. Writing
+                // through the pointer reads its current address first.
                 self.uninitialized(loc, name, ty.clone())?;
                 Stmt::Block(vec![])
             }

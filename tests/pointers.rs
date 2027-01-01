@@ -38,6 +38,68 @@ Console.WriteLine(x);"#,
 }
 
 #[test]
+fn typed_pointer_locals_join_assignments_without_an_implicit_null() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Choose.csxx"),
+        r#"using System;
+unsafe {
+    int a = 3;
+    int b = 7;
+    int* p;
+    if (args.Length == 0) p = &a;
+    else p = &b;
+    *p += 5;
+    int* q;
+    try { q = p; }
+    catch (Exception) { q = &b; }
+    Console.WriteLine(*q);
+    Console.WriteLine(a + b);
+}"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Choose.csxx"])
+            .args(profile)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"8\n15\n");
+    }
+    for (source, diagnostic) in [
+        ("int* p;", "CSXX1003"),
+        ("unsafe { string* p; }", "CSXX1002"),
+        (
+            "unsafe { Box* p; } struct Box { public string text; }",
+            "CSXX2015",
+        ),
+        ("unsafe { var p; }", "CSXX1002"),
+        ("unsafe { int* p; *p = 1; }", "CSXX2021"),
+        ("unsafe { int* p; p[1] = 1; }", "CSXX2021"),
+        ("unsafe { int* p; p++; }", "CSXX2021"),
+        ("unsafe { int* p; int* q = p; }", "CSXX2021"),
+        (
+            "unsafe { int* p; if (args.Length > 0) p = null; int x = *p; }",
+            "CSXX2021",
+        ),
+    ] {
+        fs::write(dir.path().join("Bad.csxx"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{source}: {output:?}"
+        );
+    }
+}
+
+#[test]
 fn bad_pointer_types_and_escaping_addresses_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     for source in [
@@ -46,6 +108,8 @@ fn bad_pointer_types_and_escaping_addresses_are_rejected() {
         "unsafe { int x = 0; double* p = &x; }",
         "unsafe { int x = 0; var p = &x; }",
         "unsafe { int x = 0; int* p = &x; { int y = 1; p = &y; } }",
+        "unsafe { int* p; { int y = 1; p = &y; } int x = *p; }",
+        "static unsafe class P { public static int* Bad() { int* p; int a = 4; p = &a; return p; } }",
         "unsafe { int[] a = { 1 }; int* p = &a[0]; }",
         "unsafe { int x = 0; var a = new[] { &x }; }",
         "unsafe { string s = null; string* p = &s; }",

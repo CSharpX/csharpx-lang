@@ -593,8 +593,8 @@ impl<'a> Reader<'a> {
                 Ok(StmtKind::Local(ty, name, init))
             }
             [id] => match ty {
-                None | Some(Type::Pointer(_)) => bail!(
-                    "{}: error CSXX1002: inferred and pointer locals require an initializer",
+                None => bail!(
+                    "{}: error CSXX1002: inferred locals require an initializer",
                     self.loc(var)
                 ),
                 Some(ty) => Ok(StmtKind::Uninitialized(ty, self.local_name(*id)?)),
@@ -2149,6 +2149,13 @@ mod tests {
         assert!(matches!(&stmt.kind, ExprKind::Assign(target, op, _)
             if op == "+=" && matches!(&target.kind, ExprKind::Unary(deref, _) if deref == "*")));
         read("unsafe { void* p = (void*)0; S* sp = (S*)p; sp->X = 1; }").unwrap();
+        let file = read("unsafe { int* p; }").unwrap();
+        let StmtKind::Unsafe(body) = &file.top_level[0].kind else {
+            panic!()
+        };
+        assert!(matches!(&body.kind, StmtKind::Block(items)
+            if matches!(&items[0].kind, StmtKind::Uninitialized(Type::Pointer(t), id)
+                if **t == Type::Int && id == "p")));
         for source in [
             "int* p = &x;",
             "var x = *p;",

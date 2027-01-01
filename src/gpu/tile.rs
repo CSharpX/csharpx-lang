@@ -879,7 +879,9 @@ pub(super) fn describe(
         lowering
     };
     for (entry, abi) in &launch_abi {
-        let mode = if abi.get("aiv_frame").is_none() {
+        let mode = if abi["effects"]["atomic_dma"] == true {
+            "ascend-atomic-dma"
+        } else if abi.get("aiv_frame").is_none() {
             scalar
         } else if abi["effects"]["block_sync"] == true || abi["aiv_frame"]["shared_bytes"] != 0 {
             "ascend-serial-block"

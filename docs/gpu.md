@@ -122,10 +122,31 @@ host polling or unsynchronized concurrent launches.
 NVIDIA, Ascend SIMT and CPU retain their normal atomic operations. A2/A3
 use one serial AIV and return the previous value for each logical lane.
 The order is one valid serialization. A parallel backend may allocate
-tickets in a different order. A2/A3 reject unmarked atomic updates and
-partitioned block I/O with atomics or collectives. The
-compiler tracks calls through helpers and reports `grid_exclusive` in the
-effects metadata. The assertion itself emits no device call.
+tickets in a different order. The compiler tracks calls through helpers
+and reports `grid_exclusive` in the effects metadata. The assertion
+itself emits no device call.
+
+### Atomic updates from concurrent grids
+
+[GpuAtomicScatter](../examples/GpuAtomicScatter/Kernels.csxx) uses two
+nonblocking streams and reuses a helper in a final exclusive kernel.
+On A2/A3 an update-only kernel without `GridExclusive` can use
+`ascend-atomic-dma`. The result must be discarded at the call site.
+Supported operations are `atomicAdd` on `int` and `float`, plus
+`atomicSub`, `atomicMin` and `atomicMax` on `int`. The current proof
+excludes ordinary pointer loads and stores throughout the call graph,
+private addresses, collectives, block staging, tiles and resource handles.
+Kernels needing an atomic return value still require exclusive ownership
+on A2/A3. Never add this promise to a shared counter.
+
+The [write path](../runtime/gpu/aiv_atomic_dma.hpp) uses a 32-byte VECOUT
+slot per physical core, enables one atomic mode, writes exactly four bytes
+to global memory, resets the mode and waits before reusing the slot.
+`gpu plan` reports `atomic_dma` and `atomic_dma_bytes` in each entry's
+effects. Use `csxx gpu run examples/GpuAtomicScatter --backend ascend-a2`
+on the device. The host model tests scope, guards and interleaving. Hardware
+validation must also check alignment, overflow, floating-point rounding and
+concurrent submissions with the installed CANN version.
 
 ## A2 and A3 software collectives
 

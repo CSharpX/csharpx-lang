@@ -154,26 +154,30 @@ fn signature(
     } else {
         params(f, backend)?
     };
-    let mut prefix = String::new();
+    let mut generics = Vec::new();
+    if backend == Backend::AscendA2 && !entry && module.sync[id].atomic_dma {
+        generics.push("bool csxx_dma".to_owned());
+    }
     let mut result = ty(&f.ret, backend)?;
     if infer_pointers && !entry {
         // AIV distinguishes __gm__ pointers from local pointers. Deduce
         // each argument independently for device helpers, even if the same
         // helper is instantiated with both kinds in a single kernel.
-        let mut generics = Vec::new();
         for (i, param) in parameters.iter_mut().enumerate() {
             if matches!(f.locals[i], Type::Pointer(_)) {
                 generics.push(format!("class P{i}"));
                 *param = format!("P{i} v{i}");
             }
         }
-        if !generics.is_empty() {
-            prefix = format!("template<{}>\n", generics.join(", "));
-        }
         if matches!(f.ret, Type::Pointer(_)) {
             result = "auto".into();
         }
     }
+    let prefix = if generics.is_empty() {
+        String::new()
+    } else {
+        format!("template<{}>\n", generics.join(", "))
+    };
     let wave = backend == Backend::AscendA2 && module.sync[id].grouped();
     if wave {
         ensure!(
@@ -302,7 +306,7 @@ fn aiv_grid(
     writeln!(
         out,
         "__global__ __vector__ void {}_{}({}) {{",
-        if blocks.is_some() {
+        if blocks.is_some() || sync.atomic_dma {
             "partitioned"
         } else {
             "serial"
@@ -311,7 +315,7 @@ fn aiv_grid(
         args.join(", ")
     )?;
     out.push_str("    asc_init();\n    asc_dcci_entire_out();\n    asc_sync_data_barrier(mem_dsb_t::DSB_DDR);\n    GpuLane lane = {{}, {}, {bx, by, bz}, {gx, gy, gz}};\n");
-    if sync.aiv_math || blocks.is_some() || sync.frame.is_some() {
+    if sync.aiv_math || blocks.is_some() || sync.frame.is_some() || sync.atomic_dma {
         out.push_str("    AscendC::TPipe pipe;\n");
     }
     if sync.aiv_math {
@@ -327,6 +331,16 @@ fn aiv_grid(
     let mut args: Vec<_> = abi.params.iter().map(|p| p.name.clone()).collect();
     module.globals.args(&mut args, id, Backend::AscendA2);
     args.push("lane".into());
+    if sync.atomic_dma {
+        writeln!(
+            out,
+            "    AscendC::TBuf<AscendC::TPosition::VECOUT> updates;\n    pipe.InitBuffer(updates, {});\n    lane.updates = &updates;",
+            super::atomic::BUFFER_BYTES
+        )?;
+        BlockPlan::groups(out, name(f)?, &args)?;
+        out.push_str("}\n");
+        return Ok(());
+    }
     if let Some(plan) = blocks {
         plan.grid(out, name(f)?, &mut args)?;
         out.push_str("}\n");
@@ -466,8 +480,8 @@ fn launcher(
         }
         Backend::AscendA2 => {
             args.push(AXES.into());
-            if let Some(plan) = blocks {
-                plan.launch(out, name, &args)?;
+            if blocks.is_some() || sync.atomic_dma {
+                BlockPlan::launch(out, name, &args)?;
             } else {
                 writeln!(
                     out,
@@ -540,6 +554,7 @@ fn launcher(
 
 pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
     super::uniform::validate(module, backend)?;
+    let atomic_dma = backend == Backend::AscendA2 && super::atomic::select(module)?;
     let mut out = String::from("// Generated from CSharpX device HIR.\n#include <stdint.h>\n");
     if let Some(label) = &module.math_profile {
         writeln!(out, "// Ascend math workspace: {label}")?;
@@ -569,6 +584,7 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
             });
             out.push_str("#include \"acl/acl.h\"\n#include \"c_api/asc_simd.h\"\n");
             if math
+                || atomic_dma
                 || !module.tiles.is_empty()
                 || !module.blocks.is_empty()
                 || module.order.iter().any(|&i| module.sync[i].grouped())
@@ -578,6 +594,9 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
             out.push_str("struct GpuDim { int x, y, z; };\nstruct GpuLane { GpuDim threadIdx, blockIdx, blockDim, gridDim;");
             if math {
                 out.push_str(" AscendC::TBuf<AscendC::TPosition::VECCALC>* math = nullptr; AscendC::TBuf<AscendC::TPosition::VECCALC>* advanced = nullptr;");
+            }
+            if atomic_dma {
+                out.push_str(" AscendC::TBuf<AscendC::TPosition::VECOUT>* updates = nullptr;");
             }
             out.push_str(" };\n");
             if math
@@ -701,8 +720,8 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
             needs_atomic = true;
             if module.entries.contains(name(f)?) {
                 ensure!(
-                    sync.exclusive,
-                    "{}: cross-grid atomics are unavailable on serial Atlas A2/A3. Use GridExclusive() only for launch-private targets",
+                    sync.exclusive || sync.atomic_dma,
+                    "{}: no valid A2/A3 atomic implementation",
                     name(f)?
                 );
                 ensure!(
@@ -713,6 +732,9 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         }
         if needs_atomic {
             out.push_str(include_str!("../../runtime/gpu/aiv_atomic.hpp"));
+            if atomic_dma {
+                out.push_str(include_str!("../../runtime/gpu/aiv_atomic_dma.hpp"));
+            }
         }
     }
     module.globals.declarations(&mut out, backend)?;

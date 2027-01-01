@@ -1,5 +1,6 @@
 //! An opt-in CSharpX device compilation pipeline, independent of the host RID.
 mod artifact;
+mod atomic;
 mod blocks;
 mod check;
 mod effects;

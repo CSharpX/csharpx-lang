@@ -449,7 +449,7 @@ impl Plan {
         }
     }
 
-    pub(super) fn launch(&self, out: &mut String, entry: &str, args: &[String]) -> Result<()> {
+    pub(super) fn launch(out: &mut String, entry: &str, args: &[String]) -> Result<()> {
         writeln!(
             out,
             "    const int groups = gx * gy * gz;\n    partitioned_{entry}<<<groups > {CORES} ? {CORES} : groups, 0, stream>>>({});",
@@ -481,6 +481,18 @@ impl Plan {
             args.push(format!("io{i}"));
             offset += s.bytes;
         }
+        Self::groups(out, entry, args)?;
+        for (&i, s) in &self.spans {
+            if s.writes() {
+                writeln!(out, "    io{i}.Flush();")?;
+            }
+        }
+        Ok(())
+    }
+
+    // Both staged buffers and hardware atomic transfers can assign
+    // different logical blocks to different AIVs without GM cache writes.
+    pub(super) fn groups(out: &mut String, entry: &str, args: &[String]) -> Result<()> {
         writeln!(
             out,
             r#"    const int core = AscendC::GetBlockIdx(), cores = AscendC::GetBlockNum();
@@ -496,11 +508,6 @@ impl Plan {
     }}"#,
             args.join(", ")
         )?;
-        for (&i, s) in &self.spans {
-            if s.writes() {
-                writeln!(out, "    io{i}.Flush();")?;
-            }
-        }
         Ok(())
     }
 }

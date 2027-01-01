@@ -50,6 +50,8 @@ impl Summary {
             "reads": inputs(READ), "writes": inputs(WRITE), "atomics": inputs(ATOMIC),
             "block_sync": sync.block, "grid_sync": sync.grid, "warp_collective": sync.warp,
             "grid_exclusive":sync.exclusive,
+            "atomic_dma":sync.atomic_dma,
+            "atomic_dma_bytes":if sync.atomic_dma {super::atomic::BUFFER_BYTES} else {0},
             "aiv_workspace_bytes":sync.aiv_workspace_bytes,
         })
     }

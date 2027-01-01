@@ -10,7 +10,7 @@
 | 2 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 3 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-64 个相同探针中 NVIDIA 和 Ascend SIMT 都通过 64，A2、A3 各通过 63。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上由 CSharpX 软件双精度实现。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+NVIDIA、Ascend SIMT、A2 和 A3 各通过 64/64 个现有探针。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上由 CSharpX 软件双精度实现。`gpu_address` 在 A2/A3 上使用单字原子写回。探针统计的是语义检查和代码生成，硬件执行另计。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -211,10 +211,17 @@ target/debug/csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2
 4. 优化顺序建议先分析热点。用闭区间常量传播消除已知指数差的移位，保留粘滞位。除法优化可尝试一次生成多位商，须证明余数界限并分别验算刚好半个最小次正规单位、进位成最小正规数和最大有限值上溢。加乘分离时禁止融合舍入。`software_fp64` 继续在 `gpu plan` 中可见。
 5. `cargo test --locked --release --test gpu -- binary64 double_precision integer_intrinsics`。其中 [分块用例](../tests/gpu/binary64_block.cpp) 用 1、2、7、32 核逆序，检查 4,099 对输入、末块、写回字节和保护字。硬件主机用 `python3 tools/verify_gpu_precision.py target/release/csxx --backend ascend-a2`，设备参数可换成 `ascend-a3`、`ascend` 或 `nvidia`。记录编译器选项，检查 FTZ、NaN 分类和负零。
 
+### 4.7　跨网格原子写回
+
+1. 先看 [atomic.rs](../src/gpu/atomic.rs)。从未声明 `GridExclusive` 的实际原子入口沿调用图向下查所有被调函数。需要证明原子返回值被直接丢弃，地址属于 GM，调用树中没有普通指针访问、私有取址、资源句柄或同步。条件不满足时诊断给出入口、辅助函数和行号。不得把读取旧值的 `atomicAdd` 替换成只写。
+2. [发射签名](../src/gpu/emit.rs) 对两种路径共用的辅助函数传递模板布尔值。独占路径保留普通读改写和返回值。并发路径为每核分配 32 字节 VECOUT，按 [aiv_atomic_dma.hpp](../runtime/gpu/aiv_atomic_dma.hpp) 用 4 字节写回。不得补齐到 32 字节 GM 写。处理侧效应时先求地址再求数值，见 `atomicAdd(&bins[j++],j)`。
+3. `cargo test --locked --release --test gpu -- atomic_dma aiv_exclusive_grid`。在两种卡上运行 `csxx gpu run examples/GpuAtomicScatter --backend ascend-a2 --release`，按设备换参数。对照多流竞争、符号边界、溢出、非正规数、末块及前后保护字。模型只能验证调度和调用约定，需在目标 SDK 编译并核实 4 字节原子写回。
+4. 下一步若允许从另一个数组加载索引，须先沿 HIR 区分纯输入和原子目标的来源。建议给两端增加显式字节范围，启动器验证指针对齐、无溢出和互不重叠。读端和写端分开分配 UB，所有原子返回值继续受限。对未知别名保留拒绝，切勿把跨流操作降为单核普通读写。
+
 ## 5　真机准入与性能记录
 
 - `gpu_double` 的主机 ABI、原始位传递和标量软件算术已合入实验分支。见第 4 节。昇腾真机须核验 64 位整数移位、高半乘法、设备函数调用栈及 8 字节 GM 对齐。若芯片支持原生 FP64，切换前对比逐位结果和运行时间。保留软件模式，禁止自动降为 FP32。
-- `gpu_address` 的地址表达式已支持。A2/A3 串行模拟的原子操作只在单个独占网格内成立。`GridExclusive()` 是调用方对目标内存独占的保证。共享指针、跨流写入、并发网格不能由编译器擅自添加此标记。
+- `gpu_address` 已在四种设备目标通过。A2/A3 的独占路径和并发原子写回适用条件见 4.7。`GridExclusive()` 是调用方对目标内存独占的保证。共享指针、跨流写入、并发网格不能由编译器擅自添加此标记。
 - 实卡记录至少包括提交号、硬件、驱动、CUDA 或 CANN 版本、输入形状、dtype、逻辑布局、实际入口、预热次数、同步点、P50/P95、峰值显存、传输字节、最大误差和首个失败坐标。异步执行需在测量终点等待目标流。关掉 trace 再测吞吐。未执行的目标登记为未测。
 
 数值对照使用安装了 NumPy 和 PyTorch 2.14 的 Python 环境。

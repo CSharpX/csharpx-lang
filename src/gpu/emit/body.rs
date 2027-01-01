@@ -563,6 +563,17 @@ impl Body<'_> {
         Ok(format!("({})", sequence.join(", ")))
     }
 
+    // One helper can serve an exclusive caller and a hardware DMA caller.
+    fn atomic_mode(&self) -> &'static str {
+        if !self.module.sync[self.function].atomic_dma {
+            "false"
+        } else if self.entry {
+            "true"
+        } else {
+            "csxx_dma"
+        }
+    }
+
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<String> {
         let f = &self.module.program.functions[id];
         let symbol = f.external.as_deref();
@@ -608,7 +619,11 @@ impl Body<'_> {
                 } else if ascend && self.module.sync[id].vote {
                     values.push("csxx_votes".into());
                 }
-                format!("gpu_{}", self.module.symbols[id])
+                if serial && self.module.sync[id].atomic_dma {
+                    format!("gpu_{}<{}>", self.module.symbols[id], self.atomic_mode())
+                } else {
+                    format!("gpu_{}", self.module.symbols[id])
+                }
             }
             Some("gpu_tile_relu") => {
                 // A scalar helper can also be called from an ordinary entry.
@@ -660,10 +675,14 @@ impl Body<'_> {
                 format!("csxx_aiv_{}", &s[4..])
             }
             Some(s) if serial && s.starts_with("gpu_atomic_") => {
-                // The entry guard in device() has established a single
-                // executing AIV with no cross-grid communication.
                 self.effects += 1;
-                format!("csxx_grid_{}", &s["gpu_atomic_".len()..])
+                let op = &s["gpu_atomic_".len()..];
+                if self.module.sync[self.function].atomic_dma {
+                    values.push("lane".into());
+                    format!("csxx_write_{op}<{}>", self.atomic_mode())
+                } else {
+                    format!("csxx_grid_{op}")
+                }
             }
             Some(s) if serial && !(s.starts_with("gpu_shared_") && self.wave.is_some()) => bail!(
                 "{} is unavailable on serial Atlas A2/A3",

@@ -3489,3 +3489,8 @@ int sum = __reduce_add_sync(mask, value);
 - [CSharpX 算法](../src/gpu/builtins/gamma.csxx) 用 1/Γ(1+r) 的局部级数和递推计算有限区间内的 Γ。大参数的 log|Γ| 使用 Stirling 展开，反射时先缩到距离整数最近的区间，再乘 π。特殊值按 [CUDA 12.6 单精度接口](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html) 处理。级数参照 [DLMF 5.7](https://dlmf.nist.gov/5.7)。
 - [隐式依赖](../src/gpu/check.rs) 从每个调用者指向对应的软件运算函数，进入叶子优先排序。[发射前](../src/gpu/tile/helpers.rs) 只恢复已使用方法的依赖。`tgammaf` 的使用不会带入 `lgammaf` 反射分支，纯 `fmaf` 也不需要软件双精度。
 - [模型](../tests/gpu/gamma_scalar.cpp) 为两个函数各产生 117,490 个输入，与主机双精度求值再转单精度对照。对 NaN 核对类别，对符号零和无穷核对位模式。有限非零容许 1 ULP。本机最大距离均为 0 ULP。当前 [MATH](../src/gpu/check.rs) 声明的 47 个函数可在五个目标编译，范围限于当前表。CANN 的真机编译、执行和时延需单独评估。
+
+## P0.128　A2/A3 上不返回旧值的跨网格原子操作
+
+- [约束分析](../src/gpu/atomic.rs) 只放行可证明不读取旧值的 int 加、减、最小、最大和 float 加。使用 [SetAtomicAdd](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/910beta3/API/ascendcopapi/atlasascendc_api_07_0210.html)、[SetAtomicMin](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/82RC1alpha001/API/ascendcopapi/atlasascendc_api_07_0285.html) 和 [SetAtomicMax](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/82RC1alpha001/API/ascendcopapi/atlasascendc_api_07_0284.html)。传输参照华为的[非对齐写回说明](https://www.hiascend.com/zh/developer/techArticles/20250627-1)。[CSharpX 例子](../examples/GpuAtomicScatter/Kernels.csxx) 展示两个流和独占收尾共用嵌套辅助函数。
+- [并发模型](../tests/gpu/atomic_dma.cpp) 分别模拟 1、2、7、32 核，每组运行两个网格，检查 49,188 次四字节传输、三维索引、屏障顺序、写回模式复位、边界保护字与收尾旧值。含 9 类拒绝用例。CPU 后端双流示例通过。四个硬件目标各 64/64 探针通过，NVIDIA SM80 已检查 433 个 PTX 入口。型号相关的指令兼容性、极值和竞争行为仍须在真机执行。

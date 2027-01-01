@@ -555,7 +555,7 @@ fn aiv_exclusive_grid_checks_entry_ownership_and_atomic_old_values() {
     );
     let probe = root.join("Bad.csxx");
     for (prefix, helper, reason) in [
-        ("", "", "cross-grid atomics"),
+        ("p[0] = 1;", "", "cross-grid atomics"),
         ("", "GridExclusive();", "start of a public kernel"),
         (
             "if (threadIdx.x == 0) GridExclusive();",
@@ -7179,5 +7179,112 @@ fn aiv_gamma_handles_adjacent_poles_and_avoids_unrelated_software_dependencies()
         let other = success(&mut gpu("emit", Path::new("tests/gpu/Fused.csxx"), backend));
         assert!(other.contains("gpu_fmaf("));
         assert!(!other.contains("gpu_CsxxGamma") && !other.contains("gpu_CsxxF64"));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn atomic_dma_separates_grid_modes_and_preserves_neighbors_across_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for path in ["Kernels.csxx", "Program.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuAtomicScatter").join(path),
+            root.join(path),
+        )
+        .unwrap();
+    }
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let dma = backend.starts_with("ascend-a");
+        let scatter = &plan["launch_abi"]["Scatter"]["effects"];
+        assert_eq!(scatter["grid_exclusive"], false);
+        assert_eq!(scatter["atomics"], serde_json::json!([0, 1]));
+        assert_eq!(scatter["atomic_dma"], dma);
+        assert_eq!(scatter["atomic_dma_bytes"], if dma { 32 } else { 0 });
+        assert_eq!(
+            plan["launch_abi"]["Finish"]["effects"]["grid_exclusive"],
+            true
+        );
+        let mut code = success(&mut gpu("emit", root, backend));
+        if !dma {
+            assert!(!code.contains("csxx_dma_update"));
+            continue;
+        }
+        assert_eq!(plan["dispatch"]["Scatter"], "ascend-atomic-dma");
+        assert_eq!(plan["dispatch"]["Finish"], "ascend-serial");
+        assert!(code.contains("gpu_Increment<true>") && code.contains("gpu_Increment<false>"));
+        assert!(code.contains("gpu_Add<csxx_dma>"));
+        assert_eq!(code.matches("pipe.InitBuffer(updates, 32)").count(), 1);
+        assert!(code.contains("partitioned_Scatter<<<groups > 32 ? 32 : groups, 0, stream>>>"));
+        for entry in ["Scatter", "Finish"] {
+            let start = code
+                .find(&format!("extern \"C\" int gpu_launch_{entry}("))
+                .unwrap();
+            let end = start + code[start..].find("\n}\n").unwrap() + 3;
+            code.replace_range(start..end, "");
+        }
+        fs::write(
+            root.join("atomic_dma.hpp"),
+            &code[code.find("struct GpuDim").unwrap()..],
+        )
+        .unwrap();
+        let model = root.join("atomics");
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-O2",
+                    "-Werror",
+                    "-pthread",
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/atomic_dma.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(&model));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Atomic scatter passed two streams, 8198 lanes and five overloads\n"
+    );
+}
+
+#[test]
+fn atomic_dma_rejects_observed_values_nonatomic_aliases_and_private_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Bad.csxx");
+    for (helper, body, reason) in [
+        ("", "int old=atomicAdd(p,1);", "previous value"),
+        ("", "atomicSub(p,atomicAdd(p,1));", "previous value"),
+        (
+            "static int Fetch(int* p) => atomicMax(p,1);",
+            "Fetch(p);",
+            "previous value",
+        ),
+        ("", "atomicCAS(p,1,2);", "supports int"),
+        ("", "atomicExch(p,1);", "supports int"),
+        ("", "atomicAdd(p,p[1]);", "ordinary pointer"),
+        (
+            "static void Store(int* p){p[0]=2;}",
+            "Store(p+1);atomicAdd(p,1);",
+            "ordinary pointer",
+        ),
+        ("", "int x=0; atomicAdd(&x,1);", "private storage"),
+        ("", "atomicAdd(p,1);__syncthreads();", "collectives"),
+    ] {
+        fs::write(&path,format!("static unsafe class Kernels {{ {helper} public static void Update(int* p) {{ {body} }} }}")).unwrap();
+        let result = gpu("check", &path, "ascend-a2").output().unwrap();
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && message.contains(reason),
+            "{body} {message}"
+        );
     }
 }

@@ -470,6 +470,7 @@ pub(super) struct Sync {
     pub warp: bool,
     pub warp_match_reduce: bool,
     pub atomic: bool,
+    pub atomic_dma: bool,
     pub exclusive: bool,
     pub software_fp64: bool,
     pub aiv_scalar: bool,

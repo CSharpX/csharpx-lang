@@ -1245,6 +1245,63 @@ fn tile_conditions_share_one_mask_and_preserve_nan_and_signed_zero() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn tile_real_maps_lower_to_bounded_vectors_and_keep_in_place_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = Path::new("tests/gpu/TileReal.csxx");
+    let mut simt_ir = None;
+    let mut vector_ir = None;
+    for backend in ["nvidia", "cpu", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", path, backend))).unwrap();
+        let ir = success(&mut gpu("mlir", path, backend));
+        let tiles = plan["tiles"].as_array().unwrap();
+        assert_eq!(tiles.len(), 14);
+        for entry in tiles {
+            assert!(entry["scratch_bytes"].as_u64().unwrap() <= 65536);
+            assert!(entry["elements_per_tile"].as_u64().unwrap() >= 64);
+        }
+        assert_eq!(
+            plan["launch_abi"]["TestAtan2"]["effects"]["reads"],
+            serde_json::json!([0, 1])
+        );
+        assert_eq!(
+            plan["launch_abi"]["TestAtan2"]["effects"]["writes"],
+            serde_json::json!([2])
+        );
+        assert!(!ir.contains("math.rsqrt"));
+        let vector = matches!(backend, "ascend-a2" | "ascend-a3");
+        for name in [
+            "asin", "acos", "atan", "asinh", "acosh", "atanh", "atan2", "tan", "sinh", "cosh",
+            "log2", "log10", "exp2",
+        ] {
+            assert_eq!(ir.contains(&format!("math.{name} ")), !vector);
+        }
+        let baseline = if vector { &mut vector_ir } else { &mut simt_ir };
+        assert_eq!(baseline.get_or_insert_with(|| ir.clone()), &ir);
+    }
+    let code = success(&mut gpu("emit", path, "ascend-a2"));
+    let mut device = String::new();
+    for (start, _) in code.match_indices("__global__ __vector__ void gpu_Test") {
+        let end = code[start..].find("\n}\n").unwrap() + start + 3;
+        device.push_str(&code[start..end]);
+    }
+    fs::write(root.join("tile_real.hpp"), device).unwrap();
+    let model = root.join("tile_real");
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    success(
+        Command::new(clang)
+            .args(["-std=c++17", "-Werror", "-O2", "-ffp-contract=fast", "-I"])
+            .arg(root)
+            .arg("tests/gpu/tile_real.cpp")
+            .arg("-o")
+            .arg(&model),
+    );
+    success(&mut Command::new(model));
+}
+
+#[test]
 fn near_zero_tile_math_keeps_native_intrinsics_and_expands_vector_scratch_before_allocation() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Kernels.csxx");
@@ -1269,7 +1326,9 @@ fn near_zero_tile_math_keeps_native_intrinsics_and_expands_vector_scratch_before
             assert!(tile["scratch_bytes"].as_u64().unwrap() <= 65536);
             assert_eq!(ir.matches("math.exp ").count(), 1);
             assert_eq!(ir.matches("math.log ").count(), 1);
-            assert_eq!(ir.matches("arith.select").count(), 3);
+            // Distinct log1p and expm1 cutoffs each need one polynomial
+            // guard and one output select. The duplicate expm1 is shared.
+            assert_eq!(ir.matches("arith.select").count(), 4);
         } else {
             assert_eq!(tile["mask_bytes"], 0);
             assert_eq!(ir.matches("math.expm1 ").count(), 1);

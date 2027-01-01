@@ -3231,3 +3231,10 @@ int sum = __reduce_add_sync(mask, value);
 2. [aiv_scalar.hpp](../runtime/gpu/aiv_scalar.hpp) 按二进制位归一化非零有限数。先把缩放参数饱和到 ±300 再与指数求和，避免 INT_MIN 或 INT_MAX 溢出。移入次正规区只做一次就近取偶舍入。立方根先去掉 8 的整数次幂，再在 [1,8) 执行四次 Newton 迭代。`atan2f` 先归约象限，再把角缩到 ±π/8，单独检查两个无穷大及有符号零。
 3. [aiv_math.hpp](../runtime/gpu/aiv_math.hpp) 用 `sqrt((1-x)*(1+x))` 和 `atan2f` 计算 asin、acos。反双曲函数使用 log1p 避免小量消失，大输入先改写为 log 和 ln2 的和。sinh、cosh 在 exp(x) 可能提前上溢时先求 exp(x/2)。exp2 的整数指数与剩余部分分开，复用次正规舍入逻辑。
 4. [47 个操作的核函数](../tests/gpu/AivMath.csxx) 加上 [宿主模型](../tests/gpu/aiv_math.cpp) 的 175,000 组扩展输入。新增 15 个操作中，logb、ldexp 和 scalbn 按位比较，其余有限非零结果允许至多 5 ULP，同号并单独核对 NaN、无穷和有符号零。分别启用和关闭浮点收缩。实卡还需对照 CANN 的数学原语精度、异常值和非正规数处理。
+
+## P0.89　把 14 个数学函数放进 tile 图
+
+- [入口](../src/gpu/tile.rs) 使用 `Real(Unary, Value)` 表示一元函数，`Atan2(y,x)` 保留两个有序操作数。`operands()` 参与公共子表达式消除和活跃区间统计。CPU、CUDA 和 950 用 FP32 入口。[MLIR](../src/gpu/tile/mlir.rs) 采用 [Math dialect](https://mlir.llvm.org/docs/Dialects/MathOps/)。LLVM 22 的 math-to-libm 会把 `math.rsqrt` 变成外部 `rsqrtf`，在 MLIR 中直接展开为 `1.0f/sqrtf(x)`，可用标准 libm 链接。
+- [A2/A3](../src/gpu/tile/real.rs) 在分配槽之前展开所有向量算子。atan2 保留两个参数的有符号零，两个无穷大先归约成斜率 1。acosh 对 x < 1 先构造非法根号，避免极大负数在平方时溢出后产生假阳性。exp2 将 x 限制在 [-150,128]，用整数幂的二进制拆分及两个相同缩放因子处理上下界。最终乘法之前不产生次正规数。
+- 模型发现 `asinh(0x1.f02bc8p-4f)` 与 `atanh(0x1.f53826p-5f)` 原先误差达 8 ULP。log1p 的多项式区间从 1/8 扩到 1/4，阶数从 8 提高到 12。单独保留 expm1 的较小区间。默认工作区配置下，这 14 个测试图中最大的 atan2 需要 61,568 字节（预算 65,536）。
+- `cargo test --locked --offline --test gpu -- tile_real_maps near_zero_tile_math` 会从生成的 Ascend C 提取向量函数，实际执行宿主模型并检查读字节数、尾部哨兵和原地结果。[MLIR 对照](../tools/verify_gpu_mlir.py) 在每个目标的主机降级结果上各比较 14 × 2,638 对输入和两种输出布局，有限非零结果允许最多 5 ULP。这里没有测量卡上耗时。

@@ -1,0 +1,18 @@
+static unsafe class Kernels
+{
+    public static void TestAsin(float* x, float* y, int n) => TileStore(y, asinf(TileLoad(x)), n);
+    public static void TestAcos(float* x, float* y, int n) => TileStore(y, acosf(TileLoad(x)), n);
+    public static void TestAtan(float* x, float* y, int n) => TileStore(y, atanf(TileLoad(x)), n);
+    public static void TestAsinh(float* x, float* y, int n) => TileStore(y, asinhf(TileLoad(x)), n);
+    public static void TestAcosh(float* x, float* y, int n) => TileStore(y, acoshf(TileLoad(x)), n);
+    public static void TestAtanh(float* x, float* y, int n) => TileStore(y, atanhf(TileLoad(x)), n);
+    public static void TestSinh(float* x, float* y, int n) => TileStore(y, sinhf(TileLoad(x)), n);
+    public static void TestCosh(float* x, float* y, int n) => TileStore(y, coshf(TileLoad(x)), n);
+    public static void TestTan(float* x, float* y, int n) => TileStore(y, tanf(TileLoad(x)), n);
+    public static void TestExp2(float* x, float* y, int n) => TileStore(y, exp2f(TileLoad(x)), n);
+    public static void TestLog2(float* x, float* y, int n) => TileStore(y, log2f(TileLoad(x)), n);
+    public static void TestLog10(float* x, float* y, int n) => TileStore(y, log10f(TileLoad(x)), n);
+    public static void TestRsqrt(float* x, float* y, int n) => TileStore(y, rsqrtf(TileLoad(x)), n);
+    public static void TestAtan2(float* y, float* x, float* z, int n)
+        => TileStore(z, atan2f(TileLoad(y), TileLoad(x)), n);
+}

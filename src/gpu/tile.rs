@@ -14,6 +14,7 @@ mod movement;
 mod norm;
 mod projection;
 mod quantized;
+mod real;
 mod rotary;
 mod rows;
 pub(super) use mlir::mlir;
@@ -60,6 +61,8 @@ enum Op {
     Tanh(Value),
     Sin(Value),
     Cos(Value),
+    Real(real::Unary, Value),
+    Atan2(Value, Value),
     Add(Value, Value),
     Sub(Value, Value),
     Mul(Value, Value),
@@ -72,9 +75,23 @@ impl Op {
         use Op::*;
         match self {
             Load(_) | LoadGroup(..) | LoadRow(..) | Splat(_) | Constant(_) => [None; 4],
-            Neg(x) | Relu(x) | Abs(x) | Sqrt(x) | Exp(x) | Log(x) | Erf(x) | Erfc(x) | Tanh(x)
-            | Sin(x) | Cos(x) | Expm1(x) | Log1p(x) => [Some(x), None, None, None],
-            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) => [Some(x), Some(y), None, None],
+            Neg(x)
+            | Relu(x)
+            | Abs(x)
+            | Sqrt(x)
+            | Exp(x)
+            | Log(x)
+            | Erf(x)
+            | Erfc(x)
+            | Tanh(x)
+            | Sin(x)
+            | Cos(x)
+            | Expm1(x)
+            | Log1p(x)
+            | Real(_, x) => [Some(x), None, None, None],
+            Add(x, y) | Sub(x, y) | Mul(x, y) | Div(x, y) | Atan2(x, y) => {
+                [Some(x), Some(y), None, None]
+            }
             Select(_, a, b, x, y) => [Some(a), Some(b), Some(x), Some(y)],
         }
         .into_iter()
@@ -745,18 +762,29 @@ impl Builder<'_> {
                 Some("gpu_tanhf") => Op::Tanh(self.value(&args[0])?),
                 Some("gpu_sinf") => Op::Sin(self.value(&args[0])?),
                 Some("gpu_cosf") => Op::Cos(self.value(&args[0])?),
+                Some("gpu_atan2f") => Op::Atan2(self.value(&args[0])?, self.value(&args[1])?),
                 Some("gpu_logf") => Op::Log(self.value(&args[0])?),
                 None => return self.inline_helper(*id, args),
-                _ => bail!(
-                    "only pure tile intrinsics or straight-line float helpers are allowed in a tile expression"
-                ),
+                Some(symbol) => {
+                    let Some(f) = real::Unary::from_symbol(symbol) else {
+                        bail!(
+                            "only pure tile intrinsics or straight-line float helpers are allowed in a tile expression"
+                        )
+                    };
+                    Op::Real(f, self.value(&args[0])?)
+                }
             },
             _ => bail!("expected TileLoad, a float scalar or pure tile arithmetic"),
         };
-        if self.vector
-            && let Op::Expm1(x) | Op::Log1p(x) = op
-        {
-            return self.vector_near_zero(x, matches!(op, Op::Log1p(_)));
+        if self.vector {
+            match op {
+                Op::Expm1(x) | Op::Log1p(x) => {
+                    return self.vector_near_zero(x, matches!(op, Op::Log1p(_)));
+                }
+                Op::Real(f, x) => return self.vector_real(f, x),
+                Op::Atan2(y, x) => return self.vector_atan2(y, x),
+                _ => (),
+            }
         }
         self.intern(op)
     }
@@ -768,13 +796,27 @@ impl Builder<'_> {
         use Op::*;
         let zero = self.intern(Constant(0.0f32.to_bits()))?;
         let one = self.intern(Constant(1.0f32.to_bits()))?;
-        let cutoff = self.intern(Constant(0.125f32.to_bits()))?;
+        // Near 1/8, rounding 1+x before Ln can cost eight ulps once
+        // log1p feeds asinh or atanh. Extend the log series to degree 12.
+        let cutoff = self.literal(if log { 0.25 } else { 0.125 })?;
         let abs = self.intern(Abs(x))?;
         // Select is eager. Keep infinities and large magnitudes out of
         // the polynomial even on lanes that will take the ordinary path.
         let u = self.intern(Select(Relation::Lt, abs, cutoff, x, zero))?;
         let coefficients: &[f32] = if log {
-            &[-0.5, 1.0 / 3.0, -0.25, 0.2, -1.0 / 6.0, 1.0 / 7.0, -0.125]
+            &[
+                -0.5,
+                1.0 / 3.0,
+                -0.25,
+                0.2,
+                -1.0 / 6.0,
+                1.0 / 7.0,
+                -0.125,
+                1.0 / 9.0,
+                -0.1,
+                1.0 / 11.0,
+                -1.0 / 12.0,
+            ]
         } else {
             &[0.5, 1.0 / 6.0, 1.0 / 24.0, 1.0 / 120.0, 1.0 / 720.0]
         };

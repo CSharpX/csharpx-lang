@@ -2381,11 +2381,15 @@ three matrices adjacently, so treating a shared row as a full dense
 matrix fails the test.
 
 Map expressions may use float locals, scalar float parameters, constants, `+ - * /`, unary
-minus, `sqrtf`, `expf`, `logf`, `log1pf`, `expm1f`, `fabsf` and `TileRelu`.
-CPU and SIMT use the native single-precision functions. A2/A3 expand the
-two near-zero functions before buffer planning, using a polynomial when
-`abs(x) < 0.125`. The expanded plan includes its temporaries and predicates.
-Float comparisons can
+minus, `sqrtf`, `rsqrtf`, `expf`, `exp2f`, `logf`, `log2f`, `log10f`, `log1pf`,
+`expm1f`, `fabsf`, `erff`, `erfcf` and `TileRelu`. Supported trigonometric and
+hyperbolic maps include `sinf`, `cosf`, `tanf`, `asinf`, `acosf`, `atanf`,
+`atan2f`, `sinhf`, `coshf`, `tanhf`, `asinhf`, `acoshf` and `atanhf`.
+CPU and SIMT use single-precision functions. The [A2/A3 vector path](../src/gpu/tile/real.rs)
+expands the formulas before buffer planning, using polynomials when
+`abs(x) < 0.25` for `log1pf` and `abs(x) < 0.125` for `expm1f`.
+The plan includes all temporary values and predicates. See the
+[portable test kernels](../tests/gpu/TileReal.csxx). Float comparisons can
 select per-lane results, including nested `x > 0.0f ? x : slope * x`.
 Each comparison may use `<`, `<=`, `>`, `>=`, `==` or `!=`. Both arms must
 be pure float tile expressions and can be evaluated for every lane. Keep

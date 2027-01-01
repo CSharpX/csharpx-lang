@@ -188,6 +188,8 @@ fn scalar(out: &mut String, plan: &Plan) -> Result<()> {
             Tanh(a) => format!("tanhf(t{a})"),
             Sin(a) => format!("sinf(t{a})"),
             Cos(a) => format!("cosf(t{a})"),
+            Real(f, a) => format!("{}f(t{a})", f.name()),
+            Atan2(y, x) => format!("atan2f(t{y}, t{x})"),
             Add(a, b) => format!("t{a} + t{b}"),
             Sub(a, b) => format!("t{a} - t{b}"),
             Mul(a, b) => format!("t{a} * t{b}"),
@@ -337,7 +339,9 @@ fn vector(out: &mut String, plan: &Plan) -> Result<()> {
             Sqrt(a) => unary("Sqrt", a),
             Exp(a) => unary("Exp", a),
             Log(a) => unary("Ln", a),
-            Expm1(_) | Log1p(_) => unreachable!("expanded before vector allocation"),
+            Expm1(_) | Log1p(_) | Real(..) | Atan2(..) => {
+                unreachable!("expanded before vector allocation")
+            }
             Erf(a) => advanced("Erf", a),
             Erfc(a) => advanced("Erfc", a),
             Tanh(a) => advanced("Tanh", a),

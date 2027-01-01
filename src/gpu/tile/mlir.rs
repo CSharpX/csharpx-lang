@@ -261,6 +261,14 @@ fn body(out: &mut String, p: &super::MapPlan) -> Result<()> {
             Tanh(x) => unary("math.tanh", x),
             Sin(x) => unary("math.sin", x),
             Cos(x) => unary("math.cos", x),
+            Real(super::real::Unary::Rsqrt, x) => {
+                // math-to-libm would emit rsqrtf, absent from standard C libm.
+                writeln!(out, "        %one{id} = arith.constant 1.0 : f32")?;
+                writeln!(out, "        %sqrt{id} = math.sqrt {} : f32", value(x))?;
+                format!("arith.divf %one{id}, %sqrt{id} : f32")
+            }
+            Real(f, x) => unary(&format!("math.{}", f.name()), x),
+            Atan2(y, x) => format!("math.atan2 {}, {} : f32", value(y), value(x)),
             Add(x, y) => binary("addf", x, y),
             Sub(x, y) => binary("subf", x, y),
             Mul(x, y) => binary("mulf", x, y),

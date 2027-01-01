@@ -1,6 +1,7 @@
 """Lower CSharpX tile MLIR with a local LLVM/MLIR installation and execute it."""
 import argparse
 import ctypes
+import ctypes.util
 import math
 import struct
 from pathlib import Path
@@ -17,12 +18,12 @@ PASSES = (
 )
 
 
-def compile_ir(args, temp, project):
+def compile_ir(args, temp, project, source=None):
     def tool(name):
         return args.llvm_bin / name if args.llvm_bin else name
 
     module = subprocess.check_output([
-        args.compiler, "gpu", "mlir", ROOT / "examples" / project, "--backend", args.backend,
+        args.compiler, "gpu", "mlir", source or ROOT / "examples" / project, "--backend", args.backend,
     ])
     llvm = subprocess.check_output([tool("mlir-opt"), *PASSES], input=module)
     ir = subprocess.check_output([tool("mlir-translate"), "--mlir-to-llvmir"], input=llvm)
@@ -30,6 +31,54 @@ def compile_ir(args, temp, project):
     subprocess.run([tool("clang"), "-shared", "-fPIC", "-O2", "-x", "ir", "-",
                     "-lm", "-o", library], input=ir, check=True)
     return ctypes.CDLL(str(library))
+
+
+def verify_real(library):
+    """Compare lowered scalar and AIV graphs with the platform FP32 libm."""
+    f32, index = ctypes.c_float, ctypes.c_int64
+    ptr = ctypes.POINTER(f32)
+    libm = ctypes.CDLL(ctypes.util.find_library("m"))
+    names = ("asin", "acos", "atan", "asinh", "acosh", "atanh", "sinh", "cosh",
+             "tan", "exp2", "log2", "log10", "rsqrt", "atan2")
+    edges = [math.nan, math.inf, -math.inf, -0., 0., 1., -1., -.5, .5, 1.0000001,
+             .99999994, -.99999994, 1.e-40, -1.e-40, 1.e-7, -1.e-7, 89., -89.,
+             -150., -149., 127.99999, 128., -1.e35, 1.e35, float.fromhex("0x1.f02bc8p-4")]
+    pairs = [(x, y) for x in edges for y in edges]
+    pairs.extend(((i-1013)/907, (i % 251-125)/101) for i in range(2013))
+    n = len(pairs)
+    for name in names:
+        binary = name == "atan2"
+        kernel = getattr(library, "Test" + name.capitalize())
+        kernel.argtypes = [ptr, ptr, index, index, index]*(3 if binary else 2) + [ctypes.c_int32]
+        kernel.restype = None
+        reference = getattr(libm, ("sqrt" if name == "rsqrt" else name)+"f")
+        reference.argtypes = [f32]*(2 if binary else 1)
+        reference.restype = f32
+        a = (f32*(n+1))(*(x for x, _ in pairs), 77.)
+        b = (f32*(n+1))(*(y for _, y in pairs), 79.)
+        z = (f32*(n+1))(*([0.]*n), 83.)
+        for dest in (z, a):
+            operands = [a,b,dest] if binary else [a,dest]
+            args = [v for t in operands for v in (t,t,0,n,1)]
+            kernel(*args, n)
+            assert (a[n],b[n],z[n]) == (77.,79.,83.)
+            for i, (x,y) in enumerate(pairs):
+                want = reference(x,y) if binary else reference(x)
+                if name == "rsqrt":
+                    want = math.copysign(math.inf, want) if want == 0 else f32(1./want).value
+                got = dest[i]
+                if math.isnan(want) and math.isnan(got):
+                    continue
+                def bits(v):
+                    return struct.unpack("I",struct.pack("f",v))[0]
+                if bits(want) == bits(got):
+                    continue
+                if (math.isfinite(want) and math.isfinite(got) and want != 0 and got != 0
+                        and math.copysign(1.,want) == math.copysign(1.,got)
+                        and abs(bits(want)-bits(got)) <= 5):
+                    continue
+                raise AssertionError(f"{name}({x},{y}) expected {want} got {got}")
+    print(f"Passed {len(names)} real math kernels, {n} samples each, in-place and disjoint.")
 
 
 def verify_row_blend(kernel, mlir=True):
@@ -1565,6 +1614,7 @@ def main():
     parser.add_argument("--llvm-bin", type=Path, help="Directory with mlir-opt, mlir-translate and clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="csxx-mlir-") as temp:
+        verify_real(compile_ir(args, Path(temp), "TileReal", ROOT / "tests/gpu/TileReal.csxx"))
         verify(compile_ir(args, Path(temp), "GpuTile").AffineRelu)
         grouped = compile_ir(args, Path(temp), "GpuGroupedTiles")
         verify_grouped(grouped.GroupMix)

@@ -2165,3 +2165,65 @@ csxx gpu run examples/GpuOptimizer --backend cpu --release
 python3 tools/verify_gpu_mlir.py "$(command -v csxx)" --llvm-bin /path/to/llvm/bin
 python3 tools/verify_gpu_rows.py "$(command -v csxx)" --optimizer-only
 ```
+
+## P0.38 大型 TorchSharp 训练函数的 GC 根帧
+
+**可以独立移到主线**。只涉及 [src/llvm.rs](../src/llvm.rs)、
+[src/llvm/gc.rs](../src/llvm/gc.rs) 和 [tests/memory.rs](../tests/memory.rs)。
+运行时 `Frame { parent, count, roots[] }` 和 `mark(frame->roots[i])` 的 ABI 不变。
+GPU 设备函数不带主机 GC 参数。
+
+### 复现及测量
+
+```sh
+cargo build --release --locked
+python3 tools/benchmark_gc_frames.py target/release/csxx --baseline /path/to/old/csxx
+python3 tools/benchmark_gc_frames.py target/release/csxx --width 96 --width 256 --verify
+python3 tools/benchmark_gc_frames.py target/release/csxx --project examples/TorchTransformer
+cargo test --test memory --test object_gc --test collection_gc --test exception_gc \
+  --test tasks --test async_disposal --test gc_profile
+```
+
+`--baseline` 接受原编译器可执行文件，`--project` 可指向用户自己的项目。
+下表统计 `emit-ir --no-cache` 输出，不包含链接和执行时间。前后用相同输入。
+1,742 行训练探针是本次开发期间的冻结样本，包含 24 个带独立状态的优化器、
+216 个张量的结果检查。后续库和对照程序变动会改变数字。独立生成的 `Wide256`
+可复现引用局部变量和安全点同时增多的情况。
+
+| 输入 | 原 IR 字节 | 新 IR 字节 | 原 GC 帧 GEP | 新 GC 帧 GEP |
+|---|---:|---:|---:|---:|
+| Wide256 | 8,566,566 | 536,621 | 66,050 | 515 |
+| 训练探针 | 212,121,874 | 27,086,728 | 1,474,711 | 39,166 |
+
+### 直接实现
+
+1. `Collector::analyze` 本来就遍历 HIR 求传播的 effects。第一次遍历时在
+   `Calls` 附加 `addressed`，遇到 `ExprKind::Address(i)` 就记 `(function_id,i)`。
+   后续 fixed point 轮次和 `Emitter::poll` 不再记录。不要把不同函数的同号局部合并。
+2. `Collector::direct_root` 限定 GC 布局正好是一个空路径的类型，且槽未被取址。
+   普通对象、数组、字符串、矩阵和 Task 可以走这条路径。内联结构体即使只有一个引用
+   字段也要走 `extractvalue`。`ref/out` 仍需解引用两次，避免缓存已经被调用方替换的对象。
+3. `Collector::begin` 清空 `frame_slots` 和 `fixed_roots`。只有会到达安全点、
+   且至少有 8 个满足条件的引用时启用。阈值是为了保留小方法的 mem2reg 机会，
+   可按实际工作负载调整。把第 k 个直接根编号为 k+2，保留父帧、计数字段两个机器字。
+   初始化 `capacity=fixed_roots`，否则优化后未发出动态 spill 的路径会引用未分配的帧。
+4. `Emitter::function` 给直接根生成下面的入口地址。参数从 `%argN` 初始化，其余
+   必须先清零。后续普通 Load 和 Store 自动落到 GC 根的位置，调试元数据仍引用
+   同一 `%slotN`。协程仍由原有 lowering 把帧放到可跨挂起点保存的空间。
+
+```llvm
+%slot7 = getelementptr ptr, ptr %gc.frame, i64 2
+store ptr null, ptr %slot7
+```
+
+5. `Emitter::frame` 从 `fixed_roots` 开始写动态后缀。表达式临时值、被 finally 暂存
+   的异常、返回槽、取过地址的局部和结构体按原逻辑 spill。每次更新精确的 count，
+   不能把历史最大容量写进去。32 位目标的计数字是 i32，64 位目标是 i64。
+   只有固定根和所有动态根都为空时才返回 `%gc.parent`。
+6. 对照 `tests/memory.rs` 的两条新增测试。32 个字符串跨分配循环、重写局部变量、
+   `ref/out`、值结构、数组、finally、跨 await 的异常都要在 Debug 与 Release
+   下打开 `CSXX_GC_STRESS=1` 验证。七组相关测试共 48 条通过。
+   当前仍会让未再次读取的对象存活至槽覆盖或函数返回。进一步做活跃性分析时，
+   将正常、异常、finally 续接和 await 恢复边都放进 CFG，计算
+   `live_in = use ∪ (live_out − def)`，仅在所有后继都不再使用时清槽。
+   不可只按源码最后一行使用位置释放根。

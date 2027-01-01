@@ -39,6 +39,7 @@ impl Effects {
 // run in the caller, but a spawned body begins a new native stack.
 struct Calls<'a> {
     delegates: Option<&'a mut BTreeSet<usize>>,
+    addressed: Option<&'a mut BTreeSet<(usize, usize)>>,
     effects: &'a [Effects],
     static_cctors: &'a [Option<usize>],
     com_calls: &'a [crate::hir::ComCallSpec],
@@ -172,7 +173,13 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             }
             return Effects::default();
         }
-        String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) | Address(_) => {
+        Address(slot) => {
+            if let (Some(addressed), Some(id)) = (&mut calls.addressed, calls.current_fn) {
+                addressed.insert((id, *slot));
+            }
+            return Effects::default();
+        }
+        String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) => {
             return Effects::default();
         }
     };
@@ -665,6 +672,12 @@ pub(super) struct Collector {
     fields: HashMap<String, Vec<Vec<usize>>>,
     layouts: HashMap<Type, String>,
     active: bool,
+    addressed: BTreeSet<(usize, usize)>,
+    // Direct reference locals can live in the frame itself. Its prefix is
+    // fixed for a function, while expression temporaries and indirect roots
+    // are still written at the safepoint that needs them.
+    frame_slots: Vec<Option<usize>>,
+    fixed_roots: usize,
     locals: Vec<(usize, Type)>,
     pub(super) temporaries: Vec<(Type, String)>,
     // An outer exception can be suspended while a finally runs nested code.
@@ -708,6 +721,7 @@ impl Collector {
                     &function.body,
                     &mut Calls {
                         delegates: discover_callbacks.then_some(&mut self.delegates),
+                        addressed: discover_callbacks.then_some(&mut self.addressed),
                         effects: &self.effects,
                         static_cctors: &self.static_cctors,
                         com_calls: &program.com_calls,
@@ -811,6 +825,12 @@ impl Collector {
         }
     }
 
+    fn direct_root(&self, id: usize, slot: usize, t: &Type) -> bool {
+        // Keep caller-owned ref/out storage independent of the frame seen by
+        // nested calls. A struct with one reference still needs extractvalue.
+        matches!(self.paths(t), [path] if path.is_empty()) && !self.addressed.contains(&(id, slot))
+    }
+
     // All non-entry coroutines are invoked through Spawn. Unreferenced
     // Task.Delay overloads are present even in synchronous I/O programs.
     pub(super) fn single_thread(&self, entry: Option<usize>) -> bool {
@@ -845,12 +865,36 @@ impl Collector {
     }
 
     pub(super) fn begin(&mut self, id: usize, f: &Function) {
-        self.capacity = 0;
         self.active = self.polls(id);
         self.locals.clear();
-        for (i, t) in f.locals.iter().enumerate() {
-            self.track(i, t);
+        self.frame_slots.clear();
+        self.fixed_roots = 0;
+        // Preserve mem2reg for small methods. Wide functions otherwise emit
+        // O(locals * safepoints) reloads, GEPs and stores before optimization.
+        const MIN_DIRECT_ROOTS: usize = 8;
+        if self.active
+            && f.locals
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| self.direct_root(id, *i, t))
+                .nth(MIN_DIRECT_ROOTS - 1)
+                .is_some()
+        {
+            self.frame_slots.resize(f.locals.len(), None);
         }
+        for (i, t) in f.locals.iter().enumerate() {
+            if !self.frame_slots.is_empty() && self.direct_root(id, i, t) {
+                self.frame_slots[i] = Some(self.fixed_roots + 2);
+                self.fixed_roots += 1;
+            } else {
+                self.track(i, t);
+            }
+        }
+        self.capacity = self.fixed_roots;
+    }
+
+    pub(super) fn frame_slot(&self, slot: usize) -> Option<usize> {
+        self.frame_slots.get(slot).copied().flatten()
     }
 
     pub(super) fn hold(&mut self, t: &Type, operand: &str) {
@@ -922,7 +966,8 @@ impl Emitter {
 
     pub(super) fn frame(&mut self) -> &'static str {
         debug_assert!(self.gc.active);
-        if self.gc.locals.is_empty()
+        if self.gc.fixed_roots == 0
+            && self.gc.locals.is_empty()
             && self.gc.temporaries.is_empty()
             && self.gc.suspended.is_empty()
         {
@@ -949,7 +994,7 @@ impl Emitter {
             let operand = self.value(format_args!("load {}, ptr {address}", ty(&t)));
             roots.push((t, operand));
         }
-        let mut count = 0;
+        let mut count = self.gc.fixed_roots;
         for (t, operand) in roots {
             for path in self.gc.paths(&t).to_owned() {
                 let value = if path.is_empty() {
@@ -983,6 +1028,7 @@ impl Emitter {
     pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
         let mut calls = Calls {
             delegates: None,
+            addressed: None,
             effects: &self.gc.effects,
             static_cctors: &self.gc.static_cctors,
             com_calls: &self.com_calls,

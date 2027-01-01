@@ -1027,6 +1027,15 @@ impl Emitter {
         let entry = self.code.len();
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
         for (i, t) in function.locals.iter().enumerate() {
+            if let Some(word) = self.gc.frame_slot(i) {
+                self.line(format_args!(
+                    "%slot{i} = getelementptr ptr, ptr %gc.frame, i64 {word}"
+                ));
+                if i >= function.param_count {
+                    self.line(format_args!("store ptr null, ptr %slot{i}"));
+                }
+                continue;
+            }
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
             // SplitView can read its own previous scratch table. Functions
             // without safepoints skip init_roots, even on the first use.

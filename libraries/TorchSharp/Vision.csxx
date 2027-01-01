@@ -1,0 +1,83 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // TorchSharp retains UpsampleMode's numeric values here.
+    // Bicubic extends the 2D path to match PyTorch's grid sampler.
+    public enum GridSampleMode { Nearest = 0, Bilinear = 2, Bicubic = 3 }
+    public enum GridSamplePaddingMode { Zeros = 0, Reflection = 1, Border = 2 }
+
+    public static partial class nn
+    {
+        public static partial class functional
+        {
+            public static Tensor affine_grid(Tensor theta, long[]? size = null, bool align_corners = false)
+            {
+                if (size == null || size.Length != 4 && size.Length != 5)
+                    throw new ArgumentException("affine_grid requires an N,C,H,W or N,C,D,H,W size.");
+                int rank = size.Length-2;
+                for (int i = 0; i < size.Length; i++)
+                    if (size[i] < 1 || size[i] > int.MaxValue) throw new ArgumentException("Invalid output size.");
+                if (!theta.is_floating_point() || theta.ndim != 3 || theta.size(0) != size[0] ||
+                    theta.size(1) != rank || theta.size(2) != rank+1)
+                    throw new ArgumentException("Expected N affine matrices with D rows and D+1 columns.");
+                long[] shape = new long[size.Length];
+                shape[0] = size[0];
+                for (int i = 1; i <= rank; i++) shape[i] = size[i+1];
+                shape[rank+1] = rank;
+                Tensor.Count(shape);
+                var basis = theta.AffineBasis(rank,rank == 3 ? (int)size[2] : 1,
+                                              (int)size[rank],(int)size[rank+1],align_corners);
+                return basis.matmul(theta.transpose(1,2)).reshape(shape);
+            }
+
+            public static Tensor grid_sample(Tensor input, Tensor grid,
+                GridSampleMode mode = GridSampleMode.Bilinear,
+                GridSamplePaddingMode padding_mode = GridSamplePaddingMode.Zeros, bool? align_corners = null)
+                => input.GridMap(grid,null,new GridPlan(input,grid,mode,padding_mode,align_corners ?? false),0);
+        }
+    }
+
+    public partial class Tensor
+    {
+        private double GridLine(int i, int n, bool align)
+        {
+            if (n == 1) return 0.0;
+            if (dtype != float64)
+            {
+                float stride = PoolRound(2.0f/PoolRound(n-1));
+                float point = i < n/2 ? -1.0f+PoolRound(stride*i) : 1.0f-PoolRound(stride*(n-1-i));
+                point = PoolRound(point);
+                return align ? point : PoolRound(PoolRound(point*(n-1))/n);
+            }
+            double step = 2.0/(n-1);
+            double v = i < n/2 ? -1.0+step*i : 1.0-step*(n-1-i);
+            return align ? v : v*(n-1)/n;
+        }
+
+        // Build one homogeneous basis for the entire batch, then share
+        // existing broadcasted matrix multiplication and its derivative.
+        internal Tensor AffineBasis(int rank, int depth, int height, int width, bool align)
+        {
+            int points = Count(new long[] { depth,height,width });
+            long[] shape = new long[] { points,rank+1 };
+#if CSXX_GPU_HOST
+            if (HasFloatTile(dtype) && Accelerate(this))
+                return DeviceBasis(shape,rank,depth,height,width,align).CastData(dtype);
+#endif
+            var output = new Tensor(shape,dtype);
+            output.version.Placement = version.Placement;
+            for (int p = 0; p < points; p++)
+            {
+                int at = p*(rank+1);
+                output.WriteDouble(at,GridLine(p%width,width,align));
+                output.WriteDouble(at+1,GridLine(p/width%height,height,align));
+                if (rank == 3) output.WriteDouble(at+2,GridLine(p/(width*height),depth,align));
+                output.WriteDouble(at+rank,1.0);
+            }
+            return output;
+        }
+    }
+}

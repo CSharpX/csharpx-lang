@@ -11,7 +11,7 @@ internal sealed class ResizeWeights
     internal readonly double[] Values;
     internal int Bits;
 
-    private static double Kernel(double distance,int kind)
+    internal static double Kernel(double distance,int kind)
     {
         double x = Math.Abs(distance);
         if (kind == 2 || kind == 4) return x < 1.0 ? 1.0-x : 0.0;

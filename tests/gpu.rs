@@ -2660,6 +2660,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchGrid.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Affine grids and sampling gradients passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -4636,6 +4645,8 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         header.push_str(line);
         header.push('\n');
     }
+    header.push_str(include_str!("../runtime/gpu/aiv_scalar.hpp"));
+    header.push_str(include_str!("../runtime/gpu/aiv_atomic.hpp"));
     let staging = code
         .find("template<class T, int Capacity> struct CsxxBlockReader")
         .unwrap();
@@ -4659,7 +4670,7 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     for (start, _) in code.match_indices("__aicore__ inline ") {
         let tail = &code[start..];
         let first = tail.lines().next().unwrap();
-        let spatial = [" gpu_Resize", " gpu_Pool", " gpu_Fractional"]
+        let spatial = [" gpu_Resize", " gpu_Pool", " gpu_Fractional", " gpu_Grid"]
             .iter()
             .any(|prefix| first.contains(prefix));
         if spatial && !first.contains(" void ") {
@@ -4667,6 +4678,10 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
         }
     }
     for name in [
+        "GridBasis",
+        "GridValues",
+        "GridImageGradient",
+        "GridCoordinateGradient",
         "ResizeNearest",
         "ResizeBytes",
         "ResizeWindows",

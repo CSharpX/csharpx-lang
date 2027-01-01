@@ -48,6 +48,7 @@ internal sealed class GradNode
     internal WindowPlan Window;
     internal PoolPlan Pool;
     internal ResizePlan Resize;
+    internal GridPlan Grid;
     internal ActivationRule Activation;
     internal Tensor Left;
     internal Tensor Right;
@@ -271,6 +272,9 @@ public static partial class torch
             Op op = node.Kind;
             if (op == Op.Unfold || op == Op.Fold) return g.Columns(node.Window, op == Op.Unfold);
             if (op == Op.Resize || op == Op.ResizeBackward) return g.Resample(node.Resize,op == Op.Resize);
+            if (op == Op.GridSample) return x.GridMap(y,g,node.Grid,right ? 2 : 1);
+            if (op == Op.GridDerivative)
+                throw new InvalidOperationException("A second derivative is unavailable for grid_sample.");
             if (op == Op.Pool || op == Op.PoolBackward)
                 return g.PoolMap(node.Pool, op == Op.Pool, node.Auxiliary, out Tensor positions);
             if (op == Op.DequantLinear) return DequantGradient(g, x, y, node.Auxiliary, node.Axis, right);

@@ -997,3 +997,11 @@ fn permutations_bilinear_and_one_hot() {
         "Shuffle classes and bilinear passed\n"
     );
 }
+
+#[test]
+fn affine_grid_and_grid_sample_gradients() {
+    assert_eq!(
+        run(include_str!("gpu/TorchGrid.csxx"), true),
+        "Affine grids and sampling gradients passed\n"
+    );
+}

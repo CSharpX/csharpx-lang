@@ -1,0 +1,51 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp;
+
+internal sealed class GridPlan
+{
+    internal readonly long[] Shape;
+    internal readonly int Channels;
+    internal readonly int Depth;
+    internal readonly int Height;
+    internal readonly int Width;
+    internal readonly int Rank;
+    internal readonly int Pixels;
+    internal readonly int Points;
+    internal readonly int Mode;
+    internal readonly int Padding;
+    internal readonly bool Corners;
+
+    internal GridPlan(Tensor input, Tensor grid, GridSampleMode mode, GridSamplePaddingMode padding, bool align)
+    {
+        Shape = input.shape;
+        Rank = Shape.Length-2;
+        if (Rank != 2 && Rank != 3 || grid.ndim != Shape.Length ||
+            grid.size(0) != Shape[0] || grid.size(-1) != Rank)
+            throw new ArgumentException("Expected [N,C,H,W] with [N,H',W',2] or their 3D equivalents.");
+        if (!input.is_floating_point() || grid.dtype != input.dtype)
+            throw new ArgumentException("Grid and input must have the same floating dtype.");
+        Tensor.ResolvePlacement(input,grid);
+        Mode = (int)mode;
+        Padding = (int)padding;
+        Corners = align;
+        if (Mode != 0 && Mode != 2 && (Mode != 3 || Rank != 2) || Padding < 0 || Padding > 2)
+            throw new ArgumentException("Unknown sampling mode or padding. Bicubic sampling requires rank four.");
+        Channels = (int)Shape[1];
+        Depth = Rank == 2 ? 1 : (int)Shape[2];
+        Height = (int)Shape[Rank];
+        Width = (int)Shape[Rank+1];
+        if (Depth < 1 || Height < 1 || Width < 1)
+            throw new ArgumentException("Input spatial dimensions must be positive.");
+        Pixels = Tensor.Count(new long[] { Depth,Height,Width });
+        var spatial = new long[Rank];
+        for (int i = 0; i < Rank; i++)
+        {
+            spatial[i] = grid.size(i+1);
+            Shape[i+2] = spatial[i];
+        }
+        Points = Tensor.Count(spatial);
+        Tensor.Count(Shape);
+    }
+}

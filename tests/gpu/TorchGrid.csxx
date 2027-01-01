@@ -1,0 +1,60 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+using static TorchSharp.torch.nn.functional;
+
+var target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+using var scope = NewDisposeScope();
+var theta = tensor(new float[] {1,0,0,0,1,0},new long[] {1,2,3},device:target,requires_grad:true);
+var source = ones(1,3,17,23,device:target,requires_grad:true);
+var shape = source.shape;
+#if CSXX_GPU_HOST
+long reads = scope.Downloads;
+long sends = scope.Uploads;
+#endif
+var coords = affine_grid(theta,size:shape,align_corners:false);
+shape[2] = 0;
+var sampled = grid_sample(source,coords,align_corners:false);
+#if CSXX_GPU_HOST
+if (!coords.is_device_resident || !sampled.is_device_resident ||
+    scope.Downloads != reads || scope.Uploads != sends) throw new Exception("Affine sample left the device.");
+#endif
+sampled.sum().backward();
+#if CSXX_GPU_HOST
+if (scope.Downloads != reads || !source.grad.is_device_resident || !theta.grad.is_device_resident)
+    throw new Exception("Grid adjoints left the device.");
+#endif
+if (Math.Abs(sampled.sum().item()-1173)>0.001f || Math.Abs(source.grad.sum().item()-1173)>0.001f ||
+    theta.grad.size(2) != 3 || coords.size(1) != 17)
+    throw new Exception("Identity transform.");
+
+var image = tensor(new float[] {1,2,4,8},new long[] {1,1,2,2},device:target,requires_grad:true);
+var center = zeros(1,3,7,2,device:target,requires_grad:true);
+var repeated = grid_sample(image,center,align_corners:true);
+repeated.sum().backward();
+if (repeated.sum().item() != 78.75f || image.grad.ReadCpuSingle(2) != 5.25f ||
+    center.grad.ReadCpuSingle(0) != 1.25f || center.grad.ReadCpuSingle(1) != 2.25f)
+    throw new Exception("Overlapping image or coordinate gradient.");
+var far = tensor(new float[] {float.NaN,-1,0,0,5,-3},new long[] {1,1,3,2},device:target);
+var reflected = grid_sample(image,far,GridSampleMode.Nearest,GridSamplePaddingMode.Reflection,true);
+if (reflected.ReadCpuSingle(0) != 1 || reflected.ReadCpuSingle(1) != 1 ||
+    reflected.ReadCpuSingle(2) != 8) throw new Exception("NaN, ties-to-even or reflection.");
+var trans = tensor(new float[] {1,0,0,0,0,1,0,0,0,0,1,0},new long[] {1,3,4},device:target);
+var vol = ones(new long[] {1,2,1,3,5},device:target);
+var voxels = affine_grid(trans,vol.shape,true);
+if (voxels.ReadCpuSingle(2) != 0 || grid_sample(vol,voxels,align_corners:true).sum().item() != 30)
+    throw new Exception("Singleton depth.");
+int errors = 0;
+try { affine_grid(theta); } catch (ArgumentException) { errors++; }
+try { affine_grid(theta,vol.shape); } catch (ArgumentException) { errors++; }
+try { affine_grid(theta,shape); } catch (ArgumentException) { errors++; }
+try { grid_sample(vol,voxels,GridSampleMode.Bicubic); } catch (ArgumentException) { errors++; }
+try { grid_sample(source,voxels); } catch (ArgumentException) { errors++; }
+try { grid_sample(image,center.to_type(float64)); } catch (ArgumentException) { errors++; }
+try { grid_sample(image,center,(GridSampleMode)9); } catch (ArgumentException) { errors++; }
+try { grid_sample(image,center,padding_mode:(GridSamplePaddingMode)9); } catch (ArgumentException) { errors++; }
+if (errors != 8) throw new Exception("Grid validation.");
+Console.WriteLine("Affine grids and sampling gradients passed");

@@ -3315,6 +3315,71 @@ def fractional_pooling(s):
         s.check(z+"Rng","rand(4)",torch.rand(4))
 
 
+def affine_grids(s):
+    for i,(size,align,dtype) in enumerate([
+        ((2,3,4,7),False,torch.float32), ((3,2,6,1),True,torch.float32),
+        ((2,1,5,4,3),True,torch.float64), ((1,2,1,3,8),False,torch.float32),
+        ((2,3,2,4),False,torch.float16), ((2,1,4,2,2),True,torch.bfloat16),
+    ]):
+        rank = len(size)-2
+        z = f"affine{i}"
+        theta = s.tensor(z+"T",torch.randint(-8,9,(size[0],rank+1,rank))/8,True,dtype)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore",message="Since version 1.3.0, affine_grid")
+            y = F.affine_grid(theta.transpose(-1,-2),size,align_corners=align)
+        v = s.tensor(z+"Seed",torch.randint(-4,5,y.shape)/4,False,dtype)
+        shape = ", ".join(map(str,size))
+        s.line(f"var {z}Y = nn.functional.affine_grid({z}T.transpose(-1,-2),new long[] {{ {shape} }},"
+               f"align_corners:{str(align).lower()});")
+        s.check(z+"Y",z+"Y",y)
+        dt = torch.autograd.grad(y,theta,v)[0]
+        s.check(z+"G",f"autograd.grad(new Tensor[] {{ {z}Y }},new Tensor[] {{ {z}T }},"
+                      f"new Tensor[] {{ {z}Seed }})[0]",dt)
+
+
+def grid_sampling(s):
+    cases = []
+    for mode in ["bilinear","nearest","bicubic"]:
+        for padding in ["zeros","border","reflection"]:
+            for corners in [False,True]:
+                for r in ([2] if mode=="bicubic" else [2,3]):
+                    dims = (2,3,5,4) if r==2 else (1,2,3,2,5)
+                    target = (3,7) if r==2 else (4,2,3)
+                    cases.append((mode,padding,corners,dims,target,torch.float32))
+    cases += [
+        ("bilinear","reflection",True,(1,3,1,4),(2,5),torch.float64),
+        ("bilinear","reflection",False,(2,1,1,3,1),(2,3,4),torch.float64),
+        ("bicubic","border",True,(1,2,4,6),(7,5),torch.float64),
+        ("bilinear","zeros",False,(1,2,4,4),(3,5),torch.float16),
+        ("nearest","reflection",True,(1,2,2,4,4),(4,2,3),torch.bfloat16),
+        ("bilinear","zeros",False,(1,3,5,6),(0,2),torch.float32),
+        ("bilinear","zeros",False,(1,0,3,4),(1,2),torch.float32),
+        ("bilinear","zeros",False,(0,2,3,4),(1,2),torch.float32),
+    ]
+    for i,(mode,padding,align,shape,out,dtype) in enumerate(cases):
+        r = len(out)
+        z = f"grid{i}"
+        x = s.tensor(z+"X",torch.randint(-8,9,shape)/8,True,dtype)
+        coords = torch.randint(-27,28,(shape[0],)+out+(r,))/8
+        if coords.numel() >= 21:
+            coords.reshape(-1,r)[:7] = torch.tensor([-1.,-.5,0.,.5,1.,1.25,-2.])[:,None]
+        g = s.tensor(z+"Q",coords,True,dtype)
+        image = x.transpose(-1,-2) if i%3==1 else x
+        points = g.transpose(1,2) if i%3==0 else g
+        a = z+"X"+(".transpose(-1,-2)" if i%3==1 else "")
+        b = z+"Q"+(".transpose(1,2)" if i%3==0 else "")
+        y = F.grid_sample(image,points,mode=mode,padding_mode=padding,align_corners=align)
+        v = s.tensor(z+"Seed",torch.randint(-4,5,y.shape)/4,False,dtype)
+        dx,dg = torch.autograd.grad(y,(x,g),v)
+        s.line(f"var {z}Y = nn.functional.grid_sample({a},{b},GridSampleMode.{mode.title()},"
+               f"GridSamplePaddingMode.{padding.title()},{str(align).lower()});")
+        s.check(z+"Y",z+"Y",y)
+        s.line(f"var {z}Grad = autograd.grad(new Tensor[] {{ {z}Y }},"
+               f"new Tensor[] {{ {z}X,{z}Q }},new Tensor[] {{ {z}Seed }});")
+        s.check(z+"DX",z+"Grad[0]",dx)
+        s.check(z+"DQ",z+"Grad[1]",dg)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3401,6 +3466,8 @@ GROUPS = (
     interpolation,
     shuffle_and_bilinear,
     fractional_pooling,
+    affine_grids,
+    grid_sampling,
 )
 
 

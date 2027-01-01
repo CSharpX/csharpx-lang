@@ -733,6 +733,21 @@ weights in 24 steps. It checks both parameters and the mean square error.
   odd dimensions. Scatter currently validates the indices on the host and
   picks the last source at a collision. Upstream permits nondeterministic
   results for repeated unpool indices. Use distinct winners for portability.
+- [Affine grids and grid sampling](../libraries/TorchSharp/Vision.csxx)
+  support NCHW and NCDHW. One homogeneous basis is shared across the
+  batch. Grid coordinates are ordered x,y,z. Nearest uses ties to even.
+  Bilinear uses eight neighbors for 3D. `GridSampleMode.Bicubic` is a
+  2D extension to the pinned TorchSharp enum. Zero, border and reflection
+  padding include coordinate derivatives. As in the
+  [documented grid convention](https://docs.pytorch.org/docs/2.14/generated/torch.nn.functional.grid_sample.html),
+  a NaN coordinate means -1. Some CPU implementations instead propagate
+  NaN for linear filtering. Input gradients use atomic adds on SIMT and
+  one grid-exclusive serial launch per chunk on A2/A3. Floating-point
+  accumulation order may differ. Coordinate gradients reduce channels
+  in a fixed order. FP64 uses the host. FP16/BF16 use FP32 bridge buffers.
+  Double backward through sampling explicitly fails.
+  [TorchGrid](../tests/gpu/TorchGrid.csxx) checks identities, alias-free
+  output, overlapping gradients, ties, singleton depth and device residency.
 - [Pixel and channel shuffles, Identity and Bilinear](../libraries/TorchSharp/Shuffle.csxx)
   share view, layout-copy and matrix operations with the rest of the
   library. Identity returns an alias. Pixel shuffle returns separate

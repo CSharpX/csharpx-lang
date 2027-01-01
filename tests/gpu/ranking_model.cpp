@@ -12,8 +12,6 @@
 enum class mem_dsb_t { DSB_DDR };
 #include "block_model.hpp"
 #define csxx_aiv_expf(x, lane) std::exp(x)
-#define csxx_aiv_fabsf(x, lane) std::fabs(x)
-#define csxx_aiv_floorf(x, lane) std::floor(x)
 void asc_init() {}
 void asc_dcci_entire_out() {}
 void asc_sync_data_barrier(mem_dsb_t) {}
@@ -409,7 +407,65 @@ static void resize_bytes() {
     assert(image[n]==254);
 }
 
+static __gm__ float coords[4096], dcoords[4096];
+
+static void grid_sample(int rank,int mode,int pad,bool align) {
+    constexpr int B=2,C=3,H=7,W=9,P=173,M=B*C*P;
+    int D=rank==2?1:5, N=B*C*D*H*W, Q=B*P*rank;
+    int length=D*H*W*(rank+1);
+    output[length]=-11;
+    distributed(3,length,partitioned_GridBasis,output,rank,D,H,W,align,0,length,0,
+                (length+255)/256,1,1,256,1,1);
+    for (int i=0;i<length;i++) {
+        int p=i/(rank+1), axis=i%(rank+1);
+        int n=axis==0?W:axis==1?H:D;
+        int t=axis==0?p%W:axis==1?p/W%H:p/(H*W);
+        double expected=axis==rank?1.:(2.*t-(n-1))/(align?n-1:n);
+        assert(std::abs(output[i]-expected)<2e-6);
+    }
+    assert(output[length]==-11);
+    for (int i=0;i<N;i++) { input[i]=(i%29-13)*.125f; delta[i]=0; }
+    for (int i=0;i<Q;i++) coords[i]=((i*23)%61-30)*.113f;
+    coords[0]=.23f; coords[1]=-.43f; coords[2]=.19f;
+    for (int i=0;i<M;i++) grad[i]=(i%13-6)*.125f;
+    output[M]=delta[N]=dcoords[Q]=-21;
+    auto run=[&]() {
+        distributed(5,M,partitioned_GridValues,input,coords,output,
+            rank,C,P,W,H,D,mode,pad,align,N,Q,M,0,(M+255)/256,1,1,256,1,1);
+    };
+    run();
+    serial_GridImageGradient(grad,coords,delta,rank,C,P,W,H,D,mode,pad,align,
+                             N,Q,M,0,(M+255)/256,1,1,256,1,1);
+    distributed(7,Q,partitioned_GridCoordinateGradient,input,coords,grad,dcoords,
+        rank,C,P,W,H,D,mode,pad,align,N,Q,M,0,(B*P+255)/256,1,1,256,1,1);
+    double left=0,right=0;
+    for (int i=0;i<M;i++) left+=double(output[i])*grad[i];
+    for (int i=0;i<N;i++) right+=double(input[i])*delta[i];
+    assert(std::abs(left-right)<5e-5);
+    if (!mode) {
+        for (int i=0;i<Q;i++) assert(dcoords[i]==0);
+    } else {
+        // Central differences at a point away from integer and clipping boundaries.
+        float step=1.f/1024;
+        for (int axis=0;axis<rank;axis++) {
+            float saved=coords[axis];
+            double v[2]={};
+            for (int sign=0;sign<2;sign++) {
+                coords[axis]=saved+(sign?step:-step);
+                run();
+                for (int c=0;c<C;c++) v[sign]+=double(output[c*P])*grad[c*P];
+            }
+            coords[axis]=saved;
+            assert(std::abs(dcoords[axis]-(v[1]-v[0])/(2*step))<.01);
+        }
+    }
+    assert(output[M]==-21 && delta[N]==-21 && dcoords[Q]==-21);
+}
+
 int main() {
+    for (int rank : {2,3}) for (int mode : {0,2,3})
+        if (rank==2 || mode!=3)
+            for (int pad : {0,1,2}) for (bool align : {false,true}) grid_sample(rank,mode,pad,align);
     resize_bytes();
     for (int rank : {2,3}) for (int precision : {0,1,2}) fractional_pool(rank,precision);
     for (int mode=0;mode<6;++mode) {

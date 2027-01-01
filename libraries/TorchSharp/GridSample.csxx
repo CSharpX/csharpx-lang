@@ -1,0 +1,164 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Pass zero samples the image. Pass one accumulates dImage and
+        // pass two reduces dGrid over channels. Each gradient can be omitted.
+        internal Tensor GridMap(Tensor grid, Tensor grad, GridPlan plan, int pass)
+        {
+            long[] dims = pass == 0 ? plan.Shape : pass == 1 ? shape : grid.shape;
+            Tensor output;
+#if CSXX_GPU_HOST
+            if (HasFloatTile(dtype) && Accelerate(this,grid) && Count(plan.Shape) > 0)
+            {
+                output = new Tensor(dims,float32);
+                output.version.Placement = ResolvePlacement(this,grid);
+                CastData(float32).GridDevice(grid.CastData(float32),grad is null ? null : grad.CastData(float32),
+                                             output,plan,pass);
+                output = output.CastData(dtype);
+            }
+            else
+#endif
+            {
+                output = new Tensor(dims,dtype);
+                output.version.Placement = ResolvePlacement(this,grid);
+                if (Count(plan.Shape) != 0) GridHost(grid,grad,output,plan,pass);
+            }
+            if (pass != 0)
+            {
+                if (!GradMode.Enabled) return output;
+                return tracking || grid.tracking ? Track(output,Op.GridDerivative,this,grid) :
+                                                   Track(output,Op.GridDerivative,grad);
+            }
+            Tensor result = Track(output,Op.GridSample,this,grid);
+            if (result.history != null) result.history.Grid = plan;
+            return result;
+        }
+
+        private static double GridPad(double p, int n, int padding, bool corners, bool slope)
+        {
+            if (padding == 0) return slope ? 1.0 : p;
+            double sign = 1.0;
+            if (padding == 1)
+            {
+                if (n == 1 || double.IsInfinity(p)) return 0.0;
+                double low = corners ? 0.0 : -0.5;
+                double span = corners ? n-1.0 : n;
+                double d = p-low;
+                if (d < 0.0) sign = -1.0;
+                double m = Math.Abs(d)%(2.0*span);
+                if (m > span) { m = 2.0*span-m; sign = -sign; }
+                p = low+m;
+            }
+            if (p <= 0.0) return 0.0;
+            if (p >= n-1.0) return slope ? 0.0 : n-1.0;
+            return slope ? sign : p;
+        }
+
+        private static double GridPoint(double v, int n, GridPlan p, bool wide, bool slope)
+        {
+            if (double.IsNaN(v)) v = -1.0;
+            int scale = p.Corners ? n-1 : n;
+            double unit = v+1.0;
+            double raw = wide ? unit*scale : (float)unit*(float)scale;
+            raw = p.Corners ? raw*0.5 : (raw-1.0)*0.5;
+            if (!wide) raw = (float)raw;
+            // Bicubic extends each integer tap, preserving the original
+            // continuous coordinate for the interpolation polynomial.
+            if (p.Mode == 3 && raw > -1073741824.0 && raw < 1073741824.0)
+                return slope ? scale*0.5 : raw;
+            if (slope) return scale*0.5*GridPad(raw,n,p.Padding,p.Corners,true);
+            double pixel = GridPad(raw,n,p.Padding,p.Corners,false);
+            if (!(pixel >= -2.0 && pixel <= n+1.0) || pixel >= 2147483644.0) return -4.0;
+            return p.Mode == 0 ? Math.Round(pixel) : pixel;
+        }
+
+        private static int TapAt(int pos, int n, GridPlan p)
+            => p.Mode == 3 ? (int)GridPad(pos,n,p.Padding,p.Corners,false) : pos;
+
+        private static double TapValue(int mode, double delta, int tap, bool slope)
+        {
+            if (mode == 0) return slope ? 0.0 : 1.0;
+            if (mode == 2) return slope ? (tap == 0 ? -1.0 : 1.0) : (tap == 0 ? 1.0-delta : delta+1.0);
+            if (!slope) return ResizeWeights.Kernel(delta,3);
+            double x = Math.Abs(delta);
+            double d = x < 1.0 ? (3.75*x-4.5)*x : x < 2.0 ? (-2.25*x+7.5)*x-6.0 : 0.0;
+            return delta < 0.0 ? -d : d;
+        }
+
+        private void GridHost(Tensor grid, Tensor grad, Tensor output, GridPlan p, int pass)
+        {
+            if (pass != 1) EnsureHost(false);
+            grid.EnsureHost(false);
+            if (grad is not null) grad.EnsureHost(false);
+            bool wide = dtype == float64;
+            int taps = p.Mode == 0 ? 1 : p.Mode == 2 ? 2 : 4;
+            int layers = p.Rank == 2 ? 1 : taps;
+            int border = p.Mode == 3 ? 1 : 0;
+            float[] image = pass == 1 && !wide ? (dtype == float32 ? output.version.Full : new float[count]) : null;
+            for (int point = 0; point < grid.count/p.Rank; point++)
+            {
+                int q = point*p.Rank;
+                double gx = grid.ReadDouble(grid.Address(q));
+                double gy = grid.ReadDouble(grid.Address(q+1));
+                double gz = p.Rank == 2 ? 0.0 : grid.ReadDouble(grid.Address(q+2));
+                double x = GridPoint(gx,p.Width,p,wide,false);
+                double y = GridPoint(gy,p.Height,p,wide,false);
+                double z = p.Rank == 2 ? 0.0 : GridPoint(gz,p.Depth,p,wide,false);
+                int x0 = (int)Math.Floor(x)-border;
+                int y0 = (int)Math.Floor(y)-border;
+                int z0 = (int)Math.Floor(z);
+                double dx = 0.0;
+                double dy = 0.0;
+                double dz = 0.0;
+                for (int c = 0; c < p.Channels; c++)
+                {
+                    int plane = point/p.Points*p.Channels+c;
+                    int outAt = plane*p.Points+point%p.Points;
+                    double incoming = pass == 0 ? 0.0 : grad.ReadDouble(grad.Address(outAt));
+                    double value = 0.0;
+                    for (int k = 0; k < layers; k++)
+                    for (int j = 0; j < taps; j++)
+                    for (int i = 0; i < taps; i++)
+                    {
+                        int ix = TapAt(x0+i,p.Width,p);
+                        int iy = TapAt(y0+j,p.Height,p);
+                        int iz = z0+k;
+                        if (ix < 0 || ix >= p.Width || iy < 0 || iy >= p.Height || iz < 0 || iz >= p.Depth) continue;
+                        int pos = plane*p.Pixels+(iz*p.Height+iy)*p.Width+ix;
+                        double wx = TapValue(p.Mode,x-(x0+i),i,false);
+                        double wy = TapValue(p.Mode,y-(y0+j),j,false);
+                        double wz = p.Rank == 2 ? 1.0 : TapValue(p.Mode,z-iz,k,false);
+                        if (pass == 0) value += ReadDouble(Address(pos))*wx*wy*wz;
+                        else if (pass == 1)
+                        {
+                            double d = incoming*wx*wy*wz;
+                            if (wide) output.version.Doubles[pos] += d;
+                            else image[pos] += (float)d;
+                        }
+                        else if (p.Mode != 0)
+                        {
+                            double d = ReadDouble(Address(pos))*incoming;
+                            dx += d*TapValue(p.Mode,x-(x0+i),i,true)*wy*wz;
+                            dy += d*wx*TapValue(p.Mode,y-(y0+j),j,true)*wz;
+                            if (p.Rank == 3) dz += d*wx*wy*TapValue(p.Mode,z-iz,k,true);
+                        }
+                    }
+                    if (pass == 0) output.WriteDouble(outAt,value);
+                }
+                if (pass == 2)
+                {
+                    output.WriteDouble(q,dx*GridPoint(gx,p.Width,p,wide,true));
+                    output.WriteDouble(q+1,dy*GridPoint(gy,p.Height,p,wide,true));
+                    if (p.Rank == 3) output.WriteDouble(q+2,dz*GridPoint(gz,p.Depth,p,wide,true));
+                }
+            }
+            if (pass == 1 && !wide && dtype != float32)
+                for (int i = 0; i < count; i++) output.WriteDouble(i,image[i]);
+        }
+    }
+}

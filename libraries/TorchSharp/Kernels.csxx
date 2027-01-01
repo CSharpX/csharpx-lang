@@ -4,6 +4,227 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    public struct SampleGrid
+    {
+        public int rank;
+        public int channels;
+        public int points;
+        public int width;
+        public int height;
+        public int depth;
+        public int mode;
+        public int pad;
+        public bool align;
+    }
+
+    private static float GridLine(int i,int n,bool align,int precision)
+    {
+        if (n == 1) return 0.0f;
+        float step = PoolRound(2.0f/PoolRound((float)(n-1),precision),precision);
+        float v = i < n/2 ? -1.0f+PoolRound(step*(float)i,precision) :
+                             1.0f-PoolRound(step*(float)(n-1-i),precision);
+        v = PoolRound(v,precision);
+        return align ? v : PoolRound(PoolRound(v*(float)(n-1),precision)/(float)n,precision);
+    }
+
+    public static void GridBasis(float* output,int rank,int depth,int height,int width,bool align,
+                                 int precision,int length,int offset)
+    {
+        BlockWrite(output,length);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= length-offset) return;
+        at += offset;
+        int point = at/(rank+1);
+        int axis = at%(rank+1);
+        if (axis == rank) output[at] = 1.0f;
+        else if (axis == 0) output[at] = GridLine(point%width,width,align,precision);
+        else if (axis == 1) output[at] = GridLine(point/width%height,height,align,precision);
+        else output[at] = GridLine(point/(width*height),depth,align,precision);
+    }
+
+    private static float GridPad(float pixel,int n,SampleGrid p,bool slope)
+    {
+        if (p.pad == 0) return slope ? 1.0f : pixel;
+        float sign = 1.0f;
+        if (p.pad == 1)
+        {
+            if (n == 1) return 0.0f;
+            float low = p.align ? 0.0f : -0.5f;
+            float span = p.align ? (float)(n-1) : (float)n;
+            float d = pixel-low;
+            if (d < 0.0f) sign = -1.0f;
+            float m = fmodf(fabsf(d),2.0f*span);
+            if (m != m) return 0.0f;
+            if (m > span) { m = 2.0f*span-m; sign = -sign; }
+            pixel = low+m;
+        }
+        if (pixel <= 0.0f) return 0.0f;
+        if (pixel >= (float)(n-1)) return slope ? 0.0f : (float)(n-1);
+        return slope ? sign : pixel;
+    }
+
+    private static float GridPoint(float v,int n,SampleGrid p,bool slope)
+    {
+        if (v != v) v = -1.0f;
+        float scale = p.align ? (float)(n-1) : (float)n;
+        float raw = (v+1.0f)*scale;
+        raw = p.align ? raw*0.5f : (raw-1.0f)*0.5f;
+        if (p.mode == 3 && raw > -1073741824.0f && raw < 1073741824.0f)
+            return slope ? scale*0.5f : raw;
+        if (slope) return scale*0.5f*GridPad(raw,n,p,true);
+        float value = GridPad(raw,n,p,false);
+        if (!(value >= -2.0f && value <= (float)n+1.0f) || value >= 2147483648.0f) return -4.0f;
+        return p.mode == 0 ? nearbyintf(value) : value;
+    }
+
+    private static int GridIndex(int pos,int n,SampleGrid p)
+        => p.mode == 3 ? (int)GridPad((float)pos,n,p,false) : pos;
+
+    private static float GridWeight(int mode,float delta,int tap,bool slope)
+    {
+        if (mode == 0) return slope ? 0.0f : 1.0f;
+        if (mode == 2) return slope ? (tap == 0 ? -1.0f : 1.0f) : (tap == 0 ? 1.0f-delta : delta+1.0f);
+        if (!slope) return ResizeBasis(delta,3);
+        float x = fabsf(delta);
+        float d = x < 1.0f ? (3.75f*x-4.5f)*x : x < 2.0f ? (-2.25f*x+7.5f)*x-6.0f : 0.0f;
+        return delta < 0.0f ? -d : d;
+    }
+
+    // One thread owns each output value.
+    public static void GridValues(float* input,float* grid,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        BlockRead(input,inputLength);
+        BlockRead(grid,gridLength);
+        BlockWrite(output,n);
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/p.points;
+        int q = (plane/p.channels*p.points+at%p.points)*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float value = 0.0f;
+        for (int k = 0; k < layers; k++)
+        for (int j = 0; j < taps; j++)
+        for (int i = 0; i < taps; i++)
+        {
+            int ix = GridIndex(x0+i,p.width,p);
+            int iy = GridIndex(y0+j,p.height,p);
+            int iz = z0+k;
+            if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+            int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+            float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+            float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+            float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+            value += input[pos]*wx*wy*wz;
+        }
+        output[at] = value;
+    }
+
+    // Several grid points may contribute to the same source pixel.
+    public static void GridImageGradient(float* gradient,float* grid,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        GridExclusive();
+        int at = blockIdx.x*blockDim.x+threadIdx.x;
+        if (at >= n-offset) return;
+        at += offset;
+        int plane = at/p.points;
+        int q = (plane/p.channels*p.points+at%p.points)*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float d = gradient[at];
+        for (int k = 0; k < layers; k++)
+        for (int j = 0; j < taps; j++)
+        for (int i = 0; i < taps; i++)
+        {
+            int ix = GridIndex(x0+i,p.width,p);
+            int iy = GridIndex(y0+j,p.height,p);
+            int iz = z0+k;
+            if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+            int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+            float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+            float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+            float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+            if (pos >= 0 && pos < inputLength) atomicAdd(output+pos,d*wx*wy*wz);
+        }
+    }
+
+    // One thread owns a complete coordinate tuple across all channels.
+    public static void GridCoordinateGradient(float* input,float* grid,float* gradient,float* output,
+                                        SampleGrid p,int inputLength,int gridLength,int n,int offset)
+    {
+        BlockRead(input,inputLength);
+        BlockRead(grid,gridLength);
+        BlockRead(gradient,n);
+        BlockWrite(output,gridLength);
+        int point = blockIdx.x*blockDim.x+threadIdx.x;
+        if (point >= gridLength/p.rank-offset) return;
+        point += offset;
+        int q = point*p.rank;
+        float gx = grid[q];
+        float gy = grid[q+1];
+        float gz = p.rank == 2 ? 0.0f : grid[q+2];
+        float x = GridPoint(gx,p.width,p,false);
+        float y = GridPoint(gy,p.height,p,false);
+        float z = p.rank == 2 ? 0.0f : GridPoint(gz,p.depth,p,false);
+        int border = p.mode == 3 ? 1 : 0;
+        int x0 = (int)floorf(x)-border;
+        int y0 = (int)floorf(y)-border;
+        int z0 = (int)floorf(z);
+        int taps = p.mode == 0 ? 1 : p.mode == 2 ? 2 : 4;
+        int layers = p.rank == 2 ? 1 : taps;
+        float dx = 0.0f;
+        float dy = 0.0f;
+        float dz = 0.0f;
+        for (int c = 0; c < p.channels && p.mode != 0; c++)
+        {
+            int plane = point/p.points*p.channels+c;
+            float incoming = gradient[plane*p.points+point%p.points];
+            for (int k = 0; k < layers; k++)
+            for (int j = 0; j < taps; j++)
+            for (int i = 0; i < taps; i++)
+            {
+                int ix = GridIndex(x0+i,p.width,p);
+                int iy = GridIndex(y0+j,p.height,p);
+                int iz = z0+k;
+                if (ix < 0 || ix >= p.width || iy < 0 || iy >= p.height || iz < 0 || iz >= p.depth) continue;
+                int pos = ((plane*p.depth+iz)*p.height+iy)*p.width+ix;
+                float wx = GridWeight(p.mode,x-(float)(x0+i),i,false);
+                float wy = GridWeight(p.mode,y-(float)(y0+j),j,false);
+                float wz = p.rank == 2 ? 1.0f : GridWeight(p.mode,z-(float)iz,k,false);
+                float d = input[pos]*incoming;
+                dx += d*GridWeight(p.mode,x-(float)(x0+i),i,true)*wy*wz;
+                dy += d*wx*GridWeight(p.mode,y-(float)(y0+j),j,true)*wz;
+                if (p.rank == 3) dz += d*wx*wy*GridWeight(p.mode,z-(float)iz,k,true);
+            }
+        }
+        output[q] = dx*GridPoint(gx,p.width,p,true);
+        output[q+1] = dy*GridPoint(gy,p.height,p,true);
+        if (p.rank == 3) output[q+2] = dz*GridPoint(gz,p.depth,p,true);
+    }
+
     public static void ClassPeak(long* input,long* peaks,int n,int lanes)
     {
         int lane = blockIdx.x*blockDim.x+threadIdx.x;

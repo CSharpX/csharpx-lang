@@ -4905,6 +4905,53 @@ def least_squares(s):
         compare_vjp(s,z+"Y",z+".Solution",out.solution,{z+"A":a,z+"B":b})
 
 
+def ldl_factors(s):
+    rng = torch.Generator().manual_seed(25191)
+    for t,d in enumerate((torch.float32,torch.float64)):
+        for i,(batch,n) in enumerate((((),1),((4,),2),((2,1),4),((2,),0),((0,),3),((3,),7))):
+            z=f"ldl{t}F{i}"
+            a = torch.randn((*batch,n,n),dtype=d,generator=rng)*0.15
+            a += torch.diag(torch.where(torch.arange(n)%2==0,2.0,-2.0)).to(d)
+            if n>=2:
+                a[...,0,0]=0.0
+                a[...,1,1]=0.1
+                a[...,0,n-1]=3.0
+                a[...,n-1,n-1]=0.0
+            if n>3:
+                a[...,2,2]=4.0
+                a[...,1,2]=1.0
+            x = s.tensor(z+"A",a,False,d)
+            hermitian = bool(i%2)
+            flag = str(hermitian).lower()
+            ld,p,info = torch.linalg.ldl_factor_ex(x.mT,hermitian=hermitian)
+            s.line(f"var {z} = linalg.ldl_factor_ex({z}A.mT,hermitian:{flag});")
+            s.check(z+"LD",z+".LU",ld)
+            s.check(z+"P",z+".Pivots",p)
+            s.check(z+"I",z+".Info",info)
+            rhs_batch=(1,3) if batch==(2,1) else ()
+            b = s.tensor(z+"B",torch.randn((*rhs_batch,3,n),dtype=d,generator=rng),False,d)
+            # Explicitly expand the reference pivots along with the
+            # factors. PyTorch 2.14 on macOS faults on the two-way
+            # broadcast [2,1,n,n] x [1,3,n,k] with implicit pivots.
+            joint = torch.broadcast_shapes(batch,rhs_batch)
+            if not ld.numel():
+                result = torch.empty(*joint,n,3,dtype=d)
+            else:
+                result = torch.linalg.ldl_solve(ld.expand(*joint,n,n).contiguous(),
+                    p.expand(*joint,n).contiguous(),b.mT.expand(*joint,n,3).contiguous(),hermitian=hermitian)
+                original = x.mT.tril()+x.mT.tril(-1).mT
+                torch.testing.assert_close(original@result,b.mT.expand(*joint,n,3))
+            s.check(z+"Y",f"linalg.ldl_solve({z}.LU,{z}.Pivots,{z}B.mT,hermitian:{flag})",result)
+        z=f"ldl{t}Singular"
+        data = [[[1.,0.],[2.,4.]],[[0.,8.],[0.,0.]],[[1.,0.],[0.,0.]]]
+        x=s.tensor(z+"A",data,False,d)
+        ld,p,info=torch.linalg.ldl_factor_ex(x)
+        s.line(f"var {z} = linalg.ldl_factor_ex({z}A);")
+        s.check(z+"LD",z+".LU",ld)
+        s.check(z+"P",z+".Pivots",p)
+        s.check(z+"I",z+".Info",info)
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5037,6 +5084,7 @@ GROUPS = (
     symmetric_spectra,
     pseudo_inverses,
     least_squares,
+    ldl_factors,
 )
 
 

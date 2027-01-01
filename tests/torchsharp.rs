@@ -1245,3 +1245,11 @@ fn least_squares_legacy_qr_and_minimum_norm_outputs() {
         "Torch least squares passed\n"
     );
 }
+
+#[test]
+fn bunch_kaufman_blocks_and_guarded_pivoted_solves() {
+    assert_eq!(
+        run(include_str!("gpu/TorchLDL.csxx"), true),
+        "Torch LDL passed\n"
+    );
+}

@@ -376,6 +376,8 @@ public static partial class torch
                 Tensor masked = right ? zero.where(node.Auxiliary, g) : g.where(node.Auxiliary, zero);
                 return SumTo(masked, right ? y : x);
             }
+            if (op == Op.PackedLDL)
+                throw new InvalidOperationException("LDL factorization and solve have no backward rule.");
             if (op == Op.PackedQR)
                 throw new InvalidOperationException("QR backward requires reduced QR or complete QR with rows <= columns.");
             if (op == Op.MatrixExp) return MatrixExpGradient(x,g);

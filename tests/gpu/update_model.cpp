@@ -97,6 +97,24 @@ int main() {
                 }
             }
         }
+        for (int i=0;i<N;i+=4) {
+            x[i]=0; x[i+1]=NAN; x[i+2]=2; x[i+3]=0;
+            r[i]=1; r[i+1]=0; r[i+2]=0; r[i+3]=1;
+        }
+        distributed(cores,N+3*B,partitioned_LDLFactor,x,a,pivots,info,2,B,37,1,1,3,1,1);
+        for (int i=0;i<N;i+=4) {
+            assert(info[i/4]==0 && pivots[i/2]==-2 && pivots[i/2+1]==-2);
+            assert(a[i]==0 && a[i+1]==0 && a[i+2]==2 && a[i+3]==0);
+        }
+        for (bool shared : {false,true}) {
+            distributed(cores,N+B,partitioned_LDLSolve,a,pivots,r,y,info,2,2,2*B,shared,shared,2*B,1,1,1,1,1);
+            for (int i=0;i<N;i+=4)
+                assert(info[i/4]==0 && y[i]==0 && y[i+1]==.5f && y[i+2]==.5f && y[i+3]==0);
+        }
+        pivots[0]=INT32_MIN;
+        pivots[2*B-1]=2;
+        distributed(cores,N+B,partitioned_LDLSolve,a,pivots,r,y,info,2,2,2*B,false,true,2*B,1,1,1,1,1);
+        for (int i=0;i<B;i++) assert(info[i]==(i==0 || i==B-1));
         assert(x[N]==-55 && a[N]==-55 && y[N]==-55 && tau[N]==-55 && r[N]==-55 && signs[N]==-55);
         assert(info[B]==-55 && pivots[2*B]==-55);
     }

@@ -462,6 +462,13 @@ detaching it first.
   result are the corresponding orthonormal eigenvectors. The FP32 device
   and double-precision host implementations share the symmetric Jacobi
   rotation loop. Eigenvector backward requires distinct eigenvalues.
+- [Pivoted LDL](../libraries/TorchSharp/LDL.csxx) provides `ldl_factor`,
+  `ldl_factor_ex` and `ldl_solve` in `torch.linalg` for real symmetric
+  matrices. Only the lower triangle supplies data. The `LU` tuple field
+  holds packed LD, with one-based Int32 pivots and equal negative pairs
+  for 2×2 blocks. Unchecked factorization leaves status on the device.
+  The solve validates pivots before indexing and reads back one status
+  per output matrix. Backward is unsupported for these entries.
 - [Least squares](../libraries/TorchSharp/LeastSquares.csxx) exposes
   `linalg.lstsq(input, other)` and the overload with `rcond`. All targets
   return the default CPU layout, with a batched solution, Int64 rank of

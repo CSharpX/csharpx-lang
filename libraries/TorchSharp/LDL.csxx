@@ -1,0 +1,195 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static partial class linalg
+    {
+        // Hermitian and symmetric factorization agree for real inputs.
+        // Keep the TorchSharp tuple field name LU for the packed LD.
+        public static (Tensor LU, Tensor? Pivots) ldl_factor(Tensor input, bool hermitian = true)
+        {
+            var factors=input.FactorLDL(true);
+            factors.info.Dispose();
+            return (factors.ld,factors.pivots);
+        }
+
+        public static (Tensor LU, Tensor? Pivots, Tensor? Info) ldl_factor_ex(Tensor input,
+            bool hermitian = true, bool check_errors = false)
+        {
+            var factors=input.FactorLDL(check_errors);
+            return (factors.ld,factors.pivots,factors.info);
+        }
+
+        public static Tensor ldl_solve(Tensor LD, Tensor pivots, Tensor B, bool hermitian = false)
+            => LD.SolveLDL(pivots,B);
+    }
+
+    public partial class Tensor
+    {
+        internal (Tensor ld, Tensor pivots, Tensor info) FactorLDL(bool check)
+        {
+            int n=SquareOrder();
+            long[] batch=BatchShape(this);
+            Tensor ld=new Tensor(dimensions,dtype);
+            Tensor pivots=new Tensor(PointShape(batch,n,-1),int32);
+            Tensor info=new Tensor(batch,int32);
+            ld.version.Placement=pivots.version.Placement=info.version.Placement=ResolvePlacement(this,null);
+            bool done=false;
+            try
+            {
+                if (count!=0)
+                {
+#if CSXX_GPU_HOST
+                    if (dtype==float32 && Accelerate(this)) DeviceLDL(ld,pivots,info,n);
+                    else
+#endif
+                    {
+                        EnsureHost(false);
+                        var input=new double[n*n];
+                        var values=new double[n*n];
+                        var indices=new int[n];
+                        var code=new int[1];
+                        for (int b=0;b<info.count;b++)
+                        {
+                            for (int i=0;i<n*n;i++) input[i]=ReadDouble(Address(b*n*n+i));
+                            PivotedLDL.LDLFactor(input,values,indices,code,n);
+                            for (int i=0;i<n*n;i++) ld.WriteDouble(b*n*n+i,values[i]);
+                            for (int i=0;i<n;i++) pivots.version.Ints[b*n+i]=indices[i];
+                            info.version.Ints[b]=code[0];
+                        }
+                    }
+                }
+                if (check) info.CheckFactorStatus("LDL");
+                ld=Track(ld,Op.PackedLDL,this);
+                done=true;
+                return (ld,pivots,info);
+            }
+            finally
+            {
+                if (!done) { ld.Dispose(); pivots.Dispose(); info.Dispose(); }
+            }
+        }
+
+        internal Tensor SolveLDL(Tensor pivots, Tensor rhs)
+        {
+            int n=SquareOrder();
+            long[] original=BatchShape(this);
+            if (pivots is null || pivots.dtype!=int32 ||
+                !SameShape(pivots.dimensions,PointShape(original,n,-1)))
+                throw new ArgumentException("LDL pivots must be Int32 and match the coefficient batch.");
+            if (rhs.dim()<2 || rhs.size(-2)!=n || rhs.dtype!=dtype)
+                throw new ArgumentException("LDL right hand sides must have matching rows and dtype.");
+            ResolvePlacement(this,pivots);
+            int cols=(int)rhs.size(-1);
+            long[] batch=Broadcast(original,BatchShape(rhs));
+            long[] shape=PointShape(batch,n,cols);
+            Tensor result=new Tensor(shape,dtype);
+            result.version.Placement=ResolvePlacement(this,rhs);
+            bool done=false;
+            try
+            {
+                if (result.count!=0)
+                {
+                    bool sharedA=count==n*n;
+                    bool sharedB=rhs.count==n*cols;
+                    bool exactA=sharedA || SameShape(original,batch);
+                    Tensor ld=exactA ? this : Expanded(PointShape(batch,n,n));
+                    Tensor p=exactA ? pivots : pivots.Expanded(PointShape(batch,n,-1));
+                    Tensor b=sharedB || SameShape(shape,rhs.dimensions) ? rhs : rhs.Expanded(shape);
+                    using var info=new Tensor(batch,int32);
+                    info.version.Placement=result.version.Placement;
+#if CSXX_GPU_HOST
+                    if (dtype==float32 && Accelerate(this,rhs))
+                        result.DeviceSolveLDL(ld,p,b,info,n,cols,sharedA,sharedB);
+                    else
+#endif
+                        result.HostSolveLDL(ld,p,b,info,n,cols,sharedA,sharedB);
+                    info.EnsureHost(false);
+                    for (int i=0;i<info.count;i++)
+                        if (info.version.Ints[i]!=0)
+                            throw new ArgumentException($"Invalid LDL pivot at batch {i}, row {info.version.Ints[i]}.");
+                }
+                result=Track(result,Op.PackedLDL,this,rhs);
+                done=true;
+                return result;
+            }
+            finally { if (!done) result.Dispose(); }
+        }
+
+        private void HostSolveLDL(Tensor ld, Tensor p, Tensor rhs, Tensor info, int n, int cols,
+                                  bool sharedA, bool sharedB)
+        {
+            ld.EnsureHost(false);
+            p.EnsureHost(false);
+            rhs.EnsureHost(false);
+            var matrix=new double[n*n];
+            var indices=new int[n];
+            var input=new double[n*cols];
+            var solved=new double[n*cols];
+            var code=new int[1];
+            for (int b=0;b<info.count;b++)
+            {
+                if (b==0 || !sharedA)
+                {
+                    for (int i=0;i<n*n;i++) matrix[i]=ld.ReadDouble(ld.Address(b*n*n+i));
+                    for (int i=0;i<n;i++) indices[i]=(int)p.ReadInteger(p.Address(b*n+i));
+                }
+                if (b==0 || !sharedB)
+                    for (int i=0;i<n*cols;i++) input[i]=rhs.ReadDouble(rhs.Address(b*n*cols+i));
+                PivotedLDL.LDLSolve(matrix,indices,input,solved,code,n,cols);
+                info.version.Ints[b]=code[0];
+                for (int i=0;i<n*cols;i++) WriteDouble(b*n*cols+i,solved[i]);
+            }
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceLDL(Tensor ld, Tensor pivots, Tensor info, int n)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint input=DisposeScope.Input(this,0);
+                nint values=DisposeScope.Output((ulong)nbytes,out long owner);
+                nint swaps=DisposeScope.Output((ulong)pivots.nbytes,out long pOwner);
+                nint codes=DisposeScope.Output((ulong)info.nbytes,out long iOwner);
+                int lanes=FactorLanes(64);
+                int blocks=Math.Min(65535,1+(info.count-1)/lanes);
+                Cuda.Check(Kernels.LDLFactor(blocks,lanes,input,values,swaps,codes,n,info.count,
+                                             DisposeScope.BeginDispatch()));
+                ld.AttachDevice(values,owner);
+                pivots.AttachDevice(swaps,pOwner);
+                info.AttachDevice(codes,iOwner);
+                if (own) { ld.EnsureHost(true); pivots.EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+
+        private void DeviceSolveLDL(Tensor ld, Tensor p, Tensor rhs, Tensor info, int n, int cols,
+                                    bool sharedA, bool sharedB)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint matrix=DisposeScope.Input(ld,0);
+                nint indices=DisposeScope.Input(p,1);
+                nint input=DisposeScope.Input(rhs,2);
+                nint solved=DisposeScope.Output((ulong)nbytes,out long owner);
+                nint codes=DisposeScope.Output((ulong)info.nbytes,out long iOwner);
+                int jobs=count/n;
+                int lanes=FactorLanes(128);
+                int blocks=Math.Min(65535,1+(jobs-1)/lanes);
+                Cuda.Check(Kernels.LDLSolve(blocks,lanes,matrix,indices,input,solved,codes,n,cols,jobs,
+                                            sharedA,sharedB,DisposeScope.BeginDispatch()));
+                AttachDevice(solved,owner);
+                info.AttachDevice(codes,iOwner);
+                if (own) { EnsureHost(true); info.EnsureHost(true); }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

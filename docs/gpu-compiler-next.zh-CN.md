@@ -3412,3 +3412,9 @@ int sum = __reduce_add_sync(mask, value);
 - [LeastSquares.csxx](../libraries/TorchSharp/LeastSquares.csxx) 实现两个 `linalg.lstsq` 重载。精简 SVD 先算 UᵀB，按阈值倒数缩放，再乘 V。不物化整个伪逆。向量右端、矩阵右端和批次广播共用同一条路径。秩保留原始系数批次，结果取广播后的批次。
 - [TorchSharp 绑定](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/Native/LibTorchSharp/THSLinearAlgebra.cpp) 没有传入 driver。[PyTorch 的默认驱动](https://docs.pytorch.org/docs/2.14/generated/torch.linalg.lstsq.html) 因平台而异。为保持跨平台一致，这里以本机 CPU 默认输出布局为准，Residuals 和 SingularValues 均为空向量。近秩亏、极端 rcond 或病态输入的结果可能和列主元 QR 不同。反向使用默认阈值的伪逆，独立验收自定义 `rcond` 截断前向谱值的情况。
 - `torch.lstsq(B,A)` 采用旧接口顺序，面向满秩二维矩阵。高矩阵用 QR 返回带变换后残差的完整右端，宽矩阵转置后用 LQ 求最小范数解。此旧入口只做前向。[TorchLeastSquares.csxx](../tests/gpu/TorchLeastSquares.csxx) 单测两条路径，`least_squares` 分别对照 84 个张量、350 个数，原生与 CPU 模拟设备最大绝对误差均为 2.62e-6。
+
+## P0.115　带主元的 LDL 分解和求解
+
+- [LDL.csxx](../libraries/TorchSharp/LDL.csxx) 实现 `ldl_factor`、`ldl_factor_ex`、`ldl_solve`，元组字段保持 TorchSharp 的 `LU` 拼写。仅支持实对称输入，`hermitian` 两种取值相同。参照 [LAPACK 对称分解](https://github.com/Reference-LAPACK/lapack/blob/v3.12.1/SRC/dsytf2.f) 和[求解约定](https://netlib.org/lapack/double/dsytrs.f)，下三角按 Bunch–Kaufman 选择 1×1、2×2 主元。矩阵奇异时记录首个零主元的一基下标，不检查错误时不回读。反向与当前 PyTorch 一样明确拒绝。
+- [Kernels.LDL.Shared.csxx](../libraries/TorchSharp/Kernels.LDL.Shared.csxx) 正序交替做置换和前代，解小对角块，再逆序回代和撤销交换。调用者可传任意 Int32 主元。在取负或形成地址之前检查位置、范围以及成对的负编码。`int.MinValue`、不成对编码和已经消去的行号均被拦截。每个右端列独立执行，每个矩阵只有首列写入状态。A2/A3 分解与求解分别使用 11264 和 18432 字节片上缓存。
+- [TorchLDL.csxx](../tests/gpu/TorchLDL.csxx) 和生成代码内存模型检查无回读、异常、保护区、批次与列。`ldl_factors` 逐项对比 54 个张量、858 个数，最大绝对误差原生 4.77e-6，CPU 模拟设备 3.81e-6。此机 PyTorch 2.14 在 `[2,1,4,4]` 因子和 `[1,3,4,3]` 右端直接广播时触发 SIGBUS。参考端显式展开 LD、主元和右端，并核对 AX=B。CSharpX 端仍直接传入未展开的批次。
